@@ -404,7 +404,8 @@ pub const SKILL_VERSION_ZEN: u32 = 50;
 /// in` for a message that may have been lost, and how to write `rm` so the
 /// AI tool doesn't stop to ask.
 /// Bumped to 74 (0.47.6): the Study topics list names updates.
-pub const SKILL_VERSION_WORKSPACE: u32 = 74;
+/// Bumped to 75 (0.47.7): "View activity" names `k2 activity --agent`.
+pub const SKILL_VERSION_WORKSPACE: u32 = 75;
 
 /// The `k2-permissions` skill (permission cards, Beta; PRD rev 3.1 §11.4,
 /// vs-live C8): its own constant, so the k2-cli skill (`_WORKSPACE`) and

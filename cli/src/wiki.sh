@@ -1056,7 +1056,7 @@ if not items:
     print('No activity.')
 for e in items:
     ts = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e.get('at', 0)))
-    agent = e.get('agent') or '-'
+    agent = e.get('actor') or e.get('agent') or '-'
     etype = e.get('type', '?')
     summary = e.get('summary') or ''
     frm = e.get('from') or ''

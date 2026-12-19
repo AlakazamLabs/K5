@@ -55,6 +55,8 @@ pub mod agents_leaf;
 pub mod agent_cgroup;
 pub mod agent_kernel_checks;
 pub mod agent_scope;
+// 0.47.7: what each agent changed (`k5 activity --agent`).
+pub mod agent_activity;
 // 0.47.1 agent walls: record mode (what the walls would refuse).
 pub mod agent_walls;
 pub mod agent_fence;

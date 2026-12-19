@@ -2819,6 +2819,40 @@ impl LocalVault {
         Ok(rows)
     }
 
+    /// What agents did with user secrets, newest first, each with its
+    /// secret's name: one workspace's sessions, jobs and compute runs, or
+    /// every workspace's with `None`. Never a value. The caller decides who
+    /// may read it (`k5 activity --agent`).
+    pub fn audit_by_agent(&self, workspace_id: Option<&str>, since: Option<&str>, limit: usize) -> Result<Vec<(AuditRow, Option<String>)>> {
+        let conn = self.conn.lock();
+        let mut st = conn.prepare(
+            "WITH by_agent AS (SELECT *, substr(actor, 1, instr(actor, ':') - 1) AS kind, substr(actor, instr(actor, ':') + 1) || '/' AS whose FROM audit) \
+             SELECT a.seq, a.ts, a.secret_id, a.version, a.action, a.actor, a.consumer, a.target_host, a.outcome, a.count, s.name \
+             FROM by_agent a LEFT JOIN secret s ON s.id = a.secret_id \
+             WHERE a.kind IN ('agent', 'session', 'workspace', 'job', 'compute') \
+             AND (?1 IS NULL OR substr(a.whose, 1, length(?1) + 1) = ?1 || '/') \
+             AND a.ts >= ?2 AND (s.namespace IS NULL OR s.namespace = 'user') ORDER BY a.seq DESC LIMIT ?3",
+        )?;
+        let it = st.query_map(rusqlite::params![workspace_id, since.unwrap_or(""), limit as i64], |r| {
+            Ok((
+                AuditRow {
+                    seq: r.get::<_, i64>(0)? as u64,
+                    ts: r.get(1)?,
+                    secret_id: r.get(2)?,
+                    version: r.get(3)?,
+                    action: r.get(4)?,
+                    actor: r.get(5)?,
+                    consumer: r.get(6)?,
+                    target_host: r.get(7)?,
+                    outcome: r.get(8)?,
+                    count: r.get::<_, i64>(9)? as u64,
+                },
+                r.get(10)?,
+            ))
+        })?;
+        Ok(it.collect::<std::result::Result<_, _>>()?)
+    }
+
     // ── reveal / confirm password ───────────────────────────────────
 
     fn reveal_inner(&self, sel: &Selector, actor: &Actor, proof: &HumanProof) -> Result<SecretBytes> {

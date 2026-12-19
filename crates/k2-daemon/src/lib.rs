@@ -66,6 +66,9 @@ pub mod sandbox_reaper;
 pub mod v1_ws_message;
 pub mod v1_ws_postal;
 pub mod msg_log;
+// What each agent changed (migration 0369), and the list of all it did.
+pub mod agent_activity;
+pub mod agent_activity_read;
 pub mod msg_verify;
 pub mod postal_net;
 pub mod postal_routes;

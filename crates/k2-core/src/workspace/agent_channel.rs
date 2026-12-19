@@ -79,6 +79,18 @@ pub fn done(
     agent: String,
     blocked: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    done_by(project_path, agent, blocked, None)
+}
+
+/// [`done`], recorded under the agent that really did it (`by`, 0.47.7):
+/// the feed names it as the actor and `agent` as the one it was done for.
+/// `None`, or the same name, records `agent`.
+pub fn done_by(
+    project_path: String,
+    agent: String,
+    blocked: Option<String>,
+    by: Option<String>,
+) -> Result<serde_json::Value, String> {
     if agent.is_empty() {
         return Err("Missing 'agent' parameter".to_string());
     }
@@ -111,13 +123,18 @@ pub fn done(
         "task.done"
     };
     let summary = moved_file.as_deref().unwrap_or("no active task");
+    let by = by.filter(|b| !b.is_empty() && *b != agent);
+    let (actor, done_for) = match &by {
+        Some(b) => (b.as_str(), Some(agent.as_str())),
+        None => (agent.as_str(), None),
+    };
     log_activity(
         &conn,
         &project_id,
-        Some(&agent),
+        Some(actor),
         event_type,
-        Some(&agent),
-        None,
+        Some(actor),
+        done_for,
         None,
         Some(summary),
     );

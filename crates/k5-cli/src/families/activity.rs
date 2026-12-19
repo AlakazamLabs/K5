@@ -1,6 +1,7 @@
-//! `k5 activity [<limit>] [--limit N] [--agent <name>] [--json]`: the
-//! cross-workspace activity feed, as the shell CLI's `cmd_activity` (its
-//! `cmd_feed`, `cli/src/wiki.sh`) prints it.
+//! `k5 activity [<limit>] [--limit N] [--json]`: one workspace's activity
+//! feed, as the shell CLI's `cmd_activity` (its `cmd_feed`,
+//! `cli/src/wiki.sh`) prints it. With `--agent`, `--all`, `--today` or
+//! `--since` it is [`agents`]: all that one agent, or every agent, did.
 //!
 //! What runs, in the shell's order:
 //!
@@ -59,6 +60,8 @@ use crate::transport::encode::quote;
 use k2_client::brand::CLI_NAME;
 use k2_client::cli_name;
 use std::ffi::OsString;
+
+pub mod agents;
 
 /// The router arm's words: this family's row of [`crate::route::TABLE`].
 pub const WORDS: &[&str] = &["activity"];
@@ -164,7 +167,14 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         .skip(1)
         .map(|a| a.to_str())
         .collect::<Option<_>>()?;
-    let ask = parse(&words)?;
+    let ask = if words.iter().any(|w| agents::WORDS.contains(w)) {
+        if words.iter().any(|w| matches!(*w, "-h" | "--help")) {
+            return None;
+        }
+        agents::parse(&words).map(Asked::Agents)
+    } else {
+        parse(&words)?.map(Asked::Feed)
+    };
     if !python::family_native(python::here()) {
         return None;
     }
@@ -182,7 +192,13 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
     Some(run_with(args, ask, settings))
 }
 
-fn run_with(args: &[OsString], ask: Result<Ask, String>, mut settings: Settings) -> Exit {
+/// Which of the two lists.
+enum Asked {
+    Feed(Ask),
+    Agents(agents::Ask),
+}
+
+fn run_with(args: &[OsString], ask: Result<Asked, String>, mut settings: Settings) -> Exit {
     if let Some(gate) = prelude::gate(&settings) {
         return gate.stop();
     }
@@ -201,6 +217,10 @@ fn run_with(args: &[OsString], ask: Result<Ask, String>, mut settings: Settings)
             out::stderr_line(&format!("Error: {e}"));
             return Exit::Error;
         }
+    };
+    let ask = match ask {
+        Asked::Agents(ask) => return agents::send(&mut client, &ask),
+        Asked::Feed(ask) => ask,
     };
     use_passport_project(&mut client);
     let mut q = format!("limit={}", ask.limit);
@@ -289,7 +309,8 @@ fn events(d: &Value, now: i64, stdout: &mut String) -> Result<(), Raise> {
                 .cloned()
                 .unwrap_or_else(|| super::s(default))
         };
-        let agent = or("agent", "-");
+        let agent = or("actor", "");
+        let agent = if py::truthy(&agent) { agent } else { or("agent", "-") };
         let etype = py_get(&e, "type", PY_TS)?
             .cloned()
             .unwrap_or_else(|| super::s("?"));
@@ -358,7 +379,9 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/src/activity.sh"),
         )
         .unwrap();
-        assert!(activity.contains("cmd_activity() {\n    # 0.39.0f Phase 2.1: feed → activity (PRD A5).\n    # Same endpoint; renamed at the CLI layer.\n    cmd_feed \"$@\"\n}"));
+        assert!(activity.contains("    # 0.39.0f Phase 2.1: feed → activity (PRD A5).\n    # Same endpoint; renamed at the CLI layer.\n    cmd_feed \"$@\"\n}"));
+        assert!(activity.contains("            --agent|--all|--today|--since) cmd_activity_agents \"$@\"; return $? ;;"));
+        assert_eq!(agents::WORDS, ["--agent", "--all", "--today", "--since"]);
         let policy = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../cli/src/cli-tools-policy.sh"),
@@ -393,7 +416,7 @@ mod tests {
             line(PY_TS),
             "ts = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e.get('at', 0)))"
         );
-        assert_eq!(line(22), "agent = e.get('agent') or '-'");
+        assert_eq!(line(22), "agent = e.get('actor') or e.get('agent') or '-'");
         assert_eq!(line(23), "etype = e.get('type', '?')");
         assert_eq!(line(24), "summary = e.get('summary') or ''");
         assert_eq!(line(25), "frm = e.get('from') or ''");
@@ -477,7 +500,7 @@ mod tests {
         let zero = stamp(&Value::Int("0".into()), 0).unwrap();
         assert_eq!(zero.len(), 19, "{zero}");
         assert_eq!(
-            f(r#"{"feed":[{"agent":"a","type":"msg","from":"x","to":"y","summary":"s é"}]}"#),
+            f(r#"{"feed":[{"actor":"a","agent":"b","type":"msg","from":"x","to":"y","summary":"s é"}]}"#),
             Shown::out(format!("  [{zero}] a: msg (x\u{2192}y) s é\n"))
         );
         assert_eq!(

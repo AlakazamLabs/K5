@@ -1438,9 +1438,26 @@ impl Rig {
                 rl.iter().all(|l| sent(l, PASSPORT) && !l.contains(OWNER)),
                 "{name}: the binary: {rl:?}"
             );
+            // Beside the owner token the shell names the session's agent, for
+            // the record only: exactly that one header more, with this
+            // session's passport. The binary shows the passport itself and
+            // names nothing beside it.
+            let named = "x-k5-acting-passport:";
+            assert!(
+                rl.iter().all(|l| !l.to_ascii_lowercase().contains(named)),
+                "{name}: the binary names an agent beside its passport: {rl:?}"
+            );
+            let record = |h: &str| h.to_ascii_lowercase().starts_with(named);
+            for l in &bl {
+                let said: Vec<&str> = l.lines().filter(|h| record(h)).map(|h| h[named.len()..].trim()).collect();
+                assert_eq!(said, [PASSPORT], "{name}: bash names this session's agent, once: {l}");
+            }
             bl = bl
                 .iter()
-                .map(|l| l.replace(&bearer(OWNER), &bearer(PASSPORT)))
+                .map(|l| {
+                    let l = l.replace(&bearer(OWNER), &bearer(PASSPORT));
+                    l.split_inclusive('\n').filter(|h| !record(h)).collect()
+                })
                 .collect();
         }
         assert_eq!(

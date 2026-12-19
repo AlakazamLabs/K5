@@ -1232,6 +1232,13 @@ _k2_cfg_add() {
 _k2_cfg_auth() {
     [ -n "${1:-}" ] || return 0
     _k2_cfg_add header "Authorization: Bearer $1"
+    # 0.47.7: the owner token sent from an agent's session names that agent,
+    # for the record only (X-K5-Acting-Passport: the daemon writes "agent X,
+    # with the owner's rights" and decides nothing by it). Only to this
+    # computer's own daemon, where the owner token from disk goes.
+    if [ -n "${SCOPED_TOKEN:-}" ] && [ "$1" = "${DISK_OWNER_TOKEN:-}" ] && _k2_url_is_literal_loopback "${BASE_URL:-}"; then
+        _k2_cfg_add header "X-K5-Acting-Passport: ${SCOPED_TOKEN}"
+    fi
 }
 
 # A Codex call (Codex sets CODEX_THREAD_ID on every one) while the switch
@@ -1317,6 +1324,10 @@ _k5_py_headers() {
     # wire by k5_headers, as the two lines above.
     if [ "${TOKEN:-}" = "${SCOPED_TOKEN:-}" ] && _cli_badge_can_go_on; then
         printf 'X-K2-Py-Badge: %s\nX-K2-Py-Badge-Owner: %s\n' "$SCOPED_TOKEN" "$DISK_OWNER_TOKEN"
+    fi
+    # The record-only passport of an owner-token request (_k2_cfg_auth).
+    if [ -n "${SCOPED_TOKEN:-}" ] && [ -n "${DISK_OWNER_TOKEN:-}" ]; then
+        printf 'X-K2-Py-Acting: %s\n' "$SCOPED_TOKEN"
     fi
 }
 # Agent Isolation M1 (review R6): the Python side of _k2_via_session_sock.
@@ -1444,6 +1455,27 @@ if _k5_via.get("X-K2-Py-Badge") and _k5_via.get("X-K2-Py-Badge-Owner"):
     if _k5_urlreq._opener is None:
         _k5_urlreq.install_opener(_k5_urlreq.build_opener())
     _k5_urlreq._opener.add_handler(_K5Badge())
+# A request to this machine'"'"'s daemon with another credential than the
+# session'"'"'s passport names that passport too, for the record only
+# (_k2_cfg_auth).
+if _k5_via.get("X-K2-Py-Acting"):
+    import urllib.parse as _k5_aup
+    class _K5Acting(_k5_urlreq.BaseHandler):
+        handler_order = 600
+        def http_request(self, req):
+            if (req.host or "").rsplit(":", 1)[0].strip("[]") not in ("127.0.0.1", "localhost", "::1"):
+                return req
+            cred = req.get_header("Authorization") or ""
+            if cred.startswith("Bearer "):
+                cred = cred[7:]
+            else:
+                cred = (_k5_aup.parse_qs(_k5_aup.urlsplit(req.full_url).query).get("token") or [""])[0]
+            if cred and cred != _k5_via["X-K2-Py-Acting"]:
+                req.add_unredirected_header("X-K5-Acting-Passport", _k5_via["X-K2-Py-Acting"])
+            return req
+    if _k5_urlreq._opener is None:
+        _k5_urlreq.install_opener(_k5_urlreq.build_opener())
+    _k5_urlreq._opener.add_handler(_K5Acting())
 '
 
 # _k2_curl CFG curl-args… — run curl with CFG (config lines) on stdin.
@@ -60983,7 +61015,7 @@ if not items:
     print('No activity.')
 for e in items:
     ts = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e.get('at', 0)))
-    agent = e.get('agent') or '-'
+    agent = e.get('actor') or e.get('agent') or '-'
     etype = e.get('type', '?')
     summary = e.get('summary') or ''
     frm = e.get('from') or ''
@@ -65125,10 +65157,17 @@ cmd_schema() {
     },
     {
       "name": "activity",
-      "usage": "k2 activity [<limit>] [--limit N] [--agent <name>] [--json]",
-      "description": "Show the cross-workspace activity feed (date and time, agent, event). Daemon errors exit 1.",
+      "usage": "k2 activity [<limit>] [--agent <name>|--all] [--today|--since <time>] [--limit N] [--json]",
+      "description": "With --agent: what one agent did, newest first: changes, messages (who to, never the text), jobs, permission cards and vault uses; kept 90 days. An agent reads its own only; --all (every agent) is the owner's and Admins'. Without them: this workspace's activity feed. Exits 3 when not allowed, 4 for no such agent.",
       "args": [],
-      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON as is."}]
+      "flags": [
+        {"name": "--agent", "arg": "<name>", "description": "What this agent did (its workspace's name or handle)."},
+        {"name": "--all", "arg": null, "description": "Every agent on this server (the owner and Admins only)."},
+        {"name": "--today", "arg": null, "description": "Only today, by the server's clock."},
+        {"name": "--since", "arg": "<time>", "description": "Only since an age (30m, 2h, 1d) or a UTC time."},
+        {"name": "--limit", "arg": "<n>", "description": "How many (50, at most 500; the feed: 20)."},
+        {"name": "--json", "arg": null, "description": "The daemon's JSON as is."}
+      ]
     },
     {
       "name": "glossary",
@@ -85950,6 +85989,15 @@ print('%-16s %s' % (term, definition))
 # ── Phase 2.1: Renames (feed→activity, roster→who) ────────────────────
 
 cmd_activity() {
+    # 0.47.7: one agent's activity, or every agent's (cmd_activity_agents);
+    # with none of its words, the workspace's feed.
+    local a
+    for a in "$@"; do
+        case "$a" in
+            -h|--help) cmd_help_activity; return 0 ;;
+            --agent|--all|--today|--since) cmd_activity_agents "$@"; return $? ;;
+        esac
+    done
     # 0.39.0f Phase 2.1: feed → activity (PRD A5).
     # Same endpoint; renamed at the CLI layer.
     cmd_feed "$@"
@@ -85957,19 +86005,144 @@ cmd_activity() {
 
 cmd_help_activity() {
     cat <<'EOF'
-k2 activity [<limit>] [--limit N] [--agent <name>] [--json]
+k2 activity --agent <name> [--today | --since <time>] [--limit N] [--json]
+k2 activity --all          [--today | --since <time>] [--limit N] [--json]
+k2 activity [<limit>] [--limit N] [--json]
 
-The cross-workspace activity feed, newest last: date and time, agent,
-event type, route and summary.
+  2026-12-18 18:22:39  sales/reviewer  msg  to ops  (typed in)
+  2026-12-18 18:20:04  sales  workspace set  default_model  [with the owner's rights]
 
-  <limit> / --limit N   how many events (default 20)
-  --agent <name>        only this agent's events
-  --json                the daemon's JSON as is
+With --agent: what one agent on this server did, newest first: date and
+time, agent, what it did, to what. Names only, never content:
+  - every change it made with a k2 command (not what it only read)
+  - messages it sent (k2 msg, k2 thread): who to and how they arrived. Never
+    the text: that's in the conversation itself
+  - compute jobs, and scheduled jobs it started by hand
+  - permission cards it asked for, and how each was answered
+  - vault secrets it used or changed: the name, never the value
+  - its workspace's activity feed
+Not in it: what an agent does outside k2 commands (its shell, files, git).
 
-Exit: 0 ok · 1 the daemon answered with an error or nothing usable · 2 bad usage
+Which session did it:
+  sales                    the agent's Primary
+  sales/reviewer           its sidecar "reviewer"
+  sales (heartbeat daily)  its heartbeat "daily"
+  sales (job sync)         its scheduled job "sync"
+  sales (terminal)         a person in a K2 terminal there (not the agent)
+[with the owner's rights]: the agent did it with the owner's access instead
+of its own. Some commands still run that way; it isn't a fault by itself.
+
+  --agent <name>   the agent: its workspace's name or handle
+  --all            every agent on this server (the owner and Admins only)
+  --today          only today, by this server's clock
+  --since <time>   only since then: an age (30m, 2h, 1d) or a UTC time
+                   (2026-12-11, "2026-12-11 16:00"). --today or --since,
+                   not both
+  --limit N        how many (default 50, at most 500)
+  --json           all that is recorded: also the session's id, and how the
+                   agent was known (proof: "passport", its session's own
+                   credential, or "cgroup", its processes were checked too)
+
+An agent reads its own only. The owner and Admins read any agent's; other
+members none. Kept for 90 days (at most 200,000 changes per agent). The list
+begins with the update to 0.47.7.
+
+Without --agent or --all: one workspace's activity feed (an agent's own, else
+this folder's), newest first: time, agent, event, summary (default 20).
+
+Exit: 0 ok, also when nothing was recorded · 1 a server error · 2 bad usage ·
+3 not allowed · 4 no such agent
 EOF
 }
 
+# k2 activity --agent <name> | --all [--today | --since <time>]
+# [--limit N] [--json]: all one agent did, or every agent, from the
+# daemon's own records (GET /cli/agent-activity).
+cmd_activity_agents() {
+    local agent="" all=0 today=0 since="" limit="" as_json=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=1; shift ;;
+            --all) all=1; shift ;;
+            --today) today=1; shift ;;
+            --agent|--since|--limit)
+                [ $# -ge 2 ] && [ -n "$2" ] || { echo "Error: $1 needs a value (k2 activity --help)" >&2; exit 2; }
+                case "$1" in
+                    --agent) agent="$2" ;;
+                    --since) since="$2" ;;
+                    --limit) limit="$2" ;;
+                esac
+                shift 2 ;;
+            -*) echo "Error: unknown flag '$1' (k2 activity --help)" >&2; exit 2 ;;
+            *) limit="$1"; shift ;;
+        esac
+    done
+    case "$limit" in *[!0-9]*) echo "Error: the limit is a number, got '$limit' (k2 activity --help)" >&2; exit 2 ;; esac
+    [ "$all" = 1 ] && [ -n "$agent" ] && { echo "Error: --agent or --all, not both (k2 activity --help)" >&2; exit 2; }
+    [ "$today" = 1 ] && [ -n "$since" ] && { echo "Error: --today or --since, not both (k2 activity --help)" >&2; exit 2; }
+    [ "$today" = 1 ] && since=today
+    local q=()
+    [ -n "$agent" ] && q+=("agent=$(urlencode "$agent")")
+    [ "$all" = 1 ] && q+=("all=1")
+    [ -n "$since" ] && q+=("since=$(urlencode "$since")")
+    [ -n "$limit" ] && q+=("limit=$limit")
+    # An agent reads its own activity: a refusal is the answer, never asked
+    # again with the owner token (_cli_badge_refused).
+    local _K2_BADGE=""
+    cli_request "/cli/agent-activity" ${q[@]+"${q[@]}"} | _activity_agents_read "$as_json"
+}
+
+# _activity_agents_read <1 for --json>: print the daemon's answer.
+_activity_agents_read() {
+    AA_JSON="$1" python3 -c '
+import json, os, sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    print("Error: daemon answered: %s" % raw[:300], file=sys.stderr); sys.exit(1)
+err = d.get("error") if isinstance(d, dict) else None
+if err:
+    code = err.get("code", "") if isinstance(err, dict) else ""
+    hint = err.get("hint", "") if isinstance(err, dict) else "%s (this list needs a K2 server of 0.47.7 or later)" % err
+    print("Error: %s%s" % ((code + ": ") if code else "", hint), file=sys.stderr)
+    sys.exit({"not_found": 4, "usage": 2, "forbidden": 3}.get(code, 1))
+if not isinstance(d, dict):
+    print("Error: daemon answered: %s" % raw[:300], file=sys.stderr); sys.exit(1)
+if os.environ.get("AA_JSON") == "1":
+    print(json.dumps(d, indent=2)); sys.exit(0)
+def f(m, k):
+    v = m.get(k) if isinstance(m, dict) else None
+    return "" if v is None else str(v)
+items = d.get("items")
+rows = [m for m in (items if isinstance(items, list) else []) if isinstance(m, dict)]
+for m in rows:
+    who, s = f(m.get("agent"), "handle") or "?", m.get("session")
+    kind, name = f(s, "kind"), f(s, "name")
+    if kind == "sidecar" and name:
+        who += "/" + name
+    elif kind not in ("", "main", "unknown"):
+        who += " (%s)" % (kind + " " + name).strip()
+    line = "%s  %s  %s" % (f(m, "time"), who, f(m, "what"))
+    target = f(m, "target")
+    if target:
+        line += "  " + ("to " + target if f(m, "kind") == "message" else target)
+    if f(m, "state"):
+        line += "  (%s)" % f(m, "state").replace("_", " ")
+    if f(m, "for"):
+        line += "  for %s" % f(m, "for")
+    if f(m, "rights") == "owner":
+        line += "  [with the owner\x27s rights]"
+    print(line)
+if not rows:
+    print("Nothing recorded since %s." % f(d, "sinceTime") if f(d, "sinceTime") else "Nothing recorded.")
+if d.get("more") is True:
+    print("Older ones match too: --limit N (up to 500) or --since <time>.")
+missing = d.get("unavailable")
+if isinstance(missing, list) and "vault" in missing:
+    print("The vault is not open, so what was done with its secrets is missing here.")
+'
+}
 # ── Phase 2.1: help text helpers ──────────────────────────────────────
 
 cmd_help_inbox() {

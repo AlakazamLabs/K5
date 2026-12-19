@@ -94,6 +94,7 @@ pub fn is_route(p: &str) -> bool {
     CLI_PATHS.contains(&p)
         || crate::template_routes::PATHS.contains(&p)
         || crate::msg_log::PATHS.contains(&p)
+        || p == crate::agent_activity_read::PATH
         || crate::hire_placement::PATHS.contains(&p)
 }
 
@@ -1147,6 +1148,8 @@ pub fn handle_cli(
         crate::msg_verify::PATH => crate::msg_verify::handle(&who, is_post, params),
         // 0.47.5 `k2 msg log` / `k2 msg show`: a workspace's own messages.
         p if crate::msg_log::PATHS.contains(&p) => crate::msg_log::handle(p, &who, is_post, params),
+        // 0.47.7 `k2 activity --agent`: all one agent did, in one list.
+        crate::agent_activity_read::PATH => crate::agent_activity_read::handle(&who, is_post, params),
         // prd-agent-templates-v1 T6/T5: save, add, remove, upgrade, diff.
         p if crate::template_routes::PATHS.contains(&p) => crate::template_routes::handle(p, &who, is_post, body),
         // 0.47.1: a hire's Home group (`--home-group`), and after the hire.

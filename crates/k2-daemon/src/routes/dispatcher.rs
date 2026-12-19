@@ -1070,7 +1070,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
     // unread-request probe ([`super::answer_probe`]) lives in it too.
     // 0.47.1: and the request's session token, for an ended session's
     // refusal details ([`crate::session_end_stamp`]).
-    super::pass_gate::scope(crate::fs_scope::scope(crate::slow_request::scope(crate::response_wire::scope(crate::agent_walls_owner_token::conn_scope(crate::apps::attribution::conn_scope(super::answer_probe::scope(super::body_caps::scope(crate::session_end_stamp::scope(async move {
+    super::pass_gate::scope(crate::fs_scope::scope(crate::slow_request::scope(crate::response_wire::scope(crate::agent_walls_owner_token::conn_scope(crate::apps::attribution::conn_scope(super::answer_probe::scope(super::body_caps::scope(crate::session_end_stamp::scope(crate::agent_activity::scope(async move {
         let mut requests_served: u32 = 0;
         loop {
             // Idle keep-alive wait: not request time (slow_request).
@@ -1082,6 +1082,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
             crate::response_wire::reset();
             crate::session_end_stamp::reset();
             super::body_caps::reset();
+            crate::agent_activity::reset();
             super::answer_probe::start(&[]);
             let mut answered_head = Vec::new();
             // The request's future is boxed before the session writer's scope
@@ -1131,7 +1132,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
                 }
             }
         }
-    })))))))))
+    }))))))))))
     .await
 }
 
@@ -1709,6 +1710,8 @@ async fn handle_one_request(
     // for its login when that is below Admin (`write_floor`).
     crate::session_origin::name_request(super::http::extract_token(&query));
     crate::cli_usage::note_tcp(&headers_blob, &query, state.token.as_str()).await;
+    // 0.47.7: which agent this change is by, for the record only.
+    crate::agent_activity::note_tcp(&method, &path, &query, &headers_blob, state.token.as_str(), ingress == Ingress::Loopback);
 
     // A′ (app-mobile-access-v1, 0.46.3): the catalog is the wall for App
     // passes on the main port too. A live `k2skn_` pass on a route that is

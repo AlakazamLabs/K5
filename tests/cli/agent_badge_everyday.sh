@@ -356,6 +356,46 @@ for mode in refuse nf; do
     done
 done
 
+echo "== 3c. the owner token from a session names the agent, for the record"
+# acting: per request, its credential and whether X-K5-Acting-Passport is the
+# session's passport (+), something else (!) or absent.
+acting() {
+    "$PY" -I -c 'import json, sys
+out = ""
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    if r["p"] == "/boot-status":
+        continue
+    got = [h.split(": ", 1)[1].strip() for h in r["raw"].split("\n\n")[0].splitlines() if h.lower().startswith("x-k5-acting-passport: ")]
+    out += ("B" if r["a"] == "Bearer " + sys.argv[3] else "O" if r["a"] == "Bearer " + sys.argv[2] else "-") + ("" if not got else "+" if got == [sys.argv[3]] else "!")
+print(out)' "$LOG" "$OWNER" "$PASSPORT"
+}
+# only <allowed> <acting>: at least one request, each one of the allowed.
+only() { [ -n "$2" ] && [ -z "$("$PY" -I -c 'import re, sys; print(re.sub("(?:%s)" % sys.argv[1], "", sys.argv[2]))' "$1" "$2")" ]; }
+if [ "$BINARY" = 0 ]; then
+    for w in "${ONCE[@]}"; do
+        echo refuse >"$MODE"
+        run "$HOMEDIR" "$w" "${SESSION[@]}"
+        a="$(acting)"
+        only 'B|O\+' "$a" && [[ "$a" == *O+* ]] && ok "$w: the second request names the agent ($a)" || bad "$w: sent '$a', want B then O+"
+    done
+    echo ok >"$MODE"
+    for w in "agent hire-root" "api on" "zen theme new dusk" "preset set claude --command c"; do
+        run "$HOMEDIR" "$w" "${SESSION[@]}"
+        a="$(acting)"
+        only 'B|O\+' "$a" && [[ "$a" == *O+* ]] && ok "$w: asked as the owner, names the agent ($a)" || bad "$w: sent '$a', want O+"
+    done
+fi
+echo ok >"$MODE"
+for w in activity "preset list" "agent hire-root"; do
+    run "$HOMEDIR" "$w" K2_AGENT_NAME=ada
+    a="$(acting)"
+    only O "$a" && ok "a person's shell: $w: no such header" || bad "a person's shell: $w: sent '$a'"
+    run "$HOMEDIR" "$w" "${SESSION[@]}" K2_HOST=0.0.0.0 K2_PLAIN_HTTP_OK=1
+    a="$(acting)"
+    case "$a" in *[+!]*|"") bad "another server: $w: sent '$a'" ;; *) ok "another server: $w: the header never goes there" ;; esac
+done
+
 echo "== 4. each kind of session"
 # all <credential> <creds>: at least one request, every one with it.
 all() { [ -n "$2" ] && [ -z "${2//$1/}" ]; }

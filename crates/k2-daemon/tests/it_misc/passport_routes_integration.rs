@@ -45,12 +45,18 @@ pub(crate) fn http(port: u16, method: &str, path: &str, bearer: Option<&str>) ->
 
 /// [`http`] with a request body (POST).
 pub(crate) fn http_body(port: u16, method: &str, path: &str, bearer: Option<&str>, body: &str) -> Resp {
+    http_with(port, method, path, bearer, &[], body)
+}
+
+/// [`http_body`] with more headers.
+pub(crate) fn http_with(port: u16, method: &str, path: &str, bearer: Option<&str>, headers: &[(&str, &str)], body: &str) -> Resp {
+    let more: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     s.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
     let auth = bearer.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     let ctype = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
     let len = if method == "POST" { format!("{ctype}Content-Length: {}\r\n", body.len()) } else { String::new() };
-    let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{auth}{len}\r\n{body}");
+    let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{auth}{more}{len}\r\n{body}");
     s.write_all(req.as_bytes()).expect("write");
     let mut raw = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -175,7 +181,7 @@ pub(crate) struct Env {
     pub(crate) other: String,
     pub(crate) peer: String,
     pub(crate) own_id: String,
-    other_id: String,
+    pub(crate) other_id: String,
     peer_id: String,
 }
 

@@ -2,6 +2,8 @@
 //! parity rig ([`common::parity`]): the same requests, stdout, stderr and
 //! exit code for every local path `cmd_feed` has.
 //!
+//! - `--agent`, `--all`, `--today`, `--since`: the one list of what an
+//!   agent did, its lines, its refusals and their exits.
 //! - The words: a limit, `--limit`, `--agent` (escaped), `--json`, the
 //!   last limit winning, a value flag with no value, an unknown flag, a
 //!   limit that is not a number (or empty).
@@ -103,13 +105,13 @@ fn activity_answers_as_the_shell_does() {
             1,
         ),
         case(
-            "an empty --agent sends none",
+            "an empty --agent",
             &["--agent", ""],
             &[],
-            vec![ok(FEED)],
+            vec![],
             owner_and_port,
+            2,
             0,
-            1,
         ),
         case(
             "--agent takes a flag as its value",
@@ -432,6 +434,44 @@ fn activity_answers_as_the_shell_does() {
     }
 }
 
+/// One agent's activity, or every agent's (`cmd_activity_agents`).
+const AGENTS: &str = r#"{"ok":true,"more":true,"unavailable":["vault"],"items":[
+    {"time":"2026-12-18 18:22:39","kind":"change","agent":{"handle":"sales"},"session":{"kind":"sidecar","name":"rev é"},"what":"workspace set","target":"model","for":"","state":"","rights":"own"},
+    {"time":"2026-12-18 18:20:00","kind":"message","agent":{"handle":"sales"},"session":{"kind":"main","name":""},"what":"msg","target":"ops::x.k2.dev","state":"typed_in_busy","rights":"owner"},
+    {"time":"t","kind":"change","agent":{"handle":"sales"},"session":{"kind":"heartbeat","name":"daily"},"what":"done","target":"","for":"ops","state":null,"rights":null},
+    {"time":"t","agent":{},"session":null,"what":"x"},
+    {"time":"t","agent":{"handle":"a"},"session":{"kind":"terminal","name":""},"what":"y","target":7},5]}"#;
+
+#[test]
+fn activity_of_agents_answers_as_the_shell_does() {
+    let rig = Rig::new(VERB, "agents");
+    let refusal = |status, code: &str| Reply::Answer(status, format!(r#"{{"ok":false,"error":{{"code":"{code}","hint":"why é"}}}}"#));
+    for c in [
+        // --agent, --today, --since, --all and --limit.
+        case("one agent", &["--agent", "sales"], &[], vec![ok(AGENTS)], owner_and_port, 0, 1),
+        case("today, as JSON", &["--agent", "sales", "--today", "--json"], &[], vec![ok(AGENTS)], owner_and_port, 0, 1),
+        case("every agent since", &["--all", "--since", "2026-12-11 16:00", "--limit", "7"], &[], vec![ok(AGENTS)], owner_and_port, 0, 1),
+        case("since alone, a bare limit", &["--since", "2h", "9"], &[], vec![ok(AGENTS)], owner_and_port, 0, 1),
+        case("none", &["--all"], &[], vec![ok(r#"{"ok":true,"items":[]}"#)], owner_and_port, 0, 1),
+        case("none since", &["--today", "--all"], &[], vec![ok(r#"{"ok":true,"items":[],"sinceTime":"2026-12-18 00:00:00"}"#)], owner_and_port, 0, 1),
+        case("no items", &["--all"], &[], vec![ok("{}")], owner_and_port, 0, 1),
+        case("a list", &["--all"], &[], vec![ok("[1]")], owner_and_port, 1, 1),
+        case("not JSON", &["--all"], &[], vec![ok("x'\n")], owner_and_port, 1, 1),
+        case("not allowed", &["--agent", "ops"], &[], vec![refusal(403, "forbidden")], owner_and_port, 3, 1),
+        case("no such agent", &["--agent", "nobody"], &[], vec![refusal(404, "not_found")], owner_and_port, 4, 1),
+        case("a bad time", &["--since", "soon"], &[], vec![refusal(400, "usage")], owner_and_port, 2, 1),
+        case("a server without it", &["--all"], &[], vec![Reply::Answer(404, r#"{"error":"not found"}"#.into())], owner_and_port, 1, 1),
+        case("two lists", &["--all", "--agent", "a"], &[], vec![], owner_and_port, 2, 0),
+        case("two times", &["--today", "--since", "2h"], &[], vec![], owner_and_port, 2, 0),
+        case("an unknown flag", &["--all", "--x"], &[], vec![], owner_and_port, 2, 0),
+        case("no number", &["--all", "x"], &[], vec![], owner_and_port, 2, 0),
+        case("no value", &["--all", "--limit"], &[], vec![], owner_and_port, 2, 0),
+        with(with_passport(&[]), case("the passport, refused: never the owner token", &["--agent", "ops"], &[], vec![refusal(403, "forbidden")], owner_and_port, 3, 1)),
+    ] {
+        rig.check(&c);
+    }
+}
+
 #[test]
 fn activity_with_a_passport() {
     let rig = Rig::new(VERB, "pass");
@@ -447,7 +487,7 @@ fn activity_with_a_passport() {
             h(&[]),
             case(
                 "whoami's path is the workspace",
-                &["--agent", "a"],
+                &["--limit", "4"],
                 &[],
                 vec![ok(PROJ_WS), ok(FEED)],
                 port_only,
@@ -814,7 +854,7 @@ fn activity_hands_these_to_the_shell() {
             "--agent --help",
             &["--agent", "--help"],
             &[],
-            vec![ok(FEED)],
+            vec![ok(AGENTS)],
             owner_and_port,
             0,
             1,

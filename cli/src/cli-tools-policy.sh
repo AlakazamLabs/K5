@@ -557,6 +557,13 @@ _k2_cfg_add() {
 _k2_cfg_auth() {
     [ -n "${1:-}" ] || return 0
     _k2_cfg_add header "Authorization: Bearer $1"
+    # 0.47.7: the owner token sent from an agent's session names that agent,
+    # for the record only (X-K5-Acting-Passport: the daemon writes "agent X,
+    # with the owner's rights" and decides nothing by it). Only to this
+    # computer's own daemon, where the owner token from disk goes.
+    if [ -n "${SCOPED_TOKEN:-}" ] && [ "$1" = "${DISK_OWNER_TOKEN:-}" ] && _k2_url_is_literal_loopback "${BASE_URL:-}"; then
+        _k2_cfg_add header "X-K5-Acting-Passport: ${SCOPED_TOKEN}"
+    fi
 }
 
 # A Codex call (Codex sets CODEX_THREAD_ID on every one) while the switch
@@ -642,6 +649,10 @@ _k5_py_headers() {
     # wire by k5_headers, as the two lines above.
     if [ "${TOKEN:-}" = "${SCOPED_TOKEN:-}" ] && _cli_badge_can_go_on; then
         printf 'X-K2-Py-Badge: %s\nX-K2-Py-Badge-Owner: %s\n' "$SCOPED_TOKEN" "$DISK_OWNER_TOKEN"
+    fi
+    # The record-only passport of an owner-token request (_k2_cfg_auth).
+    if [ -n "${SCOPED_TOKEN:-}" ] && [ -n "${DISK_OWNER_TOKEN:-}" ]; then
+        printf 'X-K2-Py-Acting: %s\n' "$SCOPED_TOKEN"
     fi
 }
 # Agent Isolation M1 (review R6): the Python side of _k2_via_session_sock.
@@ -769,6 +780,27 @@ if _k5_via.get("X-K2-Py-Badge") and _k5_via.get("X-K2-Py-Badge-Owner"):
     if _k5_urlreq._opener is None:
         _k5_urlreq.install_opener(_k5_urlreq.build_opener())
     _k5_urlreq._opener.add_handler(_K5Badge())
+# A request to this machine'"'"'s daemon with another credential than the
+# session'"'"'s passport names that passport too, for the record only
+# (_k2_cfg_auth).
+if _k5_via.get("X-K2-Py-Acting"):
+    import urllib.parse as _k5_aup
+    class _K5Acting(_k5_urlreq.BaseHandler):
+        handler_order = 600
+        def http_request(self, req):
+            if (req.host or "").rsplit(":", 1)[0].strip("[]") not in ("127.0.0.1", "localhost", "::1"):
+                return req
+            cred = req.get_header("Authorization") or ""
+            if cred.startswith("Bearer "):
+                cred = cred[7:]
+            else:
+                cred = (_k5_aup.parse_qs(_k5_aup.urlsplit(req.full_url).query).get("token") or [""])[0]
+            if cred and cred != _k5_via["X-K2-Py-Acting"]:
+                req.add_unredirected_header("X-K5-Acting-Passport", _k5_via["X-K2-Py-Acting"])
+            return req
+    if _k5_urlreq._opener is None:
+        _k5_urlreq.install_opener(_k5_urlreq.build_opener())
+    _k5_urlreq._opener.add_handler(_K5Acting())
 '
 
 # _k2_curl CFG curl-args… — run curl with CFG (config lines) on stdin.

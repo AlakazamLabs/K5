@@ -2405,6 +2405,10 @@ const MIGRATIONS_BY_HAND: &[(&str, &str)] = &[
         // retire time (`agent_retirement_peers`) and the counted refusals
         // (`agent_retired_refusals`). Store: `crate::agent_retirement`.
         ("0348_agent_retirements", include_str!("../../drizzle_sql/0348_agent_retirements.sql")),
+        // 0369 — what each agent changed (0.47.7): `agent_activity`, one row
+        // per change made with a session's passport, names only. Additive
+        // only; starts empty. Store: `crate::agent_activity`.
+        ("0369_agent_activity", include_str!("../../drizzle_sql/0369_agent_activity.sql")),
     ];
 
 /// [`run_migrations`], stopping after `last` when given (tests build an
@@ -3655,6 +3659,8 @@ mod tests {
                 "0365_notify_sound_prefs",
                 // 0.47.7: retired agents.
                 "0348_agent_retirements",
+                // 0.47.7: what each agent changed.
+                "0369_agent_activity",
             ],
             &format!("tail migrations out of order: {names:?}"),
         );
@@ -3947,6 +3953,8 @@ mod tests {
                 "0365_notify_sound_prefs",
                 // 0.47.7: retired agents.
                 "0348_agent_retirements",
+                // 0.47.7: what each agent changed.
+                "0369_agent_activity",
             ],
             &format!("0.46.0 tail on a 0.45.7 database: {tail:?}"),
         );
@@ -4436,6 +4444,8 @@ mod tests {
                 "0365_notify_sound_prefs",
                 // 0.47.7: retired agents.
                 "0348_agent_retirements",
+                // 0.47.7: what each agent changed.
+                "0369_agent_activity",
             ],
             "0217 runs after 0220 and 0221 on a 0.46.3 database (then 0223, 0222, 0225, 0.46.5's 0226, 0227, 0230 and 0231, 0.46.6's 0233, 0232, 0234, 0240, 0241, 0242, 0244, 0245, 0246, 0247, 0248, then 0.46.7's 0250, 0251, 0252, 0253, 0254, 0255, 0256 and 0257, then 0.46.8's 0258, 0259, 0260 and 0262, then 0.46.9's 0268, 0269, 0270 and 0271, then 0.46.9's 0272, then 0.46.10's 0273, 0274 and 0275, then 0.46.11's 0276, 0277, 0278, 0279, 0280, 0281, 0282, 0283, 0284, 0285, 0286, 0287, 0288 and 0289, then the setup checklist's 0290, then 0292, then the K5 seat's 0293, then 0294, then 0295, 0296, 0297, 0299 and 0300, then 0.46.12's 0301, then 0302 and 0303, then suite Apps' 0304, then 0305, then 0306, then 0307, then 0.46.15's 0312, 0313 and 0315, then 0310, 0311 and 0319, then 0.46.17's 0316, 0318 and 0314, then 0308, then 0320, then 0321, then 0322, then 0333, then 0326, then 0328, then 0323, then 0330, then 0332, then 0331, then 0342, then 0343, then 0337, then 0338, then 0339, then 0.46.20's 0344, 0345, 0336, 0346 and 0347, then 0.47.0's 0341, then 0.47.4's 0354, then 0.47.5's 0355 and 0349, then the guided tours' 0350, then the join links' 0353, then the second-step factors' 0351, then the Sessions in the Thread switch's 0356, then the message hold's switch's 0357)"
         );
@@ -5723,6 +5733,8 @@ mod tests {
                 "0365_notify_sound_prefs",
                 // Retired agents (IF NOT EXISTS: a no-op again).
                 "0348_agent_retirements",
+                // 0.47.7: what each agent changed.
+                "0369_agent_activity",
             ] {
                 conn.execute("DELETE FROM _migrations WHERE name = ?1", params![m]).unwrap();
             }

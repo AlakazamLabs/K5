@@ -1740,8 +1740,8 @@
    },
    {
     "name": "activity",
-    "usage": "k2 activity [<limit>] [--limit N] [--agent <name>] [--json]",
-    "description": "Show the cross-workspace activity feed (date and time, agent, event). Daemon errors exit 1."
+    "usage": "k2 activity [<limit>] [--agent <name>|--all] [--today|--since <time>] [--limit N] [--json]",
+    "description": "With --agent: what one agent did, newest first: changes, messages (who to, never the text), jobs, permission cards and vault uses; kept 90 days. An agent reads its own only; --all (every agent) is the owner's and Admins'. Without them: this workspace's activity feed. Exits 3 when not allowed, 4 for no such agent."
    },
    {
     "name": "glossary",

@@ -1,10 +1,47 @@
-k2 activity [<limit>] [--limit N] [--agent <name>] [--json]
+k2 activity --agent <name> [--today | --since <time>] [--limit N] [--json]
+k2 activity --all          [--today | --since <time>] [--limit N] [--json]
+k2 activity [<limit>] [--limit N] [--json]
 
-The cross-workspace activity feed, newest last: date and time, agent,
-event type, route and summary.
+  2026-12-18 18:22:39  sales/reviewer  msg  to ops  (typed in)
+  2026-12-18 18:20:04  sales  workspace set  default_model  [with the owner's rights]
 
-  <limit> / --limit N   how many events (default 20)
-  --agent <name>        only this agent's events
-  --json                the daemon's JSON as is
+With --agent: what one agent on this server did, newest first: date and
+time, agent, what it did, to what. Names only, never content:
+  - every change it made with a k2 command (not what it only read)
+  - messages it sent (k2 msg, k2 thread): who to and how they arrived. Never
+    the text: that's in the conversation itself
+  - compute jobs, and scheduled jobs it started by hand
+  - permission cards it asked for, and how each was answered
+  - vault secrets it used or changed: the name, never the value
+  - its workspace's activity feed
+Not in it: what an agent does outside k2 commands (its shell, files, git).
 
-Exit: 0 ok · 1 the daemon answered with an error or nothing usable · 2 bad usage
+Which session did it:
+  sales                    the agent's Primary
+  sales/reviewer           its sidecar "reviewer"
+  sales (heartbeat daily)  its heartbeat "daily"
+  sales (job sync)         its scheduled job "sync"
+  sales (terminal)         a person in a K2 terminal there (not the agent)
+[with the owner's rights]: the agent did it with the owner's access instead
+of its own. Some commands still run that way; it isn't a fault by itself.
+
+  --agent <name>   the agent: its workspace's name or handle
+  --all            every agent on this server (the owner and Admins only)
+  --today          only today, by this server's clock
+  --since <time>   only since then: an age (30m, 2h, 1d) or a UTC time
+                   (2026-12-11, "2026-12-11 16:00"). --today or --since,
+                   not both
+  --limit N        how many (default 50, at most 500)
+  --json           all that is recorded: also the session's id, and how the
+                   agent was known (proof: "passport", its session's own
+                   credential, or "cgroup", its processes were checked too)
+
+An agent reads its own only. The owner and Admins read any agent's; other
+members none. Kept for 90 days (at most 200,000 changes per agent). The list
+begins with the update to 0.47.7.
+
+Without --agent or --all: one workspace's activity feed (an agent's own, else
+this folder's), newest first: time, agent, event, summary (default 20).
+
+Exit: 0 ok, also when nothing was recorded · 1 a server error · 2 bad usage ·
+3 not allowed · 4 no such agent

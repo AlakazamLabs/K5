@@ -53,6 +53,7 @@ MIN_FREE_GB=${K2_GATE_MIN_FREE_GB:-20}
 # so the gate never builds it.)
 ALLOWLIST=(
   # k2-core tests (cargo test -p k2-core)
+  "agent_activity::tests::measure_size_and_speed" # a measurement, run by hand
   "agent_fence::claude_tests::a_fenced_process_reaches_only_its_own_claude_project_folder_on_a_real_kernel" # a real Landlock fence in a child process
   "agent_fence::claude_tests::fenced_claude_code_runs_turns_on_a_real_kernel" # Claude Code under a real Landlock fence; scripts/ci/fence-claude-code-run.sh
   "agent_fence::cli_tests::a_fenced_process_only_reads_grok_settings_on_a_real_kernel" # a real Landlock fence on Linux; the fence CLI job (scripts/ci/fence-cli-run.sh) runs it
@@ -84,6 +85,7 @@ ALLOWLIST=(
   "skin::tests::resolve_timing_on_a_busy_room_shape" # a timing report, run by hand
   "tunnel::connector::tests::live_start_stop_roundtrip" # real frpc against the live K2 Connect server; manual only
   # k2-daemon unit tests (cargo test -p k2-daemon --lib --bins)
+  "agent_activity::tests::measure_what_a_request_pays" # a measurement, run by hand
   "apps::compat::drill_http::real_pg::real_pg_the_http_pass_reads_every_table_as_every_identity" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_new_password_gets_a_new_pool_and_a_wrong_one_is_unavailable" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)

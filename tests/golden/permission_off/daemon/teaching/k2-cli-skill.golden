@@ -1,7 +1,7 @@
 ---
 k2_skill: k2-cli
-skill_version: 74
-skill_checksum: f3469d80b4205ae1
+skill_version: 75
+skill_checksum: 70179f1fac050288
 name: k2-cli
 description: K2 CLI reference — msg, inbox, activity, connections, heartbeat, remind. Use it for remind me, reminder, alarm, follow up later, at <time>, every morning, schedule, cron
 ---
@@ -153,7 +153,8 @@ An attachment is a pointer to the workspace's copy, not a copy: it shows "change
 
 ## View activity
 ```
-k2 activity [--limit N] [--agent <name>]
+k2 activity --agent <your name> [--today|--since 2h]  # all you did: changes, messages, jobs, cards, vault uses (names only, kept 90 days)
+k2 activity [--limit N]                               # your workspace's activity feed
 ```
 
 ## View connections

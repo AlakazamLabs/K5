@@ -58,6 +58,8 @@ pub(super) const ROWS: &[Route] = &[
     // only a phone's device session and checks the role and owner rules.
     post("/cli/agent-access/request-on", Admin),
     post("/cli/agent-access/set", Admin),
+    // `k2 activity --agent` / `--all` (0.47.7): the same rule as msg log.
+    get("/cli/agent-activity", Member),
     // Agent hire (0.45.6): instances list + recipe hire + teardown are
     // Admin (T7); links GET is Member (a passport sees its own workspace).
     get("/cli/agent-instances", Admin),

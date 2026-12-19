@@ -1637,6 +1637,7 @@ pub(crate) async fn send_response_with_cookie_and_location(
     // Runtime S19: on an App's gateway link, the per-call audit row gets
     // the result and bytes out (a no-op off a link).
     crate::apps::audit::note_response(&status, if status.starts_with("304") { "" } else { body });
+    crate::agent_activity::answered(&status, body);
     crate::slow_request::note_status(&status);
     super::answer_probe::before_answer(stream).await;
     let _ = stream.write_all(&resp).await;
@@ -1698,6 +1699,7 @@ pub(crate) async fn send_response_with_headers(
     let body: &str = &ended;
     let (status, resp) = wire_response(status, ct, body, extra);
     crate::apps::audit::note_response(&status, if status.starts_with("304") { "" } else { body });
+    crate::agent_activity::answered(&status, body);
     crate::slow_request::note_status(&status);
     super::answer_probe::before_answer(stream).await;
     let _ = stream.write_all(&resp).await;
@@ -2095,6 +2097,7 @@ where
             // Permission cards: the refusal wrapper may name a value from the body
             // (a no-op unless the request was noted, i.e. the global switch is on).
             super::pass_gate::note_body(b);
+            crate::agent_activity::note_body(b);
         }
         Err(refused) => super::body_caps::note_unread(refused.remaining),
     }

@@ -1,0 +1,217 @@
+//! What is recorded, and above all what is not: content never reaches a
+//! row, a read or a failed request writes none, and a database that can't
+//! be written keeps the rows for the next try.
+
+use super::*;
+use serde_json::json;
+
+fn names(path: &str, body: &str) -> Names {
+    let mut n = Names::default();
+    n.add_body(path, body.as_bytes());
+    n
+}
+
+fn target(path: &str, body: Value) -> String {
+    names(path, &body.to_string()).target()
+}
+
+#[test]
+fn only_changes_are_recorded() {
+    for (method, path, want) in [
+        ("POST", "/cli/workspace/set", true),
+        ("post", "/cli/done", true),
+        ("POST", "/cli/some/route/added/later", true),
+        ("GET", "/cli/workspace/set", false),
+        ("POST", "/cli/db/query", false),
+        ("POST", "/cli/agent-activity", false),
+        ("POST", "/hook/complete", false),
+        ("POST", "/v1/sandbox", false),
+    ] {
+        assert_eq!(records(method, path), want, "{method} {path}");
+    }
+}
+
+/// The list is searched as a sorted one, and every route on it exists.
+#[test]
+fn the_list_of_reads_is_sorted_and_real() {
+    let src = include_str!("agent_activity.rs");
+    let list = src.split_once("const READS: &[&str] = &[").expect("the list").1.split_once("];").expect("its end").0;
+    let reads: Vec<&str> = list.lines().filter_map(|l| l.trim().strip_prefix('"')?.strip_suffix("\",")).collect();
+    assert!(reads.len() > 50, "{}", reads.len());
+    let mut sorted = reads.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(reads, sorted);
+    let policy: String = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/routes/policy"))
+        .expect("policy tables")
+        .map(|f| std::fs::read_to_string(f.expect("entry").path()).expect("a policy table"))
+        .collect();
+    for r in reads {
+        assert!(reads_path(r), "{r} is not found by the search");
+        assert!(policy.contains(&format!("\"/cli/{r}\"")), "/cli/{r} is no route any more");
+    }
+}
+
+fn reads_path(p: &str) -> bool {
+    reads(&format!("/cli/{p}"))
+}
+
+#[test]
+fn an_answer_says_whether_anything_changed() {
+    for body in ["", "done", "[]", "{}", r#"{"ok":true}"#, r#"{"success":true,"event":"task.done"}"#, r#"{"error":null}"#] {
+        assert_eq!(outcome("200 OK", body), Some(String::new()), "{body}");
+    }
+    for (status, body) in [
+        ("403 Forbidden", "{}"),
+        ("500 Internal Server Error", r#"{"ok":true}"#),
+        ("304 Not Modified", ""),
+        ("200 OK", r#"{"ok":false}"#),
+        ("200 OK", r#"{"success":false}"#),
+        ("200 OK", r#"{"error":"no"}"#),
+        ("200 OK", r#"{"ok":true,"changed":false}"#),
+        ("200 OK", r#"{"ok":true,"held":true}"#),
+        ("202 Accepted", r#"{"status":"held","error":{"code":"held"}}"#),
+        ("200 OK", r#"{"ok":true,"dryRun":true}"#),
+    ] {
+        assert_eq!(outcome(status, body), None, "{status} {body}");
+    }
+    for (body, id) in [
+        (r#"{"ok":true,"deliveryId":"m_1","id":"x"}"#, "m_1"),
+        (r#"{"job":{"id":"j1","state":"queued"}}"#, "j1"),
+        (r#"{"ok":true,"job":"nightly","run":"r1"}"#, "r1"),
+        (r#"{"ok":true,"id":"two words"}"#, ""),
+    ] {
+        assert_eq!(outcome("200 OK", body), Some(id.to_string()), "{body}");
+    }
+}
+
+#[test]
+fn a_verb_is_the_route_in_words() {
+    assert_eq!(verb("/cli/workspace/set", ""), "workspace set");
+    assert_eq!(verb("/cli/workspace/msg", ""), "msg");
+    assert_eq!(verb("/cli/connections", "add"), "connections add");
+    assert_eq!(verb("/cli/heartbeat/remove", "remove"), "heartbeat remove");
+    assert_eq!(verb("/cli/connections", "my secret words"), "connections", "an action is one plain word");
+}
+
+#[test]
+fn a_target_is_a_name() {
+    assert_eq!(target("/cli/workspace/msg", json!({"target": "ops", "text": "hello"})), "ops");
+    assert_eq!(target("/cli/fs/rename", json!({"path": "/srv/a b/c.md", "id": 7})), "/srv/a b/c.md");
+    assert_eq!(target("/cli/mail/send", json!({"to": ["a@x.y", "b@x.y"], "subject": "S"})), "a@x.y +1");
+    assert_eq!(target("/cli/workspace/set", json!({"project": "/srv/ws", "fields": {"default_model": "m", "api_policy": "p"}})), "api_policy, default_model");
+    assert_eq!(target("/cli/settings/update", json!({"terminal": {"ptyd": "on"}})), "terminal");
+    let form = names("/cli/workspace/msg", "target=ops%2Frev&text=hello+there");
+    assert_eq!(form.target(), "ops/rev");
+    let long = format!("/srv/{}/end.md", "d".repeat(300));
+    let t = target("/cli/fs/rename", json!({ "path": long }));
+    assert_eq!(t.chars().count(), MAX_NAME);
+    assert!(t.starts_with('…') && t.ends_with("/end.md"), "{t}");
+}
+
+/// The rule of this record: names, never content. One marker in every key a
+/// request may put content under, as a form, as JSON and nested.
+#[test]
+fn no_content_is_ever_kept() {
+    const MARK: &str = "MARKER-9f1c";
+    let content = [
+        "text", "message", "body", "content", "value", "values", "secret", "password", "pass", "token", "key", "code", "title", "subject",
+        "summary", "why", "note", "notes", "description", "reason", "label", "url", "link", "prompt", "command", "argv", "env", "data", "html",
+        "sql", "query", "params", "blocked", "instructions", "options", "answer", "reply", "comment", "status", "paths", "persona",
+    ];
+    for key in content {
+        for path in ["/cli/workspace/msg", "/cli/vault/set", "/cli/fs/write", "/cli/settings/update", "/cli/workspace/set"] {
+            let bodies = [
+                json!({ key: MARK }).to_string(),
+                json!({ key: { "name": MARK, key: MARK } }).to_string(),
+                json!({ "fields": { key: MARK }, "name": "ok" }).to_string(),
+                format!("{key}={MARK}&name=ok"),
+            ];
+            for body in bodies {
+                let n = names(path, &body);
+                assert!(!format!("{n:?}").contains(MARK), "{path} {body}: {n:?}");
+            }
+        }
+        assert!(!NAME_KEYS.contains(&key), "{key} can hold content");
+    }
+    // Words sent under a name that takes one word.
+    let n = names("/cli/workspace/msg", &json!({"target": "please read this MARKER-9f1c now", "id": "line\nMARKER-9f1c"}).to_string());
+    assert_eq!(n.target(), "");
+}
+
+fn acting(rights: &'static str, agent: &str) -> Acting {
+    Acting { workspace_id: "ws-unit".into(), session_id: "s-unit".into(), agent: agent.into(), rights, proof: PROOF_PASSPORT }
+}
+
+/// The rows `f` leaves waiting (other tests of this process may add theirs).
+fn rows_of(session: &str, f: impl FnOnce()) -> Vec<Row> {
+    f();
+    let g = WAITING.lock().unwrap_or_else(|p| p.into_inner());
+    g.iter().filter(|w| w.row.session_id == session).map(|w| w.row.clone()).collect()
+}
+
+#[test]
+fn done_for_another_agent_names_both() {
+    let who = |s: &str| Acting { session_id: s.into(), ..acting(RIGHTS_OWNER, "sales") };
+    let n = |agent: &str| names("/cli/done", &json!({ "agent": agent }).to_string());
+    let r = rows_of("s-for", || finish("/cli/done", who("s-for"), n("ops"), "200 OK", r#"{"success":true}"#));
+    assert_eq!((r[0].what.as_str(), r[0].target.as_str(), r[0].acted_for.as_str(), r[0].rights.as_str()), ("done", "", "ops", "owner"), "the agent it acts for is not its target too");
+    let r = rows_of("s-own", || finish("/cli/done", who("s-own"), n("sales"), "200 OK", "{}"));
+    assert_eq!((r[0].target.as_str(), r[0].acted_for.as_str()), ("", ""));
+    let r = rows_of("s-no", || finish("/cli/done", who("s-no"), n("ops"), "403 Forbidden", "{}"));
+    assert_eq!(r, []);
+}
+
+/// The vault's own record has the agent; only where it says `owner` is a
+/// row written here.
+#[test]
+fn a_vault_use_is_left_to_the_vault_s_record() {
+    let p = HashMap::new();
+    assert!(cell_names("POST", "/cli/vault/set", &p, b"{}").is_none());
+    assert!(cell_names("POST", "/cli/workspace/set", &p, b"{}").is_some());
+    assert!(cell_names("GET", "/cli/workspace/set", &p, b"{}").is_none());
+}
+
+/// What a request pays, by hand: `cargo test -p k2-daemon --release --lib
+/// agent_activity::tests::measure -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "a measurement, run by hand"]
+async fn measure_what_a_request_pays() {
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let sid = k2_core::session::SessionId::new();
+    let passport = crate::session_token::mint_session_token(
+        &sid,
+        &sid.to_string(),
+        crate::session_token::HookPrincipal { workspace_uuid: "ws-m".into(), agent_address: "sales".into() },
+        crate::session_token::CredMode::ApiKey,
+        crate::session_token::Provider::Anthropic,
+    );
+    let owner = "o".repeat(43);
+    let head = format!("POST /cli/workspace/msg HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {passport}\r\nContent-Length: 400\r\n\r\n");
+    let small = json!({"target": "ops", "text": "x".repeat(400), "wake": true}).to_string();
+    let big = json!({"path": "/srv/ws/a.md", "content": "line of text\n".repeat(80_000)}).to_string();
+    let answer = json!({"ok": true, "deliveryId": "m_0123456789abcdef", "state": "typed_in", "hint": "h".repeat(200)}).to_string();
+    scope(async {
+        for (what, method, query, body) in [
+            ("a read (GET)", "GET", format!("token={passport}"), ""),
+            ("the owner's own change, no header", "POST", format!("token={owner}"), small.as_str()),
+            ("an agent's change, 0.5 KB", "POST", format!("token={passport}"), small.as_str()),
+            ("an agent's change, 1 MB body", "POST", format!("token={passport}"), big.as_str()),
+        ] {
+            let n = if body.len() > 100_000 { 200 } else { 5_000 };
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                reset();
+                note_tcp(method, "/cli/workspace/msg", &query, &head, &owner, true);
+                note_body(body.as_bytes());
+                answered("200 OK", &answer);
+            }
+            let each = t.elapsed() / n;
+            let waiting = std::mem::take(&mut *WAITING.lock().expect("rows"));
+            println!("MEASURE {what}: {each:?} a request, {} rows", waiting.len());
+            assert_eq!(waiting.len(), if what.starts_with("an agent") { n as usize } else { 0 });
+        }
+    })
+    .await;
+}

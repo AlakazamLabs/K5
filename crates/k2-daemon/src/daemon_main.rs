@@ -2153,6 +2153,9 @@ async fn async_main() {
     // R1 slice 10: the k5 CLI's usage counts reach their table every 60 s
     // (and at shutdown, below). The first pass loads the stored totals.
     crate::cli_usage::spawn_flush_loop();
+    // 0.47.7: what agents changed reaches its table once a second (and at
+    // shutdown, below).
+    crate::agent_activity::spawn_writer();
     if let Err(e) = crate::rt::spawn("boot-after-ready", after_ready_workspace_pass) {
         log_debug!("[daemon] the after-ready workspace pass did not start: {e}");
     }
@@ -2699,6 +2702,9 @@ async fn async_main() {
     // R1 slice 10: the k5 CLI's usage counts still in memory.
     if let Some(Err(e)) = bounded_step("cli usage flush", SHUTDOWN_STEP_LIMIT, crate::cli_usage::flush).await {
         log_debug!("[daemon] shutdown: the CLI usage counts were not written: {e}");
+    }
+    if let Some(Err(e)) = bounded_step("agent activity flush", SHUTDOWN_STEP_LIMIT, crate::agent_activity::flush).await {
+        log_debug!("[daemon] shutdown: the last agent activity rows were not written: {e}");
     }
     let _ = bounded_step("live docs release", SHUTDOWN_STEP_LIMIT, || crate::docs::release("daemon stop")).await;
 

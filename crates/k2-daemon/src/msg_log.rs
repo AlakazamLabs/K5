@@ -32,7 +32,7 @@ pub const DEFAULT_LIMIT: usize = 20;
 /// The most one `k2 msg log` lists.
 pub const MAX_LIMIT: usize = 500;
 
-fn err(status: &'static str, code: &str, hint: impl Into<String>) -> CliResponse {
+pub(crate) fn err(status: &'static str, code: &str, hint: impl Into<String>) -> CliResponse {
     CliResponse {
         status,
         content_type: "application/json",
@@ -40,7 +40,7 @@ fn err(status: &'static str, code: &str, hint: impl Into<String>) -> CliResponse
     }
 }
 
-fn param<'a>(params: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+pub(crate) fn param<'a>(params: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
     params.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
 }
 
@@ -81,7 +81,7 @@ fn handle_of(conn: &rusqlite::Connection, id: &str) -> Option<String> {
 }
 
 /// A workspace on this server by name, handle, path or id.
-fn resolve_ws(token: &str) -> Option<String> {
+pub(crate) fn resolve_ws(token: &str) -> Option<String> {
     let path = crate::workspace_msg::resolve_workspace(token)?;
     let db = k2_core::db::shared();
     let conn = db.lock();

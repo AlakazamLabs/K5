@@ -876,10 +876,13 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
             Err(r) => r,
         },
         "/cli/done" => match need_project(params) {
-            Ok(p) => respond(k2_core::workspace::agent_channel::done(
+            // An agent that says another's name (with the owner's rights) is
+            // recorded as the one that did it.
+            Ok(p) => respond(k2_core::workspace::agent_channel::done_by(
                 p,
                 str_param(params, "agent"),
                 opt_param(params, "blocked"),
+                crate::agent_activity::acting_with_owner_rights().map(|w| w.agent),
             )),
             Err(r) => r,
         },

@@ -946,7 +946,8 @@ An attachment is a pointer to the workspace's copy, not a copy: it shows "change
 
 ## View activity
 ```
-"#, cli_name!(), r#" activity [--limit N] [--agent <name>]
+"#, cli_name!(), r#" activity --agent <your name> [--today|--since 2h]  # all you did: changes, messages, jobs, cards, vault uses (names only, kept 90 days)
+"#, cli_name!(), r#" activity [--limit N]                               # your workspace's activity feed
 ```
 
 ## View connections

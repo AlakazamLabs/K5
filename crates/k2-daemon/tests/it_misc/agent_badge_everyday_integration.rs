@@ -13,7 +13,7 @@ use k2_daemon::session_token;
 use super::passport_routes_integration::{entries, env, live_passport, Env, OWNER};
 
 /// Who runs the command.
-enum Who<'a> {
+pub(crate) enum Who<'a> {
     /// A person's shell: the owner token from disk.
     Person,
     /// A session with its marker and no passport.
@@ -22,22 +22,22 @@ enum Who<'a> {
     Passport(&'a str),
 }
 
-struct Cli {
+pub(crate) struct Cli {
     home: PathBuf,
     port: u16,
 }
 
-struct Ran {
-    code: Option<i32>,
-    out: String,
-    err: String,
+pub(crate) struct Ran {
+    pub(crate) code: Option<i32>,
+    pub(crate) out: String,
+    pub(crate) err: String,
 }
 
 impl Cli {
     /// A home of the command's own, with the files a daemon leaves in
     /// the folder `cli/k2` reads (`~/.k2`, whatever this build's brand). The
     /// daemon's home stays as it is.
-    fn new(home: &Path, port: u16) -> Cli {
+    pub(crate) fn new(home: &Path, port: u16) -> Cli {
         let home = dunce::canonicalize(home).expect("canonical home").join("cli-home");
         let dir = home.join(".k2");
         std::fs::create_dir_all(&dir).expect("the command's home");
@@ -45,7 +45,7 @@ impl Cli {
         Cli { home, port }
     }
 
-    fn run(&self, who: &Who, cwd: &str, args: &[&str]) -> Ran {
+    pub(crate) fn run(&self, who: &Who, cwd: &str, args: &[&str]) -> Ran {
         let mut c = Command::new(k2_core::test_env::bash_program());
         c.arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../cli/k2"))
             .args(args)
@@ -194,7 +194,14 @@ async fn no_kind_of_session_is_refused_for_its_badge() {
         let r = cli.run(who, &e.own, &["done", "--agent", &name]);
         assert_eq!(r.code, Some(0), "{kind}: done: {} {}", r.out, r.err);
         assert!(r.out.contains("task.done"), "{kind}: done: {}", r.out);
-        assert!(entries(&e, "task.done").iter().any(|(a, _)| *a == name), "{kind}: the done is recorded as it was named");
+        // The record-only passport (0.47.7): an agent whose passport K2 knows
+        // is the one the feed names, and the name it gave is whom it was for.
+        let by = match who {
+            Who::Passport(p) if *p != unknown => session_token::validate_hook(p).map(|v| v.principal.agent_address),
+            _ => None,
+        };
+        let want = by.map_or((name.clone(), String::new()), |b| (b, name.clone()));
+        assert!(entries(&e, "task.done").contains(&want), "{kind}: the feed says who did it: {want:?}");
         let model = format!("model-{i}");
         let r = cli.run(who, &e.own, &["workspace", "default-model", "set", &e.own, &model]);
         assert_eq!(r.code, Some(0), "{kind}: default-model set: {} {}", r.out, r.err);

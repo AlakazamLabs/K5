@@ -740,6 +740,8 @@ mod unix_impl {
         });
         // The Org Chart's feed field reads the passport after dispatch.
         let feed_principal = principal.clone();
+        // 0.47.7: the names a change is recorded by (never its content).
+        let activity_names = crate::agent_activity::cell_names(method, path, &params, &body);
         let path_owned = path.to_string();
         let method_owned = method.to_string();
         // F2: the `/cli/respond` arm pins the response to THIS session — the body
@@ -801,6 +803,9 @@ mod unix_impl {
         if forward_if_unserved && no_handler_ran {
             crate::agent_isolation::forward_to_tcp(&mut stream, &head, &fwd_body, &this_session_id, &presented).await;
             return;
+        }
+        if let (Some(names), Some(v)) = (activity_names, validated.as_ref()) {
+            crate::agent_activity::cell_answered(path, names, v, &status, &out);
         }
         // Who this terminal acts as, on an App or role refusal (0.46.18).
         let out = crate::acting_as::stamp_cell(&status, path, &out, &feed_principal).unwrap_or(out);

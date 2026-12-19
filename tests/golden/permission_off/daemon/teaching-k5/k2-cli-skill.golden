@@ -1,7 +1,7 @@
 ---
 k2_skill: k5-cli
-skill_version: 74
-skill_checksum: 95184ba9a4b6206c
+skill_version: 75
+skill_checksum: 6349346da41ebf1e
 skill_brand: 042aa0f7e8022829
 name: k5-cli
 description: K5 CLI reference — msg, inbox, activity, connections, heartbeat, remind. Use it for remind me, reminder, alarm, follow up later, at <time>, every morning, schedule, cron
@@ -154,7 +154,8 @@ An attachment is a pointer to the workspace's copy, not a copy: it shows "change
 
 ## View activity
 ```
-k5 activity [--limit N] [--agent <name>]
+k5 activity --agent <your name> [--today|--since 2h]  # all you did: changes, messages, jobs, cards, vault uses (names only, kept 90 days)
+k5 activity [--limit N]                               # your workspace's activity feed
 ```
 
 ## View connections

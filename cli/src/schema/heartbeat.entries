@@ -112,10 +112,17 @@
     },
     {
       "name": "activity",
-      "usage": "k2 activity [<limit>] [--limit N] [--agent <name>] [--json]",
-      "description": "Show the cross-workspace activity feed (date and time, agent, event). Daemon errors exit 1.",
+      "usage": "k2 activity [<limit>] [--agent <name>|--all] [--today|--since <time>] [--limit N] [--json]",
+      "description": "With --agent: what one agent did, newest first: changes, messages (who to, never the text), jobs, permission cards and vault uses; kept 90 days. An agent reads its own only; --all (every agent) is the owner's and Admins'. Without them: this workspace's activity feed. Exits 3 when not allowed, 4 for no such agent.",
       "args": [],
-      "flags": [{"name": "--json", "arg": null, "description": "The daemon's JSON as is."}]
+      "flags": [
+        {"name": "--agent", "arg": "<name>", "description": "What this agent did (its workspace's name or handle)."},
+        {"name": "--all", "arg": null, "description": "Every agent on this server (the owner and Admins only)."},
+        {"name": "--today", "arg": null, "description": "Only today, by the server's clock."},
+        {"name": "--since", "arg": "<time>", "description": "Only since an age (30m, 2h, 1d) or a UTC time."},
+        {"name": "--limit", "arg": "<n>", "description": "How many (50, at most 500; the feed: 20)."},
+        {"name": "--json", "arg": null, "description": "The daemon's JSON as is."}
+      ]
     },
     {
       "name": "glossary",

@@ -498,6 +498,17 @@ pub fn list(conn: &Connection, q: &LogQuery) -> Result<(Vec<Delivery>, bool), St
     Ok((out, more))
 }
 
+/// The messages sent with a passport, newest first: one workspace's, or
+/// every workspace's with `None` (`k5 activity --agent`, `--all`).
+pub fn sent(conn: &Connection, workspace_id: Option<&str>, since: i64, limit: usize) -> rusqlite::Result<Vec<Delivery>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLS} FROM msg_deliveries WHERE {} AND at >= ?2 ORDER BY at DESC, rowid DESC LIMIT ?3",
+        if workspace_id.is_some() { "sender_workspace_id = ?1" } else { "?1 IS NULL AND sender_workspace_id IS NOT NULL" }
+    ))?;
+    let rows = stmt.query_map(params![workspace_id, since, limit as i64], row)?;
+    rows.collect()
+}
+
 const COLS: &str = "id, sender_workspace_id, sender_label, via, actor, on_behalf_of, target_workspace_id, \
      target, delivered, at, body_sha256, badge, postal_msg_id, sender_address, sender_fingerprint, landed, \
      summary, chatter_doc_id, state, attempts, woke, wake_ms, target_session_id, reason, hint, branch, \
