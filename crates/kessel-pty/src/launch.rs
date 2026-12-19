@@ -43,6 +43,8 @@ pub fn launcher(cfg_without_ready: Config) -> i32 {
     let middle = unsafe { libc::fork() };
     if middle < 0 {
         eprintln!("{prog}: fork: {}", io::Error::last_os_error());
+        // SAFETY: our copy of the write end, closed once.
+        unsafe { libc::close(w) };
         return EXIT_FAILED;
     }
     if middle == 0 {
@@ -54,14 +56,13 @@ pub fn launcher(cfg_without_ready: Config) -> i32 {
                 libc::_exit(if gc < 0 { EXIT_FAILED } else { EXIT_OK });
             }
             libc::close(p[0]);
-            let dn = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
-            if dn >= 0 {
-                libc::dup2(dn, 0);
-                libc::dup2(dn, 1);
-                libc::dup2(dn, 2);
-                if dn > 2 {
-                    libc::close(dn);
-                }
+            if !null_stdio() {
+                // Without it the server would keep the caller's stderr pipe
+                // open for as long as it lives (the caller reads that pipe to
+                // its end), and with 0-2 closed instead its next files would
+                // take those numbers. The launcher reads the closed ready
+                // pipe as a failed start.
+                libc::_exit(EXIT_FAILED);
             }
         }
         let cfg = Config { ready_fd: Some(w), ..cfg_without_ready };
@@ -99,8 +100,26 @@ pub fn launcher(cfg_without_ready: Config) -> i32 {
     }
 }
 
+/// Point 0, 1 and 2 at `/dev/null`. `false`: it can't be opened or put
+/// there.
+///
+/// # Safety
+/// For a forked child: it replaces the process's standard streams.
+unsafe fn null_stdio() -> bool {
+    let dn = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+    if dn < 0 {
+        return false;
+    }
+    let ok = (0..=2).all(|fd| dn == fd || libc::dup2(dn, fd) == fd);
+    if dn > 2 {
+        libc::close(dn);
+    }
+    ok
+}
+
 /// What [`launch_detached`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Launched {
     /// This launch started the host now listening.
     Fresh,
@@ -108,17 +127,33 @@ pub enum Launched {
     AlreadyRunning,
 }
 
-/// Owner side: run `<exe> --launch` with the env allowlist and wait
-/// for it (this reaps the launcher). `Ok(())` when a host is listening for
-/// `home` afterwards (freshly started or already running). `names` must be
-/// the names `exe` was built with: they say which variable carries `home`.
+/// [`launch_detached`] for a caller that doesn't need to know who started
+/// the host: `Ok(())` when one is listening for `home` afterwards.
 pub fn spawn_detached(names: &Names, exe: &Path, home: &Path, extra: &[(&str, &str)]) -> io::Result<()> {
     launch_detached(names, exe, home, extra).map(|_| ())
 }
 
-/// [`spawn_detached`], saying whether this launch started the host
+/// Owner side: run `<exe> --launch` and wait for it (this reaps the
+/// launcher), saying whether this launch started the host
 /// ([`Launched::Fresh`]) or found one already listening for `home`
 /// ([`Launched::AlreadyRunning`]).
+///
+/// This is no general way to start a detached program. `exe` must be a host
+/// built from this crate ([`launcher`] behind `--launch`), because:
+///
+/// - its exit code is the answer: [`EXIT_OK`] is read as a fresh host,
+///   [`EXIT_ALREADY_RUNNING`] as one that was running, anything else is an
+///   error with what it wrote to stderr. Another program that exits 0 or 3
+///   would be taken for a host;
+/// - `names` must be the names it was built with: they say which variable
+///   carries `home`;
+/// - it blocks, with no limit of its own, until the launcher has exited and
+///   its stderr is closed.
+///
+/// The host gets no environment but the allowlist ([`launch_env`]): an
+/// `extra` entry whose name isn't allowed ([`Names::env_allowed`]) is left
+/// out without an error, and so is everything else the caller carries. It
+/// keeps the caller's current directory for as long as it runs.
 pub fn launch_detached(names: &Names, exe: &Path, home: &Path, extra: &[(&str, &str)]) -> io::Result<Launched> {
     let mut cmd = Command::new(exe);
     cmd.arg("--launch").env_clear();
@@ -162,4 +197,45 @@ pub fn pipe_cloexec() -> io::Result<(OwnedFd, OwnedFd)> {
     set_cloexec(p[1], true)?;
     // SAFETY: both fresh.
     Ok(unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In a forked child, as the launcher does it: 0-2 become `/dev/null`,
+    /// whatever was there (a pipe the caller reads to its end).
+    #[test]
+    fn null_stdio_lets_go_of_the_callers_pipe() {
+        let (r, w) = pipe_cloexec().unwrap();
+        // SAFETY: the child only makes plain system calls, then exits.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "{}", io::Error::last_os_error());
+        if pid == 0 {
+            // SAFETY: the child's own streams.
+            unsafe {
+                libc::dup2(w.as_raw_fd(), 2);
+                libc::close(w.as_raw_fd());
+                if !null_stdio() {
+                    libc::_exit(9);
+                }
+                // The long-lived server: it must not hold the pipe.
+                libc::sleep(20);
+                libc::_exit(0);
+            }
+        }
+        drop(w);
+        let mut fds = libc::pollfd { fd: r.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd; then our own child, killed and reaped.
+        let (n, st) = unsafe {
+            let n = libc::poll(&mut fds, 1, 10_000);
+            let mut st = 0;
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, &mut st, 0);
+            (n, st)
+        };
+        assert!(libc::WIFSIGNALED(st), "the child went on with null streams, not exit {}", libc::WEXITSTATUS(st));
+        assert_eq!(n, 1, "the pipe's other end is closed while the child still runs");
+        assert_ne!(fds.revents & libc::POLLHUP, 0, "its end, not bytes");
+    }
 }

@@ -31,3 +31,6 @@ here; its wire format is unchanged, with new refusal codes added.
   touching the stream's reader; `Host::stats` and `Host::upgrade`.
 - `Names` keeps every product-specific name in one value, so a program can
   ship the host under its own name.
+- `launch::launch_detached` says whether a launch started the host or found
+  one running (`Launched`). A launch whose host can't get `/dev/null` fails
+  instead of leaving the caller waiting.
