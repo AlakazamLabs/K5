@@ -1079,6 +1079,18 @@ async fn real_pg_storage_import() {
     assert!(v.missing.is_empty(), "{v:?}");
     assert!(!v.bad.iter().any(|b| b.contains("bytes missing")), "{v:?}");
 
+    // The rows come from a Supabase dump loaded again: other versions, so no
+    // row finds its file, though the files are here. verify says why, and
+    // the import copies them again.
+    srv.su("st_import", "UPDATE storage.objects SET version = gen_random_uuid()::text").await;
+    let v = imp::verify(&ctx, None).await.expect("verify");
+    assert!(v.checked > 0 && v.ok == 0, "{v:?}");
+    assert!(v.note.as_deref().is_some_and(|n| n.contains("belong to other rows") && n.contains("storage import")), "{v:?}");
+    let s6 = imp::run(ctx.clone(), src.clone(), Opts { buckets: vec![], concurrency: 2 }).await.expect("import again");
+    assert_eq!((s6.status.as_str(), s6.skipped), ("done", 0), "nothing counts as copied already: {s6:?}");
+    let v = imp::verify(&ctx, Some(&src)).await.expect("verify");
+    assert!(v.note.is_none() && v.missing.is_empty() && v.bad.is_empty() && v.ok == v.checked, "{v:?}");
+
     // A wrong key is refused by the source, loudly.
     let bad = imp::run(ctx.clone(), Source { base, key: "wrong".into() }, Opts { buckets: vec![], concurrency: 2 }).await.expect("a run");
     assert_eq!(bad.status, "failed");

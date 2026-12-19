@@ -2177,15 +2177,16 @@ pub fn dump(
     dump_db(ops, secrets, project_id, None, ws_path, out)
 }
 
-/// `k2 db dump [--db <name|id>]` (see [`migrate_db`]).
-pub fn dump_db(
-    ops: &dyn SystemOps,
-    secrets: &dyn SecretStore,
-    project_id: &str,
-    db: Option<&str>,
-    ws_path: &str,
-    out: Option<&str>,
-) -> Result<(serde_json::Value, Option<Vec<u8>>), OpsError> {
+/// `k2 db dump [--db <name|id>]` (see [`migrate_db`]), and the dump's bytes.
+pub fn dump_db(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>) -> Result<(serde_json::Value, Option<Vec<u8>>), OpsError> {
+    let done = dump_file(ops, secrets, project_id, db, ws_path, out)?;
+    let dest = resolve_out_path(ws_path, done["path"].as_str().unwrap_or_default()).map_err(OpsError::Usage)?;
+    let bytes = ops.read_file(&dest.to_string_lossy()).ok();
+    Ok((done, bytes))
+}
+
+/// The dump, left in its file (never read into memory).
+pub fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     let row = target_row(project_id, db)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
@@ -2241,16 +2242,7 @@ pub fn dump_db(
     std::fs::write(&sidecar_dest, &sidecar_bytes)
         .map_err(|e| OpsError::Engine(format!("write {sidecar_rel}: {e}")))?;
     let _ = ops.write_file(&sidecar_dest.to_string_lossy(), &sidecar_bytes, 0o600);
-    let bytes = ops.read_file(&dest_s).ok();
-    Ok((
-        serde_json::json!({
-            "ok": true,
-            "path": rel,
-            "grantsPath": sidecar_rel,
-            "format": "custom",
-        }),
-        bytes,
-    ))
+    Ok(serde_json::json!({ "ok": true, "path": rel, "grantsPath": sidecar_rel, "format": "custom" }))
 }
 
 pub fn restore(

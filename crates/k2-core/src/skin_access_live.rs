@@ -282,6 +282,7 @@ mod tests {
         // view read app_user_metadata into a person's claims on every
         // request, so a write counts on the next request with no walk; no
         // pass resolve reads either table.
+        ("app_user_removals", "which people were removed from which App, so the compat layer may delete them in auth.users; written by triggers on grants, which is watched"),
         ("app_user_metadata", "an App's app_metadata for a person, read into the compat doors' claims on every request; no pass resolve reads it"),
         ("app_metadata_not_moved", "the owner's one-time notice list of App and person pairs whose app_metadata wasn't moved"),
         // 0.46.9: account deletion. A request turns the person's grants off

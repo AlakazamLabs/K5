@@ -59,7 +59,7 @@ use tokio::io::AsyncWriteExt;
 use super::storage_bytes::{hash_file, Staged};
 use super::storage_err::{SResult, StorageError};
 use super::storage_ops::{self as ops, Ctx, Imported};
-use k2_core::brand::CLI_NAME;
+use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 
 /// Objects listed per source call (Supabase's own cap is 1000).
 const PAGE: i64 = 1000;
@@ -823,6 +823,25 @@ pub struct Verify {
     /// Bytes a row stopped naming, kept until the retire grace ends
     /// (`<id>/<version>`); not orphans.
     pub retired: Vec<String>,
+    /// Why, when no row at all has its bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The reason when the App has rows and none has its bytes: the files are
+/// the App's and are found by a row's id and version, so rows from anywhere
+/// but this App's own database name files that aren't here.
+fn none_found(v: &Verify) -> Option<String> {
+    (v.checked > 0 && v.ok == 0).then(|| {
+        let here = match v.orphans.len() {
+            0 => "this App has no stored files here".to_string(),
+            n => format!("the {n} file(s) here belong to other rows"),
+        };
+        format!(
+            "no row has its file: {here}. A row finds its file by its id and version. Rows restored from {PRODUCT_NAME}'s own dump of this App's database keep them; \
+             rows from a Supabase dump don't have files here until {CLI_NAME} app storage import copies them (again, after such a dump was loaded again)"
+        )
+    })
 }
 
 /// Re-hash every imported object's bytes against the ledger, check every
@@ -875,6 +894,7 @@ pub async fn verify(ctx: &Ctx, src: Option<&Source>) -> SResult<Verify> {
             }
         }
     }
+    v.note = none_found(&v);
     Ok(v)
 }
 
@@ -904,6 +924,15 @@ pub fn source_key(ws_id: &str, name: &str, base: &str) -> SResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_says_why_when_no_row_has_its_file() {
+        let v = |checked, ok, orphans: &[&str]| Verify { checked, ok, orphans: orphans.iter().map(|s| s.to_string()).collect(), ..Verify::default() };
+        assert_eq!(none_found(&v(0, 0, &["a/b"])), None, "no rows: nothing to say");
+        assert_eq!(none_found(&v(3, 1, &["a/b"])), None, "some are found: each bad one is named");
+        assert!(none_found(&v(3, 0, &["a/b", "c/d"])).unwrap().contains("the 2 file(s) here belong to other rows"));
+        assert!(none_found(&v(3, 0, &[])).unwrap().contains("no stored files here"));
+    }
 
     #[test]
     fn etags_and_paths() {

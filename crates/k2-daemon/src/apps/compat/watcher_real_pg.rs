@@ -169,12 +169,12 @@ fn real_pg_queries_in_an_app_database_end_at_their_limit() {
         })
         .collect();
     let people = serde_json::Value::Array(rows).to_string();
-    let write = |full: bool, rows: &str| {
+    let write = |rows: &str| {
         let t = Instant::now();
-        let w = compat_ops::write_users(srv, &FileSecretStore::default(), &b.ws, &b.db, rows, full, &[]).expect("write");
+        let w = compat_ops::write_users(srv, &FileSecretStore::default(), &b.ws, &b.db, rows, &[]).expect("write");
         (t.elapsed(), w)
     };
-    let (quiet, w) = write(false, &people);
+    let (quiet, w) = write(&people);
     check("10,000 people written", w.inserted == 10_000, w, &mut fails);
     srv.su(&b.db, "DELETE FROM auth.users WHERE email LIKE 'p%@example.com';");
     let busy = std::thread::scope(|s| {
@@ -182,7 +182,7 @@ fn real_pg_queries_in_an_app_database_end_at_their_limit() {
             s.spawn(|| srv.su(&a.db, "SET jit = off; SELECT count(*) FROM generate_series(1, 30000000);"));
         }
         std::thread::sleep(Duration::from_millis(500));
-        write(false, &people).0
+        write(&people).0
     });
     eprintln!("TIMES a first write of 10,000 people: quiet {quiet:?}, with 8 busy queries beside it {busy:?}");
     check("well inside its limit of a minute", busy < Duration::from_secs(20), busy, &mut fails);

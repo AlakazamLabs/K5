@@ -210,6 +210,9 @@ pub struct UsersWrite {
     pub inserted: u64,
     pub updated: u64,
     pub deleted: u64,
+    /// Rows left in place that the write was neither given nor told to
+    /// delete (`auth.users` only).
+    pub unlisted: u64,
 }
 
 impl UsersWrite {
@@ -218,25 +221,25 @@ impl UsersWrite {
     }
 }
 
-/// The SQL that makes `auth.users` equal `rows` (a JSON array of
-/// `apps::compat::users_sync::UserRow`: times in unix seconds).
-/// `full`: rows not listed are deleted (the App's `ON DELETE` rules fire);
-/// else only the listed ids are written. Prints `inserted|updated|deleted`.
-pub fn users_write_sql(rows_json: &str, full: bool, delete_ids: &[String]) -> String {
+/// The SQL that writes `rows` (a JSON array of
+/// `apps::compat::users_sync::UserRow`: times in unix seconds) to
+/// `auth.users` and deletes `delete_ids`, where the App's `ON DELETE` rules
+/// fire. A listed row is never deleted, and a row in neither list never
+/// either: it is counted. An App's own tables hang off these rows, so
+/// "everything I wasn't told about" is no reason to delete one. Prints
+/// `inserted|updated|deleted|unlisted`.
+pub fn users_write_sql(rows_json: &str, delete_ids: &[String]) -> String {
     let rows = ops::pg_quote_literal(rows_json);
-    let del_ids = ops::pg_quote_literal(&serde_json::to_string(delete_ids).unwrap_or_else(|_| "[]".into()));
-    let del = if full {
-        "DELETE FROM auth.users u WHERE NOT EXISTS (SELECT 1 FROM want w WHERE w.id = u.id) RETURNING 1".to_string()
-    } else {
-        format!("DELETE FROM auth.users u WHERE u.id IN (SELECT (x #>> '{{}}')::uuid FROM jsonb_array_elements({del_ids}::jsonb) x) RETURNING 1")
-    };
+    let del_ids = ops::pg_quote_literal(&serde_json::Value::from(delete_ids).to_string());
     format!(
         "WITH want AS (\n\
            SELECT * FROM jsonb_to_recordset({rows}::jsonb) AS x(\n\
              id uuid, email text, raw_app_meta_data jsonb, raw_user_meta_data jsonb, created_at bigint,\n\
              last_sign_in_at bigint, email_confirmed boolean, banned boolean)\n\
+         ), gone AS (\n\
+           SELECT (x #>> '{{}}')::uuid AS id FROM jsonb_array_elements({del_ids}::jsonb) x\n\
          ), del AS (\n\
-           {del}\n\
+           DELETE FROM auth.users u WHERE u.id IN (SELECT g.id FROM gone g) AND u.id NOT IN (SELECT w.id FROM want w) RETURNING 1\n\
          ), up AS (\n\
            INSERT INTO auth.users AS u (id, email, raw_app_meta_data, raw_user_meta_data, created_at, updated_at,\n\
                last_sign_in_at, email_confirmed_at, banned_until)\n\
@@ -253,8 +256,24 @@ pub fn users_write_sql(rows_json: &str, full: bool, delete_ids: &[String]) -> St
                     excluded.last_sign_in_at, excluded.email_confirmed_at, excluded.banned_until)\n\
            RETURNING (xmax = 0) AS inserted\n\
          )\n\
-         SELECT (SELECT count(*) FROM up WHERE inserted) || '|' || (SELECT count(*) FROM up WHERE NOT inserted) || '|' || (SELECT count(*) FROM del);"
+         SELECT (SELECT count(*) FROM up WHERE inserted) || '|' || (SELECT count(*) FROM up WHERE NOT inserted) || '|' || (SELECT count(*) FROM del) || '|' ||\n\
+           (SELECT count(*) FROM auth.users u WHERE u.id NOT IN (SELECT w.id FROM want w) AND u.id NOT IN (SELECT g.id FROM gone g));"
     )
+}
+
+/// The people in `db`'s `auth.users` whose id isn't in `known`, by id. None
+/// when the database has no `auth` schema of K2's (turning the layer on
+/// makes it, or refuses one that is someone else's).
+pub fn unlisted_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, known: &[String]) -> Result<Vec<String>, OpsError> {
+    if auth_schema_owner(ops, db)? != k2_auth::AUTH_SCHEMA_OURS {
+        return Ok(Vec::new());
+    }
+    let known_ids = ops::pg_quote_literal(&serde_json::Value::from(known).to_string());
+    let sql = format!(
+        "SELECT u.id FROM auth.users u WHERE u.id NOT IN (SELECT (x #>> '{{}}')::uuid FROM jsonb_array_elements({known_ids}::jsonb) x) ORDER BY u.id;"
+    );
+    let out = as_migrator(ops, secrets, project_id, db, &sql, known.len())?;
+    Ok(out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
 /// How many rows a projection's JSON array holds: what its time limit goes
@@ -265,20 +284,13 @@ fn rows_in(rows_json: &str) -> usize {
 }
 
 /// Write the projection as the database's migrator (it owns `auth.users`;
-/// no App role can write it).
-pub fn write_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, rows_json: &str, full: bool, delete_ids: &[String]) -> Result<UsersWrite, OpsError> {
-    let row = {
-        let h = k2_core::db::shared();
-        let conn = h.lock();
-        ops::load_active_by_name(&conn, project_id, db).ok_or_else(|| OpsError::NotFound(format!("no database {db}")))?
-    };
-    let (user, pw) = ops::migrator_creds(secrets, &row)?;
-    let limits = Limits::upkeep(rows_in(rows_json));
-    let out = exec_within(ops, db, &user, &pw, &users_write_sql(rows_json, full, delete_ids), limits)?;
+/// no App role can write it). See [`users_write_sql`] for what is deleted.
+pub fn write_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, rows_json: &str, delete_ids: &[String]) -> Result<UsersWrite, OpsError> {
+    let out = as_migrator(ops, secrets, project_id, db, &users_write_sql(rows_json, delete_ids), rows_in(rows_json) + delete_ids.len())?;
     let line = out.lines().last().unwrap_or("").trim();
     let n: Vec<u64> = line.split('|').filter_map(|x| x.trim().parse().ok()).collect();
     match n.as_slice() {
-        [i, u, d] => Ok(UsersWrite { inserted: *i, updated: *u, deleted: *d }),
+        [i, u, d, left] => Ok(UsersWrite { inserted: *i, updated: *u, deleted: *d, unlisted: *left }),
         _ => Err(OpsError::Engine(format!("auth.users write: unexpected answer {line:?}"))),
     }
 }
@@ -349,7 +361,7 @@ fn counts(out: &str, what: &str) -> Result<UsersWrite, OpsError> {
     let line = out.lines().last().unwrap_or("").trim();
     let n: Vec<u64> = line.split('|').filter_map(|x| x.trim().parse().ok()).collect();
     match n.as_slice() {
-        [i, u, d] => Ok(UsersWrite { inserted: *i, updated: *u, deleted: *d }),
+        [i, u, d] => Ok(UsersWrite { inserted: *i, updated: *u, deleted: *d, unlisted: 0 }),
         _ => Err(OpsError::Engine(format!("{what} write: unexpected answer {line:?}"))),
     }
 }
@@ -418,14 +430,13 @@ mod tests {
 
     #[test]
     fn the_users_write_is_one_statement_with_quoted_rows() {
-        let s = users_write_sql(r#"[{"id":"00000000-0000-0000-0000-000000000001","email":"o'neil@example.com"}]"#, true, &[]);
+        let s = users_write_sql(r#"[{"id":"00000000-0000-0000-0000-000000000001","email":"o'neil@example.com"}]"#, &["00000000-0000-0000-0000-000000000002".into()]);
         assert!(s.contains("o''neil@example.com"), "{s}");
-        assert!(s.contains("DELETE FROM auth.users u WHERE NOT EXISTS"), "{s}");
         assert!(!s.contains("{{") && !s.contains("}}"), "{s}");
-        let p = users_write_sql("[]", false, &["00000000-0000-0000-0000-000000000002".into()]);
-        assert!(p.contains("WHERE u.id IN (SELECT (x #>> '{}')::uuid"), "{p}");
-        assert!(p.contains("00000000-0000-0000-0000-000000000002"), "{p}");
-        assert!(!p.contains("NOT EXISTS (SELECT 1 FROM want"), "a partial write deletes only what it names: {p}");
+        // Only the ids it is given, and never one it also writes.
+        assert_eq!(s.matches("DELETE FROM").count(), 1, "{s}");
+        assert!(s.contains("DELETE FROM auth.users u WHERE u.id IN (SELECT g.id FROM gone g) AND u.id NOT IN (SELECT w.id FROM want w)"), "{s}");
+        assert!(s.contains("jsonb_array_elements('[\"00000000-0000-0000-0000-000000000002\"]'::jsonb)"), "{s}");
     }
 
     #[test]

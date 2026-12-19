@@ -28,6 +28,29 @@ TURN IT ON
   Apps that share one database share auth.users: it lists all their users,
   each with their newest sign-in to any of those Apps.
 
+MOVING AN APP HERE (the order matters: the people before the layer)
+  1. k2 db import supabase <dump> --db <db>      rows, policies, auth.users
+  2. k2 app user import <app> --file users.jsonl --apply     the people, with
+     the same ids and their passwords (k2 study db, FROM SUPABASE)
+  3. k2 app compat on <app> --db <db>
+  4. k2 app storage enable, then storage import  the files (k2 study
+     app-storage, MOVING FROM SUPABASE)
+  auth.users is written from the App's users, and your tables refer to it,
+  often ON DELETE CASCADE. So K2 deletes someone there only when K2 removed
+  them from the App. Step 3 before step 2 stops before any change and says
+  how many people it doesn't have (compat_unknown_people). Later, someone
+  there K2 doesn't have stays, can't sign in, and the owner is told once;
+  k2 app compat sync-users <app> --remove-unknown <n> deletes them, after a
+  dump of the database into .k2/db/dumps/.
+  Trying a move more than once: k2 app compat off keeps the settings and
+  issuers for the next on; none is in force meanwhile. One rule for what
+  comes back: what opens the App's data to more callers on its public host
+  (anon, service-key-public, unknown-email authenticated, origins, issuers)
+  takes a person at their own login. On by an agent works and leaves those
+  off; status names them and the command for a person. On another database,
+  anon, service-key-public and unknown-email stay off for a person too, until
+  set again: they opened the old one.
+
 WHERE THE CLAIMS COME FROM
   The doors (/rest/v1, /storage/v1): K2 logs in as <db>_authenticator and
     sets the role and request.jwt.claims for each request.

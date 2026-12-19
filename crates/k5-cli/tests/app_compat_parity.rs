@@ -131,6 +131,38 @@ fn compat_answers_as_the_shell_does() {
         one("status", &["compat", "status", "acme é&x"], 200, ON, 0),
         // covers: app compat
         one("status: off", &["compat", "status", "acme"], 200, OFF, 0),
+        // covers: app compat
+        one(
+            "status: off, settings kept",
+            &["compat", "status", "acme"],
+            200,
+            r#"{"ok":true,"app":"acme","on":false,"kept":{"database":"d"},"note":"kept for the next on: é"}"#,
+            0,
+        ),
+        // covers: app compat
+        one(
+            "off --forget",
+            &["compat", "off", "acme", "--forget"],
+            200,
+            r#"{"ok":true,"app":"acme","kept":false,"note":"gone"}"#,
+            0,
+        ),
+        // covers: app compat
+        one(
+            "on --remove-unknown",
+            &["compat", "on", "acme", "--db", "d", "--remove-unknown", "3"],
+            200,
+            ON,
+            0,
+        ),
+        // covers: app compat
+        one(
+            "sync-users --remove-unknown=",
+            &["compat", "sync-users", "acme", "--remove-unknown=2"],
+            200,
+            r#"{"users":{"inserted":0,"updated":0,"deleted":2},"warnings":["w"]}"#,
+            0,
+        ),
         // covers: app compat --json
         one(
             "status --json",
@@ -419,6 +451,26 @@ fn usage_answers_as_the_shell_does() {
         stop(
             "compat off: an unknown flag",
             &["compat", "off", "acme", "--bogus é"],
+            1,
+        ),
+        stop(
+            "compat on: --forget",
+            &["compat", "on", "acme", "--db", "d", "--forget"],
+            1,
+        ),
+        stop(
+            "compat off: --remove-unknown",
+            &["compat", "off", "acme", "--remove-unknown", "3"],
+            1,
+        ),
+        stop(
+            "compat on: --remove-unknown, not a number",
+            &["compat", "on", "acme", "--db", "d", "--remove-unknown=all"],
+            1,
+        ),
+        stop(
+            "compat on: --remove-unknown last",
+            &["compat", "on", "acme", "--db", "d", "--remove-unknown"],
             1,
         ),
         stop(

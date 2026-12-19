@@ -19,6 +19,14 @@
 //!   database.
 //! - A removed user's row is deleted, so the App's `ON DELETE` rules fire.
 //!   A disabled user is banned (`banned_until = infinity`).
+//! - **Nobody else is deleted.** A person in `auth.users` whom no App lists
+//!   and whom the store has no removal of
+//!   ([`skin::compat::removed_users`]) is someone K2 never knew (an App
+//!   moved here before its people were imported) or lost (the store put
+//!   back from an older copy, the App's service made again). They can't sign
+//!   in; their row, and what the App's tables hang off it, stays, and the
+//!   owner hears of it once ([`told_of_unlisted`]). Turning the layer on and
+//!   a database's first write stop before any change instead ([`unlisted`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +42,7 @@ use super::pauses::Pauses;
 use super::sign_ins::without_addresses;
 use crate::cli_response::CliResponse;
 use crate::sql::compat_ops::{self, UsersWrite};
-use k2_core::brand::CLI_NAME;
+use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 use k2_core::skin;
 
 /// One `auth.users` row as the daemon sends it (times in unix seconds).
@@ -74,14 +82,13 @@ pub fn row_for(app_id: &str, u: &k2_core::skin::compat::AppUser) -> UserRow {
     }
 }
 
-/// The rows database `db` should hold: every compat App on it, its users.
+/// The rows a database with these compat Apps should hold: their users.
 /// Ids that aren't uuids can't be `auth.users` ids: skipped and named.
-pub(crate) fn wanted(db: &str) -> Result<(Vec<UserRow>, Vec<String>, String), String> {
-    let apps = super::door_config::for_database(db)?;
+fn rows_of(apps: &[super::door_config::Stored]) -> Result<(Vec<UserRow>, Vec<String>, String), String> {
     let mut rows: Vec<UserRow> = Vec::new();
     let mut skipped = Vec::new();
     let mut project = String::new();
-    for s in &apps {
+    for s in apps {
         let app = {
             let h = k2_core::db::shared();
             let c = h.lock();
@@ -143,43 +150,137 @@ pub(crate) fn turn(db: &str) -> Arc<Turn> {
     TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(db.to_string()).or_default().clone()
 }
 
-/// Make `db`'s `auth.users` equal the store (full: rows no App lists are
-/// deleted). Returns what changed.
+/// The published services of these compat Apps.
+fn services(apps: &[super::door_config::Stored]) -> Result<Vec<String>, String> {
+    let h = k2_core::db::shared();
+    let c = h.lock();
+    let mut out = Vec::new();
+    for s in apps {
+        out.extend(k2_core::deploy::store::get_app(&c, &s.config.app_id).map_err(|e| e.to_string())?.map(|a| a.service_id));
+    }
+    Ok(out)
+}
+
+/// The people in a database's `auth.users` who are no user of its Apps.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Unlisted {
+    pub ids: Vec<String>,
+    /// How many of them K2 took off one of these Apps.
+    pub removed: usize,
+}
+
+/// Who `db`'s `auth.users` holds that is no user of its Apps: the ones with
+/// the layer on, `and` (the App it is being turned on for, by service), and
+/// the ones it is switched off for (their people are theirs, only not
+/// written). Read in the database's turn.
+pub(crate) fn unlisted(db: &str, project: &str, and: Option<&str>) -> Result<Unlisted, String> {
+    let live = super::door_config::for_database(db)?;
+    let mut svcs = services(&live)?;
+    svcs.extend(and.map(str::to_string));
+    let mut known = BTreeSet::new();
+    for svc in svcs.iter().chain(&services(&super::door_config::kept_for_database(db)?)?) {
+        known.extend(skin::compat::app_users(svc)?.into_iter().map(|u| u.id).filter(|id| uuid::Uuid::parse_str(id).is_ok()));
+    }
+    let known: Vec<String> = known.into_iter().collect();
+    let secrets = crate::sql::secrets::FileSecretStore::default();
+    let ids = compat_ops::unlisted_users(crate::sql::routes::current_ops(), &secrets, project, db, &known).map_err(|e| e.hint().to_string())?;
+    let gone = skin::compat::removed_users(&svcs)?;
+    Ok(Unlisted { removed: ids.iter().filter(|id| gone.contains(*id)).count(), ids })
+}
+
+/// "1 person", "3 people".
+pub(crate) fn people(n: usize) -> String {
+    if n == 1 { "1 person".into() } else { format!("{n} people") }
+}
+
+/// Write `db`'s `auth.users` from the store and delete whom K2 removed.
+/// Returns what changed. The daemon's own callers hold the turn
+/// ([`sync_in_turn`]); tests call this.
+#[cfg(test)]
 pub(crate) fn sync_database(db: &str) -> Result<UsersWrite, String> {
     let turn = turn(db);
     let _turn = turn.lock.lock();
-    let w = write_held(db, &turn)?;
+    let w = sync_in_turn(db, &turn, &[])?;
     PAUSES.worked(db);
     Ok(w)
 }
 
-/// [`sync_database`] with `db`'s turn held.
-fn write_held(db: &str, turn: &Turn) -> Result<UsersWrite, String> {
+/// [`sync_database`] for a caller that holds the database's [`turn`].
+/// `remove`: people to delete though K2 doesn't know them (someone asked
+/// for exactly these).
+pub(crate) fn sync_in_turn(db: &str, turn: &Turn, remove: &[String]) -> Result<UsersWrite, String> {
     // Read first: every change counted by now is in what is read next.
     let upto = turn.changes.load(Ordering::SeqCst);
-    let w = write_now(db)?;
+    let w = write_now(db, remove)?;
     turn.through.send_modify(|t| t.written = t.written.max(upto));
     Ok(w)
 }
 
-fn write_now(db: &str) -> Result<UsersWrite, String> {
-    let (rows, skipped, project) = wanted(db)?;
+fn write_now(db: &str, remove: &[String]) -> Result<UsersWrite, String> {
+    let apps = super::door_config::for_database(db)?;
+    let (rows, skipped, project) = rows_of(&apps)?;
     if project.is_empty() {
         return Ok(UsersWrite::default());
     }
     for u in &skipped {
         eprintln!("[compat] {db}: user {u} has no uuid id; not in auth.users");
     }
+    // The first write of a database: whoever is there came before K2 knew
+    // the App's people. An App in use was written before, so this never
+    // stops one.
+    if remove.is_empty() && apps.iter().all(|s| s.users_synced_at.is_none()) {
+        let u = unlisted(db, &project, None)?;
+        told_of_unlisted(db, &apps, &u.ids)?;
+        if !u.ids.is_empty() {
+            return Err(format!("it holds {} {PRODUCT_NAME} doesn't have among the users of its Apps; nothing was changed", people(u.ids.len())));
+        }
+    }
+    let mut gone = skin::compat::removed_users(&services(&apps)?)?;
+    // Still a user of an App whose layer is only switched off here: theirs.
+    for svc in services(&super::door_config::kept_for_database(db)?)? {
+        for u in skin::compat::app_users(&svc)? {
+            gone.remove(&u.id);
+        }
+    }
+    gone.extend(remove.iter().cloned());
+    let gone: Vec<String> = gone.into_iter().filter(|id| uuid::Uuid::parse_str(id).is_ok()).collect();
     let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
-    let w = compat_ops::write_users(crate::sql::routes::current_ops(), &secrets, &project, db, &json, true, &[]).map_err(|e| e.hint().to_string())?;
+    let mut w = compat_ops::write_users(crate::sql::routes::current_ops(), &secrets, &project, db, &json, &gone).map_err(|e| e.hint().to_string())?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    for s in super::door_config::for_database(db)? {
+    for s in &apps {
         let _ = super::door_config::mark_synced(&s.config.app_id, now);
+    }
+    // Written is written: what can't be said about the others is logged.
+    let left = if w.unlisted == 0 { Ok(Unlisted::default()) } else { unlisted(db, &project, None) };
+    match left.and_then(|u| told_of_unlisted(db, &apps, &u.ids).map(|()| u.ids.len() as u64)) {
+        Ok(n) => w.unlisted = n,
+        Err(e) => eprintln!("[compat] {db}: who else is in auth.users couldn't be checked: {}", without_addresses(&e)),
     }
     // The session list follows with its own writer's next pass.
     super::sessions_sync::write_again(db);
     Ok(w)
+}
+
+/// Record who is in `db`'s `auth.users` without being a user of its Apps,
+/// and tell the owner when it is a new set (not when some of them left).
+fn told_of_unlisted(db: &str, apps: &[super::door_config::Stored], ids: &[String]) -> Result<(), String> {
+    use sha2::Digest as _;
+    let digest: String = sha2::Sha256::digest(ids.join("\n")).iter().map(|b| format!("{b:02x}")).collect();
+    if !super::door_config::record_unlisted(db, ids.len(), &digest)? {
+        return Ok(());
+    }
+    let Some(app) = apps.first().map(|s| s.config.app_id.as_str()) else { return Ok(()) };
+    let (n, them) = (people(ids.len()), if ids.len() == 1 { "them" } else { "each of them" });
+    let body = format!(
+        "auth.users in the database {db} holds {n} {PRODUCT_NAME} doesn't have among the users of its App ({app}) and didn't remove. \
+         They can't sign in. {PRODUCT_NAME} leaves {them}, with everything in the database that refers to them.\n\n\
+         - To let them in, import them with their ids: {CLI_NAME} app user import {app} --file users.jsonl (then --apply)\n\
+         - To delete them, and what refers to them with ON DELETE CASCADE: {CLI_NAME} app compat sync-users {app} --remove-unknown {}",
+        ids.len()
+    );
+    super::super::runtime_notes::owner_notice(&format!("{db}: {n} {PRODUCT_NAME} doesn't know"), &body);
+    Ok(())
 }
 
 /// How long the answer to a call that changed a user waits for the write.
@@ -313,7 +414,7 @@ fn write_soon(db: &str, turn: &Arc<Turn>) -> bool {
 /// the log, and a failed one leaves the change for a later round.
 fn attempt(db: &str, turn: &Turn) -> Option<UsersWrite> {
     let (gen, started) = (k2_core::skin::write_generation(), Instant::now());
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_held(db, turn))).unwrap_or_else(|_| Err("the write stopped on an internal error".into()));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_in_turn(db, turn, &[]))).unwrap_or_else(|_| Err("the write stopped on an internal error".into()));
     match r {
         Ok(w) => {
             // No second write of the same in the next round. The first after

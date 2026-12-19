@@ -207,8 +207,10 @@ pub fn for_app(app_id: &str) -> Option<DoorConfig> {
 }
 
 pub(crate) fn upsert(s: &Stored, now: i64) -> Result<(), String> {
-    let h = k2_core::db::shared();
-    let c = h.lock();
+    in_one(|c| upsert_in(c, s, now))
+}
+
+fn upsert_in(c: &Connection, s: &Stored, now: i64) -> rusqlite::Result<()> {
     let cfg = &s.config;
     let json = |v: &Vec<String>| serde_json::to_string(v).unwrap_or_else(|_| "[]".into());
     c.execute(
@@ -245,8 +247,7 @@ pub(crate) fn upsert(s: &Stored, now: i64) -> Result<(), String> {
             now,
         ],
     )
-    .map_err(|e| format!("app_compat: {e}"))?;
-    Ok(())
+    .map(|_| ())
 }
 
 pub(crate) fn mark_synced(app_id: &str, now: i64) -> Result<(), String> {
@@ -256,11 +257,292 @@ pub(crate) fn mark_synced(app_id: &str, now: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove the App's settings and issuers for good, switched on or kept
+/// (`off --forget`, an uninstalled App). Whether there were any.
 pub(crate) fn remove(app_id: &str) -> Result<bool, String> {
+    in_one(|c| {
+        c.execute("DELETE FROM app_identity_issuers WHERE app_id = ?1", params![app_id])?;
+        Ok(c.execute("DELETE FROM app_compat WHERE app_id = ?1", params![app_id])? + c.execute("DELETE FROM app_compat_kept WHERE app_id = ?1", params![app_id])? > 0)
+    })
+}
+
+/// One transaction on the main database.
+fn in_one<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, String> {
     let h = k2_core::db::shared();
     let c = h.lock();
-    c.execute("DELETE FROM app_identity_issuers WHERE app_id = ?1", params![app_id]).map_err(|e| format!("app_compat: {e}"))?;
-    Ok(c.execute("DELETE FROM app_compat WHERE app_id = ?1", params![app_id]).map_err(|e| format!("app_compat: {e}"))? > 0)
+    let tx = c.unchecked_transaction().map_err(|e| format!("app_compat: {e}"))?;
+    let out = f(&tx).map_err(|e| format!("app_compat: {e}"))?;
+    tx.commit().map_err(|e| format!("app_compat: {e}"))?;
+    Ok(out)
+}
+
+// ── switched off, settings kept (migration 0371) ─────────────────────
+
+/// One trusted issuer as kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeptIssuer {
+    pub key: String,
+    pub issuer: String,
+    pub audience: String,
+    pub jwks: String,
+    pub by: String,
+    pub at: i64,
+}
+
+/// What `off` kept, or what the last `on` left off. Nothing but `on`,
+/// `off`, `set` and `status` reads it: no door, no issuer check and no sync
+/// may.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub stored: Stored,
+    pub issuers: Vec<KeptIssuer>,
+    pub at: i64,
+    pub by: String,
+}
+
+/// The settings that let more callers reach the App's data on its public
+/// host (`routes::PERSON_ONLY_SETTINGS`, and the issuers). What needs a
+/// person present to be opened needs one to come back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Reach {
+    pub anon: bool,
+    pub service_key_public: bool,
+    pub unknown_email: bool,
+    pub origins: Vec<String>,
+    pub issuers: Vec<KeptIssuer>,
+}
+
+impl Reach {
+    /// What is kept and isn't in force beside `live` (the App's settings
+    /// and the keys of its issuers).
+    pub fn kept_off(k: &Kept, live: Option<(&DoorConfig, &[String])>) -> Reach {
+        let c = &k.stored.config;
+        let on = |f: fn(&DoorConfig) -> bool| f(c) && !live.is_some_and(|(l, _)| f(l));
+        Reach {
+            anon: on(|c| c.anon),
+            service_key_public: on(|c| c.service_key_public),
+            unknown_email: on(|c| c.unknown_email == UnknownEmail::Authenticated),
+            origins: c.origins.iter().filter(|o| !live.is_some_and(|(l, _)| l.origins.contains(o))).cloned().collect(),
+            issuers: k.issuers.iter().filter(|i| !live.is_some_and(|(_, keys)| keys.contains(&i.key))).cloned().collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words().is_empty()
+    }
+
+    /// The three that open one database's tables, apart from the App's own
+    /// origins and issuers.
+    pub fn of_the_database(&self) -> Reach {
+        Reach { origins: Vec::new(), issuers: Vec::new(), ..self.clone() }
+    }
+
+    pub fn of_the_app(&self) -> Reach {
+        Reach { origins: self.origins.clone(), issuers: self.issuers.clone(), ..Reach::default() }
+    }
+
+    /// Each, as `set` spells it.
+    pub fn words(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        for (on, what) in [(self.anon, "anon on"), (self.service_key_public, "service-key-public on"), (self.unknown_email, "unknown-email authenticated")] {
+            if on {
+                w.push(what.to_string());
+            }
+        }
+        if !self.origins.is_empty() {
+            w.push(format!("origins {}", self.origins.join(",")));
+        }
+        if !self.issuers.is_empty() {
+            w.push(format!("issuers {}", self.issuers.iter().map(|i| i.key.as_str()).collect::<Vec<_>>().join(",")));
+        }
+        w
+    }
+
+    /// Put these on in `c` (the issuers have a table of their own).
+    pub fn open(&self, c: &mut DoorConfig) {
+        c.anon |= self.anon;
+        c.service_key_public |= self.service_key_public;
+        if self.unknown_email {
+            c.unknown_email = UnknownEmail::Authenticated;
+        }
+        for o in &self.origins {
+            if !c.origins.contains(o) {
+                c.origins.push(o.clone());
+            }
+        }
+    }
+}
+
+/// `c` with none of [`Reach`].
+pub(crate) fn closed(c: &DoorConfig) -> DoorConfig {
+    DoorConfig { anon: false, service_key_public: false, unknown_email: UnknownEmail::Refuse, origins: Vec::new(), ..c.clone() }
+}
+
+fn kept_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Kept> {
+    let raw: String = r.get(16)?;
+    let issuers = serde_json::from_str(&raw).map_err(|e| rusqlite::Error::FromSqlConversionFailure(16, rusqlite::types::Type::Text, Box::new(e)))?;
+    Ok(Kept { stored: row(r)?, issuers, at: r.get(17)?, by: r.get(18)? })
+}
+
+/// Make the kept row hold exactly `reach` of the settings [`Reach`] names.
+fn set_kept_reach(c: &Connection, app_id: &str, reach: &Reach) -> rusqlite::Result<()> {
+    let json = |v: serde_json::Result<String>| v.map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)));
+    c.execute(
+        "UPDATE app_compat_kept SET anon = ?2, service_key_public = ?3, unknown_email = ?4, origins = ?5, issuers = ?6 WHERE app_id = ?1",
+        params![
+            app_id,
+            reach.anon as i64,
+            reach.service_key_public as i64,
+            if reach.unknown_email { "authenticated" } else { "refuse" },
+            json(serde_json::to_string(&reach.origins))?,
+            json(serde_json::to_string(&reach.issuers))?,
+        ],
+    )
+    .map(|_| ())
+}
+
+fn all_kept() -> Result<Vec<Kept>, String> {
+    let h = k2_core::db::shared();
+    let c = h.lock();
+    let mut st = c
+        .prepare(&format!("SELECT {COLS}, issuers, kept_at, kept_by FROM app_compat_kept ORDER BY app_id"))
+        .map_err(|e| format!("app_compat_kept: {e}"))?;
+    let rows = st.query_map([], kept_row).map_err(|e| format!("app_compat_kept: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("app_compat_kept: {e}"))
+}
+
+/// The App's kept settings, if its layer was switched off.
+pub(crate) fn kept(app_id: &str) -> Result<Option<Kept>, String> {
+    Ok(all_kept()?.into_iter().find(|k| k.stored.config.app_id == app_id))
+}
+
+/// The Apps whose layer is switched off, kept on database `db`.
+pub(crate) fn kept_for_database(db: &str) -> Result<Vec<Stored>, String> {
+    let live: Vec<String> = all()?.into_iter().map(|s| s.config.app_id).collect();
+    Ok(all_kept()?.into_iter().map(|k| k.stored).filter(|s| s.config.database == db && !live.contains(&s.config.app_id)).collect())
+}
+
+/// What is kept for an App beside its live settings, not in force: the
+/// kept row, and what of it.
+pub(crate) fn kept_off(live: &DoorConfig) -> Result<Option<(Kept, Reach)>, String> {
+    let keys: Vec<String> = super::issuers::list(&live.app_id)?.into_iter().map(|i| i.key).collect();
+    Ok(kept(&live.app_id)?.map(|k| {
+        let r = Reach::kept_off(&k, Some((live, &keys)));
+        (k, r)
+    }).filter(|(_, r)| !r.is_empty()))
+}
+
+/// `off`: the App's settings and issuers leave the live tables for the kept
+/// one, in one step. What the last `on` left off stays kept beside them,
+/// except what opened another database.
+pub(crate) fn keep(app_id: &str, by: &str, now: i64) -> Result<(), String> {
+    const ROW: &str = "app_id, database_id, database_name, authenticator_role, authenticator_secret_ref, claims_key_ref, anon, service_key_public, \
+                       origins, schemas, limits, sub_mode, unknown_email, users_synced_at, created_by, created_at, updated_at";
+    let before = kept(app_id)?;
+    in_one(|c| {
+        let mut issuers: Vec<KeptIssuer> = c
+            .prepare("SELECT issuer_key, issuer, audience, jwks_url, created_by, created_at FROM app_identity_issuers WHERE app_id = ?1 ORDER BY issuer_key")?
+            .query_map(params![app_id], |r| Ok(KeptIssuer { key: r.get(0)?, issuer: r.get(1)?, audience: r.get(2)?, jwks: r.get(3)?, by: r.get(4)?, at: r.get(5)? }))?
+            .collect::<Result<_, _>>()?;
+        c.execute("DELETE FROM app_compat_kept WHERE app_id = ?1", params![app_id])?;
+        let n = c.execute(
+            &format!("INSERT INTO app_compat_kept ({ROW}, kept_at, kept_by) SELECT {ROW}, ?2, ?3 FROM app_compat WHERE app_id = ?1"),
+            params![app_id, now, by],
+        )?;
+        if n != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let mut cfg = c.query_row(&format!("SELECT {COLS} FROM app_compat WHERE app_id = ?1"), params![app_id], row)?.config;
+        if let Some(k) = &before {
+            let left = Reach::kept_off(k, None);
+            let left = if k.stored.config.database_id == cfg.database_id { left } else { left.of_the_app() };
+            left.open(&mut cfg);
+            issuers.extend(left.issuers.into_iter().filter(|i| !issuers.iter().any(|l| l.key == i.key || l.issuer == i.issuer)).collect::<Vec<_>>());
+        }
+        let reach = Reach {
+            anon: cfg.anon,
+            service_key_public: cfg.service_key_public,
+            unknown_email: cfg.unknown_email == UnknownEmail::Authenticated,
+            origins: cfg.origins,
+            issuers,
+        };
+        set_kept_reach(c, app_id, &reach)?;
+        c.execute("DELETE FROM app_identity_issuers WHERE app_id = ?1", params![app_id])?;
+        c.execute("DELETE FROM app_compat WHERE app_id = ?1", params![app_id])?;
+        Ok(())
+    })
+}
+
+/// `on` beside a kept row: `s` goes live and `issuers` with it, and only
+/// `left` stays kept (nothing: the row goes), in one step. Returns the
+/// issuers that were added again meanwhile (the newer one stays).
+pub(crate) fn bring_back(s: &Stored, issuers: &[KeptIssuer], left: &Reach, now: i64) -> Result<Vec<String>, String> {
+    in_one(|c| {
+        upsert_in(c, s, now)?;
+        let mut newer = Vec::new();
+        for i in issuers {
+            let n = c.execute(
+                "INSERT INTO app_identity_issuers (app_id, issuer_key, issuer, audience, jwks_url, created_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 ON CONFLICT DO NOTHING",
+                params![s.config.app_id, i.key, i.issuer, i.audience, i.jwks, i.by, i.at],
+            )?;
+            if n == 0 {
+                newer.push(i.key.clone());
+            }
+        }
+        if left.is_empty() {
+            c.execute("DELETE FROM app_compat_kept WHERE app_id = ?1", params![s.config.app_id])?;
+        } else {
+            set_kept_reach(c, &s.config.app_id, left)?;
+        }
+        Ok(newer)
+    })
+}
+
+/// A setting was decided anew (`set`, `issuer rm`): what was kept of it no
+/// longer waits to come back. Whether anything was.
+pub(crate) fn decided(app_id: &str, of: impl FnOnce(&mut Reach)) -> Result<bool, String> {
+    let Some(k) = kept(app_id)? else { return Ok(false) };
+    let was = Reach::kept_off(&k, None);
+    let mut now = was.clone();
+    of(&mut now);
+    if now == was {
+        return Ok(false);
+    }
+    in_one(|c| set_kept_reach(c, app_id, &now))?;
+    Ok(true)
+}
+
+// ── people in auth.users who are no user of the database's Apps ──────
+
+/// Record how many there are in `db` and a digest of their ids. Whether
+/// that is news to tell: a set not seen before, unless it only got smaller.
+pub(crate) fn record_unlisted(db: &str, people: usize, digest: &str) -> Result<bool, String> {
+    in_one(|c| {
+        if people == 0 {
+            c.execute("DELETE FROM app_compat_unlisted WHERE database_name = ?1", params![db])?;
+            return Ok(false);
+        }
+        let people = people as i64;
+        let was: Option<(i64, String)> =
+            c.query_row("SELECT people, digest FROM app_compat_unlisted WHERE database_name = ?1", params![db], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        c.execute(
+            "INSERT INTO app_compat_unlisted (database_name, people, digest, seen_at) VALUES (?1, ?2, ?3, CAST(strftime('%s', 'now') AS INTEGER)) \
+             ON CONFLICT(database_name) DO UPDATE SET people = excluded.people, digest = excluded.digest, seen_at = excluded.seen_at",
+            params![db, people, digest],
+        )?;
+        Ok(was.is_none_or(|(n, d)| d != digest && people >= n))
+    })
+}
+
+/// How many the last sync of `db` saw.
+pub(crate) fn unlisted_people(db: &str) -> Result<usize, String> {
+    let h = k2_core::db::shared();
+    let c = h.lock();
+    c.query_row("SELECT people FROM app_compat_unlisted WHERE database_name = ?1", params![db], |r| r.get::<_, i64>(0))
+        .optional()
+        .map(|n| n.unwrap_or(0) as usize)
+        .map_err(|e| format!("app_compat_unlisted: {e}"))
 }
 
 #[cfg(test)]
@@ -317,6 +599,120 @@ mod tests {
         assert_eq!(for_database("ws_x_main").unwrap().len(), 1);
         assert!(remove("crm").unwrap());
         assert_eq!(for_app("crm"), None);
+    }
+
+    fn issuer(key: &str) -> super::super::issuers::Issuer {
+        super::super::issuers::Issuer { app_id: "crm".into(), key: key.into(), issuer: format!("https://{key}.example.com"), audience: "aud".into(), jwks_url: format!("https://{key}.example.com/jwks") }
+    }
+
+    /// Off empties the live tables and on fills them again, with every
+    /// column as it was. An issuer trusted again meanwhile stays as it is.
+    #[test]
+    fn off_keeps_everything_out_of_force_and_on_brings_it_back() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let mut s = stored("crm");
+        s.config.anon = true;
+        s.config.service_key_public = true;
+        s.config.origins = vec!["https://a.example".into()];
+        s.config.schemas = vec!["public".into(), "api".into()];
+        s.config.sub_mode = SubMode::User;
+        s.config.unknown_email = UnknownEmail::Authenticated;
+        s.config.limits.max_rows = 50;
+        s.users_synced_at = Some(9);
+        upsert(&s, 5).unwrap();
+        for k in ["phone", "web"] {
+            super::super::issuers::add(&issuer(k), "login:ann", 7).unwrap();
+        }
+        keep("crm", "login:ann", 11).unwrap();
+        assert_eq!((load("crm").unwrap(), for_app("crm")), (None, None), "off for every reader");
+        assert!(all().unwrap().is_empty() && for_database("ws_x_main").unwrap().is_empty());
+        assert!(super::super::issuers::list("crm").unwrap().is_empty(), "no issuer is trusted");
+        let k = kept("crm").unwrap().expect("kept");
+        assert_eq!((&k.stored, k.at, k.by.as_str()), (&s, 11, "login:ann"));
+        assert_eq!(k.issuers.iter().map(|i| (i.key.as_str(), i.by.as_str(), i.at)).collect::<Vec<_>>(), [("phone", "login:ann", 7), ("web", "login:ann", 7)]);
+        assert!(keep("crm", "owner", 12).is_err(), "nothing live to keep: what was kept stays");
+        assert!(kept("crm").unwrap().is_some());
+
+        let newer = super::super::issuers::Issuer { audience: "another".into(), ..issuer("phone") };
+        super::super::issuers::add(&newer, "owner", 13).unwrap();
+        assert_eq!(bring_back(&k.stored, &k.issuers, &Reach::default(), 14).unwrap(), ["phone"], "the newer one stays");
+        assert_eq!(load("crm").unwrap().unwrap(), Stored { created_at: 14, ..s }, "as it was, on since now");
+        let back = super::super::issuers::list("crm").unwrap();
+        assert_eq!(back.iter().map(|i| (i.key.as_str(), i.audience.as_str())).collect::<Vec<_>>(), [("phone", "another"), ("web", "aud")]);
+        assert_eq!(kept("crm").unwrap(), None);
+
+        keep("crm", "owner", 15).unwrap();
+        assert!(remove("crm").unwrap(), "forgetting takes what is kept too");
+        assert_eq!(kept("crm").unwrap(), None);
+        assert!(!remove("crm").unwrap());
+    }
+
+    /// Turned on without what opens the App: that stays kept through
+    /// another off, leaves the list when it is decided anew, and what
+    /// opened another database isn't carried along.
+    #[test]
+    fn what_on_left_off_stays_kept_until_it_is_decided() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let mut s = stored("crm");
+        s.config.anon = true;
+        s.config.origins = vec!["https://a.example".into()];
+        upsert(&s, 5).unwrap();
+        super::super::issuers::add(&issuer("phone"), "owner", 7).unwrap();
+        keep("crm", "owner", 8).unwrap();
+        let all = Reach::kept_off(&kept("crm").unwrap().unwrap(), None);
+        assert_eq!(all.words(), ["anon on", "origins https://a.example", "issuers phone"]);
+        let shut = Stored { config: closed(&s.config), ..s.clone() };
+        bring_back(&shut, &[], &all, 9).unwrap();
+        let live = for_app("crm").unwrap();
+        assert!(!live.anon && live.origins.is_empty() && super::super::issuers::list("crm").unwrap().is_empty(), "none in force");
+        assert_eq!(kept_off(&live).unwrap().unwrap().1, all);
+        assert!(kept_for_database("ws_x_main").unwrap().is_empty(), "the App is on, not switched off");
+
+        keep("crm", "agent", 10).unwrap();
+        assert_eq!(Reach::kept_off(&kept("crm").unwrap().unwrap(), None), all, "still all of it after another off");
+        bring_back(&shut, &[], &all, 11).unwrap();
+        assert!(decided("crm", |r| r.anon = false).unwrap());
+        assert!(!decided("crm", |r| r.anon = false).unwrap());
+        assert_eq!(kept_off(&live).unwrap().unwrap().1.words(), ["origins https://a.example", "issuers phone"]);
+
+        let elsewhere = Stored { config: DoorConfig { database: "ws_x_two".into(), database_id: "db-2".into(), ..shut.config.clone() }, ..shut };
+        bring_back(&elsewhere, &[], &all, 12).unwrap();
+        keep("crm", "owner", 13).unwrap();
+        let k = kept("crm").unwrap().unwrap();
+        assert_eq!((k.stored.config.database.as_str(), Reach::kept_off(&k, None).words()), ("ws_x_two", vec!["origins https://a.example".to_string(), "issuers phone".to_string()]));
+    }
+
+    /// The kept table holds every column app_compat has: one added there
+    /// and not here would be lost by switching the layer off and on.
+    #[test]
+    fn the_kept_table_has_every_column_of_the_live_one() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let h = k2_core::db::shared();
+        let c = h.lock();
+        let cols = |t: &str| -> Vec<(String, String, i64)> {
+            let mut st = c.prepare(&format!("SELECT name, type, \"notnull\" FROM pragma_table_info('{t}') ORDER BY cid")).unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+        };
+        let (live, kept) = (cols("app_compat"), cols("app_compat_kept"));
+        assert_eq!(live.len(), 17, "a new column of app_compat goes to app_compat_kept and to `keep` too");
+        assert_eq!(kept[..live.len()], live[..]);
+    }
+
+    #[test]
+    fn the_owner_hears_of_a_set_of_people_once() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        assert!(record_unlisted("db", 3, "abc").unwrap(), "new");
+        assert!(!record_unlisted("db", 3, "abc").unwrap(), "the same");
+        assert!(!record_unlisted("db", 2, "ab").unwrap(), "fewer");
+        assert!(record_unlisted("db", 2, "ad").unwrap(), "someone else");
+        assert_eq!((unlisted_people("db").unwrap(), unlisted_people("other").unwrap()), (2, 0));
+        assert!(!record_unlisted("db", 0, "").unwrap());
+        assert_eq!(unlisted_people("db").unwrap(), 0);
+        assert!(record_unlisted("db", 2, "ad").unwrap(), "back again is news");
     }
 
     /// `session-bearer-public` is not available in this release: a row

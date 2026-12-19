@@ -28,7 +28,7 @@ import json, sys
 v = json.load(sys.stdin)
 c = v.get("compat") or {}
 if v.get("on") is False:
-    print("%s: the Supabase-compatible layer is off (k2 app compat on %s --db <name>)" % (v.get("app"), v.get("app")))
+    print("%s: the Supabase-compatible layer is off (k2 app compat on %s --db <name>)" % (v.get("app"), v.get("app"))); v.get("note") and print("note: %s" % v["note"])
     sys.exit(0)
 if c:
     print("%s → %s  door login %s" % (c.get("app"), c.get("database"), c.get("authenticator")))
@@ -62,10 +62,13 @@ cmd_app_compat() {
         ""|-h|--help|help) _app_compat_usage; return 0 ;;
         *) _app_compat_bad "k2 app compat on|off|status|set|sync-users <app-id> (k2 app compat --help)" ;;
     esac
-    local app="" db="" json_out=0 pos=()
+    local app="" db="" json_out=0 forget="" unknown="" pos=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) json_out=1; shift ;;
+            --forget) forget=1; shift ;;
+            --remove-unknown) [ $# -ge 2 ] && [ -n "${2:-}" ] || _app_compat_bad "--remove-unknown needs a value"; unknown="$2"; shift 2 ;;
+            --remove-unknown=*) unknown="${1#*=}"; shift ;;
             --db) [ $# -ge 2 ] && [ -n "${2:-}" ] || _app_compat_bad "--db needs a value"; db="$2"; shift 2 ;;
             --db=*) db="${1#*=}"; shift ;;
             -h|--help) _app_compat_usage; return 0 ;;
@@ -74,12 +77,15 @@ cmd_app_compat() {
         esac
     done
     [ -n "$app" ] || _app_compat_bad "name the App: k2 app compat $sub <app-id>"
+    [ -z "$forget" ] || [ "$sub" = off ] || _app_compat_bad "--forget goes with off (k2 app compat --help)"
+    case "$unknown" in *[!0-9]*) _app_compat_bad "--remove-unknown takes the number of people to delete" ;; esac
+    [ -z "$unknown" ] || [ "$sub" = on ] || [ "$sub" = sync-users ] || _app_compat_bad "--remove-unknown goes with on and sync-users (k2 app compat --help)"
     case "$sub" in
         on)
             [ -n "$db" ] || _app_compat_bad "name the database: k2 app compat on $app --db <name> (k2 db list)"
-            _app_compat_post /cli/app/compat/on "$(_compute_json K2_CJ_app="$app" K2_CJ_db="$db")" "$json_out" ;;
-        off) _app_compat_post /cli/app/compat/off "$(_compute_json K2_CJ_app="$app")" "$json_out" ;;
-        sync-users) _app_compat_post /cli/app/compat/sync-users "$(_compute_json K2_CJ_app="$app")" "$json_out" ;;
+            _app_compat_post /cli/app/compat/on "$(_compute_json K2_CJ_app="$app" K2_CJ_db="$db" K2_CJ_removeUnknown="$unknown")" "$json_out" ;;
+        off) _app_compat_post /cli/app/compat/off "$(_compute_json K2_CJ_app="$app" K2_CJ_forget="$forget")" "$json_out" ;;
+        sync-users) _app_compat_post /cli/app/compat/sync-users "$(_compute_json K2_CJ_app="$app" K2_CJ_removeUnknown="$unknown")" "$json_out" ;;
         set)
             [ "${#pos[@]}" = 2 ] || _app_compat_bad "k2 app compat set $app <setting> <value> (k2 app compat --help)"
             _app_compat_post /cli/app/compat/set "$(_compute_json K2_CJ_app="$app" K2_CJ_key="${pos[0]}" K2_CJ_value="${pos[1]}")" "$json_out" ;;

@@ -41,7 +41,52 @@ pub(super) fn ensure_schema(conn: &Connection) -> Result<(), String> {
          );",
     )
     .map_err(|e| format!("skin.db identity_links: {e}"))?;
+    ensure_removals_table(conn)?;
     ensure_app_metadata_table(conn)
+}
+
+/// `app_user_removals`: whom this store took off which App, however it was
+/// done (the App's user removed, the person deleted, a grant dropped): the
+/// triggers sit on the grant. It is what lets a sync delete someone from an
+/// App's database. Anyone else a sync finds there, this store never had, or
+/// lost (an older copy of it put back), and that is no removal. Given
+/// access again, the person is off the list. Ids only.
+fn ensure_removals_table(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS app_user_removals (
+            app_service TEXT NOT NULL,
+            principal_id TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            PRIMARY KEY (app_service, principal_id)
+         );
+         CREATE TRIGGER IF NOT EXISTS app_user_removed AFTER DELETE ON grants
+            WHEN OLD.subject_kind = 'principal' AND OLD.kind = 'app'
+            BEGIN
+               DELETE FROM app_user_removals WHERE app_service = OLD.target_id AND principal_id = OLD.subject_id;
+               INSERT INTO app_user_removals (app_service, principal_id, at)
+                  VALUES (OLD.target_id, OLD.subject_id, CAST(strftime('%s', 'now') AS INTEGER));
+            END;
+         CREATE TRIGGER IF NOT EXISTS app_user_back AFTER INSERT ON grants
+            WHEN NEW.subject_kind = 'principal' AND NEW.kind = 'app'
+            BEGIN DELETE FROM app_user_removals WHERE app_service = NEW.target_id AND principal_id = NEW.subject_id; END;",
+    )
+    .map_err(|e| format!("skin.db app_user_removals: {e}"))
+}
+
+/// The ids this store took off any of these Apps (by published service) and
+/// didn't give back since ([`ensure_removals_table`]).
+pub fn removed_users(services: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+    super::with_conn(|c| {
+        let mut st = c.prepare("SELECT principal_id FROM app_user_removals WHERE app_service = ?1").map_err(|e| format!("app_user_removals: {e}"))?;
+        let mut out = std::collections::BTreeSet::new();
+        for s in services {
+            let rows = st.query_map(params![s], |r| r.get::<_, String>(0)).map_err(|e| format!("app_user_removals: {e}"))?;
+            for id in rows {
+                out.insert(id.map_err(|e| format!("app_user_removals: {e}"))?);
+            }
+        }
+        Ok(out)
+    })
 }
 
 /// `app_user_metadata`: each App's `app_metadata` for one person. Made
@@ -596,6 +641,28 @@ mod tests {
         assert_eq!(app_user("svc-a", &id).unwrap().unwrap().app_metadata, json!({"role": "admin"}), "B's write stays B's");
         assert_eq!(app_user("svc-b", &id).unwrap().unwrap().app_metadata, json!({"role": "viewer"}));
         assert!(set_metadata("", &id, Some(&json!({"x": 1})), None).unwrap_err().contains("one App"));
+    }
+
+    /// Every way a person leaves an App is a recorded removal, and coming
+    /// back takes it off the list; another App's is its own.
+    #[test]
+    fn removals_are_recorded_however_they_happen() {
+        let _home = crate::test_env::TempHome::new();
+        let on = |svc: &str| removed_users(&[svc.to_string()]).unwrap().into_iter().collect::<Vec<_>>();
+        let ann = crate::skin::add_principal_for_app("rem-ann", Some("rem-ann@example.com"), "svc-a", None, "owner").unwrap().id;
+        let bob = crate::skin::add_principal_for_app("rem-bob", Some("rem-bob@example.com"), "svc-a", None, "owner").unwrap().id;
+        assert!(on("svc-a").is_empty(), "nobody was removed");
+        assert!(crate::skin::delete_grant_by_key("principal", &ann, "app", "svc-a").unwrap(), "the App's user removed");
+        assert_eq!((on("svc-a"), on("svc-b")), (vec![ann.clone()], vec![]));
+        assert!(crate::skin::remove_principal("rem-bob").unwrap(), "the person deleted");
+        let mut both = vec![ann.clone(), bob];
+        both.sort();
+        assert_eq!(on("svc-a"), both);
+        crate::skin::with_conn(|c| {
+            c.execute("INSERT INTO grants (id, subject_kind, subject_id, kind, target_id, created_at) VALUES ('back', 'principal', ?1, 'app', 'svc-a', 1)", params![ann]).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert!(!on("svc-a").contains(&ann), "back on the App");
     }
 
     /// The table is made once. 0.46.18's per-person object moves only to

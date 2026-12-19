@@ -1011,6 +1011,10 @@ fn verify_lines(v: &Value, o: &mut Out) -> Result<(), Raise> {
         py::d(&checked, 0, 62)?,
         py::d(&ok, 0, 62)?
     ));
+    let note = py::dget(&r, "note", 62)?;
+    if py::truthy(&note) {
+        o.line(&format!("  note: {}", py::s(&note)));
+    }
     for (key, line, head) in [
         ("bad", 63, "  bad: "),
         ("missing", 65, "  missing here: "),

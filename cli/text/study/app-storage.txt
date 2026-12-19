@@ -130,6 +130,17 @@ WHERE THE BYTES LIVE (backups and restore)
   the database first and walks the files after finds every file the dump
   names. A stop between a commit and the retire leaves an orphan, never a
   row without its bytes.
+  The files belong to the App, not to a database: they stay when the
+  database is dropped, replaced or the layer is switched off. A row finds its
+  file by its id and version, whatever database it is in:
+    - rows restored from K2's own dump of this App's database (k2 db dump)
+      keep both, so their files are found;
+    - rows from a Supabase dump name files that aren't here: run k2 app
+      storage import (again, after loading such a dump again).
+  Files no row names are never deleted by time. Only bytes whose row was
+  changed or removed through the door are, from 48 hours after that on, also
+  when an older dump brought the row back meanwhile: then run storage verify,
+  and storage import again for what is missing.
   Back up and restore the bytes with the database, to the same moment.
   After a restore k2 app storage verify names every row whose bytes are
   missing, and every file no row names (kept, never deleted by verify); a
@@ -148,7 +159,9 @@ MOVING FROM SUPABASE
      objects are skipped, new and changed ones copied, a cut transfer
      resumes. A row the dump carried keeps its id and owner.
   4. k2 app storage verify <app> --from … --key-secret …   re-hashes every
-     object and lists anything missing; exit 1 when it isn't clean.
+     object and lists anything missing; exit 1 when it isn't clean. "0 ok"
+     with a note: the rows are newer than the import (a dump loaded again);
+     do step 3 again.
 
 NOT IN V1
   Resumable TUS uploads (/upload/resumable) and the S3 protocol (/s3):

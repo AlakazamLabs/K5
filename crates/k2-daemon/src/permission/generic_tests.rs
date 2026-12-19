@@ -103,6 +103,39 @@ impl Drop for NoRunner {
 
 // ── the card and its one run ────────────────────────────────────────
 
+/// An agent that may not turn the compat layer on gets the card of the switch
+/// that lets it, never one that runs the request.
+#[test]
+fn compat_on_is_asked_for_with_its_own_card_only() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    let ws = seed("gco");
+    let body = json!({"app": "jobs", "db": "jobs_main"});
+    let p = wire(&ws, "POST", "/cli/app/compat/on", &[], Some(body.clone()), json!({"ok": false, "error": {"code": "apps_manage_off", "hint": "x"}}));
+    assert_eq!(p["action"], "apps.build", "the switch's own card: {p}");
+    assert!(p["command"].as_str().is_some_and(|c| c.contains("permission request apps.build")), "{p}");
+
+    let p = wire(&ws, "POST", "/cli/app/compat/on", &[], Some(body), owner_only());
+    assert_eq!((&p["requestable"], p["action"].is_null()), (&json!(false), true), "{p}");
+}
+
+/// A card's run tells a route that asks that no person is present; any other
+/// request runs as the card shows it.
+#[test]
+fn a_cards_run_is_marked_where_a_route_asks() {
+    use crate::apps::compat::routes as compat;
+    let run_of = |path: &str| {
+        let mut q = std::collections::BTreeMap::from([("dryRun".to_string(), "0".to_string())]);
+        request_once::say_by_card(path, &mut q);
+        q.remove(compat::BY_CARD).map(|v| (v, q))
+    };
+    let shown = std::collections::BTreeMap::from([("dryRun".to_string(), "0".to_string())]);
+    for path in [compat::ON] {
+        assert_eq!(run_of(path), Some(("1".to_string(), shown.clone())), "{path}");
+    }
+    assert_eq!(run_of("/cli/presets/reorder"), None);
+}
+
 /// An unmapped refusal (no wall row, no machine hint, no never row)
 /// teaches request.once with the kept request's ref and hash; the card
 /// names the exact request; Allow runs it once as the person who clicked,

@@ -88,10 +88,23 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
     };
     let (mut app, mut db, mut json_out, mut pos) =
         (String::new(), String::new(), false, Vec::new());
+    let (mut forget, mut unknown) = (false, String::new());
     let mut words = &rest[1..];
     while let Some(word) = words.first().copied() {
         match word {
             "--json" => json_out = true,
+            "--forget" => forget = true,
+            "--remove-unknown" => match words.get(1) {
+                Some(v) if !v.is_empty() => {
+                    unknown = v.to_string();
+                    words = &words[2..];
+                    continue;
+                }
+                _ => return Some(Err(bad("--remove-unknown needs a value"))),
+            },
+            _ if word.starts_with("--remove-unknown=") => {
+                unknown = word["--remove-unknown=".len()..].to_string()
+            }
             "--db" => match words.get(1) {
                 Some(v) if !v.is_empty() => {
                     db = v.to_string();
@@ -116,6 +129,21 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
             "name the App: {cli} app compat {sub} <app-id>"
         ))));
     }
+    if forget && sub != "off" {
+        return Some(Err(bad(&format!(
+            "--forget goes with off ({cli} app compat --help)"
+        ))));
+    }
+    if !unknown.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(Err(bad(
+            "--remove-unknown takes the number of people to delete",
+        )));
+    }
+    if !unknown.is_empty() && sub != "on" && sub != "sync-users" {
+        return Some(Err(bad(&format!(
+            "--remove-unknown goes with on and sync-users ({cli} app compat --help)"
+        ))));
+    }
     let post = |path: &'static str, body: Cj| Ask::Post {
         path,
         body: body.body(),
@@ -128,10 +156,24 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
                     "name the database: {cli} app compat on {app} --db <name> ({cli} db list)"
                 ))));
             }
-            post("/cli/app/compat/on", Cj::new().s("app", &app).s("db", &db))
+            post(
+                "/cli/app/compat/on",
+                Cj::new()
+                    .s("app", &app)
+                    .s("db", &db)
+                    .s("removeUnknown", &unknown),
+            )
         }
-        "off" => post("/cli/app/compat/off", Cj::new().s("app", &app)),
-        "sync-users" => post("/cli/app/compat/sync-users", Cj::new().s("app", &app)),
+        "off" => post(
+            "/cli/app/compat/off",
+            Cj::new()
+                .s("app", &app)
+                .s("forget", if forget { "1" } else { "" }),
+        ),
+        "sync-users" => post(
+            "/cli/app/compat/sync-users",
+            Cj::new().s("app", &app).s("removeUnknown", &unknown),
+        ),
         "set" => {
             if pos.len() != 2 {
                 return Some(Err(bad(&format!(
@@ -416,6 +458,10 @@ pub fn print_lines(body: &[u8], o: &mut Out) -> Result<Exit, Raise> {
             "{app}: the Supabase-compatible layer is off ({} app compat on {app} --db <name>)",
             cli_name!()
         ));
+        let note = py::dget(&v, "note", 6)?;
+        if py::truthy(&note) {
+            o.line(&format!("note: {}", py::s(&note)));
+        }
         return Ok(Exit::Ok);
     }
     if py::truthy(&c) {

@@ -170,7 +170,7 @@ elif "state" in v:
             print("  error: %s" % e)
 elif "verify" in v:
     r = v["verify"]
-    print("%s: %d objects checked, %d ok" % ("clean" if v["clean"] else "NOT CLEAN", r["checked"], r["ok"]))
+    print("%s: %d objects checked, %d ok" % ("clean" if v["clean"] else "NOT CLEAN", r["checked"], r["ok"])); r.get("note") and print("  note: %s" % r["note"])
     for b in r.get("bad") or []:
         print("  bad: %s" % b)
     for m in r.get("missing") or []:

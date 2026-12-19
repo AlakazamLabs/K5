@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use serde_json::{json, Value as J};
 
 use super::super::routes::{agent_ws, app_for, for_caller, json_body, need_build, need_credential, no, s, Refusal, Who, R};
-use super::door_config::{self, DoorConfig, Limits, Stored, SubMode, UnknownEmail};
+use super::door_config::{self, closed, DoorConfig, Kept, Limits, Reach, Stored, SubMode, UnknownEmail};
+use super::users_sync::{self, people, Unlisted};
 use crate::sql::compat_ops;
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 
@@ -32,6 +33,11 @@ pub const USER_META: &str = "/cli/app/user/meta";
 pub const ROUTES: &[&str] = &[ON, OFF, STATUS, SET, SYNC_USERS, ISSUER_ADD, ISSUER_RM, ISSUERS, UNLINK, USER_META];
 pub const POST_ROUTES: &[&str] = &[ON, OFF, SET, SYNC_USERS, ISSUER_ADD, ISSUER_RM, UNLINK, USER_META];
 
+/// The query word a permission card's run of [`ON`] carries: the person
+/// who allowed the card decided that the layer goes on, not that the App
+/// opens to more callers.
+pub const BY_CARD: &str = "byCard";
+
 pub mod codes {
     pub const USAGE: &str = "usage";
     /// The layer is off for the App.
@@ -41,6 +47,9 @@ pub mod codes {
     /// Postgres or the vault refused a step.
     pub const FAILED: &str = "compat_failed";
     pub const USER_NOT_FOUND: &str = "user_not_found";
+    /// auth.users holds people who are no user of the App: stopped before
+    /// any change.
+    pub const UNKNOWN_PEOPLE: &str = "compat_unknown_people";
 }
 
 fn usage(h: impl Into<String>) -> super::super::routes::Refusal {
@@ -76,7 +85,7 @@ fn audit(app: &str, event: &str, who: &Who, payload: J) {
 pub(crate) fn handle(path: &str, who: &Who, body: &[u8], params: &HashMap<String, String>) -> R<J> {
     need_credential(who)?;
     match path {
-        ON => on(who, body),
+        ON => on(who, body, params.contains_key(BY_CARD)),
         OFF => off(who, body),
         STATUS => status(who, params),
         SET => set(who, body),
@@ -136,6 +145,17 @@ fn warnings(cfg: &DoorConfig) -> Vec<String> {
     if !cfg.origins.is_empty() {
         w.push("cookies across sites need SameSite=None: a listed origin on another site makes the session cookie cross-site".into());
     }
+    match door_config::unlisted_people(&cfg.database) {
+        Ok(0) => {}
+        Ok(n) => w.push(format!(
+            "auth.users holds {} {PRODUCT_NAME} doesn't have among the App's users (left as they are; they can't sign in): import them ({CLI_NAME} app user import {}), or delete \
+             them and what refers to them ({CLI_NAME} app compat sync-users {} --remove-unknown {n})",
+            people(n),
+            cfg.app_id,
+            cfg.app_id
+        )),
+        Err(e) => w.push(format!("couldn't read how many people in auth.users aren't users of the App: {e}")),
+    }
     let others: Vec<String> = door_config::all().unwrap_or_default().into_iter().map(|s| s.config.database).collect();
     let n = compat_ops::neighbours_in_cluster(&cfg.database, &others);
     if !n.is_empty() {
@@ -156,14 +176,105 @@ fn view(s: &Stored) -> J {
     })
 }
 
-/// POST `/cli/app/compat/on {app, db}`.
-fn on(who: &Who, body: &[u8]) -> R<J> {
+/// `--remove-unknown <n>`: how many people the caller expects to delete.
+fn remove_unknown(v: &J) -> R<Option<usize>> {
+    match v.get("removeUnknown") {
+        None | Some(J::Null) => Ok(None),
+        Some(n) => {
+            let n = n.as_u64().map(|n| n as usize).or_else(|| n.as_str().and_then(|s| s.trim().parse().ok()));
+            n.filter(|n| *n > 0).map(Some).ok_or_else(|| usage("--remove-unknown takes the number of people to delete"))
+        }
+    }
+}
+
+/// The people `asked` for, when the count is the one there; else the
+/// refusal, before any change. `again`: the command that deletes them.
+fn people_to_delete(app_id: &str, db: &str, u: &Unlisted, asked: Option<usize>, again: &str) -> R<Vec<String>> {
+    let n = u.ids.len();
+    if n == 0 || asked == Some(n) {
+        return Ok(u.ids.clone());
+    }
+    let removed = match u.removed {
+        0 => String::new(),
+        r if r == n => format!(" (removed in {PRODUCT_NAME} meanwhile)"),
+        r => format!(" ({r} of them removed in {PRODUCT_NAME} meanwhile)"),
+    };
+    let count = asked.map_or_else(String::new, |a| format!(", not {a}"));
+    Err(no(
+        codes::UNKNOWN_PEOPLE,
+        409,
+        format!(
+            "{db}'s auth.users holds {}{count}, whom {PRODUCT_NAME} doesn't have among the users of {app_id}{removed}. Nothing was changed. Import them first, with their ids: \
+             {CLI_NAME} app user import {app_id} --file users.jsonl (then --apply; {CLI_NAME} study supabase-compat, MOVING AN APP). Or delete them, and every row \
+             that refers to them with ON DELETE CASCADE, for good (a dump of the database is made first): {CLI_NAME} app compat {again} --remove-unknown {n}",
+            people(n)
+        ),
+    ))
+}
+
+/// The people `asked` for, after a dump of the database as it is now, and
+/// that dump's path in the workspace: nobody is deleted for good without
+/// one. No dump, nobody deleted. Not in the database's turn: a big database
+/// takes a while, and others wait for the turn. [`still_the_same`] then
+/// looks again in it.
+fn dump_and_people(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&str>, asked: Option<usize>, again: &str) -> R<(Vec<String>, Option<String>)> {
+    let there = users_sync::unlisted(db, &app.owner_workspace, svc).map_err(failed)?;
+    let people = people_to_delete(&app.app_id, db, &there, asked, again)?;
+    if people.is_empty() {
+        return Ok((people, None));
+    }
+    let ws = k2_core::workspace_compose_history::project_path_for_id(&app.owner_workspace).ok_or_else(|| failed(format!("{}'s workspace has no folder on record", app.app_id)))?;
+    let secrets = crate::sql::secrets::FileSecretStore::default();
+    let dump = crate::sql::ops::dump_file(crate::sql::routes::current_ops(), &secrets, &app.owner_workspace, Some(db), &ws, None)
+        .map_err(|e| failed(format!("nobody was deleted: the dump of {db} that comes first failed: {}", e.hint())))?;
+    Ok((people, dump["path"].as_str().map(str::to_string)))
+}
+
+/// In the database's turn: the same people are there as when the dump was
+/// made, or the refusal.
+fn still_the_same(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&str>, was: &[String], again: &str) -> R<()> {
+    let there = users_sync::unlisted(db, &app.owner_workspace, svc).map_err(failed)?;
+    if there.ids == was {
+        return Ok(());
+    }
+    // Someone came or went meanwhile: the count is asked for once more.
+    people_to_delete(&app.app_id, db, &there, None, again).map(|_| ())
+}
+
+/// What to run to open what `on` left off: a person only.
+fn opens_with(app_id: &str, live: &DoorConfig, k: &Kept, left: &Reach) -> String {
+    let again = format!("{CLI_NAME} app compat on {app_id} --db {}", live.database);
+    if k.stored.config.database_id == live.database_id {
+        return again;
+    }
+    // Opened for another database: each is decided for this one.
+    let mut run: Vec<String> = left.of_the_database().words().iter().map(|w| format!("{CLI_NAME} app compat set {app_id} {w}")).collect();
+    if !left.of_the_app().is_empty() {
+        run.push(again);
+    }
+    run.join(" ; ")
+}
+
+/// "Kept, but off: …", with the command that opens it, for a switched-on
+/// App. None when nothing is.
+fn left_off(live: &DoorConfig) -> R<Option<(J, String)>> {
+    let Some((k, left)) = door_config::kept_off(live).map_err(failed)? else { return Ok(None) };
+    let words = left.words();
+    let run = opens_with(&live.app_id, live, &k, &left);
+    let note = format!("kept, but off, since each lets more callers reach the App's data and a person opens it: {}. An Owner or Admin, from their own login: {run}", words.join(", "));
+    Ok(Some((json!({ "settings": words, "command": run }), note)))
+}
+
+/// POST `/cli/app/compat/on {app, db, removeUnknown?}`.
+/// `by_card`: a permission card runs it ([`BY_CARD`]).
+fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     need_build(who)?;
     let v = json_body(body)?;
     let app = app_for(who, s(&v, "app"))?;
     super::super::suspend::refuse_if_suspended(&app.app_id)?;
     super::super::ownership::refuse_if_parked(&app)?;
     let db = s(&v, "db").ok_or_else(|| usage(concat!("name the database: --db <name> (one the App's workspace owns; ", k2_core::cli_name!(), " db list)")))?.to_string();
+    let asked = remove_unknown(&v)?;
     let (db_id, db_name) = compat_ops::owned_db(&app.owner_workspace, &db).map_err(ops_refusal)?;
     let existing = door_config::load(&app.app_id).map_err(failed)?;
     if let Some(e) = &existing {
@@ -175,77 +286,191 @@ fn on(who: &Who, body: &[u8]) -> R<J> {
             ));
         }
     }
+    let kept = door_config::kept(&app.app_id).map_err(failed)?;
+    // Before any change: turning the layer on never deletes anyone it
+    // wasn't asked to.
+    let again = format!("on {} --db {db_name}", app.app_id);
+    let (delete, dump) = dump_and_people(&app, &db_name, Some(&app.service_id), asked, &again)?;
+    // From here to the first write the database's background sync waits.
+    let turn = users_sync::turn(&db_name);
+    let _turn = turn.lock.lock();
+    still_the_same(&app, &db_name, Some(&app.service_id), &delete, &again)?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
-    let refs = existing.as_ref().map(|e| (e.config.authenticator_secret_ref.as_str(), e.claims_key_ref.as_str()));
+    let refs = existing
+        .as_ref()
+        .or(kept.as_ref().map(|k| &k.stored).filter(|s| s.config.database_id == db_id))
+        .map(|e| (e.config.authenticator_secret_ref.as_str(), e.claims_key_ref.as_str()));
     let others: Vec<String> = door_config::all().map_err(failed)?.into_iter().map(|s| s.config.database).collect();
     let made = compat_ops::turn_on(crate::sql::routes::current_ops(), &secrets, &db_name, refs, &others).map_err(ops_refusal)?;
     if !made.stripped.is_empty() {
         eprintln!("[compat] {}: memberships of the standard roles that weren't {PRODUCT_NAME}'s were revoked: {}", db_name, made.stripped);
     }
     let t = now();
-    let stored = match existing {
-        Some(mut e) => {
-            e.config.authenticator = made.authenticator.clone();
-            e.config.authenticator_secret_ref = made.authenticator_secret_ref.clone();
-            e.claims_key_ref = made.claims_key_ref.clone();
-            e
-        }
-        None => Stored {
-            config: DoorConfig {
-                app_id: app.app_id.clone(),
-                database: db_name.clone(),
-                database_id: db_id,
-                authenticator: made.authenticator.clone(),
-                authenticator_secret_ref: made.authenticator_secret_ref.clone(),
-                anon: false,
-                service_key_public: false,
-                origins: Vec::new(),
-                schemas: vec!["public".into()],
-                limits: Limits::default(),
-                sub_mode: SubMode::Token,
-                unknown_email: UnknownEmail::Refuse,
-                session_bearer_public: false,
-            },
-            claims_key_ref: made.claims_key_ref.clone(),
-            users_synced_at: None,
-            created_by: by(who),
-            created_at: t,
+    let same_db = |x: &Stored| x.config.database_id == db_id;
+    let before = existing.as_ref().or(kept.as_ref().map(|k| &k.stored));
+    let mut config = match (&existing, &kept) {
+        (Some(e), _) => e.config.clone(),
+        (None, Some(k)) => closed(&k.stored.config),
+        (None, None) => DoorConfig {
+            app_id: app.app_id.clone(),
+            database: String::new(),
+            database_id: String::new(),
+            authenticator: String::new(),
+            authenticator_secret_ref: String::new(),
+            anon: false,
+            service_key_public: false,
+            origins: Vec::new(),
+            schemas: vec!["public".into()],
+            limits: Limits::default(),
+            sub_mode: SubMode::Token,
+            unknown_email: UnknownEmail::Refuse,
+            session_bearer_public: false,
         },
     };
-    door_config::upsert(&stored, t).map_err(failed)?;
-    let users = super::users_sync::sync_database(&db_name).map_err(|e| failed(format!("the layer is on, but auth.users wasn't written: {e} ({CLI_NAME} app compat sync-users {})", app.app_id)))?;
-    audit(&app.app_id, "compat.on", who, json!({ "db": db_name, "authenticator": made.authenticator, "rolesStripped": made.stripped }));
+    // What opened the App to more callers waits for a person at their own
+    // login, and what opened another database waits for `set`.
+    let waiting = match (&existing, &kept) {
+        (Some(e), Some(_)) => door_config::kept_off(&e.config).map_err(failed)?.map(|(_, r)| r).unwrap_or_default(),
+        (None, Some(k)) => Reach::kept_off(k, None),
+        (_, None) => Reach::default(),
+    };
+    let in_person = agent_ws(who).is_none() && !by_card;
+    let (opens, stays) = match &kept {
+        Some(_) if !in_person => (Reach::default(), waiting),
+        Some(k) if !same_db(&k.stored) => (waiting.of_the_app(), waiting.of_the_database()),
+        _ => (waiting, Reach::default()),
+    };
+    opens.open(&mut config);
+    let stored = Stored {
+        // Only for the database it was written for.
+        users_synced_at: before.filter(|b| same_db(b)).and_then(|b| b.users_synced_at),
+        created_by: before.map_or_else(|| by(who), |b| b.created_by.clone()),
+        created_at: before.map_or(t, |b| b.created_at),
+        claims_key_ref: made.claims_key_ref.clone(),
+        config: DoorConfig {
+            database: db_name.clone(),
+            database_id: db_id.clone(),
+            authenticator: made.authenticator.clone(),
+            authenticator_secret_ref: made.authenticator_secret_ref.clone(),
+            ..config
+        },
+    };
+    let newer = door_config::bring_back(&stored, &opens.issuers, &stays, t).map_err(failed)?;
+    let back = (kept.is_some() && existing.is_none()) || !opens.is_empty();
+    let users = users_sync::sync_in_turn(&db_name, &turn, &delete)
+        .map_err(|e| failed(format!("the layer is on, but auth.users wasn't written: {e} ({CLI_NAME} app compat sync-users {})", app.app_id)))?;
+    audit(
+        &app.app_id,
+        "compat.on",
+        who,
+        json!({ "db": db_name, "authenticator": made.authenticator, "rolesStripped": made.stripped, "unknownRemoved": delete.len(), "dump": dump, "opened": opens.words(), "leftOff": stays.words() }),
+    );
     let stored = door_config::load(&app.app_id).map_err(failed)?.unwrap_or(stored);
     let mut w = warnings(&stored.config);
     if !made.stripped.is_empty() {
         w.push(format!("memberships of the standard roles that weren't {PRODUCT_NAME}'s were revoked: {}", made.stripped));
     }
-    Ok(json!({ "ok": true, "compat": view(&stored), "users": users, "rolesStripped": made.stripped, "warnings": w }))
+    let mut out = json!({ "ok": true, "compat": view(&stored), "users": users, "rolesStripped": made.stripped, "warnings": w });
+    let mut notes = Vec::new();
+    if back {
+        let opened = opens.words();
+        out["broughtBack"] = json!({ "opened": opened, "issuersNewer": newer });
+        if existing.is_none() {
+            notes.push("the settings it had when it was switched off are back".to_string());
+        }
+        if !opened.is_empty() {
+            notes.push(format!("this opens the App's data on its public host again: {}", opened.join(", ")));
+        }
+        if !newer.is_empty() {
+            notes.push(format!("an issuer added since stays as it is: {}", newer.join(", ")));
+        }
+    }
+    if let Some((what, note)) = left_off(&stored.config)? {
+        out["leftOff"] = what;
+        notes.push(note);
+    }
+    if let Some(d) = dump {
+        notes.push(deleted_note(&app.app_id, &db_name, delete.len(), &d));
+        out["dump"] = d.into();
+    }
+    if !notes.is_empty() {
+        out["note"] = notes.join(". ").into();
+    }
+    Ok(out)
 }
 
-/// POST `/cli/app/compat/off {app}`. The door login stops (unless another
-/// compat App uses the same database); the `auth` schema and `auth.users`
-/// stay, since the App's foreign keys point at them.
+/// Where the people just deleted still are.
+fn deleted_note(app_id: &str, db: &str, n: usize, dump: &str) -> String {
+    format!("{} deleted; {app_id}'s database as it was before is in {dump} ({CLI_NAME} db restore {dump} --db {db} puts all of it back)", people(n))
+}
+
+/// POST `/cli/app/compat/off {app, forget?}`. The door login stops (unless
+/// another compat App uses the same database); the `auth` schema and
+/// `auth.users` stay, since the App's foreign keys point at them. The
+/// settings and issuers are kept, out of force, for the next `on`; with
+/// `forget` they go for good, also when the layer is off already.
 fn off(who: &Who, body: &[u8]) -> R<J> {
     need_build(who)?;
     let v = json_body(body)?;
     let app = app_for(who, s(&v, "app"))?;
+    let forget = v.get("forget").is_some_and(|f| f == &J::Bool(true) || f.as_str() == Some("1"));
+    if forget && door_config::load(&app.app_id).map_err(failed)?.is_none() {
+        if !door_config::remove(&app.app_id).map_err(failed)? {
+            return Err(layer_off(&app.app_id));
+        }
+        audit(&app.app_id, "compat.forget", who, json!({}));
+        return Ok(json!({ "ok": true, "app": app.app_id, "kept": false, "note": "the settings and issuers kept for this App are gone; the next on starts from the defaults" }));
+    }
     let s0 = loaded(&app.app_id)?;
     let shared = door_config::for_database(&s0.config.database).map_err(failed)?.iter().any(|o| o.config.app_id != app.app_id);
     if !shared {
         compat_ops::turn_off(crate::sql::routes::current_ops(), &s0.config.database, &s0.config.authenticator).map_err(ops_refusal)?;
     }
-    door_config::remove(&app.app_id).map_err(failed)?;
-    audit(&app.app_id, "compat.off", who, json!({ "db": s0.config.database, "loginKept": shared }));
-    Ok(json!({ "ok": true, "app": app.app_id, "database": s0.config.database, "loginKept": shared,
-               "note": "auth.users and the auth schema stay in the database; the doors answer 404 for this App" }))
+    if forget {
+        door_config::remove(&app.app_id).map_err(failed)?;
+    } else {
+        door_config::keep(&app.app_id, &by(who), now()).map_err(failed)?;
+    }
+    audit(&app.app_id, "compat.off", who, json!({ "db": s0.config.database, "loginKept": shared, "forget": forget }));
+    let settings = if forget {
+        "its settings and issuers are gone".to_string()
+    } else {
+        format!("its settings and issuers are kept, out of force, for the next on ({CLI_NAME} app compat off {} --forget deletes them)", app.app_id)
+    };
+    Ok(json!({ "ok": true, "app": app.app_id, "database": s0.config.database, "loginKept": shared, "kept": !forget,
+               "note": format!("auth.users and the auth schema stay in the database; the doors answer 404 for this App; {settings}") }))
+}
+
+/// What `status` says about a switched-off App's kept settings.
+fn kept_view(k: &Kept) -> J {
+    let c = &k.stored.config;
+    json!({
+        "database": c.database, "since": k.at, "by": k.by, "issuers": k.issuers.iter().map(|i| &i.key).collect::<Vec<_>>(), "origins": c.origins,
+        "anon": c.anon, "serviceKeyPublic": c.service_key_public, "schemas": c.schemas, "limits": c.limits, "sub": c.sub_mode, "unknownEmail": c.unknown_email,
+    })
 }
 
 /// GET `/cli/app/compat/status?app=`.
 fn status(who: &Who, params: &HashMap<String, String>) -> R<J> {
     let app = app_for(who, params.get("app").map(String::as_str))?;
     let Some(st) = door_config::load(&app.app_id).map_err(failed)? else {
-        return Ok(json!({ "ok": true, "app": app.app_id, "on": false }));
+        let mut out = json!({ "ok": true, "app": app.app_id, "on": false });
+        if let Some(k) = door_config::kept(&app.app_id).map_err(failed)? {
+            let db = &k.stored.config.database;
+            let opens = Reach::kept_off(&k, None).words();
+            let reach = if opens.is_empty() {
+                "brings them back".to_string()
+            } else {
+                format!("brings them back; run by an Owner or Admin from their own login, it also opens the App again: {}", opens.join(", "))
+            };
+            out["note"] = format!(
+                "its settings are kept for the next on, none in force (database {db}): {CLI_NAME} app compat on {} --db {db} {reach}. {CLI_NAME} app compat off {} --forget deletes them",
+                app.app_id, app.app_id
+            )
+            .into();
+            out["kept"] = kept_view(&k);
+        }
+        return Ok(out);
     };
     let issuers: Vec<J> = super::issuers::list(&app.app_id)
         .map_err(failed)?
@@ -258,7 +483,12 @@ fn status(who: &Who, params: &HashMap<String, String>) -> R<J> {
             w.push(format!("{}'s signing keys didn't refresh: {x}", i["issuer"].as_str().unwrap_or("")));
         }
     }
-    Ok(json!({ "ok": true, "app": app.app_id, "on": true, "compat": view(&st), "issuers": issuers, "warnings": w }))
+    let mut out = json!({ "ok": true, "app": app.app_id, "on": true, "compat": view(&st), "issuers": issuers, "warnings": w });
+    if let Some((what, note)) = left_off(&st.config)? {
+        out["leftOff"] = what;
+        out["note"] = note.into();
+    }
+    Ok(out)
 }
 
 fn on_off(v: &str) -> R<bool> {
@@ -390,21 +620,53 @@ fn set(who: &Who, body: &[u8]) -> R<J> {
         other => return Err(usage(format!("{other}: not a setting (anon, service-key-public, origins, schemas, max-rows, sub, unknown-email, admin-password)"))),
     }
     door_config::upsert(&st, now()).map_err(failed)?;
+    door_config::decided(&app.app_id, |r| match key {
+        "anon" => r.anon = false,
+        "service-key-public" => r.service_key_public = false,
+        "unknown-email" => r.unknown_email = false,
+        "origins" => r.origins.clear(),
+        _ => {}
+    })
+    .map_err(failed)?;
     audit(&app.app_id, "compat.set", who, json!({ "key": key, "value": value }));
     Ok(json!({ "ok": true, "compat": view(&st), "warnings": warnings(&st.config) }))
 }
 
-/// POST `/cli/app/compat/sync-users {app}`.
+/// POST `/cli/app/compat/sync-users {app, removeUnknown?}`. With the count,
+/// the people in auth.users who are no user of the database's Apps are
+/// deleted too.
 fn sync_users(who: &Who, body: &[u8]) -> R<J> {
     need_build(who)?;
     let v = json_body(body)?;
     let app = app_for(who, s(&v, "app"))?;
+    let asked = remove_unknown(&v)?;
     let st = loaded(&app.app_id)?;
-    let w = super::users_sync::sync_database(&st.config.database).map_err(failed)?;
-    if w.changed() {
-        eprintln!("[compat] {}: sync-users repaired auth.users ({} added, {} changed, {} removed)", st.config.database, w.inserted, w.updated, w.deleted);
+    let db = st.config.database;
+    let again = format!("sync-users {}", app.app_id);
+    let (delete, dump) = if asked.is_some() { dump_and_people(&app, &db, None, asked, &again)? } else { (Vec::new(), None) };
+    if asked.is_some() && delete.is_empty() {
+        return Err(usage(format!("{PRODUCT_NAME} knows everyone in {db}'s auth.users: there is nobody to remove")));
     }
-    Ok(json!({ "ok": true, "database": st.config.database, "users": w }))
+    let turn = users_sync::turn(&db);
+    let _turn = turn.lock.lock();
+    if asked.is_some() {
+        still_the_same(&app, &db, None, &delete, &again)?;
+    }
+    let w = users_sync::sync_in_turn(&db, &turn, &delete).map_err(failed)?;
+    if w.changed() {
+        eprintln!("[compat] {db}: sync-users repaired auth.users ({} added, {} changed, {} removed)", w.inserted, w.updated, w.deleted);
+    }
+    if !delete.is_empty() {
+        audit(&app.app_id, "compat.remove-unknown", who, json!({ "db": db, "people": delete.len(), "dump": dump }));
+    }
+    let cfg = loaded(&app.app_id)?.config;
+    let warnings = if w.unlisted == 0 { Vec::new() } else { warnings(&cfg) };
+    let mut out = json!({ "ok": true, "database": db, "users": w, "warnings": warnings });
+    if let Some(d) = dump {
+        out["note"] = deleted_note(&app.app_id, &db, delete.len(), &d).into();
+        out["dump"] = d.into();
+    }
+    Ok(out)
 }
 
 /// `identity issuer add` is a person's, like [`PERSON_ONLY_SETTINGS`]:
@@ -453,7 +715,9 @@ fn issuer_rm(who: &Who, body: &[u8]) -> R<J> {
     let v = json_body(body)?;
     let app = app_for(who, s(&v, "app"))?;
     let which = s(&v, "issuer").ok_or_else(|| usage("name the issuer (its iss or its key)"))?;
-    if !super::issuers::remove(&app.app_id, which).map_err(failed)? {
+    let live = super::issuers::remove(&app.app_id, which).map_err(failed)?;
+    let kept = door_config::decided(&app.app_id, |r| r.issuers.retain(|i| i.key != which && i.issuer != which)).map_err(failed)?;
+    if !live && !kept {
         return Err(no("not_found", 404, format!("{} trusts no issuer {which}", app.app_id)));
     }
     audit(&app.app_id, "identity.issuer.rm", who, json!({ "issuer": which }));
@@ -510,14 +774,17 @@ fn user_meta(who: &Who, body: &[u8]) -> R<J> {
     Ok(json!({ "ok": true, "user": u.username, "id": u.id, "appMetadata": u.app_metadata, "userMetadata": u.user_metadata }))
 }
 
-/// Removing the App: the layer's row and issuers go; the door login stops
-/// unless another compat App shares the database. Never fails the caller.
+/// Removing the App: the layer's row and issuers go, switched on or kept
+/// (an App installed later under the same id starts with none of them); the
+/// door login stops unless another compat App shares the database. Never
+/// fails the caller.
 pub(crate) fn forget_for_uninstall(app_id: &str) {
-    let Ok(Some(st)) = door_config::load(app_id) else { return };
-    let shared = door_config::for_database(&st.config.database).unwrap_or_default().iter().any(|o| o.config.app_id != app_id);
-    if !shared {
-        if let Err(e) = compat_ops::turn_off(crate::sql::routes::current_ops(), &st.config.database, &st.config.authenticator) {
-            k2_core::log_debug!("[compat] {app_id}: door login not stopped: {}", e.hint());
+    if let Ok(Some(st)) = door_config::load(app_id) {
+        let shared = door_config::for_database(&st.config.database).unwrap_or_default().iter().any(|o| o.config.app_id != app_id);
+        if !shared {
+            if let Err(e) = compat_ops::turn_off(crate::sql::routes::current_ops(), &st.config.database, &st.config.authenticator) {
+                k2_core::log_debug!("[compat] {app_id}: door login not stopped: {}", e.hint());
+            }
         }
     }
     if let Err(e) = door_config::remove(app_id) {

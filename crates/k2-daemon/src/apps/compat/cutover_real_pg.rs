@@ -255,7 +255,7 @@ fn real_pg_a_cutover_deletes_nobody_k2_did_not_remove() {
     check("and the answer names it, with what a person runs", r.as_ref().is_ok_and(|v| v["leftOff"]["settings"] == opens && v["note"].to_string().contains(&format!("compat on {} --db {}", a.id, a.db))), &r, &mut fails);
     let st = a.call(STATUS, json!({}));
     check("status names it too", st.as_ref().is_ok_and(|v| v["on"] == true && v["leftOff"]["settings"] == opens && v["note"].to_string().contains("compat on")), &st, &mut fails);
-    let q = HashMap::from([("byCard".to_string(), "1".to_string())]);
+    let q = HashMap::from([(super::routes::BY_CARD.to_string(), "1".to_string())]);
     let r = crate::sql::routes::with_test_ops(srv, || super::routes::handle(ON, &Who::Owner, json!({ "app": a.id, "db": a.db }).to_string().as_bytes(), &q)).map_err(|r| r.hint);
     check("a card a person allows opens none of it either", r.as_ref().is_ok_and(|v| v["leftOff"]["settings"] == opens) && live() == [1, 0], &r, &mut fails);
     a.call_as(&agent, OFF, json!({ "app": a.id })).expect("off again");

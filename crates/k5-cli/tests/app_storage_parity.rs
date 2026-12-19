@@ -492,6 +492,13 @@ fn writes_answer_as_the_shell_does() {
             r#"{"clean":false,"verify":{"checked":4,"ok":1,"bad":["logos/a.png"],"missing":["logos/b.png"],"retired":["logos/c.png"],"orphans":["ab/cd"]}}"#,
             1,
         ),
+        one(
+            "verify: no row has its file, and why",
+            &["storage", "verify", "shop"],
+            200,
+            r#"{"clean":false,"verify":{"checked":2,"ok":0,"bad":["logos/a.png: bytes missing"],"orphans":[],"note":"no row has its file: é"}}"#,
+            1,
+        ),
         // covers: app storage verify --json
         one(
             "verify --json: clean",

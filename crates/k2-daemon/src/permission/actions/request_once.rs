@@ -661,6 +661,14 @@ fn audit_run(ctx: &Ctx, k: &Kept, who: &Answerer, status: Option<u16>) {
     }
 }
 
+/// The click isn't a person present: a route that asks is told, so what only
+/// that opens stays off.
+pub(crate) fn say_by_card(path: &str, query: &mut BTreeMap<String, String>) {
+    if path == crate::apps::compat::routes::ON {
+        query.insert(crate::apps::compat::routes::BY_CARD.into(), "1".into());
+    }
+}
+
 /// Allow: the route's floor for the person who clicked, the one run (the
 /// hash, single use and time checked under one lock), then the run as them.
 fn apply(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
@@ -679,11 +687,12 @@ fn apply(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
     // it shows.
     static SETTINGS: Mutex<()> = Mutex::new(());
     let _turn = (!k.settings.is_empty()).then(|| SETTINGS.lock().unwrap_or_else(|e| e.into_inner()));
-    let replay = Replay { method: k.method.clone(), path: k.path.clone(), query: k.query.clone(), body: k.body.clone(), who: who.clone() };
+    let mut replay = Replay { method: k.method.clone(), path: k.path.clone(), query: k.query.clone(), body: k.body.clone(), who: who.clone() };
     if let Some(why) = not_now(&k) {
         audit_run(ctx, &k, who, None);
         return Applied::Refused { code: "stale".into(), message: why.into() };
     }
+    say_by_card(&k.path, &mut replay.query);
     let (status, body) = match run(&replay) {
         Ok(x) => x,
         Err(e) => {
