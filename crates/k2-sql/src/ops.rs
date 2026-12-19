@@ -1352,6 +1352,8 @@ fn create_database_inner(
     };
     let _ = existing;
 
+    refuse_names_in_use(project_id, &name)?;
+
     // The cluster it goes on (records + helper; may create the cluster).
     let (cl, major_note) = target_cluster(ops, project_id, test, major, named)?;
 
@@ -2586,6 +2588,26 @@ fn pg_database_gone(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<
     let sql = format!("SELECT 'k2gone' WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = {});", pg_quote_literal(db_name));
     let out = su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
     Ok(out.trim() == "k2gone")
+}
+
+/// A new database has its name and its two roles to itself: no live
+/// database has the name, and `<name>_agent` is no other workspace's login.
+/// Asked before any role is made.
+fn refuse_names_in_use(project_id: &str, name: &str) -> Result<(), OpsError> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let failed = |e: rusqlite::Error| OpsError::Engine(format!("database names: {e}"));
+    let live: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sql_databases WHERE name = ?1 AND status IN ('active', 'test')", [name], |r| r.get(0))
+        .map_err(failed)?;
+    let agent = format!("{name}_agent");
+    let theirs = agent != default_agent_role(project_id) && is_workspace_login(&conn, &agent)?;
+    if live > 0 || theirs {
+        return Err(OpsError::Usage(format!(
+            "the database name '{name}' is in use on this server: choose another one with --name"
+        )));
+    }
+    Ok(())
 }
 
 /// `role` is [`default_agent_role`] of a workspace on this server.

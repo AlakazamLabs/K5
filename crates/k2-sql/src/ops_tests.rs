@@ -523,3 +523,31 @@ fn a_secret_goes_with_a_workspaces_own_login() {
     mint_workspace_agent_secret(&ops, &secrets, &own, true, &cl).expect("its own login");
     assert!(ops.pg.lock().unwrap().helper_sql.iter().any(|s| s.contains(&own)));
 }
+
+/// A new database's name and roles are its own.
+#[test]
+fn a_new_database_takes_no_name_in_use() {
+    k2_core::db::init_for_tests();
+    let (own, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let name = format!("shop_{}", &own[..8]);
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        for id in [&own, &other] {
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![id, format!("/tmp/k2-names-{id}")]).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO sql_databases (id, project_id, name, status, created_at) VALUES (?1, ?2, ?3, 'active', 1)",
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), other, name],
+        )
+        .unwrap();
+    }
+    for taken in [name.as_str(), &pg_ident_for_project(&other)] {
+        assert_eq!(refuse_names_in_use(&own, taken).expect_err(taken).code(), "usage");
+    }
+    refuse_names_in_use(&own, &pg_ident_for_project(&own)).expect("its own first database");
+    refuse_names_in_use(&own, &format!("{name}_2")).expect("a free name");
+    let h = k2_core::db::shared();
+    h.lock().execute("UPDATE sql_databases SET status = 'dropped' WHERE name = ?1", [&name]).unwrap();
+    refuse_names_in_use(&own, &name).expect("free again after a drop");
+}

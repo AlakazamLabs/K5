@@ -320,6 +320,15 @@ fn real_pg_restore_keeps_every_role_as_it_is() {
     theirs.push(("desk_app_authenticator".into(), "kept-authenticator".into()));
     theirs.push(("service_role".into(), "kept-service".into()));
 
+    // A name in use: another workspace's database, or the one its first
+    // database would have.
+    for name in ["desk_app".to_string(), ops::pg_ident_for_project(&g.id), ops::pg_ident_for_project(&c.id)] {
+        let was = (roles(srv, &a_db, &others), records());
+        let r = ops::create_database(srv, &secrets, &a.id, 10, None, Some(&name));
+        check(&format!("create {name}: the name is in use"), r.as_ref().is_err_and(|e| e.code() == "usage"), r.as_ref().map(|_| "made").map_err(|e| e.hint().to_string()), &mut fails);
+        check(&format!("create {name}: every role and record stays"), was == (roles(srv, &a_db, &others), records()), "changed", &mut fails);
+    }
+
     // The first database of the workspace those files named.
     let held = roles(srv, &a_db, &others);
     let (user, pw) = parts(&create(&c, None));
