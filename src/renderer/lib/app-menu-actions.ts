@@ -125,6 +125,7 @@ export async function handleAppMenuAction(id: AppMenuActionId): Promise<void> {
       // A board file's edit that isn't in the file yet: quitting asks first.
       const { askBeforeBoardFileLoss } = await import('@/lib/board-file/board-file-tabs')
       if (!(await askBeforeBoardFileLoss('quit'))) return
+      await (await import('@/lib/last-active-persist')).lastActiveWritten()
       const { exit } = await import('@tauri-apps/plugin-process')
       await exit(0)
       return

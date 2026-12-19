@@ -20,7 +20,7 @@
 // callers can update local store state from the response without a
 // follow-up read.
 
-import { getDaemonWs, invalidateDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
+import { getDaemonWs, invalidateDaemonWs, daemonHttpBase, knownWindowHostCreds, type DaemonWsAvailable } from '@/kessel/daemon-ws'
 import { CLI_CONNECTED_RETRY_DELAYS_MS, withRemoteRetry } from '@/lib/remote-retry'
 import type { AppSettingsResponse } from '@shared/types'
 import { withCliTokenQuery, withDaemonFetch } from '@/web/session-token'
@@ -28,9 +28,10 @@ import { primaryScope } from '@/kessel/server-scope'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { hasConfirmToken, presenceAskOf } from '@/lib/presence-confirm'
 
+const urlAt = (creds: DaemonWsAvailable, path: string): string => withCliTokenQuery(`${daemonHttpBase(creds)}${path}`, creds.token)
+
 async function daemonUrl(path: string): Promise<string> {
-  const creds = await getDaemonWs(primaryScope())
-  return withCliTokenQuery(`${daemonHttpBase(creds)}${path}`, creds.token)
+  return urlAt(await getDaemonWs(primaryScope()), path)
 }
 
 /** GET `/cli/settings/get` — full settings snapshot.
@@ -64,9 +65,13 @@ export async function settingsUpdate(
    *  try; false gives up (the window has left that server). */
   opts: { keepalive?: boolean; onlyIf?: () => boolean } = {},
 ): Promise<AppSettingsResponse> {
+  // A page that is going away runs nothing after this call returns: the request leaves within it, to the address known
+  // now. (A second try, where the page is still there, asks again like any other.)
+  let known = opts.keepalive ? knownWindowHostCreds() : null
   return withConnRetry(async () => {
     if (opts.onlyIf && !opts.onlyIf()) throw new Error('settings_update: the window has left that server')
-    const url = await daemonUrl('/cli/settings/update')
+    const url = known ? urlAt(known, '/cli/settings/update') : await daemonUrl('/cli/settings/update')
+    known = null
     const res = await fetch(
       url,
       withDaemonFetch({

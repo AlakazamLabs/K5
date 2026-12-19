@@ -45,7 +45,7 @@ import TransferProgress from './components/TransferProgress/TransferProgress'
 import { useProjectsStore } from './stores/projects'
 import GateChrome from './components/TopBar/GateChrome'
 import { installPageSelectionMemory } from './lib/page-selection'
-import { flushLastActivePersist } from './lib/last-active-persist'
+import { flushLastActivePersist, lastActiveWritten } from './lib/last-active-persist'
 import { focusVisibleTerminal, installRoomPageSwitchFocus, preferredWorkspaceSwitchFocus, roomIsCovered, tryFocusPreferredWorkspaceInput } from './lib/workspace-switch-focus'
 // Pinned-chat retention — per-window host that keeps exempt workspaces'
 // pinned chats mounted (attached + rendering) while hidden. Rendered as
@@ -1024,9 +1024,8 @@ function AppRoot(): React.JSX.Element {
     const activeKey = projectsStore.activeProjectId && projectsStore.activeWorkspaceId
       ? `${projectsStore.activeProjectId}:${projectsStore.activeWorkspaceId}`
       : null
-    // Closing ends in `destroy()`, which fires no `beforeunload`. A server
-    // that doesn't answer holds the window up for a second at most.
-    await Promise.race([flushLastActivePersist(), new Promise((r) => setTimeout(r, 1000))])
+    // Closing ends in `destroy()`, which fires no `beforeunload`.
+    await lastActiveWritten()
     if (activeKey) {
       await tabsStore.serializeAllWorkspaces(activeKey)
     }
@@ -1077,7 +1076,9 @@ function AppRoot(): React.JSX.Element {
     import('@tauri-apps/api/event').then(({ listen }) => {
       // Quit K2 while a board file holds an edit that isn't saved: the shell asks here instead of exiting.
       listen('board-file:quit-requested', async () => {
-        if (await askBeforeBoardFileLoss('quit')) await invoke('board_file_quit_now')
+        if (!(await askBeforeBoardFileLoss('quit'))) return
+        await lastActiveWritten()
+        await invoke('board_file_quit_now')
       }).then((fn) => { unlistenBoardQuit = fn }).catch((e) => console.warn('[app]', e))
       listen('tauri://close-requested', async (event) => {
         // Always prevent default so we can save before closing

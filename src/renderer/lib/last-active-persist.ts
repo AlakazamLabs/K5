@@ -73,6 +73,11 @@ export function flushLastActivePersist(): Promise<void> {
   return send(true)
 }
 
+/** For a close or quit that waits: the same, and at most a second (a server that doesn't answer). */
+export async function lastActiveWritten(): Promise<void> {
+  await Promise.race([flushLastActivePersist(), new Promise((r) => setTimeout(r, 1000))])
+}
+
 /** Drop a waiting write and forget what was sent (host switch). */
 export function cancelLastActivePersist(): void {
   if (timer !== null) {
@@ -81,4 +86,6 @@ export function cancelLastActivePersist(): void {
   }
   pending = null
   lastSent = null
+  // One on its way to the server left behind is not this one's to wait for.
+  sending = Promise.resolve()
 }

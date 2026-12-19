@@ -4,11 +4,12 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const h = vi.hoisted(() => ({ presenceConfirm: vi.fn() }))
+const h = vi.hoisted(() => ({ presenceConfirm: vi.fn(), known: null as unknown }))
 
 vi.mock('@/kessel/daemon-ws', () => ({
   getDaemonWs: async () => ({ port: 47800, token: 'local-tok', host: '127.0.0.1', secure: false }),
   invalidateDaemonWs: () => {},
+  knownWindowHostCreds: () => h.known,
   daemonHttpBase: () => 'http://127.0.0.1:47800',
 }))
 vi.mock('@/lib/daemon-cli', () => ({ presenceConfirm: (...a: unknown[]) => h.presenceConfirm(...a) }))
@@ -47,5 +48,18 @@ describe('settingsUpdate: a server-wide master takes the person present', () => 
     vi.stubGlobal('fetch', fetchMock)
     await expect(settingsUpdate({ dnsManageEnabled: true })).rejects.toThrow(/settings_update 403/)
     expect(h.presenceConfirm).not.toHaveBeenCalled()
+  })
+})
+
+describe('settingsUpdate as the page goes away', () => {
+  it('the request has left when the call returns: nothing runs after it', async () => {
+    h.known = { port: 47800, token: 'local-tok', host: '127.0.0.1', secure: false }
+    const fetchMock = vi.fn(async (..._: unknown[]) => res(200, {}))
+    vi.stubGlobal('fetch', fetchMock)
+    const done = settingsUpdate({ lastActiveProjectId: 'c' }, { keepalive: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/^http:\/\/127\.0\.0\.1:47800\/cli\/settings\/update/)
+    expect((fetchMock.mock.calls[0][1] as RequestInit).keepalive).toBe(true)
+    await done
   })
 })

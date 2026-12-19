@@ -193,6 +193,14 @@ export function resolveWindowHostCreds(): Promise<DaemonWsAvailable> {
   return getLocalDaemonWs()
 }
 
+/** The window's active-host creds if they are known already, without waiting:
+ *  for a request sent as the page goes away. Null: not read yet. */
+export function knownWindowHostCreds(): DaemonWsAvailable | null {
+  const active = useConnectHostStore.getState().activeHost
+  if (active !== 'local') return { port: active.port, token: active.token, host: active.hostname, secure: active.secure }
+  return isWebClient() ? null : cachedValue
+}
+
 /** Resolve the LOCAL daemon's creds regardless of the active host — the
  *  cached `daemon_ws_url` path `getDaemonWs` takes when local is active.
  *  Call sites that must reach the local daemon while a REMOTE host is

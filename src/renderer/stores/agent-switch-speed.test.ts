@@ -108,6 +108,7 @@ import {
   LAST_ACTIVE_PERSIST_DELAY_MS,
   cancelLastActivePersist,
   flushLastActivePersist,
+  lastActiveWritten,
 } from '@/lib/last-active-persist'
 import { useConnectHostStore } from './connect-host'
 
@@ -296,13 +297,27 @@ describe('F1: lastActive is written once after the hops settle', () => {
   it('both ways a window closes wait for it, and the page going away sends it', () => {
     const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8')
     const save = app.slice(app.indexOf('const saveAllWorkspaces'), app.indexOf('// Force quit'))
-    expect(save).toMatch(/await Promise\.race\(\[flushLastActivePersist\(\)/)
+    expect(save).toContain('await lastActiveWritten()')
+    const board = app.slice(app.indexOf("listen('board-file:quit-requested'"), app.indexOf("invoke('board_file_quit_now')"))
+    expect(board).toContain('await lastActiveWritten()')
     for (const close of [app.slice(app.indexOf('const forceQuit')), app.slice(app.indexOf("listen('tauri://close-requested'"))]) {
       const [saves, destroys] = [close.indexOf('await saveAllWorkspaces()'), close.indexOf('.destroy()')]
       expect(saves).toBeGreaterThan(0)
       expect(saves).toBeLessThan(destroys)
     }
     expect(app).toContain("addEventListener('pagehide'")
+  })
+
+  it('a quit does not wait for a write to the server that was left', async () => {
+    settingsUpdate.mockImplementationOnce(() => new Promise(() => {}))
+    vi.useFakeTimers()
+    useProjectsStore.getState().setActiveWorkspace('c', 'c-w')
+    vi.advanceTimersByTime(LAST_ACTIVE_PERSIST_DELAY_MS)
+    cancelLastActivePersist()
+    let done = false
+    void lastActiveWritten().then(() => { done = true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(done).toBe(true)
   })
 
   it('a host switch drops the waiting write (it would land on the new host)', () => {
