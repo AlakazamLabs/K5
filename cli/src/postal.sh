@@ -130,6 +130,10 @@ _POSTAL_PERSON_LINE="A person does this in the workspace's Postal tab or in Sett
 # as the session: every request carries the session's passport, never the
 # owner token k2 read from disk. A session with no passport: one line, exit
 # 3, nothing sent. Outside a session (and on a remote host) $TOKEN stays.
+# _POSTAL_OWN: the passport says whose workspace it is, so a command that
+# names none sends none (never the folder it stands in: a connected
+# workspace's folder would answer for that workspace).
+_POSTAL_OWN=""
 _postal_session_token() {
     [ -n "$(_hook_sock)" ] || return 0
     _cli_skip_uds && return 0
@@ -139,6 +143,7 @@ _postal_session_token() {
         exit 3
     fi
     TOKEN="$SCOPED_TOKEN"
+    _POSTAL_OWN=1
 }
 
 # _postal_print <view> <json?>: the daemon's answer, for people and agents.
@@ -307,7 +312,6 @@ cmd_postal() {
             *) args+=("$1"); shift ;;
         esac
     done
-    [ -n "$ws" ] || ws="${PROJECT:-$PWD}"
     local one="${args[0]:-}"
     _postal_need() {
         [ -n "$one" ] || { echo "Usage: k2 postal $sub $1  (k2 postal --help)" >&2; exit 2; }
@@ -317,6 +321,7 @@ cmd_postal() {
         status|friends|claim|invite|accept|reject|code|route|link|owner-link|send|remove|block|enable|disable|admins-may-accept|settings|link-p5)
             _postal_session_token ;;
     esac
+    [ -n "$ws$_POSTAL_OWN" ] || ws="${PROJECT:-$PWD}"
     case "$sub" in
         status|friends)
             _K2_PIPE_MARK=1 cli_send cli_request "/cli/postal/$sub" "workspace=$(urlencode "$ws")" | _postal_print "$sub" "$as_json" ;;

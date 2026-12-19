@@ -5039,8 +5039,9 @@ _postal_send_teach() {
     # `k2 postal send` skips the connection check: the same check for a
     # port here, before anything is sent (_k2_need_port).
     _k2_need_port
-    local body
-    body="$(_postal_body "workspace=${PROJECT:-$PWD}" "to=$to" "text=$text" "wake=$wake")"
+    local body ws=""
+    [ -n "$_POSTAL_OWN" ] || ws="${PROJECT:-$PWD}"
+    body="$(_postal_body "workspace=$ws" "to=$to" "text=$text" "wake=$wake")"
     _K2_PIPE_MARK=1 cli_send cli_post_json "/cli/postal/send" "$body" | _postal_print send "$as_json"
     exit "${PIPESTATUS[1]}"
 }
@@ -31375,6 +31376,10 @@ _POSTAL_PERSON_LINE="A person does this in the workspace's Postal tab or in Sett
 # as the session: every request carries the session's passport, never the
 # owner token k2 read from disk. A session with no passport: one line, exit
 # 3, nothing sent. Outside a session (and on a remote host) $TOKEN stays.
+# _POSTAL_OWN: the passport says whose workspace it is, so a command that
+# names none sends none (never the folder it stands in: a connected
+# workspace's folder would answer for that workspace).
+_POSTAL_OWN=""
 _postal_session_token() {
     [ -n "$(_hook_sock)" ] || return 0
     _cli_skip_uds && return 0
@@ -31384,6 +31389,7 @@ _postal_session_token() {
         exit 3
     fi
     TOKEN="$SCOPED_TOKEN"
+    _POSTAL_OWN=1
 }
 
 # _postal_print <view> <json?>: the daemon's answer, for people and agents.
@@ -31552,7 +31558,6 @@ cmd_postal() {
             *) args+=("$1"); shift ;;
         esac
     done
-    [ -n "$ws" ] || ws="${PROJECT:-$PWD}"
     local one="${args[0]:-}"
     _postal_need() {
         [ -n "$one" ] || { echo "Usage: k2 postal $sub $1  (k2 postal --help)" >&2; exit 2; }
@@ -31562,6 +31567,7 @@ cmd_postal() {
         status|friends|claim|invite|accept|reject|code|route|link|owner-link|send|remove|block|enable|disable|admins-may-accept|settings|link-p5)
             _postal_session_token ;;
     esac
+    [ -n "$ws$_POSTAL_OWN" ] || ws="${PROJECT:-$PWD}"
     case "$sub" in
         status|friends)
             _K2_PIPE_MARK=1 cli_send cli_request "/cli/postal/$sub" "workspace=$(urlencode "$ws")" | _postal_print "$sub" "$as_json" ;;
@@ -31761,10 +31767,11 @@ WHEN SOMEONE ASKS YOU
   reject <id>, remove <address>, block <address>.
 
 ANOTHER WORKSPACE ON THIS SERVER
-  k2 postal status --workspace <name> shows its address, whether Postal is
-  on and how many friends it has, when it is connected to yours (k2
-  connections list). Who the friends are, and every change, is that
-  workspace's own or a person's.
+  k2 postal status --workspace <name> shows its address, whether that is on
+  the Postal network and how many friends it has, when it is connected to
+  yours (k2 connections list). Who the friends are, and every change, is
+  that workspace's own or a person's. (Postal is on or off for the whole
+  server: off, every answer is postal_off.)
 
 REFUSALS, AND WHAT TO DO
   postal_off (exit 3)            step 1
@@ -31779,7 +31786,8 @@ REFUSALS, AND WHAT TO DO
   postal_not_friends (3)         step 4, or a code is still missing (step 6)
   postal_blocked (1)             the address is blocked here: ask your person
   postal_rekey_pending (3)       their key changed: a person accepts the new
-                                 one in the Postal tab
+                                 one on its card, or in Settings →
+                                 Workspaces → <name> → Friends
   postal_secret_in_text (3)      the text holds a vault secret's value: take
                                  it out (k2 vault send is for secrets)
   postal_route_louder (3)        only a person makes your route louder

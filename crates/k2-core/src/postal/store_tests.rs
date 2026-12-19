@@ -73,8 +73,10 @@ fn our_request_stays_ours_once_they_answered() {
     let out = record_outgoing(&c, &h, &peer, Some("to review PRs"), "owner").unwrap();
     assert_eq!(out.direction(), Some("out"));
     set_pair_id(&c, &out.id, "pr_1").unwrap();
-    let Incoming::New(f) = record_incoming(&c, &h, &peer, None, Some("k1"), Some("pr_1"), None).unwrap() else { panic!("its code waits") };
-    assert_eq!((f.id.as_str(), f.status.as_str(), f.direction()), (out.id.as_str(), "pending_in", Some("out")));
+    assert!(matches!(record_answered(&c, &h, &peer, None, Some("k0"), "pr_0").unwrap(), Incoming::Known(_)), "another pairing isn't our request");
+    let Incoming::New(f) = record_answered(&c, &h, &peer, None, Some("k1"), "pr_1").unwrap() else { panic!("its code waits") };
+    assert_eq!((f.id.as_str(), f.status.as_str(), f.direction(), f.note.as_deref()), (out.id.as_str(), "pending_in", Some("out"), Some("to review PRs")));
+    assert_eq!(record_outgoing(&c, &h, &peer, None, "owner").unwrap().id, out.id, "asking again is the same request");
     let Incoming::New(inc) = record_incoming(&c, &h, &a("lab::gamma.postal.bot"), None, None, Some("pr_2"), None).unwrap() else { panic!("new") };
     assert_eq!(inc.direction(), Some("in"));
     assert_eq!((counts(&c, &h.id), requests_by_asker(&c, &h.id)), ((0, 2, 0), (1, 1)), "both wait for a person here; one is ours");

@@ -146,7 +146,7 @@ export function PeerRow({
       ) : null}
       {note ? (
         <p className={`${POSTAL_HINT} whitespace-pre-wrap break-words`} data-testid="postal-peer-note">
-          {friend.status === 'pending_out' || friend.direction === 'out' ? 'Your note: ' : 'Their note: '}“{note}”
+          {(friend.direction ? friend.direction === 'out' : friend.status === 'pending_out') ? 'Your note: ' : 'Their note: '}“{note}”
         </p>
       ) : null}
       {below ? (

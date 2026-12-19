@@ -256,7 +256,7 @@ fn check_invite(ctx: &Ctx) -> Check {
     if own == peer.as_string() {
         return Check::Moved("that is this workspace's own address".into());
     }
-    match existing.map(|f| f.status) {
+    match existing.map(|f| if f.we_asked() && f.status == "pending_in" { "pending_out".into() } else { f.status }) {
         Some(s) if s == "accepted" || s == "rekey_pending" || s == "pending_out" => Check::AlreadyDone,
         Some(s) if s == "blocked" => Check::Moved("that address is blocked for this workspace".into()),
         Some(s) if s == "pending_in" => Check::Moved("they asked first: their request waits on its own card".into()),
@@ -416,7 +416,9 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
             }
             // The asker's note goes last, in quotes, as they wrote it (a
             // client that shows the note on its own drops this sentence).
-            if let Some(note) = f.as_ref().and_then(|f| f.note.clone()).filter(|n| !n.trim().is_empty()) {
+            // A changed key is no request: the old invite's note says
+            // nothing about it.
+            if let Some(note) = f.as_ref().filter(|_| !rekey).and_then(|f| f.note.clone()).filter(|n| !n.trim().is_empty()) {
                 if f.as_ref().is_some_and(|f| f.we_asked()) {
                     effect.push_str(&format!(" {ws} asked for this: \u{201c}{}\u{201d}", note.trim()));
                 } else {
@@ -936,6 +938,8 @@ pub(crate) fn present_pair_accept(ws: &Ws, f: &k2_core::postal::store::Friend) -
     }
     let why = if f.status == "rekey_pending" {
         format!("{}'s key changed on the Postal network. A person here trusts the new key or ends the friendship.", f.peer_address)
+    } else if f.we_asked() {
+        format!("{} answered {}'s request to be friends on Postal. A person here types the other side's code, or rejects it.", f.peer_address, ws.handle)
     } else {
         format!("{} asked to be friends on Postal. A person here accepts or rejects it.", f.peer_address)
     };

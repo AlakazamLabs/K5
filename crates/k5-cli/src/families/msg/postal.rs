@@ -174,7 +174,11 @@ pub fn body(workspace: &str, m: &Mail) -> String {
 
 /// The send, then the printer; the exit.
 pub fn send(client: &mut Client, m: &Mail) -> Exit {
-    let workspace = if client.project.is_empty() {
+    // A session sends none: the passport says whose it is, never the folder
+    // it stands in.
+    let workspace = if client.session && client.passport().is_some() {
+        String::new()
+    } else if client.project.is_empty() {
         crate::daemon::logical_cwd(std::env::var_os("PWD"))
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default()

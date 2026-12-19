@@ -462,10 +462,13 @@ fn run_verb(args: &[OsString], sub: &str, rest: &[&str], mut settings: Settings)
         out::stderr_line(PERSON_LINE);
         return Exit::Refused;
     }
-    let ws = if w.workspace.is_empty() {
-        settings.project.clone()
-    } else {
-        w.workspace.clone()
+    // A session that names no workspace sends none: the passport says whose
+    // it is, never the folder it stands in.
+    let own = in_session && matches!(settings.auth, Auth::Passport { .. });
+    let ws = match (w.workspace.is_empty(), own) {
+        (false, _) => w.workspace.clone(),
+        (true, true) => String::new(),
+        (true, false) => settings.project.clone(),
     };
     let one = w.args.first().cloned().unwrap_or_default();
     let ids = IDS.replace("{cli}", CLI_NAME);
@@ -585,7 +588,7 @@ fn run_verb(args: &[OsString], sub: &str, rest: &[&str], mut settings: Settings)
             }
             let wake = if w.nowake { "__false" } else { "__true" };
             let b = body(&[
-                ("workspace", &settings.project),
+                ("workspace", if own { "" } else { &settings.project }),
                 ("to", &one),
                 ("text", &text),
                 ("wake", wake),

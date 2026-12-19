@@ -339,8 +339,8 @@ pub fn record_outgoing(conn: &Connection, handle: &Handle, peer: &super::Address
         Some(f) => match f.status.as_str() {
             "accepted" | "rekey_pending" => return Err(StoreError::AlreadyFriends),
             "blocked" => return Err(StoreError::Blocked),
-            "pending_in" => return Err(StoreError::TheyAsked(f.id)),
-            "pending_out" => return Ok(f),
+            "pending_in" if !f.we_asked() => return Err(StoreError::TheyAsked(f.id)),
+            "pending_in" | "pending_out" => return Ok(f),
             _ => {
                 let t = now();
                 conn.execute(
@@ -373,10 +373,35 @@ pub enum Incoming {
     Known(Friend),
 }
 
-/// An incoming friend request (the seam the network half calls; also used
-/// when both sides asked: a waiting outgoing request becomes incoming, for
-/// a person to accept, and keeps who asked here and why). Any other row
-/// starts over as their request: an old ask of ours is no longer its asker.
+/// The other server answered our own request `pair_id`: it waits for a
+/// person here to type their code (`pending_in`), still ours, with who asked
+/// and why. Only exactly that request, sent and not decided: a request a
+/// person took back, or one another pairing has replaced, stays as it is.
+pub fn record_answered(
+    conn: &Connection,
+    handle: &Handle,
+    peer: &super::Address,
+    owner_name: Option<&str>,
+    fingerprint: Option<&str>,
+    pair_id: &str,
+) -> Result<Incoming, StoreError> {
+    let f = friend_by_peer(conn, &handle.id, &peer.as_string()).ok_or(StoreError::NotFound)?;
+    if f.status != "pending_out" || f.decided_by.is_some() || f.pair_id.as_deref() != Some(pair_id) {
+        return Ok(Incoming::Known(f));
+    }
+    conn.execute(
+        "UPDATE postal_friends SET status = 'pending_in', owner_name = ?2, peer_fingerprint = ?3, updated_at = ?4 WHERE id = ?1",
+        params![f.id, owner_name, fingerprint, now()],
+    )
+    .map_err(db)?;
+    friend(conn, &f.id).map(Incoming::New).ok_or(StoreError::NotFound)
+}
+
+/// An incoming friend request, one THEY made (the seam the network half
+/// calls; our own, answered, is [`record_answered`]). On a row of ours it
+/// starts over as theirs: nothing of our ask (who asked, our note) is left
+/// on it, so it never passes for ours. A request our person has accepted
+/// already (their code typed, waiting for the other side) is never touched.
 /// Blocked peers are refused; a full queue is refused.
 pub fn record_incoming(
     conn: &Connection,
@@ -396,6 +421,7 @@ pub fn record_incoming(
         match f.status.as_str() {
             "blocked" => return Err(StoreError::Blocked),
             "accepted" | "rekey_pending" | "pending_in" => return Ok(Incoming::Known(f.clone())),
+            "pending_out" if f.decided_by.is_some() => return Ok(Incoming::Known(f.clone())),
             _ => {}
         }
     }
@@ -406,18 +432,13 @@ pub fn record_incoming(
         return Err(StoreError::TooManyPending);
     }
     let id = match existing {
-        Some(f) => {
-            if f.status != "pending_out" {
-                conn.execute("UPDATE postal_friends SET asked_by = NULL, note = NULL WHERE id = ?1", params![f.id]).map_err(db)?;
-            }
-            f.id
-        }
+        Some(f) => f.id,
         None => insert_friend(conn, &handle.id, &peer, "pending_in", note, None)?,
     };
     let t = now();
     conn.execute(
-        "UPDATE postal_friends SET status = 'pending_in', owner_name = ?2, peer_fingerprint = ?3, pair_id = COALESCE(?4, pair_id), \
-         note = COALESCE(?5, note), decided_by = NULL, decided_at = NULL, updated_at = ?6 WHERE id = ?1",
+        "UPDATE postal_friends SET status = 'pending_in', owner_name = ?2, peer_fingerprint = ?3, pair_id = ?4, \
+         note = ?5, asked_by = NULL, decided_by = NULL, decided_at = NULL, updated_at = ?6 WHERE id = ?1",
         params![id, owner_name, fingerprint, pair_id, note, t],
     )
     .map_err(db)?;

@@ -54,7 +54,9 @@ export interface PostalStatus {
   state: 'on'
   workspace: { id: string; handle: string }
   handle: PostalHandle | null
-  counts: { accepted: number; pendingIn: number; pendingOut: number }
+  /** `pendingIn`: what waits for a person here. `requestsOut`: the waiting
+   *  requests this side sent (absent from a server before 0.47.7). */
+  counts: { accepted: number; pendingIn: number; pendingOut: number; requestsOut?: number }
   plane: { connected: boolean; note: string }
 }
 

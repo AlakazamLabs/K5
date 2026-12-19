@@ -124,10 +124,11 @@ WHEN SOMEONE ASKS YOU
   reject <id>, remove <address>, block <address>.
 
 ANOTHER WORKSPACE ON THIS SERVER
-  k2 postal status --workspace <name> shows its address, whether Postal is
-  on and how many friends it has, when it is connected to yours (k2
-  connections list). Who the friends are, and every change, is that
-  workspace's own or a person's.
+  k2 postal status --workspace <name> shows its address, whether that is on
+  the Postal network and how many friends it has, when it is connected to
+  yours (k2 connections list). Who the friends are, and every change, is
+  that workspace's own or a person's. (Postal is on or off for the whole
+  server: off, every answer is postal_off.)
 
 REFUSALS, AND WHAT TO DO
   postal_off (exit 3)            step 1
@@ -142,7 +143,8 @@ REFUSALS, AND WHAT TO DO
   postal_not_friends (3)         step 4, or a code is still missing (step 6)
   postal_blocked (1)             the address is blocked here: ask your person
   postal_rekey_pending (3)       their key changed: a person accepts the new
-                                 one in the Postal tab
+                                 one on its card, or in Settings →
+                                 Workspaces → <name> → Friends
   postal_secret_in_text (3)      the text holds a vault secret's value: take
                                  it out (k2 vault send is for secrets)
   postal_route_louder (3)        only a person makes your route louder

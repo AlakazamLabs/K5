@@ -333,7 +333,7 @@ export function PostalTab({
               {' · '}
               {status.value.counts.pendingIn} waiting on you
               {' · '}
-              {status.value.counts.pendingOut} sent
+              {status.value.counts.requestsOut ?? status.value.counts.pendingOut} sent
             </span>
           </SettingRow>
         ) : null}

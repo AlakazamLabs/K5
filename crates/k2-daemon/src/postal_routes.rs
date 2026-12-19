@@ -342,7 +342,10 @@ pub fn handle(path: &str, who: Who, is_post: bool, body: &[u8], params: &HashMap
         ENABLE => enable(&who, str_of(&v, params, "why")),
         OWNER_LINK => owner_link(&who, v.get("token").and_then(Value::as_str)),
         _ => {
-            let named = str_of(&v, params, "workspace").or_else(|| params.get("project").map(String::as_str));
+            // `project` is the folder the caller stands in: an agent that
+            // names no workspace means its own, wherever it stands.
+            let folder = || params.get("project").map(String::as_str).filter(|_| who.passport().is_none());
+            let named = str_of(&v, params, "workspace").or_else(folder);
             if let Some(r) = (path == STATUS).then(|| connected_status(&who, named)).flatten() {
                 return r;
             }
@@ -663,7 +666,8 @@ fn invite(who: &Who, ws: &Ws, to: Option<&str>, why: Option<&str>) -> CliRespons
             let e = match f.status.as_str() {
                 "accepted" | "rekey_pending" => Some(StoreError::AlreadyFriends),
                 "blocked" => Some(StoreError::Blocked),
-                "pending_in" => Some(StoreError::TheyAsked(f.id.clone())),
+                "pending_in" if !f.we_asked() => Some(StoreError::TheyAsked(f.id.clone())),
+                "pending_in" => return ok(json!({ "ok": true, "asked": false, "friend": f, "hint": "you asked already and they answered: a person here types their code" })),
                 "pending_out" => return ok(json!({ "ok": true, "asked": false, "friend": f, "hint": "this request waits already" })),
                 _ => None,
             };
@@ -1258,6 +1262,31 @@ pub(crate) fn receive_request(
         let h = store::handle_for_workspace(&conn, ws_id).ok_or(StoreError::NoAddress)?;
         store::record_incoming(&conn, &h, peer, owner_name, fingerprint, pair_id, note)?
     };
+    Ok(raised(&ws, rec, code))
+}
+
+/// The other server answered OUR request `pair_id`: the same card, for a
+/// person to type the other side's code; the request stays ours.
+fn receive_answer(
+    ws_id: &str,
+    peer: &k2_core::postal::Address,
+    owner_name: Option<&str>,
+    fingerprint: Option<&str>,
+    pair_id: &str,
+    code: Option<&str>,
+) -> Result<Value, StoreError> {
+    let ws = ws_of_id(ws_id).ok_or(StoreError::NotFound)?;
+    let rec = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let h = store::handle_for_workspace(&conn, ws_id).ok_or(StoreError::NoAddress)?;
+        store::record_answered(&conn, &h, peer, owner_name, fingerprint, pair_id)?
+    };
+    Ok(raised(&ws, rec, code))
+}
+
+/// Keep a new request's code (people only) and put its card up.
+fn raised(ws: &Ws, rec: store::Incoming, code: Option<&str>) -> Value {
     let f = match rec {
         store::Incoming::New(f) => {
             if let Some(c) = code {
@@ -1268,11 +1297,11 @@ pub(crate) fn receive_request(
         store::Incoming::Known(f) => f,
     };
     let card = if f.status == "pending_in" {
-        crate::permission::actions::postal::present_pair_accept(&ws, &f)
+        crate::permission::actions::postal::present_pair_accept(ws, &f)
     } else {
         Value::Null
     };
-    Ok(json!({ "friend": f, "card": card }))
+    json!({ "friend": f, "card": card })
 }
 
 /// A friend's key changed on the Postal network (the SDK's `rekey` gate):
@@ -1309,15 +1338,14 @@ impl k2_core::postal::gate::HumanGate for K2Gate {
         // waits on a person either way. The fingerprint is the SDK's own,
         // from the peer's key; the code is this box's, for people only.
         let fingerprint = req.peer_fingerprint.to_hex();
-        if let Err(e) = receive_request(
-            &ws_id,
-            &peer,
-            req.peer_owner_name.as_deref(),
-            Some(fingerprint.as_str()),
-            Some(req.pair_id.as_str()),
-            None,
-            Some(req.show_code.as_str()),
-        ) {
+        let (owner, key, code) = (req.peer_owner_name.as_deref(), Some(fingerprint.as_str()), Some(req.show_code.as_str()));
+        // Who started it is the SDK's word, never the row's: a request of
+        // theirs must not pass for an invite of ours.
+        let r = match req.side {
+            k2_core::postal::sdk::pairing::Side::From => receive_answer(&ws_id, &peer, owner, key, &req.pair_id, code),
+            k2_core::postal::sdk::pairing::Side::To => receive_request(&ws_id, &peer, owner, key, Some(req.pair_id.as_str()), None, code),
+        };
+        if let Err(e) = r {
             k2_core::log_debug!("[postal] friend request from {} refused: {}", req.peer, e.code());
         }
     }
