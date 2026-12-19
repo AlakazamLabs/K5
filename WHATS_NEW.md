@@ -13,6 +13,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 ### Databases
 - **Taking a database away from a workspace reports any failure and keeps the grant record until PostgreSQL confirms revocation.**
 - **A database change no longer stops at a table that belongs to another role.**
+- **Older Apps that ask K5 for their database address when they start get it complete again.**
 
 ### Sounds
 - **Your sounds are your own now.** Turn an agent's sound on or off without changing it for anyone else: in Settings → Notifications → Your agents, with the agent's bell, or from its right-click menu.
