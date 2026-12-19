@@ -214,7 +214,7 @@ fn people_to_delete(app_id: &str, db: &str, u: &Unlisted, asked: Option<usize>, 
 
 /// The people `asked` for, after a dump of the database as it is now, and
 /// that dump's path in the workspace: nobody is deleted for good without
-/// one. No dump, nobody deleted. Not in the database's turn: a big database
+/// one that is whole and was read back. No dump, nobody deleted. Not in the database's turn: a big database
 /// takes a while, and others wait for the turn. [`still_the_same`] then
 /// looks again in it.
 fn dump_and_people(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&str>, asked: Option<usize>, again: &str) -> R<(Vec<String>, Option<String>)> {
@@ -225,7 +225,7 @@ fn dump_and_people(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&
     }
     let ws = k2_core::workspace_compose_history::project_path_for_id(&app.owner_workspace).ok_or_else(|| failed(format!("{}'s workspace has no folder on record", app.app_id)))?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
-    let dump = crate::sql::ops::dump_file(crate::sql::routes::current_ops(), &secrets, &app.owner_workspace, Some(db), &ws, None)
+    let dump = crate::sql::ops::dump_before_removal(crate::sql::routes::current_ops(), &secrets, &app.owner_workspace, db, &ws)
         .map_err(|e| failed(format!("nobody was deleted: the dump of {db} that comes first failed: {}", e.hint())))?;
     Ok((people, dump["path"].as_str().map(str::to_string)))
 }

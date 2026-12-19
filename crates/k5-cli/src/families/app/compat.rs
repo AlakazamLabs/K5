@@ -7,7 +7,8 @@
 //! The exits are the family's own: 0 ok, 1 a usage mistake (one JSON
 //! line, `_app_compat_bad`) or a 400 (`_app_db_fail`), 3 refused.
 //!
-//! - The writes POST once with curl's 300 seconds (`_app_compat_post`),
+//! - The writes POST once with curl's 300 seconds (`_app_compat_post`; 3600
+//!   with `--remove-unknown`),
 //!   but `identity unlink` and `user meta`, 60 seconds.
 //! - `compat status` and `identity issuers` are GETs.
 //! - `--json`: the answer as it came, exit 0. Else the shell's Python
@@ -406,7 +407,9 @@ pub fn run(ctx: &mut Ctx, ask: &Ask) -> Answer {
     match ask {
         Ask::Page(page) => Ok(Shown::out(crate::text::help(page).unwrap_or_default())),
         Ask::Post { path, body, json } => {
-            let s = ctx.post_max(path, body, 300)?;
+            // --remove-unknown dumps the whole database first.
+            let secs = if body.contains("\"removeUnknown\"") { 3600 } else { 300 };
+            let s = ctx.post_max(path, body, secs)?;
             if !s.ok() {
                 return Err(super::walls::db_fail(ctx, &s));
             }

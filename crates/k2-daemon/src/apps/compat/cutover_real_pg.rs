@@ -28,6 +28,9 @@ use crate::sql::secrets::FileSecretStore;
 use crate::test_pg::{check, Server};
 use k2_sql::import_supabase::standin;
 
+#[path = "removal_dump_real_pg.rs"]
+mod removal_dump;
+
 const PORT: u16 = 5467;
 const PEOPLE: [&str; 3] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"];
 const STRANGER: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";

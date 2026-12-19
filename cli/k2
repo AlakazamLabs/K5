@@ -19794,7 +19794,10 @@ if v.get("note"):
 
 _app_compat_post() {
     local path="$1" body="$2" json_out="$3"
-    K2_CP_MAX_TIME=300 _app_rt_post "$path" "$body"
+    # --remove-unknown dumps the whole database first.
+    local max=300
+    [ -z "${unknown:-}" ] || max=3600
+    K2_CP_MAX_TIME=$max _app_rt_post "$path" "$body"
     [ "$_CP_STATUS" = 200 ] || _app_db_fail
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
     printf '%s' "$_CP_BODY" | _app_compat_print

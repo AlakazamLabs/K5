@@ -122,6 +122,9 @@ use role_sql::revoke_grantee_privileges_sql;
 mod owner_tables;
 #[path = "ops_restore.rs"]
 mod restore_run;
+#[path = "ops_removal_dump.rs"]
+mod removal_dump;
+pub use removal_dump::{dump_before_removal, dump_reads_back};
 #[cfg(test)]
 #[path = "owner_tables_real_pg.rs"]
 mod owner_tables_real_pg;
