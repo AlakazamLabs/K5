@@ -393,6 +393,22 @@ fn kessel_setups_check_records_how_the_request_came_in() {
     crate::admin_agent::check::reset_for_tests();
 }
 
+/// A panic inside leaves nothing set on the thread, and a nested call puts
+/// back the outer one. Bite: restore only after `f` returns and this goes red.
+#[test]
+fn a_panic_inside_leaves_no_ingress_on_the_thread() {
+    use crate::routes::dispatcher::Ingress;
+    let out = std::panic::catch_unwind(|| super::super::routes::with_ingress(Ingress::Lan, || -> () { panic!("inside") }));
+    assert!(out.is_err(), "it panicked");
+    assert_eq!(super::super::routes::ingress_for_tests(), None, "the slot is empty after");
+    super::super::routes::with_ingress(Ingress::Lan, || {
+        let inner = std::panic::catch_unwind(|| super::super::routes::with_ingress(Ingress::App, || -> () { panic!("inner") }));
+        assert!(inner.is_err());
+        assert_eq!(super::super::routes::ingress_for_tests(), Some(Ingress::Lan), "the outer one is back");
+    });
+    assert_eq!(super::super::routes::ingress_for_tests(), None);
+}
+
 fn act_as(f: fn(&AdminAgentCaller, &[u8]) -> Result<CliResponse, CliResponse>, me: &AdminAgentCaller, body: Value) -> (u16, Value) {
     let r = match f(me, body.to_string().as_bytes()) {
         Ok(r) | Err(r) => r,

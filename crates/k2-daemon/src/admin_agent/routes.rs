@@ -285,11 +285,22 @@ thread_local! {
 
 /// Run `f` (the first-run routes) knowing how the request came in, so the
 /// setup line's check records it rather than "loopback".
+/// What was there before comes back also when `f` panics.
 pub(crate) fn with_ingress<T>(ingress: Ingress, f: impl FnOnce() -> T) -> T {
-    let before = KESSEL_INGRESS.with(|c| c.replace(Some(ingress)));
-    let out = f();
-    KESSEL_INGRESS.with(|c| c.set(before));
-    out
+    struct Restore(Option<Ingress>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KESSEL_INGRESS.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(KESSEL_INGRESS.with(|c| c.replace(Some(ingress))));
+    f()
+}
+
+/// How the request being served came in, if [`with_ingress`] said.
+#[cfg(test)]
+pub(crate) fn ingress_for_tests() -> Option<Ingress> {
+    KESSEL_INGRESS.with(std::cell::Cell::get)
 }
 
 /// Kessel's setup line (C-16): the Owner role and the Owner's password,
