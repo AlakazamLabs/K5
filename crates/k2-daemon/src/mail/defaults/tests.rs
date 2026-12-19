@@ -127,6 +127,9 @@ fn mailbox(id: &str, encryption: &str) -> (String, Option<Value>) {
     (id.into(), Some(serde_json::json!({ "id": id, "@type": "User", "encryptionAtRest": { "@type": encryption } })))
 }
 
+/// What `mailbox_encryption` answers.
+type Mailboxes = Result<Vec<(String, Option<Value>)>, String>;
+
 struct Fake {
     cm: RefCell<CertManagement>,
     routes: RefCell<Vec<Value>>,
@@ -140,7 +143,7 @@ struct Fake {
     /// Training samples held, (ham, spam).
     samples: RefCell<Result<(u64, u64), String>>,
     /// The accounts, as `mailbox_encryption` gives them.
-    mailboxes: RefCell<Result<Vec<(String, Option<Value>)>, String>>,
+    mailboxes: RefCell<Mailboxes>,
     installed_at: Option<i64>,
     reload_err: Option<String>,
     set_err: Option<(String, String)>,
@@ -1466,6 +1469,9 @@ fn filter_writes(api: &Fake) -> Vec<String> {
 fn a_trained_filter_is_kept_as_it_is_until_a_person_picks_a_mode() {
     let api = Fake::new();
     *api.samples.borrow_mut() = Ok((103, 620));
+    // The owner's own score, one K2 uses too (`on`'s): it can't be told
+    // from K2's by its value, so `before` must not score at all.
+    api.tags.borrow_mut().iter_mut().find(|t| t["tag"] == "PROB_SPAM_HIGH").expect("tag")["score"] = serde_json::json!(4.0);
     let was = filter_state(&api);
     let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
     assert_eq!(filter_writes(&api), Vec::<String>::new());
@@ -1482,7 +1488,7 @@ fn a_trained_filter_is_kept_as_it_is_until_a_person_picks_a_mode() {
     assert_eq!(out.markers.spam_classifier, m.spam_classifier, "told once, kept for good");
     // A start whose read of the classifier failed doesn't score a thing either.
     assert_eq!(classifier_step(&Unreadable(&api), &mut m, None, NOW, &mut Vec::new()), 0);
-    assert_eq!(filter_writes(&api), Vec::<String>::new());
+    assert_eq!((filter_writes(&api), m.spam_tags.len()), (Vec::new(), 0));
 }
 
 /// A person tries the modes on a kept server and goes back: the settings,
