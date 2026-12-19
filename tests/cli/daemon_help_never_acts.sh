@@ -9,8 +9,8 @@
 #   - `k2 daemon survive on -h` and `survive off --help` sent the setting;
 #     on macOS `start -h` ran `launchctl load`; `uninstall -h` asked and
 #     then uninstalled; `stop -h` and `restart -h` were usage errors.
-#     Now every verb but install (which has its own help) prints the
-#     daemon usage on stdout, exit 0; survive prints its own help. Help
+#     Now every verb prints the daemon usage on stdout, exit 0; survive
+#     and install print their own help. Help
 #     needs no connection to K2.
 #   - uninstall took --yes or -y only as its first word. Now anywhere.
 #   - `restart --host` or `--token` as the last word exited 1 with no
@@ -44,6 +44,11 @@ ds_run survive help
 eq "survive help: exit" "$RC" 0
 SURVIVE_HELP="$OUT"
 eq "survive help: its first line" "$(printf '%s\n' "$SURVIVE_HELP" | head -n 1)" "Usage: k2 daemon survive [on|off|status]"
+ds_reset
+ds_run install --help
+eq "install help: exit" "$RC" 0
+INSTALL_HELP="$OUT"
+eq "install help: its first line" "$(printf '%s\n' "$INSTALL_HELP" | head -n 1)" "Usage: k2 daemon install [--version <x.y.z>] [--bin-dir <dir>]"
 
 # nothing_done <label> <want stdout> <files>: exit 0, the help on stdout,
 # nothing on stderr, no service call, no request, the files as they were.
@@ -89,12 +94,15 @@ help_linux "$SURVIVE_HELP" survive on -h
 help_linux "$SURVIVE_HELP" survive off --help
 help_linux "$SURVIVE_HELP" survive --help on
 help_linux "$SURVIVE_HELP" survive status -h
+help_linux "$INSTALL_HELP" install -h
+help_linux "$INSTALL_HELP" install --version 0.47.0 --help
+help_linux "$INSTALL_HELP" install --bin-dir -h
 
 echo "== help on macOS, the launch agent installed =="
 help_mac() {
     ds_reset; ds_mac
     DS_STDIN=$'y\n' ds_run "$@"
-    nothing_done "macOS: daemon $*" "$USAGE" "daemon.port daemon.token plist"
+    nothing_done "macOS: daemon $*" "$([ "$1" = install ] && printf '%s' "$INSTALL_HELP" || printf '%s' "$USAGE")" "daemon.port daemon.token plist"
 }
 help_mac start -h
 help_mac start --help
@@ -102,13 +110,15 @@ help_mac stop -h
 help_mac restart --help
 help_mac uninstall -y -h
 help_mac uninstall --help
+help_mac install --help
+help_mac install --bin-dir -h
 
 echo "== help on a Mac whose home is K5's =="
-for w in "start -h" "restart --help" "stop -h" "uninstall -y -h"; do
+for w in "start -h" "restart --help" "stop -h" "uninstall -y -h" "install --help"; do
     ds_reset; ds_mac; ds_k5s_home
     # shellcheck disable=SC2086 # words
     DS_STDIN=$'y\n' ds_run $w
-    nothing_done "K5's home: daemon $w" "$USAGE" "daemon.port daemon.token plist"
+    nothing_done "K5's home: daemon $w" "$([ "$w" = "install --help" ] && printf '%s' "$INSTALL_HELP" || printf '%s' "$USAGE")" "daemon.port daemon.token plist"
 done
 if [ -z "${K5_CLI_UNDER_TEST:-}" ]; then
     # Without help the guard answers: K2 starts nothing beside K5.
