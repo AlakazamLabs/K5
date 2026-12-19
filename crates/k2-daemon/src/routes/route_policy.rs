@@ -624,6 +624,23 @@ pub fn is_post_shaped_get_verb(path: &str) -> bool {
     FORMERLY_GET_WRITES.contains(&path) || GET_WRITE_PARAMS.iter().any(|(p, _, _)| *p == path)
 }
 
+/// Routes with an old GET form (up to 0.44.3) whose fields go only in a JSON
+/// body.
+const BODY_ONLY_WRITES: &[&str] = &["/cli/awareness/publish"];
+
+/// What a GET of a POST-only route hears. One with an old GET form
+/// (up to 0.44.3) also says how the same request goes: its caller may be an
+/// older program.
+pub fn post_required_body(path: &str) -> &'static str {
+    if BODY_ONLY_WRITES.contains(&path) {
+        r#"{"error":"POST required","hint":"Send it as POST, with its fields in a JSON body."}"#
+    } else if is_post_shaped_get_verb(path) {
+        r#"{"error":"POST required","hint":"Send the same request as POST. Its parameters may stay in the query string."}"#
+    } else {
+        r#"{"error":"POST required"}"#
+    }
+}
+
 /// Refusal for a login below the route's floor.
 pub(crate) fn role_required(floor: Floor, role: k2_core::connect_users::Role) -> CliResponse {
     let message = match floor {
@@ -2132,5 +2149,24 @@ mod tests {
             connect_users::set_disabled("rp_admin", true).expect("disable");
             assert!(role_gate("POST", "/cli/users/add", &format!("token={admin}"), OWNER).is_none());
         });
+    }
+}
+
+#[cfg(test)]
+mod post_required_tests {
+    use super::*;
+
+    /// A write a program may still send by GET hears how it goes now: by POST
+    /// with the same query, or, for a route that reads only a JSON body, with
+    /// its fields in one.
+    #[test]
+    fn a_get_of_a_write_says_how_it_goes_now() {
+        let hint = |p: &str| serde_json::from_str::<serde_json::Value>(post_required_body(p)).expect("JSON")["hint"].as_str().map(str::to_string);
+        assert!(hint("/cli/workspace/msg").is_some_and(|h| h.contains("as POST") && h.contains("query string")));
+        for p in BODY_ONLY_WRITES {
+            assert!(is_post_shaped_get_verb(p), "{p}");
+            assert!(hint(p).is_some_and(|h| h.contains("JSON body") && !h.contains("query string")), "{p}");
+        }
+        assert_eq!(hint("/cli/no-such-route"), None);
     }
 }

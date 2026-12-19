@@ -839,8 +839,7 @@ mod unix_impl {
             return (
                 "405 Method Not Allowed".to_string(),
                 "application/json",
-                r#"{"error":"POST required"}"#
-                    .to_string(),
+                crate::routes::route_policy::post_required_body(path).to_string(),
             );
         }
         match path {

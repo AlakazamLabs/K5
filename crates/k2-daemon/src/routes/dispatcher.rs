@@ -1444,9 +1444,10 @@ async fn handle_one_request(
     if method == "GET" {
         let raw_query = path_and_query.split_once('?').map(|(_, q)| q).unwrap_or("");
         if super::route_policy::get_refused(post_path, raw_query) {
+            let refusal = super::route_policy::post_required_body(post_path);
             // Consume the whole request (Content-Length framed, even a GET
             // body) so the keep-alive socket can answer the next one.
-            let whole = super::body_caps::answer_early(&mut *stream, &mut buf, "405 Method Not Allowed", r#"{"error":"POST required"}"#).await;
+            let whole = super::body_caps::answer_early(&mut *stream, &mut buf, "405 Method Not Allowed", refusal).await;
             return if client_wants_close || !whole {
                 DispatchOutcome::Done
             } else {
