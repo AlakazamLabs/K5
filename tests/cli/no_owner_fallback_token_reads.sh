@@ -183,7 +183,7 @@ sent "wake without the variable: the owner token as before" /cli/agents/list "$O
 echo "connect account (_connect_require_daemon)"
 REQ_FNS=(_k2_refuse_owner_fallback _k2_daemon_base _k2_url_is_literal_loopback _k2_read_owner_token
     _k2_not_running_here _k2_published_port _k2_port_ok _k2_address _k2_not_an_address _k2_is_published_port _k2_owner_place _k2_owner_token_is_there
-    _k2_owner_token_for_url _connect_require_daemon)
+    _k2_owner_token_for_url _k2_hear_this_computer _connect_require_daemon)
 # Whether the server answers as K2 is owner_token_table.sh's: here it does.
 REQ='_k2_answers_as_k2() { return 0; }; PORT=""; TOKEN=""; DISK_OWNER_TOKEN=""; _connect_require_daemon; echo "TOKEN=$TOKEN"'
 fn "${REQ_FNS[@]}" -- _k2_no_owner_fallback=1 -- "$REQ"

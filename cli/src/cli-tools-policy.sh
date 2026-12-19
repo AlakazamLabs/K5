@@ -1144,14 +1144,11 @@ _k2_owner_place() {
 # names say one port. K2 sets it under two names (K2_PORT, K2SO_PORT), so one
 # that somebody sets beside them differs.
 _k2_session_own_address() {
-    local h="" n v p=""
+    local h="" v p="${K5_PORT:-${K2_PORT:-${K2SO_PORT:-}}}"
     _envn_into h HOST
     case "$h" in ""|127.0.0.1) ;; *) return 1 ;; esac
-    for n in K5_PORT K2_PORT K2SO_PORT; do
-        v="${!n:-}"
-        [ -n "$v" ] || continue
-        [ -z "$p" ] || [ "$v" = "$p" ] || return 1
-        p="$v"
+    for v in "${K2_PORT:-}" "${K2SO_PORT:-}"; do
+        [ -z "$v" ] || [ "$v" = "$p" ] || return 1
     done
     [ -n "${K2SO_PORT:-}" ] || [ -n "${K5_HOOK_SOCK:-${K2_HOOK_SOCK:-${K2SO_HOOK_SOCK:-}}}" ]
 }
@@ -1185,7 +1182,7 @@ _K2_PORT_FIXED=""
 # _k2_hear_this_computer: the owner token for this computer under its own name,
 # once its server answers as K2 does. False, with the line, when it doesn't.
 _k2_hear_this_computer() {
-    [ -n "$_K2_OWNER_UNHEARD" ] || return 0
+    [ -n "${_K2_OWNER_UNHEARD:-}" ] || return 0
     _k2_answers_as_k2 "$PORT" || { _k2_not_running_here "$_K2_OWNER_WITHHELD"; return 1; }
     _K2_OWNER_UNHEARD=""
     _k2_load_owner_token

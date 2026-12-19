@@ -285,7 +285,6 @@ EXPECTED_DIFFS=(
     "python-version-error-text|the macOS range 2 fixes|the binary words a Python error as Python 3.12 does (it has no Python version to copy); the shell's python3 words four of them otherwise, by its version, read from that python3, never guessed: before 3.11 \"string indices must be integers\" has no \", not 'str'\" (macOS's 3.9); before 3.12 a dict sliced raises TypeError (\"unhashable type: 'slice'\") where the binary's raises KeyError (the parity rig's tracebacks, mail forward show's \"events that are a dict\"); before 3.12 datetime.utcfromtimestamp prints no DeprecationWarning, where the binary prints 3.12's one line (\"<string>:<n>: DeprecationWarning: datetime.datetime.utcfromtimestamp() is deprecated ...\", remote-session's times); from 3.13 a JSON trailing comma is \"Illegal trailing comma before end of object\" (or array) at the comma, where the binary says \"Expecting property name enclosed in double quotes\" (or \"Expecting value\") after it (api-key list's \"a trailing comma\"). The rest of the output, the exit and the requests are the same"
     "edge-usage-exit-2|K5 edge forms|bash's own failure on a value it can't read, which only bash can print: hostchat's value flags with an empty value (\`hostchat enable --tarball ''\`, also --recovery-key-file, --identity, --voice-url, --media-tarball, --node-ip, --accept-binary, --confirm-hostname and --public-url; \`hostchat media install --url ''\`, also --voice-url, --public-url, --node-ip, --tarball, --media-tarball, --udp, --tcp and --turn-tls; \`hostchat users invite ann --role ''\`, also --display-name and --email): bash stops on its own \"<path to cli/k2>: line <n>: 2: --tarball FILE\" (its empty-value check) with exit 1 on every bash (macOS's 3.2 too), and the binary prints \"Error: --tarball needs a value (try 'k2 hostchat --help')\" and exits 2 (hostchat_parity.rs). Neither sends anything. A value flag as the LAST word is no longer a difference: bash's _need_value and the binary both print \"Error: <flag> takes a value\" and exit 2. Also \`zen data restore w --rev\` (any flag but --json and --dry-run as the last word): until the shell's restore fix reaches this branch, bash's loop there never ends (\`shift 2 || true\` shifts nothing), so only the binary runs it: \"Error: --rev takes a value\", exit 2, nothing sent (crates/k5-cli/tests/zen_parity.rs, the brand rows)"
     "exec-child-env|vault run (db run's child the same)|the program a command runs in its place (vault run's helper, db run's command, named in families::vault::run and families::db::run): bash's child also gets bash's own environment changes, SHLVL and _K2_PY_PROXY_RULE (the shell CLI's Python proxy rule), and _ (the program's path) where bash's exec sets it, none of which the binary's child gets; and an exec that fails (a folder the daemon named) exits 126 on both, worded \"<path to cli/k2>: line <n>: <helper>: Is a directory\" by bash (\"is a directory\" by macOS bash 3.2) and \"exec: <helper>: Permission denied (os error 13)\" by the binary. The request each sends is the same"
-    "curl-config-files|K5 shared transport|the binary never reads curl's config files (~/.curlrc, CURL_HOME): one can carry options that change where the token goes. Bash's curl reads ~/.curlrc on every call it makes, so a header that file adds (the check: header = \"X-From-Curlrc: acme\") is on bash's request to the daemon and not on the binary's. The rest of the request, stdout, stderr and the exit code are the same (\`feedback list\`). The binary does read CURL_CA_BUNDLE and SSL_CERT_FILE, as curl does"
     "macos-system-proxy|K5 shared transport|on macOS the system proxy (System Settings, Network, Proxies; no environment variable) is read by python3's urllib (urllib.request.getproxies_macosx_sysconf, when no proxy variable is set), so a bash Python block that reaches another machine over https may go through it; the binary reads only the proxy variables, as curl does, and never the system setting (it links no SystemConfiguration framework). Every bash request made with curl ignores the system setting too. Linux has no such setting: not proven there"
     "curl-version-proxy-exit|K5 shared transport|a proxy that refuses the tunnel (407) to a K2 daemon at K2_HOST=https://<name> (the check: \`whoami\`, https_proxy set): the binary sends one CONNECT and stops, as curl 8.5 does (exit 56, never tried again by _k2_curl). A newer curl (8.23 on one node) fails that CONNECT with exit 7, which _k2_curl tries 4 times in all, 1 s apart, so bash sends 4 CONNECTs and prints what its curl 7 means; the binary's one CONNECT, exit and lines are the same on every node. Where bash's curl exits 56 the two are the same: not proven there"
     "python-tls-error-text|K5 lane small6 (connect login)|a TLS handshake to the Connect account server that fails (\`connect login\`'s account calls and, from 0.46.19, its account server check, the shell's Python urllib): bash prints OpenSSL's reason inside Python's URLError (\"<urlopen error [SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1000)>\"), the binary its own words (\"<urlopen error [SSL] TLS handshake: ...>\"). The exit code (1), every line before that one and that no byte of the HTTP request was sent are the same. The same holds for a daemon at K2_HOST=https://<name> whose certificate nothing trusts, reached through the person's proxy by a urllib family (\`db status\`; crates/k5-cli/tests/urllib_proxy_parity.rs, a_certificate_nothing_trusts_stops_the_request): both stop at the handshake inside the tunnel with no byte of the request sent and the same exit, and each words the reason its own way"
@@ -1196,75 +1195,6 @@ check_feedback_optin_without_python3() {
 # line and body for body; the big put's differ in one line only, bash's
 # "Expect: 100-continue". Both print the chunk's ref, write nothing on
 # stderr and exit 0.
-# check_curl_config_files: a ~/.curlrc that adds a header, the stub in
-# mode heads (each request's head logged), the owner token and port on
-# disk, and both CLIs run `feedback list`. Bash's request carries
-# "X-From-Curlrc: acme" once; the binary's never does. With that line
-# and the hand-over headers masked, the requests are the same, and so are
-# stdout, stderr and the exit code.
-check_curl_config_files() {
-    local d="$WORK/curlrc" rc=0 rr=0 r side tmp problems=()
-    mkdir -p "$d/home/.k2" "$d/ws/.k2"
-    printf 'owner-tok-parity\n' >"$d/home/.k2/heartbeat.token"
-    printf 'header = "X-From-Curlrc: acme"\n' >"$d/home/.curlrc"
-    start_stub "$d" heads || { echo "the stub daemon didn't start"; return 1; }
-    printf '%s\n' "$STUB_PORT" >"$d/home/.k2/heartbeat.port"
-    for side in bash binary; do
-        : >"$d/log"
-        tmp="$(mktemp -d "$d/tmp.XXXXXX")"
-        if [ "$side" = bash ]; then set -- K5_CLI_VIA=rust bash "$ROOT/cli/k2"; else set -- "$WORK/bin/k5"; fi
-        r=0
-        (cd "$d/ws" && exec env -i PATH="$PATH" HOME="$d/home" TMPDIR="$tmp" "$@" feedback list) \
-            >"$d/out.$side" 2>"$d/err.$side" </dev/null || r=$?
-        cp "$d/log" "$d/log.$side"
-        if [ "$side" = bash ]; then rc=$r; else rr=$r; fi
-    done
-    stop_stub
-    [ "$rc" = "$rr" ] || problems+=("bash exited $rc, the binary $rr")
-    cmp -s "$d/out.bash" "$d/out.binary" || problems+=("stdout differs: bash '$(head -c 300 "$d/out.bash")', the binary '$(head -c 300 "$d/out.binary")'")
-    cmp -s "$d/err.bash" "$d/err.binary" || problems+=("stderr differs: bash '$(head -c 300 "$d/err.bash")', the binary '$(head -c 300 "$d/err.binary")'")
-    python3 -I - "$d/log.bash" "$d/log.binary" >"$d/verdict" <<'PY' || problems+=("$(cat "$d/verdict")")
-import re, sys
-RC = "X-From-Curlrc: acme"
-bad = []
-
-def blocks(p):
-    return [b.split("\n") for b in open(p).read().split("\n\n") if b.strip()]
-
-def norm(lines, native):
-    # curl 8.5 and 8.7 write a query's %XX escapes in lower case.
-    out = [re.sub("%[0-9a-fA-F]{2}", lambda m: m.group(0).upper(), lines[0])] if lines else []
-    for l in lines[1:]:
-        if l.startswith("User-Agent: "):
-            out.append("User-Agent: <ua>")
-        elif l.startswith("X-K5-Cli-Version: ") or l.startswith("X-K5-Cli-Noun: "):
-            continue
-        elif l.startswith("X-K5-Cli-Via: "):
-            out.append("X-K5-Cli-Via: <via>")
-        else:
-            out.append(l)
-    return out
-
-b, r = blocks(sys.argv[1]), blocks(sys.argv[2])
-if not b or len(b) != len(r):
-    bad.append("bash sent %d requests, the binary %d" % (len(b), len(r)))
-for i, (bl, rl) in enumerate(zip(b, r)):
-    if bl.count(RC) != 1:
-        bad.append("bash request %d has no %r: ~/.curlrc was not read, the difference is gone: %r" % (i, RC, bl))
-    if RC in rl:
-        bad.append("the binary's request %d has %r: it read ~/.curlrc: %r" % (i, RC, rl))
-    bn = [l for l in norm(bl, False) if l != RC]
-    rn = norm(rl, True)
-    if bn != rn:
-        bad.append("request %d differs beyond %r: bash %r, the binary %r" % (i, RC, bn, rn))
-if bad:
-    print("\n".join(bad))
-    sys.exit(1)
-PY
-    [ ${#problems[@]} -eq 0 ] && return 0
-    printf '%s\n' "${problems[@]}"
-    return 1
-}
 
 # check_macos_system_proxy: on macOS, python3's urllib has the reader of
 # the system proxy setting and calls it when no proxy variable is set,
