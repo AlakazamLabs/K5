@@ -74,7 +74,7 @@ assert_contains "help: list" "$out" "k2 sidecar list [--workspace <ws>] [--json]
 assert_contains "help: stop" "$out" "k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]"
 assert_contains "help: archive" "$out" "k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]"
 assert_contains "help: access" "$out" "k2 sidecar access on|off|status [--workspace <ws>]"
-assert_contains "help: Big 7" "$out" "claude, grok, codex, gemini, cursor-agent, pi, hermes"
+assert_contains "help: every harness" "$out" "claude, grok, codex, gemini, agy (Antigravity), cursor-agent, pi, hermes"
 assert_contains "help: secrets" "$out" "Do not put secrets in a brief."
 assert_contains "help: study" "$out" "k2 study sidecars"
 capture_nod sidecar

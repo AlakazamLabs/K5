@@ -27,7 +27,7 @@ fi
 # cli_post_json's curl says `--max-time 30`, or `--max-time
 # "${_K2_POST_MAX_TIME:-30}"` (one send may ask for more); the default must
 # be 30 either way.
-mt_arg="$(grep -A16 '^cli_post_json()' "$CLI_BASH_SOURCE" | grep -oE -- '--max-time ([0-9]+|"\$\{_K2_POST_MAX_TIME:-[0-9]+\}")' | head -1 || true)"
+mt_arg="$(awk '/^cli_post_json\(\)/{on=1} on{print} on && /^}/{exit}' "$CLI_BASH_SOURCE" | grep -oE -- '--max-time ([0-9]+|"\$\{_K2_POST_MAX_TIME:-[0-9]+\}")' | head -1 || true)"
 case "$mt_arg" in
     '--max-time "${_K2_POST_MAX_TIME:-'*) mt_default="${mt_arg#*:-}"; mt_default="${mt_default%%[!0-9]*}" ;;
     '--max-time '[0-9]*) mt_default="${mt_arg#--max-time }" ;;
