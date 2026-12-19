@@ -110,6 +110,12 @@ pub enum Refused {
     /// Carries the code's own login: the code holder may learn it (a check
     /// shows it anyway), and the phone needs it to set the new password.
     PasswordChangeRequired { username: String },
+    /// pair.child.v1: the phone whose session made the child code ended
+    /// before the redeem (or isn't a phone any more).
+    ParentEnded,
+    /// pair.child.v1: the redeeming watch isn't the one the code was made
+    /// for (`device.id` differs from the id the phone named).
+    DeviceMismatch,
 }
 
 impl Refused {
@@ -119,6 +125,8 @@ impl Refused {
             Refused::Expired => "expired",
             Refused::LoginChanged => "login_changed",
             Refused::PasswordChangeRequired { .. } => "password_change_required",
+            Refused::ParentEnded => "parent_ended",
+            Refused::DeviceMismatch => "device_mismatch",
         }
     }
 }
@@ -182,6 +190,9 @@ pub struct CodeStatus {
     pub minted_by: String,
     pub expires_at: DateTime<Utc>,
     pub state: CodeState,
+    /// pair.child.v1: for a watch's code, its phone's session id; `None` for
+    /// a phone's code.
+    pub parent_id: Option<String>,
 }
 
 struct Finished {
@@ -236,7 +247,7 @@ fn finish(done: Vec<CodeStatus>) {
 }
 
 fn finished_status(p: Pending, state: CodeState) -> CodeStatus {
-    CodeStatus { code_id: p.id, username: p.username, minted_by: p.minted_by, expires_at: p.expires_at, state }
+    CodeStatus { code_id: p.id, username: p.username, minted_by: p.minted_by, expires_at: p.expires_at, state, parent_id: None }
 }
 
 /// Move every outstanding code whose time ran out to `expired` and report
@@ -244,11 +255,16 @@ fn finished_status(p: Pending, state: CodeState) -> CodeStatus {
 /// and a status read do it on the way. Returns how many expired.
 pub fn sweep_expired() -> usize {
     let now = Utc::now();
-    let gone: Vec<CodeStatus> = {
+    let mut gone: Vec<CodeStatus> = {
         let mut map = codes();
         let keys: Vec<String> = map.iter().filter(|(_, p)| p.expires_at <= now).map(|(k, _)| k.clone()).collect();
         keys.into_iter().filter_map(|k| map.remove(&k)).map(|p| finished_status(p, CodeState::Expired)).collect()
     };
+    {
+        let mut map = child_codes();
+        let keys: Vec<String> = map.iter().filter(|(_, p)| p.expires_at <= now).map(|(k, _)| k.clone()).collect();
+        gone.extend(keys.into_iter().filter_map(|k| map.remove(&k)).map(|p| child_finished(p, CodeState::Expired)));
+    }
     let n = gone.len();
     finish(gone);
     n
@@ -267,6 +283,20 @@ pub fn status(code_id: &str, minted_by: &str) -> Option<CodeStatus> {
                 minted_by: p.minted_by.clone(),
                 expires_at: p.expires_at,
                 state: CodeState::Pending,
+                parent_id: None,
+            });
+        }
+    }
+    {
+        let map = child_codes();
+        if let Some(p) = map.values().find(|p| p.id == code_id) {
+            return (p.minted_by == minted_by).then(|| CodeStatus {
+                code_id: p.id.clone(),
+                username: p.username.clone(),
+                minted_by: p.minted_by.clone(),
+                expires_at: p.expires_at,
+                state: CodeState::Pending,
+                parent_id: Some(p.parent_id.clone()),
             });
         }
     }
@@ -294,6 +324,12 @@ fn digest(normalized: &str) -> String {
 /// (`I`/`L` → `1`, `O` → `0`). `None` unless exactly [`CODE_CHARS`]
 /// alphabet characters remain.
 pub fn normalize(raw: &str) -> Option<String> {
+    normalize_with(raw, CODE_PREFIX)
+}
+
+/// [`normalize`] with the prefix a code of this kind may carry (`K2P` for
+/// a phone's, [`CHILD_CODE_PREFIX`] for a watch's).
+fn normalize_with(raw: &str, prefix: &str) -> Option<String> {
     let up: String = raw
         .chars()
         .filter(|c| !matches!(c, '-' | ' ' | '_'))
@@ -301,7 +337,7 @@ pub fn normalize(raw: &str) -> Option<String> {
         .to_ascii_uppercase();
     // Only a prefix on a full-length code is the prefix (a body may itself
     // start with `K2P`).
-    let body = match up.strip_prefix(CODE_PREFIX) {
+    let body = match up.strip_prefix(prefix) {
         Some(rest) if rest.len() == CODE_CHARS => rest,
         _ => up.as_str(),
     };
@@ -364,8 +400,12 @@ fn random_body() -> String {
 }
 
 fn display(body: &str) -> String {
+    display_with(body, CODE_PREFIX)
+}
+
+fn display_with(body: &str, prefix: &str) -> String {
     let groups: Vec<&str> = (0..body.len()).step_by(5).map(|i| &body[i..(i + 5).min(body.len())]).collect();
-    format!("{CODE_PREFIX}-{}", groups.join("-"))
+    format!("{prefix}-{}", groups.join("-"))
 }
 
 /// Why a mint did not happen.
@@ -528,6 +568,179 @@ pub fn redeem(raw: &str, device_id: &str, device_name: &str) -> Result<Result<Pa
     Ok(Ok(Paired { token, username, session_id, device_name: name, minted_by, code_id, with_presence }))
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// pair.child.v1 (0.47.7): a watch's code, made by its phone
+// ─────────────────────────────────────────────────────────────────────
+//
+// A child code is made only by a paired phone's live device session (the
+// daemon route checks that) for one watch install, and pairs exactly that
+// watch, as a child session of that phone
+// ([`connect_users::create_child_session`]). It works
+// [`CHILD_CODE_TTL_SECS`], once, has the phone code's 100 random bits, and
+// lives in its own map by digest only: one pending per phone (a new one
+// voids the last), never counted toward the login's
+// [`MAX_PENDING_PER_LOGIN`] phone codes. A phone code never pairs a watch
+// and a child code never pairs a phone. Its status and `pair_code_changed`
+// frame go to its login, like a phone code the login made.
+
+/// How long a child (watch) code works.
+pub const CHILD_CODE_TTL_SECS: i64 = 120;
+/// Human prefix on a shown child code. Optional when typed.
+pub const CHILD_CODE_PREFIX: &str = "K5W";
+
+struct ChildPending {
+    id: String,
+    username: String,
+    /// `user:<login>`: who the status and the frame go to.
+    minted_by: String,
+    /// The minting phone's session id: the watch's parent.
+    parent_id: String,
+    /// The watch install the phone named; the redeem must match it.
+    child_id: String,
+    /// The phone said it ran the person's own check (a claim, D3).
+    presence: bool,
+    epoch: u64,
+    expires_at: DateTime<Utc>,
+}
+
+fn child_codes() -> std::sync::MutexGuard<'static, HashMap<String, ChildPending>> {
+    static CODES: OnceLock<Mutex<HashMap<String, ChildPending>>> = OnceLock::new();
+    CODES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+fn child_finished(p: ChildPending, state: CodeState) -> CodeStatus {
+    CodeStatus { code_id: p.id, username: p.username, minted_by: p.minted_by, expires_at: p.expires_at, state, parent_id: Some(p.parent_id) }
+}
+
+/// A freshly minted child code (shown once).
+#[derive(Debug, Clone)]
+pub struct ChildCode {
+    /// `K5W-XXXXX-XXXXX-XXXXX-XXXXX`.
+    pub code: String,
+    pub code_id: String,
+    pub username: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Mint a child code for the watch install `child_id`, made by the live
+/// phone session `parent_id` of `username` (the route has checked that the
+/// caller IS that phone session, not a child, not from a browser, and the
+/// throttles). Refused for a login that is gone, turned off, or must
+/// change its password. A pending child code of the same phone is voided.
+pub fn mint_child(username: &str, parent_id: &str, child_id: &str, presence: bool) -> Result<ChildCode, MintError> {
+    let username = connect_users::normalize_username(username).map_err(MintError::NoSuchLogin)?;
+    let Some(epoch) = connect_users::live_user_epoch(&username) else {
+        return Err(MintError::NoSuchLogin(format!("no enabled login named {username:?}")));
+    };
+    if connect_users::must_change_password(&username) {
+        return Err(MintError::PasswordChangeRequired);
+    }
+    sweep_expired();
+    let body = random_body();
+    let code_id = random_id();
+    let now = Utc::now();
+    let expires_at = now + Duration::seconds(CHILD_CODE_TTL_SECS);
+    let mut dropped: Vec<CodeStatus> = Vec::new();
+    {
+        let mut map = child_codes();
+        let same_phone: Vec<String> = map.iter().filter(|(_, p)| p.parent_id == parent_id).map(|(k, _)| k.clone()).collect();
+        for k in same_phone {
+            if let Some(p) = map.remove(&k) {
+                dropped.push(child_finished(p, CodeState::Void));
+            }
+        }
+        while map.len() >= MAX_OUTSTANDING {
+            let Some(oldest) = map.iter().min_by_key(|(_, p)| p.expires_at).map(|(k, _)| k.clone()) else { break };
+            if let Some(p) = map.remove(&oldest) {
+                dropped.push(child_finished(p, CodeState::Void));
+            }
+        }
+        map.insert(
+            digest(&body),
+            ChildPending {
+                id: code_id.clone(),
+                username: username.clone(),
+                minted_by: format!("user:{username}"),
+                parent_id: parent_id.to_string(),
+                child_id: child_id.to_string(),
+                presence,
+                epoch,
+                expires_at,
+            },
+        );
+    }
+    finish(dropped);
+    Ok(ChildCode { code: display_with(&body, CHILD_CODE_PREFIX), code_id, username, expires_at })
+}
+
+/// A successful child redeem: the watch's session (the token shown once).
+#[derive(Debug, Clone)]
+pub struct ChildPaired {
+    pub session: connect_users::ChildSession,
+    /// The stored (cleaned) watch name.
+    pub device_name: String,
+    /// The redeemed code's id.
+    pub code_id: String,
+    /// The phone's presence claim (D3).
+    pub with_presence: bool,
+}
+
+/// A child redeem that paired nothing. The wire says one thing for all of
+/// them; the login and the phone the code was made by are for the audit row
+/// only (empty and `None` for a code nobody made).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildRefused {
+    pub why: Refused,
+    pub username: String,
+    pub parent_id: Option<String>,
+}
+
+/// Redeem a child code for the watch `device_id` / `device_name` (already
+/// validated). Consumed by the attempt, paired or not. The phone's session
+/// is checked live inside the same session-store update that adds the
+/// watch's (D5). `Err` only for a session-store failure.
+pub fn redeem_child(raw: &str, device_id: &str, device_name: &str) -> Result<Result<ChildPaired, ChildRefused>, String> {
+    let unknown = || ChildRefused { why: Refused::Unknown, username: String::new(), parent_id: None };
+    let Some(body) = normalize_with(raw, CHILD_CODE_PREFIX) else { return Ok(Err(unknown())) };
+    let pending = child_codes().remove(&digest(&body));
+    let Some(p) = pending else { return Ok(Err(unknown())) };
+    let void = |p: ChildPending, why: Refused| -> Result<Result<ChildPaired, ChildRefused>, String> {
+        let refused = ChildRefused { username: p.username.clone(), parent_id: Some(p.parent_id.clone()), why };
+        let state = if refused.why == Refused::Expired { CodeState::Expired } else { CodeState::Void };
+        finish(vec![child_finished(p, state)]);
+        Ok(Err(refused))
+    };
+    if p.expires_at <= Utc::now() {
+        return void(p, Refused::Expired);
+    }
+    if p.child_id != device_id {
+        return void(p, Refused::DeviceMismatch);
+    }
+    if connect_users::live_user_epoch(&p.username) != Some(p.epoch) || connect_users::must_change_password(&p.username) {
+        return void(p, Refused::LoginChanged);
+    }
+    let name = clean_name(device_name, MAX_NAME_CHARS, "Watch");
+    match connect_users::create_child_session(&p.username, p.epoch, &p.parent_id, device_id, &name, p.presence) {
+        Ok(session) => {
+            let (code_id, with_presence) = (p.id.clone(), p.presence);
+            finish(vec![child_finished(
+                p,
+                CodeState::Paired { device_name: name.clone(), session_id: session.session_id.clone() },
+            )]);
+            Ok(Ok(ChildPaired { session, device_name: name, code_id, with_presence }))
+        }
+        Err(connect_users::ChildSessionError::ParentEnded) => void(p, Refused::ParentEnded),
+        Err(connect_users::ChildSessionError::LoginChanged) => void(p, Refused::LoginChanged),
+        Err(connect_users::ChildSessionError::Store(e)) => {
+            finish(vec![child_finished(p, CodeState::Void)]);
+            Err(e)
+        }
+    }
+}
+
 /// Test seam: how many codes are outstanding (expired ones included until
 /// the next mint sweeps them).
 #[cfg(any(test, feature = "test-util"))]
@@ -540,7 +753,14 @@ pub fn outstanding() -> usize {
 /// it). `false` when no pending code has that id.
 #[cfg(any(test, feature = "test-util"))]
 pub fn expire_now_for_test(code_id: &str) -> bool {
-    let mut map = codes();
+    {
+        let mut map = codes();
+        if let Some(p) = map.values_mut().find(|p| p.id == code_id) {
+            p.expires_at = Utc::now() - Duration::seconds(1);
+            return true;
+        }
+    }
+    let mut map = child_codes();
     match map.values_mut().find(|p| p.id == code_id) {
         Some(p) => {
             p.expires_at = Utc::now() - Duration::seconds(1);
@@ -928,6 +1148,120 @@ mod tests {
                 ms(max)
             );
             assert!(ms(max) < 250.0, "a redeem took {:.3} ms", ms(max));
+        });
+    }
+
+    // ── pair.child.v1 (0.47.7) ───────────────────────────────────────────
+
+    /// A paired phone of `user`: (token, session id).
+    fn paired_phone(user: &str, device: &str) -> (String, String) {
+        let p = redeem(&mint(user, &format!("user:{user}")).expect("mint").code, device, "Phone").expect("store").expect("pairs");
+        (p.token, p.session_id)
+    }
+
+    #[test]
+    fn a_child_code_lasts_two_minutes_and_pairs_once() {
+        with_temp_home(|| {
+            connect_users::add_user("wk_once", "password123").expect("add");
+            let (_phone, sid) = paired_phone("wk_once", "ios-1");
+            let before = Utc::now();
+            let c = mint_child("wk_once", &sid, "watch-1", true).expect("mint");
+            assert!(c.code.starts_with("K5W-") && c.code.len() == "K5W-".len() + CODE_CHARS + 3, "{}", c.code);
+            let ttl = (c.expires_at - before).num_seconds();
+            assert!((CHILD_CODE_TTL_SECS - 2..=CHILD_CODE_TTL_SECS).contains(&ttl), "{ttl}");
+            assert_eq!(CHILD_CODE_TTL_SECS, 120);
+            assert_eq!(status(&c.code_id, "user:wk_once").map(|s| s.state), Some(CodeState::Pending));
+            let paired = redeem_child(&c.code, "watch-1", "Rosita's Watch").expect("store").expect("pairs");
+            assert_eq!(paired.session.parent_id, sid);
+            assert_eq!(paired.device_name, "Rosita's Watch");
+            assert!(paired.with_presence);
+            assert!(connect_users::is_live_child_session(&paired.session.token));
+            assert_eq!(redeem_child(&c.code, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::Unknown), "once");
+            assert!(matches!(status(&c.code_id, "user:wk_once").map(|s| s.state), Some(CodeState::Paired { .. })));
+            assert_eq!(status(&c.code_id, "owner-token"), None, "only its login watches it");
+            // Two minutes, then expired (reported by the sweep).
+            let late = mint_child("wk_once", &sid, "watch-1", true).expect("mint");
+            assert!(expire_now_for_test(&late.code_id));
+            assert_eq!(redeem_child(&late.code, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::Expired));
+            let swept = mint_child("wk_once", &sid, "watch-1", true).expect("mint");
+            assert!(expire_now_for_test(&swept.code_id));
+            assert!(sweep_expired() >= 1);
+            assert_eq!(status(&swept.code_id, "user:wk_once").map(|s| s.state), Some(CodeState::Expired));
+        });
+    }
+
+    #[test]
+    fn a_child_code_names_its_watch() {
+        with_temp_home(|| {
+            connect_users::add_user("wk_name", "password123").expect("add");
+            let (_phone, sid) = paired_phone("wk_name", "ios-1");
+            let c = mint_child("wk_name", &sid, "watch-1", true).expect("mint");
+            assert_eq!(redeem_child(&c.code, "watch-2", "Other").expect("store").err().map(|e| e.why), Some(Refused::DeviceMismatch));
+            assert_eq!(redeem_child(&c.code, "watch-1", "Mine").expect("store").err().map(|e| e.why), Some(Refused::Unknown), "consumed by the attempt");
+            assert_eq!(status(&c.code_id, "user:wk_name").map(|s| s.state), Some(CodeState::Void));
+            assert!(connect_users::device_sessions(Some("wk_name")).expect("list").iter().all(|d| d.kind == "phone"));
+        });
+    }
+
+    #[test]
+    fn a_phone_revoked_before_redeem_voids_the_code() {
+        with_temp_home(|| {
+            connect_users::add_user("wk_rev", "password123").expect("add");
+            let (_phone, sid) = paired_phone("wk_rev", "ios-1");
+            let c = mint_child("wk_rev", &sid, "watch-1", true).expect("mint");
+            assert_eq!(connect_users::revoke_device_session(&sid, None).expect("revoke").as_deref(), Some("wk_rev"));
+            assert_eq!(redeem_child(&c.code, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::ParentEnded));
+            assert_eq!(status(&c.code_id, "user:wk_rev").map(|s| s.state), Some(CodeState::Void));
+            assert!(connect_users::device_sessions(Some("wk_rev")).expect("list").is_empty(), "no watch was made");
+            // A login change between mint and redeem voids it too.
+            let (_p2, sid2) = paired_phone("wk_rev", "ios-2");
+            let c2 = mint_child("wk_rev", &sid2, "watch-1", true).expect("mint");
+            connect_users::set_password("wk_rev", "password456").expect("set");
+            assert_eq!(redeem_child(&c2.code, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::LoginChanged));
+        });
+    }
+
+    #[test]
+    fn a_new_child_code_voids_the_last() {
+        with_temp_home(|| {
+            connect_users::add_user("wk_new", "password123").expect("add");
+            let (_phone, sid) = paired_phone("wk_new", "ios-1");
+            let (_other, other_sid) = paired_phone("wk_new", "ios-2");
+            let phone_codes: Vec<PairCode> =
+                (0..MAX_PENDING_PER_LOGIN).map(|_| mint("wk_new", "user:wk_new").expect("mint")).collect();
+            let first = mint_child("wk_new", &sid, "watch-1", true).expect("mint");
+            let other = mint_child("wk_new", &other_sid, "watch-9", true).expect("mint");
+            let second = mint_child("wk_new", &sid, "watch-1", true).expect("mint");
+            assert_eq!(status(&first.code_id, "user:wk_new").map(|s| s.state), Some(CodeState::Void), "one pending per phone");
+            assert_eq!(redeem_child(&first.code, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::Unknown));
+            assert_eq!(status(&other.code_id, "user:wk_new").map(|s| s.state), Some(CodeState::Pending), "another phone's stays");
+            assert!(redeem_child(&second.code, "watch-1", "W").expect("store").is_ok());
+            // Child codes never count toward the login's three phone codes.
+            for (i, c) in phone_codes.iter().enumerate() {
+                assert!(redeem(&c.code, &format!("ios-x{i}"), "P").expect("store").is_ok(), "phone code {i} still pairs");
+            }
+        });
+    }
+
+    #[test]
+    fn phone_and_child_codes_dont_cross() {
+        with_temp_home(|| {
+            connect_users::add_user("wk_cross", "password123").expect("add");
+            let (_phone, sid) = paired_phone("wk_cross", "ios-1");
+            let child = mint_child("wk_cross", &sid, "watch-1", true).expect("mint");
+            let body = child.code.trim_start_matches("K5W-").to_string();
+            // A child code (with or without its prefix) is no phone code.
+            assert_eq!(redeem(&child.code, "ios-2", "P").expect("store").err(), Some(Refused::Unknown));
+            assert_eq!(redeem(&body, "ios-2", "P").expect("store").err(), Some(Refused::Unknown));
+            assert_eq!(check(&body), Err(Refused::Unknown));
+            // A phone code is no child code.
+            let phone_code = mint("wk_cross", "user:wk_cross").expect("mint");
+            assert_eq!(redeem_child(&phone_code.code, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::Unknown));
+            let phone_body = phone_code.code.trim_start_matches("K2P-").to_string();
+            assert_eq!(redeem_child(&phone_body, "watch-1", "W").expect("store").err().map(|e| e.why), Some(Refused::Unknown));
+            // Each still pairs at its own door.
+            assert!(redeem(&phone_code.code, "ios-3", "P").expect("store").is_ok());
+            assert!(redeem_child(&child.code, "watch-1", "W").expect("store").is_ok());
         });
     }
 }

@@ -156,7 +156,7 @@ struct PublicBody<'a> {
     /// login ([`SIGN_IN_FEATURES`]). Never `features`: a shipped phone keeps
     /// its previous feature list only when this view has no `features`, and
     /// would read two keys there as the server's whole list.
-    sign_in_features: [&'static str; 2],
+    sign_in_features: [&'static str; 3],
     /// 0.46.20: where another brand's app signs in, only while the Owner's
     /// "Let other brands' apps sign in" is on (`cross_brand_clients`);
     /// absent otherwise, so the body is byte for byte as before.
@@ -185,7 +185,7 @@ struct CompatBody<'a> {
     public_host: Option<String>,
     airgap: AirgapEnabled,
     /// 0.47.1: as in [`PublicBody`]; `features` above is unchanged.
-    sign_in_features: [&'static str; 2],
+    sign_in_features: [&'static str; 3],
     /// 0.46.20: as in [`PublicBody`].
     #[serde(skip_serializing_if = "Option::is_none")]
     sign_in: Option<crate::cross_brand_clients::SignInAdvert>,
@@ -1199,12 +1199,32 @@ pub const FEATURE_SESSION_END_REASON: &str = "session-end-reason-v1";
 /// one) and answers in the pair reply's shape. Without `device`, unchanged.
 pub const FEATURE_LOGIN_AS_DEVICE: &str = "login-as-device-v1";
 
+/// pair.child.v1 (0.47.7): an Apple Watch pairs through its phone. A phone's
+/// device session makes a two-minute code for one watch
+/// (`POST /cli/auth/device/child/pair-code`), the watch redeems it
+/// (`POST /cli/auth/device/child/pair`) for its own session: a child of the
+/// phone's that ends with it (`parent_ended`), is at most Member, and
+/// reaches only `route_policy::WATCH_ALLOWLIST` (403 `watch_route_refused`
+/// for the rest). `GET /cli/auth/devices` rows carry `kind` and `parentId`.
+/// Listed only by a server with the whole contract (mint, redeem, cascade,
+/// gate), in `features` and in `signInFeatures`, so a signed-out watch and
+/// the signed-in phone both know. Dotted, as the Companion reads it (every
+/// other key is kebab-case).
+pub const FEATURE_PAIR_CHILD: &str = "pair.child.v1";
+
+/// pair.child.v1 scope addition (0.47.7): a watch may open an image
+/// attachment's thumbnail, `GET /cli/thread/attachment?mode=thumb`
+/// (`px=256|512`; images only, 415 `no_thumbnail` otherwise), with the
+/// route's own access checks; every other mode refuses a watch.
+pub const FEATURE_THREAD_ATTACHMENT_THUMB: &str = "thread.attachment.thumb.v1";
+
 /// 0.47.1: `signInFeatures` on the public (ghost) and compat `/boot-status`
 /// views, so a signed-out phone knows before its first sign-in that it may
 /// ask for a device session and will be told why a session ended. A field
 /// of its own: those views' `features` stays as before (absent on public,
 /// the whole list on compat), and the full view lists both in `features`.
-pub const SIGN_IN_FEATURES: [&str; 2] = [FEATURE_SESSION_END_REASON, FEATURE_LOGIN_AS_DEVICE];
+/// 0.47.7: plus [`FEATURE_PAIR_CHILD`], for a signed-out watch.
+pub const SIGN_IN_FEATURES: [&str; 3] = [FEATURE_SESSION_END_REASON, FEATURE_LOGIN_AS_DEVICE, FEATURE_PAIR_CHILD];
 
 /// One live Thread stream across rooms (app-room-stream, 0.46.3):
 /// `WS /cli/thread/stream?rooms=all|<ids>` for an App pass (helper, link,
@@ -1550,6 +1570,9 @@ pub fn features() -> Vec<&'static str> {
     // 0.47.1: why a session ended, and a password sign-in as a phone.
     out.push(FEATURE_SESSION_END_REASON);
     out.push(FEATURE_LOGIN_AS_DEVICE);
+    // 0.47.7: a watch paired through its phone, and its thumbnails.
+    out.push(FEATURE_PAIR_CHILD);
+    out.push(FEATURE_THREAD_ATTACHMENT_THUMB);
     out.push(FEATURE_FILES_DOWNLOAD);
     // 0.46.9: resumable uploads, download tokens and the transfer door.
     out.push(crate::transfer_routes::FEATURE);
@@ -1922,6 +1945,9 @@ mod tests {
                 // 0.47.1: why a session ended; a password sign-in as a phone.
                 "session-end-reason-v1",
                 "login-as-device-v1",
+                // 0.47.7: a watch paired through its phone, and thumbnails.
+                "pair.child.v1",
+                "thread.attachment.thumb.v1",
                 "files-download-v1",
                 "transfers-v1",
                 "product-feedback-v1",
@@ -2078,11 +2104,11 @@ mod tests {
     /// body, and a reader of the new shape parses an old server's body as
     /// "no sign-in features".
     #[test]
-    fn the_public_view_lists_exactly_the_two_sign_in_features() {
+    fn the_public_view_lists_exactly_the_sign_in_features() {
         let s = k2_core::app_settings::AppSettings::default();
         let public: serde_json::Value = serde_json::from_str(&body_for(View::Public, &s)).expect("public json");
         assert!(public.get("features").is_none(), "no features on the public view: {public}");
-        assert_eq!(public["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1"]), "{public}");
+        assert_eq!(public["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1", "pair.child.v1"]), "{public}");
         // The list follows switches other tests flip: read it on both sides
         // of the compat view, and look again when it changed between.
         let (all, compat_body) = (0..50)
@@ -2100,7 +2126,7 @@ mod tests {
         let compat: serde_json::Value = serde_json::from_str(&compat_body).expect("compat json");
         let compat_list: Vec<&str> = compat["features"].as_array().expect("compat features").iter().filter_map(|v| v.as_str()).collect();
         assert_eq!(compat_list, all, "the compat view keeps the whole list");
-        assert_eq!(compat["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1"]), "{compat}");
+        assert_eq!(compat["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1", "pair.child.v1"]), "{compat}");
 
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -2131,7 +2157,28 @@ mod tests {
         let read: NewPhoneView = serde_json::from_str(old_body).expect("a new reader parses an old public body");
         assert!(read.sign_in_features.is_empty(), "an old server advertises nothing");
         let read: NewPhoneView = serde_json::from_str(&new_body).expect("new body");
-        assert_eq!(read.sign_in_features, vec!["session-end-reason-v1", "login-as-device-v1"]);
+        assert_eq!(read.sign_in_features, vec!["session-end-reason-v1", "login-as-device-v1", "pair.child.v1"]);
+    }
+
+    /// pair.child.v1 (0.47.7): the key is listed signed in (`features`)
+    /// and signed out (`signInFeatures`), so a signed-out watch and the
+    /// signed-in phone both know; the thumbnail key is in `features`.
+    #[test]
+    fn pair_child_is_listed_signed_in_and_signed_out() {
+        assert_eq!(FEATURE_PAIR_CHILD, "pair.child.v1");
+        assert_eq!(FEATURE_THREAD_ATTACHMENT_THUMB, "thread.attachment.thumb.v1");
+        let s = k2_core::app_settings::AppSettings::default();
+        let all = features();
+        assert!(all.contains(&FEATURE_PAIR_CHILD) && all.contains(&FEATURE_THREAD_ATTACHMENT_THUMB), "{all:?}");
+        assert!(SIGN_IN_FEATURES.contains(&FEATURE_PAIR_CHILD));
+        for view in [View::Public, View::Compat] {
+            let v: serde_json::Value = serde_json::from_str(&body_for(view, &s)).expect("json");
+            let signed_out: Vec<&str> = v["signInFeatures"].as_array().expect("signInFeatures").iter().filter_map(|x| x.as_str()).collect();
+            assert!(signed_out.contains(&"pair.child.v1"), "{v}");
+        }
+        let full: serde_json::Value = serde_json::from_str(&body_for(View::Full, &s)).expect("json");
+        let list: Vec<&str> = full["features"].as_array().expect("features").iter().filter_map(|x| x.as_str()).collect();
+        assert!(list.contains(&"pair.child.v1") && list.contains(&"thread.attachment.thumb.v1"), "{list:?}");
     }
 
     /// The exact public bytes and the compat key order (§2.2), whatever
@@ -2143,7 +2190,7 @@ mod tests {
         assert_eq!(
             public,
             format!(
-                r#"{{"view":"public","phase":"{}","protocol":1,"protocolMin":1,"instanceId":"{}","signInFeatures":["session-end-reason-v1","login-as-device-v1"]}}"#,
+                r#"{{"view":"public","phase":"{}","protocol":1,"protocolMin":1,"instanceId":"{}","signInFeatures":["session-end-reason-v1","login-as-device-v1","pair.child.v1"]}}"#,
                 phase_str(),
                 instance_id()
             )

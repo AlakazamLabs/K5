@@ -1902,7 +1902,18 @@ pub fn must_change_password_usernames() -> Result<std::collections::HashSet<Stri
 /// Look up the stored role for `username`. `None` when the user doesn't
 /// exist (or the store can't be read). Used by the route layer to resolve
 /// a target's role before an `can_act_on` check.
+///
+/// pair.child.v1 (D10): inside a request a watch made, its own login reads as
+/// at most Member here ([`crate::terminal::write_floor::watch_login`]).
 pub fn role_for_user(username: &str) -> Option<Role> {
+    let role = stored_role(username)?;
+    let watch = crate::terminal::write_floor::watch_login();
+    Some(if watch.is_some_and(|w| w.eq_ignore_ascii_case(username.trim())) { role.min(Role::Member) } else { role })
+}
+
+/// The role in the login's row, whoever asks: for who a login IS (the
+/// owner's linked account), never for what a request may do.
+pub(crate) fn stored_role(username: &str) -> Option<Role> {
     let normalized = normalize_username(username).ok()?;
     let store = load_store().ok()?;
     store
@@ -1914,15 +1925,15 @@ pub fn role_for_user(username: &str) -> Option<Role> {
 
 /// Is `username` a live account that is an Owner or an Admin right now? `false`
 /// for a disabled or removed account, a Member, and a store that can't be read
-/// (fail closed).
+/// (fail closed); for a watch's own login too, as [`role_for_user`].
 pub fn is_active_owner_or_admin(username: &str) -> bool {
-    let Ok(normalized) = normalize_username(username) else {
-        return false;
-    };
-    let Ok(store) = load_store() else {
-        return false;
-    };
-    store.users.iter().any(|u| u.username == normalized && !u.disabled && matches!(u.role, Role::Owner | Role::Admin))
+    stored_active_owner_or_admin(username) && role_for_user(username).is_some_and(can_manage_users)
+}
+
+/// [`is_active_owner_or_admin`] by the login's row alone, for upkeep that
+/// runs inside anyone's request (an Admin's approver keys).
+pub(crate) fn stored_active_owner_or_admin(username: &str) -> bool {
+    user_auth_state_role(username).is_some_and(|(disabled, _, role)| !disabled && can_manage_users(role))
 }
 
 /// The current account-state needed to re-assert a persisted session on
@@ -1969,9 +1980,12 @@ fn user_auth_state(username: &str) -> Option<(bool, u64)> {
 /// that authority lives in the daemon token — NOT in any session — so the
 /// route layer maps the owner token to `Role::Owner` BEFORE calling this.
 /// This function only handles connect-user *session* tokens.
+///
+/// pair.child.v1 (0.47.7, D10): the role the session store reports for the
+/// session, read with the session in one pass: a child session (a watch) is
+/// capped at Member, so an Admin's watch answers Member here.
 pub fn role_for_session(token: &str) -> Option<Role> {
-    let username = validate_session(token)?;
-    role_for_user(&username)
+    validate_session_record(token).map(|v| v.role)
 }
 
 /// Verify a username+password against the store. Returns `true` only for
@@ -2053,6 +2067,19 @@ fn build_dummy_hash() -> String {
 /// changes incompatibly; older/unknown versions fail closed on load.
 const SESSION_RECORD_VERSION: u32 = 1;
 
+/// pair.child.v1 (0.47.7): the record version of a child device's session
+/// (a watch paired through a phone). The store's envelope stays
+/// [`SESSION_RECORD_VERSION`]; only these records say 2, so a daemon from
+/// before pair.child.v1 drops them on load (its rule keeps version 1 only)
+/// and signs the watch out. This daemon accepts version 2 only for a watch
+/// with a parent ([`record_shape_ok`]).
+const CHILD_RECORD_VERSION: u32 = 2;
+
+/// [`DeviceBinding::kind`] of a watch paired through a phone.
+pub const DEVICE_KIND_WATCH: &str = "watch";
+/// The kind every device binding without one is: a phone.
+pub const DEVICE_KIND_PHONE: &str = "phone";
+
 /// A persisted login session for a connect-user. The token itself NEVER
 /// touches disk — only its SHA-256 digest (hex) does.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2130,9 +2157,35 @@ struct DeviceBinding {
     /// later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     grandfathered: bool,
+    /// pair.child.v1 (0.47.7): the device's kind. Absent on a phone (every
+    /// record before the field); [`DEVICE_KIND_WATCH`] on a watch paired
+    /// through a phone. Kept as a word so an unknown kind never makes the
+    /// store unreadable: [`record_shape_ok`] drops such a record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    /// pair.child.v1: a child's parent, the session id of the paired phone
+    /// whose device session made its code. When that session leaves the
+    /// store for any reason, the child ends too (`parent_ended`,
+    /// [`end_children_of_ended_parents`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    /// pair.child.v1: a child's hard end: its parent's (the phone's pairing
+    /// plus [`DEVICE_SESSION_MAX_DAYS`]), never its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_expires_at: Option<DateTime<Utc>>,
 }
 
 impl DeviceBinding {
+    /// A watch paired through a phone (pair.child.v1).
+    fn is_child(&self) -> bool {
+        self.kind.as_deref() == Some(DEVICE_KIND_WATCH) && self.parent.is_some()
+    }
+
+    /// The device's kind on the wire (`phone` / `watch`).
+    fn kind_wire(&self) -> &str {
+        self.kind.as_deref().unwrap_or(DEVICE_KIND_PHONE)
+    }
+
     /// Paired with a person's own check (`paired_with_presence`), kept by
     /// the owner, or kept automatically at the update (`grandfathered`). A
     /// login's own pairing always counts (a login pairs only itself, with
@@ -2284,9 +2337,7 @@ fn load_sessions() -> Result<SessionStore, String> {
     // FAIL CLOSED per-record: drop any record with the wrong version or an
     // empty/missing digest (e.g. a hand-rolled legacy raw-token row, which
     // has no `token_digest`, deserializes to empty → dropped).
-    store
-        .sessions
-        .retain(|r| r.version == SESSION_RECORD_VERSION && !r.token_digest.is_empty());
+    store.sessions.retain(|r| record_shape_ok(r) && !r.token_digest.is_empty());
     Ok(store)
 }
 
@@ -2340,16 +2391,23 @@ fn update_sessions_because<R>(
     f: impl FnOnce(&mut SessionStore, &mut PushReason) -> Result<R, String>,
 ) -> Result<R, String> {
     let mut why = why;
-    let (r, ended) = update_sessions_locked(|store| f(store, &mut why))?;
+    let (r, ended, children) = update_sessions_locked(|store| f(store, &mut why))?;
     end_push_registrations(&ended, why);
+    after_children_ended(&children);
     Ok(r)
 }
 
 /// [`update_sessions`] under the session lock: also returns the digests
 /// of the records the call removed (empty when nothing ended).
+///
+/// pair.child.v1 (0.47.7, D6): this is also where a child session (a watch)
+/// ends with its parent (the phone), whatever ended the parent: before `f`
+/// (a parent already gone, e.g. dropped on load) and after it (the parent
+/// `f` just removed). A child `f` removed together with its parent is
+/// noted `parent_ended` too. The third value lists those children.
 fn update_sessions_locked<R>(
     f: impl FnOnce(&mut SessionStore) -> Result<R, String>,
-) -> Result<(R, Vec<String>), String> {
+) -> Result<(R, Vec<String>, Vec<ChildEnded>), String> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     let _g = LOCK
         .get_or_init(|| Mutex::new(()))
@@ -2360,7 +2418,11 @@ fn update_sessions_locked<R>(
     let digests_before: Vec<String> = store.sessions.iter().map(|s| s.token_digest.clone()).collect();
     let devices_before: Vec<String> =
         store.sessions.iter().filter(|s| s.device.is_some()).map(|s| s.token_digest.clone()).collect();
+    let mut children = end_children_of_ended_parents(&mut store);
+    let children_before = children_of(&store);
     let r = f(&mut store)?;
+    children.extend(note_children_ended_with_parents(&mut store, &children_before));
+    children.extend(end_children_of_ended_parents(&mut store));
     note_ended_devices(&mut store, &devices_before);
     let after = serde_json::to_vec(&store).map_err(|e| format!("serialize store: {e}"))?;
     let mut ended: Vec<String> = Vec::new();
@@ -2385,7 +2447,11 @@ fn update_sessions_locked<R>(
             .collect();
         record_session_ends(rows);
     }
-    Ok((r, ended))
+    // Only children whose end was saved count (a failed save returned above).
+    if before == after {
+        children.clear();
+    }
+    Ok((r, ended, children))
 }
 
 /// phone-web-off: every device session `f` removed (any reason) leaves a
@@ -2449,6 +2515,13 @@ pub enum EndReason {
     /// by a newer sign-in or pairing.
     Evicted,
     LoggedOut,
+    /// pair.child.v1 (0.47.7): the phone paired a fourth watch, and this one
+    /// was its least recently used.
+    ReplacedByNewerWatch,
+    /// pair.child.v1 (0.47.7): a watch paired through a phone ended because
+    /// that phone's session ended (any reason: revoked, signed out, expired,
+    /// paired again, evicted, its login changed or removed).
+    ParentEnded,
     /// Found stale when used while the login store couldn't be read, so
     /// which change ended it isn't known (the session ends all the same).
     Unknown,
@@ -2472,6 +2545,8 @@ impl EndReason {
             EndReason::Repaired => "repaired",
             EndReason::Evicted => "evicted",
             EndReason::LoggedOut => "logged_out",
+            EndReason::ParentEnded => "parent_ended",
+            EndReason::ReplacedByNewerWatch => "replaced_by_newer_watch",
             EndReason::Unknown => "unknown",
             EndReason::OwnerKeepRequired => "owner_keep_required",
         }
@@ -2653,7 +2728,7 @@ pub fn age_session_ends_for_test(days: i64) {
 fn expiry_reason(rec: &SessionRecord) -> EndReason {
     if rec.device.is_none() {
         EndReason::Expired
-    } else if rec.expires_at >= rec.created_at + Duration::days(DEVICE_SESSION_MAX_DAYS) {
+    } else if rec.expires_at >= device_cap(rec) {
         EndReason::MaxAge
     } else {
         EndReason::Unused
@@ -2721,14 +2796,19 @@ fn live_sessions_at(
     let mut live_sids = std::collections::HashSet::new();
     let mut live_users = std::collections::HashSet::new();
     let mut states: HashMap<String, Option<(bool, u64)>> = HashMap::new();
-    for rec in &store.sessions {
-        if rec.expires_at <= at {
-            continue;
-        }
+    let mut own = Vec::new();
+    for rec in store.sessions.iter().filter(|r| r.expires_at > at) {
         let state = states
             .entry(rec.username.clone())
             .or_insert_with(|| user_auth_state(&rec.username));
         if matches!(state, Some((disabled, epoch)) if !*disabled && *epoch == rec.token_epoch) {
+            own.push(rec);
+        }
+    }
+    // pair.child.v1: a watch is live only while its phone is.
+    let ids: std::collections::HashSet<&str> = own.iter().map(|r| r.session_id.as_str()).collect();
+    for rec in &own {
+        if rec.device.as_ref().and_then(|d| d.parent.as_deref()).is_none_or(|p| ids.contains(p)) {
             live_sids.insert(sid_from_digest(&rec.token_digest));
             live_users.insert(rec.username.clone());
         }
@@ -3155,6 +3235,21 @@ fn lookup_session(token: &str) -> Lookup {
             return Ok(gone);
         }
 
+        // pair.child.v1 (D6): a watch whose phone is past its own expiry but
+        // not yet reaped doesn't answer as live. The phone's record ends here,
+        // as it would on its own next use, and the watch with it by the one
+        // cascade (audit row, `logins_ended`, push rows). A phone already gone
+        // took its watches before this ran.
+        let parent = store.sessions[idx].device.as_ref().filter(|d| d.is_child()).and_then(|d| d.parent.clone());
+        if let Some(p) = parent.and_then(|id| store.sessions.iter().position(|s| s.session_id == id)) {
+            if store.sessions[p].expires_at <= now {
+                let reason = expiry_reason(&store.sessions[p]);
+                store.end_at(p, reason);
+                *why = PushReason::SessionExpired;
+                return Ok(gone);
+            }
+        }
+
         let username = store.sessions[idx].username.clone();
         let record_epoch = store.sessions[idx].token_epoch;
 
@@ -3167,11 +3262,15 @@ fn lookup_session(token: &str) -> Lookup {
             Some((disabled, current_epoch, role)) if !disabled && current_epoch == record_epoch => {
                 let rec = &mut store.sessions[idx];
                 if rec.device.is_some() {
-                    let full = device_expiry(rec.created_at, now);
+                    let full = record_device_expiry(rec, now);
                     if rec.expires_at < full - Duration::days(1) {
                         rec.expires_at = full;
                     }
                 }
+                // pair.child.v1 (D10): a child session (a watch) never has
+                // more than Member, whatever its login's role.
+                let child = rec.device.as_ref().is_some_and(DeviceBinding::is_child);
+                let role = if child { role.min(Role::Member) } else { role };
                 Ok(Lookup::Live(ValidSession {
                     username,
                     session_id: rec.session_id.clone(),
@@ -3231,6 +3330,21 @@ fn device_expiry(created_at: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc>
     (now + Duration::days(DEVICE_SESSION_TTL_DAYS)).min(created_at + Duration::days(DEVICE_SESSION_MAX_DAYS))
 }
 
+/// A device session's hard end: 180 days from its pairing, or for a child
+/// (pair.child.v1, D7) its parent's, stamped at pairing.
+fn device_cap(rec: &SessionRecord) -> DateTime<Utc> {
+    rec.device
+        .as_ref()
+        .and_then(|d| d.max_expires_at)
+        .unwrap_or(rec.created_at + Duration::days(DEVICE_SESSION_MAX_DAYS))
+}
+
+/// [`device_expiry`] for a stored record: 30 days on, never past
+/// [`device_cap`].
+fn record_device_expiry(rec: &SessionRecord, now: DateTime<Utc>) -> DateTime<Utc> {
+    (now + Duration::days(DEVICE_SESSION_TTL_DAYS)).min(device_cap(rec))
+}
+
 /// True when `token` has the shape of a Connect session token (64 lower
 /// hex). Callers use it to skip the session store for anything else (owner
 /// tokens of another shape, passports, App passes, garbage), security
@@ -3249,7 +3363,10 @@ pub fn session_is_live(token: &str) -> bool {
     let (digest, now) = (token_digest(token), Utc::now());
     let Ok(store) = load_sessions() else { return false };
     let Some(rec) = store.sessions.iter().find(|r| r.token_digest == digest) else { return false };
+    // pair.child.v1: a watch is live only while its phone is.
+    let parent = rec.device.as_ref().and_then(|d| d.parent.as_deref());
     rec.expires_at > now
+        && parent.is_none_or(|id| store.sessions.iter().any(|p| p.session_id == id && p.expires_at > now))
         && !is_reserved_username(&rec.username)
         && user_auth_state(&rec.username).is_some_and(|(disabled, epoch)| !disabled && epoch == rec.token_epoch)
 }
@@ -3284,37 +3401,6 @@ pub fn token_state(token: &str) -> TokenState {
 /// Live device sessions per person; pairing another phone past this ends
 /// the least recently used one.
 pub const MAX_DEVICE_SESSIONS_PER_USER: usize = 20;
-
-/// One live device session, for its person and the owner. Never a secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceSessionView {
-    /// The session's id (what revoke takes).
-    pub id: String,
-    pub username: String,
-    /// The install id the phone sent when it paired.
-    pub device_id: String,
-    pub name: String,
-    pub created_at: String,
-    /// When it ends unless the phone uses it again.
-    pub expires_at: String,
-    /// When it ends however much it is used (180 days from pairing).
-    pub max_expires_at: String,
-    /// Who made the pairing code (`owner-token` / `user:<name>`).
-    pub paired_by: Option<String>,
-    /// 0.46.20: paired with a person's own check (the login's own pairing,
-    /// or the owner token after this computer's own user check). `false`:
-    /// Home chat, calls and remote desktop refuse this phone until it is
-    /// paired again from the person's own sign-in, or the owner keeps it.
-    pub paired_with_presence: bool,
-    /// 0.46.20: kept automatically at the update (the owner's own phone
-    /// paired from the owner token before the check existed).
-    pub grandfathered: bool,
-    /// About when the phone last used its sign-in (its sliding expiry less
-    /// [`DEVICE_SESSION_TTL_DAYS`]; the expiry moves at most once a day, so
-    /// this is within a day).
-    pub last_used_at: String,
-}
 
 /// The current `token_epoch` of an existing, enabled user; `None` when the
 /// user is missing or disabled. A pairing code stamps it so a password
@@ -3393,13 +3479,18 @@ pub fn create_device_session_from(
             paired_by: Some(paired_by.to_string()),
             paired_with_presence: with_presence,
             grandfathered: false,
+            kind: None,
+            parent: None,
+            max_expires_at: None,
         }),
         other_app: from.other_app.clone(),
     };
     let ended = update_sessions(|store| {
         let mut ended = Vec::new();
+        // pair.child.v1: a phone replaces only a phone (a watch is never
+        // "the same phone"); its own watch then ends with it (D6).
         store.sessions.retain(|s| {
-            let same = s.username == username && s.device.as_ref().is_some_and(|d| d.id == device_id);
+            let same = s.username == username && s.device.as_ref().is_some_and(|d| !d.is_child() && d.id == device_id);
             if same {
                 ended.push(s.token_digest.clone());
             }
@@ -3413,7 +3504,10 @@ pub fn create_device_session_from(
                 .sessions
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.username == username && s.device.is_some())
+                // pair.child.v1 (D8): phones only. A watch never counts
+                // toward the 20 and is never evicted on its own; evicting a
+                // phone ends its watch (D6).
+                .filter(|(_, s)| s.username == username && s.device.as_ref().is_some_and(|d| !d.is_child()))
                 .map(|(i, s)| (i, s.expires_at))
                 .collect::<Vec<_>>();
             if oldest.len() < MAX_DEVICE_SESSIONS_PER_USER {
@@ -3597,47 +3691,6 @@ pub fn session_auth(token: &str) -> Option<SessionAuth> {
 /// The session id of a live session `token` (device or not).
 pub fn live_session_id(token: &str) -> Option<String> {
     validate_session_record(token).map(|v| v.session_id)
-}
-
-/// Live device sessions: one person's (`Some(username)`) or everyone's.
-/// Read-only; a record whose user is gone, disabled or on another epoch is
-/// not live and is left out.
-pub fn device_sessions(username: Option<&str>) -> Result<Vec<DeviceSessionView>, String> {
-    let want = match username {
-        Some(u) => Some(normalize_username(u)?),
-        None => None,
-    };
-    let store = load_sessions()?;
-    let now = Utc::now();
-    let mut states: HashMap<String, Option<(bool, u64)>> = HashMap::new();
-    let mut out = Vec::new();
-    for rec in &store.sessions {
-        let Some(dev) = rec.device.as_ref() else { continue };
-        if rec.expires_at <= now || want.as_ref().is_some_and(|w| *w != rec.username) {
-            continue;
-        }
-        let state = states
-            .entry(rec.username.clone())
-            .or_insert_with(|| user_auth_state(&rec.username));
-        if !matches!(state, Some((false, e)) if *e == rec.token_epoch) {
-            continue;
-        }
-        out.push(DeviceSessionView {
-            id: rec.session_id.clone(),
-            username: rec.username.clone(),
-            device_id: dev.id.clone(),
-            name: dev.name.clone(),
-            created_at: rec.created_at.to_rfc3339(),
-            expires_at: rec.expires_at.to_rfc3339(),
-            max_expires_at: (rec.created_at + Duration::days(DEVICE_SESSION_MAX_DAYS)).to_rfc3339(),
-            paired_by: dev.paired_by.clone(),
-            paired_with_presence: dev.with_presence(),
-            grandfathered: dev.grandfathered,
-            last_used_at: (rec.expires_at - Duration::days(DEVICE_SESSION_TTL_DAYS)).max(rec.created_at).to_rfc3339(),
-        });
-    }
-    out.sort_by(|a, b| a.username.cmp(&b.username).then(a.created_at.cmp(&b.created_at)));
-    Ok(out)
 }
 
 /// End one device session by its id. `only_user`: `Some(name)` ends it
@@ -3909,6 +3962,10 @@ pub fn reap_expired_sessions() -> usize {
 pub fn session_ttl_days() -> i64 {
     SESSION_TTL_DAYS
 }
+
+#[path = "connect_users_devices.rs"]
+mod devices;
+pub use devices::*;
 
 #[cfg(test)]
 #[path = "connect_users_tests.rs"]

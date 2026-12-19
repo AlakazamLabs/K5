@@ -68,7 +68,7 @@ where
 /// now, on the request's thread.
 pub fn carry_acting<R>(f: impl FnOnce() -> R) -> impl FnOnce() -> R {
     let acting = k2_core::terminal::write_floor::acting();
-    let credential = k2_core::terminal::write_floor::credential();
+    let credential = k2_core::terminal::write_floor::carried();
     move || k2_core::terminal::write_floor::with_credential(credential, || k2_core::terminal::write_floor::with_acting(acting, f))
 }
 

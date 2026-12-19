@@ -1238,6 +1238,10 @@ pub enum SessionEvent {
         device_name: Option<String>,
         #[serde(rename = "sessionId")]
         session_id: Option<String>,
+        /// pair.child.v1: for a watch, its phone's session id; absent for
+        /// a phone.
+        #[serde(rename = "parentId", skip_serializing_if = "Option::is_none")]
+        parent_id: Option<String>,
     },
 
     /// Voice rooms (prd-k2-voice-rooms-v1 §9.1, preview): this server's

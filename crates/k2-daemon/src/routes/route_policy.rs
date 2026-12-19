@@ -233,6 +233,94 @@ pub const VOICE_CHAT_PUBLIC: &[&str] = &[
     "/cli/skin/refresh",
 ];
 
+/// pair.child.v1 (0.47.7, D11): every `(method, path)` a watch's session
+/// (a child device session, `connect_users::is_live_child_session`) may
+/// reach. Deny by default: [`child_gate`] answers anything else 403
+/// `watch_route_refused`, on every path (`/cli/*` or not: sockets,
+/// `/events`, `/status`, `/v1/*`, `/hook/*`). A test walks every row of
+/// [`ROUTES`] and every door the dispatcher answers. Not here on purpose:
+/// card answers (`/cli/thread/answer`, `/cli/thread/secret`: they can carry
+/// Admin approvals), uploads, Home chat, voice, push registration, every
+/// settings, agent, vault, user, compute, file and terminal route, every
+/// socket and every minting route.
+pub const WATCH_ALLOWLIST: &[(&str, &str)] = &[
+    // The handshake and the `pair.child.v1` check.
+    ("GET", "/boot-status"),
+    ("GET", "/ping"),
+    ("GET", "/health"),
+    // Homes pull (needs `deviceId`, no registration).
+    ("GET", "/cli/me/homes"),
+    // The agents' pictures, read only; a Member's folder reach applies
+    // (`fs_scope`: only a registered workspace's folder).
+    ("GET", "/cli/projects/get-icon"),
+    // Threads: the chat list, one Thread and its delta (`?after_seq=`),
+    // the batch delta, send as the person, mark read, the complication's
+    // numbers (with what each agent's main chat is doing).
+    ("GET", "/cli/thread/latest"),
+    ("GET", "/cli/thread"),
+    ("POST", "/cli/thread/catchup"),
+    ("POST", "/cli/thread/post"),
+    ("POST", "/cli/thread/read"),
+    ("GET", "/cli/thread/unread"),
+    // An image attachment's preview: `mode=thumb` only ([`WATCH_ONLY_WITH`]).
+    ("GET", "/cli/thread/attachment"),
+    // The watch ends its own session, or pairs again holding an old token.
+    ("POST", "/cli/auth/logout"),
+    ("POST", "/cli/auth/device/child/pair"),
+];
+
+/// `(method, path, param, value)`: a [`WATCH_ALLOWLIST`] row a watch may
+/// use only with `param` given exactly once and equal to `value`.
+pub const WATCH_ONLY_WITH: &[(&str, &str, &str, &str)] = &[
+    // Image thumbnails (~512 px) only: never meta, preview, range or
+    // download (thread.attachment.thumb.v1).
+    ("GET", "/cli/thread/attachment", "mode", "thumb"),
+];
+
+/// The refusal message a watch gets off its list.
+pub const WATCH_REFUSAL: &str = "A watch can't do this. Use your phone.";
+
+/// 403 `watch_route_refused`. Never the "invalid or missing token" text,
+/// which would start the watch's re-login loop.
+pub fn watch_route_refused() -> CliResponse {
+    CliResponse {
+        status: "403 Forbidden",
+        content_type: "application/json",
+        body: serde_json::json!({ "error": "watch_route_refused", "message": WATCH_REFUSAL }).to_string(),
+    }
+}
+
+/// Whether a watch may make this request ([`WATCH_ALLOWLIST`] and
+/// [`WATCH_ONLY_WITH`]). Pure: the method and path exactly as the
+/// dispatcher matches them.
+pub fn watch_allows(method: &str, path: &str, query: &str) -> bool {
+    if !WATCH_ALLOWLIST.contains(&(method, path)) {
+        return false;
+    }
+    let Some((_, _, param, value)) = WATCH_ONLY_WITH.iter().find(|(m, p, _, _)| *m == method && *p == path) else {
+        return true;
+    };
+    // Exactly once, and the value the handler will read.
+    let copies = query.split('&').filter(|pair| pair.split_once('=').map_or(*pair, |(k, _)| k) == *param).count();
+    copies == 1 && super::http::parse_params(path, query).get(*param).is_some_and(|v| v == value)
+}
+
+/// pair.child.v1 (D11): the watch's capability gate. Called ONCE per
+/// request by the dispatcher, right after the must-change-password gate and
+/// before [`role_gate`], for EVERY path. Acts only when the credential is a
+/// live child session (a watch); everything else (no token, the owner
+/// token, a phone, a password login, a passport, a pass) is `None`.
+pub fn child_gate(method: &str, path: &str, query: &str, owner_token: &str) -> Option<CliResponse> {
+    let tok = super::http::extract_token(query)?;
+    if tok.is_empty() || super::http::ct_eq_token(tok, owner_token) {
+        return None;
+    }
+    if !k2_core::connect_users::is_live_child_session(tok) {
+        return None;
+    }
+    (!watch_allows(method, path, query)).then(watch_route_refused)
+}
+
 // The rows of [`ROUTES`]: one file per busy first path segment
 // (`/cli/<area>/...`) and `core.rs` for every other route, each sorted by
 // path. Add a row in its area's file.
@@ -2148,6 +2236,197 @@ mod tests {
             // the per-route gates, which refuse it as before.
             connect_users::set_disabled("rp_admin", true).expect("disable");
             assert!(role_gate("POST", "/cli/users/add", &format!("token={admin}"), OWNER).is_none());
+        });
+    }
+
+    // ── pair.child.v1 (0.47.7): the watch's gate ─────────────────────
+
+    /// The doors outside [`ROUTES`] on the watch's list.
+    const WATCH_DOORS: &[&str] = &["/boot-status", "/ping", "/health"];
+
+    /// An Admin login's phone and its watch: (phone token, phone session
+    /// id, watch token).
+    fn watch_session(name: &str) -> (String, String, String) {
+        connect_users::add_user(name, "password123").expect("add_user");
+        connect_users::set_role(name, Role::Admin).expect("admin");
+        let epoch = connect_users::live_user_epoch(name).expect("epoch");
+        let phone = connect_users::create_device_session(name, epoch, "ios-rp", "Phone", &format!("user:{name}"), true).expect("phone");
+        let sid = connect_users::validate_device_session(&phone).expect("a live phone").1;
+        let watch = connect_users::create_child_session(name, epoch, &sid, "watch-rp", "Watch", true).expect("watch").token;
+        (phone, sid, watch)
+    }
+
+    /// Every path literal the dispatcher matches outside `/cli/` (its
+    /// doors: `/events`, `/status`, `/v1/…`, `/hook/…`, `/boot-status` …).
+    fn dispatcher_doors() -> BTreeSet<String> {
+        let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routes/dispatcher.rs")).expect("read the dispatcher");
+        let mut out = BTreeSet::new();
+        for line in strip_test_modules(&src) {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while let Some(off) = line[i..].find("\"/") {
+                let start = i + off + 1;
+                let mut end = start + 1;
+                while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || b"/_.-".contains(&bytes[end])) {
+                    end += 1;
+                }
+                i = end.max(start + 1);
+                if end < bytes.len() && bytes[end] == b'"' && !line[start..end].starts_with("/cli/") {
+                    out.insert(line[start..end].to_string());
+                }
+            }
+        }
+        out
+    }
+
+    fn refused_as_watch(r: &Option<CliResponse>, what: &str) {
+        let Some(r) = r else { panic!("{what}: a watch got through") };
+        assert_eq!(r.status, "403 Forbidden", "{what}");
+        let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+        assert_eq!(v["error"], "watch_route_refused", "{what}");
+        assert_eq!(v["message"], WATCH_REFUSAL, "{what}");
+        assert!(!r.body.contains("Invalid or missing auth token"), "{what}: never the re-login text");
+    }
+
+    #[test]
+    fn watch_allowlist_rows_exist_in_routes() {
+        let dispatcher = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routes/dispatcher.rs")).expect("dispatcher");
+        for (m, p) in WATCH_ALLOWLIST {
+            assert!(matches!(*m, "GET" | "POST"), "{m} {p}");
+            if p.starts_with("/cli/") {
+                let r = lookup(p).unwrap_or_else(|| panic!("{m} {p} is not a ROUTES row"));
+                let cell = if *m == "POST" { r.post } else { r.get };
+                let floor = cell.unwrap_or_else(|| panic!("{m} {p}: the row has no {m} cell"));
+                assert!(floor.admits(Role::Member), "{m} {p} needs more than Member: a watch can never use it");
+            } else {
+                assert!(WATCH_DOORS.contains(p), "{p}: a door this test doesn't know");
+                assert!(dispatcher.contains(&format!("\"{p}\"")), "{p} is a door the dispatcher answers");
+            }
+        }
+        assert_eq!(WATCH_ALLOWLIST.len(), 14, "a change to the watch's list is a reviewed change");
+        for (m, p, _, _) in WATCH_ONLY_WITH {
+            assert!(WATCH_ALLOWLIST.contains(&(*m, *p)), "{m} {p}");
+        }
+        // Off the list on purpose: card answers (Q5), pushes (Q1), the
+        // activity routes (the unread flags instead), every minting route.
+        for p in [
+            "/cli/thread/answer",
+            "/cli/thread/secret",
+            "/cli/push/register-device",
+            "/cli/activity/snapshot",
+            "/cli/companion/sessions",
+            "/cli/auth/device/child/pair-code",
+            "/cli/auth/device/pair-code",
+            "/cli/auth/whoami",
+        ] {
+            assert!(!WATCH_ALLOWLIST.iter().any(|(_, x)| *x == p), "{p} must not be on the watch's list");
+        }
+    }
+
+    /// Deny by default, walked: every ROUTES row and every dispatcher door,
+    /// in every method, refuses a real watch session unless the cell is on
+    /// [`WATCH_ALLOWLIST`]; the thumb-only row needs `mode=thumb` exactly
+    /// once; and nobody else's credential is touched.
+    #[test]
+    fn every_other_route_refuses_a_watch() {
+        crate::test_support::with_temp_home(|| {
+            let (phone, phone_sid, watch) = watch_session("rp_watch");
+            let q = format!("token={watch}");
+            let doors = dispatcher_doors();
+            assert!(doors.len() > 10 && doors.contains("/events") && doors.contains("/status"), "door walk broken? {doors:?}");
+            let mut paths: BTreeSet<String> = ROUTES.iter().map(|r| r.path.to_string()).collect();
+            paths.extend(doors);
+            for extra in [
+                "/", "/events", "/status", "/v1/sessions", "/v1/w", "/v1/w/ws1/sessions", "/v1/agents/hire", "/hook/event",
+                "/hook/complete", "/cli/sessions/grid", "/cli/sessions/events", "/cli/sessions/bytes", "/account", "/pair",
+                "/cli/not-a-route", "/cli/thread/", "/cli/thread/latest/", "/CLI/thread",
+            ] {
+                paths.insert(extra.to_string());
+            }
+            paths.extend(WATCH_DOORS.iter().map(|d| d.to_string()));
+            let mut passed: BTreeSet<(String, String)> = BTreeSet::new();
+            let mut checked = 0usize;
+            for p in &paths {
+                for m in ["GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "get", "post"] {
+                    checked += 1;
+                    match child_gate(m, p, &q, OWNER) {
+                        None => {
+                            assert!(WATCH_ALLOWLIST.contains(&(m, p.as_str())), "{m} {p} lets a watch through");
+                            passed.insert((m.to_string(), p.clone()));
+                        }
+                        r => refused_as_watch(&r, &format!("{m} {p}")),
+                    }
+                }
+            }
+            assert!(checked > ROUTES.len() * 9, "walked {checked}");
+            let expected: BTreeSet<(String, String)> = WATCH_ALLOWLIST
+                .iter()
+                .filter(|(m, p)| !WATCH_ONLY_WITH.iter().any(|(wm, wp, _, _)| wm == m && wp == p))
+                .map(|(m, p)| (m.to_string(), p.to_string()))
+                .collect();
+            assert_eq!(passed, expected, "exactly the list (bar the thumb-only row) passes");
+
+            // Thumbnails only, `mode` exactly once.
+            let att = "/cli/thread/attachment";
+            assert!(child_gate("GET", att, &format!("{q}&addr=a&id=x&n=0&mode=thumb&px=512"), OWNER).is_none());
+            assert!(child_gate("GET", att, &format!("addr=a&mode=thumb&{q}"), OWNER).is_none());
+            for bad in [
+                "", "&mode=", "&mode=meta", "&mode=preview", "&mode=range", "&mode=download", "&mode=thumb&mode=download",
+                "&mode=download&mode=thumb", "&mode=thumb&mode=thumb", "&mode=THUMB", "&mode=thumbs", "&mode", "&mode=thumb%00",
+            ] {
+                refused_as_watch(&child_gate("GET", att, &format!("{q}&addr=a&id=x{bad}"), OWNER), &format!("attachment {bad:?}"));
+            }
+            refused_as_watch(&child_gate("POST", att, &format!("{q}&mode=thumb"), OWNER), "POST attachment");
+
+            // Nobody else is touched.
+            let pw = connect_users::create_session("rp_watch");
+            for p in ["/cli/vault/list", "/events", "/status", "/cli/thread/answer"] {
+                for tok in [phone.as_str(), OWNER, pw.as_str(), "ab".repeat(32).as_str(), "k2skn_not_a_session"] {
+                    assert!(child_gate("GET", p, &format!("token={tok}"), OWNER).is_none(), "{p}: not a watch");
+                }
+                assert!(child_gate("GET", p, "", OWNER).is_none(), "{p}: no token");
+            }
+            // Once its phone ends, the watch is no live child (the dispatcher's
+            // ended-device gate answers it, before this one).
+            assert_eq!(connect_users::revoke_device_session(&phone_sid, None).expect("revoke").as_deref(), Some("rp_watch"));
+            assert!(child_gate("GET", "/cli/vault/list", &q, OWNER).is_none());
+            assert_eq!(connect_users::token_state(&watch), connect_users::TokenState::DeviceEnded);
+        });
+    }
+
+    /// Q5: card answers can carry Admin approvals; they are not on a
+    /// watch's list.
+    #[test]
+    fn card_answer_routes_refuse_a_watch() {
+        crate::test_support::with_temp_home(|| {
+            let (_phone, _sid, watch) = watch_session("rp_cards");
+            let q = format!("token={watch}");
+            for p in ["/cli/thread/answer", "/cli/thread/secret"] {
+                for m in ["GET", "POST"] {
+                    refused_as_watch(&child_gate(m, p, &q, OWNER), &format!("{m} {p}"));
+                }
+            }
+        });
+    }
+
+    /// D10: an Admin's watch is Member to every role check, so the role gate
+    /// holds it to Member floors and the files gate to a Member's folders
+    /// (`/cli/projects/get-icon` included); the phone keeps the Admin role.
+    #[test]
+    fn a_watch_is_member_to_the_role_and_folder_gates() {
+        crate::test_support::with_temp_home(|| {
+            let (phone, _sid, watch) = watch_session("rp_cap");
+            assert_eq!(connect_users::role_for_session(&watch), Some(Role::Member));
+            assert_eq!(connect_users::role_for_session(&phone), Some(Role::Admin));
+            let held = crate::fs_scope::scoped_login(&format!("token={watch}"), OWNER).expect("the watch is held to workspaces");
+            assert_eq!((held.username.as_str(), held.role), ("rp_cap", Role::Member));
+            assert_eq!(crate::fs_scope::scoped_login(&format!("token={phone}"), OWNER), None, "the Admin's phone isn't");
+            assert_eq!(lookup("/cli/users/add").and_then(|r| r.post), Some(Floor::Admin));
+            assert_eq!(status(&role_gate("POST", "/cli/users/add", &format!("token={watch}"), OWNER)), "403 Forbidden");
+            assert_eq!(status(&role_gate("POST", "/cli/users/add", &format!("token={phone}"), OWNER)), "pass");
         });
     }
 }

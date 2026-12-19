@@ -2804,3 +2804,534 @@ fn a_password_signed_in_phone_is_listed_with_its_device_and_last_use_and_can_be_
         assert!(device_sessions(Some("listed")).expect("list").is_empty());
     });
 }
+
+// ── pair.child.v1 (0.47.7): a watch paired through a phone ─────────────────
+
+/// The phone session's id for a phone token.
+fn phone_sid(tok: &str) -> String {
+    validate_device_session(tok).map(|(_, sid)| sid).expect("a live phone session")
+}
+
+/// A watch paired under `phone_tok` with install id `device`.
+fn watch(user: &str, phone_tok: &str, device: &str) -> ChildSession {
+    let epoch = live_user_epoch(user).expect("live user");
+    create_child_session(user, epoch, &phone_sid(phone_tok), device, "Watch", true).expect("watch session")
+}
+
+/// The `device-child-ended` audit rows for `user`.
+fn child_ended_rows(user: &str) -> usize {
+    crate::auth_audit::tail(500)
+        .expect("audit tail")
+        .into_iter()
+        .filter(|e| e["event"] == "device-child-ended" && e["user"] == user && e["outcome"] == "parent_ended")
+        .count()
+}
+
+/// The watch ended in the SAME store update that ended its phone: its
+/// reason is on disk and its record gone before anyone uses its token.
+fn assert_watch_ended_with_phone(w: &ChildSession, what: &str) {
+    assert_eq!(end_reason(&w.token), "parent_ended", "{what}");
+    let d = token_digest(&w.token);
+    assert!(!load_sessions().expect("load").sessions.iter().any(|s| s.token_digest == d), "{what}: no record left");
+    assert_eq!(validate_session(&w.token), None, "{what}: the watch ends");
+    assert_eq!(end_kind(&w.token), SESSION_KIND_DEVICE, "{what}");
+    assert_eq!(token_state(&w.token), TokenState::DeviceEnded, "{what}: answers device_session_ended");
+}
+
+#[test]
+fn a_child_needs_a_live_phone_parent() {
+    with_temp_home(|| {
+        add_user("pcpar", "password1").expect("add");
+        add_user("pcother", "password1").expect("add");
+        let epoch = live_user_epoch("pcpar").expect("epoch");
+        let refused = |parent: &str| create_child_session("pcpar", epoch, parent, "watch-1", "Watch", true);
+        // A password login's session is not a phone.
+        let pw = create_session("pcpar");
+        let pw_sid = live_session_id(&pw).expect("sid");
+        assert_eq!(refused(&pw_sid), Err(ChildSessionError::ParentEnded));
+        // No such session, and another login's phone.
+        assert_eq!(refused("no-such-session"), Err(ChildSessionError::ParentEnded));
+        let other = phone("pcother", "ios-other");
+        assert_eq!(refused(&phone_sid(&other)), Err(ChildSessionError::ParentEnded));
+        // A phone past its expiry (not yet reaped).
+        let old = phone("pcpar", "ios-old");
+        set_times(&old, 40, Duration::seconds(-1));
+        let old_sid = load_sessions().expect("load").sessions.iter().find(|s| s.token_digest == token_digest(&old)).expect("old").session_id.clone();
+        assert_eq!(refused(&old_sid), Err(ChildSessionError::ParentEnded));
+        // A stale epoch is a changed login.
+        let p = phone("pcpar", "ios-live");
+        assert_eq!(
+            create_child_session("pcpar", epoch + 7, &phone_sid(&p), "watch-1", "Watch", true),
+            Err(ChildSessionError::LoginChanged)
+        );
+        // A live phone: a watch.
+        let w = watch("pcpar", &p, "watch-1");
+        assert_eq!(w.parent_id, phone_sid(&p));
+        assert!(matches!(session_device(&w.token), Some(SessionDevice::Watch { ref parent_id, .. }) if *parent_id == phone_sid(&p)));
+        assert!(is_live_child_session(&w.token));
+        assert!(!is_live_child_session(&p), "a phone is not a child");
+        // No grandchildren: a watch is never a parent.
+        assert_eq!(refused(&w.session_id), Err(ChildSessionError::ParentEnded));
+    });
+}
+
+#[test]
+fn revoking_the_phone_ends_its_watch_and_not_the_reverse() {
+    with_temp_home(|| {
+        add_user("pcrev", "password1").expect("add");
+        let p = phone("pcrev", "ios-a");
+        let w = watch("pcrev", &p, "watch-a");
+        // Revoking the watch leaves the phone.
+        assert_eq!(revoke_device_session(&w.session_id, Some("pcrev")).expect("revoke").as_deref(), Some("pcrev"));
+        assert_eq!(end_reason(&w.token), "revoked");
+        assert_eq!(validate_device_session(&p).map(|v| v.0).as_deref(), Some("pcrev"), "the phone stays");
+        assert_eq!(child_ended_rows("pcrev"), 0, "a watch ended on its own is not parent_ended");
+        // Revoking the phone ends its watch.
+        let w2 = watch("pcrev", &p, "watch-a");
+        let id = phone_sid(&p);
+        assert_eq!(revoke_device_session(&id, None).expect("revoke").as_deref(), Some("pcrev"));
+        assert_eq!(end_reason(&p), "revoked");
+        assert_watch_ended_with_phone(&w2, "phone revoked");
+        assert_eq!(child_ended_rows("pcrev"), 1, "one device-child-ended row");
+        assert!(device_sessions(Some("pcrev")).expect("list").is_empty());
+    });
+}
+
+#[test]
+fn every_parent_end_path_ends_the_child() {
+    with_temp_home(|| {
+        // Each path gets its own login so one path can't end another's watch.
+        let fresh = |name: &str| {
+            add_user(name, "password1").expect("add");
+            let p = phone(name, "ios-p");
+            let w = watch(name, &p, "watch-p");
+            (p, w)
+        };
+        // Signed out on the phone.
+        let (p, w) = fresh("pclogout");
+        assert_eq!(logout_session(&p).as_deref(), Some("pclogout"));
+        assert_watch_ended_with_phone(&w, "logout");
+        // The phone found expired when used.
+        let (p, w) = fresh("pcexpiry");
+        set_times(&p, 40, Duration::seconds(-1));
+        assert_eq!(validate_session(&p), None);
+        assert_watch_ended_with_phone(&w, "expiry at use");
+        // The phone past its expiry, the watch used first (the belt).
+        let (p, w) = fresh("pcbelt");
+        set_times(&p, 40, Duration::seconds(-1));
+        assert_eq!(validate_session(&w.token), None, "the belt");
+        assert_watch_ended_with_phone(&w, "belt: the watch used while its phone lapsed");
+        assert_eq!(end_reason(&p), "unused", "its phone's record ended in the same step");
+        assert_eq!(child_ended_rows("pcbelt"), 1, "with its audit row");
+        // The reaper.
+        let (p, w) = fresh("pcreap");
+        set_times(&p, 40, Duration::seconds(-1));
+        assert!(reap_expired_sessions() >= 1);
+        assert_watch_ended_with_phone(&w, "reaper");
+        // The phone paired again.
+        let (_p, w) = fresh("pcrepair");
+        let _again = phone("pcrepair", "ios-p");
+        assert_watch_ended_with_phone(&w, "phone re-paired");
+        // The phone evicted by a 21st.
+        let (p, w) = fresh("pcevict");
+        for i in 0..(MAX_DEVICE_SESSIONS_PER_USER - 1) {
+            phone("pcevict", &format!("ios-{i}"));
+        }
+        set_times(&p, 10, Duration::days(5));
+        phone("pcevict", "ios-extra");
+        assert_eq!(end_reason(&p), "evicted");
+        assert_watch_ended_with_phone(&w, "phone evicted");
+        // A password change, a role change, Voice & Chat only, a disable, a removal.
+        let (_p, w) = fresh("pcpass");
+        set_password("pcpass", "password2").expect("set");
+        assert_watch_ended_with_phone(&w, "password change");
+        let (_p, w) = fresh("pcrole");
+        set_role("pcrole", Role::Admin).expect("role");
+        assert_watch_ended_with_phone(&w, "role change");
+        let (_p, w) = fresh("pcvoice");
+        set_role("pcvoice", Role::VoiceChat).expect("voice chat");
+        assert_watch_ended_with_phone(&w, "made Voice & Chat only");
+        let (_p, w) = fresh("pcdis");
+        set_disabled("pcdis", true).expect("disable");
+        assert_watch_ended_with_phone(&w, "disable");
+        let (_p, w) = fresh("pcrm");
+        remove_user("pcrm").expect("remove");
+        assert_watch_ended_with_phone(&w, "removal");
+        // The other-brand switch turned off ends the other brand's phone.
+        add_user("pcother", "password1").expect("add");
+        let epoch = live_user_epoch("pcother").expect("epoch");
+        let from = PairedFrom { with_presence: true, other_app: Some("other-brand".to_string()) };
+        let p = create_device_session_from("pcother", epoch, "ios-o", "Phone", "user:pcother", &from).expect("phone");
+        let w = watch("pcother", &p, "watch-o");
+        assert_eq!(revoke_other_app_sessions(), 2, "the phone and its watch");
+        assert_watch_ended_with_phone(&w, "other-brand switch off");
+    });
+}
+
+/// Live counts (a machine about to restart asks who is still signed in): a
+/// watch whose phone lapsed but isn't reaped yet isn't live.
+#[test]
+fn a_watch_is_live_only_while_its_phone_is() {
+    with_temp_home(|| {
+        add_user("pclive", "password1").expect("add");
+        let p = phone("pclive", "ios-l");
+        let w = watch("pclive", &p, "watch-l");
+        let sids = || live_sessions_at(Utc::now()).expect("live");
+        let of = |tok: &str| sid_from_digest(&token_digest(tok));
+        let (live, users) = sids();
+        assert!(live.contains(&of(&p)) && live.contains(&of(&w.token)) && users.contains("pclive"));
+        assert!(session_is_live(&w.token) && session_is_live(&p));
+        set_times(&p, 40, Duration::seconds(-1));
+        let (live, users) = sids();
+        assert!(!live.contains(&of(&p)) && !live.contains(&of(&w.token)), "neither");
+        assert!(!session_is_live(&w.token) && !session_is_live(&p), "nor when asked for one");
+        assert!(!users.contains("pclive"), "nobody is signed in any more");
+    });
+}
+
+/// D10 at its root: in a request a watch made, its own login's role reads as
+/// at most Member whoever asks by name; another login's role, and the same
+/// login's phone and password sign-in, read as stored.
+#[test]
+fn a_watchs_login_reads_as_a_member_wherever_its_role_is_looked_up() {
+    use crate::terminal::write_floor::{watch_login as here, with_credential};
+    with_temp_home(|| {
+        for (name, role) in [("pcclown", Role::Owner), ("pccladm", Role::Admin), ("pcclmem", Role::Member)] {
+            add_user(name, "password1").expect("add");
+            set_role(name, role).expect("role");
+            let p = phone(name, "ios-c");
+            let w = watch(name, &p, "watch-c");
+            with_credential(Some(w.token.as_str().into()), || {
+                assert_eq!(here().as_deref(), Some(name));
+                assert_eq!(role_for_user(name), Some(Role::Member), "{name}");
+                assert_eq!(role_for_user(&name.to_uppercase()), Some(Role::Member), "{name}, however it is spelled");
+                assert!(!is_active_owner_or_admin(name));
+                assert_eq!(stored_role(name), Some(role), "the row itself is unchanged");
+            });
+            for tok in [p.as_str(), create_session(name).as_str()] {
+                with_credential(Some(tok.into()), || {
+                    assert_eq!((here(), role_for_user(name)), (None, Some(role)), "{name}: a phone and a sign-in keep the role");
+                });
+            }
+        }
+        let p = phone("pcclmem", "ios-c2");
+        let w = watch("pcclmem", &p, "watch-c2");
+        with_credential(Some(w.token.as_str().into()), || {
+            assert_eq!(role_for_user("pcclown"), Some(Role::Owner), "someone else's role is what it is");
+        });
+    });
+}
+
+/// Nobody reads the unclamped role but the few places that ask who a login
+/// IS. A new caller has to be added here on purpose; a route that decides
+/// what a request may do uses `role_for_user`.
+#[test]
+fn the_unclamped_role_has_a_short_list_of_readers() {
+    fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(d).expect("dir").flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    assert!(files.len() > 100, "the source tree is here");
+    let mut users: Vec<String> = files
+        .iter()
+        .filter(|f| {
+            let text = std::fs::read_to_string(f).expect("source");
+            text.contains("stored_role(") || text.contains("stored_active_owner_or_admin(")
+        })
+        .map(|f| f.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/"))
+        .filter(|f| !f.ends_with("_tests.rs"))
+        .collect();
+    users.sort();
+    assert_eq!(users, ["admin_agent.rs", "approver_keys.rs", "connect_users.rs", "notify_prefs.rs"]);
+}
+
+#[test]
+fn up_to_three_watches_per_phone() {
+    with_temp_home(|| {
+        add_user("pcmany", "password1").expect("add");
+        let p1 = phone("pcmany", "ios-1");
+        let p2 = phone("pcmany", "ios-2");
+        let (s1, s2) = (phone_sid(&p1), phone_sid(&p2));
+        let day = watch("pcmany", &p1, "watch-day");
+        let sport = watch("pcmany", &p1, "watch-sport");
+        let third = watch("pcmany", &p1, "watch-third");
+        for w in [&day, &sport, &third] {
+            assert!(validate_session(&w.token).is_some(), "three watches stay signed in side by side");
+        }
+        // The same install again replaces only itself.
+        let day2 = watch("pcmany", &p1, "watch-day");
+        assert_eq!(end_reason(&day.token), "repaired");
+        assert!(validate_session(&sport.token).is_some() && validate_session(&third.token).is_some());
+        // All are listed under their phone.
+        let list = device_sessions(Some("pcmany")).expect("list");
+        let parents: Vec<(&str, Option<&str>)> = list.iter().map(|d| (d.kind.as_str(), d.parent_id.as_deref())).collect();
+        let (phone_row, under) = (("phone", None), ("watch", Some(s1.as_str())));
+        assert_eq!(parents, vec![phone_row, under, under, under, phone_row], "{list:?}");
+        // A fourth ends this phone's least recently used one, never another
+        // phone's watch or a phone.
+        let other = watch("pcmany", &p2, "watch-other");
+        set_times(&other.token, 0, Duration::hours(1));
+        set_times(&sport.token, 0, Duration::days(3));
+        let fourth = watch("pcmany", &p1, "watch-4");
+        assert_eq!(end_reason(&sport.token), "replaced_by_newer_watch", "the least recently used of this phone's");
+        for tok in [&day2.token, &third.token, &fourth.token, &other.token] {
+            assert!(validate_session(tok).is_some());
+        }
+        // The same watch moved to another phone of the login leaves the first.
+        let moved = watch("pcmany", &p2, "watch-4");
+        assert_eq!(end_reason(&fourth.token), "repaired");
+        assert_eq!(moved.parent_id, s2);
+        // One alone, then the phone: every one of its watches ends with it.
+        assert_eq!(revoke_device_session(&third.session_id, None).expect("revoke").as_deref(), Some("pcmany"));
+        assert_eq!(end_reason(&third.token), "revoked");
+        assert!(validate_session(&day2.token).is_some(), "its sibling stays");
+        let more = watch("pcmany", &p1, "watch-5");
+        revoke_device_session(&s1, None).expect("revoke the phone");
+        assert_watch_ended_with_phone(&day2, "its phone revoked");
+        assert_watch_ended_with_phone(&more, "its phone revoked");
+        assert_eq!(child_ended_rows("pcmany"), 2, "one row each");
+        assert!(validate_session(&moved.token).is_some() && validate_session(&other.token).is_some(), "the other phone's stay");
+    });
+}
+
+#[test]
+fn watches_are_never_evicted_and_dont_count() {
+    with_temp_home(|| {
+        add_user("pcfull", "password1").expect("add");
+        let mut phones = Vec::new();
+        for i in 0..MAX_DEVICE_SESSIONS_PER_USER {
+            phones.push(phone("pcfull", &format!("ios-{i}")));
+        }
+        // A watch on each of five phones: still 20 phones, no eviction.
+        let watches: Vec<ChildSession> = phones[..5].iter().enumerate().map(|(i, p)| watch("pcfull", p, &format!("watch-{i}"))).collect();
+        let list = device_sessions(Some("pcfull")).expect("list");
+        assert_eq!(list.iter().filter(|d| d.kind == DEVICE_KIND_PHONE).count(), MAX_DEVICE_SESSIONS_PER_USER);
+        assert_eq!(list.iter().filter(|d| d.kind == DEVICE_KIND_WATCH).count(), 5);
+        for p in &phones {
+            assert!(validate_device_session(p).is_some(), "no phone evicted by a watch");
+        }
+        // A watch is the least recently used session of all: a 21st phone
+        // still evicts a phone (the oldest), never a watch on its own.
+        set_times(&watches[4].token, 0, Duration::hours(1));
+        set_times(&phones[10], 10, Duration::days(5));
+        phone("pcfull", "ios-extra");
+        assert_eq!(end_reason(&phones[10]), "evicted");
+        for w in &watches {
+            assert!(validate_session(&w.token).is_some(), "watches stay");
+        }
+    });
+}
+
+#[test]
+fn a_watch_session_reports_member_for_an_admin_login() {
+    with_temp_home(|| {
+        add_user("pcadmin", "password1").expect("add");
+        set_role("pcadmin", Role::Admin).expect("admin");
+        let p = phone("pcadmin", "ios-adm");
+        let w = watch("pcadmin", &p, "watch-adm");
+        assert_eq!(role_for_session(&p), Some(Role::Admin), "the phone keeps the login's role");
+        assert_eq!(role_for_session(&w.token), Some(Role::Member), "the watch is capped");
+        assert_eq!(validate_session_role(&w.token).map(|v| v.1), Some(Role::Member));
+        assert_eq!(session_auth(&w.token).map(|a| a.role), Some(Role::Member));
+        // An Owner too; a Member stays Member.
+        add_user("pcowner", "password1").expect("add");
+        set_role("pcowner", Role::Owner).expect("owner");
+        let po = phone("pcowner", "ios-own");
+        let wo = watch("pcowner", &po, "watch-own");
+        assert_eq!(role_for_session(&wo.token), Some(Role::Member));
+        add_user("pcmember", "password1").expect("add");
+        let pm = phone("pcmember", "ios-mem");
+        let wm = watch("pcmember", &pm, "watch-mem");
+        assert_eq!(role_for_session(&wm.token), Some(Role::Member));
+    });
+}
+
+#[test]
+fn a_child_never_outlives_the_parents_180_days() {
+    with_temp_home(|| {
+        add_user("pccap", "password1").expect("add");
+        let p = phone("pccap", "ios-cap");
+        // The phone was paired 179 days ago: one day of its 180 left.
+        let d = token_digest(&p);
+        update_sessions(|store| {
+            let rec = store.sessions.iter_mut().find(|r| r.token_digest == d).expect("phone");
+            rec.created_at = Utc::now() - Duration::days(DEVICE_SESSION_MAX_DAYS - 1);
+            rec.expires_at = rec.created_at + Duration::days(DEVICE_SESSION_MAX_DAYS);
+            Ok(())
+        })
+        .expect("age phone");
+        let phone_cap = Utc::now() + Duration::days(1);
+        let w = watch("pccap", &p, "watch-cap");
+        assert!(w.max_expires_at <= phone_cap + Duration::seconds(5), "the parent's cap: {}", w.max_expires_at);
+        assert!(w.expires_at <= w.max_expires_at, "never past the cap");
+        // Use slides it, never past the cap.
+        for _ in 0..3 {
+            assert!(validate_session(&w.token).is_some());
+        }
+        let list = device_sessions(Some("pccap")).expect("list");
+        let (pv, wv) = (&list[0], &list[1]);
+        assert_eq!(wv.parent_id.as_deref(), Some(pv.id.as_str()));
+        assert_eq!(wv.max_expires_at, pv.max_expires_at, "the watch shows the phone's cap");
+        let rec_exp = load_sessions().expect("load").sessions.iter().find(|r| r.token_digest == token_digest(&w.token)).expect("watch").expires_at;
+        assert!(rec_exp <= w.max_expires_at, "sliding stops at the parent's cap");
+        // At the cap it ends as max_age (its own clock never extends it).
+        set_times(&w.token, 0, Duration::seconds(-1));
+        let wd = token_digest(&w.token);
+        update_sessions(|store| {
+            let rec = store.sessions.iter_mut().find(|r| r.token_digest == wd).expect("watch");
+            let cap = rec.device.as_ref().and_then(|d| d.max_expires_at).expect("cap");
+            rec.expires_at = Utc::now() - Duration::seconds(1);
+            if let Some(dev) = rec.device.as_mut() {
+                dev.max_expires_at = Some(rec.expires_at.min(cap));
+            }
+            Ok(())
+        })
+        .expect("expire watch");
+        assert_eq!(validate_session(&w.token), None);
+        assert_eq!(end_reason(&w.token), "max_age");
+    });
+}
+
+#[test]
+fn a_v2_record_is_dropped_by_the_v1_loader_rule() {
+    with_temp_home(|| {
+        add_user("pcdown", "password1").expect("add");
+        let p = phone("pcdown", "ios-down");
+        let w = watch("pcdown", &p, "watch-down");
+        let raw = fs::read_to_string(sessions_store_path()).expect("store");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        assert_eq!(v["version"], 1, "the envelope stays 1");
+        let rows = v["sessions"].as_array().expect("sessions");
+        let wrow = rows.iter().find(|r| r["token_digest"] == token_digest(&w.token)).expect("watch row");
+        let prow = rows.iter().find(|r| r["token_digest"] == token_digest(&p)).expect("phone row");
+        assert_eq!(wrow["version"], 2, "a watch is record version 2");
+        assert_eq!(wrow["device"]["kind"], "watch");
+        assert_eq!(prow["version"], 1, "a phone stays version 1");
+        assert!(prow["device"].get("kind").is_none() && prow["device"].get("parent").is_none(), "{prow}");
+        // A 0.47.6 daemon's load rule (`r.version == 1 && !digest.is_empty()`)
+        // keeps the phone and drops the watch: a downgrade signs it out.
+        let kept: Vec<&serde_json::Value> = rows
+            .iter()
+            .filter(|r| r["version"] == 1 && r["token_digest"].as_str().is_some_and(|d| !d.is_empty()))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["token_digest"], token_digest(&p));
+        // This daemon's rule: version 2 only for a watch with a parent;
+        // version 1 never with a child's fields.
+        let mut bad_v2_phone = prow.clone();
+        bad_v2_phone["version"] = 2.into();
+        bad_v2_phone["token_digest"] = "aa".repeat(32).into();
+        let mut v1_watch = wrow.clone();
+        v1_watch["version"] = 1.into();
+        v1_watch["token_digest"] = "bb".repeat(32).into();
+        let mut v2_odd_kind = wrow.clone();
+        v2_odd_kind["device"]["kind"] = "glasses".into();
+        v2_odd_kind["token_digest"] = "cc".repeat(32).into();
+        let mut v2_no_parent = wrow.clone();
+        v2_no_parent["device"].as_object_mut().expect("device").remove("parent");
+        v2_no_parent["token_digest"] = "dd".repeat(32).into();
+        let mut all = rows.clone();
+        all.extend([bad_v2_phone, v1_watch, v2_odd_kind, v2_no_parent]);
+        let mut doc = v.clone();
+        doc["sessions"] = serde_json::Value::Array(all);
+        fs::write(sessions_store_path(), serde_json::to_string(&doc).expect("json")).expect("write");
+        let loaded = load_sessions().expect("load");
+        let digests: Vec<&str> = loaded.sessions.iter().map(|s| s.token_digest.as_str()).collect();
+        assert_eq!(digests.len(), 2, "{digests:?}");
+        assert!(digests.contains(&token_digest(&p).as_str()) && digests.contains(&token_digest(&w.token).as_str()));
+        assert!(validate_session(&w.token).is_some(), "the watch still works here");
+    });
+}
+
+/// vs-live note 3: the cascade runs inside every lookup; on the steady
+/// path it must not rewrite the session file.
+#[cfg(unix)]
+#[test]
+fn a_watch_in_use_does_not_rewrite_the_session_file() {
+    use std::os::unix::fs::MetadataExt;
+    with_temp_home(|| {
+        add_user("pcsteady", "password1").expect("add");
+        let p = phone("pcsteady", "ios-s");
+        let w = watch("pcsteady", &p, "watch-s");
+        let path = sessions_store_path();
+        let ino = || fs::metadata(&path).expect("sessions file").ino();
+        let bytes = fs::read(&path).expect("read");
+        let before = ino();
+        for _ in 0..25 {
+            assert!(validate_session(&w.token).is_some());
+            assert!(validate_session(&p).is_some());
+        }
+        assert_eq!(ino(), before, "a steady watch must not rewrite the file");
+        assert_eq!(fs::read(&path).expect("read"), bytes);
+    });
+}
+
+#[test]
+fn the_devices_list_puts_a_watch_under_its_phone() {
+    with_temp_home(|| {
+        add_user("pclist", "password1").expect("add");
+        let p1 = phone("pclist", "ios-1");
+        let p2 = phone("pclist", "ios-2");
+        let w2 = watch("pclist", &p2, "watch-2");
+        let w1 = watch("pclist", &p1, "watch-1");
+        let list = device_sessions(Some("pclist")).expect("list");
+        let order: Vec<(&str, Option<&str>)> = list.iter().map(|d| (d.kind.as_str(), d.parent_id.as_deref())).collect();
+        let (s1, s2) = (phone_sid(&p1), phone_sid(&p2));
+        assert_eq!(
+            order,
+            vec![("phone", None), ("watch", Some(s1.as_str())), ("phone", None), ("watch", Some(s2.as_str()))],
+            "{list:?}"
+        );
+        assert_eq!(list[1].id, w1.session_id);
+        assert_eq!(list[3].id, w2.session_id);
+        let json = serde_json::to_value(&list[1]).expect("json");
+        assert_eq!(json["kind"], "watch");
+        assert_eq!(json["parentId"], s1.as_str());
+        // A watch whose phone isn't live is left out (the phone lapsed,
+        // nobody has used either since).
+        set_times(&p2, 40, Duration::seconds(-1));
+        let list = device_sessions(Some("pclist")).expect("list");
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert!(list.iter().all(|d| d.id != w2.session_id));
+    });
+}
+
+/// The sids every [`LoginsEnded`] call carried (a plain fn hook, so a static).
+static ENDED_SIDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// vs-live note 4: each end path tells the daemon and Sew about its own
+/// list only, so a watch the cascade ends needs its own `logins_ended`
+/// call: its chat passes end and its held sessions drop with the phone's.
+#[test]
+fn a_watch_ended_with_its_phone_reaches_the_logins_ended_hook() {
+    with_temp_home(|| {
+        add_user("pchook", "password1").expect("add");
+        let sids = || std::mem::take(&mut *ENDED_SIDS.lock().unwrap_or_else(|p| p.into_inner()));
+        set_logins_ended_hook(Some(|e| ENDED_SIDS.lock().unwrap_or_else(|p| p.into_inner()).extend(e.sids.iter().cloned())));
+        let p = phone("pchook", "ios-h");
+        let w = watch("pchook", &p, "watch-h");
+        sids();
+        revoke_device_session(&phone_sid(&p), None).expect("revoke");
+        let revoked = sids();
+        // A path with no `logins_ended` of its own: the reaper.
+        let p2 = phone("pchook", "ios-h2");
+        let w2 = watch("pchook", &p2, "watch-h2");
+        sids();
+        set_times(&p2, 40, Duration::seconds(-1));
+        reap_expired_sessions();
+        let reaped = sids();
+        set_logins_ended_hook(None);
+        assert!(revoked.contains(&session_sid(&p)) && revoked.contains(&session_sid(&w.token)), "{revoked:?}");
+        assert_eq!(revoked.iter().filter(|s| **s == session_sid(&w.token)).count(), 1, "once: {revoked:?}");
+        assert!(reaped.contains(&session_sid(&w2.token)), "{reaped:?}");
+    });
+}

@@ -42,9 +42,13 @@ static LAST: Mutex<Option<HashMap<String, Last>>> = Mutex::new(None);
 /// Is `author` workspace `ws`'s own person, at the right role? Its
 /// principal login when one is set; else the owner (the owner token or an
 /// Owner login). Never a guest, an Admin or Member who isn't its person,
-/// or an agent.
+/// or an agent. Never anyone's watch (pair.child.v1), its principal's or the
+/// owner's included: it reads and writes as a Member.
 pub(crate) fn is_agents_person(ws: &str, author: Option<&k2_core::overlay::doc::PostAuthor>) -> bool {
     let Some(a) = author else { return false };
+    if k2_core::terminal::write_floor::watch_login().is_some() {
+        return false;
+    }
     // K2's own lines (`kind: system`, login `k2`: a delivery notice, the
     // bypass stop notice, a reminder) are never a person's words, whatever
     // login an agent's principal names (the Steward, 12-05).

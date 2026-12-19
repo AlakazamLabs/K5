@@ -3,9 +3,13 @@
 //! live in [`k2_core::read_state`]; this module is the HTTP face.
 //!
 //! - `GET  /cli/thread/unread[?kind=thread|project]` →
-//!   `{ok, person, badgeKey, total, waitingTotal, byConversation:[State…], muted:[{kind,id,mutedUntil?}…]}`
+//!   `{ok, person, badgeKey, total, waitingTotal, byConversation:[State…], muted:[{kind,id,mutedUntil?}…],
+//!   agents:[{projectId, waiting, working, monitoring}…]}`
 //!   (`byConversation` lists conversations with something unread, a card
 //!   waiting, or a mute; `kind` filters the lists, never the totals).
+//!   `agents` (0.47.7, for a watch's tiles): what each agent's main chat is
+//!   doing (`activity_events::agent_flags`), booleans only; older clients
+//!   ignore it.
 //! - `POST /cli/thread/read {conversationId | addr, seq?}` and
 //!   `POST /cli/project-group/read {group, seq?}` → `{ok, changed, …State, total, waitingTotal}`.
 //!   Forward only; `seq` absent = the newest item now.
@@ -780,6 +784,8 @@ fn handle_unread(person: &Person, f: &Fields) -> CliResponse {
             "waitingTotal": summary.totals.waiting_total,
             "byConversation": items.iter().map(|i| state_json(i)).collect::<Vec<_>>(),
             "muted": muted,
+            // 0.47.7: per agent, its main chat waits on you, works, or monitors.
+            "agents": crate::activity_events::agent_flags(),
         })
         .to_string(),
     )

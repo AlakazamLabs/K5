@@ -22,6 +22,8 @@ pub const SMALL: usize = 16 * 1024;
 /// Public POST routes (no credential needed) that take [`SMALL`], plus the
 /// routes that make a pairing code.
 pub const SMALL_ROUTES: &[&str] = &[
+    "/cli/auth/device/child/pair",
+    "/cli/auth/device/child/pair-code",
     "/cli/auth/device/pair",
     "/cli/auth/device/pair-code",
     "/cli/auth/device/pair/check",

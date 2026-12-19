@@ -701,6 +701,41 @@ fn only_the_agents_own_person_counts_as_its_person() {
     assert!(!is(&author("owner", "owner")), "with a principal, not the owner token");
 }
 
+/// pair.child.v1: nobody's watch is the agent's person, the owner's and the
+/// principal's own included; the same login's phone still is.
+#[test]
+fn a_watch_is_never_the_agents_person() {
+    use k2_core::connect_users as cu;
+    use k2_core::overlay::doc::PostAuthor;
+    use k2_core::terminal::write_floor::with_credential;
+    let e = env();
+    let (a, _) = seed(&e, "wper");
+    login("wown", R::Owner);
+    login("wadm", R::Admin);
+    let devices = |name: &str| {
+        let epoch = cu::live_user_epoch(name).expect("epoch");
+        let phone = cu::create_device_session(name, epoch, "ios-p", "Phone", &format!("user:{name}"), true).expect("phone");
+        let sid = cu::validate_device_session(&phone).expect("live").1;
+        (phone, cu::create_child_session(name, epoch, &sid, "watch-p", "Watch", true).expect("watch").token)
+    };
+    let says = |tok: &str, kind: &str, login: &str| {
+        let by = PostAuthor { kind: kind.into(), login: login.into(), name: None };
+        with_credential(Some(tok.into()), || provenance::is_agents_person(&a, Some(&by)))
+    };
+    let (phone, watch) = devices("wown");
+    assert!(says(&phone, "user", "wown"), "no principal: an Owner on their phone");
+    assert!(!says(&watch, "user", "wown"), "no principal: an Owner's watch");
+    assert!(!says(&watch, "owner", "owner"), "nor as the owner");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE projects SET principal_login = 'wadm' WHERE id = ?1", [&a]).expect("principal");
+    }
+    let (phone, watch) = devices("wadm");
+    assert!(says(&phone, "user", "wadm"), "its principal on their phone");
+    assert!(!says(&watch, "user", "wadm"), "its principal's watch");
+}
+
 /// The Steward (12-05): a `kind: system` row (K2's own line, such as the
 /// bypass stop notice posted as login `k2`) is never the agent's person,
 /// even with a principal named `k2`; and one typed in after the person's

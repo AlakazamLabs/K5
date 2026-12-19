@@ -545,3 +545,35 @@ fn the_sweep_moves_pending_to_already_done_and_back_and_republishes() {
     assert_eq!(sweep_open_requests(Some(&ws.id), now), 0);
     assert_eq!(state(), RequestState::AlreadyDone);
 }
+
+/// pair.child.v1 (D10): an Admin's or Owner's watch reads Threads as a
+/// Member; the phone and a password sign-in keep the login's role.
+#[test]
+fn a_watch_looks_at_cards_as_a_member() {
+    use k2_core::connect_users as cu;
+    use k2_core::terminal::write_floor::with_credential;
+    crate::test_support::with_temp_home(|| {
+        for (name, role) in [("viewpcadm", cu::Role::Admin), ("viewpcown", cu::Role::Owner)] {
+            cu::add_user(name, "password123").expect("add_user");
+            cu::set_role(name, role).expect("role");
+            let epoch = cu::live_user_epoch(name).expect("epoch");
+            let phone = cu::create_device_session(name, epoch, "ios-v", "Phone", &format!("user:{name}"), true).expect("phone");
+            let sid = cu::validate_device_session(&phone).expect("live").1;
+            let watch = cu::create_child_session(name, epoch, &sid, "watch-v", "Watch", true).expect("watch").token;
+            let by_login = |tok: &str| {
+                with_credential(Some(tok.into()), || {
+                    crate::read_routes::with_read_login(Some(name.to_string()), || request_viewer(&HashMap::new(), false, None))
+                })
+            };
+            let caller = crate::sidecar_routes::Caller::Login { username: name.to_string() };
+            let by_caller = |tok: &str| with_credential(Some(tok.into()), || request_viewer(&HashMap::new(), false, Some(&caller)));
+            let is = |role: &str| Viewer::Login { user: name.to_string(), role: role.to_string() };
+            assert_eq!(by_login(&watch), is("member"), "{name}: GET thread and latest");
+            assert_eq!(by_caller(&watch), is("member"), "{name}: catch-up");
+            for tok in [&phone, &cu::create_session(name)] {
+                assert_eq!(by_login(tok), is(role.as_wire()), "{name}: the phone and a sign-in keep the role");
+                assert_eq!(by_caller(tok), is(role.as_wire()));
+            }
+        }
+    });
+}

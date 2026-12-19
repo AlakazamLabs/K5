@@ -43,6 +43,9 @@ pub struct AuditEvent {
     /// actor of a pairing code, `owner-token` or `user:<name>`). Written
     /// only when set.
     pub actor: Option<String>,
+    /// One fact the outcome doesn't say (a watch code: how the phone says it
+    /// checked the person, `biometric` or `passcode`). Written only when set.
+    pub detail: Option<String>,
 }
 
 impl AuditEvent {
@@ -62,12 +65,19 @@ impl AuditEvent {
             ip: ip.into(),
             client: client.to_string(),
             actor: None,
+            detail: None,
         }
     }
 
     /// The same record naming who acted (see [`AuditEvent::actor`]).
     pub fn with_actor(mut self, actor: &str) -> Self {
         self.actor = Some(clean_user(actor));
+        self
+    }
+
+    /// The same record with one more fact (see [`AuditEvent::detail`]).
+    pub fn with_detail(mut self, detail: &str) -> Self {
+        self.detail = Some(clean_user(detail));
         self
     }
 }
@@ -154,6 +164,9 @@ fn render_line(ev: &AuditEvent) -> String {
     });
     if let Some(actor) = &ev.actor {
         v["actor"] = serde_json::Value::String(actor.clone());
+    }
+    if let Some(detail) = &ev.detail {
+        v["detail"] = serde_json::Value::String(detail.clone());
     }
     v.to_string()
 }

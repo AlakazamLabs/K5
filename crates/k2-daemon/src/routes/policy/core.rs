@@ -216,6 +216,11 @@ pub(super) const ROWS: &[Route] = &[
     // everyone's, a Member only its own; the handlers enforce that).
     // 0.46.20: the owner keeps a phone (the handler takes the owner token
     // only, after this computer's own user check).
+    // pair.child.v1 (0.47.7): the watch redeems its code (the code is the
+    // credential); only a paired phone's own session mints one (the handler
+    // refuses every other caller).
+    post("/cli/auth/device/child/pair", Public),
+    post("/cli/auth/device/child/pair-code", Member),
     post("/cli/auth/device/keep", Member),
     post("/cli/auth/device/pair", Public),
     post("/cli/auth/device/pair-code", Member),

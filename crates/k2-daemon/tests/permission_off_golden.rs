@@ -83,6 +83,12 @@
 //! One more `/boot-status` feature was added on purpose (0.47.0, the K5
 //! Admin Agent's setup line in first-run, 3ea2d002a6):
 //! `admin-agent-setup-v1` (nothing about permission cards).
+//! Two more `/boot-status` features were added on purpose (0.47.7, a watch
+//! paired through its phone): `pair.child.v1` and
+//! `thread.attachment.thumb.v1` (nothing about permission cards).
+//! `GET /cli/thread/unread` gained `agents` on purpose (0.47.7: each
+//! main chat's `waiting` / `working` / `monitoring`, booleans only; nothing
+//! about permission cards), so the Thread captures that read it carry the field.
 //!
 //! No vault, keychain, real `~/.k2` or running daemon is touched: `$HOME` is
 //! a short temp dir under /tmp (Unix socket paths are length-capped).

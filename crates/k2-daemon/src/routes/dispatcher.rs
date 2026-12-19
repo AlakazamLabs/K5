@@ -212,7 +212,7 @@ fn helper_caller(ingress: Ingress, query: &str, owner_token: &str) -> crate::pow
 
 #[path = "dispatcher_device_pair.rs"]
 mod device_pair;
-use device_pair::{device_audit, device_caller};
+use device_pair::{device_audit, device_caller, device_password_ticket};
 
 /// `POST /cli/auth/device/pair-code` (see `crate::connect_device_routes`):
 /// the caller, the browser refusal, the target rule, a login's password
@@ -357,7 +357,7 @@ async fn device_pair(
             return dev::rate_limited();
         }
     }
-    if anonymous && limiter.global_ceiling_reached(crate::login_throttle::Door::Connect, limiter.now()) {
+    if anonymous && limiter.global_ceiling_reached(crate::login_throttle::Door::DevicePair, limiter.now()) {
         return dev::rate_limited();
     }
     let reply = crate::rt::spawn_blocking(move || {
@@ -375,9 +375,10 @@ async fn device_pair(
             outcome: "error",
             paired: None,
             redeem_ms: None,
+            refused_phone: None,
         });
     if reply.response.status.starts_with("401") && anonymous {
-        limiter.record_global_failure(crate::login_throttle::Door::Connect, limiter.now());
+        limiter.record_global_failure(crate::login_throttle::Door::DevicePair, limiter.now());
     }
     let ip = client_ip_for(ingress, stream).map(|i| i.to_string()).unwrap_or_else(|| "-".to_string());
     if check {
@@ -399,55 +400,6 @@ async fn device_pair(
         "{}",
         dev::pair_timing_line(reply.outcome, reply.redeem_ms, started.elapsed().as_secs_f64() * 1000.0)
     );
-    reply.response
-}
-
-/// `POST /cli/auth/device/password-ticket` (Public, K2 Companion
-/// 2026-11-17): the browser-page refusal, the login limiter's per-client
-/// and global buckets (as a login's password re-check for a pairing code),
-/// the ticket attempt through the login's lockout, one audit row
-/// (`device-password-ticket`), and the login's fixed delay on a 401.
-async fn device_password_ticket(
-    limiter: &crate::login_throttle::LoginLimiter,
-    stream: &tokio::net::TcpStream,
-    ingress: Ingress,
-    headers_blob: &str,
-    web: bool,
-    body: Vec<u8>,
-) -> crate::cli_response::CliResponse {
-    use crate::connect_device_routes as dev;
-    if super::http::pair_request_is_browser_shaped(headers_blob) {
-        return dev::ticket_browser_refused();
-    }
-    let trusted = trusted_proxies_from_env();
-    let peer = peer_ip(stream);
-    let relay = relay_client_ip(ingress, stream);
-    let key = login_throttle_key(ingress, None, peer, headers_blob, &trusted, relay);
-    let anonymous = login_client_trust(ingress, None, peer, headers_blob, &trusted, relay).under_global_ceiling();
-    if let Some((bucket, limit, _)) = key.connect_bucket() {
-        if limiter.check_and_record_with_limit(&bucket, limit, limiter.now()) == crate::login_throttle::Verdict::Limited {
-            return dev::rate_limited();
-        }
-    }
-    if anonymous && limiter.global_ceiling_reached(crate::login_throttle::Door::Connect, limiter.now()) {
-        return dev::rate_limited();
-    }
-    let lock_ip: Option<String> = key.connect_bucket().map(|(_, _, ip)| ip.to_string());
-    let reply = crate::rt::spawn_blocking(move || dev::handle_password_ticket(&body, lock_ip.as_deref()))
-        .await
-        .unwrap_or_else(|e| dev::TicketReply {
-            response: crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")),
-            user: String::new(),
-            outcome: "error",
-        });
-    let ip = client_ip_for(ingress, stream).map(|i| i.to_string()).unwrap_or_else(|| "-".to_string());
-    device_audit("device-password-ticket", &reply.user, reply.outcome, ingress, &ip, web, None);
-    if reply.response.status.starts_with("401") {
-        if anonymous {
-            limiter.record_global_failure(crate::login_throttle::Door::Connect, limiter.now());
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
     reply.response
 }
 
@@ -1545,6 +1497,8 @@ async fn handle_one_request(
     if !matches!(path.as_str(), "/ping" | "/health" | "/boot-status")
         && path != crate::connect_device_routes::PAIR
         && path != crate::connect_device_routes::PAIR_CHECK
+        // pair.child.v1: a watch holding an ended token pairs again.
+        && path != crate::connect_device_routes::CHILD_PAIR
     {
         if let Some(r) = super::http::device_session_ended_gate(&query, state.token.as_str()) {
             super::http::drain_request(&mut *stream, &mut buf).await;
@@ -1564,6 +1518,9 @@ async fn handle_one_request(
         && !crate::email_notify::verify::is_public_page(&path)
         && path != crate::connect_device_routes::PAIR
         && path != crate::connect_device_routes::PAIR_CHECK
+        // pair.child.v1: a watch's first sign-in may come through the edge
+        // (relayed by its phone); the one-time code is the credential.
+        && path != crate::connect_device_routes::CHILD_PAIR
         // K2 Companion (2026-11-17): a login that must change its password
         // trades the temporary one for a ticket, and the ticket reaches
         // change-password only (see `connect_device_routes`).
@@ -1688,6 +1645,19 @@ async fn handle_one_request(
         super::http::session_password_gate(&path, &query, state.token.as_str(), is_post)
     {
         super::http::drain_request(&mut *stream, &mut buf).await;
+        super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
+        return DispatchOutcome::Done;
+    }
+
+    // pair.child.v1 (0.47.7, D11): a watch's session (a child device
+    // session) reaches only `route_policy::WATCH_ALLOWLIST`, on every path
+    // (`/cli/*`, sockets, `/events`, `/status`, `/v1/*`, `/hook/*`): 403
+    // `watch_route_refused` for the rest, before the role gate and the
+    // route match. Nothing else is touched.
+    if let Some(r) =
+        super::route_policy::child_gate(&method, &path, &query, state.token.as_str())
+    {
+        let _ = stream.read(&mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         return DispatchOutcome::Done;
     }
@@ -6031,6 +6001,9 @@ async fn handle_one_request(
             let r = device_pair(&state.login_limiter, &*stream, ingress, &headers_blob, web_client_header, body_bytes, false).await;
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         }
+        // pair.child.v1: a phone makes its watch's code; the watch redeems it
+        // (PUBLIC, open while web access is off). `device_pair::child`.
+        p if p == crate::connect_device_routes::CHILD_PAIR_CODE || p == crate::connect_device_routes::CHILD_PAIR => if !device_pair::child(&mut *stream, &mut buf, is_post, p, state, &query, &headers_blob, cookie_only, web_client_header, ingress).await { return DispatchOutcome::Done; },
         // POST /cli/auth/device/pair/check {code} — PUBLIC, never uses the
         // code: what it would pair as. Throttled and audited like a pair.
         p if p == crate::connect_device_routes::PAIR_CHECK => {

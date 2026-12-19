@@ -173,6 +173,14 @@ content-type: application/json
 HTTP/1.1 200 OK
 content-type: application/json
 {
+  "agents": [
+    {
+      "monitoring": false,
+      "projectId": "<THREAD_WS_ID>",
+      "waiting": false,
+      "working": false
+    }
+  ],
   "badgeKey": "<badgeKey>",
   "byConversation": [],
   "muted": [],
@@ -187,6 +195,14 @@ content-type: application/json
 HTTP/1.1 200 OK
 content-type: application/json
 {
+  "agents": [
+    {
+      "monitoring": false,
+      "projectId": "<THREAD_WS_ID>",
+      "waiting": false,
+      "working": false
+    }
+  ],
   "badgeKey": "<badgeKey>",
   "byConversation": [
     {

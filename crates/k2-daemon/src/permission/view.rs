@@ -151,7 +151,8 @@ fn clamp_cards(n: u64) -> u8 {
 
 /// A login as the dispatcher resolved it (`owner` = the owner token, else
 /// a Connect username) with its Connect role. A user that no longer exists
-/// reads as a member (the least it could be).
+/// reads as a member (the least it could be), and so does a watch's own login
+/// (`role_for_user`).
 pub(crate) fn viewer_of_login(login: &str) -> Viewer {
     if login == "owner" {
         return Viewer::OwnerToken;
@@ -186,7 +187,8 @@ pub(crate) fn unknown() -> Viewer {
 /// The viewer of one HTTP request: an App guest (bound pass), an agent
 /// passport (stamped principal or a cell session), the classified caller
 /// when there is one, else the login the dispatcher bound
-/// (`read_routes::with_read_login`).
+/// (`read_routes::with_read_login`). A watch's login reads as a Member
+/// ([`viewer_of_login`]).
 pub(crate) fn request_viewer(
     params: &HashMap<String, String>,
     guest: bool,

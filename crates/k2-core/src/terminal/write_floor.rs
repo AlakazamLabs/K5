@@ -52,37 +52,73 @@ static CHECK: OnceLock<Check> = OnceLock::new();
 tokio::task_local! {
     static REQUEST: RefCell<Option<String>>;
     /// The credential this request carries ([`set_credential`]).
-    static CREDENTIAL: RefCell<Option<String>>;
+    static CREDENTIAL: RefCell<Option<Credential>>;
 }
 
 thread_local! {
     static THREAD: RefCell<Option<String>> = const { RefCell::new(None) };
-    static THREAD_CREDENTIAL: RefCell<Option<String>> = const { RefCell::new(None) };
+    static THREAD_CREDENTIAL: RefCell<Option<Credential>> = const { RefCell::new(None) };
+}
+
+/// One request's credential, made from its token and nothing else. It knows
+/// whether the token is a watch's session (pair.child.v1): every role read
+/// by name ([`crate::connect_users::role_for_user`]) asks it, and answers a
+/// watch's own login as at most Member.
+#[derive(Clone)]
+pub struct Credential {
+    token: String,
+    watch: Option<String>,
+}
+
+impl Credential {
+    pub fn of(token: &str) -> Self {
+        Credential { token: token.to_string(), watch: crate::connect_users::watch_login(token) }
+    }
+}
+
+impl From<&str> for Credential {
+    fn from(token: &str) -> Self {
+        Credential::of(token)
+    }
 }
 
 /// Keep the credential this request carries, so work it starts can say who
 /// asked (an agent start's record). Memory only. Outside a [`scope`], a
 /// no-op.
-pub fn set_credential(token: Option<String>) {
-    let _ = CREDENTIAL.try_with(|c| *c.borrow_mut() = token);
+pub fn set_credential(token: Option<&str>) {
+    let credential = token.map(Credential::of);
+    let _ = CREDENTIAL.try_with(|c| *c.borrow_mut() = credential);
 }
 
-/// The credential of the request the current work belongs to.
-pub fn credential() -> Option<String> {
+/// The credential of the request the current work belongs to, to hand on
+/// ([`with_credential`]).
+pub fn carried() -> Option<Credential> {
     THREAD_CREDENTIAL.with(|c| c.borrow().clone()).or_else(|| CREDENTIAL.try_with(|c| c.borrow().clone()).ok().flatten())
 }
 
-/// Run `f` on this thread for the request that carried `token`; the thread's
-/// previous value comes back after.
-pub fn with_credential<R>(token: Option<String>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<String>);
+/// The token of the request the current work belongs to.
+pub fn credential() -> Option<String> {
+    carried().map(|c| c.token)
+}
+
+/// The login whose watch made the request the current work belongs to;
+/// `None` when no watch did. A watch acts for its login as a Member, and is
+/// never "the person" where K2 trusts a person's own words more.
+pub fn watch_login() -> Option<String> {
+    carried().and_then(|c| c.watch)
+}
+
+/// Run `f` on this thread for the request that carried `credential`; the
+/// thread's previous value comes back after.
+pub fn with_credential<R>(credential: Option<Credential>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Credential>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let prev = self.0.take();
             THREAD_CREDENTIAL.with(|c| *c.borrow_mut() = prev);
         }
     }
-    let _restore = Restore(THREAD_CREDENTIAL.with(|c| c.replace(token)));
+    let _restore = Restore(THREAD_CREDENTIAL.with(|c| c.replace(credential)));
     f()
 }
 

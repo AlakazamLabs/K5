@@ -70,7 +70,7 @@ impl People {
         }
         let role = match self.user(login) {
             Some(u) => Some(u.role),
-            None => crate::connect_users::role_for_user(login),
+            None => crate::connect_users::stored_role(login),
         };
         role.is_some_and(|r| r >= Role::Admin)
     }

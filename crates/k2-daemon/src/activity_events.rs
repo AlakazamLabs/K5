@@ -695,6 +695,39 @@ pub fn note_shells_changed() {
     publisher().lock().reconcile_shells(now_ms());
 }
 
+/// pair.child.v1 scope (0.47.7): per agent, what its MAIN chat is doing,
+/// for the mark on a watch's tile (which opens that chat): `waiting` (a
+/// prompt in its terminal needs a person; an open card is not one, cards
+/// are counted in `waitingTotal`), `working`, `monitoring`. The main chat
+/// is the pinned one, the row whose `agentName` is its project id; a
+/// sidecar's, a heartbeat's or another tab's row is never counted. The state
+/// is the row's own `display`, as `GET /cli/activity/snapshot` sends it, so
+/// at most one is true. Booleans and the project id only, sorted by it; a
+/// main chat that isn't running has no entry. `GET /cli/thread/unread`
+/// carries it as `agents`.
+pub fn agent_flags_from(rows: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = rows
+        .iter()
+        .filter_map(RowView::from_json)
+        .filter(|r| r.project_id.as_deref() == Some(r.agent_name.as_str()))
+        .map(|r| {
+            json!({
+                "projectId": r.project_id,
+                "waiting": r.display == Display::Waiting,
+                "working": r.display == Display::Working,
+                "monitoring": r.display == Display::Monitoring,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a["projectId"].as_str().cmp(&b["projectId"].as_str()));
+    out
+}
+
+/// [`agent_flags_from`] over the live rows.
+pub fn agent_flags() -> Vec<Value> {
+    agent_flags_from(&activity_store::rows_json())
+}
+
 /// The current display of every live row, by session id (the server
 /// readers: presence summary, ops overview, `/v1` busy check, A31).
 pub fn displays() -> BTreeMap<String, (Display, Value)> {
@@ -755,6 +788,43 @@ pub fn spawn() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pair.child.v1 scope: an agent's marks are its main chat's display
+    /// only. A sidecar's or a heartbeat's prompt never lights the tile, a
+    /// stale row is nothing, and only booleans and the id go out.
+    #[test]
+    fn agent_flags_are_the_main_chats_display() {
+        let row = |agent: &str, pid: Option<&str>, display: &str| {
+            let mut v = json!({ "sessionId": format!("s-{agent}-{display}"), "display": display, "agentName": agent, "workspacePath": "/w", "reason": "hook" });
+            if let Some(p) = pid {
+                v["projectId"] = json!(p);
+            }
+            v
+        };
+        let rows = vec![
+            row("p-b", Some("p-b"), "working"),
+            row("reviewer", Some("p-b"), "waiting"),
+            row("p-a", Some("p-a"), "waiting"),
+            row("heartbeat", Some("p-a"), "working"),
+            row("p-c", Some("p-c"), "monitoring"),
+            row("p-d", Some("p-d"), "unverifiable"),
+            row("p-e", Some("p-e"), "idle"),
+            row("tab-1", Some("p-f"), "waiting"),
+            row("lead", None, "waiting"),
+        ];
+        let flag = |id: &str, w: bool, k: bool, m: bool| json!({ "projectId": id, "waiting": w, "working": k, "monitoring": m });
+        assert_eq!(
+            agent_flags_from(&rows),
+            vec![
+                flag("p-a", true, false, false),
+                flag("p-b", false, true, false),
+                flag("p-c", false, false, true),
+                flag("p-d", false, false, false),
+                flag("p-e", false, false, false),
+            ],
+            "p-f has no main chat running, only a tab"
+        );
+    }
 
     fn view(sid: &str, pid: Option<&str>, path: Option<&str>, d: Display, started: Option<i64>) -> RowView {
         RowView {

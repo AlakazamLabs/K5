@@ -171,7 +171,7 @@ struct LoginFacts {
 
 fn facts(login: &str) -> LoginFacts {
     let id = crate::connect_users::user_uuid(login).ok().flatten();
-    let admin = crate::connect_users::is_active_owner_or_admin(login);
+    let admin = crate::connect_users::stored_active_owner_or_admin(login);
     let devices = crate::connect_users::device_sessions(Some(login))
         .map(|v| v.into_iter().map(|d| d.device_id).collect())
         .unwrap_or_default();

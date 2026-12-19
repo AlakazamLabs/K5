@@ -59,6 +59,9 @@ pub const LOGIN_LINK_KEY_PREFIX: &str = "loginlink:";
 /// App phone pairing's prefix (0.46.5, R4): its own table, so a flood of
 /// bad codes never evicts or fills an App-login or Connect bucket.
 pub const PAIR_KEY_PREFIX: &str = "apppair:";
+/// Companion pairing (phones and watches, codes and redeems): its own table
+/// and ceiling, apart from sign-in.
+pub const DEVICE_PAIR_KEY_PREFIXES: [&str; 4] = ["pair:", "child-pair:", "pair-code:", "child-pair-code:"];
 
 /// LM4 — failed logins per [`WINDOW_SECS`], per door, across every
 /// ANONYMOUS client: a login whose client address the daemon cannot vouch
@@ -87,6 +90,8 @@ pub enum Door {
     /// App phone pairing's check and redeem (0.46.5, R4): bad codes never
     /// lock out App logins.
     AppPair,
+    /// A phone or watch code redeemed or looked at ([`DEVICE_PAIR_KEY_PREFIXES`]).
+    DevicePair,
     /// A server login's reset link used (0.46.20): its own budget, apart
     /// from App password resets ([`Door::Reset`]).
     LoginLink,
@@ -174,6 +179,7 @@ struct Store {
     skin: Table,
     reset: Table,
     pair: Table,
+    device_pair: Table,
     login_link: Table,
     /// LM4 — timestamps of recent anonymous failures per door (oldest
     /// first), capped at [`GLOBAL_FAIL_LIMIT`] entries.
@@ -181,6 +187,7 @@ struct Store {
     skin_fails: VecDeque<i64>,
     reset_fails: VecDeque<i64>,
     pair_fails: VecDeque<i64>,
+    device_pair_fails: VecDeque<i64>,
     login_link_fails: VecDeque<i64>,
 }
 
@@ -191,6 +198,7 @@ impl Store {
             Door::Skin => &mut self.skin_fails,
             Door::Reset => &mut self.reset_fails,
             Door::AppPair => &mut self.pair_fails,
+            Door::DevicePair => &mut self.device_pair_fails,
             Door::LoginLink => &mut self.login_link_fails,
         }
     }
@@ -203,6 +211,8 @@ impl Store {
             &mut self.reset
         } else if key.starts_with(PAIR_KEY_PREFIX) {
             &mut self.pair
+        } else if DEVICE_PAIR_KEY_PREFIXES.iter().any(|p| key.starts_with(p)) {
+            &mut self.device_pair
         } else if key.starts_with(LOGIN_LINK_KEY_PREFIX) {
             &mut self.login_link
         } else {
@@ -677,5 +687,26 @@ mod tests {
                 "the oldest key is the one evicted"
             );
         });
+    }
+
+    /// Pairing and sign-in each have their own table and ceiling.
+    #[test]
+    fn pairing_and_sign_in_are_counted_apart() {
+        let l = LoginLimiter::new();
+        for _ in 0..GLOBAL_FAIL_LIMIT {
+            l.record_global_failure(Door::DevicePair, 1000);
+        }
+        assert!(l.global_ceiling_reached(Door::DevicePair, 1000));
+        assert!(!l.global_ceiling_reached(Door::Connect, 1000));
+        // And their own buckets.
+        for _ in 0..=LIMIT {
+            l.check_and_record("203.0.113.9", 1000);
+        }
+        for i in 0..CAPACITY + 10 {
+            for p in DEVICE_PAIR_KEY_PREFIXES {
+                l.check_and_record_with_limit(&format!("{p}{i}"), 10, 1001);
+            }
+        }
+        assert!(l.is_limited("203.0.113.9", LIMIT, 1002), "still limited");
     }
 }

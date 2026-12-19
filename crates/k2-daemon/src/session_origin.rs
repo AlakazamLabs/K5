@@ -233,16 +233,12 @@ pub fn owns(user: &str, id: &SessionId) -> bool {
 
 /// The username of a live Connect login below Admin (Member, Voice &
 /// Chat). `None`: the owner token, an Owner or Admin login, a passport, a
-/// grant, or nothing valid.
+/// grant, or nothing valid. The role is the session's own, so a watch
+/// (pair.child.v1: at most Member) is below Admin whatever its login is.
 pub fn below_admin_login(token: Option<&str>) -> Option<String> {
     let tok = token.map(str::trim).filter(|t| !t.is_empty())?;
-    let user = k2_core::connect_users::validate_session(tok)?;
-    let role = k2_core::connect_users::role_for_user(&user);
-    if role.is_some_and(k2_core::connect_users::can_manage_users) {
-        None
-    } else {
-        Some(user)
-    }
+    let (user, role) = k2_core::connect_users::validate_session_role(tok)?;
+    (!k2_core::connect_users::can_manage_users(role)).then_some(user)
 }
 
 /// Where `name` is on K2's own path (the daemon's `PATH`, never a
@@ -448,7 +444,7 @@ pub fn name_request(token: Option<&str>) {
     let token = token.filter(|t| !t.is_empty());
     register_write_check();
     k2_core::terminal::write_floor::set_request(below_admin_login(token));
-    k2_core::terminal::write_floor::set_credential(token.map(str::to_string));
+    k2_core::terminal::write_floor::set_credential(token);
 }
 
 /// Who the current request is, when a person's credential made it: `owner`
@@ -731,6 +727,23 @@ pub fn from_meta(meta: &serde_json::Value) -> SessionOrigin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// pair.child.v1 (D10): an Admin's watch acts as a login below Admin, so
+    /// what its post types into a session passes the Member write rule.
+    #[test]
+    fn an_admins_watch_acts_below_admin() {
+        use k2_core::connect_users as cu;
+        crate::test_support::with_temp_home(|| {
+            cu::add_user("actpc", "password123").expect("add_user");
+            cu::set_role("actpc", cu::Role::Admin).expect("admin");
+            let epoch = cu::live_user_epoch("actpc").expect("epoch");
+            let phone = cu::create_device_session("actpc", epoch, "ios-a", "Phone", "user:actpc", true).expect("phone");
+            let sid = cu::validate_device_session(&phone).expect("live").1;
+            let watch = cu::create_child_session("actpc", epoch, &sid, "watch-a", "Watch", true).expect("watch").token;
+            assert_eq!(below_admin_login(Some(&watch)), Some("actpc".to_string()));
+            assert_eq!(below_admin_login(Some(&phone)), None, "the Admin's phone isn't held");
+        });
+    }
     use serde_json::json;
 
     fn args(a: &[&str]) -> Vec<String> {

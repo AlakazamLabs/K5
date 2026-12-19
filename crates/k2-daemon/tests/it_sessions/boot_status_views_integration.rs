@@ -127,7 +127,7 @@ fn boot(port: u16, extra: &[&str]) -> Resp {
 /// `features`).
 fn public_bytes(instance_id: &str) -> String {
     format!(
-        r#"{{"view":"public","phase":"ready","protocol":1,"protocolMin":1,"instanceId":"{instance_id}","signInFeatures":["session-end-reason-v1","login-as-device-v1"]}}"#
+        r#"{{"view":"public","phase":"ready","protocol":1,"protocolMin":1,"instanceId":"{instance_id}","signInFeatures":["session-end-reason-v1","login-as-device-v1","pair.child.v1"]}}"#
     )
 }
 
@@ -234,7 +234,7 @@ async fn compat_is_the_default_and_keeps_every_field_old_clients_read() {
         assert_view_headers(&compat, "tunnel compat");
         let c = compat.json();
         let expected = format!(
-            r#"{{"view":"compat","phase":"ready","protocol":1,"protocolMin":1,"instanceId":{},"version":{},"features":{},"serverId":{},"publicHost":{},"airgap":{{"enabled":{}}},"signInFeatures":["session-end-reason-v1","login-as-device-v1"]}}"#,
+            r#"{{"view":"compat","phase":"ready","protocol":1,"protocolMin":1,"instanceId":{},"version":{},"features":{},"serverId":{},"publicHost":{},"airgap":{{"enabled":{}}},"signInFeatures":["session-end-reason-v1","login-as-device-v1","pair.child.v1"]}}"#,
             full_v["instanceId"], full_v["version"], full_v["features"], full_v["serverId"], full_v["publicHost"],
             full_v["airgap"]["enabled"],
         );
@@ -657,7 +657,7 @@ fn update_flow_handshake_survives_a_real_restart_in_compat_and_ghost() {
     // 0.47.1: five fields plus `signInFeatures`, and never `features`.
     assert_eq!(ghost_before.as_object().map(|o| o.len()), Some(6), "public view: {ghost_before}");
     assert!(ghost_before.get("features").is_none(), "public view: {ghost_before}");
-    assert_eq!(ghost_before["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1"]));
+    assert_eq!(ghost_before["signInFeatures"], serde_json::json!(["session-end-reason-v1", "login-as-device-v1", "pair.child.v1"]));
     assert_eq!(ghost_before["instanceId"], iid_b.as_str());
     drop(b);
 

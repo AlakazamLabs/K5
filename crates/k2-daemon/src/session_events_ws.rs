@@ -1436,6 +1436,7 @@ mod tests {
             user: "rosita".into(),
             device_name: Some("iPhone".into()),
             session_id: Some("sess-1".into()),
+            parent_id: None,
         }
     }
 

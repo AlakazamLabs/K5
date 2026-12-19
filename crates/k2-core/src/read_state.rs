@@ -510,6 +510,11 @@ fn card_waits_for(person: &Person, card: &DocMeta) -> bool {
         return !card.action_card;
     }
     let Some(floor) = card.permission_floor.as_deref() else { return true };
+    // pair.child.v1: a watch is told of no card only an Owner or Admin
+    // answers, the owner's own watch included.
+    if crate::terminal::write_floor::watch_login().is_some() {
+        return false;
+    }
     if person.key == OWNER {
         return true;
     }
@@ -1199,6 +1204,22 @@ mod tests {
         assert_eq!(summary(&conn, &owner(), now).expect("s").totals, Totals { total: 3, waiting_total: 3 });
         assert_eq!(summary(&conn, &maya, now).expect("s").totals, Totals { total: 3, waiting_total: 1 });
         assert_eq!(summary(&conn, &dana, now).expect("s").totals, Totals { total: 3, waiting_total: 0 });
+
+        // pair.child.v1: on an Admin's or the owner's watch no such card
+        // waits, so its badge never counts one it can't show.
+        for (p, login) in [(&maya, "rsmaya"), (&owner(), "rsboss")] {
+            let epoch = crate::connect_users::live_user_epoch(login).expect("epoch");
+            let phone = crate::connect_users::create_device_session(login, epoch, "ios-rs", "Phone", "user:x", true).expect("phone");
+            let sid = crate::connect_users::validate_device_session(&phone).expect("live").1;
+            let w = crate::connect_users::create_child_session(login, epoch, &sid, "watch-rs", "Watch", true).expect("watch");
+            crate::terminal::write_floor::with_credential(Some(w.token.as_str().into()), || {
+                for c in [&admin_floor, &owner_floor, &no_floor] {
+                    assert_eq!(st(p, c), (1, 0), "{login}'s watch: an ordinary unread line");
+                }
+                assert_eq!(summary(&conn, p, now).expect("s").totals.waiting_total, 0, "{login}'s watch");
+            });
+            assert_eq!(st(p, &admin_floor), (0, 1), "{login} elsewhere");
+        }
 
         // Keep-as-mine and plain asks are unchanged: they wait for everyone.
         let other = conv();

@@ -82,6 +82,31 @@
 //! server's friendly name, else its host) for the phone's Paired screen.
 //! Every redeem logs one timing line (outcome and milliseconds only).
 //!
+//! pair.child.v1 (0.47.7): an Apple Watch paired through the phone.
+//! - `POST /cli/auth/device/child/pair-code {child: {id, name, kind:
+//!   "watch"}, attest: {method: "biometric" | "passcode"}}`: a paired
+//!   phone's own live device session (Bearer) makes a two-minute `K5W` code
+//!   for that one watch install. The owner token, a password login's
+//!   session and a watch's own are refused (403 `child_needs_phone`), as is
+//!   a browser-shaped request (403 `device_pairing_not_from_browser`), a
+//!   Voice & Chat only login (400 `voice_chat_no_watch`) and the throttles
+//!   (429: [`CHILD_MINT_LIMIT`] per phone and the login's phone-code
+//!   bucket). `attest` is the phone's claim, kept on the watch's binding
+//!   and in the audit row; the server can't verify it.
+//! - `POST /cli/auth/device/child/pair {code, device: {id, name, kind:
+//!   "watch"}}` (Public, like `/pair`): the watch (directly or relayed by
+//!   its phone) trades the code for its own device session, a child of the
+//!   phone's. The pair answer's shape plus `kind` and `parentId`; `role` is
+//!   the watch's (at most `member`), `maxExpiresAt` the phone's mark. Every
+//!   refusal is 401 `pair_code_invalid`.
+//! - A phone may have three watches at once, told apart by install id
+//!   (`connect_users::MAX_WATCHES_PER_PHONE`); a fourth ends its least
+//!   recently used one (`replaced_by_newer_watch`).
+//! - A watch's session reaches only `route_policy::WATCH_ALLOWLIST`; it
+//!   ends with its phone (`parent_ended`); `GET /cli/auth/devices` lists it
+//!   right after its phone with `kind` and `parentId`, and
+//!   `POST /cli/auth/device/revoke` ends it like a phone.
+//!
 //! A device session ends after 30 days unused or 180 days after pairing
 //! (F1), on revoke, on the phone's own `POST /cli/auth/logout`, on a
 //! password change, disable, kick or removal of its login, or when the
@@ -110,6 +135,13 @@ pub const CODE_STATUS: &str = "/cli/auth/device/pair-code/status";
 /// A login that must change its password trades its temporary password for
 /// a change-password ticket (Public; see [`handle_password_ticket`]).
 pub const PASSWORD_TICKET: &str = "/cli/auth/device/password-ticket";
+/// pair.child.v1: a paired phone makes a watch's code (POST).
+pub const CHILD_PAIR_CODE: &str = "/cli/auth/device/child/pair-code";
+/// pair.child.v1: the watch redeems it (POST, Public).
+pub const CHILD_PAIR: &str = "/cli/auth/device/child/pair";
+/// pair.child.v1: watch codes per phone session per
+/// [`crate::login_throttle::WINDOW_SECS`] (D16).
+pub const CHILD_MINT_LIMIT: usize = 5;
 
 /// The session-events frame for a finished code (0.46.6): person-scoped to
 /// whoever minted it. Never the code or a token.
@@ -125,6 +157,7 @@ pub fn code_event(s: &pairing::CodeStatus) -> crate::session_events::SessionEven
         user: s.username.clone(),
         device_name,
         session_id,
+        parent_id: s.parent_id.clone(),
     }
 }
 
@@ -158,6 +191,17 @@ pub fn schedule_expiry_sweep() {
     if let Ok(rt) = tokio::runtime::Handle::try_current() {
         rt.spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(pairing::CODE_TTL_SECS as u64 + 1)).await;
+            let _ = tokio::task::spawn_blocking(pairing::sweep_expired).await;
+        });
+    }
+}
+
+/// pair.child.v1: after a watch code's two minutes, report it expired if
+/// nobody used it.
+pub fn schedule_child_expiry_sweep() {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(pairing::CHILD_CODE_TTL_SECS as u64 + 1)).await;
             let _ = tokio::task::spawn_blocking(pairing::sweep_expired).await;
         });
     }
@@ -768,6 +812,8 @@ pub struct PairReply {
     /// How long the redeem itself took (`None` when it never ran: a bad
     /// body, or a check).
     pub redeem_ms: Option<f64>,
+    /// A refused watch code's phone (its session id), for the audit row.
+    pub refused_phone: Option<String>,
 }
 
 fn pair_invalid() -> CliResponse {
@@ -787,6 +833,7 @@ pub fn handle_pair(body: &[u8], public_host: Option<&str>) -> PairReply {
         outcome,
         paired: None,
         redeem_ms: None,
+        refused_phone: None,
     };
     let v = match json_body(body) {
         Ok(v) => v,
@@ -836,6 +883,7 @@ pub fn handle_pair(body: &[u8], public_host: Option<&str>) -> PairReply {
                 outcome: "ok",
                 paired: Some((paired.device_name, paired.minted_by, paired.session_id)),
                 redeem_ms,
+                refused_phone: None,
             }
         }
         Ok(Err(pairing::Refused::PasswordChangeRequired { username })) => {
@@ -875,6 +923,10 @@ pub fn handle_code_status(caller: &Caller, code_id: Option<&str>) -> CliResponse
         body["deviceName"] = json!(device_name);
         body["sessionId"] = json!(session_id);
     }
+    // pair.child.v1: a watch's code names its phone.
+    if let Some(parent) = &s.parent_id {
+        body["parentId"] = json!(parent);
+    }
     CliResponse::ok_json(body.to_string())
 }
 
@@ -888,6 +940,7 @@ pub fn handle_pair_check(body: &[u8], host: Option<&str>) -> PairReply {
         outcome,
         paired: None,
         redeem_ms: None,
+        refused_phone: None,
     };
     let v = match json_body(body) {
         Ok(v) => v,
@@ -1066,6 +1119,178 @@ pub fn device_login_notice_target(status: &str, body: &str) -> Option<(String, S
     Some((user, name))
 }
 
+// ── pair.child.v1: a watch paired through the phone ──────────────────
+
+/// 403 for a watch code asked by anything but a paired phone's own session.
+pub fn child_needs_phone() -> CliResponse {
+    refusal(
+        "403 Forbidden",
+        "child_needs_phone",
+        "a watch is paired from its paired phone: open the Companion on the phone and pair the watch there",
+    )
+}
+
+/// 409 `password_change_required` for `user` (pair.child.v1's mint).
+pub fn password_change_required_for(user: &str) -> CliResponse {
+    password_change_required(user)
+}
+
+/// 400 for a Voice & Chat only login (it pairs no phone by code either).
+pub fn voice_chat_no_watch() -> CliResponse {
+    refusal("400 Bad Request", "voice_chat_no_watch", "a Voice & Chat only login can't pair a watch")
+}
+
+/// A watch's name as it is stored: the phone rules, and `Watch` when empty.
+fn watch_name(device: &Value) -> String {
+    pairing::clean_name(device.get("name").and_then(Value::as_str).unwrap_or(""), pairing::MAX_NAME_CHARS, "Watch")
+}
+
+/// A parsed `POST /cli/auth/device/child/pair-code` body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildPairCodeBody {
+    /// The watch install id the code will pair (validated).
+    pub child_id: String,
+    pub child_name: String,
+    /// `biometric` or `passcode`: the phone's claim (D3).
+    pub method: String,
+}
+
+/// `{child: {id, name, kind: "watch"}, attest: {method}}`.
+pub fn parse_child_pair_code_body(body: &[u8]) -> Result<ChildPairCodeBody, CliResponse> {
+    const SHAPE: &str = r#"send {child: {id, name, kind: "watch"}, attest: {method: "biometric" | "passcode"}}"#;
+    let v = json_body(body)?;
+    let child = v.get("child").filter(|c| c.is_object()).ok_or_else(|| usage(SHAPE))?;
+    if child.get("kind").and_then(Value::as_str) != Some(connect_users::DEVICE_KIND_WATCH) {
+        return Err(usage(&format!("child.kind must be \"watch\": {SHAPE}")));
+    }
+    let device = match k2_core::skin::app_login::parse_device(Some(child)) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Err(usage(SHAPE)),
+        Err(e) => return Err(usage(&e.replace("device.", "child."))),
+    };
+    let method = v.get("attest").and_then(|a| a.get("method")).and_then(Value::as_str).unwrap_or("");
+    if !matches!(method, "biometric" | "passcode") {
+        return Err(usage(&format!("attest.method must be biometric or passcode: {SHAPE}")));
+    }
+    Ok(ChildPairCodeBody { child_id: device.id, child_name: watch_name(child), method: method.to_string() })
+}
+
+/// Mint a watch code for the phone session `parent_id` of `username` (the
+/// dispatcher has checked the caller is that phone, and the throttles).
+pub fn child_mint_response(username: &str, parent_id: &str, req: &ChildPairCodeBody) -> CliResponse {
+    install_event_listener();
+    match pairing::mint_child(username, parent_id, &req.child_id, true) {
+        Ok(code) => CliResponse::ok_json(
+            json!({
+                "ok": true,
+                "code": code.code,
+                "codeId": code.code_id,
+                "user": code.username,
+                "kind": connect_users::DEVICE_KIND_WATCH,
+                "child": { "id": req.child_id, "name": req.child_name },
+                "expiresAt": code.expires_at.to_rfc3339(),
+                "expiresInSecs": pairing::CHILD_CODE_TTL_SECS,
+            })
+            .to_string(),
+        ),
+        Err(pairing::MintError::PasswordChangeRequired) => password_change_required(username),
+        Err(pairing::MintError::NoSuchLogin(e)) => refusal("400 Bad Request", "no_such_login", &e),
+    }
+}
+
+/// `POST /cli/auth/device/child/pair {code, device: {id, name, kind:
+/// "watch"}}` (Public). On success `paired` is (watch name, the phone's
+/// session id, the watch's session id): the audit actor is the phone.
+pub fn handle_child_pair(body: &[u8], public_host: Option<&str>) -> PairReply {
+    let reply = |response: CliResponse, user: &str, outcome: &'static str| PairReply {
+        response,
+        user: user.to_string(),
+        outcome,
+        paired: None,
+        redeem_ms: None,
+        refused_phone: None,
+    };
+    const SHAPE: &str = r#"send {code, device: {id, name, kind: "watch"}}"#;
+    let v = match json_body(body) {
+        Ok(v) => v,
+        Err(r) => return reply(r, "", "rejected"),
+    };
+    let Some(code) = text(&v, "code") else {
+        return reply(usage(SHAPE), "", "rejected");
+    };
+    if v.get("device").and_then(|d| d.get("kind")).and_then(Value::as_str) != Some(connect_users::DEVICE_KIND_WATCH) {
+        return reply(usage(&format!("device.kind must be \"watch\": {SHAPE}")), "", "rejected");
+    }
+    let device = match k2_core::skin::app_login::parse_device(v.get("device")) {
+        Ok(Some(d)) => d,
+        Ok(None) => return reply(usage(SHAPE), "", "rejected"),
+        Err(e) => return reply(usage(&e), "", "rejected"),
+    };
+    let started = std::time::Instant::now();
+    let redeemed = pairing::redeem_child(code, &device.id, &watch_name(&v["device"]));
+    let redeem_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+    match redeemed {
+        Ok(Ok(paired)) => {
+            let s = &paired.session;
+            // D10: the watch's own (capped) role, never the login's by name.
+            let role = connect_users::role_for_session(&s.token).map(|r| r.as_wire()).unwrap_or("member");
+            let body = json!({
+                "ok": true,
+                "token": s.token,
+                "username": s.username,
+                "role": role,
+                "kind": connect_users::DEVICE_KIND_WATCH,
+                "parentId": s.parent_id,
+                "expiresAt": s.expires_at.to_rfc3339(),
+                "maxExpiresAt": s.max_expires_at.to_rfc3339(),
+                "slidingDays": connect_users::DEVICE_SESSION_TTL_DAYS,
+                "maxDays": connect_users::DEVICE_SESSION_MAX_DAYS,
+                "mustChangePassword": false,
+                "device": { "sessionId": s.session_id, "id": device.id, "name": paired.device_name, "kind": connect_users::DEVICE_KIND_WATCH },
+                "serverName": server_display_name(public_host),
+            });
+            PairReply {
+                response: CliResponse::ok_json(body.to_string()),
+                user: s.username.clone(),
+                outcome: "ok",
+                paired: Some((paired.device_name.clone(), s.parent_id.clone(), s.session_id.clone())),
+                redeem_ms,
+                refused_phone: None,
+            }
+        }
+        Ok(Err(no)) => {
+            PairReply { redeem_ms, refused_phone: no.parent_id, ..reply(pair_invalid(), &no.username, no.why.as_str()) }
+        }
+        Err(e) => PairReply { redeem_ms, ..reply(CliResponse::internal_error(e), "", "error") },
+    }
+}
+
+/// D15: tell the person and the owner a watch was paired through a phone.
+pub fn notify_watch_paired(username: &str, watch_name: &str, phone_session: &str) {
+    let phone = connect_users::device_sessions(Some(username))
+        .ok()
+        .and_then(|l| l.into_iter().find(|d| d.id == phone_session))
+        .map(|d| d.name)
+        .unwrap_or_else(|| "a paired phone".to_string());
+    let title = format!("Watch \"{watch_name}\" paired for {username}");
+    let body = format!(
+        "A watch named \"{}\" was paired to the login **{username}** through the phone \"{}\".\n\n\
+         Not you? Remove it: Settings → Network → Companion → Paired phones, or `{CLI_NAME} users phones` then `{CLI_NAME} users unpair-phone <id>`. \
+         Removing the phone, or changing the login's password, ends the watch too.",
+        notice_safe(watch_name),
+        notice_safe(&phone),
+    );
+    if let Err(e) = crate::feedback_routes::file_people_notice(
+        k2_core::db::AUDIT_SENTINEL_IDS[0],
+        crate::feedback_routes::SECURITY_NOTICE_FROM,
+        &title,
+        &body,
+        &[username.to_string()],
+    ) {
+        k2_core::log_debug!("[pairing] watch paired notice for {username}: {e}");
+    }
+}
+
 /// `GET /cli/auth/devices`. `current` = the caller's own session id (to
 /// mark "this phone").
 pub fn handle_devices(caller: &Caller, current: Option<&str>, mine: bool) -> CliResponse {
@@ -1118,6 +1343,10 @@ pub fn handle_devices(caller: &Caller, current: Option<&str>, mine: bool) -> Cli
                         "grandfathered": d.grandfathered,
                         "lastUsedAt": d.last_used_at,
                         "current": current == Some(d.id.as_str()),
+                        // pair.child.v1 (additive): `phone` | `watch`, and a
+                        // watch's phone (null for a phone).
+                        "kind": d.kind,
+                        "parentId": d.parent_id,
                     })
                 })
                 .collect();
@@ -1138,13 +1367,15 @@ pub fn handle_revoke(caller: &Caller, body: &[u8]) -> (CliResponse, Option<Strin
         return (usage("send {id} (from GET /cli/auth/devices)"), None);
     };
     let only = if caller.sees_everyone() { None } else { caller.login() };
+    // Read before it ends: what the answer calls it.
+    let kind = connect_users::device_sessions(only).ok().and_then(|l| l.into_iter().find(|d| d.id == id)).map(|d| d.kind);
     match connect_users::revoke_device_session(id, only) {
         Ok(Some(user)) => (
-            CliResponse::ok_json(json!({ "ok": true, "revoked": id, "username": user }).to_string()),
+            CliResponse::ok_json(json!({ "ok": true, "revoked": id, "username": user, "kind": kind }).to_string()),
             Some(user),
         ),
         Ok(None) => (
-            refusal("404 Not Found", "no_such_device", "no paired phone with that id is yours to end"),
+            refusal("404 Not Found", "no_such_device", "no paired phone or watch with that id is yours to end"),
             None,
         ),
         Err(e) => (CliResponse::internal_error(e), None),
@@ -1166,6 +1397,15 @@ mod tests {
     }
 
     #[test]
+    fn an_unnamed_watch_is_called_watch() {
+        for name in [json!(null), json!(""), json!("  ")] {
+            assert_eq!(watch_name(&json!({ "id": "w", "name": name })), "Watch");
+        }
+        assert_eq!(watch_name(&json!({ "id": "w" })), "Watch");
+        assert_eq!(watch_name(&json!({ "name": "Oona's Watch" })), "Oona's Watch");
+    }
+
+    #[test]
     fn a_finished_code_becomes_a_frame_for_its_minter() {
         let at = chrono::Utc::now();
         let paired = pairing::CodeStatus {
@@ -1174,6 +1414,7 @@ mod tests {
             minted_by: "owner-token".into(),
             expires_at: at,
             state: pairing::CodeState::Paired { device_name: "iPad".into(), session_id: "s-1".into() },
+            parent_id: None,
         };
         let ev = code_event(&paired);
         assert_eq!(ev.person(), Some("owner"), "the owner token's frames go to the owner person");
@@ -1182,6 +1423,8 @@ mod tests {
             v,
             json!({ "kind": "pair_code_changed", "codeId": "pc_1", "state": "paired", "user": "ada", "deviceName": "iPad", "sessionId": "s-1" })
         );
+        let watch = pairing::CodeStatus { parent_id: Some("phone-1".into()), ..paired.clone() };
+        assert_eq!(serde_json::to_value(code_event(&watch)).expect("ser")["parentId"], "phone-1", "a watch's frame names its phone");
         let expired = pairing::CodeStatus { state: pairing::CodeState::Expired, ..paired };
         let v: Value = serde_json::to_value(code_event(&expired)).expect("ser");
         assert_eq!((v["state"].clone(), v["deviceName"].clone(), v["sessionId"].clone()), (json!("expired"), Value::Null, Value::Null));

@@ -1355,7 +1355,7 @@ pub fn is_members_agent_with(conn: &Connection, ws: &str) -> bool {
     match hirer_of(conn, ws) {
         Ok(Some(actor)) => match actor.strip_prefix("user:") {
             Some(name) => !matches!(
-                crate::connect_users::role_for_user(name),
+                crate::connect_users::stored_role(name),
                 Some(crate::connect_users::Role::Owner | crate::connect_users::Role::Admin)
             ),
             None => false,

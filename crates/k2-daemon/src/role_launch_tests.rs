@@ -169,6 +169,24 @@ fn a_fenced_agent_starts_inside_its_project() {
     }
 }
 
+/// pair.child.v1: a message from a person's watch wakes the agent, but the
+/// watch doesn't count as the person who takes up a changed launch block.
+#[test]
+fn a_watch_is_not_the_person_for_a_launch_block() {
+    use k2_core::connect_users as cu;
+    crate::test_support::with_temp_home(|| {
+        cu::add_user("rlown", "password123").expect("add");
+        cu::set_role("rlown", cu::Role::Owner).expect("owner");
+        let epoch = cu::live_user_epoch("rlown").expect("epoch");
+        let phone = cu::create_device_session("rlown", epoch, "ios-r", "Phone", "user:rlown", true).expect("phone");
+        let sid = cu::validate_device_session(&phone).expect("live").1;
+        let watch = cu::create_child_session("rlown", epoch, &sid, "watch-r", "Watch", true).expect("watch").token;
+        let as_ = |tok: &str| k2_core::terminal::write_floor::with_credential(Some(tok.into()), || asker("ws-x"));
+        assert_eq!(as_(&phone), Asker::Person);
+        assert_eq!(as_(&watch), Asker::Server);
+    });
+}
+
 /// One door: no other file of this crate starts a session from a role
 /// file's launch block.
 #[test]

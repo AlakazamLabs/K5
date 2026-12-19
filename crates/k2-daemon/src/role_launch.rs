@@ -56,9 +56,9 @@ fn recorded(workspace_id: &str) -> Option<Last> {
 /// Which session of an agent asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asker {
-    /// A person: the owner, or a signed-in login.
+    /// A person: the owner, or a signed-in login (not from a watch).
     Person,
-    /// K2's own work, or a request that names nobody.
+    /// K2's own work, a request that names nobody, or a person's watch.
     Server,
     /// This workspace's main session.
     Main,
@@ -72,7 +72,8 @@ pub enum Asker {
 /// Who the current request is, for `workspace_id`.
 pub fn asker(workspace_id: &str) -> Asker {
     let Some(p) = crate::caller_workspace::request_principal() else {
-        return if crate::session_origin::request_opener().is_some() { Asker::Person } else { Asker::Server };
+        let watch = k2_core::terminal::write_floor::watch_login().is_some();
+        return if !watch && crate::session_origin::request_opener().is_some() { Asker::Person } else { Asker::Server };
     };
     if p.workspace_uuid.trim() != workspace_id {
         return Asker::OtherWorkspace;
