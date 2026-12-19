@@ -84,6 +84,9 @@ fn bash_lib() -> String {
             "# END_CLI_SOCKET_FIRST_AUTH",
         ),
         requests,
+        // Whether an everyday command's badge was refused, asked by each sender.
+        common::block(&k2, "_cli_badge_refused() {", "}"),
+        common::block(&k2, "_cli_badge_can_go_on() {", "}"),
         common::block(&k2, "urlencode() {", "}"),
         common::block(&k2, "cli_post_form() {", "}"),
         common::block(
