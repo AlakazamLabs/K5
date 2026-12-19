@@ -339,6 +339,9 @@ fn check_claim(ctx: &Ctx) -> Check {
     let Some(addr) = text_param(ctx, "address").and_then(k2_core::postal::parse_address) else {
         return Check::Moved(format!("address= must be a Postal address: {}", k2_core::postal::ADDRESS_FORMS));
     };
+    if let Some(hint) = postal_routes::wrong_label_hint(&addr) {
+        return Check::Moved(hint);
+    }
     let addr = addr.as_string();
     let (mine, holder) = k2_core::db::read(|conn| {
         (k2_core::postal::store::handle_for_workspace(conn, &ctx.workspace_id), k2_core::postal::store::address_holder(conn, &addr))

@@ -3,12 +3,15 @@ person invites the other before either request was answered. One exchange of
 codes must make one friendship, and nothing may be confirmed, rejected or
 revoked for the other request, which runs out.
 
-    python3 -B tests/interop/crossed_invites.py --out DIR --a DAEMON --b DAEMON [--expect-mismatch]
+    python3 -B tests/interop/crossed_invites.py --out DIR --a DAEMON --b DAEMON [--expect-mismatch] [--restart-a]
 
 Run it new with new, and new with an older build in both seats (A asks
 first, so A's pairing has the lower id). --expect-mismatch: two older
 builds, where each may hold its own pairing: passes only when their codes
-differ, which shows the test crosses the requests for real.
+differ, which shows the test crosses the requests for real. --restart-a:
+A restarts right after B answered A's request (the test plane shows A that
+answer only after the restart), so A has lost it; the two must still settle
+on one pairing, in about two minutes, not when the plane ends it.
 
 The plane is postal_plane.py's, which here lists no pairing to anyone until
 two are open in opposite directions, so the crossing never depends on
@@ -17,6 +20,7 @@ import argparse
 import json
 import os
 import shutil
+import time
 import sys
 import uuid
 
@@ -38,7 +42,14 @@ class CrossedPlane(postal_plane.Plane):
 
     def __init__(self, *a, **kw):
         self.steps = []
+        self.hold = None  # a label that isn't shown the answer to its own request yet
         super().__init__(*a, **kw)
+
+    def view(self, x, label):
+        v = super().view(x, label)
+        if self.hold == label and v["side"] == "from" and v["step"] == "responded":
+            v.update(step="requested", status="pending_out", nb=None, peer_key_pem=None)
+        return v
 
     def crossed(self):
         ways = {(x["from"], x["to"]) for x in self.pairs.values()}
@@ -53,7 +64,7 @@ class CrossedPlane(postal_plane.Plane):
     def pair_route(self, m, rest, bearer, b):
         pid, _, action = rest.partition("/")
         if m == "POST":
-            self.steps.append((self.role_of_label.get(self._who(bearer), "?"), pid, action, b.get("decision")))
+            self.steps.append((self.role_of_label.get(self._who(bearer), "?"), pid, action, (b or {}).get("decision")))
         return super().pair_route(m, rest, bearer, b)
 
 
@@ -76,15 +87,30 @@ def run(args, root):
             own.poll(f"{ADDR[r]} on the test plane", 120, r, f"/cli/postal/status?workspace={harness.quote(ws[r])}",
                      lambda v: (v.get("plane") or {}).get("connected") is True and (v.get("handle") or {}).get("status") == "claimed")
             own.ok(r, "POST", "/cli/postal/route", {"workspace": ws[r], "targets": "inbox", "wake": False})
+        if args.restart_a:
+            plane.hold = harness.LABELS["A"]
         for r in ("A", "B"):
             v = own.ok(r, "POST", "/cli/postal/invite", {"workspace": ws[r], "to": ADDR[OTHER[r]], "why": "crossed"})
             if v.get("sent") is not True:
                 raise harness.Fail(f"{r}'s invite did not go out: {v}")
+            time.sleep(0.01)  # the two ids in order
         ids = {x["from"]: pid for pid, x in plane.pairs.items()}
         first, second = ids[ADDR["A"]], ids[ADDR["B"]]
         if len(plane.pairs) != 2 or not first < second:
             raise harness.Fail(f"the requests did not cross with A's lower: {ids}")
         print(f"crossed: A's {first}, B's {second}", flush=True)
+        if args.restart_a:
+            own.until("B's answer to A's request", 120, lambda: plane.pairs[first]["step"] == "responded")
+            d = daemons["A"]
+            d.stop()
+            os.remove(os.path.join(d.dot(), "daemon.port"))
+            d.start()
+            own.poll("A ready again", 90, "A", "/boot-status", lambda v: v.get("phase") == "ready")
+            with plane.cv:
+                plane.hold = None
+                plane._pair_event(plane.pairs[first])
+                plane.cv.notify_all()
+            print("A restarted after B answered A's request", flush=True)
 
         def friend(r, status, code=None):
             st, v = own.call(r, "GET", f"/cli/postal/friends?workspace={harness.quote(ws[r])}", poll=True)
@@ -93,7 +119,8 @@ def run(args, root):
                     return f
             return None
 
-        rows = {r: own.until(f"a code at {r}", 150, lambda r=r: friend(r, "pending_in", True)) for r in ("A", "B")}
+        wait = 300 if args.restart_a else 150
+        rows = {r: own.until(f"a code at {r}", wait, lambda r=r: friend(r, "pending_in", True)) for r in ("A", "B")}
         codes = {r: own.ok(r, "GET", f"/cli/postal/code?workspace={harness.quote(ws[r])}&id={rows[r]['id']}")["code"].replace(" ", "") for r in rows}
         held = {r: rows[r]["pairId"] for r in rows}
         if args.expect_mismatch:
@@ -147,6 +174,7 @@ def main(argv):
     ap.add_argument("--b", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--expect-mismatch", action="store_true")
+    ap.add_argument("--restart-a", action="store_true")
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
     root = harness.free_tmp_root()

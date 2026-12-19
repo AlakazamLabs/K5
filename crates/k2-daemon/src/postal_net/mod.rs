@@ -155,6 +155,7 @@ fn note(r: &Result<(), CallError>) {
             }
             *g = Some(Problem { code, hint, at: unix_now() });
             k2_core::postal::gate::set_network_available(false);
+            pairing::forget_theirs_open();
         }
     }
 }
@@ -234,8 +235,10 @@ pub fn tick(net: &Plane) -> Result<(), CallError> {
             }
         }
     }
-    pairing::send_unsent(net)?;
+    // The plane's pairs first: an invite to a peer whose own request is
+    // open waits for it.
     pairing::sync(net)?;
+    pairing::send_unsent(net)?;
     receive::pull(net)?;
     receive::land_waiting();
     send::advance_all(net)?;
@@ -324,6 +327,7 @@ impl Loop {
     fn turn(&mut self) -> Duration {
         if !k2_core::postal::enabled() {
             k2_core::postal::gate::set_network_available(false);
+            pairing::forget_theirs_open();
             self.cursor = None;
             return Duration::from_secs(2);
         }

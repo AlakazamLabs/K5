@@ -284,6 +284,9 @@ pub fn correct_address(conn: &Connection, h: &Handle, address: &super::Address, 
     if n == 0 {
         return Err(StoreError::HasAddress(h.address.clone()));
     }
+    // A row for this very address (a request to or from it, while it was
+    // someone else's) would now be a friend of itself.
+    conn.execute("DELETE FROM postal_friends WHERE handle_id = ?1 AND peer_address = ?2", params![h.id, address]).map_err(db)?;
     handle(conn, &h.id).ok_or(StoreError::NoAddress)
 }
 

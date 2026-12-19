@@ -564,14 +564,15 @@ fn people_only(what: &str) -> CliResponse {
 /// while this server hasn't connected since it started (it can't tell: the
 /// status says so later, and the right one replaces it, [`never_worked`]).
 pub(crate) fn wrong_label(addr: &k2_core::postal::Address) -> Option<CliResponse> {
+    wrong_label_hint(addr).map(|hint| err("400 Bad Request", "bad_postal_address", hint))
+}
+
+/// [`wrong_label`]'s words (a card's check says them too).
+pub(crate) fn wrong_label_hint(addr: &k2_core::postal::Address) -> Option<String> {
     let server = crate::postal_net::server_host()?;
     (addr.host_name() != server.name()).then(|| {
         let right = format!("{}::{}", addr.handle, server.host());
-        err(
-            "400 Bad Request",
-            "bad_postal_address",
-            format!("{} isn't an address on this server: its Postal label is {}, so it is {} postal claim {right}", addr.as_string(), server.name(), cli_name!()),
-        )
+        format!("{} isn't an address on this server: its Postal label is {}, so it is {} postal claim {right}", addr.as_string(), server.name(), cli_name!())
     })
 }
 
@@ -603,7 +604,12 @@ fn claim(who: &Who, ws: &Ws, address: Option<&str>, why: Option<&str>) -> CliRes
     };
     if let Some((_, session)) = who.passport() {
         // An agent asks its person: a postal.claim card.
-        // What a card can't fix is answered here, before one goes up.
+        // What a card can't fix is answered here, before one goes up: an
+        // address under another label first (also the one it has, when that
+        // never worked), as a person is told.
+        if let Some(r) = wrong_label(&addr) {
+            return r;
+        }
         let a = addr.as_string();
         let (mine, holder) =
             k2_core::db::read(|conn| (store::handle_for_workspace(conn, &ws.id), store::address_holder(conn, &a)));
@@ -614,9 +620,6 @@ fn claim(who: &Who, ws: &Ws, address: Option<&str>, why: Option<&str>) -> CliRes
             (Some(h), _) if !never_worked(&h) => return store_err(StoreError::HasAddress(h.address)),
             (_, Some(other)) if other != ws.id => return store_err(StoreError::AddressTaken),
             _ => {}
-        }
-        if let Some(r) = wrong_label(&addr) {
-            return r;
         }
         if let Err(r) = accept_ready(who, false) {
             return r;
@@ -772,7 +775,7 @@ pub(crate) fn record_invite(ws: &Ws, handle: &store::Handle, peer: &k2_core::pos
             });
             // Not sent: their own request is open, and makes the same friendship.
             if !sent && crate::postal_net::pairing::theirs_open(&handle.address, &f.peer_address) {
-                out["hint"] = json!(format!("{} asked to be friends already: their request is being answered, and one exchange of codes covers both", f.peer_address));
+                out["hint"] = json!(format!("they asked to be friends already ({}): their request is being answered, and one exchange of codes covers both", f.peer_address));
             }
             // Kept here because this server can't accept the answer yet.
             if !sent && k2_core::postal::gate::network_available() && crate::postal_net::decide_token::linked() == Some(false) {

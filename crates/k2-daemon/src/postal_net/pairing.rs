@@ -57,19 +57,62 @@ enum State {
     Awaiting(Box<k2_core::postal::sdk::pairing::AwaitingPeer>),
 }
 
-static PAIRS: Mutex<Option<HashMap<String, State>>> = Mutex::new(None);
+/// One pairing held here: its state, when it was first held, and this
+/// box's address it belongs to.
+struct Held {
+    state: State,
+    at: i64,
+    local: String,
+}
 
-fn with_pairs<T>(f: impl FnOnce(&mut HashMap<String, State>) -> T) -> T {
+/// When and for whom a held pairing was first held (kept when a state is
+/// put back).
+struct Since {
+    at: i64,
+    local: String,
+}
+
+static PAIRS: Mutex<Option<HashMap<String, Held>>> = Mutex::new(None);
+
+/// A pairing is held at most this long: the plane ends every pairing within
+/// 10 minutes, so anything older is dead weight.
+const HELD_MAX_SECS: i64 = 2 * 600;
+
+/// How long a request of theirs this server answered may stay unrevealed
+/// while they answered ours, before this server takes theirs as given up
+/// (they lost it in a restart) and lets ours go on. A server that still has
+/// its request reveals it in the same pass as it answers ours.
+pub(crate) const GIVE_UP_SECS: i64 = 90;
+
+fn with_pairs<T>(f: impl FnOnce(&mut HashMap<String, Held>) -> T) -> T {
     let mut g = PAIRS.lock().unwrap_or_else(|p| p.into_inner());
     f(g.get_or_insert_with(HashMap::new))
 }
 
-fn put(id: &str, s: State) {
-    with_pairs(|m| m.insert(id.to_string(), s));
+/// Hold a new state for `id`, for this box's address `local`.
+fn put(id: &str, s: State, local: &str) {
+    with_pairs(|m| m.insert(id.to_string(), Held { state: s, at: now(), local: local.to_string() }));
 }
 
-fn take(id: &str) -> Option<State> {
-    with_pairs(|m| m.remove(id))
+/// Put a taken state back, as it was first held.
+fn restore(id: &str, s: State, since: Since) {
+    with_pairs(|m| m.insert(id.to_string(), Held { state: s, at: since.at, local: since.local }));
+}
+
+fn take(id: &str) -> Option<(State, Since)> {
+    with_pairs(|m| m.remove(id)).map(|h| (h.state, Since { at: h.at, local: h.local }))
+}
+
+/// Requests of theirs to `local` answered here and not revealed yet: they
+/// count against the queue's limit like the ones a person is asked about.
+fn answering(local: &str) -> i64 {
+    with_pairs(|m| m.values().filter(|h| h.local == local && matches!(h.state, State::Responder(_))).count() as i64)
+}
+
+/// Drop what is held longer than any pairing can live.
+fn evict_old() {
+    let t = now();
+    with_pairs(|m| m.retain(|_, h| t.saturating_sub(h.at) < HELD_MAX_SECS));
 }
 
 fn has(id: &str) -> bool {
@@ -92,12 +135,12 @@ pub(crate) fn backdate_answer_for_test(local: &str, peer: &str, pair_id: &str, s
 /// Tests: hold a finished handshake for `pair_id`, as step 3 or 4 would.
 #[cfg(test)]
 pub(crate) fn hold_handshake_for_test(pair_id: &str, hs: Handshake) {
-    put(pair_id, State::Handshake(hs));
+    put(pair_id, State::Handshake(hs), "");
 }
 
 /// Is a handshake waiting for this pair's person (the code check)?
 pub fn handshake_waiting(pair_id: &str) -> bool {
-    with_pairs(|m| matches!(m.get(pair_id), Some(State::Handshake(_))))
+    with_pairs(|m| matches!(m.get(pair_id).map(|h| &h.state), Some(State::Handshake(_))))
 }
 
 pub(crate) fn now() -> i64 {
@@ -228,6 +271,12 @@ pub fn theirs_open(local: &str, peer: &str) -> bool {
     g.as_ref().is_some_and(|s| s.contains(&(local.to_string(), peer.to_string())))
 }
 
+/// Forget what [`sync`] found (the network is gone, or Postal is off): no
+/// invite waits on a request nobody can see any more.
+pub(crate) fn forget_theirs_open() {
+    *THEIRS_OPEN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// Tests: forget what [`sync`] found.
 #[cfg(test)]
 pub(crate) fn forget_theirs_open_for_test() {
@@ -276,7 +325,7 @@ pub fn send_unsent(net: &Plane) -> Result<(), CallError> {
             }
             Ok(_) => {
                 db(|c| store::set_pair_id(c, &f.id, &id)).map_err(|e| CallError::NoConnect(e.hint()))?;
-                put(&id, State::Initiator(init));
+                put(&id, State::Initiator(init), &h.address);
             }
             Err(e) if e.is_retryable() => return Err(CallError::Plane(e)),
             Err(e) => {
@@ -297,9 +346,10 @@ pub fn send_unsent(net: &Plane) -> Result<(), CallError> {
 pub fn sync(net: &Plane) -> Result<(), CallError> {
     let list: PairList = net.box_json(&plane::pairs_list())?;
     let pairs: Vec<PairItem> = list.pairs.into_iter().filter(|p| p.sas_version == 2).collect();
+    evict_old();
     let theirs: HashSet<(String, String)> = pairs
         .iter()
-        .filter(|p| is_theirs(p) && is_open(p) && (answered(p) || will_answer(p)))
+        .filter(|p| is_theirs(p) && is_open(p) && will_answer(p))
         .map(|p| (normal(&p.handle), normal(&p.peer)))
         .collect();
     *THEIRS_OPEN.lock().unwrap_or_else(|p| p.into_inner()) = Some(theirs);
@@ -332,25 +382,30 @@ fn is_theirs(p: &PairItem) -> bool {
     p.side.as_deref() == Some("to")
 }
 
+/// Open on the plane: waiting for one of the two sides. A status this
+/// version doesn't know is not counted open.
 fn is_open(p: &PairItem) -> bool {
-    matches!(p.status, PairStatus::PendingIn | PairStatus::PendingOut | PairStatus::Unknown)
+    matches!(p.status, PairStatus::PendingIn | PairStatus::PendingOut)
 }
 
 fn revealed(p: &PairItem) -> bool {
     p.step.as_deref() == Some("revealed")
 }
 
-fn answered(p: &PairItem) -> bool {
-    revealed(p) || p.step.as_deref() == Some("responded")
-}
-
-/// Can this server answer a request of theirs? Answered here already, or:
-/// an id, key and commitment the SDK takes, a try left with that peer, not
-/// blocked, and room in the queue. The plane expires one it doesn't answer,
-/// and one it can't answer never holds back a request of ours.
+/// Can this server answer a request of theirs? Answered here and still held
+/// (a restart forgets it, and the plane's step alone proves nothing), or
+/// waiting for an answer that this server would give: an id, key and
+/// commitment the SDK takes, a try left with that peer, its address here on
+/// the network, not blocked, and room in the queue (with the ones being
+/// answered). The plane expires one it doesn't answer, and one it can't
+/// answer never holds back a request of ours.
 fn will_answer(p: &PairItem) -> bool {
     if has(&p.id) {
         return true;
+    }
+    let waiting_here = p.step.as_deref() == Some("requested") && p.status == PairStatus::PendingIn;
+    if !waiting_here || k2_core::postal::parse_address(&p.peer).is_none() {
+        return false;
     }
     let readable = wire::is_canonical_ulid(&p.id)
         && p.peer_key_pem.as_deref().is_some_and(|k| PublicKey::from_pem(k).is_ok())
@@ -360,11 +415,27 @@ fn will_answer(p: &PairItem) -> bool {
     }
     let (local, peer) = (normal(&p.handle), normal(&p.peer));
     db(|c| {
-        let Some(h) = store::handle_by_address(c, &local) else { return false };
+        let Some(h) = store::handle_by_address(c, &local).filter(|h| h.status == "claimed") else { return false };
         let blocked = store::friend_by_peer(c, &h.id, &peer).is_some_and(|f| f.status == "blocked");
         let (_, waiting, _) = store::counts(c, &h.id);
-        !blocked && waiting < store::PENDING_IN_CAP
+        !blocked && waiting + answering(&h.address) < store::PENDING_IN_CAP
     })
+}
+
+/// When this server answered `p` (its own count of tries keeps the time).
+fn answered_at(p: &PairItem) -> Option<i64> {
+    attempts_for(&normal(&p.handle), &p.peer).log().iter().find(|(_, id)| *id == p.id).map(|(at, _)| *at)
+}
+
+/// Has the other side given up `theirs`, a request of theirs this server
+/// answered, so that `ours` (which they answered) goes on? They answered
+/// ours while theirs stayed unrevealed for [`GIVE_UP_SECS`] after this
+/// server's answer: a server that still had theirs would have revealed it.
+fn given_up(theirs: &PairItem, ours: &PairItem) -> bool {
+    ours.step.as_deref() == Some("responded")
+        && theirs.step.as_deref() == Some("responded")
+        && has(&theirs.id)
+        && answered_at(theirs).is_some_and(|at| now().saturating_sub(at) >= GIVE_UP_SECS)
 }
 
 /// Is `item` one this server takes no step on, so it runs out by itself?
@@ -383,23 +454,27 @@ fn will_answer(p: &PairItem) -> bool {
 ///   answer, can't finish and doesn't count.
 fn left_to_expire(item: &PairItem, all: &[PairItem], h: &store::Handle) -> bool {
     let settled = db(|c| store::friend_by_peer(c, &h.id, &normal(&item.peer))).is_some_and(|f| {
-        let key = || item.peer_key_pem.as_deref().and_then(|pem| PublicKey::from_pem(pem).ok()).map(|k| k.fingerprint().to_hex());
-        f.pair_id.as_deref().is_some_and(|p| p != item.id)
+        f.pair_id.as_deref() != Some(item.id.as_str())
             && match f.status.as_str() {
-                "pending_in" => true,
+                "pending_in" | "accepted" | "rekey_pending" => true,
                 "pending_out" => f.decided_by.is_some(),
-                "accepted" => key().is_some_and(|k| f.peer_fingerprint.as_deref() == Some(k.as_str())),
                 _ => false,
             }
     });
-    let crosses = |o: &&PairItem| is_open(o) && normal(&o.handle) == normal(&item.handle) && normal(&o.peer) == normal(&item.peer) && is_theirs(o) != is_theirs(item);
+    let beside = |o: &&PairItem| o.id != item.id && is_open(o) && normal(&o.handle) == normal(&item.handle) && normal(&o.peer) == normal(&item.peer);
     settled
-        || all.iter().filter(crosses).any(|o| {
-            if is_theirs(item) {
-                revealed(o) || (o.id < item.id && has(&o.id))
-            } else {
-                answered(o) || (o.id < item.id && will_answer(o))
-            }
+        || all.iter().filter(beside).any(|o| match (is_theirs(item), is_theirs(o)) {
+            // Theirs, beside ours: ours goes on once revealed, or while it is
+            // the lower one; only while this server still holds it.
+            (true, false) => has(&o.id) && (revealed(o) || o.id < item.id),
+            // Theirs beside theirs: one at a time, the lowest first, so a
+            // peer never uses up its tries here in one pass.
+            (true, true) => will_answer(o) && (has(&o.id) || o.id < item.id),
+            // Ours beside theirs: theirs goes on when answered here or lower,
+            // unless they gave it up.
+            (false, true) => will_answer(o) && (has(&o.id) || o.id < item.id) && !given_up(o, item),
+            // Ours beside ours (one asked again after a lost one): nothing to choose.
+            (false, false) => false,
         })
 }
 
@@ -450,12 +525,12 @@ fn respond(net: &Plane, item: &PairItem, h: &store::Handle) -> Result<(), CallEr
     let req = plane::pair_respond(&item.id, &resp, Typ::Session).map_err(CallError::Plane)?;
     let (s, b) = net.box_call(&req)?;
     plane::parse::<serde_json::Value>(s, &b).map_err(CallError::Plane)?;
-    put(&item.id, State::Responder(state));
+    put(&item.id, State::Responder(state), &h.address);
     Ok(())
 }
 
 fn reveal(net: &Plane, item: &PairItem, h: &store::Handle, friend: Option<store::Friend>) -> Result<(), CallError> {
-    let Some(State::Initiator(init)) = take(&item.id) else {
+    let Some((State::Initiator(init), since)) = take(&item.id) else {
         // A restart lost the commitment's nonce: ask again with a new id.
         if let Some(f) = friend.filter(|f| f.status == "pending_out" && f.decided_by.is_none()) {
             let _ = db(|c| c.execute("UPDATE postal_friends SET pair_id = NULL WHERE id = ?1", rusqlite::params![f.id]));
@@ -463,7 +538,7 @@ fn reveal(net: &Plane, item: &PairItem, h: &store::Handle, friend: Option<store:
         return Ok(());
     };
     let (Some(pem), Some(nb)) = (item.peer_key_pem.as_deref(), item.nb.as_deref()) else {
-        put(&item.id, State::Initiator(init));
+        restore(&item.id, State::Initiator(init), since);
         return Ok(());
     };
     let Ok(resp) = Response::from_parts(pem, nb) else { return Ok(()) };
@@ -478,29 +553,41 @@ fn reveal(net: &Plane, item: &PairItem, h: &store::Handle, friend: Option<store:
     let (s, b) = net.box_call(&req)?;
     plane::parse::<serde_json::Value>(s, &b).map_err(CallError::Plane)?;
     raise(&hs, h, item);
-    put(&item.id, State::Handshake(hs));
+    keep_if_raised(&item.id, hs, h);
     Ok(())
 }
 
 fn finish_responder(item: &PairItem, h: &store::Handle) -> Result<(), CallError> {
-    if handshake_waiting(&item.id) || with_pairs(|m| matches!(m.get(&item.id), Some(State::Awaiting(_)))) {
+    if handshake_waiting(&item.id) || with_pairs(|m| matches!(m.get(&item.id).map(|h| &h.state), Some(State::Awaiting(_)))) {
         return Ok(());
     }
-    let Some(State::Responder(r)) = take(&item.id) else { return Ok(()) };
+    let Some((State::Responder(r), since)) = take(&item.id) else { return Ok(()) };
     let Some(Ok(rv)) = item.na.as_deref().map(Reveal::from_hex) else {
-        put(&item.id, State::Responder(r));
+        restore(&item.id, State::Responder(r), since);
         return Ok(());
     };
     match r.finish(rv, now()) {
         Ok(hs) => {
             raise(&hs, h, item);
-            put(&item.id, State::Handshake(hs));
+            keep_if_raised(&item.id, hs, h);
         }
         // The reveal doesn't open the commitment kept in step 2: a plane
         // that steered the code. Nothing is raised; the pair dies.
         Err(e) => k2_core::log_debug!("[postal] pair {}: the reveal was refused ({e})", item.id),
     }
     Ok(())
+}
+
+/// Keep the handshake only when [`raise`] recorded this very pairing as the
+/// request a person answers (its row, waiting): a blocked peer, a full queue
+/// or a row that holds another pairing raises no card, and a code nobody can
+/// type is never kept.
+fn keep_if_raised(pair_id: &str, hs: Handshake, h: &store::Handle) {
+    if db(|c| store::friend_by_pair(c, pair_id)).is_some_and(|f| f.status == "pending_in") {
+        put(pair_id, State::Handshake(hs), &h.address);
+    } else {
+        k2_core::log_debug!("[postal] pair {pair_id}: no card was raised for it; its handshake isn't kept");
+    }
 }
 
 /// The SDK's human gate, on both boxes: record the request and put the
@@ -524,20 +611,20 @@ fn pin(item: &PairItem, h: &store::Handle, friend: Option<store::Friend>) -> Res
     if f.status == "accepted" {
         return Ok(());
     }
-    let Some(State::Awaiting(w)) = take(&item.id) else {
+    let Some((State::Awaiting(w), since)) = take(&item.id) else {
         // Accepted on the plane, but this box can't check the other
         // side's signature (no transcript: a restart, or never confirmed
         // here). Not a friend; the person pairs again.
         return Ok(());
     };
     let Some(pc) = item.peer_confirmation() else {
-        put(&item.id, State::Awaiting(w));
+        restore(&item.id, State::Awaiting(w), since);
         return Ok(());
     };
     let Some(decision) = Decision::parse(&pc.decision) else {
         // Not a decision this SDK knows: nothing to verify yet.
         k2_core::log_debug!("[postal] pair {}: the other side's decision isn't one this server knows", item.id);
-        put(&item.id, State::Awaiting(w));
+        restore(&item.id, State::Awaiting(w), since);
         return Ok(());
     };
     match w.peer_confirmation(decision, pc.sig.as_deref().unwrap_or("")) {
@@ -591,7 +678,7 @@ pub fn confirm(net: &Plane, f: &store::Friend, typed: &str, by: &str) -> Result<
     if k2_core::postal::keys::decide_token(&label).map_err(CallError::NoConnect)?.is_none() {
         return Err(CallError::NoOwnerLink(label));
     }
-    let Some(State::Handshake(hs)) = take(&pair_id) else {
+    let Some((State::Handshake(hs), _)) = take(&pair_id) else {
         return Err(CallError::NoConnect("this pairing's code check isn't waiting any more (it expired, or this server restarted): pair again".into()));
     };
     let ident = identity_of(&h.address)?;
@@ -607,7 +694,7 @@ pub fn confirm(net: &Plane, f: &store::Friend, typed: &str, by: &str) -> Result<
             }
             db(|c| store::confirmed_waiting_peer(c, &f.id, by)).map_err(|e| CallError::NoConnect(e.hint()))?;
             k2_core::postal::gate::clear_code(&f.id);
-            put(&pair_id, State::Awaiting(awaiting));
+            put(&pair_id, State::Awaiting(awaiting), &h.address);
             // The other side may have confirmed first.
             let item: Result<PairItem, _> = net.box_json(&plane::pair_get(&pair_id).map_err(CallError::Plane)?);
             if let Ok(item) = item {
@@ -631,7 +718,7 @@ pub fn confirm(net: &Plane, f: &store::Friend, typed: &str, by: &str) -> Result<
 /// nothing to sign; the plane lets the request expire.
 pub fn reject(net: &Plane, f: &store::Friend) -> Result<(), CallError> {
     let Some(pair_id) = f.pair_id.clone() else { return Ok(()) };
-    let Some(State::Handshake(hs)) = take(&pair_id) else { return Ok(()) };
+    let Some((State::Handshake(hs), _)) = take(&pair_id) else { return Ok(()) };
     let h = db(|c| store::handle(c, &f.handle_id)).ok_or_else(|| CallError::NoConnect("no Postal address".into()))?;
     let label = k2_core::postal::parse_address(&h.address).map(|a| a.host_name()).unwrap_or_default();
     let ident = identity_of(&h.address)?;
@@ -660,7 +747,7 @@ pub fn revoke(net: &Plane, f: &store::Friend) -> Result<(), CallError> {
 /// Which side this box is, for a pair it holds (tests, status).
 pub fn side_of(pair_id: &str) -> Option<Side> {
     with_pairs(|m| match m.get(pair_id) {
-        Some(State::Handshake(h)) => Some(h.side()),
+        Some(Held { state: State::Handshake(h), .. }) => Some(h.side()),
         _ => None,
     })
 }
