@@ -18,6 +18,9 @@ export class LiveSocket extends EventTarget {
     this[`on${type}`]?.(ev)
     this.dispatchEvent(ev)
   }
+  /** What a failed check prints. Without it every missed try of a `waitFor` writes out all that hangs on the socket,
+   *  down to the page: more than a second each when the output isn't cut short (`truncateThreshold: 0`). */
+  [Symbol.for('nodejs.util.inspect.custom')](): string { return `LiveSocket(${this.url}, ${this.readyState})` }
   send(text: string): void { this.sent.push(text) }
   open(): void { this.readyState = 1; this.tell('open') }
   refuse(): void { this.readyState = 3; this.tell('error'); this.tell('close', 1006) }
