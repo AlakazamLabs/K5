@@ -48,7 +48,6 @@ import {
   type RetainedChatSlotKind,
 } from '@/stores/retained-chat'
 import { BASE_RETAINED_CAP, BASE_RETAINED_CAP_REMOTE, computeRetainedSet } from '@/kessel-term/retainedChat'
-import { dialOrderChanged } from '@/lib/grid-dial-queue'
 import { readDebugKey } from '@/lib/debug-keys'
 import { guardOffWindowChats } from '@/lib/off-window-chat'
 import { PinnedChatPlaces } from './pinnedChatPlace'
@@ -426,9 +425,6 @@ const RetainedPane = React.memo(function RetainedPane({
     const el = containerRef.current
     if (el) places.place(el, { slot: slotEl, visible: slotVisible, hiddenHost })
   }, [slotEl, slotVisible, hiddenHost, places])
-
-  // After the panes inside know it (their effects run first).
-  useEffect(() => dialOrderChanged(), [slotVisible])
 
   // Final removal on real unmount only (eviction / retainer teardown);
   // the re-parent effect above must never detach as a cleanup side

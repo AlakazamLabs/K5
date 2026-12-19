@@ -153,13 +153,13 @@ export function parseHomeChatFrame(data: unknown): HomeChatFrame | null {
 }
 
 export interface HomeChatEventsDeps {
-  open: (url: string, scope: ServerScope) => WebSocket | Promise<WebSocket>
+  open: (url: string, scope: ServerScope, signal: AbortSignal) => WebSocket | Promise<WebSocket>
   setTimer: (fn: () => void, ms: number) => unknown
   clearTimer: (t: unknown) => void
 }
 
 const realDeps: HomeChatEventsDeps = {
-  open: (url, scope) => openQueuedWebSocket(scope, url),
+  open: (url, scope, signal) => openQueuedWebSocket(scope, url, { signal }),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
 }
@@ -180,6 +180,7 @@ export function subscribeHomeChatEvents(
   deps: HomeChatEventsDeps = realDeps,
 ): () => void {
   let stopped = false
+  const gone = new AbortController()
   let ws: WebSocket | null = null
   let timer: unknown = null
   let tries = 0
@@ -226,8 +227,9 @@ export function subscribeHomeChatEvents(
     let opened = false
     let sock: WebSocket
     try {
-      sock = await deps.open(url, scope)
+      sock = await deps.open(url, scope, gone.signal)
     } catch (err) {
+      if (stopped) return
       console.warn(`[home-chat] ${scope.hostKey}: dial failed:`, err)
       deadTries += 1
       schedule()
@@ -260,6 +262,7 @@ export function subscribeHomeChatEvents(
   void connect()
   return () => {
     stopped = true
+    gone.abort()
     if (timer !== null) deps.clearTimer(timer)
     if (ws) {
       ws.onclose = null

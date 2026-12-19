@@ -66,6 +66,7 @@ export function useOverlayChatter(opts: {
       return
     }
     let cancelled = false
+    const gone = new AbortController()
     let ws: WebSocket | null = null
 
     async function boot(): Promise<void> {
@@ -88,7 +89,7 @@ export function useOverlayChatter(opts: {
         if (cancelled) return
         const url = `${daemonWsBase(creds)}/cli/overlay/events?conversation=${encodeURIComponent(conv)}&token=${encodeURIComponent(creds.token)}`
         // MS70: through the per-server dial queue.
-        ws = await openQueuedWebSocket(scope, url, { background: () => !onScreenRef.current })
+        ws = await openQueuedWebSocket(scope, url, { signal: gone.signal, background: () => !onScreenRef.current })
         if (cancelled) {
           releaseOverlayWebSocket(ws)
           ws = null
@@ -123,6 +124,7 @@ export function useOverlayChatter(opts: {
     void boot()
     return () => {
       cancelled = true
+      gone.abort()
       if (ws) releaseOverlayWebSocket(ws)
     }
   }, [scope, addr, conversationId, enabled, epoch])

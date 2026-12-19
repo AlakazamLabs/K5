@@ -1337,6 +1337,7 @@ export function subscribeToWorkspaceSessionEvents(
   let recoveryWait: (() => void) | null = null
   let backoffMs = INITIAL_BACKOFF_MS
   let stopped = false
+  const gone = new AbortController()
   const carrier = handlers.carryAppBus ? registerAppBusCarrier(scope) : null
 
   const clearReconnect = (): void => {
@@ -1448,8 +1449,9 @@ export function subscribeToWorkspaceSessionEvents(
     try {
       // MS70: every daemon socket dials through the per-server queue under
       // the window-wide handshake cap.
-      ws = await openQueuedWebSocket(scope, url, { background: handlers.background })
+      ws = await openQueuedWebSocket(scope, url, { signal: gone.signal, background: handlers.background })
     } catch (err) {
+      if (stopped) return
       console.warn('[session-events] WS construction failed:', err)
       noteClosed(scope)
       scheduleReconnect()
@@ -1532,6 +1534,7 @@ export function subscribeToWorkspaceSessionEvents(
 
   return () => {
     stopped = true
+    gone.abort()
     carrier?.release()
     clearReconnect()
     if (socket) {
@@ -2756,6 +2759,7 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
   let recoveryWait: (() => void) | null = null
   let backoffMs = INITIAL_BACKOFF_MS
   let stopped = false
+  const gone = new AbortController()
 
   const clearReconnect = (): void => {
     if (reconnectTimer !== null) {
@@ -2839,8 +2843,9 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
     try {
       // MS70: every daemon socket dials through the per-server queue under
       // the window-wide handshake cap.
-      ws = await openQueuedWebSocket(scope, url)
+      ws = await openQueuedWebSocket(scope, url, { signal: gone.signal })
     } catch (err) {
+      if (stopped) return
       console.warn('[active-state] WS construction failed:', err)
       noteClosed(scope)
       scheduleReconnect()
@@ -2930,6 +2935,7 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
   return () => {
     if (!stopped) bus.openSockets -= 1
     stopped = true
+    gone.abort()
     clearReconnect()
     if (socket) {
       try {
@@ -2996,6 +3002,7 @@ export function subscribeToWorkspaceTabEvents(
   let recoveryWait: (() => void) | null = null
   let backoffMs = INITIAL_BACKOFF_MS
   let stopped = false
+  const gone = new AbortController()
 
   const clearReconnect = (): void => {
     if (reconnectTimer !== null) {
@@ -3078,8 +3085,9 @@ export function subscribeToWorkspaceTabEvents(
     try {
       // MS70: every daemon socket dials through the per-server queue under
       // the window-wide handshake cap.
-      ws = await openQueuedWebSocket(scope, url)
+      ws = await openQueuedWebSocket(scope, url, { signal: gone.signal })
     } catch (err) {
+      if (stopped) return
       console.warn('[tab-events] WS construction failed:', err)
       noteClosed(scope)
       scheduleReconnect()
@@ -3142,6 +3150,7 @@ export function subscribeToWorkspaceTabEvents(
 
   return () => {
     stopped = true
+    gone.abort()
     clearReconnect()
     if (socket) {
       try {

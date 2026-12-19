@@ -84,7 +84,9 @@ more than a few ms, so measure in WebKit:
   before any millisecond here.
 - Ten chats are kept (five on a server elsewhere; more when more are pinned to
   the top), three sockets each. The one on screen dials first, and failures of
-  the others never hold it up (`lib/grid-dial-queue.ts`).
+  the others never hold it up (`lib/grid-dial-queue.ts`). A dial belongs to
+  whoever asked for it: they take it back as they go, and it stays when the
+  same terminal is only shown or hidden.
 - Known limit: a far server answers HTTP/1.1, six requests at a time. Twelve
   hops in under three seconds queue over 300 requests, and the one that starts
   the last agent's terminal (`ensure-pinned-chat`) waits behind them for some

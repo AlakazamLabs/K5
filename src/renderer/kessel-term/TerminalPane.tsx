@@ -60,7 +60,8 @@ import {
 import { getDaemonWs, invalidateDaemonWs, daemonHttpBase, daemonWsBase, type DaemonWsAvailable } from '../kessel/daemon-ws'
 import { logRemotePath } from '@/lib/remote-path-log'
 import { usePageLive } from '@/contexts/TabVisibilityContext'
-import { dialGridWsWithRetry } from './gridDialRetry'
+import { dialGridWsWithRetry, keepsGridDial, type GridDial } from './gridDialRetry'
+import { dialOrderChanged } from '@/lib/dial-order'
 import {
   isPasswordChangeRequired,
   isPossibleAuthFailure,
@@ -566,7 +567,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // socket stays in `wsRef` until its dial slot). While set, a soft-resync
   // never asks the old socket in place. Cleared when a new socket lands.
   const replaceDialPendingRef = useRef(false)
-  const dialAbortRef = useRef<AbortController | null>(null)
+  const gridDialRef = useRef<GridDial | null>(null)
   // Mirror of reconnectAttempt for the stall-interval payload (avoids
   // rebinding the interval every attempt bump).
   const reconnectAttemptRef = useRef(0)
@@ -1626,12 +1627,15 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     ) {
       return
     }
-    dialAbortRef.current?.abort()
-    const dialAbort = new AbortController()
-    dialAbortRef.current = dialAbort
+    // Shown or hidden meanwhile, and the same session: its dial goes on.
+    const sessionId = sessionIdRef.current
+    if (!replacing && keepsGridDial(gridDialRef.current, sessionId)) return
+    gridDialRef.current?.abort.abort()
+    gridDialRef.current = null
+    if (!sessionId) return
+    const dial: GridDial = { sessionId, abort: new AbortController(), since: performance.now(), resting: false }
+    gridDialRef.current = dial
     try {
-      const sessionId = sessionIdRef.current
-      if (!sessionId) return
       replaceExistingRef.current = false
 
       // Staleness guard re-checked at every await point: if the pane went
@@ -1669,7 +1673,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
           url: `${daemonWsBase(creds)}/cli/sessions/grid?session=${sessionId}&token=${creds.token}&proto=k1`,
           isStale,
           background: () => appliedVisibleRef.current !== true,
-          signal: dialAbort.signal,
+          dial,
           wsRef,
           perfLog,
           openedAt: __t_ws,
@@ -2161,7 +2165,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // This attempt is over (socket assigned, or it gave up / went
       // stale / failed). Unless a newer dial took over, no replacement
       // is pending any more.
-      if (dialAbortRef.current === dialAbort) replaceDialPendingRef.current = false
+      if (gridDialRef.current === dial) {
+        gridDialRef.current = null
+        replaceDialPendingRef.current = false
+      }
     }
   }, [terminalId, perfLog, reconnectAttempt, enqueueFrame])
 
@@ -2226,7 +2233,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       // Closing every pane here was N CLOSING leftovers + new dials.
       replaceExistingRef.current = true
       replaceDialPendingRef.current = true
-      dialAbortRef.current?.abort()
+      gridDialRef.current?.abort.abort()
 
       // Always-on prod breadcrumb — remote freezes are diagnosed from release
       // builds; DEV-gating hid the reason that forced a reattach.
@@ -2419,6 +2426,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       })
 
     appliedVisibleRef.current = visible
+    if (visible) dialOrderChanged()
 
     if (wantOpen) {
       // `openGridWs` is a guarded no-op if a socket is already
@@ -2437,6 +2445,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       inPlaceResyncRef.current?.cancel()
       // Parked: nothing to replace, and keystrokes typed before the park
       // are not sent later.
+      gridDialRef.current?.abort.abort()
       replaceExistingRef.current = false
       replaceDialPendingRef.current = false
       pendingInputRef.current = null
@@ -2479,6 +2488,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         reconnectTimerRef.current = null
       }
       inPlaceResyncRef.current?.cancel()
+      gridDialRef.current?.abort.abort()
       replaceExistingRef.current = false
       replaceDialPendingRef.current = false
       pendingInputRef.current = null
@@ -2606,7 +2616,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         container.contains(document.activeElement)
     }
     const onFocus = () => {
-      if (!wasFocused) return
+      if (!wasFocused || !tabVisibleRef.current) return
       requestAnimationFrame(() =>
         focusTerminalShadowIfSafe(shadow, container),
       )
@@ -2808,8 +2818,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   })
   const gridEverShownRef = useRef(false)
   useLayoutEffect(() => {
-    if (terminalOnScreen) gridEverShownRef.current = true
-  }, [terminalOnScreen])
+    if (terminalOnScreen && isTabVisible) gridEverShownRef.current = true
+  }, [terminalOnScreen, isTabVisible])
   useLayoutEffect(() => {
     if (wantPaintPause) {
       const delay = hiddenPaintPauseDelayMs(gridEverShownRef.current)
@@ -2830,7 +2840,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     if (live && !(resizeHoldActiveRef.current && isGridEmpty(live))) {
       setSnapshot(live)
     }
-    setScrollPx(scrollPxRef.current)
+    // Its history may be shorter by now (cleared, or a full-screen program).
+    commitScrollPx(clampScrollPx(scrollPxRef.current, live?.scrollback.length ?? 0, cellMetricsRef.current.height || 20))
   }, [wantPaintPause])
 
   // Coming back visible after a demotion from unrestored context loss:
@@ -3618,7 +3629,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     const unbindShadowInput = bindShadowInput(el, composingRef.current, sendInput, () => commitScrollPx(0))
     // phase.kind flips ready↔connecting on soft-resync / grid reattach —
     // re-binding handlers is fine; unconditional focus is not (compose bar).
-    if (terminalOnScreenRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
+    if (tabVisibleRef.current && terminalOnScreenRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
     return () => {
       el.removeEventListener('keydown', onKey)
       el.removeEventListener('paste', onPaste)

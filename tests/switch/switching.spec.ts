@@ -32,6 +32,8 @@ async function settled(page: Page, n: number): Promise<void> {
 }
 /** Every message box's words, by agent (a chat that isn't in the page has none). */
 const boxes = (page: Page): Promise<Record<string, string>> => page.evaluate(() => Object.fromEntries([...document.querySelectorAll<HTMLElement>('[data-retained-chat]')].map((c) => [c.dataset.retainedChat!, [...c.querySelectorAll<HTMLTextAreaElement>('[data-compose-bar] textarea')].map((t) => t.value).join('')]).filter(([, v]) => v)))
+/** The agents whose terminals were dialed, in order. */
+const grids = (): number[] => daemon.sockets.filter((s) => s.path.endsWith('/grid')).map((s) => Number(new URLSearchParams(s.query).get('session')?.slice(-2)))
 const typedInto = (): Record<string, string> => {
   const out: Record<string, string> = {}
   for (const i of daemon.inputs) out[i.agent] = (out[i.agent] ?? '') + i.text
@@ -200,20 +202,20 @@ for (const focus of ['composer', 'terminal', 'off'] as const) test(`a press on s
 })
 
 test('a far server drops every line: the terminal on screen is back, and takes keys, before the kept ones', async ({ page }) => {
-  await open(page, { rtt: 80, remote: true, focus: 'terminal', visit: [2, 3, 4, 5, 1] })
-  // Five chats there, not the ten of this computer.
-  expect(await page.evaluate(() => document.querySelectorAll('[data-retained-chat]').length)).toBe(5)
+  // Six, and the last one stays: its lines are the youngest, so they drop last.
+  await open(page, { rtt: 80, remote: true, focus: 'terminal', visit: [2, 3, 4, 5, 6] })
+  // Five chats there, not the ten of this computer: the first has gone.
+  expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-retained-chat]')].map((c) => c.dataset.retainedChat).sort())).toEqual(['p02', 'p03', 'p04', 'p05', 'p06'])
   await expect.poll(() => daemon.openGrids()).toBe(5)
   daemon.sockets.length = 0
   daemon.drop()
-  await expect.poll(() => daemon.sockets.filter((s) => s.path.endsWith('/grid')).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
+  await expect.poll(() => grids().length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
   await expect.poll(() => daemon.openGrids(), { timeout: 30_000 }).toBe(5)
-  const grids = daemon.sockets.filter((s) => s.path.endsWith('/grid')).map((s) => Number(new URLSearchParams(s.query).get('session')?.slice(-2)))
   // Beside the one place the kept ones may take, never behind a row of them.
-  expect(grids.slice(0, 2)).toContain(1)
+  expect(grids().slice(0, 2)).toContain(6)
   daemon.inputs.length = 0
   await page.keyboard.type('back')
-  await expect.poll(typedInto).toEqual({ 'agent-01': 'back' })
+  await expect.poll(typedInto).toEqual({ 'agent-06': 'back' })
 })
 
 test('another agent picked with a dialog open: closing it gives the cursor to the new one, never back to the old', async ({ page }) => {

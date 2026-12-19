@@ -317,6 +317,7 @@ export function closeReason(code: number, reason: string): string {
 export const wsSimStream: SimStreamConnector = ({ scope, workspace, fps, handlers, offer, stats, pw }) => {
   let ws: WebSocket | null = null
   let closed = false
+  const gone = new AbortController()
   const pending: string[] = []
   handlers.onConn('connecting')
   const sendRaw = (text: string): void => {
@@ -332,7 +333,7 @@ export const wsSimStream: SimStreamConnector = ({ scope, workspace, fps, handler
       const codecs: SimCodec[] = video ? ['h264', 'jpeg'] : ['jpeg']
       const url = simStreamUrl(daemonWsBase(creds), workspace, creds.token, fps, offer ? { codecs, window: offer.window } : undefined, { stats, pw })
       // MS70: every daemon socket dials through the per-server queue.
-      const sock = await openQueuedWebSocket(scope, url)
+      const sock = await openQueuedWebSocket(scope, url, { signal: gone.signal })
       if (closed) {
         sock.close()
         return
@@ -388,6 +389,7 @@ export const wsSimStream: SimStreamConnector = ({ scope, workspace, fps, handler
     },
     close() {
       closed = true
+      gone.abort()
       pending.length = 0
       ws?.close()
       ws = null

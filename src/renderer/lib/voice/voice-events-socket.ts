@@ -40,13 +40,13 @@ export function voiceRoomsRev(data: unknown): number | null | undefined {
 
 export interface VoiceEventsDeps {
   /** MS70: real sockets dial through the server's queue. */
-  open: (url: string, scope: ServerScope) => WebSocket | Promise<WebSocket>
+  open: (url: string, scope: ServerScope, signal: AbortSignal) => WebSocket | Promise<WebSocket>
   setTimer: (fn: () => void, ms: number) => unknown
   clearTimer: (t: unknown) => void
 }
 
 const realDeps: VoiceEventsDeps = {
-  open: (url, scope) => openQueuedWebSocket(scope, url),
+  open: (url, scope, signal) => openQueuedWebSocket(scope, url, { signal }),
   setTimer: (fn, ms) => setTimeout(fn, ms),
   clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
 }
@@ -58,6 +58,7 @@ export function subscribeVoiceEvents(
   deps: VoiceEventsDeps = realDeps,
 ): () => void {
   let stopped = false
+  const gone = new AbortController()
   let ws: WebSocket | null = null
   let timer: unknown = null
   let tries = 0
@@ -90,8 +91,9 @@ export function subscribeVoiceEvents(
     let opened = false
     let sock: WebSocket
     try {
-      sock = await deps.open(url, scope)
+      sock = await deps.open(url, scope, gone.signal)
     } catch (err) {
+      if (stopped) return
       console.warn(`[voice-events] ${scope.hostKey}: dial failed:`, err)
       deadTries += 1
       schedule()
@@ -122,6 +124,7 @@ export function subscribeVoiceEvents(
   void connect()
   return () => {
     stopped = true
+    gone.abort()
     if (timer !== null) deps.clearTimer(timer)
     if (ws) {
       ws.onclose = null

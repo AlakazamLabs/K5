@@ -337,6 +337,7 @@ describe("B's room is usable on Home while the window is on A (Home M5)", () => 
     const ws = await openQueuedGridWebSocket(
       room.scope,
       `${daemonWsBase(creds)}/cli/sessions/grid?session=${spawn.sessionId}&token=${encodeURIComponent(creds.token)}&proto=k1`,
+      { signal: new AbortController().signal },
     )
     expect(portOf(ws.url)).toBe(B_PORT)
     const mode = paneRoomMode(room)

@@ -666,14 +666,9 @@ describe('Thread sync: an empty Thread whose chat found its conversation after t
       await Promise.resolve()
     })
 
-    // The socket for the old key is dropped; the new key is dialled.
+    // The dial for the old key is taken back before it goes out; the new key is dialled.
     await waitFor(() => expect(socketsOn('agy-1')).toHaveLength(1))
-    expect(socketsOn('pane-1')).toHaveLength(1)
-    const old = socketsOn('pane-1')[0]
-    expect(old.onmessage).toBeNull()
-    // Released while still connecting: it closes as soon as it opens.
-    act(() => old.open())
-    expect(old.closed).toBe(true)
+    expect(socketsOn('pane-1')).toEqual([])
     const next = socketsOn('agy-1')[0]
     act(() => next.open())
     await waitFor(() => expect(server.catchUps).toContain(0))

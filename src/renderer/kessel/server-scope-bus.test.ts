@@ -20,6 +20,9 @@ vi.mock('@tauri-apps/api/core', () => ({
   }),
 }))
 
+/** A caller that never takes its dial back. */
+const kept = { signal: new AbortController().signal }
+
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
   static CONNECTING = 0
@@ -251,10 +254,10 @@ describe('grid dial queue per server', () => {
     const a = scopeForHost(A)
     const b = scopeForHost(B)
     const url = `/cli/sessions/grid?path=${encodeURIComponent(SAME_PATH)}&project=${SAME_PROJECT}`
-    const a1 = openQueuedGridWebSocket(a, `wss://rosita.k2.dev${url}`)
-    const a2 = openQueuedGridWebSocket(a, `wss://rosita.k2.dev${url}`)
-    const a3 = openQueuedGridWebSocket(a, `wss://rosita.k2.dev${url}`)
-    const b1 = openQueuedGridWebSocket(b, `wss://zoe.k2.dev${url}`)
+    const a1 = openQueuedGridWebSocket(a, `wss://rosita.k2.dev${url}`, kept)
+    const a2 = openQueuedGridWebSocket(a, `wss://rosita.k2.dev${url}`, kept)
+    const a3 = openQueuedGridWebSocket(a, `wss://rosita.k2.dev${url}`, kept)
+    const b1 = openQueuedGridWebSocket(b, `wss://zoe.k2.dev${url}`, kept)
     await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(3))
     expect(gridDialInflightForTests(a)).toBe(2)
     expect(gridDialInflightForTests(b)).toBe(1)
@@ -294,10 +297,10 @@ describe('grid dial queue per server', () => {
     const hostsOf = ['wss://rosita.k2.dev/', 'wss://zoe.k2.dev/', 'wss://c.k2.dev/']
     const dials: Array<Promise<unknown>> = []
     for (let i = 0; i < 3; i++) {
-      for (let n = 0; n < 3; n++) dials.push(openQueuedGridWebSocket(scopes[i]!, `${hostsOf[i]}grid?n=${n}`))
+      for (let n = 0; n < 3; n++) dials.push(openQueuedGridWebSocket(scopes[i]!, `${hostsOf[i]}grid?n=${n}`, kept))
     }
     // The primary scope is the same server as A: it shares A's queue.
-    dials.push(openQueuedGridWebSocket(primaryScope(), 'wss://rosita.k2.dev/grid?n=primary'))
+    dials.push(openQueuedGridWebSocket(primaryScope(), 'wss://rosita.k2.dev/grid?n=primary', kept))
     const pending = (): FakeWebSocket[] => FakeWebSocket.instances.filter((w) => w.readyState === 0)
     const assertCaps = (): void => {
       const live = pending()
@@ -330,11 +333,11 @@ describe('grid dial queue per server', () => {
   it('MS70: an events / overlay socket holds its server slot until it opens', async () => {
     setGridDialMaxForTests(1)
     const a = scopeForHost(A)
-    const first = await openQueuedWebSocket(a, 'wss://rosita.k2.dev/cli/sessions/events?path=')
+    const first = await openQueuedWebSocket(a, 'wss://rosita.k2.dev/cli/sessions/events?path=', kept)
     expect(FakeWebSocket.instances).toHaveLength(1)
     // A second socket for A waits for the first handshake; B is not held up.
-    const second = openQueuedWebSocket(a, 'wss://rosita.k2.dev/cli/overlay/events')
-    const onB = await openQueuedWebSocket(scopeForHost(B), 'wss://zoe.k2.dev/cli/sessions/events?path=')
+    const second = openQueuedWebSocket(a, 'wss://rosita.k2.dev/cli/overlay/events', kept)
+    const onB = await openQueuedWebSocket(scopeForHost(B), 'wss://zoe.k2.dev/cli/sessions/events?path=', kept)
     expect(FakeWebSocket.instances.map((w) => w.url)).toEqual([
       'wss://rosita.k2.dev/cli/sessions/events?path=',
       'wss://zoe.k2.dev/cli/sessions/events?path=',

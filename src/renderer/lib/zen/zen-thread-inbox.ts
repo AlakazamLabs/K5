@@ -67,6 +67,7 @@ const BACKOFF_MS = [500, 1000, 2000, 5000, 10000]
 
 function start(): () => void {
   let cancelled = false
+  const gone = new AbortController()
   let ws: WebSocket | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let attempt = 0
@@ -91,6 +92,7 @@ function start(): () => void {
       const sock = await openQueuedWebSocket(
         scope,
         `${daemonWsBase(creds)}${THREAD_STREAM_PATH}?rooms=all&token=${encodeURIComponent(creds.token)}`,
+        { signal: gone.signal },
       )
       if (cancelled) {
         sock.close(1000, 'unsubscribed')
@@ -123,6 +125,7 @@ function start(): () => void {
         schedule()
       }
     } catch (err) {
+      if (cancelled) return
       console.warn('[zen] thread.inbox socket:', err)
       schedule()
     }
@@ -131,6 +134,7 @@ function start(): () => void {
   void connect()
   return () => {
     cancelled = true
+    gone.abort()
     if (timer) clearTimeout(timer)
     if (ws && ws.readyState <= 1) ws.close(1000, 'unsubscribed')
     ws = null

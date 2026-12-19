@@ -223,26 +223,27 @@ async function eventsUrl(): Promise<string> {
 }
 
 describe('local WebSocket reconnects after a daemon restart', () => {
+  const kept = { signal: new AbortController().signal }
   beforeEach(() => {
     FakeWebSocket.all = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
   })
 
   it('a socket the daemon dropped reconnects with the NEW token', async () => {
-    const first = await openQueuedWebSocket(primaryScope(), await eventsUrl())
+    const first = await openQueuedWebSocket(primaryScope(), await eventsUrl(), kept)
     ;(first as unknown as FakeWebSocket).open()
     expect(first.url).toContain('token=tok-A')
 
     restartDaemon('tok-B')
     ;(first as unknown as FakeWebSocket).serverClose(1006)
 
-    const again = await openQueuedWebSocket(primaryScope(), await eventsUrl())
+    const again = await openQueuedWebSocket(primaryScope(), await eventsUrl(), kept)
     expect(again.url).toContain('token=tok-B')
     expect(files.reads).toBe(2)
   })
 
   it('a grid socket refused before it opened marks the creds stale too', async () => {
-    const dial = openQueuedGridWebSocket(primaryScope(), (await eventsUrl()).replace('sessions/events', 'grid'))
+    const dial = openQueuedGridWebSocket(primaryScope(), (await eventsUrl()).replace('sessions/events', 'grid'), kept)
     restartDaemon('tok-B')
     await vi.waitFor(() => expect(FakeWebSocket.all).toHaveLength(1))
     FakeWebSocket.all[0]!.serverClose(1006) // the upgrade got a 403
@@ -253,7 +254,7 @@ describe('local WebSocket reconnects after a daemon restart', () => {
   })
 
   it('a clean close keeps the cached creds (no re-read)', async () => {
-    const first = await openQueuedWebSocket(primaryScope(), await eventsUrl())
+    const first = await openQueuedWebSocket(primaryScope(), await eventsUrl(), kept)
     ;(first as unknown as FakeWebSocket).open()
     ;(first as unknown as FakeWebSocket).serverClose(1000)
 
@@ -262,7 +263,7 @@ describe('local WebSocket reconnects after a daemon restart', () => {
   })
 
   it('many sockets dropped at once share one re-read', async () => {
-    const socks = await Promise.all([1, 2, 3].map(async () => openQueuedWebSocket(primaryScope(), await eventsUrl())))
+    const socks = await Promise.all([1, 2, 3].map(async () => openQueuedWebSocket(primaryScope(), await eventsUrl(), kept)))
     for (const s of socks) (s as unknown as FakeWebSocket).open()
     restartDaemon('tok-B')
     for (const s of socks) (s as unknown as FakeWebSocket).serverClose(1006)

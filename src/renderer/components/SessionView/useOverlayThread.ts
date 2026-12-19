@@ -372,6 +372,12 @@ export function useOverlayThread(opts: {
     let ws: WebSocket | null = null
     let connecting = false
     let conv = ''
+    /** The dial going on, or the last: taken back once it isn't for `conv`. */
+    let dialing: AbortController | null = null
+    const setConv = (to: string): void => {
+      if (to !== conv) dialing?.abort()
+      conv = to
+    }
     let retryTimer: ReturnType<typeof setTimeout> | null = null
     let backoffMs = reconnectBaseMs
     let lastResyncAt = 0
@@ -506,7 +512,7 @@ export function useOverlayThread(opts: {
         void catchUpTurn()
         return
       }
-      conv = to
+      setConv(to)
       setResolvedConv(to)
       if (ws === sock) {
         ws = null
@@ -544,6 +550,7 @@ export function useOverlayThread(opts: {
       // socket is the old key's, so it is dropped and the new key dialed,
       // with the whole Thread read again.
       const dialed = conv
+      dialing = new AbortController()
       let redial = false
       try {
         const creds = await getDaemonWs(scope)
@@ -555,7 +562,7 @@ export function useOverlayThread(opts: {
         // Permission cards: `cards=2` only to a server with the feature on.
         const url = `${daemonWsBase(creds)}/cli/overlay/events?conversation=${encodeURIComponent(dialed)}&token=${encodeURIComponent(creds.token)}${threadCardsQuery(scope)}`
         // MS70: through the per-server dial queue.
-        const sock = await openQueuedWebSocket(scope, url, { background: () => !onScreenRef.current })
+        const sock = await openQueuedWebSocket(scope, url, { signal: dialing.signal, background: () => !onScreenRef.current })
         if (cancelled) {
           releaseOverlayWebSocket(sock)
           return
@@ -645,7 +652,8 @@ export function useOverlayThread(opts: {
         if (sock.readyState === 1) opened()
         else sock.onopen = opened
       } catch (e) {
-        if (!cancelled) {
+        if (conv !== dialed) redial = true
+        else if (!cancelled) {
           console.warn('[thread] overlay socket failed:', e)
           scheduleReconnect()
         }
@@ -744,7 +752,7 @@ export function useOverlayThread(opts: {
       snapshotIn = true
       serverReadRef.current = true
       setFromCache(false)
-      conv = delta.conversation_id
+      setConv(delta.conversation_id)
       bootedConvRef.current = conv
       syncCursor = Math.max(cursor, newestSeq(delta.items))
       setItems(applyThreadDelta(cached.items, delta, cached.hasMore))
@@ -790,7 +798,7 @@ export function useOverlayThread(opts: {
         serverReadRef.current = true
         setFromCache(false)
         const snap = threadItemsFromSnapshot(raw)
-        conv = snap.conversation_id || conversationId || ''
+        setConv(snap.conversation_id || conversationId || '')
         bootedConvRef.current = conv
         const snapNewest = newestSeq(snap.items)
         syncCursor = snapNewest
@@ -852,7 +860,7 @@ export function useOverlayThread(opts: {
         return
       }
       syncCursor = null
-      conv = to
+      setConv(to)
       setResolvedConv(to)
       if (retryTimer !== null) {
         clearTimeout(retryTimer)
@@ -929,6 +937,7 @@ export function useOverlayThread(opts: {
         window.removeEventListener('online', wake)
       }
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+      dialing?.abort()
       if (ws) {
         ws.onclose = null
         releaseOverlayWebSocket(ws)

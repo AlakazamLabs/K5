@@ -1,4 +1,5 @@
-import { createContext, useContext, useRef, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useRef, type RefObject } from 'react'
+import { dialOrderChanged } from '@/lib/dial-order'
 
 /**
  * True when the component's enclosing tab (and, if nested, its enclosing
@@ -32,10 +33,15 @@ export function useIsTabVisible(): boolean {
   return tab && page
 }
 
-/** The same, for something that asks later (a socket waiting its turn). */
+/** The same, for something that asks later (a socket waiting its turn), and
+ *  it is asked again as this comes on screen: from another tab or agent, or
+ *  back from Home, Projects or Settings. */
 export function useOnScreenRef(): RefObject<boolean> {
   const onScreen = useIsTabVisible()
   const ref = useRef(onScreen)
   ref.current = onScreen
+  useEffect(() => {
+    if (onScreen) dialOrderChanged()
+  }, [onScreen])
   return ref
 }

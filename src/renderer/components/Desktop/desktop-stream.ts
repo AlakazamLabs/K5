@@ -88,6 +88,7 @@ export function ticketRefusalText(err: unknown): string {
 export const wsDesktopStream: DesktopStreamConnector = ({ scope, decode, window: win, desktop, display, view, stats, pw, handlers }) => {
   let ws: WebSocket | null = null
   let closed = false
+  const gone = new AbortController()
   const pending: string[] = []
   handlers.onConn('connecting')
   const sendRaw = (text: string): void => {
@@ -111,7 +112,7 @@ export const wsDesktopStream: DesktopStreamConnector = ({ scope, decode, window:
       const creds = await scope.creds()
       if (closed) return
       const url = desktopStreamUrl(daemonWsBase(creds), { ticket, codecs: desktopOffer(decode), window: win, display, view, stats, pw })
-      const sock = await openQueuedWebSocket(scope, url)
+      const sock = await openQueuedWebSocket(scope, url, { signal: gone.signal })
       if (closed) {
         sock.close()
         return
@@ -160,6 +161,7 @@ export const wsDesktopStream: DesktopStreamConnector = ({ scope, decode, window:
     },
     close() {
       closed = true
+      gone.abort()
       pending.length = 0
       ws?.close()
       ws = null

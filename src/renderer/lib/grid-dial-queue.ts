@@ -27,11 +27,18 @@
  * that says `background` waits for every one that doesn't, never holds a
  * server's last place, and its failures hold up only others like it. Asked
  * each time a place is given, so a switch changes the order
- * (`dialOrderChanged`).
+ * (`lib/dial-order.ts`).
+ *
+ * A dial belongs to whoever asked for it, and `signal` is how they take it
+ * back: aborted as they go (unmounted, parked, unsubscribed), it leaves the
+ * queue, or its handshake is closed and its place is free at once. It is
+ * required, so that no caller forgets. What the app took back itself says
+ * nothing about the server: it counts as no failure and no stale token.
  */
 
 import type { ServerScope } from '@/kessel/server-scope'
 import { markLocalDaemonCredsStale } from '@/kessel/daemon-ws'
+import { onDialOrder } from '@/lib/dial-order'
 
 /** Close codes that say nothing about the daemon: ours (`close(1000)`, or
  *  `close()` with no code, which reads 1005). */
@@ -45,9 +52,12 @@ const CLEAN_CLOSE_CODES: ReadonlySet<number> = new Set([1000, 1005])
  * `getLocalDaemonWs`). A remote scope's creds come from its login, not
  * from the files: untouched.
  */
+const takenBack = new WeakSet<WebSocket>()
+
 function watchLocalSocket(scope: ServerScope, ws: WebSocket): void {
   if (scope.isRemote || typeof ws.addEventListener !== 'function') return
   ws.addEventListener('close', (ev) => {
+    if (takenBack.has(ws)) return
     const code = (ev as CloseEvent).code
     if (typeof code !== 'number' || !CLEAN_CLOSE_CODES.has(code)) markLocalDaemonCredsStale()
   })
@@ -222,21 +232,23 @@ function givePlaces(): void {
   backoffTimer = waits.length > 0 ? setTimeout(givePlaces, Math.min(...waits)) : null
 }
 
-/** Something came on screen or left it: a dial that waited as `background`
- *  may be first in line now. */
-export function dialOrderChanged(): void {
+// Something came on screen: a dial that waited as `background` may be first
+// in line now.
+onDialOrder(() => {
   if (waiters.length > 0) givePlaces()
-}
+})
 
-async function acquireDialSlot(scope: ServerScope, background: IsBackground, signal?: AbortSignal): Promise<DialSlot> {
+async function acquireDialSlot(scope: ServerScope, background: IsBackground, signal: AbortSignal): Promise<DialSlot> {
   if (isAborted(signal)) throw new Error('grid-dial-aborted')
-  if (mayDial(scope, background())) return takeSlot(scope)
+  // Behind those that wait already, also when their backoff is over and they
+  // haven't been told yet.
+  if (waiters.length === 0 && mayDial(scope, background())) return takeSlot(scope)
   const slot = await new Promise<DialSlot | null>((resolve) => {
     const waiter: Waiter = {
       scope,
       background,
       grant: (s) => {
-        signal?.removeEventListener('abort', onAbort)
+        signal.removeEventListener('abort', onAbort)
         resolve(s)
       },
     }
@@ -246,7 +258,7 @@ async function acquireDialSlot(scope: ServerScope, background: IsBackground, sig
       resolve(null)
     }
     waiters.push(waiter)
-    signal?.addEventListener('abort', onAbort, { once: true })
+    signal.addEventListener('abort', onAbort, { once: true })
     givePlaces()
   })
   if (slot && !isAborted(signal)) return slot
@@ -266,8 +278,8 @@ export function localSlowHandshake(
 export type GridDialOpts = {
   /** Rechecked after the slot is granted, before `new WebSocket`. */
   isCancelled?: () => boolean
-  /** Unblocks queue/backoff wait without counting as a failed dial. */
-  signal?: AbortSignal
+  /** Takes the dial back: out of the queue, or its handshake closed. */
+  signal: AbortSignal
   /**
    * Runs after the slot is granted and before construct. Close the
    * prior grid socket here so N panes do not all CLOSING at once.
@@ -285,20 +297,20 @@ export type GridDialOpts = {
 export async function openQueuedGridWebSocket(
   scope: ServerScope,
   url: string,
-  opts?: GridDialOpts,
+  opts: GridDialOpts,
 ): Promise<WebSocket> {
-  const background = opts?.background ?? ON_SCREEN
-  const slot = await acquireDialSlot(scope, background, opts?.signal)
+  const background = opts.background ?? ON_SCREEN
+  const slot = await acquireDialSlot(scope, background, opts.signal)
   try {
-    if (opts?.isCancelled?.() || isAborted(opts?.signal)) {
+    if (opts.isCancelled?.() || isAborted(opts.signal)) {
       throw new Error('grid-dial-aborted')
     }
     try {
-      opts?.beforeDial?.()
+      opts.beforeDial?.()
     } catch {
       /* teardown must not keep the slot */
     }
-    if (opts?.isCancelled?.() || isAborted(opts?.signal)) {
+    if (opts.isCancelled?.() || isAborted(opts.signal)) {
       throw new Error('grid-dial-aborted')
     }
     let ws: WebSocket
@@ -319,12 +331,13 @@ export async function openQueuedGridWebSocket(
         resolve('timeout')
       }, HANDSHAKE_TIMEOUT_MS)
       const onAbort = () => {
+        takenBack.add(ws)
         cleanup()
         resolve('failed')
       }
       const cleanup = () => {
         clearTimeout(timer)
-        opts?.signal?.removeEventListener('abort', onAbort)
+        opts.signal?.removeEventListener('abort', onAbort)
         ws.onopen = null
         ws.onerror = null
         ws.onclose = null
@@ -341,13 +354,13 @@ export async function openQueuedGridWebSocket(
         cleanup()
         resolve('failed')
       }
-      if (isAborted(opts?.signal)) {
+      if (isAborted(opts.signal)) {
         onAbort()
         return
       }
-      opts?.signal?.addEventListener('abort', onAbort)
+      opts.signal?.addEventListener('abort', onAbort)
     })
-    if (opts?.isCancelled?.() || isAborted(opts?.signal)) {
+    if (opts.isCancelled?.() || isAborted(opts.signal)) {
       if (ws.readyState !== WebSocket.CLOSED) {
         try {
           ws.close()
@@ -393,16 +406,22 @@ export async function openQueuedGridWebSocket(
  * handlers stay in charge). A handshake that errors or closes before
  * opening counts toward this server's burst backoff, as a grid's does.
  *
- * Throws `grid-dial-aborted` when `signal` aborts while waiting, and
- * `grid-dial-failed` when the constructor throws.
+ * `signal` takes the dial back until it is open: aborted while waiting it
+ * throws `grid-dial-aborted`; while connecting the socket is closed. After
+ * that the socket is the caller's. Throws `grid-dial-failed` when the
+ * constructor throws.
  */
 export async function openQueuedWebSocket(
   scope: ServerScope,
   url: string,
-  opts?: { signal?: AbortSignal; background?: IsBackground },
+  opts: { signal: AbortSignal; background?: IsBackground },
 ): Promise<WebSocket> {
-  const background = opts?.background ?? ON_SCREEN
-  const slot = await acquireDialSlot(scope, background, opts?.signal)
+  const background = opts.background ?? ON_SCREEN
+  const slot = await acquireDialSlot(scope, background, opts.signal)
+  if (isAborted(opts.signal)) {
+    slot.release()
+    throw new Error('grid-dial-aborted')
+  }
   let ws: WebSocket
   try {
     ws = new WebSocket(url)
@@ -418,6 +437,7 @@ export async function openQueuedWebSocket(
     return ws
   }
   watchLocalSocket(scope, ws)
+  const { close } = ws
   let settled = false
   const settle = (failed: boolean): void => {
     if (settled) return
@@ -426,6 +446,8 @@ export async function openQueuedWebSocket(
     ws.removeEventListener('open', onOpen)
     ws.removeEventListener('error', onFail)
     ws.removeEventListener('close', onFail)
+    opts.signal.removeEventListener('abort', onAbort)
+    ws.close = close
     if (failed) noteGridDialFailure(scope, Date.now(), background())
     // An error before open with no close after it (WKWebView) still means
     // the upgrade failed.
@@ -434,14 +456,16 @@ export async function openQueuedWebSocket(
   }
   const onOpen = (): void => settle(false)
   const onFail = (): void => settle(true)
+  const onAbort = (): void => ws.close()
   const timer = setTimeout(() => settle(false), HANDSHAKE_TIMEOUT_MS)
   // Closed by its owner while it connects (quick hops through agents): that
   // says nothing about the server.
-  const close = ws.close.bind(ws)
   ws.close = (...args) => {
+    takenBack.add(ws)
     settle(false)
-    close(...args)
+    close.apply(ws, args)
   }
+  opts.signal.addEventListener('abort', onAbort, { once: true })
   ws.addEventListener('open', onOpen)
   ws.addEventListener('error', onFail)
   ws.addEventListener('close', onFail)
