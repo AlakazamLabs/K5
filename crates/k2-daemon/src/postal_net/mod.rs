@@ -433,6 +433,10 @@ mod short_label_tests;
 #[path = "brand_ns_tests.rs"]
 mod brand_ns_tests;
 
+#[cfg(test)]
+#[path = "crossed_tests.rs"]
+mod crossed_tests;
+
 #[cfg(all(test, unix))]
 #[path = "typed_hold_tests.rs"]
 mod typed_hold_tests;
