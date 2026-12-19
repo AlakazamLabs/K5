@@ -216,6 +216,73 @@ fn a_restart_while_held_still_delivers_once_and_in_order() {
     wait_for("both outcomes", || row(&a).delivered && row(&b).delivered);
 }
 
+/// The daemon was away, and the agent's question can still stand there. On
+/// a screen nobody can read not one byte goes in, for what waited and for
+/// what comes; with the input box each goes in once. However long it was
+/// away; whether it could save the activity row (a crash can't); for a
+/// question the row knew of, or only the screen showed; and also when no
+/// message waited.
+#[test]
+fn a_restart_of_any_length_forgets_no_open_question() {
+    struct Case {
+        minutes: i64,
+        saved: bool,
+        on_the_row: bool,
+        held_before: bool,
+    }
+    let all = Case { minutes: 11, saved: true, on_the_row: true, held_before: true };
+    let cases = [
+        Case { saved: false, ..all },
+        Case { held_before: false, ..all },
+        Case { on_the_row: false, ..all },
+        Case { on_the_row: false, minutes: 1, ..all },
+        Case { minutes: 1, ..all },
+        all,
+    ];
+    for Case { minutes, saved, on_the_row, held_before } in cases {
+        let what = format!("away {minutes} min, saved {saved}, on the row {on_the_row}, held before {held_before}");
+        let _db = k2_core::db::scoped_for_test();
+        let (mut rig, _dir) = workspace_rig("claude");
+        wait_for("the agent was ready once", || {
+            crate::prompt_gate::look(&rig.live);
+            crate::prompt_gate::proven(&rig.live)
+        });
+        if on_the_row {
+            rig.scene("other");
+            crate::activity_store::apply(&rig.id(), k2_core::activity::Evidence::LegacyHook("permission"));
+        } else {
+            rig.scene("rm");
+        }
+        let mut want = Vec::new();
+        if held_before {
+            let (answer, id) = send_recorded(&rig, "first");
+            assert_held(&answer);
+            let db = k2_core::db::shared();
+            db.lock().execute("UPDATE delivery_journal SET queued_at = queued_at - ?2 WHERE id = ?1", rusqlite::params![id, minutes * 60_000]).expect("the clock goes on");
+            want.push(format!("[from sales · {id}] first"));
+        }
+        testing::stop(&rig.id());
+        if !on_the_row {
+            rig.scene("other");
+        }
+        crate::activity_store::away_for_tests(&rig.id(), minutes * 60_000, saved);
+        assert_eq!(restart(&rig), usize::from(held_before), "{what}");
+
+        assert!(crate::prompt_gate::proven(&rig.live), "{what}: not held for being new");
+        let row = crate::activity_store::row_json(&rig.id()).expect("row");
+        assert_eq!(row["display"], "waiting", "{what}: {row}");
+        let (answer, id) = send_recorded(&rig, "second");
+        assert_held(&answer);
+        want.push(format!("[from sales · {id}] second"));
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!(rig.bytes(), "", "{what}: not one byte; the screen:\n{}", rig.screen());
+
+        rig.scene("idle");
+        assert_eq!(rig.wait_received(want.len()), want, "{what}: once each, in order");
+        wait_for("the row to end its wait", || crate::activity_store::row_json(&rig.id()).expect("row")["display"] != "waiting");
+    }
+}
+
 /// After a restart the agent can still be running in k2-ptyd and not be
 /// adopted yet. Its held message waits for that: it isn't given up, and it
 /// wakes no second session.
@@ -491,16 +558,30 @@ fn an_agent_with_a_past_turn_gets_its_message_on_an_unknown_screen() {
     // A question K2 knows still holds.
     rig.scene("rm");
     assert_held(&send(&rig, "and this"));
-    rig.scene("other");
-    assert_eq!(rig.wait_received(2).len(), 2, "over with the question");
+    // It isn't over because the screen can't be read any more; with the
+    // input box, or the agent's next turn, it is.
+    for over in ["box", "turn"] {
+        rig.scene("other");
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!(rig.received().len(), if over == "box" { 1 } else { 2 }, "{over}: the question may still be open");
+        if over == "box" {
+            rig.scene("idle");
+            assert_eq!(rig.wait_received(2).len(), 2, "{over}");
+            rig.scene("rm");
+            assert_held(&send(&rig, "and that"));
+        } else {
+            crate::activity_store::apply(&rig.id(), k2_core::activity::Evidence::LegacyHook("stop"));
+            assert_eq!(rig.wait_received(3).len(), 3, "{over}");
+        }
+    }
 }
 
-/// A new version of the CLI draws another footer under its input box, and K2
-/// doesn't recognize the box any more. An agent at work for long gets its
+/// A new version of the CLI draws its input box another way (Codex: the row
+/// under it), and K2 doesn't recognize it any more. An agent at work gets its
 /// messages while nobody is asked; one that asked gets them once
 /// its own events say that is over.
 #[test]
-fn a_changed_footer_stops_no_messages() {
+fn a_changed_input_box_stops_no_messages() {
     use k2_core::activity::{prompt_screen::ScreenSays, Evidence};
     let _db = k2_core::db::scoped_for_test();
     for kind in ["claude", "codex"] {
@@ -508,7 +589,7 @@ fn a_changed_footer_stops_no_messages() {
         for hook in ["start", "stop"] {
             crate::activity_store::apply(&rig.id(), Evidence::LegacyHook(hook));
         }
-        rig.scene("newfoot");
+        rig.scene("newbox");
         let look = crate::prompt_gate::look(&rig.live);
         assert_eq!((look.says, look.open), (ScreenSays::Unknown, None), "{kind}: not recognized; the screen:\n{}", rig.screen());
         let answer = send(&rig, "hello");
@@ -520,6 +601,27 @@ fn a_changed_footer_stops_no_messages() {
         crate::activity_store::apply(&rig.id(), Evidence::LegacyHook("stop"));
         assert_eq!(rig.wait_received(2)[1], "[from sales] and this", "{kind}");
     }
+}
+
+/// Claude's input box with a person's own status line under it that reads
+/// like a question, all the way from the terminal (which cuts off spaces at
+/// a row's end, the no-break one too): it is seen empty and with a draft in
+/// it, and the message goes in though the row still says somebody waits.
+#[test]
+fn a_status_line_that_reads_like_a_question_holds_nothing() {
+    use k2_core::activity::{prompt_screen::ScreenSays, Evidence};
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("claude");
+    rig.scene("status");
+    let sees_box = |rig: &Rig| matches!(crate::prompt_gate::look(&rig.live).says, ScreenSays::InputBox { .. });
+    assert!(sees_box(&rig), "empty; the screen:\n{}", rig.screen());
+    // The row says somebody waits; the box says nobody is asked.
+    crate::activity_store::apply(&rig.id(), Evidence::LegacyHook("permission"));
+    assert!(send(&rig, "hello")["success"].as_bool().expect("success"));
+    assert_eq!(rig.wait_received(1), ["[from sales] hello"]);
+    rig.live.write(b"a draft").expect("a person types");
+    wait_for("the draft", || rig.screen().contains("❯\u{a0}a draft"));
+    assert!(sees_box(&rig), "with a draft; the screen:\n{}", rig.screen());
 }
 
 /// A spinner in the title (a CLI that checks for updates or signs in) is no
@@ -647,6 +749,7 @@ fn a_message_behind_another_says_the_first_ones_reason() {
             attempts: None,
             asks,
             why: None,
+            known: false,
         })
     };
     assert_eq!(behind(true), Some(false), "behind one that waits for the start");

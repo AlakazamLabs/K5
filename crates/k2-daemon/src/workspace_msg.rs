@@ -322,6 +322,8 @@ pub struct AtPrompt {
     /// Somebody waited for an answer there, and the screen can't be read:
     /// its sender is told so, with the agent's name.
     cant_tell: bool,
+    /// A question K5 knows is open there.
+    known: bool,
 }
 
 /// serde `skip_serializing_if` helper — keep `woke: false` out of the wire.
@@ -403,6 +405,7 @@ impl MsgResponse {
             InjectOutcome::GateHold | InjectOutcome::TypedAtPrompt | InjectOutcome::TypedStalled(_) => {
                 log_debug!("[msg/inject] session={session} a prompt is open; nothing answers it ({branch})");
                 let mut f = Self::fail(MsgReason::HitlGateOpen);
+                let look = crate::prompt_gate::look(live);
                 f.at_prompt = Some(Box::new(AtPrompt {
                     session,
                     payload: payload.to_string(),
@@ -413,11 +416,9 @@ impl MsgResponse {
                         InjectOutcome::TypedStalled(done) => done,
                         _ => 0,
                     },
-                    asks: {
-                        let look = crate::prompt_gate::look(live);
-                        outcome != InjectOutcome::GateHold || look.asks || !look.unclear
-                    },
-                    cant_tell: outcome == InjectOutcome::GateHold && crate::prompt_gate::cant_tell(live),
+                    asks: outcome != InjectOutcome::GateHold || look.asks || !look.unclear,
+                    cant_tell: outcome == InjectOutcome::GateHold && look.cant_tell(),
+                    known: look.open.is_some() && crate::prompt_gate::proven(live),
                 }));
                 f
             }
@@ -445,6 +446,7 @@ impl MsgResponse {
             attempts: Some(i64::from(self.attempts)),
             asks: p.asks,
             why: cant_tell.as_deref(),
+            known: p.known,
         });
         let Some(asks) = held else { return self };
         let attempts = self.attempts;

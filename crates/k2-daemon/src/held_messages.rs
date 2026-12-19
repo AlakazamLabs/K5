@@ -214,6 +214,12 @@ struct Item {
     /// ([`msg_hold::why_held`]). Before 0.47.7 only questions held.
     #[serde(default = "yes")]
     asks: bool,
+    /// A question K5 knows was open there, in an agent that had shown it was
+    /// ready (not a new one, and not just something that looks like a menu):
+    /// a daemon that was away, however long, waits for its answer too
+    /// ([`recall_question`]).
+    #[serde(default)]
+    known: bool,
 }
 
 fn yes() -> bool {
@@ -364,6 +370,8 @@ pub(crate) struct Hold<'a> {
     /// [`msg_hold::why_held`]: that nobody can tell whether a question is still
     /// open ([`msg_hold::cant_tell`]).
     pub why: Option<&'a str>,
+    /// A question K5 knows is open there.
+    pub known: bool,
 }
 
 /// Hold a message; why it waits, as `asks`: behind others, for the same reason
@@ -406,6 +414,7 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
             once: ctx.once,
             gave_up: None,
             asks,
+            known: h.known,
         },
         db,
         memory_only: ctx.refuse,
@@ -418,6 +427,11 @@ pub(crate) fn hold(h: Hold<'_>) -> Option<bool> {
                 return None;
             }
         }
+    }
+    if h.known {
+        // Only the screen may have said it: should that become unreadable,
+        // the row still knows.
+        crate::activity_store::asked_before(h.session, entry.sent_at);
     }
     log_debug!(
         "[held] {} waits ({}): session={} via={} typed={} kept={}",
@@ -582,6 +596,33 @@ fn pass(now: i64) {
     }
 }
 
+/// A question K5 knows is open in `session`: kept with what waits there.
+fn note_known(session: &str) {
+    let changed: Vec<Entry> = {
+        let mut w = waiting();
+        let due = |e: &&mut Entry| e.item.session == session && !e.item.known && e.item.gave_up.is_none();
+        w.entries
+            .iter_mut()
+            .filter(due)
+            .map(|e| {
+                e.item.known = true;
+                e.clone()
+            })
+            .collect()
+    };
+    changed.iter().for_each(|e| e.save(None));
+}
+
+/// The daemon was away, and `session` (adopted again, or not yet) has
+/// messages that waited because a question may be open there: its row waits
+/// for that answer again.
+pub(crate) fn recall_question(session: &str) {
+    let since = waiting().entries.iter().filter(|e| e.item.session == session && e.item.known && e.item.gave_up.is_none()).map(|e| e.sent_at).min();
+    if let Some(since) = since {
+        crate::activity_store::asked_before(session, since);
+    }
+}
+
 /// Run `f` on its own thread unless one already runs for `key`.
 fn spawn_once(key: &str, f: impl FnOnce() + Send + 'static) {
     if !waiting().busy.insert(key.to_string()) {
@@ -629,6 +670,14 @@ fn may_go(e: &Entry) -> bool {
         // in, not to wait for the start.
         if look.asks || !matches!(look.says, k2_core::activity::prompt_screen::ScreenSays::InputBox { .. }) {
             note_asks(session, look.asks);
+        }
+        // Should only the screen have shown it, and that can't be read any
+        // more, the row still knows. Only a question K5 knows, of an agent
+        // that has shown it is ready: what only looks like a menu, or a new
+        // agent's screen, says only what it shows now.
+        if look.open.is_some() && crate::prompt_gate::proven(&live) {
+            note_known(session);
+            crate::activity_store::asked_before(session, now_ms());
         }
         return false;
     }
@@ -1089,6 +1138,7 @@ pub(crate) fn hold_turned_off() {
 pub(crate) fn restore(db: &Arc<DbLock>, rows: Vec<journal::JournalRow>) -> usize {
     let now = now_ms();
     let mut n = 0;
+    let mut sessions: HashSet<String> = HashSet::new();
     for row in rows.into_iter().filter(journal::is_held) {
         let mut item: Item = match serde_json::from_str(&row.body) {
             Ok(i) => i,
@@ -1112,9 +1162,11 @@ pub(crate) fn restore(db: &Arc<DbLock>, rows: Vec<journal::JournalRow>) -> usize
         }
         let entry = Entry { id: row.id, sent_at: row.queued_at, item, db: db.clone(), memory_only: false, not_before: None };
         entry.save(None);
+        sessions.insert(entry.item.session.clone());
         waiting().entries.push(entry);
         n += 1;
     }
+    sessions.iter().for_each(|s| recall_question(s));
     {
         // A row that says held with no text kept for it (its Enter alone
         // was held, in memory) has no one left to finish it.

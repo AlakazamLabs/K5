@@ -591,6 +591,42 @@ pub(crate) fn carried_conversation(session_id: &str) -> Option<Option<String>> {
     Some(c.conversation.map(|id| id.trim().to_string()).filter(|id| !id.is_empty()))
 }
 
+/// Since when the row in `raw` waits on a person: true however old it is.
+fn asked_in(raw: &[u8]) -> Option<i64> {
+    let c: CarriedRow = serde_json::from_slice(raw).ok()?;
+    (c.v == 1).then(|| c.row.asked_at()).flatten()
+}
+
+/// A question may be open in `session` that its row doesn't know of: only the
+/// screen showed it, or the daemon was away. `since`: when it was seen. A row
+/// that says somebody waits knows better. Only for an agent whose input box K2
+/// knows: elsewhere nothing could ever say it is over (a menu in a shell is
+/// over once it is gone).
+pub(crate) fn asked_before(session: &str, since: i64) {
+    let knows_box = |e: &Entry| k2_core::activity::prompt_screen::reads_input_box(&e.row.facts.harness);
+    if store().lock().rows.get(session).is_some_and(|e| e.row.asked_at().is_none() && knows_box(e)) {
+        apply(session, Evidence::AskedBefore(since));
+    }
+}
+
+/// A daemon that was away for `ms` took `session` back: a new row, seeded
+/// from the saved one when the old daemon could save it (`saved`).
+#[cfg(all(test, unix))]
+pub(crate) fn away_for_tests(session: &str, ms: i64, saved: bool) {
+    let row = with_row(session, Row::clone).expect("a row");
+    let facts = SessionFacts {
+        session_id: session.to_string(),
+        agent_name: row.facts.agent_name.clone(),
+        cwd: row.facts.workspace_path.clone(),
+        program: Some(row.facts.harness.clone()),
+    };
+    let raw = carried_body(row, now_ms() - ms, None).expect("serialize");
+    register(facts);
+    if saved {
+        restore_from(session, &raw, now_ms());
+    }
+}
+
 /// P37: B1 registered the adopted session; seed its row from the file the
 /// previous daemon wrote (always deleted). The new registration's facts
 /// win (workspace, harness); the rest — lead state, children, evidence,
@@ -640,6 +676,9 @@ fn read_capped(path: &std::path::Path, max: u64) -> Option<Vec<u8>> {
 fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
     let Some(mut carried) = carried_row_if_fresh(raw, now) else {
         log_debug!("[activity] carried row for {session_id} is stale or unreadable; starting unconfirmed");
+        if let Some(since) = asked_in(raw) {
+            asked_before(session_id, since);
+        }
         return false;
     };
     let event = {
@@ -702,7 +741,7 @@ pub fn apply_at(session_id: &str, ev: Evidence<'_>, now: i64) {
                 entry.osc.exited = true;
                 entry.osc.reported = None;
             }
-            Evidence::Title(_) | Evidence::Key(_) | Evidence::Screen(_) | Evidence::Prompt(_) | Evidence::MovedOn(_) | Evidence::OwnerReleased => {}
+            Evidence::Title(_) | Evidence::Key(_) | Evidence::Screen(_) | Evidence::Prompt(_) | Evidence::MovedOn(_) | Evidence::AskedBefore(_) | Evidence::OwnerReleased => {}
         }
         let hint_changed = refresh_osc_hint(entry);
         let watch = entry.row.watch_screen();

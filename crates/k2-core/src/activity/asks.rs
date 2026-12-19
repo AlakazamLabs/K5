@@ -33,8 +33,13 @@
 //! Time alone ends nothing. A wait nobody has confirmed for
 //! [`STALE_AFTER_MS`] (its screen can't be read) says it is unconfirmed.
 
+use crate::agent_hooks::envelope::HookSource;
+use crate::agent_hooks::map_event_type;
+
 use super::claude::lead_working;
 use super::row::{ChildKind, ChildState, Display, EvidenceSource, LeadState, Reason, Row, Waiting, STALE_AFTER_MS};
+use super::transcript::TranscriptSignal;
+use super::Evidence;
 
 /// Who asks: the lead's key (a subagent's is its id, never empty).
 const LEAD: &str = "";
@@ -295,7 +300,8 @@ pub(crate) fn on_screen(row: &mut Row, prompt: Option<u64>, now: i64) {
     adopt(row);
     match prompt {
         None => {
-            let mut over = false;
+            // The box is there: nothing of before is asked any more.
+            let mut over = row.asked_before.take().is_some();
             let box_since = *row.box_since.get_or_insert(now);
             for a in row.asks.iter_mut() {
                 a.shown = false;
@@ -320,6 +326,9 @@ pub(crate) fn on_screen(row: &mut Row, prompt: Option<u64>, now: i64) {
         }
         Some(key) => {
             row.box_since = None;
+            if row.asked_before.is_some() {
+                row.prompt_seen_at = Some(now);
+            }
             let Some(at) = whose(&row.asks, key, now) else { return };
             // Another one not seen yet, or the next page of the question
             // that was on the screen: it may be either's.
@@ -365,6 +374,40 @@ pub(crate) fn moved_on(row: &mut Row, who: Option<&str>, now: i64) {
         a.let_go_in_doubt(now);
     }
     sync(row, now);
+}
+
+/// Does this show that the session went on after a question of before the
+/// daemon was away ([`Row::asked_before`])? Its next turn starts or ends, it
+/// starts anew, or it is gone. Nobody knows who asked, so what can happen
+/// beside a subagent's open question doesn't count: a call, the end of a turn
+/// that leaves a subagent at work, a turn the CLI starts by itself.
+pub(crate) fn went_on(row: &Row, ev: &Evidence<'_>) -> bool {
+    let subagent_runs = || row.counts().subagents > 0;
+    // Claude's hooks say it exactly; its transcript doesn't.
+    let transcript_tells = row.facts.harness != "claude";
+    match ev {
+        Evidence::Hook(env) if env.from_descendant || env.agent_id.is_some() => false,
+        Evidence::Hook(env) if matches!(env.source, HookSource::Claude | HookSource::Custom) => match env.event.as_str() {
+            "UserPromptSubmit" => env.task_notification_ids.is_empty(),
+            "SessionStart" => matches!(env.source_field.as_deref(), Some("startup" | "resume" | "clear")),
+            "SessionEnd" => true,
+            "Stop" | "StopFailure" => {
+                let listed = env.background_tasks.iter().flatten().any(|t| t.kind == "subagent" && t.status == "running");
+                !listed && !subagent_runs()
+            }
+            _ => false,
+        },
+        Evidence::Hook(env) => {
+            matches!(env.event.as_str(), "UserPromptSubmit" | "userPromptSubmitted" | "beforeSubmitPrompt" | "BeforeAgent" | "sessionStart")
+                || map_event_type(&env.event) == Some("stop")
+        }
+        Evidence::LegacyHook(bucket) => *bucket == "stop" && !subagent_runs(),
+        Evidence::Transcript(TranscriptSignal::TurnStart { .. } | TranscriptSignal::TurnEnd { .. }) => transcript_tells,
+        Evidence::TranscriptTurnEnd => transcript_tells,
+        Evidence::TranscriptInterrupt | Evidence::Transcript(TranscriptSignal::Interrupt) => true,
+        Evidence::OwnerReleased | Evidence::PtyExited => true,
+        _ => false,
+    }
 }
 
 /// A wait with no request kept (a row saved before this release): its
@@ -481,7 +524,7 @@ impl Row {
         let lead = self.lead.state == LeadState::Waiting;
         let since = if lead { Some(self.lead.since) } else { self.shown_ask().map(|a| a.since).or_else(|| self.asked_at()).or_else(|| self.waiting_since()) };
         Some(WaitsOnPerson {
-            subagent: !lead && self.is_asked(),
+            subagent: !lead && self.children.values().any(|c| c.state == ChildState::Waiting),
             question: self.reason != Reason::WaitingPermission,
             since: since.unwrap_or(self.lead.since),
             confirmed: self.wait_confirmed,
@@ -558,7 +601,7 @@ impl Row {
     /// screen may be an earlier one, and this one's not drawn yet.
     pub fn asked_at(&self) -> Option<i64> {
         let children = self.children.keys().filter_map(|id| self.asked(Some(id.as_str())));
-        self.asked(None).into_iter().chain(children).map(|(since, _)| since).max()
+        self.asked(None).into_iter().chain(children).map(|(since, _)| since).chain(self.asked_before).max()
     }
 
     /// The daemon should look at this session's screen: something waits, or

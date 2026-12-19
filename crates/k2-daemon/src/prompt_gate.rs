@@ -191,6 +191,12 @@ impl Look {
     pub fn holds(&self) -> Option<OpenPrompt> {
         self.open.or(self.unclear.then_some(OpenPrompt::Unclear))
     }
+
+    /// Nothing on the screen can be read, and the row says somebody waits for
+    /// an answer there.
+    pub fn cant_tell(&self) -> bool {
+        self.open == Some(OpenPrompt::Row) && self.says == ScreenSays::Unknown
+    }
 }
 
 pub(crate) fn look(live: &LiveSession) -> Look {
@@ -230,13 +236,6 @@ fn known_menu(harness: &str, rows: &[String], says: ScreenSays) -> Option<OpenPr
     } else {
         None
     }
-}
-
-/// Nothing on `live`'s screen can be read, and its row says somebody waits
-/// for an answer there.
-pub(crate) fn cant_tell(live: &LiveSession) -> bool {
-    let l = look(live);
-    l.open == Some(OpenPrompt::Row) && l.says == ScreenSays::Unknown
 }
 
 /// What a session's screen says about a prompt, for the activity row.

@@ -4,13 +4,14 @@ use super::row::{ChildKind, ChildState, Display, LeadState, Reason, Row, STALE_A
 
 /// DA21, first match wins:
 /// 1. lead waiting → waiting;
-/// 2. any child waiting → waiting;
+/// 2. any child waiting, or a question of before the daemon was away →
+///    waiting;
 /// 3. lead working → working;
 /// 4. any subagent running or owed → working;
 /// 5. any shell, monitor, cron, unknown, or owed shell → monitoring;
 /// 6. else idle.
 pub fn raw_fold(row: &Row) -> (Display, Reason) {
-    if !row.confirmed {
+    if !row.confirmed && row.asked_before.is_none() {
         return (Display::Idle, Reason::Unconfirmed);
     }
     if row.lead.state == LeadState::Waiting {
@@ -21,6 +22,9 @@ pub fn raw_fold(row: &Row) -> (Display, Reason) {
     if row.children.values().any(|c| c.state == ChildState::Waiting) {
         let reason = if row.child_asks_question() { Reason::WaitingQuestion } else { Reason::WaitingPermission };
         return (Display::Waiting, reason);
+    }
+    if row.asked_before.is_some() {
+        return (Display::Waiting, Reason::WaitingPermission);
     }
     if row.lead.state == LeadState::Working {
         let reason = if row.in_flight.is_empty() { Reason::TurnRunning } else { Reason::ToolRunning };

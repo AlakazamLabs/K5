@@ -520,6 +520,57 @@ fn an_unconfirmed_wait_hides_no_work() {
     }
 }
 
+/// The daemon was away and lost the row: a question of before is waited for,
+/// by nobody in particular, until the screen or the session says it is over.
+#[test]
+fn a_question_of_before_the_daemon_was_away() {
+    let lost = || {
+        let mut r = row();
+        r.apply(Evidence::AskedBefore(1_000), 700_000);
+        r
+    };
+    let mut r = lost();
+    assert_eq!(r.asked_at(), Some(1_000), "nothing is typed");
+    let w = r.waits_on_person().expect("shown");
+    assert_eq!((w.by(), w.on(), w.since, w.confirmed), ("lead", "permission", 1_000, true));
+    assert!(r.watch_screen());
+    r.tick(1_000 + STALE_AFTER_MS);
+    assert!(!r.waits_on_person().expect("no time limit").confirmed);
+    r.apply(Evidence::Prompt(Some(7)), 2_000_000);
+    assert!(r.waits_on_person().expect("it is there").confirmed);
+    r.apply(Evidence::Prompt(None), 2_001_000);
+    assert_eq!((r.waits_on_person(), r.asked_at()), (None, None), "the input box");
+
+    let stop = |tasks: &str| format!(r#"{{"hook_event_name":"Stop","prompt_id":"p1","background_tasks":[{tasks}],"session_crons":[]}}"#);
+    let cases = [
+        (PROMPT.to_string(), true),
+        (stop(""), true),
+        (stop(r#"{"id":"b-1","type":"shell","status":"running"}"#), true),
+        (r#"{"hook_event_name":"SessionStart","source":"resume"}"#.into(), true),
+        (r#"{"hook_event_name":"SessionStart","source":"clear"}"#.into(), true),
+        (r#"{"hook_event_name":"SessionEnd","reason":"other"}"#.into(), true),
+        // All of this goes on beside a subagent's open question.
+        (stop(r#"{"id":"a-1","type":"subagent","status":"running"}"#), false),
+        (r#"{"hook_event_name":"UserPromptSubmit","prompt_id":"p2","prompt":"<task-notification><task-id>b-1</task-id><status>completed</status></task-notification>"}"#.into(), false),
+        (r#"{"hook_event_name":"SessionStart","source":"compact"}"#.into(), false),
+        (call("PreToolUse", "", "Read", "tu-1"), false),
+        (call("PostToolUse", "", "Read", "tu-1"), false),
+        (call("PostToolUse", "a-2", "Read", "tu-2"), false),
+        (r#"{"hook_event_name":"SubagentStop","agent_id":"a-2"}"#.into(), false),
+    ];
+    for (event, over) in &cases {
+        let mut r = lost();
+        hook(&mut r, event, 710_000);
+        assert_eq!(r.asked_at().is_none(), *over, "{event}");
+        assert_eq!(r.display == Display::Waiting, !*over, "{event}");
+    }
+    for ev in [Evidence::OwnerReleased, Evidence::PtyExited] {
+        let mut r = lost();
+        r.apply(ev, 710_000);
+        assert_eq!(r.waits_on_person(), None, "{ev:?}");
+    }
+}
+
 /// Requests survive a restart one by one.
 #[test]
 fn two_requests_come_back_after_a_restart() {

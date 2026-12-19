@@ -409,6 +409,10 @@ pub struct Row {
     /// [`STALE_AFTER_MS`].
     #[serde(default = "confirmed")]
     pub(crate) wait_confirmed: bool,
+    /// Since when a question may be open that no event told of
+    /// ([`super::Evidence::AskedBefore`]); who asked isn't known.
+    #[serde(default)]
+    pub(crate) asked_before: Option<i64>,
     pub turn_started_at: Option<i64>,
     /// How many turns started in this registration: bumped by
     /// [`Row::start_turn`], the one turn-start point, so `(session,
@@ -506,6 +510,7 @@ impl Row {
             box_since: None,
             prompt_seen_at: None,
             wait_confirmed: true,
+            asked_before: None,
             turn_started_at: None,
             turn_seq: 0,
             turn: TurnCounts::default(),
@@ -540,6 +545,7 @@ impl Row {
         let lead_before = self.lead.state;
         // Timers due before this input fire first, in order.
         ends::run_timers(self, now);
+        let went_on = self.asked_before.is_some() && asks::went_on(self, &ev);
         match ev {
             Evidence::Hook(env) => claude::apply_hook(self, env, now),
             Evidence::LegacyHook(bucket) => claude::apply_bucket(self, bucket, EvidenceSource::Hook, now),
@@ -551,8 +557,12 @@ impl Row {
             Evidence::Screen(present) => ends::apply_screen(self, present, now),
             Evidence::Prompt(open) => asks::on_screen(self, open, now),
             Evidence::MovedOn(who) => asks::moved_on(self, who, now),
+            Evidence::AskedBefore(since) => self.asked_before = Some(self.asked_before.map_or(since, |s| s.min(since))),
             Evidence::OwnerReleased => ends::process_exit(self, Reason::AgentExited, now),
             Evidence::PtyExited => ends::process_exit(self, Reason::PtyExited, now),
+        }
+        if went_on {
+            self.asked_before = None;
         }
         self.finish(before, lead_before, now)
     }

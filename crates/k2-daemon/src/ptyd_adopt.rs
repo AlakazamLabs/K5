@@ -541,6 +541,7 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     // P37: the row the previous daemon carried (a turn that was running
     // is still `working`); none or stale → unconfirmed (DA30).
     let carried = crate::activity_store::restore_after_adoption(&sid);
+    crate::held_messages::recall_question(&sid);
     // OSC 7501: reports count only from here (the row is restored, the
     // replay is done; anything the program printed before is dropped).
     session.mark_osc_ready();

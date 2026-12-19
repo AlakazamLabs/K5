@@ -98,7 +98,7 @@ def note(**event):
 
 
 def prompt():
-    if scene in ("idle", "quoted", "trap", "other", "prose", "newfoot"):
+    if scene in ("idle", "quoted", "trap", "other", "prose", "newbox", "status"):
         return None
     if scene == "menu":
         return UNKNOWN_MENU
@@ -109,12 +109,17 @@ def prompt():
 
 def input_box():
     lines = box.split("\n")
-    # `newfoot`: another version of the CLI, with another footer.
-    new = scene == "newfoot"
+    # `newbox`: another version of the CLI, that draws its box another way.
+    new = scene == "newbox"
     if KIND == "codex":
         first = lines[0] if box else "Ask Codex to do anything"
         return ["", "› " + first] + ["  " + l for l in lines[1:]] + ["", "  gpt-5, high" if new else "  gpt-5 · 97% context left"]
-    return [RULE, "❯ " + lines[0]] + ["  " + l for l in lines[1:]] + [RULE, "  All commands with ctrl+k" if new else "  ? for shortcuts"]
+    # Claude Code puts a no-break space after its glyph.
+    rows = [RULE, ("» " if new else "❯\u00a0") + lines[0]] + ["  " + l for l in lines[1:]] + [RULE]
+    if scene == "status":
+        # A person's own status line, and no row of Claude's under it.
+        return rows + ["  Ship it today?", "  1. Yes", "  2. No", "  ❯ main"]
+    return rows + ["  All commands with ctrl+k" if new else "  ? for shortcuts"]
 
 
 def draw():

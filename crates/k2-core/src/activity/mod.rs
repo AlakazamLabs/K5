@@ -97,6 +97,10 @@ pub enum Evidence<'a> {
     /// own prompt is open (a later tool call, the lead's Thread post), and
     /// the screen can't tell.
     MovedOn(Option<&'a str>),
+    /// A question seen at that time (ms) may still be open, that no event told
+    /// of: only the screen showed it, or the daemon was away
+    /// ([`asks::went_on`]).
+    AskedBefore(i64),
     /// The pane's owner process exited or its pid was reused (DA14-6).
     OwnerReleased,
     /// The PTY child exited (`ChildExit`, or the 10 s liveness sweep).
