@@ -212,13 +212,15 @@ test('a far server drops every line: the terminal on screen is back, and takes k
   daemon.drop()
   await expect.poll(() => grids().length, { timeout: 30_000 }).toBeGreaterThanOrEqual(5)
   await expect.poll(() => daemon.openGrids(), { timeout: 30_000 }).toBe(5)
-  // From the moment it can ask (its spawn answered) nobody but the one kept dial there may be goes before it. Which of
-  // the five is answered first is the server's affair.
-  const asked = daemon.calls.filter((c) => c.path.endsWith('/v2/spawn') && (c.body as { agent_name?: string }).agent_name === 'p06').at(-1)!.at + 80
+  // Two ways back. A line of events is up again within half a second: all five ask at once. If not, each starts with its
+  // own spawn call, and can only ask when that is answered (which is first is the server's affair). Either way, from
+  // when it can ask, nobody but the one kept dial there may be goes before the one on screen.
+  const spawn = daemon.calls.filter((c) => c.path.endsWith('/v2/spawn') && (c.body as { agent_name?: string }).agent_name === 'p06').at(-1)
+  const asked = spawn ? spawn.at + 80 : 0
   const dials = daemon.sockets.filter((x) => x.path.endsWith('/grid')).map((x) => ({ at: x.at, agent: Number(new URLSearchParams(x.query).get('session')?.slice(-2)) }))
   const its = dials.find((d) => d.agent === 6)!.at
   const before = dials.filter((d) => d.agent !== 6 && d.at > asked && d.at < its).length
-  console.log(`AHEAD ${before} of it, ${its - asked} ms after it could ask; order ${dials.map((d) => d.agent).join(' ')}`)
+  console.log(`AHEAD ${before} (${spawn ? 'each by its spawn' : 'all at once'}); order ${dials.map((d) => d.agent).join(' ')}`)
   expect(before).toBeLessThanOrEqual(1)
   daemon.inputs.length = 0
   await page.keyboard.type('back')
