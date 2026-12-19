@@ -101230,7 +101230,9 @@ elif verb == "profile":
 elif verb == "spam_filter":
     mode = env("M_MODE")
     if mode:
-        d = call("POST", "/cli/mail/spam-filter", body={"mode": mode})
+        # A start-over restarts the mail server; the shell side has the --yes.
+        body = {"mode": mode, "yes": True} if mode == "start-over" else {"mode": mode}
+        d = call("POST", "/cli/mail/spam-filter", body=body, timeout=240 if mode == "start-over" else 30)
         print(dumps(d) if as_json else (d.get("hint") or "self-learning filter: %s" % (d.get("mode") or mode)))
     else:
         d = call("GET", "/cli/mail/spam-filter")
@@ -101242,14 +101244,21 @@ elif verb == "spam_filter":
             c = d.get("counts")
             if c:
                 print("  marked by people: %s Not junk, %s Junk" % (c.get("personHam", 0), c.get("personSpam", 0)))
-                print("  not counted: %s learned at delivery, %s from k2 mail import" % (
-                    c.get("autoHam", 0) + c.get("autoSpam", 0), c.get("importedHam", 0) + c.get("importedSpam", 0)))
+                print("  not counted: %s from before it learned from marks only, %s learned at delivery, %s brought in or trained by command" % (
+                    c.get("earlierHam", 0) + c.get("earlierSpam", 0), c.get("autoHam", 0) + c.get("autoSpam", 0),
+                    c.get("importedHam", 0) + c.get("importedSpam", 0)))
             elif d.get("countsError"):
                 print("  marked by people: unknown (%s)" % d["countsError"])
             if d.get("onAllowed"):
-                print("  on: allowed (k2 hostmail spam filter on)")
+                print("  on: allowed")
             else:
                 print("  on: not yet. %s" % (d.get("onWhy") or ""))
+            if d.get("setByHand"):
+                print("  set by hand on the mail server, left alone: %s" % ", ".join(d["setByHand"]))
+            if d.get("awaitsRestart"):
+                print("  a start-over waits for the mail server's restart: run start-over --yes again")
+            elif d.get("unfinished"):
+                print("  still being put on the mail server")
             print("  the rule checks (DKIM, SPF, DMARC, lists, links) always run")
 
 else:
@@ -108199,22 +108208,27 @@ cmd_hostmail_spam_sender() {
 
 
 # 0.47.1: the "Self-learning filter" switch (GET/POST /cli/mail/spam-filter).
-# No mode = show it; off | learning | on | before | start-over = set it (owner/admin;
+# No mode = show it; off | learning | on | before | start-over --yes = set it (owner/admin;
 # an agent is refused and asks with the mail.spam-filter card).
 cmd_hostmail_spam_filter() {
     if _wants_help "$@"; then cmd_help_hostmail_spam_filter; exit 0; fi
-    local mode="" as_json=false
+    local mode="" as_json=false yes=false
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) as_json=true; shift ;;
+            --yes) yes=true; shift ;;
             off|learning|on|before|start-over)
-                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"; exit 2; }
+                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|before|start-over --yes] [--json]"; exit 2; }
                 mode="$1"; shift ;;
             *)
-                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"
+                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|before|start-over --yes] [--json]"
                 exit 2 ;;
         esac
     done
+    if [ "$mode" = start-over ] && [ "$yes" = false ]; then
+        _mail_err "restart_needs_yes" "start-over restarts the mail server: mail can't be reached for some seconds. Run it again with --yes: k2 hostmail spam filter start-over --yes"
+        exit 2
+    fi
     local M_VERB="spam_filter" M_JSON="$as_json" M_MODE="$mode"
     _mail_py
 }
@@ -113417,7 +113431,7 @@ USAGE
   k2 hostmail spam allow|block <sender> [--json]
   k2 hostmail spam quarantine list --address <addr> [--json]
   k2 hostmail spam quarantine release|discard <id> --address <addr> [--json]
-  k2 hostmail spam filter [off|learning|on|before|start-over] [--json]
+  k2 hostmail spam filter [off|learning|on|before|start-over --yes] [--json]
 EOF
 }
 
@@ -113434,21 +113448,30 @@ links) always run, whatever the mode.
 USAGE
   k2 hostmail spam filter [--json]          show the mode and what people marked
   k2 hostmail spam filter learning          learn from people's marks, never move mail
-  k2 hostmail spam filter on                let its verdict count, capped so it never sends
-                                            a message to Junk on its own
+  k2 hostmail spam filter on                let its verdict count, kept below the server's
+                                            spam line: it never moves a message alone
   k2 hostmail spam filter off               neither learn nor score
   k2 hostmail spam filter before            as the mail server had it before these modes
                                             came (it can send a message to Junk alone)
-  k2 hostmail spam filter start-over        drop what it learned (people's marks stay)
+  k2 hostmail spam filter start-over --yes  drop its model and the examples nobody marked;
+                                            restarts the mail server
 
-on needs 200 messages marked Not junk and 200 marked Junk by people, the
-smaller at least a third of the larger. Mail learned at delivery and mail
-brought in with k2 mail import don't count.
+on needs 200 messages marked Not junk and 200 marked Junk by people since
+learning began, the smaller at least a third of the larger. Mail learned at
+delivery, brought in with k2 mail import or trained by command doesn't count.
 
-A server starts in learning, except one whose filter had learned before
-these modes came: it stays in before, with everything it learned, until
-the owner or an Admin picks a mode. before works only there. No mode
-drops what the filter learned; start-over does.
+A mail server set up with this version starts in learning. One that ran
+before stays in before, with everything its filter learned, until the
+owner or an Admin picks a mode: nothing can show that its filter never
+learned. before works only there. A value set by hand on the mail server
+stays in every mode.
+
+No mode drops what the filter learned; start-over does. It restarts the
+mail server, so mail can't be reached for some seconds (the answer says how
+long), and nothing else here ever does. What people marked stays, and with
+it what replies and saved contacts taught it before learning began: the
+mail server can't tell those apart. For five minutes after an update
+nothing can be changed here.
 
 The owner or an Admin sets it. An agent is refused and asks with:
   k2 permission request mail.spam-filter mode=<mode> --why "…"

@@ -204,22 +204,27 @@ cmd_hostmail_spam_sender() {
 
 
 # 0.47.1: the "Self-learning filter" switch (GET/POST /cli/mail/spam-filter).
-# No mode = show it; off | learning | on | before | start-over = set it (owner/admin;
+# No mode = show it; off | learning | on | before | start-over --yes = set it (owner/admin;
 # an agent is refused and asks with the mail.spam-filter card).
 cmd_hostmail_spam_filter() {
     if _wants_help "$@"; then cmd_help_hostmail_spam_filter; exit 0; fi
-    local mode="" as_json=false
+    local mode="" as_json=false yes=false
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) as_json=true; shift ;;
+            --yes) yes=true; shift ;;
             off|learning|on|before|start-over)
-                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"; exit 2; }
+                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|before|start-over --yes] [--json]"; exit 2; }
                 mode="$1"; shift ;;
             *)
-                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"
+                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|before|start-over --yes] [--json]"
                 exit 2 ;;
         esac
     done
+    if [ "$mode" = start-over ] && [ "$yes" = false ]; then
+        _mail_err "restart_needs_yes" "start-over restarts the mail server: mail can't be reached for some seconds. Run it again with --yes: k2 hostmail spam filter start-over --yes"
+        exit 2
+    fi
     local M_VERB="spam_filter" M_JSON="$as_json" M_MODE="$mode"
     _mail_py
 }

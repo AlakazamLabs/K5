@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::held::tests::{answer_as, ask, ask_ok, below_floor, card_of, last_turn, login, seed, view};
 use super::*;
-use crate::mail::defaults::{load_markers, FilterMode, SampleCounts};
+use crate::mail::self_learning::{load, save, FilterMode, Record, SampleCounts};
 
 struct Env {
     _home: crate::test_support::TempHome,
@@ -37,7 +37,7 @@ fn env() -> Env {
 }
 
 fn mode() -> Option<FilterMode> {
-    load_markers().expect("markers").spam_classifier.and_then(|c| c.mode)
+    load().expect("record").mode
 }
 
 #[test]
@@ -97,6 +97,7 @@ fn on_is_still_guarded_after_allow_and_start_over_is_always_needed() {
     let _db = k2_core::db::scoped_for_test();
     let _env = env();
     let me = seed("sfo");
+    save(&Record { looked: true, marks_since: Some(1), ..Default::default() }).expect("in learning");
     crate::mail::spam_filter::set_test_counts(Some(Ok(SampleCounts { person_ham: 50, person_spam: 600, ..Default::default() })));
     let card = card_of(&ask_ok(&me, ACTION, json!({ "mode": "on" })));
     let (_, a) = answer_as("owner", &me, &card, json!({ "answer": "Allow" }));
@@ -109,10 +110,16 @@ fn on_is_still_guarded_after_allow_and_start_over_is_always_needed() {
     assert_eq!((s.as_str(), &a["action"]["result"]["outcome"]), ("200 OK", &json!("approved")), "{a}");
     assert_eq!(mode(), Some(FilterMode::On));
 
+    // The card names the restart, and the answer how long mail was away.
+    crate::mail::spam_filter::set_test_start_over(Some(Ok(Some(std::time::Duration::from_millis(2140)))));
     let card = card_of(&ask_ok(&me, ACTION, json!({ "mode": "start-over" })));
+    let vw = view(&me, &card);
+    assert!(vw["consequences"].as_str().expect("consequences").contains("restarts the mail server: mail can't be reached"), "{vw}");
     let (_, a) = answer_as("owner", &me, &card, json!({ "answer": "Allow" }));
+    crate::mail::spam_filter::set_test_start_over(None);
     assert_eq!(a["action"]["result"]["outcome"], "approved", "{a}");
-    assert!(load_markers().expect("m").spam_classifier.is_some_and(|c| c.reset_due));
+    assert!(last_turn(&me).contains("mail couldn't be reached for 2.1 seconds"), "{}", last_turn(&me));
+    assert!(load().expect("record").start_over.is_some());
 
     let (s, v) = ask(&me, ACTION, json!({ "mode": "auto" }));
     assert!(s.starts_with("400"), "{s}: {v}");
@@ -125,13 +132,13 @@ fn before_is_asked_for_only_where_there_is_something_to_go_back_to() {
     let _db = k2_core::db::scoped_for_test();
     let _env = env();
     let me = seed("sfb");
-    let mark = |kept: bool, mode: Option<FilterMode>| {
-        let m = crate::mail::defaults::Markers {
-            spam_classifier: Some(crate::mail::defaults::ClassifierMark { kept, mode, ..Default::default() }),
-            ..Default::default()
-        };
-        crate::mail::defaults::save_markers(&m).expect("save");
-    };
+    let mark = |kept: bool, mode: Option<FilterMode>| save(&Record { looked: true, kept, mode, ..Default::default() }).expect("save");
+    // Before the first look the card and the route say the same: it is so
+    // already.
+    let (_, v) = ask(&me, ACTION, json!({ "mode": "before" }));
+    assert_eq!(v["status"], "already_done", "{v}");
+    let r = crate::mail::spam_filter::handle_post(br#"{"mode":"before"}"#);
+    assert!(r.status == "200 OK" && r.body.contains("already before"), "{}", r.body);
     mark(true, None);
     let (_, v) = ask(&me, ACTION, json!({ "mode": "before" }));
     assert_eq!(v["status"], "already_done", "{v}");

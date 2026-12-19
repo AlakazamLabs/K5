@@ -14,6 +14,7 @@ use crate::mail::addresses;
 use crate::mail::domains;
 use crate::mail::jmap::{MailboxInfo, StalwartClient};
 use crate::mail::messages::ReadError;
+use crate::mail::self_learning::ImportWindow;
 
 #[derive(Debug, serde::Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -53,13 +54,6 @@ pub(crate) enum FolderTarget {
         create_name: &'static str,
     },
     Named(String),
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 fn err_json(status: &'static str, code: &str, hint: String) -> CliResponse {
@@ -440,7 +434,6 @@ pub fn handle_import(body: &[u8]) -> CliResponse {
     let mut failed = 0u32;
     let mut scanned = 0u32;
     let mut last_err = None;
-    let mut junk_window: Option<(i64, i64)> = None;
 
     if let Some(dir) = b
         .maildir
@@ -451,6 +444,14 @@ pub fn handle_import(body: &[u8]) -> CliResponse {
         let entries = match walk_maildir(Path::new(dir), b.skip_inbox) {
             Ok(e) => e,
             Err(e) => return err_json("400 Bad Request", "usage", e),
+        };
+        // Stalwart trains every message imported into Junk as spam under this
+        // mailbox's account. Said before the first one, and no import without
+        // it: none of them may count as a person's mark.
+        let into_junk = |folder: &str| matches!(map_maildir_folder(folder), FolderTarget::Role { role: "junk", .. });
+        let mut junk_window = match entries.iter().any(|e| into_junk(&e.folder)).then(ImportWindow::open).transpose() {
+            Ok(w) => w,
+            Err(e) => return err_json("500 Internal Server Error", "state", format!("nothing was imported: {e}")),
         };
         for entry in entries {
             scanned += 1;
@@ -473,28 +474,19 @@ pub fn handle_import(body: &[u8]) -> CliResponse {
                     continue;
                 }
             };
-            // Stalwart trains every message imported into Junk as spam
-            // under this mailbox's account: note when, so the self-learning
-            // filter never counts it as a person's mark.
-            let into_junk = matches!(map_maildir_folder(&entry.folder), FolderTarget::Role { role: "junk", .. });
-            let started = now_secs();
+            if let Some(Err(e)) = junk_window.as_mut().map(ImportWindow::keep) {
+                return err_json("500 Internal Server Error", "state", format!("stopped after {imported} message(s): {e}"));
+            }
             match import_rfc822(&client, account_id, &bytes, &mailbox_id) {
-                Ok(()) => {
-                    imported += 1;
-                    if into_junk {
-                        junk_window = Some(junk_window.map_or((started, now_secs()), |(a, _)| (a, now_secs())));
-                    }
-                }
+                Ok(()) => imported += 1,
                 Err(e) => {
                     failed += 1;
                     last_err = Some(e);
                 }
             }
         }
-    }
-    if let Some((from, to)) = junk_window {
-        if let Err(e) = crate::mail::defaults::record_import_window(from, to) {
-            k2_core::log_debug!("[mail/import] could not note the Junk import for the spam filter: {e}");
+        if let Some(Err(e)) = junk_window.map(ImportWindow::close) {
+            k2_core::log_debug!("[mail/import] the import's time stays open for a day: {e}");
         }
     }
     if let Some(imap) = &b.imapsync {

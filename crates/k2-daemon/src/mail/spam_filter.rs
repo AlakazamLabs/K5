@@ -1,15 +1,17 @@
-//! `GET|POST /cli/mail/spam-filter` (0.47.1): the per-server
-//! "Self-learning filter" switch. The daemon owns it; the CLI (`k2 hostmail spam
-//! filter`), Settings and the `mail.spam-filter` card only call it.
+//! `GET|POST /cli/mail/spam-filter` (0.47.7): the per-server "Self-learning
+//! filter" switch.
+//! The daemon owns it; the CLI (`hostmail spam filter`) and the
+//! `mail.spam-filter` card only call it.
 //!
 //! - `GET` → the mode, whether a person chose it, what people have marked
 //!   (counts only, never an address), and whether `on` is allowed.
 //! - `POST {"mode": "off"|"learning"|"on"|"before"|"start-over"}` → records the
-//!   choice in `mail_server.outbound_json` and runs the defaults reconcile,
-//!   which applies it to Stalwart (one settings reload, no restart). `on`
-//!   is refused until people have marked enough of both kinds
-//!   ([`defaults::on_allowed`]); `before` goes back to how a server that
-//!   had a trained filter ran; `start-over` owes one model reset.
+//!   choice and has [`super::self_learning`] put it on the mail server. `on`
+//!   is refused until people have marked enough of both kinds; `before` goes
+//!   back to how a server that had a trained filter ran; `start-over` drops
+//!   what it learned by itself, and its model. That takes a restart of the
+//!   mail server, so it needs `"yes": true`, is done while the caller waits,
+//!   and says how long mail was away.
 //!
 //! Owner/admin only on both methods (`is_owner_level_mutation`), never the
 //! "agents manage hosted mail" toggle: an agent is refused `owner_only`
@@ -18,7 +20,7 @@
 
 use serde_json::{json, Value};
 
-use super::defaults::{self, FilterMode, Markers, SampleCounts};
+use super::self_learning::{self as filter, FilterMode, Record, SampleCounts};
 use crate::cli_response::CliResponse;
 
 pub const ROUTE: &str = "/cli/mail/spam-filter";
@@ -49,7 +51,7 @@ pub fn parse_change(word: &str) -> Result<Change, String> {
     }
 }
 
-/// One line per mode, for the CLI and Settings.
+/// One line per mode, for the CLI and the card.
 pub fn mode_words(mode: FilterMode) -> &'static str {
     match mode {
         FilterMode::Before => {
@@ -57,59 +59,71 @@ pub fn mode_words(mode: FilterMode) -> &'static str {
         }
         FilterMode::Off => "off: the self-learning filter neither learns nor scores; the rule checks still run",
         FilterMode::Learning => {
-            "learning: it learns from what people mark (Junk / Not junk, replies, contacts) and never moves mail; the rule checks decide"
+            "learning: it learns from what people mark (Junk / Not junk) and never moves mail; the rule checks decide"
         }
         FilterMode::On => {
-            "on: its verdict counts, capped so it never sends a message to Junk on its own; the rule checks still run"
+            "on: its verdict counts, kept below this server's spam line so it never sends a message to Junk on its own; the rule checks still run"
         }
     }
 }
 
-/// The GET body (pure). `counts` is what Stalwart holds (or why K2
-/// couldn't count it).
-pub fn status_json(m: &Markers, counts: &Result<SampleCounts, String>) -> Value {
-    let mark = m.spam_classifier.as_ref();
-    let mode = defaults::effective_mode(mark);
+/// What a start-over costs, said before it is done.
+pub const START_OVER_COSTS: &str = "start-over restarts the mail server: mail can't be reached for some seconds";
+
+/// What a start-over can't drop.
+const START_OVER_KEEPS: &str = "What people marked stays, and with it what replies and saved contacts taught it before it learned from marks only: the mail server can't tell those apart";
+
+/// The answer to a start-over that is done.
+fn started_over(away: Option<std::time::Duration>) -> String {
+    let restart = match away {
+        Some(t) => format!("The mail server restarted for it: mail couldn't be reached for {:.1} seconds", t.as_secs_f64()),
+        None => "The classifier is off, so the mail server didn't need to restart".to_string(),
+    };
+    format!("the self-learning filter started over: its model and the examples nobody marked are gone. {restart}. {START_OVER_KEEPS}")
+}
+
+/// The GET body (pure). `counts` is what the mail server holds (or why it
+/// couldn't be counted).
+pub fn status_json(r: &Record, counts: &Result<SampleCounts, String>) -> Value {
+    let mode = filter::mode_of(r);
     let on = match counts {
-        Ok(c) => defaults::on_allowed(c),
+        Ok(c) => filter::on_allowed(r, c),
         Err(e) => Err(format!("{} could not count the filter's examples: {e}", k2_core::brand::PRODUCT_NAME)),
     };
     json!({
         "ok": true,
         "mode": mode.as_str(),
-        "chosen": mark.and_then(|c| c.mode).is_some(),
-        "default": defaults::DEFAULT_FILTER_MODE.as_str(),
-        "canGoBack": mark.is_some_and(|c| c.kept),
+        "chosen": r.mode.is_some(),
+        "default": filter::DEFAULT_FILTER_MODE.as_str(),
+        "canGoBack": r.kept,
         "words": mode_words(mode),
         "ruleChecks": "always on",
+        // Still to be put on the mail server, all or in part.
+        "unfinished": r.looked && r.unfinished(),
+        // Set by hand on the mail server: left alone in every mode.
+        "setByHand": r.theirs,
         "counts": counts.as_ref().ok(),
         "countsError": counts.as_ref().err(),
-        "floor": defaults::CLASSIFIER_MIN_SAMPLES,
-        "maxRatio": defaults::CLASSIFIER_MAX_RATIO,
+        "marksSince": r.marks_since,
+        "floor": filter::MIN_SAMPLES,
+        "maxRatio": filter::MAX_RATIO,
         "onAllowed": on.is_ok(),
         "onWhy": on.err(),
-        "resetTask": mark.and_then(|c| c.reset_task.clone()),
-        "resetDue": mark.is_some_and(|c| c.reset_due),
+        "startingOver": r.start_over.is_some(),
+        // The old model works on until the mail server restarts.
+        "awaitsRestart": r.awaits_restart(),
     })
 }
 
-/// Record a change in the markers (pure): `on` needs `counts` that pass
-/// [`defaults::on_allowed`]. `Ok(changed)`.
-pub fn plan_change(m: &mut Markers, change: Change, counts: Option<&SampleCounts>, now: i64) -> Result<bool, String> {
+/// Record a change (pure). `Ok(changed)`.
+pub fn plan_change(r: &mut Record, change: Change, counts: Option<&SampleCounts>) -> Result<bool, String> {
     match change {
-        Change::Mode(mode) => defaults::choose_mode(m, mode, counts, now),
+        Change::Mode(mode) => filter::choose(r, mode, counts),
         Change::StartOver => {
-            defaults::start_over(m, now);
+            filter::start_over(r);
             Ok(true)
         }
     }
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 fn err(status: &'static str, code: &str, hint: impl Into<String>) -> CliResponse {
@@ -117,95 +131,143 @@ fn err(status: &'static str, code: &str, hint: impl Into<String>) -> CliResponse
 }
 
 #[cfg(test)]
+type TestCounts = Box<dyn Fn() -> Result<SampleCounts, String>>;
+#[cfg(test)]
 thread_local! {
-    static TEST_COUNTS: std::cell::RefCell<Option<Result<SampleCounts, String>>> = const { std::cell::RefCell::new(None) };
+    static TEST_COUNTS: std::cell::RefCell<Option<TestCounts>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Tests: what Stalwart's sample count answers on this thread (`None`:
+/// Tests: what the mail server's count answers on this thread (`None`:
 /// "no mail server").
 #[cfg(test)]
 pub(crate) fn set_test_counts(c: Option<Result<SampleCounts, String>>) {
-    TEST_COUNTS.with(|t| *t.borrow_mut() = c);
+    set_test_count(c.map(|c| -> TestCounts { Box::new(move || c.clone()) }));
+}
+#[cfg(test)]
+pub(crate) fn set_test_count(f: Option<TestCounts>) {
+    TEST_COUNTS.with(|t| *t.borrow_mut() = f);
 }
 
-/// What people have marked, read from Stalwart (import-trained samples
-/// apart, [`defaults::count_samples`]).
-fn live_counts(m: &Markers) -> Result<SampleCounts, String> {
+/// Count what the mail server behind `client` holds.
+pub(crate) fn count(client: &super::jmap::StalwartClient, r: &Record) -> Result<SampleCounts, String> {
+    let hold = filter::hold_ms(&client.spam_classifier_get()?)?;
+    let samples = filter::FilterApi::samples(client).map_err(|e| e.to_string())?;
+    filter::count_samples(&samples, hold, &filter::windows()?, r.marks_since)
+}
+
+fn live_counts(r: &Record) -> Result<SampleCounts, String> {
     #[cfg(test)]
     {
-        let _ = m;
-        TEST_COUNTS.with(|t| t.borrow().clone()).unwrap_or_else(|| Err("tests: no mail server".into()))
+        let _ = r;
+        TEST_COUNTS.with(|t| t.borrow().as_ref().map(|f| f())).unwrap_or_else(|| Err("tests: no mail server".into()))
     }
     #[cfg(not(test))]
     {
         let (client, _) = super::domains::engine_from_db()?;
-        let hold = defaults::hold_ms(&client.spam_classifier_get()?)?;
-        client.spam_sample_counts(&defaults::CountCtx { hold_ms: hold, windows: &m.spam_import_windows })
+        count(&client, r)
     }
+}
+
+#[cfg(test)]
+type StartedOver = Result<Option<std::time::Duration>, String>;
+#[cfg(test)]
+thread_local! {
+    static TEST_START_OVER: std::cell::RefCell<Option<StartedOver>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: how a start-over ends on this thread (`None`: really do it).
+#[cfg(test)]
+pub(crate) fn set_test_start_over(end: Option<StartedOver>) {
+    TEST_START_OVER.with(|t| *t.borrow_mut() = end);
+}
+
+fn start_over_now() -> Result<Option<std::time::Duration>, String> {
+    #[cfg(test)]
+    if let Some(end) = TEST_START_OVER.with(|t| t.borrow().clone()) {
+        return end;
+    }
+    filter::start_over_now()
+}
+
+fn no_mail() -> CliResponse {
+    err("409 Conflict", "not_ready", concat!("this server has no hosted mail (", k2_core::cli_name!(), " hostmail enable)"))
 }
 
 /// `GET /cli/mail/spam-filter`.
 pub fn handle_get(_params: &std::collections::HashMap<String, String>) -> CliResponse {
     if super::supervisor::current_status().is_none() {
-        return err("409 Conflict", "not_ready", concat!("this server has no hosted mail (", k2_core::cli_name!(), " hostmail enable)"));
+        return no_mail();
     }
-    let m = match defaults::load_markers() {
-        Ok(m) => m,
-        Err(e) => return err("500 Internal Server Error", "state", e),
-    };
-    CliResponse::ok_json(status_json(&m, &live_counts(&m)).to_string())
+    match filter::load() {
+        Ok(r) => CliResponse::ok_json(status_json(&r, &live_counts(&r)).to_string()),
+        Err(e) => err("500 Internal Server Error", "state", e),
+    }
 }
 
-/// Apply one change as `actor` (the route, or the card's answerer): under
-/// the mail server's lock, record it, then let the reconcile apply it.
+/// Apply one change as `actor` (the login, or the card's answerer): alone at
+/// the mail server, record it, then have it put there.
 pub(crate) fn apply_change(change: Change, actor: &str) -> CliResponse {
     if super::supervisor::current_status().is_none() {
-        return err("409 Conflict", "not_ready", concat!("this server has no hosted mail (", k2_core::cli_name!(), " hostmail enable)"));
+        return no_mail();
     }
-    if !super::supervisor::try_begin_enable() {
+    if !filter::confirmed() {
+        return err(
+            "409 Conflict",
+            "update_not_confirmed",
+            "this server was just updated, and the version before it could still come back by itself; try again in five minutes",
+        );
+    }
+    // Let go on every way out, a panic too.
+    let Some(busy) = filter::busy() else {
         return err(
             "409 Conflict",
             "busy",
             "an enable, upgrade or settings pass holds the mail server; try again in a minute",
         );
-    }
-    let result = (|| -> Result<(bool, Markers), CliResponse> {
-        let mut m = defaults::load_markers().map_err(|e| err("500 Internal Server Error", "state", e))?;
-        let counts = match change {
-            Change::Mode(FilterMode::On) => Some(live_counts(&m)),
-            _ => None,
-        };
-        let counts = match counts {
-            Some(Ok(c)) => Some(c),
-            Some(Err(e)) => return Err(err("409 Conflict", "not_counted", format!("{} could not count the filter's examples, so it can't turn it on yet: {e}", k2_core::brand::PRODUCT_NAME))),
-            None => None,
-        };
-        let changed = plan_change(&mut m, change, counts.as_ref(), now_secs())
-            .map_err(|e| {
-                let code = if change == Change::Mode(FilterMode::Before) { "nothing_before" } else { "not_enough_marks" };
-                err("409 Conflict", code, e)
-            })?;
-        if changed {
-            defaults::save_markers(&m).map_err(|e| err("500 Internal Server Error", "state", e))?;
-        }
-        Ok((changed, m))
-    })();
-    super::supervisor::end_enable();
-    let (changed, m) = match result {
+    };
+    let mut r = match filter::load() {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(e) => return err("500 Internal Server Error", "state", e),
+    };
+    let counts = match change {
+        Change::Mode(FilterMode::On) => match live_counts(&r) {
+            Ok(c) => Some(c),
+            Err(e) => return err("409 Conflict", "not_counted", format!("{} could not count the filter's examples, so it can't turn it on yet: {e}", k2_core::brand::PRODUCT_NAME)),
+        },
+        _ => None,
+    };
+    let changed = match plan_change(&mut r, change, counts.as_ref()) {
+        Ok(c) => c,
+        Err(e) => return err("409 Conflict", if change == Change::Mode(FilterMode::Before) { "nothing_before" } else { "not_enough_marks" }, e),
     };
     if changed {
-        crate::email_notify::audit_line("mail-spam-filter", actor, change.as_str());
-        defaults::spawn_after("spam-filter");
-    }
-    let mode = defaults::effective_mode(m.spam_classifier.as_ref());
-    let hint = match (change, changed) {
-        (Change::StartOver, _) => {
-            format!("the self-learning filter starts over: {} drops its trained model within a minute (what people marked stays)", k2_core::brand::PRODUCT_NAME)
+        if let Err(e) = filter::save(&r) {
+            return err("500 Internal Server Error", "state", e);
         }
-        (Change::Mode(_), false) => format!("already {}; nothing changed", mode.as_str()),
-        (Change::Mode(_), true) => format!("{}. {} applies it to the mail server within a minute (no restart)", mode_words(mode), k2_core::brand::PRODUCT_NAME),
+        crate::email_notify::audit_line("mail-spam-filter", actor, change.as_str());
+    }
+    drop(busy);
+    let mode = filter::mode_of(&r);
+    if change == Change::StartOver {
+        // Here and now, as it is the only thing that restarts the mail server.
+        return match start_over_now() {
+            Ok(away) => {
+                let ms = away.map(|t| t.as_millis() as u64);
+                CliResponse::ok_json(json!({ "ok": true, "mode": mode.as_str(), "changed": true, "awayMs": ms, "hint": started_over(away) }).to_string())
+            }
+            Err(e) => {
+                filter::spawn("a start-over");
+                err("502 Bad Gateway", "not_finished", format!("the start-over isn't finished: {e}. What is done stays done; the mail server won't be restarted without you, so run it again"))
+            }
+        };
+    }
+    if changed || r.unfinished() {
+        filter::spawn("a person's change");
+    }
+    let hint = if changed {
+        format!("{}. {} applies it to the mail server within a minute (no restart)", mode_words(mode), k2_core::brand::PRODUCT_NAME)
+    } else {
+        format!("already {}; nothing changed", mode.as_str())
     };
     CliResponse::ok_json(json!({ "ok": true, "mode": mode.as_str(), "changed": changed, "hint": hint }).to_string())
 }
@@ -217,10 +279,17 @@ pub fn handle_post(body: &[u8]) -> CliResponse {
         Err(e) => return CliResponse::bad_request(format!("invalid JSON body: {e}")),
     };
     let Some(word) = v.get("mode").and_then(Value::as_str) else {
-        return err("400 Bad Request", "usage", "send {\"mode\": \"off\"|\"learning\"|\"on\"|\"before\"|\"start-over\"}");
+        return err("400 Bad Request", "usage", "send {\"mode\": \"off\"|\"learning\"|\"on\"|\"before\"|\"start-over\"} (start-over with \"yes\": true)");
     };
     match parse_change(word) {
-        Ok(c) => apply_change(c, "owner"),
+        Ok(Change::StartOver) if v.get("yes") != Some(&Value::Bool(true)) => {
+            err("409 Conflict", "restart_needs_yes", format!("{START_OVER_COSTS}. Run it again with --yes"))
+        }
+        Ok(c) => {
+            // The login that asked; the owner token's own calls have none.
+            let actor = super::mailbox_guard::viewer_info().map_or_else(|| "owner".into(), |v| v.actor);
+            apply_change(c, &actor)
+        }
         Err(e) => err("400 Bad Request", "usage", e),
     }
 }

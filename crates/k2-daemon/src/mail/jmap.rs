@@ -3784,6 +3784,7 @@ mod certificate_upkeep_tests;
 mod registry_wire;
 #[path = "jmap_spam_classifier.rs"]
 mod spam_classifier;
+pub use spam_classifier::ListError;
 
 #[cfg(test)]
 pub use registry_wire::{k2_forward_script, parse_k2_forward_script};

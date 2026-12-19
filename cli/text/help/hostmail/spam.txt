@@ -8,4 +8,4 @@ USAGE
   k2 hostmail spam allow|block <sender> [--json]
   k2 hostmail spam quarantine list --address <addr> [--json]
   k2 hostmail spam quarantine release|discard <id> --address <addr> [--json]
-  k2 hostmail spam filter [off|learning|on|before|start-over] [--json]
+  k2 hostmail spam filter [off|learning|on|before|start-over --yes] [--json]

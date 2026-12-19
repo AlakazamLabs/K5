@@ -256,7 +256,9 @@ pub mod api_key_lockdown;
 #[cfg(all(test, unix))]
 mod sieve_lockdown_live;
 pub mod spam;
-// 0.47.1: the "Self-learning filter" switch (GET/POST /cli/mail/spam-filter).
+// 0.47.7: the self-learning spam filter (Stalwart's classifier), and its
+// switch (GET/POST /cli/mail/spam-filter).
+pub mod self_learning;
 pub mod spam_filter;
 pub mod helper;
 pub mod supervisor;

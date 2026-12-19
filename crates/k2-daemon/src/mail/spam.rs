@@ -161,6 +161,10 @@ pub fn handle_train(body: &[u8]) -> CliResponse {
         Ok(e) => e,
         Err(r) => return r,
     };
+    // Noted first: the mail server takes the move for a person's mark.
+    if let Err(e) = super::self_learning::note_trained_by_command() {
+        return err_json("500 Internal Server Error", "state", e);
+    }
     let dest_role = if class == "spam" { "junk" } else { "inbox" };
     let dest = match engine.mailbox_id_for_role(&account_id, dest_role) {
         Ok(id) => id,

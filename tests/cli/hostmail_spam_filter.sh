@@ -16,15 +16,15 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 [ -f "$K2" ] || fail "$K2 not found"
 bash -n "$K2" || fail "bash -n cli/k2"
 grep -q 'filter) cmd_hostmail_spam_filter' "$K2" || fail "cmd_hostmail_spam must route filter"
-grep -A4 'verb == "spam_filter"' "$K2" | grep -q '"/cli/mail/spam-filter"' \
+grep -A8 'verb == "spam_filter"' "$K2" | grep -q '"/cli/mail/spam-filter"' \
   || fail "spam_filter verb must use /cli/mail/spam-filter"
 
 help="$("$K2" hostmail spam filter --help)"
-for want in 'learning' 'start-over' 'before works only there' 'can send a message to Junk alone' 'never move mail' 'rule checks' '200' 'k2 mail import' \
+for want in 'learning' 'start-over' 'before works only there' 'can send a message to Junk alone' 'never move mail' 'rule checks' '200' 'k2 mail import' 'by hand on the mail server' 'start-over --yes' 'nothing else here ever does' \
             'k2 permission request mail.spam-filter mode=<mode>'; do
   printf '%s' "$help" | grep -qF -- "$want" || fail "spam filter --help must mention '$want'"
 done
-"$K2" hostmail spam --help | grep -qF 'k2 hostmail spam filter [off|learning|on|before|start-over]' \
+"$K2" hostmail spam --help | grep -qF 'k2 hostmail spam filter [off|learning|on|before|start-over --yes]' \
   || fail "hostmail spam --help must list filter"
 
 expect_usage() {
@@ -37,6 +37,10 @@ expect_usage() {
 expect_usage hostmail spam filter auto
 expect_usage hostmail spam filter on off
 expect_usage hostmail spam filter --mode on
+# A start-over restarts the mail server: said, and only with --yes.
+expect_usage hostmail spam filter start-over
+printf '%s' "$out" | grep -qF "mail can't be reached for some seconds" || fail "start-over must say what it costs: $out"
+printf '%s' "$out" | grep -qF -- 'start-over --yes' || fail "start-over must name --yes: $out"
 
 WORK="$(mktemp -d -t k2-hostmail-spam-filter-XXXXXX)"
 SRV_PID=""
@@ -54,9 +58,10 @@ cat >"$WORK/srv.py" <<'PY'
 import http.server, json, sys
 log = open(sys.argv[1], "a")
 SHOW = {"ok": True, "mode": "learning", "chosen": False, "default": "learning",
-        "words": "learning: it learns from what people mark (Junk / Not junk, replies, contacts) and never moves mail; the rule checks decide",
+        "words": "learning: it learns from what people mark (Junk / Not junk) and never moves mail; the rule checks decide",
         "ruleChecks": "always on",
-        "counts": {"personHam": 103, "personSpam": 41, "autoHam": 0, "autoSpam": 579,
+        "setByHand": ["PROB_SPAM_HIGH"], "unfinished": True,
+        "counts": {"personHam": 103, "personSpam": 41, "earlierHam": 7, "earlierSpam": 2, "autoHam": 0, "autoSpam": 579,
                    "importedHam": 0, "importedSpam": 12},
         "floor": 200, "maxRatio": 3, "onAllowed": False,
         "onWhy": "the self-learning filter has 103 mail marked Not junk and 41 marked Junk by people; it needs 200 of each before it may move mail"}
@@ -100,12 +105,14 @@ k2() {
 show="$(k2 hostmail spam filter)"
 printf '%s' "$show" | grep -q '^self-learning filter: learning (nobody chose a mode)' || fail "show output: $show"
 printf '%s' "$show" | grep -qF 'marked by people: 103 Not junk, 41 Junk' || fail "show counts: $show"
-printf '%s' "$show" | grep -qF 'not counted: 579 learned at delivery, 12 from k2 mail import' || fail "show not-counted: $show"
+printf '%s' "$show" | grep -qF 'not counted: 9 from before it learned from marks only, 579 learned at delivery, 12 brought in or trained by command' || fail "show not-counted: $show"
+printf '%s' "$show" | grep -qF 'set by hand on the mail server, left alone: PROB_SPAM_HIGH' || fail "show by hand: $show"
+printf '%s' "$show" | grep -qF 'still being put on the mail server' || fail "show unfinished: $show"
 printf '%s' "$show" | grep -qF 'on: not yet. ' || fail "show on: $show"
 printf '%s' "$show" | grep -qF 'rule checks (DKIM, SPF, DMARC, lists, links) always run' || fail "show rule checks: $show"
 k2 hostmail spam filter --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="learning", d'
 for m in learning on off before start-over; do
-  out="$(k2 hostmail spam filter "$m")"
+  out="$(k2 hostmail spam filter "$m" $([ "$m" = start-over ] && echo --yes))"
   printf '%s' "$out" | grep -qF "set to $m (test)" || fail "$m output: $out"
 done
 
@@ -113,7 +120,8 @@ cat >"$WORK/check.py" <<'PY'
 import json, sys
 rows = [l.split(" ", 2) for l in open(sys.argv[1]).read().splitlines()]
 want = [("GET", "/cli/mail/spam-filter", None), ("GET", "/cli/mail/spam-filter", None)] + [
-    ("POST", "/cli/mail/spam-filter", {"mode": m}) for m in ["learning", "on", "off", "before", "start-over"]]
+    ("POST", "/cli/mail/spam-filter", {"mode": m}) for m in ["learning", "on", "off", "before"]] + [
+    ("POST", "/cli/mail/spam-filter", {"mode": "start-over", "yes": True})]
 if len(rows) != len(want):
     sys.exit("FAIL: expected %d requests, got %r" % (len(want), rows))
 for (m, p, b), (wm, wp, wb) in zip(rows, want):

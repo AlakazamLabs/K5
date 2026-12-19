@@ -3481,7 +3481,9 @@ elif verb == "profile":
 elif verb == "spam_filter":
     mode = env("M_MODE")
     if mode:
-        d = call("POST", "/cli/mail/spam-filter", body={"mode": mode})
+        # A start-over restarts the mail server; the shell side has the --yes.
+        body = {"mode": mode, "yes": True} if mode == "start-over" else {"mode": mode}
+        d = call("POST", "/cli/mail/spam-filter", body=body, timeout=240 if mode == "start-over" else 30)
         print(dumps(d) if as_json else (d.get("hint") or "self-learning filter: %s" % (d.get("mode") or mode)))
     else:
         d = call("GET", "/cli/mail/spam-filter")
@@ -3493,14 +3495,21 @@ elif verb == "spam_filter":
             c = d.get("counts")
             if c:
                 print("  marked by people: %s Not junk, %s Junk" % (c.get("personHam", 0), c.get("personSpam", 0)))
-                print("  not counted: %s learned at delivery, %s from k2 mail import" % (
-                    c.get("autoHam", 0) + c.get("autoSpam", 0), c.get("importedHam", 0) + c.get("importedSpam", 0)))
+                print("  not counted: %s from before it learned from marks only, %s learned at delivery, %s brought in or trained by command" % (
+                    c.get("earlierHam", 0) + c.get("earlierSpam", 0), c.get("autoHam", 0) + c.get("autoSpam", 0),
+                    c.get("importedHam", 0) + c.get("importedSpam", 0)))
             elif d.get("countsError"):
                 print("  marked by people: unknown (%s)" % d["countsError"])
             if d.get("onAllowed"):
-                print("  on: allowed (k2 hostmail spam filter on)")
+                print("  on: allowed")
             else:
                 print("  on: not yet. %s" % (d.get("onWhy") or ""))
+            if d.get("setByHand"):
+                print("  set by hand on the mail server, left alone: %s" % ", ".join(d["setByHand"]))
+            if d.get("awaitsRestart"):
+                print("  a start-over waits for the mail server's restart: run start-over --yes again")
+            elif d.get("unfinished"):
+                print("  still being put on the mail server")
             print("  the rule checks (DKIM, SPF, DMARC, lists, links) always run")
 
 else:

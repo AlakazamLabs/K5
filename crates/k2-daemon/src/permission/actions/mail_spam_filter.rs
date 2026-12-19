@@ -21,7 +21,7 @@ use k2_core::{cli_name, product_name};
 use super::held::text_param;
 use super::switches::applied;
 use super::{Answerer, Applied, Check, Ctx, Registered};
-use crate::mail::defaults::FilterMode;
+use crate::mail::self_learning as filter;
 use crate::mail::spam_filter::{self, Change};
 
 pub(crate) const ACTION: &str = "mail.spam-filter";
@@ -40,7 +40,7 @@ pub(crate) static SPAM_FILTER: ActionSpec = ActionSpec {
     words: Words {
         setting: "this server's self-learning spam filter",
         what_changes: "Set the self-learning spam filter to {mode}",
-        consequences: "Hosted mail on this server only. off: the filter neither learns nor scores. learning: it learns from what people mark and never moves mail. on: its verdict counts, capped so it never sends a message to Junk alone (allowed only once people have marked 200 of each kind). before: it works as it did before these modes came, and can send a message to Junk alone. start-over: it drops what it learned and keeps what people marked. The rule checks (DKIM, SPF, DMARC, lists, links) always run. {ws} gets no other access to mail.",
+        consequences: "Hosted mail on this server only. off: the filter neither learns nor scores. learning: it learns from what people mark and never moves mail. on: its verdict counts, kept below the spam line so it never sends a message to Junk alone (allowed only once people have marked 200 of each kind in learning). before: it works as it did before these modes came, and can send a message to Junk alone. start-over: it drops its model and the examples nobody marked, keeps what people marked, and restarts the mail server: mail can't be reached for some seconds. The rule checks (DKIM, SPF, DMARC, lists, links) always run. {ws} gets no other access to mail.",
         scope: "this server's hosted mail",
         duration: "until someone changes it again",
         retry: "",
@@ -67,14 +67,11 @@ fn check(ctx: &Ctx) -> Check {
     match change_of(ctx) {
         Err(e) => Check::Moved(e),
         Ok(Change::StartOver) => Check::Needed,
-        Ok(Change::Mode(mode)) => match crate::mail::defaults::load_markers() {
-            Ok(m) if m.spam_classifier.as_ref().and_then(|c| c.mode) == Some(mode) => Check::AlreadyDone,
-            Ok(m) if mode == FilterMode::Before => match m.spam_classifier.as_ref() {
-                Some(c) if !c.kept => Check::Moved(crate::mail::defaults::NOTHING_BEFORE.into()),
-                c if crate::mail::defaults::effective_mode(c) == mode => Check::AlreadyDone,
-                _ => Check::Needed,
-            },
-            _ => Check::Needed,
+        // The route's own answer, so the card never says something else.
+        Ok(Change::Mode(mode)) => match filter::load().and_then(|r| filter::may_choose(&r, mode)) {
+            Ok(true) => Check::Needed,
+            Ok(false) => Check::AlreadyDone,
+            Err(e) => Check::Moved(e),
         },
     }
 }
@@ -89,7 +86,11 @@ fn apply(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
     }
     let r = spam_filter::apply_change(change, &who.stamp());
     let done = match change {
-        Change::StartOver => "The self-learning spam filter starts over: what it learned is dropped, what people marked stays.".to_string(),
+        // The route's own words: done, and how long mail was away.
+        Change::StartOver => serde_json::from_str::<serde_json::Value>(&r.body)
+            .ok()
+            .and_then(|v| v["hint"].as_str().map(|h| format!("The {}.", h.trim_start_matches("the "))))
+            .unwrap_or_else(|| "The self-learning spam filter started over.".into()),
         Change::Mode(m) => format!("The self-learning spam filter is {} now ({}).", m.as_str(), spam_filter::mode_words(m)),
     };
     applied(&r, done)
