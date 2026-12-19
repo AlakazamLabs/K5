@@ -142,7 +142,7 @@ export async function dialGridWsWithRetry(o: GridDialRetryOptions): Promise<Grid
       resourcePressure = true
       const elapsedMs = performance.now() - dial.since
       if (elapsedMs > giveUpDeadlineMs()) return giveUp(elapsedMs)
-      const extra = gridDialBackoffRemainingMs(o.scope, Date.now(), o.background())
+      const extra = gridDialBackoffRemainingMs(o.scope, undefined, o.background())
       const delayMs = Math.max(
         extra,
         Math.min(250 * 2 ** Math.min(wsAttempt - 1, 3), 2000),

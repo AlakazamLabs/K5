@@ -112,7 +112,9 @@ export const wsDesktopStream: DesktopStreamConnector = ({ scope, decode, window:
       const creds = await scope.creds()
       if (closed) return
       const url = desktopStreamUrl(daemonWsBase(creds), { ticket, codecs: desktopOffer(decode), window: win, display, view, stats, pw })
-      const sock = await openQueuedWebSocket(scope, url, { signal: gone.signal })
+      // The tab tries three times in all, each with a new ticket: a slow answer
+      // must not use them up.
+      const sock = await openQueuedWebSocket(scope, url, { signal: gone.signal, waits: true })
       if (closed) {
         sock.close()
         return

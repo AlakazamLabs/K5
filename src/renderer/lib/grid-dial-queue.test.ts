@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BACKOFF_MS,
   HANDSHAKE_TIMEOUT_MS,
-  UNANSWERED_MS,
-  UNANSWERED_ON_SCREEN_MS,
+  MAX_CONCURRENT_DIALS,
   gridDialBackoffRemainingMs,
   localSlowHandshake,
   noteGridDialFailure,
@@ -14,9 +13,13 @@ import {
 } from './grid-dial-queue'
 
 import { dialOrderChanged } from './dial-order'
+import { backOnline } from './back-online'
 import { LiveSocket } from '@/test-utils/live-socket'
 import * as daemonWs from '@/kessel/daemon-ws'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
+/** The timers, and both clocks: the queue reads the one nobody sets. */
+const fakeClocks = (): void => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] })
+
 /** A caller that never takes its dial back. */
 const kept = { signal: new AbortController().signal }
 
@@ -135,7 +138,7 @@ describe('grid-dial-queue', () => {
   })
 
   it('counts a failed handshake toward the global backoff', async () => {
-    vi.useFakeTimers()
+    fakeClocks()
     const prev = globalThis.WebSocket
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
     try {
@@ -159,7 +162,7 @@ describe('grid-dial-queue', () => {
       expect(FakeWebSocket.pending).toHaveLength(3)
       FakeWebSocket.pending[2]!.fail()
       await expect(third).rejects.toThrow('grid-dial-failed')
-      expect(gridDialBackoffRemainingMs(primaryScope(), now)).toBe(BACKOFF_MS)
+      expect(gridDialBackoffRemainingMs(primaryScope())).toBe(BACKOFF_MS)
     } finally {
       globalThis.WebSocket = prev
       vi.useRealTimers()
@@ -167,7 +170,7 @@ describe('grid-dial-queue', () => {
   })
 
   it('counts a constructor throw toward the global backoff', async () => {
-    vi.useFakeTimers()
+    fakeClocks()
     const prev = globalThis.WebSocket
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
     FakeWebSocket.throwOnConstruct = true
@@ -183,7 +186,7 @@ describe('grid-dial-queue', () => {
       await expect(openQueuedGridWebSocket(primaryScope(), 'wss://c/grid', kept)).rejects.toThrow(
         'grid-dial-failed',
       )
-      expect(gridDialBackoffRemainingMs(primaryScope(), now)).toBe(BACKOFF_MS)
+      expect(gridDialBackoffRemainingMs(primaryScope())).toBe(BACKOFF_MS)
       expect(FakeWebSocket.pending).toHaveLength(0)
     } finally {
       globalThis.WebSocket = prev
@@ -193,7 +196,7 @@ describe('grid-dial-queue', () => {
 
   it('times out a hung handshake and releases the slot', async () => {
     setGridDialMaxForTests(1)
-    vi.useFakeTimers()
+    fakeClocks()
     const prev = globalThis.WebSocket
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
     try {
@@ -222,7 +225,7 @@ describe('grid-dial-queue', () => {
   })
 
   it('does not construct a waiter while global backoff is armed', async () => {
-    vi.useFakeTimers()
+    fakeClocks()
     const prev = globalThis.WebSocket
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
     try {
@@ -234,7 +237,7 @@ describe('grid-dial-queue', () => {
         FakeWebSocket.pending[i]!.fail()
         await expect(p).rejects.toThrow('grid-dial-failed')
       }
-      expect(gridDialBackoffRemainingMs(primaryScope(), now)).toBe(BACKOFF_MS)
+      expect(gridDialBackoffRemainingMs(primaryScope())).toBe(BACKOFF_MS)
 
       const blocked = openQueuedGridWebSocket(primaryScope(), 'wss://blocked/grid', kept)
       await Promise.resolve()
@@ -326,7 +329,7 @@ describe('grid-dial-queue', () => {
     })
 
     it('three local handshake timeouts in a row arm no backoff', async () => {
-      vi.useFakeTimers()
+      fakeClocks()
       const prev = globalThis.WebSocket
       globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
       try {
@@ -350,7 +353,7 @@ describe('grid-dial-queue', () => {
     })
 
     it('three remote handshake timeouts back off that server only, never the local one', async () => {
-      vi.useFakeTimers()
+      fakeClocks()
       const prev = globalThis.WebSocket
       globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
       try {
@@ -472,49 +475,142 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
     expect(ws.readyState).toBe(1)
   })
 
-  it('a handshake nobody answers: its place is free after 4 s, and it is closed for its owner to dial again', async () => {
-    vi.useFakeTimers()
+  describe('a handshake nobody answers', () => {
     const closed: string[] = []
-    const ask = async (id: string, background = false): Promise<void> => {
-      ;(await openQueuedWebSocket(remote, id, { ...kept, background: () => background })).onclose = () => closed.push(id)
+    const ask = async (id: string, opts: { background?: boolean; waits?: boolean; scope?: ServerScope } = {}): Promise<void> => {
+      const ws = await openQueuedWebSocket(opts.scope ?? remote, id, { ...kept, background: () => opts.background === true, ...(opts.waits ? { waits: true } : {}) })
+      ws.onclose = () => closed.push(id)
     }
-    void ask('shown')
-    await turn()
-    void ask('shown too')
-    void ask('kept', true)
-    await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS)
-    expect(urls()).toEqual(['shown', 'shown too', 'kept'])
-    // What is on screen is told first.
-    await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS - HANDSHAKE_TIMEOUT_MS)
-    expect(closed).toEqual(['shown', 'shown too'])
-    await vi.advanceTimersByTimeAsync(UNANSWERED_MS)
-    expect(closed).toEqual(['shown', 'shown too', 'kept'])
-    expect(gridDialBackoffRemainingMs(remote)).toBe(0)
-  })
+    const after = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
+    beforeEach(() => {
+      closed.length = 0
+      fakeClocks()
+    })
 
-  it('a server that is slow, not dead, gets through: the next try has twice the time, and once it is fast again the first limit holds', async () => {
-    vi.useFakeTimers()
-    const ask = (id: string): Promise<WebSocket> => openQueuedWebSocket(remote, id, kept)
-    await ask('first')
-    await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS)
-    expect(made('first').readyState).toBe(3)
-    await ask('second')
-    await vi.advanceTimersByTimeAsync(UNANSWERED_MS - 1000)
-    made('second').open()
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(made('second').readyState).toBe(1)
-    await ask('third')
-    await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS)
-    expect(made('third').readyState).toBe(3)
-  })
+    it('is closed for its owner to dial again, what is on screen first; the server is not blamed', async () => {
+      void ask('shown')
+      await after(0)
+      void ask('kept', { background: true })
+      await after(0)
+      expect(urls()).toEqual(['shown'])
+      await after(6_000)
+      expect([closed, urls()]).toEqual([['shown'], ['shown', 'kept']])
+      await after(11_000)
+      expect(closed).toEqual(['shown'])
+      await after(1_000)
+      expect(closed).toEqual(['shown', 'kept'])
+      expect(gridDialBackoffRemainingMs(remote)).toBe(0)
+    })
 
-  it('a slow one can still be taken back after its place was given on', async () => {
-    vi.useFakeTimers()
-    const gone = new AbortController()
-    await openQueuedWebSocket(remote, 'slow', { signal: gone.signal })
-    await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS + 1)
-    gone.abort()
-    expect(made('slow').readyState).toBe(3)
+    it('each in a row gets longer: 6, 12, 24, then 30 s; one that opens starts over', async () => {
+      const took: number[] = []
+      for (let i = 0; i < 5; i++) {
+        void ask(`try-${i}`)
+        let s = 0
+        for (; s < 60 && !closed.includes(`try-${i}`); s++) await after(1_000)
+        took.push(s)
+      }
+      expect(took).toEqual([6, 12, 24, 30, 30])
+      void ask('slow')
+      await after(29_000)
+      made('slow').open()
+      await after(60_000)
+      expect(made('slow').readyState).toBe(1)
+      void ask('next')
+      await after(6_000)
+      expect(closed).toContain('next')
+    })
+
+    it('three lines lost together are one in a row, not three', async () => {
+      const here = { hostKey: 'here', isRemote: false } as unknown as ServerScope
+      for (const id of ['a', 'b', 'c']) void ask(id, { scope: here })
+      await after(6_000)
+      expect(closed).toEqual(['a', 'b', 'c'])
+      void ask('again', { scope: here })
+      await after(12_000)
+      expect(closed).toContain('again')
+    })
+
+    it('keeps its place to the end: a slow server never has more open tries than the cap', async () => {
+      let most = 0
+      for (let i = 0; i < 12; i++) void ask(`s-${i}`, { background: i % 2 === 0 })
+      for (let t = 0; t < 120; t++) {
+        await after(500)
+        most = Math.max(most, LiveSocket.made.filter((s) => s.readyState === 0).length)
+      }
+      expect(most).toBe(MAX_CONCURRENT_DIALS)
+    })
+
+    it('a kept chat’s hangs, and something on screen has no place: the kept one gives way after 4 s', async () => {
+      void ask('kept', { background: true })
+      await after(0)
+      void ask('shown, hangs too')
+      await after(1_000)
+      void ask('shown')
+      await after(2_000)
+      expect(urls()).toEqual(['kept', 'shown, hangs too'])
+      await after(1_000)
+      expect([closed, urls()]).toEqual([['kept'], ['kept', 'shown, hangs too', 'shown']])
+    })
+
+    it('one that opened in that very moment is left alone, and on this computer the sign-in stays good', async () => {
+      const stale = vi.spyOn(daemonWs, 'markLocalDaemonCredsStale').mockClear()
+      const here = { hostKey: 'here', isRemote: false } as unknown as ServerScope
+      void ask('just open', { scope: here })
+      void ask('hangs', { scope: here })
+      await after(5_000)
+      // Open, and nobody has been told yet.
+      made('just open').readyState = 1
+      await after(60_000)
+      expect([made('just open').readyState, made('hangs').readyState]).toEqual([1, 3])
+      expect(stale).not.toHaveBeenCalled()
+    })
+
+    it('a caller with no way back isn’t closed, however long it takes; its place is free after 4 s, as ever', async () => {
+      void ask('a stream', { waits: true })
+      void ask('another', { waits: true })
+      await after(0)
+      void ask('shown')
+      await after(4_000)
+      expect(urls()).toEqual(['a stream', 'another', 'shown'])
+      await after(120_000)
+      expect(closed).toEqual(['shown'])
+      made('a stream').open()
+      expect(made('a stream').readyState).toBe(1)
+    })
+
+    it('can still be taken back by its owner late on', async () => {
+      const gone = new AbortController()
+      await openQueuedWebSocket(remote, 'slow', { signal: gone.signal })
+      await after(5_000)
+      gone.abort()
+      expect(made('slow').readyState).toBe(3)
+    })
+
+    it('the computer wakes, or is online again: all that hang are closed at once, and nothing is held up any more', async () => {
+      for (let i = 0; i < 3; i++) noteGridDialFailure(remote)
+      void ask('waits')
+      await after(0)
+      expect(urls()).toEqual([])
+      backOnline()
+      await after(0)
+      expect(urls()).toEqual(['waits'])
+      backOnline()
+      await after(0)
+      expect(closed).toEqual(['waits'])
+      // And the next has the first limit.
+      void ask('after')
+      await after(6_000)
+      expect(closed).toContain('after')
+    })
+
+    it('the clock set back: what waits doesn’t wait longer', async () => {
+      for (let i = 0; i < 3; i++) noteGridDialFailure(remote)
+      void ask('shown')
+      vi.setSystemTime(Date.now() - 3_600_000)
+      await after(BACKOFF_MS)
+      expect(urls()).toEqual(['shown'])
+    })
   })
 
   it('on this computer, a socket the app takes back says nothing about the token', async () => {
@@ -534,7 +630,7 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
   })
 
   it('nor does one that timed out when nobody wanted it any more', async () => {
-    vi.useFakeTimers()
+    fakeClocks()
     const stale = vi.spyOn(daemonWs, 'markLocalDaemonCredsStale').mockClear()
     const here = { hostKey: 'here', isRemote: false } as unknown as ServerScope
     let cancelled = false
@@ -548,14 +644,16 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
   })
 
   it('a newcomer gets behind the chat on screen that waits, also in the moment its backoff is over', async () => {
-    vi.useFakeTimers()
+    fakeClocks()
     for (let i = 0; i < 3; i++) noteGridDialFailure(remote)
     void openQueuedWebSocket(remote, 'shown', kept)
     await turn()
     // The clock is there; the timer hasn't run yet.
-    vi.setSystemTime(Date.now() + BACKOFF_MS + 1)
+    const at = performance.now() + BACKOFF_MS + 1
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => at)
     void openQueuedWebSocket(remote, 'newcomer', { ...kept, background: () => true })
     await turn()
+    clock.mockRestore()
     expect(urls()[0]).toBe('shown')
   })
 
@@ -585,7 +683,7 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
   })
 
   it('what waits for a backoff goes when it is over, by itself', async () => {
-    vi.useFakeTimers()
+    fakeClocks()
     for (let i = 0; i < 3; i++) noteGridDialFailure(remote)
     void openQueuedWebSocket(remote, 'shown', kept)
     await vi.advanceTimersByTimeAsync(BACKOFF_MS - 1)

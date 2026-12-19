@@ -333,7 +333,8 @@ export const wsSimStream: SimStreamConnector = ({ scope, workspace, fps, handler
       const codecs: SimCodec[] = video ? ['h264', 'jpeg'] : ['jpeg']
       const url = simStreamUrl(daemonWsBase(creds), workspace, creds.token, fps, offer ? { codecs, window: offer.window } : undefined, { stats, pw })
       // MS70: every daemon socket dials through the per-server queue.
-      const sock = await openQueuedWebSocket(scope, url, { signal: gone.signal })
+      // The tab doesn't dial again by itself.
+      const sock = await openQueuedWebSocket(scope, url, { signal: gone.signal, waits: true })
       if (closed) {
         sock.close()
         return

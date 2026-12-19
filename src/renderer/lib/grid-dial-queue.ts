@@ -38,6 +38,7 @@
 
 import type { ServerScope } from '@/kessel/server-scope'
 import { markLocalDaemonCredsStale } from '@/kessel/daemon-ws'
+import { onBackOnline } from '@/lib/back-online'
 import { onDialOrder } from '@/lib/dial-order'
 
 /** Close codes that say nothing about the daemon: ours (`close(1000)`, or
@@ -76,12 +77,12 @@ export const HANDSHAKE_TIMEOUT_MS = 4_000
  *  answer in this long and it is closed. The browser doesn't do that (WebKit
  *  was still connecting after four minutes to a server that took the line and
  *  said nothing), and until it is closed nobody dials again: the Thread on
- *  screen would get nothing new. */
-export const UNANSWERED_MS = 12_000
-/** Sooner for what is on screen, on the first try: the line most likely died.
- *  A server that really is that slow gets UNANSWERED_MS on the next one. (One
- *  slower than HANDSHAKE_TIMEOUT_MS has no terminal as it is.) */
-export const UNANSWERED_ON_SCREEN_MS = 6_000
+ *  screen would get nothing new. Longer with every one in a row that a server
+ *  leaves unanswered, so that a slow one gets through; from the start again
+ *  once one opens. */
+export const UNANSWERED_MS = [6_000, 12_000, 24_000, 30_000] as const
+/** What isn't on screen has this long at least: nobody is waiting for it. */
+export const UNANSWERED_BACKGROUND_MS = 12_000
 
 interface FailBurst {
   backoffUntil: number
@@ -94,8 +95,11 @@ interface ScopeDialState {
   shown: FailBurst
   /** Those of `background` dials: these hold up only `background` ones. */
   background: FailBurst
-  /** The last handshake here that was answered or given up: given up. */
-  unanswered: boolean
+  /** Handshakes in a row that were never answered. */
+  unanswered: number
+  /** Those of kept chats going on for HANDSHAKE_TIMEOUT_MS already: how to
+   *  close one, for something on screen that has no place. */
+  overdue: Set<() => void>
 }
 
 type IsBackground = () => boolean
@@ -123,7 +127,7 @@ function queueKey(scope: ServerScope): string {
 function stateForKey(key: string): ScopeDialState {
   let st = scopeStates.get(key)
   if (!st) {
-    st = { inflight: 0, shown: { backoffUntil: 0, recentFails: [] }, background: { backoffUntil: 0, recentFails: [] }, unanswered: false }
+    st = { inflight: 0, shown: { backoffUntil: 0, recentFails: [] }, background: { backoffUntil: 0, recentFails: [] }, unanswered: 0, overdue: new Set() }
     scopeStates.set(key, st)
   }
   return st
@@ -139,6 +143,7 @@ export function resetGridDialQueueForTests(): void {
   if (backoffTimer !== null) clearTimeout(backoffTimer)
   backoffTimer = null
   scopeStates.clear()
+  hanging.clear()
   maxOverrideForTests = null
 }
 
@@ -163,12 +168,15 @@ export function remoteDialInflightForTests(): number {
   return remoteInflight
 }
 
-export function gridDialBackoffRemainingMs(scope: ServerScope, now = Date.now(), background = false): number {
+/** A clock nobody sets (a correction would hold everything up for as long). */
+const clock = (): number => performance.now()
+
+export function gridDialBackoffRemainingMs(scope: ServerScope, now = clock(), background = false): number {
   const st = stateFor(scope)
   return Math.max(0, st.shown.backoffUntil - now, background ? st.background.backoffUntil - now : 0)
 }
 
-export function noteGridDialFailure(scope: ServerScope, now = Date.now(), background = false): void {
+export function noteGridDialFailure(scope: ServerScope, now = clock(), background = false): void {
   const burst = stateFor(scope)[background ? 'background' : 'shown']
   burst.recentFails.push(now)
   while (burst.recentFails.length > 0 && now - burst.recentFails[0]! > FAIL_BURST_WINDOW_MS) {
@@ -222,7 +230,7 @@ function takeSlot(scope: ServerScope): DialSlot {
 }
 
 const mayDial = (scope: ServerScope, background: boolean): boolean =>
-  gridDialBackoffRemainingMs(scope, Date.now(), background) === 0 && hasRoom(scope, background)
+  gridDialBackoffRemainingMs(scope, clock(), background) === 0 && hasRoom(scope, background)
 
 /** Give the free places out: what is on screen first, then the rest, each in
  *  the order they came. The place is taken here, for the waiter: between
@@ -239,8 +247,16 @@ function givePlaces(): void {
       w.grant(takeSlot(w.scope))
     }
   }
+  // No place for something on screen: a kept chat's handshake that hangs gives
+  // its own (which brings us back here).
+  const stuck = waiters.find((w) => !w.background() && gridDialBackoffRemainingMs(w.scope) === 0)
+  const gives = stuck && [...stateFor(stuck.scope).overdue][0]
+  if (gives) {
+    gives()
+    return
+  }
   if (backoffTimer !== null) clearTimeout(backoffTimer)
-  const waits = waiters.map((w) => gridDialBackoffRemainingMs(w.scope, Date.now(), w.background())).filter((ms) => ms > 0)
+  const waits = waiters.map((w) => gridDialBackoffRemainingMs(w.scope, clock(), w.background())).filter((ms) => ms > 0)
   backoffTimer = waits.length > 0 ? setTimeout(givePlaces, Math.min(...waits)) : null
 }
 
@@ -248,6 +264,22 @@ function givePlaces(): void {
 // in line now.
 onDialOrder(() => {
   if (waiters.length > 0) givePlaces()
+})
+
+/** Every handshake going on that may be given up: how to. */
+const hanging = new Set<() => void>()
+// The network is there again: what was being made before that is dead, and what
+// failed then says nothing about the server now.
+onBackOnline(() => {
+  for (const st of scopeStates.values()) {
+    st.unanswered = 0
+    for (const burst of [st.shown, st.background]) {
+      burst.backoffUntil = 0
+      burst.recentFails.length = 0
+    }
+  }
+  for (const drop of [...hanging]) drop()
+  givePlaces()
 })
 
 async function acquireDialSlot(scope: ServerScope, background: IsBackground, signal: AbortSignal): Promise<DialSlot> {
@@ -330,7 +362,7 @@ export async function openQueuedGridWebSocket(
       ws = new WebSocket(url)
     } catch {
       // WKWebView "Insufficient resources" often throws at construct.
-      noteGridDialFailure(scope, Date.now(), background())
+      noteGridDialFailure(scope, clock(), background())
       throw new Error('grid-dial-failed')
     }
     ws.binaryType = 'arraybuffer'
@@ -390,7 +422,7 @@ export async function openQueuedGridWebSocket(
       // socket (events and overlay too) right when the daemon came back,
       // so a 12 s stall read as 20 s offline. A remote timeout still counts.
       if (!localSlowHandshake(scope, outcome)) {
-        noteGridDialFailure(scope, Date.now(), background())
+        noteGridDialFailure(scope, clock(), background())
         // Refused, errored or (remote) timed out before it opened: a stale
         // token looks exactly like this to the browser.
         if (!scope.isRemote) markLocalDaemonCredsStale()
@@ -414,10 +446,10 @@ export async function openQueuedGridWebSocket(
  * MS70: dial any other daemon socket (events, overlay, transcript,
  * chatter) through `scope`'s queue. Waits for a slot, constructs the
  * socket, and returns it right away while it is still CONNECTING; the slot
- * is released on the socket's first open / error / close, or after
- * HANDSHAKE_TIMEOUT_MS (slow isn't dead: it may still open). Still no answer
- * after UNANSWERED_MS (on screen: UNANSWERED_ON_SCREEN_MS, the first time), it
- * is closed, and the caller's `onclose` dials again. A handshake that errors or closes before
+ * is released on the socket's first open / error / close. No answer after
+ * UNANSWERED_MS, it is closed, and the caller's `onclose` dials again. A caller
+ * that doesn't dial again says `waits`: never closed, and its slot is free after
+ * HANDSHAKE_TIMEOUT_MS. A handshake that errors or closes before
  * opening counts toward this server's burst backoff, as a grid's does.
  *
  * `signal` takes the dial back until it is open: aborted while waiting it
@@ -428,7 +460,7 @@ export async function openQueuedGridWebSocket(
 export async function openQueuedWebSocket(
   scope: ServerScope,
   url: string,
-  opts: { signal: AbortSignal; background?: IsBackground },
+  opts: { signal: AbortSignal; background?: IsBackground; waits?: boolean },
 ): Promise<WebSocket> {
   const background = opts.background ?? ON_SCREEN
   const slot = await acquireDialSlot(scope, background, opts.signal)
@@ -440,7 +472,7 @@ export async function openQueuedWebSocket(
   try {
     ws = new WebSocket(url)
   } catch {
-    noteGridDialFailure(scope, Date.now(), background())
+    noteGridDialFailure(scope, clock(), background())
     slot.release()
     throw new Error('grid-dial-failed')
   }
@@ -452,45 +484,66 @@ export async function openQueuedWebSocket(
   }
   watchLocalSocket(scope, ws)
   const { close } = ws
+  const st = stateFor(scope)
   let settled = false
   let late = false
+  const timers: ReturnType<typeof setTimeout>[] = []
   const settle = (failed: boolean): void => {
     if (settled) return
     settled = true
-    clearTimeout(timer)
-    clearTimeout(soon)
-    clearTimeout(atLast)
+    timers.forEach(clearTimeout)
+    st.overdue.delete(drop)
+    hanging.delete(drop)
     ws.removeEventListener('open', onOpen)
     ws.removeEventListener('error', onFail)
     ws.removeEventListener('close', onFail)
     opts.signal.removeEventListener('abort', onAbort)
     ws.close = close
-    if (failed) noteGridDialFailure(scope, Date.now(), background())
+    if (failed) noteGridDialFailure(scope, clock(), background())
     // An error before open with no close after it (WKWebView) still means
     // the upgrade failed.
     if (failed && !scope.isRemote) markLocalDaemonCredsStale()
     slot.release()
   }
   const onOpen = (): void => {
-    stateFor(scope).unanswered = false
+    st.unanswered = 0
     settle(false)
   }
   const onFail = (): void => settle(!late)
   const onAbort = (): void => ws.close()
-  const timer = setTimeout(() => {
-    late = true
-    slot.release()
-  }, HANDSHAKE_TIMEOUT_MS)
-  const giveUp = (): void => {
-    stateFor(scope).unanswered = true
-    settle(false)
+  /** Closed by us: its owner hears it, and it says nothing about the server or
+   *  the token. Not one that has just opened. */
+  const drop = (): void => {
+    if (settled || ws.readyState !== WebSocket.CONNECTING) return
     ws.close()
   }
-  const again = stateFor(scope).unanswered
-  const soon = setTimeout(() => {
-    if (!again && !background()) giveUp()
-  }, UNANSWERED_ON_SCREEN_MS)
-  const atLast = setTimeout(giveUp, UNANSWERED_MS)
+  if (opts.waits) {
+    timers.push(setTimeout(() => {
+      late = true
+      slot.release()
+    }, HANDSHAKE_TIMEOUT_MS))
+  } else {
+    hanging.add(drop)
+    const nth = st.unanswered
+    const limit = UNANSWERED_MS[Math.min(nth, UNANSWERED_MS.length - 1)]!
+    const giveUp = (): void => {
+      if (settled || ws.readyState !== WebSocket.CONNECTING) return
+      // Lost together is once in a row.
+      st.unanswered = Math.max(st.unanswered, nth + 1)
+      drop()
+    }
+    timers.push(
+      setTimeout(() => {
+        if (!background()) return
+        st.overdue.add(drop)
+        if (waiters.length > 0) givePlaces()
+      }, HANDSHAKE_TIMEOUT_MS),
+      setTimeout(() => {
+        if (!background()) giveUp()
+      }, limit),
+      setTimeout(giveUp, Math.max(limit, UNANSWERED_BACKGROUND_MS)),
+    )
+  }
   // Closed by its owner while it connects (quick hops through agents): that
   // says nothing about the server.
   ws.close = (...args) => {

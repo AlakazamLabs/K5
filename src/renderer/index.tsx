@@ -16,6 +16,7 @@ import { installNativeContextMenuGuard } from './lib/native-context-menu'
 import { bootWebHostIfNeeded } from './web/boot-host'
 import { WebBundleBar } from './web/WebBundleBar'
 import { isWebClient } from './lib/is-web'
+import { watchBackOnline } from '@/lib/back-online'
 import { installRendererHeartbeat } from './lib/renderer-heartbeat'
 import { bootZenPausedStart, noteZenWidgetsHeartbeat, noteZenWidgetsVisibility } from './lib/zen/zen-widgets-running'
 import { bootStores } from './boot-stores'
@@ -80,6 +81,7 @@ installRendererHeartbeat({
   // a widget freeze, and the widgets relaunch (zen-widgets-running.ts).
   onVisibilityChange: () => noteZenWidgetsVisibility(),
 })
+watchBackOnline()
 void bootZenPausedStart(() => invoke<number | null>('watchdog_take_reload_note'))
 
 // NOTE: do NOT statically import `./App` here. ConnectionGate uses

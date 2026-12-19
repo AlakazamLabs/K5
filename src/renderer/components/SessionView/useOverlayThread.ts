@@ -90,6 +90,7 @@ import { useOnScreenRef } from '@/contexts/TabVisibilityContext'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { getDaemonWs, daemonWsBase } from '@/kessel/daemon-ws'
 import { jittered } from '@/lib/backoff'
+import { onBackOnline } from '@/lib/back-online'
 import {
   applyActivityCatchUp,
   applyActivityFrame,
@@ -691,6 +692,17 @@ export function useOverlayThread(opts: {
       viewingSender.update()
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') wake()
     }
+    /** The computer woke up, or is online again: a line from before is dead,
+     *  also one that looks open. */
+    const freshLine = (): void => {
+      const old = ws
+      if (old) {
+        ws = null
+        old.onclose = null
+        releaseOverlayWebSocket(old)
+      }
+      wake()
+    }
     const onFocus = (): void => {
       viewingSender.update()
       wake()
@@ -915,8 +927,8 @@ export function useOverlayThread(opts: {
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', onFocus)
       window.addEventListener('blur', onBlur)
-      window.addEventListener('online', wake)
     }
+    const offBackOnline = onBackOnline(freshLine)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       // Before the socket goes: `visible:false` while it can still be sent.
@@ -934,8 +946,8 @@ export function useOverlayThread(opts: {
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', onFocus)
         window.removeEventListener('blur', onBlur)
-        window.removeEventListener('online', wake)
       }
+      offBackOnline()
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       dialing?.abort()
       if (ws) {

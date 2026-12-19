@@ -51,8 +51,9 @@ import { ingestOverlayThreadItem, postThreadCompose, type OverlayThreadItem } fr
 import { setOverlayReconnectBaseForTests, useOverlayThread } from './useOverlayThread'
 import { setPerfCountSink } from '@/lib/perf/perf-count'
 import { primaryScope } from '@/kessel/server-scope'
-import { resetGridDialQueueForTests, UNANSWERED_ON_SCREEN_MS } from '@/lib/grid-dial-queue'
+import { resetGridDialQueueForTests, UNANSWERED_MS } from '@/lib/grid-dial-queue'
 import { LiveSocket } from '@/test-utils/live-socket'
+import { backOnline } from '@/lib/back-online'
 import { listThreadViews, resetThreadViewCacheForTests } from './threadViewCache'
 
 // ── A fake daemon: one Thread, its seq counter, and the overlay sockets ──
@@ -232,6 +233,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  cleanup()
   setOverlayReconnectBaseForTests(null)
   daemonCliGet.mockReset()
   daemonCliPost.mockReset()
@@ -366,7 +368,7 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
       await waitFor(() => expect(LiveSocket.made).toHaveLength(1))
       for (const id of ['m2', 'm3', 'm4']) write(id, 'sales', id)
       // Nobody answers, and nobody touches the window.
-      await act(async () => { await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS + 3000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(UNANSWERED_MS[0] + 3000) })
       expect(LiveSocket.made.map((s) => s.readyState)).toEqual([3, 0])
       act(() => LiveSocket.made[1].open())
       await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1', 'm2', 'm3', 'm4']))
@@ -377,6 +379,36 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('the computer wakes: the old line is dead though nobody said so; a new one is made at once, and what was missed is there', async () => {
+    write('m1', 'sales', 'before')
+    const view = mountView()
+    await waitFor(() => expect(live()).toHaveLength(1))
+    const old = live()[0]
+    act(() => old.open())
+    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1']))
+    write('m2', 'sales', 'while asleep')
+    act(() => backOnline())
+    await waitFor(() => expect(live().filter((s) => s !== old)).toHaveLength(1))
+    expect(old.closed).toBe(true)
+    const next = live()[0]
+    act(() => next.open())
+    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1', 'm2']))
+    act(() => next.frame(write('m3', 'sales', 'live')))
+    expect(ids(view.result.current.items)).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('the computer wakes between two tries: the next one is now', async () => {
+    const view = mountView()
+    await waitFor(() => expect(live()).toHaveLength(1))
+    act(() => live()[0].open())
+    setOverlayReconnectBaseForTests(60_000)
+    act(() => live()[0].drop())
+    expect(live()).toHaveLength(0)
+    act(() => backOnline())
+    await waitFor(() => expect(live()).toHaveLength(1))
+    view.unmount()
   })
 
   it('a server that never answers: it keeps trying as long as the Thread is there, and never in a hurry', async () => {
@@ -392,10 +424,10 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
         perMinute.push(LiveSocket.made.length - had)
       }
-      // One line at a time; twelve seconds each and up to fifteen between two.
+      // One line at a time; thirty seconds each in the end, and up to fifteen between two.
       expect(Math.min(...perMinute)).toBeGreaterThanOrEqual(1)
       expect(Math.max(...perMinute)).toBeLessThanOrEqual(6)
-      expect(Math.max(...perMinute.slice(2))).toBeLessThanOrEqual(4)
+      expect(Math.max(...perMinute.slice(2))).toBeLessThanOrEqual(2)
       expect(LiveSocket.made.filter((s) => s.readyState === 0).length).toBeLessThanOrEqual(1)
       view.unmount()
       const had = LiveSocket.made.length
