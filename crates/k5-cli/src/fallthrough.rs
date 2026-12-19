@@ -38,10 +38,11 @@
 //!
 //! When the system refuses the K2 home's cache (a fenced agent session:
 //! its fence keeps `~/.k2` closed, so the folder can't be made or the
-//! file written, EACCES or EPERM; a read-only file system; no K2 home can
-//! be found; or a cache folder or file another user owns or others may
-//! write), the hand-off never fails for it
-//! ([`refused_by_system`]; a file where the cache folder goes is still
+//! file written, EACCES or EPERM; a read-only file system; no user home
+//! can be found; or a cache folder or file another user owns or others
+//! may write), the hand-off never fails for it
+//! ([`refused_by_system`]; a malformed `K5_HOME_OVERRIDE` /
+//! `K2_HOME_OVERRIDE` or a file where the cache folder goes is still
 //! the one-line error):
 //!
 //! 4. The same cache in the session's own temporary folder,
@@ -449,14 +450,16 @@ pub fn tmp_dir_here() -> Option<PathBuf> {
 }
 
 /// Whether the K2 home's cache failed because the system refuses it (no
-/// K2 home, or permission denied or a read-only file system: a fenced
+/// user home, or permission denied or a read-only file system: a fenced
 /// session's `~/.k2` answers EACCES, macOS's sandbox EPERM), so the copy
 /// may run from somewhere else. Anything else stays the error it is: a
+/// malformed home override (`K5_HOME_OVERRIDE` / `K2_HOME_OVERRIDE`), a
 /// file where the cache folder goes, or a copy that doesn't read back as
-/// written, is a broken or tampered home, said in one line.
+/// written, is a broken or misconfigured home, said in one line.
 pub fn refused_by_system(e: &FrontError) -> bool {
     match e {
-        FrontError::Home(_) => true,
+        FrontError::Home(HomeError::NoUserHome) => true,
+        FrontError::Home(HomeError::Override(_)) => false,
         FrontError::Cache { err, .. } => matches!(
             err.kind(),
             io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
@@ -2312,6 +2315,53 @@ mod tests {
         assert!(matches!(err, FrontError::Packed(_)), "{err:?}");
         remove_refused(&refused);
         fs::remove_dir_all(&blocked).unwrap();
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// A malformed home override (`K5_HOME_OVERRIDE` / `K2_HOME_OVERRIDE`:
+    /// relative or empty) is never treated as a system refusal: it returns
+    /// the one-line override error and never falls back to `TMPDIR` or
+    /// memory. A missing user home or read-only filesystem still counts as
+    /// a system refusal.
+    #[test]
+    fn a_malformed_home_override_is_refused_and_never_falls_back() {
+        let f = Fixture::new(SCRIPT);
+        let tmp = scratch("tmp-override");
+        for (var, val) in [
+            ("K5_HOME_OVERRIDE", "not/absolute"),
+            ("K2_HOME_OVERRIDE", "not/absolute"),
+            ("K5_HOME_OVERRIDE", ""),
+        ] {
+            let home_err = crate::home::k2_home_with(
+                |name| (name == var).then(|| OsString::from(val)),
+                || Some(tmp.clone()),
+            )
+            .expect_err("malformed override");
+            let front_err = FrontError::Home(home_err.clone());
+            assert!(!refused_by_system(&front_err), "{var}={val:?}");
+            let err = script_somewhere(
+                &f.packed(),
+                None,
+                || Err(home_err.clone()),
+                || Some(tmp.clone()),
+            )
+            .expect_err("must refuse malformed override without falling back");
+            assert!(
+                matches!(&err, FrontError::Home(HomeError::Override(m)) if m.name == var),
+                "{var}={val:?}: {err:?}"
+            );
+            assert_eq!(err.exit_code(), 1);
+            assert!(err.line().contains(var), "{var}={val:?}: {}", err.line());
+            assert!(
+                !tmp.join(TMP_CACHE_DIR).exists(),
+                "{var}={val:?}: must not fall back to TMPDIR"
+            );
+        }
+        assert!(refused_by_system(&FrontError::Home(HomeError::NoUserHome)));
+        assert!(refused_by_system(&FrontError::Cache {
+            path: PathBuf::from("x"),
+            err: io::Error::new(io::ErrorKind::ReadOnlyFilesystem, "read-only"),
+        }));
         fs::remove_dir_all(&tmp).unwrap();
     }
 

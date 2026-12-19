@@ -459,6 +459,39 @@ fn a_refused_cache_still_runs_the_shell() {
     std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// A malformed home override (`K5_HOME_OVERRIDE` / `K2_HOME_OVERRIDE`,
+/// relative or empty) is refused plainly on stderr with exit 1 and empty
+/// stdout, never falling back to `TMPDIR` or memory.
+#[cfg(not(k2_cli_no_bash))]
+#[test]
+fn a_malformed_home_override_is_refused_without_fallback() {
+    let rig = Rig::new("bad-override");
+    let tmp = rig.dir.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp_s = tmp.to_str().unwrap().to_string();
+    for (var, val) in [
+        ("K5_HOME_OVERRIDE", "not/absolute"),
+        ("K2_HOME_OVERRIDE", "not/absolute"),
+        ("K5_HOME_OVERRIDE", ""),
+    ] {
+        for extra in [vec![(var, val)], vec![(var, val), ("TMPDIR", tmp_s.as_str())]] {
+            let out = rig.front("k5", &unknown(), &extra);
+            assert_eq!(out.code, Some(1), "{extra:?}: {out:?}");
+            assert_eq!(out.stdout, "", "{extra:?}: {out:?}");
+            let want = format!(
+                "{}: can't find where to keep the shell CLI: {var}=",
+                k2_client::brand::CLI_NAME
+            );
+            assert!(out.stderr.starts_with(&want), "{extra:?}: {out:?}");
+            assert_eq!(out.stderr.lines().count(), 1, "{extra:?}: {out:?}");
+            assert!(
+                !tmp.join(k5_cli::fallthrough::TMP_CACHE_DIR).exists(),
+                "{extra:?}: fell back to TMPDIR"
+            );
+        }
+    }
+}
+
 /// The front adds its three variables and bash reads them; bash's `$0` is
 /// `/dev/fd/N`, the open cache file, and the shell closes N. Shown by the
 /// shell's own trace (bash takes `SHELLOPTS=xtrace` from the environment,
