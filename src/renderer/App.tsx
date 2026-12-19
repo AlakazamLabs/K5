@@ -45,6 +45,7 @@ import TransferProgress from './components/TransferProgress/TransferProgress'
 import { useProjectsStore } from './stores/projects'
 import GateChrome from './components/TopBar/GateChrome'
 import { installPageSelectionMemory } from './lib/page-selection'
+import { followLiveChatSessions } from './stores/live-chat-sessions'
 import { flushLastActivePersist, lastActiveWritten } from './lib/last-active-persist'
 import { focusVisibleTerminal, installRoomPageSwitchFocus, preferredWorkspaceSwitchFocus, roomIsCovered, tryFocusPreferredWorkspaceInput } from './lib/workspace-switch-focus'
 // Pinned-chat retention — per-window host that keeps exempt workspaces'
@@ -518,6 +519,8 @@ function AppRoot(): React.JSX.Element {
     // acts on events carrying a real `sandbox_backend` (never fired on Mac /
     // feature-off builds, which can't deliver a microVM).
     const offSandboxAdoption = initApiSandboxTabAdoption()
+    // Which session a server elsewhere runs for each agent: a chat's terminal dials it beside the spawn.
+    const offLiveChats = followLiveChatSessions(primaryScope())
     // Browser-pane arc (0.40.34) — app-level `open_url` consumer: daemon-
     // routed URL opens (the `k2 open` shim / terminal hyperlink clicks)
     // surface as embedded browser tabs. Same module-level-registry deal as
@@ -548,6 +551,7 @@ function AppRoot(): React.JSX.Element {
     return () => {
       offHostChange()
       offSandboxAdoption()
+      offLiveChats()
       offOpenUrl()
       offOpenChanges()
       offOpenMobile()

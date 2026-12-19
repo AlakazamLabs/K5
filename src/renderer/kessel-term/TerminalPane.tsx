@@ -195,6 +195,7 @@ import { shouldApplyOsc52Frame } from './oscClipboard'
 import { pickSeamColor } from './seamColor'
 import { computeScaleLayout } from './scaleLayout'
 import { createLiveBoxSize } from './liveBoxSize'
+import { openEarlyGrid, type EarlyGrid } from './earlyGrid'
 import { bindShadowInput, notComposing } from './shadowInput'
 import { sameBox } from '../lib/raf-coalesce'
 import {
@@ -354,6 +355,9 @@ export interface TerminalPaneProps {
   pauseHiddenPaint?: boolean
   /** No spawn or attach until false (arming stays one-way); the Thread paints meanwhile. */
   holdSpawn?: boolean
+  /** The session a server elsewhere last said it runs for `attachAgentName`,
+   *  read at mount: dialed beside the spawn (earlyGrid.ts). */
+  liveSession?: string
   heldLabel?: string // what the held pane's place says (default "Loading session…")
 }
 
@@ -434,6 +438,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     syncSizeOnShow = false,
     pauseHiddenPaint = false,
     holdSpawn = false,
+    liveSession,
     heldLabel,
   } = props
   const sessionChrome = useSessionViewChrome()
@@ -1207,6 +1212,14 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     if (!spawnArmed && !holdSpawn && (spawnEager || isTabVisible)) setSpawnArmed(true)
   }, [spawnArmed, spawnEager, isTabVisible, holdSpawn])
 
+  const earlyGridRef = useRef<EarlyGrid | null>(null)
+  useEffect(() => {
+    if (!liveSession || !room.scope.isRemote || readOnlyRoom) return
+    const early = (earlyGridRef.current = openEarlyGrid(room.scope, liveSession, () => !tabVisibleRef.current))
+    return () => early.drop()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // ── Spawn effect (0.39.13: spawn ⊥ stream) ────────────────────
   //
   // Runs the idempotent HTTP POST to /cli/sessions/v2/spawn ONLY —
@@ -1573,7 +1586,10 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       setSpawnGeneration((g) => g + 1)
     }
 
-    void boot()
+    // Every way out that names no session ends the head start too.
+    void boot().finally(() => {
+      if (sessionIdRef.current === null) earlyGridRef.current?.drop()
+    })
 
     return () => {
       cancelled = true
@@ -1668,7 +1684,12 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         // ignores it and keeps sending JSON text frames, so both message
         // paths below stay live. The in-memory ?token= rides the WS URL on
         // desktop and web; the HTTP data plane never puts it in a URL.
-        const dialed = await dialGridWsWithRetry({
+        const early = wsRef.current ? null : await earlyGridRef.current?.take(sessionId)
+        if (early && (isStale() || dial.abort.signal.aborted)) {
+          early.ws.close()
+          return
+        }
+        const dialed = early ? ({ kind: 'open', ws: early.ws } as const) : await dialGridWsWithRetry({
           scope: room.scope,
           url: `${daemonWsBase(creds)}/cli/sessions/grid?session=${sessionId}&token=${creds.token}&proto=k1`,
           isStale,
@@ -2161,6 +2182,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
             setReconnectAttempt((n) => n + 1)
           }, delayMs)
         }
+        // What came before the spawn had answered, in its order.
+        for (const frame of early?.frames ?? []) ws.onmessage(frame)
     } finally {
       // This attempt is over (socket assigned, or it gave up / went
       // stale / failed). Unless a newer dial took over, no replacement
@@ -2427,6 +2450,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
 
     appliedVisibleRef.current = visible
     if (visible) dialOrderChanged()
+    else if (!retainWhileHidden || !pageLive) earlyGridRef.current?.drop()
 
     if (wantOpen) {
       // `openGridWs` is a guarded no-op if a socket is already

@@ -14,6 +14,7 @@ import { TerminalPane } from '@/kessel-term/TerminalPane'
 import { agentChatId } from '@/lib/terminal-id'
 import { useOnScreenRef } from '@/contexts/TabVisibilityContext'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
+import { liveChatSession, noteLiveChatSession } from '@/stores/live-chat-sessions'
 import {
   mapMsgResponseToStatus,
   type MsgResponse,
@@ -884,6 +885,9 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   const [attachNonce, setAttachNonce] = useState(0)
   const attachNonceRef = useRef(attachNonce)
   attachNonceRef.current = attachNonce
+  // A server elsewhere: the session it last said it runs for this agent, for
+  // the terminal's head start (live-chat-sessions.ts).
+  const [liveAtMount] = useState(() => liveChatSession(room.scope, projectId))
   // The pane under this attach key has attached (see releasedNonceRef).
   const paneAttached = (): boolean => releasedNonceRef.current === attachNonceRef.current
   // Every ensure starts here. A pane already attached (a respawn: refresh,
@@ -1076,6 +1080,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         // SessionAdded echo for THIS session is recognised as our own
         // side-effect and doesn't trigger a spurious remount.
         attachedSessionIdRef.current = res.sessionId
+        if (room.isPrimary) noteLiveChatSession(projectId, res.sessionId)
         // A respawn produced a NEW PTY; force TerminalPane to re-attach so
         // it binds to it. We stamped the ref FIRST so the daemon's
         // SessionAdded echo for this same new session won't double-bump.
@@ -1672,6 +1677,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
           // daemon R4+R5 remain the product. Defense-in-depth only.
           sessionId={phase.kind === 'ready' ? phase.sessionId : undefined}
           holdSpawn={holdSpawn}
+          liveSession={attachNonce === 0 ? liveAtMount : undefined}
           heldLabel={heldLabel}
           seedLabel={displayName}
           lockLabel={true}
