@@ -128,6 +128,9 @@ class H(BaseHTTPRequestHandler):
         elif p == "/cli/postal/status" and urllib.parse.parse_qs(parsed.query).get("workspace") == ["desk"]:
             out = {"ok": True, "state": "on", "view": "connected", "workspace": {"id": "w2", "handle": "desk"},
                    "handle": {"address": "desk::initech.postal.bot", "status": "claimed"}, "friends": 2}
+        elif p == "/cli/postal/status" and mode() == "wronglabel":
+            out = {"ok": True, "state": "on", "workspace": {"id": "w", "handle": "scout"}, "addressElsewhere": "it never worked",
+                   "handle": {"address": "scout::in-itech.postal.bot", "status": "local"}, "plane": {"note": "it never worked"}}
         elif p == "/cli/postal/status":
             out = {"ok": True, "state": "on", "workspace": {"id": "w", "handle": "scout"},
                    "server": {"label": "initech", "address": "initech.postal.bot", "note": "initech is this server's Postal label: an address here is <handle>::initech.postal.bot"},
@@ -238,6 +241,11 @@ assert_eq "status of a connected workspace: these four lines" "$out" "desk (conn
 Postal:   on
 Address:  desk::initech.postal.bot (on the Postal network)
 Friends:  2"
+
+echo wronglabel > "$WORK/mode"
+run postal status
+assert_contains "status: an address under another label never reads as one that will work" "$out" "Address:  scout::in-itech.postal.bot (never worked: not this server's label)"
+rm -f "$WORK/mode"
 
 echo "== a person's invite =="
 echo person > "$WORK/mode"

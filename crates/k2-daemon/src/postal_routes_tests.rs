@@ -638,3 +638,62 @@ fn an_invite_from_a_card_keeps_its_note_clean_and_short() {
     assert!(!kept.chars().any(char::is_control), "{kept:?}");
     assert_eq!((kept.chars().count(), kept.starts_with("hi[31m")), (300, true), "{kept:?}");
 }
+
+/// An address under another server's label never works: refused, with the
+/// right one to copy; the agent gets no card for it.
+#[test]
+fn a_claim_under_another_label_is_refused_with_the_right_address() {
+    let _kit = PostalKit::connected("initech");
+    let _on = switch_for_test(true);
+    let ws = seed_ws("pwrg");
+    crate::postal_net::net().expect("the stub").host().expect("a session");
+    let wrong = format!("{}::in-itech.postal.bot", ws.handle);
+    let right = format!("postal claim {}::initech.postal.bot", ws.handle);
+    for who in [agent(&ws), Who::Owner] {
+        let (s, v) = call(CLAIM, who, true, json!({ "workspace": ws.path, "address": wrong }), &[]);
+        assert_eq!((s, v["error"]["code"].as_str()), (400, Some("bad_postal_address")), "{v}");
+        let hint = v["error"]["hint"].as_str().expect("hint");
+        assert!(hint.contains("its Postal label is initech") && hint.ends_with(&right), "{hint}");
+    }
+    let r = claim_as(&Who::Owner, &ws.id, &wrong);
+    assert!(r.status.starts_with("400"), "nor from a card: {} {}", r.status, r.body);
+    assert!(k2_core::db::read(|c| store::handle_for_workspace(c, &ws.id)).is_none(), "nothing was kept");
+}
+
+/// One claimed before this server knew its label: the status says it never
+/// worked, and the right one replaces it, with the requests and the route it
+/// had. An address that works is never replaced.
+#[test]
+fn the_right_address_replaces_one_that_never_worked() {
+    let _kit = PostalKit::connected("initech");
+    let _on = switch_for_test(true);
+    let (ws, other) = (seed_ws("pfix"), seed_ws("pfix2"));
+    let (wrong, right) = (format!("{}::in-itech.postal.bot", ws.handle), format!("{}::initech.postal.bot", ws.handle));
+    let (s, v) = call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": wrong }), &[]);
+    assert_eq!(s, 200, "not connected yet: it can't tell: {v}");
+    let (s, v) = call(INVITE, Who::Owner, true, json!({ "workspace": ws.path, "to": "lab::gamma.postal.bot" }), &[]);
+    assert_eq!(s, 200, "{v}");
+    crate::postal_net::net().expect("the stub").host().expect("a session");
+    let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    let said = v["addressElsewhere"].as_str().unwrap_or_else(|| panic!("the status says it: {v}"));
+    assert!(said.contains("it never worked") && said.contains(&format!("postal claim {right} replaces it")), "{said}");
+    assert!(v["plane"]["note"].as_str().expect("note").starts_with(said), "the CLI prints it: {v}");
+    assert!(v["share"].is_null(), "{v}");
+    // The agent asks with the same card as a first claim (no Thread here:
+    // not presented, nothing changed).
+    let (s, v) = call(CLAIM, agent(&ws), true, json!({ "address": right }), &[]);
+    assert_eq!((s, v["error"]["code"].as_str()), (409, Some("card_not_presented")), "{v}");
+    let r = claim_as(&Who::Owner, &ws.id, &right);
+    assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+    crate::postal_net::pairing::register_handles(&crate::postal_net::net().expect("the stub")).expect("registers");
+    let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
+    assert_eq!((v["handle"]["address"].as_str(), v["handle"]["status"].as_str()), (Some(right.as_str()), Some("claimed")), "{v}");
+    assert!(v["addressElsewhere"].is_null() && v["share"].is_string(), "{v}");
+    assert_eq!(v["counts"]["requestsOut"], 1, "the request a person allowed is kept: {v}");
+    assert!(k2_core::db::read(|c| store::address_holder(c, &wrong)).is_none(), "the wrong address is free");
+    // It works now: another one is refused, and nobody else may take it.
+    let (s, v) = call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": "else::initech.postal.bot" }), &[]);
+    assert_eq!((s, v["error"]["code"].as_str()), (409, Some("postal_has_address")), "{v}");
+    let (s, v) = call(CLAIM, agent(&other), true, json!({ "address": right }), &[]);
+    assert_eq!((s, v["error"]["code"].as_str()), (409, Some("postal_address_taken")), "{v}");
+}
