@@ -79,6 +79,14 @@ pub fn workspaces_create(
 pub fn workspaces_delete(id: &str) -> Result<(), String> {
     let db = db::shared();
     let conn = db.lock();
+    // Its Desktop mode layout goes with it.
+    let project: Option<String> = rusqlite::OptionalExtension::optional(
+        conn.query_row("SELECT project_id FROM workspaces WHERE id = ?1", [id], |r| r.get(0)),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(project) = project {
+        crate::workspace_desktop::delete_with(&conn, &project, Some(id)).map_err(|e| e.to_string())?;
+    }
     Workspace::delete(&conn, id).map_err(|e| e.to_string())
 }
 
@@ -843,7 +851,8 @@ pub fn workspace_layout_delete(
         )
         .map_err(|e| e.to_string())?;
     }
-    Ok(())
+    // The Desktop mode layout of the same workspace(s) goes with it.
+    crate::workspace_desktop::delete_with(&conn, project_id, workspace_id).map_err(|e| e.to_string())
 }
 
 // ── Tab titles (0.39.39 #676, daemon-canonical) ────────────────────────

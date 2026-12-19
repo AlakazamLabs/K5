@@ -15,17 +15,22 @@
 //!   [`ID_BYTES`], holds a control character or is one of [`RESERVED_IDS`]; a rect that isn't four
 //!   finite numbers with a positive width and height; an unknown slot (a
 //!   parse error before this point);
-//! - rects are clamped: x and y into [0, 1], w and h into [[`MIN_FRACTION`], 1];
+//! - rects are clamped: w and h into [[`MIN_FRACTION`], 1], then x into
+//!   [0, 1 - w] and y into [0, 1 - h] (the top-left stays inside), and
+//!   never -0.0;
 //! - `move`, `slot` and `min` on a window with no entry do nothing (a close
 //!   from another client may have raced them); only `place` makes one, so a
 //!   tab an agent opened stays "in the background" until a person places it;
+//!   `place` on a window that has one moves only its free rect (its snap and
+//!   minimise stay);
 //! - the result may hold at most [`MAX_WINDOWS`] windows and serialize to at
 //!   most [`MAX_STATE_BYTES`], or the whole list is refused;
 //! - a list that changes nothing writes nothing and keeps the revision.
 //!
 //! [`apply`] writes only for a workspace of the project (`workspaces`),
 //! only while the project's Desktop mode is on, and at most
-//! [`MAX_DESKTOPS`] rows per project.
+//! [`MAX_DESKTOPS`] rows per project. It never writes over a stored state
+//! that is newer than [`STATE_VERSION`] or doesn't parse.
 //!
 //! [`load`] and [`load_all`] read through the read pool and leave out
 //! windows whose tab is no longer in the workspace's tab layout (`app:*`
@@ -40,7 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db;
 
-/// The state's version. A newer one on disk is returned as it is.
+/// The state's version. A newer one on disk is never written over.
 pub const STATE_VERSION: u32 = 1;
 /// Longest window id, in bytes.
 pub const ID_BYTES: usize = 128;
@@ -125,8 +130,8 @@ impl DesktopOp {
 }
 
 /// Why a request was refused. The routes answer the first five with 400,
-/// `NoProject` and `NoWorkspace` with 404, `ModeOff` with 409, and `Db`
-/// with 500.
+/// `NoProject` and `NoWorkspace` with 404, `ModeOff` and `NewerState` with
+/// 409, and `Db` with 500.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopError {
     BadId(String),
@@ -138,6 +143,7 @@ pub enum DesktopError {
     NoProject,
     NoWorkspace,
     ModeOff,
+    NewerState,
     Db(String),
 }
 
@@ -153,6 +159,7 @@ impl std::fmt::Display for DesktopError {
             Self::NoProject => write!(f, "no such project"),
             Self::NoWorkspace => write!(f, "no such workspace in this project"),
             Self::ModeOff => write!(f, "Desktop mode is off for this workspace"),
+            Self::NewerState => write!(f, "the stored desktop is from a newer version or unreadable; it is kept as it is"),
             Self::Db(e) => write!(f, "{e}"),
         }
     }
@@ -167,12 +174,15 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= ID_BYTES && !id.chars().any(char::is_control) && !RESERVED_IDS.contains(&id)
 }
 
-/// Four finite numbers with a positive width and height, clamped; else None.
+/// Four finite numbers with a positive width and height, clamped (the
+/// top-left inside the area, no -0.0); else None.
 pub fn clean_rect(r: [f64; 4]) -> Option<[f64; 4]> {
     if !r.iter().all(|v| v.is_finite()) || r[2] <= 0.0 || r[3] <= 0.0 {
         return None;
     }
-    Some([r[0].clamp(0.0, 1.0), r[1].clamp(0.0, 1.0), r[2].clamp(MIN_FRACTION, 1.0), r[3].clamp(MIN_FRACTION, 1.0)])
+    let (w, h) = (r[2].clamp(MIN_FRACTION, 1.0), r[3].clamp(MIN_FRACTION, 1.0));
+    // `+ 0.0` turns -0.0 into 0.0.
+    Some([r[0].clamp(0.0, 1.0 - w) + 0.0, r[1].clamp(0.0, 1.0 - h) + 0.0, w, h])
 }
 
 fn check(op: &DesktopOp) -> Result<(), DesktopError> {
@@ -206,7 +216,7 @@ pub fn apply_ops(state: &DesktopState, ops: &[DesktopOp]) -> Result<DesktopState
             DesktopOp::Pin { on } => next.dock_pinned = *on,
             DesktopOp::Place { id, r } => {
                 let r = clean_rect(*r).expect("checked");
-                next.windows.insert(id.clone(), DesktopWindow { r, slot: None, min: false });
+                next.windows.entry(id.clone()).and_modify(|w| w.r = r).or_insert(DesktopWindow { r, slot: None, min: false });
             }
             DesktopOp::Move { id, r } => {
                 if let Some(w) = next.windows.get_mut(id) {
@@ -239,9 +249,10 @@ pub fn apply_ops(state: &DesktopState, ops: &[DesktopOp]) -> Result<DesktopState
     Ok(next)
 }
 
-/// A stored state, or the empty one for a row that is missing or unreadable.
-fn parse_state(json: &str) -> DesktopState {
-    serde_json::from_str(json).unwrap_or_default()
+/// A stored state as this version reads it: None when it doesn't parse or
+/// is newer than [`STATE_VERSION`] (kept as it is, never written over).
+fn parse_state(json: &str) -> Option<DesktopState> {
+    serde_json::from_str::<DesktopState>(json).ok().filter(|s| s.v <= STATE_VERSION)
 }
 
 /// A database before 0363 has no `workspace_desktops`: it reads as empty
@@ -294,9 +305,9 @@ fn without_orphans(mut state: DesktopState, tabs: Option<HashSet<String>>) -> De
 }
 
 /// What a load shows for a stored row: its state without the windows whose
-/// tab left the layout.
+/// tab left the layout, or the empty state for one this version can't read.
 fn view(state_json: &str, layout_json: Option<&str>) -> DesktopState {
-    without_orphans(parse_state(state_json), tab_ids_of(layout_json))
+    parse_state(state_json).map(|s| without_orphans(s, tab_ids_of(layout_json))).unwrap_or_default()
 }
 
 /// One workspace's desktop and its revision (0 and empty before any write).
@@ -347,10 +358,13 @@ fn load_all_with(conn: &Connection) -> Result<Vec<(String, String, DesktopState,
 }
 
 /// The stored state as it is (no pruning) and its revision, for a write.
-/// The empty state and 0 when there is no row.
+/// The empty state and 0 when there is no row; [`DesktopError::NewerState`]
+/// for one this version can't read.
 fn load_raw_with(conn: &Connection, project_id: &str, workspace_id: &str) -> Result<(DesktopState, i64), DesktopError> {
-    let row = read_row(conn, project_id, workspace_id).map_err(|e| DesktopError::Db(e.to_string()))?;
-    Ok(row.map(|(json, revision)| (parse_state(&json), revision)).unwrap_or_default())
+    match read_row(conn, project_id, workspace_id).map_err(|e| DesktopError::Db(e.to_string()))? {
+        None => Ok((DesktopState::default(), 0)),
+        Some((json, revision)) => parse_state(&json).map(|s| (s, revision)).ok_or(DesktopError::NewerState),
+    }
 }
 
 /// May this project's workspace get a desktop write? The project exists
@@ -418,6 +432,20 @@ pub fn apply(project_id: &str, workspace_id: &str, ops: &[DesktopOp]) -> Result<
     )
     .map_err(|e| DesktopError::Db(e.to_string()))?;
     Ok(Applied { state: next, revision, changed: true })
+}
+
+/// Delete a workspace's desktop, or every desktop of the project when
+/// `workspace_id` is None (its tab layout or the workspace went). A
+/// database before 0363 has nothing to delete.
+pub fn delete_with(conn: &Connection, project_id: &str, workspace_id: Option<&str>) -> rusqlite::Result<()> {
+    let done = match workspace_id {
+        Some(w) => conn.execute("DELETE FROM workspace_desktops WHERE project_id = ?1 AND workspace_id = ?2", params![project_id, w]),
+        None => conn.execute("DELETE FROM workspace_desktops WHERE project_id = ?1", params![project_id]),
+    };
+    match done {
+        Err(e) if no_table(&e) => Ok(()),
+        other => other.map(|_| ()),
+    }
 }
 
 #[cfg(test)]

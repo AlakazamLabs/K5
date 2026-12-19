@@ -6,9 +6,11 @@
 // - A bad op (a bad id, a rect that isn't four finite numbers with a
 //   positive width and height, an unknown slot) is dropped, never half
 //   applied. The daemon refuses the whole request with 400 instead.
-// - Rects are clamped: x and y into [0, 1], w and h into [minFraction, 1].
+// - Rects are clamped: w and h into [minFraction, 1], then x into [0, 1 - w]
+//   and y into [0, 1 - h].
 // - `move`, `slot` and `min` on a window with no entry do nothing: only
 //   `place` creates one (a window an agent opened stays in the background).
+//   `place` on a window that has one moves only its free rect.
 // - A new window past the cap is dropped.
 
 import {
@@ -44,7 +46,9 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v))
 }
 
-/** Four finite numbers with a positive width and height, clamped; else
+/** Four finite numbers with a positive width and height, clamped (as the
+ *  daemon's `clean_rect`): w and h into [min, 1], then x into [0, 1 - w]
+ *  and y into [0, 1 - h], so the top-left stays inside; never -0. Else
  *  null. */
 export function cleanDesktopRect(r: unknown): DesktopRect | null {
   if (!Array.isArray(r) || r.length !== 4) return null
@@ -52,7 +56,10 @@ export function cleanDesktopRect(r: unknown): DesktopRect | null {
   if (![x, y, w, h].every((n) => typeof n === 'number' && Number.isFinite(n))) return null
   if ((w as number) <= 0 || (h as number) <= 0) return null
   const min = DESKTOP_LIMITS.minFraction
-  return [clamp(x as number, 0, 1), clamp(y as number, 0, 1), clamp(w as number, min, 1), clamp(h as number, min, 1)]
+  const cw = clamp(w as number, min, 1)
+  const ch = clamp(h as number, min, 1)
+  // `+ 0` turns -0 into 0.
+  return [clamp(x as number, 0, 1 - cw) + 0, clamp(y as number, 0, 1 - ch) + 0, cw, ch]
 }
 
 function isSlot(s: unknown): s is DesktopSlot {
@@ -83,7 +90,9 @@ export function applyDesktopOp(state: DesktopState, op: DesktopOp): DesktopState
       const r = cleanDesktopRect(op.r)
       if (!r) return state
       if (!cur && Object.keys(state.windows).length >= DESKTOP_LIMITS.windows) return state
-      return withWindow(state, op.id, { r })
+      // On a window that has one, only the free rect moves (its snap and
+      // minimise stay), as the daemon.
+      return withWindow(state, op.id, cur ? { ...cur, r } : { r })
     }
     case 'move': {
       const r = cleanDesktopRect(op.r)

@@ -666,6 +666,8 @@ pub(crate) fn purge_orphan_project_children(conn: &Connection) -> Result<()> {
         // head seats go with the `org_chart_project_deleted` trigger.
         "org_chart_members",
         "org_chart_reads",
+        // 0363 (Desktop mode): each workspace's shared desktop layout.
+        "workspace_desktops",
     ];
 
     // FK enforcement off for the cleanup so we don't trip

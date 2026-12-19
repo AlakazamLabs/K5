@@ -24,7 +24,8 @@
 //! most `MAX_OPS` (400); a login below Admin names no tab it may not see
 //! (403, `session_origin::desktop_op_gate`). The store refuses a workspace
 //! the project doesn't have (404), a project whose Desktop mode is off
-//! (409 `desktop_mode_off`), bad ids, bad rects, too many windows or
+//! (409 `desktop_mode_off`), a stored state from a newer version (409
+//! `desktop_state_newer`), bad ids, bad rects, too many windows or
 //! desktops and a state over 32 KiB (400), each with nothing written.
 //!
 //! The same floor on what is read: a login below Admin never sees another
@@ -196,6 +197,7 @@ pub fn handle_op(body: &[u8], member: Option<&str>) -> CliResponse {
         Err(wd::DesktopError::NoProject) => project_not_found(&b.project_id),
         Err(e @ wd::DesktopError::NoWorkspace) => refused("404 Not Found", "workspace_not_found", &e),
         Err(e @ wd::DesktopError::ModeOff) => refused("409 Conflict", "desktop_mode_off", &e),
+        Err(e @ wd::DesktopError::NewerState) => refused("409 Conflict", "desktop_state_newer", &e),
         Err(e) => CliResponse::bad_request(e),
     }
 }
