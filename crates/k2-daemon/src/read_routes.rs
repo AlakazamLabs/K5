@@ -255,16 +255,22 @@ impl Fields {
     }
 }
 
-/// A Thread named by `conversationId` / `id`, or by `addr`.
-fn thread_id(f: &Fields) -> Result<String, CliResponse> {
-    if let Some(id) = f.str(&["conversationId", "conversation_id", "id"]) {
-        return Ok(id);
+/// A Thread named by `conversationId` / `id`, or by `addr`, that `login` may
+/// see: a ticket's Thread it may not see answers as `GET /cli/thread` does.
+fn thread_id(f: &Fields, login: &str) -> Result<String, CliResponse> {
+    let id = if let Some(id) = f.str(&["conversationId", "conversation_id", "id"]) {
+        id
+    } else {
+        match f.str(&["addr"]) {
+            Some(addr) => crate::overlay_routes::conversation_for_addr(&addr)
+                .ok_or_else(|| error_json("404 Not Found", "not_found", format!("unknown Thread address '{addr}'")))?,
+            None => return Err(usage("missing conversationId (or addr)")),
+        }
+    };
+    if crate::overlay_routes::ticket_addr::hidden_from(&id, login) {
+        return Err(crate::overlay_routes::ticket_addr::hidden_answer(&id));
     }
-    match f.str(&["addr"]) {
-        Some(addr) => crate::overlay_routes::conversation_for_addr(&addr)
-            .ok_or_else(|| error_json("404 Not Found", "not_found", format!("unknown Thread address '{addr}'"))),
-        None => Err(usage("missing conversationId (or addr)")),
-    }
+    Ok(id)
 }
 
 /// project-chat-thread-v1: a Thread read mark or mute on a project's chat
@@ -698,7 +704,7 @@ pub fn handle(is_post: bool, path: &str, params: &HashMap<String, String>, body:
     };
     match path {
         UNREAD_PATH => handle_unread(&person, &fields),
-        READ_PATH => match thread_id(&fields) {
+        READ_PATH => match thread_id(&fields, login) {
             Ok(id) => {
                 let (kind, id) = thread_or_project(id);
                 handle_ack(&person, kind, &id, &fields)
@@ -709,7 +715,7 @@ pub fn handle(is_post: bool, path: &str, params: &HashMap<String, String>, body:
             Ok(id) => handle_ack(&person, KIND_PROJECT, &id, &fields),
             Err(r) => r,
         },
-        MUTE_PATH => handle_mute(&person, &fields),
+        MUTE_PATH => handle_mute(&person, &fields, login),
         READ_ALL_PATH => handle_read_all(&person, &fields),
         _ => CliResponse::not_found(),
     }
@@ -883,12 +889,12 @@ fn handle_read_all(person: &Person, f: &Fields) -> CliResponse {
     CliResponse::ok_json(with_totals(v, totals).to_string())
 }
 
-fn handle_mute(person: &Person, f: &Fields) -> CliResponse {
+fn handle_mute(person: &Person, f: &Fields, login: &str) -> CliResponse {
     let kind = f.str(&["kind"]).unwrap_or_else(|| KIND_THREAD.to_string());
     if !read_state::valid_kind(&kind) {
         return usage(format!("kind must be 'thread' or 'project', got '{kind}'"));
     }
-    let id = if kind == KIND_PROJECT { group_id(f) } else { thread_id(f) };
+    let id = if kind == KIND_PROJECT { group_id(f) } else { thread_id(f, login) };
     let (kind, id) = match id {
         Ok(id) if kind == KIND_PROJECT => (KIND_PROJECT, id),
         Ok(id) => thread_or_project(id),

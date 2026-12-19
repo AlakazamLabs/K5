@@ -73,6 +73,12 @@ pub(crate) fn hidden_from(conversation: &str, login: &str) -> bool {
         .is_some_and(|item| !login_sees(Some(login), &item))
 }
 
+/// What a login that may not see a ticket's Thread is answered: the same as
+/// `GET /cli/thread` answers it.
+pub(crate) fn hidden_answer(conversation: &str) -> CliResponse {
+    crate::feedback_routes::prefix_error_response(kt::ticket_of(conversation).unwrap_or(""), PrefixError::NotFound)
+}
+
 /// May `login` see ticket `item`? A Member never sees K2's own notices.
 pub(crate) fn login_sees(login: Option<&str>, item: &feedback::FeedbackItem) -> bool {
     match login.map(str::trim).filter(|l| !l.is_empty()) {

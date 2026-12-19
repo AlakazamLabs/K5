@@ -377,6 +377,40 @@ async fn a_notice_reaches_no_member_through_the_inbox_stream() {
     assert!(none.is_err(), "the Member got a line of the notice: {none:?}");
 }
 
+/// A Member's read mark or mute on K2's own notice answers as
+/// `GET /cli/thread` does (by address and by conversation id); the owner's
+/// works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_read_mark_on_a_notice_answers_as_reading_it() {
+    let _env = setup(&[]);
+    let d = k2_daemon::test_harness::start(OWNER).await;
+    let port = d.port;
+    let tag = &uuid::Uuid::new_v4().to_string()[..6];
+    let notice = k2_core::feedback::create(k2_core::feedback::NewFeedback {
+        project_id: k2_core::db::AUDIT_SENTINEL_IDS[0].to_string(),
+        agent_name: "K2".into(),
+        kind: "fyi".into(),
+        title: "Disk".into(),
+        ..Default::default()
+    })
+    .expect("notice");
+    let conv = format!("ticket:{}", notice.id);
+    let member = format!("imem{tag}");
+    k2_core::connect_users::add_user(&member, "password123").expect("add_user");
+    let member_tok = k2_core::connect_users::create_session(&member);
+
+    // The read mark, by address and by conversation id.
+    for body in [json!({ "addr": conv }), json!({ "conversationId": conv })] {
+        let r = post(port, "/cli/thread/read", &member_tok, body.clone()).await;
+        assert_eq!((r.status, code_of(&r).as_str()), (404, "not_found"), "a Member, {body}: {}", r.body);
+        let r = post(port, "/cli/thread/read", OWNER, body.clone()).await;
+        assert_eq!(r.status, 200, "the owner, {body}: {}", r.body);
+    }
+    let r = post(port, "/cli/thread/mute", &member_tok, json!({ "addr": conv, "muted": true })).await;
+    assert_eq!(r.status, 404, "muting it too: {}", r.body);
+
+}
+
 /// Bite: the overlay socket on `ticket:<id>` carries every stored ticket
 /// message (from the ticket route too), on the ticket's rights.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
