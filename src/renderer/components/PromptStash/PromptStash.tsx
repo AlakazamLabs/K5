@@ -15,6 +15,7 @@
 // (Thread/chamfer, the Thread's own cut corners).
 // The list itself is `stores/prompt-stash`.
 
+import { SharedStyle } from '@/components/ui/SharedStyle'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type JSX } from 'react'
 import { STASH_CAP, stashAge, stashPreview, stashSourceLabel, type StashRecord } from '@/lib/prompt-stash/record'
 import { useStashSyncStatus } from '@/lib/prompt-stash/sync-runner'
@@ -379,7 +380,7 @@ export function StashDrawer({
       className="relative flex min-w-0 flex-col"
       style={{ ...shell, overflow: 'hidden' }}
     >
-      <style data-stash-styles="">{STASH_CSS}</style>
+      <SharedStyle attr="data-stash-styles" css={STASH_CSS} />
       {/* The header: its name, its count and ✕, the one close control
           (no bookmark here). */}
       <div className="flex items-center" style={{ gap: 8, padding: '6px 10px 4px 12px', fontSize: 12, color: muted }}>

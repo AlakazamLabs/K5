@@ -105,7 +105,7 @@ describe('Chatter overlay pane', () => {
     renderInRoom(overlayRoom, <ChatterOverlayPane addr="sales" conversationId="c" />)
     const pane = screen.getByTestId('chatter-overlay-pane')
     expect(pane.hasAttribute('data-k2-thread-zen')).toBe(true)
-    expect(pane.querySelector('style[data-thread-zen-styles]')).not.toBeNull()
+    expect(document.querySelector('style[data-thread-zen-styles]')).not.toBeNull()
   })
 
   it('empty, loading and error each say one quiet line', () => {

@@ -471,7 +471,7 @@ describe('the drawer', () => {
     fireEvent.click(screen.getByTestId('stash-button'))
     const drawer = await screen.findByTestId('stash-drawer')
     expect(drawer.hasAttribute('data-closing')).toBe(false)
-    const css = drawer.querySelector('style[data-stash-styles]')?.textContent ?? ''
+    const css = document.querySelector('style[data-stash-styles]')?.textContent ?? ''
     expect(css).toContain('[data-stash-drawer] { animation: k2-stash-in 200ms')
     expect(css).toContain('[data-stash-drawer][data-closing="true"] { animation: k2-stash-out 180ms')
     expect(css).toMatch(/prefers-reduced-motion: reduce\)[^}]*\[data-stash-drawer\]/)
@@ -510,7 +510,7 @@ describe('the drawer', () => {
     await waitFor(() => expect(drawer.querySelectorAll('[data-stash-row]')).toHaveLength(1))
     const rowEl = drawer.querySelector('[data-stash-row]') as HTMLElement
     expect(rowEl.style.getPropertyValue('--ch-tl')).toBe('5px')
-    const css = drawer.querySelector('style[data-stash-styles]')?.textContent ?? ''
+    const css = document.querySelector('style[data-stash-styles]')?.textContent ?? ''
     expect(css).toContain('html[data-style="terminal"] [data-k2-thread-zen] [data-stash-row] { border-radius: 0 !important; clip-path: polygon(')
     const check = screen.getByTestId('stash-remove-after-use')
     expect(check.className).toContain('k2-checkbox')

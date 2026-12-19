@@ -14,6 +14,7 @@ import { fileURLToPath } from 'url'
 // written from the brand file before the build.
 import { brandDir, readBrand, viteBrandCatalog, viteBrandValues } from './scripts/brand-values.mjs'
 import { shikiLeftOutPlugin } from './src/renderer/lib/shiki-vite-plugin'
+import { webkitCssPlugin } from './src/renderer/lib/webkit-css-vite-plugin'
 // Licence notices (the kept shiki grammars' texts and THIRD-PARTY-NOTICES.md)
 // into out/web/app/<version>/notices/ (scripts/notices/web-notices-plugin.mjs).
 import { webNoticesPlugin } from './scripts/notices/web-notices-plugin.mjs'
@@ -36,7 +37,7 @@ const bridgeReceive = readBrand(brandDir('')).id === BRIDGE_RECEIVE_BRAND
 export default defineConfig({
   // The code viewer's shiki grammars and themes: left-out ones never reach a
   // chunk (src/renderer/lib/shiki-vite-plugin.ts).
-  plugins: [viteBrandValues(), viteBrandCatalog(), react(), tailwindcss(), shikiLeftOutPlugin(__dirname), webNoticesPlugin(__dirname)],
+  plugins: [viteBrandValues(), viteBrandCatalog(), react(), tailwindcss(), webkitCssPlugin(), shikiLeftOutPlugin(__dirname), webNoticesPlugin(__dirname)],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src/renderer'),

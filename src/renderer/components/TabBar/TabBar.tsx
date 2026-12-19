@@ -1042,7 +1042,7 @@ export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element 
       {/* Grow 0 so the + sits on the last tab. Overflow stays in this node, not the + . */}
       <div
         ref={tabBarRef}
-        data-tab-scroller=""
+        data-tab-scroller="" data-no-tabs={tabs.length === 0 ? '' : undefined}
         className="flex h-full min-w-0 items-center overflow-x-auto tabbar-scroll"
         style={{ flex: '0 1 auto' }}
       >

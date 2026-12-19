@@ -20,6 +20,7 @@
 // (`THREAD_ZEN_DESKTOP_TOKENS` on a `[data-k2-thread-zen]` box), so the
 // shapes are Zen's and the colours are the window's.
 
+import { SharedStyle } from '@/components/ui/SharedStyle'
 import { isValidElement, memo, useCallback, useMemo, useRef, useState, type CSSProperties, type JSX, type ReactNode, type Ref } from 'react'
 import { ChatMessageBody } from '@/components/common/ChatMessage'
 import { ChoiceCard } from '@/components/SessionView/ChoiceCard'
@@ -403,8 +404,9 @@ export function ThreadFooterFade({ top }: { top?: number | null }): JSX.Element 
   )
 }
 
+/** The Thread's rules, in the document once for every Thread (SharedStyle). */
 export function ThreadZenStyles(): JSX.Element {
-  return <style data-thread-zen-styles="">{THREAD_ZEN_CSS + THREAD_CHAMFER_CSS + THREAD_PLUS_ROUND_CSS + THREAD_TAIL_CSS + THREAD_FOOTER_FADE_CSS + THREAD_SENDER_CSS + THREAD_JUMP_PILL_CSS + THREAD_SYSTEM_NOTICE_CSS + THREAD_DELIVERY_CSS + THREAD_FOLD_CSS + LINK_PREVIEW_CSS}</style>
+  return <SharedStyle attr="data-thread-zen-styles" css={THREAD_STYLES} />
 }
 
 /** The message list's padding and the space between messages (the
@@ -1650,3 +1652,6 @@ export function ThreadAttachmentChip({
     </span>
   )
 }
+
+/** Every rule of the Thread's, for ThreadZenStyles. */
+const THREAD_STYLES = THREAD_ZEN_CSS + THREAD_CHAMFER_CSS + THREAD_PLUS_ROUND_CSS + THREAD_TAIL_CSS + THREAD_FOOTER_FADE_CSS + THREAD_SENDER_CSS + THREAD_JUMP_PILL_CSS + THREAD_SYSTEM_NOTICE_CSS + THREAD_DELIVERY_CSS + THREAD_FOLD_CSS + LINK_PREVIEW_CSS

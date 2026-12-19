@@ -223,7 +223,7 @@ describe('every K2 Style paints the chat as it paints the Thread', () => {
         for (const [k, v] of Object.entries(THREAD_ZEN_DESKTOP_TOKENS as Record<string, string>)) {
           expect([k, scope.style.getPropertyValue(k)]).toEqual([k, v])
         }
-        expect(scope.querySelector('style[data-thread-zen-styles]')).not.toBeNull()
+        expect(document.querySelector('style[data-thread-zen-styles]')).not.toBeNull()
         const bubbles = Array.from(scope.querySelectorAll('[data-zen-bubble]')) as HTMLElement[]
         expect(bubbles).toHaveLength(2)
         const box = must(scope.querySelector('[data-zen-compose-box]') as HTMLElement | null, 'field')

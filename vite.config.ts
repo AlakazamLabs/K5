@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'fs'
 // written from the brand file before the build.
 import { brandDir, readBrand, viteBrandCatalog, viteBrandValues } from './scripts/brand-values.mjs'
 import { shikiLeftOutPlugin } from './src/renderer/lib/shiki-vite-plugin'
+import { webkitCssPlugin } from './src/renderer/lib/webkit-css-vite-plugin'
 
 /**
  * The Zen widget standard library (prd-zen-user-widgets-v2 UWB12): files
@@ -77,7 +78,7 @@ export default defineConfig({
   },
   // The code viewer's shiki grammars and themes: left-out ones never reach a
   // chunk (src/renderer/lib/shiki-vite-plugin.ts).
-  plugins: [viteBrandValues(), viteBrandCatalog(), react(), tailwindcss(), zenLibDesktopCopy(), shikiLeftOutPlugin(__dirname)],
+  plugins: [viteBrandValues(), viteBrandCatalog(), react(), tailwindcss(), webkitCssPlugin(), zenLibDesktopCopy(), shikiLeftOutPlugin(__dirname)],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src/renderer'),

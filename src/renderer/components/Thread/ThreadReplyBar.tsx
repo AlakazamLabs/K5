@@ -24,6 +24,7 @@
 // Home's DMs and channels use this bar too (ThreadChatComposer's `chips`).
 // A Garden's box (ZenCompose) keeps ThreadReplyChip.
 
+import { SharedStyle } from '@/components/ui/SharedStyle'
 import type { CSSProperties, JSX } from 'react'
 import { threadReplyFirstLine, threadReplyQuote, type ThreadReplyTarget } from '@/lib/thread-reply'
 import { ReplyGlyph } from './ThreadMessageMenu'
@@ -74,7 +75,7 @@ export function ThreadReplyBar({ target, onCancel }: { target: ThreadReplyTarget
   }) as CSSProperties
   return (
     <div data-thread-reply-row="" style={{ margin: `0 ${THREAD_EAR_INSET_PX}px ${THREAD_REPLY_BAR_GAP}px`, minWidth: 0 }}>
-      <style data-thread-reply-bar-styles="">{THREAD_REPLY_BAR_CSS}</style>
+      <SharedStyle attr="data-thread-reply-bar-styles" css={THREAD_REPLY_BAR_CSS} />
       <div
         data-testid="thread-reply-chip"
         data-zen-reply-chip=""

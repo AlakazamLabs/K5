@@ -2008,7 +2008,9 @@ html[data-style="glass"][data-squircle="native"]:not([data-zen-root]) {
   transform: translateY(-50%);
   pointer-events: none;
 }
-[data-style="glass"] [data-room-tab-bar] > [data-tab-scroller]:is(:not(:has(> [data-tab-id])), :has(> [data-tab-id]:last-child:is([data-selected], :hover, [data-dragging]))) + [data-tab-add]:not([data-zen-root] *)::before,
+/* `data-no-tabs`, not `:not(:has(> [data-tab-id]))`: for that WebKit works out the whole window's styles again at
+   every tab that comes or goes (about 120 ms). */
+[data-style="glass"] [data-room-tab-bar] > [data-tab-scroller]:is([data-no-tabs], :has(> [data-tab-id]:last-child:is([data-selected], :hover, [data-dragging]))) + [data-tab-add]:not([data-zen-root] *)::before,
 [data-style="glass"] [data-room-tab-bar] > [data-tab-add]:hover:not([data-zen-root] *)::before { content: none; }
 
 /* The status badge's mask sits on whatever is behind the tab's slot. */
@@ -3096,7 +3098,9 @@ html[data-style="glass"][data-squircle="native"]:not([data-zen-root]) {
   transform: translateY(-50%);
   pointer-events: none;
 }
-[data-style="terminal"] [data-room-tab-bar] > [data-tab-scroller]:is(:not(:has(> [data-tab-id])), :has(> [data-tab-id]:last-child:is([data-selected], :hover, [data-dragging]))) + [data-tab-add]:not([data-zen-root] *)::before,
+/* `data-no-tabs`, not `:not(:has(> [data-tab-id]))`: for that WebKit works out the whole window's styles again at
+   every tab that comes or goes (about 120 ms). */
+[data-style="terminal"] [data-room-tab-bar] > [data-tab-scroller]:is([data-no-tabs], :has(> [data-tab-id]:last-child:is([data-selected], :hover, [data-dragging]))) + [data-tab-add]:not([data-zen-root] *)::before,
 [data-style="terminal"] [data-room-tab-bar] > [data-tab-add]:hover:not([data-zen-root] *)::before { content: none; }
 
 /* ── A tab in a light palette ─────────────────────────────────────────────

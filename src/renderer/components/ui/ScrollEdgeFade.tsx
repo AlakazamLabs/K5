@@ -21,6 +21,7 @@
 // bands (scroll-padding). A blur never animates (the WebKit stale-layer
 // rule): a band is shown or hidden, never faded.
 
+import { SharedStyle } from './SharedStyle'
 import { useLayoutEffect, useRef, type CSSProperties, type JSX, type ReactNode, type RefObject } from 'react'
 import { cx } from './cx'
 import {
@@ -230,7 +231,7 @@ export function ScrollEdgeFrame({ className, scrollClassName, tint, heavy = fals
       : undefined
   return (
     <div ref={frame} className={cx('relative', fit && 'flex flex-col', className)} data-scroll-edges="" data-edge-heavy={heavy ? '' : undefined} data-edge-noblur={blur ? undefined : ''} data-edge-bottom-height={bottomEdgeHeight ? '' : undefined} data-testid={testId} style={style}>
-      <style data-scroll-edge-styles="">{SCROLL_EDGE_CSS}</style>
+      <SharedStyle attr="data-scroll-edge-styles" css={SCROLL_EDGE_CSS} />
       <div ref={scroller} className={cx(fit ? 'min-h-0' : 'absolute inset-0', scrollClassName)} style={scrollStyle} data-scroll-edges-list="">
         <div ref={content}>{children}</div>
       </div>
