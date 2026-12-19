@@ -641,16 +641,36 @@ async fn handle_conn(gw: Arc<Gateway>, mut stream: TcpStream) -> Result<(), ()> 
     let method = parts.next().unwrap_or("GET").to_string();
     let target = parts.next().unwrap_or("/").to_string();
     let path = path_only(&target).to_string();
-    let content_length = head.lines().find_map(|l| {
-        l.to_ascii_lowercase()
-            .strip_prefix("content-length:")
-            .and_then(|v| v.trim().parse::<usize>().ok())
-    }).unwrap_or(0);
+    let Ok(content_length) = crate::routes::http::content_length(&head) else {
+        write_json(&gw, &mut stream, "400 Bad Request", r#"{"error":"send one Content-Length, as a plain number"}"#).await;
+        let _ = stream.shutdown().await;
+        crate::routes::http::drain_refused_body(&mut stream, None).await;
+        return Ok(());
+    };
+    let content_length = content_length.unwrap_or(0);
     // A route with a body ceiling (one upload chunk) refuses a bigger
     // Content-Length before reading or allocating anything for it.
-    if let Some(cap) = request_body_cap(&method, &path) {
+    // So does any route for a visitor with no live session: a sign-in, a
+    // reset and an email link are small.
+    let mut cap = request_body_cap(&method, &path);
+    let mut signed_out = false;
+    if content_length > crate::routes::body_caps::SMALL {
+        let live = match extract_cookie(&head, cookie_name(request_is_secure(&head))) {
+            Some(sid) => session_token(&gw, &sid).await.is_some(),
+            None => false,
+        };
+        if !live {
+            cap = Some(crate::routes::body_caps::SMALL);
+            signed_out = allowlisted_http(&method, &path);
+        }
+    }
+    if let Some(cap) = cap {
         if content_length > cap {
-            write_json(&gw, &mut stream, "413 Payload Too Large", &body_cap_json(cap, &path)).await;
+            if signed_out {
+                write_json(&gw, &mut stream, "401 Unauthorized", r#"{"error":"not logged in"}"#).await;
+            } else {
+                write_json(&gw, &mut stream, "413 Payload Too Large", &body_cap_json(cap, &path)).await;
+            }
             let _ = stream.shutdown().await;
             let remaining = content_length.saturating_sub(body.len());
             crate::routes::http::drain_refused_body(&mut stream, Some(remaining)).await;
@@ -3494,6 +3514,31 @@ mod tests {
             .and_then(|c| c.parse().ok())
             .unwrap_or_else(|| panic!("bad status line: {head:?}"));
         Reply { status, head: head.to_string(), body: body.to_string() }
+    }
+
+    /// A visitor with no live session sends a small body or none; signed in,
+    /// a route keeps its own rules. The length is one plain number.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_visitor_nobody_knows_sends_a_small_body() {
+        let stub = start_stub().await;
+        let helper = start_helper(stub.port).await;
+        let visitor = format!("Host: {APP}\r\n{SAME}");
+        let stale = format!("{visitor}Cookie: {COOKIE_NAME}=nobody\r\n");
+        for target in ["/login", "/cli/skin/password/reset", "/cli/thread/post", "/nowhere"] {
+            for headers in [&visitor, &stale] {
+                let r = send_claimed(helper, target, headers, 1 << 30, b"").await;
+                // On a signed-in person's route the client signs in again.
+                let want = if target == "/cli/thread/post" { 401 } else { 413 };
+                assert_eq!(r.status, want, "{target}: {}", r.body);
+            }
+        }
+        let cookie = login(helper).await;
+        let text = format!(r#"{{"text":"{}"}}"#, "x".repeat(100_000));
+        let signed_in = format!("{visitor}{cookie}");
+        let r = send_claimed(helper, "/cli/thread/post", &signed_in, text.len(), text.as_bytes()).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let r = send_claimed(helper, "/login", &format!("{visitor}Content-Length: 7\r\n"), 9, b"").await;
+        assert_eq!(r.status, 400, "two lengths: {}", r.body);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

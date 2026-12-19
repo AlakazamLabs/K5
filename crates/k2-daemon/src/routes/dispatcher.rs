@@ -1070,7 +1070,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
     // unread-request probe ([`super::answer_probe`]) lives in it too.
     // 0.47.1: and the request's session token, for an ended session's
     // refusal details ([`crate::session_end_stamp`]).
-    super::pass_gate::scope(crate::fs_scope::scope(crate::slow_request::scope(crate::response_wire::scope(crate::agent_walls_owner_token::conn_scope(super::answer_probe::scope(crate::session_end_stamp::scope(async move {
+    super::pass_gate::scope(crate::fs_scope::scope(crate::slow_request::scope(crate::response_wire::scope(crate::agent_walls_owner_token::conn_scope(super::answer_probe::scope(super::body_caps::scope(crate::session_end_stamp::scope(async move {
         let mut requests_served: u32 = 0;
         loop {
             // Idle keep-alive wait: not request time (slow_request).
@@ -1081,6 +1081,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
             crate::fs_scope::reset();
             crate::response_wire::reset();
             crate::session_end_stamp::reset();
+            super::body_caps::reset();
             super::answer_probe::start(&[]);
             let mut answered_head = Vec::new();
             // The request's future is boxed before the session writer's scope
@@ -1091,6 +1092,14 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
             // moves; the scope and every check in it are unchanged.
             let outcome = match crate::apps::compat::door::link_door(&mut stream, ingress).await { Some(keep) => if keep { DispatchOutcome::KeepAlive } else { DispatchOutcome::Done }, // compat doors, App link only
                 None => crate::watch_tcp_in_place!(k2_core::terminal::write_floor::scope(Box::pin(handle_one_request(&mut stream, &state, ingress, &mut answered_head)))) };
+            // Part of the request was not read (its body was refused, or it
+            // was answered before its body was looked at): the client has its
+            // answer, and what it still sends is dropped.
+            if let Some(rest) = super::body_caps::close_due() {
+                let _ = stream.shutdown().await;
+                super::http::drain_refused_body(&mut stream, rest).await;
+                return;
+            }
             match outcome {
                 DispatchOutcome::KeepAlive => {
                     // An arm that answered without consuming its request
@@ -1122,7 +1131,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
                 }
             }
         }
-    })))))))
+    }))))))))
     .await
 }
 
@@ -1236,21 +1245,20 @@ async fn handle_one_request(
     // truncating the query string mid-parameter (GH #35/#37 was exactly
     // that failure mode: `success: true` while the durable record lost
     // its tail). Long values belong in a POST body, which has no cap.
-    if n == buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-        let _ = stream.read(&mut buf).await;
-        super::http::send_response(
-            &mut *stream,
-            "414 URI Too Long",
-            "application/json",
-            r#"{"error":"request line + headers exceed 16KB; send long values (text/body) in a POST form body instead of the query string"}"#,
-        )
-        .await;
+    // A head that didn't end in time is answered 408: from here on the head
+    // is whole.
+    let Some(len) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4) else {
+        super::body_caps::note_unread(None);
+        let (status, body) = if n == buf.len() {
+            ("414 URI Too Long", r#"{"error":"request line + headers exceed 16KB; send long values (text/body) in a POST form body instead of the query string"}"#)
+        } else {
+            ("408 Request Timeout", r#"{"error":"the request's headers didn't end in time"}"#)
+        };
+        super::http::send_response(&mut *stream, status, "application/json", body).await;
         return DispatchOutcome::Done;
-    }
-    if let Some(end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
-        answered_head.extend_from_slice(&buf[..end + 4]);
-        super::answer_probe::start(answered_head);
-    }
+    };
+    answered_head.extend_from_slice(&buf[..len]);
+    super::answer_probe::start(answered_head);
     let req = String::from_utf8_lossy(&buf[..n]);
     // LM4: a local reverse proxy is not "local".
     let ingress = ingress.reclassify_proxied(&req);
@@ -1262,11 +1270,8 @@ async fn handle_one_request(
     // clients can send it to opt out of the default keep-alive.
     let client_wants_close = super::http::request_wants_close(&req);
 
-    // COMPAT-58: parse `Authorization: Bearer <sid>.<secret>` while the
-    // header blob is still in scope (it's dropped at the bottom of the
-    // routing prologue). Consumed ONLY by the dormant scoped arm of
-    // `/hook/complete`; the `?token=` fallback keeps every legacy caller
-    // unchanged. Cheap, side-effect-free parse → no behavior change.
+    // The Bearer credential, while the header blob is still in scope. When
+    // there is one, it is also the query's `token=` (`effective_auth_query`).
     let bearer_token = super::http::extract_bearer(&req).map(str::to_string);
 
     // Hosted web cookie auth (PRD §2.3): Secure flag decision + web-client
@@ -1308,7 +1313,7 @@ async fn handle_one_request(
     // Our clients never send chunked: refuse it (400) and close, on every
     // request, keeping the relay strictly L4.
     if super::http::request_is_chunked(&req) {
-        let _ = stream.read(&mut buf).await;
+        super::body_caps::note_unread(None);
         super::http::send_response(
             &mut *stream,
             "400 Bad Request",
@@ -1320,8 +1325,10 @@ async fn handle_one_request(
         // a chunked stream we don't decode, so keep-alive is unsafe here.
         return DispatchOutcome::Done;
     }
-    // Each security parameter at most once, on every door, before any gate.
-    if super::http::refuse_repeated_key(&mut *stream, path_and_query).await {
+    super::body_caps::start(path_and_query.split('?').next().unwrap_or(""), state.token.as_str(), &req, n);
+    // A small body where nobody is known yet, and each security parameter at
+    // most once: on every door, before any gate (`body_caps`).
+    if super::body_caps::refuse_first(&mut *stream, &req, path_and_query, bearer_token.as_deref()).await {
         return DispatchOutcome::Done;
     }
 
@@ -1337,32 +1344,16 @@ async fn handle_one_request(
     // Never on an App's gateway link; an App's public addresses reach it
     // through `apps::router` instead.
     if ingress != Ingress::App && crate::transfer_door::is_door(path_and_query) {
-        let head_len = buf[..n].windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
-        match head_len {
-            Some(len) => {
-                let head = String::from_utf8_lossy(&buf[..len]).into_owned();
-                crate::transfer_door::serve(&mut *stream, &head, len).await
-            }
-            None => {
-                let _ = stream.read(&mut buf).await;
-                super::http::send_response(&mut *stream, "400 Bad Request", "application/json", r#"{"error":"incomplete request head"}"#).await;
-            }
-        }
+        let head = String::from_utf8_lossy(&buf[..len]).into_owned();
+        super::body_caps::note_read(); // the door reads and closes by its own rules
+        crate::transfer_door::serve(&mut *stream, &head, len).await;
         return DispatchOutcome::Done;
     }
 
     if ingress != Ingress::App && crate::voice::sew_lane::is_lane(path_and_query) {
-        let head_len = buf[..n].windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
-        match head_len {
-            Some(len) => {
-                let head = String::from_utf8_lossy(&buf[..len]).into_owned();
-                crate::voice::sew_lane::serve(&mut *stream, &head, len, state.token.as_str()).await
-            }
-            None => {
-                let _ = stream.read(&mut buf).await;
-                super::http::send_response(&mut *stream, "400 Bad Request", "application/json", r#"{"error":"incomplete request head"}"#).await;
-            }
-        }
+        let head = String::from_utf8_lossy(&buf[..len]).into_owned();
+        super::body_caps::note_read(); // the door reads and closes by its own rules
+        crate::voice::sew_lane::serve(&mut *stream, &head, len, state.token.as_str()).await;
         return DispatchOutcome::Done;
     }
 
@@ -1374,8 +1365,7 @@ async fn handle_one_request(
         match crate::apps::gateway::gate(&req, method, path_and_query) {
             crate::apps::gateway::Gate::Continue => {}
             crate::apps::gateway::Gate::Answer { status, body } => {
-                let _ = super::http::read_post_body(&mut *stream, &mut buf).await;
-                super::http::send_response(&mut *stream, status, "application/json", &body).await;
+                super::body_caps::answer_early(&mut *stream, &mut buf, status, &body).await;
                 return DispatchOutcome::Done;
             }
         }
@@ -1397,8 +1387,7 @@ async fn handle_one_request(
 
     // A tab passport's Codex call must come from that tab's conversation (+ agent_isolation::tcp_refusal).
     if let Some(body) = crate::session_token::tcp_refusal(path_and_query, bearer_token.as_deref(), &req, stream.peer_addr().ok()).await {
-        let _ = super::http::read_post_body(&mut *stream, &mut buf).await;
-        super::http::send_response(&mut *stream, "403 Forbidden", "application/json", &body).await;
+        super::body_caps::answer_early(&mut *stream, &mut buf, "403 Forbidden", &body).await;
         return DispatchOutcome::Done;
     }
 
@@ -1457,15 +1446,8 @@ async fn handle_one_request(
         if super::route_policy::get_refused(post_path, raw_query) {
             // Consume the whole request (Content-Length framed, even a GET
             // body) so the keep-alive socket can answer the next one.
-            let _ = super::http::read_post_body(&mut *stream, &mut buf).await;
-            super::http::send_response(
-                &mut *stream,
-                "405 Method Not Allowed",
-                "application/json",
-                r#"{"error":"POST required"}"#,
-            )
-            .await;
-            return if client_wants_close {
+            let whole = super::body_caps::answer_early(&mut *stream, &mut buf, "405 Method Not Allowed", r#"{"error":"POST required"}"#).await;
+            return if client_wants_close || !whole {
                 DispatchOutcome::Done
             } else {
                 DispatchOutcome::KeepAlive
@@ -1491,6 +1473,7 @@ async fn handle_one_request(
     // 0.47.1 (session-end-reason-v1): every answer from here on to an ended
     // session's token can say why it ended.
     crate::session_end_stamp::note(&query);
+    super::body_caps::note_credential(super::http::extract_token(&query));
     // Own the header blob for the CSRF gate (needs header re-check after
     // path is known) and for login web-mode detection.
     let headers_blob = req.to_string();
@@ -1717,7 +1700,7 @@ async fn handle_one_request(
     }
     // 0.46.20: every write into a live session this request makes acts
     // for its login when that is below Admin (`write_floor`).
-    crate::session_origin::name_request(&[bearer_token.as_deref(), super::http::extract_token(&query)]);
+    crate::session_origin::name_request(super::http::extract_token(&query));
     crate::cli_usage::note_tcp(&headers_blob, &query, state.token.as_str()).await;
 
     // A′ (app-mobile-access-v1, 0.46.3): the catalog is the wall for App

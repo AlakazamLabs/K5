@@ -442,12 +442,13 @@ pub fn register_write_check() {
 }
 
 /// Name the login a request acts for, when it is below Admin, for every
-/// write into a live session the request makes (`tokens`: every token it
-/// carries, bearer and `?token`; any one below Admin counts).
-pub fn name_request(tokens: &[Option<&str>]) {
+/// write into a live session the request makes. `token`: the request's one
+/// credential, the one every gate judged (`effective_auth_query`'s).
+pub fn name_request(token: Option<&str>) {
+    let token = token.filter(|t| !t.is_empty());
     register_write_check();
-    k2_core::terminal::write_floor::set_request(tokens.iter().find_map(|t| below_admin_login(*t)));
-    k2_core::terminal::write_floor::set_credential(tokens.iter().flatten().find(|t| !t.is_empty()).map(|t| t.to_string()));
+    k2_core::terminal::write_floor::set_request(below_admin_login(token));
+    k2_core::terminal::write_floor::set_credential(token.map(str::to_string));
 }
 
 /// Who the current request is, when a person's credential made it: `owner`

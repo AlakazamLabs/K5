@@ -308,7 +308,7 @@ fn ctx_for(door: Door, recheck: Duration) -> (KitCtx, Arc<TestWorld>) {
     let wr = w.clone();
     let ws = w.clone();
     let resolve = move |door: &Door, bearer: &str| -> Result<KitPerson, Refusal> {
-        let (kind, sid) = bearer.split_once(':').ok_or_else(|| Refusal::new(401, "unauthenticated", "unknown"))?;
+        let (kind, sid) = bearer.split_once('.').ok_or_else(|| Refusal::new(401, "unauthenticated", "unknown"))?;
         if wr.ended.load(Ordering::SeqCst) {
             return Err(Refusal::new(401, "unauthenticated", "that login session is unknown, expired or revoked"));
         }
@@ -490,7 +490,7 @@ fn the_allowlist_is_exact() {
 async fn each_route_runs_as_the_person_and_only_the_listed_headers_cross() {
     let (addr, fake) = fake_sew().await;
     let kit = box_ctx();
-    let me = "login:alice-each";
+    let me = "login.alice-each";
     let cases: [(&str, &str, Option<&str>); 9] = [
         ("GET", "/api/v1/members?ids=1002,1003", None),
         ("POST", "/api/v1/channels/10/call/decline", Some(r#"{"call_id": "5"}"#)),
@@ -510,7 +510,7 @@ async fn each_route_runs_as_the_person_and_only_the_listed_headers_cross() {
         let r = fake.requests().into_iter().rev().find(|r| r.method == m && r.target == target).unwrap_or_else(|| panic!("Sew never saw {m} {target}"));
         assert_eq!(r.bearer(), "sews_alice-each_1", "{m} {target}: not the person's own session");
         assert_eq!(r.head.matches("authorization:").count(), 1, "{}", r.head);
-        for gone in ["cookie", "x-forwarded-for", "origin", "lab.k2.dev", "login:alice"] {
+        for gone in ["cookie", "x-forwarded-for", "origin", "lab.k2.dev", "login.alice"] {
             assert!(!r.head.contains(gone), "{gone} crossed on {m} {target}: {}", r.head);
         }
         assert!(r.head.contains("accept: application/json"), "{}", r.head);
@@ -538,7 +538,7 @@ async fn each_route_runs_as_the_person_and_only_the_listed_headers_cross() {
 #[tokio::test]
 async fn an_idempotency_key_crosses_when_sent() {
     let (addr, fake) = fake_sew().await;
-    let r = req("POST", "/api/v1/channels/10/call/decline", "login:alice-idem", Some(r#"{"call_id":"5"}"#))
+    let r = req("POST", "/api/v1/channels/10/call/decline", "login.alice-idem", Some(r#"{"call_id":"5"}"#))
         .replacen("Content-Type", "Idempotency-Key: k-123\r\nContent-Type", 1);
     assert_eq!(status(&through(&addr, &box_ctx(), &r).await), 200);
     let seen = fake.requests().into_iter().find(|r| r.who().0 == "alice-idem").expect("Sew saw it");
@@ -549,7 +549,7 @@ async fn an_idempotency_key_crosses_when_sent() {
 async fn unlisted_and_malformed_requests_never_reach_sew() {
     let (addr, fake) = fake_sew().await;
     let kit = box_ctx();
-    let me = "login:alice-unlisted";
+    let me = "login.alice-unlisted";
     for (m, target, body) in [
         ("POST", "/api/v1/auth/k2", Some("{}")),
         ("POST", "/api/v1/gateway/ticket", Some("{}")),
@@ -578,7 +578,7 @@ async fn unlisted_and_malformed_requests_never_reach_sew() {
         (post("", "not json"), 400),
         (post("Transfer-Encoding: chunked\r\n", "{}"), 400),
         (post("Content-Length: 2\r\n", "{}"), 400),
-        (post("Authorization: Bearer login:bob-unlisted\r\n", "{}"), 400),
+        (post("Authorization: Bearer login.bob-unlisted\r\n", "{}"), 400),
         (post("Idempotency-Key: a\r\nIdempotency-Key: b\r\n", "{}"), 400),
         (format!("POST /_k2/voice/sew/api/v1/channels/10/call/decline HTTP/1.1\r\nAuthorization: Bearer {me}\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1), 413),
         (format!("GET /_k2/voice/sew/api/v1/me/devices HTTP/1.1\r\nAuthorization: Bearer {me}\r\nContent-Length: 2\r\n\r\n{{}}"), 400),
@@ -603,13 +603,13 @@ async fn bearers_pick_the_lane_and_bad_ones_are_refused_here() {
     assert_eq!(status(&out), 401, "{out}");
     assert_eq!(body_json(&out)["error"]["code"], "unauthenticated");
     // A K2 login on an engine-only route is still the engine's 401.
-    let out = through(&addr, &kit, &req("POST", "/api/v1/me/voice/state", "login:alice-lanes", Some("{}"))).await;
+    let out = through(&addr, &kit, &req("POST", "/api/v1/me/voice/state", "login.alice-lanes", Some("{}"))).await;
     assert!(out.starts_with("HTTP/1.1 401") && out.contains("call_credential_required"), "{out}");
     // Who K2 refuses, as join refuses them.
-    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "agent:x", None)).await;
+    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "agent.x", None)).await;
     assert_eq!(status(&out), 403, "{out}");
     assert_eq!(body_json(&out)["error"]["code"], "agents_not_in_voice");
-    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "app:alice-lanes", None)).await;
+    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "app.alice-lanes", None)).await;
     assert_eq!(status(&out), 403, "an App session on the box address: {out}");
     let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "nonsense", None)).await;
     assert_eq!(status(&out), 401, "{out}");
@@ -623,22 +623,22 @@ async fn someone_elses_room_and_device_are_refused() {
     let kit = box_ctx();
     // Bob's room: Sew answers alice's own session with its masked 404, and
     // K2 passes it through unchanged.
-    let out = through(&addr, &kit, &req("POST", "/api/v1/channels/99/recording/start", "login:alice-idor", Some("{}"))).await;
+    let out = through(&addr, &kit, &req("POST", "/api/v1/channels/99/recording/start", "login.alice-idor", Some("{}"))).await;
     assert_eq!(status(&out), 404, "{out}");
     assert_eq!(body_json(&out), json!({"ok": false, "error": {"code": "not_found", "hint": "no such channel", "details": null}}));
     let r = fake.requests().into_iter().find(|r| r.target == "/api/v1/channels/99/recording/start").expect("Sew saw it");
     assert_eq!(r.bearer(), "sews_alice-idor_1", "it ran on alice's own session");
     // The same room is bob's: his own session, his answer.
-    let out = through(&addr, &kit, &req("POST", "/api/v1/channels/99/recording/start", "login:bob-idor", Some("{}"))).await;
+    let out = through(&addr, &kit, &req("POST", "/api/v1/channels/99/recording/start", "login.bob-idor", Some("{}"))).await;
     assert_eq!(status(&out), 200, "{out}");
     // Someone else's device: K2 refuses before Sew's revoke.
-    let out = through(&addr, &kit, &req("POST", "/api/v1/devices/777/revoke", "login:alice-idor", Some(r#"{"reason":"retired"}"#))).await;
+    let out = through(&addr, &kit, &req("POST", "/api/v1/devices/777/revoke", "login.alice-idor", Some(r#"{"reason":"retired"}"#))).await;
     assert_eq!(status(&out), 404, "{out}");
     assert_eq!(body_json(&out)["error"]["details"]["reason"], "not_your_device", "{out}");
     let revokes: Vec<String> = fake.requests().into_iter().filter(|r| r.target.ends_with("/revoke")).map(|r| r.target).collect();
     assert!(revokes.is_empty(), "a revoke reached Sew: {revokes:?}");
     // R3 for bob's room: Sew's masked 404, untrimmed.
-    let out = through(&addr, &kit, &req("GET", "/api/v1/channels/99", "login:alice-idor", None)).await;
+    let out = through(&addr, &kit, &req("GET", "/api/v1/channels/99", "login.alice-idor", None)).await;
     assert_eq!(status(&out), 404, "{out}");
 }
 
@@ -646,7 +646,7 @@ async fn someone_elses_room_and_device_are_refused() {
 async fn an_app_session_reaches_every_kit_route_and_sew_decides() {
     let (addr, fake) = fake_sew().await;
     let kit = app_ctx();
-    let me = "app:alice-guest";
+    let me = "app.alice-guest";
     for (m, target, body) in [
         ("GET", "/api/v1/members?ids=1002", None),
         ("POST", "/api/v1/channels/10/call/decline", Some(r#"{"call_id":"5"}"#)),
@@ -674,7 +674,7 @@ async fn an_app_session_reaches_every_kit_route_and_sew_decides() {
     }
     // Someone without Sew's rights: Sew's own 403 reaches the kit unchanged,
     // so Sew's check is the one that decides.
-    let dana = "app:dana-guest";
+    let dana = "app.dana-guest";
     let sews = serde_json::from_str::<Value>(&sews_own_403().2).expect("json");
     for target in [
         "/api/v1/channels/10/recording/start",
@@ -688,10 +688,10 @@ async fn an_app_session_reaches_every_kit_route_and_sew_decides() {
         assert!(fake.targets_of("dana-guest").contains(&format!("POST {target}")), "{target} never reached Sew");
     }
     // A box login on an App's address is not this App's person.
-    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login:alice-guestbox", None)).await;
+    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login.alice-guestbox", None)).await;
     assert_eq!(status(&out), 401, "{out}");
     // The feed opens for an App session too.
-    let (mut ws, _t) = open_feed(&addr, &kit, "app:alice-guestfeed").await.expect("the feed opens");
+    let (mut ws, _t) = open_feed(&addr, &kit, "app.alice-guestfeed").await.expect("the feed opens");
     assert_eq!(next_json(&mut ws).await["t"], "ready");
 }
 
@@ -704,7 +704,7 @@ async fn k2s_rate_limit_and_sews_own_429_both_reach_the_kit() {
     let now = Instant::now();
     crate::voice::hold_rate_clock("alice-rate", now);
     while take_token("alice-rate", now) {}
-    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login:alice-rate", None)).await;
+    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login.alice-rate", None)).await;
     assert_eq!(status(&out), 429, "{out}");
     assert!(out.contains(&format!("Retry-After: {RETRY_SECS}\r\n")), "{out}");
     let b = body_json(&out);
@@ -714,7 +714,7 @@ async fn k2s_rate_limit_and_sews_own_429_both_reach_the_kit() {
     // Another login has its own budget.
     assert!(take_token("bob-rate", now));
     // Sew's own 429: status, body and Retry-After unchanged.
-    let out = through(&addr, &kit, &req("POST", "/api/v1/recordings/429/stop", "login:alice-rate429", Some("{}"))).await;
+    let out = through(&addr, &kit, &req("POST", "/api/v1/recordings/429/stop", "login.alice-rate429", Some("{}"))).await;
     assert_eq!(status(&out), 429, "{out}");
     assert!(out.to_ascii_lowercase().contains("retry-after: 7\r\n"), "{out}");
     assert_eq!(body_json(&out), json!({"ok": false, "error": {"code": "rate_limited", "hint": "slow down", "details": {"retry_after_ms": 7000}}}));
@@ -726,14 +726,14 @@ async fn k2s_rate_limit_and_sews_own_429_both_reach_the_kit() {
 async fn a_401_renews_the_session_a_get_retries_once_a_post_never() {
     let (addr, fake) = fake_sew().await;
     let kit = box_ctx();
-    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login:carol-get", None)).await;
+    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login.carol-get", None)).await;
     assert_eq!(status(&out), 200, "the GET retried on a fresh session: {out}");
     let gens: Vec<String> = fake.requests().into_iter().filter(|r| r.who().0 == "carol-get").map(|r| r.who().1).collect();
     assert_eq!(gens, ["1", "2"], "one retry, on the renewed session");
-    let out = through(&addr, &kit, &req("POST", "/api/v1/channels/10/call/decline", "login:carol-post", Some("{}"))).await;
+    let out = through(&addr, &kit, &req("POST", "/api/v1/channels/10/call/decline", "login.carol-post", Some("{}"))).await;
     assert_eq!(status(&out), 401, "a POST is never retried: {out}");
     assert_eq!(fake.targets_of("carol-post").len(), 1, "{:?}", fake.targets_of("carol-post"));
-    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login:carol-post", None)).await;
+    let out = through(&addr, &kit, &req("GET", "/api/v1/me/devices", "login.carol-post", None)).await;
     assert_eq!(status(&out), 200, "the next request has the renewed session: {out}");
     let last = fake.requests().into_iter().rev().find(|r| r.who().0 == "carol-post").expect("seen");
     assert_eq!(last.who().1, "2");
@@ -931,7 +931,7 @@ fn transcript_ready_passes_by_its_channel_with_app_recording() {
 async fn the_feed_sends_ready_first_filters_and_renumbers() {
     let (addr, fake) = fake_sew().await;
     let kit = box_ctx();
-    let (mut ws, _task) = open_feed(&addr, &kit, "login:alice-feed").await.expect("the feed opens");
+    let (mut ws, _task) = open_feed(&addr, &kit, "login.alice-feed").await.expect("the feed opens");
     let ready = next_json(&mut ws).await;
     assert_eq!((ready["op"].clone(), ready["t"].clone(), ready["s"].clone()), (json!(0), json!("ready"), json!(1)), "{ready}");
     assert_eq!(ready["d"]["member"]["id"], "1001", "READY whole");
@@ -984,8 +984,8 @@ async fn the_feed_sends_ready_first_filters_and_renumbers() {
 async fn one_upstream_per_person_so_a_hidden_rooms_events_never_cross() {
     let (addr, fake) = fake_sew().await;
     let kit = box_ctx();
-    let (mut alice, _a) = open_feed(&addr, &kit, "login:alice-two").await.expect("alice's feed");
-    let (mut bob, _b) = open_feed(&addr, &kit, "login:bob-two").await.expect("bob's feed");
+    let (mut alice, _a) = open_feed(&addr, &kit, "login.alice-two").await.expect("alice's feed");
+    let (mut bob, _b) = open_feed(&addr, &kit, "login.bob-two").await.expect("bob's feed");
     assert_eq!(next_json(&mut alice).await["d"]["member"]["id"], "1001");
     assert_eq!(next_json(&mut bob).await["d"]["member"]["id"], "1002");
     fake.push("bob-two", "voice_state_updated", json!({"member_id": "1003", "channel_id": "99"}));
@@ -1003,13 +1003,13 @@ async fn one_upstream_per_person_so_a_hidden_rooms_events_never_cross() {
 async fn after_a_reset_the_next_feed_starts_with_a_fresh_ready() {
     let (addr, fake) = fake_sew().await;
     let kit = box_ctx();
-    let (mut ws, _t) = open_feed(&addr, &kit, "login:alice-again").await.expect("the feed opens");
+    let (mut ws, _t) = open_feed(&addr, &kit, "login.alice-again").await.expect("the feed opens");
     assert_eq!(next_json(&mut ws).await["t"], "ready");
     fake.push("alice-again", "voice_state_updated", json!({"member_id": "1001", "channel_id": "20"}));
     assert_eq!(next_json(&mut ws).await["s"], 2);
     fake.close("alice-again");
     assert_eq!(next_close(&mut ws).await, kit_feed::CLOSE_RESET, "Sew's socket ended: reconnect");
-    let (mut ws, _t) = open_feed(&addr, &kit, "login:alice-again").await.expect("the feed opens again");
+    let (mut ws, _t) = open_feed(&addr, &kit, "login.alice-again").await.expect("the feed opens again");
     let ready = next_json(&mut ws).await;
     assert_eq!((ready["t"].clone(), ready["s"].clone()), (json!("ready"), json!(1)), "a fresh READY seeds it: {ready}");
     assert_eq!(fake.identifies.lock().expect("ids").get("alice-again"), Some(&2), "a new upstream session");
@@ -1023,7 +1023,7 @@ async fn after_a_reset_the_next_feed_starts_with_a_fresh_ready() {
 async fn the_feed_closes_when_the_login_ends() {
     let (addr, _fake) = fake_sew().await;
     let (kit, world) = ctx_for(Door::Box { owner_token: "owner-token".into() }, Duration::from_millis(100));
-    let (mut ws, _t) = open_feed(&addr, &kit, "login:alice-ends").await.expect("the feed opens");
+    let (mut ws, _t) = open_feed(&addr, &kit, "login.alice-ends").await.expect("the feed opens");
     assert_eq!(next_json(&mut ws).await["t"], "ready");
     world.ended.store(true, Ordering::SeqCst);
     assert_eq!(next_close(&mut ws).await, kit_feed::CLOSE_LOGIN_ENDED);
@@ -1037,7 +1037,7 @@ async fn a_bare_five_header_upgrade_opens_the_feed() {
     let (addr, _fake) = fake_sew().await;
     let kit = box_ctx();
     let r = format!(
-        "GET /_k2/voice/sew/feed HTTP/1.1\r\nAuthorization: Bearer login:alice-bare\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {WS_KEY}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        "GET /_k2/voice/sew/feed HTTP/1.1\r\nAuthorization: Bearer login.alice-bare\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {WS_KEY}\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
     for absent in ["host:", "origin:", "cookie:", "sec-websocket-protocol:"] {
         assert!(!r.to_ascii_lowercase().contains(absent), "the request carries no {absent}");
@@ -1050,10 +1050,10 @@ async fn a_bare_five_header_upgrade_opens_the_feed() {
 async fn feed_refusals_are_http_answers() {
     let (addr, fake) = fake_sew().await;
     let kit = box_ctx();
-    let no_upgrade = "GET /_k2/voice/sew/feed HTTP/1.1\r\nAuthorization: Bearer login:alice-nofeed\r\n\r\n";
+    let no_upgrade = "GET /_k2/voice/sew/feed HTTP/1.1\r\nAuthorization: Bearer login.alice-nofeed\r\n\r\n";
     let out = open_feed_raw(&addr, &kit, no_upgrade).await.expect_err("no socket without an upgrade");
     assert!(out.starts_with("HTTP/1.1 404"), "{out}");
-    let out = open_feed(&addr, &kit, "agent:x").await.expect_err("agents get no feed");
+    let out = open_feed(&addr, &kit, "agent.x").await.expect_err("agents get no feed");
     assert!(out.starts_with("HTTP/1.1 403") && out.contains("agents_not_in_voice"), "{out}");
     let out = open_feed(&addr, &kit, "nonsense").await.expect_err("an unknown login");
     assert!(out.starts_with("HTTP/1.1 401"), "{out}");
@@ -1061,16 +1061,16 @@ async fn feed_refusals_are_http_answers() {
     // At most FEEDS_PER_LOGIN at once on one login.
     let mut open = Vec::new();
     for _ in 0..kit_feed::FEEDS_PER_LOGIN {
-        let (mut ws, t) = open_feed(&addr, &kit, "login:alice-many").await.expect("under the cap");
+        let (mut ws, t) = open_feed(&addr, &kit, "login.alice-many").await.expect("under the cap");
         assert_eq!(next_json(&mut ws).await["t"], "ready");
         open.push((ws, t));
     }
-    let out = open_feed(&addr, &kit, "login:alice-many").await.expect_err("past the cap");
+    let out = open_feed(&addr, &kit, "login.alice-many").await.expect_err("past the cap");
     assert!(out.starts_with("HTTP/1.1 429"), "{out}");
     // One closes, another opens.
     let (ws, t) = open.pop().expect("one");
     drop(ws);
     tokio::time::timeout(Duration::from_secs(5), t).await.expect("closed in time").expect("task");
-    let (mut ws, _t) = open_feed(&addr, &kit, "login:alice-many").await.expect("a slot came back");
+    let (mut ws, _t) = open_feed(&addr, &kit, "login.alice-many").await.expect("a slot came back");
     assert_eq!(next_json(&mut ws).await["t"], "ready");
 }

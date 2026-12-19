@@ -2455,6 +2455,32 @@ fn set_times(tok: &str, created_days_ago: i64, expires_in: Duration) {
     .expect("move record");
 }
 
+/// [`session_is_live`] says what [`validate_session`] says, and only reads: a
+/// phone's expiry doesn't move and an ended record stays for the sweep.
+#[test]
+fn session_is_live_only_reads() {
+    with_temp_home(|| {
+        add_user("liveread", "password1").expect("add");
+        let epoch = live_user_epoch("liveread").expect("epoch");
+        let phone = create_device_session("liveread", epoch, "ios-lr", "Phone", "user:liveread", true).expect("phone");
+        let web = create_session("liveread");
+        set_times(&phone, 5, Duration::days(3));
+        let on_disk = || std::fs::read_to_string(sessions_store_path()).expect("the store");
+        let before = on_disk();
+        assert!(session_is_live(&phone) && session_is_live(&web));
+        for other in ["", "x", "a.b", &"0".repeat(64), &web[..63]] {
+            assert!(!session_is_live(other), "{other:?}");
+        }
+        assert_eq!(on_disk(), before, "nothing moved");
+        set_times(&web, 8, Duration::seconds(-1));
+        let before = on_disk();
+        assert!(!session_is_live(&web), "past its time");
+        assert_eq!(on_disk(), before, "left for the sweep");
+        set_disabled("liveread", true).expect("disable");
+        assert!(!session_is_live(&phone), "a disabled login");
+    });
+}
+
 #[test]
 fn end_reason_logout_and_unknown_tokens() {
     with_temp_home(|| {

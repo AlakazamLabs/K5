@@ -131,6 +131,12 @@ fn only_sews_allowlist_passes() {
 fn the_bearer_must_be_a_call_credential() {
     let h = |v: &str| format!("GET / HTTP/1.1\r\nAuthorization: {v}\r\n\r\n");
     assert_eq!(sewcc_bearer(&h("Bearer sewcc_sel.secret")), Some("sewcc_sel.secret"));
+    // As Sew makes one: 16 and 32 bytes, base64url without padding.
+    let made = format!("sewcc_{}.{}", "Az09-_Az09-_Az09-_Az09", "aZ_-5".repeat(8) + "xYz");
+    assert_eq!(sewcc_bearer(&h(&format!("Bearer {made}"))), Some(made.as_str()));
+    for other in ["sewcc_a+b.c", "sewcc_a.b/c", "sewcc_a.bc="] {
+        assert_eq!(sewcc_bearer(&h(&format!("Bearer {other}"))), None, "{other}");
+    }
     assert_eq!(sewcc_bearer(&h("Bearer owner-token")), None);
     assert_eq!(sewcc_bearer(&h("Bearer k2skn_abc")), None);
     assert_eq!(sewcc_bearer(&h("Bearer sewcc_")), None);

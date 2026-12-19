@@ -116,11 +116,12 @@ pub fn allowed(method: &str, path: &str) -> Option<Route> {
 }
 
 /// The `sewcc_<selector>.<secret>` bearer of a request head, if it has that
-/// shape. Only the shape: Sew decides whether it is any good.
+/// shape (both parts are base64url without padding). Only the shape: Sew
+/// decides whether it is any good.
 pub fn sewcc_bearer(head: &str) -> Option<&str> {
     let t = crate::routes::http::extract_bearer(head)?;
     let rest = t.strip_prefix(BEARER_PREFIX)?;
-    let ok = t.len() <= 512 && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'~' | b'+' | b'/' | b'='));
+    let ok = t.len() <= 512 && !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'~'));
     ok.then_some(t)
 }
 

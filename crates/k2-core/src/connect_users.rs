@@ -3239,6 +3239,21 @@ pub fn looks_like_session_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Is `token` a live session (device or not) right now, as
+/// [`validate_session`] judges it? Only reads: no expiry moves and nothing is
+/// tidied up. `false` without a look at the store for anything else.
+pub fn session_is_live(token: &str) -> bool {
+    if !looks_like_session_token(token) {
+        return false;
+    }
+    let (digest, now) = (token_digest(token), Utc::now());
+    let Ok(store) = load_sessions() else { return false };
+    let Some(rec) = store.sessions.iter().find(|r| r.token_digest == digest) else { return false };
+    rec.expires_at > now
+        && !is_reserved_username(&rec.username)
+        && user_auth_state(&rec.username).is_some_and(|(disabled, epoch)| !disabled && epoch == rec.token_epoch)
+}
+
 /// What a presented token is to the session store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenState {

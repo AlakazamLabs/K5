@@ -15,7 +15,8 @@ use tokio::net::TcpStream;
 use k2_core::cli_name;
 
 pub(crate) use k2_daemon_ctx::http::{
-    ct_eq_token, extract_bearer, extract_token, presented_bearer, request_is_chunked,
+    bearer_is_malformed, content_length, ct_eq_token, extract_bearer, extract_token, is_credential, presented_bearer,
+    request_is_chunked, BadContentLength,
 };
 
 /// Query keys that name a credential, a caller or what a request acts on.
@@ -65,19 +66,6 @@ pub(crate) fn repeated_security_key(query: &str) -> Option<&'static str> {
         }
     }
     None
-}
-
-/// The dispatcher's check, before any gate: a request whose query repeats
-/// a security key is answered 400 usage (its body consumed) and `true`
-/// comes back (the connection then closes). Its own read buffer: the
-/// dispatcher's still holds the peeked head `path_and_query` borrows.
-pub(crate) async fn refuse_repeated_key(stream: &mut TcpStream, path_and_query: &str) -> bool {
-    let query = path_and_query.split_once('?').map(|(_, q)| q).unwrap_or("");
-    let Some(key) = repeated_security_key(query) else { return false };
-    let mut buf = vec![0u8; 16 * 1024];
-    let _ = read_post_body(stream, &mut buf).await;
-    send_response(stream, "400 Bad Request", "application/json", &repeated_key_body(key)).await;
-    true
 }
 
 /// The answer to a request that repeats a security key: 400, usage.
@@ -173,9 +161,9 @@ pub(crate) fn read_session_cookie<'a>(
     legacy_on_https: bool,
 ) -> Option<&'a str> {
     let head = request_head(headers_blob);
-    extract_cookie(head, host_name).or_else(|| {
-        (!secure || legacy_on_https).then(|| extract_cookie(head, plain_name)).flatten()
-    })
+    extract_cookie(head, host_name)
+        .or_else(|| (!secure || legacy_on_https).then(|| extract_cookie(head, plain_name)).flatten())
+        .filter(|v| is_credential(v))
 }
 
 /// Custom header the web SPA sends on every request (and the CSRF signal
@@ -673,6 +661,16 @@ fn clear_lines(host_name: &str, plain_name: &str, same_site: &str, secure: bool)
 /// winner came from the cookie and neither Bearer nor query token was
 /// present — the CSRF gate key.
 pub(crate) fn effective_auth_query(query: &str, headers_blob: &str, secure: bool) -> (String, bool) {
+    // A header or a query value that is no credential: the request has none,
+    // no cookie stands in for it, and it is taken out of the query.
+    if bearer_is_malformed(headers_blob) || (names_token(query) && extract_token(query).is_none()) {
+        let query = strip_token_params(query);
+        return match extract_bearer(headers_blob) {
+            Some(t) if query.is_empty() => (format!("token={t}"), false),
+            Some(t) => (format!("token={t}&{query}"), false),
+            None => (query, false),
+        };
+    }
     let bearer = extract_bearer(headers_blob).filter(|s| !s.is_empty());
     let qtok = extract_token(query).filter(|s| !s.is_empty());
     // L7: Skin Host folds the App session cookie and ignores the Connect
@@ -703,6 +701,11 @@ pub(crate) fn effective_auth_query(query: &str, headers_blob: &str, secure: bool
         format!("token={winner}&{rest}")
     };
     (effective, cookie_only)
+}
+
+/// Whether the query has a `token` key, with or without a value.
+fn names_token(query: &str) -> bool {
+    query.split('&').any(|p| p == "token" || p.starts_with("token="))
 }
 
 /// Drop every `token=` pair from a query string, preserving other params
@@ -1639,11 +1642,15 @@ pub(crate) async fn send_response_with_cookie_and_location(
     let _ = stream.write_all(&resp).await;
 }
 
+const CLOSE_LINE: &str = "Connection: close\r\n";
+
 /// The bytes of one answer: the canonical header set, `extra` header lines,
 /// and the body as this request may receive it ([`crate::response_wire`]:
 /// gzip off this machine, a 304 for an unchanged ETag route). Returns the
 /// status actually sent with the bytes.
 fn wire_response(status: &str, ct: &str, body: &str, extra: &str) -> (String, Vec<u8>) {
+    // Part of the request stays unread: this answer is the connection's last.
+    let close = if super::body_caps::close_due().is_some() && !extra.contains(CLOSE_LINE) { CLOSE_LINE } else { "" };
     let shaped = crate::response_wire::shape(&crate::response_wire::current(), status, ct, body);
     let length = if shaped.has_body { format!("Content-Length: {}\r\n", shaped.body.len()) } else { String::new() };
     let head = format!(
@@ -1652,7 +1659,7 @@ fn wire_response(status: &str, ct: &str, body: &str, extra: &str) -> (String, Ve
          {length}\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Expose-Headers: *\r\n\
-         {frame}{extra}{wire}\r\n",
+         {frame}{close}{extra}{wire}\r\n",
         status = shaped.status,
         wire = shaped.headers,
         frame = k2_core::frame_policy::CONNECT_HEADER_LINES,
@@ -2065,92 +2072,33 @@ pub(crate) fn authorize_send_message(query: &str, owner_token: &str) -> SendMess
     }
 }
 
-/// Read the body of a POST request. Consumes the request line and
-/// headers from the peeked stream, then returns whatever bytes
-/// follow the `\r\n\r\n` separator up to the Content-Length header.
-///
-/// MVP implementation — assumes the full request arrived in the
-/// 4KB peek buffer (fine for the single JSON AgentSignal payloads
-/// E7 + E8 handle). Production-grade Content-Length-driven
-/// streaming is deferred; the largest signal we expect is ~1KB, so
-/// 4KB is 4× the headroom.
+/// Read the body of a POST request: consumes the head from the peeked
+/// stream and returns the `Content-Length` bytes after it, over as many reads
+/// as they take. What the request may send at all is held here
+/// ([`super::body_caps::limit`]): a body over that is not read, the arm gets
+/// an empty one, and the connection closes after the answer.
 pub(crate) async fn read_post_body(stream: &mut TcpStream, buf: &mut [u8]) -> Vec<u8> {
-    let body = read_post_body_raw(stream, buf).await;
-    // Permission cards: the refusal wrapper may name a value from the body
-    // (a no-op unless the request was noted, i.e. the global switch is on).
-    super::pass_gate::note_body(&body);
-    body
+    read_body(stream, buf, usize::MAX).await.unwrap_or_default()
 }
 
-async fn read_post_body_raw(stream: &mut TcpStream, buf: &mut [u8]) -> Vec<u8> {
-    // The files gate (`fs_scope`) already read and checked this request's
-    // body: hand that over, the socket holds no more of this request.
-    if let Some(body) = crate::fs_scope::take_body() {
-        return body;
+/// The one reader behind [`read_post_body`] and [`read_post_body_capped`]. It
+/// settles what happens to a body it doesn't take: the connection closes
+/// after the answer ([`super::body_caps::close_due`]).
+async fn read_body<R>(stream: &mut R, buf: &mut [u8], max: usize) -> Result<Vec<u8>, BodyTooLarge>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let body = read_post_body_capped_raw(stream, buf, max).await;
+    match &body {
+        Ok(b) => {
+            super::body_caps::note_read();
+            // Permission cards: the refusal wrapper may name a value from the body
+            // (a no-op unless the request was noted, i.e. the global switch is on).
+            super::pass_gate::note_body(b);
+        }
+        Err(refused) => super::body_caps::note_unread(refused.remaining),
     }
-    // Phase 4.5: the old single-read version worked with curl (which
-    // batches headers + body into one TCP send) but broke with
-    // browser fetch, which sends headers in one packet and body in
-    // a separate packet. A single `stream.read()` would only return
-    // the headers, leaving the body unread — and the JSON parser
-    // got "EOF at column 0".
-    //
-    // Loop until we have the full body: read headers (first chunk),
-    // parse Content-Length, then keep reading until we've got that
-    // many body bytes or EOF.
-    let mut accumulated: Vec<u8> = Vec::new();
-    let mut header_end: Option<usize> = None;
-    let mut content_length: Option<usize> = None;
-
-    loop {
-        // Read into `buf` and append to `accumulated` until headers
-        // end is found.
-        let n = match stream.read(buf).await {
-            Ok(0) => break, // EOF
-            Ok(n) => n,
-            Err(_) => return Vec::new(),
-        };
-        accumulated.extend_from_slice(&buf[..n]);
-
-        if header_end.is_none() {
-            if let Some(pos) = accumulated
-                .windows(4)
-                .position(|w| w == b"\r\n\r\n")
-            {
-                header_end = Some(pos + 4);
-                let headers_str =
-                    std::str::from_utf8(&accumulated[..pos]).unwrap_or("");
-                content_length = headers_str.lines().find_map(|line| {
-                    let lower = line.to_ascii_lowercase();
-                    lower
-                        .strip_prefix("content-length:")
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                });
-            }
-        }
-
-        // Once headers end is known, check if we have the whole body.
-        if let (Some(body_start), Some(clen)) = (header_end, content_length) {
-            if accumulated.len() >= body_start + clen {
-                return accumulated[body_start..body_start + clen].to_vec();
-            }
-        }
-        // Without Content-Length, fall back to "one read gave us
-        // everything" heuristic once we've seen the headers.
-        if let (Some(body_start), None) = (header_end, content_length) {
-            return accumulated[body_start..].to_vec();
-        }
-    }
-
-    // EOF before we got the full body (or before headers ended).
-    // Return whatever we have between header end and EOF; caller's
-    // parser will surface a helpful error if it's incomplete.
-    if let Some(body_start) = header_end {
-        if accumulated.len() > body_start {
-            return accumulated[body_start..].to_vec();
-        }
-    }
-    Vec::new()
+    body
 }
 
 /// A POST body refused by [`read_post_body_capped`] before it was read.
@@ -2173,6 +2121,8 @@ pub(crate) const REFUSED_BODY_DRAIN_MAX: usize = 8 * 1024 * 1024;
 /// refused body.
 pub(crate) const REFUSED_BODY_DRAIN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(5);
+/// How long it waits for the next bytes.
+pub(crate) const REFUSED_BODY_IDLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// After a refusal was written (413), read and discard the rest of the
 /// body the client is still sending — `remaining` bytes (or, with no
@@ -2192,7 +2142,8 @@ where
     let mut drained = 0usize;
     while drained < want {
         let take = (want - drained).min(scratch.len());
-        match tokio::time::timeout_at(deadline, stream.read(&mut scratch[..take])).await {
+        let by = deadline.min(tokio::time::Instant::now() + REFUSED_BODY_IDLE);
+        match tokio::time::timeout_at(by, stream.read(&mut scratch[..take])).await {
             Ok(Ok(n)) if n > 0 => drained += n,
             // EOF, a read error, or out of time: stop.
             _ => break,
@@ -2204,8 +2155,7 @@ where
 /// Answer a body refused by [`read_post_body_capped`]: write the response,
 /// half-close our side (the client sees the whole answer and EOF), then
 /// drain what the client is still sending (see [`drain_refused_body`]).
-/// The caller then closes the connection (`DispatchOutcome::Done`): the
-/// unread rest must never be parsed as the next keep-alive request.
+/// The connection then closes ([`read_body`]).
 pub(crate) async fn refuse_body_too_large(
     stream: &mut TcpStream,
     refused: &BodyTooLarge,
@@ -2213,19 +2163,23 @@ pub(crate) async fn refuse_body_too_large(
     ct: &str,
     body: &str,
 ) {
-    send_response(stream, status, ct, body).await;
+    super::body_caps::note_unread(refused.remaining);
+    send_response_with_headers(stream, status, ct, body, CLOSE_LINE).await;
     let _ = stream.flush().await;
     let _ = stream.shutdown().await;
     drain_refused_body(stream, refused.remaining).await;
+    super::body_caps::note_unread(Some(0));
 }
 
 /// Like [`read_post_body`], but refuses a body over `max` bytes WITHOUT
 /// buffering it (prd-ticket-html-brief-v1 H30). Checks `Content-Length`
-/// as soon as the head ends; with no `Content-Length` it stops once the
-/// bytes past the head exceed `max`. The caller answers with
-/// [`refuse_body_too_large`] (413, then drain what the client is still
-/// sending) and closes the socket (`DispatchOutcome::Done`): the unread
-/// rest of the body must never be parsed as the next keep-alive request.
+/// (the one reader, [`content_length`]) as soon as the head ends; with no
+/// `Content-Length` it stops once the bytes past the head exceed `max`. The
+/// caller answers 413, as it likes; the connection closes ([`read_body`]).
+///
+/// A body this route would take, from a credential that isn't live, comes
+/// back empty: the route's own answer to that credential (401) is the one
+/// the client can act on.
 pub(crate) async fn read_post_body_capped<R>(
     stream: &mut R,
     buf: &mut [u8],
@@ -2234,17 +2188,16 @@ pub(crate) async fn read_post_body_capped<R>(
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let body = read_post_body_capped_raw(stream, buf, max).await;
-    if let Ok(b) = &body {
-        super::pass_gate::note_body(b);
+    match read_body(stream, buf, max).await {
+        Err(refused) if refused.declared.is_some_and(|len| len <= max) => Ok(Vec::new()),
+        body => body,
     }
-    body
 }
 
 async fn read_post_body_capped_raw<R>(
     stream: &mut R,
     buf: &mut [u8],
-    max: usize,
+    mut max: usize,
 ) -> Result<Vec<u8>, BodyTooLarge>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -2258,10 +2211,9 @@ where
     }
     let mut accumulated: Vec<u8> = Vec::new();
     let mut header_end: Option<usize> = None;
-    let mut content_length: Option<usize> = None;
-    // The request head is capped at 16 KiB by the dispatcher; allow
-    // that much before the body cap starts counting.
-    const HEAD_SLACK: usize = 16 * 1024;
+    let mut declared: Option<usize> = None;
+    // A whole head is at most 16 KiB, as in the dispatcher.
+    const HEAD_MAX: usize = 16 * 1024;
     loop {
         let n = match stream.read(buf).await {
             Ok(0) => break,
@@ -2272,13 +2224,11 @@ where
         if header_end.is_none() {
             if let Some(pos) = accumulated.windows(4).position(|w| w == b"\r\n\r\n") {
                 header_end = Some(pos + 4);
-                let headers_str = std::str::from_utf8(&accumulated[..pos]).unwrap_or("");
-                content_length = headers_str.lines().find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                });
-                if let Some(clen) = content_length {
+                let head = String::from_utf8_lossy(&accumulated[..pos]);
+                declared = content_length(&head)
+                    .map_err(|_| BodyTooLarge { declared: None, read: accumulated.len(), remaining: None })?;
+                max = max.min(super::body_caps::limit(declared));
+                if let Some(clen) = declared {
                     if clen > max {
                         let body_read = accumulated.len() - (pos + 4);
                         return Err(BodyTooLarge {
@@ -2288,14 +2238,15 @@ where
                         });
                     }
                 }
-            } else if accumulated.len() > HEAD_SLACK + max {
+            } else if accumulated.len() > HEAD_MAX {
                 return Err(BodyTooLarge { declared: None, read: accumulated.len(), remaining: None });
             }
         }
         if let Some(body_start) = header_end {
-            match content_length {
-                Some(clen) if accumulated.len() >= body_start + clen => {
-                    return Ok(accumulated[body_start..body_start + clen].to_vec());
+            match declared {
+                Some(clen) if accumulated.len() - body_start >= clen => {
+                    accumulated.truncate(body_start + clen);
+                    return Ok(accumulated.split_off(body_start));
                 }
                 Some(_) => {}
                 None => {
@@ -2401,13 +2352,13 @@ mod tests {
         assert_eq!(drain_refused_body(&mut short, None).await, 1000, "no length: read to EOF");
     }
 
-    /// A client that stops sending does not hold the drain past its timeout.
+    /// The drain ends when no more bytes come.
     #[tokio::test(start_paused = true)]
     async fn drain_gives_up_after_its_timeout() {
         let (mut quiet, _keep_open) = tokio::io::duplex(64);
         let started = tokio::time::Instant::now();
         assert_eq!(drain_refused_body(&mut quiet, Some(1_000_000)).await, 0);
-        assert!(started.elapsed() >= REFUSED_BODY_DRAIN_TIMEOUT, "waited {:?}", started.elapsed());
+        assert_eq!(started.elapsed().as_secs(), REFUSED_BODY_IDLE.as_secs(), "waited {:?}", started.elapsed());
     }
 
     #[tokio::test]
@@ -2435,6 +2386,16 @@ mod tests {
             .await
             .expect_err("no Content-Length + over the cap is refused");
         assert_eq!(err.declared, None);
+    }
+
+    /// A head is at most 16 KiB, whatever the body may be.
+    #[tokio::test]
+    async fn a_head_is_at_most_16_kib() {
+        let mut reader = CountingReader { data: vec![b'a'; 8 * 1024 * 1024], pos: 0, chunk: 4096 };
+        let mut buf = [0u8; 4096];
+        let refused = read_post_body_capped(&mut reader, &mut buf, usize::MAX).await.expect_err("no head");
+        assert_eq!(refused.declared, None);
+        assert!(reader.pos <= 16 * 1024 + 4096, "read {}", reader.pos);
     }
 
     // ── ct_eq_token: constant-time owner-token compare ──────────────

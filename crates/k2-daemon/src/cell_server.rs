@@ -361,17 +361,10 @@ mod unix_impl {
         }
 
         // Read exactly Content-Length more bytes for the body (default 0).
-        let content_len = head
-            .lines()
-            .find_map(|l| {
-                let (name, val) = l.split_once(':')?;
-                if name.trim().eq_ignore_ascii_case("content-length") {
-                    val.trim().parse::<usize>().ok()
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
+        let Ok(content_len) = crate::routes::http::content_length(&head) else {
+            return Err(RequestRefused::status("400 Bad Request"));
+        };
+        let content_len = content_len.unwrap_or(0);
 
         let body_start = head_end + 4; // skip the \r\n\r\n
 
