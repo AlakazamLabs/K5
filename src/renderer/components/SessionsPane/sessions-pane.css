@@ -135,9 +135,14 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   min-width: 0;
 }
+/* A name that doesn't fit is cut in the middle: the head gives way with an
+   ellipsis and the tail (its last word) stays, so names that start the same
+   still differ. */
+[data-middle-name] { display: flex; min-width: 0; max-width: 100%; }
+[data-name-head] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-name-tail] { flex: none; white-space: nowrap; }
 /* A long name, Primary's agent name too, gives way with an ellipsis (its
    tip has the whole name); the state and the time beside it never do. */
 [data-session-unread] { width: 7px; height: 7px; flex: none; border-radius: var(--radius-status); background: var(--color-accent); }
@@ -259,7 +264,7 @@ html[data-style="terminal"] [data-tray-row] { border-radius: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-[data-tray-label] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+[data-tray-label] { min-width: 0; overflow: hidden; }
 html[data-style="terminal"] [data-tray-name] { font-size: 13px; }
 [data-tray-row][aria-selected="true"] [data-tray-name] { font-weight: 600; }
 [data-tray-state] { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 16px; color: var(--color-text-muted); }

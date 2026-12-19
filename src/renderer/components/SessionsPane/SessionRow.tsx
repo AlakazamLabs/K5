@@ -15,6 +15,7 @@ import { StatusGlyph, WorkingGrid } from '@/components/AgentStatus/StatusGlyphs'
 import AgentIcon from '@/components/AgentIcon/AgentIcon'
 import type { SessionItem } from '@/lib/sessions-model'
 import { useTip } from '@/lib/tip'
+import { MiddleName } from './middleName'
 
 /** Draws the Primary agent's picture at `size` px. */
 export type SessionPictureOf = (size: number) => ReactNode
@@ -107,7 +108,7 @@ export function SessionRow({
       <div data-session-text="">
         <div data-session-l1="">
           <span data-session-name="" title={tip(item.name)}>
-            {item.name}
+            <MiddleName name={item.name} />
           </span>
           {item.unread > 0 ? (
             <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
@@ -162,6 +163,7 @@ export function TrayRow({
   onPick: (item: SessionItem) => void
   onMenu: (item: SessionItem) => void
 }): React.JSX.Element {
+  const tip = useTip()
   // The phone's dot for working and the quiet states; the nav's glyph for
   // any state that wants a look (needs you, no update, failed, monitoring).
   const mark = item.state === 'working' ? null : StateMark({ item })
@@ -182,7 +184,9 @@ export function TrayRow({
       <SessionAvatar item={item} picture={picture} size={24} iconSize={16} />
       <span data-tray-text="">
         <span data-tray-name="">
-          <span data-tray-label="">{item.name}</span>
+          <span data-tray-label="" title={tip(item.name)}>
+            <MiddleName name={item.name} />
+          </span>
           {item.unread > 0 ? (
             <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
           ) : null}

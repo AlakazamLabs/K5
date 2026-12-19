@@ -267,7 +267,7 @@ describe('SessionsPaneView', () => {
     expect(css).toMatch(/\[data-session-row\]\s*\{[^}]*min-height:\s*44px/)
   })
 
-  it('guard: at 200px a long name gives way with an ellipsis; the state and the time never do', () => {
+  it('guard: at 200px a long name gives way (cut in the middle, with an ellipsis); the state and the time never do', () => {
     const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const block = (sel: string): string => {
       const at = css.search(new RegExp(`(^|\\n)${sel.replace(/[[\]"=]/g, '\\$&')}\\s*\\{`))
@@ -275,8 +275,10 @@ describe('SessionsPaneView', () => {
       return css.slice(at, css.indexOf('}', at))
     }
     const name = block('[data-session-name]')
-    expect(name).toMatch(/text-overflow:\s*ellipsis/)
+    expect(name).toMatch(/overflow:\s*hidden/)
     expect(name).toMatch(/min-width:\s*0/)
+    // The ellipsis is on the name's head: its tail stays whole (middleName.tsx).
+    expect(block('[data-name-head]')).toMatch(/text-overflow:\s*ellipsis/)
     const state = block('[data-session-state]')
     expect(state).toMatch(/flex:\s*none/)
     expect(state).toMatch(/white-space:\s*nowrap/)
