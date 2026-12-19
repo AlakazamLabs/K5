@@ -60,8 +60,12 @@ export async function settingsGet(): Promise<AppSettingsResponse> {
  *  Returns the full post-merge `AppSettings`. */
 export async function settingsUpdate(
   updates: Record<string, unknown>,
+  /** `keepalive`: sent as the page goes away. `onlyIf`: asked before every
+   *  try; false gives up (the window has left that server). */
+  opts: { keepalive?: boolean; onlyIf?: () => boolean } = {},
 ): Promise<AppSettingsResponse> {
   return withConnRetry(async () => {
+    if (opts.onlyIf && !opts.onlyIf()) throw new Error('settings_update: the window has left that server')
     const url = await daemonUrl('/cli/settings/update')
     const res = await fetch(
       url,
@@ -69,6 +73,7 @@ export async function settingsUpdate(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
+        ...(opts.keepalive ? { keepalive: true } : {}),
       }),
     )
     if (!res.ok) {

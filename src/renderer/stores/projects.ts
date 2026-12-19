@@ -14,7 +14,8 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { serverSupports } from '@/lib/server-capabilities'
 import { useActiveStore } from '@/stores/active'
 // Phase 2 Unit 7a — settings live in the daemon.
-import { settingsGet, settingsUpdate } from '@/lib/daemon-settings'
+import { settingsGet } from '@/lib/daemon-settings'
+import { cancelLastActivePersist, scheduleLastActivePersist } from '@/lib/last-active-persist'
 // Phase 2.5 fix (finding #547) — daemon-reconnect retry bus.
 import { onDaemonConnected } from '@/lib/daemon-reconnect'
 // #625 — re-restore the active project/workspace against the NEW host on
@@ -630,7 +631,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // Phase 2.5 fix (finding #547): flip the persist gate ONLY
       // after a successful projects fetch. Subsequent
       // setActiveProject/setActiveWorkspace calls (the writers below)
-      // now allow their `settingsUpdate` calls. Host-guarded: a stale
+      // now allow their last-active writes. Host-guarded: a stale
       // fetch must not unlock writes the NEW host's baseline hasn't
       // earned (the switch reset this gate to false on purpose).
       if (hostUnchanged()) {
@@ -837,7 +838,8 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // Persist for session restore (Phase 2.5 fix #547: gated so a
       // pre-load click doesn't clobber the real last-active values).
       if (hasLoadedFromDaemon) {
-        settingsUpdate({ lastActiveProjectId: id, lastActiveWorkspaceId: newWorkspaceId }).catch(() => {})
+        // One write after the hops settle, not a settings update (and every window's answer to it) per switch.
+        scheduleLastActivePersist(id, newWorkspaceId)
       } else {
         console.warn('[projects] persist suppressed: projects not yet loaded from daemon')
       }
@@ -927,7 +929,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
 
     // Persist for session restore (Phase 2.5 fix #547: gated).
     if (hasLoadedFromDaemon) {
-      settingsUpdate({ lastActiveProjectId: projectId, lastActiveWorkspaceId: workspaceId }).catch(() => {})
+      scheduleLastActivePersist(projectId, workspaceId) // after the hops settle
     } else {
       console.warn('[projects] persist suppressed: projects not yet loaded from daemon')
     }
@@ -1173,6 +1175,8 @@ export function applyAgentIdentityChanged(e: AgentIdentityChangedEvent): void {
 onAgentIdentityChanged(primaryScope(), applyAgentIdentityChanged)
 
 onActiveHostChange(() => {
+  // Waiting to be written to the server this window has left.
+  cancelLastActivePersist()
   hasLoadedFromDaemon = false
   showingStoredCopy = false
   // #672 — reset the activate dedup so the restore against the NEW host

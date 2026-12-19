@@ -2299,12 +2299,8 @@ export function createTabsStore(binding: TabsRoomBinding): TabsStore {
       const shouldAdoptChat = !activeStillPresent && chatTabId != null
       if (shouldAdoptChat) {
         set({ tabs: nextTabs, activeTabId: chatTabId })
-      } else {
-        // Always write the canonical order back. Cheap when nothing
-        // changed (Zustand's shallow eq sees a new array but the items
-        // are the same references), and guarantees the strip looks
-        // right after a back-fill or a half-migrated layout restore.
-        set({ tabs: nextTabs })
+      } else if (nextTabs.length !== state.tabs.length || nextTabs.some((t, i) => t !== state.tabs[i])) {
+        set({ tabs: nextTabs }) // a back-fill or a re-order; every switch runs this, and leaves the same tabs alone
       }
       return firstTabId ?? orderedSystemTabs[0]?.id ?? ''
     },

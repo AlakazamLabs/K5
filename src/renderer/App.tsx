@@ -45,6 +45,7 @@ import TransferProgress from './components/TransferProgress/TransferProgress'
 import { useProjectsStore } from './stores/projects'
 import GateChrome from './components/TopBar/GateChrome'
 import { installPageSelectionMemory } from './lib/page-selection'
+import { flushLastActivePersist } from './lib/last-active-persist'
 import { focusVisibleTerminal, installRoomPageSwitchFocus, preferredWorkspaceSwitchFocus, roomIsCovered, tryFocusPreferredWorkspaceInput } from './lib/workspace-switch-focus'
 // Pinned-chat retention — per-window host that keeps exempt workspaces'
 // pinned chats mounted (attached + rendering) while hidden. Rendered as
@@ -1023,6 +1024,9 @@ function AppRoot(): React.JSX.Element {
     const activeKey = projectsStore.activeProjectId && projectsStore.activeWorkspaceId
       ? `${projectsStore.activeProjectId}:${projectsStore.activeWorkspaceId}`
       : null
+    // Closing ends in `destroy()`, which fires no `beforeunload`. A server
+    // that doesn't answer holds the window up for a second at most.
+    await Promise.race([flushLastActivePersist(), new Promise((r) => setTimeout(r, 1000))])
     if (activeKey) {
       await tabsStore.serializeAllWorkspaces(activeKey)
     }
@@ -1060,9 +1064,13 @@ function AppRoot(): React.JSX.Element {
       if (activeKey) {
         tabsStore.saveLayoutForWorkspace(projectsStore.activeProjectId!, projectsStore.activeWorkspaceId!)
       }
+      // The last switch's write of which agent to open next time may still be waiting.
+      void flushLastActivePersist()
     }
+    const handlePageHide = (): void => void flushLastActivePersist()
 
     window.addEventListener('beforeunload', handleBeforeUnload)
+    window.addEventListener('pagehide', handlePageHide)
 
     let unlisten: (() => void) | undefined
     let unlistenBoardQuit: (() => void) | undefined
@@ -1105,6 +1113,7 @@ function AppRoot(): React.JSX.Element {
 
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload)
+      window.removeEventListener('pagehide', handlePageHide)
       unlisten?.()
       unlistenBoardQuit?.()
     }
