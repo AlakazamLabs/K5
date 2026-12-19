@@ -14,7 +14,7 @@ import { TerminalPane } from '@/kessel-term/TerminalPane'
 import { agentChatId } from '@/lib/terminal-id'
 import { useOnScreenRef } from '@/contexts/TabVisibilityContext'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
-import { liveChatSession, noteLiveChatSession } from '@/stores/live-chat-sessions'
+import { liveChatSession, liveChatSessionNoter } from '@/stores/live-chat-sessions'
 import {
   mapMsgResponseToStatus,
   type MsgResponse,
@@ -1058,6 +1058,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         }
         return
       }
+      const noteLive = liveChatSessionNoter(room.scope, projectId)
       try {
         const res = await ensurePinnedChat(room.scope, projectPath, {
           forceRespawn,
@@ -1080,7 +1081,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
         // SessionAdded echo for THIS session is recognised as our own
         // side-effect and doesn't trigger a spurious remount.
         attachedSessionIdRef.current = res.sessionId
-        if (room.isPrimary) noteLiveChatSession(projectId, res.sessionId)
+        if (room.isPrimary) noteLive(res.sessionId)
         // A respawn produced a NEW PTY; force TerminalPane to re-attach so
         // it binds to it. We stamped the ref FIRST so the daemon's
         // SessionAdded echo for this same new session won't double-bump.

@@ -9,7 +9,7 @@ vi.mock('@/stores/session-events', () => ({
   onSessionAddedApp: (_: unknown, f: (e: object) => void) => { h.added = f; return () => {} },
   onSessionRemovedApp: (_: unknown, f: (e: object) => void) => { h.removed = f; return () => {} },
 }))
-import { followLiveChatSessions, liveChatSession, noteLiveChatSession } from './live-chat-sessions'
+import { followLiveChatSessions, liveChatSession, liveChatSessionNoter, noteLiveChatSession } from './live-chat-sessions'
 
 const scope = (isRemote: boolean, windowHost = true, hostKey = 'far'): ServerScope => ({ isRemote, hostKey, isWindowHost: () => windowHost }) as unknown as ServerScope
 const turn = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
@@ -39,4 +39,14 @@ it('only for the server the window is on, and only one elsewhere: nothing is eve
   h.hello()
   await turn()
   expect(h.reads).toBe(0)
+})
+
+it('an answer that comes after the window went to another server is not noted there', () => {
+  const at = { ...scope(true), hostKey: 'one' } as unknown as ServerScope & { hostKey: string }
+  const note = liveChatSessionNoter(at, 'late')
+  note('s1')
+  expect(liveChatSession(at, 'late')).toBe('s1')
+  at.hostKey = 'two'
+  note('s2')
+  expect(liveChatSession(at, 'late')).toBe('s1')
 })

@@ -1215,8 +1215,9 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   const earlyGridRef = useRef<EarlyGrid | null>(null)
   useEffect(() => {
     if (!liveSession || !room.scope.isRemote || readOnlyRoom) return
-    const early = (earlyGridRef.current = openEarlyGrid(room.scope, liveSession, () => !tabVisibleRef.current))
-    return () => early.drop()
+    if (!isTabVisible && !(retainWhileHidden && pageLive)) return
+    earlyGridRef.current = openEarlyGrid(room.scope, liveSession, () => !tabVisibleRef.current, () => { earlyGridRef.current = null })
+    return () => earlyGridRef.current?.drop()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -1684,11 +1685,12 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         // ignores it and keeps sending JSON text frames, so both message
         // paths below stay live. The in-memory ?token= rides the WS URL on
         // desktop and web; the HTTP data plane never puts it in a URL.
-        const early = wsRef.current ? null : await earlyGridRef.current?.take(sessionId)
-        if (early && (isStale() || dial.abort.signal.aborted)) {
-          early.ws.close()
+        const early = wsRef.current ? null : await earlyGridRef.current?.take(sessionId, dial.abort.signal)
+        if (isStale() || dial.abort.signal.aborted) {
+          early?.ws.close()
           return
         }
+        if (early) gridProtoK1Ref.current = true
         const dialed = early ? ({ kind: 'open', ws: early.ws } as const) : await dialGridWsWithRetry({
           scope: room.scope,
           url: `${daemonWsBase(creds)}/cli/sessions/grid?session=${sessionId}&token=${creds.token}&proto=k1`,
@@ -2183,7 +2185,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
           }, delayMs)
         }
         // What came before the spawn had answered, in its order.
-        for (const frame of early?.frames ?? []) ws.onmessage(frame)
+        for (const frame of early?.frames.splice(0) ?? []) ws.onmessage(frame)
     } finally {
       // This attempt is over (socket assigned, or it gave up / went
       // stale / failed). Unless a newer dial took over, no replacement

@@ -19,6 +19,12 @@ export function noteLiveChatSession(projectId: string, sessionId: string): void 
   if (projectId && sessionId) live.set(projectId, sessionId)
 }
 
+/** For an answer that is being asked for now: it is not noted once the window is on another server. */
+export function liveChatSessionNoter(scope: ServerScope, projectId: string): (sessionId: string) => void {
+  const host = scope.hostKey
+  return (sessionId) => { if (scope.hostKey === host) noteLiveChatSession(projectId, sessionId) }
+}
+
 /** Follow the window's server, whichever it is. Once, as the app starts. Returns the stop. */
 export function followLiveChatSessions(scope: ServerScope): () => void {
   const read = async (): Promise<void> => {

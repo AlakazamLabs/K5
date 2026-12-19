@@ -6,6 +6,8 @@
 // TerminalPane.spawnOnce.test.tsx.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { act, cleanup, waitFor } from '@testing-library/react'
 import { PageLiveContext, TabVisibilityContext } from '@/contexts/TabVisibilityContext'
 
@@ -293,5 +295,42 @@ describe('a server elsewhere: the socket is dialed beside the spawn', () => {
       expect(h.sockets).toHaveLength(1)
       view.unmount()
     }
+  })
+
+  it('mounted out of sight and not kept: no socket at all', async () => {
+    spawnAnswers()
+    renderInRoom(room, (
+      <TabVisibilityContext.Provider value={false}>
+        <TerminalPane terminalId="agent-chat:p1:a" cwd="/tmp/ws" attachAgentName="p1" liveSession={LIVE} />
+      </TabVisibilityContext.Provider>
+    ))
+    await settle()
+    expect(h.sockets).toHaveLength(0)
+  })
+
+  it.each(['taken', 'another session', 'its session ended'])('ten kept chats hold nothing of what came early (%s)', async (how) => {
+    const spawns: ((r: object) => void)[] = []
+    globalThis.fetch = vi.fn(() => new Promise((ok) => { spawns.push(ok as never) })) as unknown as typeof fetch
+    renderInRoom(room, (
+      <TabVisibilityContext.Provider value={true}>
+        {Array.from({ length: 10 }, (_, i) => <TerminalPane key={i} terminalId={`agent-chat:p${i}:a`} cwd="/tmp/ws" attachAgentName={`p${i}`} retainWhileHidden liveSession={LIVE} />)}
+      </TabVisibilityContext.Provider>
+    ))
+    await settle()
+    expect([h.sockets.length, spawns.length]).toEqual([10, 10])
+    // In a function of its own, so that this one holds none of them.
+    const came = ((): WeakRef<object>[] => h.sockets.flatMap((s) => Array.from({ length: 3 }, (_, n) => {
+      const frame = { data: JSON.stringify(snapshot(`line ${n}`)) }
+      s.onmessage!(frame)
+      return new WeakRef(frame)
+    })))()
+    if (how === 'its session ended') for (const s of h.sockets.slice(0, 10)) s.onmessage!({ data: '{"event":"child_exit","payload":{}}' })
+    if (how !== 'its session ended') await act(async () => { for (const give of spawns) give({ ok: true, status: 200, json: async () => ({ sessionId: how === 'taken' ? LIVE : OTHER, agentName: 'p', cols: 80, rows: 24, reused: true }), text: async () => '' }) })
+    await settle()
+    if (how === 'taken') expect(h.sockets).toHaveLength(10)
+    setFlagsFromString('--expose-gc')
+    const gc = runInNewContext('gc') as () => void
+    const held = (): number => { gc(); return came.filter((f) => f.deref()).length }
+    await waitFor(() => expect(held()).toBe(0))
   })
 })
