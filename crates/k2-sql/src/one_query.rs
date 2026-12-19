@@ -26,6 +26,142 @@ pub struct RoleSql<'a> {
     pub password: &'a str,
     /// `SET ROLE` first, on the same connection.
     pub set_role: Option<&'a str>,
+    /// How long it may take: every run has a limit.
+    pub limits: Limits,
+    /// The server process of a run that reached its outer limit, for
+    /// [`run_to_its_end`] to end.
+    pub left: &'a Left,
+}
+
+/// One server process: its pid and when it started (µs since 1970). The
+/// two together never name another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backend {
+    pub pid: i32,
+    pub started: i64,
+}
+
+pub type Left = std::sync::Mutex<Option<Backend>>;
+
+/// This connection's own [`Backend`]. Everything in it is pg_catalog's by
+/// name, whatever the database's search_path is.
+const ME_SQL: &str = "SELECT a.pid, (EXTRACT(epoch FROM a.backend_start) OPERATOR(pg_catalog.*) 1000000)::pg_catalog.int8 \
+     FROM pg_catalog.pg_stat_activity a WHERE a.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid()";
+
+/// Run `sql` ([`super::SystemOps::run_sql`]); a run that reached its outer
+/// limit has its server process ended too, before this answers.
+pub(crate) fn run_to_its_end(ops: &dyn super::SystemOps, cl: &crate::cluster::Cluster, c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
+    let r = ops.run_sql(c, sql);
+    let left = c.left.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(b) = left else { return r };
+    r.map_err(|e| match end_backend(ops, cl, c.db, c.user, b) {
+        Ok(()) => format!("{e}; its connection was ended; look at what is there before you run it again"),
+        Err(why) => {
+            eprintln!("[sql] {}: the server process {} couldn't be ended: {why}", c.db, b.pid);
+            format!("{e}; it may still be running there; look at what is there before you run it again")
+        }
+    })
+}
+
+/// How long ending a server process may take in all: Postgres has 5 s for
+/// it ([`end_backend`]'s SQL).
+const HELPER_WAIT: Duration = Duration::from_secs(15);
+
+/// `what`'s answer, waited for at most `limit`. It goes on by itself after
+/// that, on a thread of its own: the root helper's process isn't ours to end.
+pub(crate) fn within(limit: Duration, what: impl FnOnce() -> Result<String, String> + Send + 'static) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("sql-helper".into()).spawn(move || _ = tx.send(what())).map_err(|e| format!("a thread for it: {e}"))?;
+    rx.recv_timeout(limit).unwrap_or_else(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => Err(format!("no answer after {} s", limit.as_secs())),
+        std::sync::mpsc::RecvTimeoutError::Disconnected => Err("it stopped without an answer".into()),
+    })
+}
+
+/// End exactly `b`, a connection of `user` to `db`: as the cluster's
+/// superuser, whose reserved connections are there when all others are
+/// taken. One that is gone already is fine.
+fn end_backend(ops: &dyn super::SystemOps, cl: &crate::cluster::Cluster, db: &str, user: &str, b: Backend) -> Result<(), String> {
+    let sql = format!(
+        "SELECT pg_catalog.pg_terminate_backend(a.pid, 5000) FROM pg_catalog.pg_stat_activity a \
+          WHERE a.pid = {} AND (EXTRACT(epoch FROM a.backend_start) * 1000000)::pg_catalog.int8 = {} AND a.datname = {} AND a.usename = {};",
+        b.pid,
+        b.started,
+        super::pg_quote_literal(db),
+        super::pg_quote_literal(user)
+    );
+    refuse_su_input(Some(sql.as_bytes()))?;
+    let argv = cl.helper_psql_argv("postgres", &["-v", "ON_ERROR_STOP=1", "-tA"]);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let out = ops.run_helper_within(&argv, sql.as_bytes(), HELPER_WAIT)?;
+    if out.lines().any(|l| l.trim() == "f") {
+        return Err("it was told to stop and is still there after 5 s".into());
+    }
+    Ok(())
+}
+
+/// How long one run in an App's database may take. A run that reaches a limit
+/// is stopped and ends in an error that says which limit it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Waiting for a lock (`lock_timeout`).
+    pub lock: Duration,
+    /// One statement (`statement_timeout`).
+    pub statement: Duration,
+    /// All of it, the connection included, counted here: at the end the
+    /// connection is closed.
+    pub total: Duration,
+}
+
+impl Limits {
+    const fn secs(lock: u64, statement: u64, total: u64) -> Limits {
+        Limits { lock: Duration::from_secs(lock), statement: Duration::from_secs(statement), total: Duration::from_secs(total) }
+    }
+
+    /// A read or write that normally takes milliseconds: the store and rows
+    /// doors, K2's own tables, the stale-grant sweep.
+    pub const ORDINARY: Limits = Limits::secs(15, 60, 90);
+
+    /// The person's own migration file and what K2 does right after it. The
+    /// CLI waits an hour for it.
+    pub const MIGRATION: Limits = Limits::secs(300, 3600, 3700);
+
+    /// A database brought over from elsewhere. The CLI waits six hours.
+    pub const IMPORT: Limits = Limits::secs(300, 6 * 3600, 6 * 3600 + 100);
+
+    /// K2's own upkeep of an App's `auth` tables, for `rows` rows: short for
+    /// a lock (it is tried again), and time that grows with the rows, two
+    /// minutes at most.
+    pub const fn upkeep(rows: usize) -> Limits {
+        let grown = 10 + rows as u64 / 200;
+        let statement = if grown > 120 { 120 } else { grown };
+        Limits::secs(2, statement, statement + 5)
+    }
+
+    /// The connection's options: how text is read, and these limits.
+    fn options(&self) -> String {
+        format!(
+            "{}{} -c lock_timeout={}ms -c statement_timeout={}ms",
+            k2_root_proto::pg_major::STANDARD_STRINGS,
+            // The server looks whether the client is still there. Postgres
+            // on Windows can't, and refuses the connection.
+            if cfg!(windows) { "" } else { " -c client_connection_check_interval=5s" },
+            self.lock.as_millis(),
+            self.statement.as_millis()
+        )
+    }
+}
+
+/// [`super::exec_as`] with limits of its own.
+pub(crate) fn exec_within(
+    ops: &dyn super::SystemOps,
+    db: &str,
+    user: &str,
+    password: &str,
+    sql: &str,
+    limits: Limits,
+) -> Result<String, super::OpsError> {
+    super::exec_as_role(ops, db, user, password, sql, None, limits)
 }
 
 /// The first psql meta-command in `sql`: its 1-based line and the command
@@ -402,6 +538,19 @@ pub(crate) fn migration_body(sql: &str) -> Result<String, String> {
 
 /// The rows `sql` printed, as `psql -q -tA -F '\t'` printed them: one line
 /// per row, tab between columns, a NULL as nothing.
+/// [`ME_SQL`]'s answer.
+fn backend_of(msgs: &[tokio_postgres::SimpleQueryMessage]) -> Result<Backend, String> {
+    let row = msgs.iter().find_map(|m| match m {
+        tokio_postgres::SimpleQueryMessage::Row(r) => Some(r),
+        _ => None,
+    });
+    let of = |i: usize| row.and_then(|r| r.get(i));
+    match (of(0).and_then(|p| p.parse().ok()), of(1).and_then(|t| t.parse().ok())) {
+        (Some(pid), Some(started)) => Ok(Backend { pid, started }),
+        _ => Err("database connection: it doesn't say which server process it has".into()),
+    }
+}
+
 fn rows_text(msgs: &[tokio_postgres::SimpleQueryMessage]) -> Vec<u8> {
     let mut out = String::new();
     for m in msgs {
@@ -416,6 +565,61 @@ fn rows_text(msgs: &[tokio_postgres::SimpleQueryMessage]) -> Vec<u8> {
 
 /// Postgres's own error as psql printed it (`ERROR:  …`, then its detail
 /// and hint), so the callers that read those words keep working.
+/// Tables another session holds a lock on that no write gets past.
+const LOCKED_SQL: &str = "SELECT DISTINCT c.relname::pg_catalog.text FROM pg_catalog.pg_locks l \
+       JOIN pg_catalog.pg_class c ON c.oid = l.relation \
+       JOIN pg_catalog.pg_database d ON d.oid = l.database \
+      WHERE l.granted AND l.pid <> pg_catalog.pg_backend_pid() AND d.datname = pg_catalog.current_database() \
+        AND c.relkind IN ('r', 'p', 'm') AND c.oid >= 16384 \
+        AND l.mode IN ('ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock') ORDER BY 1 LIMIT 50";
+
+/// What happened and what to do, when the server stopped a run at one of
+/// its limits (Postgres says only "canceling statement due to …"); empty
+/// for every other error. `took`: since the connection was there.
+async fn limit_hint(client: &tokio_postgres::Client, e: &tokio_postgres::Error, sql: &str, l: Limits, took: Duration) -> String {
+    let Some(d) = e.as_db_error() else { return String::new() };
+    // A shorter limit the SQL set itself has another length.
+    let length = |limit: Duration| if took >= limit { format!(" {}", span(limit)) } else { String::new() };
+    if d.message().ends_with("due to lock timeout") {
+        // A row's lock: Postgres names the table itself.
+        let named = d.where_().and_then(|w| w.split_once("in relation \"")).and_then(|(_, r)| r.split_once('"')).map(|(t, _)| t.to_string());
+        let on: Vec<String> = match named {
+            Some(t) => vec![t],
+            None => {
+                let ask = tokio::time::timeout(Duration::from_secs(2), client.simple_query(LOCKED_SQL)).await;
+                let rows = ask.ok().and_then(Result::ok).map(|m| rows_text(&m)).unwrap_or_default();
+                String::from_utf8_lossy(&rows).lines().filter(|t| names(sql, t)).take(5).map(str::to_string).collect()
+            }
+        };
+        let on = if on.is_empty() { String::new() } else { format!(" on {}", on.join(", ")) };
+        return format!("\nHINT:  waited{} for a lock{on} that another session holds; nothing of it was applied; run it again when the App is quiet", length(l.lock));
+    }
+    if d.message().ends_with("due to statement timeout") {
+        let of = Some(length(l.statement)).filter(|s| !s.is_empty()).map(|s| format!(" of{s}")).unwrap_or_default();
+        return format!("\nHINT:  one statement reached its time limit{of} and was stopped; nothing of it was applied; do it in smaller steps, or run it again when the App is quiet");
+    }
+    String::new()
+}
+
+/// Whether `sql` has the name `table` in it, as a word of its own.
+fn names(sql: &str, table: &str) -> bool {
+    let (sql, table) = (sql.to_lowercase(), table.to_lowercase());
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    !table.is_empty()
+        && sql.match_indices(&table).any(|(i, _)| !sql[..i].chars().next_back().is_some_and(part) && !sql[i + table.len()..].chars().next().is_some_and(part))
+}
+
+/// A limit in words: `5 minutes`, `1 hour`, `90 s`.
+fn span(d: Duration) -> String {
+    let s = d.as_secs();
+    let many = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    match s {
+        _ if s >= 3600 && s.is_multiple_of(3600) => many(s / 3600, "hour"),
+        _ if s >= 60 && s.is_multiple_of(60) => many(s / 60, "minute"),
+        _ => format!("{s} s"),
+    }
+}
+
 fn error_text(e: &tokio_postgres::Error) -> String {
     match e.as_db_error() {
         Some(d) => {
@@ -433,7 +637,7 @@ fn error_text(e: &tokio_postgres::Error) -> String {
 }
 
 /// Run `sql` as `c.user` on loopback (scram, as psql did), `SET ROLE`
-/// first when asked. On a thread of its own with its own runtime, so it
+/// first when asked, within `c.limits`. On a thread of its own with its own runtime, so it
 /// works from async and blocking callers alike.
 pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
     std::thread::scope(|s| {
@@ -449,19 +653,43 @@ pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
                     .application_name(k2_core::brand::CLI_NAME)
                     // A database's own setting can't change how K2's quoted
                     // values read.
-                    .options(k2_root_proto::pg_major::STANDARD_STRINGS)
+                    .options(c.limits.options())
                     .connect_timeout(Duration::from_secs(10));
-                let (client, conn) = cfg.connect(tokio_postgres::NoTls).await.map_err(|e| error_text(&e))?;
+                let until = tokio::time::Instant::now() + c.limits.total;
+                let stopped = || format!("stopped after {} with no answer from the database", span(c.limits.total));
+                let (client, conn) = tokio::time::timeout_at(until, cfg.connect(tokio_postgres::NoTls))
+                    .await
+                    .map_err(|_| stopped())?
+                    .map_err(|e| error_text(&e))?;
+                let cancel = client.cancel_token();
                 let driver = tokio::spawn(conn);
-                let ran = async {
-                    if let Some(role) = c.set_role {
-                        client.batch_execute(&format!("SET ROLE {}", super::pg_quote_ident(role))).await.map_err(|e| error_text(&e))?;
+                // Before anything of the App's runs on this connection.
+                let me = match tokio::time::timeout_at(until, client.simple_query(ME_SQL)).await {
+                    Ok(r) => backend_of(&r.map_err(|e| error_text(&e))?)?,
+                    Err(_) => {
+                        driver.abort();
+                        return Err(stopped());
                     }
-                    client.simple_query(sql).await.map(|m| rows_text(&m)).map_err(|e| error_text(&e))
-                }
-                .await;
+                };
+                let began = tokio::time::Instant::now();
+                let run = async {
+                    if let Some(role) = c.set_role {
+                        client.batch_execute(&format!("SET ROLE {}", super::pg_quote_ident(role))).await?;
+                    }
+                    client.simple_query(sql).await
+                };
+                let Ok(ran) = tokio::time::timeout_at(until, run).await else {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), cancel.cancel_query(tokio_postgres::NoTls)).await;
+                    driver.abort();
+                    *c.left.lock().unwrap_or_else(|e| e.into_inner()) = Some(me);
+                    return Err(stopped());
+                };
+                let ran = match ran {
+                    Ok(m) => Ok(rows_text(&m)),
+                    Err(e) => Err(error_text(&e) + &limit_hint(&client, &e, sql, c.limits, began.elapsed()).await),
+                };
                 drop(client);
-                let _ = driver.await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), driver).await;
                 ran
             })
         })
@@ -473,6 +701,9 @@ pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 #[path = "one_query_real_pg.rs"]
 mod real_pg;
+#[cfg(test)]
+#[path = "one_query_limits_real_pg.rs"]
+mod limits_real_pg;
 
 #[cfg(test)]
 mod tests {

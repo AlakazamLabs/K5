@@ -11,6 +11,7 @@
 
 use k2_root_proto::k2_auth;
 
+use super::ops::one_query::{exec_within, Limits};
 use super::ops::{self, OpsError};
 use super::secrets::{generate_secret, SecretStore};
 use super::sysops::SystemOps;
@@ -150,7 +151,8 @@ pub fn reinstall_auth_schema(ops: &dyn SystemOps, db: &str, login: &str) -> Resu
     ops::require_running()?;
     ops::refuse_if_moving(db)?;
     let schema = k2_auth::auth_schema_sql(db, login).ok_or_else(|| OpsError::Usage(format!("{db}: not a role name")))?;
-    su(ops, db, &schema).map(|_| ())
+    // The daemon's own upkeep runs this, with limits of its own.
+    su(ops, db, &format!("SET lock_timeout = '2s';\nSET statement_timeout = '60s';\n{schema}")).map(|_| ())
 }
 
 /// Turn the door's login off (the `auth` schema, `auth.users` and the
@@ -255,6 +257,13 @@ pub fn users_write_sql(rows_json: &str, full: bool, delete_ids: &[String]) -> St
     )
 }
 
+/// How many rows a projection's JSON array holds: what its time limit goes
+/// by.
+fn rows_in(rows_json: &str) -> usize {
+    // Not an array: Postgres refuses it, whatever the limit.
+    serde_json::from_str::<Vec<serde::de::IgnoredAny>>(rows_json).map_or(0, |rows| rows.len())
+}
+
 /// Write the projection as the database's migrator (it owns `auth.users`;
 /// no App role can write it).
 pub fn write_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, rows_json: &str, full: bool, delete_ids: &[String]) -> Result<UsersWrite, OpsError> {
@@ -264,7 +273,8 @@ pub fn write_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &
         ops::load_active_by_name(&conn, project_id, db).ok_or_else(|| OpsError::NotFound(format!("no database {db}")))?
     };
     let (user, pw) = ops::migrator_creds(secrets, &row)?;
-    let out = ops::exec_as(ops, db, &user, &pw, &users_write_sql(rows_json, full, delete_ids))?;
+    let limits = Limits::upkeep(rows_in(rows_json));
+    let out = exec_within(ops, db, &user, &pw, &users_write_sql(rows_json, full, delete_ids), limits)?;
     let line = out.lines().last().unwrap_or("").trim();
     let n: Vec<u64> = line.split('|').filter_map(|x| x.trim().parse().ok()).collect();
     match n.as_slice() {
@@ -275,14 +285,14 @@ pub fn write_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &
 
 /// As the database's migrator (it owns `auth.users`, `k2.auth_sessions`
 /// and `k2.signout_queue`; no App role writes them).
-fn as_migrator(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, sql: &str) -> Result<String, OpsError> {
+fn as_migrator(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, sql: &str, rows: usize) -> Result<String, OpsError> {
     let row = {
         let h = k2_core::db::shared();
         let conn = h.lock();
         ops::load_active_by_name(&conn, project_id, db).ok_or_else(|| OpsError::NotFound(format!("no database {db}")))?
     };
     let (user, pw) = ops::migrator_creds(secrets, &row)?;
-    ops::exec_as(ops, db, &user, &pw, sql)
+    exec_within(ops, db, &user, &pw, sql, Limits::upkeep(rows))
 }
 
 /// The SQL that makes `k2.auth_sessions` (what `auth.sessions` and
@@ -323,7 +333,7 @@ fn counts(out: &str, what: &str) -> Result<UsersWrite, OpsError> {
 
 /// Write the sessions projection (see [`sessions_write_sql`]).
 pub fn write_sessions(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, rows_json: &str) -> Result<UsersWrite, OpsError> {
-    counts(&as_migrator(ops, secrets, project_id, db, &sessions_write_sql(rows_json))?, "auth.sessions")
+    counts(&as_migrator(ops, secrets, project_id, db, &sessions_write_sql(rows_json), rows_in(rows_json))?, "auth.sessions")
 }
 
 /// Most queued sign-outs one pass reads: [`SIGNOUT_READ_SQL`]'s LIMIT, as
@@ -364,17 +374,24 @@ pub fn parse_signouts(out: &str) -> Result<Vec<Signout>, OpsError> {
 
 /// The queued sign-outs, oldest first (at most [`SIGNOUT_BATCH`]).
 pub fn read_signouts(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str) -> Result<Vec<Signout>, OpsError> {
-    parse_signouts(&as_migrator(ops, secrets, project_id, db, SIGNOUT_READ_SQL)?)
+    parse_signouts(&as_migrator(ops, secrets, project_id, db, SIGNOUT_READ_SQL, 0)?)
 }
 
 /// Forget the sign-outs up to and including `seq` (they were carried out).
 pub fn done_signouts(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, seq: i64) -> Result<(), OpsError> {
-    as_migrator(ops, secrets, project_id, db, &format!("DELETE FROM k2.signout_queue WHERE seq <= {seq};")).map(|_| ())
+    as_migrator(ops, secrets, project_id, db, &format!("DELETE FROM k2.signout_queue WHERE seq <= {seq};"), 0).map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projection_s_rows_are_its_array_s_not_what_is_in_them() {
+        assert_eq!(rows_in("[]"), 0);
+        assert_eq!(rows_in(r#"[{"id":"a","raw_user_meta_data":{"list":[{"id":1},{"id":2},{"id":3}]}},{"id":"b"}]"#), 2);
+        assert_eq!(rows_in("not json"), 0);
+    }
 
     #[test]
     fn the_users_write_is_one_statement_with_quoted_rows() {

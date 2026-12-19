@@ -93,6 +93,8 @@ TS=(test --locked -p k2-sql --lib)
 I=(-- --ignored --nocapture --test-threads=1)
 # Lane A: identity and row security.
 drill "A compat identity and policy drill (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::real_pg_compat::real_pg_compat_identity_and_policy_drill "${I[@]}"
+drill "A queries in an App database end at their limit (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::watcher_real_pg:: "${I[@]}"
+drill "A a run ends at its limits (REALPG_ONEQUERY)" REALPG_ONEQUERY=1 -- "${TS[@]}" ops::one_query::limits_real_pg:: "${I[@]}"
 drill "A principal lock owner (REALPG_LOCK)" REALPG_LOCK=1 -- "${TS[@]}" tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass "${I[@]}"
 drill "A principal helpers are the server login's (REALPG_SRVROLE)" REALPG_SRVROLE=1 -- "${TS[@]}" tests::real_pg_server_role::real_pg_principal_helpers_are_the_server_logins "${I[@]}"
 # Lane B: the import.

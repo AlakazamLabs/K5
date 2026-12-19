@@ -8,7 +8,8 @@
 //!   which is the claims' `session_id`) or a device sign-in (the pass it
 //!   last minted). Both views read it. The daemon writes it, as the
 //!   migrator, whenever it differs from the user store (checked every 2 s
-//!   by the users watcher, and at every `auth.users` sync). The store stays
+//!   by the sign-outs' thread, which is its only writer, and after every
+//!   `auth.users` sync). The store stays
 //!   the truth: a row never makes a session.
 //! - **A DELETE signs out.** The views' INSTEAD OF trigger (SECURITY
 //!   DEFINER, the migrator's) removes the row and queues `(user, session)`
@@ -26,12 +27,15 @@
 //!   refused: within about 2 s of the commit (Supabase's own access JWTs
 //!   keep working until they expire).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use k2_core::skin::{self, compat::AppSession};
 use serde_json::json;
+
+use super::pauses::Pauses;
 
 use crate::sql::compat_ops::{self, Signout, UsersWrite};
 
@@ -72,9 +76,18 @@ pub(crate) fn wanted(db: &str) -> Result<(Vec<AppSession>, String), String> {
     Ok((rows, project))
 }
 
-fn last_written() -> &'static Mutex<HashMap<String, u64>> {
-    static M: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-    M.get_or_init(Default::default)
+/// The whole list is written this often, whatever changed.
+const FULL_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// Per database: the list this daemon last wrote, and when.
+fn last_written() -> MutexGuard<'static, HashMap<String, (u64, Instant)>> {
+    static M: OnceLock<Mutex<HashMap<String, (u64, Instant)>>> = OnceLock::new();
+    M.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The next pass writes `db`'s list, changed or not.
+pub(crate) fn write_again(db: &str) {
+    last_written().remove(db);
 }
 
 fn digest(s: &str) -> u64 {
@@ -84,7 +97,8 @@ fn digest(s: &str) -> u64 {
 }
 
 /// Write `db`'s session list when it differs from what this daemon last
-/// wrote (`force`: always). `None`: nothing to write.
+/// wrote (`force`: always). `None`: nothing to write. Only [`tick`] calls it
+/// in the daemon: one writer.
 pub(crate) fn write(db: &str, force: bool) -> Result<Option<UsersWrite>, String> {
     let (rows, project) = wanted(db)?;
     if project.is_empty() {
@@ -92,12 +106,12 @@ pub(crate) fn write(db: &str, force: bool) -> Result<Option<UsersWrite>, String>
     }
     let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
     let d = digest(&json);
-    if !force && last_written().lock().unwrap_or_else(|e| e.into_inner()).get(db) == Some(&d) {
+    if !force && last_written().get(db).is_some_and(|(was, at)| *was == d && at.elapsed() < FULL_EVERY) {
         return Ok(None);
     }
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let w = compat_ops::write_sessions(crate::sql::routes::current_ops(), &secrets, &project, db, &json).map_err(|e| e.hint().to_string())?;
-    last_written().lock().unwrap_or_else(|e| e.into_inner()).insert(db.to_string(), d);
+    last_written().insert(db.to_string(), (d, Instant::now()));
     Ok(Some(w))
 }
 
@@ -143,7 +157,7 @@ pub(crate) fn carry_out(apps: &[(String, String)], s: &Signout) -> Result<usize,
 
 /// Carry out `db`'s queued sign-outs, oldest first. Stops at the first
 /// that fails (it stays queued for the next pass); the ones before it are
-/// forgotten. The list is rewritten after.
+/// forgotten. [`tick`] writes the list after.
 pub(crate) fn drain(db: &str) -> Result<Drained, String> {
     let (apps, project) = apps_on(db)?;
     if project.is_empty() {
@@ -174,48 +188,52 @@ pub(crate) fn drain(db: &str) -> Result<Drained, String> {
     if let Some(seq) = upto {
         compat_ops::done_signouts(ops, &secrets, &project, db, seq).map_err(|e| format!("{} (the sign-outs were carried out; they run again, harmlessly)", e.hint()))?;
     }
-    if let Err(e) = write(db, true) {
-        eprintln!("[compat] {db}: auth.sessions not rewritten after sign-outs: {e}");
-    }
+    write_again(db);
     match failed {
         Some(e) => Err(e),
         None => Ok(out),
     }
 }
 
-/// The last error logged per database (the watcher logs a change, not
-/// every tick).
-fn last_error() -> &'static Mutex<HashMap<String, String>> {
-    static M: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    M.get_or_init(Default::default)
+/// The last error logged per database and kind of work (the watcher logs a
+/// change, not every tick).
+fn last_error() -> MutexGuard<'static, HashMap<(String, &'static str), String>> {
+    static M: OnceLock<Mutex<HashMap<(String, &'static str), String>>> = OnceLock::new();
+    M.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn log_once(db: &str, what: Option<String>) {
-    let mut g = last_error().lock().unwrap_or_else(|e| e.into_inner());
+fn log_once(db: &str, kind: &'static str, what: Option<String>) {
+    let mut g = last_error();
+    let key = (db.to_string(), kind);
     match what {
-        Some(e) if g.get(db) != Some(&e) => {
-            eprintln!("[compat] {db}: {e}");
-            g.insert(db.to_string(), e);
+        Some(e) if g.get(&key) != Some(&e) => {
+            eprintln!("[compat] {db}: {kind}: {e}");
+            g.insert(key, e);
         }
         Some(_) => {}
-        None => {
-            g.remove(db);
-        }
+        None => _ = g.remove(&key),
     }
+}
+
+/// The databases [`upgrade_once`] is done with.
+fn upgraded() -> MutexGuard<'static, BTreeSet<String>> {
+    static DONE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    DONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A database whose layer an older K2 turned on has no `k2.auth_sessions`
-/// yet: its schema is put in again, once per daemon run.
+/// yet: its schema is put in again, once per daemon run (a failed try is
+/// made again after the database's pause).
 fn upgrade_once(db: &str, login: &str, err: &str) -> bool {
-    static DONE: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     if !(err.contains("auth_sessions") || err.contains("signout_queue")) || !err.contains("does not exist") {
         return false;
     }
-    if !DONE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(db.to_string()) {
+    if upgraded().contains(db) {
         return false;
     }
     match compat_ops::reinstall_auth_schema(crate::sql::routes::current_ops(), db, login) {
         Ok(()) => {
+            upgraded().insert(db.to_string());
             eprintln!("[compat] {db}: the auth schema was from an older version; put in again (auth.sessions is now the live session list)");
             true
         }
@@ -226,31 +244,43 @@ fn upgrade_once(db: &str, login: &str, err: &str) -> bool {
     }
 }
 
-/// One watcher pass: every compat database's sign-outs, then its list.
+/// A minute at most: a sign-out someone asked for waits on it.
+static SIGNOUT_PAUSES: Pauses = Pauses::new(Duration::from_secs(2), Duration::from_secs(60));
+/// The list's own: it never delays the sign-outs.
+static LIST_PAUSES: Pauses = Pauses::new(Duration::from_secs(2), Duration::from_secs(60));
+
+/// One watcher pass: every compat database's sign-outs, then the lists. A
+/// database that fails is tried again after a pause ([`Pauses`]), one for
+/// each of the two.
 pub(crate) fn tick() {
-    let mut dbs: Vec<(String, String)> = match super::door_config::all() {
+    let dbs: BTreeMap<String, String> = match super::door_config::all() {
         Ok(a) => a.into_iter().map(|s| (s.config.database, s.config.authenticator)).collect(),
         Err(e) => return eprintln!("[compat] sessions: {e}"),
     };
-    dbs.sort();
-    dbs.dedup_by(|a, b| a.0 == b.0);
-    for (db, login) in dbs {
-        let mut err = None;
-        match drain(&db) {
-            Ok(d) if d.signouts > 0 => eprintln!("[compat] {db}: {} queued sign-out(s) carried out, {} session(s) ended", d.signouts, d.ended),
-            Ok(_) => {}
-            Err(e) => err = Some(format!("sign-outs from auth.sessions NOT carried out: {e}")),
-        }
-        if err.is_none() {
-            if let Err(e) = write(&db, false) {
-                err = Some(format!("auth.sessions NOT written: {e}"));
+    SIGNOUT_PAUSES.keep(|db| dbs.contains_key(db));
+    LIST_PAUSES.keep(|db| dbs.contains_key(db));
+    last_written().retain(|db, _| dbs.contains_key(db));
+    upgraded().retain(|db| dbs.contains_key(db));
+    last_error().retain(|(db, _), _| dbs.contains_key(db));
+    let each = |pauses: &Pauses, kind: &'static str, what: &dyn Fn(&str) -> Result<(), String>| {
+        for db in pauses.ready(dbs.keys().cloned().collect()) {
+            let started = Instant::now();
+            let err = what(&db).err().filter(|e| !upgrade_once(&db, &dbs[&db], e));
+            match err {
+                Some(_) => _ = pauses.failed(&db, started.elapsed()),
+                None => _ = pauses.worked(&db),
             }
+            log_once(&db, kind, err);
         }
-        if err.as_deref().is_some_and(|e| upgrade_once(&db, &login, e)) {
-            err = None;
+    };
+    each(&SIGNOUT_PAUSES, "sign-outs from auth.sessions NOT carried out", &|db| {
+        let d = drain(db)?;
+        if d.signouts > 0 {
+            eprintln!("[compat] {db}: {} queued sign-out(s) carried out, {} session(s) ended", d.signouts, d.ended);
         }
-        log_once(&db, err);
-    }
+        Ok(())
+    });
+    each(&LIST_PAUSES, "auth.sessions NOT written", &|db| write(db, false).map(|_| ()));
 }
 
 #[cfg(test)]

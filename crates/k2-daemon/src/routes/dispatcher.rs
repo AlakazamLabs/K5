@@ -8876,9 +8876,7 @@ async fn handle_one_request(
             let who = crate::caller_who::who_from_tcp(&query, bearer_token.as_deref(), state.token.as_str());
             let params = super::http::parse_params(&path, &query);
             let p_owned = p.to_string();
-            let r = crate::rt::spawn_blocking(move || crate::apps::routes::handle(&p_owned, who, &body_bytes, &params))
-                .await
-                .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")));
+            let r = crate::apps::compat::users_sync::answer_settled(move || crate::apps::routes::handle(&p_owned, who, &body_bytes, &params)).await;
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         }
         // K2 compute nodes (prd-k2-compute-nodes-v1). Dark (404) until
@@ -14063,11 +14061,10 @@ async fn handle_one_request(
                 .or_else(|| super::http::extract_token(&query).map(str::to_string));
             let params = super::http::parse_params(&path, &query);
             let p_owned = p.to_string();
-            let r = crate::rt::spawn_blocking(move || {
+            let r = crate::apps::compat::users_sync::answer_settled(move || {
                 crate::apps::app_key_routes::handle(&p_owned, is_post, presented.as_deref(), &body, &params)
             })
-            .await
-            .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")));
+            .await;
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         }
         // GET /v1/chat/jwks — PUBLIC, the Sew chat-pass keys (S28 §8):

@@ -384,10 +384,15 @@ fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 
 // ── the routes ───────────────────────────────────────────────────────
 
-/// One `/auth/v1` request. Blocking work runs off the async threads.
+/// One `/auth/v1` request. Blocking work runs off the async threads; a user
+/// it changed is in `auth.users` when it answers.
 pub async fn handle(req: DoorRequest, ctx: &Ctx) -> DoorAnswer {
     let c = ctx.clone();
-    door::blocking(move || route(&req, &c)).await.unwrap_or_else(|| gerr(500, "unexpected_failure", "worker join"))
+    let Some((answer, changes)) = door::blocking(move || super::users_sync::noting(|| route(&req, &c))).await else {
+        return gerr(500, "unexpected_failure", "worker join");
+    };
+    super::users_sync::settled(changes).await;
+    answer
 }
 
 fn route(req: &DoorRequest, ctx: &Ctx) -> DoorAnswer {

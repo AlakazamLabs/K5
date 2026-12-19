@@ -491,7 +491,7 @@ fn apply_privilege_sync(
 ) -> Result<(), OpsError> {
     let sql = privilege_sync_sql(&row.name, grants);
     let (user, pw) = migrator_creds(secrets, row)?;
-    let out = exec_as(ops, &row.name, &user, &pw, &sql).map_err(|e| match cluster_of(&row.name) {
+    let out = one_query::exec_within(ops, &row.name, &user, &pw, &sql, one_query::Limits::MIGRATION).map_err(|e| match cluster_of(&row.name) {
         Ok(cl) => owner_tables::passed_on(ops, &cl, &row.name, &grants.iter().map(|g| g.role.clone()).collect::<Vec<_>>(), e),
         Err(_) => e,
     })?;
@@ -1614,7 +1614,7 @@ pub(crate) fn exec_as(
     password: &str,
     sql: &str,
 ) -> Result<String, OpsError> {
-    exec_as_role(ops, db, user, password, sql, None)
+    exec_as_role(ops, db, user, password, sql, None, one_query::Limits::ORDINARY)
 }
 
 /// psql argv for one role-scoped run. Real psql never reads stdin once
@@ -1664,12 +1664,12 @@ fn exec_as_role(
     user: &str,
     password: &str,
     sql: &str,
-    set_role: Option<&str>,
+    set_role: Option<&str>, limits: one_query::Limits,
 ) -> Result<String, OpsError> {
     let cl = cluster_of(db)?;
     let psql = cl.client_bin(ops, "psql");
-    let c = one_query::RoleSql { psql: &psql, port: cl.port, db, user, password, set_role: set_role.filter(|role| *role != user) };
-    let out = ops.run_sql(&c, sql).map_err(OpsError::Engine)?;
+    let c = one_query::RoleSql { psql: &psql, port: cl.port, db, user, password, set_role: set_role.filter(|role| *role != user), limits, left: &Default::default() };
+    let out = one_query::run_to_its_end(ops, &cl, &c, sql).map_err(OpsError::Engine)?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -1874,7 +1874,7 @@ pub fn migrate_db(
         let sql = one_query::migration_body(&sql).map_err(|e| OpsError::Usage(format!("{}: {e}", path.strip_prefix(ws_path).unwrap_or(&path).display())))?;
         policies.get_or_insert_with(|| policy_calls::before(ops, &row.name, &user, &pw));
         let before = exec_as(ops, &row.name, &user, &pw, one_query::SETTINGS_SQL)?;
-        exec_as(ops, &row.name, &user, &pw, &one_query::with_settings_check(&sql, &before)).map_err(one_query::migration_hint)?;
+        one_query::exec_within(ops, &row.name, &user, &pw, &one_query::with_settings_check(&sql, &before), one_query::Limits::MIGRATION).map_err(one_query::migration_hint)?;
         let mut insert = format!(
             "INSERT INTO _k2_migrations (version, checksum) VALUES ({ver}, {sum});",
             ver = pg_quote_literal(&version),
@@ -3968,7 +3968,7 @@ fn dump_exec(ops: &dyn SystemOps, r: &DumpRunner, sql: &str) -> Result<String, O
             &dml.user,
             &dml.password,
             sql,
-            dml.bind.as_deref(),
+            dml.bind.as_deref(), one_query::Limits::ORDINARY,
         ),
         DumpRunner::Guest(g) => {
             let mut args = guest_psql_args(g, true);

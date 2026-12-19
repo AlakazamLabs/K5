@@ -111,6 +111,10 @@ pub trait SystemOps: Send + Sync {
     /// or `install-ram-fence`. Never pass agent SQL — callers construct
     /// CREATE DATABASE/ROLE / ALTER SYSTEM only.
     fn run_helper(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String>;
+    /// [`Self::run_helper`], its answer waited for at most `limit`.
+    fn run_helper_within(&self, args: &[&str], stdin: &[u8], _limit: std::time::Duration) -> Result<String, String> {
+        self.run_helper(args, Some(stdin))
+    }
     /// Unprivileged client tool (`psql` / `pg_dump` / `pg_restore`) as a
     /// workspace role on loopback. Env is `KEY=VAL` pairs (PGPASSWORD).
     fn run_cmd(
@@ -224,6 +228,13 @@ impl SystemOps for RealSystemOps {
     /// is refused with how to install it: the legacy `k2-pg-helper` (psql
     /// over stdin as the superuser, with none of the root helper's session
     /// settings) is never used.
+    fn run_helper_within(&self, args: &[&str], stdin: &[u8], limit: std::time::Duration) -> Result<String, String> {
+        let (args, stdin): (Vec<String>, Vec<u8>) = (args.iter().map(|a| a.to_string()).collect(), stdin.to_vec());
+        super::ops::one_query::within(limit, move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            RealSystemOps.run_helper(&args, Some(&stdin))
+        })
+    }
     fn run_helper(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
         // A second cluster (`--cluster <M>`) and the cluster verbs need the
         // `pgmajor` helper (protocol 9). Refused here, before any argv is

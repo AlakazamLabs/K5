@@ -8,17 +8,25 @@
 //!   checked; a difference is logged loudly and repaired, the store wins);
 //!   on `k2 app compat sync-users`; when skin.db's access generation moves
 //!   (a user added, changed, disabled or removed; [`spawn_watcher`]); and
-//!   synchronously by a call that makes a user ([`after_user_change`])
-//!   before it answers, so an insert that references the new id never
-//!   races.
+//!   for a call that makes a user ([`after_user_change`]) before it
+//!   answers, so an insert that references the new id never
+//!   races (a database that can't be written gets the change with a later
+//!   round; the call answers all the same).
 //! - A removed user's row is deleted, so the App's `ON DELETE` rules fire.
 //!   A disabled user is banned (`banned_until = infinity`).
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use tokio::sync::watch;
 
+use super::pauses::Pauses;
+use crate::cli_response::CliResponse;
 use crate::sql::compat_ops::{self, UsersWrite};
 use k2_core::brand::CLI_NAME;
 
@@ -87,9 +95,65 @@ pub(crate) fn wanted(db: &str) -> Result<(Vec<UserRow>, Vec<String>, String), St
     Ok((rows, skipped, project))
 }
 
+/// One writer of a database's `auth.users` at a time, from reading the store
+/// to the end of the write; and which changes it has written.
+pub(crate) struct Turn {
+    pub(crate) lock: parking_lot::Mutex<()>,
+    /// Changes so far: each is saved in the store before it counts itself.
+    changes: AtomicU64,
+    /// A thread of [`write_soon`] is at it.
+    writing: AtomicBool,
+    through: watch::Sender<Through>,
+}
+
+/// Up to which change the writes have come.
+#[derive(Debug, Default, Clone, Copy)]
+struct Through {
+    /// All of these are in `auth.users`.
+    written: u64,
+    /// These had a write that failed: a later round brings them.
+    given_up: u64,
+}
+
+impl Default for Turn {
+    fn default() -> Turn {
+        Turn { lock: Default::default(), changes: AtomicU64::new(0), writing: AtomicBool::new(false), through: watch::Sender::new(Through::default()) }
+    }
+}
+
+impl Turn {
+    /// Whether a change isn't in `auth.users` yet.
+    fn behind(&self) -> bool {
+        self.through.borrow().written < self.changes.load(Ordering::SeqCst)
+    }
+}
+
+static TURNS: Mutex<BTreeMap<String, Arc<Turn>>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn turn(db: &str) -> Arc<Turn> {
+    TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(db.to_string()).or_default().clone()
+}
+
 /// Make `db`'s `auth.users` equal the store (full: rows no App lists are
 /// deleted). Returns what changed.
 pub(crate) fn sync_database(db: &str) -> Result<UsersWrite, String> {
+    let turn = turn(db);
+    let _turn = turn.lock.lock();
+    let w = write_held(db, &turn)?;
+    PAUSES.worked(db);
+    Ok(w)
+}
+
+/// [`sync_database`] with `db`'s turn held.
+fn write_held(db: &str, turn: &Turn) -> Result<UsersWrite, String> {
+    // Read first: every change counted by now is in what is read next.
+    let upto = turn.changes.load(Ordering::SeqCst);
+    let w = write_now(db)?;
+    turn.through.send_modify(|t| t.written = t.written.max(upto));
+    Ok(w)
+}
+
+fn write_now(db: &str) -> Result<UsersWrite, String> {
     let (rows, skipped, project) = wanted(db)?;
     if project.is_empty() {
         return Ok(UsersWrite::default());
@@ -104,37 +168,74 @@ pub(crate) fn sync_database(db: &str) -> Result<UsersWrite, String> {
     for s in super::door_config::for_database(db)? {
         let _ = super::door_config::mark_synced(&s.config.app_id, now);
     }
-    // The session list rides along (a removed user's rows go with them).
-    if let Err(e) = super::sessions_sync::write(db, true) {
-        eprintln!("[compat] {db}: auth.sessions not written: {e}");
-    }
+    // The session list follows with its own writer's next pass.
+    super::sessions_sync::write_again(db);
     Ok(w)
 }
 
-/// Every compat database, once. `loud`: a repaired difference is logged as
-/// one (the boot check); lines are returned either way.
-pub(crate) fn sync_all(loud: bool) -> Vec<String> {
-    let mut dbs: Vec<String> = match super::door_config::all() {
-        Ok(a) => a.into_iter().map(|s| s.config.database).collect(),
-        Err(e) => return vec![format!("compat: {e}")],
-    };
-    dbs.sort();
-    dbs.dedup();
-    dbs.into_iter()
-        .map(|db| match sync_database(&db) {
-            Ok(w) if w.changed() && loud => format!(
-                "{db}: auth.users differed from the App users and was repaired ({} added, {} changed, {} removed)",
-                w.inserted, w.updated, w.deleted
-            ),
-            Ok(w) => format!("{db}: auth.users in step ({} added, {} changed, {} removed)", w.inserted, w.updated, w.deleted),
-            Err(e) => format!("{db}: auth.users NOT synced: {e}"),
-        })
-        .collect()
+/// How long the answer to a call that changed a user waits for the write.
+const CHANGE_WAIT: Duration = Duration::from_secs(5);
+
+/// A change a call made, for [`settled`] to wait for.
+pub(crate) struct Change {
+    turn: Arc<Turn>,
+    number: u64,
 }
 
-/// A call that made, changed or removed a user of the App whose service
-/// is `service_id`: write the projection now, before answering. A no-op
-/// when no App with that service has the layer on.
+thread_local! {
+    /// The changes of the call this thread is handling ([`noting`]).
+    static NOTED: RefCell<Option<Vec<Change>>> = const { RefCell::new(None) };
+}
+
+/// Run a call's handler; with its answer, the changes of users it made. The
+/// answer goes out once they are [`settled`].
+pub(crate) fn noting<T>(handler: impl FnOnce() -> T) -> (T, Vec<Change>) {
+    /// The thread goes back to the pool without a list, a panic included.
+    struct Clean;
+    impl Drop for Clean {
+        fn drop(&mut self) {
+            NOTED.set(None);
+        }
+    }
+    let _clean = Clean;
+    NOTED.set(Some(Vec::new()));
+    let answer = handler();
+    (answer, NOTED.take().unwrap_or_default())
+}
+
+/// Until each of `changes` is in `auth.users` (an insert that references a
+/// new id works then), or is left to a later round: its database is in its
+/// pause, its write failed, or [`CHANGE_WAIT`] is over. It holds no thread.
+pub(crate) async fn settled(changes: Vec<Change>) {
+    let all = async {
+        for c in changes {
+            let mut through = c.turn.through.subscribe();
+            drop(through.wait_for(|t| t.written.max(t.given_up) >= c.number).await);
+        }
+    };
+    let _ = tokio::time::timeout(CHANGE_WAIT, all).await;
+}
+
+/// A route's answer, its handler run off the async threads: what it changed
+/// is [`settled`].
+pub(crate) async fn answer_settled(handler: impl FnOnce() -> CliResponse + Send + 'static) -> CliResponse {
+    match crate::rt::spawn_blocking(move || noting(handler)).await {
+        Ok((answer, changes)) => {
+            settled(changes).await;
+            answer
+        }
+        Err(e) => CliResponse::internal_error(format!("worker join: {e}")),
+    }
+}
+
+/// A call made, changed or removed a user of the App whose service is
+/// `service_id`: the projection is written now. A no-op when no App with
+/// that service has the layer on.
+///
+/// The change itself is saved already, and the call answers whatever
+/// happens here. The route waits for the write before the answer goes out
+/// ([`noting`], [`settled`]); this returns at once. Changes at the same
+/// moment share a write, one at a time per database.
 pub fn after_user_change(service_id: &str) {
     let dbs: Vec<String> = match super::door_config::all() {
         Ok(a) => {
@@ -148,55 +249,158 @@ pub fn after_user_change(service_id: &str) {
         Err(_) => return,
     };
     for db in dbs {
-        if let Err(e) = sync_database(&db) {
-            eprintln!("[compat] {db}: auth.users not written after a user change: {e}");
+        let turn = turn(&db);
+        let number = turn.changes.fetch_add(1, Ordering::SeqCst) + 1;
+        // Counted first: a write that fails after this gives it up too.
+        if PAUSES.due(&db) && write_soon(&db, &turn) {
+            NOTED.with_borrow_mut(|noted| {
+                if let Some(noted) = noted {
+                    noted.push(Change { turn, number });
+                }
+            });
+        }
+    }
+}
+
+/// See that a thread writes `db`'s changes, one after the other until none
+/// is left or a write fails: one thread per database, however many calls
+/// changed something. `false`: there is none to be had.
+fn write_soon(db: &str, turn: &Arc<Turn>) -> bool {
+    if turn.writing.swap(true, Ordering::SeqCst) {
+        // It looks once more after it said it is done.
+        return true;
+    }
+    let (name, t) = (db.to_string(), turn.clone());
+    #[cfg(test)]
+    let (scoped, ops) = (k2_core::db::scoped_handle_for_test(), crate::sql::routes::current_ops());
+    let work = move || loop {
+        while t.behind() && PAUSES.due(&name) {
+            let _turn = t.lock.lock();
+            if t.behind() && PAUSES.due(&name) {
+                let _ = attempt(&name, &t);
+            }
+        }
+        t.writing.store(false, Ordering::SeqCst);
+        if !(t.behind() && PAUSES.due(&name)) || t.writing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+    };
+    #[cfg(test)]
+    let work = move || {
+        let work = || crate::sql::routes::with_test_ops(ops, work);
+        match scoped {
+            Some(h) => k2_core::db::with_scoped_handle(h, work),
+            None => work(),
+        }
+    };
+    let spawned = std::thread::Builder::new().name("compat-change".into()).spawn(work);
+    if spawned.is_err() {
+        turn.writing.store(false, Ordering::SeqCst);
+    }
+    spawned.is_ok()
+}
+
+/// One write with `db`'s turn held: what came of it goes to its pause and
+/// the log, and a failed one leaves the change for a later round.
+fn attempt(db: &str, turn: &Turn) -> Option<UsersWrite> {
+    let (gen, started) = (k2_core::skin::write_generation(), Instant::now());
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_held(db, turn))).unwrap_or_else(|_| Err("the write stopped on an internal error".into()));
+    match r {
+        Ok(w) => {
+            // No second write of the same in the next round. The first after
+            // a start stays the round's: the boot check logs it.
+            if let Some(last) = WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).get_mut(db) {
+                *last = (gen, started);
+            }
+            if PAUSES.worked(db) {
+                eprintln!("[compat] {db}: auth.users written again ({} added, {} changed, {} removed)", w.inserted, w.updated, w.deleted);
+            }
+            Some(w)
+        }
+        Err(e) => {
+            let pause = PAUSES.failed(db, started.elapsed());
+            // After the pause began: who counts itself from here on sees it.
+            turn.through.send_modify(|t| t.given_up = turn.changes.load(Ordering::SeqCst));
+            if let Some(pause) = pause {
+                eprintln!("[compat] {db}: auth.users NOT synced, tried again from {} s on: {e}", pause.as_secs());
+            }
+            None
         }
     }
 }
 
 static WATCHING: AtomicBool = AtomicBool::new(false);
-static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
+/// A full check of a database at least this often, whatever changed.
+const FULL_EVERY: Duration = Duration::from_secs(15 * 60);
+/// When a database that fails is tried again.
+static PAUSES: Pauses = Pauses::new(Duration::from_secs(5), FULL_EVERY);
+/// Per database: the access generation its last full write that worked saw,
+/// and when that was.
+static WRITTEN: Mutex<BTreeMap<String, (u64, Instant)>> = Mutex::new(BTreeMap::new());
 
-/// Once per daemon: the boot check (loud), then a write whenever skin.db's
-/// access generation moves (checked every 2 s), and a full check every 15
-/// minutes (last sign-in times aren't access writes). Every 2 s also
-/// carries out the sign-outs a DELETE on `auth.sessions` queued and
-/// rewrites the session list when it changed ([`super::sessions_sync`]).
+/// Once per daemon: two threads, each a round every 2 s.
+///
+/// - `compat-signouts` carries out the sign-outs a DELETE on `auth.sessions`
+///   queued and rewrites the session list when it changed
+///   ([`super::sessions_sync::tick`]).
+/// - `compat-users` writes `auth.users` ([`round`]).
 pub fn spawn_watcher() {
     if WATCHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::Builder::new()
-        .name("compat-users".into())
-        .spawn(|| {
-            let _ = std::panic::catch_unwind(notice_unmoved_metadata);
-            let mut ticks: u64 = 0;
-            loop {
-                let any = super::door_config::all().map(|a| !a.is_empty()).unwrap_or(false);
-                let gen = k2_core::skin::write_generation();
-                let first = SEEN.load(Ordering::SeqCst) == u64::MAX;
-                if any && (first || gen != SEEN.load(Ordering::SeqCst) || ticks % 450 == 0) {
-                    SEEN.store(gen, Ordering::SeqCst);
-                    let _ = std::panic::catch_unwind(|| {
-                        for line in sync_all(first) {
-                            if first || !line.contains("in step (0 added, 0 changed, 0 removed)") {
-                                eprintln!("[compat] {line}");
-                            }
-                        }
-                    });
-                } else if !any {
-                    SEEN.store(gen, Ordering::SeqCst);
-                }
-                if any {
-                    // auth.sessions: queued sign-outs, then the list.
-                    let _ = std::panic::catch_unwind(super::sessions_sync::tick);
-                }
-                ticks += 1;
-                std::thread::sleep(std::time::Duration::from_secs(2));
-            }
-        })
-        .map(|_| ())
-        .unwrap_or_else(|e| eprintln!("[compat] users watcher: {e}"));
+    let every = |name: &str, what: fn()| {
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || loop {
+            let _ = std::panic::catch_unwind(what);
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        if let Err(e) = spawned {
+            eprintln!("[compat] {name}: {e}");
+        }
+    };
+    every("compat-signouts", super::sessions_sync::tick);
+    every("compat-users", || {
+        static TOLD: Once = Once::new();
+        TOLD.call_once(|| _ = std::panic::catch_unwind(notice_unmoved_metadata));
+        round();
+    });
+}
+
+/// One round over `auth.users`: every compat database with a change still
+/// to carry over ([`after_user_change`]), or not written since
+/// skin.db's access generation last moved, or in [`FULL_EVERY`] (last
+/// sign-in times aren't access writes). The first write after a start is
+/// the boot check: a difference is logged as one. A database that fails
+/// keeps its turn, after a pause that grows ([`Pauses`]).
+pub(crate) fn round() {
+    let Ok(all) = super::door_config::all() else { return };
+    let dbs: BTreeSet<String> = all.into_iter().map(|s| s.config.database).collect();
+    let written = || WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    written().retain(|db, _| dbs.contains(db));
+    TURNS.lock().unwrap_or_else(|e| e.into_inner()).retain(|db, t| dbs.contains(db) || Arc::strong_count(t) > 1);
+    PAUSES.keep(|db| dbs.contains(db));
+    let gen = k2_core::skin::write_generation();
+    let due = dbs.into_iter().filter(|db| turn(db).behind() || written().get(db).is_none_or(|(g, at)| *g != gen || at.elapsed() >= FULL_EVERY)).collect();
+    for db in PAUSES.ready(due) {
+        let turn = turn(&db);
+        // A call's own write is under way: what is still due is in the next
+        // round.
+        let Some(_turn) = turn.lock.try_lock() else { continue };
+        if !PAUSES.due(&db) {
+            continue;
+        }
+        let started = Instant::now();
+        let Some(w) = attempt(&db, &turn) else { continue };
+        let first = !written().contains_key(&db);
+        if first {
+            written().insert(db.clone(), (gen, started));
+        }
+        let n = format!("({} added, {} changed, {} removed)", w.inserted, w.updated, w.deleted);
+        if first && w.changed() {
+            eprintln!("[compat] {db}: auth.users differed from the App users and was repaired {n}");
+        } else if first || w.changed() {
+            eprintln!("[compat] {db}: auth.users in step {n}");
+        }
+    }
 }
 
 /// Once: tell the owner which App users' 0.46.18 `app_metadata` wasn't
@@ -255,6 +459,52 @@ mod tests {
         assert!(n[0].contains(&format!("- {} · {user}", f.app)), "{}", n[0]);
         notice_unmoved_metadata();
         assert_eq!(notices().len(), 1, "never twice");
+    }
+
+    #[test]
+    fn a_call_s_changes_are_its_own_and_none_outlives_it() {
+        let note = |number| {
+            NOTED.with_borrow_mut(|n| {
+                let Some(n) = n else { return false };
+                n.push(Change { turn: Default::default(), number });
+                true
+            })
+        };
+        let (answer, changes) = noting(|| {
+            note(1);
+            note(2);
+            "answer"
+        });
+        assert_eq!((answer, changes.iter().map(|c| c.number).collect::<Vec<_>>()), ("answer", vec![1, 2]));
+        assert!(std::panic::catch_unwind(|| noting::<()>(|| panic!("in a handler"))).is_err());
+        assert!(!note(3), "nobody is listening on this thread");
+        assert!(noting(|| ()).1.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_waits_for_its_own_change_five_seconds_at_most() {
+        let turn = Arc::new(Turn::default());
+        let wait = |number| {
+            let (turn, t) = (turn.clone(), tokio::time::Instant::now());
+            async move {
+                settled(vec![Change { turn, number }]).await;
+                t.elapsed().as_secs()
+            }
+        };
+        let later = |secs, what: fn(&mut Through)| {
+            let turn = turn.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                turn.through.send_modify(what);
+            });
+        };
+        later(1, |t| t.written = 3);
+        assert_eq!(tokio::join!(wait(1), wait(3)), (1, 1), "both in one write");
+        assert_eq!(wait(2).await, 0, "written already");
+        later(1, |t| t.written = 3);
+        later(2, |t| t.given_up = 4);
+        assert_eq!(wait(4).await, 2, "another's write is none of its; a failed one ends the wait");
+        assert_eq!(wait(5).await, 5, "nothing comes");
     }
 
     #[test]

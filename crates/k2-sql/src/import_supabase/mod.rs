@@ -387,7 +387,7 @@ fn write(
     let db = row.name.as_str();
     let on = |step: &'static str| move |e: OpsError| (step, e);
     let stop = ["-v", "ON_ERROR_STOP=1"];
-    let as_mig = |sql: &str| ops::exec_as(ops, db, mig, pw, sql);
+    let as_mig = |sql: &str| ops::one_query::exec_within(ops, db, mig, pw, sql, ops::one_query::Limits::IMPORT);
     // The standard roles (once per cluster) and K2's schemas.
     ops::su_psql(ops, cl, "postgres", &stop, Some(standin::roles_sql().as_bytes())).map_err(on("roles"))?;
     let roles = ops::su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(standin::ROLES_CHECK.as_bytes())).map_err(on("roles"))?;

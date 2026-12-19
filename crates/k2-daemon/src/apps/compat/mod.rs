@@ -41,6 +41,7 @@ pub mod drill_http;
 pub mod http;
 pub mod identity_token;
 pub mod issuers;
+pub(crate) mod pauses;
 pub mod pool;
 pub mod rest_door;
 pub mod routes;
@@ -61,6 +62,8 @@ pub mod users_sync;
 
 #[cfg(test)]
 mod real_pg_compat;
+#[cfg(test)]
+mod watcher_real_pg;
 #[cfg(test)]
 mod storage_real_pg;
 #[cfg(test)]
