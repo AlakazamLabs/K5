@@ -52,6 +52,7 @@ pub mod storage_bind;
 pub mod storage_bytes;
 pub mod storage_door;
 pub mod storage_err;
+pub mod storage_headers;
 pub mod storage_import;
 pub mod storage_ops;
 pub mod storage_pg;

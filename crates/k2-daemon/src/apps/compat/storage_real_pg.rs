@@ -688,6 +688,32 @@ async fn real_pg_storage_render() {
     assert_eq!((st, h.get("content-type").map(String::as_str)), (200, Some("image/png")), "{}", String::from_utf8_lossy(&body));
     assert_eq!(image_dims(&body), (32, 16));
     assert_eq!(h.get("access-control-allow-origin").map(String::as_str), Some("*"), "a public rendering needs no credential");
+    assert_eq!(h.get("x-content-type-options").map(String::as_str), Some("nosniff"));
+
+    // ── an SVG on every route: its type is final and it runs no scripts ──
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>".as_slice();
+    let (st, _, body) = call(app, req("POST", "/object/avatars/u/a.svg", Some("test-a"), &[("Content-Type", "image/svg+xml")], svg)).await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+    let sign = |path: &'static str| async move {
+        let (st, _, body) = call(app, req("POST", &format!("/object/sign/avatars/{path}"), Some("test-a"), &[], br#"{"expiresIn": 60}"#)).await;
+        assert_eq!(st, 200, "sign {path}: {}", String::from_utf8_lossy(&body));
+        j(&body)["signedURL"].as_str().expect("signedURL").to_string()
+    };
+    for (file, sandboxed) in [("u/a.svg", true), ("u/a.png", false)] {
+        for (route, auth) in [(format!("/object/public/avatars/{file}"), None), (sign(file).await, None), (format!("/object/authenticated/avatars/{file}"), Some("test-a"))] {
+            let (st, whole, _) = call(app, req("GET", &route, auth, &[], b"")).await;
+            assert_eq!(st, 200, "{route}");
+            let etag = whole.get("etag").expect("etag").clone();
+            for (want, method, extra) in [(200, "GET", vec![]), (200, "HEAD", vec![]), (206, "GET", vec![("Range", "bytes=0-3")]), (304, "GET", vec![("If-None-Match", etag.as_str())])] {
+                let (st, h, _) = call(app, req(method, &route, auth, &extra, b"")).await;
+                assert_eq!(st, want, "{method} {route}");
+                assert_eq!(h.get("x-content-type-options").map(String::as_str), Some("nosniff"), "{method} {route} {want}");
+                // `call` keeps the last line of a header sent twice.
+                let csp = h.get("content-security-policy").map(String::as_str);
+                assert_eq!(csp, Some(if sandboxed { "sandbox" } else { "frame-ancestors 'self'" }), "{method} {route} {want}");
+            }
+        }
+    }
 
     // ── signed: the token's transform, never the query's ──
     let (st, _, body) = call(
@@ -705,7 +731,11 @@ async fn real_pg_storage_render() {
     assert!(!h.contains_key("cache-control"), "and not the object's Cache-Control (storage-api's rule)");
     let plain_tok = url.split("token=").nth(1).expect("token").to_string();
     let (st, _, body) = call(app, req("GET", &format!("/object/sign/photos/{key}?token={plain_tok}"), None, &[], b"")).await;
-    assert_eq!((st, body == src), (200, true), "the same token on /object/sign is the original (storage-api's behaviour)");
+    assert_eq!((st, j(&body)["code"].clone()), (400, json!("InvalidSignature")), "a rendering's link opens the rendering only");
+    let (_, _, body) = call(app, req("POST", &format!("/object/sign/photos/{key}"), Some("test-a"), &[], json!({"expiresIn": 60, "transform": {"format": "origin"}}).to_string().as_bytes())).await;
+    let format_only = j(&body)["signedURL"].as_str().expect("signedURL").to_string();
+    let (st, _, body) = call(app, req("GET", &format_only, None, &[], b"")).await;
+    assert!(format_only.starts_with("/object/sign/") && st == 200 && body == src, "a link that names only a format is the object's, as it was handed out: {st}");
     let (st, _, body) = call(app, req("GET", &format!("/render/image/sign/photos/{ORG1}/sub1/other.jpg?token={plain_tok}"), None, &[], b"")).await;
     assert_eq!((st, j(&body)["code"].clone()), (400, json!("InvalidSignature")), "a token opens its one path only");
     let (st, _, body) = call(app, req("POST", &format!("/object/sign/photos/{key}"), Some("test-a"), &[], br#"{"expiresIn": 60}"#)).await;

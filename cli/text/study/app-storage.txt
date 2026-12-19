@@ -76,7 +76,8 @@ IMAGE TRANSFORMS (thumbnails)
   GET render/image/public/<bucket>/<path>?…   a public bucket only
   GET render/image/sign/<bucket>/<path>?token=   the transform the link was
                                            signed with; its query can't
-                                           change it
+                                           change it, and it never opens
+                                           the original (Supabase's does)
   supabase-js: download(path, {transform}), getPublicUrl(path,
   {transform}), createSignedUrl(path, n, {transform}).
   Options, as Supabase's: width and height (1 to 2500; a larger one is
@@ -102,12 +103,15 @@ PUBLIC BUCKETS
 
 LIMITS
   Per bucket: a file size limit (50 MiB unless set, at most 5 GiB) and an
-  optional list of types (image/* style). Uploads stream to disk; nothing is
-  held in memory. The disk guard holds as for every K2 upload: an upload
-  that would cross the box's reserve is refused (statusCode 507,
-  InsufficientStorage, in Supabase's shape), checked again as the bytes
-  arrive. The import stops at the refuse line (status stopped_disk_low)
-  and carries on when run again.
+  optional list of types (image/* style). An object stored as text/plain
+  or application/octet-stream (an upload with no type) is served as the
+  image, sound or video its first bytes are, and a .js, .mjs or .css file
+  as a script or stylesheet only when the bucket takes that type. Uploads
+  stream to disk; nothing is held in memory. The disk guard holds as for every K2
+  upload: an upload that would cross the box's reserve is refused
+  (statusCode 507, InsufficientStorage, in Supabase's shape), checked
+  again as the bytes arrive. The import stops at the refuse line (status
+  stopped_disk_low) and carries on when run again.
 
 WHERE THE BYTES LIVE (backups and restore)
   ~/.k2/apps/<app-id>/storage/objects/<id[0..2]>/<id>/<version>

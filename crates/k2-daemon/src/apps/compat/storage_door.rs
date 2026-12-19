@@ -52,6 +52,7 @@ use super::door_config::DoorConfig;
 use super::storage_auth::{self, AppFacts, ReqAuth, Via};
 use super::storage_bytes::ByteStore;
 use super::storage_err::{SResult, StorageError};
+use super::storage_headers;
 use super::storage_ops::{self as ops, Ctx, UploadMeta};
 use super::storage_pg::Caller;
 use super::storage_render::{self as render, Transform};
@@ -621,9 +622,11 @@ impl Answer {
 
 /// The head of an answer; never a header value with a line break. It
 /// carries the daemon's framing headers, as the other doors' answers do
-/// (`http::write_answer`).
+/// (`http::write_answer`), and `nosniff` whatever the answer is
+/// ([`super::storage_headers`]).
 pub fn head_text(status: u16, headers: &[(String, String)], body_len: u64) -> String {
     let mut out = format!("HTTP/1.1 {status} {}\r\n{}", reason(status), k2_core::frame_policy::CONNECT_HEADER_LINES);
+    out.push_str("X-Content-Type-Options: nosniff\r\n");
     for (k, v) in headers {
         if !k.contains(['\r', '\n']) && !v.contains(['\r', '\n']) {
             out.push_str(&format!("{k}: {v}\r\n"));
@@ -739,7 +742,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(client: &mut S, head: &str
     let has_cookie = parsed.as_ref().is_some_and(|r| r.h("cookie").is_some());
     if let Some(a) = super::door::storage_gate(app_id, via, has_cookie).await {
         let head_only = parsed.as_ref().is_some_and(|r| r.method == "HEAD");
-        super::http::write_answer(client, &a.closing(), head_only, false).await;
+        super::http::write_answer(client, &final_type(a).closing(), head_only, false).await;
         let _ = client.shutdown().await;
         return;
     }
@@ -870,17 +873,19 @@ async fn dispatch<R: AsyncRead + Unpin>(body: &mut BufReader<R>, req: &Req, app:
                 return Err(StorageError::no_bucket());
             }
             let found = ops::find(ctx, &Caller::service("k2:public"), &bucket, &name).await?;
-            file_answer(ctx, req, &name, &found).await
+            file_answer(ctx, req, Bucket::Known(&b), &name, &found).await
         }
         Route::SignedGet(bucket, name) => {
             let token = req.query.get("token").cloned().ok_or_else(|| StorageError::invalid_signature("Missing token"))?;
             let url = format!("{bucket}/{name}");
             let app_id = app.facts.app_id.clone();
-            tokio::task::spawn_blocking(move || storage_sign::verify(&app_id, &token, &url, storage_sign::SCOPE_DOWNLOAD, now()))
+            let claims = tokio::task::spawn_blocking(move || storage_sign::verify(&app_id, &token, &url, storage_sign::SCOPE_DOWNLOAD, now()))
                 .await
                 .map_err(|e| StorageError::internal(format!("worker: {e}")))??;
+            // A link made for a rendering opens that rendering only.
+            storage_sign::opens_the_original(&claims)?;
             let found = ops::find(ctx, &Caller::service("k2:signed"), &bucket, &name).await?;
-            file_answer(ctx, req, &name, &found).await
+            file_answer(ctx, req, Bucket::Named(&bucket), &name, &found).await
         }
         Route::RenderPublic(bucket, name) => {
             let t = Transform::from_query(&req.query)?;
@@ -1027,7 +1032,7 @@ async fn as_caller<R: AsyncRead + Unpin>(body: &mut BufReader<R>, req: &Req, app
         }
         ("GET" | "HEAD", Route::Object(bucket, name)) => {
             let found = ops::find(ctx, caller, &bucket, &name).await?;
-            file_answer(ctx, req, &name, &found).await
+            file_answer(ctx, req, Bucket::Named(&bucket), &name, &found).await
         }
         ("POST" | "PUT", Route::Object(bucket, name)) => {
             let b = ops::bucket_info(ctx, &bucket).await?;
@@ -1241,17 +1246,62 @@ fn render_disposition(dl: &str) -> String {
     format!("attachment; filename={plain}; filename*=UTF-8''{ext}")
 }
 
+/// A gate's answer, which says its type is final like every storage answer.
+fn final_type(mut a: super::http::DoorAnswer) -> super::http::DoorAnswer {
+    if !a.has_header("X-Content-Type-Options") {
+        a.headers.push(("X-Content-Type-Options".into(), "nosniff".into()));
+    }
+    a
+}
+
+/// The bucket an object is in: known, or by its name.
+enum Bucket<'a> {
+    Known(&'a ops::BucketInfo),
+    Named(&'a str),
+}
+
+/// The first [`storage_headers::PEEK`] bytes of the object at `path`; fewer
+/// when it is shorter or can't be read (its type then stays as stored).
+async fn first_bytes(path: &std::path::Path) -> Vec<u8> {
+    let mut out = Vec::with_capacity(storage_headers::PEEK);
+    if let Ok(file) = tokio::fs::File::open(path).await {
+        let _ = file.take(storage_headers::PEEK as u64).read_to_end(&mut out).await;
+    }
+    out
+}
+
 /// Serve a found object's bytes (Range, ETag, `?download`).
-async fn file_answer(ctx: &Ctx, req: &Req, name: &str, f: &ops::Found) -> SResult<Out> {
+async fn file_answer(ctx: &Ctx, req: &Req, bucket: Bucket<'_>, name: &str, f: &ops::Found) -> SResult<Out> {
     let version = f.version.clone().ok_or_else(StorageError::not_found)?;
     let path = ctx.bytes.object_path(&f.id, &version).ok_or_else(StorageError::not_found)?;
     let meta = tokio::fs::metadata(&path).await.map_err(|_| StorageError::not_found())?;
     let size = meta.len();
-    let mut h: Vec<(String, String)> = vec![
-        ("Content-Type".into(), f.mimetype()),
-        ("Cache-Control".into(), f.cache_control()),
-        ("Accept-Ranges".into(), "bytes".into()),
-    ];
+    let stored = f.mimetype();
+    // The first bytes only for an object stored with no real type, and the
+    // bucket only for code it may be answered as.
+    let content_type = if storage_headers::untyped(&stored) {
+        let head = first_bytes(&path).await;
+        let fetched;
+        let b = match bucket {
+            _ if storage_headers::media_type(&head).is_some() || storage_headers::code_type(name).is_none() => None,
+            Bucket::Known(b) => Some(b),
+            Bucket::Named(id) => {
+                fetched = ops::bucket_info(ctx, id).await.ok();
+                fetched.as_ref()
+            }
+        };
+        // A bucket that can't be read takes nothing.
+        storage_headers::served_type(&stored, name, &head, &|t| b.is_some_and(|b| b.mime_ok(t)))
+    } else {
+        stored
+    };
+    let mut h: Vec<(String, String)> = Vec::new();
+    if storage_headers::runs_as_a_page(&content_type) {
+        h.push((storage_headers::SANDBOX.0.into(), storage_headers::SANDBOX.1.into()));
+    }
+    h.push(("Content-Type".into(), content_type));
+    h.push(("Cache-Control".into(), f.cache_control()));
+    h.push(("Accept-Ranges".into(), "bytes".into()));
     if let Some(e) = f.etag() {
         h.push(("ETag".into(), e.clone()));
         if req.h("if-none-match").is_some_and(|inm| inm.split(',').any(|t| t.trim() == e)) {

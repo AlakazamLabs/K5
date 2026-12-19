@@ -182,3 +182,119 @@ fn ranges() {
     assert!(matches!(parse_range("items=0-1", 100), RangeAsk::Full));
     assert_eq!(http_date("2026-11-22T10:00:00.000Z").as_deref(), Some("Sun, 22 Nov 2026 10:00:00 GMT"));
 }
+
+/// One object on disk, as the door finds it: its answer's whole head and how
+/// many bytes follow, for a request with `extra` header lines.
+async fn answered(stored_type: &str, bytes: &[u8], target: &str, extra: &str) -> (String, u64) {
+    answered_as(stored_type, "folder/name.bin", None, bytes, target, extra).await
+}
+
+/// [`answered`] for an object `name` in a bucket that takes `types`.
+async fn answered_as(stored_type: &str, name: &str, types: Option<&[&str]>, bytes: &[u8], target: &str, extra: &str) -> (String, u64) {
+    let dir = std::env::temp_dir().join(format!("k2-storage-head-{}", uuid::Uuid::new_v4()));
+    let (id, version) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let store = ByteStore { root: dir.clone() };
+    let path = store.object_path(&id, &version).expect("a path");
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
+    std::fs::write(&path, bytes).expect("the bytes");
+    let target_db = super::super::storage_pg::PgTarget { host: "127.0.0.1".into(), port: 1, user: "x".into(), password: "x".into(), dbname: "x".into() };
+    let ctx = Ctx { app_id: "a".into(), target: target_db, bytes: store };
+    let found = ops::Found {
+        id,
+        version: Some(version),
+        metadata: json!({ "mimetype": stored_type, "eTag": "\"e1\"", "cacheControl": "max-age=60" }),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+    };
+    let req = Req::parse(&format!("GET /storage/v1{target} HTTP/1.1\r\nHost: a\r\n{extra}\r\n")).expect("a request");
+    let bucket = ops::BucketInfo { id: "b".into(), public: true, file_size_limit: None, allowed_mime_types: types.map(|l| l.iter().map(|s| s.to_string()).collect()) };
+    let out = match file_answer(&ctx, &req, Bucket::Known(&bucket), name, &found).await {
+        Ok(Out::File(f)) => (head_text(f.status, &f.headers, f.len), f.len),
+        Ok(Out::Answer(a)) => (head_text(a.status, &a.headers, a.body.len() as u64), a.body.len() as u64),
+        Err(e) => panic!("{stored_type} {target}: {e}"),
+    };
+    std::fs::remove_dir_all(&dir).expect("clean up");
+    out
+}
+
+const NOSNIFF: &str = "\r\nX-Content-Type-Options: nosniff\r\n";
+const SANDBOXED: &str = "\r\nContent-Security-Policy: sandbox\r\n";
+
+/// Whole, in part, unchanged or as a download: an object a browser would run
+/// as a page is sandboxed on every answer, any other on none, and each says
+/// its type is final.
+#[tokio::test]
+async fn every_answer_for_an_object_carries_its_headers() {
+    let asks = [("200 OK", "/object/public/b/k", ""), ("206 Partial Content", "/object/public/b/k", "Range: bytes=0-3\r\n"), ("304 Not Modified", "/object/sign/b/k", "If-None-Match: \"e1\"\r\n"), ("200 OK", "/object/b/k?download=x", "")];
+    let body = b"<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>";
+    for (stored, page) in [
+        ("text/html; charset=utf-8", true),
+        ("TEXT/HTML", true),
+        ("image/svg+xml", true),
+        ("application/xhtml+xml", true),
+        ("text/xml", true),
+        ("", true),
+        ("not a type", true),
+        ("image/png", false),
+        ("application/pdf", false),
+        ("video/mp4", false),
+        ("font/woff2", false),
+        ("application/octet-stream", false),
+        ("text/plain;charset=UTF-8", false),
+    ] {
+        for (status, target, extra) in asks {
+            let (head, _) = answered(stored, body, target, extra).await;
+            assert!(head.starts_with(&format!("HTTP/1.1 {status}\r\n")), "{stored}: {head}");
+            assert_eq!(head.matches(NOSNIFF).count(), 1, "{stored} {status}: {head}");
+            assert_eq!(head.contains(SANDBOXED), page, "{stored} {status}: {head}");
+            assert!(head.contains(&format!("\r\nContent-Type: {stored}\r\n")), "the type is as stored: {head}");
+            assert!(head.contains("Content-Security-Policy: frame-ancestors 'self'\r\n"), "the framing rule stays: {head}");
+        }
+    }
+}
+
+/// A PNG that was uploaded as plain text is answered as a PNG, whole or in
+/// part, with or without a name that says so and whatever the bucket takes,
+/// so a page on another origin still shows it.
+#[tokio::test]
+async fn a_picture_stored_as_plain_text_is_still_shown() {
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR and the rest";
+    for (name, types) in [("a/k", None), ("a/k.png", None), ("a/k", Some(&["text/plain"][..]))] {
+        for extra in ["", "Range: bytes=10-12\r\n", "If-None-Match: \"e1\"\r\n"] {
+            let (head, _) = answered_as("text/plain;charset=UTF-8", name, types, png, "/object/public/b/k", extra).await;
+            assert!(head.contains("\r\nContent-Type: image/png\r\n") && !head.contains(SANDBOXED), "{name}: {head}");
+        }
+    }
+}
+
+/// A script stored as plain text loads as one only from a bucket that takes
+/// scripts, and a stylesheet stored so loads as one.
+#[tokio::test]
+async fn code_comes_only_from_a_bucket_that_takes_it() {
+    let js = b"fetch('/x')";
+    for types in [&["text/plain"][..], &["text/plain", "application/octet-stream"]] {
+        let (head, _) = answered_as("text/plain", "u/payload.js", Some(types), js, "/object/public/b/k", "").await;
+        assert!(head.contains("\r\nContent-Type: text/plain\r\n") && head.matches(NOSNIFF).count() == 1, "{types:?}: {head}");
+    }
+    for types in [None, Some(&[][..]), Some(&["text/javascript"][..])] {
+        let (head, _) = answered_as("text/plain", "u/payload.js", types, js, "/object/public/b/k", "").await;
+        assert!(head.contains("\r\nContent-Type: text/javascript; charset=utf-8\r\n"), "{types:?}: {head}");
+    }
+    let (head, _) = answered_as("text/plain;charset=UTF-8", "site/app.css", None, b"body{}", "/object/public/b/k", "").await;
+    assert!(head.contains("\r\nContent-Type: text/css; charset=utf-8\r\n") && head.matches(NOSNIFF).count() == 1, "{head}");
+}
+
+/// The gate's own answers (a suspended App, a cookie) say it too.
+#[test]
+fn the_gate_s_answers_say_their_type_is_final() {
+    let mut a = super::super::http::DoorAnswer::new(503);
+    a.headers.push(("Content-Type".into(), "application/json".into()));
+    let a = final_type(a);
+    assert_eq!(a.headers.iter().filter(|(k, v)| k == "X-Content-Type-Options" && v == "nosniff").count(), 1);
+    assert_eq!(final_type(a).headers.iter().filter(|(k, _)| k == "X-Content-Type-Options").count(), 1, "once");
+}
+
+#[test]
+fn errors_and_json_say_their_type_is_final_too() {
+    let a = Answer::err(&StorageError::not_found());
+    assert_eq!(head_text(a.status, &a.headers, 0).matches(NOSNIFF).count(), 1);
+}

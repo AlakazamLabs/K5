@@ -49,7 +49,8 @@ pub struct UrlClaims {
     pub upsert: Option<bool>,
     /// An image transform's options, storage-api's own string
     /// (`height:100,width:100,resize:cover,quality:80`): a link made with
-    /// `transform` serves only that rendering, whatever its query says.
+    /// `transform` serves only that rendering, whatever its query says, and
+    /// never the object itself ([`opens_the_original`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transformations: Option<String>,
     /// The transform's `format`, kept in its own claim as storage-api does.
@@ -152,6 +153,16 @@ pub fn verify_with(key: &[u8], token: &str, url: &str, scope: &str, now: i64) ->
         return Err(StorageError::invalid_signature("Invalid signature"));
     }
     Ok(c)
+}
+
+/// May a link with these claims open the object itself? Not one made for a
+/// transform: it opens that rendering only. A link that names just a
+/// `format` was handed out as a link to the object, and still is one.
+pub fn opens_the_original(claims: &UrlClaims) -> SResult<()> {
+    match claims.transformations.as_deref() {
+        None | Some("") => Ok(()),
+        Some(_) => Err(StorageError::invalid_signature("Invalid signature")),
+    }
 }
 
 /// A download token for `bucket/name` that lives `expires_in` seconds.
@@ -324,7 +335,13 @@ mod tests {
         assert_eq!(c.format.as_deref(), Some("origin"));
         let plain = sign_download(&app, "b/x.jpg", 60, NOW).expect("sign");
         let c = verify(&app, &plain, "b/x.jpg", SCOPE_DOWNLOAD, NOW).expect("verify");
+        assert!(opens_the_original(&c).is_ok(), "a plain link opens the object");
         assert_eq!((c.transformations, c.format), (None, None), "a plain link carries no transform");
+        let made_for_a_rendering = verify(&app, &t, "b/x.jpg", SCOPE_DOWNLOAD, NOW).expect("verify");
+        assert_eq!(opens_the_original(&made_for_a_rendering).expect_err("a rendering's link").code, "InvalidSignature");
+        // One that names only a format was handed out as the object's link.
+        let f = sign_render(&app, "b/x.jpg", None, Some("origin".into()), 60, NOW).expect("sign");
+        assert!(opens_the_original(&verify(&app, &f, "b/x.jpg", SCOPE_DOWNLOAD, NOW).expect("verify")).is_ok());
         // Empty strings are no claim at all (storage-api drops falsy claims).
         let e = sign_render(&app, "b/x.jpg", Some(String::new()), Some(String::new()), 60, NOW).expect("sign");
         let c = verify(&app, &e, "b/x.jpg", SCOPE_DOWNLOAD, NOW).expect("verify");
