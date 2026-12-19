@@ -36,7 +36,7 @@ import { applyWorkspaceSwitchFocus } from '@/lib/workspace-switch-focus'
 import { takeHostSelect } from '@/lib/home-pending-select'
 import { primaryScope } from '@/kessel/server-scope'
 import { setAgentDisplayName } from '@/lib/workspace-agent'
-import type { RetiredInfo } from '@/lib/agent-retire'
+import { workingAgents, type RetiredInfo } from '@/lib/agent-retire'
 import { projectPathEntry } from './project-path-entry'
 // Speed pass P4: the last list per server login, painted at once on start.
 import {
@@ -537,10 +537,13 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       showingStoredCopy = false
 
       // If active project was deleted (e.g. in another window), clear selection
+      // What this window picks by itself is an agent that works here: a
+      // retired one would refuse to start (its row stays in the list).
+      const working = workingAgents(projectsWithWorkspaces)
       const state = get()
       if (state.activeProjectId && !projectsWithWorkspaces.find((p) => p.id === state.activeProjectId)) {
-        if (projectsWithWorkspaces.length > 0) {
-          const first = projectsWithWorkspaces[0]
+        if (working.length > 0) {
+          const first = working[0]
           set({ activeProjectId: first.id, activeWorkspaceId: first.workspaces[0]?.id ?? null })
         } else {
           set({ activeProjectId: null, activeWorkspaceId: null })
@@ -548,7 +551,8 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       }
 
       // If we have projects but no active one, try to restore last session
-      if (!get().activeProjectId && projectsWithWorkspaces.length > 0) {
+      // (Every agent here retired: nothing is opened by itself.)
+      if (!get().activeProjectId && working.length > 0) {
         let restoredProject = null
         let restoredWorkspaceId: string | null = null
 
@@ -581,7 +585,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
             lastActiveWorkspaceId = settings.lastActiveWorkspaceId ?? null
           }
           if (lastActiveProjectId) {
-            const savedProject = projectsWithWorkspaces.find((p) => p.id === lastActiveProjectId)
+            const savedProject = working.find((p) => p.id === lastActiveProjectId)
             if (savedProject) {
               restoredProject = savedProject
               // Restore exact workspace, or fall back to first
@@ -595,7 +599,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
 
         // Fall back to first project if restore failed
         if (!restoredProject) {
-          restoredProject = projectsWithWorkspaces[0]
+          restoredProject = working[0]
           restoredWorkspaceId = restoredProject.workspaces[0]?.id ?? null
         }
 

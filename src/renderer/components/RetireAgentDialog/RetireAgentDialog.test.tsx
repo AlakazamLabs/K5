@@ -11,9 +11,14 @@ const h = vi.hoisted(() => ({
   posts: [] as { route: string; body: Record<string, unknown> }[],
   refuse: null as null | { status: number; hint: string },
   refusals: [] as { sender: string; path: string; count: number; lastAt: number }[],
+  role: 'owner' as string | null,
+  switched: false,
 }))
 
+vi.mock('@/components/Presence/PresenceKickButton', () => ({ fetchViewerRole: vi.fn(async () => h.role) }))
+
 vi.mock('@/lib/daemon-cli', () => ({
+  isHostSwitchedError: (e: unknown) => e instanceof Error && e.name === 'HostSwitchedError',
   daemonCliGet: vi.fn(async () => ({ refusals: h.refusals })),
   daemonCliPost: vi.fn(async (_scope: unknown, route: string, body: Record<string, unknown>) => {
     h.posts.push({ route, body })
@@ -23,6 +28,7 @@ vi.mock('@/lib/daemon-cli', () => ({
         warnings: ['support is the Point of Contact for: launch.'],
       }
     }
+    if (h.switched) throw Object.assign(new Error('the window moved to another server'), { name: 'HostSwitchedError' })
     if (h.refuse) throw Object.assign(new Error(`HTTP ${h.refuse.status}`), { body: { error: { code: 'x', hint: h.refuse.hint } } })
     const { useProjectsStore } = await import('@/stores/projects')
     const retired = route === 'agent/retirement/set' ? { at: 1_800_000_000_000, note: String(body.note), successor: String(body.successor) } : undefined
@@ -49,6 +55,8 @@ beforeEach(() => {
   h.posts = []
   h.refuse = null
   h.refusals = []
+  h.role = 'owner'
+  h.switched = false
   localStorage.clear()
   useProjectsStore.setState({ projects: [agent('support', 'Support'), agent('sales', 'Sales')] } as never)
 })
@@ -132,6 +140,31 @@ describe('RetireAgentDialog', () => {
     expect(screen.queryByText('Support can work here again')).toBeNull()
     expect(h.posts).toEqual([{ route: 'agent/retirement/clear', body: { q: '/w/support' } }])
     expect(screen.queryByTestId('retired-count')).toBeNull()
+  })
+
+  it('shows a Member what is known, but no Bring back', async () => {
+    h.role = 'member'
+    useProjectsStore.setState({ projects: [{ ...agent('support', 'Support'), retired: { at: 1_800_000_000_000, note: 'Moved', successor: '' } }] } as never)
+    both()
+    act(() => useRetireAgentDialogStore.getState().open('support'))
+    await screen.findByText('Support is retired')
+    await screen.findByText(/The owner or an admin can bring it back/)
+    expect(screen.queryByRole('button', { name: 'Bring back' })).toBeNull()
+  })
+
+  it('closes when the window moves to another server, and says nothing of a request the move cut off', async () => {
+    useProjectsStore.setState({ projects: [{ ...agent('support', 'Support'), retired: { at: 1, note: '', successor: '' } }] } as never)
+    both()
+    act(() => useRetireAgentDialogStore.getState().open('support'))
+    h.switched = true
+    fireEvent.click(await screen.findByRole('button', { name: 'Bring back' }))
+    await waitFor(() => expect(h.posts.some((p) => p.route === 'agent/retirement/clear')).toBe(true))
+    expect(screen.queryByRole('alert')).toBeNull()
+    const { useConnectHostStore } = await import('@/stores/connect-host')
+    act(() => useConnectHostStore.setState({ activeHost: { id: 'other', hostname: 'other.example.com', port: 443, token: 't' } as never }))
+    expect(screen.queryByText('Support is retired')).toBeNull()
+    expect(useRetireAgentDialogStore.getState().projectId).toBeNull()
+    act(() => useConnectHostStore.setState({ activeHost: 'local' }))
   })
 
   it("stays open with the server's own words when it says no", async () => {

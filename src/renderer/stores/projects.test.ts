@@ -231,6 +231,31 @@ describe('projects store — Plan B host-aware migration', () => {
     expect(projects[0].workspaces[0].id).toBe('w1')
   })
 
+  it('opens by itself an agent that works here, never a retired one', async () => {
+    daemonCliGet.mockImplementation((route: string) => {
+      if (route === 'projects/list') {
+        return Promise.resolve([
+          { ...mkProject('p1'), retired: { at: 1, note: '', successor: '' }, workspaces: [mkWorkspace('w1', 'p1')] },
+          { ...mkProject('p2'), workspaces: [mkWorkspace('w2', 'p2')] },
+        ])
+      }
+      throw new Error(`unexpected GET ${route}`)
+    })
+    await useProjectsStore.getState().fetchProjects()
+    expect(useProjectsStore.getState().activeProjectId).toBe('p2')
+  })
+
+  it('opens nothing by itself when every agent is retired', async () => {
+    daemonCliGet.mockImplementation((route: string) => {
+      if (route === 'projects/list') {
+        return Promise.resolve([{ ...mkProject('p1'), retired: { at: 1, note: '', successor: '' }, workspaces: [mkWorkspace('w1', 'p1')] }])
+      }
+      throw new Error(`unexpected GET ${route}`)
+    })
+    await useProjectsStore.getState().fetchProjects()
+    expect(useProjectsStore.getState().activeProjectId).toBeNull()
+  })
+
   it('fetchProjects falls back to workspaces/list per project when list rows omit workspaces', async () => {
     daemonCliGet.mockImplementation((route: string, params?: Record<string, unknown>) => {
       if (route === 'projects/list') return Promise.resolve([mkProject('p1')])

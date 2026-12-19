@@ -54,6 +54,7 @@ import type { SettingEntry } from '../searchManifest'
 import { SaveTemplateRow } from '@/components/AgentTemplates/SaveTemplateSheet'
 import { useRemoveWorkspaceDialogStore } from '@/stores/remove-workspace-dialog'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
+import { useRetireRights } from '@/components/RetireAgentDialog/retire-rights'
 import { retiredOn } from '@/lib/agent-retire'
 import { HeartbeatsPanel, HistoryPanel, WakeupEditor, type HeartbeatRow } from './HeartbeatsSection'
 import { ContextStackEditor, type ContextEditTarget } from './ContextStackEditor'
@@ -1443,7 +1444,8 @@ function ProjectDetail({
   // canonical button label + which seed the modal launches with.
   const [canonicalModalMode, setCanonicalModalMode] = useState<'setup' | 'manage' | null>(null)
   // 0.47.7: retire an agent, or bring a retired one back.
-  const canRetire = primaryScope().serverSupports('agent-retire-v1')
+  const retireRights = useRetireRights()
+  const canRetire = retireRights.supported
   const [canonicalProbes, setCanonicalProbes] = useState<HarnessProbe[]>([])
   // Consume the deep-link on first paint so manage → Heartbeats does not
   // flash Agent, and so a remount still sees the requested tab.
@@ -1811,9 +1813,11 @@ function ProjectDetail({
                           : 'It stops working here but keeps its folder, Thread and history. Anyone who messages it is told who to ask instead. You can bring it back.'
                       }
                     >
-                      <Button variant="quiet" onClick={() => useRetireAgentDialogStore.getState().open(project.id)}>
-                        {project.retired ? 'Bring back…' : 'Retire…'}
-                      </Button>
+                      {retireRights.may ? (
+                        <Button variant="quiet" onClick={() => useRetireAgentDialogStore.getState().open(project.id)}>
+                          {project.retired ? 'Bring back…' : 'Retire…'}
+                        </Button>
+                      ) : null}
                     </SettingRow>
                   ) : null}
                   <SettingRow

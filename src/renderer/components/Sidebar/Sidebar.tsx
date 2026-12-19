@@ -63,6 +63,7 @@ import { copyPathWithToast } from '@/lib/copy-path'
 import { installedEditorsDefaultFirst } from '@/lib/installed-editors'
 import { RETIRE_AGENT_MENU_ID, retireAgentMenuItems, workingAgents } from '@/lib/agent-retire'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
+import { canRetireNow } from '@/components/RetireAgentDialog/retire-rights'
 import RetiredAgents from './RetiredAgents'
 import { useTip } from '@/lib/tip'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
@@ -697,7 +698,7 @@ export default function Sidebar(): React.JSX.Element {
 
       menuItems.push(
         { id: 'separator', label: '', type: 'separator' },
-        ...retireAgentMenuItems(primaryScope().serverSupports('agent-retire-v1'), !!project.retired),
+        ...retireAgentMenuItems(await canRetireNow(), !!project.retired),
         { id: 'remove', label: 'Remove Workspace' }
       )
 

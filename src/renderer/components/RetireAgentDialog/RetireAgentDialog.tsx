@@ -5,7 +5,9 @@
 import React, { useEffect, useId, useState } from 'react'
 import { Button, Callout, DialogFrame, DialogScrim, Input } from '@/components/ui'
 import { SettingDropdown } from '@/components/Settings/controls/SettingControls'
-import { primaryScope } from '@/kessel/server-scope'
+import { primaryScope, type ServerScope } from '@/kessel/server-scope'
+import { isHostSwitchedError } from '@/lib/daemon-cli'
+import { useRetireRights } from './retire-rights'
 import {
   errorWords,
   NOTE_MAX,
@@ -41,7 +43,15 @@ export default function RetireAgentDialog(): React.JSX.Element | null {
  *  back) before the answer to this dialog's own request is in. */
 function Asked({ project }: { project: ProjectWithWorkspaces }): React.JSX.Element {
   const [wasRetired] = useState(!!project.retired)
-  return wasRetired ? <BringBack project={project} /> : <Retire project={project} />
+  // The server it was opened on: every request goes there.
+  const [scope] = useState<ServerScope>(primaryScope)
+  return wasRetired ? <BringBack project={project} scope={scope} /> : <Retire project={project} scope={scope} />
+}
+
+/** A request's error as words, or `null` when the window moved to another
+ *  server meanwhile (the dialog closes with it). */
+function problemOf(e: unknown): string | null {
+  return isHostSwitchedError(e) ? null : errorWords(e)
 }
 
 function RetireDialogShell({ title, held, children }: { title: string; held: boolean; children: React.ReactNode }): React.JSX.Element {
@@ -71,12 +81,12 @@ function Problem({ text }: { text: string | null }): React.JSX.Element | null {
   if (!text) return null
   return (
     <Callout tone="error">
-      <p className="whitespace-pre-wrap">{text}</p>
+      <p role="alert" className="whitespace-pre-wrap">{text}</p>
     </Callout>
   )
 }
 
-function Retire({ project }: { project: ProjectWithWorkspaces }): React.JSX.Element {
+function Retire({ project, scope }: { project: ProjectWithWorkspaces; scope: ServerScope }): React.JSX.Element {
   const close = useRetireAgentDialogStore((s) => s.close)
   const projects = useProjectsStore((s) => s.projects)
   const [pick, setPick] = useState(NOBODY)
@@ -90,22 +100,26 @@ function Retire({ project }: { project: ProjectWithWorkspaces }): React.JSX.Elem
 
   useEffect(() => {
     let gone = false
-    retirePreview(primaryScope(), project.path)
+    retirePreview(scope, project.path)
       .then((p) => {
         if (!gone) setPreview(p)
       })
       .catch((e) => {
-        if (!gone) setProblem(errorWords(e))
+        if (!gone) setProblem(problemOf(e))
       })
     return () => {
       gone = true
     }
-  }, [project.path])
+  }, [scope, project.path])
 
   const others = workingAgents(projects).filter((p) => p.id !== project.id && p.handle)
   const options = [
     { value: NOBODY, label: 'Nobody' },
-    ...others.map((p) => ({ value: p.handle as string, label: p.name })),
+    // Two agents with one name: each with its handle too.
+    ...others.map((p) => ({
+      value: p.handle as string,
+      label: others.filter((o) => o.name === p.name).length > 1 ? `${p.name} (@${p.handle})` : p.name,
+    })),
     { value: OTHER_SERVER, label: 'An agent on another server…' },
   ]
   const successor = pick === OTHER_SERVER ? address.trim() : pick
@@ -115,11 +129,11 @@ function Retire({ project }: { project: ProjectWithWorkspaces }): React.JSX.Elem
     setBusy(true)
     setProblem(null)
     try {
-      await retireAgent(primaryScope(), project.path, { note: note.trim(), successor })
+      await retireAgent(scope, project.path, { note: note.trim(), successor })
       close()
       await useProjectsStore.getState().fetchProjects()
     } catch (e) {
-      setProblem(errorWords(e))
+      setProblem(problemOf(e))
       setBusy(false)
     }
   }
@@ -175,8 +189,8 @@ function Retire({ project }: { project: ProjectWithWorkspaces }): React.JSX.Elem
       </div>
       {preview ? (
         <ul className="type-hint text-[var(--color-text-secondary)] flex flex-col gap-1" data-testid="retire-plan">
-          {[...planSentences(preview.plan), ...preview.warnings].map((s) => (
-            <li key={s}>{s}</li>
+          {[...planSentences(preview.plan), ...preview.warnings].map((s, i) => (
+            <li key={i}>{s}</li>
           ))}
         </ul>
       ) : null}
@@ -193,7 +207,7 @@ function Retire({ project }: { project: ProjectWithWorkspaces }): React.JSX.Elem
   )
 }
 
-function BringBack({ project }: { project: ProjectWithWorkspaces }): React.JSX.Element {
+function BringBack({ project, scope }: { project: ProjectWithWorkspaces; scope: ServerScope }): React.JSX.Element {
   const close = useRetireAgentDialogStore((s) => s.close)
   const projects = useProjectsStore((s) => s.projects)
   const [refusals, setRefusals] = useState<Refusal[] | null>(null)
@@ -201,30 +215,31 @@ function BringBack({ project }: { project: ProjectWithWorkspaces }): React.JSX.E
   const [busy, setBusy] = useState(false)
   const [off, setOff] = useState<StillOff | null>(null)
   const info = project.retired
+  const rights = useRetireRights()
 
   useEffect(() => {
     let gone = false
-    retiredRefusals(primaryScope(), project.path)
+    retiredRefusals(scope, project.path)
       .then((r) => {
         if (!gone) setRefusals(r)
       })
       .catch((e) => {
-        if (!gone) setProblem(errorWords(e))
+        if (!gone) setProblem(problemOf(e))
       })
     return () => {
       gone = true
     }
-  }, [project.path])
+  }, [scope, project.path])
 
   const bringBack = async (): Promise<void> => {
     setBusy(true)
     setProblem(null)
     try {
-      setOff(await unretireAgent(primaryScope(), project.path))
+      setOff(await unretireAgent(scope, project.path))
       setBusy(false)
       await useProjectsStore.getState().fetchProjects()
     } catch (e) {
-      setProblem(errorWords(e))
+      setProblem(problemOf(e))
       setBusy(false)
     }
   }
@@ -281,6 +296,7 @@ function BringBack({ project }: { project: ProjectWithWorkspaces }): React.JSX.E
         </div>
       ) : null}
       <p className="type-hint text-[var(--color-text-secondary)]">
+        {rights.may ? null : 'The owner or an admin can bring it back. '}
         Bring it back and it can work here again. Its heartbeats, reminders, jobs and permissions stay off until you turn
         them on.
       </p>
@@ -289,9 +305,11 @@ function BringBack({ project }: { project: ProjectWithWorkspaces }): React.JSX.E
         <Button variant="ghost" onClick={close} disabled={busy}>
           Close
         </Button>
-        <Button variant="accent" onClick={() => void bringBack()} disabled={busy}>
-          {busy ? 'Bringing back…' : 'Bring back'}
-        </Button>
+        {rights.may ? (
+          <Button variant="accent" onClick={() => void bringBack()} disabled={busy}>
+            {busy ? 'Bringing back…' : 'Bring back'}
+          </Button>
+        ) : null}
       </div>
     </RetireDialogShell>
   )

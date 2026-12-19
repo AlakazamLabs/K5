@@ -29,6 +29,7 @@ import { revealInFileManagerLabel } from '@/lib/reveal-label'
 import { installedEditorsDefaultFirst } from '@/lib/installed-editors'
 import { RETIRE_AGENT_MENU_ID, retireAgentMenuItems, workingAgents } from '@/lib/agent-retire'
 import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
+import { canRetireNow } from '@/components/RetireAgentDialog/retire-rights'
 import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { useTip } from '@/lib/tip'
 import { useNeedsYouRing } from '@/components/AgentStatus/useNeedsYouRing'
@@ -233,7 +234,7 @@ export default function IconRail(): React.JSX.Element {
 
       menuItems.push(
         { id: 'separator2', label: '', type: 'separator' },
-        ...retireAgentMenuItems(primaryScope().serverSupports('agent-retire-v1'), !!project.retired),
+        ...retireAgentMenuItems(await canRetireNow(), !!project.retired),
         { id: 'remove', label: 'Remove Workspace' }
       )
 

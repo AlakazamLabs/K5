@@ -20,6 +20,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'ma
 vi.mock('@/lib/daemon-cli', () => ({
   daemonCliGet: vi.fn(async (_scope: unknown, route: string) => {
     if (route === 'agent/retirement/status') return { refusals: [] }
+    if (route === 'auth/whoami') return { role: 'owner' }
     if (route !== 'projects/list') return {}
     const row = (id: string, name: string) => ({
       id, name, handle: id, path: `/w/${id}`, color: '#61afef', iconUrl: null, pinned: 0, focusGroupId: null, tabOrder: 0,
@@ -28,6 +29,7 @@ vi.mock('@/lib/daemon-cli', () => ({
     return [{ ...row('support', 'Support'), ...(server.retired ? { retired: server.retired } : {}) }, row('sales', 'Sales')]
   }),
   daemonCliGetText: vi.fn(async () => ''),
+  isHostSwitchedError: () => false,
   daemonCliPostQuery: vi.fn(async () => ({})),
   daemonCliPost: vi.fn(async (_scope: unknown, route: string, body: { dryRun?: boolean; note?: string; successor?: string }) => {
     if (body.dryRun) return { plan: { sessions: [], legacyTerminals: [], heartbeats: [], jobs: [], computeGrants: [], appsServing: [] }, warnings: [] }
