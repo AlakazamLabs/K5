@@ -23,12 +23,30 @@ describe('desktop ops', () => {
   })
 
   it('guard: rects clamp into the work area and refuse non-finite or empty sizes', () => {
-    expect(cleanDesktopRect([-1, 2, 3, 0.01])).toEqual([0, 1, 1, DESKTOP_LIMITS.minFraction])
+    expect(cleanDesktopRect([-1, 2, 3, 0.01])).toEqual([0, 1 - DESKTOP_LIMITS.minFraction, 1, DESKTOP_LIMITS.minFraction])
     for (const bad of [[0, 0, 0, 0.5], [0, 0, 0.5, -1], [Number.NaN, 0, 0.5, 0.5], [0, Infinity, 0.5, 0.5], [0, 0, 0.5], 'x', null]) {
       expect(cleanDesktopRect(bad)).toBeNull()
     }
     const s = placed()
     expect(applyDesktopOp(s, { op: 'move', id: 'tab-1', r: [0, 0, Number.NaN, 1] })).toBe(s)
+  })
+
+  it('guard: a rect has no -0 and its top-left stays inside the area (as the daemon)', () => {
+    const r = cleanDesktopRect([-0, -0, 0.5, 0.5])
+    expect(r).not.toBeNull()
+    for (const v of r!) expect(Object.is(v, -0)).toBe(false)
+    expect(cleanDesktopRect([0.9, 0.9, 0.5, 0.5])).toEqual([0.5, 0.5, 0.5, 0.5])
+    expect(cleanDesktopRect([1, 1, 0.3, 0.3])).toEqual([1 - 0.3, 1 - 0.3, 0.3, 0.3])
+    expect(cleanDesktopRect([0.2, 0.3, 0.5, 0.5])).toEqual([0.2, 0.3, 0.5, 0.5])
+  })
+
+  it('guard: place on a window keeps its snap and minimise (as the daemon)', () => {
+    const s = applyDesktopOps(placed(), [
+      { op: 'slot', id: 'tab-1', slot: 'l' },
+      { op: 'min', id: 'tab-1', on: true },
+      { op: 'place', id: 'tab-1', r: [0.2, 0.2, 0.4, 0.4] },
+    ])
+    expect(s.windows['tab-1']).toEqual({ r: [0.2, 0.2, 0.4, 0.4], slot: 'l', min: true })
   })
 
   it('guard: snap keeps the free rect; unsnap and move clear the slot; unknown slots are dropped', () => {

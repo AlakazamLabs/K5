@@ -37,7 +37,7 @@ fn guard_ops_parse_from_the_renderers_wire() {
 #[test]
 fn guard_rects_clamp_and_bad_ones_refuse_the_whole_list() {
     let s = apply_ops(&DesktopState::default(), &[place("a", [-1.0, 2.0, 3.0, 0.01])]).expect("clamped");
-    assert_eq!(s.windows["a"].r, [0.0, 1.0, 1.0, MIN_FRACTION]);
+    assert_eq!(s.windows["a"].r, [0.0, 1.0 - MIN_FRACTION, 1.0, MIN_FRACTION], "the top-left stays inside the area");
     for r in [[0.0, 0.0, 0.0, 0.5], [0.0, 0.0, 0.5, -1.0], [f64::NAN, 0.0, 0.5, 0.5], [0.0, f64::INFINITY, 0.5, 0.5]] {
         let err = apply_ops(&DesktopState::default(), &[place("ok", [0.0, 0.0, 0.5, 0.5]), place("b", r)]).expect_err("bad rect");
         assert_eq!(err, DesktopError::BadRect("b".into()));
@@ -300,4 +300,93 @@ fn guard_apply_keeps_a_window_whose_tab_is_not_in_the_layout_yet() {
     assert!(stored.windows.contains_key("tab-new"), "the new tab's window is still stored: {stored:?}");
     assert!(stored.dock_pinned);
     assert!(!load(&p, &w).unwrap().0.windows.contains_key("tab-new"), "a load still leaves it out until the tab layout has it");
+}
+
+// ── Small rules ────────────────────────────────────────────────────────
+
+#[test]
+fn guard_a_rect_has_no_negative_zero_and_its_top_left_stays_inside() {
+    let r = clean_rect([-0.0, -0.0, 0.5, 0.5]).expect("a rect");
+    assert!(r.iter().all(|v| v.is_sign_positive()), "no -0.0: {r:?}");
+    assert_eq!(clean_rect([0.9, 0.9, 0.5, 0.5]), Some([0.5, 0.5, 0.5, 0.5]));
+    assert_eq!(clean_rect([1.0, 1.0, 0.3, 0.3]), Some([1.0 - 0.3, 1.0 - 0.3, 0.3, 0.3]));
+    assert_eq!(clean_rect([0.2, 0.3, 0.5, 0.5]), Some([0.2, 0.3, 0.5, 0.5]), "a rect inside is kept as it is");
+}
+
+#[test]
+fn guard_place_on_a_window_keeps_its_snap_and_minimise() {
+    let s = apply_ops(&DesktopState::default(), &ops(r#"[{"op":"place","id":"t","r":[0.1,0.1,0.5,0.5]},{"op":"slot","id":"t","slot":"l"},{"op":"min","id":"t","on":true}]"#)).unwrap();
+    let s = apply_ops(&s, &[place("t", [0.2, 0.2, 0.4, 0.4])]).unwrap();
+    assert_eq!(s.windows["t"], DesktopWindow { r: [0.2, 0.2, 0.4, 0.4], slot: Some(Slot::L), min: true }, "only the free rect moved");
+}
+
+fn put_row(p: &str, w: &str, json: &str, revision: i64) {
+    let db = crate::db::shared();
+    let conn = db.lock();
+    conn.execute(
+        "INSERT INTO workspace_desktops (project_id, workspace_id, state_json, revision) VALUES (?1, ?2, ?3, ?4)",
+        params![p, w, json, revision],
+    )
+    .expect("insert desktop row");
+}
+
+fn row_of(p: &str, w: &str) -> (String, i64) {
+    let db = crate::db::shared();
+    let conn = db.lock();
+    read_row(&conn, p, w).expect("read").expect("a row")
+}
+
+#[test]
+fn guard_a_newer_or_unreadable_state_is_never_written_over() {
+    for stored in [
+        r#"{"v":2,"windows":{"t":{"r":[0,0,0.5,0.5],"slot":"middle"}},"dockPinned":false,"more":1}"#,
+        r#"{"v":2,"windows":{},"dockPinned":true}"#,
+        "not json",
+    ] {
+        let (p, w) = workspace();
+        put_row(&p, &w, stored, 7);
+        assert!(apply(&p, &w, &[DesktopOp::Pin { on: false }, place("tab-1", [0.0, 0.0, 0.5, 0.5])]).is_err(), "{stored}: refused");
+        assert_eq!(row_of(&p, &w), (stored.to_string(), 7), "{stored}: kept as it was");
+        let (_, revision) = load(&p, &w).expect("a load still answers");
+        assert_eq!(revision, 7, "{stored}");
+        assert_eq!(row_of(&p, &w), (stored.to_string(), 7), "{stored}: a load writes nothing");
+    }
+}
+
+#[test]
+fn guard_deleting_a_tab_layout_or_a_workspace_deletes_its_desktop() {
+    let (p, w) = workspace();
+    let (keep_p, keep_w) = workspace();
+    apply(&keep_p, &keep_w, &[DesktopOp::Pin { on: true }]).unwrap();
+    apply(&p, &w, &[DesktopOp::Pin { on: true }]).unwrap();
+    crate::db_ops::workspace_layout_delete(&p, Some(&w)).expect("delete layout");
+    assert_eq!(rows_for(&p), 0, "a tab layout's delete takes its desktop");
+    apply(&p, &w, &[DesktopOp::Pin { on: false }, place("t", [0.0, 0.0, 0.5, 0.5])]).unwrap();
+    crate::db_ops::workspace_layout_delete(&p, None).expect("delete layouts");
+    assert_eq!(rows_for(&p), 0, "a project's layouts' delete takes its desktops");
+    apply(&p, &w, &[place("t", [0.0, 0.0, 0.5, 0.5])]).unwrap();
+    crate::db_ops::workspaces_delete(&w).expect("delete workspace");
+    assert_eq!(rows_for(&p), 0, "a workspace's delete takes its desktop");
+    assert_eq!(rows_for(&keep_p), 1, "another project's desktop stays");
+}
+
+#[test]
+fn guard_the_orphan_sweep_clears_desktops() {
+    let conn = Connection::open_in_memory().expect("open");
+    crate::db::run_migrations(&conn).expect("migrations");
+    conn.execute_batch(
+        "INSERT INTO projects (id, name, path) VALUES ('keep', 'k', '/tmp/k2-desktop-keep'), ('gone', 'g', '/tmp/k2-desktop-gone');
+         INSERT INTO workspace_desktops (project_id, workspace_id, state_json) VALUES ('keep', 'w', '{}'), ('gone', 'w', '{}');
+         PRAGMA foreign_keys = OFF; DELETE FROM projects WHERE id = 'gone'; PRAGMA foreign_keys = ON;",
+    )
+    .expect("seed an orphan");
+    crate::db::purge_orphan_project_children(&conn).expect("sweep");
+    let left: Vec<String> = conn
+        .prepare("SELECT project_id FROM workspace_desktops")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(left, vec!["keep".to_string()]);
 }
