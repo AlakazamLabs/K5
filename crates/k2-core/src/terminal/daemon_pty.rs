@@ -3131,20 +3131,34 @@ impl DaemonPtySession {
                 log_debug!("[v2-kill] session={} is detached for the next daemon; left running", self.session_id);
                 return;
             }
-            p.io.stop();
-            match p.owner.request(k2_ptyd::proto::Request::Kill { sid: p.sid.clone(), grace_ms: Some(100) }) {
-                Ok(k2_ptyd::proto::Reply::Ok) => {}
-                other => log_debug!("[ptyd] kill session={} -> {:?}", self.session_id, other),
+            // `exited`: the loop already saw the child exit and sent its
+            // exit (and freed ptyd's record); `None`: stopped elsewhere
+            // (this is the loop's own thread), which ends it either way.
+            let end = p.io.stop();
+            if end.as_ref().is_some_and(|e| e.exited) {
+                log_debug!("[v2-kill] session={} had already exited", self.session_id);
+            } else {
+                let killed = p.owner.request(k2_ptyd::proto::Request::Kill { sid: p.sid.clone(), grace_ms: Some(100) });
+                crate::terminal::ptyd::finished(&p.owner, &p.sid, None);
+                match killed {
+                    Ok(k2_ptyd::proto::Reply::Ok) => log_debug!("[v2-kill] session={} ptyd reaped child pid={:?}", self.session_id, self.pid),
+                    other => log_debug!(
+                        "[v2-kill] session={} pid={:?}: ptyd didn't confirm the kill ({:?}); the session is ended here",
+                        self.session_id,
+                        self.pid,
+                        other
+                    ),
+                }
             }
-            crate::terminal::ptyd::finished(&p.owner, &p.sid, None);
             p.owner.release_fd(&crate::terminal::ptyd::cell_listener_name(&p.sid));
             p.owner.unwatch(&p.sid);
             crate::terminal::ptyd::adopt::release_conversations_of(&p.sid);
-            log_debug!("[v2-kill] session={} ptyd reaped child pid={:?}", self.session_id, self.pid);
-            // As in-process: the child's SIGHUP exit reaches the session's
-            // event subscribers (the daemon's exit observer unregisters the
-            // session and its labels on it). The stopped IO loop sends none.
-            {
+            // As in-process: the end reaches the session's event subscribers
+            // (the daemon's exit observer unregisters the session and its
+            // labels on it), once. A loop stopped before the child exited
+            // sent none, so the SIGHUP exit is sent here; one that saw the
+            // exit already sent the real one.
+            if end.is_some_and(|e| !e.exited) {
                 use std::os::unix::process::ExitStatusExt;
                 let st = std::process::ExitStatus::from_raw(libc::SIGHUP);
                 let _ = self.events_tx.send(AlacEvent::ChildExit(st));
