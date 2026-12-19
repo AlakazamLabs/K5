@@ -23,7 +23,8 @@ describe('Add / Remove Workspace dialogs', () => {
 
   it('the sidebar and the icon rail open both dialogs through their stores', () => {
     for (const file of ['components/Sidebar/Sidebar.tsx', 'components/Sidebar/IconRail.tsx']) {
-      const s = src(file)
+      // The sidebar's row menu (Remove Workspace) is its own module.
+      const s = file === 'components/Sidebar/Sidebar.tsx' ? src(file) + src('components/Sidebar/agent-row-menu.ts') : src(file)
       expect(s, file).toContain('useAddWorkspaceDialogStore.getState().open({')
       expect(s, file).toContain('useRemoveWorkspaceDialogStore.getState().open({')
       // The removal itself is the dialog's, after the person picks a mode.

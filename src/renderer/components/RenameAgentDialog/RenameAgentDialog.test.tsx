@@ -47,7 +47,8 @@ import { noteAsked } from '@/lib/dialog-keys'
 beforeEach(() => noteAsked())
 
 const dir = dirname(fileURLToPath(import.meta.url))
-const sidebarSrc = readFileSync(join(dir, '../Sidebar/Sidebar.tsx'), 'utf8')
+// The agent row's menu (the rows' and Desktop mode's tiles' one menu).
+const sidebarSrc = readFileSync(join(dir, '../Sidebar/agent-row-menu.ts'), 'utf8')
 
 function openFor(over: Partial<{ currentName: string; handle: string }> = {}): void {
   act(() => {
