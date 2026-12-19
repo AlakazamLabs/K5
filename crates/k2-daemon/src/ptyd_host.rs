@@ -354,12 +354,6 @@ pub async fn daemon_restart_allowed(stream: &mut tokio::net::TcpStream) -> bool 
     }
 }
 
-/// A host restart is recorded as unfinished (the boot sweep would finish
-/// it): a quit must end it even with no ptyd owner left.
-pub fn has_unfinished_restart() -> bool {
-    live_home_ok().ok().and_then(|h| read_record(&h)).is_some_and(|r| r.unfinished())
-}
-
 /// An explicit quit (the agents end with the daemon): a restart left
 /// unfinished must not bring its agents back at the next start.
 #[cfg(unix)]
@@ -377,16 +371,25 @@ pub fn quit_ends_unfinished_restart() {
 /// The daemon is going away (a stop, a restart, an update, a hand-off):
 /// no new host restart starts; one still draining ends with nothing cut;
 /// one past that gets a few seconds to finish (its record covers the rest:
-/// the next daemon's boot sweep resumes the main agents).
+/// the next daemon's boot sweep resumes the main agents). A boot sweep
+/// stops after the agent it is bringing back, and is waited for too: one
+/// left running would start that agent after the shutdown ended the rest.
 pub fn daemon_leaving() {
     LEAVING.store(true, Ordering::Release);
+    if !wait_for_own_work(LEAVING_WAIT) {
+        log_debug!("[ptyd] host restart (or its boot sweep) still running at shutdown; the next daemon finishes it from its record");
+    }
+}
+
+/// Wait until no host restart and no boot sweep is under way, at most
+/// `limit`; `false`: one still is.
+fn wait_for_own_work(limit: Duration) -> bool {
+    let busy = || restart_running() || SWEEPING.load(Ordering::Acquire);
     let t = Instant::now();
-    while restart_running() && t.elapsed() < LEAVING_WAIT {
+    while busy() && t.elapsed() < limit {
         std::thread::sleep(Duration::from_millis(50));
     }
-    if restart_running() {
-        log_debug!("[ptyd] host restart still running at shutdown; the next daemon finishes it from its record");
-    }
+    !busy()
 }
 
 // ── the record ──────────────────────────────────────────────────────────
@@ -858,6 +861,23 @@ fn resume_main_agents(home: &std::path::Path, rec: &mut Record) -> Result<(), St
     Ok(())
 }
 
+/// The old host is still the one running, its sessions ended: bring the main
+/// agents back on it now (still charged to the old app), never strand them. A
+/// resume that fails stays in the record for the next start. `why`, as the
+/// restart's error.
+#[cfg(unix)]
+fn back_on_the_old_host(home: &std::path::Path, rec: &mut Record, why: String) -> String {
+    // Spawns may go on now (a wake waiting on the gate while holding a
+    // workspace's spawn lock would block this resume).
+    release_gate_here();
+    let _ = resume_main_agents(home, rec);
+    rec.phase = if rec.resumed.len() == rec.resume.len() { "failed".into() } else { "resuming".into() };
+    rec.error = Some(why.clone());
+    rec.updated_ms = now_ms();
+    let _ = write_record_if_not_leaving(home, rec);
+    why
+}
+
 fn warn(w: String) {
     log_debug!("[ptyd] host restart: {w}");
     set_run(|r| r.warnings.push(w));
@@ -956,20 +976,10 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
         return Err("the daemon began to stop or restart; the next start brings the main agents back".into());
     }
     if old_pid.is_some_and(k2_core_origin::pid_alive) || !owner.is_dead() {
-        // The host refused to go, its sessions ended: bring the main agents
-        // back on it now (still charged to the old app), never strand them;
-        // a resume that fails stays in the record for the next start.
+        // The host refused to go.
         let what = old_pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
         let why = format!("the old terminal host{what} is still running; the main agents are back on it, still without this app's permissions. Restart this Mac to finish");
-        // Spawns may go on now (a wake waiting on the gate while holding a
-        // workspace's spawn lock would block this resume, review round 3).
-        release_gate_here();
-        let _ = resume_main_agents(&home, &mut rec);
-        rec.phase = if rec.resumed.len() == rec.resume.len() { "failed".into() } else { "resuming".into() };
-        rec.error = Some(why.clone());
-        rec.updated_ms = now_ms();
-        let _ = write_record_if_not_leaving(&home, &rec);
-        return Err(why);
+        return Err(back_on_the_old_host(&home, &mut rec, why));
     }
     rec.phase = "starting".into();
     rec.updated_ms = now_ms();
@@ -988,10 +998,8 @@ pub fn restart(drain_limit: Duration) -> Result<(), String> {
     if Switch::resolve() == Switch::On {
         match ptyd.owner() {
             Ok(fresh) if fresh.boot_id == old_boot => {
-                rec.phase = "failed".into();
-                rec.error = Some("the old terminal host answered again".into());
-                let _ = write_record_if_not_leaving(&home, &rec);
-                return Err("the old terminal host answered again; restart this Mac to finish".into());
+                let why = "the old terminal host answered again; the main agents are back on it, still without this app's permissions. Restart this Mac to finish".to_string();
+                return Err(back_on_the_old_host(&home, &mut rec, why));
             }
             Ok(fresh) => match main_fd.as_ref() {
                 Some(fd) => {

@@ -256,7 +256,6 @@ pub fn on_shutdown() {
         // cut; one further along gets a few seconds (the next daemon's boot
         // sweep finishes it from its record).
         crate::ptyd_host::daemon_leaving();
-        let owner = k2_core::terminal::ptyd::client::global().current_owner();
         // Every Unix daemon decides, ptyd or not: a quit takes the menu-bar
         // icon (a Mac) and this home's `--skin` helpers, held or not (0.47.6),
         // and ends a host restart left unfinished (its old host may be gone
@@ -270,7 +269,10 @@ pub fn on_shutdown() {
         if matches!(decision.plan, ExitPlan::EndAgents(_)) {
             crate::ptyd_host::quit_ends_unfinished_restart();
         }
-        if let Some(owner) = owner {
+        // Only now the connection: a host restart launching its new host holds
+        // it for up to half a minute, longer than this step may take, and
+        // everything above must have happened by then.
+        if let Some(owner) = k2_core::terminal::ptyd::client::global().current_owner() {
             match &decision.plan {
                 ExitPlan::EndAgents(why) => {
                     let n = end_all_ptyd_sessions(&owner);

@@ -312,6 +312,27 @@ fn the_record_round_trips() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A daemon that leaves waits for a boot sweep as for a restart: it would
+/// start an agent after the shutdown ended the others.
+#[test]
+fn a_leaving_daemon_waits_for_the_boot_sweep() {
+    let _g = run_guard();
+    reset_run_for_tests();
+    assert!(wait_for_own_work(Duration::ZERO), "nothing under way");
+    SWEEPING.store(true, Ordering::Release);
+    let in_time = !wait_for_own_work(Duration::from_millis(120));
+    let t = Instant::now();
+    let sweep = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(200));
+        SWEEPING.store(false, Ordering::Release);
+    });
+    let ended = wait_for_own_work(Duration::from_secs(5));
+    let waited = t.elapsed();
+    sweep.join().unwrap();
+    assert!(in_time, "a sweep that goes on is left behind at the limit");
+    assert!(ended && waited >= Duration::from_millis(190), "waited {waited:?}");
+}
+
 fn wait_finished() -> Run {
     let t = Instant::now();
     loop {
