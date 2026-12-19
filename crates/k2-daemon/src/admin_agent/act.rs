@@ -217,7 +217,7 @@ fn managed(me: &AdminAgentCaller) -> Vec<(String, String)> {
         let r = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|it| it.filter_map(Result::ok).collect());
         r.unwrap_or_default()
     };
-    rows.into_iter().filter(|(id, _)| super::target_of(me, id) == core::Target::Managed).collect()
+    rows.into_iter().filter(|(id, _)| super::is_agent(id) && super::target_of(me, id) == core::Target::Managed).collect()
 }
 
 fn agents(me: &AdminAgentCaller) -> Result<CliResponse, CliResponse> {
@@ -924,6 +924,10 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
         }
         fenced = true;
     }
+    // "Manage projects" is on for every new agent; an admin agent's hire
+    // starts with no permissions at all.
+    k2_core::workspace::settings::set_agents_can_manage_projects(&new_id, false)
+        .map_err(|e| CliResponse::internal_error(format!("the agent was made, but its \"manage projects\" permission is still on: {e}")))?;
     let id = log_applied(me, &new_id, core::kind::HIRE, "agent.hire", why, source.as_deref(), at);
     notice::acted(
         me,

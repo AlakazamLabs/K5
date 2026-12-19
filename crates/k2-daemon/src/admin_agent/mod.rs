@@ -33,6 +33,12 @@ pub(crate) fn name_of(ws: &str) -> String {
     name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::permission::present::workspace_handle(ws))
 }
 
+/// Is workspace `id` an agent's? Not one of the rows K2 keeps for its own
+/// audit log, which no list of agents shows.
+pub(crate) fn is_agent(id: &str) -> bool {
+    !k2_core::db::AUDIT_SENTINEL_IDS.contains(&id)
+}
+
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 

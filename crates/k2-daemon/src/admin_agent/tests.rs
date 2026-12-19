@@ -115,6 +115,12 @@ async fn only_an_admin_agents_live_main_session_is_identified() {
         assert_eq!(identify(&agent(&a), Ingress::Loopback).as_ref(), Ok(&me), "can fence {can}, fence {setting}, started fenced {started}");
         for (path, is_post) in super::act::ROUTES {
             let (s, v) = call(path, agent(&a), *is_post, if *is_post { json!({}) } else { Value::Null });
+            if *path == super::act::HIRE && setting && !can {
+                // The one command its own fence decides: its hire would have
+                // to be fenced too, and this computer can't.
+                assert_eq!((s, code(&v)), (409, "admin_hire_needs_fence"), "{v}");
+                continue;
+            }
             assert!(s == 200 || s == 400, "{path}: can fence {can}, fence {setting}, started fenced {started}: {s} {v}");
         }
     }

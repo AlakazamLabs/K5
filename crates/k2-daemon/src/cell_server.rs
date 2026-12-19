@@ -2585,6 +2585,12 @@ mod unix_impl {
                 if r.get.is_none() || !crate::session_token::is_agent_verb(r.path) {
                     continue;
                 }
+                // Answers an agent that isn't an admin agent as an unknown
+                // route does, on purpose: served here, as an admin agent
+                // sees below.
+                if r.path == crate::admin_agent::act::ME {
+                    continue;
+                }
                 checked += 1;
                 let (status, _, body) =
                     dispatch_cell_verb("GET", r.path, &params, b"", &p, "sid-sweep");
@@ -2594,6 +2600,28 @@ mod unix_impl {
             }
             assert!(checked >= 100, "sweep must cover the agent GET verbs, saw {checked}");
             assert!(misses.is_empty(), "agent GET verbs unknown on the cell socket:\n{}", misses.join("\n"));
+        }
+
+        /// An admin agent asks on its cell socket whether the admin commands
+        /// are its own; any other agent hears what an unknown route says.
+        #[test]
+        fn an_admin_agent_is_answered_about_its_commands_on_the_cell_socket() {
+            let _db = k2_core::db::scoped_for_test();
+            let _home = crate::test_support::TempHome::new();
+            k2_core::db::init_for_tests();
+            let p = principal();
+            let ask = || dispatch_cell_verb("GET", crate::admin_agent::act::ME, &HashMap::new(), b"", &p, "sid-me");
+            let (status, _, body) = ask();
+            assert!(status.starts_with("404") && body.contains("route not found"), "{status} {body}");
+            {
+                let db = k2_core::db::shared();
+                let conn = db.lock();
+                conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, 'real', '/x/real', 'real')", [&p.workspace_uuid]).expect("project");
+                k2_core::admin_agent::set_server(&conn, true, "test", 1).expect("server switch");
+                k2_core::admin_agent::set_agent(&conn, &p.workspace_uuid, true, "test", 1, &[]).expect("agent switch");
+            }
+            let (status, _, body) = ask();
+            assert_eq!((status.as_str(), body.as_str()), ("200 OK", r#"{"ok":true,"on":true}"#));
         }
 
         /// 0.46.8 `GET /cli/skin/users/sessions` on the cell socket answers as

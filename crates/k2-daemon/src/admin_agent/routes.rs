@@ -524,7 +524,7 @@ fn choices() -> Result<Vec<Value>, rusqlite::Error> {
         let own = k2_core::orchestrator::live_kessel(&conn)?.map(|k| k.workspace_id);
         let mut st = conn.prepare("SELECT id, name FROM projects ORDER BY name COLLATE NOCASE, id")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-        let rows: Vec<(String, String, bool)> = rows.into_iter().map(|(id, name)| (id.clone(), name, server && core::agent_flag(&conn, &id).unwrap_or(false))).collect();
+        let rows: Vec<(String, String, bool)> = rows.into_iter().filter(|(id, _)| super::is_agent(id)).map(|(id, name)| (id.clone(), name, server && core::agent_flag(&conn, &id).unwrap_or(false))).collect();
         (own, rows)
     };
     // Stable: the rest keep their order by name.
