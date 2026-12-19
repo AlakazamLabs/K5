@@ -19,6 +19,7 @@ use crate::secrets::SecretStore;
 use crate::sysops::SystemOps;
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 const READ: [&str; 3] = ["-v", "ON_ERROR_STOP=1", "-tA"];
 
@@ -32,8 +33,25 @@ struct Login {
     project: String,
 }
 
-/// The logins K2 keeps a password for on `row`'s database.
-fn logins(secrets: &dyn SecretStore, row: &DbRow) -> Result<Vec<Login>, OpsError> {
+/// Whose the own logins of each active database are: role, workspace.
+fn owners() -> Result<HashMap<String, String>, OpsError> {
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    let mut st = conn
+        .prepare("SELECT name, project_id FROM sql_databases WHERE status = 'active'")
+        .map_err(|e| OpsError::Engine(format!("read the databases: {e}")))?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .and_then(|r| r.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(|e| OpsError::Engine(format!("read the databases: {e}")))?;
+    Ok(rows.into_iter().flat_map(|(db, p)| [(agent_of(&db), p.clone()), (migrator_of(&db), p)]).collect())
+}
+
+/// The logins K2 keeps a password for on `row`'s database. A database's own
+/// login is its owner's: after a handover it still has the name of the
+/// workspace that made it, and a grant to that workspace elsewhere doesn't
+/// make it that workspace's.
+fn logins(secrets: &dyn SecretStore, row: &DbRow, owners: &HashMap<String, String>) -> Result<Vec<Login>, OpsError> {
     let of = |role: String, password: String, project: &str| Login { role, password, db: row.name.clone(), project: project.to_string() };
     let mut v = vec![
         of(agent_of(&row.name), owner_agent_password(secrets, row)?, &row.project_id),
@@ -43,6 +61,9 @@ fn logins(secrets: &dyn SecretStore, row: &DbRow) -> Result<Vec<Login>, OpsError
     let conn = h.lock();
     for g in grants_for(&conn, &row.id) {
         let role = default_agent_role(&g.project_id);
+        if owners.get(&role).is_some_and(|p| *p != g.project_id) {
+            continue;
+        }
         if let Some((_, pw)) = vaulted_secret_for_role(&conn, secrets, &role)? {
             v.push(of(role, pw, &g.project_id));
         }
@@ -53,10 +74,14 @@ fn logins(secrets: &dyn SecretStore, row: &DbRow) -> Result<Vec<Login>, OpsError
 /// Those of `rows`, each once per cluster, and a line for each database
 /// whose logins can't be read.
 fn by_cluster(secrets: &dyn SecretStore, rows: &[DbRow]) -> (Vec<(Cluster, Vec<Login>)>, Vec<String>) {
-    let mut lines = Vec::new();
     let mut on: Vec<(Cluster, Vec<Login>)> = Vec::new();
+    let owners = match owners() {
+        Ok(o) => o,
+        Err(e) => return (on, vec![format!("logins' passwords weren't checked ({})", words(&e, ""))]),
+    };
+    let mut lines = Vec::new();
     for row in rows {
-        match cluster_of(&row.name).and_then(|cl| Ok((cl, logins(secrets, row)?))) {
+        match cluster_of(&row.name).and_then(|cl| Ok((cl, logins(secrets, row, &owners)?))) {
             Ok((cl, v)) => {
                 let i = on.iter().position(|(c, _)| c.port == cl.port).unwrap_or_else(|| {
                     on.push((cl, Vec::new()));
@@ -150,7 +175,7 @@ fn with_another(ops: &dyn SystemOps, cl: &Cluster, logins: Vec<Login>) -> Result
         names.join(", ")
     );
     let out = su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes()))?;
-    let stored: std::collections::HashMap<&str, &str> = out
+    let stored: HashMap<&str, &str> = out
         .lines()
         .filter_map(|l| {
             let mut f = l.trim().split('\t');
@@ -190,7 +215,7 @@ pub fn reset(ops: &dyn SystemOps, secrets: &dyn SecretStore, caller: Option<&str
     let Some((_, first)) = on.first() else {
         return Err(OpsError::NotFound(format!("{PRODUCT_NAME} keeps no password for a login {login:?} of an active database ({CLI_NAME} db list)")));
     };
-    if caller.is_some_and(|p| p != first.project) {
+    if caller.is_some_and(|p| on.iter().any(|(_, l)| l.project != p)) {
         return Err(OpsError::Forbidden("that login is another workspace's: its own agent may set its password again, or an Owner or Admin of this server".into()));
     }
     let mut other: Vec<(Cluster, Login)> = Vec::new();
