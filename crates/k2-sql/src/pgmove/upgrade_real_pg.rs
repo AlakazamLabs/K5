@@ -33,16 +33,21 @@ impl Pg {
         let root = PathBuf::from(format!("/tmp/k2up{major}{tag}-{}", &uuid::Uuid::new_v4().to_string()[..8]));
         std::fs::create_dir_all(root.join("sock")).unwrap();
         let s = Pg { bin, root, port };
-        let opts = format!(
-            "-p {port} -k {} -c listen_addresses=127.0.0.1 -c password_encryption=scram-sha-256 -c wal_level=logical -c autovacuum=off",
-            s.at("sock")
-        );
         s.tool("initdb", &["-D", &s.at("data"), "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256", "-E", "UTF8"], &[], None).expect("initdb");
         let conf = s.at("data/postgresql.conf");
-        let own = "\nlog_line_prefix = '%b '\nlog_error_verbosity = verbose\n";
-        std::fs::write(&conf, std::fs::read_to_string(&conf).unwrap() + own).unwrap();
-        s.tool("pg_ctl", &["-D", &s.at("data"), "-o", &opts, "-l", &s.at("log"), "-w", "start"], &[], None).expect("pg_ctl start");
+        let own = format!(
+            "\nport = {port}\nunix_socket_directories = '{}'\nlisten_addresses = '127.0.0.1'\npassword_encryption = 'scram-sha-256'\nwal_level = logical\nautovacuum = off\nlog_line_prefix = '%b '\nlog_error_verbosity = verbose\n",
+            s.at("sock")
+        );
+        std::fs::write(&conf, std::fs::read_to_string(&conf).unwrap() + &own).unwrap();
+        s.up();
         s
+    }
+    pub(super) fn up(&self) {
+        self.tool("pg_ctl", &["-D", &self.at("data"), "-l", &self.at("log"), "-w", "start"], &[], None).expect("pg_ctl start");
+    }
+    pub(super) fn down(&self) {
+        self.tool("pg_ctl", &["-D", &self.at("data"), "-m", "fast", "-w", "stop"], &[], None).expect("pg_ctl stop");
     }
     fn at(&self, p: &str) -> String {
         self.root.join(p).to_string_lossy().into_owned()

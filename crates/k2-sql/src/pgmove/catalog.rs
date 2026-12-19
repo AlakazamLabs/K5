@@ -449,6 +449,7 @@ pub fn disk_needed(size_bytes: u64) -> u64 {
 /// object. `noPk`: plain tables (partitions included, they are what is
 /// published) with no primary key and replica identity default/nothing,
 /// whose UPDATE/DELETE would fail on the live source once published.
+/// `notTheOwners`: tables of a role the database's owner can't act as.
 pub fn live_facts_sql() -> String {
     format!(
         "SELECT json_build_object(\
@@ -457,6 +458,9 @@ pub fn live_facts_sql() -> String {
                   AND c.relreplident IN ('d', 'n') AND {USER_NS} \
                   AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary) \
                   AND NOT EXISTS (SELECT 1 FROM pg_depend dp WHERE dp.classid = 'pg_class'::regclass AND dp.objid = c.oid AND dp.deptype = 'e')), \
+         'notTheOwners', (SELECT coalesce(json_agg(n.nspname || '.' || c.relname ORDER BY n.nspname, c.relname), '[]'::json) \
+                  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND {USER_NS} \
+                  AND NOT pg_has_role((SELECT datdba FROM pg_database WHERE datname = current_database()), c.relowner, 'SET')), \
          'largeObjects', (SELECT count(*) FROM pg_largeobject_metadata), \
          'unlogged', (SELECT coalesce(json_agg(n.nspname || '.' || c.relname ORDER BY n.nspname, c.relname), '[]'::json) \
                   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND c.relpersistence = 'u' AND {USER_NS}), \

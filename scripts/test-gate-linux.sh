@@ -128,6 +128,9 @@ ALLOWLIST=(
   "pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals" # REALMOVE=1 on a throwaway systemd box where this binary is the daemon
   "pitr::tests::counts_real_pg::real_pg_the_drill_counts_every_table" # REALPG_DRILL=1 and Postgres binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
   "pgmove::tests::dual_tests::upgrade_real_pg::real_pg_an_upgrade_by_copy" # REALPG_UPGRADE=1 and Postgres 16 and 17 binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
+  "pgmove::tests::dual_tests::upgrade_live_real_pg::real_pg_an_upgrade_live" # REALPG_UPGRADE=1 and Postgres 16 and 17 binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
+  "pgmove::tests::dual_tests::upgrade_live_real_pg::real_pg_a_live_upgrade_is_aborted" # REALPG_UPGRADE=1 and Postgres 16 and 17 binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
+  "pgmove::tests::dual_tests::upgrade_live_real_pg::real_pg_a_live_upgrade_open_at_the_start_gets_its_owner" # REALPG_UPGRADE=1 and Postgres 16 and 17 binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
   "tests::real_pg::real_pg_guest_doors_smoke" # a throwaway Postgres 16; run below when K2_GATE_REALPG_* is set
   "tests::real_pg::real_pg_search_path_pin_holds" # a throwaway Postgres 16; run below when K2_GATE_REALPG_* is set
   "tests::real_pg_guest_principal::real_pg_guest_principal_stays_locked" # REALPG_GUESTP=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)

@@ -268,6 +268,7 @@ fn every_live_refusal_names_its_objects_and_changes_nothing() {
         ("unlogged", Box::new(|ops, _, _| set_facts(ops, json!({"noPk": [], "largeObjects": 0, "unlogged": ["public.cache"], "foreign": 0})))),
         ("foreign_tables", Box::new(|ops, _, _| set_facts(ops, json!({"noPk": [], "largeObjects": 0, "unlogged": [], "foreign": 1})))),
         ("disk", Box::new(|ops, _, _| ops.0.borrow_mut().free = 1 << 30)),
+        ("other_owner", Box::new(|ops, _, _| set_facts(ops, json!({"noPk": [], "notTheOwners": ["ext.config"], "largeObjects": 0, "unlogged": [], "foreign": 0})))),
         (DUAL_RUNNING, Box::new(|_, _, store| {
             store.0.borrow_mut().runs.push(DualRun {
                 id: "dr_x".into(), database_id: "9f1c2b3a-4d5e-4f60-8a71-b2c3d4e5f607".into(), db: "ws_jobs".into(), from: 16, to: 17,
@@ -991,5 +992,95 @@ fn an_unreadable_target_keeps_the_last_sample() {
     assert_eq!(run.json()["tables"], json!({"ready": 3, "total": 3}));
 }
 
+/// The subscription is made off, given to the database's owner, then on.
+#[test]
+fn a_subscription_is_the_databases_owners_before_it_runs() {
+    let ops = live_ops();
+    let pw = k2_root_proto::pg_dual::DualSecret { password: "A".repeat(43) };
+    let go = |ops: &FakeOps| subscribe::subscribe(ops, 16, 17, "ws_jobs", "9f1c2b3a4d5e", &pw);
+    let e = go(&ops).unwrap_err();
+    assert!(e.starts_with("target_not_ready"), "{e}");
+    ops.0.borrow_mut().answers.insert(0, ("WHERE relforcerowsecurity".into(), "0,0,0".into()));
+    let e = go(&ops).unwrap_err();
+    assert!(e.starts_with("no_publication"), "{e}");
+    assert!(!ops.0.borrow().full_sql.iter().any(|(_, _, s)| s.contains("CREATE SUBSCRIPTION")), "nothing was made");
+    ops.0.borrow_mut().answers.insert(0, ("FROM pg_catalog.pg_publication WHERE pubname".into(), "1".into()));
+    go(&ops).unwrap();
+    let (m, db, sql) = ops.0.borrow().full_sql.last().cloned().unwrap();
+    assert_eq!((m, db.as_str()), (17, "ws_jobs"));
+    let at = |what: &str| sql.find(what).unwrap_or_else(|| panic!("{what}: {sql}"));
+    assert!(at("port=5432 dbname=ws_jobs") < at("enabled = false"));
+    assert!(at("enabled = false") < at("OWNER TO %I") && at("OWNER TO %I") < at("ALTER SUBSCRIPTION \"k2_dual_9f1c2b3a4d5e\" ENABLE;"), "{sql}");
+    // Postgres's words never bring the password back.
+    ops.0.borrow_mut().answers.insert(0, ("CREATE SUBSCRIPTION!".into(), format!("psql exit 3: x\nERROR:  could not connect: password={}\nLINE 1", pw.password)));
+    let e = go(&ops).unwrap_err();
+    assert!(e.contains("could not connect") && !e.contains(&pw.password) && !e.contains("LINE"), "{e}");
+}
+
+fn handed_over(ops: &FakeOps) -> usize {
+    ops.0.borrow().full_sql.iter().filter(|(m, d, s)| *m == 17 && d == "ws_jobs" && s.contains("OWNER TO %I") && s.contains("'k2_dual_9f1c2b3a4d5e'")).count()
+}
+
+/// The one open run, as a setup without the hand-over left it.
+fn not_owned(store: &FakeStore) {
+    store.0.borrow_mut().runs[0].objects.subscription_owned = false;
+}
+
+/// An open run's subscription is handed over at the start, and at each look
+/// until it has worked; then never again.
+#[test]
+fn an_open_runs_subscription_is_handed_over_until_it_is_done() {
+    let (ops, dops, store, env) = streaming();
+    assert!(store.only().objects.subscription_owned, "the setup did it");
+    not_owned(&store);
+    let old = serde_json::to_value(store.only().objects).unwrap();
+    let mut without = old.clone();
+    without.as_object_mut().unwrap().remove("subscriptionOwned").unwrap();
+    assert!(!serde_json::from_value::<Objects>(without).unwrap().subscription_owned, "a run's row without the field");
+    // The new copy's Postgres isn't up yet.
+    ops.0.borrow_mut().answers.insert(0, ("OWNER TO %I!".into(), "connection refused".into()));
+    assert_eq!(boot_runs(&ops, &dops, &env, &store), vec!["ws_jobs: the subscription's owner: connection refused".to_string()]);
+    dops.statuses(vec![streaming_status(0, "0/2000")]);
+    for _ in 0..2 {
+        let run = tick(&ops, &dops, &env, &store, store.only());
+        assert!(!run.objects.subscription_owned && run.lag.errors.iter().any(|e| e.contains("connection refused")), "{:?}", run.lag);
+        assert_eq!(run.state, RunState::Streaming, "it goes on");
+    }
+    ops.0.borrow_mut().answers.remove(0);
+    let before = handed_over(&ops);
+    let run = tick(&ops, &dops, &env, &store, store.only());
+    assert!(run.objects.subscription_owned && run.lag.errors.is_empty(), "{:?}", run.lag);
+    assert!(store.only().objects.subscription_owned, "and it is on record");
+    tick(&ops, &dops, &env, &store, store.only());
+    boot_runs(&ops, &dops, &env, &store);
+    assert_eq!(handed_over(&ops), before + 1, "once");
+}
+
+/// Out of a switch that didn't happen: handed over before it runs again.
+#[test]
+fn a_subscription_is_handed_over_before_it_is_enabled_again() {
+    let mut gone = streaming_status(0, "0/2000");
+    gone["source"]["walsenders"] = json!(0);
+    let mut disabled = streaming_status(0, "0/2000");
+    disabled["target"]["enabled"] = json!(false);
+    let ok = streaming_status(0, "0/2000");
+    let (ops, dops, store, env) = streaming();
+    not_owned(&store);
+    dops.statuses(vec![ok.clone(), ok.clone(), gone, disabled, ok]);
+    let (_, run) = switch(&ops, &dops, &env, &store, "ws_jobs", &so()).unwrap();
+    assert_eq!((run.state, run.objects.subscription_owned), (RunState::Streaming, true), "{:?}", run.last_error);
+    let sql = ops.0.borrow().full_sql.clone();
+    let at = |what: &str| sql.iter().position(|(m, _, s)| *m == 17 && s.contains(what)).unwrap_or_else(|| panic!("{what}"));
+    assert!(at("OWNER TO %I") < at("\"k2_dual_9f1c2b3a4d5e\" ENABLE"));
+    // A restart found it switching, and the switch never happened.
+    let (ops, dops, store, env) = streaming();
+    not_owned(&store);
+    store.0.borrow_mut().runs[0].state = RunState::Switching;
+    boot_runs(&ops, &dops, &env, &store);
+    assert_eq!((store.only().state, store.only().objects.subscription_owned, handed_over(&ops)), (RunState::Streaming, true, 1));
+}
+
 #[path = "upgrade_real_pg.rs"]
 mod upgrade_real_pg;
+#[path = "upgrade_live_real_pg.rs"]
+mod upgrade_live_real_pg;

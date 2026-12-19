@@ -29,6 +29,7 @@ pub mod dual_k2;
 pub mod helper_ops;
 pub mod maint;
 pub mod request;
+mod subscribe;
 pub mod worker;
 
 #[cfg(test)]

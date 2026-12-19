@@ -95,9 +95,9 @@ for w in ${*:-restore move owner}; do
         move)
             drill "the helper's move from 16 to 17" REALPG_MOVE=1 -- \
                 test --locked -p k2-root-helper --lib -- --ignored --nocapture --test-threads=1 move_real_pg
-            # The daemon's side of it, with its row counts.
+            # The daemon's side of it, by copy and live, with its row counts.
             drill "db upgrade from 16 to 17" REALPG_UPGRADE=1 -- \
-                test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 real_pg_an_upgrade
+                test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 real_pg_an_upgrade real_pg_a_live_upgrade
             ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac

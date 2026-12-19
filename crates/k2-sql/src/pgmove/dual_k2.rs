@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use k2_root_proto::pg_dual::{DualOp, REFRESH_SQL};
+use k2_root_proto::pg_dual::{DualOp, DualSecret, REFRESH_SQL};
 use k2_root_proto::pg_major::PgMajor;
 
 use super::dual::{self, DualOps, DualRun, Lag, Objects, RunState, RunStore};
@@ -227,6 +227,11 @@ impl DualOps for HelperDualOps<'_> {
         self.json(vec!["pg".into(), "force-rls".into(), tok(m)?, db.into(), "on".into()], Some(&body)).map(|_| ())
     }
     fn dual(&self, op: DualOp, from: Major, to: Major, db: &str, id: &str, password: Option<&str>) -> Result<Value, String> {
+        if op == DualOp::Subscribe {
+            let secret = DualSecret { password: password.ok_or("subscribe needs the replication password")?.into() };
+            super::subscribe::subscribe(&super::helper_ops::HelperOps { door: self.door }, from, to, db, id, &secret)?;
+            return Ok(json!({}));
+        }
         let argv = vec!["pg".into(), "dual".into(), op.token().into(), tok(from)?, tok(to)?, db.into(), id.into()];
         match password {
             Some(pw) => {

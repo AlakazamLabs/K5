@@ -8,8 +8,8 @@ const LIST: &str = include_str!("superuser_sites.txt");
 const WORDS: [&str; 12] = ["server", "catalog", "rights", "setup", "rows", "analyze", "live", "dump", "files", "restore", "login", "door"];
 /// Functions, by their whole name.
 const NAMED: [&str; 5] = ["su_psql", "psql", "su", "su_cluster", "sql_at"];
-const CALLS: [&str; 14] = [
-    "helper_psql(", "ops.sql(", "count(ctx", "\"psql\"", "PSQL.to_string()", "root_helper_pg_call(", "bin(\"pg_dump\")", "bin(\"pg_restore\")", "\"pg_basebackup\"",
+const CALLS: [&str; 13] = [
+    "helper_psql(", "count(ctx", "\"psql\"", "PSQL.to_string()", "root_helper_pg_call(", "bin(\"pg_dump\")", "bin(\"pg_restore\")", "\"pg_basebackup\"",
     "\"reindexdb\"", "\"vacuumdb\"", "\"clusterdb\"", "tokio_postgres::Config::new()", "tokio_postgres::connect(",
 ];
 
@@ -18,11 +18,20 @@ fn calls(code: &str, name: &str) -> bool {
     code.match_indices(&call).any(|(i, _)| !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
 }
 
+/// A cluster's `sql(major, database, text)`, whatever holds the cluster;
+/// not a `sql(name)` that only writes SQL.
+fn calls_sql(code: &str) -> bool {
+    code.match_indices(".sql(").any(|(i, m)| {
+        let rest = &code[i + m.len()..];
+        rest.split_once(')').map_or(rest, |(args, _)| args).contains(',') || rest.trim().is_empty()
+    })
+}
+
 /// Does this line of code run psql, or reach Postgres another way? A call
 /// may go on over the next lines.
 fn runs_psql(code: &str) -> bool {
     let t = code.trim();
-    !t.starts_with("//") && (CALLS.iter().any(|c| code.contains(c)) || NAMED.iter().any(|n| calls(code, n)) || t.starts_with(".sql(") || t.ends_with(" count("))
+    !t.starts_with("//") && (CALLS.iter().any(|c| code.contains(c)) || NAMED.iter().any(|n| calls(code, n)) || calls_sql(code) || t.ends_with(" count("))
 }
 
 fn is_test_file(path: &str) -> bool {
@@ -56,6 +65,9 @@ fn scan(text: &str) -> BTreeMap<String, usize> {
             // that stands as far in as the attribute.
             let end = format!("{}}}", &l[..l.len() - l.trim_start().len()]);
             i += 1;
+            if t.ends_with([';', ',', '}']) {
+                continue;
+            }
             while i < lines.len() && lines[i].trim().starts_with("#[") {
                 i += 1;
             }
@@ -109,8 +121,12 @@ fn su_psql(a: u8) {
     );
     guest_psql(b);
     run.ops
-        .sql(b);
+        .sql(b, db, text);
+    cluster.sql(16, db, text);
+    names.sql(b);
 }
+#[cfg(test)] fn in_one_line() { su_psql(1); }
+fn next() { su_psql(1); }
 #[cfg(test)]
 pub(crate) mod seam {
     fn t() {
@@ -132,7 +148,7 @@ impl X {
 }
 ";
     let found: Vec<(String, usize)> = scan(code).into_iter().collect();
-    assert_eq!(found, [("after", 1), ("one", 1), ("su_psql", 2)].map(|(f, n)| (f.to_string(), n)));
+    assert_eq!(found, [("after", 1), ("next", 1), ("one", 1), ("su_psql", 3)].map(|(f, n)| (f.to_string(), n)));
 }
 
 #[test]

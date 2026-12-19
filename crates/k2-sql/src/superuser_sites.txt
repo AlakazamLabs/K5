@@ -104,6 +104,8 @@ rows     crates/k2-sql/src/pgmove/mod.rs row_counts 1
 catalog  crates/k2-sql/src/pgmove/mod.rs steps 7
 server   crates/k2-sql/src/pgmove/mod.rs sweep_rollback_copies 1
 server   crates/k2-sql/src/pgmove/mod.rs undo_before_switch 1
+live     crates/k2-sql/src/pgmove/subscribe.rs hand_over 1
+live     crates/k2-sql/src/pgmove/subscribe.rs subscribe 3
 server   crates/k2-sql/src/pitr.rs counts 1
 server   crates/k2-sql/src/pitr.rs drill 2
 server   crates/k2-sql/src/pitr.rs mark 4

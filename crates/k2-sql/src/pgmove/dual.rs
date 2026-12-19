@@ -127,6 +127,9 @@ pub struct Objects {
     pub target_created: bool,
     pub source_setup: bool,
     pub subscribed: bool,
+    /// The subscription is the database's owner's ([`own_subscription`]).
+    #[serde(default)]
+    pub subscription_owned: bool,
     /// The cut-over detached the stream (from here an undo drops the target).
     pub detached: bool,
     /// Tables whose FORCE RLS stays off on the target until the switch.
@@ -367,6 +370,15 @@ pub fn check_live(ops: &dyn ClusterOps, env: &dyn MoveEnv, store: &dyn RunStore,
                 ));
             }
         }
+        let others = list(&facts["notTheOwners"]);
+        if !others.is_empty() {
+            l.push(line(
+                "other_owner",
+                Level::Refuse,
+                format!("{} table(s) belong to a role the database's owner can't act as: {}", others.len(), head(&others)),
+                Some("the new copy is written with the owner's rights; use the move by copy"),
+            ));
+        }
         let n = |k: &str| facts[k].as_u64().unwrap_or(0);
         if n("largeObjects") > 0 {
             l.push(line("large_objects", Level::Refuse, format!("{} large objects (logical replication can't carry them)", n("largeObjects")), Some("use the move by copy")));
@@ -555,6 +567,7 @@ fn setup(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, store: &dy
     run.objects.subscribed = true;
     save(store, run)?;
     dops.dual(DualOp::Subscribe, from, to, &db, &id, Some(&pw)).map_err(|e| format!("subscribe: {e}"))?;
+    run.objects.subscription_owned = true;
     drop(pw);
     if let Err(e) = ops.remove_dump(&db, &tag) {
         run.lag.errors.push(format!("remove the schema dump: {e}"));
@@ -614,12 +627,24 @@ fn undo_objects(ops: &dyn ClusterOps, dops: &dyn DualOps, run: &mut DualRun) -> 
     errs
 }
 
+/// The run's subscription is the database's owner's ([`super::subscribe`]):
+/// handed over once, for a run whose setup didn't. It is asked at the start,
+/// at every look and before the subscription is enabled, until it has worked.
+fn own_subscription(ops: &dyn ClusterOps, run: &mut DualRun) -> Result<(), String> {
+    if run.objects.subscription_owned || !run.objects.subscribed || run.objects.detached {
+        return Ok(());
+    }
+    super::subscribe::hand_over(ops, run.to, &run.db, &run.objects.object_id).map_err(|e| format!("the subscription's owner: {e}"))?;
+    run.objects.subscription_owned = true;
+    Ok(())
+}
+
 /// After a cut-over undone before the detach (0.46.4 drill): a walsender
 /// ended in the write block makes Postgres disable the subscription
 /// (`disable_on_error`), and nothing would enable it again. Enabled here,
 /// then read back. `Err` = it can't stream on. An unreadable status is
 /// left to the watch loop (never a guess).
-fn resume_stream(ops: &dyn ClusterOps, dops: &dyn DualOps, run: &DualRun) -> Result<(), String> {
+fn resume_stream(ops: &dyn ClusterOps, dops: &dyn DualOps, run: &mut DualRun) -> Result<(), String> {
     let Ok(st) = status_now(dops, run) else { return Ok(()) };
     let tgt = &st["target"];
     if tgt["subscription"].as_bool() == Some(false) {
@@ -628,6 +653,7 @@ fn resume_stream(ops: &dyn ClusterOps, dops: &dyn DualOps, run: &DualRun) -> Res
     if tgt["enabled"].as_bool() != Some(false) {
         return Ok(());
     }
+    own_subscription(ops, run)?;
     let n = k2_root_proto::pg_dual::DualNames::of(&run.objects.object_id).ok_or("the run's id is not 12 hex digits")?;
     ops.sql(run.to, &run.db, &k2_root_proto::pg_dual::enable_subscription_sql(&n)).map_err(|e| format!("enable the subscription: {e}"))?;
     let st = status_now(dops, run).map_err(|e| format!("after enabling the subscription: {e}"))?;
@@ -744,17 +770,18 @@ pub fn tick(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, store: 
             tell(env, &format!("day{d}"), &format!("Database {db} live move: day {d} of 7"), &format!("The live move of {db} has run {d} days; schema changes stay refused. Switch ({CLI_NAME} db upgrade {db} --switch) or abort; it is aborted on day 7."), &mut run);
         }
     }
+    let owner = own_subscription(ops, &mut run).err();
     let st = match dops.dual(DualOp::Status, run.from, run.to, &db, &run.objects.object_id.clone(), None) {
         Ok(v) => v,
         Err(e) => {
-            run.lag.errors = vec![format!("status: {e}")];
+            run.lag.errors = owner.into_iter().chain([format!("status: {e}")]).collect();
             run.lag.at = now;
             let _ = store.save_run_if(&run, loaded);
             return run;
         }
     };
     let (src, tgt) = (&st["source"], &st["target"]);
-    let mut errors = Vec::new();
+    let mut errors: Vec<String> = owner.into_iter().collect();
     for (side, v) in [("source", src), ("target", tgt)] {
         if let Some(e) = v["error"].as_str() {
             errors.push(format!("{side}: {e}"));
@@ -1275,7 +1302,8 @@ pub fn recover_switch(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEn
 
 /// Once per boot (PA36): a run left setting up is dropped; a cut-over
 /// whose move row already ended gets the run row to match (an open move
-/// row is the move recovery's).
+/// row is the move recovery's); one that copies goes on, its subscription
+/// the database's owner's ([`super::subscribe`]).
 pub fn boot_runs(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, store: &dyn RunStore) -> Vec<String> {
     let mut out = Vec::new();
     for run in store.open_runs() {
@@ -1299,11 +1327,21 @@ pub fn boot_runs(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, st
                         // again, the run streams on.
                         let _ = ops.allow_conn(r.from, &r.db, ConnMode::On);
                         r.state = RunState::Streaming;
+                        if let Err(e) = own_subscription(ops, &mut r) {
+                            out.push(format!("{}: {e}", r.db));
+                        }
                     }
                     Some(_) => continue,
                 }
                 let _ = store.save_run(&r);
                 out.push(format!("{}: {}", r.db, r.state.as_str()));
+            }
+            s if s.watched() && !run.objects.subscription_owned => {
+                let mut r = run.clone();
+                match own_subscription(ops, &mut r) {
+                    Ok(()) => drop(store.save_run_if(&r, s)),
+                    Err(e) => out.push(format!("{}: {e}", r.db)),
+                }
             }
             _ => {}
         }
