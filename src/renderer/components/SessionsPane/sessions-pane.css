@@ -92,10 +92,11 @@ button[data-sessions-heading][aria-expanded="false"] svg { transform: rotate(-90
 html[data-style="glass"] [data-sessions-pane] [data-sessions-foot] { border-top-color: var(--material-edge, var(--color-border)); }
 
 /* ── A row ────────────────────────────────────────────────────────────── */
-/* One or two lines beside the picture, centred on it; never under 44px tall
-   so a one-line row is still an easy target. The pane is a fixed 200px, so
-   the gaps beside the picture and at the right are 8px: a long name keeps
-   more of itself. */
+/* Two lines beside the picture, centred on it, on every row: line 1 the name
+   and the state's mark, line 2 the model and the state's word with its time.
+   Never under 44px tall, so the row is an easy target. The pane is a fixed
+   200px, so the gaps beside the picture and at the right are 8px: a long
+   name keeps more of itself. */
 [data-session-row] {
   position: relative;
   display: flex;
@@ -146,14 +147,15 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
 [data-name-head] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 [data-name-tail] { flex: none; white-space: nowrap; }
 /* A long name, Primary's agent name too, gives way with an ellipsis (its
-   tip has the whole name); the state and the time beside it never do. */
+   tip has the whole name); the mark beside it never does. The name has all
+   of line 1 but the mark (12px) and the unread dot. */
 [data-session-unread] { width: 7px; height: 7px; flex: none; border-radius: var(--radius-status); background: var(--color-accent); }
 [data-session-unread][data-muted] { background: var(--color-text-muted); }
+/* Line 1's right end: the state's mark alone. */
+[data-session-l1] [data-session-glyph] { margin-left: auto; }
+/* Line 2's right end: the state's word, and its time while it works. */
 [data-session-state] {
   margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 5px;
   font-size: 11px;
   color: var(--color-text-muted);
   white-space: nowrap;
@@ -164,9 +166,12 @@ html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in
 [data-session-state="working"],
 [data-session-state="monitoring"],
 [data-session-state="failed"] { color: var(--color-text-secondary); }
-/* The glyph in the nav's colour for its state (the word keeps the row's;
-   needs-you's glyph takes its word's colour). */
+/* The glyph in the nav's colour for its state (on line 1, needs-you's and
+   working's take their word's colour, as when they sat beside it). */
 [data-session-glyph] { display: flex; flex: none; }
+[data-session-l1] [data-session-glyph="needs-you"] { color: var(--color-status-needs-you); }
+html[data-scheme="light"] [data-session-l1] [data-session-glyph="needs-you"] { color: color-mix(in oklab, var(--color-status-needs-you) 62%, var(--color-text-primary)); }
+[data-session-l1] [data-session-glyph="working"] { color: var(--color-text-secondary); }
 [data-session-glyph="monitoring"] { color: var(--color-text-secondary); }
 [data-session-glyph="no-update"] { color: var(--color-text-muted); }
 [data-session-glyph="failed"] { color: var(--color-status-error); }
@@ -180,10 +185,13 @@ html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in
   overflow: hidden;
   color: var(--color-text-secondary);
 }
-[data-session-l2] [data-session-model] { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-[data-session-l2] [data-session-age] { flex: none; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+/* The model draws at the left, though screen readers hear it after the
+   state; it gives way with an ellipsis, the state never does. */
+[data-session-l2] [data-session-model] { order: -1; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+[data-session-l2] [data-session-age] { font-variant-numeric: tabular-nums; }
 
-/* Hover or focus: ⋯ takes the state's place (as a tab's × takes its status slot). */
+/* Hover or focus: ⋯ takes the mark's place on line 1 (as a tab's × takes its
+   status slot); the state's word stays on line 2. */
 [data-session-more] {
   width: 22px;
   height: 22px;
@@ -201,22 +209,12 @@ html[data-scheme="light"] [data-session-state="needs-you"] { color: color-mix(in
 [data-session-row]:hover [data-session-more],
 [data-sessions-list]:focus-visible [data-session-row][data-active] [data-session-more],
 [data-session-row][data-menu-open] [data-session-more] { display: inline-flex; }
-/* The state gives ⋯ its place by being hidden from sight only: out of the
-   row's flow, clipped to nothing, still in the accessibility tree, so a
-   screen reader on the focused row still hears "Needs you" or "Failed". */
-[data-session-row]:hover [data-session-state],
-[data-sessions-list]:focus-visible [data-session-row][data-active] [data-session-state],
-[data-session-row][data-menu-open] [data-session-state] {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
+/* The mark gives ⋯ its place (it is hidden from screen readers already:
+   the word says the state); the word on line 2 is never hidden, so a screen
+   reader on the focused row still hears "Needs you" or "Failed". */
+[data-session-row]:hover [data-session-l1] [data-session-glyph],
+[data-sessions-list]:focus-visible [data-session-row][data-active] [data-session-l1] [data-session-glyph],
+[data-session-row][data-menu-open] [data-session-l1] [data-session-glyph] { display: none; }
 [data-session-row][data-menu-open] [data-session-more] { background: var(--color-accent-fill); color: var(--color-on-accent); }
 
 /* ── The header's Sessions button ─────────────────────────────────────── */

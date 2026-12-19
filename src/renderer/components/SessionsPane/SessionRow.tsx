@@ -1,14 +1,18 @@
 // One session's row, shared by the floating pane and the tray. Its picture:
 // Primary shows the workspace agent's own face (the Thread header's picture,
 // drawn by `picture`); every other row shows its AI tool's icon (the presets'
-// icons). Then its name (Primary's is its agent's own name), its unread dot
-// and its state: the nav's glyph and word only ("Working", "Needs you", "No
-// update"…), never what it is doing. A second line has the model as people
-// say it ("Opus 5.5") and, while it works, for how long. No letter avatars,
-// no visible tool name (screen readers hear it: the icon is hidden from
-// them), no preview line, no pin.
-// The pane's row shows ⋯ on hover or focus in the state's place; the tray's
-// row is the phone's: name, a state line, a tick on the one shown.
+// icons). The pane's row has two lines, every row the same: line 1 is the
+// name (Primary's is its agent's own name), as wide as the row allows, its
+// unread dot, and at the right only the state's mark (the nav's glyph; idle,
+// asleep and ended have none). Line 2 is the model as people say it ("Opus
+// 5.5") at the left and the state's word at the right, with how long it has
+// worked ("Working 1h", "Idle 4d", "Needs you"), never what it is doing. No
+// letter avatars, no visible tool name (screen readers hear it: the icon is
+// hidden from them), no preview line, no pin. Screen readers hear the name,
+// the tool, the state and its time, then the model.
+// The pane's row shows ⋯ on hover or focus in the mark's place; the word
+// stays. The tray's row is the phone's: name, a state line, a tick on the one
+// shown.
 
 import type { ReactNode } from 'react'
 import { EllipsisIcon, CheckIcon } from 'lucide-react'
@@ -133,10 +137,7 @@ export function SessionRow({
           {item.unread > 0 ? (
             <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
           ) : null}
-          <span data-session-state={item.state}>
-            <StateMark item={item} />
-            {item.stateText}
-          </span>
+          <StateMark item={item} />
           <button
             type="button"
             tabIndex={-1}
@@ -151,19 +152,27 @@ export function SessionRow({
             <EllipsisIcon size={14} aria-hidden="true" />
           </button>
         </div>
-        {item.detail || item.age ? (
-          <p data-session-l2="">
+        {/* The state comes first for screen readers (name, tool, state, time,
+            then the model); the stylesheet draws the model at the left. */}
+        <p data-session-l2="">
+          <span data-session-state={item.state}>
+            {item.stateText}
+            {item.age ? (
+              <>
+                {' '}
+                <span data-session-age="" title={tip(`${item.stateText} for ${item.age}`)}>
+                  <span className="sr-only">for </span>
+                  {item.age}
+                </span>
+              </>
+            ) : null}
+          </span>
+          {item.detail ? (
             <span data-session-model="" title={tip(item.detail)}>
               {item.detail}
             </span>
-            {item.age ? (
-              <span data-session-age="" title={tip(`Working for ${item.age}`)}>
-                <span className="sr-only">Working for </span>
-                {item.age}
-              </span>
-            ) : null}
-          </p>
-        ) : null}
+          ) : null}
+        </p>
       </div>
     </div>
   )

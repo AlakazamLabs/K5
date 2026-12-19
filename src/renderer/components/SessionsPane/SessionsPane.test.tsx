@@ -164,9 +164,10 @@ describe('SessionsPaneView', () => {
     expect(heard(g)).toEqual([', Claude'])
     expect(g.querySelector('[data-session-tool-name]')!.className).toBe('sr-only')
 
-    // No model: one line, and still no tool name.
+    // No model: line 2 has the state alone, and still no tool name.
     const h = opt('tab-g2')
-    expect(h.querySelector('[data-session-l2]')).toBeNull()
+    expect(h.querySelector('[data-session-model]')).toBeNull()
+    expect(h.querySelector('[data-session-l2] [data-session-state]')!.textContent).toBe('Idle')
     expect(text(h)).not.toMatch(/Codex/i)
     expect(heard(h)).toEqual([', Codex'])
 
@@ -208,7 +209,7 @@ describe('SessionsPaneView', () => {
     expect(readFileSync(join(__dirname, 'SessionRow.tsx'), 'utf8')).not.toMatch(/PinIcon|data-session-pin/)
   })
 
-  it('guard: each state shows the nav\'s glyph and its word only; stuck states never pass for idle or working', () => {
+  it('guard: each state shows the nav\'s glyph on line 1 and its word only on line 2; stuck states never pass for idle or working', () => {
     const NOW = Date.now()
     const live = (agentName: string, display: string) => ({
       sessionId: `s-${agentName}`, agentName, projectId: 'p-website', workspacePath: '/w/website', harness: 'claude', display,
@@ -233,20 +234,23 @@ describe('SessionsPaneView', () => {
       nowMs: NOW,
     })
     pane({ model, shownAgent: null })
-    const state = (a: string) => screen.getAllByRole('option').find((o) => o.getAttribute('data-session') === a)!.querySelector('[data-session-state]')!
+    const opt = (a: string) => screen.getAllByRole('option').find((o) => o.getAttribute('data-session') === a)!
+    const l1 = (a: string) => opt(a).querySelector('[data-session-l1]')!
     const expectState = (a: string, word: string, glyph: string | null) => {
-      const s = state(a)
+      const s = opt(a).querySelector('[data-session-l2] [data-session-state]')!
       expect(s.textContent, a).toBe(word)
-      const g = s.querySelector('[data-session-glyph]')
+      expect(s.querySelector('[data-session-glyph]'), a).toBeNull()
+      const g = l1(a).querySelector('[data-session-glyph]')
       expect(g?.getAttribute('data-session-glyph') ?? null, a).toBe(glyph)
+      expect(opt(a).querySelectorAll('[data-session-glyph]').length, a).toBe(glyph ? 1 : 0)
     }
-    expectState('tab-w', 'Working', 'working')
-    expect(state('tab-w').querySelector('[data-agent-working]')).not.toBeNull()
+    expectState('tab-w', 'Working for 1m', 'working')
+    expect(l1('tab-w').querySelector('[data-agent-working]')).not.toBeNull()
     expectState('tab-n', 'Needs you', 'needs-you')
-    expect(state('tab-n').querySelector('[data-status-shape="triangle"]')).not.toBeNull()
+    expect(l1('tab-n').querySelector('[data-status-shape="triangle"]')).not.toBeNull()
     expectState('tab-m', 'Monitoring', 'monitoring')
     expectState('tab-s', 'No update', 'no-update')
-    expect(state('tab-s').querySelector('rect[stroke-dasharray]')).not.toBeNull()
+    expect(l1('tab-s').querySelector('rect[stroke-dasharray]')).not.toBeNull()
     expectState('tab-f', 'Failed', 'failed')
     expectState('tab-i', 'Idle 1m', null)
   })
@@ -283,7 +287,7 @@ describe('SessionsPaneView', () => {
     expect(css).toMatch(/\[data-session-row\]\s*\{[^}]*min-height:\s*44px/)
   })
 
-  it('guard: at 200px a long name gives way (cut in the middle, with an ellipsis); the state and the time never do', () => {
+  it('guard: at 200px a long name gives way (cut in the middle, with an ellipsis); the mark, the state and the time never do', () => {
     const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const block = (sel: string): string => {
       const at = css.search(new RegExp(`(^|\\n)${sel.replace(/[[\]"=]/g, '\\$&')}\\s*\\{`))
@@ -298,7 +302,10 @@ describe('SessionsPaneView', () => {
     const state = block('[data-session-state]')
     expect(state).toMatch(/flex:\s*none/)
     expect(state).toMatch(/white-space:\s*nowrap/)
-    expect(block('[data-session-l2] [data-session-age]')).toMatch(/flex:\s*none/)
+    // The time sits inside the state's word, which never gives way; the model
+    // beside it does.
+    expect(block('[data-session-l2] [data-session-model]')).toMatch(/text-overflow:\s*ellipsis/)
+    expect(block('[data-session-glyph]')).toMatch(/flex:\s*none/)
     // Primary's name is the agent's own, of any length: it gives way too.
     expect(css).not.toMatch(/\[data-kind="primary"\]\s*\[data-session-name\]/)
     // Rows keep 8px beside the picture and at the right.
@@ -315,7 +322,7 @@ describe('SessionsPaneView', () => {
     expect(screen.queryByText(/sidecars$/)).toBeNull()
   })
 
-  it('guard: ⋯ hides the state from sight only: never display:none, so the focused row still says its state', () => {
+  it('guard: ⋯ takes the mark\'s place only; the state\'s word is never hidden, so the focused row still says its state', () => {
     const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const blocks = css.split('}').map((b) => {
       const [sel, body = ''] = b.split('{')
@@ -323,14 +330,115 @@ describe('SessionsPaneView', () => {
     })
     const onState = blocks.filter((b) => b.parts.some((p) => /\[data-session-state(=[^\]]*)?\]$/.test(p)))
     expect(onState.length).toBeGreaterThan(0)
-    for (const b of onState) expect(b.body, b.parts.join(', ')).not.toMatch(/display:\s*none|visibility:\s*hidden/)
-    // The hover, keyboard and open-menu rules clip it out of the row's flow.
-    const hidden = onState.filter((b) => b.parts.some((p) => /:hover|:focus-visible|\[data-menu-open\]/.test(p)))
-    expect(hidden.length).toBe(1)
-    expect(hidden[0].parts.length).toBe(3)
-    expect(hidden[0].body).toMatch(/position:\s*absolute/)
-    expect(hidden[0].body).toMatch(/clip:\s*rect\(0 0 0 0\)/)
-    expect(hidden[0].body).toMatch(/width:\s*1px/)
+    for (const b of onState) {
+      expect(b.body, b.parts.join(', ')).not.toMatch(/display:\s*none|visibility:\s*hidden|clip|position:\s*absolute/)
+      for (const p of b.parts) expect(p, p).not.toMatch(/:hover|:focus-visible|\[data-menu-open\]/)
+    }
+    // The hover, keyboard and open-menu rules hide line 1's mark (hidden from
+    // screen readers already) and nothing else.
+    const hides = blocks.filter((b) => /display:\s*none/.test(b.body) && b.parts.some((p) => /:hover|:focus-visible|\[data-menu-open\]/.test(p)))
+    expect(hides.length).toBe(1)
+    expect(hides[0].parts.length).toBe(3)
+    for (const p of hides[0].parts) expect(p, p).toMatch(/\[data-session-l1\] \[data-session-glyph\]$/)
+    expect(readFileSync(join(__dirname, 'SessionRow.tsx'), 'utf8')).toMatch(/data-session-glyph=\{item\.state\} aria-hidden="true"/)
+  })
+
+  it('guard: two lines: line 1 is the name and the mark only, line 2 the model and the word with its time; the name gets line 1\'s width', () => {
+    const NOW = Date.now()
+    const live = (agentName: string, display: string, mins: number) => ({
+      sessionId: `s-${agentName}`, agentName, projectId: 'p-website', workspacePath: '/w/website', harness: 'claude', display,
+      lead: { state: display === 'working' ? 'working' : 'idle', outcome: 'none', since: NOW - mins * 60_000, promptId: null },
+      children: { subagents: 0, shells: 0, monitors: 0, crons: 0, unknown: 0, owed: 0, waiting: 0 },
+      turnStartedAt: NOW - mins * 60_000, evidenceAt: NOW - mins * 60_000, evidenceSource: 'hook', reason: '', staleSince: null, confirmed: true, rev: 1,
+    })
+    const rows = new Map(
+      ([['p-website', 'working', 8], ['grader-theme', 'working', 80], ['grader-a11y', 'unverifiable', 45], ['grader-words', 'idle', 4 * 1440], ['grader-flow', 'idle', 30]] as const).map(
+        ([a, d, m]) => [`s-${a}`, live(a, d, m)],
+      ),
+    )
+    const model = buildSessionsModel({
+      rows: [
+        row({ role: 'main', agentName: 'p-website', address: 'website', sessionId: 's-p-website', model: 'claude-opus-5-5' }),
+        ...['grader-theme', 'grader-a11y', 'grader-words', 'grader-flow'].map((a) => row({ agentName: a, handle: a, sessionId: `s-${a}`, model: 'claude-opus-5-5' })),
+        row({ agentName: 'grader-ask', handle: 'grader-ask', state: 'waiting', model: 'claude-opus-5-5' }),
+      ],
+      ended: [],
+      sidecars: null,
+      activity: {
+        rows: rows as unknown as Parameters<typeof buildSessionsModel>[0]['activity']['rows'],
+        unseenDone: new Map([['s-grader-flow', { at: NOW, agentName: 'grader-flow', projectId: 'p-website', workspacePath: '/w/website', outcome: 'failure' as const }]]),
+      },
+      unread: () => null,
+      nowMs: NOW,
+      primaryName: 'website',
+    })
+    pane({ model, shownAgent: 'p-website', primaryPicture: (size) => <i data-size={size} /> })
+    const opt = (a: string) => screen.getAllByRole('option').find((o) => o.getAttribute('data-session') === a)!
+    // What shows: the text without the screen-reader-only words.
+    const shown = (el: Element) => {
+      const c = el.cloneNode(true) as HTMLElement
+      c.querySelectorAll('.sr-only').forEach((n) => n.remove())
+      return (c.textContent ?? '').replace(/\s+/g, ' ').trim()
+    }
+    // What a screen reader hears, in order: every text not under aria-hidden.
+    const heard = (el: Element) => {
+      const out: string[] = []
+      const walk = (n: Node) => {
+        if (n.nodeType === Node.ELEMENT_NODE && (n as Element).getAttribute('aria-hidden') === 'true') return
+        if (n.nodeType === Node.TEXT_NODE) out.push(n.textContent ?? '')
+        n.childNodes.forEach(walk)
+      }
+      walk(el)
+      return out.join('').replace(/\s+/g, ' ').trim()
+    }
+    const cases: [string, string, string | null, string][] = [
+      ['p-website', 'website', 'working', 'Working 8m'],
+      ['grader-theme', 'grader-theme', 'working', 'Working 1h'],
+      ['grader-a11y', 'grader-a11y', 'no-update', 'No update'],
+      ['grader-words', 'grader-words', null, 'Idle 4d'],
+      ['grader-flow', 'grader-flow', 'failed', 'Failed'],
+      ['grader-ask', 'grader-ask', 'needs-you', 'Needs you'],
+    ]
+    for (const [a, name, mark, word] of cases) {
+      const o = opt(a)
+      const l1 = o.querySelector('[data-session-l1]')!
+      const l2 = o.querySelector('[data-session-l2]')!
+      // Line 1: the name, then the mark alone (no word, no time, no model).
+      expect(shown(l1), a).toBe(name)
+      expect(l1.querySelector('[data-session-state], [data-session-age], [data-session-model]'), a).toBeNull()
+      expect(l1.querySelector('[data-session-glyph]')?.getAttribute('data-session-glyph') ?? null, a).toBe(mark)
+      // Line 2: the model at the left (drawn first by the stylesheet), the
+      // state's word and its time at the right.
+      expect(l2.querySelector('[data-session-model]')!.textContent, a).toBe('Opus 5.5')
+      expect(shown(l2.querySelector('[data-session-state]')!), a).toBe(word)
+      expect(l2.querySelector('[data-session-glyph]'), a).toBeNull()
+      // Heard as name, tool, state, time, then the model.
+      const h = heard(o)
+      const order = [name, word.split(' ')[0], ...(word.includes(' ') && /\d/.test(word) ? [word.split(' ').pop()!] : []), 'Opus 5.5'].map((t) => h.indexOf(t, h.indexOf(name)))
+      expect(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1])), `${a}: ${h}`).toBe(true)
+      if (a !== 'p-website') expect(h.indexOf('Claude'), h).toBeGreaterThan(h.indexOf(name))
+      if (a !== 'p-website') expect(h.indexOf('Claude'), h).toBeLessThan(h.indexOf(word.split(' ')[0]))
+    }
+    expect(heard(opt('grader-theme'))).toContain('Working for 1h')
+
+    // The name has all of line 1's width but the mark's: it is the only part
+    // of line 1 that gives way, nothing caps it, and everything beside it
+    // keeps its own size.
+    const css = readFileSync(join(__dirname, 'sessions-pane.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const blocks = css.split('}').map((b) => {
+      const [sel, body = ''] = b.split('{')
+      return { parts: sel.split(',').map((x) => x.trim()).filter(Boolean), body }
+    })
+    const on = (re: RegExp) => blocks.filter((b) => b.parts.some((p) => re.test(p))).map((b) => b.body).join(';')
+    expect(on(/^\[data-session-name\]$/)).toMatch(/min-width:\s*0/)
+    expect(on(/\[data-session-name\]$/)).not.toMatch(/(^|[\s;])(max-width|flex-basis|width|flex)\s*:/)
+    expect(on(/^\[data-session-glyph\]$/)).toMatch(/flex:\s*none/)
+    expect(on(/^\[data-session-unread\]$/)).toMatch(/flex:\s*none/)
+    expect(on(/^\[data-session-more\]$/)).toMatch(/flex:\s*none/)
+    expect(on(/^\[data-session-l1\] \[data-session-glyph\]$/)).toMatch(/margin-left:\s*auto/)
+    // Line 2: the model is drawn first and gives way; the word never does.
+    expect(on(/^\[data-session-l2\] \[data-session-model\]$/)).toMatch(/order:\s*-1/)
+    expect(on(/^\[data-session-state\]$/)).toMatch(/flex:\s*none/)
   })
 
   it('guard: a working age is heard as "Working for 3m"', () => {
@@ -350,9 +458,11 @@ describe('SessionsPaneView', () => {
       nowMs: NOW,
     })
     pane({ model, shownAgent: null })
-    const age = screen.getAllByRole('option')[0].querySelector('[data-session-age]')!
-    expect(age.textContent).toBe('Working for 3m')
-    expect(age.querySelector('.sr-only')!.textContent).toBe('Working for ')
+    const state = screen.getAllByRole('option')[0].querySelector('[data-session-state]')!
+    expect(state.textContent).toBe('Working for 3m')
+    const age = state.querySelector('[data-session-age]')!
+    expect(age.querySelector('.sr-only')!.textContent).toBe('for ')
+    expect(age.getAttribute('title')).toBe('Working for 3m')
   })
 
   it('guard: the ring and ⋯ show for the keyboard (:focus-visible) and hover only, never because a click left focus there', () => {
