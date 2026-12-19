@@ -3687,7 +3687,7 @@ mod tests {
             .find("REVOKE EXECUTE ON FUNCTION k2.set_principal(uuid) FROM PUBLIC;")
             .expect("PUBLIC loses set_principal at create");
         let grant = helper
-            .find(&k2_root_proto::k2_db::server_role_grant_sql(&agent))
+            .find(&k2_root_proto::k2_db::server_role_grant_sql(&agent, &[]))
             .expect("the server login gets set_principal and clear_principal at create");
         assert!(revoke < grant, "{helper}");
         assert!(!helper.contains("k2.set_principal(uuid) TO PUBLIC"), "{helper}");
@@ -4171,11 +4171,9 @@ mod tests {
         {
             let pg = fake.pg.lock().expect("pg");
             assert!(pg.sealed.contains(&db_name), "migrate seals K2's tables");
-            let last_helper = pg.helper_sql.last().expect("helper sql");
-            assert!(
-                last_helper.contains("k2_internal_no_guest"),
-                "the seal runs after the last re-grant: {last_helper}"
-            );
+            // After it only the marks on K2's own roles (comments).
+            let last_helper = pg.helper_sql.iter().rfind(|s| !s.contains("$k2marks$")).expect("helper sql");
+            assert!(last_helper.contains("k2_internal_no_guest"), "the seal runs after the last re-grant: {last_helper}");
         }
         let recs = fake.recorded()[n..].to_vec();
         let last_sync = recs

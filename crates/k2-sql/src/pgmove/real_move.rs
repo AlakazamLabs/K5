@@ -279,7 +279,7 @@ fn fixture(ops: &dyn ClusterOps, db: &str, extra_ext: Option<&str>) {
     let k2 = format!(
         "{}\n{}\n",
         crate::ops::ensure_k2_helpers_sql(),
-        crate::ops::k2_helper_owner_sql(db)
+        crate::ops::k2_helper_owner_sql(db, &[])
     );
     ops.sql(16, db, &k2).expect("fixture: K2's helpers");
     println!("fixture {db} on 16: ready");
@@ -423,7 +423,7 @@ fn k2_superuser_paths(ops: &dyn ClusterOps, m: Major, db: &str) {
     use crate::ops as k2ops;
     let mut sql = k2ops::ensure_k2_helpers_sql();
     sql.push('\n');
-    sql.push_str(&k2ops::k2_helper_owner_sql(db));
+    sql.push_str(&k2ops::k2_helper_owner_sql(db, &[]));
     sql.push('\n');
     sql.push_str(&k2ops::seal_k2_internal_tables_sql(db));
     sql.push('\n');

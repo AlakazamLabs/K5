@@ -120,7 +120,8 @@ pub(crate) use seal::seal_k2_internal_tables_sql;
 #[path = "one_query.rs"]
 pub mod one_query;
 pub use role_sql::{alter_role_password_sql, app_roles_sql, create_nologin_role_sql, create_role_sql, ensure_role_sql, provision_app_roles};
-pub(crate) use role_sql::{app_roles_revoke_sql, refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
+pub(crate) use role_sql::{app_roles_revoke_sql, k2_helper_owner_sql, refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat, server_login_for};
+use role_sql::refuse_agents_role;
 
 #[path = "ops_create_name.rs"]
 mod create_name;
@@ -377,7 +378,8 @@ pub(crate) fn refuse_user_migration_sql(sql: &str) -> Result<(), OpsError> {
     if up.contains("CREATE ROLE") || up.contains("CREATE USER") {
         return Err(OpsError::Usage(
             "do not CREATE ROLE / CREATE USER in .k2/db/migrations — roles are cluster-wide; \
-             grant to {db}_agent via migrate (USAGE + table DML + sequences). Do not hand-mint cluster roles."
+             grant to {db}_agent via migrate (USAGE + table DML + sequences). Do not hand-mint cluster roles: \
+             `db role add <name>` makes one for this database."
                 .into(),
         ));
     }
@@ -387,35 +389,7 @@ pub(crate) fn refuse_user_migration_sql(sql: &str) -> Result<(), OpsError> {
 /// P5/P17 platform helpers plus the actor helpers ([`super::actor`]).
 /// No CREATE ROLE. Idempotent CREATE OR REPLACE.
 pub(crate) fn ensure_k2_helpers_sql() -> String {
-    [PRINCIPAL_HELPERS_SQL, super::actor::ACTOR_HELPERS_SQL].concat()
-}
-
-/// SECURITY DEFINER helpers must be owned by the migrator, never by the
-/// superuser that installs them. `CREATE OR REPLACE` keeps the owner (and
-/// the grants), so every install runs this after the helpers.
-///
-/// It also settles who may run `k2.set_principal` / `k2.clear_principal`:
-/// only the database's server login, `{db}_agent` (the login an App's own
-/// server connects as: `k2 db dsn` / `k2 db run`; an App's own login from
-/// `k2 app db connect` on a database its workspace owns inherits it), never
-/// PUBLIC. Grantees (`ws_*_agent` of other workspaces), bind roles and the
-/// migrator don't get it, and any other grantee loses it. Idempotent: on an
-/// existing database (the boot pass, migrate, a move) the REVOKE takes
-/// PUBLIC's grant away once. With no server login the grant is skipped
-/// (the output says [`k2_root_proto::k2_db::SERVER_LOGIN_MISSING`]) and the
-/// rest of the setup still runs.
-pub(crate) fn k2_helper_owner_sql(db_name: &str) -> String {
-    let migrator = pg_quote_ident(&format!("{db_name}_migrator"));
-    format!(
-        "ALTER FUNCTION k2.skin_uid() OWNER TO {migrator};\n\
-         ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{server}",
-        server = k2_root_proto::k2_db::server_role_grant_sql(&server_login_for(db_name)),
-    )
-}
-
-/// The database's server login (see [`k2_helper_owner_sql`]).
-pub(crate) fn server_login_for(db_name: &str) -> String {
-    format!("{db_name}_agent")
+    [PRINCIPAL_HELPERS_SQL, super::actor::ACTOR_HELPERS_SQL, k2_root_proto::k2_db::PLATFORM_ROLES_SQL].concat()
 }
 
 use restore_run::SUPERUSER_OWNED_SQL;
@@ -649,9 +623,12 @@ fn ensure_k2_helpers_db_noted(ops: &dyn SystemOps, db_name: &str, cl: &Cluster) 
     let _ = su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(owner.as_bytes()));
     // ALTER SCHEMA does not change function owners. SECURITY DEFINER must
     // be the migrator, not postgres. CREATE OR REPLACE keeps the old owner.
-    let fn_owner = k2_helper_owner_sql(db_name);
+    let roles = crate::db_roles::record::roles_of_name(db_name).map_err(|e| OpsError::Engine(e.hint))?;
+    let fn_owner = k2_helper_owner_sql(db_name, &roles);
     let out = su_psql(ops, cl, db_name, &["-v", "ON_ERROR_STOP=1"], Some(fn_owner.as_bytes()))?;
     seal_k2_internal_tables(ops, cl, db_name)?;
+    crate::db_roles::platform::refresh_named(ops, db_name);
+    crate::db_roles::password::follow_port(db_name, &roles);
     Ok(out.contains(k2_root_proto::k2_db::SERVER_LOGIN_MISSING).then(|| {
         format!(
             "its server login {} is missing, so no login may run k2.set_principal",
@@ -672,6 +649,9 @@ pub(crate) fn seal_k2_internal_tables(ops: &dyn SystemOps, cl: &Cluster, db_name
 /// name also exists as the kept source in the old cluster
 /// (`ALLOW_CONNECTIONS false`), which this never touches.
 pub fn seal_existing_databases(ops: &dyn SystemOps) -> Vec<String> {
+    // Role steps the last daemon was in the middle of come first: the
+    // setup below reads K2's record of the roles.
+    let settled = crate::db_roles::settle::at_start(ops, &super::secrets::FileSecretStore::default());
     let names: Vec<String> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -684,15 +664,15 @@ pub fn seal_existing_databases(ops: &dyn SystemOps) -> Vec<String> {
             Err(_) => vec![],
         }
     };
-    names
+    let sealed = names
         .into_iter()
         .filter(|name| !crate::pgmove::maint::moving(name) && !super::pgmove::dual_k2::running(name))
         .map(|name| match cluster_of(&name).and_then(|cl| ensure_k2_helpers_db_noted(ops, &name, &cl)) {
             Ok(None) => format!("{name}: sealed"),
             Ok(Some(note)) => format!("{name}: sealed ({note})"),
             Err(e) => format!("{name}: not sealed ({})", e.hint()),
-        })
-        .collect()
+        });
+    settled.into_iter().chain(sealed).collect()
 }
 
 fn agent_login_for(row: &DbRow) -> String {
@@ -755,6 +735,21 @@ fn load_active_by_client(
         db_row_from,
     )
     .ok()
+}
+
+/// A database by its id, live or a workspace's test one.
+pub(crate) fn row_by_id(id: &str) -> Result<DbRow, OpsError> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row(&format!("SELECT {DB_ROW_COLS} FROM sql_databases WHERE id = ?1 AND status <> 'dropped'"), rusqlite::params![id], db_row_from)
+        .map_err(|_| OpsError::NotFound("that database isn't there any more".into()))
+}
+
+/// Is `spec` the name or id of a database on this server, whoever owns it?
+pub(crate) fn is_someones_database(spec: &str) -> bool {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT 1 FROM sql_databases WHERE (id = ?1 OR name = ?1) AND status <> 'dropped' LIMIT 1", rusqlite::params![spec], |_| Ok(())).is_ok()
 }
 
 pub(crate) fn load_active_by_name(conn: &rusqlite::Connection, project_id: &str, name: &str) -> Option<DbRow> {
@@ -911,7 +906,7 @@ fn load_test_by_client(
     .ok()
 }
 
-fn test_row(project_id: &str) -> Result<DbRow, OpsError> {
+pub(crate) fn test_row(project_id: &str) -> Result<DbRow, OpsError> {
     let db = k2_core::db::shared();
     let conn = db.lock();
     load_test_row(&conn, project_id).ok_or_else(|| {
@@ -1369,6 +1364,10 @@ fn create_database_inner(
 
     let migrator = format!("{name}_migrator");
     let agent = format!("{name}_agent");
+    // Nor one an agent's role has, on record or not there yet.
+    for own in [&migrator, &agent] {
+        refuse_agents_role(own)?;
+    }
     let migrator_pw = generate_secret().map_err(OpsError::Engine)?;
     let (existing_agent_ref, agent_pw) = match kept.filter(|_| agent == own) {
         Some((sref, pw)) => (Some(sref), pw),
@@ -1420,7 +1419,7 @@ fn create_database_inner(
         agent = pg_quote_ident(&agent),
         migrator = pg_quote_ident(&migrator),
         helpers = ensure_k2_helpers_sql(),
-        fn_owner = k2_helper_owner_sql(&name),
+        fn_owner = k2_helper_owner_sql(&name, &[]),
         seal = seal_k2_internal_tables_sql(&name),
     );
     su_psql(ops, &cl, &name, &["-v", "ON_ERROR_STOP=1"], Some(grants.as_bytes()))?;
@@ -1441,6 +1440,7 @@ fn create_database_inner(
     if agent == own {
         sync_grant_secret_refs_for_role(&agent, &agent_ref)?;
     }
+    crate::db_roles::platform::refresh_named(ops, &name);
     let used = if test { used } else { used + 1 };
     let dsn = dsn_on(&cl, &name, &agent, &agent_pw);
     let mut v = if test {
@@ -2259,7 +2259,8 @@ fn drop_row(ops: &dyn SystemOps, row: &DbRow) -> Result<serde_json::Value, OpsEr
     };
     let left_over = groups::drop_left_over_sql(&row.name)?;
     let roles_left = drop_target::drop_database_roles(ops, &row.name, &grant_roles, &left_over);
-    Ok(serde_json::json!({ "ok": true, "dropped": row.name, "rolesKept": roles_left }))
+    let (gone, kept) = crate::db_roles::drop_with_database(ops, row);
+    Ok(serde_json::json!({ "ok": true, "dropped": row.name, "rolesKept": roles_left, "ownRoles": gone, "ownRolesKept": kept }))
 }
 
 /// Drop the workspace test database (`status=test` only), with its own
@@ -2432,6 +2433,9 @@ pub fn rotate_database_for_handover(ops: &dyn SystemOps, name: &str) -> Result<(
         )
         .map_err(|e| format!("{name}: {e}"))?
     };
+    if let Some(why) = crate::db_roles::handover_refusal(name)? {
+        return Err(why);
+    }
     let clusters = cluster::k2_clusters();
     let mut lines = Vec::new();
     let agent_role = format!("{name}_agent");
@@ -2885,6 +2889,7 @@ pub fn grant_access(
         Ok((not_reached, set))
     };
     let (not_reached, set) = rights().map_err(|e| minted.and_password(e))?;
+    crate::db_roles::platform::refresh_named(ops, &row.name);
     let shown: Vec<String> = relations
         .iter()
         .map(|(schema, name)| format!("{schema}.{name}"))
@@ -2945,6 +2950,7 @@ pub fn revoke_access(
         )
         .map_err(|e| OpsError::Engine(format!("catalog revoke: {e}")))?;
     }
+    crate::db_roles::platform::refresh_named(ops, &row.name);
     let mut v = serde_json::json!({ "ok": true, "databaseId": row.id, "name": row.name, "projectId": grantee_project_id, "revoked": true });
     v["notes"] = said.tell_owned(&row, &mut v).into();
     Ok(v)
@@ -4233,6 +4239,7 @@ pub(crate) fn went_back(db_name: &str) {
 /// runs it after the switch.
 pub fn move_rerun_k2_setup(ops: &dyn SystemOps, db_name: &str) -> Result<(), OpsError> {
     let row = active_row_by_name(db_name)?;
+    crate::db_roles::marks_after_move(ops, &row.name).map_err(|e| OpsError::Engine(e.hint))?;
     ensure_k2_helpers_db(ops, &row.name)?;
     let secrets = super::secrets::FileSecretStore::default();
     privilege_sync_for_row(ops, &secrets, &row)

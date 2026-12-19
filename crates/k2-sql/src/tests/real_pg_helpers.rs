@@ -174,7 +174,7 @@ fn acl_reset(r: &Rig) -> String {
     format!(
         "DROP FUNCTION IF EXISTS k2.set_principal(uuid);\n{}{}\n",
         k2_root_proto::k2_db::function_sql("set_principal(uuid)").expect("set_principal"),
-        k2_root_proto::k2_db::server_role_grant_sql(&r.agent)
+        k2_root_proto::k2_db::server_role_grant_sql(&r.agent, &[])
     )
 }
 

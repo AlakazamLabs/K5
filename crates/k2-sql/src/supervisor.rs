@@ -980,6 +980,9 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
     } else {
         serde_json::Value::Null
     };
+    // What the roles of the databases could reach by now (someone opened a
+    // database later, or template1). Said, never a failure of the engine.
+    let roles = if ping.is_ok() { crate::db_roles::list::doctor(ops, &crate::secrets::FileSecretStore::default()) } else { Vec::new() };
     let live_ok = live["failures"].as_array().is_none_or(|a| a.is_empty());
     let ok = live_ok
         && baked
@@ -1069,6 +1072,7 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
         "rightsNotChecked": rights_unread,
         "policyCalls": calls,
         "policiesNotChecked": calls_unread,
+        "roleFindings": roles,
         "listen": "localhost",
         "ram": {
             "unit": ram_unit,

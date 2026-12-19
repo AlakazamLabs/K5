@@ -214,16 +214,18 @@ fn helpers_include_the_actor_helpers_and_owner_sql_covers_both_definers() {
         2,
         "only skin_uid and actor_info are definers: {sql}"
     );
-    let owner = k2_helper_owner_sql("ws_abc");
+    let owner = k2_helper_owner_sql("ws_abc", &[]);
     assert_eq!(
         owner,
         format!(
             "ALTER FUNCTION k2.skin_uid() OWNER TO \"ws_abc_migrator\";\n\
              ALTER FUNCTION k2.actor_info() OWNER TO \"ws_abc_migrator\";\n\
+             ALTER FUNCTION k2.platform_roles() OWNER TO \"ws_abc_migrator\";\n\
              ALTER FUNCTION k2.principal_hygiene() OWNER TO CURRENT_USER;\n\
              ALTER FUNCTION k2.actor_kind() OWNER TO CURRENT_USER;\n\
-             ALTER FUNCTION k2.actor() OWNER TO CURRENT_USER;\n{}",
-            k2_root_proto::k2_db::server_role_grant_sql("ws_abc_agent")
+             ALTER FUNCTION k2.actor() OWNER TO CURRENT_USER;\n{}{}",
+            k2_root_proto::k2_db::platform_readers_sql(&["ws_abc_agent".into(), "ws_abc__inspect".into()]),
+            k2_root_proto::k2_db::server_role_grant_sql("ws_abc_agent", &[])
         )
     );
     // Only the database's own server login (when it exists): never the

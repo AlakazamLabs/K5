@@ -142,6 +142,12 @@ ALLOWLIST=(
   "routes::route_policy::tests::dump_routes" # a tool: writes the route table to K2_ROUTES_DUMP
   "db_roles::own_logins_real_pg::real_pg_no_login_of_ours_is_written_down" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::pg_rules_real_pg::real_pg_the_rules_database_roles_rest_on" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::real_pg::real_pg_a_drop_takes_only_its_own_roles_and_a_move_marks_them_again" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::real_pg::real_pg_a_step_k2_lost_sight_of_is_settled" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::real_pg::real_pg_each_role_step_and_each_refusal" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::real_pg::real_pg_k2s_own_roles_are_listed" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::real_pg::real_pg_rights_on_tables" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::real_pg::real_pg_no_password_is_written_down" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "import_supabase::real_pg::real_pg_import_supabase_end_to_end" # REALPG_IMPORT=1 and Postgres 17 binaries (it makes its own two servers)
   "sql::import_supabase::trial_real_pg::real_pg_reference_app_trial_end_to_end" # REALPG_TRIAL=1 and Postgres 17 binaries (it makes its own server)
   "ops::migrate_ci::real_pg::real_pg_ci_migrations_settle_deferred_work_before_the_check" # REALPG_CIMIGRATE=1 and Postgres binaries (it makes its own server; a Linux compute job)

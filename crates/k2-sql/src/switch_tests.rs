@@ -42,7 +42,7 @@ fn fx() -> Fx {
     let db = k2_core::db::shared();
     {
         let conn = db.lock();
-        for t in ["sql_server", "sql_clusters", "sql_databases", "sql_grants", "pg_cluster_pitr", "pg_db_switches"] {
+        for t in ["sql_server", "sql_clusters", "sql_databases", "sql_grants", "pg_cluster_pitr", "pg_db_switches", "db_roles"] {
             conn.execute(&format!("DELETE FROM {t}"), []).unwrap();
         }
         conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', 17, 'localhost', 1)", []).unwrap();
@@ -414,4 +414,61 @@ fn the_lock_is_its_threads_own_and_another_waits_or_is_refused() {
     let _c = DbBusy::take_detached("lock_db").expect("free");
     assert!(DbBusy::take("lock_db").is_err(), "a hold that moves threads is nobody's to take again");
     assert!(DbBusy::wait("lock_db", std::time::Duration::ZERO).is_none());
+}
+
+fn role_of_the_agents(name: &str) {
+    use crate::db_roles::record::{insert, Role};
+    insert(&Role {
+        id: format!("r-{name}-{}", uuid::Uuid::new_v4()),
+        database_id: "d-app".into(),
+        name: name.into(),
+        pg_role: format!("app_db__{name}"),
+        origin: "made".into(),
+        exact_name: false,
+        owner: false,
+        login: true,
+        bypass_rls: false,
+        set_principal: false,
+        connection_limit: Some(10),
+        timeouts: Default::default(),
+        vault_name: None,
+        verifier_ref: None,
+        state: "ready".into(),
+        created_by: "person".into(),
+    })
+    .unwrap();
+}
+
+/// A restore turns off the logins the workspace's agent made; the answer
+/// has the line for each that turns it on, so no person is needed.
+#[test]
+fn a_switch_lists_the_agents_own_logins_and_how_to_turn_them_on() {
+    let _g = crate::sql_server_test_lock();
+    let f = fx();
+    let o = ops();
+    let v = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap();
+    assert!(v.get("roleLogins").is_none(), "none made: {v}");
+    let f = fx();
+    role_of_the_agents("loader");
+    let v = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap();
+    assert_eq!(v["roleLogins"], json!(["loader"]), "{v}");
+    assert_eq!(v["roleLoginsNext"], json!([format!("{} db role password loader --db app_db", k2_core::brand::CLI_NAME)]), "{v}");
+}
+
+/// The roles an agent made go with their database on every cluster, named
+/// ones too: a move or a restore leaves them on both.
+#[test]
+fn a_dropped_database_takes_its_agents_roles_on_every_cluster() {
+    let _g = crate::sql_server_test_lock();
+    let _f = fx();
+    let o = ops();
+    role_of_the_agents("loader");
+    let row = crate::ops::row_by_id("d-app").unwrap();
+    crate::db_roles::drop_with_database(&o, &row);
+    for wire in ["17-feedback", "17-fb_old"] {
+        assert!(o.recorded().iter().any(|l| l.contains(&format!("--cluster {wire} -d postgres"))), "{wire}: {:?}", o.recorded());
+    }
+    let sql = helper_sql(&o);
+    assert_eq!(sql.iter().filter(|s| s.contains("DROP ROLE \"app_db__loader\"")).count(), 2, "{sql:?}");
+    assert!(crate::db_roles::record::roles("d-app").unwrap().is_empty());
 }

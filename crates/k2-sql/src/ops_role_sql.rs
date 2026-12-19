@@ -63,6 +63,52 @@ pub fn create_nologin_role_sql(role: &str) -> String {
     )
 }
 
+/// SECURITY DEFINER helpers must be owned by the migrator, never by the
+/// superuser that installs them. `CREATE OR REPLACE` keeps the owner (and
+/// the grants), so every install runs this after the helpers.
+///
+/// It also settles who may run `k2.set_principal` / `k2.clear_principal`:
+/// only the database's server login, `{db}_agent` (the login an App's own
+/// server connects as: `k2 db dsn` / `k2 db run`; an App's own login from
+/// `k2 app db connect` on a database its workspace owns inherits it), never
+/// PUBLIC. Grantees (`ws_*_agent` of other workspaces), bind roles and the
+/// migrator don't get it, and any other grantee loses it. Idempotent: on an
+/// existing database (the boot pass, migrate, a move) the REVOKE takes
+/// PUBLIC's grant away once. With no server login the grant is skipped
+/// (the output says [`k2_root_proto::k2_db::SERVER_LOGIN_MISSING`]) and the
+/// rest of the setup still runs.
+///
+/// `roles`: what the database's agent made there (K2's records). Those it
+/// gave `set_principal` keep it, or the next start would take it away; its
+/// owner role may read `k2.platform_roles()`.
+pub(crate) fn k2_helper_owner_sql(db_name: &str, roles: &[crate::db_roles::record::Role]) -> String {
+    let migrator = pg_quote_ident(&format!("{db_name}_migrator"));
+    let names = |f: fn(&crate::db_roles::record::Role) -> bool| roles.iter().filter(|r| f(r)).map(|r| r.pg_role.clone()).collect::<Vec<_>>();
+    let mut readers = vec![server_login_for(db_name), crate::db_roles::names::pg_name(db_name, "inspect")];
+    readers.extend(names(|r| r.owner));
+    format!(
+        "ALTER FUNCTION k2.skin_uid() OWNER TO {migrator};\n\
+         ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n\
+         ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{readers}{server}",
+        readers = k2_root_proto::k2_db::platform_readers_sql(&readers),
+        server = k2_root_proto::k2_db::server_role_grant_sql(&server_login_for(db_name), &names(|r| r.set_principal)),
+    )
+}
+
+/// The database's server login (see [`k2_helper_owner_sql`]).
+pub(crate) fn server_login_for(db_name: &str) -> String {
+    format!("{db_name}_agent")
+}
+
+/// K2 never takes over a role an agent made for its database.
+pub(super) fn refuse_agents_role(role: &str) -> Result<(), OpsError> {
+    let held = crate::db_roles::record::holders_of(role).map_err(|e| OpsError::Engine(e.hint))?;
+    match held.first() {
+        Some(_) => Err(OpsError::Refused("name_not_free", format!("The name {role}, which {PRODUCT_NAME} needs here, is a role of a database on this server. Choose another name."))),
+        None => Ok(()),
+    }
+}
+
 /// The SQL (cluster superuser, database `postgres`) that makes or refreshes
 /// an App's group and login roles on `db`. Idempotent: an existing login
 /// gets the new password and K2's options again. The App uses the rights of
@@ -145,7 +191,12 @@ pub fn provision_app_roles(
     let cl = cluster_of(&target.name)?;
     let (_busy, row) = settle::changing(ops, &active_row_by_name(&target.name)?)?;
     groups::settle_roles(ops, &row, &[])?;
-    let sql = app_roles_sql(&target.name, group, login, password, &target.inherit_from);
+    for own in [group, login] {
+        refuse_agents_role(own)?;
+    }
+    let mut sql = app_roles_sql(&target.name, group, login, password, &target.inherit_from);
+    // The time limits an agent set on this App's login come with a new one.
+    sql.push_str(&crate::db_roles::steps::app_timeouts_sql(&target.id, &target.name, group, login, cl.major).map_err(|e| OpsError::Engine(e.hint))?);
     refuse_dangerous_role_sql(&sql)?;
     su_role_sql(ops, &cl, &sql)?;
     if target.owned {

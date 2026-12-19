@@ -53,7 +53,7 @@ pub fn ok_json(v: serde_json::Value) -> CliResponse {
     CliResponse::ok_json(v.to_string())
 }
 
-fn unsupported() -> CliResponse {
+pub(crate) fn unsupported() -> CliResponse {
     err_json(
         "409 Conflict",
         "unsupported",
@@ -179,6 +179,25 @@ pub fn ops() -> &'static dyn SystemOps {
 #[cfg(any(test, feature = "test-util"))]
 thread_local! {
     static TEST_OPS: std::cell::RefCell<Option<&'static dyn SystemOps>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Is a test's own Postgres (or its fake) in place of the box's?
+pub(crate) fn has_test_ops() -> bool {
+    #[cfg(any(test, feature = "test-util"))]
+    {
+        test_ops().is_some()
+    }
+    #[cfg(not(any(test, feature = "test-util")))]
+    {
+        false
+    }
+}
+
+/// The roles of a database, after a change of who K2 lets in there (an App
+/// connected or disconnected): `k2.platform_roles()` follows, with its line
+/// in the history.
+pub fn refresh_platform_roles(db: &str) {
+    crate::db_roles::platform::refresh_named(ops(), db);
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -354,7 +373,7 @@ pub fn create_raises_access(body: &[u8]) -> bool {
         })
 }
 
-fn truthy_param(params: &HashMap<String, String>, key: &str) -> bool {
+pub(crate) fn truthy_param(params: &HashMap<String, String>, key: &str) -> bool {
     params
         .get(key)
         .map(|s| {
@@ -609,6 +628,15 @@ pub fn handle_dsn(params: &HashMap<String, String>) -> CliResponse {
     let secrets = FileSecretStore::default();
     let reveal = truthy_param(params, "reveal");
     let as_name = params.get("as").map(|s| s.trim()).filter(|s| !s.is_empty());
+    // One of the database's own logins: where the vault keeps its URL.
+    if let Some(role) = params.get("role").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !truthy_param(params, "ref") || migrator || as_name.is_some() {
+            return err_json("400 Bad Request", "usage", concat!("a role's login is read by a command (", cli_name!(), " db run --role <name>) or by its reference (", cli_name!(), " db dsn --ref --role <name>)"));
+        }
+        let db = params.get("db").map(String::as_str);
+        let ask = crate::db_roles::steps::Ask { ops: ops(), secrets: &secrets, project_id: &project_id, path: &path, db, test, dry_run: false };
+        return crate::db_roles::routes::answer(crate::db_roles::steps::reference(ask, role));
+    }
     if as_name.is_some() && !truthy_param(params, "ref") {
         return err_json("400 Bad Request", "usage", concat!("--as names the reference --ref keeps: ", cli_name!(), " db dsn --ref --db <name> --as NAME"));
     }

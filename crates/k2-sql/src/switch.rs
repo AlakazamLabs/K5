@@ -630,6 +630,16 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     if !not_rekeyed.is_empty() {
         v["loginsNotSet"] = json!(not_rekeyed);
     }
+    // Logins the workspace's agent made: the restore turned them off, and
+    // their passwords are from that moment.
+    match crate::db_roles::recorded_logins(db) {
+        Ok(l) if !l.is_empty() => {
+            v["roleLogins"] = json!(l);
+            v["roleLoginsNext"] = json!(l.iter().map(|n| format!("{} db role password {n} --db {db}", k2_core::brand::CLI_NAME)).collect::<Vec<_>>());
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("[db] switch {db}: its own logins weren't read: {}", e.hint),
+    }
     v["rollback"] = json!(format!(
         concat!(k2_core::cli_name!(), " db cluster switch {} --to {} (kept, closed, until then)"),
         db, from.name

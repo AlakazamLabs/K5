@@ -119,7 +119,7 @@ pub fn vault_name(short: &str) -> String {
 /// What `role add` says about the real name.
 pub fn real_name_note(short: &str, pg_role: &str) -> String {
     format!(
-        "Its real name is {pg_role}. Don't write it into your model; if your model compares role names, add it with an exact name: {CLI_NAME} db role add {short} --exact-name <name>."
+        "In SQL its name is {pg_role}; in another database, your test one say, it has another. If a row rule of yours has to hold the name, choose it yourself: {CLI_NAME} db role add {short} --exact-name <name>."
     )
 }
 
@@ -224,6 +224,19 @@ mod tests {
         for bad in ["a__b", "a_", "_", "a___b"] {
             assert!(new_database_ok(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A new database's name has at most 54 bytes; its roles' names fit
+    /// Postgres's 63 whole or cut, always the same way, and never meet.
+    #[test]
+    fn every_role_of_the_longest_database_fits() {
+        let (a, b) = (format!("{}a", "d".repeat(53)), format!("{}b", "d".repeat(53)));
+        assert_eq!(pg_name(&a, "inspect"), format!("{a}__inspect"), "whole: 63");
+        let long = "r".repeat(MAX_SHORT);
+        let names = [pg_name(&a, &long), pg_name(&b, &long), pg_name(&a, "reporting")];
+        assert!(names.iter().all(|n| n.len() <= MAX_NAME), "{names:?}");
+        assert!(names[0] != names[1] && names[0] == pg_name(&a, &long), "{names:?}");
+        assert!(names[0].ends_with(&format!("__{long}")), "its short name is whole: {names:?}");
     }
 
     #[test]

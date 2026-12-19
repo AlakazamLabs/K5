@@ -187,6 +187,11 @@ pub trait MoveEnv {
     fn progress(&self, p: &MoveProgress) -> Result<(), String>;
     /// Fold the box's clusters into K2's records before a check (F9).
     fn refresh_clusters(&self) {}
+    /// The database's roles a move can't carry yet: its owner role, and any
+    /// that skips row security ([`crate::db_roles::move_stoppers`]).
+    fn roles_that_stay(&self, _db: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     /// Other workspaces the database is shared with (`sql_grants`).
     fn shared_with(&self, _db: &str) -> Vec<String> {
         Vec::new()

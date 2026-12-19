@@ -278,6 +278,17 @@ pub fn run(ops: &dyn ClusterOps, env: &dyn MoveEnv, rec: &DbRecord, opts: &MoveO
         l.warn("objects", format!("{} ALTER DATABASE/ROLE … SET for this database", n(&facts, "dbSettings")), "recreated on the target");
     }
 
+    // What the database's agent made and a move would lose or stop on
+    // halfway: said now, before anything moves.
+    let stay = env.roles_that_stay(db)?;
+    if !stay.is_empty() {
+        l.refuse(
+            "own_roles",
+            format!("{db} has an owner role or roles that skip row security ({}); this version can't move them", stay.join(", ")),
+            concat!("a later version carries them. Until then the database stays on its major (", cli_name!(), " db role list shows them)"),
+        );
+    }
+
     // Roles (V32): every one recreated with its verifier; a shared login
     // with another password in the target is a refusal.
     let mut roles = Vec::new();

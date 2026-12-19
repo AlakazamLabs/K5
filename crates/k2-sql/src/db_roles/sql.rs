@@ -258,12 +258,30 @@ pub fn drop(role: &str, drop_policies: bool) -> String {
     )
 }
 
-/// After `k2 db drop`: a role of the database that is gone.
-pub fn drop_after_database(role: &str) -> String {
+/// The role with exactly this mark: a name alone may be another database's
+/// on another cluster, or one made by hand.
+fn marked(role: &str, mark: &str) -> String {
+    format!("FROM pg_roles r WHERE r.rolname = {} AND shobj_description(r.oid, 'pg_authid') = {}", lit(role), lit(mark))
+}
+
+/// After `k2 db drop`: a role of the database that is gone, wherever it is.
+/// One that something else still needs stays: `k2kept|<role>`.
+pub fn drop_after_database(role: &str, mark: &str) -> String {
+    let it = marked(role, mark);
     format!(
-        "DO $k2$BEGIN DROP ROLE IF EXISTS {}; EXCEPTION WHEN dependent_objects_still_exist THEN RAISE WARNING 'k2kept|%', {}; END$k2$;\n",
+        "DO $k2$BEGIN IF EXISTS (SELECT 1 {it}) THEN DROP ROLE {}; END IF; EXCEPTION WHEN dependent_objects_still_exist THEN NULL; END$k2$;\n\
+         SELECT 'k2kept|' || r.rolname {it};\n",
+        ident(role)
+    )
+}
+
+/// After a move: the role was made anew without its mark.
+pub fn mark_again(role: &str, record_id: &str) -> String {
+    format!(
+        "DO $k2$BEGIN IF EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = {} AND shobj_description(r.oid, 'pg_authid') IS NULL) THEN COMMENT ON ROLE {} IS {}; END IF; END$k2$;\n",
+        lit(role),
         ident(role),
-        lit(role)
+        lit(&mark(record_id))
     )
 }
 

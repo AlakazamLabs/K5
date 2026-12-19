@@ -192,9 +192,40 @@ $k2fn$;
 GRANT EXECUTE ON FUNCTION k2.internal_table_ok() TO PUBLIC;
 "#;
 
+/// The mark K2 puts on its own roles, as a comment on the role:
+/// `k2:platform:<kind>:<database>`. Only a superuser (or whoever manages the
+/// role) may set one, so an App's role can't carry it.
+pub const PLATFORM_MARK: &str = "k2:platform:";
+
+/// `k2.platform_roles()`: K2's own roles of this database, for checks that
+/// look for stray logins. Its columns are `name`, `kind`, `database`, all
+/// text, in that order, and don't change. It reads the marks
+/// ([`PLATFORM_MARK`]), so its text is the same in every database. A role
+/// marked for another database that may enter this one is `shared`. Owned by
+/// the migrator; never PUBLIC's: [`platform_readers_sql`] says who may call it.
+pub const PLATFORM_ROLES_SQL: &str = r#"CREATE OR REPLACE FUNCTION k2.platform_roles() RETURNS TABLE (name text, kind text, database text)
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, pg_temp
+AS $k2fn$
+  SELECT r.rolname::text,
+         CASE WHEN split_part(d.description, ':', 4) = current_database() THEN split_part(d.description, ':', 3) ELSE 'shared' END,
+         current_database()::text
+  FROM pg_catalog.pg_roles r
+  JOIN pg_catalog.pg_shdescription d ON d.objoid = r.oid AND d.classoid = 'pg_catalog.pg_authid'::regclass
+  WHERE starts_with(d.description, 'k2:platform:')
+    AND (split_part(d.description, ':', 4) = current_database()
+      OR EXISTS (
+        SELECT 1 FROM pg_catalog.pg_database b, pg_catalog.aclexplode(b.datacl) a
+        WHERE b.datname = current_database() AND a.grantee = r.oid AND a.privilege_type = 'CONNECT'))
+  ORDER BY 1
+$k2fn$;
+REVOKE EXECUTE ON FUNCTION k2.platform_roles() FROM PUBLIC;
+"#;
+
 /// K2's functions in schema `k2`, as `pg_restore -l` names them, with
 /// whether the migrator owns them (else postgres).
-pub const K2_FUNCTIONS: [(&str, bool); 8] = [
+pub const K2_FUNCTIONS: [(&str, bool); 9] = [
     ("skin_uid()", true),
     ("set_principal(uuid)", false),
     ("clear_principal()", false),
@@ -203,6 +234,7 @@ pub const K2_FUNCTIONS: [(&str, bool); 8] = [
     ("actor_kind()", false),
     ("actor()", false),
     ("internal_table_ok()", true),
+    ("platform_roles()", true),
 ];
 
 /// Built-in functions that run SQL given to them as text (or read a whole
@@ -264,44 +296,72 @@ pub const SERVER_LOGIN_PRESENT: &str = "k2-server-login: present";
 /// What [`server_role_grant_sql`] prints when it doesn't (nothing granted).
 pub const SERVER_LOGIN_MISSING: &str = "k2-server-login: missing";
 
-/// EXECUTE on [`SERVER_ONLY_FUNCTIONS`] for the server login `role` and no
-/// one else: never PUBLIC, the functions owned by the superuser that runs
-/// it, any other grantee's EXECUTE taken away. The grant is made only when
-/// the login exists; the last statement prints [`SERVER_LOGIN_PRESENT`] or
-/// [`SERVER_LOGIN_MISSING`]. Idempotent; run as the superuser after the
+/// A list of role names as an array of literals.
+fn roles_array(roles: &[&str]) -> String {
+    format!("ARRAY[{}]::text[]", roles.iter().map(|r| format!("'{}'", r.replace('\'', "''"))).collect::<Vec<_>>().join(", "))
+}
+
+/// EXECUTE on `functions` for `roles` and no one else: any other grantee's is
+/// taken away, and each role that exists gets it. The functions' owner is
+/// left out of it.
+fn only_these_run_sql(tag: &str, functions: &[&str], roles: &[&str]) -> String {
+    let fns = functions.iter().map(|f| format!("'k2.{f}'")).collect::<Vec<_>>().join(", ");
+    let who = roles_array(roles);
+    format!(
+        "DO ${tag}$\n\
+         DECLARE\n\
+           f regprocedure;\n\
+           r text;\n\
+         BEGIN\n\
+           FOREACH f IN ARRAY ARRAY[{fns}]::regprocedure[] LOOP\n\
+             FOR r IN SELECT DISTINCT pg_catalog.pg_get_userbyid(a.grantee)::text FROM pg_catalog.pg_proc p, pg_catalog.aclexplode(p.proacl) a\n\
+               WHERE p.oid = f AND a.privilege_type = 'EXECUTE' AND a.grantee <> 0 AND a.grantee <> p.proowner\n\
+                 AND pg_catalog.pg_get_userbyid(a.grantee) <> ALL ({who})\n\
+             LOOP\n\
+               EXECUTE pg_catalog.format('REVOKE EXECUTE ON FUNCTION %s FROM %I', f, r);\n\
+             END LOOP;\n\
+             FOR r IN SELECT x.rolname::text FROM pg_catalog.pg_roles x WHERE x.rolname = ANY ({who}) LOOP\n\
+               EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO %I', f, r);\n\
+             END LOOP;\n\
+           END LOOP;\n\
+         END\n\
+         ${tag}$;\n"
+    )
+}
+
+/// EXECUTE on [`SERVER_ONLY_FUNCTIONS`] for the server login `role`, the
+/// roles of the database its agent gave it to (`also`, from K2's records),
+/// and no one else: never PUBLIC, the functions owned by the superuser that
+/// runs it, any other grantee's EXECUTE taken away. A grant is made only
+/// when the role exists; the last statement prints [`SERVER_LOGIN_PRESENT`]
+/// or [`SERVER_LOGIN_MISSING`]. Idempotent; run as the superuser after the
 /// helpers.
-pub fn server_role_grant_sql(role: &str) -> String {
+pub fn server_role_grant_sql(role: &str, also: &[String]) -> String {
     let lit = format!("'{}'", role.replace('\'', "''"));
+    let mut who = vec![role];
+    who.extend(also.iter().map(String::as_str).filter(|r| *r != role));
     format!(
         "REVOKE EXECUTE ON FUNCTION k2.set_principal(uuid) FROM PUBLIC;\n\
          REVOKE EXECUTE ON FUNCTION k2.clear_principal() FROM PUBLIC;\n\
          ALTER FUNCTION k2.set_principal(uuid) OWNER TO CURRENT_USER;\n\
          ALTER FUNCTION k2.clear_principal() OWNER TO CURRENT_USER;\n\
-         DO $k2srv$\n\
-         DECLARE\n\
-           f regprocedure;\n\
-           r oid;\n\
-         BEGIN\n\
-           FOREACH f IN ARRAY ARRAY['k2.set_principal(uuid)', 'k2.clear_principal()']::regprocedure[] LOOP\n\
-             FOR r IN SELECT DISTINCT a.grantee FROM pg_catalog.pg_proc p, pg_catalog.aclexplode(p.proacl) a\n\
-               WHERE p.oid = f AND a.privilege_type = 'EXECUTE' AND a.grantee <> 0 AND a.grantee <> p.proowner\n\
-                 AND pg_catalog.pg_get_userbyid(a.grantee) <> {lit}\n\
-             LOOP\n\
-               EXECUTE pg_catalog.format('REVOKE EXECUTE ON FUNCTION %s FROM %I', f, pg_catalog.pg_get_userbyid(r));\n\
-             END LOOP;\n\
-             IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = {lit}) THEN\n\
-               EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO %I', f, {lit});\n\
-             END IF;\n\
-           END LOOP;\n\
-         END\n\
-         $k2srv$;\n\
+         {only}\
          SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = {lit}) \
-         THEN '{SERVER_LOGIN_PRESENT}' ELSE '{SERVER_LOGIN_MISSING}' END;"
+         THEN '{SERVER_LOGIN_PRESENT}' ELSE '{SERVER_LOGIN_MISSING}' END;",
+        only = only_these_run_sql("k2srv", &SERVER_ONLY_FUNCTIONS, &who),
     )
 }
 
+/// EXECUTE on `k2.platform_roles()` for `readers` (the database's everyday
+/// login, its owner role, the inspect login) and no one else. Run as the
+/// superuser after the function's owner is set.
+pub fn platform_readers_sql(readers: &[String]) -> String {
+    let who: Vec<&str> = readers.iter().map(String::as_str).collect();
+    format!("REVOKE EXECUTE ON FUNCTION k2.platform_roles() FROM PUBLIC;\n{}", only_these_run_sql("k2plat", &["platform_roles()"], &who))
+}
+
 fn all_sql() -> String {
-    [PRINCIPAL_HELPERS_SQL, ACTOR_HELPERS_SQL, INTERNAL_TABLE_OK_SQL].concat()
+    [PRINCIPAL_HELPERS_SQL, ACTOR_HELPERS_SQL, INTERNAL_TABLE_OK_SQL, PLATFORM_ROLES_SQL].concat()
 }
 
 /// One function's canned `CREATE OR REPLACE` + its `GRANT` (or, for
@@ -426,7 +486,7 @@ mod tests {
             let name = sig.split('(').next().unwrap();
             assert!(s.starts_with(&format!("CREATE OR REPLACE FUNCTION k2.{name}(")), "{s}");
             assert_eq!(s.matches("CREATE OR REPLACE FUNCTION").count(), 1, "{s}");
-            if SERVER_ONLY_FUNCTIONS.contains(&sig) {
+            if SERVER_ONLY_FUNCTIONS.contains(&sig) || sig == "platform_roles()" {
                 assert!(s.contains(&format!("REVOKE EXECUTE ON FUNCTION k2.{sig} FROM PUBLIC;")), "{s}");
                 assert!(!s.contains("GRANT EXECUTE"), "no grant to anyone in the canned SQL: {s}");
             } else {
@@ -444,7 +504,7 @@ mod tests {
             assert!(all.contains(&format!("REVOKE EXECUTE ON FUNCTION k2.{f} FROM PUBLIC;")), "{f}: {all}");
         }
         assert_eq!(all.matches("TO PUBLIC").count(), 7, "schema USAGE and the other six helpers keep PUBLIC: {all}");
-        let g = server_role_grant_sql("ws_jobs_agent");
+        let g = server_role_grant_sql("ws_jobs_agent", &[]);
         assert!(
             g.starts_with(
                 "REVOKE EXECUTE ON FUNCTION k2.set_principal(uuid) FROM PUBLIC;\n\
@@ -456,14 +516,17 @@ mod tests {
         );
         // Any other grantee loses EXECUTE; the server login gets it only
         // when it exists; the last line says which.
-        assert!(g.contains("AND pg_catalog.pg_get_userbyid(a.grantee) <> 'ws_jobs_agent'"), "{g}");
-        assert!(g.contains("EXECUTE pg_catalog.format('REVOKE EXECUTE ON FUNCTION %s FROM %I', f, pg_catalog.pg_get_userbyid(r));"), "{g}");
-        let cond = g.find("IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'ws_jobs_agent') THEN").expect("conditional");
-        let grant = g.find("EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO %I', f, 'ws_jobs_agent');").expect("grant");
+        assert!(g.contains("AND pg_catalog.pg_get_userbyid(a.grantee) <> ALL (ARRAY['ws_jobs_agent']::text[])"), "{g}");
+        assert!(g.contains("EXECUTE pg_catalog.format('REVOKE EXECUTE ON FUNCTION %s FROM %I', f, r);"), "{g}");
+        let cond = g.find("FROM pg_catalog.pg_roles x WHERE x.rolname = ANY (ARRAY['ws_jobs_agent']::text[]) LOOP").expect("only a role that exists");
+        let grant = g.find("EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO %I', f, r);").expect("grant");
         assert!(cond < grant, "{g}");
+        // The roles the database's agent gave it to keep it.
+        let two = server_role_grant_sql("ws_jobs_agent", &["ws_jobs__server".into(), "ws_jobs_agent".into()]);
+        assert_eq!(two.matches("ARRAY['ws_jobs_agent', 'ws_jobs__server']::text[]").count(), 2, "{two}");
         assert!(!g.contains("TO PUBLIC"), "{g}");
         assert!(g.trim_end().ends_with(&format!("THEN '{SERVER_LOGIN_PRESENT}' ELSE '{SERVER_LOGIN_MISSING}' END;")), "{g}");
-        assert!(server_role_grant_sql("o'brien").contains("<> 'o''brien'"), "literal quoted");
+        assert!(server_role_grant_sql("o'brien", &[]).contains("ARRAY['o''brien']"), "literal quoted");
         assert_eq!(server_role_for_migrator("ws_jobs_migrator").as_deref(), Some("ws_jobs_agent"));
         assert_eq!(server_role_for_migrator("_migrator"), None);
         assert_eq!(server_role_for_migrator("ws_jobs_owner"), None);
