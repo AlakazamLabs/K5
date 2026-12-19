@@ -51,7 +51,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 
 LOG = sys.argv[1]
-DEFAULTS = {"voiceRoomsPreview": False, "voiceTunnelPreview": False, "computePreview": False, "ciPreview": False, "boardFilePreview": False, "videoRoomsPreview": False, "usageSingleRecord": False, "agentProcessNames": False, "homeChat": False, "homeChatPush": False, "linkPreviews": False, "crossBrandClients": False}
+DEFAULTS = {"voiceRoomsPreview": False, "voiceTunnelPreview": False, "computePreview": False, "ciPreview": False, "boardFilePreview": False, "videoRoomsPreview": False, "usageSingleRecord": False, "agentProcessNames": False, "homeChat": False, "homeChatPush": False, "linkPreviews": False, "crossBrandClients": False, "betaUpdates": False}
 CONFIRM_HINT = "Turning this on needs a confirm in the app: Settings \u2192 Connect \u2192 Sign-in from other apps."
 
 class H(BaseHTTPRequestHandler):
@@ -130,10 +130,10 @@ run() {
     ERR="$(cat "$SANDBOX/err")"
 }
 
-KEYS_LINE="voiceRoomsPreview, voiceTunnelPreview, computePreview, ciPreview, boardFilePreview, videoRoomsPreview, usageSingleRecord, agentProcessNames, homeChat, homeChatPush, linkPreviews, crossBrandClients"
+KEYS_LINE="voiceRoomsPreview, voiceTunnelPreview, computePreview, ciPreview, boardFilePreview, videoRoomsPreview, usageSingleRecord, agentProcessNames, homeChat, homeChatPush, linkPreviews, crossBrandClients, betaUpdates"
 
 # ── each allowed key, both values ─────────────────────────────────────────
-for key in voiceRoomsPreview voiceTunnelPreview computePreview ciPreview boardFilePreview videoRoomsPreview usageSingleRecord agentProcessNames homeChat homeChatPush linkPreviews crossBrandClients; do
+for key in voiceRoomsPreview voiceTunnelPreview computePreview ciPreview boardFilePreview videoRoomsPreview usageSingleRecord agentProcessNames homeChat homeChatPush linkPreviews crossBrandClients betaUpdates; do
     run owner-tok settings set "$key" true
     if [ "$key" = crossBrandClients ]; then
         # The daemon wants the owner's confirm in the app: exit 2 with its

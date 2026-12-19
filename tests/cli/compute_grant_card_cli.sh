@@ -140,7 +140,7 @@ expect_has "help: exactly those" "$help" "Allow sets exactly those; the others s
 study="$("$K2" study compute)"
 expect_has "study: the section" "$study" "GRANT LIMITS (0.46.17)"
 expect_has "study: the card" "$study" 'k2 permission request compute.grant node=<node> max-time=4h --why "…"'
-expect_has "study: --ci and --gpu stay their own" "$study" "--ci and --gpu"
+expect_has "study: --ci, --gpu and --userns stay their own" "$(tr -s '\n ' ' ' <<<"$study")" "--ci, --gpu and --userns are their own cards"
 schema="$("$K2" --schema)"
 expect_has "schema: the card" "$schema" "k2 permission request compute.grant node=<node>"
 
