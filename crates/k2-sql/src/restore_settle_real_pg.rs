@@ -631,6 +631,89 @@ fn real_pg_nobody_gets_in_before_the_records_are_set() {
     done(x, vec![&one, &two], f);
 }
 
+/// A dump of one database into a second one of the same workspace, the way
+/// to try a migration on a copy: all of it is the second one's own, nothing
+/// there is the first one's, and only what is really missing is an error.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_a_dump_into_a_second_database_is_that_databases_own() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    let (agent, agent2, mig2) = (format!("{DB}_agent"), format!("{DB2}_agent"), format!("{DB2}_migrator"));
+    let reader = ws("reader");
+    x.migrate(
+        DB,
+        "0001_init",
+        &format!(
+            "{SCHEMA}CREATE TABLE docs (id int, body text); INSERT INTO docs VALUES (1, 'shown'), (2, 'hidden'); ALTER TABLE docs ENABLE ROW LEVEL SECURITY;\n\
+             CREATE POLICY mine ON docs FOR SELECT TO \"{agent}\" USING (id = 1);\n\
+             CREATE FUNCTION app.twice(n int) RETURNS int LANGUAGE sql AS 'SELECT 2 * n';\n\
+             CREATE VIEW app.names AS SELECT name FROM people; GRANT EXECUTE ON FUNCTION app.hidden() TO \"{agent}\";"
+        ),
+    );
+    x.grant(DB, &reader, "read", false, &[]).expect("grant");
+    x.dump("copy.dump");
+    let first = || (written(srv, DB, &[&agent, &group(DB, &reader)]), srv.script(&agent, DB, "SELECT body FROM docs;"));
+    let was = first();
+    x.create(DB2);
+    let into = |name: &str| {
+        x.on(|| ops::restore_db(x.rig, &x.secrets, &x.a.id, Some(DB2), &x.a.path, &format!(".k2/db/dumps/{name}"))).map_err(|e| e.hint().to_string())
+    };
+    // Twice: a copy is refreshed the same way.
+    for time in ["once", "again"] {
+        let r = into("copy.dump");
+        check(&format!("{time}: the restore answers ok"), r.is_ok(), say(&r), &mut f);
+        let others = srv.su(
+            DB2,
+            &format!(
+                "SELECT c.oid::regclass::text || ' ' || pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'app') AND pg_get_userbyid(c.relowner) <> '{mig2}' \
+                 UNION ALL SELECT p.oid::regprocedure::text || ' ' || pg_get_userbyid(p.proowner) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN ('public', 'app') AND pg_get_userbyid(p.proowner) <> '{mig2}' \
+                 UNION ALL SELECT 'schema app ' || pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'app' AND pg_get_userbyid(nspowner) <> '{mig2}';"
+            ),
+        );
+        check(&format!("{time}: every object is the second database's own"), others.is_empty(), &others, &mut f);
+        let of_first = srv.su(
+            DB2,
+            &format!(
+                "SELECT DISTINCT r.rolname::text FROM pg_shdepend s JOIN pg_roles r ON r.oid = s.refobjid JOIN pg_database d ON d.oid = s.dbid WHERE d.datname = current_database() \
+                 AND r.rolname IN ('{DB}_agent', '{DB}_migrator', '{}');",
+                group(DB, &reader)
+            ),
+        );
+        check(&format!("{time}: nothing in it names a role of the first one"), of_first.is_empty(), &of_first, &mut f);
+        let read = srv.script(&agent2, DB2, "SELECT body FROM docs; SELECT count(*) FROM people; SELECT s FROM app.secret; SELECT app.hidden() + app.twice(4); SELECT name FROM app.names;");
+        let want: Vec<String> = ["shown", "1", "s", "15", "a"].iter().map(|s| s.to_string()).collect();
+        check(&format!("{time}: its login reads it all, and the policy for the login holds"), read.as_ref() == Ok(&want), &read, &mut f);
+        check(&format!("{time}: the first database is as it was"), first() == was, format!("{:?} was {was:?}", first()), &mut f);
+        let theirs = may(srv, DB2, &role(&reader));
+        let c = r.as_ref().map(commands).unwrap_or_default();
+        check(
+            &format!("{time}: the one the first is shared with has no access to the copy, and the answer has the command"),
+            theirs.is_empty() && c.len() == 1 && c[0].1.contains(&format!("--db {DB2} ")),
+            format!("{theirs:?} {c:?}"),
+            &mut f,
+        );
+    }
+    // What the copy is for.
+    x.migrate(DB2, "0002_try", "ALTER TABLE people ADD COLUMN tried int; ALTER TABLE docs ADD COLUMN tried int; DROP POLICY mine ON docs;");
+    check("a migration can be tried on the copy", srv.script(&agent2, DB2, "SELECT count(tried) FROM people;").as_deref() == Ok(&["0".to_string()][..]), "", &mut f);
+
+    // A role that isn't there any more is really missing: it is said, by
+    // name, and the rest is there.
+    srv.su("postgres", "CREATE ROLE left_us NOLOGIN;");
+    srv.su(DB, "GRANT SELECT ON public.people TO left_us;");
+    x.dump("missing.dump");
+    srv.su(DB, "REVOKE ALL ON public.people FROM left_us;");
+    srv.su("postgres", "DROP ROLE left_us;");
+    let r = into("missing.dump");
+    let read = srv.script(&agent2, DB2, "SELECT body FROM docs; SELECT count(*) FROM people;");
+    check("a role that is gone is named in the error", r.as_ref().is_err_and(|e| e.contains("left_us") && !e.contains("SET ROLE")), say(&r), &mut f);
+    check("and the rest is restored", read.as_ref().is_ok_and(|v| v[..] == ["shown".to_string(), "1".to_string()]), &read, &mut f);
+    done(x, vec![&reader], f);
+}
+
 /// Stops the copy, whatever the test did.
 struct StopCopy(String);
 impl Drop for StopCopy {

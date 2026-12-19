@@ -146,6 +146,7 @@ ALLOWLIST=(
   "ops::grant_groups_real_pg::real_pg_a_login_is_its_own_workspaces" # REALPG_GROUPS=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_grants_real_pg::real_pg_grants_stay_what_they_were" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_a_restore_gives_what_the_records_say_and_nothing_else" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::real_pg_a_dump_into_a_second_database_is_that_databases_own" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_functions_that_run_as_their_owner" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_nobody_gets_in_before_the_records_are_set" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_a_handed_over_database_keeps_its_own_login" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
