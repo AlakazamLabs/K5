@@ -143,9 +143,35 @@ function run(text: string) {
   return { text, fg: null, bg: null, bold: false, italic: false, underline: false, inverse: false, dim: false, strikeout: false }
 }
 
+const rafCallbacks = new Map<number, FrameRequestCallback>()
+let nextRafId = 0
+
+/** Drain queued requestAnimationFrame callbacks inside act() so state
+ *  updates from the frame coalescer and their passive effects
+ *  (snapshotRef, scaleLayoutRef) commit before any test event fires. */
+function flushAnimationFrames(): void {
+  act(() => {
+    while (rafCallbacks.size > 0) {
+      const pending = [...rafCallbacks.values()]
+      rafCallbacks.clear()
+      for (const cb of pending) cb(performance.now())
+    }
+  })
+}
+
 beforeEach(() => {
+  rafCallbacks.clear()
+  nextRafId = 0
   vi.stubGlobal('ResizeObserver', StubResizeObserver)
   vi.stubGlobal('WebSocket', StubWebSocket)
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    const id = ++nextRafId
+    rafCallbacks.set(id, cb)
+    return id
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    rafCallbacks.delete(id)
+  })
   globalThis.fetch = vi.fn(async () => ({
     ok: true,
     status: 200,
@@ -160,6 +186,7 @@ afterEach(() => {
   useContextMenuStore.getState().close()
   window.getSelection()?.removeAllRanges()
   cleanup()
+  rafCallbacks.clear()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
@@ -196,7 +223,11 @@ async function readyPane(lines: string[], opts: { mouseReport?: boolean } = {}):
       }),
     })
   })
-  await waitFor(() => expect(document.querySelector('[data-abs-row="0"]')).toBeTruthy())
+  // Flush the rAF frame coalescer inside act() instead of letting a real
+  // rAF commit [data-abs-row="0"] outside act(), where waitFor can resolve
+  // before passive effects (snapshotRef) finish syncing.
+  flushAnimationFrames()
+  expect(document.querySelector('[data-abs-row="0"]')).toBeTruthy()
   return document.querySelector('[data-terminal-container]') as HTMLElement
 }
 
@@ -308,7 +339,8 @@ describe('terminal right-click menu', () => {
     expect(row('terminal-clear').getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(row('terminal-clear'))
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 0))
+      await Promise.resolve()
+      await Promise.resolve()
     })
     expect(readText).not.toHaveBeenCalled()
     expect(typed()).toEqual([])
@@ -318,10 +350,7 @@ describe('terminal right-click menu', () => {
     const pane = await readyPane(['hello world', 'second'])
     rightClick(pane)
     fireEvent.click(row('terminal-select-all'))
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0))
-    })
-    expect(window.getSelection()?.isCollapsed).toBe(false)
+    await waitFor(() => expect(window.getSelection()?.isCollapsed).toBe(false))
     rightClick(pane)
     expect(row('terminal-copy').getAttribute('aria-disabled')).toBeNull()
     fireEvent.click(row('terminal-copy'))
