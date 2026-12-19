@@ -10,7 +10,10 @@
 //   - `apply(ops)` patches the copy right away (optimistic, with the same
 //     rules the daemon uses, `lib/desktop-mode/apply-ops.ts`) and sends the
 //     ops. The answer, or a `desktop_changed`, replaces the copy when its
-//     revision is newer; a failed send puts the copy back.
+//     revision is newer. While any op is in flight, a snapshot at the copy's
+//     revision (a load, an event) is not taken: it would undo the optimistic
+//     change. A failed send loads the layout again, which takes back only
+//     its own change (a later op in flight keeps its own).
 //   - The backend is swappable (tests use the in-memory one).
 //   - Stacking and focus are not here: they are each client's own.
 
@@ -111,6 +114,15 @@ interface DesktopModeStore {
 
 const EMPTY: DesktopSnapshot = { state: emptyDesktopState(), revision: 0 }
 
+/** Ops sent and not answered yet, per key. */
+const inFlight = new Map<string, number>()
+
+function settle(key: string): void {
+  const n = (inFlight.get(key) ?? 0) - 1
+  if (n > 0) inFlight.set(key, n)
+  else inFlight.delete(key)
+}
+
 export const useDesktopModeStore = create<DesktopModeStore>((set, get) => ({
   desktops: {},
   load: async (key) => {
@@ -121,21 +133,30 @@ export const useDesktopModeStore = create<DesktopModeStore>((set, get) => ({
     const cur = get().desktops[key] ?? EMPTY
     const state = applyDesktopOps(cur.state, ops)
     if (state !== cur.state) set((s) => ({ desktops: { ...s.desktops, [key]: { state, revision: cur.revision } } }))
+    inFlight.set(key, (inFlight.get(key) ?? 0) + 1)
     let snap: DesktopSnapshot
     try {
       snap = await backend.apply(key, targets.get(key) ?? null, ops)
     } catch (err) {
-      // Not sent (an older server, a refusal, offline): put the copy back
-      // unless something newer arrived meanwhile.
-      const now = get().desktops[key]
-      if (now && now.revision === cur.revision) set((s) => ({ desktops: { ...s.desktops, [key]: cur } }))
+      // Not sent (an older server, a refusal, offline): the backend's copy
+      // takes this change back. Unreachable too, and nothing else in
+      // flight: the copy from before this op, unless something newer came.
+      settle(key)
+      try {
+        await get().load(key)
+      } catch {
+        const now = get().desktops[key]
+        if (!inFlight.has(key) && now && now.revision === cur.revision) set((s) => ({ desktops: { ...s.desktops, [key]: cur } }))
+      }
       throw err
     }
+    settle(key)
     get().receive(key, snap)
   },
   receive: (key, snap) => {
     const cur = get().desktops[key]
     if (cur && snap.revision < cur.revision) return
+    if (cur && snap.revision === cur.revision && inFlight.has(key)) return
     if (cur && snap.revision === cur.revision && snap.state === cur.state) return
     set((s) => ({ desktops: { ...s.desktops, [key]: snap } }))
   },

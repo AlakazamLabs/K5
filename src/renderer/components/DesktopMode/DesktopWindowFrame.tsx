@@ -14,16 +14,20 @@
 //     the pointer moves; the window takes it on release, once, so a terminal
 //     resizes once and a page's text is never stretched.
 //   - A press anywhere in the window brings it forward and focuses it.
+//   - A drag or a resize always ends: on release, on cancel, when the pointer
+//     capture goes away, or when the window goes away mid-gesture (then
+//     nothing is placed). Each end releases the browser pages and hides the
+//     outline, once.
 //
 // Look: Terminal draws a square frame with a hairline and a mono title, the
 // focused one with an accent line along the top; Glass draws a tile
 // (`data-material="tile"`), the focused one with a deeper shadow
 // (`desktop-window.css`).
 
-import { useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { Maximize2, Minimize2, Minus, X } from 'lucide-react'
 import { beginBrowserMotion } from '@/lib/browser-overlay'
-import { movedPx, resizedPx, slotPx, type Px, type ResizeEdge } from '@/lib/desktop-mode/geometry'
+import { movedPx, pxToRect, rectPx, resizedPx, slotPx, type Px, type ResizeEdge } from '@/lib/desktop-mode/geometry'
 import { snapZoneAt } from '@/lib/desktop-mode/snap'
 import type { DesktopSlot } from '@/lib/desktop-mode/types'
 import './desktop-window.css'
@@ -74,6 +78,40 @@ function stylePx(p: Px): React.CSSProperties {
 export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.Element {
   const { id, title, px, area, z, shown, inert, front, filled, closable, groupIndex } = props
   const frameRef = useRef<HTMLDivElement>(null)
+  // The gesture under way (a drag or a resize): its end, without placing.
+  // Run when the window goes away mid-gesture, so the browser pages are
+  // never left frozen and the outline never stays on screen.
+  const endRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => endRef.current?.(), [])
+
+  /** Listen for the gesture's end on `target`: a release, a cancel or the
+   *  capture going away (the app window lost focus). `finish` runs once. */
+  const track = (target: HTMLElement, pointerId: number, onMove: (ev: PointerEvent) => void, finish: (place: boolean) => void): void => {
+    endRef.current?.()
+    let done = false
+    const end = (place: boolean): void => {
+      if (done) return
+      done = true
+      target.removeEventListener('pointermove', onMove)
+      target.removeEventListener('pointerup', onUp)
+      target.removeEventListener('pointercancel', onUp)
+      target.removeEventListener('lostpointercapture', onUp)
+      if (endRef.current === stop) endRef.current = null
+      finish(place)
+    }
+    const onUp = (): void => end(true)
+    const stop = (): void => end(false)
+    endRef.current = stop
+    try {
+      target.setPointerCapture(pointerId)
+    } catch {
+      /* no capture (a pointer already gone): the release still ends it */
+    }
+    target.addEventListener('pointermove', onMove)
+    target.addEventListener('pointerup', onUp)
+    target.addEventListener('pointercancel', onUp)
+    target.addEventListener('lostpointercapture', onUp)
+  }
 
   const startDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return
@@ -90,8 +128,6 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
     let moving = false
     let release: (() => void) | null = null
     let raf = 0
-    const target = e.currentTarget
-    target.setPointerCapture(e.pointerId)
     const onMove = (ev: PointerEvent): void => {
       const dx = ev.clientX - sx
       const dy = ev.clientY - sy
@@ -122,29 +158,26 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
         })
       }
     }
-    const onUp = (): void => {
-      target.removeEventListener('pointermove', onMove)
-      target.removeEventListener('pointerup', onUp)
-      target.removeEventListener('pointercancel', onUp)
+    track(e.currentTarget, e.pointerId, onMove, (place) => {
       if (raf) cancelAnimationFrame(raf)
+      raf = 0
       if (!moving) return
       if (outline) outline.style.display = 'none'
       el.style.transform = ''
       el.removeAttribute('data-dragging')
       release?.()
-      if (zone) {
-        // Back to what React drew; the slot's place follows from the layout.
+      if (!place || zone) {
+        // Back to what React drew; a slot's place follows from the layout.
         Object.assign(el.style, { left: `${px.x}px`, top: `${px.y}px`, width: `${px.w}px`, height: `${px.h}px` })
-        props.onSnap(zone)
+        if (place && zone) props.onSnap(zone)
         return
       }
-      // Land in place before React re-renders, so nothing jumps.
-      Object.assign(el.style, { left: `${next.x}px`, top: `${next.y}px`, width: `${next.w}px`, height: `${next.h}px` })
+      // Land in place before React re-renders, so nothing jumps: where the
+      // layout will draw it (clamped into the area), not the raw dragged box.
+      const landed = area.w > 0 && area.h > 0 ? rectPx(pxToRect(next, area.w, area.h), area.w, area.h) : next
+      Object.assign(el.style, { left: `${landed.x}px`, top: `${landed.y}px`, width: `${landed.w}px`, height: `${landed.h}px` })
       props.onPlace(next, 'move')
-    }
-    target.addEventListener('pointermove', onMove)
-    target.addEventListener('pointerup', onUp)
-    target.addEventListener('pointercancel', onUp)
+    })
   }
 
   const startResize = (edge: ResizeEdge) => (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -159,24 +192,16 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
     const sy = e.clientY
     let next = start
     const release = beginBrowserMotion('drag')
-    const target = e.currentTarget
-    target.setPointerCapture(e.pointerId)
     Object.assign(outline.style, { display: 'block', left: `${start.x}px`, top: `${start.y}px`, width: `${start.w}px`, height: `${start.h}px` })
     const onMove = (ev: PointerEvent): void => {
       next = resizedPx(start, edge, ev.clientX - sx, ev.clientY - sy, area.w, area.h)
       Object.assign(outline.style, { left: `${next.x}px`, top: `${next.y}px`, width: `${next.w}px`, height: `${next.h}px` })
     }
-    const onUp = (): void => {
-      target.removeEventListener('pointermove', onMove)
-      target.removeEventListener('pointerup', onUp)
-      target.removeEventListener('pointercancel', onUp)
+    track(e.currentTarget, e.pointerId, onMove, (place) => {
       outline.style.display = 'none'
       release()
-      if (next.x !== start.x || next.y !== start.y || next.w !== start.w || next.h !== start.h) props.onPlace(next, 'resize')
-    }
-    target.addEventListener('pointermove', onMove)
-    target.addEventListener('pointerup', onUp)
-    target.addEventListener('pointercancel', onUp)
+      if (place && (next.x !== start.x || next.y !== start.y || next.w !== start.w || next.h !== start.h)) props.onPlace(next, 'resize')
+    })
   }
 
   return (

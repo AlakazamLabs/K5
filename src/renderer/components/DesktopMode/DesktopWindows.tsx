@@ -39,6 +39,8 @@ import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
 import { coveredBy, DESKTOP_GL_SLOTS, overlaps, pxToRect, rectPx, windowPx, type Px } from '@/lib/desktop-mode/geometry'
 import { desktopKeyAction, desktopKeysKeptBy } from '@/lib/desktop-mode/snap'
 import { useSettingsStore } from '@/stores/settings'
+import { isRoomPage, usePageViewStore } from '@/stores/page-view'
+import { isModalOpen } from '@/lib/workspace-switch-focus'
 import { isMacPlatform } from '@/lib/desktop-chrome'
 import { announceDesktopWindowMoved } from '@/lib/desktop-mode/window-moved'
 import {
@@ -74,6 +76,16 @@ const APPS: Record<DesktopAppId, { title: string; body: (rootPath: string) => Re
 
 const appIdOf = (tab: PanelTab): DesktopAppId => `app:${tab}` as DesktopAppId
 
+/** The desktop under `layer` is really on screen for the person: not under
+ *  a hidden or inert wrapper (another page, a chat, Home's empty state), on
+ *  a room page, with no Settings and no dialog over it. */
+function desktopOnScreen(layer: HTMLElement | null): boolean {
+  if (!layer || layer.closest('[aria-hidden="true"], [inert]')) return false
+  if (!isRoomPage(usePageViewStore.getState().page)) return false
+  if (useSettingsStore.getState().settingsOpen) return false
+  return !isModalOpen()
+}
+
 /** The window a person works in now: the active tab of the active column. */
 function useFocusedTabId(): string | null {
   return useRoomTabs((s) => (s.activeGroupIndex === 0 ? s.activeTabId : s.extraGroups[s.activeGroupIndex - 1]?.activeTabId ?? null))
@@ -94,11 +106,17 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   const [area, setArea] = useState({ w: 0, h: 0 })
   const ctx: WindowActionContext = useMemo(() => ({ room, key: desktopKey }), [room, desktopKey])
 
-  // The work area's size.
+  // The work area's size. A 0x0 measure is the room hidden (display:none),
+  // not a size: the last real one stays, so hiding and showing the room
+  // changes nothing.
   useLayoutEffect(() => {
     const el = layerRef.current
     if (!el) return
-    const measure = (): void => setArea({ w: el.clientWidth, h: el.clientHeight })
+    const measure = (): void => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      if (w > 0 && h > 0) setArea((a) => (a.w === w && a.h === h ? a : { w, h }))
+    }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(el)
@@ -118,22 +136,29 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   useEffect(() => useDesktopStackingStore.getState().reconcile(desktopKey, up), [desktopKey, up])
 
   // The person's active tab is the window in front: place it when it has
-  // no place yet, bring it back when minimised, raise it otherwise.
+  // no place yet, bring it back when minimised, raise it otherwise. Once
+  // per active tab and room (the pair last handled), never because the
+  // layout loaded again or the area came back.
+  const handled = useRef<string | null>(null)
+  const hasArea = area.w > 0 && area.h > 0
   useEffect(() => {
-    if (!loaded || !focusedTab || area.w <= 0) return
+    if (!loaded || !focusedTab || !hasArea) return
+    const pair = `${desktopKey}\n${focusedTab}`
+    if (handled.current === pair) return
+    handled.current = pair
     const entry = desktopWindowOf(state, focusedTab)
     const s = useDesktopStackingStore.getState().get(desktopKey)
     if (!entry || entry.min) showWindow(ctx, focusedTab)
     else if (s.focused !== focusedTab) focusWindow(ctx, focusedTab)
     // Only when the active tab (or the room) changes, not on every layout tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusedTab, loaded, area.w > 0, desktopKey])
+  }, [focusedTab, loaded, hasArea, desktopKey])
 
   // The drawers are dock apps here: opening a drawer (a link to a file, a
   // drawer key) opens, raises or minimises its window, while this desktop
   // is on screen; otherwise the drawers do it as today.
   useEffect(() => {
-    const shown = (): boolean => !!layerRef.current && !layerRef.current.closest('[aria-hidden="true"]')
+    const shown = (): boolean => desktopOnScreen(layerRef.current)
     const hooks: DesktopDrawerHooks = {
       open: (tab) => {
         if (!shown()) return false
@@ -157,18 +182,14 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx, desktopKey])
 
-  // The snap keys act on the focused window while this desktop shows
-  // (window-level, in the capture phase, so a terminal doesn't also send
-  // them to its program; a dialog keeps them).
+  // The snap keys act on the focused window while this desktop is on
+  // screen (window-level, in the capture phase, so a terminal doesn't also
+  // send them to its program; a dialog keeps them). Otherwise the key goes
+  // on as if Desktop mode weren't here.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      // Not while the room is hidden (another page, a chat, Home's empty
-      // state: its wrapper is aria-hidden) or Settings covers it.
-      const layer = layerRef.current
-      if (e.isComposing || !layer || layer.closest('[aria-hidden="true"]')) return
-      const settings = useSettingsStore.getState()
-      if (settings.settingsOpen) return
-      const action = desktopKeyAction(e, settings.keybindings, isMacPlatform())
+      if (e.isComposing || !desktopOnScreen(layerRef.current)) return
+      const action = desktopKeyAction(e, useSettingsStore.getState().keybindings, isMacPlatform())
       if (!action || desktopKeysKeptBy(e.target)) return
       if (snapFocused(ctx, action)) {
         e.preventDefault()
@@ -184,10 +205,10 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
     const m = new Map<string, Px>()
     for (const id of [...tabs.map((t) => t.id), ...apps]) {
       const e = desktopWindowOf(state, id)
-      if (e && !e.min && area.w > 0) m.set(id, windowPx(e, area.w, area.h))
+      if (e && !e.min && hasArea) m.set(id, windowPx(e, area.w, area.h))
     }
     return m
-  }, [tabs, apps, state, area.w, area.h])
+  }, [tabs, apps, state, area.w, area.h, hasArea])
   // A window wholly behind one window above it can't be seen.
   const visible = useMemo(() => {
     const out = new Set<string>()
@@ -237,7 +258,7 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             z={z.get(tab.id) ?? 0}
             shown={shown}
             inert={!visible.has(tab.id)}
-            freePx={entry && area.w > 0 ? rectPx(entry.r, area.w, area.h) : px}
+            freePx={entry && hasArea ? rectPx(entry.r, area.w, area.h) : px}
             slotted={!!entry?.slot}
             front={front}
             filled={entry?.slot === 'max'}
@@ -280,7 +301,7 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             z={z.get(id) ?? 0}
             shown={shown}
             inert={!visible.has(id)}
-            freePx={entry && area.w > 0 ? rectPx(entry.r, area.w, area.h) : px}
+            freePx={entry && hasArea ? rectPx(entry.r, area.w, area.h) : px}
             slotted={!!entry?.slot}
             front={shown && stack.focused === id}
             filled={entry?.slot === 'max'}

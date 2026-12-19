@@ -36,7 +36,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AgentChatPane } from './AgentChatPane'
-import { TabVisibilityContext, useIsTabVisible } from '@/contexts/TabVisibilityContext'
+import { DesktopGlSlotContext, FrontWindowContext, TabVisibilityContext, useDesktopGlSlot, useIsFrontWindow, useIsTabVisible } from '@/contexts/TabVisibilityContext'
 import { useActiveStore } from '@/stores/active'
 import { useStore } from 'zustand'
 import { useProjectsStore } from '@/stores/projects'
@@ -184,6 +184,9 @@ export function PinnedChatSlot({
 }: PinnedChatSlotProps): React.JSX.Element {
   const tabVisible = useIsTabVisible()
   const visible = visibleOverride ?? tabVisible
+  // Desktop mode: the kept chat is drawn outside the desktop's windows, so
+  // the slot carries its window's front and GPU answers (true elsewhere).
+  const [front, glSlot] = [useIsFrontWindow(), useDesktopGlSlot()]
   const elRef = useRef<HTMLDivElement | null>(null)
 
   useLayoutEffect(() => {
@@ -201,6 +204,10 @@ export function PinnedChatSlot({
     if (!el) return
     useRetainedChatStore.getState().setSlotVisible(projectId, visible, el)
   }, [projectId, kind, visible])
+  useLayoutEffect(() => {
+    const el = elRef.current
+    if (el) useRetainedChatStore.getState().setSlotWindow(projectId, el, front, glSlot)
+  }, [projectId, kind, front, glSlot])
 
   // Visit = this workspace's exempt pinned chat was foregrounded.
   // Re-runs on prop churn only to keep the entry's props current
@@ -380,6 +387,8 @@ export function PinnedChatRetainer(): React.JSX.Element | null {
               entry={entry}
               slotEl={slot?.el ?? null}
               slotVisible={slot?.visible === true}
+              slotFront={slot?.front !== false}
+              slotGl={slot?.glSlot !== false}
               hiddenHost={hiddenHost}
               places={places}
             />
@@ -394,6 +403,9 @@ interface RetainedPaneProps {
   entry: RetainedChatEntry
   slotEl: HTMLElement | null
   slotVisible: boolean
+  /** Desktop mode: the slot's window is in front / may hold a GPU surface. */
+  slotFront: boolean
+  slotGl: boolean
   hiddenHost: HTMLElement | null
   places: PinnedChatPlaces
 }
@@ -404,6 +416,8 @@ const RetainedPane = React.memo(function RetainedPane({
   entry,
   slotEl,
   slotVisible,
+  slotFront,
+  slotGl,
   hiddenHost,
   places,
 }: RetainedPaneProps): React.ReactPortal {
@@ -442,21 +456,25 @@ const RetainedPane = React.memo(function RetainedPane({
 
   return createPortal(
     <TabVisibilityContext.Provider value={slotVisible && slotEl !== null}>
-      <AgentChatPane
-        agentName={entry.agentName}
-        projectPath={entry.projectPath}
-        restoredSessionId={entry.restoredSessionId}
-        onDaemonSessionRemoved={() => {
-          // Evict only when BACKGROUNDED (no slot): the next visit then
-          // remounts fresh and ensure-pinned-chat find-or-spawns —
-          // today's revisit behavior. A foreground pane (slot present)
-          // stays mounted showing its idle/Retry state, exactly like
-          // the non-retained pane does; evicting it would orphan the
-          // slot (its visit already happened) and change behavior.
-          const store = useRetainedChatStore.getState()
-          if (!store.slots.has(entry.projectId)) store.evict(entry.projectId)
-        }}
-      />
+      <FrontWindowContext.Provider value={slotFront}>
+        <DesktopGlSlotContext.Provider value={slotGl}>
+          <AgentChatPane
+            agentName={entry.agentName}
+            projectPath={entry.projectPath}
+            restoredSessionId={entry.restoredSessionId}
+            onDaemonSessionRemoved={() => {
+              // Evict only when BACKGROUNDED (no slot): the next visit then
+              // remounts fresh and ensure-pinned-chat find-or-spawns —
+              // today's revisit behavior. A foreground pane (slot present)
+              // stays mounted showing its idle/Retry state, exactly like
+              // the non-retained pane does; evicting it would orphan the
+              // slot (its visit already happened) and change behavior.
+              const store = useRetainedChatStore.getState()
+              if (!store.slots.has(entry.projectId)) store.evict(entry.projectId)
+            }}
+          />
+        </DesktopGlSlotContext.Provider>
+      </FrontWindowContext.Provider>
     </TabVisibilityContext.Provider>,
     containerRef.current,
   )

@@ -1,7 +1,11 @@
 // Desktop mode: each client's own stacking. Which window is on top and
 // which one has focus are never shared (the daemon's layout has no z): each
-// window of the app keeps its own order, per workspace, in this computer's
-// storage so a reload keeps it.
+// window of the app keeps its own order, per server and workspace, in this
+// computer's storage so a reload keeps it.
+//
+//   - Keys are the desktop store's (`${scope.id}|${layoutKey}`). The window's
+//     own server is `primary` whichever server it is on, so its stacks are
+//     stored under that server's host key, and a host switch drops them.
 //
 //   - `order` is bottom to top; the last id is on top.
 //   - `raise` (a click, a dock click) puts a window on top here only.
@@ -12,8 +16,18 @@
 //   - Ids the layout no longer holds are dropped by `reconcile`.
 
 import { create } from 'zustand'
+import { onActiveHostChange, useConnectHostStore } from '@/stores/connect-host'
+import { homeHostKey } from '@/lib/host-key'
 
 const STORAGE_PREFIX = 'k2.desktop.stacking.v1:'
+/** The window's own server's scope id (`primaryScope().id`). */
+const PRIMARY = 'primary|'
+
+/** Where a stack is stored: by server, never by the `primary` alias. */
+function storageKey(key: string): string {
+  if (!key.startsWith(PRIMARY)) return STORAGE_PREFIX + key
+  return `${STORAGE_PREFIX}host:${homeHostKey(useConnectHostStore.getState().activeHost)}|${key.slice(PRIMARY.length)}`
+}
 
 export interface Stack {
   order: string[]
@@ -24,7 +38,7 @@ const EMPTY: Stack = { order: [], focused: null }
 
 function read(key: string): Stack {
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_PREFIX + key)
+    const raw = globalThis.localStorage?.getItem(storageKey(key))
     if (!raw) return EMPTY
     const v = JSON.parse(raw) as Partial<Stack>
     const order = Array.isArray(v.order) ? v.order.filter((x): x is string => typeof x === 'string') : []
@@ -36,7 +50,7 @@ function read(key: string): Stack {
 
 function write(key: string, s: Stack): void {
   try {
-    globalThis.localStorage?.setItem(STORAGE_PREFIX + key, JSON.stringify(s))
+    globalThis.localStorage?.setItem(storageKey(key), JSON.stringify(s))
   } catch {
     /* blocked storage: this window only */
   }
@@ -104,3 +118,13 @@ export const useDesktopStackingStore = create<StackingStore>((set, get) => {
 export function useDesktopStack(key: string | null): Stack {
   return useDesktopStackingStore((s) => (key ? s.stacks[key] : undefined)) ?? EMPTY
 }
+
+/** The window's own server changed: its stacks were the old server's. Other
+ *  servers' rooms keep theirs. */
+export function dropWindowServerStacks(): void {
+  const stacks = useDesktopStackingStore.getState().stacks
+  if (!Object.keys(stacks).some((k) => k.startsWith(PRIMARY))) return
+  useDesktopStackingStore.setState({ stacks: Object.fromEntries(Object.entries(stacks).filter(([k]) => !k.startsWith(PRIMARY))) })
+}
+
+onActiveHostChange(() => dropWindowServerStacks())

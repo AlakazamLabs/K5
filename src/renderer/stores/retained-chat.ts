@@ -55,6 +55,10 @@ export interface RetainedChatSlot {
    *  foreground workspace). Drives the portal'd pane's
    *  TabVisibilityContext. */
   visible: boolean
+  /** Desktop mode: the slot's window is the one in front, and may hold a
+   *  GPU surface. Unset (outside a desktop) reads as true. */
+  front?: boolean
+  glSlot?: boolean
 }
 
 /** Who owns a slot: the pinned Chat tab, or a Design tab's Chat column. */
@@ -77,7 +81,7 @@ export function resolveSlot(records: readonly RetainedChatSlotRecord[]): Retaine
     pick((x) => x.visible) ??
     pick((x) => x.kind === 'chat') ??
     pick(() => true)
-  return r ? { el: r.el, visible: r.visible } : null
+  return r ? { el: r.el, visible: r.visible, front: r.front, glSlot: r.glSlot } : null
 }
 
 /** True while this workspace's pinned Chat TAB is visible in this window
@@ -120,6 +124,9 @@ interface RetainedChatState {
   registerSlot: (projectId: string, el: HTMLElement, kind?: RetainedChatSlotKind) => void
   /** `el` names the slot; without it, the workspace's Chat tab slot(s). */
   setSlotVisible: (projectId: string, visible: boolean, el?: HTMLElement) => void
+  /** Desktop mode: whether `el`'s window is in front and may hold a GPU
+   *  surface (both true outside a desktop). */
+  setSlotWindow: (projectId: string, el: HTMLElement, front: boolean, glSlot: boolean) => void
   /** Unregisters ONLY that element's slot — guards the unmount(old)/
    *  mount(new) interleave across slot remounts. */
   unregisterSlot: (projectId: string, el: HTMLElement) => void
@@ -144,7 +151,7 @@ function withSlotRecords(
     slotRecords.set(projectId, records)
     const resolved = resolveSlot(records)
     const prev = s.slots.get(projectId)
-    if (resolved && prev && prev.el === resolved.el && prev.visible === resolved.visible) {
+    if (resolved && prev && prev.el === resolved.el && prev.visible === resolved.visible && prev.front === resolved.front && prev.glSlot === resolved.glSlot) {
       // Same slot as before: keep its identity.
     } else if (resolved) {
       slots.set(projectId, resolved)
@@ -238,6 +245,19 @@ export const useRetainedChatStore = create<RetainedChatState>((set, get) => ({
         s,
         projectId,
         records.map((r) => (hit(r) ? { ...r, visible } : r)),
+      )
+    })
+  },
+
+  setSlotWindow: (projectId, el, front, glSlot) => {
+    set((s) => {
+      const records = s.slotRecords.get(projectId)
+      const on = (v: boolean | undefined): boolean => v !== false
+      if (!records || !records.some((r) => r.el === el && (on(r.front) !== front || on(r.glSlot) !== glSlot))) return s
+      return withSlotRecords(
+        s,
+        projectId,
+        records.map((r) => (r.el === el ? { ...r, front, glSlot } : r)),
       )
     })
   },
