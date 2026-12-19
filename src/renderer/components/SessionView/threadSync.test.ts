@@ -51,7 +51,8 @@ import { ingestOverlayThreadItem, postThreadCompose, type OverlayThreadItem } fr
 import { setOverlayReconnectBaseForTests, useOverlayThread } from './useOverlayThread'
 import { setPerfCountSink } from '@/lib/perf/perf-count'
 import { primaryScope } from '@/kessel/server-scope'
-import { resetGridDialQueueForTests } from '@/lib/grid-dial-queue'
+import { resetGridDialQueueForTests, UNANSWERED_ON_SCREEN_MS } from '@/lib/grid-dial-queue'
+import { LiveSocket } from '@/test-utils/live-socket'
 import { listThreadViews, resetThreadViewCacheForTests } from './threadViewCache'
 
 // ── A fake daemon: one Thread, its seq counter, and the overlay sockets ──
@@ -352,6 +353,30 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
     // row and the card's change, not the whole loaded window.
     expect(server.deltas[server.deltas.length - 1]).toBe(1)
     expect(server.catchUps).toEqual([])
+  })
+
+  it('the server goes silent while the line is being made: it is dialed again, and what was written meanwhile is there, once each', async () => {
+    write('m1', 'sales', 'before')
+    vi.stubGlobal('WebSocket', LiveSocket)
+    LiveSocket.made = []
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const view = mountView()
+      await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1']))
+      await waitFor(() => expect(LiveSocket.made).toHaveLength(1))
+      for (const id of ['m2', 'm3', 'm4']) write(id, 'sales', id)
+      // Nobody answers, and nobody touches the window.
+      await act(async () => { await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS + 3000) })
+      expect(LiveSocket.made.map((s) => s.readyState)).toEqual([3, 0])
+      act(() => LiveSocket.made[1].open())
+      await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1', 'm2', 'm3', 'm4']))
+      // The line is live: the next one comes by itself, and what it repeats is no second row.
+      const m5 = write('m5', 'sales', 'live')
+      for (const row of [server.rows[3], m5]) act(() => (LiveSocket.made[1] as unknown as FakeSocket).onmessage?.({ data: JSON.stringify(row) }))
+      expect(ids(view.result.current.items)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a window coming back to the front reconnects at once when its socket is gone', async () => {

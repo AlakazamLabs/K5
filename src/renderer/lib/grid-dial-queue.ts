@@ -72,6 +72,16 @@ export const FAIL_BURST_COUNT = 3
 export const BACKOFF_MS = 8_000
 /** Bound limbo CONNECTING so two hung dials cannot freeze the app. */
 export const HANDSHAKE_TIMEOUT_MS = 4_000
+/** And for one the caller holds while it connects (`openQueuedWebSocket`): no
+ *  answer in this long and it is closed. The browser doesn't do that (WebKit
+ *  was still connecting after four minutes to a server that took the line and
+ *  said nothing), and until it is closed nobody dials again: the Thread on
+ *  screen would get nothing new. */
+export const UNANSWERED_MS = 12_000
+/** Sooner for what is on screen, on the first try: the line most likely died.
+ *  A server that really is that slow gets UNANSWERED_MS on the next one. (One
+ *  slower than HANDSHAKE_TIMEOUT_MS has no terminal as it is.) */
+export const UNANSWERED_ON_SCREEN_MS = 6_000
 
 interface FailBurst {
   backoffUntil: number
@@ -84,6 +94,8 @@ interface ScopeDialState {
   shown: FailBurst
   /** Those of `background` dials: these hold up only `background` ones. */
   background: FailBurst
+  /** The last handshake here that was answered or given up: given up. */
+  unanswered: boolean
 }
 
 type IsBackground = () => boolean
@@ -111,7 +123,7 @@ function queueKey(scope: ServerScope): string {
 function stateForKey(key: string): ScopeDialState {
   let st = scopeStates.get(key)
   if (!st) {
-    st = { inflight: 0, shown: { backoffUntil: 0, recentFails: [] }, background: { backoffUntil: 0, recentFails: [] } }
+    st = { inflight: 0, shown: { backoffUntil: 0, recentFails: [] }, background: { backoffUntil: 0, recentFails: [] }, unanswered: false }
     scopeStates.set(key, st)
   }
   return st
@@ -402,8 +414,9 @@ export async function openQueuedGridWebSocket(
  * chatter) through `scope`'s queue. Waits for a slot, constructs the
  * socket, and returns it right away while it is still CONNECTING; the slot
  * is released on the socket's first open / error / close, or after
- * HANDSHAKE_TIMEOUT_MS (the socket is NOT closed then — the caller's own
- * handlers stay in charge). A handshake that errors or closes before
+ * HANDSHAKE_TIMEOUT_MS (slow isn't dead: it may still open). Still no answer
+ * after UNANSWERED_MS (on screen: UNANSWERED_ON_SCREEN_MS, the first time), it
+ * is closed, and the caller's `onclose` dials again. A handshake that errors or closes before
  * opening counts toward this server's burst backoff, as a grid's does.
  *
  * `signal` takes the dial back until it is open: aborted while waiting it
@@ -439,10 +452,13 @@ export async function openQueuedWebSocket(
   watchLocalSocket(scope, ws)
   const { close } = ws
   let settled = false
+  let late = false
   const settle = (failed: boolean): void => {
     if (settled) return
     settled = true
     clearTimeout(timer)
+    clearTimeout(soon)
+    clearTimeout(atLast)
     ws.removeEventListener('open', onOpen)
     ws.removeEventListener('error', onFail)
     ws.removeEventListener('close', onFail)
@@ -454,10 +470,26 @@ export async function openQueuedWebSocket(
     if (failed && !scope.isRemote) markLocalDaemonCredsStale()
     slot.release()
   }
-  const onOpen = (): void => settle(false)
-  const onFail = (): void => settle(true)
+  const onOpen = (): void => {
+    stateFor(scope).unanswered = false
+    settle(false)
+  }
+  const onFail = (): void => settle(!late)
   const onAbort = (): void => ws.close()
-  const timer = setTimeout(() => settle(false), HANDSHAKE_TIMEOUT_MS)
+  const timer = setTimeout(() => {
+    late = true
+    slot.release()
+  }, HANDSHAKE_TIMEOUT_MS)
+  const giveUp = (): void => {
+    stateFor(scope).unanswered = true
+    settle(false)
+    ws.close()
+  }
+  const again = stateFor(scope).unanswered
+  const soon = setTimeout(() => {
+    if (!again && !background()) giveUp()
+  }, UNANSWERED_ON_SCREEN_MS)
+  const atLast = setTimeout(giveUp, UNANSWERED_MS)
   // Closed by its owner while it connects (quick hops through agents): that
   // says nothing about the server.
   ws.close = (...args) => {

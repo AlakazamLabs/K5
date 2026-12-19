@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BACKOFF_MS,
   HANDSHAKE_TIMEOUT_MS,
+  UNANSWERED_MS,
+  UNANSWERED_ON_SCREEN_MS,
   gridDialBackoffRemainingMs,
   localSlowHandshake,
   noteGridDialFailure,
@@ -468,6 +470,51 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
     made('open').open()
     gone.abort()
     expect(ws.readyState).toBe(1)
+  })
+
+  it('a handshake nobody answers: its place is free after 4 s, and it is closed for its owner to dial again', async () => {
+    vi.useFakeTimers()
+    const closed: string[] = []
+    const ask = async (id: string, background = false): Promise<void> => {
+      ;(await openQueuedWebSocket(remote, id, { ...kept, background: () => background })).onclose = () => closed.push(id)
+    }
+    void ask('shown')
+    await turn()
+    void ask('shown too')
+    void ask('kept', true)
+    await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS)
+    expect(urls()).toEqual(['shown', 'shown too', 'kept'])
+    // What is on screen is told first.
+    await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS - HANDSHAKE_TIMEOUT_MS)
+    expect(closed).toEqual(['shown', 'shown too'])
+    await vi.advanceTimersByTimeAsync(UNANSWERED_MS)
+    expect(closed).toEqual(['shown', 'shown too', 'kept'])
+    expect(gridDialBackoffRemainingMs(remote)).toBe(0)
+  })
+
+  it('a server that is slow, not dead, gets through: the next try has twice the time, and once it is fast again the first limit holds', async () => {
+    vi.useFakeTimers()
+    const ask = (id: string): Promise<WebSocket> => openQueuedWebSocket(remote, id, kept)
+    await ask('first')
+    await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS)
+    expect(made('first').readyState).toBe(3)
+    await ask('second')
+    await vi.advanceTimersByTimeAsync(UNANSWERED_MS - 1000)
+    made('second').open()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(made('second').readyState).toBe(1)
+    await ask('third')
+    await vi.advanceTimersByTimeAsync(UNANSWERED_ON_SCREEN_MS)
+    expect(made('third').readyState).toBe(3)
+  })
+
+  it('a slow one can still be taken back after its place was given on', async () => {
+    vi.useFakeTimers()
+    const gone = new AbortController()
+    await openQueuedWebSocket(remote, 'slow', { signal: gone.signal })
+    await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS + 1)
+    gone.abort()
+    expect(made('slow').readyState).toBe(3)
   })
 
   it('on this computer, a socket the app takes back says nothing about the token', async () => {
