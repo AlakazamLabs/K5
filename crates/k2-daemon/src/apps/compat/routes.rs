@@ -15,6 +15,7 @@ use serde_json::{json, Value as J};
 
 use super::super::routes::{agent_ws, app_for, for_caller, json_body, need_build, need_credential, no, s, Refusal, Who, R};
 use super::door_config::{self, closed, DoorConfig, Kept, Limits, Reach, Stored, SubMode, UnknownEmail};
+use super::removal::{under_way, Removal};
 use super::users_sync::{self, people, Unlisted};
 use crate::sql::compat_ops;
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
@@ -212,22 +213,63 @@ fn people_to_delete(app_id: &str, db: &str, u: &Unlisted, asked: Option<usize>, 
     ))
 }
 
-/// The people `asked` for, after a dump of the database as it is now, and
-/// that dump's path in the workspace: nobody is deleted for good without
-/// one that is whole and was read back. No dump, nobody deleted. Not in the database's turn: a big database
-/// takes a while, and others wait for the turn. [`still_the_same`] then
-/// looks again in it.
-fn dump_and_people(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&str>, asked: Option<usize>, again: &str) -> R<(Vec<String>, Option<String>)> {
+/// People about to be deleted, with the dump that holds them.
+struct Doomed {
+    ids: Vec<String>,
+    /// Its path in the workspace, and its size.
+    dump: (String, u64),
+    removal: Removal,
+}
+
+/// The people `asked` for, after a dump of the database as it is now:
+/// nobody is deleted for good without one that is whole and was read back.
+/// No dump, nobody deleted. None: there is nobody to delete. Not in the
+/// database's turn: a big database takes a while, and others wait for the
+/// turn. [`still_the_same`] then looks again in it.
+fn dump_and_people(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&str>, asked: Option<usize>, again: &str) -> R<Option<Doomed>> {
     let there = users_sync::unlisted(db, &app.owner_workspace, svc).map_err(failed)?;
-    let people = people_to_delete(&app.app_id, db, &there, asked, again)?;
-    if people.is_empty() {
-        return Ok((people, None));
+    let ids = people_to_delete(&app.app_id, db, &there, asked, again)?;
+    if ids.is_empty() {
+        return Ok(None);
     }
+    let removal = Removal::start(&app.app_id, db)
+        .ok_or_else(|| failed(format!("people are being removed from {db} already ({CLI_NAME} app compat status {} says how far it is)", app.app_id)))?;
     let ws = k2_core::workspace_compose_history::project_path_for_id(&app.owner_workspace).ok_or_else(|| failed(format!("{}'s workspace has no folder on record", app.app_id)))?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
-    let dump = crate::sql::ops::dump_before_removal(crate::sql::routes::current_ops(), &secrets, &app.owner_workspace, db, &ws)
+    let dump = crate::sql::ops::dump_before_removal(crate::sql::routes::current_ops(), &secrets, &app.owner_workspace, db, &ws, &|s| removal.step(s))
         .map_err(|e| failed(format!("nobody was deleted: the dump of {db} that comes first failed: {}", e.hint())))?;
-    Ok((people, dump["path"].as_str().map(str::to_string)))
+    Ok(Some(Doomed { ids, dump, removal }))
+}
+
+/// A delete this long is slow, and the answer says why if it can.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Deletes them, all or nobody. Not in the database's turn: it may take an
+/// hour, and every change of the App's users waits for the turn. How many
+/// were deleted, and what made it slow.
+fn delete_people(app: &k2_core::deploy::store::AppRow, db: &str, d: &Doomed) -> R<(u64, Option<String>)> {
+    let ops = crate::sql::routes::current_ops();
+    d.removal.step(&format!("deleting {} and what refers to them", people(d.ids.len())));
+    let t = std::time::Instant::now();
+    let r = compat_ops::delete_people(ops, &crate::sql::secrets::FileSecretStore::default(), &app.owner_workspace, db, &d.ids);
+    let took = t.elapsed();
+    let slow = match &r {
+        Ok(_) => took >= SLOW,
+        Err(e) => e.hint().contains("statement timeout"),
+    };
+    let why = if slow { compat_ops::keys_without_index(ops, db).ok().and_then(|k| no_index_note(&k)) } else { None };
+    match r {
+        Ok(n) => Ok((n, why.map(|w| format!("deleting them took {} s: {w}", took.as_secs())))),
+        Err(e) => Err(failed(format!("nobody was deleted: {}{} (the dump made first stays: {})", e.hint(), why.map(|w| format!(" Why it is slow: {w}")).unwrap_or_default(), d.dump.0))),
+    }
+}
+
+/// "public.events (user_id) has no index, …", for tables where it matters.
+fn no_index_note(keys: &[compat_ops::NoIndex]) -> Option<String> {
+    let large: Vec<String> = keys.iter().filter(|k| k.bytes > 8 << 20).map(|k| format!("{} ({})", k.table, k.columns)).collect();
+    let first = large.first()?;
+    let (have, each) = if large.len() == 1 { ("has", "the whole table") } else { ("have", "each of them whole") };
+    Some(format!("{} {have} no index, so every person deleted reads {each}; a migration with CREATE INDEX ON {first} makes it fast", large.join(", ")))
 }
 
 /// In the database's turn: the same people are there as when the dump was
@@ -290,11 +332,11 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     // Before any change: turning the layer on never deletes anyone it
     // wasn't asked to.
     let again = format!("on {} --db {db_name}", app.app_id);
-    let (delete, dump) = dump_and_people(&app, &db_name, Some(&app.service_id), asked, &again)?;
+    let doomed = dump_and_people(&app, &db_name, Some(&app.service_id), asked, &again)?;
     // From here to the first write the database's background sync waits.
     let turn = users_sync::turn(&db_name);
-    let _turn = turn.lock.lock();
-    still_the_same(&app, &db_name, Some(&app.service_id), &delete, &again)?;
+    let mut held = turn.lock.lock();
+    still_the_same(&app, &db_name, Some(&app.service_id), doomed.as_ref().map_or(&[][..], |d| &d.ids[..]), &again)?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let refs = existing
         .as_ref()
@@ -304,6 +346,14 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     let made = compat_ops::turn_on(crate::sql::routes::current_ops(), &secrets, &db_name, refs, &others).map_err(ops_refusal)?;
     if !made.stripped.is_empty() {
         eprintln!("[compat] {}: memberships of the standard roles that weren't {PRODUCT_NAME}'s were revoked: {}", db_name, made.stripped);
+    }
+    // With the roles and `auth` in place, and before the layer is on: when
+    // it can't be done, the layer stays as it was.
+    let mut removed = (0, None);
+    if let Some(d) = &doomed {
+        drop(held);
+        removed = delete_people(&app, &db_name, d)?;
+        held = turn.lock.lock();
     }
     let t = now();
     let same_db = |x: &Stored| x.config.database_id == db_id;
@@ -357,13 +407,15 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     };
     let newer = door_config::bring_back(&stored, &opens.issuers, &stays, t).map_err(failed)?;
     let back = (kept.is_some() && existing.is_none()) || !opens.is_empty();
-    let users = users_sync::sync_in_turn(&db_name, &turn, &delete)
+    let mut users = users_sync::sync_in_turn(&db_name, &turn)
         .map_err(|e| failed(format!("the layer is on, but auth.users wasn't written: {e} ({CLI_NAME} app compat sync-users {})", app.app_id)))?;
+    drop(held);
+    users.deleted += removed.0;
     audit(
         &app.app_id,
         "compat.on",
         who,
-        json!({ "db": db_name, "authenticator": made.authenticator, "rolesStripped": made.stripped, "unknownRemoved": delete.len(), "dump": dump, "opened": opens.words(), "leftOff": stays.words() }),
+        json!({ "db": db_name, "authenticator": made.authenticator, "rolesStripped": made.stripped, "unknownRemoved": removed.0, "dump": doomed.as_ref().map(|d| &d.dump.0), "opened": opens.words(), "leftOff": stays.words() }),
     );
     let stored = door_config::load(&app.app_id).map_err(failed)?.unwrap_or(stored);
     let mut w = warnings(&stored.config);
@@ -389,9 +441,10 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         out["leftOff"] = what;
         notes.push(note);
     }
-    if let Some(d) = dump {
-        notes.push(deleted_note(&app.app_id, &db_name, delete.len(), &d));
-        out["dump"] = d.into();
+    if let Some(d) = &doomed {
+        notes.push(deleted_note(&app.app_id, &db_name, removed.0, &d.dump));
+        notes.extend(removed.1);
+        (out["dump"], out["dumpBytes"]) = (d.dump.0.as_str().into(), d.dump.1.into());
     }
     if !notes.is_empty() {
         out["note"] = notes.join(". ").into();
@@ -399,9 +452,28 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     Ok(out)
 }
 
-/// Where the people just deleted still are.
-fn deleted_note(app_id: &str, db: &str, n: usize, dump: &str) -> String {
-    format!("{} deleted; {app_id}'s database as it was before is in {dump} ({CLI_NAME} db restore {dump} --db {db} puts all of it back)", people(n))
+/// Where the people just deleted still are, and the way back.
+fn deleted_note(app_id: &str, db: &str, n: u64, (dump, bytes): &(String, u64)) -> String {
+    format!(
+        "{} deleted; {app_id}'s database as it was just before is in {dump} ({}), and {CLI_NAME} db restore {dump} --db {db} puts all of it back, \
+         them included (what was written since is lost)",
+        people(n as usize),
+        k2_core::disk_guard::human_gib(*bytes)
+    )
+}
+
+/// `out` with what a `--remove-unknown` under way is doing.
+fn with_removal(app_id: &str, mut out: J) -> J {
+    if let Some(r) = under_way(app_id) {
+        let says = format!("removing people: {}", r["says"].as_str().unwrap_or_default());
+        out["note"] = match out["note"].as_str() {
+            Some(n) => format!("{says}. {n}"),
+            None => says,
+        }
+        .into();
+        out["removing"] = r;
+    }
+    out
 }
 
 /// POST `/cli/app/compat/off {app, forget?}`. The door login stops (unless
@@ -470,7 +542,7 @@ fn status(who: &Who, params: &HashMap<String, String>) -> R<J> {
             .into();
             out["kept"] = kept_view(&k);
         }
-        return Ok(out);
+        return Ok(with_removal(&app.app_id, out));
     };
     let issuers: Vec<J> = super::issuers::list(&app.app_id)
         .map_err(failed)?
@@ -488,7 +560,7 @@ fn status(who: &Who, params: &HashMap<String, String>) -> R<J> {
         out["leftOff"] = what;
         out["note"] = note.into();
     }
-    Ok(out)
+    Ok(with_removal(&app.app_id, out))
 }
 
 fn on_off(v: &str) -> R<bool> {
@@ -643,28 +715,36 @@ fn sync_users(who: &Who, body: &[u8]) -> R<J> {
     let st = loaded(&app.app_id)?;
     let db = st.config.database;
     let again = format!("sync-users {}", app.app_id);
-    let (delete, dump) = if asked.is_some() { dump_and_people(&app, &db, None, asked, &again)? } else { (Vec::new(), None) };
-    if asked.is_some() && delete.is_empty() {
+    let doomed = if asked.is_some() { dump_and_people(&app, &db, None, asked, &again)? } else { None };
+    if asked.is_some() && doomed.is_none() {
         return Err(usage(format!("{PRODUCT_NAME} knows everyone in {db}'s auth.users: there is nobody to remove")));
     }
     let turn = users_sync::turn(&db);
-    let _turn = turn.lock.lock();
-    if asked.is_some() {
-        still_the_same(&app, &db, None, &delete, &again)?;
+    let in_turn = || turn.lock.lock();
+    let mut removed = (0, None);
+    if let Some(d) = &doomed {
+        {
+            let _turn = in_turn();
+            still_the_same(&app, &db, None, &d.ids, &again)?;
+        }
+        removed = delete_people(&app, &db, d)?;
+        audit(&app.app_id, "compat.remove-unknown", who, json!({ "db": db, "people": removed.0, "dump": d.dump.0 }));
     }
-    let w = users_sync::sync_in_turn(&db, &turn, &delete).map_err(failed)?;
+    let mut w = {
+        let _turn = in_turn();
+        users_sync::sync_in_turn(&db, &turn).map_err(failed)?
+    };
+    w.deleted += removed.0;
     if w.changed() {
         eprintln!("[compat] {db}: sync-users repaired auth.users ({} added, {} changed, {} removed)", w.inserted, w.updated, w.deleted);
-    }
-    if !delete.is_empty() {
-        audit(&app.app_id, "compat.remove-unknown", who, json!({ "db": db, "people": delete.len(), "dump": dump }));
     }
     let cfg = loaded(&app.app_id)?.config;
     let warnings = if w.unlisted == 0 { Vec::new() } else { warnings(&cfg) };
     let mut out = json!({ "ok": true, "database": db, "users": w, "warnings": warnings });
-    if let Some(d) = dump {
-        out["note"] = deleted_note(&app.app_id, &db, delete.len(), &d).into();
-        out["dump"] = d.into();
+    if let Some(d) = &doomed {
+        let notes: Vec<String> = std::iter::once(deleted_note(&app.app_id, &db, removed.0, &d.dump)).chain(removed.1).collect();
+        out["note"] = notes.join(". ").into();
+        (out["dump"], out["dumpBytes"]) = (d.dump.0.as_str().into(), d.dump.1.into());
     }
     Ok(out)
 }

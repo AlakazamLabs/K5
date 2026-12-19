@@ -2182,14 +2182,15 @@ pub fn dump(
 
 /// `k2 db dump [--db <name|id>]` (see [`migrate_db`]), and the dump's bytes.
 pub fn dump_db(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>) -> Result<(serde_json::Value, Option<Vec<u8>>), OpsError> {
-    let done = dump_file(ops, secrets, project_id, db, ws_path, out)?;
+    let done = dump_file(ops, secrets, project_id, db, ws_path, out, &[])?;
     let dest = resolve_out_path(ws_path, done["path"].as_str().unwrap_or_default()).map_err(OpsError::Usage)?;
     let bytes = ops.read_file(&dest.to_string_lossy()).ok();
     Ok((done, bytes))
 }
 
-/// The dump, left in its file (never read into memory).
-pub fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>) -> Result<serde_json::Value, OpsError> {
+/// The dump, left in its file (never read into memory). `more`: options of
+/// pg_dump's.
+fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>, more: &[&str]) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     let row = target_row(project_id, db)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
@@ -2203,25 +2204,10 @@ pub fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &st
     let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;
     let dest_s = dest.to_string_lossy().into_owned();
     let cl = cluster_of(&row.name)?;
-    ops.run_cmd(
-        &cl.client_bin(ops, "pg_dump"),
-        &[
-            "-Fc",
-            "-h",
-            "127.0.0.1",
-            "-p",
-            &cl.port_arg(),
-            "-U",
-            &user,
-            "-d",
-            &row.name,
-            "-f",
-            &dest_s,
-        ],
-        &[("PGPASSWORD", pw.as_str())],
-        None,
-    )
-    .map_err(OpsError::Engine)?;
+    let port = cl.port_arg();
+    let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];
+    let args = [&args[..], more, &["-f", &dest_s]].concat();
+    ops.run_cmd(&cl.client_bin(ops, "pg_dump"), &args, &[("PGPASSWORD", pw.as_str())], None).map_err(OpsError::Engine)?;
     let grants = {
         let db = k2_core::db::shared();
         let conn = db.lock();

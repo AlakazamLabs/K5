@@ -61,6 +61,7 @@ pub mod storage_routes;
 pub mod storage_sign;
 pub mod storage_sql;
 pub mod users_sync;
+mod removal;
 
 #[cfg(test)]
 mod cutover_real_pg;

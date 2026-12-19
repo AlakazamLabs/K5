@@ -200,23 +200,21 @@ pub(crate) fn people(n: usize) -> String {
 pub(crate) fn sync_database(db: &str) -> Result<UsersWrite, String> {
     let turn = turn(db);
     let _turn = turn.lock.lock();
-    let w = sync_in_turn(db, &turn, &[])?;
+    let w = sync_in_turn(db, &turn)?;
     PAUSES.worked(db);
     Ok(w)
 }
 
 /// [`sync_database`] for a caller that holds the database's [`turn`].
-/// `remove`: people to delete though K2 doesn't know them (someone asked
-/// for exactly these).
-pub(crate) fn sync_in_turn(db: &str, turn: &Turn, remove: &[String]) -> Result<UsersWrite, String> {
+pub(crate) fn sync_in_turn(db: &str, turn: &Turn) -> Result<UsersWrite, String> {
     // Read first: every change counted by now is in what is read next.
     let upto = turn.changes.load(Ordering::SeqCst);
-    let w = write_now(db, remove)?;
+    let w = write_now(db)?;
     turn.through.send_modify(|t| t.written = t.written.max(upto));
     Ok(w)
 }
 
-fn write_now(db: &str, remove: &[String]) -> Result<UsersWrite, String> {
+fn write_now(db: &str) -> Result<UsersWrite, String> {
     let apps = super::door_config::for_database(db)?;
     let (rows, skipped, project) = rows_of(&apps)?;
     if project.is_empty() {
@@ -228,7 +226,7 @@ fn write_now(db: &str, remove: &[String]) -> Result<UsersWrite, String> {
     // The first write of a database: whoever is there came before K2 knew
     // the App's people. An App in use was written before, so this never
     // stops one.
-    if remove.is_empty() && apps.iter().all(|s| s.users_synced_at.is_none()) {
+    if apps.iter().all(|s| s.users_synced_at.is_none()) {
         let u = unlisted(db, &project, None)?;
         told_of_unlisted(db, &apps, &u.ids)?;
         if !u.ids.is_empty() {
@@ -242,7 +240,6 @@ fn write_now(db: &str, remove: &[String]) -> Result<UsersWrite, String> {
             gone.remove(&u.id);
         }
     }
-    gone.extend(remove.iter().cloned());
     let gone: Vec<String> = gone.into_iter().filter(|id| uuid::Uuid::parse_str(id).is_ok()).collect();
     let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
@@ -414,7 +411,7 @@ fn write_soon(db: &str, turn: &Arc<Turn>) -> bool {
 /// the log, and a failed one leaves the change for a later round.
 fn attempt(db: &str, turn: &Turn) -> Option<UsersWrite> {
     let (gen, started) = (k2_core::skin::write_generation(), Instant::now());
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_in_turn(db, turn, &[]))).unwrap_or_else(|_| Err("the write stopped on an internal error".into()));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync_in_turn(db, turn))).unwrap_or_else(|_| Err("the write stopped on an internal error".into()));
     match r {
         Ok(w) => {
             // No second write of the same in the next round. The first after

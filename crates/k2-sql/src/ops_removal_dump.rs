@@ -6,9 +6,14 @@ use super::*;
 /// What `pg_restore` writes the read-back to.
 const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
+/// pg_dump waits for a lock on every table, and without this for ever: a
+/// migration's limit ([`one_query::Limits::MIGRATION`]).
+const LOCK_WAIT: &str = "--lock-wait-timeout=300000";
+
 /// A dump of `db` into the workspace, read back from its first byte to its
-/// last. `Err`: there is none, and no part of one left on the disk.
-pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, ws_path: &str) -> Result<serde_json::Value, OpsError> {
+/// last: its path in the workspace and its size. `Err`: there is none, and
+/// no part of one left on the disk. `step` hears what is being done.
+pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, ws_path: &str, step: &dyn Fn(&str)) -> Result<(String, u64), OpsError> {
     let row = target_row(project_id, Some(db))?;
     let (user, pw) = migrator_creds(secrets, &row)?;
     let rel = format!(".k2/db/dumps/{}-before-removal.dump", now_secs());
@@ -21,9 +26,13 @@ pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, proje
     if let k2_core::disk_guard::Verdict::Refuse(f) = k2_core::disk_guard::check(std::slice::from_ref(&dest), size) {
         return Err(OpsError::Engine(f.sentence("dump")));
     }
-    let done = dump_file(ops, secrets, project_id, Some(db), ws_path, Some(&rel)).and_then(|done| {
+    let gib = k2_core::disk_guard::human_gib;
+    step(&format!("dumping {} first ({} in the database)", row.name, gib(size)));
+    let done = dump_file(ops, secrets, project_id, Some(db), ws_path, Some(&rel), &[LOCK_WAIT]).and_then(|_| {
+        let bytes = std::fs::metadata(&dest).map_err(|e| OpsError::Engine(format!("the dump: {e}")))?.len();
+        step(&format!("reading the dump back ({})", gib(bytes)));
         dump_reads_back(ops, &row.name, &dest)?;
-        Ok(done)
+        Ok((rel.clone(), bytes))
     });
     if done.is_err() {
         let _ = std::fs::remove_file(&dest);

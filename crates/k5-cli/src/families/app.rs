@@ -1075,7 +1075,7 @@ fn run_with(
         Ask::Data(d) => data::run(&mut ctx, d),
         Ask::BoxUse(b) => box_use::run(&mut ctx, b),
         Ask::Cron(c) => cron::run(&mut ctx, c),
-        Ask::Compat(c) => compat::run(&mut ctx, c),
+        Ask::Compat(c) => compat::run(&mut ctx, c, || settings.client(would_refuse).ok()),
         Ask::Storage(s) => storage::run(&mut ctx, s),
         Ask::UserImport(u) => user_import::run(&mut ctx, u),
     };

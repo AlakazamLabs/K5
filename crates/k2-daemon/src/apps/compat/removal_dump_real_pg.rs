@@ -97,6 +97,75 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
     let dump = home.path().join(&a.ws).join(r.as_ref().ok().and_then(|v| v["dump"].as_str()).unwrap_or("none"));
     check("and is in it", a.people_in(&dump).is_ok_and(|s| s.contains(STRANGER)), &dump, &mut fails);
 
+    let said = r.as_ref().map(|v| v["note"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+    let path = r.as_ref().ok().and_then(|v| v["dump"].as_str()).unwrap_or("none").to_string();
+    check("the answer says where it is, how big, and the way back", said.contains(&format!("db restore {path} --db {}", a.db)) && said.contains("iB)") && r.as_ref().is_ok_and(|v| v["dumpBytes"].as_u64() > Some(1000)), &said, &mut fails);
+
+    // ── the way back works ──
+    let ws = home.path().join(&a.ws);
+    let back = crate::sql::routes::with_test_ops(srv, || crate::sql::ops::restore_db(srv, &FileSecretStore::default(), &a.ws, Some(&a.db), &ws.to_string_lossy(), &path));
+    check("the restore the answer names brings them back, with what referred to them", back.is_ok() && a.has(STRANGER) && a.rows() == before, (&back.map_err(|e| e.hint().to_string()), a.rows(), &before), &mut fails);
+    a.round();
+    check("and a sync leaves them", a.has(STRANGER) && a.rows() == before, a.rows(), &mut fails);
+
+    // ── all of them or nobody ──
+    let other = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    a.person_in_postgres(other);
+    let both = a.rows();
+    a.mig(&format!(
+        "CREATE FUNCTION public.keep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.user_id = '{other}' THEN RAISE EXCEPTION 'kept by the App'; END IF; RETURN OLD; END $$;\n\
+         CREATE TRIGGER keep BEFORE DELETE ON public.memberships FOR EACH ROW EXECUTE FUNCTION public.keep();"
+    ));
+    let r = a.call(SYNC_USERS, json!({ "removeUnknown": "2" }));
+    check("the App refuses one of two: both stay", r.as_ref().err().is_some_and(|e| e.contains("nobody was deleted") && e.contains("kept by the App") && e.contains("before-removal.dump")) && a.rows() == both, (&r, a.rows()), &mut fails);
+    a.mig("DROP TRIGGER keep ON public.memberships;");
+
+    // ── someone holds a lock: it waits, says for what, and nobody else does ──
+    // ACCESS EXCLUSIVE holds up the dump already, SHARE only the delete.
+    for (i, mode) in ["ACCESS EXCLUSIVE", "SHARE"].into_iter().enumerate() {
+        if i > 0 {
+            [STRANGER, other].iter().for_each(|p| a.person_in_postgres(p));
+        }
+        std::thread::scope(|s| {
+            let holder = s.spawn(|| a.mig(&format!("BEGIN; LOCK TABLE public.memberships IN {mode} MODE; SELECT pg_sleep(20); COMMIT;")));
+            let held = || srv.su(&a.db, &format!("SELECT count(*) FROM pg_locks WHERE relation = 'public.memberships'::regclass AND mode = '{}Lock' AND granted;", if i == 0 { "AccessExclusive" } else { "Share" })) == ["1"];
+            while !held() && !holder.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let removing = s.spawn(|| a.call(SYNC_USERS, json!({ "removeUnknown": "2" })));
+            let (mut heard, t) = (Vec::<String>::new(), Instant::now());
+            while t.elapsed().as_secs() < 15 && !heard.last().is_some_and(|s| s.contains("waiting for a lock")) {
+                let v = a.call(STATUS, json!({})).expect("status answers meanwhile");
+                if let Some(says) = v["removing"]["says"].as_str().filter(|s| heard.last().map(String::as_str) != Some(*s)) {
+                    heard.push(says.to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let last = heard.last().cloned().unwrap_or_default();
+            check(&format!("{mode}: status says which lock, and who holds it"), last.contains("on public.memberships that session") && last.contains("_migrator"), &heard, &mut fails);
+            let again = a.call(SYNC_USERS, json!({ "removeUnknown": "2" }));
+            check(&format!("{mode}: a second one meanwhile is refused"), again.as_ref().is_err_and(|e| e.contains("already")), &again, &mut fails);
+            let name = format!("rmd-new{i}");
+            skin::add_principal_for_app(&name, Some(&format!("{name}@example.com")), &a.svc, None, "owner").unwrap();
+            let t = Instant::now();
+            let w = crate::sql::routes::with_test_ops(srv, || users_sync::sync_database(&a.db));
+            check(&format!("{mode}: a new user of the App doesn't wait for it"), w.as_ref().is_ok_and(|w| w.inserted == 1) && !holder.is_finished(), (format!("{w:?}"), t.elapsed()), &mut fails);
+            let r = removing.join().unwrap();
+            check(&format!("{mode}: with the lock gone both are removed"), r.as_ref().is_ok_and(|v| v["users"]["deleted"] == 2) && !a.has(STRANGER) && !a.has(other), &r, &mut fails);
+            check(&format!("{mode}: slow, but no large table lacks an index: none is named"), r.as_ref().is_ok_and(|v| !v["note"].to_string().contains("no index")), &r, &mut fails);
+        });
+    }
+    check("nothing is under way any more", a.call(STATUS, json!({})).is_ok_and(|v| v["removing"].is_null()), "", &mut fails);
+
+    // ── which keys have no index ──
+    let keys = || crate::sql::routes::with_test_ops(srv, || crate::sql::compat_ops::keys_without_index(srv, &a.db)).expect("the keys");
+    a.mig("CREATE TABLE public.seats (id int, member int REFERENCES public.memberships(id), profile uuid REFERENCES public.profiles(user_id));\nCREATE INDEX ON public.seats (id, profile);");
+    let names = |k: &[crate::sql::compat_ops::NoIndex]| k.iter().map(|k| format!("{} ({})", k.table, k.columns)).collect::<std::collections::BTreeSet<_>>();
+    let found = names(&keys());
+    check("the keys without an index, down the cascades", found.iter().map(String::as_str).eq(["public.memberships (user_id)", "public.seats (member)", "public.seats (profile)"]), &found, &mut fails);
+    a.mig("CREATE INDEX ON public.memberships (user_id); CREATE INDEX ON public.seats (member); CREATE INDEX ON public.seats (profile, id);");
+    check("none is left once they have one", keys().is_empty(), keys(), &mut fails);
+
     // ── what the read-back notices ──
     let whole = std::fs::read(&dump).expect("the dump");
     let reads = |bytes: &[u8]| {
@@ -156,16 +225,22 @@ fn real_pg_removal_dump_measured() {
     let ws = home.path().join(&a.ws);
     let secrets = FileSecretStore::default();
     let t = Instant::now();
-    let d = crate::sql::routes::with_test_ops(srv, || crate::sql::ops::dump_file(srv, &secrets, &a.ws, Some(&a.db), &ws.to_string_lossy(), None)).expect("a dump");
+    let d = crate::sql::routes::with_test_ops(srv, || {
+        crate::sql::ops::dump_before_removal(srv, &secrets, &a.ws, &a.db, &ws.to_string_lossy(), &|s| eprintln!("MEASURED at {:.1} s: {s}", t.elapsed().as_secs_f64()))
+    })
+    .expect("a dump");
     let took = t.elapsed();
-    let dump = ws.join(d["path"].as_str().unwrap());
-    eprintln!("MEASURED pg_dump {:.1} s, {} MB on disk", took.as_secs_f64(), mb(std::fs::metadata(&dump).unwrap().len()));
+    let dump = ws.join(&d.0);
+    eprintln!("MEASURED the dump and its read-back {:.1} s, {} MB on disk", took.as_secs_f64(), mb(std::fs::metadata(&dump).unwrap().len()));
     let t = Instant::now();
     crate::sql::routes::with_test_ops(srv, || crate::sql::ops::dump_reads_back(srv, &a.db, &dump)).expect("reads back");
-    eprintln!("MEASURED read back {:.1} s", t.elapsed().as_secs_f64());
+    eprintln!("MEASURED the read-back alone {:.1} s", t.elapsed().as_secs_f64());
 
     let t = Instant::now();
     let r = a.call(SYNC_USERS, json!({ "removeUnknown": "3" }));
     eprintln!("MEASURED --remove-unknown 3, all of it {:.1} s: {r:?}", t.elapsed().as_secs_f64());
-    assert!(r.is_ok_and(|v| v["users"]["deleted"] == 3) && !a.has(STRANGER), "the three are removed");
+    let r = r.expect("the three are removed");
+    assert!(r["users"]["deleted"] == 3 && !a.has(STRANGER), "{r}");
+    let keys = crate::sql::routes::with_test_ops(srv, || crate::sql::compat_ops::keys_without_index(srv, &a.db)).expect("the keys");
+    assert!(keys.first().is_some_and(|k| k.table == "public.events" && k.columns == "user_id" && k.bytes > 1 << 30), "{keys:?}");
 }

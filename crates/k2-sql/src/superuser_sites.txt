@@ -49,7 +49,9 @@ server   crates/k2-sql/src/cluster.rs health_of 1
 door     crates/k2-sql/src/cluster.rs helper_psql_argv 1
 catalog  crates/k2-sql/src/compat_ops.rs auth_schema_owner 1
 catalog  crates/k2-sql/src/compat_ops.rs exposure 1
+catalog  crates/k2-sql/src/compat_ops.rs keys_without_index 1
 setup    crates/k2-sql/src/compat_ops.rs reinstall_auth_schema 1
+catalog  crates/k2-sql/src/compat_ops.rs removal_waits_for 1
 door     crates/k2-sql/src/compat_ops.rs su 1
 door     crates/k2-sql/src/compat_ops.rs su_cluster 1
 server   crates/k2-sql/src/compat_ops.rs turn_off 1

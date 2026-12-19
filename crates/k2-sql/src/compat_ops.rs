@@ -295,6 +295,77 @@ pub fn write_users(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &
     }
 }
 
+/// What the removal's statement begins with, to find it among the sessions.
+const REMOVAL_MARK: &str = "/* k2_remove_people */";
+
+/// Deletes these people from `auth.users`, and what refers to them by the
+/// App's own rules, in one statement: all of them or nobody. Someone asked
+/// for exactly this, on a database that may be large, so it has a
+/// migration's limits and not the upkeep's. How many were there.
+pub fn delete_people(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, ids: &[String]) -> Result<u64, OpsError> {
+    let ids = ops::pg_quote_literal(&serde_json::Value::from(ids).to_string());
+    let sql = format!(
+        "{REMOVAL_MARK} WITH del AS (DELETE FROM auth.users u WHERE u.id IN (SELECT (x #>> '{{}}')::uuid FROM jsonb_array_elements({ids}::jsonb) x) RETURNING 1) \
+         SELECT count(*) FROM del;"
+    );
+    let out = as_migrator_within(ops, secrets, project_id, db, &sql, Limits::MIGRATION)?;
+    let line = out.lines().last().unwrap_or("").trim();
+    line.parse().map_err(|_| OpsError::Engine(format!("auth.users removal: unexpected answer {line:?}")))
+}
+
+/// The lock a removal under way in `db` waits for, its dump or its delete,
+/// and who holds it.
+pub fn removal_waits_for(ops: &dyn SystemOps, db: &str) -> Result<Option<String>, OpsError> {
+    let sql = format!(
+        "SELECT jsonb_build_object('pid', b.pid, 'user', b.usename, 'state', b.state, 'table', (\
+             SELECT format('%I.%I', n.nspname, c.relname) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace \
+              WHERE l.pid = a.pid AND (NOT l.granted OR l.locktype = 'tuple') LIMIT 1)) \
+           FROM pg_stat_activity a CROSS JOIN LATERAL unnest(pg_blocking_pids(a.pid)) AS p(pid) JOIN pg_stat_activity b ON b.pid = p.pid \
+          WHERE a.datname = current_database() AND (a.query LIKE '{REMOVAL_MARK}%' OR a.application_name = 'pg_dump') LIMIT 1;"
+    );
+    let out = su(ops, db, &sql)?;
+    let Some(v) = out.lines().last().and_then(|l| serde_json::from_str::<serde_json::Value>(l.trim()).ok()).filter(|v| v.is_object()) else { return Ok(None) };
+    // Names are the App's: nothing in them may act on a terminal.
+    let word = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(|s| k2_core::federation::escape_capped(s, 200));
+    let table = word("table").map(|t| format!(" on {t}")).unwrap_or_default();
+    let who: Vec<String> = [word("user"), word("state")].into_iter().flatten().collect();
+    Ok(Some(format!("waiting for a lock{table} that session {} ({}) holds; after 5 minutes of waiting nobody is deleted", v["pid"], who.join(", "))))
+}
+
+/// A foreign key that deleting a person has to look through without an
+/// index: the whole table is read for each of them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct NoIndex {
+    pub table: String,
+    /// Its columns, as `CREATE INDEX` takes them.
+    pub columns: String,
+    pub bytes: u64,
+}
+
+/// The foreign keys without an index on the way from `auth.users` down its
+/// cascades, the largest tables first.
+pub fn keys_without_index(ops: &dyn SystemOps, db: &str) -> Result<Vec<NoIndex>, OpsError> {
+    let sql = "WITH RECURSIVE down(rel) AS (\
+           SELECT 'auth.users'::regclass::oid UNION SELECT c.conrelid FROM pg_constraint c JOIN down d ON c.confrelid = d.rel WHERE c.contype = 'f' AND c.confdeltype = 'c'\
+         ), keys AS (\
+           SELECT DISTINCT c.conrelid, c.conkey FROM pg_constraint c JOIN down d ON c.confrelid = d.rel WHERE c.contype = 'f'\
+             AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indisvalid AND i.indpred IS NULL \
+                              AND (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey)\
+         ), found AS (\
+           SELECT format('%I.%I', n.nspname, r.relname) AS tab, pg_relation_size(r.oid) AS bytes,\
+             (SELECT string_agg(format('%I', a.attname), ', ' ORDER BY x.ord) FROM unnest(k.conkey) WITH ORDINALITY x(num, ord) JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = x.num) AS cols \
+             FROM keys k JOIN pg_class r ON r.oid = k.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace ORDER BY 2 DESC, 1, 3 LIMIT 5\
+         ) SELECT coalesce(jsonb_agg(jsonb_build_object('table', tab, 'columns', cols, 'bytes', bytes)), '[]') FROM found;";
+    let out = su(ops, db, sql)?;
+    let line = out.lines().last().unwrap_or("").trim();
+    let mut found: Vec<NoIndex> = serde_json::from_str(line).map_err(|e| OpsError::Engine(format!("the keys without an index: {e}")))?;
+    for k in &mut found {
+        k.table = k2_core::federation::escape_capped(&k.table, 200);
+        k.columns = k2_core::federation::escape_capped(&k.columns, 200);
+    }
+    Ok(found)
+}
+
 /// The SQL that sets `last_sign_in_at` on the listed people's `auth.users`
 /// rows (unix seconds), and on no other row. Prints how many changed.
 pub fn last_sign_ins_sql(rows: &[(String, i64)]) -> String {
@@ -321,13 +392,17 @@ pub fn write_last_sign_ins(ops: &dyn SystemOps, secrets: &dyn SecretStore, proje
 /// As the database's migrator (it owns `auth.users`, `k2.auth_sessions`
 /// and `k2.signout_queue`; no App role writes them).
 fn as_migrator(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, sql: &str, rows: usize) -> Result<String, OpsError> {
+    as_migrator_within(ops, secrets, project_id, db, sql, Limits::upkeep(rows))
+}
+
+fn as_migrator_within(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, sql: &str, limits: Limits) -> Result<String, OpsError> {
     let row = {
         let h = k2_core::db::shared();
         let conn = h.lock();
         ops::load_active_by_name(&conn, project_id, db).ok_or_else(|| OpsError::NotFound(format!("no database {db}")))?
     };
     let (user, pw) = ops::migrator_creds(secrets, &row)?;
-    exec_within(ops, db, &user, &pw, sql, Limits::upkeep(rows))
+    exec_within(ops, db, &user, &pw, sql, limits)
 }
 
 /// The SQL that makes `k2.auth_sessions` (what `auth.sessions` and

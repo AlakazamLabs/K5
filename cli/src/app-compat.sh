@@ -47,12 +47,35 @@ if v.get("note"):
     print("note: %s" % v["note"])'
 }
 
+# What a --remove-unknown under way is doing or waiting for, each time it
+# changes, on stderr, until it is stopped or the command is gone.
+_app_compat_says() {
+    local app="$1" line last=""
+    while sleep 3 >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do
+        _compute_split "$(_compute_send GET /cli/app/compat/status "app=$(urlencode "$app")" 2>/dev/null)"
+        line="$(printf '%s' "$_CP_BODY" | python3 -c 'import json, sys; print((json.load(sys.stdin).get("removing") or {}).get("says") or "")' 2>/dev/null)" || line=""
+        if [ -n "$line" ] && [ "$line" != "$last" ]; then
+            last="$line"
+            printf '%s\n' "$line" >&2
+        fi
+    done
+}
+
 _app_compat_post() {
     local path="$1" body="$2" json_out="$3"
-    # --remove-unknown dumps the whole database first.
-    local max=300
-    [ -z "${unknown:-}" ] || max=3600
+    # --remove-unknown dumps the whole database first, and the delete may
+    # wait for a lock: a migration's hour and some for the dump.
+    local max=300 says=""
+    if [ -n "${unknown:-}" ]; then
+        max=7200
+        _app_compat_says "$app" &
+        says=$!
+    fi
     K2_CP_MAX_TIME=$max _app_rt_post "$path" "$body"
+    if [ -n "$says" ]; then
+        kill "$says" 2>/dev/null || true
+        wait "$says" 2>/dev/null || true
+    fi
     [ "$_CP_STATUS" = 200 ] || _app_db_fail
     if [ "$json_out" = 1 ]; then printf '%s\n' "$_CP_BODY"; return 0; fi
     printf '%s' "$_CP_BODY" | _app_compat_print

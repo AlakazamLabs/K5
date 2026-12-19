@@ -32,6 +32,8 @@ pub enum Reply {
         status: u16,
         body: String,
     },
+    /// [`Reply::Answer`] after a wait; other requests are answered meanwhile.
+    Late(Duration, u16, String),
     /// Reads the request, waits, and closes with nothing sent.
     Hang(Duration),
     /// Reads the request and closes with nothing sent.
@@ -246,6 +248,10 @@ fn serve<S: Read + Write + AsRawFd>(mut conn: S, channel: &'static str, state: &
     };
     let (status, extra, body) = match reply {
         Reply::Answer(status, body) => (status, Vec::new(), body),
+        Reply::Late(wait, status, body) => {
+            std::thread::sleep(wait);
+            (status, Vec::new(), body)
+        }
         Reply::Headed(status, extra, body) => (status, extra, body),
         Reply::WriteThen {
             file,

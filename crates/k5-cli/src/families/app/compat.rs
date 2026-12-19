@@ -7,8 +7,8 @@
 //! The exits are the family's own: 0 ok, 1 a usage mistake (one JSON
 //! line, `_app_compat_bad`) or a 400 (`_app_db_fail`), 3 refused.
 //!
-//! - The writes POST once with curl's 300 seconds (`_app_compat_post`; 3600
-//!   with `--remove-unknown`),
+//! - The writes POST once with curl's 300 seconds (`_app_compat_post`; 7200
+//!   with `--remove-unknown`, and what it is doing on stderr),
 //!   but `identity unlink` and `user meta`, 60 seconds.
 //! - `compat status` and `identity issuers` are GETs.
 //! - `--json`: the answer as it came, exit 0. Else the shell's Python
@@ -17,6 +17,9 @@
 //! Only names and counts are printed, never a password, a key or a URL
 //! with credentials.
 
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+
 use super::call::{Cj, Ctx};
 use super::py::{self, Out};
 use super::{Answer, Stop};
@@ -24,6 +27,7 @@ use crate::exit::Exit;
 use crate::families::{Raise, Shown};
 use crate::out::json::{self, Options, Text, Value};
 use crate::transport::encode::quote;
+use crate::transport::Client;
 use k2_client::{cli_name, product_name};
 
 /// `_app_compat_usage`'s page.
@@ -41,6 +45,9 @@ pub enum Ask {
         path: &'static str,
         body: String,
         json: bool,
+        /// The App, with `--remove-unknown`: the command takes as long as a
+        /// dump and a delete do, and says what it is doing.
+        removing: Option<String>,
     },
     /// A GET of `path?app=<app>`, then the print.
     Read {
@@ -145,10 +152,12 @@ pub fn parse_compat(rest: &[&str]) -> Option<Result<Ask, Stop>> {
             "--remove-unknown goes with on and sync-users ({cli} app compat --help)"
         ))));
     }
+    let removing = (!unknown.is_empty()).then(|| app.clone());
     let post = |path: &'static str, body: Cj| Ask::Post {
         path,
         body: body.body(),
         json: json_out,
+        removing: removing.clone(),
     };
     Some(Ok(match sub {
         "on" => {
@@ -290,6 +299,7 @@ pub fn parse_identity(rest: &[&str]) -> Option<Result<Ask, Stop>> {
                     .s("jwks", &jwks)
                     .body(),
                 json: json_out,
+                removing: None,
             }
         }
         ("issuer", _) => {
@@ -302,6 +312,7 @@ pub fn parse_identity(rest: &[&str]) -> Option<Result<Ask, Stop>> {
                 path: "/cli/app/identity/issuer/rm",
                 body: Cj::new().s("app", &app).s("issuer", &pos[0]).body(),
                 json: json_out,
+                removing: None,
             }
         }
         ("unlink", _) => {
@@ -402,14 +413,55 @@ pub fn parse_meta(words: &[&str]) -> Option<Result<Ask, Stop>> {
     }))
 }
 
-/// Runs it: what it printed, or the exit it ended with.
-pub fn run(ctx: &mut Ctx, ask: &Ask) -> Answer {
+/// `_app_compat_says`: what a `--remove-unknown` under way is doing or
+/// waiting for, each time it changes, on stderr, until the POST is answered.
+fn says(mut client: Client, app: &str, answered: &Receiver<()>) {
+    let query = format!("app={}", quote(app));
+    let mut last = String::new();
+    while answered.recv_timeout(Duration::from_secs(3)) == Err(RecvTimeoutError::Timeout) {
+        let Ok(r) = client.compute_send(false, "/cli/app/compat/status", &query, false) else {
+            continue;
+        };
+        let line = (|| -> Result<String, Raise> {
+            let v = py::load(&r.body, 1)?;
+            let now = py::or(py::dget(&v, "removing", 1)?, Value::Object(Vec::new()));
+            Ok(py::s(&py::or(py::dget(&now, "says", 1)?, py::text(""))))
+        })()
+        .unwrap_or_default();
+        if !line.is_empty() && line != last {
+            crate::out::stderr_line(&line);
+            last = line;
+        }
+    }
+}
+
+/// Runs it: what it printed, or the exit it ended with. `beside`: a second
+/// client, to ask while the first waits for its answer.
+pub fn run(ctx: &mut Ctx, ask: &Ask, beside: impl FnOnce() -> Option<Client> + Send) -> Answer {
     match ask {
         Ask::Page(page) => Ok(Shown::out(crate::text::help(page).unwrap_or_default())),
-        Ask::Post { path, body, json } => {
-            // --remove-unknown dumps the whole database first.
-            let secs = if body.contains("\"removeUnknown\"") { 3600 } else { 300 };
-            let s = ctx.post_max(path, body, secs)?;
+        Ask::Post {
+            path,
+            body,
+            json,
+            removing,
+        } => {
+            let s = match removing {
+                None => ctx.post_max(path, body, 300)?,
+                // A dump of the whole database first, and the delete may wait
+                // for a lock: a migration's hour and some for the dump.
+                Some(app) => std::thread::scope(|scope| {
+                    let (done, answered) = std::sync::mpsc::channel();
+                    scope.spawn(move || {
+                        if let Some(client) = beside() {
+                            says(client, app, &answered);
+                        }
+                    });
+                    let s = ctx.post_max(path, body, 7200);
+                    drop(done);
+                    s
+                })?,
+            };
             if !s.ok() {
                 return Err(super::walls::db_fail(ctx, &s));
             }
@@ -593,7 +645,9 @@ mod tests {
     fn the_words_read_as_the_shell_reads_them() {
         assert_eq!(parse_compat(&[]), Some(Ok(Ask::Page(COMPAT_PAGE))));
         assert_eq!(parse_compat(&["on", "a", "--db", "-h"]), None);
-        let Some(Ok(Ask::Post { path, body, json })) =
+        let Some(Ok(Ask::Post {
+            path, body, json, ..
+        })) =
             parse_compat(&["set", "", "acme", "anon", "on", "--json"])
         else {
             panic!("set")
