@@ -96,7 +96,7 @@ export function AdminAgentPicker({
     <SettingsGroup title={ADMIN_AGENT_LABEL} hint={ADMIN_AGENT_PICKER_HINT} settingId="permission-cards.admin-agent" card>
       {error ? (
         <p role="alert" className="px-4 py-3 type-hint text-[var(--color-status-error-soft)]" data-testid="admin-agent-picker-error">
-          {error}
+          Couldn&rsquo;t read who the Admin Agent is: {error}
         </p>
       ) : null}
       {rows.map((c) => (

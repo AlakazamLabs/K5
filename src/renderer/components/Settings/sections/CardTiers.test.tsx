@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
   role: vi.fn(),
   boot: vi.fn(),
   syncHandlers: [] as Array<(e: { payload: unknown }) => void>,
+  /** What the stand-in server supports beyond the card tiers. */
+  features: [] as string[],
 }))
 
 vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: h.get, daemonCliPost: h.post }))
@@ -27,7 +29,7 @@ vi.mock('@/lib/host-ops', async (orig) => ({ ...(await orig<typeof import('@/lib
 // The re-read of /boot-status: the window's server, without Tauri.
 vi.mock('@/kessel/server-scope', async (orig) => {
   const real = await orig<typeof import('@/kessel/server-scope')>()
-  const scope = { id: 'primary', isPrimary: true, hostKey: 'local', isRemote: false, creds: async () => ({ token: null }), httpBase: async () => 'http://127.0.0.1:1' }
+  const scope = { id: 'primary', isPrimary: true, hostKey: 'local', isRemote: false, creds: async () => ({ token: null }), httpBase: async () => 'http://127.0.0.1:1', serverSupports: (f: string) => h.features.includes(f) }
   return { ...real, primaryScope: () => scope }
 })
 vi.mock('@tauri-apps/api/event', () => ({
@@ -41,6 +43,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 import { AgentPermissionCardsRow, PermissionAsksProvider, PermissionCardsSection } from './PermissionCardsSection'
+import { ADMIN_AGENT_PICKER_HINT } from './AdminAgentPicker'
+import { ADMIN_AGENT_SETUP_FEATURE } from './AgentAdminAgentToggle'
 import { chainCheckText } from './CardTiersRows'
 import { cardTiersOn, isCardTiersSync, parseCardAnswers, parseCardsAgents, parseChainCheck } from './card-tiers-api'
 import { __resetServerScopesForTests, noteServerVersion } from '@/kessel/server-scope'
@@ -98,6 +102,7 @@ function calls(route: string): unknown[][] {
 beforeEach(() => {
   vi.clearAllMocks()
   h.syncHandlers = []
+  h.features = []
   __resetServerScopesForTests()
   useConnectHostStore.setState({ activeHost: 'local', serverVersion: null })
   useProjectsStore.setState({
@@ -523,5 +528,74 @@ describe('parsers', () => {
     expect(locked.text).not.toContain('checks out')
     expect(chainCheckText(parseChainCheck({ kind: 'ok', rows: 3, total: 3, anchors: 'none' })).text).toContain('none has been saved yet')
     expect(chainCheckText(parseChainCheck({ kind: 'ok', rows: 3, total: 3, anchors: 'checked' })).tone).toBe('ok')
+  })
+})
+
+// The Admin Agent's section reads its own list. Whatever becomes of that
+// read, the rest of the page is as it was.
+describe('the Admin Agent section fails by itself', () => {
+  const rest = async (): Promise<void> => {
+    expect(await screen.findByRole('switch', { name: 'General cards' })).toBeTruthy()
+    expect(await screen.findByTestId('card-answer-ca_1')).toBeTruthy()
+    expect(screen.getByText('Who agents ask')).toBeTruthy()
+  }
+  const listAnswers = (answer: () => Promise<unknown>): void => {
+    const base = h.get.getMockImplementation()
+    h.get.mockImplementation(async (...a: unknown[]) => (a[1] === 'admin-agent/list' ? answer() : base?.(...a)))
+  }
+  beforeEach(() => {
+    tiersOn(true)
+    h.features = [ADMIN_AGENT_SETUP_FEATURE]
+    daemon.permissionCards = true
+    daemon.answers = [row(1)]
+  })
+
+  for (const [what, answer] of [
+    ['refused', async () => Promise.reject(new DaemonHttpError('not for you', 403, 'owner_only'))],
+    ['a route the server doesn\u2019t have', async () => Promise.reject(new DaemonHttpError('route not found', 404, null))],
+    ['an answer in another form', async () => ({ choices: [{ workspace: 'a' }] })],
+    ['an answer that isn\u2019t one', async () => ({ choices: 'nobody' })],
+  ] as const) {
+    it(`${what}: one line of its own, and the rest of the page stays`, async () => {
+      listAnswers(answer)
+      render(<PermissionCardsSection />)
+      const line = await screen.findByTestId('admin-agent-picker-error')
+      expect(line.textContent).toMatch(/^Couldn\u2019t read who the Admin Agent is: ./)
+      await rest()
+      expect(screen.queryAllByTestId(/^admin-agent-choice-/)).toEqual([])
+    })
+  }
+
+  it('an answer that never comes: the rest of the page doesn\u2019t wait for it', async () => {
+    listAnswers(() => new Promise(() => {}))
+    render(<PermissionCardsSection />)
+    await rest()
+    await waitFor(() => expect(calls('admin-agent/list')).toHaveLength(1))
+    expect(screen.queryByTestId('admin-agent-picker-error')).toBeNull()
+  })
+
+  it('an older server without the step, or one that names no agents: no section, no line', async () => {
+    h.features = []
+    render(<PermissionCardsSection />)
+    await rest()
+    expect(calls('admin-agent/list')).toEqual([])
+    cleanup()
+    h.features = [ADMIN_AGENT_SETUP_FEATURE]
+    listAnswers(async () => ({ ok: true, on: false, agents: [] }))
+    render(<PermissionCardsSection />)
+    await rest()
+    await waitFor(() => expect(calls('admin-agent/list')).toHaveLength(1))
+    expect(screen.queryByTestId('admin-agent-picker-error')).toBeNull()
+    expect(screen.queryByText(ADMIN_AGENT_PICKER_HINT)).toBeNull()
+  })
+
+  it('a Member, who may not read it, is never asked for it', async () => {
+    h.role.mockResolvedValue('member')
+    listAnswers(async () => Promise.reject(new DaemonHttpError('not for you', 403, 'owner_only')))
+    render(<PermissionCardsSection />)
+    expect(await screen.findByRole('switch', { name: 'General cards' })).toBeTruthy()
+    expect(await screen.findByTestId('permission-cards-member')).toBeTruthy()
+    expect(calls('admin-agent/list')).toEqual([])
+    expect(screen.queryByTestId('admin-agent-picker-error')).toBeNull()
   })
 })
