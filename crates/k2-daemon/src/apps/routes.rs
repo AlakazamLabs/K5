@@ -223,6 +223,7 @@ fn status_line(code: u16) -> &'static str {
         410 => "410 Gone",
         413 => "413 Payload Too Large",
         422 => "422 Unprocessable Entity",
+        423 => "423 Locked",
         429 => "429 Too Many Requests",
         503 => "503 Service Unavailable",
         _ => "500 Internal Server Error",

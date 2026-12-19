@@ -94,6 +94,9 @@ pub struct Ctx {
     /// `_K2_ASSIGN`: the command's `--assign` ([`super::assign`]), empty
     /// when it has none. Every POST to `/cli/app/…` carries it.
     pub assign: String,
+    /// `_K2_NOANSWER_MORE`: a second line when a call that may have been
+    /// applied got no answer; empty for none.
+    pub no_answer_more: String,
 }
 
 impl Ctx {
@@ -106,6 +109,7 @@ impl Ctx {
             project: String::new(),
             app_refusals: true,
             assign: String::new(),
+            no_answer_more: String::new(),
         }
     }
 
@@ -148,6 +152,9 @@ impl Ctx {
         let raw = match &result {
             Err(e @ (Error::MaybeApplied { .. } | Error::NoOwnerInSession { .. })) => {
                 out::stderr_line(&e.to_string());
+                if matches!(e, Error::MaybeApplied { .. }) && !self.no_answer_more.is_empty() {
+                    out::stderr_line(&self.no_answer_more);
+                }
                 return Err(Exit::Error);
             }
             Err(Error::NoAnswer(n)) => {

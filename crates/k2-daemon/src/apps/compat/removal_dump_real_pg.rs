@@ -119,6 +119,35 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
     let r = a.call(SYNC_USERS, json!({ "removeUnknown": "2" }));
     check("the App refuses one of two: both stay", r.as_ref().err().is_some_and(|e| e.contains("nobody was deleted") && e.contains("kept by the App") && e.contains("before-removal.dump")) && a.rows() == both, (&r, a.rows()), &mut fails);
     a.mig("DROP TRIGGER keep ON public.memberships;");
+    check("the removal that failed leaves no mark: an import may write", crate::apps::compat::removal::importing(a.id).is_ok(), "", &mut fails);
+
+    // ── the daemon is gone in the middle: its statement ends with it ──
+    std::thread::scope(|s| {
+        let holder = s.spawn(|| a.mig("BEGIN; LOCK TABLE public.memberships IN SHARE MODE; SELECT pg_sleep(25); COMMIT;"));
+        let sql = crate::sql::compat_ops::removal_sql(&[STRANGER.to_string(), other.to_string()]);
+        let waiting = || srv.su(&a.db, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '/* k2_remove_people */%' AND state = 'active';")[0].clone();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut gone = k2_core::bg_proc::command(format!("{}/psql", crate::test_pg::bin()))
+            .args(["-X", "-h", &srv.sock(), "-p", "5469", "-U", &format!("{}_migrator", a.db), "-d", &a.db, "-c", &sql])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("psql");
+        let t = Instant::now();
+        while waiting() != "1" && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        check("the statement waits for the lock", waiting() == "1" && !holder.is_finished(), waiting(), &mut fails);
+        gone.kill().expect("kill it");
+        gone.wait().expect("its end");
+        let t = Instant::now();
+        while waiting() != "0" && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        check("its client gone, the statement ends while the lock is still held", waiting() == "0" && !holder.is_finished(), (waiting(), t.elapsed()), &mut fails);
+        holder.join().unwrap();
+    });
+    check("and nobody is deleted", a.rows() == both, a.rows(), &mut fails);
 
     // ── someone holds a lock: it waits, says for what, and nobody else does ──
     // ACCESS EXCLUSIVE holds up the dump already, SHARE only the delete.
@@ -145,6 +174,13 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
             check(&format!("{mode}: status says which lock, and who holds it"), last.contains("on public.memberships that session") && last.contains("_migrator"), &heard, &mut fails);
             let again = a.call(SYNC_USERS, json!({ "removeUnknown": "2" }));
             check(&format!("{mode}: a second one meanwhile is refused"), again.as_ref().is_err_and(|e| e.contains("already")), &again, &mut fails);
+            let import = |apply: bool| {
+                let lines = json!({ "id": STRANGER, "email": "dddd@example.com" }).to_string();
+                crate::apps::user_import::handle(&Who::Owner, json!({ "app": a.id, "lines": lines, "apply": apply }).to_string().as_bytes())
+            };
+            let (dry, wet) = (import(false), import(true));
+            check(&format!("{mode}: an import meanwhile is refused, and says why"), wet.status.starts_with("423") && wet.body.contains("removal_running") && wet.body.contains(&format!("app compat status {}", a.id)), &wet.body, &mut fails);
+            check(&format!("{mode}: a dry run isn't"), dry.status.starts_with("200"), &dry.body, &mut fails);
             let name = format!("rmd-new{i}");
             skin::add_principal_for_app(&name, Some(&format!("{name}@example.com")), &a.svc, None, "owner").unwrap();
             let t = Instant::now();
@@ -155,6 +191,7 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
             check(&format!("{mode}: slow, but no large table lacks an index: none is named"), r.as_ref().is_ok_and(|v| !v["note"].to_string().contains("no index")), &r, &mut fails);
         });
     }
+    check("and an import may write again", crate::apps::compat::removal::importing(a.id).is_ok(), "", &mut fails);
     check("nothing is under way any more", a.call(STATUS, json!({})).is_ok_and(|v| v["removing"].is_null()), "", &mut fails);
 
     // ── which keys have no index ──

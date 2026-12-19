@@ -435,6 +435,62 @@ fn says(mut client: Client, app: &str, answered: &Receiver<()>) {
     }
 }
 
+/// `trap '_app_compat_stopped …' INT TERM HUP`: one line on stderr, then
+/// the signal does what it did before.
+#[cfg(unix)]
+mod stopped {
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+
+    static LINE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+    const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+    extern "C" fn on_signal(sig: libc::c_int) {
+        let line = LINE.swap(std::ptr::null_mut(), Ordering::SeqCst);
+        // SAFETY: the line is leaked, so it is there; write, signal and
+        // raise are async-signal-safe.
+        unsafe {
+            if !line.is_null() {
+                let _ = libc::write(2, line.cast(), LEN.load(Ordering::SeqCst));
+            }
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+    }
+
+    /// Until it is dropped.
+    pub struct Says([libc::sighandler_t; 3]);
+
+    impl Says {
+        pub fn start(line: &str) -> Says {
+            // Leaked: a handler may read it at any time, once per command.
+            let line: &'static mut [u8] = format!("{line}\n").into_bytes().leak();
+            LEN.store(line.len(), Ordering::SeqCst);
+            LINE.store(line.as_mut_ptr(), Ordering::SeqCst);
+            let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            // SAFETY: installs a handler that only calls safe functions.
+            Says(SIGNALS.map(|sig| unsafe {
+                let before = libc::signal(sig, handler);
+                if before == libc::SIG_IGN {
+                    // Ignored before (nohup): keep it ignored.
+                    libc::signal(sig, libc::SIG_IGN);
+                }
+                before
+            }))
+        }
+    }
+
+    impl Drop for Says {
+        fn drop(&mut self) {
+            LINE.store(std::ptr::null_mut(), Ordering::SeqCst);
+            for (sig, before) in SIGNALS.into_iter().zip(self.0) {
+                // SAFETY: puts back what signal gave us.
+                unsafe { libc::signal(sig, before) };
+            }
+        }
+    }
+}
+
 /// Runs it: what it printed, or the exit it ended with. `beside`: a second
 /// client, to ask while the first waits for its answer.
 pub fn run(ctx: &mut Ctx, ask: &Ask, beside: impl FnOnce() -> Option<Client> + Send) -> Answer {
@@ -450,17 +506,31 @@ pub fn run(ctx: &mut Ctx, ask: &Ask, beside: impl FnOnce() -> Option<Client> + S
                 None => ctx.post_max(path, body, 300)?,
                 // A dump of the whole database first, and the delete may wait
                 // for a lock: a migration's hour and some for the dump.
-                Some(app) => std::thread::scope(|scope| {
-                    let (done, answered) = std::sync::mpsc::channel();
-                    scope.spawn(move || {
-                        if let Some(client) = beside() {
-                            says(client, app, &answered);
-                        }
-                    });
-                    let s = ctx.post_max(path, body, 7200);
-                    drop(done);
+                // Giving up here, or Ctrl-C, stops nothing there.
+                Some(app) => {
+                    ctx.no_answer_more = format!(
+                        "If the removal had begun, {}'s server goes on with it: {} app compat status {app} shows how far it is.",
+                        product_name!(),
+                        cli_name!()
+                    );
+                    #[cfg(unix)]
+                    let _stopped = stopped::Says::start(&ctx.no_answer_more);
+                    let s = std::thread::scope(|scope| {
+                        let (done, answered) = std::sync::mpsc::channel();
+                        scope.spawn(move || {
+                            if let Some(client) = beside() {
+                                says(client, app, &answered);
+                            }
+                        });
+                        let s = ctx.post_max(path, body, 7200);
+                        drop(done);
+                        s
+                    })?;
+                    if s.status == "000" {
+                        crate::out::stderr_line(&ctx.no_answer_more);
+                    }
                     s
-                })?,
+                }
             };
             if !s.ok() {
                 return Err(super::walls::db_fail(ctx, &s));

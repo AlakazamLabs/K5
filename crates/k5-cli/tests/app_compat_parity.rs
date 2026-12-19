@@ -175,6 +175,29 @@ fn compat_answers_as_the_shell_does() {
             0,
             3,
         ),
+        // No answer: the removal goes on there, and both say how to see it.
+        case(
+            "sync-users --remove-unknown, no answer",
+            &["compat", "sync-users", "acme", "--remove-unknown", "2"],
+            &[],
+            vec![Reply::Close],
+            owner_and_port,
+            3,
+            1,
+        ),
+        Case {
+            env: with_passport(&[("K2_HOOK_SOCK", "{sock}")]),
+            compare: Compare::Waited,
+            ..case(
+                "sync-users --remove-unknown, no answer on the cell socket",
+                &["compat", "sync-users", "acme", "--remove-unknown", "2"],
+                &[],
+                vec![Reply::Close],
+                port_only,
+                1,
+                1,
+            )
+        },
         // covers: app compat
         one(
             "sync-users --remove-unknown=",
@@ -668,5 +691,75 @@ fn no_daemon() {
             3,
             0,
         ));
+    }
+}
+
+/// Ctrl-C while the server removes people: both sides end at once, and say
+/// that it goes on there.
+#[test]
+fn a_removal_stopped_here_goes_on_there_and_both_say_so() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let rig = Rig::new(VERB, "compat-stop");
+    let words = [
+        "app",
+        "compat",
+        "sync-users",
+        "acme",
+        "--remove-unknown",
+        "2",
+    ];
+    for (side, signal) in [
+        (Side::Bash, libc::SIGINT),
+        (Side::Rust, libc::SIGINT),
+        (Side::Bash, libc::SIGTERM),
+        (Side::Rust, libc::SIGTERM),
+    ] {
+        let c = case(
+            "a removal, stopped",
+            &["compat", "sync-users", "acme", "--remove-unknown", "2"],
+            &[],
+            vec![Reply::Late(Duration::from_secs(60), 200, "{}".into())],
+            owner_and_port,
+            0,
+            1,
+        );
+        rig.prepare(side, &c);
+        let mut cmd = Command::new(rig.bin);
+        if side == Side::Bash {
+            cmd = Command::new("bash");
+            cmd.arg(shell_cli());
+        }
+        cmd.env_clear();
+        if side == Side::Bash {
+            cmd.env("K5_CLI_VIA", "rust");
+        }
+        cmd.env("PATH", std::env::var_os("PATH").expect("PATH"))
+            .env("HOME", &rig.home)
+            .current_dir(&rig.proj)
+            .args(words)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = cmd.spawn().expect("run a side");
+        let group = i32::try_from(child.id()).expect("a pid");
+        let began = Instant::now();
+        while rig.stub().log().is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(60), "{side:?}: nothing was asked");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let sent = Instant::now();
+        // SAFETY: a plain kill of the group the child leads, as a terminal does.
+        unsafe { libc::killpg(group, signal) };
+        let out = child.wait_with_output().expect("its end");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(sent.elapsed() < Duration::from_secs(10), "{side:?} {signal}: it went on for {:?}", sent.elapsed());
+        assert!(!out.status.success(), "{side:?} {signal}: {:?}", out.status);
+        assert_eq!(err.matches("goes on with it").count(), 1, "{side:?} {signal}: {err}");
+        assert!(err.contains("app compat status acme"), "{side:?} {signal}: {err}");
     }
 }

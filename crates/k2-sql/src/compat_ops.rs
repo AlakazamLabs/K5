@@ -303,14 +303,21 @@ const REMOVAL_MARK: &str = "/* k2_remove_people */";
 /// for exactly this, on a database that may be large, so it has a
 /// migration's limits and not the upkeep's. How many were there.
 pub fn delete_people(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, ids: &[String]) -> Result<u64, OpsError> {
-    let ids = ops::pg_quote_literal(&serde_json::Value::from(ids).to_string());
-    let sql = format!(
-        "{REMOVAL_MARK} WITH del AS (DELETE FROM auth.users u WHERE u.id IN (SELECT (x #>> '{{}}')::uuid FROM jsonb_array_elements({ids}::jsonb) x) RETURNING 1) \
-         SELECT count(*) FROM del;"
-    );
-    let out = as_migrator_within(ops, secrets, project_id, db, &sql, Limits::MIGRATION)?;
+    let out = as_migrator_within(ops, secrets, project_id, db, &removal_sql(ids), Limits::MIGRATION)?;
     let line = out.lines().last().unwrap_or("").trim();
     line.parse().map_err(|_| OpsError::Engine(format!("auth.users removal: unexpected answer {line:?}")))
+}
+
+/// The statement of [`delete_people`]. Postgres looks every 2 s whether the
+/// client is still there, also while it waits for a lock: a daemon that is
+/// gone deletes nobody. (Postgres on Windows can't look.)
+pub fn removal_sql(ids: &[String]) -> String {
+    let ids = ops::pg_quote_literal(&serde_json::Value::from(ids).to_string());
+    let ends_with_us = if cfg!(windows) { "" } else { "SET client_connection_check_interval = 2000; " };
+    format!(
+        "{REMOVAL_MARK} {ends_with_us}WITH del AS (DELETE FROM auth.users u WHERE u.id IN (SELECT (x #>> '{{}}')::uuid FROM jsonb_array_elements({ids}::jsonb) x) RETURNING 1) \
+         SELECT count(*) FROM del;"
+    )
 }
 
 /// The lock a removal under way in `db` waits for, its dump or its delete,

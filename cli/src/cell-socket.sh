@@ -237,6 +237,7 @@ _cli_send_unanswered() {
         return "$3"
     fi
     echo "Error: K2's server didn't answer $1 ($((SECONDS - $2)) s); the request may have been applied. Check before running it again." >&2
+    [ -z "${_K2_NOANSWER_MORE:-}" ] || echo "$_K2_NOANSWER_MORE" >&2
     # A caller that pipes this send into a reader sets _K2_PIPE_MARK=1: the
     # reader then sees only this mark (never in a JSON answer: a raw control
     # byte) and stays quiet, so the line above is the only one even when the

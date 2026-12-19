@@ -81,6 +81,11 @@ fn run(who: &Who, body: &[u8]) -> R<Result<J, J>> {
         actor: &label,
         reserved: &reserved,
     };
+    // A dry run writes nothing.
+    let _importing = match apply {
+        true => Some(super::compat::removal::importing(&app.app_id).map_err(|e| no("removal_running", 423, e))?),
+        false => None,
+    };
     let out = skin::import::import(&rows, &bad, opts);
     let mut out = match out {
         Err(e) if e.get("clashes").is_none() => {

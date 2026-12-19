@@ -2000,6 +2000,10 @@ mod tests {
             "apps/compat/storage_real_pg.rs is listed as test-only, so apps/compat/mod.rs keeps `mod storage_real_pg;` under #[cfg(test)]"
         );
         assert!(
+            compat.contains("#[cfg(test)]\nmod cutover_real_pg;") && read("apps/compat/cutover_real_pg.rs").contains("#[path = \"removal_dump_real_pg.rs\"]\nmod removal_dump;"),
+            "apps/compat/removal_dump_real_pg.rs is listed as test-only, so it stays a module of cutover_real_pg.rs, which apps/compat/mod.rs keeps under #[cfg(test)]"
+        );
+        assert!(
             read("apps/compat/rest_door.rs").contains("#[cfg(test)]\n#[path = \"rest_door_real_pg.rs\"]\nmod real_pg;"),
             "apps/compat/rest_door_real_pg.rs is listed as test-only, so apps/compat/rest_door.rs keeps its `mod real_pg;` under #[cfg(test)]"
         );
@@ -2023,6 +2027,7 @@ mod tests {
         ("apps/box_prep.rs", "box preparation by the owner: systemctl and K2's own tools"),
         ("apps/db_connect_real_pg.rs", "an #[ignore] real-Postgres harness (node, psql), not daemon code"),
         ("apps/compat/storage_real_pg.rs", "test-only real-PG drill, not an agent command (#[cfg(test)] in apps/compat, psql and K2's own Postgres tools)"),
+        ("apps/compat/removal_dump_real_pg.rs", "test-only real-PG drill, not an agent command (#[cfg(test)] in apps/compat, under cutover_real_pg.rs; psql)"),
         ("apps/compat/rest_door_real_pg.rs", "test-only real-PG drill, not an agent command (#[cfg(test)] in apps/compat/rest_door.rs; node runs the SSR end-to-end script)"),
         ("apps/podman_install.rs", "package queries for the owner's Podman install (dpkg-query, rpm, pacman)"),
         ("apps/process_exception.rs", "systemctl for the owner's process-engine exception"),

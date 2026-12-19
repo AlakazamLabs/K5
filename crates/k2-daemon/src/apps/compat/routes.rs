@@ -15,7 +15,7 @@ use serde_json::{json, Value as J};
 
 use super::super::routes::{agent_ws, app_for, for_caller, json_body, need_build, need_credential, no, s, Refusal, Who, R};
 use super::door_config::{self, closed, DoorConfig, Kept, Limits, Reach, Stored, SubMode, UnknownEmail};
-use super::removal::{under_way, Removal};
+use super::removal::{after_imports, under_way, Removal};
 use super::users_sync::{self, people, Unlisted};
 use crate::sql::compat_ops;
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
@@ -238,6 +238,8 @@ fn dump_and_people(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let dump = crate::sql::ops::dump_before_removal(crate::sql::routes::current_ops(), &secrets, &app.owner_workspace, db, &ws, &|s| removal.step(s))
         .map_err(|e| failed(format!("nobody was deleted: the dump of {db} that comes first failed: {}", e.hint())))?;
+    // The next look at who is there ([`still_the_same`]) sees what they wrote.
+    after_imports();
     Ok(Some(Doomed { ids, dump, removal }))
 }
 
@@ -456,7 +458,7 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
 fn deleted_note(app_id: &str, db: &str, n: u64, (dump, bytes): &(String, u64)) -> String {
     format!(
         "{} deleted; {app_id}'s database as it was just before is in {dump} ({}), and {CLI_NAME} db restore {dump} --db {db} puts all of it back, \
-         them included (what was written since is lost)",
+         them included (what was written since the dump began isn't in it and is lost, also rows the App's own server wrote for them)",
         people(n as usize),
         k2_core::disk_guard::human_gib(*bytes)
     )
