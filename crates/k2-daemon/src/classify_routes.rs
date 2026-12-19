@@ -301,7 +301,13 @@ pub(crate) fn screen_shows_cli_trust_dialog(rows: &[String]) -> bool {
     let tail = &rows[start..];
     let lower: Vec<String> = tail.iter().map(|r| r.to_lowercase()).collect();
     let asked = lower.iter().any(|r| TRUST_QUESTIONS.iter().any(|q| r.contains(q)));
-    asked && tail.iter().map(|r| trust_row_text(r)).any(|r| TRUST_ANSWERS.iter().any(|a| is_trust_answer(&r, a)))
+    asked && tail.iter().any(|r| is_trust_answer_row(r))
+}
+
+/// Is `row` one of the answers of those dialogs?
+pub(crate) fn is_trust_answer_row(row: &str) -> bool {
+    let row = trust_row_text(row);
+    TRUST_ANSWERS.iter().any(|a| is_trust_answer(&row, a))
 }
 
 /// Best-effort detector. Returns `Some(ClassifyResult)` (always

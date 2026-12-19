@@ -215,9 +215,14 @@ pub(crate) fn look(live: &LiveSession) -> Look {
     Look { open, asks, unclear, rows, says }
 }
 
+/// Rows with words under the last answer of a dialog, at most: its key hints,
+/// and a mode or model row (three in every captured one).
+const ROWS_AFTER_ANSWERS: usize = 4;
+
 /// A prompt, menu or dialog K2 knows by its words. These come before the
 /// input box: only what stands above one, where a transcript quotes it, is
-/// not open.
+/// not open. Nor is a dialog that isn't the last thing on the screen: its
+/// words alone can be anybody's.
 fn known_menu(harness: &str, rows: &[String], says: ScreenSays) -> Option<OpenPrompt> {
     let from = match says {
         ScreenSays::Prompt if harness != "grok" => return Some(OpenPrompt::Screen),
@@ -225,13 +230,17 @@ fn known_menu(harness: &str, rows: &[String], says: ScreenSays) -> Option<OpenPr
         _ => 0,
     };
     let rows = &rows[from..];
+    let ends_with = |answer: fn(&str) -> bool| {
+        let last = rows.iter().rposition(|r| answer(r));
+        last.is_some_and(|i| rows[i + 1..].iter().filter(|r| r.contains(char::is_alphanumeric)).count() <= ROWS_AFTER_ANSWERS)
+    };
     if harness == "grok" && crate::workspace_msg::screen_shows_grok_gate(rows) {
         Some(OpenPrompt::GrokGate)
     } else if says == ScreenSays::Prompt {
         Some(OpenPrompt::Screen)
-    } else if crate::workspace_msg::screen_shows_claude_bypass_menu(rows) {
+    } else if crate::workspace_msg::screen_shows_claude_bypass_menu(rows) && ends_with(|r| r.to_lowercase().contains("yes, i accept")) {
         Some(OpenPrompt::BypassMenu)
-    } else if crate::classify_routes::screen_shows_cli_trust_dialog(rows) {
+    } else if crate::classify_routes::screen_shows_cli_trust_dialog(rows) && ends_with(crate::classify_routes::is_trust_answer_row) {
         Some(OpenPrompt::TrustDialog)
     } else {
         None
@@ -323,5 +332,12 @@ mod tests {
             assert_eq!(gate("claude", &format!("{dialog}{real}")), None, "quoted above the input box");
         }
         assert_eq!(gate("claude", &real), None);
+        // Quoted in the transcript, on a screen whose input box isn't known.
+        let output = (1..=6).map(|n| format!("output line {n}\n")).collect::<String>();
+        for dialog in [trust, bypass] {
+            for harness in ["claude", "codex", "shell", "cursor"] {
+                assert_eq!(gate(harness, &format!("{dialog}\n{output}» \n")), None, "{harness}: {dialog}");
+            }
+        }
     }
 }
