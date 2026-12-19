@@ -2125,7 +2125,6 @@ async fn async_main() {
     // Cheap: no probe runs here.
     crate::sim_routes::register_lanes();
     boot_clock.phase("sim lanes");
-
     // Postal (Beta): the network loop, once the DB and vault are up; it
     // idles while the switch is off.
     crate::postal_net::start();
@@ -2133,6 +2132,7 @@ async fn async_main() {
     // by default: nothing starts and nothing is written until the Owner
     // turns compliance on (`POST /cli/compliance/settings`).
     crate::compliance_routes::boot();
+    publish_runtime::boot_reattach_begins();
     boot_status::set_ready();
     boot_clock.ready();
     // K5's home move (dark, the k5 brand only): the "runs K5 now" marker

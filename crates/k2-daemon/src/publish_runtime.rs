@@ -168,7 +168,8 @@ pub(crate) fn born(pid: i32) -> Option<u64> {
 /// Every live `--cmd`/skin child: (workspace id, publish name, pid). Each
 /// child leads its own session (`setsid`), so its pid is also the session
 /// id of everything it starts (0.46.0 owner-token attribution). A pid that
-/// is another process by now is left out.
+/// is another process by now is left out, and on Linux so is one whose
+/// birth can't be told (no `/proc` elsewhere: there nothing is attributed).
 pub fn live_children() -> Vec<(String, String, i32)> {
     live()
         .lock()
@@ -176,7 +177,7 @@ pub fn live_children() -> Vec<(String, String, i32)> {
         .values()
         .filter(|c| match (c.born, born(c.pid)) {
             (Some(then), Some(now)) => then == now,
-            _ => true,
+            _ => !cfg!(target_os = "linux"),
         })
         .map(|c| (c.project_id.clone(), c.name.clone(), c.pid))
         .collect()
@@ -203,6 +204,112 @@ impl Drop for StartInFlight {
         let mut s = STARTS.lock().unwrap_or_else(|e| e.into_inner());
         *s = (s.0 - 1, s.1 + 1);
         START_ENDED.notify_all();
+    }
+}
+
+/// The daemon's start, from before its routes open until the services that
+/// outlived the last daemon are taken up again: a start in flight for all of
+/// them ([`boot_reattach_begins`], [`boot_reattach_ends`]).
+static BOOT_REATTACH: Mutex<Option<StartInFlight>> = Mutex::new(None);
+
+/// Called by the daemon's start before its routes open: until
+/// [`boot_reattach_ends`] (which [`spawn`] calls), a call can't yet be known
+/// to be a service's, so such calls wait for it, or hear try_again.
+pub fn boot_reattach_begins() {
+    let mut b = BOOT_REATTACH.lock().unwrap_or_else(|e| e.into_inner());
+    if b.is_none() {
+        *b = Some(StartInFlight::begin());
+    }
+}
+
+/// The services that outlived the last daemon are taken up again (or were
+/// none).
+pub fn boot_reattach_ends() {
+    let held = BOOT_REATTACH.lock().unwrap_or_else(|e| e.into_inner()).take();
+    drop(held);
+}
+
+/// Is the daemon still taking up the services that outlived the last one?
+pub(crate) fn boot_reattach_pending() -> bool {
+    BOOT_REATTACH.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// How far a process's start may lie from the start its row records (the
+/// row's is taken just after the spawn, in whole seconds; a clock set later
+/// moves one and not the other).
+#[cfg(unix)]
+const STARTED_SLACK_MS: u64 = 30_000;
+
+/// Is `pid` the process this `--cmd` row's service was started as: the
+/// leader of its own session, as every service is, begun when the row says
+/// it was started, or, on Linux, its session the one listening on the
+/// service's port (a clock set since its start moves one time and not the
+/// other)? Anything that can't be told counts as no: such a pid is neither
+/// taken up nor signalled.
+fn is_the_started_service(pid: i32, row: &ps::PublishedService) -> bool {
+    #[cfg(unix)]
+    {
+        if pid <= 0 {
+            return false;
+        }
+        // SAFETY: getsid only reads the process's session id.
+        let leads = unsafe { libc::getsid(pid) } == pid;
+        let began = k2_core::terminal::ptyd::host_origin::process_started_ms(pid);
+        let started = row.last_started_at.and_then(|s| u64::try_from(s).ok()).and_then(|s| s.checked_mul(1000));
+        let on_time = match (began, started) {
+            (Some(began), Some(started)) => began.abs_diff(started) <= STARTED_SLACK_MS,
+            _ => false,
+        };
+        leads && (on_time || session_listens_on(pid, row.port))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, row);
+        true
+    }
+}
+
+/// Does a process of session `sid` hold the socket listening on `port` on
+/// loopback, or on every address? Linux (`/proc`); elsewhere no.
+#[cfg(unix)]
+fn session_listens_on(sid: i32, port: i64) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(port) = u16::try_from(port) else { return false };
+        // `/proc/net/tcp{,6}`: local address `<hex ip>:<hex port>`, state 0A = LISTEN, inode in field 10.
+        // The addresses that reach 127.0.0.1: 0.0.0.0, 127.0.0.1, ::, and 127.0.0.1 on an IPv6 socket.
+        const REACHED: [&str; 4] = ["00000000", "0100007F", "00000000000000000000000000000000", "0000000000000000FFFF00000100007F"];
+        let inodes: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .flat_map(|t| {
+                t.lines()
+                    .skip(1)
+                    .filter_map(|l| {
+                        let f: Vec<&str> = l.split_whitespace().collect();
+                        let (ip, local_port) = f.get(1)?.rsplit_once(':')?;
+                        let local_port = u16::from_str_radix(local_port, 16).ok()?;
+                        (f.len() > 9 && f[3] == "0A" && local_port == port && REACHED.contains(&ip) && f[9] != "0").then(|| format!("socket:[{}]", f[9]))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if inodes.is_empty() {
+            return false;
+        }
+        let Ok(rd) = std::fs::read_dir("/proc") else { return false };
+        rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<i32>().ok())).any(|p| {
+            // SAFETY: getsid only reads the process's session id.
+            let in_it = unsafe { libc::getsid(p) } == sid;
+            in_it
+                && std::fs::read_dir(format!("/proc/{p}/fd"))
+                    .is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| inodes.iter().any(|i| l.as_os_str() == i.as_str()))))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (sid, port);
+        false
     }
 }
 
@@ -447,6 +554,11 @@ fn end_entry(entry: &LiveChild, row: Option<&ps::PublishedService>) -> Result<()
     #[cfg(unix)]
     {
         let readopted = entry.child.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+        if readopted && entry.born.is_some() && entry.born != born(entry.pid) {
+            // Taken up, and its pid is another process by now: nothing to signal.
+            entry.stop_requested.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
         if let Some(row) = row.filter(|r| readopted && r.kind == KIND_SKIN) {
             entry.stop_requested.store(true, Ordering::SeqCst);
             return gateways::stop_sites_helper(entry.pid, row).map(|_| ()).map_err(|e| gateways::stop_failed(entry.pid, &e));
@@ -1682,9 +1794,10 @@ fn start_inner(
     let row = load_row(project_id, name).ok_or_else(|| PublishError::bad("no such published service"))?;
     if port_accepts(row.port as u16) {
         if let Some(pid) = row.pid.and_then(|p| i32::try_from(p).ok()) {
-            // A --skin site's recorded pid is adopted only when it verifies
-            // as the site's helper (a recycled pid is not).
-            if pid_alive(pid) && (row.kind != KIND_SKIN || gateways::is_sites_helper(pid, &row)) {
+            // A recorded pid is adopted only when it verifies as the site's
+            // helper, or as the process the service was started as (a
+            // recycled pid is neither).
+            if pid_alive(pid) && (if row.kind == KIND_SKIN { gateways::is_sites_helper(pid, &row) } else { is_the_started_service(pid, &row) }) {
                 adopt_reattach(project_id, name, row.port as u16, pid);
                 {
                     let db = k2_core::db::shared();
@@ -1977,7 +2090,8 @@ pub fn stop(project_id: &str, name: &str) -> Result<ServiceJson, PublishError> {
                     return Err(stop_unfinished(project_id, &name, &gateways::stop_failed(pid, &e)));
                 }
             }
-        } else {
+        } else if pid_alive(pid) && is_the_started_service(pid, &row) {
+            // Only the service's own process: a recycled pid is never signalled.
             kill_pid_tree(pid);
         }
     }
@@ -2774,6 +2888,76 @@ pub enum FrameSetError {
     Policy(frame_policy::FrameError),
 }
 
+/// The recorded pid of `row`, and whether it is the service's own live
+/// process: a --skin site's helper, or the process a `--cmd` service was
+/// started as. A recycled pid is never adopted or signalled.
+fn recorded_and_ours(row: &ps::PublishedService) -> (i32, bool) {
+    let pid = row.pid.and_then(|p| i32::try_from(p).ok()).unwrap_or(0);
+    let ours = pid > 0
+        && pid_alive(pid)
+        && if row.kind == KIND_SKIN { gateways::is_sites_helper(pid, row) } else { is_the_started_service(pid, row) };
+    (pid, ours)
+}
+
+/// Take up `row`'s service, still running from before this daemon's start
+/// as `pid`.
+fn boot_reattach(row: &ps::PublishedService, pid: i32) {
+    let port = row.port as u16;
+    log_debug!(
+        "[publish] boot reattach {}/{} pid={}",
+        row.project_id,
+        row.name,
+        pid
+    );
+    let entry = adopt_reattach(&row.project_id, &row.name, port, pid);
+    emit_changed(&row.project_id);
+    if row.hostname_pending && row.expose == EXPOSE_TUNNEL {
+        // The daemon went down inside this service's grace and the
+        // port has answered since: publish the hostname now.
+        let r = row.clone();
+        let _ = thread::Builder::new()
+            .name(format!("publish-attach-{}", row.name))
+            .spawn(move || {
+                if let Err(e) = finish_start(&r.project_id, &r.name, &entry, &r, true, false) {
+                    log_debug!(
+                        "[publish] boot hostname attach {}/{} failed: {}",
+                        r.project_id,
+                        r.name,
+                        e.message
+                    );
+                }
+            });
+    }
+    if row.kind == KIND_SKIN {
+        // S24-8: a helper from before per-App logins (macOS keeps
+        // helpers across a daemon update) logs guests in as `host`.
+        // Restart it so the App's own grants apply (Q4).
+        if !restart_helper_if_unbound(row, pid) {
+            restart_helper_if_frame_drift(row);
+        }
+    } else {
+        probe_cmd_frame_async(&row.project_id, &row.name, port);
+    }
+}
+
+/// First at the daemon's start, before anything else of the publish layer:
+/// the `--cmd` services still running from before are taken up again, so a
+/// call from one is known for what it is. Until it is over, such calls wait
+/// ([`boot_reattach_begins`]).
+fn reattach_cmd_services_at_boot() {
+    let rows = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        ps::list_desired_running(&conn).unwrap_or_default()
+    };
+    for row in rows.iter().filter(|r| r.cmd != ps::CMD_APP_SENTINEL && r.kind != KIND_SKIN) {
+        let (pid, ours) = recorded_and_ours(row);
+        if ours && port_accepts(row.port as u16) {
+            boot_reattach(row, pid);
+        }
+    }
+}
+
 /// Boot: desired=running → reattach if pid alive AND port accepts, else respawn.
 /// Stagger between services. Bind clash fails loud (error on the row).
 /// First, helpers left by an earlier daemon that this one must not adopt
@@ -2803,60 +2987,29 @@ pub fn boot_desired_running() {
     };
     // App runtime rows (AR5) belong to the App supervisor.
     let rows: Vec<_> = rows.into_iter().filter(|r| r.cmd != ps::CMD_APP_SENTINEL).collect();
-    for (i, row) in rows.into_iter().enumerate() {
-        if i > 0 {
+    let mut handled = 0usize;
+    for row in rows {
+        let (pid, live_pid) = recorded_and_ours(&row);
+        if live_pid && live_get(&row.project_id, &row.name).is_some_and(|c| c.pid == pid) {
+            // Taken up already, first thing at the daemon's start.
+            continue;
+        }
+        if handled > 0 {
             thread::sleep(stagger());
         }
+        handled += 1;
         if sweep.failed.contains_key(&row.id) {
             continue;
         }
         let port = row.port as u16;
-        let pid = row.pid.and_then(|p| i32::try_from(p).ok()).unwrap_or(0);
-        // A --skin site's recorded pid counts only when it verifies as the
-        // site's helper: a recycled pid is never adopted or signalled.
         let skin = row.kind == KIND_SKIN;
-        let live_pid = pid > 0 && pid_alive(pid) && (!skin || gateways::is_sites_helper(pid, &row));
         if live_pid && port_accepts(port) {
-            log_debug!(
-                "[publish] boot reattach {}/{} pid={}",
-                row.project_id,
-                row.name,
-                pid
-            );
-            let entry = adopt_reattach(&row.project_id, &row.name, port, pid);
-            emit_changed(&row.project_id);
-            if row.hostname_pending && row.expose == EXPOSE_TUNNEL {
-                // The daemon went down inside this service's grace and the
-                // port has answered since: publish the hostname now.
-                let r = row.clone();
-                let _ = thread::Builder::new()
-                    .name(format!("publish-attach-{}", row.name))
-                    .spawn(move || {
-                        if let Err(e) = finish_start(&r.project_id, &r.name, &entry, &r, true, false) {
-                            log_debug!(
-                                "[publish] boot hostname attach {}/{} failed: {}",
-                                r.project_id,
-                                r.name,
-                                e.message
-                            );
-                        }
-                    });
-            }
-            if row.kind == KIND_SKIN {
-                // S24-8: a helper from before per-App logins (macOS keeps
-                // helpers across a daemon update) logs guests in as `host`.
-                // Restart it so the App's own grants apply (Q4).
-                if !restart_helper_if_unbound(&row, pid) {
-                    restart_helper_if_frame_drift(&row);
-                }
-            } else {
-                probe_cmd_frame_async(&row.project_id, &row.name, port);
-            }
+            boot_reattach(&row, pid);
             continue;
         }
-        if port_accepts(port) && (skin || !(pid > 0 && pid_alive(pid))) {
-            // Something else answers on the site's port (for a --skin site,
-            // anything that isn't verifiably its helper): left alone.
+        if port_accepts(port) && !live_pid {
+            // Something else answers on the site's port (anything that isn't
+            // verifiably the service's own process): left alone.
             boot_start_failed(&row, &format!("bind clash on boot: 127.0.0.1:{port} is already in use"), false);
             continue;
         }
@@ -3057,6 +3210,18 @@ pub fn spawn() -> thread::JoinHandle<()> {
     thread::Builder::new()
         .name("publish-runtime".into())
         .spawn(|| {
+            {
+                // Ends however the reattach goes: a call never waits on it
+                // for good.
+                struct Over;
+                impl Drop for Over {
+                    fn drop(&mut self) {
+                        boot_reattach_ends();
+                    }
+                }
+                let _over = Over;
+                reattach_cmd_services_at_boot();
+            }
             run_skin_app_backfill_at_boot();
             boot_desired_running();
             // DM-6: the idle stop has its own thread, so a slow frame or bind

@@ -130,6 +130,45 @@ async fn held_back_without_the_switch_and_recorded_with_it() {
     });
 }
 
+/// The record goes by the connection, not by what a request says about
+/// itself: with a proxy's header, or with the token in a cookie, an agent's
+/// call is recorded all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxys_header_or_a_cookie_is_recorded_all_the_same() {
+    let _home = k2_core::test_env::TempHome::new();
+    k2_core::db::init_for_tests();
+    let _on = k2_core::test_env::EnvVar::set(crate::agent_walls_record::ENV_RECORD, "1");
+    let d = crate::test_harness::start(OWNER).await;
+    let port = d.port;
+    tokio::task::block_in_place(|| {
+        let proxied = format!("GET /cli/projects/list?token={OWNER} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n");
+        let cookie = format!("GET /cli/projects/list HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: k2_session={OWNER}\r\n\r\n");
+        let (answers, lookups) = on_one_connection(port, Found::Agent("wsrelayed".into()), &[proxied, cookie]);
+        for (st, body) in &answers {
+            assert_eq!(*st, 200, "{body}");
+        }
+        assert_eq!(lookups, 1, "one lookup for the connection");
+        assert_eq!(owner_token_rows("wsrelayed"), 2, "both calls are in the walls record");
+    });
+}
+
+/// 127.0.0.1 on an IPv6 socket (`::ffff:127.0.0.1`) is loopback too.
+#[test]
+fn loopback_on_an_ipv6_socket_is_loopback() {
+    let mapped: SocketAddr = "[::ffff:127.0.0.1]:50123".parse().unwrap();
+    let local: SocketAddr = "[::ffff:127.0.0.1]:4000".parse().unwrap();
+    assert!(worth_checking_from(true, mapped, || true));
+    assert!(!worth_checking_from(true, "[::ffff:192.168.1.9]:50123".parse().unwrap(), || true));
+    set_test_peer(mapped.port(), Found::Agent("wsmapped".into()));
+    let found = lookup(mapped, local);
+    assert_eq!(clear_test_peer(mapped.port()), 1, "looked up");
+    assert!(matches!(found, Found::Agent(ref a) if a == "wsmapped"), "{found:?}");
+    set_test_peer(mapped.port(), Found::Agent("wsmapped".into()));
+    let sure = lookup_sure(mapped, local);
+    assert_eq!(clear_test_peer(mapped.port()), 1, "looked up for sure");
+    assert!(matches!(sure, Ok(Found::Agent(ref a)) if a == "wsmapped"), "{sure:?}");
+}
+
 /// A record row holds the agent, the kind, the time and `tcp GET <path>`:
 /// no header, no query, nothing from the body, never the token (the whole
 /// `~/.k2`, the audit included, is searched).

@@ -35,10 +35,12 @@ const CHILD: &str = "SERVICE_DSN_CHILD";
 const BFF: &str = r#"import http.server, json, os, subprocess, urllib.error, urllib.parse, urllib.request
 D = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.path.join(D, "cfg.json")))
-def call(method, path, body=None):
-    url = "http://127.0.0.1:%s%s%stoken=%s" % (CFG["daemon"], path, "&" if "?" in path else "?", CFG["owner"])
+def call(method, path, body=None, headers=None, plain=True):
+    url = "http://127.0.0.1:%s%s" % (CFG["daemon"], path)
+    if plain:
+        url += "%stoken=%s" % ("&" if "?" in path else "?", CFG["owner"])
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url, data=data, method=method, headers=dict({"Content-Type": "application/json"}, **(headers or {})))
     try:
         r = urllib.request.urlopen(req)
         return {"status": r.status, "body": json.loads(r.read())}
@@ -182,9 +184,9 @@ async fn rig(pg: &'static dyn SystemOps, pg_port: u16, major: u32) -> Rig {
     Rig { env, d, ws, db, whole, password }
 }
 
-/// The service's folder and settings in `of`, listening on `port`.
-fn folder(daemon: u16, of: &Ws, port: u16, psql: &str) -> std::path::PathBuf {
-    let dir = of.path.join("bff");
+/// Service `name`'s own folder and settings in `of`, listening on `port`.
+fn folder(daemon: u16, of: &Ws, name: &str, port: u16, psql: &str) -> std::path::PathBuf {
+    let dir = of.path.join("bff").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("bff.py"), BFF).unwrap();
     let cfg = json!({ "owner": OWNER, "daemon": daemon, "project": of.id, "port": port, "psql": psql, "lib": std::env::var("LD_LIBRARY_PATH").unwrap_or_default() });
@@ -198,7 +200,7 @@ fn command() -> String {
 }
 
 async fn publish(daemon: u16, name: &str, of: &Ws, port: u16, psql: &str) {
-    let dir = folder(daemon, of, port, psql);
+    let dir = folder(daemon, of, name, port, psql);
     let r = post(daemon, "/cli/publish/run", OWNER, json!({"name": name, "project": of.id, "cmd": command(), "cwd": dir, "port": port, "noTunnel": true})).await;
     assert_eq!(r.status, 200, "publish run {name}");
 }
@@ -206,6 +208,13 @@ async fn publish(daemon: u16, name: &str, of: &Ws, port: u16, psql: &str) {
 /// Any request, sent by the service itself.
 async fn service_calls(port: u16, method: &str, path: &str, body: Option<Value>) -> Value {
     service_says(port, &format!("/call?{}", enc(&json!({ "method": method, "path": path, "body": body }).to_string()))).await
+}
+
+/// [`service_calls`] with these `headers`, and the owner token in the query
+/// only when `plain`.
+async fn service_calls_with(port: u16, method: &str, path: &str, body: Value, headers: Value, plain: bool) -> Value {
+    let call = json!({ "method": method, "path": path, "body": body, "headers": headers, "plain": plain });
+    service_says(port, &format!("/call?{}", enc(&call.to_string()))).await
 }
 
 async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &str) {
@@ -274,18 +283,51 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
         assert_eq!(v["login"], login.as_str(), "a shared database: logged in");
     }
 
+    // The third workspace's own database, made as the rig made the first:
+    // a create on this box's cluster needs the root helper, which the rig
+    // has none of.
+    let tid = third.id.clone();
+    tokio::task::spawn_blocking(move || ops::create_database(pg, &FileSecretStore::default(), &tid, 1, None, None))
+        .await
+        .unwrap()
+        .expect("the third workspace's database");
+
     // The create says the database there is, with its address: the same rule.
     let created = |v: &Value| (v["status"].clone(), v["body"]["existing"].clone(), v["body"]["dsnHasPassword"].clone(), v["body"]["dsn"] == whole.as_str());
     let v = service_calls(port, "POST", "/cli/db/create", Some(json!({"project": ws.id}))).await;
     assert_eq!(created(&v), (json!(200), json!(true), json!(true), true), "its own create");
-    for (what, body) in [("reveal false on purpose", json!({"project": ws.id, "reveal": false})), ("another workspace's", json!({"project": third.id, "name": "thirds"}))] {
+    // The answer everyone gets: no password in the address it has.
+    let bare = |status: &Value, v: &Value, what: &str| {
+        assert_eq!(status, &json!(200), "{what}: status");
+        assert_eq!(v["dsnHasPassword"], false, "{what}");
+        let dsn = v["dsn"].as_str().unwrap_or_else(|| panic!("{what}: an address"));
+        assert!(dsn.split_once("://").and_then(|(_, r)| r.rsplit_once('@')).is_some_and(|(c, _)| !c.contains(':')), "{what}: no password in the address");
+        assert!(!v.to_string().contains(&password), "{what}: no password anywhere");
+    };
+    // What a create's body says is never the daemon's word.
+    for (what, body) in [
+        ("another workspace's", json!({"project": third.id})),
+        ("another workspace's, reveal true", json!({"project": third.id, "reveal": true})),
+        ("reveal false on purpose", json!({"project": ws.id, "reveal": false})),
+        ("its own, reveal true", json!({"project": ws.id, "reveal": true})),
+    ] {
         let v = service_calls(port, "POST", "/cli/db/create", Some(body)).await;
-        assert!(v["body"]["dsnHasPassword"] != true && !v.to_string().contains(&password), "{what}: no password");
+        bare(&v["status"], &v["body"], what);
     }
-    let r = post(d.port, "/cli/db/create", OWNER, json!({"project": ws.id})).await;
-    assert!(r.status == 200 && r.json()["dsnHasPassword"] == false && !r.body.contains(&password), "the owner's terminal: no password");
-    let r = post(d.port, "/cli/db/create", &agent, json!({"project": ws.id})).await;
-    assert!(!r.body.contains(&password), "an agent's passport: no password");
+    for body in [json!({"project": ws.id}), json!({"project": ws.id, "reveal": true})] {
+        let v = service_calls_with(port, "POST", "/cli/db/create", body.clone(), json!({"X-Forwarded-For": "127.0.0.1"}), true).await;
+        bare(&v["status"], &v["body"], &format!("with a proxy's header: {body}"));
+        let v = service_calls_with(port, "POST", "/cli/db/create", body.clone(), json!({"Cookie": format!("k2_session={OWNER}")}), false).await;
+        assert!(v["body"]["dsnHasPassword"] != true && !v.to_string().contains(&password), "with the token in a cookie: {body}: {}", v["status"]);
+        let r = post(d.port, "/cli/db/create", OWNER, body.clone()).await;
+        bare(&json!(r.status), &r.json(), &format!("the owner's terminal: {body}"));
+    }
+    let plain = post(d.port, "/cli/db/create", &agent, json!({"project": ws.id})).await;
+    let said = post(d.port, "/cli/db/create", &agent, json!({"project": ws.id, "reveal": true})).await;
+    assert_eq!(said.status, plain.status, "an agent's passport: reveal changes nothing");
+    for r in [&plain, &said] {
+        assert!(r.json()["dsnHasPassword"] != true && !r.body.contains(&password), "an agent's passport: no password ({})", r.status);
+    }
 
     // Everyone else, while the services run.
     let q = format!("project={}", ws.id);
@@ -304,15 +346,43 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
         assert_eq!(post(d.port, "/cli/publish/rm", OWNER, json!({"name": name, "project": of.id})).await.status, 200, "rm {name}");
     }
 
-    // A service from before this version: its process runs since then, the
-    // row says only its pid. The daemon takes it up again, and it is known;
-    // after the computer's next start it starts anew and gets its address.
-    let oport = k2_core::test_env::loopback_test_port();
-    let (dir, cmd) = (folder(d.port, &ws, oport, psql), command());
-    let mut before = {
+    // A service from before this daemon's start: its process runs since
+    // then, the row says its pid and when it was started. The daemon takes
+    // it up again, and it is known; after the computer's next start it
+    // starts anew and gets its address. One whose start time no longer
+    // matches (a clock set since) is taken up by its port. A row whose pid
+    // is now another process, begun at another time and listening nowhere,
+    // starts anew, and that process is left alone.
+    let from_before = |name: &'static str, started: i64| {
+        let port = k2_core::test_env::loopback_test_port();
+        let (dir, cmd) = (folder(d.port, &ws, name, port, psql), command());
+        let child = {
+            use std::os::unix::process::CommandExt;
+            use std::process::Stdio;
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", &cmd]).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            // SAFETY: setsid only, between fork and exec.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+            KillOnDrop(c.spawn().expect("the service from before"))
+        };
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        k2_core::published_services::insert(&conn, &ws.id, name, &cmd, &dir.to_string_lossy(), port, "local", "running", "cmd", "").unwrap();
+        k2_core::published_services::set_runtime(&conn, &ws.id, name, Some(i64::from(child.0.id())), None, Some(k2_core::deploy::now() + started)).unwrap();
+        (child, port)
+    };
+    let (mut before, oport) = from_before("oldbff", 0);
+    let (stepped, tport) = from_before("steppedbff", -3600);
+    let sport = k2_core::test_env::loopback_test_port();
+    let mut stranger = {
         use std::os::unix::process::CommandExt;
-        let mut c = std::process::Command::new("sh");
-        c.args(["-c", &cmd]).current_dir(&dir);
+        let mut c = std::process::Command::new("sleep");
+        c.arg("300").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         // SAFETY: setsid only, between fork and exec.
         unsafe {
             c.pre_exec(|| {
@@ -320,25 +390,48 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
                 Ok(())
             });
         }
-        c.spawn().expect("the service from before")
+        KillOnDrop(c.spawn().expect("another process"))
     };
     {
+        let (dir, cmd) = (folder(d.port, &ws, "strangebff", sport, psql), command());
         let h = k2_core::db::shared();
         let conn = h.lock();
-        k2_core::published_services::insert(&conn, &ws.id, "oldbff", &cmd, &dir.to_string_lossy(), oport, "local", "running", "cmd", "").unwrap();
-        k2_core::published_services::set_runtime(&conn, &ws.id, "oldbff", Some(i64::from(before.id())), None, None).unwrap();
+        k2_core::published_services::insert(&conn, &ws.id, "strangebff", &cmd, &dir.to_string_lossy(), sport, "local", "running", "cmd", "").unwrap();
+        k2_core::published_services::set_runtime(&conn, &ws.id, "strangebff", Some(i64::from(stranger.0.id())), None, Some(k2_core::deploy::now() - 3600)).unwrap();
     }
-    wait_until("the service from before answers", 20, || http_get(oport, "/").is_some()).await;
+    for (what, port) in [("the service from before", oport), ("the one with a clock set since", tport)] {
+        wait_until(what, 20, || http_get(port, "/").is_some()).await;
+    }
     hidden(&service_says(oport, "/ask").await["body"], "not taken up yet: no service of ours");
     tokio::task::spawn_blocking(k2_daemon::publish_runtime::boot_desired_running).await.unwrap();
     got_it(&service_says(oport, "/ask").await, "taken up again by the daemon's start");
-    before.kill().expect("the computer goes down");
-    before.wait().unwrap();
+    got_it(&service_says(tport, "/ask").await, "a clock set since: taken up by its port");
+    wait_until("the one whose pid is another process started anew", 20, || http_get(sport, "/").is_some()).await;
+    got_it(&service_says(sport, "/first").await, "started anew");
+    assert!(stranger.0.try_wait().expect("the other process").is_none(), "the other process is left alone");
+    drop(stranger);
+    for name in ["strangebff", "steppedbff"] {
+        assert_eq!(post(d.port, "/cli/publish/rm", OWNER, json!({"name": name, "project": ws.id})).await.status, 200, "rm {name}");
+    }
+    drop(stepped);
+    before.0.kill().expect("the computer goes down");
+    before.0.wait().unwrap();
     wait_until("its port is free", 20, || http_get(oport, "/").is_none()).await;
     tokio::task::spawn_blocking(k2_daemon::publish_runtime::boot_desired_running).await.unwrap();
     wait_until("it started anew", 20, || http_get(oport, "/").is_some()).await;
     got_it(&service_says(oport, "/first").await, "at its next real start");
     let _ = post(d.port, "/cli/publish/rm", OWNER, json!({"name": "oldbff", "project": ws.id})).await;
+}
+
+/// A process the test started itself: killed and reaped however the test
+/// ends, so nothing it started holds the test's output open.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// Is a field of an answer what it was?

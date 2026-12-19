@@ -1699,3 +1699,171 @@ fn a_failed_boot_start_keeps_a_run_exit_and_a_bind_clash_says_why() {
     drop(squatter);
     cleanup(&project_id, &name);
 }
+
+/// A pid recorded for a `--cmd` service is its process only as the leader
+/// of its own session, begun when the row says the service was started;
+/// what can't be told counts as no.
+#[cfg(unix)]
+#[test]
+fn a_recorded_pid_is_the_service_only_as_the_process_it_started_as() {
+    use std::os::unix::process::CommandExt;
+    let row = |started: Option<i64>| ps::PublishedService {
+        id: "svc-pid".into(),
+        project_id: "ws-pid".into(),
+        name: "pid".into(),
+        cmd: "sleep 30".into(),
+        cwd: "/".into(),
+        port: 1,
+        expose: "local".into(),
+        desired: "running".into(),
+        pid: None,
+        last_exit_code: None,
+        last_started_at: started,
+        last_exited_at: None,
+        error: None,
+        created_at: 1,
+        updated_at: 1,
+        kind: KIND_CMD.into(),
+        skin_root: String::new(),
+        frame_ancestors: String::new(),
+        probe_timeout_ms: None,
+        hostname_pending: false,
+        dev_mem_mb: None,
+        dev_cpus: None,
+        dev_idle_stopped_at: None,
+    };
+    let sleeper = |own_session: bool| {
+        let mut c = std::process::Command::new("sleep");
+        c.arg("30");
+        if own_session {
+            // SAFETY: setsid only, between fork and exec.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+        }
+        c.spawn().expect("sleep")
+    };
+    let (mut leader, mut follower) = (sleeper(true), sleeper(false));
+    let now = k2_core::deploy::now();
+    let (lp, fp) = (leader.id() as i32, follower.id() as i32);
+    let seen = [
+        is_the_started_service(lp, &row(Some(now))),
+        is_the_started_service(lp, &row(Some(now - 3600))),
+        is_the_started_service(lp, &row(Some(now + 3600))),
+        is_the_started_service(lp, &row(None)),
+        is_the_started_service(fp, &row(Some(now))),
+    ];
+    for c in [&mut leader, &mut follower] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let gone = is_the_started_service(lp, &row(Some(now)));
+    assert_eq!(seen, [true, false, false, false, false], "itself; begun an hour before or after; no start recorded; not its session's leader");
+    assert!(!gone, "a pid that is no process");
+}
+
+/// Linux: a service whose start time no longer matches (a clock set since)
+/// is still its process when its session listens on the service's port;
+/// on another port it isn't.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_whose_session_listens_on_its_port_is_its_process() {
+    use std::os::unix::process::CommandExt;
+    let port = free_port();
+    let mut c = std::process::Command::new(k2_core::test_env::PYTHON);
+    c.args(["-c", &format!("import socket,time\ns=socket.socket()\ns.bind(('127.0.0.1',{port}))\ns.listen()\nprint('up',flush=True)\ntime.sleep(30)\n")]);
+    c.stdout(std::process::Stdio::piped());
+    // SAFETY: setsid only, between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut svc = c.spawn().expect("python3 on the Linux test box");
+    let mut up = [0u8; 2];
+    svc.stdout.as_mut().expect("its stdout").read_exact(&mut up).expect("it listens");
+    let pid = svc.id() as i32;
+    let row = |port: u16| ps::PublishedService {
+        id: "svc-listen".into(),
+        project_id: "ws-listen".into(),
+        name: "listen".into(),
+        cmd: "python3".into(),
+        cwd: "/".into(),
+        port: i64::from(port),
+        expose: "local".into(),
+        desired: "running".into(),
+        pid: Some(i64::from(pid)),
+        last_exit_code: None,
+        last_started_at: Some(k2_core::deploy::now() - 3600),
+        last_exited_at: None,
+        error: None,
+        created_at: 1,
+        updated_at: 1,
+        kind: KIND_CMD.into(),
+        skin_root: String::new(),
+        frame_ancestors: String::new(),
+        probe_timeout_ms: None,
+        hostname_pending: false,
+        dev_mem_mb: None,
+        dev_cpus: None,
+        dev_idle_stopped_at: None,
+    };
+    let seen = [is_the_started_service(pid, &row(port)), is_the_started_service(pid, &row(free_port()))];
+    let _ = svc.kill();
+    let _ = svc.wait();
+    assert_eq!(seen, [true, false], "listening on its port; on another one");
+}
+
+/// A stop signals a `--cmd` service's recorded pid only as its own process:
+/// one whose row says another start, and (Linux) one taken up whose pid is
+/// another process by now, are left alone.
+#[cfg(unix)]
+#[test]
+fn a_stop_never_signals_a_pid_that_is_another_process() {
+    use std::os::unix::process::CommandExt;
+    let home = crate::test_support::TempHome::new();
+    let dir = home.path().join("ws");
+    fs::create_dir_all(&dir).unwrap();
+    let project_id = make_project(&dir.to_string_lossy());
+    let other = || {
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        // SAFETY: setsid only, between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        c.spawn().expect("sleep")
+    };
+    let stopped = |name: &str, child: &mut std::process::Child| {
+        stop(&project_id, name).expect("stop");
+        thread::sleep(Duration::from_millis(300));
+        let alive = child.try_wait().expect("the other process").is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        cleanup(&project_id, name);
+        alive
+    };
+    let row = |name: &str, pid: u32| {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        ps::insert(&conn, &project_id, name, "sleep 30", &dir.to_string_lossy(), free_port(), "local", "running", "cmd", "").expect("row");
+        ps::set_runtime(&conn, &project_id, name, Some(i64::from(pid)), None, Some(k2_core::deploy::now() - 3600)).expect("runtime");
+    };
+    let (by_row, mut first) = (unique("by-row"), other());
+    row(&by_row, first.id());
+    assert!(stopped(&by_row, &mut first), "a row that says another start: its pid is left alone");
+    if cfg!(target_os = "linux") {
+        let (taken_up, mut second) = (unique("taken-up"), other());
+        row(&taken_up, second.id());
+        let pid = second.id() as i32;
+        test_live_child_born(&project_id, &taken_up, pid, born(pid).map(|b| b + 1));
+        assert!(stopped(&taken_up, &mut second), "taken up, its pid another process by now: left alone");
+    }
+}

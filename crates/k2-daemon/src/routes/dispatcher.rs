@@ -1070,7 +1070,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
     // unread-request probe ([`super::answer_probe`]) lives in it too.
     // 0.47.1: and the request's session token, for an ended session's
     // refusal details ([`crate::session_end_stamp`]).
-    super::pass_gate::scope(crate::fs_scope::scope(crate::slow_request::scope(crate::response_wire::scope(crate::agent_walls_owner_token::conn_scope(super::answer_probe::scope(super::body_caps::scope(crate::session_end_stamp::scope(async move {
+    super::pass_gate::scope(crate::fs_scope::scope(crate::slow_request::scope(crate::response_wire::scope(crate::agent_walls_owner_token::conn_scope(crate::apps::attribution::conn_scope(super::answer_probe::scope(super::body_caps::scope(crate::session_end_stamp::scope(async move {
         let mut requests_served: u32 = 0;
         loop {
             // Idle keep-alive wait: not request time (slow_request).
@@ -1131,7 +1131,7 @@ pub async fn dispatch(mut stream: TcpStream, state: crate::DaemonState, ingress:
                 }
             }
         }
-    }))))))))
+    })))))))))
     .await
 }
 
@@ -1652,16 +1652,24 @@ async fn handle_one_request(
         if let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) {
             // 0.47.1 W-B3: the owner token from inside an agent's session is
             // recorded in the walls record, never refused (no token kept).
-            if direct && crate::agent_walls_owner_token::worth_checking(peer) {
+            if crate::agent_walls_owner_token::worth_checking(peer) {
                 crate::agent_walls_owner_token::on_owner_token_call(peer, local, &method, &path, &state.token).await;
             }
             if crate::apps::attribution::worth_checking(peer) {
                 from_service = crate::apps::attribution::judge(peer, local, &path).await;
-                if let crate::apps::attribution::Verdict::Refuse { service_id, name } = &from_service {
-                    let _ = stream.read(&mut buf).await;
-                    let body = crate::apps::attribution::refusal_body(service_id, name);
-                    super::http::send_response(&mut *stream, "403 Forbidden", "application/json", &body).await;
-                    return DispatchOutcome::Done;
+                let refused = match &from_service {
+                    crate::apps::attribution::Verdict::Refuse { service_id, name } => {
+                        Some(("403 Forbidden", crate::apps::attribution::refusal_body(service_id, name)))
+                    }
+                    crate::apps::attribution::Verdict::TryAgain => {
+                        Some(("503 Service Unavailable", crate::apps::attribution::try_again_body()))
+                    }
+                    _ => None,
+                };
+                if let Some((status, body)) = refused {
+                    // The whole request is read, so the connection may answer the next.
+                    let whole = super::body_caps::answer_early(&mut *stream, &mut buf, status, &body).await;
+                    return if client_wants_close || !whole { DispatchOutcome::Done } else { DispatchOutcome::KeepAlive };
                 }
             }
         }

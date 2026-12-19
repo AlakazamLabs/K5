@@ -15,8 +15,12 @@
 //! neither: attributed here, it gets the whole one
 //! ([`whole_dsn_for_a_service`]), and so from `POST /cli/db/create`, which
 //! answers with it too ([`whole_create_for_a_service`]). So those two routes
-//! are never judged from the port cache (a port is reused), and they wait for
-//! a service that is just being started.
+//! are always looked up anew, and they wait for a service that is just being
+//! started, or taken up again at the daemon's start.
+//!
+//! **One answer per connection.** A connection's other end is one process
+//! for as long as it lives, so the other routes reuse the answer its first
+//! call found ([`conn_scope`]), never another connection's.
 //!
 //! **Linux only.** On macOS nothing is attributed (Apps run walled on
 //! Linux only); the warnings there rely on the code scan.
@@ -24,18 +28,23 @@
 //! service's session and isn't attributed; the scan still names any
 //! `daemon.token` read in its code.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 
-/// How long a peer port's answer is reused (keep-alive connections send
-/// many requests on one port).
-const CACHE_TTL: Duration = Duration::from_secs(10);
-const CACHE_MAX: usize = 4096;
+tokio::task_local! {
+    /// This connection's service, once a call on it was looked up.
+    static CONN: RefCell<Option<Option<Service>>>;
+}
+
+/// Run one TCP connection with its own answer slot (the dispatcher's loop).
+/// Not an `async fn` (see `slow_request::scope`).
+pub fn conn_scope<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
+    CONN.scope(RefCell::new(None), f)
+}
 
 /// A workspace database's address: its answer differs for a service.
 pub const DSN_ROUTE: &str = "/cli/db/dsn";
@@ -66,11 +75,10 @@ struct Service {
     project_id: String,
 }
 
-type Cache = HashMap<u16, (Option<Service>, Instant)>;
-
-fn cache() -> &'static Mutex<Cache> {
-    static C: OnceLock<Mutex<Cache>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(HashMap::new()))
+/// What a call can reuse of its connection's answer: nothing for one that
+/// asks for an address.
+fn reuse(path: &str, kept: Option<Option<Service>>) -> Option<Option<Service>> {
+    kept.filter(|_| !gives_an_address(path))
 }
 
 /// What the dispatcher does with an owner-token call.
@@ -83,6 +91,9 @@ pub enum Verdict {
     Counted { service_id: String, project_id: String },
     /// From a clean-mode service: refuse.
     Refuse { service_id: String, name: String },
+    /// Not known yet: the daemon is still taking up the services that
+    /// outlived the last one. Ask again.
+    TryAgain,
 }
 
 /// The live `--cmd` services by session id (= the child's pid).
@@ -131,10 +142,27 @@ pub fn worth_checking(peer: SocketAddr) -> bool {
         && (crate::publish_runtime::starts().0 > 0 || !crate::publish_runtime::live_children().is_empty())
 }
 
-/// [`owner_token_call`] off the request's own thread.
+/// [`owner_token_call`] off the request's own thread, with what this
+/// connection found before.
 pub async fn judge(peer: SocketAddr, local: SocketAddr, path: &str) -> Verdict {
+    let kept = reuse(path, CONN.try_with(|c| c.borrow().clone()).ok().flatten());
     let path = path.to_string();
-    crate::rt::spawn_blocking(move || owner_token_call(peer, local, &path)).await.unwrap_or(Verdict::NotAnApp)
+    let (verdict, keep) = crate::rt::spawn_blocking(move || attribute(peer, local, &path, kept)).await.unwrap_or((Verdict::TryAgain, None));
+    if let Some(found) = keep {
+        let _ = CONN.try_with(|c| *c.borrow_mut() = Some(found));
+    }
+    verdict
+}
+
+/// The answer to a call nobody can attribute yet.
+pub fn try_again_body() -> String {
+    serde_json::json!({
+        "error": {
+            "code": "try_again",
+            "hint": format!("{PRODUCT_NAME} is taking up its published services after its start: ask again in a moment"),
+        }
+    })
+    .to_string()
 }
 
 /// A published service asks, with the owner token, for the address its own
@@ -167,18 +195,30 @@ pub fn whole_create_for_a_service(verdict: &Verdict, path: &str, body: &[u8]) ->
     !said.contains_key("reveal") && asks_for_its_own(verdict, said.get("project").and_then(|p| p.as_str()))
 }
 
-/// The service behind a call for an address, looked up now. While a service
-/// is being started its pid may not be known yet, so a call nobody matches
-/// looks again when a start ends. Holds nothing while it waits.
-fn service_now(peer: SocketAddr, local: SocketAddr) -> Option<Service> {
-    let until = Instant::now() + START_WAIT;
+/// What [`service_now`] found, and whether it is final: no start was under
+/// way, or the one it waited for ended.
+struct Found {
+    service: Option<Service>,
+    settled: bool,
+}
+
+/// The service behind a call, looked up now. While a service is being
+/// started its pid may not be known yet, so a call nobody matches looks again
+/// when a start ends, for at most `wait`. Holds nothing while it waits.
+/// `None` while the daemon is still taking up the services that outlived the
+/// last one.
+fn service_now(peer: SocketAddr, local: SocketAddr, wait: Duration) -> Option<Found> {
+    let until = Instant::now() + wait;
     loop {
         // Read before the lookup: a start that ended in between is in it.
         let (starting, ended) = crate::publish_runtime::starts();
         let sessions = live_cmd_sessions();
-        let found = if sessions.is_empty() { None } else { os::find_service(peer, local, &sessions) };
-        if found.is_some() || starting == 0 || Instant::now() >= until {
-            return found;
+        let service = if sessions.is_empty() { None } else { os::find_service(peer, local, &sessions) };
+        if service.is_some() || starting == 0 {
+            return Some(Found { service, settled: true });
+        }
+        if Instant::now() >= until {
+            return (!crate::publish_runtime::boot_reattach_pending()).then_some(Found { service, settled: false });
         }
         crate::publish_runtime::wait_for_a_start_to_end(ended, until);
     }
@@ -187,32 +227,30 @@ fn service_now(peer: SocketAddr, local: SocketAddr) -> Option<Service> {
 /// Attribute (and count) an owner-token call that arrived on `local` from
 /// `peer`. Blocking (reads `/proc`): call from a blocking task.
 pub fn owner_token_call(peer: SocketAddr, local: SocketAddr, path: &str) -> Verdict {
+    attribute(peer, local, path, None).0
+}
+
+/// [`owner_token_call`] with what the call's connection found before
+/// (`kept`), and what it may keep for its next calls.
+fn attribute(peer: SocketAddr, local: SocketAddr, path: &str, kept: Option<Option<Service>>) -> (Verdict, Option<Option<Service>>) {
+    attribute_within(peer, local, path, kept, START_WAIT)
+}
+
+fn attribute_within(peer: SocketAddr, local: SocketAddr, path: &str, kept: Option<Option<Service>>, wait: Duration) -> (Verdict, Option<Option<Service>>) {
     if !peer.ip().to_canonical().is_loopback() {
-        return Verdict::NotAnApp;
+        return (Verdict::NotAnApp, None);
     }
-    let now = Instant::now();
-    let cached = {
-        let c = cache().lock();
-        c.get(&peer.port()).filter(|(_, at)| now.duration_since(*at) < CACHE_TTL).map(|(v, _)| v.clone())
-    };
-    let service = match cached {
-        _ if gives_an_address(path) => service_now(peer, local),
-        Some(v) => v,
-        None => {
-            let sessions = live_cmd_sessions();
-            if sessions.is_empty() {
-                return Verdict::NotAnApp;
+    let (service, keep) = match kept {
+        Some(v) => (v, None),
+        None => match service_now(peer, local, wait) {
+            None => return (Verdict::TryAgain, None),
+            Some(Found { service, settled }) => {
+                let keep = settled.then(|| service.clone());
+                (service, keep)
             }
-            let v = os::find_service(peer, local, &sessions);
-            let mut c = cache().lock();
-            if c.len() >= CACHE_MAX {
-                c.retain(|_, (_, at)| now.duration_since(*at) < CACHE_TTL);
-            }
-            c.insert(peer.port(), (v.clone(), now));
-            v
-        }
+        },
     };
-    let Some(Service { id: service_id, project_id }) = service else { return Verdict::NotAnApp };
+    let Some(Service { id: service_id, project_id }) = service else { return (Verdict::NotAnApp, keep) };
     let clean = crate::vault::publish_env::is_clean_mode(&service_id);
     record(&service_id, path, clean);
     if clean {
@@ -221,9 +259,9 @@ pub fn owner_token_call(peer: SocketAddr, local: SocketAddr, path: &str) -> Verd
             let conn = db.lock();
             k2_core::published_services::get_by_id(&conn, &service_id).ok().flatten().map(|r| r.name).unwrap_or_default()
         };
-        return Verdict::Refuse { service_id, name };
+        return (Verdict::Refuse { service_id, name }, keep);
     }
-    Verdict::Counted { service_id, project_id }
+    (Verdict::Counted { service_id, project_id }, keep)
 }
 
 fn record(service_id: &str, path: &str, refused: bool) {
@@ -454,19 +492,106 @@ mod tests {
         }
     }
 
-    /// A port a service used a moment ago may be someone else's now: the
-    /// address route never trusts the cache, the others still do.
+    /// A connection's later calls reuse what its first one found; a call for
+    /// an address is looked up anew.
     #[test]
-    fn the_database_address_is_never_judged_from_the_port_cache() {
+    fn the_database_address_is_never_judged_from_an_earlier_answer() {
         let _db = k2_core::db::scoped_for_test();
         // Port 1: no test process listens or connects there.
         let (peer, local): (SocketAddr, SocketAddr) = ("127.0.0.1:1".parse().unwrap(), "127.0.0.1:4000".parse().unwrap());
-        cache().lock().insert(1, (Some(service("svc-cached")), Instant::now()));
-        let other = owner_token_call(peer, local, "/cli/app/keys");
-        let (dsn, create) = (owner_token_call(peer, local, DSN_ROUTE), owner_token_call(peer, local, CREATE_ROUTE));
-        cache().lock().remove(&1);
-        assert_eq!(other, Verdict::Counted { service_id: "svc-cached".into(), project_id: "ws-of-it".into() });
-        assert_eq!((dsn, create), (Verdict::NotAnApp, Verdict::NotAnApp));
+        let kept = || Some(Some(service("svc-cached")));
+        let judged = |path: &str| attribute(peer, local, path, reuse(path, kept())).0;
+        assert_eq!(judged("/cli/app/keys"), Verdict::Counted { service_id: "svc-cached".into(), project_id: "ws-of-it".into() });
+        assert_eq!((judged(DSN_ROUTE), judged(CREATE_ROUTE)), (Verdict::NotAnApp, Verdict::NotAnApp));
+    }
+
+    /// Each connection has its own answer slot, and there is none outside one.
+    #[tokio::test]
+    async fn each_connection_keeps_its_own_answer() {
+        let one = conn_scope(async {
+            CONN.with(|c| *c.borrow_mut() = Some(Some(service("svc-one"))));
+            CONN.with(|c| c.borrow().clone())
+        })
+        .await;
+        let other = conn_scope(async { CONN.with(|c| c.borrow().clone()) }).await;
+        assert_eq!((one, other), (Some(Some(service("svc-one"))), None));
+        assert!(CONN.try_with(|_| ()).is_err(), "no slot outside a connection");
+    }
+
+    /// One answer off a connection: status, head and body (by its
+    /// Content-Length).
+    #[cfg(target_os = "linux")]
+    fn read_answer(s: &mut std::net::TcpStream) -> (u16, String, String) {
+        use std::io::Read;
+        let mut raw = Vec::new();
+        let mut b = [0u8; 1];
+        while !raw.ends_with(b"\r\n\r\n") {
+            assert_eq!(s.read(&mut b).expect("read the answer's head"), 1, "closed before a whole head: {:?}", String::from_utf8_lossy(&raw));
+            raw.push(b[0]);
+        }
+        let head = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+        let status = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("a status line");
+        let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).map(|v| v.trim().parse().expect("a length")).expect("a Content-Length");
+        let mut body = vec![0u8; len];
+        s.read_exact(&mut body).expect("read the body");
+        (status, head, String::from_utf8_lossy(&body).to_string())
+    }
+
+    /// While the daemon takes up its services, a call hears try_again, its
+    /// body read: a small one's connection answers the next request, a big
+    /// one's is told it closes.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn try_again_reads_the_request_and_says_whether_its_connection_goes_on() {
+        use std::io::Write;
+        const OWNER: &str = "boot-gate-owner-token-7d3e1a9c5b";
+        let _home = k2_core::test_env::TempHome::new();
+        k2_core::db::init_for_tests();
+        let d = crate::test_harness::start(OWNER).await;
+        tokio::task::block_in_place(|| {
+            let post = |body: &str| format!("POST /cli/db/create?token={OWNER} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let connect = || {
+                let s = std::net::TcpStream::connect(("127.0.0.1", d.port)).expect("connect");
+                s.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
+                s
+            };
+            crate::publish_runtime::boot_reattach_begins();
+            let mut small = connect();
+            small.write_all(post(r#"{"project":"no-such-workspace"}"#).as_bytes()).expect("write");
+            let first = read_answer(&mut small);
+            let mut big = connect();
+            let filler = "x".repeat(20 * 1024);
+            big.write_all(post(&format!(r#"{{"project":"no-such-workspace","pad":"{filler}"}}"#)).as_bytes()).expect("write");
+            let refused_big = read_answer(&mut big);
+            crate::publish_runtime::boot_reattach_ends();
+            small.write_all(format!("GET /cli/projects/list?token={OWNER} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).expect("write");
+            let next = read_answer(&mut small);
+            assert_eq!((first.0, first.2.contains("try_again")), (503, true), "{}", first.2);
+            assert!(!first.1.contains("connection: close"), "the small one's connection goes on: {}", first.1);
+            assert_eq!(next.0, 200, "the next request on it: {}", next.2);
+            assert_eq!((refused_big.0, refused_big.2.contains("try_again")), (503, true), "{}", refused_big.2);
+            assert!(refused_big.1.contains("connection: close"), "the big one is told it closes: {}", refused_big.1);
+        });
+    }
+
+    /// A call nobody matches is kept for its connection only once no start
+    /// is under way; while the daemon takes up the services that outlived
+    /// the last one, it hears try_again.
+    #[test]
+    fn an_unsettled_answer_is_not_kept_and_a_call_during_the_boot_hears_try_again() {
+        let (peer, local): (SocketAddr, SocketAddr) = ("127.0.0.1:1".parse().unwrap(), "127.0.0.1:4000".parse().unwrap());
+        let short = Duration::from_millis(100);
+        assert_eq!(attribute_within(peer, local, "/cli/app/keys", None, short), (Verdict::NotAnApp, Some(None)), "nothing under way");
+        let starting = crate::publish_runtime::StartInFlight::begin();
+        let during_a_start = attribute_within(peer, local, "/cli/app/keys", None, short);
+        drop(starting);
+        assert_eq!(during_a_start, (Verdict::NotAnApp, None), "a start under way: not kept");
+        crate::publish_runtime::boot_reattach_begins();
+        let at_boot = [DSN_ROUTE, CREATE_ROUTE, "/cli/app/keys"].map(|p| attribute_within(peer, local, p, None, short));
+        crate::publish_runtime::boot_reattach_ends();
+        let after = attribute_within(peer, local, DSN_ROUTE, None, short);
+        assert_eq!(at_boot.map(|v| v.0), [Verdict::TryAgain, Verdict::TryAgain, Verdict::TryAgain]);
+        assert_eq!(after.0, Verdict::NotAnApp, "once they are taken up");
     }
 
     /// A service that asks for its address before its start is recorded is
@@ -611,7 +736,7 @@ mod tests {
         };
         assert!(seen(born), "the same process");
         assert!(!seen(born.map(|b| b + 1)), "another one with its pid");
-        assert!(seen(None), "recorded without a birth: as before");
+        assert!(!seen(None), "a birth that can't be told: not this process");
     }
 
     /// Linux: a real child in its own session connects to a real listener;

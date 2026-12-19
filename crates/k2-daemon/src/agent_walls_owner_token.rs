@@ -167,8 +167,8 @@ pub fn status_json() -> serde_json::Value {
 /// Cheap, non-blocking: could this owner-token call be recorded at all?
 /// False without the switch, with the walls off, off loopback, or without
 /// agent identity on this box (macOS; a Linux box with no agent cgroups or
-/// scopes). The dispatcher calls it only for an owner-token request on the
-/// loopback listener that isn't a cookie login.
+/// scopes). The dispatcher calls it for every owner-token request, with the
+/// connection's own address: a request's headers or cookie change nothing.
 pub fn worth_checking(peer: SocketAddr) -> bool {
     #[cfg(test)]
     {
@@ -181,7 +181,7 @@ pub fn worth_checking(peer: SocketAddr) -> bool {
 
 /// Pure: [`worth_checking`]'s rule (identity read last, only when needed).
 pub fn worth_checking_from(recording: bool, peer: SocketAddr, identity: impl FnOnce() -> bool) -> bool {
-    recording && peer.ip().is_loopback() && identity()
+    recording && peer.ip().to_canonical().is_loopback() && identity()
 }
 
 /// Pure: the route as it may be kept: the path without its query or
@@ -243,7 +243,7 @@ pub async fn on_owner_token_call(peer: SocketAddr, local: SocketAddr, method: &s
 /// Blocking (netlink, `/proc`): who is on the other end of this loopback
 /// connection, as far as the walls care.
 pub fn lookup(peer: SocketAddr, local: SocketAddr) -> Found {
-    if !peer.ip().is_loopback() {
+    if !peer.ip().to_canonical().is_loopback() {
         return Found::NotAgent;
     }
     #[cfg(test)]
@@ -270,7 +270,7 @@ pub const PATIENT_BUDGET: Duration = Duration::from_secs(2);
 /// (blocking): where `lookup` reads "not an agent" when it couldn't tell,
 /// this tries once more with more time, and then says so.
 pub fn lookup_sure(peer: SocketAddr, local: SocketAddr) -> Result<Found, Unsure> {
-    if !peer.ip().is_loopback() {
+    if !peer.ip().to_canonical().is_loopback() {
         return Ok(Found::NotAgent);
     }
     #[cfg(test)]
