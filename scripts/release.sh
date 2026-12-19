@@ -985,7 +985,8 @@ k2_release_preview_commit() {
 #     with the git bundle (scripts/windows-nsis-build.sh);
 #   feed (the fallback): the compute builds get this Mac's file
 #     beside the commit (--with, by sha256), the GitHub workflows from a
-#     draft release Step 1.7 makes (the repo variable THIRD_PARTY_NOTICES_SHA256).
+#     draft release made right after the signing approval (the repo
+#     variable THIRD_PARTY_NOTICES_SHA256).
 # Either way Step 8.57 requires every shipped copy to be this Mac's list,
 # byte for byte, and the daemon and k5 to print it; a difference stops the
 # release. Step 9 puts the list (unsigned, with its .sha256) beside the
@@ -1100,6 +1101,34 @@ k2_notices_draft() {
         return 1
     fi
     echo "  draft release $TAG holds THIRD-PARTY-NOTICES.txt (sha256 $K2_THIRD_PARTY_NOTICES_SHA256); repo variable THIRD_PARTY_NOTICES_SHA256 set."
+}
+# Feed mode's draft release (k2_notices_draft), only once the signing
+# approval is given: nothing is visible outside before it. Generate mode has
+# no draft.
+k2_notices_after_approval() {
+    [ "$K2_NOTICES_MODE" = feed ] || return 0
+    if [ "${K2_SIGN_APPROVAL_DONE:-0}" != 1 ]; then
+        echo "FATAL: Step 1.7's draft release before the signing approval" >&2
+        return 1
+    fi
+    if k2dry_on; then
+        k2dry_would "gh release create $TAG --draft + upload THIRD-PARTY-NOTICES.txt (+ .sha256) to it; gh variable set THIRD_PARTY_NOTICES_SHA256 -b $K2_THIRD_PARTY_NOTICES_SHA256 --repo $RELEASE_REPO"
+        return 0
+    fi
+    k2_notices_draft
+}
+# The early builds (Step 1.6b: Windows, the Intel Mac's) took Step 1.7's
+# bytes before the approval; what ships and goes beside the release must be
+# those very bytes, or the run stops. A resumed run takes the first run's
+# list by its recorded sha256 (k2_notices_resume) and sets none.
+k2_notices_check_early() {
+    [ -n "${K2_NOTICES_EARLY_SHA256:-}" ] || return 0
+    local now
+    now="$(shasum -a 256 "$K2_NOTICES_LIST" | awk '{print $1}')" || return 1
+    if [ "$now" != "$K2_NOTICES_EARLY_SHA256" ] || [ "${K2_THIRD_PARTY_NOTICES_SHA256:-}" != "$K2_NOTICES_EARLY_SHA256" ]; then
+        echo "FATAL: the third-party notices are not the bytes the builds took at Step 1.7 (then ${K2_NOTICES_EARLY_SHA256}, now ${now}): the early Windows and Intel builds would ship another list. Run the release from the start." >&2
+        return 1
+    fi
 }
 # Each step is checked: callers run it under || (the EXIT trap), where
 # set -e is off, and a failure must reach them.
@@ -2394,7 +2423,7 @@ k2_release_builds_start_early() {
     [ -n "${K2RG_STATE:-}" ] && [ -d "$K2RG_STATE" ] || return 1
     [ "$(_k2rg_mac_where)" != local ] || [ -n "${K2RG_MAC_BG_DIR:-}" ]
 }
-# Steps 1 and 1.5 (once: early, or after Step 0.6).
+# Steps 1, 1.5 and 1.7 (once: early, or after Step 0.6).
 k2_release_bump_version() {
 # ── Step 1: Bump version ──
 k2dry_step 1 "Version bump (scratch tree only)"
@@ -2448,6 +2477,35 @@ if ! grep -qE "^## ${VERSION//./\\.} " WHATS_NEW.md; then
     exit 1
 fi
 echo "  Found '## ${VERSION}' entry. OK to proceed."
+k2_release_notices_list
+}
+
+# ── Step 1.7: Third-party notices: the release's list ──
+# Right after the bump, so every build carries it: the early Windows and
+# Intel builds (Step 1.6b, before the approval) as much as the
+# rest. It only writes files here: in feed mode the draft release and the
+# repo variable come right after the approval (k2_notices_after_approval),
+# never before it.
+k2_release_notices_list() {
+k2dry_step 1.7 "Third-party notices (the release's list)"
+_rt_step 1.7 "Third-party notices (the release's list)"
+echo ""
+echo "Step 1.7: Third-party notices: the release's list, on this Mac (mode: ${K2_NOTICES_MODE})..."
+k2_notices_generate || exit 1
+# The list as the one notices file, before the long build: its required
+# lines, NOTICE.md and the supplement, one MPL-2.0 text, the app's
+# JavaScript.
+bash "$PROJECT_DIR/scripts/notices/third-party-notices.sh" check-list "$K2_NOTICES_LIST" || exit 1
+# The bytes every build of this run takes; Step 8.57 stops if what ships
+# beside the release is anything else (k2_notices_check_early).
+K2_NOTICES_EARLY_SHA256="$K2_THIRD_PARTY_NOTICES_SHA256"
+if [ "$K2_NOTICES_MODE" = feed ]; then
+    k2_notices_compute_input || exit 1
+fi
+# After Step 0.6 the approval is already given: the draft now.
+if [ "${K2_SIGN_APPROVAL_DONE:-0}" = 1 ]; then
+    k2_notices_after_approval || exit 1
+fi
 }
 
 # ── Fast preflights & remote gate submit (before the signing approval) ──
@@ -2745,6 +2803,13 @@ if [ "$K2_SIGNER" = k2sign ]; then
 else
     echo "  K2_SIGNER=keychain (rollback): no approval session; the stopgap signs as this user."
     K2_SIGN_APPROVAL_DONE=1
+fi
+
+# ── Step 1.7's draft (feed mode), right after the approval ──
+# The early builds took Step 1.7's list before the approval; the draft
+# release and the repo variable wait for it.
+if [ "${K2_RELEASE_BUILDS_EARLY:-0}" = 1 ]; then
+    k2_notices_after_approval || exit 1
 fi
 
 # ── Step 1.6c, when the other builds started early: Linux, right after the approval ──
@@ -3545,6 +3610,7 @@ k2dry_step 8.57 "Third-party notices (check)"
 _rt_step 8.57 "Third-party notices (check)"
 echo ""
 echo "Step 8.57: Third-party notices..."
+k2_notices_check_early || exit 1
 cp "$K2_NOTICES_LIST" "$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt.sha256" "$DIST_DIR/"
 NOTICES_CHECK=(--asset "$DIST_DIR/THIRD-PARTY-NOTICES.txt" --embedded "$DIST_DIR/$MAC_ASSET" --embedded "$DIST_DIR/$NODE_MAC_ASSET"
     --asset "$PROJECT_DIR/target/release/bundle/macos/${K2RN_APP}/Contents/Resources/_up_/resources/third-party-notices.txt")

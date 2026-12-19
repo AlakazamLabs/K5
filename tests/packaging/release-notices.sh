@@ -16,7 +16,11 @@
 #     a failed step stops it there; nothing after it runs (a refused
 #     cargo-about is never run), and a list an earlier run left is gone;
 #   - the EXIT trap: a placeholder not put back fails the run (exit 1),
-#     with its warning, where the run would have passed.
+#     with its warning, where the run would have passed;
+#   - Step 1.7: the list is made in the bump, before the early Windows and
+#     Intel builds; feed mode's draft comes only after the approval; an
+#     early build's bytes are the bytes that ship, and a list that changed
+#     stops the release at Step 8.57.
 # Run with: bash tests/packaging/release-notices.sh
 set -euo pipefail
 
@@ -290,6 +294,118 @@ if [ "$ORC" = 7 ] && grep -q "WARNING: the third-party notices placeholder was n
     pass "a run that failed already keeps its own exit status (7), with the warning"
 else
     fail "trap restore failing on a failed run" "rc=$ORC $(cat "$tmp/oout")"
+fi
+
+echo "Step 1.7 before the early builds; the draft only after the approval (K2's option 1):"
+# By the text: Step 1.7 is the bump's last step, the early block bumps
+# before it starts Windows and Intel, and the draft is made only by
+# k2_notices_after_approval, after the approval or once it is given.
+python3 -I - "$REL" > "$tmp/order" 2>&1 <<'PY' || true
+import re, sys
+s = open(sys.argv[1]).read()
+def body(name):
+    m = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}\n", s, re.S | re.M)
+    return m.group(0) if m else ""
+bump = body("k2_release_bump_version")
+ok = []
+ok.append(("the bump ends with Step 1.7", bump.rstrip().endswith("k2_release_notices_list\n}") and bump.index("Step 1.5") < bump.index("k2_release_notices_list")))
+early = s[s.index("# ── Steps 1, 1.5 and 1.6b"):]
+early = early[:early.index("\nfi\n")]
+ok.append(("the early block bumps (and so makes the list) before Windows and Intel start",
+           early.index("k2_release_bump_version") < early.index("k2_windows_bg_start") < early.index("k2_intel_compute_start")))
+drafts = [m.start() for m in re.finditer(r"^\s*k2_notices_draft\b(?!\(\))", s, re.M)]
+after = body("k2_notices_after_approval")
+ok.append(("k2_notices_draft is called from k2_notices_after_approval alone", len(drafts) == 1 and "k2_notices_draft" in after and s.index(after) < drafts[0] < s.index(after) + len(after)))
+approval = s.index("K2_SIGN_APPROVAL_DONE=1\nfi\n")
+calls = [m.start() for m in re.finditer(r"^\s*k2_notices_after_approval \|\| exit 1", s, re.M)]
+lst = body("k2_release_notices_list")
+ok.append(("the after-approval draft runs after the approval, or in Step 1.7 only once it is given",
+           len(calls) == 2 and any(c > approval for c in calls) and 'if [ "${K2_SIGN_APPROVAL_DONE:-0}" = 1 ]; then\n    k2_notices_after_approval' in lst))
+n857 = s.index("k2dry_step 8.57")
+ok.append(("Step 8.57 checks the early bytes before anything ships", s.index("k2_notices_check_early || exit 1", n857) < s.index("release-check", n857)))
+for name, good in ok:
+    print(("ok " if good else "BAD ") + name)
+PY
+while IFS= read -r line; do
+    case "$line" in
+        "ok "*) pass "${line#ok }" ;;
+        *) fail "Step 1.7's order" "$line" ;;
+    esac
+done < "$tmp/order"
+
+# By running them: Step 1.7 with stand-ins; an early build takes the list
+# as the Windows build does (K2_THIRD_PARTY_NOTICES, by its sha256); then
+# the approval, the draft, and Step 8.57's check of the final bytes.
+fn k2_release_notices_list > "$tmp/list17.sh"
+fn k2_notices_after_approval > "$tmp/after.sh"
+fn k2_notices_check_early > "$tmp/early.sh"
+E="$tmp/early"
+mkdir -p "$E/target/notices"
+early17() { # <K2_NOTICES_MODE> <K2_SIGN_APPROVAL_DONE at Step 1.7> <change the list before 8.57: 0|1>
+    (
+        cd "$E"
+        rm -rf "$E/target/notices"/* "$E/early-build.txt"; : > "$tmp/elog"
+        env T_LOG="$tmp/elog" PROJECT_DIR="$E" MODE="$1" APPROVED="$2" CHANGE="$3" bash -c '
+            set -euo pipefail
+            K2_NOTICES_LIST="$PROJECT_DIR/target/notices/THIRD-PARTY-NOTICES.txt"
+            K2_NOTICES_MODE="$MODE"; K2_SIGN_APPROVAL_DONE="$APPROVED"; TAG=v0.47.7; RELEASE_REPO=example/app
+            k2dry_step() { :; }; _rt_step() { :; }; k2dry_on() { return 1; }; k2dry_would() { echo "would $*" >> "$T_LOG"; }
+            k2_notices_generate() {
+                printf "THIRD-PARTY NOTICES\n\nthis run\n" > "$K2_NOTICES_LIST"
+                K2_THIRD_PARTY_NOTICES_SHA256="$(shasum -a 256 "$K2_NOTICES_LIST" | cut -d" " -f1)"
+                export K2_THIRD_PARTY_NOTICES="$K2_NOTICES_LIST" K2_THIRD_PARTY_NOTICES_SHA256
+                echo generate >> "$T_LOG"
+            }
+            k2_notices_compute_input() { echo compute-input >> "$T_LOG"; }
+            k2_notices_draft() { echo "draft approved=$K2_SIGN_APPROVAL_DONE" >> "$T_LOG"; }
+            mkdir -p scripts/notices
+            printf "#!/usr/bin/env bash\necho \"check-list \$2\" >> \"\$T_LOG\"\n" > scripts/notices/third-party-notices.sh
+            source "$1"; source "$2"; source "$3"
+            k2_release_notices_list
+            # Step 1.6b: the Windows build takes the list by its sha256.
+            [ "$(shasum -a 256 "$K2_THIRD_PARTY_NOTICES" | cut -d" " -f1)" = "$K2_THIRD_PARTY_NOTICES_SHA256" ]
+            cp "$K2_THIRD_PARTY_NOTICES" early-build.txt
+            echo early-build >> "$T_LOG"
+            # Step 1.55, then the draft right after it.
+            if [ "$K2_SIGN_APPROVAL_DONE" != 1 ]; then
+                K2_SIGN_APPROVAL_DONE=1; echo approval >> "$T_LOG"
+                k2_notices_after_approval || exit 1
+            fi
+            # Step 8.57: the bytes beside the release.
+            if [ "$CHANGE" = 1 ]; then printf "THIRD-PARTY NOTICES\n\nother bytes\n" > "$K2_NOTICES_LIST"; fi
+            k2_notices_check_early || exit 1
+            echo shipped >> "$T_LOG"
+        ' _ "$tmp/list17.sh" "$tmp/after.sh" "$tmp/early.sh"
+    ) > "$tmp/eout" 2>&1
+}
+if early17 feed 0 0 && [ "$(tr '\n' ' ' < "$tmp/elog")" = "generate check-list $E/target/notices/THIRD-PARTY-NOTICES.txt compute-input early-build approval draft approved=1 shipped " ] \
+    && cmp -s "$E/early-build.txt" "$E/target/notices/THIRD-PARTY-NOTICES.txt"; then
+    pass "feed, early: the list and the compute input before the early build, the draft only after the approval; the early build's bytes are the bytes that ship"
+else
+    fail "feed, early" "$(cat "$tmp/eout"); log: $(tr '\n' ' ' < "$tmp/elog")"
+fi
+if early17 generate 0 0 && [ "$(tr '\n' ' ' < "$tmp/elog")" = "generate check-list $E/target/notices/THIRD-PARTY-NOTICES.txt early-build approval shipped " ]; then
+    pass "generate, early: no compute input and no draft"
+else
+    fail "generate, early" "$(cat "$tmp/eout"); log: $(tr '\n' ' ' < "$tmp/elog")"
+fi
+if early17 feed 1 0 && [ "$(tr '\n' ' ' < "$tmp/elog")" = "generate check-list $E/target/notices/THIRD-PARTY-NOTICES.txt compute-input draft approved=1 early-build shipped " ]; then
+    pass "feed, after Step 0.6 (the approval given): the draft right after the list"
+else
+    fail "feed, after the approval" "$(cat "$tmp/eout"); log: $(tr '\n' ' ' < "$tmp/elog")"
+fi
+if ! early17 feed 0 1 && grep -q "FATAL: the third-party notices are not the bytes the builds took at Step 1.7" "$tmp/eout" \
+    && ! grep -q shipped "$tmp/elog"; then
+    pass "a list that changed after the early builds took it: the release stops at Step 8.57"
+else
+    fail "changed list" "$(cat "$tmp/eout"); log: $(tr '\n' ' ' < "$tmp/elog")"
+fi
+# The draft is refused before the approval, whoever calls it.
+if ! (env K2_NOTICES_MODE=feed K2_SIGN_APPROVAL_DONE=0 bash -c 'set -euo pipefail; k2dry_on() { return 1; }; k2_notices_draft() { echo DRAFT; }; source "$1"; k2_notices_after_approval || exit 1' _ "$tmp/after.sh" > "$tmp/aout" 2>&1) \
+    && grep -q "FATAL: Step 1.7's draft release before the signing approval" "$tmp/aout" && ! grep -q DRAFT "$tmp/aout"; then
+    pass "the draft before the approval is refused"
+else
+    fail "draft before approval" "$(cat "$tmp/aout")"
 fi
 
 echo ""
