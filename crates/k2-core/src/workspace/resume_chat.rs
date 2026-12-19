@@ -2316,6 +2316,65 @@ mod tests {
 
     /// One folder under two spellings: the project is registered by its real
     /// path, the worktree through a link, and Codex wrote both.
+    /// A workspace registered through a link, the tool writing the real
+    /// folder: what it finds, it finds; and a pinned chat asked about under
+    /// another spelling of its folder holds nothing against itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_registered_through_a_link_finds_what_the_tool_wrote() {
+        let guard = HomeGuard::new("ws-link");
+        crate::db::init_for_tests();
+        let preset = insert_preset("codex", 954);
+        let real = guard.home.join("real-ws");
+        std::fs::create_dir_all(&real).expect("folder");
+        let real = std::fs::canonicalize(&real).expect("real path").to_string_lossy().into_owned();
+        let link = guard.home.join("link-ws");
+        std::os::unix::fs::symlink(&real, &link).expect("link");
+        let link = link.to_string_lossy().into_owned();
+        let project_id = insert_project(&link, Some(&preset));
+        let free = write_rollout(&guard.home, &real, 1);
+        let held = write_rollout(&guard.home, &real, 9);
+
+        let newest = crate::chat_history::newest_to_resume("codex", &link, &link, Some("new-pane")).expect("look");
+        assert_eq!(newest.as_deref(), Some(held.as_str()), "nothing open: the newest");
+        insert_tab(&project_id, "p1", "codex", &held, true);
+        let out = resolve_resume_chat_args_ex(&link, false).expect("resolve");
+        assert_eq!(out.resume_session, free, "{:?}", out.args);
+
+        set_saved_session(&project_id, &free, "codex");
+        let layout = serde_json::json!({ "version": 2, "tabs": [{ "id": "c", "isSystemAgent": true, "paneGroups": {
+            "pg-c": { "id": "pg-c", "items": [{ "id": "i", "type": "agent", "agentName": "a", "section": "chat" }], "activeItemIndex": 0 }
+        } }] });
+        crate::db::shared()
+            .lock()
+            .execute("UPDATE workspace_layouts SET layout_json = ?2 WHERE project_id = ?1", params![project_id, layout.to_string()])
+            .expect("layout");
+        for spelling in [real.clone(), format!("{link}/")] {
+            let held = crate::sidecar::held_by_open_chats(&spelling, "codex", None);
+            assert!(!held.contains(&free), "{spelling}: its own conversation: {held:?}");
+        }
+    }
+
+    /// A Mac's disk takes `Repo` and `repo` for one folder: a workspace
+    /// registered with the other case finds what the tool wrote.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_workspace_registered_in_another_letter_case_finds_what_the_tool_wrote() {
+        let guard = HomeGuard::new("ws-case");
+        crate::db::init_for_tests();
+        let preset = insert_preset("codex", 954);
+        std::fs::create_dir_all(guard.home.join("CaseRepo")).expect("folder");
+        let real = std::fs::canonicalize(guard.home.join("CaseRepo")).expect("real").to_string_lossy().into_owned();
+        let lower = format!("{}/caserepo", std::fs::canonicalize(&guard.home).expect("home").to_string_lossy());
+        assert!(std::path::Path::new(&lower).is_dir(), "this disk tells cases apart: the test needs one that doesn't");
+        let project_id = insert_project(&lower, Some(&preset));
+        let free = write_rollout(&guard.home, &real, 1);
+        let held = write_rollout(&guard.home, &real, 9);
+        insert_tab(&project_id, "p1", "codex", &held, true);
+        let out = resolve_resume_chat_args_ex(&lower, false).expect("resolve");
+        assert_eq!(out.resume_session, free, "{:?}", out.args);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_to_the_folder_is_the_same_folder() {

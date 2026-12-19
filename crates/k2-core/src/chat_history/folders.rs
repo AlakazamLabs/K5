@@ -62,6 +62,15 @@ impl Family {
 mod tests {
     use super::*;
 
+    /// The disk's root is a folder; no folder at all is none.
+    #[test]
+    fn the_root_is_a_folder_and_nothing_is_none() {
+        assert!(same_folder("/", "/") && same_folder("/", "//"));
+        assert!(!same_folder("/", "") && !same_folder("", "") && !same_folder("", "/"));
+        assert!(!Family::of("/").has("") && !Family::of("").has(""));
+        assert!(Family::of("/").has("/"));
+    }
+
     #[test]
     fn links_and_a_slash_at_the_end_name_the_same_folder() {
         let tmp = crate::test_env::TempHome::new();

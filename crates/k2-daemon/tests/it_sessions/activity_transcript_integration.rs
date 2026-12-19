@@ -851,6 +851,122 @@ async fn a_kept_tab_with_no_conversation_left_for_it_takes_no_other_tabs() {
     assert_eq!(alone.conversation().as_deref(), Some(next.as_str()), "the only tab of the folder");
 }
 
+/// Two Codex tabs of one folder kept across a restart: one knows its
+/// conversation (its daemon left it), one has none yet. Whichever registers
+/// first, the one with none takes the conversation it begins: the other has
+/// its own and takes nothing new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_tab_that_has_its_conversation_leaves_the_other_kept_tab_free() {
+    let env = Env::new("kept2");
+    let day = codex_day_dir(&env.home);
+    for paired_first in [true, false] {
+        let ws = tmp_dir("ws-kept2");
+        let pid = format!("act3-kept2-{}", uuid::Uuid::new_v4());
+        seed_project(&pid, &ws);
+        let (a, b) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let pa = spawn_pty("codex", &ws, &format!("tab-{a}"));
+        let first = uuid::Uuid::new_v4().to_string();
+        codex_rollout(&day, &first, &ws, now_ms());
+        activity_transcript::poll_all_once(now_ms());
+        let pb = spawn_pty("codex", &ws, &format!("tab-{b}"));
+        assert_eq!(tab_session_id(&pid, &a).as_deref(), Some(first.as_str()), "paired before the restart");
+        for s in [&pa, &pb] {
+            assert!(activity_store::save_for_restart(&s.session_id.to_string()).expect("carried over"));
+        }
+        std::thread::sleep(Duration::from_millis(2_500));
+        activity_store::clear_for_tests();
+        let order = if paired_first { [(&a, &pa), (&b, &pb)] } else { [(&b, &pb), (&a, &pa)] };
+        for (key, s) in order {
+            v2_session_map::register(format!("tab-{key}"), Arc::clone(s));
+        }
+        let second = uuid::Uuid::new_v4().to_string();
+        codex_rollout(&day, &second, &ws, now_ms());
+        activity_transcript::poll_all_once(now_ms());
+        assert_eq!(tab_session_id(&pid, &a).as_deref(), Some(first.as_str()), "paired first: {paired_first}");
+        assert_eq!(tab_session_id(&pid, &b).as_deref(), Some(second.as_str()), "paired first: {paired_first}");
+        for (key, s) in [(&a, &pa), (&b, &pb)] {
+            v2_session_map::unregister(&format!("tab-{key}"));
+            s.kill();
+        }
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+}
+
+fn detect_started(ws: &Path, pane: &str) -> Option<String> {
+    let r = k2_daemon::chat_routes::handle_detect_active(&std::collections::HashMap::from([
+        ("provider".to_string(), "codex".to_string()),
+        ("project_path".to_string(), ws.to_string_lossy().into_owned()),
+        ("mode".to_string(), "started".to_string()),
+        ("pane".to_string(), pane.to_string()),
+    ]));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+    v["sessionId"].as_str().map(str::to_string)
+}
+
+/// `chat/detect-active?mode=started`, what a tab just started is in:
+/// - a running main chat whose conversation K2 has (not followed: agy, or a
+///   kept one) doesn't keep a new tab from its own;
+/// - a kept tab with none takes nothing begun after another tab started,
+///   also once that tab has closed;
+/// - a tab running in another folder is in nothing of this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_tab_that_just_started_is_in() {
+    let env = Env::new("started");
+    let day = codex_day_dir(&env.home);
+    let ws = tmp_dir("ws-started");
+    let pid = format!("act3-started-{}", uuid::Uuid::new_v4());
+    seed_project(&pid, &ws);
+    {
+        let db = k2_core::db::shared();
+        db.lock()
+            .execute(
+                "INSERT INTO workspace_sessions (id, project_id, session_id, harness, owner, status, created_at) \
+                 VALUES (?1, ?2, 'conv-main', 'codex', 'user', 'running', unixepoch())",
+                rusqlite::params![uuid::Uuid::new_v4().to_string(), pid],
+            )
+            .expect("the main chat's conversation");
+    }
+    let main = spawn_pty("codex", &ws, &pid);
+    let fresh = uuid::Uuid::new_v4().to_string();
+    let tab = spawn_pty("codex", &ws, &format!("tab-{fresh}"));
+    let begun = uuid::Uuid::new_v4().to_string();
+    codex_rollout(&day, &begun, &ws, now_ms());
+    assert_eq!(detect_started(&ws, &fresh), Some(begun), "the main chat has its own");
+    for (key, s) in [(pid.clone(), &main), (format!("tab-{fresh}"), &tab)] {
+        v2_session_map::unregister(&key);
+        s.kill();
+    }
+
+    // A kept tab that never had a conversation; another opens, begins one
+    // and closes.
+    let kept_pane = uuid::Uuid::new_v4().to_string();
+    let kept = spawn_pty("codex", &ws, &format!("tab-{kept_pane}"));
+    assert!(activity_store::save_for_restart(&kept.session_id.to_string()).expect("carried over"));
+    std::thread::sleep(Duration::from_millis(2_500));
+    activity_store::clear_for_tests();
+    v2_session_map::register(format!("tab-{kept_pane}"), Arc::clone(&kept));
+    let other = spawn_pty("codex", &ws, "tab-other");
+    codex_rollout(&day, &uuid::Uuid::new_v4().to_string(), &ws, now_ms());
+    v2_session_map::unregister("tab-other");
+    other.kill();
+    assert_eq!(detect_started(&ws, &kept_pane), None, "the closed tab's is not the kept tab's");
+    v2_session_map::unregister(&format!("tab-{kept_pane}"));
+    kept.kill();
+
+    // A tab running elsewhere, asked about under this folder.
+    let elsewhere = tmp_dir("ws-elsewhere");
+    let away = spawn_pty("codex", &elsewhere, "tab-away");
+    codex_rollout(&day, &uuid::Uuid::new_v4().to_string(), &elsewhere, now_ms());
+    activity_transcript::poll_all_once(now_ms());
+    assert!(activity_transcript::conversation_of(&away.session_id.to_string()).is_some(), "it follows its own");
+    assert_eq!(detect_started(&ws, "away"), None);
+    v2_session_map::unregister("tab-away");
+    away.kill();
+    let _ = std::fs::remove_dir_all(&ws);
+    let _ = std::fs::remove_dir_all(&elsewhere);
+}
+
 /// A running tab in a worktree has no row of its own (its folder is no
 /// workspace): its conversation is taken in the project all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
