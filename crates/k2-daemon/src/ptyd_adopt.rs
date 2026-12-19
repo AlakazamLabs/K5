@@ -79,6 +79,10 @@ pub struct Report {
     /// no new one: (id, why). Their agents' K2 calls are refused until the
     /// tab restarts.
     pub passports_unusable: Vec<(String, String)>,
+    /// Running sessions not adopted (yet) because whether their workspace
+    /// is retired can't be read: left running, nothing typed in, no cell
+    /// listener, tried again with a growing wait (their ids).
+    pub waiting_retired_state: Vec<String>,
 }
 
 static REPORT: Mutex<Option<Report>> = Mutex::new(None);
@@ -329,12 +333,12 @@ pub(crate) fn adopt_blocked(meta: &Value, key: &str) -> Option<crate::retire_gua
     })
 }
 
-/// How often a session whose workspace's standing can't be read is tried
-/// again before it ends, and how long apart.
-#[cfg(unix)]
-const UNREADABLE_RETRIES: u32 = 3;
-#[cfg(unix)]
-const UNREADABLE_RETRY_AFTER: Duration = Duration::from_secs(10);
+/// How long to wait before try `tries + 1` for a session whose workspace's
+/// standing can't be read: 10 s, doubling, at most 10 minutes.
+pub(crate) fn unreadable_retry_after(tries: u32) -> Duration {
+    Duration::from_secs((10u64 << tries.saturating_sub(1).min(6)).min(600))
+}
+
 #[cfg(unix)]
 static UNREADABLE_TRIES: std::sync::Mutex<std::collections::BTreeMap<String, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -377,29 +381,43 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     // Whether it is retired can't be read (the database stayed busy): not
     // adopted either. It ends, as every session did on a restart before
     // terminals outlived the daemon; nothing of a retired agent's is served.
-    match adopt_blocked(meta, &key) {
+    let decided = |sid: &str| {
+        UNREADABLE_TRIES.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+        update_report(|r| r.waiting_retired_state.retain(|s| s != sid));
+    };
+    let blocked = adopt_blocked(meta, &key);
+    if !matches!(blocked, Some(crate::retire_guard::Blocked::Unreadable)) {
+        decided(&sid);
+    }
+    match blocked {
         Some(crate::retire_guard::Blocked::Retired(ws)) => {
             k2_core::agent_retirement::note_refusal(&ws, "ptyd-adopt", k2_core::agent_retirement::path::SPAWN);
             return end("its workspace is retired");
         }
         Some(crate::retire_guard::Blocked::Unreadable) => {
-            // Not adopted while nobody can say. Asked again a few times in
-            // the background; still unknown, it ends (fails closed).
+            // Not adopted while nobody can say, and never ended for it: a
+            // live agent's work isn't killed because the database was busy.
+            // It keeps running in the terminal host, with nothing typed in
+            // and no cell listener, and is tried again with a growing wait
+            // (up to 10 minutes): adopted if it isn't retired, ended if it is.
             let tries = {
                 let mut t = UNREADABLE_TRIES.lock().unwrap_or_else(|e| e.into_inner());
                 let n = t.entry(sid.clone()).or_insert(0);
                 *n += 1;
                 *n
             };
-            if tries > UNREADABLE_RETRIES {
-                return end("whether its workspace is retired couldn't be read");
-            }
-            log_debug!("[ptyd] B1: session={sid} not adopted yet: whether its workspace is retired can't be read (try {tries})");
+            let wait = unreadable_retry_after(tries);
+            log_debug!("[ptyd] B1: session={sid} not adopted yet: whether its workspace is retired can't be read (try {tries}, again in {wait:?})");
+            update_report(|r| {
+                if !r.waiting_retired_state.contains(&sid) {
+                    r.waiting_retired_state.push(sid.clone());
+                }
+            });
             let (owner, info) = (std::sync::Arc::clone(owner), info.clone());
             let handle = tokio::runtime::Handle::try_current().ok();
             let _ = std::thread::Builder::new().name("ptyd-adopt-retry".into()).spawn(move || {
                 let _rt = handle.as_ref().map(|h| h.enter());
-                std::thread::sleep(UNREADABLE_RETRY_AFTER);
+                std::thread::sleep(wait);
                 adopt_one(&owner, &info, REPLAY_WAIT, true);
             });
             return;

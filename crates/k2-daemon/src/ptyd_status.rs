@@ -72,6 +72,11 @@ fn decorate_passports(
             let ids: Vec<String> = r.passports_unusable.iter().map(|(s, _)| s.clone()).collect();
             obj.insert("passportsUnusable".into(), ids.into());
         }
+        // Kept running, not adopted yet: whether their workspace is retired
+        // can't be read (prd-retire-agent-v1 S1).
+        if !r.waiting_retired_state.is_empty() {
+            obj.insert("sessionsWaitingRetiredState".into(), r.waiting_retired_state.clone().into());
+        }
     }
     body
 }
@@ -82,6 +87,7 @@ pub fn without_restart_detail(mut body: serde_json::Value) -> serde_json::Value 
     if let Some(obj) = body.as_object_mut() {
         obj.remove("passportsReminted");
         obj.remove("passportsUnusable");
+        obj.remove("sessionsWaitingRetiredState");
     }
     body
 }
@@ -130,9 +136,11 @@ mod tests {
         let r = crate::ptyd_adopt::Report {
             passports_reminted: vec!["a".into()],
             passports_unusable: vec![("b".into(), "revoked".into())],
+            waiting_retired_state: vec!["c".into()],
             ..Default::default()
         };
         let out = decorate_passports(body, Some(&r), Some("is not valid".into()));
+        assert_eq!(out["sessionsWaitingRetiredState"], serde_json::json!(["c"]), "kept running, not adopted yet");
         assert_eq!(out["passportStoreTrouble"], "is not valid");
         assert_eq!(out["passportsReminted"], serde_json::json!(["a"]));
         assert_eq!(out["passportsUnusable"], serde_json::json!(["b"]));
@@ -145,12 +153,14 @@ mod tests {
         let r = crate::ptyd_adopt::Report {
             passports_reminted: vec!["a".into()],
             passports_unusable: vec![("b".into(), "revoked".into())],
+            waiting_retired_state: vec!["c".into()],
             ..Default::default()
         };
         let full = decorate_passports(serde_json::json!({"version": "x"}), Some(&r), Some("is not valid".into()));
         let out = without_restart_detail(full);
         assert!(out.get("passportsReminted").is_none(), "{out}");
         assert!(out.get("passportsUnusable").is_none(), "{out}");
+        assert!(out.get("sessionsWaitingRetiredState").is_none(), "{out}");
         assert_eq!(out["version"], "x");
         assert_eq!(out["passportStoreTrouble"], "is not valid", "names no session: kept");
     }

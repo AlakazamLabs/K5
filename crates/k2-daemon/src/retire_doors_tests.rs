@@ -421,8 +421,11 @@ fn while_nobody_can_say_wakes_wait_and_nothing_is_ended() {
     let s = spawn("tab-cold-1");
     assert!(s.status.starts_with("503") && s.body.contains(ar::REASON_UNREADABLE), "{} {}", s.status, s.body);
     assert_eq!(crate::ptyd_adopt::retired_workspace_of(&json!({ "workspace_uuid": id, "cwd": path }), &id), None, "a kept session isn't ended for it");
-    // …nor adopted while nobody can say (P1-2): it is tried again later.
+    // …nor adopted while nobody can say (P1-2): it is left running and tried
+    // again, 10 s first, at most 10 minutes apart; never ended for it.
     assert_eq!(crate::ptyd_adopt::adopt_blocked(&json!({ "workspace_uuid": id, "cwd": path }), &id), Some(crate::retire_guard::Blocked::Unreadable));
+    let waits: Vec<u64> = (1..=9).map(|n| crate::ptyd_adopt::unreadable_retry_after(n).as_secs()).collect();
+    assert_eq!(waits, [10, 20, 40, 80, 160, 320, 600, 600, 600]);
     // A message to the agent is "try again", never "retired" (P1-1): a
     // sender drops a message it reads as gone for good, and none is counted.
     let mut p = std::collections::HashMap::new();
@@ -433,6 +436,12 @@ fn while_nobody_can_say_wakes_wait_and_nothing_is_ended() {
     assert_eq!(v["reason"], ar::REASON_UNREADABLE, "{v}");
     readable_again();
     assert!(ar::refusals(&k2_core::db::shared().lock(), &id).is_empty(), "nothing counted as a refusal");
+    // Readable again, the next try decides: adopted (nothing blocks it)…
+    assert_eq!(crate::ptyd_adopt::adopt_blocked(&json!({ "workspace_uuid": id, "cwd": path }), &id), None, "a live agent's session is adopted");
+    // …or ended, when it turns out retired.
+    let (gone, gone_path) = workspace("cold-gone", "Cold Gone");
+    retire_as_owner("cold-gone", "", "");
+    assert_eq!(crate::ptyd_adopt::adopt_blocked(&json!({ "workspace_uuid": gone, "cwd": gone_path }), &gone), Some(crate::retire_guard::Blocked::Retired(gone.clone())), "a retired one is ended");
     let s = spawn("tab-cold-2");
     assert!(s.status.starts_with("200"), "{} {}", s.status, s.body);
     if let Some(live) = crate::v2_session_map::unregister("tab-cold-2") {
