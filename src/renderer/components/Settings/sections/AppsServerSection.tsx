@@ -49,6 +49,7 @@ import {
   engineNeeded,
   appEngineLine,
   fetchAppBox,
+  fixStartsWithCli,
   installEngine,
   isAppsOff,
   needsPodmanInstall,
@@ -646,8 +647,8 @@ const CHECK_DOT: Record<string, DotTone> = { ok: 'ok', warn: 'warn', fail: 'erro
 /** Where a check's fix lives: the button on this page when there is one,
  *  else the daemon's own words for the server. */
 export function fixWords(fix: string): string {
-  if (fix.startsWith(`${CLI_NAME} app box prepare`)) return 'Fix: Prepare this server, under Set up.'
-  if (fix.startsWith(`${CLI_NAME} app engine`)) return 'Fix: Install App runtime, under Set up.'
+  if (fixStartsWithCli(fix, 'app box prepare')) return 'Fix: Prepare this server, under Set up.'
+  if (fixStartsWithCli(fix, 'app engine')) return 'Fix: Install App runtime, under Set up.'
   return `Fix on the server: ${fix}`
 }
 

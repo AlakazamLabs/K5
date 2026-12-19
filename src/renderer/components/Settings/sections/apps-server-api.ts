@@ -17,7 +17,7 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { daemonErrorOf } from '@/lib/daemon-error'
 import { settingsUpdate } from '@/lib/daemon-settings'
 import { primaryScope } from '@/kessel/server-scope'
-import { CLI_NAME, PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
+import { CLI_ALIASES, CLI_NAME, PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'unknown'
 
@@ -381,9 +381,19 @@ export function engineNeeded(d: BoxDoctor): boolean {
   return d.linux && (!row || row.status !== 'ok')
 }
 
+const CLI_NAMES: readonly string[] = [CLI_NAME, ...CLI_ALIASES]
+
+/** Whether a daemon check fix starts with `<cli> <rest>` under this build's
+ *  command name or any of its aliases (e.g. a K5 app talking to an older K2
+ *  daemon whose fix still names `k2`). */
+export function fixStartsWithCli(fix: string | null | undefined, rest: string): boolean {
+  if (!fix) return false
+  return CLI_NAMES.some((cli) => fix.startsWith(`${cli} ${rest}`))
+}
+
 /** Prepare still has work: a row whose fix is box prep isn't ok. */
 export function prepareNeeded(d: BoxDoctor): boolean {
-  return d.linux && d.checks.some((c) => c.status !== 'ok' && (c.fix ?? '').startsWith(`${CLI_NAME} app box prepare`))
+  return d.linux && d.checks.some((c) => c.status !== 'ok' && fixStartsWithCli(c.fix, 'app box prepare'))
 }
 
 /** The window's server answered `apps_disabled` (Apps (beta) are off). */

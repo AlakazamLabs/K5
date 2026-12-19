@@ -9,8 +9,12 @@
 // route; the per-agent switches write the same agent-access toggles as the
 // Agent tab. Every call goes to the window's server (primaryScope).
 
+import { execFileSync } from 'node:child_process'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, waitFor, fireEvent, cleanup, within } from '@testing-library/react'
+import { BRAND_ID, CLI_ALIASES, CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 
 const h = vi.hoisted(() => ({
   daemonCliGet: vi.fn(),
@@ -36,8 +40,8 @@ vi.mock('@/components/Presence/PresenceKickButton', () => ({ fetchViewerRole: vi
 
 import * as presence from '@/components/Presence/PresenceKickButton'
 import { useSettingsStore, appsSwitchFrom } from '@/stores/settings'
-import { AppsServerSection, checkValue, APPS_SERVER_MANIFEST } from './AppsServerSection'
-import { appEngineLine, changeLines, needsPodmanInstall, parseAppEngine, parseAutoPrepare, parseDoctor, parseDryRun, parseUnprepResult, stepWords } from './apps-server-api'
+import { AppsServerSection, checkValue, fixWords, APPS_SERVER_MANIFEST } from './AppsServerSection'
+import { appEngineLine, changeLines, needsPodmanInstall, parseAppEngine, parseAutoPrepare, parseDoctor, parseDryRun, parseUnprepResult, prepareNeeded, stepWords } from './apps-server-api'
 import { serverWords } from './apps-ui'
 
 const role = vi.mocked(presence.fetchViewerRole)
@@ -57,9 +61,9 @@ function doctor(over: Record<string, unknown> = {}): Record<string, unknown> {
     runtime: 'crun',
     checks: [
       { id: 'platform', status: 'ok', detail: 'Linux', fix: null },
-      { id: 'podman', status: 'fail', detail: 'Podman 4.9.3: Apps need 5+', fix: 'k2 app box prepare --install-podman (owner; --dry-run first to see every change)' },
-      { id: 'appUser', status: 'fail', detail: 'no k2app user', fix: 'k2 app box prepare (owner)' },
-      { id: 'engine', status: 'warn', detail: 'k2-app-engine not installed yet', fix: 'k2 app engine install (owner)' },
+      { id: 'podman', status: 'fail', detail: 'Podman 4.9.3: Apps need 5+', fix: `${CLI_NAME} app box prepare --install-podman (owner; --dry-run first to see every change)` },
+      { id: 'appUser', status: 'fail', detail: 'no k2app user', fix: `${CLI_NAME} app box prepare (owner)` },
+      { id: 'engine', status: 'warn', detail: 'k2-app-engine not installed yet', fix: `${CLI_NAME} app engine install (owner)` },
       { id: 'processEngine', status: 'ok', detail: 'the unwalled process engine is off', fix: null },
     ],
     ...over,
@@ -327,7 +331,7 @@ describe('the App engine vs this K2 (0.46.4, update continuity R9)', () => {
     render(<AppsServerSection />)
     const line = await screen.findByTestId('apps-engine-status')
     expect(line.textContent).toBe(
-      'The App runtime doesn’t match this K2: installed 0.46.4 (protocol 3), running 0.46.0 (protocol 2), this K2 0.46.4 (protocol 3). K2 updates it by itself; Install App runtime does it now. 1 App(s) wait for it.'.replace('’', "'"),
+      `The App runtime doesn't match this ${PRODUCT_NAME}: installed 0.46.4 (protocol 3), running 0.46.0 (protocol 2), this ${PRODUCT_NAME} 0.46.4 (protocol 3). ${PRODUCT_NAME} updates it by itself; Install App runtime does it now. 1 App(s) wait for it.`,
     )
     expect(screen.getByTestId('apps-engine-install')).toBeTruthy()
   })
@@ -365,7 +369,7 @@ describe('automatic prep stopped', () => {
     render(<AppsServerSection />)
     const stopped = await screen.findByTestId('apps-auto-prepare-stopped')
     expect(stopped.textContent).toMatch(/Stopped: Linux 5\.4: Apps need 5\.11 or newer/)
-    expect(stopped.textContent).toMatch(/until you press Retry or K2 updates/)
+    expect(stopped.textContent).toContain(`until you press Retry or ${PRODUCT_NAME} updates`)
     const retry = screen.getByTestId('apps-auto-prepare-retry') as HTMLButtonElement
     await waitFor(() => expect(retry.disabled).toBe(false))
     fireEvent.click(retry)
@@ -425,7 +429,7 @@ describe('Undo box setup', () => {
     expect(postsTo('app/box/unprep')).toEqual([{ dryRun: true }])
     fireEvent.click(screen.getByTestId('apps-unprep-confirm'))
     const notice = await screen.findByTestId('apps-server-notice')
-    expect(notice.textContent).toMatch(/The server setup is undone\. The Apps user, App data and K2’s container engine stay\./)
+    expect(notice.textContent).toContain(`The server setup is undone. The Apps user, App data and ${PRODUCT_NAME}’s container engine stay.`)
     expect(postsTo('app/box/unprep')).toEqual([{ dryRun: true }, { confirm: true }])
   })
 
@@ -488,7 +492,7 @@ describe('helpers', () => {
   it('lists the Podman install first, then the steps', () => {
     const d = parseDryRun(DRY)
     expect(needsPodmanInstall(d)).toBe(true)
-    expect(changeLines(d)[0]).toMatch(/Install K2's container engine \(Podman 5\.4\.2\)/)
+    expect(changeLines(d)[0]).toContain(`Install ${PRODUCT_NAME}'s container engine (Podman 5.4.2)`)
     // The bundle's file paths stay out of the list (the dialog shows its source quietly).
     expect(changeLines(d).some((l) => l.includes('/opt/k2/podman'))).toBe(false)
     // Each step in plain words; a step K2 has no words for shows as sent.
@@ -514,12 +518,91 @@ describe('helpers', () => {
   })
 
   it('says each check’s value plainly, and the daemon’s names in the page’s words', () => {
-    expect(checkValue({ id: 'podman', detail: "5.2 (K2's)" })).toBe('Podman 5.2')
+    expect(checkValue({ id: 'podman', detail: `5.2 (${PRODUCT_NAME}'s)` })).toBe('Podman 5.2')
     expect(checkValue({ id: 'disk', detail: '38 GB free on /' })).toBe('38 GB')
     expect(checkValue({ id: 'kernel', detail: '6.8' })).toBe('')
     expect(checkValue({ id: 'platform', detail: 'Ubuntu 24.04' })).toBe('Ubuntu 24.04')
     expect(serverWords('the root helper did not answer')).toBe('the admin helper didn’t answer')
     expect(serverWords('box prep stopped on this box')).toBe('server setup stopped on this server')
+  })
+
+  it('fixWords and prepareNeeded match CLI_NAME and CLI_ALIASES only', () => {
+    for (const cli of [CLI_NAME, ...CLI_ALIASES]) {
+      expect(fixWords(`${cli} app box prepare --install-podman (owner)`), cli).toBe('Fix: Prepare this server, under Set up.')
+      expect(fixWords(`${cli} app engine install (owner)`), cli).toBe('Fix: Install App runtime, under Set up.')
+      const d = parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: `${cli} app box prepare (owner)` }] }))
+      expect(prepareNeeded(d), cli).toBe(true)
+    }
+    expect(fixWords('other app box prepare (owner)')).toBe('Fix on the server: other app box prepare (owner)')
+    expect(fixWords('other app engine install (owner)')).toBe('Fix on the server: other app engine install (owner)')
+    expect(prepareNeeded(parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: 'other app box prepare (owner)' }] })))).toBe(false)
+    if (BRAND_ID === 'k5') {
+      expect(fixWords('k5 app box prepare (owner)')).toBe('Fix: Prepare this server, under Set up.')
+      expect(fixWords('k5 app engine install (owner)')).toBe('Fix: Install App runtime, under Set up.')
+      expect(fixWords('k2 app box prepare --install-podman (owner)')).toBe('Fix: Prepare this server, under Set up.')
+      expect(fixWords('k2 app engine install (owner)')).toBe('Fix: Install App runtime, under Set up.')
+      expect(prepareNeeded(parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: 'k5 app box prepare (owner)' }] })))).toBe(true)
+      expect(prepareNeeded(parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: 'k2 app box prepare (owner)' }] })))).toBe(true)
+    }
+    if (BRAND_ID === 'xy') {
+      expect(fixWords('k2 app box prepare (owner)')).toBe('Fix on the server: k2 app box prepare (owner)')
+      expect(fixWords('k2 app engine install (owner)')).toBe('Fix on the server: k2 app engine install (owner)')
+      expect(fixWords('k5 app box prepare (owner)')).toBe('Fix on the server: k5 app box prepare (owner)')
+      expect(prepareNeeded(parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: 'k2 app box prepare (owner)' }] })))).toBe(false)
+    }
+  })
+
+  it('recognizes both k5 and k2 fixes in brand k5, and rejects k2 in partner brand xy', async () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
+    const loadBrand = async (brandDir: string) => {
+      const src = execFileSync(process.execPath, [join(root, 'scripts/brand-values.mjs'), 'renderer', '--print', '--brand', brandDir], {
+        cwd: root,
+        encoding: 'utf8',
+      })
+      const id = /export const BRAND_ID: string = '([^']+)'/.exec(src)?.[1]
+      const product = /export const PRODUCT_NAME: string = '([^']+)'/.exec(src)?.[1]
+      const cli = /export const CLI_NAME: string = '([^']+)'/.exec(src)?.[1]
+      const aliasesMatch = /export const CLI_ALIASES: readonly string\[\] = \[([^\]]*)\]/.exec(src)
+      const aliases = aliasesMatch?.[1]?.trim()
+        ? aliasesMatch[1].split(',').map((s) => s.trim().replace(/^'|'$/g, ''))
+        : []
+      if (!id || !product || !cli) throw new Error(`brand-values output missing fields for ${brandDir}`)
+      vi.resetModules()
+      vi.doMock('@/lib/brand.generated', async (orig) => ({
+        ...(await orig<typeof import('@/lib/brand.generated')>()),
+        BRAND_ID: id,
+        PRODUCT_NAME: product,
+        CLI_NAME: cli,
+        CLI_ALIASES: aliases,
+      }))
+      const sec = await import('./AppsServerSection')
+      const api = await import('./apps-server-api')
+      return { sec, api }
+    }
+    try {
+      const k5 = await loadBrand('brand/k5')
+      for (const cli of ['k5', 'k2']) {
+        expect(k5.sec.fixWords(`${cli} app box prepare --install-podman`), `k5:${cli}:prep`).toBe('Fix: Prepare this server, under Set up.')
+        expect(k5.sec.fixWords(`${cli} app engine install (owner)`), `k5:${cli}:engine`).toBe('Fix: Install App runtime, under Set up.')
+        expect(k5.api.prepareNeeded(k5.api.parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: `${cli} app box prepare (owner)` }] }))), `k5:${cli}:needed`).toBe(true)
+      }
+      const k2 = await loadBrand('brand/k2')
+      expect(k2.sec.fixWords('k2 app box prepare (owner)')).toBe('Fix: Prepare this server, under Set up.')
+      expect(k2.sec.fixWords('k2 app engine install (owner)')).toBe('Fix: Install App runtime, under Set up.')
+      expect(k2.api.prepareNeeded(k2.api.parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: 'k2 app box prepare (owner)' }] })))).toBe(true)
+
+      const xy = await loadBrand('brand/xy')
+      expect(xy.sec.fixWords('xy app box prepare (owner)')).toBe('Fix: Prepare this server, under Set up.')
+      expect(xy.sec.fixWords('xy app engine install (owner)')).toBe('Fix: Install App runtime, under Set up.')
+      expect(xy.api.prepareNeeded(xy.api.parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: 'xy app box prepare (owner)' }] })))).toBe(true)
+      expect(xy.sec.fixWords('k2 app box prepare (owner)')).toBe('Fix on the server: k2 app box prepare (owner)')
+      expect(xy.sec.fixWords('k2 app engine install (owner)')).toBe('Fix on the server: k2 app engine install (owner)')
+      expect(xy.sec.fixWords('k5 app box prepare (owner)')).toBe('Fix on the server: k5 app box prepare (owner)')
+      expect(xy.api.prepareNeeded(xy.api.parseDoctor(doctor({ checks: [{ id: 'appUser', status: 'fail', detail: 'missing', fix: 'k2 app box prepare (owner)' }] })))).toBe(false)
+    } finally {
+      vi.doUnmock('@/lib/brand.generated')
+      vi.resetModules()
+    }
   })
 
   it('the manifest points at the Apps section', () => {
