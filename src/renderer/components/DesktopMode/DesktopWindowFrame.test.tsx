@@ -1,0 +1,132 @@
+// @vitest-environment jsdom
+// A window's drag or resize always ends, fail loud: the window closing (an
+// unmount) mid-drag or mid-resize, or the pointer capture going away (the
+// app window losing focus), leaves no claim on the browser pages (they would
+// stay frozen, app-wide) and no outline on screen.
+
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, render } from '@testing-library/react'
+import { useRef } from 'react'
+import { DesktopWindowFrame } from './DesktopWindowFrame'
+import { overlayClaims } from '@/lib/browser-overlay'
+
+beforeAll(() => {
+  // jsdom has no pointer capture.
+  HTMLElement.prototype.setPointerCapture = () => {}
+  HTMLElement.prototype.releasePointerCapture = () => {}
+  if (typeof globalThis.requestAnimationFrame !== 'function') {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0) as unknown as number)
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
+  }
+})
+
+afterEach(() => cleanup())
+
+function Harness({ show }: { show: boolean }): React.JSX.Element {
+  const outline = useRef<HTMLDivElement>(null)
+  return (
+    <div>
+      <div ref={outline} data-outline="" style={{ display: 'none' }} />
+      {show ? (
+        <DesktopWindowFrame
+          id="t1"
+          title="Shell"
+          px={{ x: 100, y: 100, w: 400, h: 300 }}
+          area={{ w: 1200, h: 800 }}
+          z={1}
+          shown
+          inert={false}
+          freePx={{ x: 100, y: 100, w: 400, h: 300 }}
+          slotted={false}
+          front
+          filled={false}
+          closable
+          groupIndex={0}
+          onFocus={() => {}}
+          onMinimise={() => {}}
+          onToggleFill={() => {}}
+          onClose={() => {}}
+          onPlace={() => {}}
+          onSnap={() => {}}
+          outline={outline}
+        >
+          <div data-body="" />
+        </DesktopWindowFrame>
+      ) : null}
+    </div>
+  )
+}
+
+const pointer = (el: Element, type: string, x: number, y: number): void =>
+  act(() => void el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })))
+
+const q = (sel: string): HTMLElement => document.querySelector(sel) as HTMLElement
+const outline = (): HTMLElement => q('[data-outline]')
+
+describe('DesktopWindowFrame: a drag or resize always ends', () => {
+  it('guard: the window going away mid-drag releases the browser pages and hides the outline', () => {
+    const base = overlayClaims().length
+    const r = render(<Harness show />)
+    const bar = q('[data-desktop-titlebar]')
+    pointer(bar, 'pointerdown', 200, 110)
+    // Over the left edge: the snap outline shows.
+    pointer(bar, 'pointermove', 4, 300)
+    expect(overlayClaims().length).toBe(base + 1)
+    expect(outline().style.display).toBe('block')
+    r.rerender(<Harness show={false} />)
+    expect(overlayClaims().length).toBe(base)
+    expect(outline().style.display).toBe('none')
+  })
+
+  it('guard: the window going away mid-resize releases the browser pages and hides the outline', () => {
+    const base = overlayClaims().length
+    const r = render(<Harness show />)
+    const handle = q('[data-desktop-resize="se"]')
+    pointer(handle, 'pointerdown', 500, 400)
+    pointer(handle, 'pointermove', 560, 450)
+    expect(overlayClaims().length).toBe(base + 1)
+    expect(outline().style.display).toBe('block')
+    r.rerender(<Harness show={false} />)
+    expect(overlayClaims().length).toBe(base)
+    expect(outline().style.display).toBe('none')
+  })
+
+  it('guard: losing the pointer capture ends a drag: no claim, no outline, no transform', () => {
+    const base = overlayClaims().length
+    render(<Harness show />)
+    const bar = q('[data-desktop-titlebar]')
+    const frame = q('[data-desktop-window="t1"]')
+    pointer(bar, 'pointerdown', 200, 110)
+    pointer(bar, 'pointermove', 4, 300)
+    expect(frame.hasAttribute('data-dragging')).toBe(true)
+    act(() => void bar.dispatchEvent(new Event('lostpointercapture')))
+    expect(overlayClaims().length).toBe(base)
+    expect(outline().style.display).toBe('none')
+    expect(frame.hasAttribute('data-dragging')).toBe(false)
+    expect(frame.style.transform).toBe('')
+  })
+
+  it('guard: losing the pointer capture ends a resize', () => {
+    const base = overlayClaims().length
+    render(<Harness show />)
+    const handle = q('[data-desktop-resize="w"]')
+    pointer(handle, 'pointerdown', 100, 200)
+    pointer(handle, 'pointermove', 60, 200)
+    expect(overlayClaims().length).toBe(base + 1)
+    act(() => void handle.dispatchEvent(new Event('lostpointercapture')))
+    expect(overlayClaims().length).toBe(base)
+    expect(outline().style.display).toBe('none')
+  })
+
+  it('a normal release ends once: a later capture loss or unmount changes nothing', () => {
+    const base = overlayClaims().length
+    const r = render(<Harness show />)
+    const bar = q('[data-desktop-titlebar]')
+    pointer(bar, 'pointerdown', 200, 110)
+    pointer(bar, 'pointermove', 260, 300)
+    pointer(bar, 'pointerup', 260, 300)
+    act(() => void bar.dispatchEvent(new Event('lostpointercapture')))
+    r.rerender(<Harness show={false} />)
+    expect(overlayClaims().length).toBe(base)
+  })
+})

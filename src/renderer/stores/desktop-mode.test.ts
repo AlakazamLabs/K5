@@ -1,7 +1,9 @@
 // Desktop mode's client copy of the shared layout: an op patches the copy at
 // once (optimistic, the daemon's rules), the backend's answer replaces it
 // when newer, an older answer never wins, and a refused op is rolled back by
-// the backend's same-revision answer.
+// the backend's same-revision answer. While an op is in flight, a load or an
+// event at the copy's revision can't clobber it, and a failed op takes back
+// only its own change.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -150,5 +152,54 @@ describe('desktop-mode store, host switch', () => {
     await useDesktopModeStore.getState().apply(KEY, [{ op: 'pin', on: true }])
     expect(cli.post).toHaveBeenLastCalledWith(SCOPE, 'workspace-layouts/desktop/op', expect.objectContaining({ projectId: 'p-website' }))
     second()
+  })
+})
+
+describe('desktop-mode store, ops in flight', () => {
+  it('guard: two ops at one revision, the first refused: the second\'s change stays', async () => {
+    const mem = memoryDesktopBackend()
+    let failFirst: () => void = () => {}
+    let sendSecond: () => void = () => {}
+    const first = new Promise<void>((r) => (failFirst = r))
+    const second = new Promise<void>((r) => (sendSecond = r))
+    setDesktopBackend({
+      load: mem.load,
+      apply: async (k, t, ops) => {
+        if (ops[0].op === 'pin') {
+          await first
+          throw new Error('refused')
+        }
+        await second
+        return mem.apply(k, t, ops)
+      },
+    })
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 0 })
+    const a = useDesktopModeStore.getState().apply(KEY, [{ op: 'pin', on: true }])
+    const b = useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'tab-2', r: [0, 0, 0.5, 0.5] }])
+    failFirst()
+    await expect(a).rejects.toThrow('refused')
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-2']).toBeTruthy()
+    sendSecond()
+    await b
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-2']).toBeTruthy()
+    expect(useDesktopModeStore.getState().desktops[KEY].state.dockPinned).toBe(false)
+    expect(useDesktopModeStore.getState().desktops[KEY].revision).toBe(1)
+  })
+
+  it('guard: a load at the same revision while an op is in flight doesn\'t overwrite it', async () => {
+    const mem = memoryDesktopBackend()
+    let send: () => void = () => {}
+    const gate = new Promise<void>((r) => (send = r))
+    setDesktopBackend({ load: mem.load, apply: async (k, t, ops) => (await gate, mem.apply(k, t, ops)) })
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 0 })
+    const done = useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'tab-1', r: [0, 0, 0.5, 0.5] }])
+    await useDesktopModeStore.getState().load(KEY)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-1']).toBeTruthy()
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 0 })
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-1']).toBeTruthy()
+    send()
+    await done
+    expect(useDesktopModeStore.getState().desktops[KEY]).toMatchObject({ revision: 1 })
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-1']).toBeTruthy()
   })
 })

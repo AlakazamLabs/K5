@@ -5,7 +5,11 @@
 //   - moving, raising, minimising and filling never remount a window's body;
 //   - only the window in front is "front" (a terminal marks viewed and takes
 //     the keyboard only there); a window wholly behind another isn't visible;
-//   - every column's tabs are windows, each with its column's index.
+//   - every column's tabs are windows, each with its column's index;
+//   - the snap keys and the drawer hooks act only while the desktop is really
+//     on screen (not inert, a room page, no Settings, no dialog);
+//   - a drag lands where the layout draws it; hiding and showing the room
+//     sends nothing and changes nothing.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
@@ -69,6 +73,7 @@ vi.mock('@/components/Room/RoomContext', () => ({
 }))
 
 import { DesktopWindows } from './DesktopWindows'
+import { usePageViewStore } from '@/stores/page-view'
 import { memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { emptyDesktopState } from '@/lib/desktop-mode/types'
@@ -78,18 +83,37 @@ import { desktopDrawerHooks } from '@/stores/panels'
 const KEY = 'primary|p-website:w-1'
 const ctx = { room: room as never, key: KEY }
 
+/** The work area's size as the layer measures it, and its observers. */
+const size = { w: 1200, h: 800 }
+const observers = new Set<() => void>()
+const remeasure = (): void => act(() => observers.forEach((fn) => fn()))
+
 beforeAll(() => {
   globalThis.ResizeObserver = class {
-    observe(): void {}
-    disconnect(): void {}
+    fn: () => void
+    constructor(fn: () => void) {
+      this.fn = fn
+    }
+    observe(): void {
+      observers.add(this.fn)
+    }
+    disconnect(): void {
+      observers.delete(this.fn)
+    }
   } as unknown as typeof ResizeObserver
-  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1200 })
-  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 800 })
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => size.w })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => size.h })
   globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {}, key: () => null, length: 0 } as Storage
+  // jsdom has no pointer capture.
+  HTMLElement.prototype.setPointerCapture = () => {}
+  HTMLElement.prototype.releasePointerCapture = () => {}
 })
 
 beforeEach(() => {
   mounts.clear()
+  size.w = 1200
+  size.h = 800
+  usePageViewStore.setState({ page: 'agents' })
   setDesktopBackend(memoryDesktopBackend())
   useDesktopModeStore.setState({ desktops: { [KEY]: { state: emptyDesktopState(), revision: 0 } } })
   useDesktopStackingStore.setState({ stacks: {} })
@@ -105,6 +129,14 @@ afterEach(() => cleanup())
 
 const frame = (c: HTMLElement, id: string): HTMLElement => c.querySelector(`[data-desktop-window="${id}"]`) as HTMLElement
 const body = (c: HTMLElement, id: string): HTMLElement => c.querySelector(`[data-body="${id}"]`) as HTMLElement
+/** The snap-left key; true when something took it (default prevented). */
+const snapKey = (): boolean => {
+  const ev = new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true })
+  act(() => void window.dispatchEvent(ev))
+  return ev.defaultPrevented
+}
+const pointer = (el: Element, type: string, x: number, y: number): void =>
+  act(() => void el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })))
 
 describe('DesktopWindows', () => {
   it('guard: the active tab gets a place and is in front; tabs with no entry wait in the background', async () => {
@@ -257,5 +289,78 @@ describe('DesktopWindows', () => {
     expect(inert('b1')).toBe(false)
     expect(frame(container, 'b1')).toBe(before)
     for (const id of ['chat', 't1', 'b1', 'sidecar']) expect(mounts.get(id)).toBe(1)
+  })
+
+  it('guard: under an inert wrapper (a page over the room) the snap key does nothing, is not swallowed, and the drawers keep the call', async () => {
+    const { container } = render(
+      <div data-wrap="">
+        <DesktopWindows desktopKey={KEY} rootPath="/w/website" />
+      </div>,
+    )
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    ;(container.querySelector('[data-wrap]') as HTMLElement).setAttribute('inert', '')
+    expect(snapKey()).toBe(false)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBeUndefined()
+    expect(desktopDrawerHooks()!.open('agent')).toBe(false)
+    expect(desktopDrawerHooks()!.toggle('agent')).toBe(false)
+  })
+
+  it('guard: on a page that is not the room the snap key does nothing, is not swallowed, and the drawers keep the call', async () => {
+    render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    act(() => usePageViewStore.setState({ page: 'projects' }))
+    expect(snapKey()).toBe(false)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBeUndefined()
+    expect(desktopDrawerHooks()!.open('agent')).toBe(false)
+  })
+
+  it('guard: with a dialog open the snap key does nothing, is not swallowed, and the drawers keep the call', async () => {
+    render(
+      <>
+        <DesktopWindows desktopKey={KEY} rootPath="/w/website" />
+        <div role="dialog" aria-modal="true" />
+      </>,
+    )
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    expect(snapKey()).toBe(false)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBeUndefined()
+    expect(desktopDrawerHooks()!.open('agent')).toBe(false)
+  })
+
+  it('guard: a drag past the left edge lands where the layout draws the window', async () => {
+    const { container } = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await act(async () => {
+      await useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'chat', r: [0, 0.1, 0.4, 0.4] }])
+      focusWindow(ctx, 'chat')
+    })
+    const win = frame(container, 'chat')
+    expect(win.style.left).toBe('0px')
+    const bar = win.querySelector('[data-desktop-titlebar]') as HTMLElement
+    // Held far along the title, so the pointer never reaches a snap zone.
+    pointer(bar, 'pointerdown', 400, 100)
+    pointer(bar, 'pointermove', 200, 100)
+    await act(async () => void pointer(bar, 'pointerup', 200, 100))
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.r[0]).toBe(0)
+    expect(win.style.left).toBe('0px')
+  })
+
+  it('guard: hiding the room (a 0x0 area) and showing it again sends nothing and keeps a minimised window minimised', async () => {
+    const sent: unknown[] = []
+    const mem = memoryDesktopBackend()
+    setDesktopBackend({ load: mem.load, apply: async (k, t, ops) => (sent.push(ops), mem.apply(k, t, ops)) })
+    render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    await act(async () => void minimiseWindow(ctx, 'chat'))
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.min).toBe(true)
+    sent.length = 0
+    size.w = 0
+    size.h = 0
+    remeasure()
+    size.w = 1200
+    size.h = 800
+    remeasure()
+    await act(async () => {})
+    expect(sent).toEqual([])
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.min).toBe(true)
   })
 })

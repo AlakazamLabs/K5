@@ -6,6 +6,10 @@
 // ones on the stage; in Desktop mode (no stage) the shown chat in its slot in
 // the Chat window and the parked ones in the hidden host.
 //
+// A kept chat drawn in a window that isn't in front, or past the GPU cap,
+// knows it (it is drawn outside the desktop's windows, so the slot carries
+// both); outside a desktop both stay on; neither change remounts it.
+//
 // The two shapes below are what the room draws: Tabs mode, the first column
 // with the Chat tab's slot (its only pane) and the stage; Desktop mode, the
 // Chat window with the same tab's slot and no stage.
@@ -26,17 +30,21 @@ vi.mock('@/stores/projects', async () => {
   return { useProjectsStore: create(() => ({ projects: [] as Array<{ id: string; path: string; manuallyActive: number }> })) }
 })
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }))
-vi.mock('@/components/AgentPane/AgentChatPane', () => ({
-  AgentChatPane: (props: { projectPath: string }) => {
-    useEffect(() => {
-      h.mounts[props.projectPath] = (h.mounts[props.projectPath] ?? 0) + 1
-      return () => void (h.unmounts.value += 1)
-    }, [props.projectPath])
-    return <div data-agent-chat={props.projectPath} />
-  },
-}))
+vi.mock('@/components/AgentPane/AgentChatPane', async () => {
+  const { useDesktopGlSlot, useIsFrontWindow } = await import('@/contexts/TabVisibilityContext')
+  return {
+    AgentChatPane: (props: { projectPath: string }) => {
+      useEffect(() => {
+        h.mounts[props.projectPath] = (h.mounts[props.projectPath] ?? 0) + 1
+        return () => void (h.unmounts.value += 1)
+      }, [props.projectPath])
+      return <div data-agent-chat={props.projectPath} data-front={String(useIsFrontWindow())} data-gl={String(useDesktopGlSlot())} />
+    },
+  }
+})
 
-import { PinnedChatRetainer, PinnedChatStage } from '@/components/AgentPane/PinnedChatRetainer'
+import { PinnedChatRetainer, PinnedChatSlot, PinnedChatStage } from '@/components/AgentPane/PinnedChatRetainer'
+import { DesktopGlSlotContext, FrontWindowContext } from '@/contexts/TabVisibilityContext'
 import { resetRetainedChatStore, useRetainedChatStore } from '@/stores/retained-chat'
 import { useActiveStore } from '@/stores/active'
 import { useProjectsStore } from '@/stores/projects'
@@ -132,6 +140,39 @@ describe('Desktop mode with kept chats', () => {
       expect(chat(id).parentElement).toBe(stage())
     }
     expect(h.mounts).toEqual({ '/ws/p1': 1, '/ws/p2': 1, '/ws/p3': 1 })
+    expect(h.unmounts.value).toBe(0)
+  })
+
+  it('guard: a kept chat in a window not in front (or past the GPU cap) knows it; outside a desktop both stay on; never remounted', () => {
+    /** The Chat window, with the real slot, as the desktop draws it. */
+    const Desk = ({ front, gl }: { front: boolean; gl: boolean }): React.JSX.Element => (
+      <div data-desktop-window="chat">
+        <FrontWindowContext.Provider value={front}>
+          <DesktopGlSlotContext.Provider value={gl}>
+            <PinnedChatSlot projectId="p1" agentName="agent-p1" projectPath="/ws/p1" />
+          </DesktopGlSlotContext.Provider>
+        </FrontWindowContext.Provider>
+      </div>
+    )
+    const Tabs = (): React.JSX.Element => (
+      <div data-tab-group-index="0">
+        <PinnedChatSlot projectId="p1" agentName="agent-p1" projectPath="/ws/p1" />
+      </div>
+    )
+    const pane = (): HTMLElement => document.querySelector('[data-agent-chat="/ws/p1"]') as HTMLElement
+    const r = renderInRoom(room, <><PinnedChatRetainer /><Desk front={false} gl={false} /></>)
+    expect(pane().dataset.front).toBe('false')
+    expect(pane().dataset.gl).toBe('false')
+    r.rerender(<><PinnedChatRetainer /><Desk front gl /></>)
+    expect(pane().dataset.front).toBe('true')
+    expect(pane().dataset.gl).toBe('true')
+    r.rerender(<><PinnedChatRetainer /><Desk front={false} gl /></>)
+    expect(pane().dataset.front).toBe('false')
+    expect(pane().dataset.gl).toBe('true')
+    r.rerender(<><PinnedChatRetainer /><Tabs /></>)
+    expect(pane().dataset.front).toBe('true')
+    expect(pane().dataset.gl).toBe('true')
+    expect(h.mounts).toEqual({ '/ws/p1': 1 })
     expect(h.unmounts.value).toBe(0)
   })
 })
