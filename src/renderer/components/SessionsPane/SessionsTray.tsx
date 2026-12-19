@@ -19,6 +19,13 @@ import { useTip } from '@/lib/tip'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
 import './sessions-pane.css'
 
+/** The tray's top and left (CSS px): 12px under the button, right edges
+ *  aligned, and never past the window's left edge less the 12px gap (a
+ *  narrow window, or a large app zoom). */
+export function trayPlace(anchor: { right: number; bottom: number }): { top: string; left: string } {
+  return { top: `${Math.round(anchor.bottom + PANE_GAP)}px`, left: `${Math.round(Math.max(PANE_GAP, anchor.right - TRAY_W))}px` }
+}
+
 export function SessionsTrayView({
   model,
   shownAgent,
@@ -36,7 +43,7 @@ export function SessionsTrayView({
   workspaceName: string
   /** The Primary agent's own picture (the Thread header's). */
   primaryPicture?: SessionPictureOf
-  /** The button's right and bottom edges (viewport px). */
+  /** The button's right and bottom edges (CSS px). */
   anchor: { right: number; bottom: number }
   onPick: (item: SessionItem) => void
   onMenu: (item: SessionItem) => void
@@ -72,7 +79,7 @@ export function SessionsTrayView({
       data-sessions-tray=""
       data-k2-chamfer="surface"
       {...floatMaterial('popover', 'frost')}
-      style={{ top: `${Math.round(anchor.bottom + PANE_GAP)}px`, left: `${Math.round(anchor.right - TRAY_W)}px` }}
+      style={trayPlace(anchor)}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.stopPropagation()

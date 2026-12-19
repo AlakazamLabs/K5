@@ -6,8 +6,16 @@
 //     moves for the pane.
 // Re-measured when the column resizes and when the body's contents change
 // (a view switch, the header or message box mounting).
+//
+// Everything here is CSS px, what the pane's top, width and max-height mean.
+// Under the app zoom (CSS zoom on <html>) getBoundingClientRect answers in
+// window px, so each measured length is divided by the page's measured
+// scale (as the Thread's own dock does): the zoom where the engine reports
+// window px, 1 where it already reports CSS px.
 
 import { useLayoutEffect, useState, type RefObject } from 'react'
+import { cssViewport, measuredScale } from '@/lib/app-zoom'
+import { PANE_GAP } from '@/lib/sessions-dock-layout'
 
 export interface DockMeasure {
   /** px from the dock's top to the header's button row bottom. */
@@ -39,6 +47,8 @@ const SAME = (a: DockMeasure | null, b: DockMeasure): boolean =>
 
 /** The measure, read from the DOM under `host` for the shown body `bodyTabId`. */
 export function measureDock(host: HTMLElement, bodyTabId: string | null): DockMeasure {
+  const scale = measuredScale()
+  const css = (windowPx: number): number => Math.round(windowPx / scale)
   const h = host.getBoundingClientRect()
   // The dock is a layer beside the tab bodies, over the same column: look
   // for the shown body in the column that holds both.
@@ -54,14 +64,23 @@ export function measureDock(host: HTMLElement, bodyTabId: string | null): DockMe
   const br = box?.getBoundingClientRect()
   // The message box carries the column's cap, centred: its right edge is the
   // column's. Hidden (display:none) boxes measure 0 wide.
-  const margin = br && br.width > 0 ? Math.max(0, Math.round(h.right - br.right)) : 0
+  const margin = br && br.width > 0 ? Math.max(0, css(h.right - br.right)) : 0
   return {
-    headerBottom: rr && rr.height > 0 ? Math.round(rr.bottom - h.top) : 44,
-    boxTop: br && br.height > 0 ? Math.round(br.top - h.top) : null,
+    headerBottom: rr && rr.height > 0 ? css(rr.bottom - h.top) : 44,
+    boxTop: br && br.height > 0 ? css(br.top - h.top) : null,
     margin,
-    width: Math.round(h.width),
-    height: Math.round(h.height),
+    width: css(h.width),
+    height: css(h.height),
   }
+}
+
+/** The Sessions button's right and bottom edges in CSS px (the tray is a
+ *  fixed box placed from them), or the window's top right. */
+export function anchorEdgesOf(button: HTMLElement | null): { right: number; bottom: number } {
+  if (!button) return { right: cssViewport().width - PANE_GAP, bottom: 48 }
+  const scale = measuredScale()
+  const r = button.getBoundingClientRect()
+  return { right: r.right / scale, bottom: r.bottom / scale }
 }
 
 export function useDockMeasure(host: RefObject<HTMLElement | null>, bodyTabId: string | null, enabled: boolean): DockMeasure | null {
