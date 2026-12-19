@@ -538,7 +538,7 @@ fn a_request_of_theirs_never_passes_for_our_invite() {
         if sent {
             sent_as(&ws, peer, "pr_a2");
         }
-        let theirs = format!("pr_{}", &peer[..2].to_uppercase());
+        let theirs = format!("pr_{}", peer[..2].to_uppercase());
         let f = raised(peer, Side::To, &theirs);
         assert_eq!((f["direction"].as_str(), f["pairId"].as_str(), f["status"].as_str()), (Some("in"), Some(theirs.as_str()), Some("pending_in")), "{f}");
         assert!(f["askedBy"].is_null() && f["note"].is_null(), "nothing of ours is left on it: {f}");
