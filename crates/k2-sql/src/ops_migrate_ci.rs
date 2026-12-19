@@ -357,8 +357,10 @@ pub fn migrate_sql(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, 
     }
     let ledger = has_supabase_ledger(ops, &row.name, &user, &pw)?;
     let script = migrate_sql_script(&body, &k2_version, &checksum, ledger.then_some((version, name)));
+    let policies = policy_calls::before(ops, &row.name, &user, &pw);
     exec_on_server(&row.name, &user, &pw, &script)?;
     privilege_sync_for_row(ops, secrets, row)?;
+    let warnings = policy_calls::warnings(ops, &row.name, &user, &pw, &policies);
     // K2's setup again after the App's SQL (its helpers, their grants, the
     // seal on K2's own tables).
     ensure_k2_helpers_db(ops, &row.name)?;
@@ -366,7 +368,8 @@ pub fn migrate_sql(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, 
     if ledger {
         ledgers.push("supabase_migrations.schema_migrations");
     }
-    Ok(serde_json::json!({ "ok": true, "applied": [k2_version], "noop": false, "version": version, "name": name, "db": row.name, "ledgers": ledgers }))
+    let done = serde_json::json!({ "ok": true, "applied": [k2_version], "noop": false, "version": version, "name": name, "db": row.name, "ledgers": ledgers });
+    Ok(policy_calls::with_warnings(done, warnings))
 }
 
 #[cfg(test)]

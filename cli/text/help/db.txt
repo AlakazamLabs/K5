@@ -49,7 +49,8 @@ OWNER (engine — server-side owner/admin gate; agents exit 3)
                                  cluster create 17 --name app --workspace <agent> first;
                                  a new server can be baked with it (--bake --with-db)
   disable [--json]               stop unit, keep PGDATA
-  doctor [--json]                RSS vs MemoryMax + GUC caps (work_mem, max_connections, …)
+  doctor [--json]                RSS vs MemoryMax + GUC caps (work_mem, max_connections, …),
+                                 logins and policies to look at
   uninstall [--json]             drop catalog row + stop unit
   bind --role <pg_role> [--db …] assistant PG role (default ws_<id>_agent; no secrets)
   versions-access on|off [--workspace <ws>]

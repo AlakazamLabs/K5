@@ -976,6 +976,15 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
             concat!("postgresql unit is not healthy — see ", cli_name!(), " db status --health").into(),
         )
     };
+    // Policies that call a function once per row: listed, never changed.
+    // Not the server's health, so `ok` doesn't count them.
+    let (calls, calls_unread) =
+        if ping.is_ok() { crate::ops::policy_calls::in_databases(ops) } else { (Vec::new(), Vec::new()) };
+    let hint = match (hint, crate::ops::policy_calls::hint(&calls, &calls_unread)) {
+        (hint, None) => hint,
+        (serde_json::Value::String(h), Some(more)) => serde_json::Value::String(format!("{h}. Also: {more}")),
+        (_, Some(more)) => serde_json::Value::String(more),
+    };
     serde_json::json!({
         "ok": ok,
         "baked": baked,
@@ -986,6 +995,8 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
         "majorMismatch": major_mismatch,
         "clusters": clusters_view,
         "liveMoves": live,
+        "policyCalls": calls,
+        "policiesNotChecked": calls_unread,
         "listen": "localhost",
         "ram": {
             "unit": ram_unit,

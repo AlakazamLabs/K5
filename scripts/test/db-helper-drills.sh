@@ -7,12 +7,13 @@
 #            sessions: every answer and every error is the same;
 #   speed    a policy that calls a helper once per row, held to a ratio of
 #            the least a policy function costs (never milliseconds);
+#   warn     db migrate and db doctor name a policy that calls a function bare;
 #   seal     the policy on K2's own tables, altered once by the boot pass;
 #   rights   the older drills of the same helpers (the principal lock, the
 #            server login's grant, a guest's principal).
 #
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 40G \
-#     -- bash scripts/test/db-helper-drills.sh [answers|speed|seal|rights]...
+#     -- bash scripts/test/db-helper-drills.sh [answers|speed|seal|warn|rights]...
 #
 # HELPER_SPEED_RUNS=10 repeats the speed drill; HELPER_SPEED_LOAD=1 keeps
 # every core busy while it runs (is the limit flaky on a loaded node?);
@@ -78,13 +79,14 @@ drill() {
 }
 
 what=("$@")
-[ ${#what[@]} -gt 0 ] || what=(answers speed seal rights)
+[ ${#what[@]} -gt 0 ] || what=(answers speed seal warn rights)
 for m in ${HELPER_MAJORS:-16 17}; do
     b="REALPG_BIN$m"
     b="${!b}"
     for w in "${what[@]}"; do
         case "$w" in
             answers) drill "answers on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::real_pg_helpers_answer_as_before ;;
+            warn) drill "the warning about bare policy calls on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::real_pg_migrate_warns_of_bare_policy_calls ;;
             seal) drill "the seal on PG $m" REALPG_HELPERS=1 "REALPG_BIN=$b" -- tests::real_pg_helpers::real_pg_the_seal_is_altered_once ;;
             speed)
                 pids=()
@@ -101,7 +103,7 @@ for m in ${HELPER_MAJORS:-16 17}; do
                 drill "the server login's grant on PG $m" REALPG_SRVROLE=1 "REALPG_BIN=$b" "REALPG_MAJOR=$m" -- tests::real_pg_server_role::
                 drill "a guest's principal on PG $m" REALPG_GUESTP=1 "REALPG_BIN=$b" "REALPG_MAJOR=$m" -- tests::real_pg_guest_principal::
                 ;;
-            *) echo "unknown drill: $w (answers, speed, seal, rights)" >&2; exit 2 ;;
+            *) echo "unknown drill: $w (answers, speed, seal, warn, rights)" >&2; exit 2 ;;
         esac
     done
 done

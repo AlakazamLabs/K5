@@ -1337,6 +1337,9 @@ impl Py<'_> {
             Verb::Migrate => {
                 let applied = or(g(d, "applied", line::MIGRATE)?, empty_list());
                 let discovered = or(g(d, "discovered", line::MIGRATE)?, Value::Int("0".into()));
+                for w in py_iter(&or(at(d, "warnings"), empty_list()), line::MIGRATE + 1)? {
+                    self.eprint(format!("warning: {}", st(Some(&w))));
+                }
                 if py::truthy(&applied) {
                     let t = format!("applied: {}", join(&applied, ", ", line::MIGRATE_APPLIED)?);
                     self.print(t);

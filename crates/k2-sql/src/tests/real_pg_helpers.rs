@@ -20,6 +20,8 @@
 //! - [`real_pg_the_seal_is_altered_once`]: a database sealed by an older
 //!   version gets the policy that calls the guard once per statement.
 
+use std::path::Path;
+
 use super::*;
 use crate::test_pg::{bin, check, run, Server};
 
@@ -706,6 +708,78 @@ fn the_list(srv: &Server, login: &str, db: &str, pre: &str, fails: &mut Vec<Stri
     check("the list: the limit is one 0.47.6's text fails", was > least * LIST_LIMIT, (was, least), fails);
     check("the list: with the calls wrapped it takes a tenth or less", wrapped * 10.0 < now, (wrapped, now), fails);
     check("a check by the row's id, as the ids once: half or less", once * 2.0 < checked, (once, checked), fails);
+}
+
+/// `db migrate` warns about a new or changed policy with a bare call, its
+/// fix is a migration that works, and `db doctor` lists what is left.
+#[test]
+#[ignore = "runs only with REALPG_HELPERS=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_migrate_warns_of_bare_policy_calls() {
+    let _g = sql_server_test_lock();
+    let r = rig(5486, "rpw");
+    let (srv, db) = (r.srv, r.db.as_str());
+    let mut fails = Vec::new();
+    let migs = Path::new(&r.path).join(".k2/db/migrations");
+    let migrate = |file: &str, sql: &str| {
+        std::fs::write(migs.join(file), sql).unwrap();
+        ops::migrate(srv, &r.secrets, &r.pid, &r.path, None).unwrap_or_else(|e| panic!("{file}: {e:?}"))
+    };
+    let warned = |v: &serde_json::Value| -> Vec<String> {
+        v["warnings"].as_array().into_iter().flatten().map(|w| w.as_str().expect("a line").to_string()).collect()
+    };
+    let v = migrate(
+        "0002_policies.sql",
+        "CREATE SCHEMA app; GRANT USAGE ON SCHEMA app TO PUBLIC;\n\
+         CREATE TABLE app.staff (person uuid PRIMARY KEY, org int);\n\
+         CREATE FUNCTION app.\"my org\"() RETURNS int LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$ SELECT s.org FROM app.staff s WHERE s.person = (SELECT k2.skin_uid()) $$;\n\
+         CREATE FUNCTION app.can_see(i int) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT i > 0 $$;\n\
+         CREATE FUNCTION app.one() RETURNS int LANGUAGE sql IMMUTABLE AS $$ SELECT 1 $$;\n\
+         CREATE TABLE notes (id int, org int, owner uuid, at timestamptz DEFAULT now());\nALTER TABLE notes ENABLE ROW LEVEL SECURITY;\n\
+         CREATE POLICY bare ON notes FOR ALL TO PUBLIC USING (owner = k2.skin_uid()) WITH CHECK (owner = k2.skin_uid());\n\
+         CREATE POLICY \"Own Org\" ON notes FOR SELECT TO PUBLIC USING (org = app.\"my org\"());\n\
+         CREATE POLICY nested ON notes FOR SELECT TO PUBLIC USING (EXISTS (SELECT 1 FROM app.staff s WHERE s.org = notes.org AND s.person = k2.skin_uid()));\n\
+         CREATE POLICY wrapped ON notes FOR SELECT TO PUBLIC USING (owner = (SELECT k2.skin_uid()) AND ((SELECT auth.jwt() ->> 'sub'))::uuid = owner);\n\
+         CREATE POLICY others ON notes FOR SELECT TO PUBLIC USING (app.can_see(id) AND at < now() AND org = app.one());\n",
+    );
+    let w = warned(&v);
+    let names = |w: &[String]| w.iter().map(|l| l.split(" on ").next().unwrap().to_string()).collect::<Vec<_>>();
+    check("the migration is applied, with a warning per bare policy and none for the others", v["ok"] == true && v["applied"] == serde_json::json!(["0002_policies"]) && names(&w) == ["policy \"Own Org\"", "policy \"bare\"", "policy \"nested\""], &v, &mut fails);
+    let d = supervisor::doctor_with(srv);
+    let listed = |d: &serde_json::Value| d["policyCalls"].as_array().expect("the list").iter().map(|f| f["policy"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    check("the doctor lists the same policies of that database", listed(&d) == ["Own Org", "bare", "nested"] && d["policyCalls"][0]["database"] == db, &d["policyCalls"], &mut fails);
+    check("and says so in its hint; nothing went unread", d["hint"].as_str().is_some_and(|h| h.contains("3 in ") && h.contains("ALTER POLICY \"Own Org\"")) && d["policiesNotChecked"] == serde_json::json!([]), &d, &mut fails);
+
+    let v = migrate("0003_more.sql", "CREATE TABLE later (id int);\n");
+    check("older policies aren't warned about again", v["applied"] == serde_json::json!(["0003_more"]) && v.get("warnings").is_none(), &v, &mut fails);
+    let v = migrate("0004_changed.sql", "ALTER POLICY wrapped ON notes USING (owner = k2.skin_uid());\n");
+    check("a changed policy is", names(&warned(&v)) == ["policy \"wrapped\""], &v, &mut fails);
+    let v = ops::migrate(srv, &r.secrets, &r.pid, &r.path, None).expect("again");
+    check("nothing to run: no warning", v["noop"] == true && v.get("warnings").is_none(), &v, &mut fails);
+
+    // The lines' own fixes, as the next migration.
+    let fixes: String = supervisor::doctor_with(srv)["policyCalls"].as_array().unwrap().iter().map(|f| format!("{}\n", f["fix"].as_str().unwrap())).collect();
+    check("a warning carries the fix the doctor gives", w.iter().all(|l| fixes.lines().any(|f| l.contains(f))), (&w, &fixes), &mut fails);
+    let v = migrate("0005_wrap.sql", &fixes);
+    check("the fixes are a migration that works and warns about nothing", v["applied"] == serde_json::json!(["0005_wrap"]) && v.get("warnings").is_none(), &v, &mut fails);
+    let d = supervisor::doctor_with(srv);
+    check("and the doctor has nothing left to say about policies", d["policyCalls"] == serde_json::json!([]) && !d["hint"].to_string().contains("policies"), (&d["policyCalls"], &d["hint"]), &mut fails);
+
+    // The other door: one migration as text. It dials the cluster's port on
+    // record, so the record names this rig's.
+    {
+        let mut cl = ops::cluster_of(db).expect("the database's cluster");
+        (cl.port, cl.state) = (srv.port, "online".into());
+        let h = k2_core::db::shared();
+        crate::cluster::record_in(&h.lock(), &cl, true).expect("record the cluster");
+    }
+    {
+        let port = ops::cluster_of(db).expect("the database's cluster").port;
+        assert_eq!(port, srv.port, "the record names this rig's port");
+    }
+    let row = ops::target_row(&r.pid, None).expect("row");
+    let v = ops::migrate_sql(srv, &r.secrets, &row, "20270101000000", "bare", "CREATE POLICY late ON notes FOR SELECT TO PUBLIC USING (k2.actor_kind() = 'guest');");
+    check("migrate --sql warns too", v.as_ref().is_ok_and(|v| names(&warned(v)) == ["policy \"late\""]), &v, &mut fails);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
 
 #[test]

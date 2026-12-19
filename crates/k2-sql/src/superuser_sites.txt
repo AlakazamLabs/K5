@@ -81,6 +81,7 @@ login    crates/k2-sql/src/ops_migrate_ci.rs exec_on_server 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs check_named 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs not_reached 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs passed_on 1
+catalog  crates/k2-sql/src/ops_policy_calls.rs in_databases 1
 catalog  crates/k2-sql/src/pgmove/check.rs run 3
 catalog  crates/k2-sql/src/pgmove/dual.rs check_live 2
 analyze  crates/k2-sql/src/pgmove/dual.rs finish_forward 1

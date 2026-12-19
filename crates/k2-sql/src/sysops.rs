@@ -524,6 +524,9 @@ pub struct FakePg {
     pub guest_principal: Option<String>,
     /// `PREPARE k2_guest_query AS …` body for the current `-c` run.
     pub prepared: Option<String>,
+    /// The answers to the query for policies' calls, in order
+    /// (none left: no such policy, `[]`).
+    pub policy_calls: std::collections::VecDeque<String>,
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -559,6 +562,7 @@ impl Default for FakePg {
             sealed: HashSet::new(),
             guest_principal: None,
             prepared: None,
+            policy_calls: Default::default(),
         }
     }
 }
@@ -753,6 +757,9 @@ impl FakePg {
         }
         if let Some(r) = self.exec_k2_helpers(trimmed) {
             return r;
+        }
+        if trimmed.contains("k2_policy_calls") {
+            return Ok(self.policy_calls.pop_front().unwrap_or_else(|| "[]".into()));
         }
         // `pg_role_exists` (role rotation, App handover).
         if let Some(rest) = trimmed.strip_prefix("SELECT rolname FROM pg_roles WHERE rolname = ") {

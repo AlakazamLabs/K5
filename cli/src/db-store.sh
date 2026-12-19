@@ -448,7 +448,7 @@ elif verb == "list":
         print("  %s  %s" % (row.get("name"), row.get("status")))
 elif verb == "migrate":
     applied = d.get("applied") or []
-    discovered = d.get("discovered") or 0
+    discovered = d.get("discovered") or 0; sys.stderr.write("".join("warning: %s\n" % w for w in d.get("warnings") or []))
     if applied:
         print("applied: %s" % ", ".join(applied))
     elif d.get("noop") and discovered > 0:

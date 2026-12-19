@@ -125,7 +125,11 @@ POLICIES: ALWAYS WRAP THE CALL IN (SELECT …)
         WHERE m.person = (SELECT k2.skin_uid()) $$;
   3. Only a check that truly needs the row's other values stays per row.
   Index the column the policy compares.
-  Find the bare calls without arguments (now() is fine):
+  Find the bare calls without arguments: `k2 db migrate` warns about each
+  new or changed policy that has one, with the ALTER POLICY that wraps it
+  (a warning: the migration is applied; put the line in your next one).
+  `k2 db doctor` (the owner's) lists them for every database. Your own, at
+  any time (now() is fine, and so is a call inside a longer (SELECT …)):
     SELECT schemaname, tablename, policyname FROM pg_policies
      WHERE concat_ws(' ', qual, with_check) ~ '(?<!SELECT |[\w."])[\w."]+\(\)';
   Check the speed: EXPLAIN ANALYZE as that person. An InitPlan or a hashed

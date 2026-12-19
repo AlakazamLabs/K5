@@ -78401,7 +78401,11 @@ POLICIES: ALWAYS WRAP THE CALL IN (SELECT …)
         WHERE m.person = (SELECT k2.skin_uid()) $$;
   3. Only a check that truly needs the row's other values stays per row.
   Index the column the policy compares.
-  Find the bare calls without arguments (now() is fine):
+  Find the bare calls without arguments: `k2 db migrate` warns about each
+  new or changed policy that has one, with the ALTER POLICY that wraps it
+  (a warning: the migration is applied; put the line in your next one).
+  `k2 db doctor` (the owner's) lists them for every database. Your own, at
+  any time (now() is fine, and so is a call inside a longer (SELECT …)):
     SELECT schemaname, tablename, policyname FROM pg_policies
      WHERE concat_ws(' ', qual, with_check) ~ '(?<!SELECT |[\w."])[\w."]+\(\)';
   Check the speed: EXPLAIN ANALYZE as that person. An InitPlan or a hashed
@@ -114470,7 +114474,7 @@ elif verb == "list":
         print("  %s  %s" % (row.get("name"), row.get("status")))
 elif verb == "migrate":
     applied = d.get("applied") or []
-    discovered = d.get("discovered") or 0
+    discovered = d.get("discovered") or 0; sys.stderr.write("".join("warning: %s\n" % w for w in d.get("warnings") or []))
     if applied:
         print("applied: %s" % ", ".join(applied))
     elif d.get("noop") and discovered > 0:
@@ -114583,7 +114587,8 @@ OWNER (engine — server-side owner/admin gate; agents exit 3)
                                  cluster create 17 --name app --workspace <agent> first;
                                  a new server can be baked with it (--bake --with-db)
   disable [--json]               stop unit, keep PGDATA
-  doctor [--json]                RSS vs MemoryMax + GUC caps (work_mem, max_connections, …)
+  doctor [--json]                RSS vs MemoryMax + GUC caps (work_mem, max_connections, …),
+                                 logins and policies to look at
   uninstall [--json]             drop catalog row + stop unit
   bind --role <pg_role> [--db …] assistant PG role (default ws_<id>_agent; no secrets)
   versions-access on|off [--workspace <ws>]

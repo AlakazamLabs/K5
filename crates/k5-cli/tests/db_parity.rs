@@ -501,6 +501,11 @@ fn db_answers_as_the_shell_does() {
             vec![ok(r#"{"ok":true,"applied":[],"noop":true,"discovered":3}"#)],
         ),
         ok_owner("migrate, nothing", &["migrate"], vec![ok(r#"{"ok":true}"#)]),
+        ok_owner(
+            "migrate, with warnings",
+            &["migrate"],
+            vec![ok(r#"{"ok":true,"applied":["0002_p"],"discovered":2,"warnings":["policy \"own\" on public.notes calls k2.skin_uid() bare","policy \"b\" …"]}"#)],
+        ),
         // covers: db dump
         ok_owner(
             "dump",
