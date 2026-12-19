@@ -65,6 +65,14 @@ fn viewer_login() -> Option<String> {
     crate::read_routes::request_login().or_else(|| POST_LOGIN.with(|slot| slot.borrow().clone()))
 }
 
+/// Is `conversation` a ticket's Thread that `login` may not see? An unknown
+/// ticket is not: nothing is there to hide.
+pub(crate) fn hidden_from(conversation: &str, login: &str) -> bool {
+    kt::ticket_of(conversation)
+        .and_then(feedback::get_item)
+        .is_some_and(|item| !login_sees(Some(login), &item))
+}
+
 /// May `login` see ticket `item`? A Member never sees K2's own notices.
 pub(crate) fn login_sees(login: Option<&str>, item: &feedback::FeedbackItem) -> bool {
     match login.map(str::trim).filter(|l| !l.is_empty()) {

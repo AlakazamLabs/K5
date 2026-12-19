@@ -380,8 +380,9 @@ pub async fn serve_session_events_connection(
             _ = sleep_until_opt(reresolve_at) => {
                 reresolve_at = None;
                 let Some(mut set) = inbox.clone() else { continue };
+                let who = viewer_login.clone();
                 let changed = tokio::task::spawn_blocking(move || {
-                    let changed = inbox_stream::reresolve(&mut set, &inbox_stream::resolve_for_login);
+                    let changed = inbox_stream::reresolve_for(&mut set, who.as_deref());
                     (changed, set)
                 })
                 .await;
@@ -594,8 +595,9 @@ pub async fn serve_session_events_connection(
                                     inbox_rx = Some(crate::overlay_ws::subscribe());
                                 }
                                 let rev = crate::overlay_ws::current_rev();
+                                let who = viewer_login.clone();
                                 let built = tokio::task::spawn_blocking(move || {
-                                    inbox_stream::build_set(&want, &inbox_stream::resolve_for_login)
+                                    inbox_stream::build_set_for(&want, who.as_deref())
                                 })
                                 .await;
                                 match built {

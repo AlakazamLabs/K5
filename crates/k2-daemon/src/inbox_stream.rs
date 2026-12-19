@@ -311,5 +311,32 @@ pub fn resolve_for_login(addr: &str) -> Option<String> {
     crate::overlay_routes::resolve_login_addr(addr)
 }
 
+/// The set `want` asks for, for the socket's `login`: an address resolves as
+/// `GET /cli/thread?addr=` resolves it for that login, and a ticket's Thread
+/// it may not see is in the set by no name.
+pub fn build_set_for(want: &Want, login: Option<&str>) -> Option<InboxSet> {
+    let mut set = build_set(want, &|a| resolve_as(login, a))?;
+    keep_visible(&mut set, login);
+    Some(set)
+}
+
+/// [`reresolve`] for the socket's `login`.
+pub fn reresolve_for(set: &mut InboxSet, login: Option<&str>) -> bool {
+    let changed = reresolve(set, &|a| resolve_as(login, a));
+    keep_visible(set, login);
+    changed
+}
+
+fn resolve_as(login: Option<&str>, addr: &str) -> Option<String> {
+    crate::read_routes::with_read_login(login.map(str::to_string), || resolve_for_login(addr))
+}
+
+/// Drop the ids of ticket Threads `login` may not see.
+fn keep_visible(set: &mut InboxSet, login: Option<&str>) {
+    if let Some(login) = login {
+        set.ids.retain(|c| !crate::overlay_routes::ticket_addr::hidden_from(c, login));
+    }
+}
+
 #[cfg(test)]
 mod tests;

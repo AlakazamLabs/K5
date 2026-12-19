@@ -312,6 +312,71 @@ fn overlay_url(port: u16, conversation: &str, token: &str) -> String {
     format!("ws://127.0.0.1:{port}/cli/overlay/events?conversation={}&token={}", enc(conversation), enc(token))
 }
 
+/// The next frame of `kind` on a session events socket (bounded).
+async fn next_of(sock: &mut Sock2, kind: &str) -> Value {
+    use futures_util::StreamExt;
+    loop {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), sock.next())
+            .await
+            .unwrap_or_else(|_| panic!("no {kind} frame in time"))
+            .expect("open")
+            .expect("ok");
+        let Ok(t) = msg.to_text() else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(t) else { continue };
+        if v["kind"] == kind {
+            return v;
+        }
+    }
+}
+
+type Sock2 = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// K2's own notice reaches no Member through the phone's inbox stream, by
+/// conversation id or by address; the owner's stream carries it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notice_reaches_no_member_through_the_inbox_stream() {
+    use futures_util::SinkExt;
+    let _env = setup(&[]);
+    let d = k2_daemon::test_harness::start(OWNER).await;
+    let port = d.port;
+    let tag = &uuid::Uuid::new_v4().to_string()[..6];
+    let notice = k2_core::feedback::create(k2_core::feedback::NewFeedback {
+        project_id: k2_core::db::AUDIT_SENTINEL_IDS[0].to_string(),
+        agent_name: "K2".into(),
+        kind: "fyi".into(),
+        title: "Disk".into(),
+        ..Default::default()
+    })
+    .expect("notice");
+    let conv = format!("ticket:{}", notice.id);
+    let member = format!("imem{tag}");
+    k2_core::connect_users::add_user(&member, "password123").expect("add_user");
+    let member_tok = k2_core::connect_users::create_session(&member);
+
+    // The inbox stream.
+    let url = |tok: &str| format!("ws://127.0.0.1:{port}/cli/sessions/events?token={}", enc(tok));
+    let ask = json!({ "t": "inbox", "conversationIds": [conv], "addrs": [conv] }).to_string();
+    let mut socks = Vec::new();
+    for tok in [OWNER, member_tok.as_str()] {
+        let (mut s, _) = tokio_tungstenite::connect_async(&url(tok)).await.expect("socket");
+        s.send(tokio_tungstenite::tungstenite::Message::Text(ask.clone())).await.expect("send");
+        let sub = next_of(&mut s, "inbox_subscribed").await;
+        socks.push((tok == OWNER, s, sub));
+    }
+    for (owner, _, sub) in &socks {
+        let has = sub["conversations"].as_array().expect("conversations").iter().any(|c| c == conv.as_str());
+        assert_eq!(has, *owner, "owner {owner}: {sub}");
+    }
+    let r = post(port, "/cli/thread/post", OWNER, json!({ "addr": conv, "text": "after the subscribe" })).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let (_, mut owner_sock, _) = socks.remove(0);
+    let (_, mut member_sock, _) = socks.remove(0);
+    let line = next_of(&mut owner_sock, "thread_message").await;
+    assert!(line.to_string().contains("after the subscribe"), "{line}");
+    let none = tokio::time::timeout(std::time::Duration::from_secs(2), next_of(&mut member_sock, "thread_message")).await;
+    assert!(none.is_err(), "the Member got a line of the notice: {none:?}");
+}
+
 /// Bite: the overlay socket on `ticket:<id>` carries every stored ticket
 /// message (from the ticket route too), on the ticket's rights.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
