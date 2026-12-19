@@ -457,6 +457,16 @@ fn an_agent_sees_a_connected_workspaces_address_and_number_of_friends_only() {
     assert_eq!((s, v["view"].is_null(), v["counts"]["pendingIn"].as_i64()), (200, true, Some(1)), "{v}");
 }
 
+/// Our invite to `peer` went out as pairing `pair`.
+fn sent_as(ws: &Ws, peer: &str, pair: &str) -> String {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let h = store::handle_for_workspace(&conn, &ws.id).expect("an address");
+    let f = store::friend_by_peer(&conn, &h.id, peer).expect("our invite");
+    store::set_pair_id(&conn, &f.id, pair).expect("sent");
+    f.id
+}
+
 /// An invite of ours, answered by the other server, is listed and counted
 /// as ours: it waits for a person here to type their code, but nobody asked us.
 #[test]
@@ -481,6 +491,7 @@ fn an_answered_invite_of_ours_is_still_listed_as_ours() {
             peer_fingerprint: Fingerprint::from_bytes([7; 32]),
         })
     };
+    sent_as(&ws, "lab::gamma.postal.bot", "pr_out");
     ask("lab::gamma.postal.bot", Side::From, "pr_out");
     ask("ops::delta.postal.bot", Side::To, "pr_in");
     let (_, v) = call(FRIENDS, agent(&ws), false, Value::Null, &[]);
@@ -490,4 +501,118 @@ fn an_answered_invite_of_ours_is_still_listed_as_ours() {
     assert_eq!((theirs["status"].as_str(), theirs["direction"].as_str()), (Some("pending_in"), Some("in")), "{theirs}");
     let (_, v) = call(STATUS, agent(&ws), false, Value::Null, &[]);
     assert_eq!((v["counts"]["requestsIn"].as_i64(), v["counts"]["requestsOut"].as_i64()), (Some(1), Some(1)), "{v}");
+}
+
+/// A request of THEIRS never passes for our invite: it takes nothing of
+/// ours (who asked, our note), and once our person typed their code it
+/// doesn't touch the row at all.
+#[test]
+fn a_request_of_theirs_never_passes_for_our_invite() {
+    use k2_core::postal::gate::{FriendRequest, HumanGate};
+    use k2_core::postal::sdk::pairing::{Fingerprint, Side};
+    let _kit = PostalKit::new();
+    let _on = switch_for_test(true);
+    let ws = seed_ws("phij");
+    let me = format!("{}::initech.postal.bot", ws.handle);
+    call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": me }), &[]);
+    let raised = |peer: &str, side: Side, pair: &str| {
+        K2Gate.friend_request(&FriendRequest {
+            pair_id: pair.into(),
+            local_handle: me.clone(),
+            peer: peer.into(),
+            peer_owner_name: None,
+            side,
+            show_code: "111222".into(),
+            peer_fingerprint: Fingerprint::from_bytes([7; 32]),
+        });
+        let (_, v) = call(FRIENDS, Who::Owner, false, Value::Null, &[("workspace", &ws.path)]);
+        v["friends"].as_array().expect("rows").iter().find(|f| f["peer"] == peer).cloned().expect("row")
+    };
+    let invite = |peer: &str| {
+        let (s, v) = call(INVITE, Who::Owner, true, json!({ "workspace": ws.path, "to": peer, "why": "our reason" }), &[]);
+        assert_eq!(s, 200, "{v}");
+    };
+    // Before anyone answered ours, unsent or sent: theirs is theirs.
+    for (peer, sent) in [("a1::gamma.postal.bot", false), ("a2::gamma.postal.bot", true)] {
+        invite(peer);
+        if sent {
+            sent_as(&ws, peer, "pr_a2");
+        }
+        let theirs = format!("pr_{}", &peer[..2].to_uppercase());
+        let f = raised(peer, Side::To, &theirs);
+        assert_eq!((f["direction"].as_str(), f["pairId"].as_str(), f["status"].as_str()), (Some("in"), Some(theirs.as_str()), Some("pending_in")), "{f}");
+        assert!(f["askedBy"].is_null() && f["note"].is_null(), "nothing of ours is left on it: {f}");
+    }
+    // Our person typed the code on ours: it stays ours, exactly as it was.
+    let peer = "lab::gamma.postal.bot";
+    invite(peer);
+    let id = sent_as(&ws, peer, "pr_1");
+    assert_eq!(raised(peer, Side::From, "pr_1")["direction"], "out");
+    {
+        let db = k2_core::db::shared();
+        store::confirmed_waiting_peer(&db.lock(), &id, "owner").expect("our person typed their code");
+    }
+    k2_core::postal::gate::clear_code(&id);
+    let row = || k2_core::db::read(|c| store::friend(c, &id)).expect("row");
+    let before = row();
+    raised(peer, Side::To, "pr_2");
+    assert_eq!(row(), before, "a new request of theirs changes nothing");
+    assert_eq!(k2_core::postal::gate::code(&id), None, "nor puts another code up");
+    // A request a person took back doesn't come back when they answer it.
+    let peer = "late::gamma.postal.bot";
+    invite(peer);
+    sent_as(&ws, peer, "pr_late");
+    call(REMOVE, Who::Owner, true, json!({ "workspace": ws.path, "peer": peer }), &[]);
+    assert_eq!(raised(peer, Side::From, "pr_late")["status"], "revoked");
+}
+
+/// Asking again while our own answered invite waits for a code is the same
+/// request, not "they asked first".
+#[test]
+fn inviting_again_while_our_answered_invite_waits_is_the_same_request() {
+    use k2_core::postal::gate::{FriendRequest, HumanGate};
+    use k2_core::postal::sdk::pairing::{Fingerprint, Side};
+    let _kit = PostalKit::new();
+    let _on = switch_for_test(true);
+    let ws = seed_ws("pagn");
+    let me = format!("{}::initech.postal.bot", ws.handle);
+    call(CLAIM, Who::Owner, true, json!({ "workspace": ws.path, "address": me }), &[]);
+    let ask = json!({ "workspace": ws.path, "to": "lab::gamma.postal.bot", "why": "to review PRs" });
+    call(INVITE, Who::Owner, true, ask.clone(), &[]);
+    let id = sent_as(&ws, "lab::gamma.postal.bot", "pr_1");
+    K2Gate.friend_request(&FriendRequest {
+        pair_id: "pr_1".into(),
+        local_handle: me,
+        peer: "lab::gamma.postal.bot".into(),
+        peer_owner_name: None,
+        side: Side::From,
+        show_code: "111222".into(),
+        peer_fingerprint: Fingerprint::from_bytes([7; 32]),
+    });
+    for who in [agent(&ws), Who::Owner] {
+        let (s, v) = call(INVITE, who, true, ask.clone(), &[]);
+        assert_eq!((s, v["friend"]["id"].as_str(), v["friend"]["status"].as_str()), (200, Some(id.as_str()), Some("pending_in")), "{v}");
+    }
+}
+
+/// An agent that names no workspace gets its own, whatever folder it
+/// stands in (the request's `project` is a folder, not a choice).
+#[test]
+fn an_agent_that_names_no_workspace_gets_its_own() {
+    let _kit = PostalKit::new();
+    let _on = switch_for_test(true);
+    let (me, desk) = (seed_ws("pown"), seed_ws("pcwd"));
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO workspace_relations (id, source_project_id, target_project_id, relation_type) VALUES (?1, ?2, ?3, 'peer')",
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), me.id, desk.id],
+        )
+        .expect("connect");
+    }
+    for q in [vec![("project", desk.path.as_str())], vec![("workspace", ""), ("project", desk.path.as_str())]] {
+        let (s, v) = call(STATUS, agent(&me), false, Value::Null, &q);
+        assert_eq!((s, v["workspace"]["id"].as_str(), v["view"].is_null()), (200, Some(me.id.as_str()), true), "{v}");
+    }
 }

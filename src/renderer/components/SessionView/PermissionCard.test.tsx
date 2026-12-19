@@ -666,6 +666,26 @@ describe('PermissionCard: a Postal request with a pairing code (0.46.16)', () =>
     expect(text('permission-consequences')).toBe(words)
   })
 
+  it("a changed key's card never shows the old invite's note", async () => {
+    postalRows.friends = [{ id: 'f-9', peer: 'lab::gamma.postal.bot', status: 'rekey_pending', ownerName: 'Dana', note: 'To review PRs.' }]
+    draw(
+      permissionDoc({
+        view: {
+          action: 'postal.pair.accept',
+          whatChanges: 'Trust the new key of lab::gamma.postal.bot, a Postal friend of billing',
+          consequences: 'lab::gamma.postal.bot’s key changed on the Postal network.',
+          values: [
+            { key: 'workspace', value: 'billing' },
+            { key: 'id', value: 'f-9' },
+            { key: 'pairing', value: 'code' },
+          ],
+        },
+      }),
+    )
+    await waitFor(() => expect(text('permission-code-note')).toContain('Dana'))
+    expect(screen.queryByTestId('postal-pair-note')).toBeNull()
+  })
+
   it("speaks the tab's words: the note on its own line, no raw chips, Reject, and who to read the code to", async () => {
     postalRows.friends = [{ id: 'f-9', peer: 'lab::gamma.postal.bot', status: 'pending_in', ownerName: 'Dana', note: 'Hi from Dana.', codeWaiting: true }]
     draw(

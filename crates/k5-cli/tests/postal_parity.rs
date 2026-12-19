@@ -1087,5 +1087,13 @@ fn the_owner_token_in_a_session() {
             "{}: the binary sent the owner token in a session: {log:?}",
             c.name
         );
+        // No workspace named: the passport's own, never the folder it
+        // stands in (a connected workspace's would answer instead).
+        assert!(
+            log.iter()
+                .all(|l| !l.contains("workspace=%2F") && !l.contains("\"workspace\": \"/")),
+            "{}: the folder went as the workspace: {log:?}",
+            c.name
+        );
     }
 }

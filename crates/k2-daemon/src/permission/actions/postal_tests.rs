@@ -131,12 +131,46 @@ async fn the_card_of_our_own_request_never_calls_our_reason_their_note() {
         let db = k2_core::db::shared();
         let conn = db.lock();
         let h = k2_core::postal::store::handle_for_workspace(&conn, &ws.id).unwrap();
-        k2_core::postal::store::record_outgoing(&conn, &h, &peer, Some("to review PRs"), "owner").unwrap();
+        let f = k2_core::postal::store::record_outgoing(&conn, &h, &peer, Some("to review PRs"), "owner").unwrap();
+        k2_core::postal::store::set_pair_id(&conn, &f.id, "pr_1").unwrap();
     }
-    let got = crate::postal_routes::receive_request(&ws.id, &peer, None, Some("SHA256:abc"), Some("pr_1"), None, Some("111222")).expect("recorded");
-    let vw = view(&ws, got["card"]["card"].as_str().expect("K2 put a card up"));
-    let effect = vw["consequences"].as_str().unwrap();
+    answered_by("lab::gamma.postal.bot", &format!("{}::initech.postal.bot", ws.handle), "pr_1");
+    let open = open_for(&ws.id, PAIR_ACCEPT, None);
+    assert_eq!(open.len(), 1, "K2 put a card up");
+    let effect = effect_of(&open[0]);
     assert!(effect.ends_with(&format!("{} asked for this: \u{201c}to review PRs\u{201d}", ws.handle)) && !effect.contains("Their note"), "{effect}");
+    assert!(!open[0].why.contains("asked to be friends"), "they didn't ask: {}", open[0].why);
+
+    // Friends; months later their key changes. The card is about the key:
+    // our old reason is on it neither as ours nor as theirs.
+    let id = open[0].held_ref.clone().expect("the friend row");
+    {
+        let db = k2_core::db::shared();
+        k2_core::postal::store::pin_accepted(&db.lock(), &id, "old", "pem").unwrap();
+    }
+    crate::postal_routes::receive_rekey(&ws.id, &peer).expect("the key changed");
+    let effect = effect_of(&open[0]);
+    assert!(effect.contains("key changed on the Postal network"), "{effect}");
+    assert!(!effect.contains("to review PRs") && !effect.contains("asked for this") && !effect.contains("Their note"), "{effect}");
+}
+
+/// The peer's server answered our invite `pair` (the network half's call).
+fn answered_by(peer: &str, me: &str, pair: &str) {
+    use k2_core::postal::gate::{FriendRequest, HumanGate};
+    use k2_core::postal::sdk::pairing::{Fingerprint, Side};
+    crate::postal_routes::K2Gate.friend_request(&FriendRequest {
+        pair_id: pair.into(),
+        local_handle: me.into(),
+        peer: peer.into(),
+        peer_owner_name: None,
+        side: Side::From,
+        show_code: "111222".into(),
+        peer_fingerprint: Fingerprint::from_bytes([7; 32]),
+    });
+}
+
+fn effect_of(req: &PermissionRequest) -> String {
+    with_computed(&req.action, &present::ctx_of(req)).expect("words").params["effect"].as_str().expect("effect").to_string()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -326,6 +326,13 @@ describe('PostalTab', () => {
     expect(of('nova::quarry.postal.bot').textContent).toContain('Asks to be friends')
   })
 
+  it('a request of theirs our person accepted keeps their note theirs, and is not counted as sent', async () => {
+    cli.friends = [{ id: 'f6', peer: 'lab::gamma.postal.bot', status: 'pending_out', direction: 'in', pairId: 'pr_1', note: 'Hi from Dana.' }]
+    render(<PostalTab project={project} scope={scope} />)
+    const row = await screen.findByTestId('postal-peer-row')
+    expect(within(row).getByTestId('postal-peer-note').textContent).toBe('Their note: “Hi from Dana.”')
+  })
+
   it("an incoming request shows its note in quotes, and a code request says you'll compare codes", async () => {
     cli.friends = [
       { id: 'f9', peer: 'lab::gamma.postal.bot', status: 'pending_in', ownerName: 'Dana', codeWaiting: true, note: 'Hi from Dana.' },
