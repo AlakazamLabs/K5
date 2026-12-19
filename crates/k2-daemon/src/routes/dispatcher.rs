@@ -15643,7 +15643,6 @@ async fn handle_one_request(
             if let Some(ref principal) = scoped_principal {
                 crate::caller_workspace::stamp_principal(&mut params, principal);
             }
-            crate::apps::attribution::whole_dsn_for_a_service(&from_service, p, &mut params);
             if p == "/cli/db/dsn"
                 && crate::sql_routes::query_requests_test_or_migrator(&params)
                 && !super::http::token_is_owner(&query, state.token.as_str())
@@ -15656,6 +15655,7 @@ async fn handle_one_request(
             }
             let p_owned = p.to_string();
             let resp = crate::rt::spawn_blocking(move || {
+                crate::apps::attribution::whole_dsn_for_a_service(&from_service, &p_owned, &mut params);
                 crate::caller_workspace::with_request_principal(scoped_principal, || {
                     crate::cli::dispatch(&p_owned, &params)
                 })

@@ -11,10 +11,11 @@
 //!
 //! **Its database address (0.47.7).** Since 0.46.11 `GET /cli/db/dsn` leaves
 //! the password out, for the people and agents whose terminal would show it.
-//! A service that asks for its address at its start is neither: attributed
-//! here, it gets the whole one ([`whole_dsn_for_a_service`]). So
-//! that one route is never judged from the port cache (a port is reused),
-//! and it waits for a service that is just being started.
+//! A service that asks for its own workspace's address at its start is
+//! neither: attributed here, it gets the whole one
+//! ([`whole_dsn_for_a_service`]). So that one route is never judged from the
+//! port cache (a port is reused), and it waits for a service that is just
+//! being started.
 //!
 //! **Linux only.** On macOS nothing is attributed (Apps run walled on
 //! Linux only); the warnings there rely on the code scan.
@@ -39,9 +40,17 @@ const CACHE_MAX: usize = 4096;
 pub const DSN_ROUTE: &str = "/cli/db/dsn";
 /// How long a [`DSN_ROUTE`] call waits for a service being started to be
 /// known by its pid (a database write away from its spawn).
-const START_WAIT: Duration = Duration::from_secs(5);
+const START_WAIT: Duration = Duration::from_secs(3);
 
-type Cache = HashMap<u16, (Option<String>, Instant)>;
+/// A live `--cmd` service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Service {
+    id: String,
+    /// The workspace it was published from.
+    project_id: String,
+}
+
+type Cache = HashMap<u16, (Option<Service>, Instant)>;
 
 fn cache() -> &'static Mutex<Cache> {
     static C: OnceLock<Mutex<Cache>> = OnceLock::new();
@@ -53,14 +62,15 @@ fn cache() -> &'static Mutex<Cache> {
 pub enum Verdict {
     /// Not from a published service (or not attributable): carry on.
     NotAnApp,
-    /// From service `id`: counted; carry on (0.46.0 removes nothing).
-    Counted { service_id: String },
+    /// From service `id` of workspace `project_id`: counted; carry on
+    /// (0.46.0 removes nothing).
+    Counted { service_id: String, project_id: String },
     /// From a clean-mode service: refuse.
     Refuse { service_id: String, name: String },
 }
 
-/// The live `--cmd` services: session id (= the child's pid) → service id.
-fn live_cmd_sessions() -> HashMap<i32, String> {
+/// The live `--cmd` services by session id (= the child's pid).
+fn live_cmd_sessions() -> HashMap<i32, Service> {
     let children = crate::publish_runtime::live_children();
     if children.is_empty() {
         return HashMap::new();
@@ -71,7 +81,7 @@ fn live_cmd_sessions() -> HashMap<i32, String> {
     for (project, name, pid) in children {
         if let Ok(Some(row)) = k2_core::published_services::get_by_project_name(&conn, &project, &name) {
             if row.kind != "skin" && row.cmd != k2_core::published_services::CMD_APP_SENTINEL {
-                out.insert(pid, row.id);
+                out.insert(pid, Service { id: row.id, project_id: project });
             }
         }
     }
@@ -102,7 +112,7 @@ owner-token calls it can't trace";
 pub fn worth_checking(peer: SocketAddr) -> bool {
     cfg!(target_os = "linux")
         && peer.ip().is_loopback()
-        && (crate::publish_runtime::start_in_flight() || !crate::publish_runtime::live_children().is_empty())
+        && (crate::publish_runtime::starts().0 > 0 || !crate::publish_runtime::live_children().is_empty())
 }
 
 /// [`owner_token_call`] off the request's own thread.
@@ -111,29 +121,36 @@ pub async fn judge(peer: SocketAddr, local: SocketAddr, path: &str) -> Verdict {
     crate::rt::spawn_blocking(move || owner_token_call(peer, local, &path)).await.unwrap_or(Verdict::NotAnApp)
 }
 
-/// A published service asks for its database's address with the owner token:
-/// answer as with `reveal`, password included. A request that names
-/// `reveal` itself, whatever it says, stays as it is; so does everyone else's.
+/// A published service asks, with the owner token, for the address its own
+/// workspace has (its database, or one shared with it): answer as with
+/// `reveal`, password included. Another workspace's, a test database's and
+/// the migrator's stay as they are for everyone, and so does a request that
+/// names `reveal` itself, whatever it says. Reads the database: call from a
+/// blocking task.
 pub fn whole_dsn_for_a_service(verdict: &Verdict, path: &str, params: &mut HashMap<String, String>) {
-    if path == DSN_ROUTE && matches!(verdict, Verdict::Counted { .. }) {
-        params.entry("reveal".to_string()).or_insert_with(|| "1".to_string());
+    let Verdict::Counted { project_id, .. } = verdict else { return };
+    if path != DSN_ROUTE || params.contains_key("reveal") || crate::sql_routes::query_requests_test_or_migrator(params) {
+        return;
+    }
+    if crate::caller_workspace::resolve_caller_workspace_from_params(params).is_ok_and(|asked| asked.workspace_uuid == *project_id) {
+        params.insert("reveal".to_string(), "1".to_string());
     }
 }
 
 /// The service behind a [`DSN_ROUTE`] call, looked up now. While a service
 /// is being started its pid may not be known yet, so a call nobody matches
-/// looks again once that start is recorded.
-fn service_now(peer: SocketAddr, local: SocketAddr) -> Option<String> {
+/// looks again when a start ends. Holds nothing while it waits.
+fn service_now(peer: SocketAddr, local: SocketAddr) -> Option<Service> {
     let until = Instant::now() + START_WAIT;
     loop {
         // Read before the lookup: a start that ended in between is in it.
-        let starting = crate::publish_runtime::start_in_flight();
+        let (starting, ended) = crate::publish_runtime::starts();
         let sessions = live_cmd_sessions();
         let found = if sessions.is_empty() { None } else { os::find_service(peer.port(), local.port(), &sessions) };
-        if found.is_some() || !starting || Instant::now() >= until {
+        if found.is_some() || starting == 0 || Instant::now() >= until {
             return found;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        crate::publish_runtime::wait_for_a_start_to_end(ended, until);
     }
 }
 
@@ -165,7 +182,7 @@ pub fn owner_token_call(peer: SocketAddr, local: SocketAddr, path: &str) -> Verd
             v
         }
     };
-    let Some(service_id) = service else { return Verdict::NotAnApp };
+    let Some(Service { id: service_id, project_id }) = service else { return Verdict::NotAnApp };
     let clean = crate::vault::publish_env::is_clean_mode(&service_id);
     record(&service_id, path, clean);
     if clean {
@@ -176,7 +193,7 @@ pub fn owner_token_call(peer: SocketAddr, local: SocketAddr, path: &str) -> Verd
         };
         return Verdict::Refuse { service_id, name };
     }
-    Verdict::Counted { service_id }
+    Verdict::Counted { service_id, project_id }
 }
 
 fn record(service_id: &str, path: &str, refused: bool) {
@@ -216,6 +233,8 @@ pub(crate) use os::client_inode;
 mod os {
     use std::collections::HashMap;
 
+    use super::Service;
+
     /// The inode of the client end of a loopback TCP connection: a row
     /// whose local port is `client_port` and whose remote port is
     /// `server_port`.
@@ -245,7 +264,7 @@ mod os {
         rd.flatten().any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l.as_os_str() == needle))
     }
 
-    pub(super) fn find_service(client_port: u16, server_port: u16, sessions: &HashMap<i32, String>) -> Option<String> {
+    pub(super) fn find_service(client_port: u16, server_port: u16, sessions: &HashMap<i32, Service>) -> Option<Service> {
         let inode = ["/proc/net/tcp", "/proc/net/tcp6"]
             .iter()
             .filter_map(|p| std::fs::read_to_string(p).ok())
@@ -272,7 +291,9 @@ mod os {
 mod os {
     use std::collections::HashMap;
 
-    pub(super) fn find_service(_client_port: u16, _server_port: u16, _sessions: &HashMap<i32, String>) -> Option<String> {
+    use super::Service;
+
+    pub(super) fn find_service(_client_port: u16, _server_port: u16, _sessions: &HashMap<i32, Service>) -> Option<Service> {
         None
     }
 }
@@ -312,24 +333,49 @@ mod tests {
         assert!(hint.contains("K2_APP_KEY") && hint.contains(&format!("{CLI_NAME} app clean-mode jobs off")), "{hint}");
     }
 
-    /// Only a counted service's own call for its database's address gets
+    fn service(id: &str) -> Service {
+        Service { id: id.into(), project_id: "ws-of-it".into() }
+    }
+
+    /// Only a counted service's call for its own workspace's address gets
     /// `reveal`, and never over what the request says itself.
     #[test]
-    fn only_a_counted_service_gets_its_whole_database_address() {
-        let counted = Verdict::Counted { service_id: "svc".into() };
+    fn only_a_counted_service_gets_its_own_workspaces_whole_address() {
+        let _db = k2_core::db::scoped_for_test();
+        {
+            let h = k2_core::db::shared();
+            let conn = h.lock();
+            for ws in ["ws-of-it", "ws-other"] {
+                conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, '/tmp/' || ?1)", [ws]).unwrap();
+            }
+        }
+        let counted = Verdict::Counted { service_id: "svc".into(), project_id: "ws-of-it".into() };
         let refused = Verdict::Refuse { service_id: "svc".into(), name: "jobs".into() };
-        let reveal = |v: &Verdict, path: &str, said: Option<&str>| {
-            let mut p: HashMap<String, String> = said.map(|s| ("reveal".to_string(), s.to_string())).into_iter().collect();
+        let reveal = |v: &Verdict, path: &str, said: &[(&str, &str)]| {
+            let mut p: HashMap<String, String> = said.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             whole_dsn_for_a_service(v, path, &mut p);
             p.remove("reveal")
         };
-        assert_eq!(reveal(&counted, DSN_ROUTE, None).as_deref(), Some("1"));
-        for said in ["0", "false", "", "1"] {
-            assert_eq!(reveal(&counted, DSN_ROUTE, Some(said)).as_deref(), Some(said), "the request's own word stands");
+        for own in ["ws-of-it", "/tmp/ws-of-it"] {
+            assert_eq!(reveal(&counted, DSN_ROUTE, &[("project", own)]).as_deref(), Some("1"), "{own}");
+            assert_eq!(reveal(&counted, DSN_ROUTE, &[("project", own), ("db", "shared")]).as_deref(), Some("1"), "{own}: a named one");
         }
-        assert_eq!(reveal(&Verdict::NotAnApp, DSN_ROUTE, None), None);
-        assert_eq!(reveal(&refused, DSN_ROUTE, None), None);
-        assert_eq!(reveal(&counted, "/cli/db/list", None), None);
+        for said in ["0", "false", "", "1"] {
+            assert_eq!(reveal(&counted, DSN_ROUTE, &[("project", "ws-of-it"), ("reveal", said)]).as_deref(), Some(said), "the request's own word stands");
+        }
+        for as_for_everyone in [
+            &[("project", "ws-other")][..],
+            &[("project", "no-such-workspace")],
+            &[],
+            &[("project", "ws-of-it"), ("test", "1")],
+            &[("project", "ws-of-it"), ("test", "1"), ("actor", "migrator")],
+            &[("project", "ws-of-it"), ("actor", "migrator")],
+        ] {
+            assert_eq!(reveal(&counted, DSN_ROUTE, as_for_everyone), None, "{as_for_everyone:?}");
+        }
+        assert_eq!(reveal(&Verdict::NotAnApp, DSN_ROUTE, &[("project", "ws-of-it")]), None);
+        assert_eq!(reveal(&refused, DSN_ROUTE, &[("project", "ws-of-it")]), None);
+        assert_eq!(reveal(&counted, "/cli/db/list", &[("project", "ws-of-it")]), None);
     }
 
     /// A port a service used a moment ago may be someone else's now: the
@@ -339,11 +385,11 @@ mod tests {
         let _db = k2_core::db::scoped_for_test();
         // Port 1: no test process listens or connects there.
         let (peer, local): (SocketAddr, SocketAddr) = ("127.0.0.1:1".parse().unwrap(), "127.0.0.1:4000".parse().unwrap());
-        cache().lock().insert(1, (Some("svc-cached".into()), Instant::now()));
+        cache().lock().insert(1, (Some(service("svc-cached")), Instant::now()));
         let other = owner_token_call(peer, local, "/cli/app/keys");
         let dsn = owner_token_call(peer, local, DSN_ROUTE);
         cache().lock().remove(&1);
-        assert_eq!(other, Verdict::Counted { service_id: "svc-cached".into() });
+        assert_eq!(other, Verdict::Counted { service_id: "svc-cached".into(), project_id: "ws-of-it".into() });
         assert_eq!(dsn, Verdict::NotAnApp);
     }
 
@@ -394,7 +440,7 @@ mod tests {
             let _ = c.wait();
         }
         crate::publish_runtime::test_forget_live_child("ws-start", "early");
-        assert_eq!(asked, Verdict::Counted { service_id: row.id });
+        assert_eq!(asked, Verdict::Counted { service_id: row.id, project_id: "ws-start".into() });
         assert_eq!(outside, Verdict::NotAnApp, "its own session, no service");
     }
 
@@ -430,15 +476,15 @@ mod tests {
         }
         let mut child = cmd.spawn().expect("python3 on the Linux test box");
         let (mut conn, peer) = l.accept().unwrap();
-        let sessions: HashMap<i32, String> = [(child.id() as i32, "svc-linux".to_string())].into_iter().collect();
+        let sessions: HashMap<i32, Service> = [(child.id() as i32, service("svc-linux"))].into_iter().collect();
         let found = os::find_service(peer.port(), port, &sessions);
-        let other: HashMap<i32, String> = [(1, "init".to_string())].into_iter().collect();
+        let other: HashMap<i32, Service> = [(1, service("init"))].into_iter().collect();
         let not_found = os::find_service(peer.port(), port, &other);
         let _ = child.kill();
         let _ = child.wait();
         let mut b = [0u8; 1];
         let _ = conn.read(&mut b);
-        assert_eq!(found.as_deref(), Some("svc-linux"));
+        assert_eq!(found, Some(service("svc-linux")));
         assert_eq!(not_found, None, "another session is not this service");
     }
 }

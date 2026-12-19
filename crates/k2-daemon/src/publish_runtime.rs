@@ -166,28 +166,41 @@ pub fn live_children() -> Vec<(String, String, i32)> {
         .collect()
 }
 
-static STARTS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// `--cmd` starts under way, and how many have ended.
+static STARTS: Mutex<(usize, u64)> = Mutex::new((0, 0));
+static START_ENDED: std::sync::Condvar = std::sync::Condvar::new();
 
-/// Held from before a service's spawn until it is in [`live_children`]: its
-/// process may call the daemon before the daemon knows its pid.
+/// Held from before a `--cmd` service's spawn until it is in
+/// [`live_children`]: its process may call the daemon before the daemon
+/// knows its pid.
 pub(crate) struct StartInFlight(());
 
 impl StartInFlight {
     pub(crate) fn begin() -> Self {
-        STARTS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        STARTS.lock().unwrap_or_else(|e| e.into_inner()).0 += 1;
         Self(())
     }
 }
 
 impl Drop for StartInFlight {
     fn drop(&mut self) {
-        STARTS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        let mut s = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+        *s = (s.0 - 1, s.1 + 1);
+        START_ENDED.notify_all();
     }
 }
 
-/// Is a service between its spawn and [`live_children`] right now?
-pub(crate) fn start_in_flight() -> bool {
-    STARTS_IN_FLIGHT.load(Ordering::SeqCst) > 0
+/// The starts between a spawn and [`live_children`] right now, and how many
+/// have ended so far.
+pub(crate) fn starts() -> (usize, u64) {
+    *STARTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Until another start ends than the `ended` known, or `until`.
+pub(crate) fn wait_for_a_start_to_end(ended: u64, until: Instant) {
+    let s = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+    let left = until.saturating_duration_since(Instant::now());
+    drop(START_ENDED.wait_timeout_while(s, left, |s| s.1 == ended).unwrap_or_else(|e| e.into_inner()));
 }
 
 fn live_remove(project_id: &str, name: &str) -> Option<Arc<LiveChild>> {
@@ -1682,7 +1695,7 @@ fn start_inner(
         }
     }
     let cwd = PathBuf::from(&row.cwd);
-    let starting = StartInFlight::begin();
+    let starting = (row.kind != KIND_SKIN).then(StartInFlight::begin);
     let (child, pid, job) = if row.kind == KIND_SKIN {
         spawn_skin_helper(&row, project_id, name).map_err(PublishError::fail)?
     } else {
