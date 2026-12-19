@@ -52,8 +52,22 @@ vi.mock('@/lib/daemon-cli', async () => {
     isHostSwitchedError: () => false,
   }
 })
-const role = vi.hoisted(() => ({ current: 'owner' as string | null }))
-vi.mock('@/components/Presence/PresenceKickButton', () => ({ fetchViewerRole: vi.fn(async () => role.current) }))
+const role = vi.hoisted(() => ({ current: 'owner' as string | null, on: {} as Record<string, string> }))
+vi.mock('@/components/Presence/PresenceKickButton', () => ({ fetchViewerRole: vi.fn(async (scope?: { hostKey?: string }) => role.on[scope?.hostKey ?? ''] ?? role.current) }))
+// What each server's /boot-status lists now; a scope here reads `known`,
+// what the app was told last (as the real one does).
+const boot = vi.hoisted(() => ({ lists: {} as Record<string, string[]>, known: {} as Record<string, string[]>, reads: [] as string[] }))
+vi.mock('@/lib/host-ops', () => ({
+  hostBootStatus: vi.fn(async ({ base }: { base: string }) => {
+    boot.reads.push(base)
+    return { ready: true, version: '0.47.7', features: boot.lists[base] ?? [] }
+  }),
+}))
+vi.mock('@/kessel/server-scope', () => ({
+  noteServerVersion: (key: string, _v: string | null, features: string[]) => {
+    boot.known[key] = features
+  },
+}))
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
@@ -62,6 +76,7 @@ import {
   ADMIN_AGENT_CALLER_KNOWN,
   ADMIN_AGENT_CALLER_TRUSTED,
   ADMIN_AGENT_DRAWER_LABEL,
+  ADMIN_AGENT_FENCE_NEXT,
   ADMIN_AGENT_HINT,
   ADMIN_AGENT_LABEL,
   ADMIN_AGENT_LOCKED_LINE,
@@ -81,7 +96,7 @@ import type { ProjectWithWorkspaces } from '@/stores/projects'
 const project = { id: 'ws-ada', name: 'Ada', path: '/ws/ada', handle: 'ada' } as unknown as ProjectWithWorkspaces
 
 function scopeWith(features: string[]): ServerScope {
-  return { serverSupports: (f: string) => features.includes(f) } as unknown as ServerScope
+  return { hostKey: 'local', creds: async () => ({ token: '' }), httpBase: async () => 'local', serverSupports: (f: string) => features.includes(f) } as unknown as ServerScope
 }
 
 function mount(features: string[] = [ADMIN_AGENTS_FEATURE]): void {
@@ -345,7 +360,7 @@ describe('the setup row on the server\'s Kessel (server switch off)', () => {
     useFirstRunStore.setState({ entries: { [SCOPE_ID]: { doc, error: null } } })
   }
   function mountSetup(features: string[] = [ADMIN_AGENT_SETUP_FEATURE]): void {
-    const scope = { id: SCOPE_ID, serverSupports: (f: string) => features.includes(f) } as unknown as ServerScope
+    const scope = { ...scopeWith(features), id: SCOPE_ID } as unknown as ServerScope
     render(<AgentAdminAgentToggle project={project} scope={scope} />)
   }
 
@@ -387,5 +402,77 @@ describe('the setup row on the server\'s Kessel (server switch off)', () => {
     expect(cli.asks).toEqual([])
     expect(screen.getByTestId('admin-agent-error').textContent).toContain('make your own sign-in')
     expect(sw.getAttribute('aria-checked')).toBe('false')
+  })
+})
+
+describe('the server the page is about', () => {
+  const at = (hostKey: string): ServerScope =>
+    ({
+      id: hostKey,
+      hostKey,
+      isRemote: true,
+      creds: async () => ({ token: 't' }),
+      httpBase: async () => hostKey,
+      serverSupports: (f: string) => (boot.known[hostKey] ?? []).includes(f),
+    }) as unknown as ServerScope
+  const seeded = (hostKey: string): void => {
+    const doc = parseFirstRunDoc({ enabled: true, rows: [], kesselSeat: { exists: true, workspaceId: 'ws-ada', name: 'Kessel' } })
+    useFirstRunStore.setState({ entries: { [hostKey]: { doc, error: null } } })
+  }
+  afterEach(() => {
+    Object.assign(role, { on: {} })
+    Object.assign(boot, { lists: {}, known: {}, reads: [] })
+  })
+
+  // Bite: ask `fetchViewerRole()` for the window's server in either row.
+  it.each([
+    ['the switch row', [ADMIN_AGENTS_FEATURE]],
+    ['the setup row', [ADMIN_AGENT_SETUP_FEATURE]],
+  ])('%s asks that server who you are, and again when the page moves to another', async (_what, features) => {
+    boot.known = { 'mine.example': features, 'theirs.example': features }
+    role.current = 'owner' // on the window's own server
+    role.on = { 'mine.example': 'owner', 'theirs.example': 'member' }
+    seeded('theirs.example')
+    useFirstRunStore.setState((s) => ({ entries: { ...s.entries, 'mine.example': s.entries['theirs.example'] } }))
+    const { rerender, container } = render(<AgentAdminAgentToggle project={project} scope={at('theirs.example')} />)
+    await waitFor(() => expect(container.innerHTML).toBe(''))
+    rerender(<AgentAdminAgentToggle project={project} scope={at('mine.example')} />)
+    await waitFor(() => expect((screen.getByRole('switch') as HTMLButtonElement).disabled).toBe(false))
+    rerender(<AgentAdminAgentToggle project={project} scope={at('theirs.example')} />)
+    await waitFor(() => expect(container.innerHTML).toBe(''))
+  })
+
+  // Bite: drop the re-read after a step, and both rows stay as they were.
+  it('turning the first one on is seen at once: the server’s own row goes live, and another agent’s row appears', async () => {
+    boot.known = { 'mine.example': [ADMIN_AGENT_SETUP_FEATURE] }
+    boot.lists = { 'mine.example': [ADMIN_AGENT_SETUP_FEATURE, ADMIN_AGENTS_FEATURE] }
+    seeded('mine.example')
+    const scope = at('mine.example')
+    const other = { ...project, id: 'ws-ada', handle: 'ada' } as ProjectWithWorkspaces
+    render(<AgentAdminAgentToggle project={other} scope={scope} />)
+    const before = (await screen.findByTestId('admin-agent-setup-toggle')) as HTMLButtonElement
+    await waitFor(() => expect(before.disabled).toBe(false))
+    cli.listed = ['ws-ada']
+    await act(async () => {
+      fireEvent.click(before)
+    })
+    expect(boot.reads).toEqual(['mine.example'])
+    const live = (await screen.findByTestId('admin-agent-toggle')) as HTMLButtonElement
+    await waitFor(() => expect(live.getAttribute('aria-checked')).toBe('true'))
+    expect(screen.queryByTestId('admin-agent-setup-toggle')).toBeNull()
+    // Off leaves the server's switch alone: nothing to read again.
+    await waitFor(() => expect(live.disabled).toBe(false))
+    await act(async () => {
+      fireEvent.click(live)
+    })
+    expect(boot.reads).toEqual(['mine.example'])
+  })
+
+  it('a fence that waits for its next chat is said', async () => {
+    boot.known = { 'mine.example': [ADMIN_AGENTS_FEATURE] }
+    cli.listed = ['ws-ada']
+    cli.about = { fenceNextChat: true, fenceSuggested: false, refreshNeeded: false }
+    render(<AgentAdminAgentToggle project={project} scope={at('mine.example')} />)
+    expect((await screen.findByTestId('admin-agent-fence-next')).textContent).toBe(ADMIN_AGENT_FENCE_NEXT)
   })
 })

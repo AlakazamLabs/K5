@@ -13,7 +13,7 @@
 // An Admin sees it read-only; a Member doesn't see it. A server that doesn't
 // name choices (before 0.47.7) draws nothing.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Tag, Toggle } from '@/components/ui'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { daemonCliGet } from '@/lib/daemon-cli'
@@ -72,17 +72,32 @@ export function AdminAgentPicker({
   const [error, setError] = useState<string | null>(null)
   const [all, setAll] = useState(false)
 
+  // The newest read wins, and one for another server never lands here.
+  const asked = useRef(0)
   const load = useCallback(async (): Promise<void> => {
+    const mine = ++asked.current
     try {
-      setListed(parseAdminAgentChoices(await daemonCliGet<unknown>(scope, 'admin-agent/list')))
+      const answer = parseAdminAgentChoices(await daemonCliGet<unknown>(scope, 'admin-agent/list'))
+      if (mine !== asked.current) return
+      setListed(answer)
       setError(null)
     } catch (e) {
-      setError(daemonErrorText(e))
+      if (mine === asked.current) setError(daemonErrorText(e))
     }
   }, [scope])
 
   useEffect(() => {
-    if (shown) void load()
+    setListed(null)
+    setError(null)
+    setAll(false)
+  }, [scope])
+
+  useEffect(() => {
+    if (!shown) return
+    void load()
+    return () => {
+      asked.current += 1
+    }
   }, [shown, load, nonce])
 
   if (!shown || (!listed && !error) || listed?.choices.length === 0) return null
@@ -91,6 +106,7 @@ export function AdminAgentPicker({
   // In the daemon's order either way, so a row never jumps when it turns on.
   const rows = all ? choices : first
   const more = choices.length - first.length
+  const note = role === 'owner' ? listed?.callerLine : ADMIN_AGENT_LOCKED_LINE
 
   return (
     <SettingsGroup title={ADMIN_AGENT_LABEL} hint={ADMIN_AGENT_PICKER_HINT} settingId="permission-cards.admin-agent" card>
@@ -109,9 +125,9 @@ export function AdminAgentPicker({
           </Button>
         </div>
       ) : null}
-      {listed ? (
+      {listed && note ? (
         <p className={`px-4 py-3 ${SETTING_ROW_HINT}`} data-testid="admin-agent-picker-note">
-          {role === 'owner' ? listed.callerLine : ADMIN_AGENT_LOCKED_LINE}
+          {note}
         </p>
       ) : null}
     </SettingsGroup>

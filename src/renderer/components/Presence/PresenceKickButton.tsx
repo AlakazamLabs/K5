@@ -31,7 +31,7 @@ import { useEffect, useState } from 'react'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { onActiveHostChange } from '@/stores/connect-host'
 import type { RosterUser } from '@/stores/presence'
-import { primaryScope } from '@/kessel/server-scope'
+import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { useTip } from '@/lib/tip'
 
 /** Login roles the kick matrix reasons about. There is no `viewer`
@@ -57,14 +57,17 @@ export function canKick(myRole: string | null, targetRole: string): boolean {
 
 const WHOAMI_TTL_MS = 10_000
 
-let whoamiCache: { at: number; promise: Promise<WireRole | null> } | null = null
+/** By server: the role is that server's answer about this login. */
+const whoamiCache = new Map<string, { at: number; promise: Promise<WireRole | null> }>()
 
-export function fetchViewerRole(): Promise<WireRole | null> {
+/** The viewer's role on `scope`'s server (the window's own unless named). */
+export function fetchViewerRole(scope: ServerScope = primaryScope()): Promise<WireRole | null> {
   const now = Date.now()
-  if (!whoamiCache || now - whoamiCache.at > WHOAMI_TTL_MS) {
-    whoamiCache = {
+  let entry = whoamiCache.get(scope.hostKey)
+  if (!entry || now - entry.at > WHOAMI_TTL_MS) {
+    entry = {
       at: now,
-      promise: daemonCliGet<{ role?: string; owner?: boolean }>(primaryScope(), 'auth/whoami')
+      promise: daemonCliGet<{ role?: string; owner?: boolean }>(scope, 'auth/whoami')
         .then((data): WireRole | null => {
           if (data.role === 'owner' || data.role === 'admin' || data.role === 'member') {
             return data.role
@@ -74,19 +77,20 @@ export function fetchViewerRole(): Promise<WireRole | null> {
         })
         .catch(() => null),
     }
+    whoamiCache.set(scope.hostKey, entry)
   }
-  return whoamiCache.promise
+  return entry.promise
 }
 
 // Per-daemon identity — a host switch invalidates the cached role
 // (presence-store convention, #625 seam).
 onActiveHostChange(() => {
-  whoamiCache = null
+  whoamiCache.clear()
 })
 
 /** Test-only: reset the module cache between vitest cases. */
 export function __resetWhoamiCacheForTests(): void {
-  whoamiCache = null
+  whoamiCache.clear()
 }
 
 interface PresenceKickButtonProps {

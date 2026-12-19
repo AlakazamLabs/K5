@@ -18,14 +18,20 @@ vi.mock('@tauri-apps/api/core', () => ({
 const cli = vi.hoisted(() => ({
   whoami: { role: 'owner', owner: true } as unknown,
   getCalls: [] as string[],
+  other: { role: 'member' } as unknown,
 }))
 vi.mock('@/lib/daemon-cli', async () => {
   const { primaryOnly } = await import('@/test-utils/scope')
+  const ownServer = primaryOnly(async (route: string) => {
+    cli.getCalls.push(route)
+    return cli.whoami
+  })
   return {
-    daemonCliGet: vi.fn(primaryOnly(async (route: string) => {
-      cli.getCalls.push(route)
-      return cli.whoami
-    })),
+    daemonCliGet: vi.fn(async (scope: { hostKey: string }, route: string) => {
+      if (scope.hostKey !== 'other.example') return ownServer(scope as never, route)
+      cli.getCalls.push(`other ${route}`)
+      return cli.other
+    }),
     daemonCliPost: primaryOnly(vi.fn(async () => ({ success: true }))),
   }
 })
@@ -99,5 +105,14 @@ describe('fetchViewerRole — whoami single-flight cache', () => {
   it('a whoami failure resolves null (button hides; daemon still enforces)', async () => {
     vi.mocked(daemonCliGet).mockRejectedValueOnce(new Error('boom'))
     expect(await fetchViewerRole()).toBeNull()
+  })
+
+  // Bite: ask (or cache) for the window's server alone, and an Owner here
+  // reads as one on a server where they are a Member.
+  it('asks the server it is named, and keeps each server’s answer apart', async () => {
+    cli.whoami = { role: 'owner', owner: true }
+    const other = { hostKey: 'other.example' } as unknown as import('@/kessel/server-scope').ServerScope
+    expect(await Promise.all([fetchViewerRole(), fetchViewerRole(other), fetchViewerRole(other), fetchViewerRole()])).toEqual(['owner', 'member', 'member', 'owner'])
+    expect([...cli.getCalls].sort()).toEqual(['auth/whoami', 'other auth/whoami'])
   })
 })

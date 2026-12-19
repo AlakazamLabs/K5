@@ -15,14 +15,15 @@ const cli = vi.hoisted(() => ({
   confirmed: 'tok-1' as string | null,
   refuse: null as string | null,
   refreshNeeded: false,
+  answer: null as ((scope: unknown) => Promise<Record<string, unknown>>) | null,
 }))
 vi.mock('@/lib/daemon-cli', async () => {
   const { DaemonHttpError } = await import('@/lib/daemon-http-error')
   return {
-    daemonCliGet: async (_s: unknown, route: string) => {
+    daemonCliGet: async (scope: unknown, route: string) => {
       if (route !== 'admin-agent/list') throw new Error(`unexpected GET ${route}`)
       cli.gets += 1
-      return cli.list
+      return cli.answer ? cli.answer(scope) : cli.list
     },
     presenceConfirm: async () => cli.confirmed,
     daemonCliPost: async (_s: unknown, route: string, body: Record<string, unknown>) => {
@@ -41,8 +42,10 @@ vi.mock('@/lib/daemon-cli', async () => {
     },
   }
 })
+// The re-read of what the server lists has its own test (AgentAdminAgentToggle).
+vi.mock('@/lib/reread-features', () => ({ rereadServerFeatures: vi.fn(async () => undefined), useServerFeatures: () => 0 }))
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AdminAgentPicker, parseAdminAgentChoices } from './AdminAgentPicker'
 import { ADMIN_AGENT_CALLER_KNOWN, ADMIN_AGENT_CALLER_TRUSTED, ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE } from './AgentAdminAgentToggle'
 import type { ServerScope } from '@/kessel/server-scope'
@@ -63,7 +66,7 @@ const checked = (name: string): string | null => sw(name).getAttribute('aria-che
 
 afterEach(() => {
   cleanup()
-  Object.assign(cli, { list: {}, gets: 0, posts: [], confirmed: 'tok-1', refuse: null, refreshNeeded: false })
+  Object.assign(cli, { list: {}, gets: 0, posts: [], confirmed: 'tok-1', refuse: null, refreshNeeded: false, answer: null })
 })
 
 describe('choosing the admin agent', () => {
@@ -159,3 +162,29 @@ describe('choosing the admin agent', () => {
     expect(() => parseAdminAgentChoices({ choices: 'x' })).toThrow(/not a list/)
   })
 })
+
+describe('the server the list is about', () => {
+  const scopeOf = (): ServerScope => ({ serverSupports: (f: string) => f === ADMIN_AGENT_SETUP_FEATURE }) as unknown as ServerScope
+  // Bite: drop the newest-read guard, and the first server's late answer
+  // replaces the second's.
+  it('another server’s late answer never lands', async () => {
+    let late: () => void = () => undefined
+    const [first, second] = [scopeOf(), scopeOf()]
+    cli.answer = async (scope: unknown) => {
+      if (scope === first) await new Promise<void>((done) => (late = done))
+      return { ok: true, choices: [scope === first ? choice('Theirs', { suggested: true }) : OWN] }
+    }
+    const { rerender } = render(<AdminAgentPicker scope={first} role="owner" />)
+    rerender(<AdminAgentPicker scope={second} role="owner" />)
+    await waitFor(() => expect(rows()).toEqual(['helper']))
+    await act(async () => late())
+    expect(rows()).toEqual(['helper'])
+  })
+
+  it('a server that doesn’t say who vouches for the caller gets no empty line', async () => {
+    mount([OWN])
+    await screen.findByText('Suggested')
+    expect(screen.queryByTestId('admin-agent-picker-note')).toBeNull()
+  })
+})
+

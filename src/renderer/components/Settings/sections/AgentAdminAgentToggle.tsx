@@ -16,8 +16,9 @@
 // tells the person about this computer: whether it knows by itself which
 // agent is calling (`knowsCaller`), whether a fence can be suggested, as a
 // setting of its own (`fenceSuggested`), and whether the agent's chat needs a
-// refresh before its admin commands work (`refreshNeeded`). An older server
-// sends none of them and the row says nothing.
+// refresh before its admin commands work (`refreshNeeded`), and whether its
+// fence waits for its next chat (`fenceNextChat`). An older server sends
+// none of them and the row says nothing.
 //
 // In the Agent drawer (`compact`) there's no room for the hint, so the row's
 // label says what the switch does, as the rows below it do, and an Admin
@@ -38,6 +39,7 @@ import { daemonErrorText } from '@/lib/daemon-error'
 import { daemonCliGet, daemonCliPost, presenceConfirm } from '@/lib/daemon-cli'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
+import { rereadServerFeatures, useServerFeatures } from '@/lib/reread-features'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import { useFirstRunStore } from '@/stores/first-run'
@@ -64,6 +66,8 @@ export const ADMIN_AGENT_HINT =
 export const ADMIN_AGENT_CALLER_TRUSTED = `On this computer, ${PRODUCT_NAME}'s rules guide this agent like trusted staff; the computer itself can't check which agent is calling.`
 /** Where the root helper places each agent's sessions (Linux servers). */
 export const ADMIN_AGENT_CALLER_KNOWN = 'On this server, the computer itself knows which agent is calling.'
+/** Its fence is on and its running chat started before that. */
+export const ADMIN_AGENT_FENCE_NEXT = 'Its folder fence starts with its next chat: the one running now started before it.'
 export const ADMIN_AGENT_REFRESH = 'Refresh its chat first: it started before this server could tell its agents apart, so its admin commands wait for that.'
 
 /** The sentence for the daemon's `knowsCaller`; null when it doesn't say. */
@@ -80,7 +84,7 @@ export function adminAgentRights(role: Role | null): { show: boolean; canFlip: b
 }
 
 /** What the server says about this agent here (`list` and `switch` on). */
-type About = { knowsCaller?: unknown; fenceSuggested?: unknown; refreshNeeded?: unknown }
+type About = { knowsCaller?: unknown; fenceSuggested?: unknown; fenceNextChat?: unknown; refreshNeeded?: unknown }
 type ListAnswer = About & { agents?: { workspace?: unknown }[] }
 type Confirm = { action?: unknown; secretId?: unknown }
 
@@ -98,14 +102,20 @@ function adminConfirmOf(err: unknown): { action: string; secretId: string } | nu
  *  raise it) and post it again with its token. Null: the sheet was
  *  cancelled, so nothing changed. */
 export async function postAdminAgentStep(scope: ServerScope, route: string, body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
-  try {
-    return await daemonCliPost<Record<string, unknown>>(scope, route, body)
-  } catch (e) {
-    const ask = adminConfirmOf(e)
-    if (!ask) throw e
-    const token = await presenceConfirm(scope, ask)
-    return token ? daemonCliPost<Record<string, unknown>>(scope, route, { ...body, confirmToken: token }) : null
-  }
+  const answer = await (async () => {
+    try {
+      return await daemonCliPost<Record<string, unknown>>(scope, route, body)
+    } catch (e) {
+      const ask = adminConfirmOf(e)
+      if (!ask) throw e
+      const token = await presenceConfirm(scope, ask)
+      return token ? daemonCliPost<Record<string, unknown>>(scope, route, { ...body, confirmToken: token }) : null
+    }
+  })()
+  // Turning one on can turn the server's switch on with it, and every
+  // agent's row follows that.
+  if (answer && body.mode !== 'off') await rereadServerFeatures(scope)
+  return answer
 }
 
 /** The server's Kessel, from the setup status (`kesselSeat`, else the live
@@ -130,6 +140,7 @@ export function adminAgentRowShown(listed: boolean, setupStep: boolean, projectI
  *  [`adminAgentRowShown`] (the server switch on, or the server's Kessel on a
  *  server that takes the setup step). */
 export function AdminAgentGroup({ project, scope }: { project: ProjectWithWorkspaces; scope: ServerScope }): React.JSX.Element | null {
+  useServerFeatures()
   const listed = scope.serverSupports(ADMIN_AGENTS_FEATURE)
   const setupStep = scope.serverSupports(ADMIN_AGENT_SETUP_FEATURE)
   const kesselId = useServerKesselId(scope, !listed && setupStep)
@@ -150,6 +161,7 @@ export function AgentAdminAgentToggle({
   scope: ServerScope
   compact?: boolean
 }): React.JSX.Element | null {
+  useServerFeatures()
   const listed = scope.serverSupports(ADMIN_AGENTS_FEATURE)
   const [role, setRole] = useState<Role | null>(null)
   const [on, setOn] = useState<boolean | null>(null)
@@ -160,27 +172,34 @@ export function AgentAdminAgentToggle({
   const lockedId = useId()
   const callerId = useId()
 
-  const load = useCallback(async (): Promise<void> => {
-    try {
-      const list = await daemonCliGet<ListAnswer>(scope, 'admin-agent/list', { workspace: project.id })
-      setAbout(list)
-      setOn((list.agents ?? []).some((a) => a.workspace === project.id))
-    } catch (e) {
-      setError(daemonErrorText(e))
-    }
-  }, [scope, project.id])
+  const load = useCallback(
+    async (live: () => boolean): Promise<void> => {
+      try {
+        const list = await daemonCliGet<ListAnswer>(scope, 'admin-agent/list', { workspace: project.id })
+        if (!live()) return
+        setAbout(list)
+        setOn((list.agents ?? []).some((a) => a.workspace === project.id))
+      } catch (e) {
+        if (live()) setError(daemonErrorText(e))
+      }
+    },
+    [scope, project.id],
+  )
 
   useEffect(() => {
     if (!listed) return
     let live = true
-    void fetchViewerRole().then((r) => {
+    setRole(null)
+    setOn(null)
+    setError(null)
+    void fetchViewerRole(scope).then((r) => {
       if (live) setRole(r as Role | null)
     })
-    void load()
+    void load(() => live)
     return () => {
       live = false
     }
-  }, [listed, load])
+  }, [listed, load, scope])
 
   if (!listed) return <KesselAdminSetupRow project={project} scope={scope} compact={compact} />
   const { show, canFlip } = adminAgentRights(role)
@@ -254,6 +273,11 @@ export function AgentAdminAgentToggle({
             <code className="font-mono text-[var(--color-text-primary)]">{`${CLI_NAME} agent isolation ${project.handle ?? project.name} fence`}</code>, in a terminal of your own.
           </p>
         ) : null}
+        {!compact && on === true && about.fenceNextChat === true ? (
+          <p className={note} data-testid="admin-agent-fence-next">
+            {ADMIN_AGENT_FENCE_NEXT}
+          </p>
+        ) : null}
         {on === true && about.refreshNeeded === true ? (
           <p className={note} data-testid="admin-agent-refresh">
             {ADMIN_AGENT_REFRESH}
@@ -291,6 +315,7 @@ function KesselAdminSetupRow({
   const shown = adminAgentRowShown(false, setupStep, project.id, kesselId)
   const [role, setRole] = useState<Role | null>(null)
   const [on, setOn] = useState(false)
+  const [refresh, setRefresh] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const save = useSaveStatus()
@@ -299,13 +324,14 @@ function KesselAdminSetupRow({
   useEffect(() => {
     if (!shown) return
     let live = true
-    void fetchViewerRole().then((r) => {
+    setRole(null)
+    void fetchViewerRole(scope).then((r) => {
       if (live) setRole(r as Role | null)
     })
     return () => {
       live = false
     }
-  }, [shown])
+  }, [shown, scope])
 
   if (!shown) return null
   const { show, canFlip } = adminAgentRights(role)
@@ -319,8 +345,10 @@ function KesselAdminSetupRow({
     setBusy(true)
     setError(null)
     try {
-      if (!(await postAdminAgentStep(scope, 'admin-agent/setup', {}))) return
+      const answer = await postAdminAgentStep(scope, 'admin-agent/setup', {})
+      if (!answer) return
       setOn(true)
+      setRefresh((answer.adminAgent as About | undefined)?.refreshNeeded === true)
       save.saved()
     } catch (e) {
       setError(daemonErrorText(e))
@@ -353,6 +381,11 @@ function KesselAdminSetupRow({
       >
         <div className={SETTING_ROW_LABEL}>{label}</div>
         <div className={compact ? 'hidden' : SETTING_ROW_HINT}>{ADMIN_AGENT_HINT}</div>
+        {refresh ? (
+          <p className={compact ? 'type-hint text-[var(--color-text-secondary)]' : SETTING_ROW_HINT} data-testid="admin-agent-refresh">
+            {ADMIN_AGENT_REFRESH}
+          </p>
+        ) : null}
         {locked ? (
           <p id={lockedId} className="type-hint text-[var(--color-text-secondary)]" data-testid="admin-agent-locked">
             {ADMIN_AGENT_LOCKED_LINE}

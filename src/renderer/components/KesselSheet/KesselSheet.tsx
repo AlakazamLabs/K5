@@ -46,6 +46,7 @@ import { ADMIN_AGENT_SETUP_FEATURE, adminAgentCallerLine } from '@/components/Se
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { openFirstAgent, openWorkspaceChat } from '@/lib/open-workspace-thread'
 import { primaryScope } from '@/kessel/server-scope'
+import { rereadServerFeatures } from '@/lib/reread-features'
 import { resolveAgentCommand } from '@/lib/agent-resolve'
 import { kesselAdminUnavailableOf, useFirstRunStore, watchFirstRun, type KesselDefaults } from '@/stores/first-run'
 import { useFocusGroupsStore, type FocusGroup } from '@/stores/focus-groups'
@@ -529,6 +530,8 @@ function KesselSheetBody(): React.JSX.Element {
         ...(tool === BYPASS_CONSENT_TOOL && bypass === 'accept' ? { bypassConsent: true } : {}),
       }
       const made = await useFirstRunStore.getState().createKessel(req, scope)
+      // The line can turn the server's Admin Agent switch on with it.
+      if ('adminAgent' in req) void rereadServerFeatures(scope)
       close()
       // Its first open: Thread view, or Split with the line when Claude may
       // wait in its terminal.

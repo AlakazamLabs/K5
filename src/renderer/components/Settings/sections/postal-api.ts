@@ -19,11 +19,10 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { daemonErrorOf, daemonErrorText } from '@/lib/daemon-error'
 import { httpStatusOf } from '@/lib/daemon-http-error'
 import { PRODUCT_NAME } from '@/lib/brand'
-import { isPartialBootView, type BootStatusLike } from '@/lib/boot-status-view'
-import { hostBootStatus } from '@/lib/host-ops'
 import { homeHostKey } from '@/lib/host-key'
+import { rereadServerFeatures } from '@/lib/reread-features'
 import { isVoiceChatOnly } from '@/lib/voice-chat-only'
-import { noteServerVersion, reportedSupports, type ServerScope } from '@/kessel/server-scope'
+import { reportedSupports, type ServerScope } from '@/kessel/server-scope'
 import { useConnectHostStore } from '@/stores/connect-host'
 
 /** The `/boot-status` feature the daemon lists while Postal is on. */
@@ -368,22 +367,6 @@ export function usePostalTabShown(scope: ServerScope): boolean {
 /** Re-read the window's server `/boot-status` and note its `features`, so
  *  the Postal tab appears or goes after the switch flips. Never throws. */
 export async function refreshPostalFeature(scope: ServerScope): Promise<void> {
-  try {
-    const creds = await scope.creds()
-    const base = await scope.httpBase()
-    const body = (await hostBootStatus({ base, token: scope.isRemote ? (creds.token ?? '') : '' })) as
-      | (BootStatusLike & { version?: unknown; features?: unknown })
-      | null
-    if (!body || isPartialBootView(body) || !Array.isArray(body.features)) return
-    const version = typeof body.version === 'string' ? body.version : useConnectHostStore.getState().serverVersion
-    noteServerVersion(
-      scope.hostKey,
-      version,
-      body.features.filter((f): f is string => typeof f === 'string'),
-    )
-  } catch (err) {
-    console.warn('[postal] boot-status re-read failed', err)
-  } finally {
-    usePostalFeatureStore.setState((s) => ({ nonce: s.nonce + 1 }))
-  }
+  await rereadServerFeatures(scope)
+  usePostalFeatureStore.setState((s) => ({ nonce: s.nonce + 1 }))
 }

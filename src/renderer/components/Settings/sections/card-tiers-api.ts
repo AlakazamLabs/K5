@@ -23,10 +23,9 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { listen } from '@tauri-apps/api/event'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
-import { isPartialBootView, type BootStatusLike } from '@/lib/boot-status-view'
-import { hostBootStatus } from '@/lib/host-ops'
 import { homeHostKey } from '@/lib/host-key'
-import { noteServerVersion, primaryScope, reportedSupports } from '@/kessel/server-scope'
+import { rereadServerFeatures } from '@/lib/reread-features'
+import { primaryScope, reportedSupports } from '@/kessel/server-scope'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { CARD_TIERS_FEATURE } from '@/components/SessionView/overlayThread'
 
@@ -56,25 +55,8 @@ export function isCardTiersSync(payload: unknown): boolean {
 /** Re-read the window's server `/boot-status` and note its `features`.
  *  Never throws (a failed read keeps what was known). */
 export async function refreshCardTiersFeature(): Promise<void> {
-  const scope = primaryScope()
-  try {
-    const creds = await scope.creds()
-    const base = await scope.httpBase()
-    const body = (await hostBootStatus({ base, token: scope.isRemote ? (creds.token ?? '') : '' })) as
-      | (BootStatusLike & { version?: unknown; features?: unknown })
-      | null
-    if (!body || isPartialBootView(body) || !Array.isArray(body.features)) return
-    const version = typeof body.version === 'string' ? body.version : useConnectHostStore.getState().serverVersion
-    noteServerVersion(
-      scope.hostKey,
-      version,
-      body.features.filter((f): f is string => typeof f === 'string'),
-    )
-  } catch (err) {
-    console.warn('[card-tiers] boot-status re-read failed', err)
-  } finally {
-    bumpCardTiers()
-  }
+  await rereadServerFeatures(primaryScope())
+  bumpCardTiers()
 }
 
 export function bumpCardTiers(): void {
