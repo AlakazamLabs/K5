@@ -409,7 +409,13 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                 let conn = db.lock();
                 k2_core::workspace::agent_identity::resolve_project_id(&conn, &target)
             };
+            // Only the Owner removes a retired workspace (its retirement
+            // goes with the row; prd-retire-agent-v1 S1).
+            let owner = crate::retire_guard::is_owner(params.get("token").map(String::as_str));
             if let Some(project_id) = project_id.as_deref() {
+                if let Some(resp) = crate::retire_guard::removal_refusal(project_id, owner) {
+                    return Some(resp);
+                }
                 let display = k2_core::workspace::display::agent_display_name(&target);
                 if let Some(resp) =
                     crate::project_group_routes::poc_removal_block(project_id, &display)
@@ -429,7 +435,12 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                     )));
                 }
             }
-            match k2_core::workspace::lifecycle::remove_workspace_db_only(&target) {
+            let removed = if owner {
+                k2_core::workspace::lifecycle::remove_workspace_db_only_owner(&target)
+            } else {
+                k2_core::workspace::lifecycle::remove_workspace_db_only(&target)
+            };
+            match removed {
                 Ok(body) => CliResponse::ok_json(body),
                 Err(e) => CliResponse::bad_request(e),
             }
@@ -533,12 +544,48 @@ fn handle_workspace_msg(params: &HashMap<String, String>) -> CliResponse {
     // C2: scoped principal → require local connection to target.
     // Owner ambient (no principal) bypasses (Phase 2 residual).
     let principal = crate::caller_workspace::principal_from_params(params);
+    // prd-retire-agent-v1 S1 §3.7 : which agent the name means.
+    // A display name that is one of the caller's federated connections is
+    // answered `resolved_remote` (nothing sent here; the CLI sends to the
+    // address it shows); two or more candidates refuse `ambiguous_name`.
+    let caller_ws = principal.as_ref().map(|p| p.workspace_uuid.clone()).filter(|w| !w.trim().is_empty());
+    // An agent sees only what it may reach: a workspace it
+    // isn't connected to is never listed as a candidate.
+    if session.is_none() && !workspace.contains("::") {
+        let reach = crate::address_resolve::Reach::of(params, caller_ws.as_deref());
+        match crate::address_resolve::resolve_for(&reach, &workspace) {
+            crate::address_resolve::Resolved::Remote { addr } => {
+                return crate::address_resolve::resolved_remote_response(&workspace, &addr);
+            }
+            crate::address_resolve::Resolved::Ambiguous { candidates } => {
+                return crate::address_resolve::ambiguous_response(&workspace, &candidates);
+            }
+            _ => {}
+        }
+    }
     match crate::comms::gate_cross_workspace(principal.as_ref(), &workspace) {
         Ok(()) => {}
         Err(Some(resp)) => return resp,
         Err(None) => {
             // Unknown target — fall through to deliver_live's
             // workspace_not_found reason/hint (stable shape).
+        }
+    }
+    // prd-retire-agent-v1 S1: a retired agent answers `agent_retired` with
+    // the note and the successor, as this caller can reach it (counted).
+    if let Some((_, pid)) = crate::comms::resolve_target_project(&workspace) {
+        if k2_core::agent_retirement::is_retired(&pid) {
+            // Who, as the credential says (never the free-text `from`).
+            let who = match principal.as_ref() {
+                Some(p) => crate::retire_guard::handle_of(&p.workspace_uuid),
+                None => match crate::workspace_sessions_routes::msg_caller(params) {
+                    crate::sidecar_routes::Caller::Login { username } => format!("user:{username}"),
+                    _ => "owner".to_string(),
+                },
+            };
+            k2_core::agent_retirement::note_refusal(&pid, &who, k2_core::agent_retirement::path::MSG);
+            let resp = crate::workspace_msg::retired_response(&pid, caller_ws.as_deref());
+            return CliResponse::ok_json(serde_json::to_value(&resp).unwrap_or_default().to_string());
         }
     }
     // S7 (HT15): every live delivery is recorded with the

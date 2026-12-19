@@ -307,6 +307,21 @@ pub fn b1() {
     }
 }
 
+/// The retired workspace a surviving session belongs to, if any
+/// (prd-retire-agent-v1 S1): the workspace its spawn recorded in the ptyd
+/// meta, the id its key names (`<pid>`, `<pid>:hb:…`), or the workspace
+/// that owns the folder it was started in (the meta's `cwd`). Each is
+/// checked.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn retired_workspace_of(meta: &Value, key: &str) -> Option<String> {
+    crate::retire_guard::retired_of(crate::retire_guard::Subject {
+        project_id: meta.get("workspace_uuid").and_then(Value::as_str),
+        cwd: meta.get("cwd").and_then(Value::as_str),
+        key: Some(key),
+        session_id: None,
+    })
+}
+
 /// Adopt one running session. `late`: B1's bound has passed and the
 /// daemon may already be ready, so its cell listener is served at once.
 #[cfg(unix)]
@@ -338,6 +353,14 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     // without that rule left in ptyd.
     if k2_core::workspace_session_handles::is_remote_shell_agent_name(&key) {
         return end("a remote-session grant shell: its grant binding can't survive a restart");
+    }
+    // prd-retire-agent-v1 S1 (route D): a session of a retired workspace
+    // is never adopted (a retire made while the daemon was down, or a kill
+    // that failed): it is ended, and its passport revoked, instead. This
+    // check is before `register` and the pending-live drain below.
+    if let Some(ws) = retired_workspace_of(meta, &key) {
+        k2_core::agent_retirement::note_refusal(&ws, "ptyd-adopt", k2_core::agent_retirement::path::SPAWN);
+        return end("its workspace is retired");
     }
     // P89: adoption is not a revive — but never two sessions under one key.
     if let Some(existing) = crate::v2_session_map::lookup_by_agent_name(&key) {

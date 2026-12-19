@@ -1739,6 +1739,15 @@ pub fn handle_msg_as(body: &[u8], session_author: &str, agent_workspace: Option<
     reply["delivered"] = serde_json::json!(delivered);
     reply["deliveryReason"] = serde_json::json!(delivery_reason);
     reply["deliveredSessionId"] = serde_json::json!(delivered_session);
+    // Retire S1: the line naming the retired point of contact.
+    if delivery_reason.as_deref() == Some(k2_core::agent_retirement::REASON) {
+        if let Some(poc_id) = project_groups::get_poc(&group_id).ok().flatten() {
+            if let Some((hint, retired)) = crate::agent_retirement_routes::answer_for(&poc_id, author_workspace_id.as_deref()) {
+                reply["retired"] = retired;
+                reply["hint"] = serde_json::json!(format!("Posted to the project, but its point of contact is retired: {hint}"));
+            }
+        }
+    }
     CliResponse::ok_json(reply.to_string())
 }
 
@@ -2040,6 +2049,18 @@ pub(crate) fn store_and_deliver(
         // The PoC's own posts never self-inject (frozen matrix).
         Some(poc_id) if author_workspace_id == Some(poc_id) => {
             (false, Some("author-is-poc".to_string()), None)
+        }
+        // prd-retire-agent-v1 S1: a retired PoC is never woken; the post
+        // stays in the group and the poster is told (`agent_retired`).
+        Some(poc_id) if k2_core::agent_retirement::is_retired(poc_id) => {
+            let reason = match k2_core::agent_retirement::standing(poc_id) {
+                k2_core::agent_retirement::Standing::Unreadable => k2_core::agent_retirement::REASON_UNREADABLE,
+                _ => {
+                    k2_core::agent_retirement::note_refusal(poc_id, author, k2_core::agent_retirement::path::PROJECT);
+                    k2_core::agent_retirement::REASON
+                }
+            };
+            (false, Some(reason.to_string()), None)
         }
         Some(poc_id) => {
             let (_, path) = workspace_name_path(poc_id);

@@ -192,7 +192,7 @@ fn evaluate_git_guard(path: &str) -> GitGuard {
 const SECRETS_SAMPLE_CAP: usize = 10;
 const SECRETS_WALK_CAP: usize = 20_000;
 
-fn scan_secrets(root: &Path) -> Vec<String> {
+pub(crate) fn scan_secrets(root: &Path) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut visited = 0usize;
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
@@ -266,6 +266,12 @@ fn resolve_archive_dest(archive_to: &str, name: &str) -> Result<PathBuf, String>
 
 /// Handler for `POST /cli/agent/retire`.
 pub fn handle_agent_retire(body: &[u8]) -> CliResponse {
+    handle_agent_retire_as(body, false)
+}
+
+/// [`handle_agent_retire`]; `owner`: the caller is the Owner, the only one
+/// who may remove a retired workspace (prd-retire-agent-v1 S1).
+pub fn handle_agent_retire_as(body: &[u8], owner: bool) -> CliResponse {
     let b: AgentRetireBody = match serde_json::from_slice(body) {
         Ok(b) => b,
         Err(e) => return CliResponse::bad_request(format!("invalid JSON body: {e}")),
@@ -284,6 +290,11 @@ pub fn handle_agent_retire(body: &[u8]) -> CliResponse {
     // has a successor. Deliberately NOT `--force`-overridable — the
     // only way through is reassigning the PoC (no auto-reassignment).
     if let Some(project_id) = crate::canonical_session::lookup_project_id(&path) {
+        // A retired workspace (prd-retire-agent-v1 S1): only the Owner
+        // removes it; anyone else is refused before anything changes.
+        if let Some(resp) = crate::retire_guard::removal_refusal(&project_id, owner) {
+            return resp;
+        }
         if let Some(resp) = crate::project_group_routes::poc_removal_block(&project_id, &name) {
             return resp;
         }
@@ -524,7 +535,12 @@ pub fn handle_agent_retire(body: &[u8]) -> CliResponse {
 
     // 3. Deregister (projects + workspaces rows; FK cascade cleans the
     //    dependent tables listed in the module docs).
-    match k2_core::workspace::lifecycle::remove_workspace_db_only(&path) {
+    let deregistered = if owner {
+        k2_core::workspace::lifecycle::remove_workspace_db_only_owner(&path)
+    } else {
+        k2_core::workspace::lifecycle::remove_workspace_db_only(&path)
+    };
+    match deregistered {
         Ok(_) => actions[2]["status"] = serde_json::json!("done"),
         Err(e) => {
             actions[2]["status"] = serde_json::json!("failed");

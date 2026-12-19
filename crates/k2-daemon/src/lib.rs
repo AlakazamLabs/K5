@@ -403,6 +403,11 @@ pub mod agent_sudo;
 pub mod server_login_routes;
 // SOC 2 report card B-7: POST /cli/agent-principal/set.
 pub mod agent_principal;
+// prd-retire-agent-v1 S1: retired agents (the routes, the run, the answer)
+// and the wake refusals every spawn and inject path calls.
+pub mod agent_retirement_routes;
+pub mod address_resolve;
+pub mod retire_guard;
 // SOC 2 report card B-4: the `/cli/compliance/*` routes, the role filter,
 // the Owner's setting and the purge; the engine and scheduler at boot.
 pub mod compliance_routes;

@@ -551,6 +551,28 @@ pub fn handle_inbound(body: &[u8]) -> CliResponse {
     // `name/handle` (0.46.11) names a sidecar chat in that workspace: the
     // workspace half passes the same gate, and the chat must exist there.
     let (to_ws_name, to_sidecar) = split_remote_sidecar(&to_name);
+    // prd-retire-agent-v1 S1 : a retired agent, checked BEFORE
+    // the roster gate (retire turned its switches off, so that gate would
+    // refuse every peer now). Only a Trusted peer whose envelope verified
+    // and that could reach it when it was retired (the snapshot) gets 410
+    // `agent_retired` with the note and successor; anyone else gets today's
+    // `unknown_agent`, byte for byte. Nothing is delivered either way.
+    let standing = k2_core::agent_retirement::standing(&ws_id);
+    if standing == k2_core::agent_retirement::Standing::Unreadable {
+        // Nobody can say yet: a 5xx, so the sender's drain tries again.
+        return crate::retire_guard::unreadable_response();
+    }
+    if standing == k2_core::agent_retirement::Standing::Retired {
+        let peer = store.get(&ingested.peer_fingerprint);
+        let trusted = peer.is_some_and(|p| p.trust == k2_core::federation::peers::PeerTrust::Trusted);
+        let sender_name = match &signal.from {
+            AgentAddress::Agent { name, .. } => name.clone(),
+            _ => "peer".to_string(),
+        };
+        let label = format!("{}::{}", sender_name, peer.map(peer_host).unwrap_or_default());
+        return crate::agent_retirement_routes::federated_refusal(&ws_id, &ingested.peer_fingerprint, trusted, to_ws_name, &label)
+            .unwrap_or_else(unknown_agent_response);
+    }
     if !roster::accepts_inbound(&ws_id, &project_path, to_ws_name) {
         k2_core::log_debug!(
             "[federation] inbound refused: peer {} addressed a name/workspace pair this server does not list",
@@ -1474,6 +1496,9 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
                 .map(|s| s.to_string()),
         };
 
+    // Retire S1: the sending workspace's id, for a retired answer's
+    // successor reach (`successorConnected` / `ask`).
+    let retired_caller_ws: Option<String> = from_workspace.as_deref().and_then(k2_core::agent_retirement::project_id_for_path);
     // Parse `<peer>::<workspace>::<agent>`.
     let parts: Vec<&str> = req.to.split("::").collect();
     if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
@@ -1726,6 +1751,24 @@ fn handle_send_inner(body: &[u8], deadline: std::time::Instant, out: &mut Option
                     }
                 };
                 let target = format!("{agent}::{}", peer_host(&peer));
+                if reason == k2_core::agent_retirement::REASON {
+                    // cleaned again here, labelled with the
+                    // peer's pinned host, and never followed.
+                    let raw = parsed.get("retired").cloned().unwrap_or(serde_json::Value::Null);
+                    let (hint, retired) = crate::agent_retirement_routes::sender_view(&raw, &peer_host(&peer), retired_caller_ws.as_deref(), &target);
+                    return CliResponse::ok_json(
+                        serde_json::json!({
+                            "status": "declined",
+                            "delivered": false,
+                            "reason": reason,
+                            "msg_uuid": msg_uuid,
+                            "peer": peer.fingerprint,
+                            "hint": hint,
+                            "retired": retired,
+                        })
+                        .to_string(),
+                    );
+                }
                 // 0.47.1: a live delivery that failed there (no single agent
                 // by that name, a wake that failed) is no decline: say its
                 // own reason (a code only) and what it means.
@@ -1920,6 +1963,19 @@ pub(crate) fn post_with_retries(
             return Step::Done(resp.text().unwrap_or_default());
         }
         let body = resp.text().unwrap_or_default();
+        // prd-retire-agent-v1 S1: the peer says that agent is retired. A
+        // final answer (never retried): passed on as a decline with the
+        // peer's `retired{}` for the caller to clean and show.
+        if status == 410 {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                if v.get("code").and_then(|c| c.as_str()) == Some(k2_core::agent_retirement::REASON) {
+                    return Step::Done(
+                        serde_json::json!({ "delivered": false, "reason": k2_core::agent_retirement::REASON, "retired": v.get("retired").cloned().unwrap_or(serde_json::Value::Null) })
+                            .to_string(),
+                    );
+                }
+            }
+        }
         if status == 409 && body.contains("duplicate message") {
             // An older peer's answer to a repeat it already has.
             return Step::Done(
@@ -3483,3 +3539,7 @@ mod no_bearer_tests;
 #[cfg(test)]
 #[path = "federation_retry_tests.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "federation_retired_tests.rs"]
+mod retired_tests;

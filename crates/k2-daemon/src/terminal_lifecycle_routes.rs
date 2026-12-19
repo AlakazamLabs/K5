@@ -113,6 +113,12 @@ pub fn handle_create(body_bytes: &[u8]) -> CliResponse {
         Err(e) => return CliResponse::bad_request(format!("invalid body: {e}")),
     };
 
+    // prd-retire-agent-v1 S1 (route C): nothing starts in a retired
+    // workspace's folder.
+    if let Some(refused) = crate::retire_guard::spawn_refused(None, &body.cwd, &body.id) {
+        return refused.response();
+    }
+
     let sink = match terminal_event_sink::build_sink() {
         Some(s) => s,
         None => {
@@ -360,6 +366,14 @@ pub fn handle_lifecycle_write(body_bytes: &[u8]) -> CliResponse {
     };
     let manager = k2_core::terminal::shared();
     let manager = manager.lock();
+    // Retire S1: nothing is typed into a retired workspace's terminal.
+    if let Some((_, cwd)) = manager.list_terminal_ids().into_iter().find(|(id, _)| id == &body.id) {
+        let subject = crate::retire_guard::Subject { cwd: Some(cwd.as_str()), key: Some(body.id.as_str()), ..Default::default() };
+        if let Some(why) = crate::retire_guard::blocked(subject) {
+            why.count("terminal", k2_core::agent_retirement::path::WRITE);
+            return why.response();
+        }
+    }
     match manager.write(&body.id, &body.data) {
         Ok(()) => CliResponse::ok_json(r#"{"success":true}"#.to_string()),
         Err(e) => CliResponse::bad_request(e),

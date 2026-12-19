@@ -11,7 +11,11 @@ COMMANDS
   get <name> <key>        Print a single setting's value (bare, script-friendly)
   set <name> [flags]      Change one or more settings (hire's settings flags)
   list                    List every agent on this server with mode + live status
-  retire <name>           Safely decommission an agent (guards + archive; never deletes)
+  retire <name>           Retire an agent: it stops and nothing can wake it; its folder is kept,
+                          and anyone who messages it is told who to ask instead (people only)
+  unretire <handle>       Undo a retire (the owner); nothing it lost comes back by itself
+  status <handle>         Whether an agent is retired, its note and successor, and who still calls it
+  remove <name>           Remove an agent from this server (guards + archive the folder; never deletes)
   restart <name>          Restart the agent's chat session (reloads charter + MCP config; same conversation)
   harness <name> <harness>  Move the agent's Primary (what heartbeats, Threads and msg reach) to
                           claude, codex, grok, gemini, cursor, pi or hermes. Changing the default

@@ -297,7 +297,20 @@ pub fn cleanup_stale_workspaces() -> Result<String, String> {
 /// (`keep_current` / `restore_original`) continue to use the Tauri-side
 /// handler, which performs the symlink freeze/restore before delegating
 /// here.
+///
+/// A retired workspace (prd-retire-agent-v1 S1) is refused: its retirement
+/// goes with the row, so only the Owner removes it
+/// ([`remove_workspace_db_only_owner`]).
 pub fn remove_workspace_db_only(path: &str) -> Result<String, String> {
+    remove_workspace_db_only_with(path, false)
+}
+
+/// [`remove_workspace_db_only`] for the Owner: a retired workspace too.
+pub fn remove_workspace_db_only_owner(path: &str) -> Result<String, String> {
+    remove_workspace_db_only_with(path, true)
+}
+
+fn remove_workspace_db_only_with(path: &str, owner: bool) -> Result<String, String> {
     if path.is_empty() {
         return Err("Missing 'path' parameter".to_string());
     }
@@ -315,6 +328,8 @@ pub fn remove_workspace_db_only(path: &str) -> Result<String, String> {
     // Q8 (prd-agent-app-permissions-v1 §6): never under the workspace's
     // Apps. The routes refuse first with the ways out; this is the floor.
     crate::deploy::store::workspace_has_apps_error(&conn, &project_id)?;
+    // A retired workspace: the routes refuse first; this is the floor.
+    crate::agent_retirement::removal_floor(&conn, &project_id, owner)?;
 
     // Project-group memberships first (no SQL FK on workspace_id —
     // 0066): callers are §4.5 PoC-guarded, so this only ever removes
@@ -332,6 +347,12 @@ pub fn remove_workspace_db_only(path: &str) -> Result<String, String> {
         rusqlite::params![project_id],
     )
     .map_err(|e| format!("Failed to delete project: {}", e))?;
+    // The Owner removed a retired workspace: its retirement goes too (the
+    // cascade does it; this also covers a connection without foreign keys).
+    if owner {
+        let _ = crate::agent_retirement::clear(&conn, &project_id);
+    }
+    crate::agent_retirement::removed(&project_id);
     crate::skin::access_live::hint();
 
     for gid in &member_groups {

@@ -251,6 +251,17 @@ fn spawn_agent_session_v2_with_inner(
         return Err("agent_name required".into());
     }
 
+    // prd-retire-agent-v1 S1 (route A): a retired workspace starts nothing,
+    // reused or new. Checked under the spawn lock, before any process.
+    // A request with no `project_id` is resolved from its folder.
+    if let Some(refused) = crate::retire_guard::spawn_refusal(
+        req.project_id.as_deref(),
+        &req.cwd,
+        &canonical_key_for_request(&req),
+    ) {
+        return Err(refused);
+    }
+
     // Canonical key construction.
     //
     // **0.37.5 contract:** every workspace has exactly one canonical
@@ -723,7 +734,12 @@ fn spawn_agent_session_v2_with_inner(
     // COMPAT-58 — bind per-cell UDS after PTY open (bare-PTY → no chown).
     crate::session_token::activate_cell_uds_for(&session);
 
+    crate::retire_guard::before_register(&canonical_key, &session);
     v2_session_map::register(canonical_key.clone(), session.clone());
+    // Retire S1: the workspace may have been retired while this spawn ran
+    // (retire holds only the canonical key's lock; a heartbeat or sidecar
+    // key has its own). Stop it now if so.
+    crate::retire_guard::recheck_after_register(req.project_id.as_deref(), &req.cwd, &canonical_key, &session)?;
 
     // Wire the child-exit observer so the v2_session_map slot
     // releases when the child PID dies — keeps the idempotency

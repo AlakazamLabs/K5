@@ -736,6 +736,6 @@ pub fn teardown(
         "members": members_out,
         "unlinked": unlinked,
         "appLoginsRevoked": logins_revoked,
-        "hint": (!blocked.is_empty()).then(|| concat!("some members were not retired (a guard refused); the owner decides: ", cli_name!(), " agent retire <handle> --force from a terminal outside ", product_name!())),
+        "hint": (!blocked.is_empty()).then_some(concat!("some members were not retired (a guard refused); the owner decides: ", cli_name!(), " agent remove <handle> --force from a terminal outside ", product_name!())),
     }))
 }

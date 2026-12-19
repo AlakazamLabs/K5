@@ -85,8 +85,7 @@ pub const TABLE: &[(&str, &str)] = &[
         "agent create",
         concat!(cli_name!(), " skills create <name> --role \"...\""),
     ),
-    ("agent delete", concat!(cli_name!(), " agent retire <name>")),
-    ("agent remove", concat!(cli_name!(), " agent retire <name>")),
+    ("agent delete", concat!(cli_name!(), " agent remove <name>")),
     (
         "work create",
         concat!(cli_name!(), " inbox compose --title \"...\" --body \"...\""),

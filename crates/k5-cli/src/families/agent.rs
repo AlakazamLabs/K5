@@ -2,7 +2,7 @@
 //! `agent)` arm and its `cmd_agent_*` functions answer it
 //! (`cli/src/router.sh`, `cli/src/agent.sh`).
 //!
-//! Native here: `conf`, `get`, `set`, `list`, `retire`, `restart`, `context`
+//! Native here: `conf`, `get`, `set`, `list`, `remove`, `restart`, `context`
 //! (`cli/src/agent-context.sh`), `template` (`cli/src/agent-template.sh`;
 //! its help forms stay the shell's), `identity` (an `id` tool: the
 //! session rules of [`crate::prelude::id_tool`]), `access`, `isolation`
@@ -100,7 +100,7 @@ pub const VERBS: &[crate::route::Verb] = &[];
 pub const CONF: &str = "/cli/agent/conf";
 /// `cmd_agent_list`'s route.
 pub const LIST: &str = "/cli/agent/list";
-/// `cmd_agent_retire`'s route.
+/// `cmd_agent_remove`'s route (the old `cmd_agent_retire`).
 pub const RETIRE: &str = "/cli/agent/retire";
 /// `cmd_agent_restart`'s route.
 pub const ENSURE_PINNED_CHAT: &str = "/cli/workspace/ensure-pinned-chat";
@@ -255,7 +255,12 @@ fn run_words(args: &[OsString], words: &[&str], note: Option<&str>) -> Option<Ex
         "conf" => conf::parse_conf(rest).map(Form::Conf),
         "get" => conf::parse_get(rest).map(Form::Get),
         "list" => list::parse(rest).map(|json| Form::List { json }),
-        "retire" => retire::parse_retire(rest).map(Form::Retire),
+        // 0.47.7 (prd-retire-agent-v1): `retire`, `unretire` and `status`
+        // are the shell's (the retired state and its y/N question);
+        // `remove` is the old remove flow this module ran as
+        // `retire`, unchanged.
+        "retire" | "unretire" | "status" => return None,
+        "remove" => retire::parse_retire(rest).map(Form::Retire),
         "restart" => retire::parse_restart(rest).map(Form::Restart),
         "set" => set::parse(rest).map(Form::Set),
         "hire" => {

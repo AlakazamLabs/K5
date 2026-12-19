@@ -1,0 +1,9 @@
+Whether an agent is retired: when, the note and the successor. For the
+owner and Admin logins it also lists who still tries to reach it (each
+sender's address, the path it came by and how often), never what they sent.
+
+USAGE
+  k2 agent status <handle> [--json]
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage · 3 refused · 4 not found

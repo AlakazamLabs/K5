@@ -742,8 +742,35 @@ exit: 0
     },
     {
       "name": "agent retire",
-      "usage": "k2 agent retire <name> [--archive-to <dir>] [--force] [--dry-run] [--json]",
-      "description": "Safely decommission an agent: deregister, unwire connections, remove project memberships, ARCHIVE the folder (never deletes). REFUSES (exit 3) on uncommitted/unpushed git work or likely secrets; --force overrides. A project's Point of Contact cannot be retired at all (poc_of_projects, NOT force-overridable) — reassign with 'k2 project poc' first.",
+      "usage": "k2 agent retire <name> [--note \"…\"] [--successor <handle|agent::host>] [--dry-run] [--yes] [--json]",
+      "description": "Retire an agent: it no longer works here but is kept (folder, Threads, inbox, history). Nothing can wake it; its sessions stop, its passports, compute grants and switches go off, its heartbeats, reminders and jobs are disabled, and anyone who messages it gets agent_retired with the date, the note and the successor (a suggestion, never a route). The note and successor are shown to anyone who messages the agent, including agents on paired servers. People only: the owner, or an Owner/Admin login, from a terminal or the app; an agent gets person_only (exit 3). Prints the credentials this workspace could reach on this computer (names and paths only). The old remove flags (--archive-to, --force) print the k2 agent remove line and exit 2. Exit 0 ok, 1 error or not confirmed, 2 bad usage, 3 refused, 4 not found.",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--note", "arg": "text", "description": "One line, at most 200 characters, plain text."},
+        {"name": "--successor", "arg": "addr", "description": "Who to ask instead: a local agent's handle or agent::host."},
+        {"name": "--dry-run", "arg": null, "description": "Show the plan and the credential checklist; change nothing."},
+        {"name": "--yes", "arg": null, "description": "Don't ask first."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "agent unretire",
+      "usage": "k2 agent unretire <handle> [--json]",
+      "description": "Undo a retire (the owner only). A fresh start: heartbeats, reminders, jobs, compute grants and switches stay off until a person turns each back on. Name the agent by its handle. Exit 0 ok, 1 error, 2 bad usage, 3 refused or not retired, 4 not found.",
+      "args": [{"name": "handle", "required": true}],
+      "flags": [{"name": "--json", "arg": null, "description": "JSON output."}]
+    },
+    {
+      "name": "agent status",
+      "usage": "k2 agent status <handle> [--json]",
+      "description": "Whether an agent is retired: when, the note and the successor. Owner and Admin logins also see who still tries to reach it (sender, path, count; never content). Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found.",
+      "args": [{"name": "handle", "required": true}],
+      "flags": [{"name": "--json", "arg": null, "description": "JSON output."}]
+    },
+    {
+      "name": "agent remove",
+      "usage": "k2 agent remove <name> [--archive-to <dir>] [--force] [--dry-run] [--json]",
+      "description": "Remove an agent from this server: deregister, unwire connections, remove project memberships, ARCHIVE the folder (never deletes). REFUSES (exit 3) on uncommitted/unpushed git work or likely secrets; --force overrides. A project's Point of Contact cannot be removed at all (poc_of_projects, NOT force-overridable) — reassign with 'k2 project poc' first. (Before 0.47.7 this was k2 agent retire.)",
       "args": [{"name": "name", "required": true}],
       "flags": [
         {"name": "--archive-to", "arg": "dir", "description": "Where to move the folder (default: ~/.k2/archive/<name>-<date>/)."},

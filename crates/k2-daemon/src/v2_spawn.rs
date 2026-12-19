@@ -1251,6 +1251,15 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         return refused;
     }
 
+    // prd-retire-agent-v1 S1 (route B: the pane open, sessions/v2/refresh,
+    // a sandboxed terminal, /v1 host sessions, API cells): a retired
+    // workspace starts nothing, whether the key (a bare id, `<id>:…`) or
+    // the folder names it. The pane shows the refusal.
+    if let Some(refused) = crate::retire_guard::spawn_refused(None, &req.cwd, &req.agent_name) {
+        let r = refused.response();
+        return HandlerResult { status: r.status, body: r.body };
+    }
+
     let project_id = project_id_for_cwd(&req.cwd);
     let is_canonical = project_id.as_deref() == Some(req.agent_name.as_str());
 
@@ -2265,7 +2274,14 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         }
     }
 
+    crate::retire_guard::before_register(&req.agent_name, &session);
     v2_session_map::register(req.agent_name.clone(), session.clone());
+    // Retire S1: retired while this spawn ran (its key's lock isn't the
+    // canonical one retire holds): stop it before anything is typed in.
+    if let Err(refused) = crate::retire_guard::recheck_registered(None, &req.cwd, &req.agent_name, &session) {
+        let r = refused.response();
+        return HandlerResult { status: r.status, body: r.body };
+    }
 
     // Stamp the agent_sessions row's `active_terminal_id` (migration
     // 0037). Best-effort: tab-keyed spawns (`tab-<id>`) won't have

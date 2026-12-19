@@ -425,6 +425,12 @@ pub(crate) fn handle(
         }
         _ => {}
     }
+    // A retired agent's heartbeats stay off (prd-retire-agent-v1 S1).
+    let asked = HashMap::from([("name".to_string(), name.to_string()), ("enabled".to_string(), enabled.to_string())]);
+    if let Err(why) = crate::heartbeat_routes::refuse_retired(ROUTE, &target.path, &asked) {
+        audit(caller, "refused:agent_retired", &target, name, ingress);
+        return CliResponse::bad_request(why);
+    }
     let actor = actor_label(caller);
     let result = crate::heartbeat_routes::with_request_actor(Some(actor), || {
         crate::heartbeat_routes::with_change(

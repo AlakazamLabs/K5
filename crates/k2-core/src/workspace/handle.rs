@@ -567,12 +567,35 @@ fn rewrite_remote_connection_agents(conn: &Connection) {
     }
 }
 
+/// How [`resolve_workspace_token_via`] matched a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenMatch {
+    Path,
+    Uuid,
+    Handle,
+    Alias,
+    Name,
+    Basename,
+}
+
 /// §9.5 local resolve: path → UUID → handle → alias → name → unique basename.
 /// Name collisions are fail-closed (AMBIG), not first-rowid.
+///
+/// prd-retire-agent-v1 S1: a retired workspace (`agent_retirements`, 0348)
+/// still answers to its path, id, handle and aliases (so a message to it
+/// gets the `agent_retired` answer), but **never to a display name or a
+/// folder basename**: a display name can't reach a retired local workspace
+/// by accident.
 pub fn resolve_workspace_token(conn: &Connection, token: &str) -> WorkspaceTokenResolve {
+    resolve_workspace_token_via(conn, token).0
+}
+
+/// [`resolve_workspace_token`], also saying how it matched (`None` for an
+/// ambiguous, retired-handle or missed token).
+pub fn resolve_workspace_token_via(conn: &Connection, token: &str) -> (WorkspaceTokenResolve, Option<TokenMatch>) {
     let token = token.trim();
     if token.is_empty() {
-        return WorkspaceTokenResolve::Miss;
+        return (WorkspaceTokenResolve::Miss, None);
     }
 
     if crate::paths::is_path_token(token) {
@@ -581,9 +604,11 @@ pub fn resolve_workspace_token(conn: &Connection, token: &str) -> WorkspaceToken
             params![token],
             |r| r.get::<_, String>(0),
         ) {
-            return WorkspaceTokenResolve::Found { path };
+            return (WorkspaceTokenResolve::Found { path }, Some(TokenMatch::Path));
         }
-        return resolve_path_spelling(conn, token);
+        let r = resolve_path_spelling(conn, token);
+        let how = matches!(r, WorkspaceTokenResolve::Found { .. }).then_some(TokenMatch::Path);
+        return (r, how);
     }
 
     if is_uuid_shape(token) {
@@ -592,7 +617,7 @@ pub fn resolve_workspace_token(conn: &Connection, token: &str) -> WorkspaceToken
             params![token],
             |r| r.get::<_, String>(0),
         ) {
-            return WorkspaceTokenResolve::Found { path };
+            return (WorkspaceTokenResolve::Found { path }, Some(TokenMatch::Uuid));
         }
     }
 
@@ -603,13 +628,11 @@ pub fn resolve_workspace_token(conn: &Connection, token: &str) -> WorkspaceToken
         token,
     );
     match handles.len() {
-        1 => return WorkspaceTokenResolve::Found {
-            path: handles.into_iter().next().unwrap(),
-        },
+        1 => {
+            return (WorkspaceTokenResolve::Found { path: handles.into_iter().next().unwrap() }, Some(TokenMatch::Handle));
+        }
         n if n > 1 => {
-            return WorkspaceTokenResolve::Ambiguous {
-                handles: handles_for_paths(conn, &handles),
-            };
+            return (WorkspaceTokenResolve::Ambiguous { handles: handles_for_paths(conn, &handles) }, None);
         }
         _ => {}
     }
@@ -622,44 +645,38 @@ pub fn resolve_workspace_token(conn: &Connection, token: &str) -> WorkspaceToken
         params![token],
         |r| r.get::<_, String>(0),
     ) {
-        return WorkspaceTokenResolve::Found { path };
+        return (WorkspaceTokenResolve::Found { path }, Some(TokenMatch::Alias));
     }
 
     // 0159: a retired handle resolves to nothing. Checked before the
     // display-name and folder fallbacks, so a new workspace whose display
     // name or folder matches never answers to the old address.
     if let Some(r) = retired_handle(conn, token) {
-        return WorkspaceTokenResolve::Retired { handle: r.handle };
+        return (WorkspaceTokenResolve::Retired { handle: r.handle }, None);
     }
 
+    // From here on, retired workspaces (0348) never match.
+    let retired = retired_paths(conn);
+    let live = |paths: Vec<String>| -> Vec<String> { paths.into_iter().filter(|p| !retired.contains(p)).collect() };
+
     // Display name exact, then NOCASE — fail-closed on collision.
-    let exact = query_paths(conn, "SELECT path FROM projects WHERE name = ?1", token);
+    let exact = live(query_paths(conn, "SELECT path FROM projects WHERE name = ?1", token));
     match exact.len() {
-        1 => return WorkspaceTokenResolve::Found {
-            path: exact.into_iter().next().unwrap(),
-        },
+        1 => {
+            return (WorkspaceTokenResolve::Found { path: exact.into_iter().next().unwrap() }, Some(TokenMatch::Name));
+        }
         n if n > 1 => {
-            return WorkspaceTokenResolve::Ambiguous {
-                handles: handles_for_paths(conn, &exact),
-            };
+            return (WorkspaceTokenResolve::Ambiguous { handles: handles_for_paths(conn, &exact) }, None);
         }
         _ => {}
     }
-    let nocase = query_paths(
-        conn,
-        "SELECT path FROM projects WHERE name = ?1 COLLATE NOCASE",
-        token,
-    );
+    let nocase = live(query_paths(conn, "SELECT path FROM projects WHERE name = ?1 COLLATE NOCASE", token));
     match nocase.len() {
         1 => {
-            return WorkspaceTokenResolve::Found {
-                path: nocase.into_iter().next().unwrap(),
-            };
+            return (WorkspaceTokenResolve::Found { path: nocase.into_iter().next().unwrap() }, Some(TokenMatch::Name));
         }
         n if n > 1 => {
-            return WorkspaceTokenResolve::Ambiguous {
-                handles: handles_for_paths(conn, &nocase),
-            };
+            return (WorkspaceTokenResolve::Ambiguous { handles: handles_for_paths(conn, &nocase) }, None);
         }
         _ => {}
     }
@@ -673,21 +690,26 @@ pub fn resolve_workspace_token(conn: &Connection, token: &str) -> WorkspaceToken
                     .file_name()
                     .map(|b| b.to_string_lossy().eq_ignore_ascii_case(token))
                     .unwrap_or(false);
-                if matches_base {
+                if matches_base && !retired.contains(&path) {
                     base_matches.push(path);
                 }
             }
         }
     }
     match base_matches.len() {
-        1 => WorkspaceTokenResolve::Found {
-            path: base_matches.into_iter().next().unwrap(),
-        },
-        n if n > 1 => WorkspaceTokenResolve::Ambiguous {
-            handles: handles_for_paths(conn, &base_matches),
-        },
-        _ => WorkspaceTokenResolve::Miss,
+        1 => (WorkspaceTokenResolve::Found { path: base_matches.into_iter().next().unwrap() }, Some(TokenMatch::Basename)),
+        n if n > 1 => (WorkspaceTokenResolve::Ambiguous { handles: handles_for_paths(conn, &base_matches) }, None),
+        _ => (WorkspaceTokenResolve::Miss, None),
     }
+}
+
+/// The folders of retired workspaces (0348); none on a database without
+/// the table.
+fn retired_paths(conn: &Connection) -> std::collections::HashSet<String> {
+    let Ok(mut stmt) = conn.prepare("SELECT p.path FROM agent_retirements r JOIN projects p ON p.id = r.project_id") else {
+        return std::collections::HashSet::new();
+    };
+    stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
 }
 
 /// 0.46.6: a path token that isn't stored byte for byte may still name a

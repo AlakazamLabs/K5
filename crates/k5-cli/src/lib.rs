@@ -117,6 +117,7 @@ pub mod prompt;
 pub mod pylocale;
 pub mod python;
 pub mod retired;
+pub mod retired_answer;
 pub mod route;
 pub mod shellpath;
 pub mod sleep;

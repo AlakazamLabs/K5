@@ -40,6 +40,12 @@ impl LiveSession {
         if !self.0.may_write() {
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "this login may not type into that session"));
         }
+        // Nothing is typed into a retired agent's session
+        // (prd-retire-agent-v1 S1). Every writer but a person's own keys in
+        // an open pane comes through here; most ask before and say more.
+        if let Some(why) = crate::retire_guard::session_blocked(&self.0) {
+            return Err(std::io::Error::other(why.error()));
+        }
         // DaemonPtySession::try_write takes Cow<'static, [u8]>.
         // We have a borrowed slice with no lifetime extension
         // available, so copy. Hot path is single-keystroke

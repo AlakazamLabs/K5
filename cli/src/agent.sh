@@ -790,6 +790,24 @@ cmd_help_agent_retire() {
 EOF
 }
 
+cmd_help_agent_remove() {
+    cat <<'EOF'
+%include cli/text/help/agent/remove.txt
+EOF
+}
+
+cmd_help_agent_unretire() {
+    cat <<'EOF'
+%include cli/text/help/agent/unretire.txt
+EOF
+}
+
+cmd_help_agent_status() {
+    cat <<'EOF'
+%include cli/text/help/agent/status.txt
+EOF
+}
+
 cmd_help_agent_restart() {
     cat <<'EOF'
 %include cli/text/help/agent/restart.txt
@@ -2945,14 +2963,16 @@ for r in rows:
 PYEOF
 }
 
-# `k2 agent retire <name>` — S4. Safe decommission via
-# POST /cli/agent/retire: guards REFUSE (exit 3) on uncommitted/unpushed
-# git work or likely secrets; --force overrides; --dry-run previews
-# (mirroring the real verdict, including the exit code). On success the
-# folder is ARCHIVED (never deleted), the registration + every
-# connection edge + non-cascaded dependent rows are removed.
-cmd_agent_retire() {
-    if _wants_help "$@"; then cmd_help_agent_retire; exit 0; fi
+# `k2 agent remove <name>` (was `k2 agent retire` before 0.47.7; that
+# name is now the reversible retired state, agent-retire.sh). Safe
+# decommission via POST /cli/agent/retire: guards REFUSE (exit 3) on
+# uncommitted/unpushed git work or likely secrets; --force overrides;
+# --dry-run previews (mirroring the real verdict, including the exit
+# code). On success the folder is ARCHIVED (never deleted), the
+# registration + every connection edge + non-cascaded dependent rows are
+# removed.
+cmd_agent_remove() {
+    if _wants_help "$@"; then cmd_help_agent_remove; exit 0; fi
     local name="" archive_to="" force=false dry_run=false as_json=false
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -2963,18 +2983,18 @@ cmd_agent_retire() {
             --dry-run) dry_run=true; shift ;;
             --json) as_json=true; shift ;;
             -*)
-                _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent retire <name> [--archive-to <dir>] [--force] [--dry-run] [--json]"
+                _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent remove <name> [--archive-to <dir>] [--force] [--dry-run] [--json]"
                 exit 2 ;;
             *)
                 if [ -z "$name" ]; then name="$1"; else
-                    _agent_err "bad_usage" "unexpected extra argument '$1' — usage: k2 agent retire <name> [flags]"
+                    _agent_err "bad_usage" "unexpected extra argument '$1' — usage: k2 agent remove <name> [flags]"
                     exit 2
                 fi
                 shift ;;
         esac
     done
     if [ -z "$name" ]; then
-        _agent_err "bad_usage" "missing <name> — usage: k2 agent retire <name> [flags]"
+        _agent_err "bad_usage" "missing <name> — usage: k2 agent remove <name> [flags]"
         exit 2
     fi
     # Resolve (name | path) with the standard exit-4 + did-you-mean.

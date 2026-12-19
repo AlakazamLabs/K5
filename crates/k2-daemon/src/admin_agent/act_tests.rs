@@ -468,6 +468,16 @@ fn hire_makes_an_agent_with_no_switches_inside_the_guards() {
         assert!(core::in_lineage_with(&conn, w.me.workspace_id(), &new_id), "its lineage");
         assert!(!core::agent_flag(&conn, &new_id).expect("read"), "never an admin agent");
     }
+    // The owner's notice ends with the command that removes the new agent,
+    // as a half-made hire's does (no_fence_tests). Bite: give `remove_line`
+    // other words and this goes red.
+    let handle = crate::permission::present::workspace_handle(&new_id);
+    let told: String = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.query_row("SELECT body FROM feedback WHERE project_id = ?1 ORDER BY rowid DESC LIMIT 1", [&new_id], |r| r.get(0)).expect("the owner's notice")
+    };
+    assert!(told.ends_with(&format!("Remove it: `{} agent remove {handle}`.", k2_core::brand::CLI_NAME)), "{told}");
 }
 
 /// §3.1 retire: never forced; the folder and handle stay held (a hire at

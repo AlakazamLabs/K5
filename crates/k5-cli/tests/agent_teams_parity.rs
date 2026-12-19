@@ -118,6 +118,7 @@ fn the_words() {
     // native: agent hire-root set
     // native: agent update
     // native: agent complete
+    // native: agent remove
     for (args, code) in [
         (&["team", "link"][..], 2),
         (&["team", "link", "t"], 2),
@@ -157,6 +158,7 @@ fn the_words() {
         (&["complete", "--agent", "", "--file", "f.md"], 1),
         (&["complete", "--file", "f.md", "--agent"], 2),
         (&["complete", "--agent"], 2),
+        (&["remove"], 2),
     ] {
         v.push(case(
             "a usage line, nothing sent",
@@ -170,13 +172,11 @@ fn the_words() {
     }
     // native: agent create
     // native: agent delete
-    // native: agent remove
     for (args, code) in [
         (&["nope"][..], 2),
         (&["--json"], 2),
         (&["create"], 1),
         (&["delete", "qa"], 1),
-        (&["remove"], 1),
     ] {
         v.push(case(
             "a word the router has no arm for",
@@ -1116,7 +1116,7 @@ fn the_lines_say_the_brand_s_name() {
         ),
         (
             &["delete"],
-            format!("Error: 'agent delete' is retired. Use instead: {cli} agent retire <name>\n"),
+            format!("Error: 'agent delete' is retired. Use instead: {cli} agent remove <name>\n"),
             1,
             vec![],
         ),

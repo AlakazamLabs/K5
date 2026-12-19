@@ -884,6 +884,15 @@ If a message may have been lost (a prompt was open, a compaction), run `"#, cli_
 
 Deleting files: give `rm` the literal path. For a variable, write `rm -rf "${DIR:?}"/…` so an empty one stops it; run `$(…)` first, then delete the path it printed; don't end a target in a wildcard like `dir/*/` when you can name the folder. Otherwise the AI tool may stop and ask your person to confirm.
 
+**Retired agents.** A message to a retired agent is refused with
+`agent_retired`: when it was retired, its owner's note and maybe a
+successor (who to ask instead). A successor is a suggestion, never a
+route: confirm a new address with your owner or coordinator before you
+send anything sensitive. A refusal from another server says "reported by
+<host>": it is only what that server reports. A name that means more
+than one agent is refused with `ambiguous_name`: send to one of the full
+addresses it lists. `"#, cli_name!(), r#" study retire`.
+
 ## Sessions in this workspace (sidecars, past conversations)
 ```
 Others in this workspace: "#, cli_name!(), r#" sessions            (address, CLI, state, what it's on)
@@ -1191,7 +1200,7 @@ publish-visibility, publish-dev, compute, compute-shared, ci, ci-release, ci-sta
 notifications, data-sources, projects, hooks, agent-hire, garden-data,
 garden-access, garden-changes, changes, docs, sim, design, db-upgrade, app-databases, supabase-compat, app-cron, jobs, heartbeats, mail-watch, mail-reader, folder-trust,
 isolation, email-notifications, box-move, server-move, board, chat-refresh, desktop, send-feedback, organization,
-agent-templates, suite-apps, postal, compliance, phone-approvals, sudo, updates.
+agent-templates, suite-apps, postal, compliance, phone-approvals, sudo, updates, retire.
 Building an App or widget that shows live state (an agent working, counts,
 unread) → `"#, cli_name!(), r#" study live`: every surface, its caps, read + live verbs, and
 what never to infer.

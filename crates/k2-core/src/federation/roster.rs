@@ -163,6 +163,15 @@ fn addressable_agent_name(project_path: &str, master_remote: bool) -> Option<Str
     configured_agent_name(project_path)
 }
 
+/// prd-retire-agent-v1 S1: may paired peers address the workspace at
+/// `project_path` directly right now ([`addressable_agent_name`], the rule
+/// [`accepts_inbound`] applies before it checks the name)? Retire reads it
+/// before it turns the workspace's switches off, to keep the peers that
+/// could reach the agent (only they get the `agent_retired` answer).
+pub fn is_addressable(project_path: &str) -> bool {
+    addressable_agent_name(project_path, crate::app_settings::load().allow_remote_instruct).is_some()
+}
+
 /// True when the workspace at `project_path` is listed in this daemon's
 /// roster — the same rule [`build_local_roster`] applies.
 pub fn is_visible(project_path: &str) -> bool {

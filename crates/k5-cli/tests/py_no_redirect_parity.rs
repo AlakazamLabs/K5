@@ -312,8 +312,8 @@ fn agent_follows_no_redirect() {
     let conf = || vec![ok(CONF)];
     let rows = vec![
         refusal_after(
-            "retire, 302 to http",
-            &["retire", "qa"],
+            "remove, 302 to http",
+            &["remove", "qa"],
             conf(),
             redirect(302, &format!("http://{at}/elsewhere")),
             refused(302, &at),

@@ -1369,6 +1369,10 @@ pub const ADMIN_AGENT_CARDS_FEATURE: &str = "admin-agent-cards-v1";
 /// sheet's "Your other agents" line shows only with it.
 pub const ADMIN_AGENT_SETUP_FEATURE: &str = "admin-agent-setup-v1";
 
+/// Retire an agent from the app (0.47.7): the `retirement/*` routes, and
+/// `retired` on `GET /cli/projects/list`'s rows.
+pub const AGENT_RETIRE_FEATURE: &str = "agent-retire-v1";
+
 /// Client-visible features this daemon has that its version string cannot
 /// tell apart (`/boot-status` `features`). A client treats a key that is
 /// absent — or a daemon with no `features` at all — as unsupported.
@@ -1615,6 +1619,8 @@ pub fn features() -> Vec<&'static str> {
     if k2_core::admin_agent::prereqs::met() {
         out.push(ADMIN_AGENT_SETUP_FEATURE);
     }
+    // 0.47.7: the agent menu's Retire… and the Retired list.
+    out.push(AGENT_RETIRE_FEATURE);
     // Card tiers: the `cards=3` view (cardTier, cardKind, shownSha256,
     // cardFor, canAnswer; the admin-card stub for App users), served
     // whatever the tier switch says.
@@ -1938,6 +1944,8 @@ mod tests {
                 "grid-resync-v1",
                 // 0.47.0: Kessel's admin-agent setup line (nothing gates it).
                 "admin-agent-setup-v1",
+                // 0.47.7: retire an agent from the app.
+                "agent-retire-v1",
                 // Card tiers: the cards=3 view, whatever the tier switch says.
                 "cards-v3",
                 // 0.46.20: the Agent tab's switches from every door, ON from a phone.

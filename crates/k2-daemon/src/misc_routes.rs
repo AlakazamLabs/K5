@@ -702,6 +702,31 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                 } else {
                     (p, None)
                 };
+                // prd-retire-agent-v1 S1: no new connection to a retired
+                // agent (409 `agent_retired`), and a name that means more
+                // than one agent refuses `ambiguous_name`.
+                if action == "add" {
+                    if let Some(t) = target.as_deref().filter(|t| !k2_core::connections::is_remote_target(t)) {
+                        let caller_ws = k2_core::agent_retirement::project_id_for_path(&p);
+                        // An add names a workspace not yet connected: every
+                        // local one counts, with this workspace's own
+                        // federated connections.
+                        let reach = match caller_ws.clone() {
+                            Some(ws) => crate::address_resolve::Reach::From(ws),
+                            None => crate::address_resolve::Reach::All,
+                        };
+                        match crate::address_resolve::resolve_for(&reach, t) {
+                            crate::address_resolve::Resolved::Local { project_id, .. } if k2_core::agent_retirement::is_retired(&project_id) => {
+                                let who = caller_ws.as_deref().map(crate::retire_guard::handle_of).unwrap_or_else(|| "owner".to_string());
+                                return Some(crate::agent_retirement_routes::refusal_response(&project_id, caller_ws.as_deref(), &who, k2_core::agent_retirement::path::CONNECT));
+                            }
+                            crate::address_resolve::Resolved::Ambiguous { candidates } => {
+                                return Some(crate::address_resolve::ambiguous_response(t, &candidates));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 // 0.46.18 papercut 8: an add's note, checked before the add.
                 let note = if action == "add" {
                     match crate::connection_note::checked(params.get("note").map(String::as_str)) {

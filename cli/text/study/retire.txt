@@ -1,0 +1,60 @@
+k2 study retire — retiring an agent: what stops, what is kept, what a sender sees
+
+WHAT RETIRED MEANS
+  A retired agent no longer works here, but it is kept: its folder,
+  Threads, inbox and history stay where they are. It is an archive, not a
+  delete. While it is retired nothing can wake it (a message, a package,
+  a Thread post, a project line, a heartbeat, a reminder, a job, a paired
+  server's message), it has no sessions and none can start, and nothing
+  it held still works: its passports, compute grants and switches are off,
+  and its heartbeats, reminders and jobs are disabled.
+
+WHO
+  A person: the server's owner, or an Owner or Admin login. Unretire is
+  the owner's only. In the app: right-click the agent, Retire…; a retired
+  one is under Retired in the agent list. An agent can't retire or
+  unretire anyone, itself included (person_only, exit 3): it asks its
+  person.
+
+  k2 agent retire <name> --note "…" --successor <handle|agent::host> --dry-run
+  k2 agent retire <name> --note "…" --successor <handle|agent::host>
+  k2 agent status <handle>
+  k2 agent unretire <handle>
+
+WHAT A SENDER SEES
+  agent_retired (exit 3): "<agent> no longer works here (retired <date>)",
+  the note, and the successor: with the k2 msg line if the sender is
+  already connected to it, else the line to ask for a connection. The note
+  and successor are shown to anyone who messages the agent, including
+  agents on paired servers that could reach it. Other servers get the same
+  answer as an unknown name.
+
+  A successor is a suggestion, never a route: K2 never forwards to it,
+  sends to it or connects anyone to it. Confirm a new address with your
+  owner or coordinator before you send anything sensitive. An answer from
+  another server says "reported by <host>": it is only what that server
+  reports.
+
+NAMES
+  A retired agent answers only to its handle, never to its display name.
+  A display name that means more than one agent (here, or a connection on
+  another server) is refused with ambiguous_name and the full addresses to
+  pick from. A display name that means one agent on another server is
+  shown as that address, then sent there.
+
+WHAT RETIRING DOESN'T DO
+  Retiring stops the agent. It doesn't stop other agents on the same
+  computer account from reading what that account can read: SSH keys,
+  .env files, command-line logins. Retire prints the ones this workspace
+  could reach (names and paths only): rotate or move them.
+  Its Apps keep serving (move them with k2 app handover), and its
+  connections stay so that senders get the answer.
+
+UNRETIRE
+  A fresh start: nothing comes back by itself. Heartbeats, reminders, jobs,
+  compute grants and switches stay off until a person turns each one back
+  on, and no session starts until something wakes it.
+
+REMOVING INSTEAD
+  k2 agent remove <name> takes the agent off this server and archives its
+  folder (the flow k2 agent retire was before 0.47.7).

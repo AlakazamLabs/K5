@@ -683,6 +683,10 @@ pub const STUDY_TITLES: &[(&str, &str)] = &[
         ),
     ),
     (
+        "retire",
+        "Retiring an agent: what stops, what is kept, what a sender sees",
+    ),
+    (
         "permissions",
         concat!(
             "Permission cards: ask a person to allow what ",
@@ -1615,9 +1619,7 @@ mod tests {
         let off = catalog_json(false);
         assert!(!off.contains("\"permissions\""), "{off}");
         assert!(
-            off.ends_with(&format!(
-                "\"id\":\"updates\",\"title\":\"How {product} updates: the app, a server, by hand\"}}]}}\n"
-            )),
+            off.ends_with("\"id\":\"retire\",\"title\":\"Retiring an agent: what stops, what is kept, what a sender sees\"}]}\n"),
             "{off}"
         );
     }

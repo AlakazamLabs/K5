@@ -65,6 +65,11 @@ case "${1:-help}" in
             # arm with the real fleet-view semantics (PRD §3).
             list)   shift 2; cmd_agent_list "$@" ;;
             retire) shift 2; cmd_agent_retire "$@" ;;
+            # 0.47.7 (prd-retire-agent-v1): the retired state; remove is
+            # the old remove-and-archive flow (it was `retire`).
+            unretire) shift 2; cmd_agent_unretire "$@" ;;
+            status) shift 2; cmd_agent_status "$@" ;;
+            remove) shift 2; cmd_agent_remove "$@" ;;
             restart) shift 2; cmd_agent_restart "$@" ;;
             # 0.46.6: move the pinned chat to another harness.
             harness) shift 2; cmd_agent_harness "$@" ;;

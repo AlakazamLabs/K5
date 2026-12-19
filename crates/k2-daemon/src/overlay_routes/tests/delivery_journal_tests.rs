@@ -243,6 +243,7 @@ fn the_delivery_log_line_names_session_path_and_attempts() {
         state: None,
         state_reason: None,
         at_prompt: None,
+        retired: None,
     };
     assert_eq!(
         thread_delivery_log_line("sales", "compose", &ok, 1234, false),
@@ -264,6 +265,7 @@ fn the_delivery_log_line_names_session_path_and_attempts() {
         state: None,
         state_reason: None,
         at_prompt: None,
+        retired: None,
     };
     assert_eq!(
         thread_delivery_log_line("sales/rev", "thread", &failed, 8000, true),

@@ -255,6 +255,29 @@ pub fn handle_search(params: &HashMap<String, String>) -> CliResponse {
 // parsing needed) — matches the pattern used by /cli/heartbeat/add etc.
 // They're routed through `dispatch_inbox_post` registered in main.rs.
 
+/// prd-retire-agent-v1 S1: a package for a retired agent (409
+/// `agent_retired`, counted on `tray`), or for a name that means more than
+/// one agent (`ambiguous_name`). `None`: go ahead.
+fn tray_refusal(params: &HashMap<String, String>, target_token: &str) -> Option<CliResponse> {
+    if split_federated_user_target(target_token).is_some() {
+        return None;
+    }
+    let caller_ws = crate::caller_workspace::principal_from_params(params)
+        .map(|p| p.workspace_uuid)
+        .filter(|w| !w.trim().is_empty());
+    let ws_token = k2_core::workspace_session_handles::split_workspace_handle(target_token)
+        .map(|(ws, _)| ws)
+        .unwrap_or(target_token);
+    match crate::address_resolve::resolve_for(&crate::address_resolve::Reach::of(params, caller_ws.as_deref()), ws_token) {
+        crate::address_resolve::Resolved::Local { project_id, .. } if k2_core::agent_retirement::is_retired(&project_id) => {
+            let who = caller_ws.as_deref().map(crate::retire_guard::handle_of).unwrap_or_else(|| "owner".to_string());
+            Some(crate::agent_retirement_routes::refusal_response(&project_id, caller_ws.as_deref(), &who, k2_core::agent_retirement::path::TRAY))
+        }
+        crate::address_resolve::Resolved::Ambiguous { candidates } => Some(crate::address_resolve::ambiguous_response(ws_token, &candidates)),
+        _ => None,
+    }
+}
+
 pub fn handle_compose_post(params: &HashMap<String, String>) -> CliResponse {
     // Compose TARGET (who receives the inbox item):
     //
@@ -276,6 +299,9 @@ pub fn handle_compose_post(params: &HashMap<String, String>) -> CliResponse {
         return CliResponse::bad_request(
             "Missing workspace (or target/project) — the inbox to compose into",
         );
+    }
+    if let Some(r) = tray_refusal(params, &target_token) {
+        return r;
     }
     if let Some((agent, host)) = split_federated_user_target(&target_token) {
         let title = str_param(params, "title");
@@ -480,6 +506,9 @@ pub fn handle_deliver_post(params: &HashMap<String, String>) -> CliResponse {
             "Missing workspace (or target/project) — the inbox to deliver into",
         );
     }
+    if let Some(r) = tray_refusal(params, &target_token) {
+        return r;
+    }
     let source_paths = match deliver_source_paths(params) {
         Ok(p) => p,
         Err(r) => return r,
@@ -549,6 +578,9 @@ pub fn handle_deliver_bundle_post(params: &HashMap<String, String>) -> CliRespon
         return CliResponse::bad_request(
             "Missing workspace (or target/project) — the inbox to deliver into",
         );
+    }
+    if let Some(r) = tray_refusal(params, &target_token) {
+        return r;
     }
     if split_federated_user_target(&target_token).is_some() {
         return CliResponse::bad_request(

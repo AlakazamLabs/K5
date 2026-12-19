@@ -884,6 +884,16 @@ mod unix_impl {
                 crate::hook_ingest::legacy_complete(params).to_string(),
             ),
             "/cli/workspace/msg" => from_cli(crate::cli::dispatch(path, params)),
+            // prd-retire-agent-v1 S1: reads. Whether an agent is retired
+            // (no refusal counts for a passport), and what a name means for
+            // this passport's own workspace.
+            crate::agent_retirement_routes::STATUS if !is_post => from_cli(crate::agent_retirement_routes::handle_status(
+                crate::sidecar_routes::caller_from_session(this_session_id, principal),
+                params,
+            )),
+            crate::agent_retirement_routes::RESOLVE if !is_post => {
+                from_cli(crate::address_resolve::handle_resolve(params, Some(principal.workspace_uuid.as_str())))
+            }
             // Folder trust (SS10): an agent reads status and asks (the
             // card); deciding is the owner's (not an agent verb).
             crate::folder_trust::STATUS_PATH | crate::folder_trust::REQUEST_PATH => {

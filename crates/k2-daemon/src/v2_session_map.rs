@@ -548,11 +548,14 @@ pub(crate) fn select_workspace_session_keys(
     project_paths: &[String],
 ) -> Vec<String> {
     let canonical = crate::canonical_session::canonical_key_for(project_id);
+    // prd-retire-agent-v1 S1: a heartbeat session (`{pid}:hb:{name}`) with
+    // no recorded cwd still belongs to the workspace by its key.
+    let key_prefix = format!("{project_id}:");
     let path_is_root = path.trim_end_matches('/').is_empty();
     entries
         .iter()
         .filter(|(name, cwd)| {
-            (!project_id.is_empty() && name == &canonical)
+            (!project_id.is_empty() && (name == &canonical || name.starts_with(&key_prefix)))
                 || (!path_is_root
                     && cwd.as_deref().is_some_and(|c| {
                         crate::session_events::cwd_matches_workspace(c, path, project_paths)
@@ -685,10 +688,14 @@ mod tests {
             e("tab-sibling", Some("/w/outer-2")),         // name-prefix sibling
             e("tab-other", Some("/w/other")),
             e("tab-nocwd", None),
+            // A heartbeat session with no cwd: its key names the workspace
+            // (retire S1). Bite: drop the `{pid}:` prefix match.
+            e("pid-outer:hb:triage", None),
+            e("pid-outer-2:hb:triage", None),             // another id sharing the prefix
         ];
         let mut got = select_workspace_session_keys(&entries, "pid-outer", "/w/outer", &projects);
         got.sort();
-        assert_eq!(got, vec!["api-b", "pid-outer", "tab-a"]);
+        assert_eq!(got, vec!["api-b", "pid-outer", "pid-outer:hb:triage", "tab-a"]);
 
         let mut inner = select_workspace_session_keys(&entries, "pid-inner", "/w/outer/inner/", &projects);
         inner.sort();

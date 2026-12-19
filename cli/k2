@@ -5441,6 +5441,8 @@ if st == "queued":
     if why.startswith("delivery deferred to retry: "):
         why = why[len("delivery deferred to retry: "):]
     print("%s\t%s" % ("UNKNOWN" if d.get("delivery") == "unknown" else "QUEUED", " ".join(str(why).split()))); sys.exit(0)
+if st == "declined" and d.get("reason") == "agent_retired":
+    print("RETIRED"); sys.exit(0)
 if st == "declined":
     print("DECLINED\t%s" % (d.get("hint") or d.get("reason") or "declined by peer")); sys.exit(0)
 print("OTHER")
@@ -5487,6 +5489,11 @@ code,hint=sys.argv[1],sys.argv[2]
 sys.stderr.write(json.dumps({"error":{"code":code,"hint":hint}},
                             ensure_ascii=False,separators=(",",":"))+"\n")
 ' "$gcode" "$ghint"
+            return 3 ;;
+        RETIRED)
+            # prd-retire-agent-v1 S1: the other server says that agent is
+            # retired (reported by that server; never followed).
+            _retired_render "$resp" || true
             return 3 ;;
         DECLINED)
             # The address resolved and reached the peer; it said no.
@@ -30896,6 +30903,23 @@ except Exception:
     local rc=$?
     # 0.44.4: the legacy GET retry for pre-0.39.45 daemons is gone — the
     # daemon refuses GET on this route (it changes state).
+    # prd-retire-agent-v1 S1: a display name that is one agent on another
+    # server (resolved_remote: nothing was sent here) goes there, shown;
+    # a retired agent or an ambiguous name is refused (exit 3).
+    local _rr=0
+    _retired_render "$response" || _rr=$?
+    if [ "$_rr" = 10 ] && [ -n "$_K2_RESOLVED_REMOTE" ] && [ -z "$session_id" ]; then
+        _REMOTE_HOST=""
+        _split_remote_target "$_K2_RESOLVED_REMOTE"
+        if [ -n "$_REMOTE_HOST" ]; then
+            _send_remote_msg "$_BARE_TARGET" "$_REMOTE_HOST" "$text" "$PROJECT"
+            return $?
+        fi
+    fi
+    if [ "$_rr" = 3 ]; then
+        echo "$response"
+        return 3
+    fi
     echo "$response"
     _k2_moved_from_note "$response"
     _k2_idem_replay_note "$response"
@@ -32474,6 +32498,14 @@ cmd_thread() {
         local rc=$?
         _k2_moved_from_note "$response"
         _k2_idem_replay_note "$response"
+        # prd-retire-agent-v1 S1: a retired agent's Thread (or a name that
+        # means more than one agent) is a refusal: exit 3.
+        local _rr=0
+        _retired_render "$response" || _rr=$?
+        if [[ "$_rr" == "3" ]]; then
+            [[ "$json" == "true" ]] && echo "$response"
+            return 3
+        fi
         if [[ "$json" == "true" ]]; then
             echo "$response"
         else
@@ -63036,8 +63068,35 @@ cmd_schema() {
     },
     {
       "name": "agent retire",
-      "usage": "k2 agent retire <name> [--archive-to <dir>] [--force] [--dry-run] [--json]",
-      "description": "Safely decommission an agent: deregister, unwire connections, remove project memberships, ARCHIVE the folder (never deletes). REFUSES (exit 3) on uncommitted/unpushed git work or likely secrets; --force overrides. A project's Point of Contact cannot be retired at all (poc_of_projects, NOT force-overridable) — reassign with 'k2 project poc' first.",
+      "usage": "k2 agent retire <name> [--note \"…\"] [--successor <handle|agent::host>] [--dry-run] [--yes] [--json]",
+      "description": "Retire an agent: it no longer works here but is kept (folder, Threads, inbox, history). Nothing can wake it; its sessions stop, its passports, compute grants and switches go off, its heartbeats, reminders and jobs are disabled, and anyone who messages it gets agent_retired with the date, the note and the successor (a suggestion, never a route). The note and successor are shown to anyone who messages the agent, including agents on paired servers. People only: the owner, or an Owner/Admin login, from a terminal or the app; an agent gets person_only (exit 3). Prints the credentials this workspace could reach on this computer (names and paths only). The old remove flags (--archive-to, --force) print the k2 agent remove line and exit 2. Exit 0 ok, 1 error or not confirmed, 2 bad usage, 3 refused, 4 not found.",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--note", "arg": "text", "description": "One line, at most 200 characters, plain text."},
+        {"name": "--successor", "arg": "addr", "description": "Who to ask instead: a local agent's handle or agent::host."},
+        {"name": "--dry-run", "arg": null, "description": "Show the plan and the credential checklist; change nothing."},
+        {"name": "--yes", "arg": null, "description": "Don't ask first."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "agent unretire",
+      "usage": "k2 agent unretire <handle> [--json]",
+      "description": "Undo a retire (the owner only). A fresh start: heartbeats, reminders, jobs, compute grants and switches stay off until a person turns each back on. Name the agent by its handle. Exit 0 ok, 1 error, 2 bad usage, 3 refused or not retired, 4 not found.",
+      "args": [{"name": "handle", "required": true}],
+      "flags": [{"name": "--json", "arg": null, "description": "JSON output."}]
+    },
+    {
+      "name": "agent status",
+      "usage": "k2 agent status <handle> [--json]",
+      "description": "Whether an agent is retired: when, the note and the successor. Owner and Admin logins also see who still tries to reach it (sender, path, count; never content). Exit 0 ok, 1 error, 2 bad usage, 3 refused, 4 not found.",
+      "args": [{"name": "handle", "required": true}],
+      "flags": [{"name": "--json", "arg": null, "description": "JSON output."}]
+    },
+    {
+      "name": "agent remove",
+      "usage": "k2 agent remove <name> [--archive-to <dir>] [--force] [--dry-run] [--json]",
+      "description": "Remove an agent from this server: deregister, unwire connections, remove project memberships, ARCHIVE the folder (never deletes). REFUSES (exit 3) on uncommitted/unpushed git work or likely secrets; --force overrides. A project's Point of Contact cannot be removed at all (poc_of_projects, NOT force-overridable) — reassign with 'k2 project poc' first. (Before 0.47.7 this was k2 agent retire.)",
       "args": [{"name": "name", "required": true}],
       "flags": [
         {"name": "--archive-to", "arg": "dir", "description": "Where to move the folder (default: ~/.k2/archive/<name>-<date>/)."},
@@ -74249,7 +74308,7 @@ EOF
 # Static in-CLI copy. Not --help. Not a crawl of .k2/wiki or .k2/prds.
 # Runtime cannot cat sibling markdown after install — pages live here.
 
-_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates"
+_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates retire"
 
 _study_usage() {
     cat <<'EOF'
@@ -74360,6 +74419,7 @@ _study_title() {
         organization) echo "The Org Chart: orgs, heads and the daily bulletin" ;;
         agent-templates) echo "Agent templates: hire a type, save your own, upgrade" ;;
         isolation) echo "Agent isolation: each agent's own cgroup, passports, the folder fence" ;;
+        retire) echo "Retiring an agent: what stops, what is kept, what a sender sees" ;;
         postal) echo "Postal: friends on other machines (Beta)" ;;
         compliance) echo "The SOC 2 readiness report card: pass, gap, unknown and the evidence" ;;
         phone-approvals) echo "Turning an agent's permissions ON from a phone" ;;
@@ -74550,6 +74610,7 @@ K2 is MIT-licensed open source. To change this box, `k2 feedback ask` with a bri
   phone-approvals     Permissions ON from a phone: enrol at the computer, Face ID, what is checked
   sudo                Root for agents: plain sudo, installs with no card, cards, the fence
   updates             How K2 updates: the app, a server, and when to download by hand
+  retire              Retiring an agent: what stops, what is kept, what a sender sees, unretire
 
 Usage: k2 study [list|<topic>|--json]
 EOF
@@ -74656,6 +74717,7 @@ _study_page() {
         organization) _study_page_organization ;;
         agent-templates) _study_page_agent_templates ;;
         isolation) _study_page_isolation ;;
+        retire) _study_page_retire ;;
         postal) _study_page_postal ;;
         compliance) _study_page_compliance ;;
         phone-approvals) _study_page_phone_approvals ;;
@@ -85555,8 +85617,7 @@ _K2_RETIRED_VERBS=(
     "agents triage|k2 workspace triage"
     "agents reap|(nothing replaces it)"
     "agent create|k2 skills create <name> --role \"...\""
-    "agent delete|k2 agent retire <name>"
-    "agent remove|k2 agent retire <name>"
+    "agent delete|k2 agent remove <name>"
     "work create|k2 inbox compose --title \"...\" --body \"...\""
     "work send|k2 msg <workspace> --inbox-silent <file>  (or --inbox-wake)"
     "work move|k2 agent complete --agent <name> --file <file>"
@@ -86176,7 +86237,11 @@ COMMANDS
   get <name> <key>        Print a single setting's value (bare, script-friendly)
   set <name> [flags]      Change one or more settings (hire's settings flags)
   list                    List every agent on this server with mode + live status
-  retire <name>           Safely decommission an agent (guards + archive; never deletes)
+  retire <name>           Retire an agent: it stops and nothing can wake it; its folder is kept,
+                          and anyone who messages it is told who to ask instead (people only)
+  unretire <handle>       Undo a retire (the owner); nothing it lost comes back by itself
+  status <handle>         Whether an agent is retired, its note and successor, and who still calls it
+  remove <name>           Remove an agent from this server (guards + archive the folder; never deletes)
   restart <name>          Restart the agent's chat session (reloads charter + MCP config; same conversation)
   harness <name> <harness>  Move the agent's Primary (what heartbeats, Threads and msg reach) to
                           claude, codex, grok, gemini, cursor, pi or hermes. Changing the default
@@ -87326,27 +87391,109 @@ EOF
 
 cmd_help_agent_retire() {
     cat <<'EOF'
-Safely decommission an agent. Retire NEVER deletes: the agent's folder is
-archived, its registration and connections are removed.
+Retire an agent: it no longer works here, but it is kept. Its folder,
+Threads, inbox and history stay where they are. While it is retired:
 
-SAFETY GUARDS — retire REFUSES (exit 3) instead of asking, when it finds:
+  * nothing can wake it: no message, package, Thread post, project line,
+    heartbeat, reminder, job or message from a paired server;
+  * it has no sessions, and none can start; its passports, compute grants
+    and switches are off, and its heartbeats, reminders and jobs are
+    disabled;
+  * anyone who messages it gets agent_retired, with the date, your note
+    and (optional) who to ask instead, the successor.
+
+The note and successor are shown to anyone who messages this agent,
+including agents on paired servers. The successor is a suggestion only:
+K2 never forwards to it or connects anyone to it.
+
+Its display name stops matching: a retired agent answers only to its
+handle (k2 msg <handle>), so its name can't reach it by accident.
+
+People only: the server's owner, or an Owner or Admin login, here or in
+the app (right-click the agent, Retire…). An agent is refused
+(person_only, exit 3).
+
+Retiring stops the agent, not what other agents on the same computer
+account can read. It prints the credentials this workspace could reach
+(names and paths only) so you can rotate or move them.
+
+USAGE
+  k2 agent retire <name> [--note "…"] [--successor <handle|agent::host>] [--dry-run] [--yes] [--json]
+
+FLAGS
+  --note "…"              One line, at most 200 characters, plain text
+  --successor <addr>      Who to ask instead: a local agent's handle or agent::host
+  --dry-run               Show the plan and the credential checklist; change nothing
+  --yes                   Don't ask (the plan is not shown first)
+  --json                  JSON output
+
+Undo it with: k2 agent unretire <handle> (the owner; nothing comes back by
+itself). To remove an agent and archive its folder: k2 agent remove <name>.
+More: k2 study retire.
+
+EXIT CODES
+  0 ok · 1 error or not confirmed · 2 bad usage · 3 refused · 4 not found
+EOF
+}
+
+cmd_help_agent_remove() {
+    cat <<'EOF'
+Safely decommission an agent: remove it from this server. Remove NEVER
+deletes: the agent's folder is archived, its registration and connections
+are removed. (Before 0.47.7 this was `k2 agent retire`; retire now keeps
+the agent registered and stopped: k2 agent retire --help.)
+
+SAFETY GUARDS — remove REFUSES (exit 3) instead of asking, when it finds:
   * uncommitted or unpushed git work in the agent's folder
   * likely secrets (.env files, key material) in the agent's folder
 Pass --force to proceed anyway. Use --dry-run to preview.
 
-An agent that is a project's Point of Contact cannot be retired at all
+An agent that is a project's Point of Contact cannot be removed at all
 (poc_of_projects — NOT --force-overridable): reassign the PoC first with
 `k2 project poc <project> <successor>`. Plain project memberships are
-removed automatically as part of retirement.
+removed automatically as part of removal.
 
 USAGE
-  k2 agent retire <name> [flags]
+  k2 agent remove <name> [flags]
 
 FLAGS
   --archive-to <dir>      Where to move the folder (default: ~/.k2/archive/<name>-<date>/)
   --force                 Override the safety guards
   --dry-run               Show what would happen; change nothing
   --json                  JSON output
+EOF
+}
+
+cmd_help_agent_unretire() {
+    cat <<'EOF'
+Undo a retire: the agent works here again. It is a fresh start:
+nothing that retiring turned off comes back by itself. Its heartbeats,
+reminders, jobs, compute grants and switches stay off until a person turns
+each one back on, and no session starts until something wakes it.
+
+The server's owner only, here or in the app (the agent is under Retired).
+Name the agent by its handle: a retired agent doesn't answer to its
+display name.
+
+USAGE
+  k2 agent unretire <handle> [--json]
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage · 3 refused or not retired · 4 not found
+EOF
+}
+
+cmd_help_agent_status() {
+    cat <<'EOF'
+Whether an agent is retired: when, the note and the successor. For the
+owner and Admin logins it also lists who still tries to reach it (each
+sender's address, the path it came by and how often), never what they sent.
+
+USAGE
+  k2 agent status <handle> [--json]
+
+EXIT CODES
+  0 ok · 1 error · 2 bad usage · 3 refused · 4 not found
 EOF
 }
 
@@ -89648,14 +89795,16 @@ for r in rows:
 PYEOF
 }
 
-# `k2 agent retire <name>` — S4. Safe decommission via
-# POST /cli/agent/retire: guards REFUSE (exit 3) on uncommitted/unpushed
-# git work or likely secrets; --force overrides; --dry-run previews
-# (mirroring the real verdict, including the exit code). On success the
-# folder is ARCHIVED (never deleted), the registration + every
-# connection edge + non-cascaded dependent rows are removed.
-cmd_agent_retire() {
-    if _wants_help "$@"; then cmd_help_agent_retire; exit 0; fi
+# `k2 agent remove <name>` (was `k2 agent retire` before 0.47.7; that
+# name is now the reversible retired state, agent-retire.sh). Safe
+# decommission via POST /cli/agent/retire: guards REFUSE (exit 3) on
+# uncommitted/unpushed git work or likely secrets; --force overrides;
+# --dry-run previews (mirroring the real verdict, including the exit
+# code). On success the folder is ARCHIVED (never deleted), the
+# registration + every connection edge + non-cascaded dependent rows are
+# removed.
+cmd_agent_remove() {
+    if _wants_help "$@"; then cmd_help_agent_remove; exit 0; fi
     local name="" archive_to="" force=false dry_run=false as_json=false
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -89666,18 +89815,18 @@ cmd_agent_retire() {
             --dry-run) dry_run=true; shift ;;
             --json) as_json=true; shift ;;
             -*)
-                _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent retire <name> [--archive-to <dir>] [--force] [--dry-run] [--json]"
+                _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent remove <name> [--archive-to <dir>] [--force] [--dry-run] [--json]"
                 exit 2 ;;
             *)
                 if [ -z "$name" ]; then name="$1"; else
-                    _agent_err "bad_usage" "unexpected extra argument '$1' — usage: k2 agent retire <name> [flags]"
+                    _agent_err "bad_usage" "unexpected extra argument '$1' — usage: k2 agent remove <name> [flags]"
                     exit 2
                 fi
                 shift ;;
         esac
     done
     if [ -z "$name" ]; then
-        _agent_err "bad_usage" "missing <name> — usage: k2 agent retire <name> [flags]"
+        _agent_err "bad_usage" "missing <name> — usage: k2 agent remove <name> [flags]"
         exit 2
     fi
     # Resolve (name | path) with the standard exit-4 + did-you-mean.
@@ -89911,6 +90060,373 @@ if conversation:
 PYEOF
 }
 
+# ── k2 agent retire / unretire / status (0.47.7) ───────────────────────
+# prd-retire-agent-v1 S1. Retiring keeps the agent's folder, Threads and
+# history; nothing can wake it, and anyone who messages it is told it no
+# longer works here (with the note and who to ask instead). People only:
+# the owner from their own terminal or an Owner/Admin login. `k2 agent remove` is the old remove-and-archive flow.
+
+# Render a refusal that a retired agent, an ambiguous name or a federated
+# name caused, from a daemon answer ($1), on stderr. Returns 3 for
+# agent_retired / ambiguous_name, 10 for resolved_remote (the address is in
+# _K2_RESOLVED_REMOTE), 0 for anything else (the caller goes on).
+_retired_render() {
+    local out rc=0
+    _K2_RESOLVED_REMOTE=""
+    out="$(printf '%s' "${1:-}" | K2_CLI="$_K2_CLI_NAME" python3 -c '
+import json, os, sys, datetime
+cli = os.environ["K2_CLI"]
+try:
+    d = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    print("0"); sys.exit(0)
+if not isinstance(d, dict):
+    print("0"); sys.exit(0)
+err = d.get("error") if isinstance(d.get("error"), dict) else {}
+reason = d.get("reason") or err.get("code") or ""
+def clean(s):
+    return "".join(c for c in str(s or "") if c.isprintable())[:300]
+if reason == "resolved_remote" and d.get("addr"):
+    sys.stderr.write("\"%s\" -> %s\n" % (clean(d.get("name")), clean(d["addr"])))
+    print("10\t" + clean(d["addr"])); sys.exit(0)
+if reason == "ambiguous_name":
+    sys.stderr.write("%s\n" % clean(err.get("hint") or d.get("hint") or "that name means more than one agent"))
+    for c in d.get("candidates") or []:
+        sys.stderr.write("  %s\n" % clean(c))
+    sys.stderr.write("Send to one of these full addresses.\n")
+    print("3"); sys.exit(0)
+if reason != "agent_retired":
+    print("0"); sys.exit(0)
+r = d.get("retired") if isinstance(d.get("retired"), dict) else {}
+agent = clean(r.get("agent") or "that agent")
+at = r.get("at")
+try:
+    when = datetime.datetime.fromtimestamp(int(at) / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
+except Exception:
+    when = "earlier"
+sys.stderr.write("%s no longer works here (retired %s).\n" % (agent, when))
+if r.get("note"):
+    # Plain text only: the note is shown as it is, never as markup or a link.
+    sys.stderr.write("Note: %s\n" % clean(r["note"]))
+succ = clean(r.get("successor"))
+if succ:
+    if r.get("successorConnected"):
+        sys.stderr.write("Successor: %s (you are connected: %s msg %s \"...\")\n" % (succ, cli, succ))
+    elif r.get("ask"):
+        sys.stderr.write("Successor: %s (not connected). To ask for a connection: %s\n" % (succ, clean(r["ask"])))
+    else:
+        sys.stderr.write("Successor: %s (not connected). Ask your person to connect you (%s tickets ask ...).\n" % (succ, cli))
+    sys.stderr.write("A successor is a suggestion: check a new address with your owner or coordinator before you send anything sensitive.\n")
+if r.get("reportedBy"):
+    sys.stderr.write("reported by %s\n" % clean(r["reportedBy"]))
+print("3")
+')" || out="0"
+    case "$out" in
+        10$'\t'*) _K2_RESOLVED_REMOTE="${out#*$'\t'}"; rc=10 ;;
+        3) rc=3 ;;
+        *) rc=0 ;;
+    esac
+    return "$rc"
+}
+
+# A daemon refusal on stderr, and its exit code.
+_retire_fail() {
+    local code="$1" body="$2"
+    K2_RB="$body" K2_RC="$code" python3 -c '
+import json, os, sys
+raw, code = os.environ["K2_RB"], os.environ["K2_RC"]
+try:
+    d = json.loads(raw)
+except Exception:
+    sys.stderr.write("error: HTTP %s: %s\n" % (code, raw.strip()[:300])); sys.exit(0)
+e = d.get("error")
+if isinstance(e, dict):
+    sys.stderr.write(json.dumps({"error": {"code": e.get("code") or "error", "hint": e.get("hint") or ""}}) + "\n")
+else:
+    sys.stderr.write(json.dumps({"error": {"code": "daemon_error", "hint": str(e or ("HTTP " + code))}}) + "\n")
+'
+    case "$code" in
+        400|413) return 2 ;;
+        401|403|409) return 3 ;;
+        404) return 4 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Send a change. A person's step: in a session it goes with the session's
+# passport (K2 refuses it: person_only), never with the owner token from
+# disk, which _sidecar_send would use once the cell socket says it doesn't
+# serve the route.
+_retire_send() {
+    _k2_session_tcp_token
+    local TOKEN="$_K2_TCP_TOKEN"
+    _sidecar_send "$@"
+}
+
+cmd_agent_retire() {
+    if _wants_help "$@"; then cmd_help_agent_retire; exit 0; fi
+    local name="" note="" successor="" dry_run=false yes=false as_json=false moved=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --note) [ $# -ge 2 ] || { _agent_err "bad_usage" "--note takes one line of text"; exit 2; }; note="$2"; shift 2 ;;
+            --successor) [ $# -ge 2 ] || { _agent_err "bad_usage" "--successor takes a handle or agent::host"; exit 2; }; successor="$2"; shift 2 ;;
+            --dry-run) dry_run=true; shift ;;
+            --yes|-y) yes=true; shift ;;
+            --json) as_json=true; shift ;;
+            # The old remove flow's flags: that flow is `k2 agent remove` now.
+            --archive-to) moved="${moved} --archive-to ${2:-<dir>}"; shift; [ $# -gt 0 ] && shift ;;
+            --force) moved="${moved} --force"; shift ;;
+            -*)
+                _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent retire <name> [--note \"…\"] [--successor <handle|agent::host>] [--dry-run] [--yes] [--json]"
+                exit 2 ;;
+            *)
+                if [ -z "$name" ]; then name="$1"; else
+                    _agent_err "bad_usage" "unexpected extra argument '$1' — usage: k2 agent retire <name> [flags]"
+                    exit 2
+                fi
+                shift ;;
+        esac
+    done
+    if [ -n "$moved" ]; then
+        echo "moved: ${_K2_CLI_NAME} agent remove ${name:-<name>}${moved}  (retire now keeps the agent's folder; remove archives it)" >&2
+        exit 2
+    fi
+    if [ -z "$name" ]; then
+        _agent_err "bad_usage" "missing <name> — usage: k2 agent retire <name> [flags]"
+        exit 2
+    fi
+    local body raw code
+    body="$(python3 -c 'import json,sys; print(json.dumps({"q": sys.argv[1], "note": sys.argv[2], "successor": sys.argv[3], "dryRun": sys.argv[4] == "true"}))' "$name" "$note" "$successor" "$dry_run")"
+    if [ "$dry_run" != true ] && [ "$yes" != true ]; then
+        # Show the plan first, then ask.
+        local plan
+        plan="$(_retire_send POST /cli/agent/retirement/set "$(python3 -c 'import json,sys; b=json.loads(sys.argv[1]); b["dryRun"]=True; print(json.dumps(b))' "$body")")"
+        code="${plan##*$'\n'}"
+        if [ "$code" != "200" ]; then
+            _retire_fail "$code" "${plan%$'\n'*}"; exit $?
+        fi
+        _retire_print "${plan%$'\n'*}" false
+        if [ ! -t 0 ] && ! { : </dev/tty; } 2>/dev/null; then
+            echo "k2 agent retire: nothing changed. Run it again with --yes to retire ${name} (no terminal here to ask)." >&2
+            exit 2
+        fi
+        local answer=""
+        printf 'Retire %s? The note and successor are shown to anyone who messages this agent, including agents on paired servers. [y/N] ' "$name" >&2
+        read -r answer </dev/tty || answer=""
+        case "$answer" in
+            y|Y|yes|YES) ;;
+            *) echo "Not retired." >&2; exit 1 ;;
+        esac
+    fi
+    raw="$(_retire_send POST /cli/agent/retirement/set "$body")"
+    code="${raw##*$'\n'}"
+    if [ "$code" != "200" ]; then
+        [ "$as_json" = true ] && printf '%s\n' "${raw%$'\n'*}"
+        _retire_fail "$code" "${raw%$'\n'*}"; exit $?
+    fi
+    if [ "$as_json" = true ]; then
+        printf '%s\n' "${raw%$'\n'*}"
+        return 0
+    fi
+    _retire_print "${raw%$'\n'*}" true
+}
+
+# Print a retire answer ($1): the plan (dry run) or the steps, then the
+# warnings, the Apps still serving and the credential checklist.
+_retire_print() {
+    K2_RB="$1" python3 -c '
+import json, os
+d = json.loads(os.environ["K2_RB"])
+agent = d.get("agent") or "?"
+if d.get("dryRun"):
+    p = d.get("plan") or {}
+    print("DRY RUN: nothing changed. Retiring %s would:" % agent)
+    print("  refuse every wake (messages, Thread, project chat, heartbeats, reminders, jobs, paired servers)")
+    print("  stop %d session(s) and %d terminal(s)" % (len(p.get("sessions") or []), len(p.get("legacyTerminals") or [])))
+    print("  revoke its passports, %d compute grant(s), %d git grant(s); cancel its compute jobs; kill its job runs" % (len(p.get("computeGrants") or []), p.get("gitGrants") or 0))
+    print("  turn off its switches (%d)" % len(p.get("switchesOff") or []))
+    print("  disable %d heartbeat/reminder(s) and %d job(s)" % (len(p.get("heartbeats") or []), len(p.get("jobs") or [])))
+    print("  answer its queued items (never deliver them)")
+    print("  keep its folder, Threads, inbox and history")
+else:
+    print("%s is retired. Its folder, Threads and history are kept." % agent)
+    for s in d.get("steps") or []:
+        st = s.get("status")
+        print("  %-9s %s" % ("[" + st + "]", s.get("step")))
+if d.get("note"):
+    print("Note: %s" % d["note"])
+if d.get("successor"):
+    print("Successor: %s" % d["successor"])
+if d.get("shownToAnyone"):
+    print(d["shownToAnyone"])
+for w in d.get("warnings") or []:
+    print("Warning: %s" % w)
+apps = d.get("appsServing") or (d.get("plan") or {}).get("appsServing") or []
+if apps:
+    print("Apps it maintains keep serving: %s. Move them with: k2 app handover" % ", ".join(apps))
+c = d.get("credentials") or {}
+if c:
+    print("")
+    print(c.get("heading") or "Credentials:")
+    for f in c.get("folderSecrets") or []:
+        print("  folder: %s" % f)
+    for k in c.get("sshKeys") or []:
+        print("  ssh key: %s%s" % (k.get("path"), (" (" + k["fingerprint"] + ")") if k.get("fingerprint") else ""))
+    for f in c.get("configEnvFiles") or []:
+        print("  env file: %s" % f)
+    for l in c.get("cliLogins") or []:
+        print("  login: %s" % l)
+    v = c.get("vaultItems")
+    if isinstance(v, list):
+        for n in v:
+            print("  vault (this workspace): %s" % n)
+    elif isinstance(v, dict) and v.get("unread"):
+        print("  vault items not read: %s" % v["unread"])
+'
+}
+
+cmd_agent_unretire() {
+    if _wants_help "$@"; then cmd_help_agent_unretire; exit 0; fi
+    local name="" as_json=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=true; shift ;;
+            -*) _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent unretire <handle> [--json]"; exit 2 ;;
+            *)
+                if [ -z "$name" ]; then name="$1"; else
+                    _agent_err "bad_usage" "unexpected extra argument '$1' — usage: k2 agent unretire <handle> [--json]"; exit 2
+                fi
+                shift ;;
+        esac
+    done
+    [ -n "$name" ] || { _agent_err "bad_usage" "missing <handle> — usage: k2 agent unretire <handle> [--json]"; exit 2; }
+    local raw code
+    raw="$(_retire_send POST /cli/agent/retirement/clear "$(python3 -c 'import json,sys; print(json.dumps({"q": sys.argv[1]}))' "$name")")"
+    code="${raw##*$'\n'}"
+    if [ "$code" != "200" ]; then
+        [ "$as_json" = true ] && printf '%s\n' "${raw%$'\n'*}"
+        _retire_fail "$code" "${raw%$'\n'*}"; exit $?
+    fi
+    if [ "$as_json" = true ]; then printf '%s\n' "${raw%$'\n'*}"; return 0; fi
+    K2_RB="${raw%$'\n'*}" python3 -c '
+import json, os
+d = json.loads(os.environ["K2_RB"])
+print("%s is no longer retired." % d.get("agent"))
+print(d.get("nothingRestored") or "")'
+}
+
+cmd_agent_status() {
+    if _wants_help "$@"; then cmd_help_agent_status; exit 0; fi
+    local name="" as_json=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=true; shift ;;
+            -*) _agent_err "bad_usage" "unknown flag '$1' — usage: k2 agent status <handle> [--json]"; exit 2 ;;
+            *)
+                if [ -z "$name" ]; then name="$1"; else
+                    _agent_err "bad_usage" "unexpected extra argument '$1' — usage: k2 agent status <handle> [--json]"; exit 2
+                fi
+                shift ;;
+        esac
+    done
+    [ -n "$name" ] || { _agent_err "bad_usage" "missing <handle> — usage: k2 agent status <handle> [--json]"; exit 2; }
+    local raw code
+    raw="$(_sidecar_send GET "/cli/agent/retirement/status?q=$(urlencode "$name")" "")"
+    code="${raw##*$'\n'}"
+    if [ "$code" != "200" ]; then
+        [ "$as_json" = true ] && printf '%s\n' "${raw%$'\n'*}"
+        _retire_fail "$code" "${raw%$'\n'*}"; exit $?
+    fi
+    if [ "$as_json" = true ]; then printf '%s\n' "${raw%$'\n'*}"; return 0; fi
+    K2_RB="${raw%$'\n'*}" python3 -c '
+import json, os, datetime
+d = json.loads(os.environ["K2_RB"])
+def when(ms):
+    try:
+        return datetime.datetime.fromtimestamp(int(ms) / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    except Exception:
+        return "-"
+if not d.get("retired"):
+    print("%s: working (not retired)" % d.get("agent")); raise SystemExit
+print("%s: retired %s%s" % (d.get("agent"), when(d.get("at")), (" by " + d["retiredBy"]) if d.get("retiredBy") else ""))
+if d.get("note"):
+    print("Note: %s" % "".join(c for c in d["note"] if c.isprintable()))
+if d.get("successor"):
+    print("Successor: %s" % d["successor"])
+rs = d.get("refusals")
+if isinstance(rs, list):
+    if not rs:
+        print("Nobody has tried to reach it since.")
+    else:
+        print("Who still calls it:")
+        for r in rs:
+            print("  %-40s %-10s %5d  last %s" % (r.get("sender"), r.get("path"), r.get("count") or 0, when(r.get("lastAt"))))'
+}
+
+_study_page_retire() {
+    cat <<'EOF'
+k2 study retire — retiring an agent: what stops, what is kept, what a sender sees
+
+WHAT RETIRED MEANS
+  A retired agent no longer works here, but it is kept: its folder,
+  Threads, inbox and history stay where they are. It is an archive, not a
+  delete. While it is retired nothing can wake it (a message, a package,
+  a Thread post, a project line, a heartbeat, a reminder, a job, a paired
+  server's message), it has no sessions and none can start, and nothing
+  it held still works: its passports, compute grants and switches are off,
+  and its heartbeats, reminders and jobs are disabled.
+
+WHO
+  A person: the server's owner, or an Owner or Admin login. Unretire is
+  the owner's only. In the app: right-click the agent, Retire…; a retired
+  one is under Retired in the agent list. An agent can't retire or
+  unretire anyone, itself included (person_only, exit 3): it asks its
+  person.
+
+  k2 agent retire <name> --note "…" --successor <handle|agent::host> --dry-run
+  k2 agent retire <name> --note "…" --successor <handle|agent::host>
+  k2 agent status <handle>
+  k2 agent unretire <handle>
+
+WHAT A SENDER SEES
+  agent_retired (exit 3): "<agent> no longer works here (retired <date>)",
+  the note, and the successor: with the k2 msg line if the sender is
+  already connected to it, else the line to ask for a connection. The note
+  and successor are shown to anyone who messages the agent, including
+  agents on paired servers that could reach it. Other servers get the same
+  answer as an unknown name.
+
+  A successor is a suggestion, never a route: K2 never forwards to it,
+  sends to it or connects anyone to it. Confirm a new address with your
+  owner or coordinator before you send anything sensitive. An answer from
+  another server says "reported by <host>": it is only what that server
+  reports.
+
+NAMES
+  A retired agent answers only to its handle, never to its display name.
+  A display name that means more than one agent (here, or a connection on
+  another server) is refused with ambiguous_name and the full addresses to
+  pick from. A display name that means one agent on another server is
+  shown as that address, then sent there.
+
+WHAT RETIRING DOESN'T DO
+  Retiring stops the agent. It doesn't stop other agents on the same
+  computer account from reading what that account can read: SSH keys,
+  .env files, command-line logins. Retire prints the ones this workspace
+  could reach (names and paths only): rotate or move them.
+  Its Apps keep serving (move them with k2 app handover), and its
+  connections stay so that senders get the answer.
+
+UNRETIRE
+  A fresh start: nothing comes back by itself. Heartbeats, reminders, jobs,
+  compute grants and switches stay off until a person turns each one back
+  on, and no session starts until something wakes it.
+
+REMOVING INSTEAD
+  k2 agent remove <name> takes the agent off this server and archives its
+  folder (the flow k2 agent retire was before 0.47.7).
+EOF
+}
 # BEGIN_CLI_FOCUS_GROUP
 # `k2 focus-group list | create | rename | add | remove` (0.46.17): the
 # sidebar's focus groups, on the routes Settings → Workspaces uses:
@@ -131714,6 +132230,11 @@ case "${1:-help}" in
             # arm with the real fleet-view semantics (PRD §3).
             list)   shift 2; cmd_agent_list "$@" ;;
             retire) shift 2; cmd_agent_retire "$@" ;;
+            # 0.47.7 (prd-retire-agent-v1): the retired state; remove is
+            # the old remove-and-archive flow (it was `retire`).
+            unretire) shift 2; cmd_agent_unretire "$@" ;;
+            status) shift 2; cmd_agent_status "$@" ;;
+            remove) shift 2; cmd_agent_remove "$@" ;;
             restart) shift 2; cmd_agent_restart "$@" ;;
             # 0.46.6: move the pinned chat to another harness.
             harness) shift 2; cmd_agent_harness "$@" ;;

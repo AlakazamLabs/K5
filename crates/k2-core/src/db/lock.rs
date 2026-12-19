@@ -42,6 +42,9 @@ pub struct DbLock {
     /// The read-only connections beside this one ([`DbLock::read`]); `None`
     /// for a database that has none (in memory, not WAL, switched off).
     pub(super) readers: parking_lot::RwLock<Option<std::sync::Arc<super::read_pool::ReadPool>>>,
+    /// Which workspaces of this database are retired
+    /// ([`crate::agent_retirement`]).
+    retired: crate::agent_retirement::RetiredSet,
 }
 
 /// A held [`DbLock`]. Derefs to the connection.
@@ -59,7 +62,12 @@ struct OuterHold {
 
 impl DbLock {
     pub fn new(conn: Connection) -> Self {
-        Self { inner: ReentrantMutex::new(conn), depth: AtomicU32::new(0), readers: parking_lot::RwLock::new(None) }
+        Self { inner: ReentrantMutex::new(conn), depth: AtomicU32::new(0), readers: parking_lot::RwLock::new(None), retired: Default::default() }
+    }
+
+    /// The retired workspaces, in memory.
+    pub fn retired(&self) -> &crate::agent_retirement::RetiredSet {
+        &self.retired
     }
 
     /// Take the lock, waiting as long as it takes.

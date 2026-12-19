@@ -875,3 +875,57 @@ fn a_copy_from_a_blocked_server_is_never_accepted_even_if_it_is_still_pending() 
         assert_eq!(r.status, "200 OK", "{}", r.body);
     });
 }
+
+/// prd-retire-agent-v1 S1 : a retired agent takes no secret
+/// from a peer, even one it listed and is connected to, with remote
+/// instructions on: `unknown_agent`, as for a name the peer can't reach,
+/// and nothing lands. Bite: remove the retired check in
+/// `handle_vault_handoff`.
+#[test]
+fn a_retired_agent_takes_no_secret_from_a_peer() {
+    with_temp_home(|| {
+        let _db = k2_core::db::scoped_for_test();
+        let v = crate::vault::ensure_test_vault();
+        let (_d, sender) = other_vault("fed-sender-retired");
+        let (ws, path) = receiving_workspace();
+        let (key, peer) = pin_peer("peer");
+        let peer_addr = crate::federation_routes::federated_from_label("corvina", &crate::federation_routes::peer_host(&peer));
+        let secret = sentinel();
+        k2_core::workspace::settings::update_project_setting(&path, "allow_remote_instruct", "1").expect("opt in");
+        v.accept_from_add(&ws, &peer_addr, &Actor::Owner).expect("allow");
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let (agent, host) = peer_addr.split_once("::").unwrap();
+            k2_core::db::schema::WorkspaceRemoteConnection::create(&conn, &uuid::Uuid::new_v4().to_string(), &ws, &peer_addr, host, agent, Some(&peer.fingerprint)).unwrap();
+        }
+        // Live: it lands (the setup reaches it).
+        let id1 = k2_vault::handoff::new_delivery_id();
+        let r = handle_vault_handoff(&sealed_envelope(&sender, &v, &key, &peer.fingerprint, &ws, &id1, item("K_LIVE"), &secret, |_| {}));
+        assert_eq!(body(&r)["status"], "landed", "{}", r.body);
+
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            k2_core::agent_retirement::set(
+                &conn,
+                &k2_core::agent_retirement::Retirement {
+                    project_id: ws.clone(),
+                    retired_at: 1_764_115_200_000,
+                    retired_by: "owner-token".into(),
+                    door: "owner-token".into(),
+                    note: String::new(),
+                    successor: String::new(),
+                },
+                std::slice::from_ref(&peer.fingerprint),
+            )
+            .expect("retire");
+        }
+        let id2 = k2_vault::handoff::new_delivery_id();
+        let r = handle_vault_handoff(&sealed_envelope(&sender, &v, &key, &peer.fingerprint, &ws, &id2, item("K_RETIRED"), &secret, |_| {}));
+        assert_eq!((r.status, code_of(&r).as_str()), ("404 Not Found", "unknown_agent"), "{}", r.body);
+        assert!(!r.body.contains("retired"), "the peer isn't told: {}", r.body);
+        assert!(v.meta(&Selector::user(Scope::workspace(&ws), "K_RETIRED"), &Actor::Owner).is_err(), "nothing landed");
+        assert!(v.handoff_get(&id2, "in").is_err(), "no pending row either");
+    });
+}

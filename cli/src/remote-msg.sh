@@ -387,6 +387,8 @@ if st == "queued":
     if why.startswith("delivery deferred to retry: "):
         why = why[len("delivery deferred to retry: "):]
     print("%s\t%s" % ("UNKNOWN" if d.get("delivery") == "unknown" else "QUEUED", " ".join(str(why).split()))); sys.exit(0)
+if st == "declined" and d.get("reason") == "agent_retired":
+    print("RETIRED"); sys.exit(0)
 if st == "declined":
     print("DECLINED\t%s" % (d.get("hint") or d.get("reason") or "declined by peer")); sys.exit(0)
 print("OTHER")
@@ -433,6 +435,11 @@ code,hint=sys.argv[1],sys.argv[2]
 sys.stderr.write(json.dumps({"error":{"code":code,"hint":hint}},
                             ensure_ascii=False,separators=(",",":"))+"\n")
 ' "$gcode" "$ghint"
+            return 3 ;;
+        RETIRED)
+            # prd-retire-agent-v1 S1: the other server says that agent is
+            # retired (reported by that server; never followed).
+            _retired_render "$resp" || true
             return 3 ;;
         DECLINED)
             # The address resolved and reached the peer; it said no.

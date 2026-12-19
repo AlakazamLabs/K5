@@ -566,6 +566,14 @@ cmd_thread() {
         local rc=$?
         _k2_moved_from_note "$response"
         _k2_idem_replay_note "$response"
+        # prd-retire-agent-v1 S1: a retired agent's Thread (or a name that
+        # means more than one agent) is a refusal: exit 3.
+        local _rr=0
+        _retired_render "$response" || _rr=$?
+        if [[ "$_rr" == "3" ]]; then
+            [[ "$json" == "true" ]] && echo "$response"
+            return 3
+        fi
         if [[ "$json" == "true" ]]; then
             echo "$response"
         else

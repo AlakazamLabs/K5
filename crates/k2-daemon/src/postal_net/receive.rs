@@ -180,6 +180,18 @@ fn take_item(item: &HoldItem) -> Took {
         return Took::Leave;
     }
     let Some(ws) = crate::postal_routes::ws_of_id(&h.workspace_id) else { return Took::Refuse(plane::RefuseCode::NoAgent) };
+    // prd-retire-agent-v1 S1: a retired agent takes no Postal mail. The
+    // friend is told "no agent" (the plane's word for it; the note and who
+    // to ask instead are for this server and its paired ones).
+    match crate::retire_guard::blocked(crate::retire_guard::Subject { project_id: Some(&ws.id), ..Default::default() }) {
+        Some(why @ crate::retire_guard::Blocked::Retired(_)) => {
+            why.count(&from, k2_core::agent_retirement::path::POSTAL);
+            return Took::Refuse(plane::RefuseCode::NoAgent);
+        }
+        // It stays on the plane until somebody can say.
+        Some(crate::retire_guard::Blocked::Unreadable) => return Took::Leave,
+        None => {}
+    }
     let me = ident.public_key();
     let delivery_id = k2_core::hire::deliveries::new_id();
     let shared = k2_core::db::shared();

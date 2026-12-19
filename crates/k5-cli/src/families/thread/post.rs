@@ -522,6 +522,15 @@ fn write(client: &mut Client, closing: &mut Closing, l: &Line, from: &str) -> Ex
         return Exit::from_curl(soft.rc);
     }
     notes(&soft.out, true);
+    // A retired agent's Thread, or a name that means several: exit 3.
+    let (said, next) = crate::retired_answer::render(&soft.out);
+    if next == crate::retired_answer::Next::Refused {
+        let _ = out::write_flushed(&mut std::io::stderr().lock(), said.as_bytes());
+        if l.json {
+            echo_out(&soft.out);
+        }
+        return Exit::Refused;
+    }
     if l.json {
         return echo_out(&soft.out);
     }

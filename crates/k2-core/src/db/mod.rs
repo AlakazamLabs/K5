@@ -2400,6 +2400,11 @@ const MIGRATIONS_BY_HAND: &[(&str, &str)] = &[
         // `notify_sound_server_prefs` (person). Two new tables, empty.
         // Store: `crate::notify_sound`. 0361 to 0364 are other branches'.
         ("0365_notify_sound_prefs", include_str!("../../drizzle_sql/0365_notify_sound_prefs.sql")),
+        // 0348 — retired agents (prd-retire-agent-v1 S1, 0.47.7):
+        // `agent_retirements`, the paired peers that could reach it at
+        // retire time (`agent_retirement_peers`) and the counted refusals
+        // (`agent_retired_refusals`). Store: `crate::agent_retirement`.
+        ("0348_agent_retirements", include_str!("../../drizzle_sql/0348_agent_retirements.sql")),
     ];
 
 /// [`run_migrations`], stopping after `last` when given (tests build an
@@ -3129,6 +3134,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `got` starts with `want`, in order. What lands after `want` doesn't
+    /// change the test: `drizzle_sql/ORDER` pins the whole list
+    /// (`migrations_list_tests`).
+    #[track_caller]
+    fn assert_starts_with(got: &[String], want: &[&str], why: &str) {
+        let first: Vec<&str> = got.iter().take(want.len()).map(String::as_str).collect();
+        assert_eq!(first, want, "{why}");
+    }
+
     // ── Migration runner ──────────────────────────────────────────
     #[test]
     fn migrations_create_core_tables() {
@@ -3259,9 +3273,34 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            last_name, "0365_notify_sound_prefs",
-            "unexpected last migration name: {last_name}"
+            last_name, MIGRATIONS_BY_HAND.last().unwrap().0,
+            "the list's last migration runs last (drizzle_sql/ORDER pins the list)"
         );
+    }
+
+    /// 0348 has a lower number than migrations servers already have (0357
+    /// in 0.47.5, 0360 on a test build). They are told apart by name and run
+    /// in list order, so it still runs, once, after them, and moves nothing.
+    /// Bite: skip a name below the highest one recorded.
+    #[test]
+    fn a_late_0348_runs_on_a_server_that_already_has_0357_and_0360() {
+        let conn = fresh_memory();
+        run_migrations_through(&conn, Some("0360_model_profiles")).unwrap();
+        let has = |n: &str| conn.query_row("SELECT COUNT(*) FROM _migrations WHERE name = ?1", [n], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!((has("0357_workspace_hold_messages"), has("0360_model_profiles"), has("0348_agent_retirements")), (1, 1, 0), "a server from before it");
+        conn.execute("INSERT INTO projects (id, name, path) VALUES ('p-old', 'old', '/tmp/p-old')", []).unwrap();
+        let before: i64 = conn.query_row("SELECT COUNT(*) FROM _migrations", [], |r| r.get(0)).unwrap();
+
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(has("0348_agent_retirements"), 1, "it ran, once");
+        let after: i64 = conn.query_row("SELECT COUNT(*) FROM _migrations", [], |r| r.get(0)).unwrap();
+        let newer = MIGRATIONS_BY_HAND.iter().position(|(n, _)| *n == "0360_model_profiles").unwrap();
+        assert_eq!(after - before, (MIGRATIONS_BY_HAND.len() - newer - 1) as i64, "and nothing ran again");
+        let kept: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id = 'p-old'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1, "existing rows are untouched");
+        let retired: i64 = conn.query_row("SELECT COUNT(*) FROM agent_retirements", [], |r| r.get(0)).unwrap();
+        assert_eq!(retired, 0, "nobody is retired by it");
     }
 
     /// 0278 (M-0): upgrading an existing database moves nothing. Every old
@@ -3350,9 +3389,9 @@ mod tests {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        assert_eq!(
-            names,
-            vec![
+        assert_starts_with(
+            &names,
+            &[
                 "0147_compute_nodes",
                 "0148_vault_secret_refs",
                 "0149_vault_manage",
@@ -3614,8 +3653,10 @@ mod tests {
                 "0360_model_profiles",
                 // 0.47.7: each person's sounds.
                 "0365_notify_sound_prefs",
+                // 0.47.7: retired agents.
+                "0348_agent_retirements",
             ],
-            "tail migrations out of order: {names:?}"
+            &format!("tail migrations out of order: {names:?}"),
         );
     }
 
@@ -3645,9 +3686,9 @@ mod tests {
             .prepare("SELECT name FROM _migrations WHERE name >= '0165' ORDER BY id")
             .unwrap();
         let tail: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
-        assert_eq!(
-            tail,
-            vec![
+        assert_starts_with(
+            &tail,
+            &[
                 "0165_app_runtime_core",
                 "0166_sew_server",
                 "0168_app_grace",
@@ -3904,8 +3945,10 @@ mod tests {
                 "0360_model_profiles",
                 // 0.47.7: each person's sounds.
                 "0365_notify_sound_prefs",
+                // 0.47.7: retired agents.
+                "0348_agent_retirements",
             ],
-            "0.46.0 tail on a 0.45.7 database: {tail:?}"
+            &format!("0.46.0 tail on a 0.45.7 database: {tail:?}"),
         );
         let (cmd, probe, pending): (String, Option<i64>, i64) = conn
             .query_row(
@@ -4215,7 +4258,7 @@ mod tests {
 
         run_migrations(&conn).unwrap();
         let top: String = conn.query_row("SELECT name FROM _migrations ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
-        assert_eq!(top, "0365_notify_sound_prefs", "0365 (each person's sounds) runs last, after 0360 (custom models' profiles), after 0357 (the message hold's switch), after 0356 (the Sessions in the Thread switch), after 0351 (second-step sign-in factors), after 0353 (compute join links), after 0350 (the guided tours' progress), after 0349 (projects added to Home), after 0355 (msg log columns), after 0354 (folder-trust decision parts), after 0341 (admin agent switches), after 0347 (the email approval card), after 0346 (site open grants), after 0336 (feedback replies), after 0345 (compute share offers), after 0344 (phone approver keys), after 0339 (card tiers), after 0338 (agent principal), after 0337 (update verifications), after 0343 (wake-when heartbeats' checks), after 0342 (job run stop and slot), after 0331 (project chat threads), after 0332 (the hello a template hire wrote), after 0330 (a hire's held permission records), after 0323 (isolation mode), after 0328 (App cron), after 0326 (compat layer), after 0333 (compute userns grant), after 0322 (ticket threads), 0321 (draft kind and key), 0320 (VoIP token), 0308 (k5 CLI usage counts), 0314 (LLM auto-rotate), 0318 (permission request approvers), 0316 (calendar S1), 0319 (hiring restored, 0.46.16), 0311 (Postal friends), 0310 (delivery badges), 0315 (Claude sign-in warnings), 0313 (compute job env), 0312 (compute_jobs indexes), 0307 (Home chat rows apart), 0306 (Home chat rows), 0305 (Home groups), 0303 (signed approvals), 0302 (0.46.13), 0299 (0.46.12) and 0295 (CI test history)");
+        assert_eq!(top, MIGRATIONS_BY_HAND.last().unwrap().0, "the list's last migration runs last (drizzle_sql/ORDER pins the list)");
         let last: String = conn
             .query_row("SELECT name FROM _migrations WHERE name < '0224' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
             .unwrap();
@@ -4228,9 +4271,9 @@ mod tests {
             let mut st = conn.prepare("SELECT name FROM _migrations WHERE name >= '0220' OR name = '0217_app_resource_samples' ORDER BY id").unwrap();
             st.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
         };
-        assert_eq!(
-            tail,
-            vec![
+        assert_starts_with(
+            &tail,
+            &[
                 "0220_jobs",
                 "0221_app_rehost",
                 "0217_app_resource_samples",
@@ -4391,6 +4434,8 @@ mod tests {
                 "0360_model_profiles",
                 // 0.47.7: each person's sounds.
                 "0365_notify_sound_prefs",
+                // 0.47.7: retired agents.
+                "0348_agent_retirements",
             ],
             "0217 runs after 0220 and 0221 on a 0.46.3 database (then 0223, 0222, 0225, 0.46.5's 0226, 0227, 0230 and 0231, 0.46.6's 0233, 0232, 0234, 0240, 0241, 0242, 0244, 0245, 0246, 0247, 0248, then 0.46.7's 0250, 0251, 0252, 0253, 0254, 0255, 0256 and 0257, then 0.46.8's 0258, 0259, 0260 and 0262, then 0.46.9's 0268, 0269, 0270 and 0271, then 0.46.9's 0272, then 0.46.10's 0273, 0274 and 0275, then 0.46.11's 0276, 0277, 0278, 0279, 0280, 0281, 0282, 0283, 0284, 0285, 0286, 0287, 0288 and 0289, then the setup checklist's 0290, then 0292, then the K5 seat's 0293, then 0294, then 0295, 0296, 0297, 0299 and 0300, then 0.46.12's 0301, then 0302 and 0303, then suite Apps' 0304, then 0305, then 0306, then 0307, then 0.46.15's 0312, 0313 and 0315, then 0310, 0311 and 0319, then 0.46.17's 0316, 0318 and 0314, then 0308, then 0320, then 0321, then 0322, then 0333, then 0326, then 0328, then 0323, then 0330, then 0332, then 0331, then 0342, then 0343, then 0337, then 0338, then 0339, then 0.46.20's 0344, 0345, 0336, 0346 and 0347, then 0.47.0's 0341, then 0.47.4's 0354, then 0.47.5's 0355 and 0349, then the guided tours' 0350, then the join links' 0353, then the second-step factors' 0351, then the Sessions in the Thread switch's 0356, then the message hold's switch's 0357)"
         );
@@ -5326,6 +5371,9 @@ mod tests {
             // too (its tables and indexes are IF NOT EXISTS, its seed row is
             // OR IGNORE, and its column re-add is skipped as a duplicate).
             conn.execute("DELETE FROM _migrations WHERE name = '0336_product_feedback_replies'", []).unwrap();
+            // 0348 (retired agents, 0.47.7) came after it: its record goes
+            // too (its tables are IF NOT EXISTS).
+            conn.execute("DELETE FROM _migrations WHERE name = '0348_agent_retirements'", []).unwrap();
             // 0297 and 0296 (CI monitors, job stats) came before 0299: their records go (IF NOT EXISTS).
             conn.execute("DELETE FROM _migrations WHERE name IN ('0297_ci_monitors', '0296_compute_job_stats')", []).unwrap();
             // 0295 (CI test history) came before 0297: its record goes (IF NOT EXISTS).
@@ -5673,6 +5721,8 @@ mod tests {
                 "0360_model_profiles",
                 // 0.47.7: each person's sounds.
                 "0365_notify_sound_prefs",
+                // Retired agents (IF NOT EXISTS: a no-op again).
+                "0348_agent_retirements",
             ] {
                 conn.execute("DELETE FROM _migrations WHERE name = ?1", params![m]).unwrap();
             }

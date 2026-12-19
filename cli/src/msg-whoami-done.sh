@@ -398,6 +398,23 @@ except Exception:
     local rc=$?
     # 0.44.4: the legacy GET retry for pre-0.39.45 daemons is gone — the
     # daemon refuses GET on this route (it changes state).
+    # prd-retire-agent-v1 S1: a display name that is one agent on another
+    # server (resolved_remote: nothing was sent here) goes there, shown;
+    # a retired agent or an ambiguous name is refused (exit 3).
+    local _rr=0
+    _retired_render "$response" || _rr=$?
+    if [ "$_rr" = 10 ] && [ -n "$_K2_RESOLVED_REMOTE" ] && [ -z "$session_id" ]; then
+        _REMOTE_HOST=""
+        _split_remote_target "$_K2_RESOLVED_REMOTE"
+        if [ -n "$_REMOTE_HOST" ]; then
+            _send_remote_msg "$_BARE_TARGET" "$_REMOTE_HOST" "$text" "$PROJECT"
+            return $?
+        fi
+    fi
+    if [ "$_rr" = 3 ]; then
+        echo "$response"
+        return 3
+    fi
     echo "$response"
     _k2_moved_from_note "$response"
     _k2_idem_replay_note "$response"

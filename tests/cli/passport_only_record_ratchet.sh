@@ -67,7 +67,7 @@ done <"$WORK/forms" | LC_ALL=C sort -u >"$WORK/now"
 cat >"$WORK/list" <<'LIST'
 # A person's step: K2 takes no passport for it (the owner, or an admin). The agent's way is its permission card.
 agent hire-root set
-agent retire
+agent remove
 api on
 approve keys
 approve keys enrol
@@ -144,10 +144,13 @@ agent hire
 agent isolation
 agent isolation kernel
 agent isolation layout
+agent retire
+agent status
 agent template add
 agent template remove
 agent template save
 agent template upgrade
+agent unretire
 agent whois
 approve agents
 approve cancel
@@ -294,7 +297,6 @@ zen widget sign
 agent
 agent create
 agent delete
-agent remove
 agent template
 agentic
 agents create

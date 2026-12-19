@@ -1561,7 +1561,7 @@ cleanup() {
     # By the folder: a handle retired by an earlier run is never reused, so a
     # later hire of kpack-a gets another handle and the name no longer finds it.
     for x in a b; do
-        k2x k2 agent retire "$BOXHOME/kpack-ws-$x" --archive-to "/tmp/k2-kpack-retired-$stamp" --force
+        k2x k2 agent remove "$BOXHOME/kpack-ws-$x" --archive-to "/tmp/k2-kpack-retired-$stamp" --force
     done
     k2x k2 agent list
     if printf '%s' "$RX_OUT" | grep -Eq 'kpack-ws-[ab]([[:space:]]|$)'; then

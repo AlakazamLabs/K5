@@ -110,14 +110,14 @@ wait_dead "$i_pin" || fail "pinned chat $i_pin still running after projects/dele
 wait_dead "$i_tab" || fail "sidecar tab $i_tab still running after projects/delete"
 ok "projects/delete stopped $i_pin and $i_tab"
 
-echo "== k2 agent retire stops sidecar tabs, not only the pinned chat =="
+echo "== k2 agent remove stops sidecar tabs, not only the pinned chat =="
 gone="$WORK/retired-$RANDOM"
 read -r _ r_pin r_tab < <(start_workspace "$gone" retired)
-k2 agent retire "$gone" --force --json >"$SANDBOX_HOME/retire.json" 2>&1 \
+k2 agent remove "$gone" --force --json >"$SANDBOX_HOME/retire.json" 2>&1 \
     || fail "retire: $(cat "$SANDBOX_HOME/retire.json")"
 wait_dead "$r_pin" || fail "pinned chat $r_pin still running after retire"
 wait_dead "$r_tab" || fail "sidecar tab $r_tab still running after retire"
-ok "retire stopped $r_pin and $r_tab"
+ok "remove stopped $r_pin and $r_tab"
 
 echo ""
 echo "Results: $pass passed, 0 failed"

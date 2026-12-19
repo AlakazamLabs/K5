@@ -659,3 +659,83 @@ fn settled(rig: &Rig) {
         assert!(Instant::now() < deadline, "the fake CLI never settled:\n{last}");
     }
 }
+
+// ── The agent is retired while messages wait ─────────────────────────
+
+fn agent(name: &str) -> (String, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("k2-held-from-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let id = uuid::Uuid::new_v4().to_string();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, ?2, ?3, ?2)", rusqlite::params![id, name, dir.to_string_lossy()]).expect("project");
+    (id, dir)
+}
+
+/// The id of the workspace at `dir`, retired: only its row, as if the rest of
+/// the retire hadn't come yet.
+fn retire_row(dir: &std::path::Path) -> String {
+    use k2_core::agent_retirement as ar;
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let id: String = conn.query_row("SELECT id FROM projects WHERE path = ?1", [dir.to_string_lossy()], |r| r.get(0)).expect("its id");
+    let row = ar::Retirement { project_id: id.clone(), retired_at: 1, retired_by: "t".into(), door: "login".into(), note: "ask ops".into(), successor: String::new() };
+    ar::set(&conn, &row, &[]).expect("retire");
+    id
+}
+
+fn send_from(rig: &Rig, sender: &str, text: &str) -> String {
+    let from = crate::hire_routes::Sender { workspace_id: Some(sender.to_string()), via: "passport", actor: "agent:sales".into(), on_behalf_of: None };
+    let (r, id) = crate::hire_routes::deliver_recorded(&rig.id(), text, "sales", "", true, DEFAULT_WAKE_TIMEOUT, "msg", &from);
+    assert_held(&serde_json::to_value(&r).expect("answer"));
+    id.expect("recorded")
+}
+
+fn assert_answered(rig: &mut Rig, dir: &std::path::Path, from: &std::path::Path, id: &str) {
+    wait_for("the outcome", || row(id).state.as_deref() == Some("failed"));
+    let r = row(id);
+    assert_eq!((r.delivered, r.reason.as_deref()), (false, Some("agent_retired")));
+    assert!(r.hint.as_deref().is_some_and(|h| h.contains("no longer works here") && h.contains("ask ops")), "{r:?}");
+    assert!(kept(id).is_none(), "nothing waits any more");
+    wait_for("the sender's note", || k2_core::inbox::list_root(from).iter().any(|i| i.source == "agent-retired"));
+    assert_eq!(k2_core::inbox::list_root(from).iter().filter(|i| i.source == "agent-retired").count(), 1, "told once");
+    assert!(!k2_core::inbox::search(dir, &format!("delivery-id: {id}")).is_empty(), "its words stay in the retired agent's inbox");
+    // The prompt is answered now: still nothing.
+    rig.scene("idle");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(rig.received(), Vec::<String>::new(), "a retired agent is never typed into");
+}
+
+/// prd-retire-agent-v1 S1: a message held for a prompt when its agent is
+/// retired is answered by the retire itself: its sender gets one note, its
+/// row says agent_retired, and it is never typed. Bite: drop the note or the
+/// outcome in `end_retired` (that the retire calls it: t8).
+#[test]
+fn retiring_answers_what_waits_for_a_prompt() {
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (from_id, from_dir) = agent("sales");
+    let (mut rig, dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let id = send_from(&rig, &from_id, "please rebase");
+    let ws = retire_row(&dir);
+    let ended = held_messages::end_for_retired(&ws);
+    assert_eq!(ended.iter().map(|e| (e.id.as_str(), e.told)).collect::<Vec<_>>(), vec![(id.as_str(), true)]);
+    assert_answered(&mut rig, &dir, &from_dir, &id);
+}
+
+/// The same when the retire didn't get to it (it was being looked at, or a
+/// restart came between): the release meets the retirement and answers.
+/// Bite: remove the check in `workspace_msg::type_held`.
+#[test]
+fn a_held_message_released_after_a_retire_is_answered_not_typed() {
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (from_id, from_dir) = agent("sales");
+    let (mut rig, dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let id = send_from(&rig, &from_id, "please rebase");
+    retire_row(&dir);
+    rig.scene("idle");
+    assert_answered(&mut rig, &dir, &from_dir, &id);
+}

@@ -602,6 +602,10 @@ pub(crate) fn address_session(
         if !owned || !live_write_allowed(&key, microvm, indexed_ws, &ws_path) {
             return session_not_found_404();
         }
+        // prd-retire-agent-v1 S1: nothing is typed into a retired agent's cell.
+        if let Some(why) = crate::retire_guard::refuse_write(&live, "api", k2_core::agent_retirement::path::WRITE) {
+            return why.response();
+        }
         crate::sandbox_reaper::stamp(&parsed);
         let prompt = serde_json::from_slice::<serde_json::Value>(body)
             .ok()

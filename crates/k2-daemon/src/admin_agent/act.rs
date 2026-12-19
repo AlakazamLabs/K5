@@ -955,13 +955,13 @@ fn hire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse> 
         &format!("hired {} (an agent {} hired), with no permissions", super::name_of(&new_id), me.display_name()),
         why,
         source.as_deref(),
-        &retire_line(v["handle"].as_str().unwrap_or(&handle)),
+        &remove_line(v["handle"].as_str().unwrap_or(&handle)),
     );
     Ok(ok(json!({ "ok": true, "applied": true, "action": id, "workspace": new_id, "handle": v["handle"], "path": v["path"], "fenced": fenced })))
 }
 
-fn retire_line(handle: &str) -> String {
-    format!("Retire it: `{} agent retire {handle}`.", k2_core::brand::CLI_NAME)
+fn remove_line(handle: &str) -> String {
+    format!("Remove it: `{} agent remove {handle}`.", k2_core::brand::CLI_NAME)
 }
 
 /// A hire that made its agent and then failed: recorded and counted as the
@@ -969,7 +969,7 @@ fn retire_line(handle: &str) -> String {
 fn hired_in_part(me: &AdminAgentCaller, new_id: &str, what: &str, why: &str, source: Option<&str>, at: i64) {
     log_applied(me, new_id, core::kind::HIRE, "agent.hire", why, source, at);
     let did = format!("hired {} (an agent {} hired), with no permissions, {what}", super::name_of(new_id), me.display_name());
-    notice::acted(me, new_id, &did, why, source, &retire_line(&crate::permission::present::workspace_handle(new_id)));
+    notice::acted(me, new_id, &did, why, source, &remove_line(&crate::permission::present::workspace_handle(new_id)));
 }
 
 /// `POST /cli/admin-agent/retire {workspace, why, source?}`: never with
@@ -999,7 +999,7 @@ fn retire(me: &AdminAgentCaller, body: &[u8]) -> Result<CliResponse, CliResponse
     notice::acted(
         me,
         me.workspace_id(),
-        &format!("retired {name}"),
+        &format!("took {name} off this server (its folder is archived)"),
         why,
         source.as_deref(),
         &format!("This can't be undone from here. Its folder and handle stay held until you release them: `{} admin-agent release {}`.", k2_core::brand::CLI_NAME, ws.handle),

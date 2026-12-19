@@ -137,6 +137,19 @@ pub fn from_caller(c: Caller, session_id: Option<String>) -> Result<VaultCaller,
         }
         Caller::Invalid => return Err(VaultError::new("unauthorized", 401, "invalid or missing token")),
     };
+    // prd-retire-agent-v1 S1: a retired agent (its sessions, shell tabs and
+    // job runs) can't use the vault. Its own `ws:` secrets stay sealed.
+    if let Some(ws) = actor.agent().map(|a| a.workspace_id.clone()) {
+        match k2_core::agent_retirement::standing(&ws) {
+            k2_core::agent_retirement::Standing::Live => {}
+            k2_core::agent_retirement::Standing::Retired => {
+                return Err(VaultError::forbidden(k2_core::agent_retirement::REASON, "this agent was retired; it no longer works here"));
+            }
+            k2_core::agent_retirement::Standing::Unreadable => {
+                return Err(VaultError::new(k2_core::agent_retirement::REASON_UNREADABLE, 503, k2_core::agent_retirement::UNREADABLE_HINT));
+            }
+        }
+    }
     Ok(VaultCaller { actor, channel, session_id })
 }
 

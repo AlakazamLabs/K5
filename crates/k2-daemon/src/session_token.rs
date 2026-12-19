@@ -780,6 +780,10 @@ pub(crate) fn on_agent_allow_list(path: &str) -> bool {
         "/cli/admin-agent/policy",
         "/cli/admin-agent/policy/propose",
         "/hook/complete",
+        // prd-retire-agent-v1 S1: an agent reads whether an agent is
+        // retired, and what a name means before it sends (both reads).
+        "/cli/agent/retirement/status",
+        "/cli/address/resolve",
         // prd-daemon-activity-and-thread-working-v1 DA12 (A4): the full-
         // payload hook ingest. The cell server pins the pane to the token.
         "/hook/event",
@@ -2141,10 +2145,17 @@ pub fn mint_session_token(
 /// Validate a bearer against the process registry (no capability check —
 /// see [`require_hook`] for the guarded form).
 pub fn validate_hook(bearer: &str) -> Option<ValidatedHook> {
-    registry()
+    let v = registry()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .validate_hook(bearer)
+        .validate_hook(bearer)?;
+    // prd-retire-agent-v1 S1 (the belt): a passport of a retired agent's
+    // workspace is dead, even one the retire's revoke missed. Checked after
+    // the registry lock is released (never the DB under the registry).
+    if k2_core::agent_retirement::is_retired(&v.principal.workspace_uuid) {
+        return None;
+    }
+    Some(v)
 }
 
 /// The workspace (`projects.id`) a live passport's session belongs to, by
@@ -2308,6 +2319,30 @@ pub fn revoke_job_passport(run_sid: &str) {
     if let Some(ws) = listed_for {
         crate::agent_isolation_kernel::release_hook_for(&ws, run_sid);
     }
+}
+
+/// prd-retire-agent-v1 S1 step 3: revoke every live passport of workspace
+/// `workspace_id` (its sessions, shell tabs and job runs). Returns the
+/// selectors revoked, sorted. The retire's session stop already revoked
+/// most of them; this is the check that nothing was missed.
+pub fn revoke_workspace_passports(workspace_id: &str) -> Vec<String> {
+    let ws = workspace_id.trim();
+    if ws.is_empty() {
+        return Vec::new();
+    }
+    let mut sids: Vec<String> = {
+        let g = registry().lock().unwrap_or_else(|e| e.into_inner());
+        g.records.iter().filter(|(_, r)| r.principal.workspace_uuid == ws).map(|(sid, _)| sid.clone()).collect()
+    };
+    sids.sort();
+    for sid in &sids {
+        if sid.starts_with(JOB_SID_PREFIX) {
+            revoke_job_passport(sid);
+        } else if let Some(id) = SessionId::parse(sid) {
+            revoke_session(&id);
+        }
+    }
+    sids
 }
 
 /// Boot: no job run survives a daemon restart, so no job passport does.

@@ -442,6 +442,20 @@ pub struct ProjectWithWorkspaces {
     /// path): the same string `GET /cli/workspace/agent-display-name`
     /// gives, so a client listing folders needs no call per folder.
     pub agent_display_name: String,
+    /// Retired (prd-retire-agent-v1): since when, the note and who to ask
+    /// instead. Absent on a working agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retired: Option<RetiredRow>,
+}
+
+/// A retired agent's row for the app's lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetiredRow {
+    /// Unix ms.
+    pub at: i64,
+    pub note: String,
+    /// `""`, a local handle, or `agent::host`.
+    pub successor: String,
 }
 
 /// Same sentinel filter as [`projects_list`], plus a nested `workspaces`
@@ -468,30 +482,34 @@ pub fn projects_list_with_workspaces_read() -> Result<Vec<ProjectWithWorkspaces>
     Ok(finish_project_rows(rows))
 }
 
-fn finish_project_rows(rows: Vec<(Project, Vec<Workspace>)>) -> Vec<ProjectWithWorkspaces> {
+fn finish_project_rows(rows: Vec<(Project, Vec<Workspace>, Option<RetiredRow>)>) -> Vec<ProjectWithWorkspaces> {
     rows
         .into_iter()
-        .map(|(project, workspaces)| {
+        .map(|(project, workspaces, retired)| {
             let icon_rev = project_icon_rev(project.icon_url.as_deref(), &project.path);
             let agent_display_name =
                 crate::workspace::display::agent_display_name_with_name(&project.path, &project.name);
-            ProjectWithWorkspaces { project, workspaces, icon_rev, agent_display_name }
+            ProjectWithWorkspaces { project, workspaces, icon_rev, agent_display_name, retired }
         })
         .collect()
 }
 
-/// The visible projects (sentinels dropped), each with its workspaces, from
-/// two reads on `conn`: [`Project::list`] and
-/// [`Workspace::list_all_by_project`].
-fn project_rows_with_workspaces(conn: &rusqlite::Connection) -> Result<Vec<(Project, Vec<Workspace>)>, String> {
+/// The visible projects (sentinels dropped), each with its workspaces and
+/// its retirement, from three reads on `conn`: [`Project::list`],
+/// [`Workspace::list_all_by_project`] and
+/// [`crate::agent_retirement::all`].
+#[allow(clippy::type_complexity)]
+fn project_rows_with_workspaces(conn: &rusqlite::Connection) -> Result<Vec<(Project, Vec<Workspace>, Option<RetiredRow>)>, String> {
     let projects = Project::list(conn).map_err(|e| e.to_string())?;
     let mut by_project = Workspace::list_all_by_project(conn).map_err(|e| e.to_string())?;
+    let mut retired = crate::agent_retirement::all(conn)?;
     Ok(projects
         .into_iter()
         .filter(|p| !db::AUDIT_SENTINEL_IDS.contains(&p.id.as_str()))
         .map(|project| {
             let workspaces = by_project.remove(&project.id).unwrap_or_default();
-            (project, workspaces)
+            let gone = retired.remove(&project.id).map(|r| RetiredRow { at: r.retired_at, note: r.note, successor: r.successor });
+            (project, workspaces, gone)
         })
         .collect())
 }
@@ -622,11 +640,24 @@ pub fn projects_update(
     Project::get(&conn, id).map_err(|e| e.to_string())
 }
 
+/// Delete a workspace's rows. A retired workspace (prd-retire-agent-v1
+/// S1) is refused: only the Owner removes it ([`projects_delete_owner`]).
 pub fn projects_delete(id: &str) -> Result<(), String> {
+    projects_delete_with(id, false)
+}
+
+/// [`projects_delete`] for the Owner: a retired workspace too.
+pub fn projects_delete_owner(id: &str) -> Result<(), String> {
+    projects_delete_with(id, true)
+}
+
+fn projects_delete_with(id: &str, owner: bool) -> Result<(), String> {
     let db = db::shared();
     let conn = db.lock();
     // Q8: never under the workspace's Apps (see `remove_workspace_db_only`).
     crate::deploy::store::workspace_has_apps_error(&conn, id)?;
+    // A retired workspace: the route refuses first; this is the floor.
+    crate::agent_retirement::removal_floor(&conn, id, owner)?;
     // Project-group memberships first (no SQL FK on workspace_id —
     // 0066): callers are §4.5 PoC-guarded (poc_removal_block), so this
     // only ever removes plain memberships.
@@ -648,6 +679,11 @@ pub fn projects_delete(id: &str) -> Result<(), String> {
     crate::zen::garden_access::delete_for_workspace(&conn, id, chrono::Utc::now().timestamp())
         .map_err(|e| e.to_string())?;
     Project::delete(&conn, id).map_err(|e| e.to_string())?;
+    // The Owner removed a retired workspace: its retirement goes too.
+    if owner {
+        let _ = crate::agent_retirement::clear(&conn, id);
+    }
+    crate::agent_retirement::removed(id);
     for gid in &member_groups {
         crate::agent_hooks::emit(
             crate::agent_hooks::HookEvent::ProjectGroupMembersChanged,

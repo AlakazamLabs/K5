@@ -66,6 +66,9 @@ const CLEAR_FOR: Duration = Duration::from_millis(900);
 /// How long between two tries for a session that isn't running.
 const GONE_RETRY: Duration = Duration::from_secs(10);
 
+/// How long a retire waits for a look at its agent's messages to end.
+const LOOK_ENDS: Duration = Duration::from_secs(5);
+
 /// Why a message is given up when its session ended and nothing else
 /// answers at that address.
 const SESSION_ENDED: &str = "the agent's session ended before the prompt was answered";
@@ -592,6 +595,8 @@ pub(crate) enum Tried {
     /// Never: the agent isn't there any more. Why, and the same as a
     /// sentence for the person who sent it.
     Never(String, &'static str),
+    /// Never: the agent (this workspace) was retired. Its sender is told.
+    Retired(String),
 }
 
 /// Type in what waits for `session`, in order, until a prompt opens.
@@ -696,6 +701,9 @@ fn release(session: &str) {
                 e.save(None);
                 mark_given_up(&mut waiting(), &e.id, &why, say, now_ms());
             }
+            Tried::Retired(workspace) => {
+                end_retired(&e, &workspace);
+            }
         }
     }
 }
@@ -708,6 +716,93 @@ fn type_in(item: &Item) -> Tried {
         (None, Some(to)) => workspace_msg::send_held(to, &item.payload, item.untrusted, item.wake),
         (None, None) => Tried::Never(SESSION_ENDED.to_string(), SAY_SESSION_ENDED),
     }
+}
+
+/// What became of a message that waited for an agent when it was retired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub id: String,
+    pub sender: String,
+    /// Its sender got a note in its own inbox. False: a person, or an agent
+    /// that isn't on this server.
+    pub told: bool,
+}
+
+/// Retired workspace `project_id`: every message that still waits for it is
+/// answered, never typed. One whose session is being looked at in this
+/// moment is waited for, at most [`LOOK_ENDS`] for all of them: the look is
+/// short, and it may have read the retirement or not. (Past that, the next
+/// look meets the same check and answers it.)
+pub(crate) fn end_for_retired(project_id: &str) -> Vec<Ended> {
+    let all: Vec<Entry> = waiting().entries.clone();
+    let until = Instant::now() + LOOK_ENDS;
+    all.iter()
+        .filter(|e| {
+            let of = crate::retire_guard::Subject {
+                cwd: e.item.workspace.as_deref(),
+                session_id: Some(e.item.session.as_str()),
+                ..Default::default()
+            };
+            e.on_its_db(|| crate::retire_guard::retired_of(of)).as_deref() == Some(project_id)
+        })
+        .filter_map(|e| {
+            while waiting().busy.contains(&e.item.session) {
+                if Instant::now() >= until {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            end_retired(e, project_id)
+        })
+        .collect()
+}
+
+/// Message `e` waited for an agent that is retired now: it is kept in that
+/// agent's inbox (its folder stays), its delivery row and its Thread message
+/// say it was not delivered and why, and its sender is told once. `None`:
+/// someone else ended it first.
+fn end_retired(e: &Entry, project_id: &str) -> Option<Ended> {
+    {
+        let mut w = waiting();
+        let at = w.entries.iter().position(|x| x.id == e.id)?;
+        w.entries.remove(at);
+    }
+    let reason = k2_core::agent_retirement::REASON;
+    let row = e.item.delivery_id.as_deref().and_then(|id| deliveries::get(&e.db.lock(), id));
+    let sender_ws = row.as_ref().and_then(|d| d.sender_workspace_id.clone());
+    let sender = row
+        .and_then(|d| d.sender_label)
+        .unwrap_or_else(|| e.item.from.split(" · ").next().unwrap_or("").trim().to_string());
+    log_debug!("[held] {}: its agent was retired; not typed", e.id);
+    let (agent, hint) = e.on_its_db(|| crate::agent_retirement_routes::told(project_id, sender_ws.as_deref()));
+    if e.memory_only {
+        if postal_typed(e) {
+            end_postal(e, Some(reason));
+        }
+        // Any other sender keeps its own copy and was told it wasn't held.
+        return Some(Ended { id: e.id.clone(), sender, told: false });
+    }
+    if !matches!(e.on_its_db(|| to_inbox(e, &hint)), InInbox::Yes) {
+        log_debug!("[held] {}: not kept in the retired agent's inbox", e.id);
+    }
+    let outcome = deliveries::Outcome {
+        delivered: false,
+        state: Some(deliveries::State::Failed),
+        reason: Some(reason.to_string()),
+        hint: Some(hint.clone()),
+        ..Default::default()
+    };
+    e.finish(|conn, id| {
+        if let Err(why) = deliveries::finish(conn, id, &outcome) {
+            log_debug!("[held] {why}");
+        }
+        Ok(())
+    });
+    if let Some(t) = e.item.thread.as_ref() {
+        e.on_its_db(|| show_on_thread(t, Some(doc::DELIVERY_FAILED), Some(&hint)));
+    }
+    let told = e.on_its_db(|| crate::agent_retirement_routes::tell_workspace(sender_ws.as_deref(), &agent, "message", &e.id, &hint));
+    Some(Ended { id: e.id.clone(), sender, told })
 }
 
 fn forget(id: &str) {

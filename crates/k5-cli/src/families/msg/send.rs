@@ -70,6 +70,7 @@ use crate::out::{self};
 use crate::prelude::Closing;
 use crate::python;
 use crate::transport::encode::quote;
+use crate::retired_answer::{self, Next};
 use crate::transport::{Call, Channel, Client, Error, Response};
 use k2_client::env_names;
 use k2_client::{cli_name, product_name};
@@ -796,8 +797,21 @@ fn deliver(client: &mut Client, closing: &mut Closing, m: &Msg, key: &Key) -> Ex
         return Exit::from_curl(soft.rc);
     }
     let response = soft.out;
+    // A name that is one agent on another server goes there, shown; a
+    // retired agent, or a name that means several, is refused (exit 3).
+    let (said, next) = retired_answer::render(&response);
+    err(&said);
+    if let Next::Remote(addr) = &next {
+        if let Some(target) = super::remote::split(addr).filter(|_| m.session.is_empty()) {
+            let project = client.project.clone();
+            return super::remote::send(client, closing, &target, &m.text, &project, key);
+        }
+    }
     if let Err(e) = out::write_flushed(&mut std::io::stdout().lock(), &echo(&response)) {
         return out::after_stdout_error(&e);
+    }
+    if next == Next::Refused {
+        return Exit::Refused;
     }
     let text = std::str::from_utf8(&response).ok();
     let d = text.and_then(|t| json::parse(t).ok());
@@ -816,6 +830,12 @@ fn deliver(client: &mut Client, closing: &mut Closing, m: &Msg, key: &Key) -> Ex
         3 => Exit::Refused,
         0 => Exit::Ok,
         _ => Exit::Usage,
+    }
+}
+
+fn err(text: &str) {
+    if !text.is_empty() {
+        let _ = out::write_flushed(&mut std::io::stderr().lock(), text.as_bytes());
     }
 }
 

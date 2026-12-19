@@ -218,6 +218,38 @@ fn tampered_strangers_removed_and_blocked_are_refused_and_a_changed_key_waits() 
     assert!(s.acked.lock().unwrap().is_empty() && s.refused.lock().unwrap().is_empty());
 }
 
+/// prd-retire-agent-v1 S1: mail to a retired agent is refused with the
+/// plane's "no agent" (the sender's receipt ends), nothing is stored, and
+/// the try is counted under the friend's address. Bite: remove the check in
+/// `take_item`.
+#[test]
+fn mail_to_a_retired_agent_is_refused_as_no_agent() {
+    use k2_core::agent_retirement as ar;
+    let b = setup();
+    let alice = Identity::from_seed([0x51; 32]);
+    befriend(&b, "alice::bravo.postal.bot", &alice);
+    let ws = {
+        let shared = k2_core::db::shared();
+        let conn = shared.lock();
+        let ws = store::handle(&conn, &b.handle_id).unwrap().workspace_id;
+        let row = ar::Retirement { project_id: ws.clone(), retired_at: 1, retired_by: "t".into(), door: "login".into(), note: "a private note".into(), successor: String::new() };
+        ar::set(&conn, &row, &[]).unwrap();
+        ws
+    };
+    let (it, id) = item(&alice, "alice::bravo.postal.bot", &b.scout_addr, &b.scout, "are you there?", "h-r");
+    let (net, s) = plane_with(vec![json!({ "items": [it], "next_after": null })]);
+    let got = pull(&net).unwrap();
+    assert_eq!((got.refused, got.stored), (1, 0), "{got:?}");
+    assert!(format!("{:?}", s.refused.lock().unwrap()).contains("h-r"));
+    assert!(!format!("{:?}", s.refused.lock().unwrap()).contains("private note"), "the note isn't for outsiders");
+    assert_eq!(rows_for(&id), 0);
+    assert!(k2_core::postal::files::inbound().is_empty());
+    let shared = k2_core::db::shared();
+    let conn = shared.lock();
+    let rows = ar::refusals(&conn, &ws);
+    assert!(rows.iter().any(|r| r.sender == "alice::bravo.postal.bot" && r.path == "postal" && r.count == 1), "{rows:?}");
+}
+
 #[test]
 fn this_boxs_own_key_must_be_the_registered_one_and_a_stuck_cursor_stops() {
     let b = setup();

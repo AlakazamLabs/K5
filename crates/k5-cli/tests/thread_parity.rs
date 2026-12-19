@@ -85,6 +85,26 @@ fn thread_writes_as_the_shell_does() {
             2,
         ),
         tenth,
+        plain(
+            "a retired agent",
+            &["bob", "hi", "--from", "me", "--idempotency-key", KEY],
+            vec![
+                ok(ON),
+                Reply::Answer(409, r#"{"success":false,"reason":"agent_retired","error":{"code":"agent_retired","hint":"h"},"retired":{"agent":"bob","at":1764115200000,"note":"n","successor":""}}"#.into()),
+            ],
+            3,
+            2,
+        ),
+        plain(
+            "a retired agent, --json",
+            &["bob", "hi", "--from", "me", "--json", "--idempotency-key", KEY],
+            vec![
+                ok(ON),
+                Reply::Answer(409, r#"{"success":false,"reason":"agent_retired","error":{"code":"agent_retired","hint":"h"},"retired":{"agent":"bob","at":1764115200000,"note":"n","successor":""}}"#.into()),
+            ],
+            3,
+            2,
+        ),
         // covers: thread --json
         plain(
             "a write --json",

@@ -212,6 +212,21 @@ pub fn handle_vault_handoff(body: &[u8]) -> CliResponse {
         deny("unknown_agent");
         return crate::federation_routes::unknown_agent_response();
     };
+    // prd-retire-agent-v1 S1: a retired agent takes no secret. The roster
+    // gate below can pass it (with remote instructions on it skips the
+    // per-workspace switches), so this comes first; the answer is the
+    // unknown-agent one, as for any name the peer may not reach.
+    match k2_core::agent_retirement::standing(&to_ws) {
+        k2_core::agent_retirement::Standing::Live => {}
+        k2_core::agent_retirement::Standing::Retired => {
+            deny("unknown_agent");
+            return crate::federation_routes::unknown_agent_response();
+        }
+        k2_core::agent_retirement::Standing::Unreadable => {
+            deny(k2_core::agent_retirement::REASON_UNREADABLE);
+            return crate::retire_guard::unreadable_response();
+        }
+    }
     if !federation::roster::accepts_inbound(&to_ws, &path, &to_name) {
         deny("unknown_agent");
         return crate::federation_routes::unknown_agent_response();

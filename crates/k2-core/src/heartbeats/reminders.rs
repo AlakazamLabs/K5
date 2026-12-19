@@ -239,7 +239,10 @@ pub fn reminder_json(hb: &AgentHeartbeat) -> serde_json::Value {
         "fireAt": hb.fire_at,
         "nextFireAt": hb.next_fire_at,
         "tz": hb.tz,
+        // `off`: its agent was retired while it waited. It won't fire until
+        // someone gives it a new time ([`snooze`]).
         "state": match hb.retired_reason.as_deref() {
+            None if !hb.enabled => "off",
             Some(r) => r,
             None => "pending",
         },

@@ -14,7 +14,9 @@
 //! workspace only; the routes refuse a passport with `owner_only`,
 //! `own_workspace_routes::PERSON_ROUTES` and `hire_routes`):
 //!
-//! - `agent.retire`: retire itself (its folder is archived, never deleted).
+//! - `agent.retire`: take itself off this server (`agent remove`; its
+//!   folder is archived, never deleted). The id is from before 0.47.7, when
+//!   that was `agent retire`; saved cards and older CLIs carry it.
 //! - `workspace.remove`: take itself off this server's list (files stay).
 //! - `wiki.location-approve`: approve where its linked wiki points (the
 //!   owner's).
@@ -162,7 +164,7 @@ pub(crate) static RETIRE: ActionSpec = one_time(
     &[],
     Words {
         setting: "{ws}",
-        what_changes: "Retire {ws}",
+        what_changes: "Remove {ws} and archive its folder",
         consequences: "Its sessions stop, its connections and team links are removed and its folder is archived, never deleted. Only the owner brings it back.",
         scope: "{ws}",
         duration: "once",
@@ -373,7 +375,7 @@ fn apply_retire(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
         return refused;
     }
     let r = crate::agent_retire::handle_agent_retire(json!({ "q": path }).to_string().as_bytes());
-    applied(&r, format!("{} is retired; its folder is archived.", ctx.workspace_handle))
+    applied(&r, format!("{} is off this server; its folder is archived.", ctx.workspace_handle))
 }
 
 fn apply_remove(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {

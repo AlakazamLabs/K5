@@ -1044,10 +1044,20 @@ pub fn handle_projects_update(body: &[u8]) -> CliResponse {
 }
 
 pub fn handle_projects_delete(body: &[u8]) -> CliResponse {
+    handle_projects_delete_as(body, false)
+}
+
+/// `/cli/projects/delete`; `owner`: the caller is the Owner (the owner
+/// token or an Owner login), the only one who may remove a retired
+/// workspace (prd-retire-agent-v1 S1).
+pub fn handle_projects_delete_as(body: &[u8], owner: bool) -> CliResponse {
     let b: IdBody = match parse_body(body) {
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Some(resp) = crate::retire_guard::removal_refusal(&b.id, owner) {
+        return resp;
+    }
     // Projects V1 §4.5 — the PoC removal guard: a workspace that is
     // the Point of Contact of any project group cannot be removed
     // from the server until every affected project has a successor.
@@ -1082,7 +1092,7 @@ pub fn handle_projects_delete(body: &[u8]) -> CliResponse {
     {
         return CliResponse::internal_error(format!("stopping workspace sessions: {e}"));
     }
-    let result = pops::projects_delete(&b.id);
+    let result = if owner { pops::projects_delete_owner(&b.id) } else { pops::projects_delete(&b.id) };
     if result.is_ok() {
         emit_projects_changed();
     }
@@ -1426,6 +1436,12 @@ pub fn handle_projects_open_in_terminal(body: &[u8]) -> CliResponse {
 
 /// Phase 2 Unit 4 POST dispatch. Unknown paths return 404.
 pub fn dispatch_unit4_post(path: &str, body: &[u8]) -> CliResponse {
+    dispatch_unit4_post_as(path, body, false)
+}
+
+/// [`dispatch_unit4_post`]; `owner`: the caller is the Owner (only
+/// `/cli/projects/delete` reads it).
+pub fn dispatch_unit4_post_as(path: &str, body: &[u8], owner: bool) -> CliResponse {
     match path {
         // Workspaces
         "/cli/workspaces/create" => handle_workspaces_create(body),
@@ -1467,7 +1483,7 @@ pub fn dispatch_unit4_post(path: &str, body: &[u8]) -> CliResponse {
         // Projects
         "/cli/projects/create" => handle_projects_create(body),
         "/cli/projects/update" => handle_projects_update(body),
-        "/cli/projects/delete" => handle_projects_delete(body),
+        "/cli/projects/delete" => handle_projects_delete_as(body, owner),
         "/cli/projects/reorder" => handle_projects_reorder(body),
         "/cli/projects/touch-interaction" => handle_projects_touch_interaction(body),
         "/cli/projects/touch-interaction-clear" => handle_projects_touch_interaction_clear(body),

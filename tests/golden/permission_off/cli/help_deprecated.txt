@@ -42,8 +42,7 @@ exits 1; /cli/agents/work and /cli/work/inbox answer 410 and point here)
   agents triage                   → k2 workspace triage
   agents reap                     → (nothing replaces it)
   agent create                    → k2 skills create <name> --role "..."
-  agent delete                    → k2 agent retire <name>
-  agent remove                    → k2 agent retire <name>
+  agent delete                    → k2 agent remove <name>
   work create                     → k2 inbox compose --title "..." --body "..."
   work send                       → k2 msg <workspace> --inbox-silent <file>  (or --inbox-wake)
   work move                       → k2 agent complete --agent <name> --file <file>

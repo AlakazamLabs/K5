@@ -767,9 +767,11 @@ fn a_hire_that_fails_part_way_leaves_no_permissions_and_tells_the_owner() {
     assert_eq!(steps, vec![(core::kind::HIRE.to_string(), id.clone(), "applied".to_string())], "counted as a hire");
     let told: String = conn.query_row("SELECT body FROM feedback WHERE project_id = ?1", [&id], |r| r.get(0)).expect("the owner's notice");
     assert!(told.contains("with no permissions, and the hire failed part way (") && told.contains(", and it runs without its folder fence"), "{told}");
-    // The notice names the agent and the command that retires it.
+    // The notice names the agent and ends with the command that removes it
+    // (as a whole hire's does: act_tests).
     let handle = row.handle.clone().expect("a handle");
-    assert!(told.contains(&row.name) && told.contains(&format!("agent retire {handle}`")), "{told}");
+    assert!(told.contains(&row.name), "{told}");
+    assert!(told.ends_with(&format!("Remove it: `{} agent remove {handle}`.", k2_core::brand::CLI_NAME)), "{told}");
     let title: String = conn.query_row("SELECT title FROM feedback WHERE project_id = ?1", [&id], |r| r.get(0)).expect("the notice's title");
     assert!(!title.contains(&dir), "{title}");
 }

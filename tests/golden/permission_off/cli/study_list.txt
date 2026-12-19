@@ -102,6 +102,7 @@ K2 is MIT-licensed open source. To change this box, `k2 feedback ask` with a bri
   phone-approvals     Permissions ON from a phone: enrol at the computer, Face ID, what is checked
   sudo                Root for agents: plain sudo, installs with no card, cards, the fence
   updates             How K2 updates: the app, a server, and when to download by hand
+  retire              Retiring an agent: what stops, what is kept, what a sender sees, unretire
   k5-move             Get ready for the move to K5: what moves, what to check, what keeps working
 
 Usage: k2 study [list|<topic>|--json]

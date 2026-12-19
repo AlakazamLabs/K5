@@ -109,6 +109,32 @@ fn t_gate_4_general_off_closes_pending_general_cards() {
     assert_eq!(crate::general_cards::close_for_switch_off(Some(&project_id), "owner"), 0, "turning it back on reopens nothing; a second close finds none");
 }
 
+/// Retiring an agent closes the questions it asked its person, like turning
+/// its cards off does: nobody answers someone who stopped working here.
+/// Bringing it back opens none of them again. Bite: take `general_cards`
+/// out of `SWITCHES_OFF`.
+#[test]
+fn a_retired_agents_open_questions_close() {
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (handle, project_id) = room("tierret");
+    k2_core::permission::gate::set_tiers_switch(true);
+    k2_core::permission::gate::set_general_switch(true);
+    let asked = json_body(&ask(&project_id, &handle));
+    let id = asked["id"].as_str().expect("id").to_string();
+    let conv = asked["conversation_id"].as_str().expect("conv").to_string();
+    let status = || overlay::get_thread_doc(&conv, &id).expect("doc").expect("card").choice.expect("choice").status;
+    assert_eq!(status(), "pending");
+    let body = serde_json::json!({ "q": handle }).to_string();
+    let owner = crate::sidecar_routes::Caller::Owner;
+    let r = crate::agent_retirement_routes::handle_set(owner.clone(), true, body.as_bytes(), "test");
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(status(), "voided", "closed with the retire");
+    let r = crate::agent_retirement_routes::handle_clear(owner, true, body.as_bytes(), "test");
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(status(), "voided", "and it stays closed");
+}
+
 /// T-AUD-1 (choose), T-AUD-2, T-AUD-6, T-AUD-8: one row per answer, keyed
 /// by the workspace id (never the handle); the shown hash, the echo
 /// (1 with a match, 0 without, a mismatch is 409 `card_changed` and no

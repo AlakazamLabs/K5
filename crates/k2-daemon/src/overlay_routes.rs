@@ -1796,6 +1796,25 @@ fn handle_post(params: &HashMap<String, String>, session_author: &str) -> CliRes
     if addr.is_empty() {
         return usage("missing addr");
     }
+    // prd-retire-agent-v1 S1: a retired agent's Thread takes no post (409
+    // `agent_retired`, at post time: nothing is stored or queued), and a
+    // name that means more than one agent refuses `ambiguous_name`.
+    if !addr.contains("::") && !addr.contains(':') {
+        let caller_ws = crate::caller_workspace::principal_from_params(params)
+            .map(|p| p.workspace_uuid)
+            .filter(|w| !w.trim().is_empty());
+        let ws_token = k2_core::workspace_session_handles::split_workspace_handle(&addr).map(|(w, _)| w).unwrap_or(&addr);
+        match crate::address_resolve::resolve_for(&crate::address_resolve::Reach::of(params, caller_ws.as_deref()), ws_token) {
+            crate::address_resolve::Resolved::Local { project_id, .. } if k2_core::agent_retirement::is_retired(&project_id) => {
+                let who = caller_ws.as_deref().map(crate::retire_guard::handle_of).unwrap_or_else(|| session_author.to_string());
+                return crate::agent_retirement_routes::refusal_response(&project_id, caller_ws.as_deref(), &who, k2_core::agent_retirement::path::THREAD);
+            }
+            crate::address_resolve::Resolved::Ambiguous { candidates } => {
+                return crate::address_resolve::ambiguous_response(ws_token, &candidates);
+            }
+            _ => {}
+        }
+    }
     // thread-attachments-v1: `attachments` = [{path, line?, lineEnd?}]
     // (JSON; a form body carries it as a JSON string). Text may be empty
     // when files ride the post.

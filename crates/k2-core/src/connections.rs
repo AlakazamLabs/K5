@@ -926,9 +926,23 @@ fn connections_unchecked(
             // — `projectId`, `projectName`, `path`, `reachable`,
             // `relationTypes`, `remote: false`. Remote entries carry a
             // uniform-shaped object marked `remote: true`.
+            let retired = {
+                let db = crate::db::shared();
+                let conn = db.lock();
+                crate::agent_retirement::retired_ids(&conn)
+            };
             let mut connections: Vec<serde_json::Value> = peers
                 .into_iter()
-                .map(|p| serde_json::to_value(p).unwrap_or(serde_json::Value::Null))
+                .map(|p| {
+                    // prd-retire-agent-v1 S1: a retired agent stays listed,
+                    // marked `retired: true` (the CLI prints "(retired)").
+                    let is_retired = retired.contains(&p.project_id);
+                    let mut v = serde_json::to_value(p).unwrap_or(serde_json::Value::Null);
+                    if is_retired {
+                        v["retired"] = serde_json::Value::Bool(true);
+                    }
+                    v
+                })
                 .collect();
             for r in remotes {
                 // 0.40.21: flag whether a trusted federation peer is actually

@@ -600,6 +600,26 @@ pub fn check_chat_manage(caller: &HireCaller, requested: Option<bool>) -> Result
     Ok(())
 }
 
+/// `409 agent_retired` (counted) when workspace `id` is retired, with the
+/// date, the note and who to ask instead; 503 when nobody can say yet.
+fn refuse_retired(id: &str, caller: &HireCaller) -> Result<(), HireError> {
+    use crate::agent_retirement as ar;
+    match ar::standing(id) {
+        ar::Standing::Live => Ok(()),
+        ar::Standing::Unreadable => Err(HireError::new(503, ar::REASON_UNREADABLE, ar::UNREADABLE_HINT)),
+        ar::Standing::Retired => {
+            ar::note_refusal(id, &caller.actor(), ar::path::HIRE);
+            let handle = crate::db::read(|c| crate::workspace::handle::project_handle(c, id)).unwrap_or_else(|_| "this agent".to_string());
+            let why = ar::retirement(id).map(|r| ar::hint(&handle, &r)).unwrap_or_else(|| format!("{handle} no longer works here (retired)."));
+            Err(HireError::new(
+                409,
+                ar::REASON,
+                format!(concat!("{} To bring it back, the owner runs `", cli_name!(), " agent unretire {}`."), why, handle),
+            ))
+        }
+    }
+}
+
 /// Create-or-converge one workspace.
 pub fn converge(
     req: &ConvergeRequest,
@@ -615,6 +635,11 @@ pub fn converge(
             None => (expanded, None),
         }
     };
+    // prd-retire-agent-v1 S1: a hire onto a retired agent would bring it
+    // back by the side door. Its owner unretires it first.
+    if let Some(row) = existing.as_ref() {
+        refuse_retired(&row.id, caller)?;
+    }
     // An API key's hire of a folder that isn't a workspace yet: its own
     // branch below (a plain converge of a granted workspace stays as it was).
     let key_root = match (caller.api_key_id(), auth.new_workspace_root.as_deref()) {

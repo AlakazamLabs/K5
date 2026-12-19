@@ -1,21 +1,42 @@
-Safely decommission an agent. Retire NEVER deletes: the agent's folder is
-archived, its registration and connections are removed.
+Retire an agent: it no longer works here, but it is kept. Its folder,
+Threads, inbox and history stay where they are. While it is retired:
 
-SAFETY GUARDS — retire REFUSES (exit 3) instead of asking, when it finds:
-  * uncommitted or unpushed git work in the agent's folder
-  * likely secrets (.env files, key material) in the agent's folder
-Pass --force to proceed anyway. Use --dry-run to preview.
+  * nothing can wake it: no message, package, Thread post, project line,
+    heartbeat, reminder, job or message from a paired server;
+  * it has no sessions, and none can start; its passports, compute grants
+    and switches are off, and its heartbeats, reminders and jobs are
+    disabled;
+  * anyone who messages it gets agent_retired, with the date, your note
+    and (optional) who to ask instead, the successor.
 
-An agent that is a project's Point of Contact cannot be retired at all
-(poc_of_projects — NOT --force-overridable): reassign the PoC first with
-`k2 project poc <project> <successor>`. Plain project memberships are
-removed automatically as part of retirement.
+The note and successor are shown to anyone who messages this agent,
+including agents on paired servers. The successor is a suggestion only:
+K2 never forwards to it or connects anyone to it.
+
+Its display name stops matching: a retired agent answers only to its
+handle (k2 msg <handle>), so its name can't reach it by accident.
+
+People only: the server's owner, or an Owner or Admin login, here or in
+the app (right-click the agent, Retire…). An agent is refused
+(person_only, exit 3).
+
+Retiring stops the agent, not what other agents on the same computer
+account can read. It prints the credentials this workspace could reach
+(names and paths only) so you can rotate or move them.
 
 USAGE
-  k2 agent retire <name> [flags]
+  k2 agent retire <name> [--note "…"] [--successor <handle|agent::host>] [--dry-run] [--yes] [--json]
 
 FLAGS
-  --archive-to <dir>      Where to move the folder (default: ~/.k2/archive/<name>-<date>/)
-  --force                 Override the safety guards
-  --dry-run               Show what would happen; change nothing
+  --note "…"              One line, at most 200 characters, plain text
+  --successor <addr>      Who to ask instead: a local agent's handle or agent::host
+  --dry-run               Show the plan and the credential checklist; change nothing
+  --yes                   Don't ask (the plan is not shown first)
   --json                  JSON output
+
+Undo it with: k2 agent unretire <handle> (the owner; nothing comes back by
+itself). To remove an agent and archive its folder: k2 agent remove <name>.
+More: k2 study retire.
+
+EXIT CODES
+  0 ok · 1 error or not confirmed · 2 bad usage · 3 refused · 4 not found

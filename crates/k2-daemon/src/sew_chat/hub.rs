@@ -120,14 +120,16 @@ pub enum Failure {
     Retry,
     /// Asleep and nothing asked to wake it.
     Asleep,
-    /// No agent, unknown workspace, an untrusted folder: count as missed.
+    /// No agent, unknown workspace, an untrusted folder, a retired agent:
+    /// count as missed.
     Gone,
 }
 
 pub fn failure(reason: Option<&str>) -> Failure {
     match reason {
         Some("dormant_no_wake") => Failure::Asleep,
-        Some("workspace_not_found" | "no_agent_mode" | "folder_trust_pending" | "folder_trust_denied") => Failure::Gone,
+        // A retired agent (prd-retire-agent-v1 S1) won't take it later either.
+        Some("workspace_not_found" | "no_agent_mode" | "folder_trust_pending" | "folder_trust_denied" | "agent_retired") => Failure::Gone,
         _ => Failure::Retry,
     }
 }

@@ -9,6 +9,9 @@ pub(super) const ROWS: &[Route] = &[
     get("/cli/activity/events", Member),
     // prd-daemon-activity-and-thread-working-v1 RL3: rows + rollups + seq.
     get("/cli/activity/snapshot", Member),
+    // prd-retire-agent-v1 S1 §3.7: which agent a name means (`k2 msg`
+    // asks before it sends). Agents read it (an agent verb).
+    get("/cli/address/resolve", Member),
     // K5 Admin Agent (prd-k5-admin-agent-v3 §6.1), in path order. The
     // people's routes (beta, list, switch, setup, undo, rules, rules/edit,
     // release): the handler takes the owner token or an Owner login for
@@ -109,6 +112,15 @@ pub(super) const ROWS: &[Route] = &[
     // retire. Agent passports never reach it (not an agent verb; the
     // handler's token_ok refuses them).
     post("/cli/agent/retire", Admin),
+    // prd-retire-agent-v1 S1: the reversible retired state. Set: an Owner
+    // or Admin login, or the owner token with this computer's owner check;
+    // clear (unretire): Owner only (the handler refuses an Admin). Every
+    // passport is refused `person_only` (not agent verbs). Status: anyone
+    // who may list workspaces (agents read it; refusal counts only for
+    // Admin and up).
+    post("/cli/agent/retirement/clear", Admin),
+    post("/cli/agent/retirement/set", Admin),
+    get("/cli/agent/retirement/status", Member),
     // An agent's charter (the persona K2 builds its AGENTS.md role from):
     // a field or section (`agent/update`), the whole file
     // (`agents/save-agent-md`), a new one with its prompt or a removal

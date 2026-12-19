@@ -984,6 +984,32 @@ pub(crate) fn refuse_special_row(
     }
 }
 
+/// prd-retire-agent-v1 S1: nothing schedules or fires a wake of a retired
+/// agent: the answer (`agent_retired: …`), counted. Turning one off,
+/// archiving, renaming and reading stay. (A fire that comes anyway is
+/// refused where the session would start.)
+pub(crate) fn refuse_retired(path: &str, project_path: &str, params: &HashMap<String, String>) -> Result<(), String> {
+    let wakes = match path {
+        "/cli/heartbeat/enable" => params.get("enabled").is_none_or(|v| !matches!(v.as_str(), "false" | "0")),
+        "/cli/heartbeat/add" | "/cli/heartbeat/fire" | "/cli/heartbeat/launch" | "/cli/heartbeat/restart" | "/cli/heartbeat/unarchive" => true,
+        "/cli/heartbeat/reminder/add" | "/cli/heartbeat/reminder/snooze" => true,
+        _ => false,
+    };
+    if !wakes {
+        return Ok(());
+    }
+    let Some(why) = crate::retire_guard::blocked(crate::retire_guard::Subject { cwd: Some(project_path), ..Default::default() }) else {
+        return Ok(());
+    };
+    let (kind, at) = match path.contains("/reminder/") {
+        true => ("reminder", k2_core::agent_retirement::path::REMINDER),
+        false => ("heartbeat", k2_core::agent_retirement::path::HEARTBEAT),
+    };
+    let name = params.get("name").map(String::as_str).filter(|n| !n.is_empty()).unwrap_or("new");
+    why.count(&format!("{kind}:{name}"), at);
+    Err(why.error())
+}
+
 /// Dispatch an authenticated `/cli/heartbeat/*` request to the matching
 /// core function. Returns the JSON response body on success or an error
 /// message the caller turns into a 400 (a `no_such_heartbeat` error into
@@ -999,9 +1025,11 @@ pub fn dispatch_get(
     params: &HashMap<String, String>,
 ) -> Result<String, String> {
     if let Some(rest) = path.strip_prefix("/cli/heartbeat/reminder/") {
+        refuse_retired(path, project_path, params)?;
         return dispatch_reminder(rest, project_path, params);
     }
     refuse_special_row(path, project_path, params)?;
+    refuse_retired(path, project_path, params)?;
     match path {
         "/cli/heartbeat/add" => {
             let name = params.get("name").cloned().unwrap_or_default();

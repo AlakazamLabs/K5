@@ -1,0 +1,23 @@
+Safely decommission an agent: remove it from this server. Remove NEVER
+deletes: the agent's folder is archived, its registration and connections
+are removed. (Before 0.47.7 this was `k2 agent retire`; retire now keeps
+the agent registered and stopped: k2 agent retire --help.)
+
+SAFETY GUARDS — remove REFUSES (exit 3) instead of asking, when it finds:
+  * uncommitted or unpushed git work in the agent's folder
+  * likely secrets (.env files, key material) in the agent's folder
+Pass --force to proceed anyway. Use --dry-run to preview.
+
+An agent that is a project's Point of Contact cannot be removed at all
+(poc_of_projects — NOT --force-overridable): reassign the PoC first with
+`k2 project poc <project> <successor>`. Plain project memberships are
+removed automatically as part of removal.
+
+USAGE
+  k2 agent remove <name> [flags]
+
+FLAGS
+  --archive-to <dir>      Where to move the folder (default: ~/.k2/archive/<name>-<date>/)
+  --force                 Override the safety guards
+  --dry-run               Show what would happen; change nothing
+  --json                  JSON output

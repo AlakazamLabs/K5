@@ -239,7 +239,7 @@ case_run "workspace swap-canonical" "" owner workspace swap-canonical "$WORK/pro
 echo "== owner, Python blocks =="
 case_run "python: agent context list" "" owner agent context list
 case_run "python: agent set" "" owner agent set agentx --enabled false
-case_run "python: agent retire" "" owner agent retire agentx --dry-run
+case_run "python: agent remove" "" owner agent remove agentx --dry-run
 case_run "python: agent restart" "" owner agent restart agentx
 case_run "python: agent hire" "" owner agent hire "$WORK/hired" --name hired --dry-run
 case_run "python: calendar list" "" owner calendar list --json

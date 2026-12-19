@@ -136,7 +136,7 @@ as the K2 user unless it says sudo.
     Look for: loaded true in both status files, disagreements and
     recursionMisses unchanged, no unload line, every sockblock refuse line
     explained.
- 8. Put back when done: k2 agent retire kpreal --archive-to /tmp/kpreal-retired --force
+ 8. Put back when done: k2 agent remove kpreal --archive-to /tmp/kpreal-retired --force
     (the kernel checks stay as the box had them; turn them off only if the
     box should go back to off: k2 agent isolation kernel off).
 STEPS
@@ -1951,7 +1951,7 @@ systemctl list-units --all --plain --no-legend 'k2-kpsoak-*'"
     # By the folder: a handle an earlier run retired is never reused, so a
     # later hire of kpsoak-a gets another handle and the name misses it.
     for x in a b; do
-        k2x k2 agent retire "$BOXHOME/kpsoak-ws-$x" --archive-to "/tmp/k2-kpsoak-retired-$stamp" --force
+        k2x k2 agent remove "$BOXHOME/kpsoak-ws-$x" --archive-to "/tmp/k2-kpsoak-retired-$stamp" --force
     done
     k2x k2 agent list
     if printf '%s' "$RX_OUT" | grep -Eq 'kpsoak-ws-[ab]([[:space:]]|$)'; then

@@ -7355,8 +7355,10 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
+            // Only the Owner removes a retired workspace (retire S1).
+            let owner = crate::retire_guard::is_owner(super::http::extract_token(&query).filter(|t| !t.is_empty()).or(bearer_token.as_deref()));
             let result = crate::rt::spawn_blocking(move || {
-                crate::agent_retire::handle_agent_retire(&body_bytes)
+                crate::agent_retire::handle_agent_retire_as(&body_bytes, owner)
             })
             .await
             .unwrap_or_else(|e| crate::cli_response::CliResponse {
@@ -7578,7 +7580,9 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let result = crate::db_routes::dispatch_unit4_post(p, &body_bytes);
+            // Only the Owner removes a retired workspace (retire S1).
+            let owner = crate::retire_guard::is_owner(super::http::extract_token(&query).filter(|t| !t.is_empty()).or(bearer_token.as_deref()));
+            let result = crate::db_routes::dispatch_unit4_post_as(p, &body_bytes, owner);
             super::http::send_response(&mut *stream, result.status, result.content_type, &result.body)
                 .await;
         }
@@ -8827,6 +8831,8 @@ async fn handle_one_request(
         p if p == crate::kit_explain_route::ROUTE => if crate::kit_explain_route::serve_tcp(&mut *stream, &mut buf, is_post, &path, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
         // SOC 2 report card: `/cli/compliance/*` (B-4) and `/cli/agent-principal/set` (B-7), one arm (`crate::compliance_routes::dispatch`; auth, role filter and the purge's confirm live in the handlers).
         p if crate::compliance_routes::is_dispatched(p) => if crate::compliance_routes::dispatch(&mut *stream, &mut buf, is_post, p, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
+        // prd-retire-agent-v1 S1: retire / unretire / status, and the name resolver (`crate::agent_retirement_routes::serve_tcp`; the person gate lives in the handlers).
+        p if crate::agent_retirement_routes::is_route(p) => if crate::agent_retirement_routes::serve_tcp(&mut *stream, &mut buf, is_post, p, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
         // Agent Isolation M2 B4: `k2 agent isolation layout on|off|status` (`crate::agent_isolation_layout::serve_tcp`).
         p if p == crate::agent_isolation_layout::ROUTE => if crate::agent_isolation_layout::serve_tcp(&mut *stream, &mut buf, is_post, &path, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
         // Agent Isolation kernel checks: `k2 agent isolation kernel on|off|status` (`crate::agent_isolation_kernel::serve_tcp`).

@@ -1,4 +1,4 @@
-//! `cmd_agent_retire` and `cmd_agent_restart` (`cli/src/agent.sh`): the
+//! `cmd_agent_remove` (the old `cmd_agent_retire`, 0.47.7) and `cmd_agent_restart` (`cli/src/agent.sh`): the
 //! conf, then one urllib POST of the block's own.
 
 use super::conf::fetch;
@@ -47,7 +47,7 @@ pub struct RestartArgs {
     pub json: bool,
 }
 
-/// `cmd_agent_retire`'s words.
+/// `cmd_agent_remove`'s words.
 pub fn parse_retire(rest: &[&str]) -> Result<RetireArgs, String> {
     let cli = cli();
     let mut a = RetireArgs {
@@ -73,13 +73,13 @@ pub fn parse_retire(rest: &[&str]) -> Result<RetireArgs, String> {
             "--json" => a.json = true,
             _ if w.starts_with('-') => {
                 return Err(format!(
-                    "unknown flag '{w}' \u{2014} usage: {cli} agent retire <name> [--archive-to <dir>] [--force] [--dry-run] [--json]"
+                    "unknown flag '{w}' \u{2014} usage: {cli} agent remove <name> [--archive-to <dir>] [--force] [--dry-run] [--json]"
                 ))
             }
             _ if a.name.is_empty() => a.name = w.to_string(),
             _ => {
                 return Err(format!(
-                    "unexpected extra argument '{w}' \u{2014} usage: {cli} agent retire <name> [flags]"
+                    "unexpected extra argument '{w}' \u{2014} usage: {cli} agent remove <name> [flags]"
                 ))
             }
         }
@@ -87,7 +87,7 @@ pub fn parse_retire(rest: &[&str]) -> Result<RetireArgs, String> {
     }
     if a.name.is_empty() {
         return Err(format!(
-            "missing <name> \u{2014} usage: {cli} agent retire <name> [flags]"
+            "missing <name> \u{2014} usage: {cli} agent remove <name> [flags]"
         ));
     }
     Ok(a)
@@ -200,7 +200,7 @@ fn no_response(why: &str) -> Shown {
     )
 }
 
-/// `cmd_agent_retire`.
+/// `cmd_agent_remove`.
 pub fn retire(client: &mut Client, closing: &mut Closing, a: &RetireArgs) -> Exit {
     let conf = match fetch(client, closing, &a.name) {
         Ok(d) => d,

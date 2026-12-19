@@ -44,6 +44,8 @@ pub fn log_timestamp() -> String {
 pub mod accept_backoff;
 // The K5 Admin Agent guard core (prd-k5-admin-agent-v3): switched off in this build.
 pub mod admin_agent;
+// prd-retire-agent-v1 S1 (0348): retired agents, their refusals and peer snapshot.
+pub mod agent_retirement;
 pub mod boot_sweeps;
 pub mod card_answers;
 pub mod active;

@@ -81,15 +81,15 @@ fn help_and_the_words() {
     // covers: agent conf
     // covers: agent get
     // covers: agent list
-    // covers: agent retire
+    // covers: agent remove
     // covers: agent restart
     for args in [
         &["conf", "--help"][..],
         &["get", "qa", "mode", "-h"],
         &["list", "--help"],
-        &["retire", "qa", "-h"],
-        &["retire", "qa", "--force", "--help"],
-        &["retire", "--archive-to", "/x", "--help"],
+        &["remove", "qa", "-h"],
+        &["remove", "qa", "--force", "--help"],
+        &["remove", "--archive-to", "/x", "--help"],
         &["restart", "qa", "--help"],
         &["restart", "qa", "--harness", "codex", "-h"],
     ] {
@@ -117,11 +117,11 @@ fn help_and_the_words() {
         &["get", "qa", "mode", "--jsn"],
         &["list", "x"],
         &["list", "--x"],
-        &["retire"],
-        &["retire", "--archive-to"],
-        &["retire", "qa", "b"],
-        &["retire", "--nope"],
-        &["retire", "--json"],
+        &["remove"],
+        &["remove", "--archive-to"],
+        &["remove", "qa", "b"],
+        &["remove", "--nope"],
+        &["remove", "--json"],
         &["restart"],
         &["restart", "qa", "--harness"],
         &["restart", "qa", "--harness", ""],
@@ -728,14 +728,14 @@ const RETIRED: &str = r#"{"ok":true,"dryRun":false,"archivedTo":"/srv/.archive/q
 const PLANNED: &str = r#"{"ok":true,"dryRun":true,"actions":[{"step":"stop-session","status":"pending"},{"step":"remove-connections","status":"pending","edges":2},{"step":"archive-folder","status":"skipped","reason":"--archive-to is a file"},{"step":"odd","status":"weird"}]}"#;
 
 #[test]
-fn retire() {
-    let rig = Rig::new(VERB, "retire");
+fn remove() {
+    let rig = Rig::new(VERB, "remove");
     let refused = r#"{"refused":true,"dryRun":true,"error":{"code":"dirty","hint":"uncommitted work in /srv/qa"}}"#;
     let v = vec![
-        // covers: agent retire
+        // covers: agent remove
         case(
             "retired, archived",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![ok(CONF), ok(RETIRED)],
             owner_and_port,
@@ -744,7 +744,7 @@ fn retire() {
         ),
         case(
             "the plan",
-            &["retire", "qa", "--dry-run", "--force"],
+            &["remove", "qa", "--dry-run", "--force"],
             &[],
             vec![ok(CONF), ok(PLANNED)],
             owner_and_port,
@@ -753,17 +753,17 @@ fn retire() {
         ),
         case(
             "retired, nothing archived, the name from the path",
-            &["retire", "/srv/idle-one", "--archive-to", "~/old"],
+            &["remove", "/srv/idle-one", "--archive-to", "~/old"],
             &[],
             vec![ok(CONF_IDLE), ok(r#"{"ok":true,"actions":[]}"#)],
             owner_and_port,
             0,
             2,
         ),
-        // covers: agent retire --json
+        // covers: agent remove --json
         case(
             "--json",
-            &["retire", "qa", "--json", "--archive-to", "rel/dir"],
+            &["remove", "qa", "--json", "--archive-to", "rel/dir"],
             &[],
             vec![ok(CONF), ok(RETIRED)],
             owner_and_port,
@@ -772,7 +772,7 @@ fn retire() {
         ),
         case(
             "refused: exit 3",
-            &["retire", "qa", "--dry-run"],
+            &["remove", "qa", "--dry-run"],
             &[],
             vec![ok(CONF), Reply::Answer(409, refused.into())],
             owner_and_port,
@@ -781,7 +781,7 @@ fn retire() {
         ),
         case(
             "refused, --json",
-            &["retire", "qa", "--json"],
+            &["remove", "qa", "--json"],
             &[],
             vec![ok(CONF), ok(refused)],
             owner_and_port,
@@ -790,7 +790,7 @@ fn retire() {
         ),
         case(
             "refused with no hint",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![ok(CONF), ok(r#"{"refused":true}"#)],
             owner_and_port,
@@ -799,7 +799,7 @@ fn retire() {
         ),
         case(
             "the conf not found: exit 4",
-            &["retire", "nobody"],
+            &["remove", "nobody"],
             &[],
             vec![ok(r#"{"error":{"code":"not_found","hint":"no agent"}}"#)],
             owner_and_port,
@@ -808,7 +808,7 @@ fn retire() {
         ),
         case(
             "the retire not found: exit 4",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![
                 ok(CONF),
@@ -823,7 +823,7 @@ fn retire() {
         ),
         case(
             "an error string",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![
                 ok(CONF),
@@ -835,7 +835,7 @@ fn retire() {
         ),
         case(
             "an HTTP error that is not JSON",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![ok(CONF), Reply::Answer(502, "bad gateway".into())],
             owner_and_port,
@@ -844,7 +844,7 @@ fn retire() {
         ),
         case(
             "not ok",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![ok(CONF), ok(r#"{"ok":false,"why":"é"}"#)],
             owner_and_port,
@@ -853,7 +853,7 @@ fn retire() {
         ),
         case(
             "an answer that is not JSON",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![ok(CONF), ok("nope")],
             owner_and_port,
@@ -862,7 +862,7 @@ fn retire() {
         ),
         case(
             "no answer to the POST",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![ok(CONF), Reply::Close],
             owner_and_port,
@@ -871,7 +871,7 @@ fn retire() {
         ),
         traceback(case(
             "a conf with no path",
-            &["retire", "qa"],
+            &["remove", "qa"],
             &[],
             vec![ok(r#"{"ok":true,"name":"qa"}"#)],
             owner_and_port,
@@ -884,7 +884,7 @@ fn retire() {
                 env: with_passport(&[("K2_HOOK_SOCK", "{nosock}")]),
                 ..case(
                     "a session with a passport, the owner on disk (PRD 13.9 #4)",
-                    &["retire", "qa", "--dry-run"],
+                    &["remove", "qa", "--dry-run"],
                     &[],
                     vec![ok(CONF), ok(PLANNED)],
                     owner_and_port,

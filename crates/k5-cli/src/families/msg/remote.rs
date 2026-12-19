@@ -712,6 +712,11 @@ pub fn sent(raw: &[u8]) -> Read {
             .collect();
         return Ok(format!("{kind}\t{}", words.join(" ")));
     }
+    if super::py::eq(&st, &s("declined"))
+        && super::py::eq(&get(&d, "reason", 29)?, &s(crate::retired_answer::REASON))
+    {
+        return Ok("RETIRED".to_string());
+    }
     if super::py::eq(&st, &s("declined")) {
         let v = or(
             or(get(&d, "hint", 29)?, get(&d, "reason", 29)?),
@@ -1128,6 +1133,12 @@ fn send_with(
                 code.clone()
             };
             line(&gate_line(&code, &hint));
+            Exit::Refused
+        }
+        "RETIRED" => {
+            // That server says the agent is retired: shown as its report,
+            // never followed.
+            err(&crate::retired_answer::render(&soft.out).0);
             Exit::Refused
         }
         "DECLINED" => {

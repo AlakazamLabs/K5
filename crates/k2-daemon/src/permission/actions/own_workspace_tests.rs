@@ -331,7 +331,7 @@ async fn retire_and_remove_a_person_allows_and_the_agent_never_answers_its_own()
     std::fs::create_dir_all(&path).expect("mkdir");
     let v = ask_ok(&you, RETIRE_ACTION, json!({}));
     let card = card_of(&v);
-    assert_eq!(view(&you, &card)["whatChanges"], format!("Retire {}.", you.handle));
+    assert_eq!(view(&you, &card)["whatChanges"], format!("Remove {} and archive its folder.", you.handle));
     let (s, _) = agent_answers(&you, &card);
     assert_eq!(s, "403 Forbidden", "never its own approval");
     let admin = login("owra", Role::Admin);

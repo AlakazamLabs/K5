@@ -89,6 +89,19 @@ fn start_inner(job: &Job, trigger: &str, started_by: &str, slot: Option<DateTime
     let now = Utc::now();
     let run_id = super::new_run_id();
     let manual = trigger == "manual";
+    // prd-retire-agent-v1 S1: a retired agent's jobs don't run, by schedule
+    // or by hand (the retire turned them off; one turned on again meets
+    // this).
+    let of = crate::retire_guard::Subject { project_id: Some(&job.workspace_id), ..Default::default() };
+    if let Some(why) = crate::retire_guard::blocked(of) {
+        why.count(&format!("job:{}", job.name), k2_core::agent_retirement::path::JOB);
+        return Err(match why {
+            crate::retire_guard::Blocked::Retired(id) => JobError::new(k2_core::agent_retirement::REASON, 409, crate::agent_retirement_routes::told(&id, None).1),
+            crate::retire_guard::Blocked::Unreadable => {
+                JobError::new(k2_core::agent_retirement::REASON_UNREADABLE, 503, k2_core::agent_retirement::UNREADABLE_HINT)
+            }
+        });
+    }
     if super::live_count() >= super::MAX_CONCURRENT_RUNS {
         if !manual {
             let conn = db.lock();

@@ -115,6 +115,14 @@ pub enum MsgReason {
     /// Voice & Chat) named a session it may not type into (a shell tab
     /// someone else opened). Nothing was written. Permanent.
     ShellTabNeedsAdmin,
+    /// prd-retire-agent-v1 S1: the recipient is a retired agent. Nothing
+    /// was written and nothing woke it; the answer carries `retired{}`
+    /// (when, the note, the successor). Permanent.
+    AgentRetired,
+    /// Nobody can say yet whether the recipient is retired (the database
+    /// hasn't answered since this daemon started). Nothing was written; a
+    /// later try may go through.
+    AgentStateUnreadable,
 }
 
 impl MsgReason {
@@ -131,6 +139,8 @@ impl MsgReason {
             Self::FolderTrustPending => "folder_trust_pending",
             Self::FolderTrustDenied => "folder_trust_denied",
             Self::ShellTabNeedsAdmin => crate::v2_spawn::SHELL_TAB_NEEDS_ADMIN,
+            Self::AgentRetired => k2_core::agent_retirement::REASON,
+            Self::AgentStateUnreadable => k2_core::agent_retirement::REASON_UNREADABLE,
         }
     }
 
@@ -167,6 +177,8 @@ impl MsgReason {
                 concat!("The owner chose \"Don't trust\" for the recipient's folder, so ", product_name!(), " starts no program there. They can change it in Settings → Workspaces → Folder trust.")
             }
             Self::ShellTabNeedsAdmin => crate::v2_spawn::SHELL_TAB_NEEDS_ADMIN_WORDS,
+            Self::AgentRetired => "This agent no longer works here (retired); nothing was delivered. Its note and successor, if any, are in `retired`.",
+            Self::AgentStateUnreadable => k2_core::agent_retirement::UNREADABLE_HINT,
         }
     }
 
@@ -185,6 +197,7 @@ impl MsgReason {
                 | Self::FolderTrustPending
                 | Self::FolderTrustDenied
                 | Self::ShellTabNeedsAdmin
+                | Self::AgentRetired
         )
     }
 }
@@ -192,6 +205,12 @@ impl MsgReason {
 /// A wake spawn's error: the folder-trust gate's refusal (SS11) keeps its
 /// own reason, so the sender is told the folder waits for a person.
 fn spawn_fail_reason(e: &str) -> MsgReason {
+    if e.starts_with(crate::retire_guard::SPAWN_ERR) {
+        return MsgReason::AgentRetired;
+    }
+    if e.starts_with(k2_core::agent_retirement::REASON_UNREADABLE) {
+        return MsgReason::AgentStateUnreadable;
+    }
     match k2_core::cli_folder_trust::gate::refusal_in_text(e) {
         Some(r) if r.error == k2_core::cli_folder_trust::gate::DENIED => MsgReason::FolderTrustDenied,
         Some(_) => MsgReason::FolderTrustPending,
@@ -248,6 +267,11 @@ pub struct MsgResponse {
     #[serde(rename = "movedFrom", default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<String>,
 
+    /// prd-retire-agent-v1 S1: with `reason: agent_retired`, the answer
+    /// (`agent`, `at`, `note`, `successor`, and for the sender
+    /// `successorConnected` / `ask`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<serde_json::Value>,
     /// Whether the recipient's screen showed it mid-turn when the text was
     /// written (`None`: not looked at, as on a path that doesn't read the
     /// screen). The delivery record keeps it (0355, `k2 msg log`).
@@ -323,6 +347,7 @@ impl MsgResponse {
             state: None,
             state_reason: None,
             at_prompt: None,
+            retired: None,
         }
     }
 
@@ -361,6 +386,11 @@ impl MsgResponse {
             InjectOutcome::Stalled => Self::fail(MsgReason::PtyStalled),
             InjectOutcome::PasteOff => Self::fail(MsgReason::HitlGateOpen),
             InjectOutcome::MemberFloor => Self::fail(MsgReason::ShellTabNeedsAdmin),
+            InjectOutcome::Retired => match crate::retire_guard::session_blocked(&live.0) {
+                Some(crate::retire_guard::Blocked::Retired(pid)) => retired_response(&pid, None),
+                _ => Self::fail(MsgReason::AgentRetired),
+            },
+            InjectOutcome::RetiredUnread => Self::fail(MsgReason::AgentStateUnreadable),
             // 0357 off: the refusal as before 0.47.5, never held.
             InjectOutcome::GateHold if !hold_on(live) => Self::fail(MsgReason::HitlGateOpen),
             // Held whatever the hold setting: its text is in, and only its
@@ -431,6 +461,7 @@ impl MsgResponse {
             state: None,
             state_reason: None,
             at_prompt: None,
+            retired: None,
         }
     }
 }
@@ -1087,6 +1118,11 @@ enum InjectOutcome {
     /// into this session ([`crate::session_origin::member_may_deliver`]).
     /// Nothing was written.
     MemberFloor,
+    /// prd-retire-agent-v1 S1: the session belongs to a retired agent.
+    /// Nothing was written.
+    Retired,
+    /// Nobody can say yet whether it does. Nothing was written.
+    RetiredUnread,
 }
 
 /// Composer 1a (D1/M1) — per-RESOLVED-session injection locks.
@@ -1312,6 +1348,52 @@ pub(crate) fn deliver_live_with_receipt(
     )
 }
 
+/// Why nothing may reach a resolved target, if so: its workspace is
+/// retired, or that can't be read.
+fn retired_target(target: &MsgTarget) -> Option<crate::retire_guard::Blocked> {
+    use crate::retire_guard::{blocked, session_blocked, Subject};
+    if !k2_core::agent_retirement::any_retired() {
+        return None;
+    }
+    match target {
+        MsgTarget::WorkspaceCanonical { path } | MsgTarget::Sidecar { path, .. } => {
+            blocked(Subject { cwd: Some(path), ..Default::default() })
+        }
+        MsgTarget::Session { session_id } => {
+            if let Some(live) = SessionId::parse(session_id).and_then(|sid| session_lookup::lookup_by_session_id(&sid)) {
+                return session_blocked(&live.0);
+            }
+            let row = crate::retire_guard::session_row_workspace(session_id);
+            blocked(Subject { project_id: row.as_deref(), ..Default::default() })
+        }
+    }
+}
+
+/// The refusal path a delivery's `via` counts under.
+fn refusal_path(via: &str) -> &'static str {
+    use k2_core::agent_retirement::path;
+    match via {
+        "thread" | "compose" => path::THREAD,
+        "inbox" => path::TRAY,
+        "compute" => path::JOB,
+        "postal" => path::POSTAL,
+        v if v.starts_with("project") => path::PROJECT,
+        _ => path::MSG,
+    }
+}
+
+/// The `agent_retired` answer for retired `project_id`, as the sender's
+/// daemon renders it for `caller_ws` (the sender's workspace, `None` for
+/// the owner): the hint, and `retired{}` with the successor's reach.
+pub(crate) fn retired_response(project_id: &str, caller_ws: Option<&str>) -> MsgResponse {
+    let mut resp = MsgResponse::fail(MsgReason::AgentRetired);
+    if let Some((hint, retired)) = crate::agent_retirement_routes::answer_for(project_id, caller_ws) {
+        resp.hint = Some(hint);
+        resp.retired = Some(retired);
+    }
+    resp
+}
+
 /// `receipt`: what the Chatter line keeps, when the caller vouched for its
 /// sender; without one the line is from the stamp, as sent.
 #[allow(clippy::too_many_arguments)]
@@ -1380,6 +1462,20 @@ fn deliver_live_inner(
             return resp;
         }
     };
+
+    // prd-retire-agent-v1 S1 (the deliver funnel): a retired agent is
+    // never woken or typed into. Every `deliver_live*` caller (k2 msg,
+    // Thread, project chat, the journal replay, federation, Postal, ticket
+    // answers, compute notices) gets `agent_retired` with the answer.
+    match retired_target(&target) {
+        Some(crate::retire_guard::Blocked::Retired(pid)) => {
+            let path = refusal_path(via);
+            k2_core::agent_retirement::note_refusal(&pid, from.name(), path);
+            return retired_response(&pid, None);
+        }
+        Some(crate::retire_guard::Blocked::Unreadable) => return MsgResponse::fail(MsgReason::AgentStateUnreadable),
+        None => {}
+    }
 
     let mut last: Option<MsgResponse> = None;
     for attempt in 1..=MAX_ATTEMPTS {
@@ -1460,6 +1556,7 @@ fn deliver_live_inner(
                     | "dormant_no_wake"
                     | "folder_trust_pending"
                     | "folder_trust_denied"
+                    | "agent_retired"
                     | "shell_tab_needs_admin"
             );
             if permanent {
@@ -2084,6 +2181,8 @@ fn into_session(
         InjectOutcome::PtyDied => MsgReason::PtyDied,
         InjectOutcome::Stalled => MsgReason::PtyStalled,
         InjectOutcome::MemberFloor => MsgReason::ShellTabNeedsAdmin,
+        InjectOutcome::Retired => MsgReason::AgentRetired,
+        InjectOutcome::RetiredUnread => MsgReason::AgentStateUnreadable,
         _ => MsgReason::HitlGateOpen,
     }
     .code())
@@ -2150,7 +2249,24 @@ fn write_failed(e: &std::io::Error) -> MsgReason {
     }
 }
 
+/// Nothing is typed into a session of a retired agent (one that survived
+/// the retire's stop, or was adopted again after a restart): the refusal,
+/// counted. Every funnel here asks before it writes; `LiveSession::write`
+/// asks once more under all of them.
+fn retired_stop(live: &session_lookup::LiveSession) -> Option<InjectOutcome> {
+    use crate::retire_guard::Blocked;
+    Some(match crate::retire_guard::refuse_write(&live.0, "inject", k2_core::agent_retirement::path::INJECT)? {
+        Blocked::Retired(_) => InjectOutcome::Retired,
+        Blocked::Unreadable => InjectOutcome::RetiredUnread,
+    })
+}
+
 pub(crate) fn type_signal(live: &session_lookup::LiveSession, line: &str) -> Result<(), &'static str> {
+    match retired_stop(live) {
+        Some(InjectOutcome::RetiredUnread) => return Err(MsgReason::AgentStateUnreadable.code()),
+        Some(_) => return Err(MsgReason::AgentRetired.code()),
+        None => {}
+    }
     // 0357 off: as before 0.47.5, the line, 150 ms, Enter, with no look.
     if !hold_on(live) {
         return live
@@ -2233,6 +2349,9 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
     if !crate::session_origin::member_may_deliver(&session, live.0.program.as_deref()) {
         return Tried::Never(MsgReason::ShellTabNeedsAdmin.hint().to_string(), crate::held_messages::SAY_NOT_ALLOWED);
     }
+    if let Some(why) = crate::retire_guard::session_blocked(&live.0) {
+        return held_for_retired(why);
+    }
     let lock = lock_for(&session);
     let Some(_guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else { return Tried::Later("the terminal is busy") };
     if crate::inject_steps::retry(progress.submit_only, hold_on(live)) == crate::inject_steps::Retry::SubmitOnly {
@@ -2252,6 +2371,25 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
         }
         InjectOutcome::PtyDied => Tried::Later("the agent's session ended"),
         InjectOutcome::MemberFloor => Tried::Never(MsgReason::ShellTabNeedsAdmin.hint().to_string(), crate::held_messages::SAY_NOT_ALLOWED),
+        InjectOutcome::Retired => match crate::retire_guard::session_blocked(&live.0) {
+            Some(why) => held_for_retired(why),
+            None => Tried::Later("the agent isn't running"),
+        },
+        InjectOutcome::RetiredUnread => held_for_retired(crate::retire_guard::Blocked::Unreadable),
+    }
+}
+
+/// A held message whose agent is retired is answered, never typed
+/// ([`crate::held_messages::Tried::Retired`]); while nobody can say, it
+/// keeps waiting.
+fn held_for_retired(why: crate::retire_guard::Blocked) -> crate::held_messages::Tried {
+    use crate::held_messages::Tried;
+    match why {
+        crate::retire_guard::Blocked::Retired(pid) => {
+            k2_core::agent_retirement::note_refusal(&pid, "held", k2_core::agent_retirement::path::MSG);
+            Tried::Retired(pid)
+        }
+        crate::retire_guard::Blocked::Unreadable => Tried::Later("whether the agent is retired can't be read yet"),
     }
 }
 
@@ -2260,7 +2398,11 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
 pub(crate) fn send_held(to: &str, payload: &str, untrusted: bool, wake: bool) -> crate::held_messages::Tried {
     use crate::held_messages::Tried;
     let from = Sender::Held { payload, untrusted };
-    let r = match resolve_msg_target(to) {
+    let target = resolve_msg_target(to);
+    if let Some(why) = target.as_ref().and_then(retired_target) {
+        return held_for_retired(why);
+    }
+    let r = match target {
         Some(MsgTarget::WorkspaceCanonical { path }) => attempt_delivery(&path, "", from, "", wake, DEFAULT_WAKE_TIMEOUT),
         Some(MsgTarget::Sidecar { path, handle, conversation_key, .. }) => {
             attempt_sidecar_delivery(&path, &handle, &conversation_key, "", from, "", wake, DEFAULT_WAKE_TIMEOUT)
@@ -2334,6 +2476,11 @@ fn inject_and_submit_with_timeout_as(
     if !crate::session_origin::member_may_deliver(&live.session_id(), live.0.program.as_deref()) {
         return InjectOutcome::MemberFloor;
     }
+    // prd-retire-agent-v1 S1 (inject funnel): nothing is typed into a
+    // session of a retired agent (one that survived the retire's stop).
+    if let Some(stop) = retired_stop(live) {
+        return stop;
+    }
     // D1/D2 — acquire the per-session lock on the RESOLVED live session,
     // bounded by the deadline so a stuck holder can't pin this waiter.
     let lock = lock_for(&live.session_id());
@@ -2396,6 +2543,9 @@ fn inject_and_submit_observed(
 ) -> (InjectOutcome, Option<bool>) {
     if !crate::session_origin::member_may_deliver(&live.session_id(), live.0.program.as_deref()) {
         return (InjectOutcome::MemberFloor, None);
+    }
+    if let Some(stop) = retired_stop(live) {
+        return (stop, None);
     }
     let lock = lock_for(&live.session_id());
     let Some(_guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else {

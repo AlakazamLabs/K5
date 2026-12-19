@@ -276,8 +276,6 @@ F	agent isolation layout --help	6
 F	agent isolation layout -h	6
 F	agent profile --help	2
 F	agent profile -h	2
-F	agent remove --help	7
-F	agent remove -h	7
 F	agent team --help	5
 F	agent team -h	5
 F	agent team help	5

@@ -145,6 +145,7 @@ glossary.sh
 activity.sh
 help-helpers.sh
 agent.sh
+agent-retire.sh
 focus-group.sh
 home-group.sh
 agent-context.sh
