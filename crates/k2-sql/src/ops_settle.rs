@@ -23,6 +23,7 @@
 //! ("permission denied for function").
 
 use super::groups::{self, Wanted};
+use super::own_roles::K2Roles;
 use super::{
     active_row_by_name, cluster_of, pg_quote_ident, pg_quote_literal, privilege_sync_sql_from,
     su_psql, sync_grants_for, DbRow, OpsError, SyncGrant,
@@ -47,11 +48,11 @@ pub(super) fn migrator_of(db: &str) -> String {
     pg_name(&format!("{db}_migrator"))
 }
 /// The Supabase layer's login for `db`.
-fn authenticator_of(db: &str) -> Option<String> {
+pub(super) fn authenticator_of(db: &str) -> Option<String> {
     k2_root_proto::k2_auth::authenticator_role(db)
 }
 
-fn text_array(names: &[String]) -> String {
+pub(super) fn text_array(names: &[String]) -> String {
     let lits: Vec<String> = names.iter().map(|n| pg_quote_literal(n)).collect();
     format!("ARRAY[{}]::pg_catalog.text[]", lits.join(", "))
 }
@@ -75,12 +76,13 @@ pub(super) struct Own {
     marked: Vec<(String, String)>,
 }
 
-pub(super) fn own_roles(row: &DbRow) -> Own {
+pub(super) fn own_roles(row: &DbRow) -> Result<Own, OpsError> {
+    let k2 = K2Roles::load()?;
     let layer = authenticator_of(&row.name);
     let names = std::iter::once(agent_of(&row.name)).chain(layer.clone()).collect();
     let mut marked = vec![(String::new(), inspect_mark(&row.name))];
     marked.extend(made_by_agents(Some(&row.id)));
-    Own { names, layer, bind: row.bind_role.clone().filter(|b| groups::bind_name_ok(b).is_ok()), marked }
+    Ok(Own { names, layer, bind: row.bind_role.clone().filter(|b| !k2.keeps(b)), marked })
 }
 
 /// The mark K2 puts on a database's inspect role.
@@ -172,6 +174,8 @@ pub(crate) fn k2_role_sql(n: &str) -> Result<String, OpsError> {
             .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0))?.collect())
             .map_err(|e| OpsError::Engine(format!("read the records: {e}")))
     };
+    // `own_roles::K2Roles` reads these same records for its Rust answer, and
+    // `own_roles_real_pg` keeps the two equal: a new record source goes in both.
     let dbs = read("SELECT DISTINCT name FROM sql_databases")?;
     let ids = read("SELECT id FROM projects UNION SELECT project_id FROM sql_grants")?;
     let mut names: Vec<String> = Vec::new();
@@ -887,7 +891,7 @@ pub(super) fn close(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<()
          SELECT count(pg_catalog.pg_terminate_backend(s.pid)) FROM pg_catalog.pg_stat_activity s JOIN pg_catalog.pg_roles r ON r.oid = s.usesysid\n\
            WHERE s.datname = {dl} AND s.pid <> pg_catalog.pg_backend_pid() AND NOT r.rolsuper AND NOT pg_catalog.has_database_privilege(r.oid, s.datid, 'CONNECT');\n",
         dl = pg_quote_literal(&row.name),
-        own = own_roles(row).sql(who),
+        own = own_roles(row)?.sql(who),
         k2 = k2_role_sql(who)?,
     );
     su_psql(ops, cl, "postgres", &ROWS, Some(sql.as_bytes()))?;

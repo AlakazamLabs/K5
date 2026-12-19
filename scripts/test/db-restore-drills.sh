@@ -5,7 +5,8 @@
 #   - `db dump` then `db restore` (k2-sql), on each major;
 #   - the root helper's `pg move-dump 16 17` and `pg move-restore 17`, the
 #     copy a major upgrade or a move between clusters makes;
-#   - each workspace's login through sharing, App connects and binds;
+#   - each workspace's login through sharing, App connects and binds, and
+#     the one answer to which roles are K5's, in SQL and in Rust;
 #   - `db migrate`, `db grant` and `db revoke` where another role than the
 #     migrator owns tables (k2-sql), on each major;
 #   - what each role may do through every way into a database, before and
@@ -116,6 +117,8 @@ for w in ${*:-restore move groups owner roles}; do
                 b="REALPG_BIN$m"
                 drill "logins and shared databases on PG $m" REALPG_GROUPS=1 "REALPG_BIN=${!b}" -- \
                     test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::grant_groups_real_pg
+                drill "which roles are K5's, SQL and Rust alike, on PG $m" REALPG_OWNROLES=1 "REALPG_BIN=${!b}" -- \
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::own_roles_real_pg
             done
             ;;
         roles)

@@ -188,6 +188,7 @@ ALLOWLIST=(
   "ops::restore_settle_real_pg::logins::real_pg_the_servers_steps_run_whatever_the_database_starts_with" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_less_is_less" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::one_query::real_pg::real_pg_database_changes_run_as_one_query" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
+  "ops::own_roles_real_pg::real_pg_one_list_and_a_bind_role_judged_as_it_is_granted" # REALPG_OWNROLES=1 and Postgres binaries (it makes its own server)
   "pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals" # REALMOVE=1 on a throwaway systemd box where this binary is the daemon
   "pitr::tests::counts_real_pg::real_pg_the_drill_counts_every_table" # REALPG_DRILL=1 and Postgres binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)
   "pgmove::tests::dual_tests::upgrade_real_pg::real_pg_an_upgrade_by_copy" # REALPG_UPGRADE=1 and Postgres 16 and 17 binaries (it makes its own two servers; scripts/test/db-restore-drills.sh runs it)

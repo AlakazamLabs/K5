@@ -132,6 +132,11 @@ pub use dump_to_file::{dump_before_removal, dump_mode, dump_reads_back, For as D
 pub(crate) use dump_to_file::refuse_if_held;
 #[path = "ops_restore_copy.rs"]
 mod restore_copy;
+#[path = "ops_own_roles.rs"]
+mod own_roles;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "own_roles_real_pg.rs"]
+mod own_roles_real_pg;
 #[path = "ops_groups.rs"]
 pub mod groups;
 #[path = "ops_moved.rs"]
@@ -2716,7 +2721,7 @@ fn ensure_owned_bind(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
     let agent = agent_login_for(row);
     // A name K2 or Postgres keeps stays as it is when it is bound already;
     // it is never given again.
-    if bind == agent || groups::bind_name_ok(&bind).is_err() {
+    if bind == agent || own_roles::K2Roles::load()?.keeps(&bind) {
         return Ok(());
     }
     ensure_bind_membership(ops, &row.name, &bind, &agent)

@@ -19,6 +19,7 @@
 
 use sha2::{Digest, Sha256};
 
+use super::own_roles::K2Roles;
 use super::settle::{agent_of, migrator_of, own_roles, pg_name, How, Own, PassedOn, Strip};
 use super::{
     active_row_by_name, cluster_of, default_agent_role, grants_for, pg_quote_ident,
@@ -139,7 +140,7 @@ pub(crate) fn login_of(db: &str, project_id: &str) -> String {
 /// own role, on record or not (about to be recorded, or about to move).
 pub(super) fn wanted(row: &DbRow, as_moved: &[String]) -> Result<Wanted, OpsError> {
     // Read before the records' lock is taken here.
-    let own = own_roles(row);
+    let own = own_roles(row)?;
     let h = k2_core::db::shared();
     let conn = h.lock();
     let mut ids: Vec<String> = grants_for(&conn, &row.id)
@@ -380,25 +381,37 @@ fn roles_sql(db: &str, w: &Wanted) -> Result<String, OpsError> {
 
 /// `SELECT` of what makes `role` too powerful for a bind role, a line each
 /// after `power: `, its own or through any membership: Postgres's own
-/// powers, and a login or a grant (those reach another database). Nothing:
-/// it is fine.
+/// powers, a login or a grant (those reach another database), a role
+/// [`super::settle::k2_role_sql`] says is K5's (an inspect role and those
+/// agents made included, by their marks), the Supabase layer's roles and the
+/// server's. Nothing: it is fine. Records that can't be read count as too
+/// powerful.
 pub(super) fn power_sql(role: &str) -> String {
+    let k2 = super::settle::k2_role_sql("r.rolname").unwrap_or_else(|_| "true".into());
     format!(
         "WITH RECURSIVE up(oid) AS (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = {} \
          UNION SELECT via.roleid FROM pg_catalog.pg_auth_members via JOIN up ON via.member = up.oid) \
          SELECT 'power: ' || r.rolname || ': ' || w.what FROM pg_catalog.pg_roles r JOIN up ON up.oid = r.oid CROSS JOIN LATERAL (VALUES \
          (r.rolname LIKE E'pg\\\\_%', 'a role of Postgres''s own'), (r.rolsuper, 'SUPERUSER'), (r.rolcreaterole, 'CREATEROLE'), \
          (r.rolreplication, 'REPLICATION'), (r.rolbypassrls, 'BYPASSRLS'), (r.rolcreatedb, 'CREATEDB'), \
-         (r.rolcanlogin, 'a login'), (r.rolname ~ '__ws_[0-9a-f]{{10}}$', 'another database''s grant')) AS w(has, what) WHERE w.has ORDER BY 1",
-        pg_quote_literal(role)
+         (r.rolcanlogin, 'a login'), (r.rolname ~ '__ws_[0-9a-f]{{10}}$', 'another database''s grant'), \
+         ({k2}, {made}), (r.rolname IN ('anon', 'authenticated', 'service_role'), 'a role of the Supabase layer'), \
+         (r.rolname LIKE E'k2\\\\_%', 'a role of the server')) AS w(has, what) WHERE w.has ORDER BY 1",
+        pg_quote_literal(role),
+        made = pg_quote_literal(&format!("a role {PRODUCT_NAME} made")),
     )
 }
+
+/// Inside a `DO` block: the role tables held until the statement ends, so
+/// what is looked at is what is granted.
+pub(super) const HOLD_ROLES: &str = "PERFORM pg_catalog.set_config('lock_timeout', '10s', true);\n\
+     LOCK TABLE pg_catalog.pg_authid, pg_catalog.pg_auth_members, pg_catalog.pg_shdescription IN SHARE ROW EXCLUSIVE MODE;\n";
 
 /// The bind role of a database's own login, granted again: not when the
 /// role is one [`power_sql`] names (it keeps what it has).
 pub(super) fn keep_bind_sql(bind: &str, agent: &str) -> String {
     format!(
-        "DO $k2grp$ BEGIN IF NOT EXISTS ({}) THEN GRANT {} TO {}; END IF; END $k2grp$;",
+        "DO $k2grp$ BEGIN {HOLD_ROLES}IF NOT EXISTS ({}) THEN GRANT {} TO {}; END IF; END $k2grp$;",
         power_sql(bind),
         pg_quote_ident(bind),
         pg_quote_ident(agent)
@@ -426,12 +439,15 @@ pub(super) fn bind_app(ops: &dyn SystemOps, row: &DbRow, app_group: &str) -> Res
         .bind_role
         .as_deref()
         .map(str::trim)
-        .filter(|b| !b.is_empty() && bind_name_ok(b).is_ok())
+        .filter(|b| !b.is_empty())
     else {
         return Ok(());
     };
+    if K2Roles::load()?.keeps(b) {
+        return Ok(());
+    }
     let sql = format!(
-        "DO $k2grp$ BEGIN\n{}END $k2grp$;\n",
+        "DO $k2grp$ BEGIN\n{HOLD_ROLES}{}END $k2grp$;\n",
         app_bind_sql(app_group, b)
     );
     su_psql(
@@ -755,7 +771,7 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
         }
     }
     let roles = [login.to_string(), group.to_string()];
-    let strip = super::settle::strip_sql(db, &own_roles(row), &Strip::Out(roles.to_vec()), PassedOn::Refused, &[])?;
+    let strip = super::settle::strip_sql(db, &own_roles(row)?, &Strip::Out(roles.to_vec()), PassedOn::Refused, &[])?;
     let (ll, gl, g) = (pg_quote_literal(login), pg_quote_literal(group), pg_quote_ident(group));
     // Whoever loses the database here: the login and the grant's Apps. Their
     // sessions end before anything of theirs changes hands (a temporary
@@ -837,25 +853,20 @@ pub(super) fn drop_left_over_sql(db: &str) -> Result<String, OpsError> {
 
 // ── the bind role ───────────────────────────────────────────────────────
 
-/// May a database's bind role have this name? Never one Postgres or K2
-/// makes roles by.
-pub(super) fn bind_name_ok(role: &str) -> Result<(), OpsError> {
-    let r = role.to_ascii_lowercase();
-    let taken = r.starts_with("pg_")
-        || r.starts_with("k2_")
-        || r.starts_with("ws_")
-        || r.contains(TAG)
-        || r.contains("_app_")
-        || ["_agent", "_migrator", "_authenticator"]
-            .iter()
-            .any(|s| r.ends_with(s))
-        || ["anon", "authenticated", "service_role", "postgres"].contains(&r.as_str());
-    if taken {
-        return Err(OpsError::Usage(format!(
-            "bind role {role} has a name {PRODUCT_NAME} or Postgres keeps for its own roles: pick another"
-        )));
-    }
-    Ok(())
+/// What [`rebind`] raises, ahead of what the role can do.
+const POWER: &str = "k2-bind-role-power:";
+
+/// The bind role has powers of Postgres's own: what they are, and the way out.
+fn power_refusal(row: &DbRow, role: &str, error: &str) -> OpsError {
+    let why = error.split_once(POWER).map_or("", |(_, w)| w.lines().next().unwrap_or("").trim()).replace("power: ", "");
+    OpsError::Refused(
+        "bind_role_power",
+        format!(
+            "{role} can do more than a database's bind role may ({why}), so it isn't bound again. It is still bound as it was: \
+             {CLI_NAME} db bind --db {} --role <new name> takes its place; nothing changed",
+            row.name
+        ),
+    )
 }
 
 /// Give the database's login (and the Apps connected as it) the bind role
@@ -864,7 +875,7 @@ pub(super) fn bind_name_ok(role: &str) -> Result<(), OpsError> {
 /// Postgres's own powers ([`power_sql`]).
 pub(super) fn rebind(ops: &dyn SystemOps, row: &DbRow, new: Option<&str>) -> Result<(), OpsError> {
     let cl = cluster_of(&row.name)?;
-    let agent = format!("{}_agent", row.name);
+    let agent = agent_of(&row.name);
     let old = row
         .bind_role
         .as_deref()
@@ -872,38 +883,16 @@ pub(super) fn rebind(ops: &dyn SystemOps, row: &DbRow, new: Option<&str>) -> Res
         .filter(|o| !o.is_empty() && *o != agent);
     let new = new.filter(|n| *n != agent);
     if let Some(n) = new {
-        bind_name_ok(n)?;
-        if Some(n) != old {
-            if super::pg_role_exists(ops, &cl, n)? {
-                return Err(OpsError::Refused(
-                    "bind_role_taken",
-                    format!("a role named {n} exists on this server already: {CLI_NAME} db bind makes the role itself, so pick a new name; nothing changed"),
-                ));
-            }
-        } else {
-            let sql = format!("{};", power_sql(n));
-            let power = su_psql(
-                ops,
-                &cl,
-                "postgres",
-                &["-v", "ON_ERROR_STOP=1", "-tA"],
-                Some(sql.as_bytes()),
-            )?;
-            let power: Vec<&str> = power
-                .lines()
-                .filter_map(|l| l.trim().strip_prefix("power: "))
-                .collect();
-            if !power.is_empty() {
-                return Err(OpsError::Refused(
-                    "bind_role_power",
-                    format!(
-                        "{n} can do more than a database's bind role may ({}), so it isn't bound again. It is still bound as it was: \
-                         {CLI_NAME} db bind --db {} --role <new name> takes its place; nothing changed",
-                        power.join("; "),
-                        row.name
-                    ),
-                ));
-            }
+        let k2 = K2Roles::load()?;
+        let kept = if Some(n) == old { k2.keeps(n) } else { !k2.free_for_a_new_role(n) };
+        if kept {
+            return Err(OpsError::Usage(format!("bind role {n} has a name {PRODUCT_NAME} or Postgres keeps for its own roles: pick another")));
+        }
+        if Some(n) != old && super::pg_role_exists(ops, &cl, n)? {
+            return Err(OpsError::Refused(
+                "bind_role_taken",
+                format!("a role named {n} exists on this server already: {CLI_NAME} db bind makes the role itself, so pick a new name; nothing changed"),
+            ));
         }
     }
     let apps: Vec<String> = wanted(row, &[])?
@@ -913,13 +902,22 @@ pub(super) fn rebind(ops: &dyn SystemOps, row: &DbRow, new: Option<&str>) -> Res
         .map(|a| a.group)
         .collect();
     let holders = || std::iter::once(agent.as_str()).chain(apps.iter().map(String::as_str));
-    let mut sql = String::new();
-    if let Some(n) = new.filter(|n| Some(*n) != old) {
-        sql.push_str(&super::create_nologin_role_sql(n));
-        refuse_dangerous_role_sql_compat(&sql)?;
-        sql.push('\n');
-    }
     let mut body = String::new();
+    if let Some(n) = new {
+        // Made, looked at and granted in one statement that holds the role
+        // tables: what was looked at is what is granted.
+        body.push_str(HOLD_ROLES);
+        if Some(n) != old {
+            let create = super::create_nologin_role_sql(n);
+            refuse_dangerous_role_sql_compat(&create)?;
+            body.push_str(&format!("{create}\n"));
+        }
+        body.push_str(&format!(
+            "SELECT pg_catalog.string_agg(p.line, '; ') INTO why FROM ({}) AS p(line);\n\
+             IF why IS NOT NULL THEN RAISE EXCEPTION '{POWER} %', why; END IF;\n",
+            power_sql(n)
+        ));
+    }
     if let Some(o) = old.filter(|o| Some(*o) != new) {
         for h in holders() {
             body.push_str(&format!(
@@ -943,11 +941,17 @@ pub(super) fn rebind(ops: &dyn SystemOps, row: &DbRow, new: Option<&str>) -> Res
     if body.is_empty() {
         return Ok(());
     }
-    sql.push_str(&format!(
-        "DO $k2grp$\nDECLARE\n  m record;\nBEGIN\n{body}END\n$k2grp$;\n"
-    ));
-    su_psql(ops, &cl, "postgres", &STOP, Some(sql.as_bytes()))?;
-    Ok(())
+    let sql = format!("DO $k2grp$\nDECLARE\n  m record;\n  why text;\nBEGIN\n{body}END\n$k2grp$;\n");
+    match su_psql(ops, &cl, "postgres", &STOP, Some(sql.as_bytes())) {
+        Ok(_) => Ok(()),
+        Err(OpsError::Engine(e)) if e.contains(POWER) => Err(power_refusal(row, new.unwrap_or_default(), &e)),
+        // Made by someone else between the look and the statement.
+        Err(OpsError::Engine(e)) if new.is_some_and(|n| Some(n) != old) && e.contains("already exists") => Err(OpsError::Refused(
+            "bind_role_taken",
+            format!("a role named {} exists on this server already: {CLI_NAME} db bind makes the role itself, so pick a new name; nothing changed", new.unwrap_or_default()),
+        )),
+        Err(e) => Err(e),
+    }
 }
 
 // ── at each start ───────────────────────────────────────────────────────
@@ -986,6 +990,8 @@ pub fn pass(ops: &dyn SystemOps, secrets: &dyn SecretStore, done: &mut std::coll
     }
     let mut lines = super::passwords::check(ops, secrets, &rows);
     let mut odd_binds = Vec::new();
+    // Read once; when the records can't be read, nothing is said about bind roles this time.
+    let k2 = K2Roles::load().map_err(|e| eprintln!("[db] bind roles not looked at: {}", e.hint())).ok();
     for row in &rows {
         let id = crate::stale_sweep::role_hash(&row.name);
         if !matches!(super::settle::waits(&row.id), Ok(None)) {
@@ -1002,7 +1008,7 @@ pub fn pass(ops: &dyn SystemOps, secrets: &dyn SecretStore, done: &mut std::coll
                 words(&e, &row.name)
             )),
         }
-        if row.bind_role.as_deref().map(str::trim).is_some_and(|b| !b.is_empty() && b != agent_of(&row.name) && bind_name_ok(b).is_err()) {
+        if row.bind_role.as_deref().map(str::trim).is_some_and(|b| !b.is_empty() && b != agent_of(&row.name) && k2.as_ref().is_some_and(|k2| k2.keeps(b))) {
             odd_binds.push(row.name.clone());
         }
     }
@@ -1215,7 +1221,7 @@ mod tests {
                 logins: vec!["ws_a_app_shop__g1".into()],
                 also: vec!["ws_a__loader".into()],
             }],
-            own: own_roles(&row("ws_a", Some("app_rw"))),
+            own: own_roles(&row("ws_a", Some("app_rw"))).expect("the records"),
         };
         let sql = roles_sql("ws_a", &w).unwrap();
         let g = group_role("ws_a", "b");
@@ -1261,27 +1267,6 @@ mod tests {
         assert_eq!(app_pattern(&long), format!("{}\\_app\\_%", "d".repeat(41)));
     }
 
-    #[test]
-    fn a_bind_role_is_never_named_like_a_role_the_server_makes() {
-        for no in [
-            "pg_monitor",
-            "PG_x",
-            "ws_b_agent",
-            "shop_migrator",
-            "shop_agent",
-            "x__ws_0123456789",
-            "a_app_b",
-            "service_role",
-            "anon",
-            "k2_x",
-        ] {
-            assert!(bind_name_ok(no).is_err(), "{no}");
-        }
-        for yes in ["app_reader", "app_user", "reporting", "rw"] {
-            bind_name_ok(yes).unwrap_or_else(|e| panic!("{yes}: {}", e.hint()));
-        }
-    }
-
     /// A grant still on its login: the migrator may act as it, its App is
     /// left alone, and the grant's own role is there for who wants to name it.
     #[test]
@@ -1291,7 +1276,7 @@ mod tests {
             unmoved: if unmoved { vec!["ws_b_agent".into()] } else { vec![] },
             acts_as: if unmoved { vec!["ws_b_agent".into()] } else { vec![] },
             apps: vec![App { group: "ws_a_app_desk".into(), from: Some(if unmoved { "ws_b_agent".into() } else { group_role("ws_a", "b") }), logins: vec![], also: vec![] }],
-            own: own_roles(&row("ws_a", None)),
+            own: own_roles(&row("ws_a", None)).expect("the records"),
         };
         let sql = roles_sql("ws_a", &w(true)).unwrap();
         assert!(sql.contains("GRANT \"ws_b_agent\" TO \"ws_a_migrator\" WITH INHERIT FALSE, SET TRUE;"), "{sql}");
@@ -1304,7 +1289,7 @@ mod tests {
 
     #[test]
     fn an_app_whose_workspace_lost_its_grant_uses_nothing() {
-        let w = Wanted { shared: vec![], unmoved: vec![], acts_as: vec![], apps: vec![App { group: "ws_a_app_desk".into(), from: None, logins: vec![], also: vec![] }], own: own_roles(&row("ws_a", Some("app_rw"))) };
+        let w = Wanted { shared: vec![], unmoved: vec![], acts_as: vec![], apps: vec![App { group: "ws_a_app_desk".into(), from: None, logins: vec![], also: vec![] }], own: own_roles(&row("ws_a", Some("app_rw"))).expect("the records") };
         let sql = roles_sql("ws_a", &w).unwrap();
         assert!(!sql.contains("GRANT "), "{sql}");
         assert!(sql.contains("'ws_a_app_desk' AND r.rolname <> ALL (ARRAY[]::pg_catalog.text[]) LOOP"), "every membership it has goes: {sql}");

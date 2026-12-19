@@ -1187,7 +1187,7 @@ fn real_pg_roles_an_agent_made_are_the_databases_own() {
             .collect()
     };
     let k2 = ask(&|lit| ops::settle::k2_role_sql(lit).unwrap());
-    let own = ask(&|lit| ops::settle::own_roles(&row).sql(lit));
+    let own = ask(&|lit| ops::settle::own_roles(&row).expect("the records").sql(lit));
     let ours = vec!["agent_loader".to_string(), inspect.to_string()];
     check("the server's: the marked ones on record, not the others", k2 == ours, &k2, &mut f);
     check("and the database's own", own == ours, &own, &mut f);
