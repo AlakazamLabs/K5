@@ -204,7 +204,19 @@ struct List {
     left_out: usize,
 }
 
-/// `toc` (`pg_restore -l`) without what only a superuser may restore.
+/// Rights on, or settings of, the database itself: who may come in is the
+/// records' to say, and not before the restore is done.
+fn is_database_entry(line: &str) -> bool {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    match f.get(3) {
+        Some(&"ACL") => f.get(5) == Some(&"DATABASE"),
+        Some(&"DATABASE") => true,
+        _ => false,
+    }
+}
+
+/// `toc` (`pg_restore -l`) without what only a superuser may restore, and
+/// without what is about the database itself.
 fn without_superuser_entries(toc: &str, migrator: &str) -> List {
     let mut l = List {
         keep: Vec::new(),
@@ -214,7 +226,7 @@ fn without_superuser_entries(toc: &str, migrator: &str) -> List {
         if line.trim().is_empty() || line.trim_start().starts_with(';') {
             continue;
         }
-        if is_k2_entry(line, migrator).is_some() || is_runner_acl(line) {
+        if is_k2_entry(line, migrator).is_some() || is_runner_acl(line) || is_database_entry(line) {
             l.left_out += 1;
         } else {
             l.keep.push(line.to_string());
@@ -280,6 +292,18 @@ mod tests {
 221; 1259 16550 TABLE public notes ws_jobs_migrator\n\
 3602; 0 0 ACL public TABLE notes ws_jobs_migrator\n\
 3550; 0 16550 TABLE DATA public notes ws_jobs_migrator\n";
+
+    #[test]
+    fn who_may_open_the_database_is_not_the_dumps_to_say() {
+        let toc = "3548; 0 0 ACL - DATABASE ws_jobs ws_jobs_migrator\n\
+3549; 1262 16401 DATABASE - ws_jobs ws_jobs_migrator\n\
+3551; 0 0 DATABASE PROPERTIES - ws_jobs ws_jobs_migrator\n\
+3602; 0 0 ACL public TABLE notes ws_jobs_migrator\n\
+3603; 0 0 COMMENT - DATABASE ws_jobs ws_jobs_migrator\n";
+        let l = without_superuser_entries(toc, MIG);
+        let ids: Vec<&str> = l.keep.iter().map(|x| x.split(';').next().unwrap()).collect();
+        assert_eq!((ids, l.left_out), (vec!["3602", "3603"], 3));
+    }
 
     #[test]
     fn only_what_a_superuser_must_do_is_left_out() {

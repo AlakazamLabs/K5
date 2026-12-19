@@ -688,7 +688,8 @@ pub(super) fn finish(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, dump: bool)
             if let Err(m) = mark(row, &why, dump) {
                 words.push_str(&format!(" The note to try again couldn't be kept ({}).", m.hint()));
             }
-            if let Err(o) = open_own(ops, row, cl) {
+            // Closed again first: what came back may have let others in.
+            if let Err(o) = close(ops, row, cl).and_then(|()| open_own(ops, row, cl)) {
                 words.push_str(&format!(" Its own login couldn't be let in either ({}).", o.hint()));
             }
             if new {
