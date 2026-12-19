@@ -456,6 +456,9 @@ pub trait DefaultsApi: CertMgmtApi {
     /// How many training samples Stalwart holds, (ham, spam), whoever
     /// classified them.
     fn spam_sample_totals(&self) -> Result<(u64, u64), String>;
+    /// A mailbox whose examples can be missing from
+    /// [`DefaultsApi::spam_sample_totals`]: why (`None`: there is none).
+    fn mailbox_hiding_samples(&self) -> Result<Option<String>, String>;
     /// Every `x:SpamTag`.
     fn spam_tags(&self) -> Result<Vec<Value>, String>;
     fn spam_tag_set(&self, id: &str, obj: Value) -> Result<(), String>;
@@ -506,6 +509,9 @@ impl DefaultsApi for StalwartClient {
     }
     fn spam_sample_totals(&self) -> Result<(u64, u64), String> {
         StalwartClient::spam_sample_totals(self)
+    }
+    fn mailbox_hiding_samples(&self) -> Result<Option<String>, String> {
+        Ok(hides_samples(&self.mailbox_encryption()?))
     }
     fn spam_tags(&self) -> Result<Vec<Value>, String> {
         self.registry_list("SpamTag")
@@ -949,6 +955,25 @@ pub fn effective_mode(mark: Option<&ClassifierMark>) -> FilterMode {
     }
 }
 
+/// Can any of these mailboxes keep examples out of the count (pure)? One
+/// with encryption at rest, or one that doesn't say; a group has neither
+/// the setting nor mail of its own. `rows`: every account asked for, with
+/// what the mail server answered for it.
+pub fn hides_samples(rows: &[(String, Option<Value>)]) -> Option<String> {
+    if rows.is_empty() {
+        return Some("the mail server lists no mailbox at all".into());
+    }
+    rows.iter().find_map(|(id, row)| {
+        let kind = row.as_ref().and_then(|r| str_field(r, "@type"));
+        let encryption = row.as_ref().and_then(|r| r.get("encryptionAtRest")).and_then(|e| str_field(e, "@type"));
+        match (kind, encryption) {
+            (Some("Group"), _) | (Some("User"), Some("Disabled")) => None,
+            (Some("User"), Some(_)) => Some(format!("mailbox {id} has encryption at rest, so its examples can be gone after use")),
+            _ => Some(format!("mailbox {id} doesn't say whether it has encryption at rest")),
+        }
+    })
+}
+
 /// What K2 can show about a classifier it finds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterHistory {
@@ -963,10 +988,14 @@ pub enum FilterHistory {
 /// `spam_train`) trains only once it has seen `minHamSamples` AND
 /// `minSpamSamples`, and keeps each sample for `holdSamplesFor`. So on a
 /// mail server younger than that, every sample it ever saw is still there,
-/// and fewer than the minimum of either kind means it never trained. (Not
-/// seen: samples of a mailbox with encryption at rest, which Stalwart
-/// deletes after the training they were used in.)
-pub fn filter_history(obj: &Value, totals: (u64, u64), installed_at: Option<i64>, now: i64) -> FilterHistory {
+/// and fewer than the minimum of either kind means it never trained. Except
+/// in a mailbox with encryption at rest, whose examples it deletes after
+/// the training they were used in: `hidden` ([`hides_samples`]) says there
+/// may be one, and then the count shows nothing.
+pub fn filter_history(obj: &Value, totals: (u64, u64), hidden: Option<&str>, installed_at: Option<i64>, now: i64) -> FilterHistory {
+    if let Some(why) = hidden {
+        return FilterHistory::MayHaveTrained(why.into());
+    }
     let Ok(hold) = hold_ms(obj) else {
         return FilterHistory::MayHaveTrained("the mail server doesn't say how long it keeps its examples".into());
     };
@@ -1343,9 +1372,10 @@ pub fn kept_notice_body() -> String {
     let (cmd, name) = (k2_core::brand::CLI_NAME, k2_core::brand::PRODUCT_NAME);
     format!(
         "Nothing changed with this update. The filter goes on as before, with everything it has learned.\n\n\
+         If nearly everything lands in Junk, it learned from too few or one-sided examples: run \
+         `{cmd} hostmail spam filter learning`, and it stops moving mail.\n\n\
          It can send a message to Junk on its own, even from a sender who passes every other check. \
-         With few or one-sided examples it gets that wrong. {name} can now hold it back. An owner or an \
-         Admin runs one of these on the server:\n\n\
+         {name} can now hold it back. An owner or an Admin runs one of these on the server:\n\n\
          - `{cmd} hostmail spam filter learning`: it goes on learning from what people mark, and never moves mail. \
          The other spam checks decide, so more spam may reach the inbox than today.\n\
          - `{cmd} hostmail spam filter on`: its opinion counts, but never enough to send a message to Junk alone. \
@@ -1402,7 +1432,14 @@ fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, installed_at: Option<
                     return written;
                 }
             };
-            match filter_history(obj, totals, installed_at, now) {
+            let hidden = match api.mailbox_hiding_samples() {
+                Ok(h) => h,
+                Err(e) => {
+                    lines.push(format!("{P} spam classifier: could not read the mailboxes, so nothing is changed (retried next boot): {e}"));
+                    return written;
+                }
+            };
+            match filter_history(obj, totals, hidden.as_deref(), installed_at, now) {
                 FilterHistory::NeverTrained(why) => lines.push(format!("{P} spam classifier: never trained ({why})")),
                 FilterHistory::MayHaveTrained(why) => {
                     let mark = m.spam_classifier.get_or_insert_with(|| ClassifierMark { at: now, ..Default::default() });

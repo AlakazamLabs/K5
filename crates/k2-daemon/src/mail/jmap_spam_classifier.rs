@@ -80,6 +80,24 @@ impl StalwartClient {
         Ok((ham, spam))
     }
 
+    /// Every account with its `@type` and `encryptionAtRest` (`None`: the
+    /// mail server didn't answer for it).
+    pub fn mailbox_encryption(&self) -> Result<Vec<(String, Option<serde_json::Value>)>, String> {
+        let ids = self.account_query_ids()?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(250) {
+            let resp = self.registry_call(
+                "x:Account/get",
+                serde_json::json!({ "ids": chunk, "properties": ["@type", "encryptionAtRest"] }),
+            )?;
+            let list = parse_get_list("x:Account/get", &resp)?;
+            rows.extend(chunk.iter().map(|id| {
+                (id.clone(), list.iter().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str())).cloned())
+            }));
+        }
+        Ok(rows)
+    }
+
     /// Read every `x:SpamTrainingSample` with these `properties`, a page at
     /// a time.
     fn each_spam_sample_page(
@@ -93,6 +111,9 @@ impl StalwartClient {
                 "x:SpamTrainingSample/query",
                 serde_json::json!({ "position": position, "limit": 1000 }),
             )?;
+            if q.get("ids").and_then(|v| v.as_array()).is_none() {
+                return Err("x:SpamTrainingSample/query: the reply lists no ids".into());
+            }
             let ids = parse_query_ids(&q);
             for chunk in ids.chunks(250) {
                 let resp = self.registry_call(

@@ -122,6 +122,11 @@ fn tag_score(tags: &[Value], name: &str) -> f64 {
 /// The reconcile's clock in these tests.
 const NOW: i64 = 1_760_000_000;
 
+/// A mailbox with this `encryptionAtRest` type.
+fn mailbox(id: &str, encryption: &str) -> (String, Option<Value>) {
+    (id.into(), Some(serde_json::json!({ "id": id, "@type": "User", "encryptionAtRest": { "@type": encryption } })))
+}
+
 struct Fake {
     cm: RefCell<CertManagement>,
     routes: RefCell<Vec<Value>>,
@@ -134,6 +139,8 @@ struct Fake {
     reset_err: RefCell<Option<String>>,
     /// Training samples held, (ham, spam).
     samples: RefCell<Result<(u64, u64), String>>,
+    /// The accounts, as `mailbox_encryption` gives them.
+    mailboxes: RefCell<Result<Vec<(String, Option<Value>)>, String>>,
     installed_at: Option<i64>,
     reload_err: Option<String>,
     set_err: Option<(String, String)>,
@@ -156,6 +163,7 @@ impl Fake {
             tags: RefCell::new(prob_tags()),
             reset_err: RefCell::new(None),
             samples: RefCell::new(Ok((0, 0))),
+            mailboxes: RefCell::new(Ok(vec![mailbox("u1", "Disabled"), ("g1".into(), Some(serde_json::json!({ "id": "g1", "@type": "Group" })))])),
             installed_at: Some(NOW - 30 * 86_400),
             reload_err: None,
             set_err: None,
@@ -297,6 +305,10 @@ impl DefaultsApi for Fake {
         self.log("get-samples".into());
         self.samples.borrow().clone()
     }
+    fn mailbox_hiding_samples(&self) -> Result<Option<String>, String> {
+        self.log("get-mailboxes".into());
+        self.mailboxes.borrow().clone().map(|rows| hides_samples(&rows))
+    }
     fn spam_tags(&self) -> Result<Vec<Value>, String> {
         self.log("get-tags".into());
         Ok(self.tags.borrow().clone())
@@ -380,6 +392,9 @@ impl DefaultsApi for Unreadable<'_> {
     }
     fn spam_sample_totals(&self) -> Result<(u64, u64), String> {
         self.0.spam_sample_totals()
+    }
+    fn mailbox_hiding_samples(&self) -> Result<Option<String>, String> {
+        self.0.mailbox_hiding_samples()
     }
     fn spam_tags(&self) -> Result<Vec<Value>, String> {
         self.0.spam_tags()
@@ -1530,7 +1545,7 @@ fn before_puts_back_only_what_k2_changed() {
 fn never_trained_needs_proof() {
     let c = stalwart_classifier();
     let (day, hold) = (86_400, HOLD_MS / 1000);
-    let never = |totals, installed| matches!(filter_history(&c, totals, installed, NOW), FilterHistory::NeverTrained(_));
+    let never = |totals, installed| matches!(filter_history(&c, totals, None, installed, NOW), FilterHistory::NeverTrained(_));
     assert!(never((0, 0), Some(NOW)), "a new server");
     assert!(never((99, 5_000), Some(NOW - 90 * day)) && never((5_000, 99), Some(NOW - 90 * day)));
     assert!(!never((100, 100), Some(NOW - 90 * day)), "Stalwart's floor: it trains at 100 and 100");
@@ -1538,13 +1553,42 @@ fn never_trained_needs_proof() {
     assert!(!never((0, 0), None) && !never((0, 0), Some(NOW + day)), "an age nobody knows");
     let mut low = c.clone();
     low["minHamSamples"] = serde_json::json!(20);
-    assert!(matches!(filter_history(&low, (20, 100), Some(NOW), NOW), FilterHistory::MayHaveTrained(_)), "a floor set lower by hand");
+    assert!(matches!(filter_history(&low, (20, 100), None, Some(NOW), NOW), FilterHistory::MayHaveTrained(_)), "a floor set lower by hand");
     let mut high = c.clone();
     high["minHamSamples"] = serde_json::json!(500);
-    assert!(matches!(filter_history(&high, (100, 100), Some(NOW), NOW), FilterHistory::MayHaveTrained(_)), "raised since: it may have trained at 100");
+    assert!(matches!(filter_history(&high, (100, 100), None, Some(NOW), NOW), FilterHistory::MayHaveTrained(_)), "raised since: it may have trained at 100");
     let mut no_hold = c;
     no_hold.as_object_mut().expect("object").remove("holdSamplesFor");
-    assert!(matches!(filter_history(&no_hold, (0, 0), Some(NOW), NOW), FilterHistory::MayHaveTrained(_)));
+    assert!(matches!(filter_history(&no_hold, (0, 0), None, Some(NOW), NOW), FilterHistory::MayHaveTrained(_)));
+}
+
+/// Stalwart deletes an encrypted mailbox's examples after the training that
+/// used them, so with one such mailbox (or one that doesn't say) a low
+/// count proves nothing: the filter stays as it is.
+#[test]
+fn a_mailbox_with_encryption_at_rest_hides_whether_it_trained() {
+    let silent = ("u2".to_string(), Some(serde_json::json!({ "id": "u2", "@type": "User" })));
+    for odd in [mailbox("u2", "Aes256"), mailbox("u2", "Aes128"), mailbox("u2", "SomethingNew"), silent, ("u2".into(), None)] {
+        let api = Fake::new();
+        api.mailboxes.borrow_mut().as_mut().expect("rows").push(odd.clone());
+        let was = filter_state(&api);
+        let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
+        assert_eq!((filter_writes(&api), filter_state(&api)), (Vec::new(), was), "{odd:?}");
+        let cm = out.markers.spam_classifier.clone().expect("recorded");
+        assert!(cm.kept && cm.notice_due && effective_mode(Some(&cm)) == FilterMode::Before, "{odd:?}: {cm:?}");
+        assert!(out.lines.iter().any(|l| l.contains("kept as it is (mailbox u2 ")), "{:?}", out.lines);
+    }
+    assert!(hides_samples(&[]).is_some_and(|w| w.contains("no mailbox")), "a mail server always has one");
+    // All of them answer, none is encrypted: the count counts.
+    let api = Fake::new();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
+    assert!(out.markers.spam_classifier.is_some_and(|c| !c.kept));
+    // The mailboxes can't be listed: nothing written, looked at again.
+    *api.mailboxes.borrow_mut() = Err("connection refused".into());
+    api.calls.borrow_mut().clear();
+    let (out, _) = run(&api, &k2box(), "0.16.25", Some(Markers::default()), true);
+    assert!(filter_writes(&api).is_empty() && out.markers.spam_classifier.is_none());
+    assert_eq!(effective_mode(None), FilterMode::Before);
 }
 
 /// Uncounted: nothing at all is written, nothing recorded, and the next
@@ -1580,7 +1624,7 @@ fn start_over_on_a_kept_filter_changes_no_setting() {
 fn the_kept_notice_is_filed_once_and_says_what_matters() {
     let _db = k2_core::db::scoped_for_test();
     let body = kept_notice_body();
-    for want in ["Nothing changed with this update", "can send a message to Junk on its own", "more spam may reach the inbox", "hostmail spam filter before` goes back", "do nothing"] {
+    for want in ["Nothing changed with this update", "If nearly everything lands in Junk, it learned from too few or one-sided examples: run `", "can send a message to Junk on its own", "more spam may reach the inbox", "hostmail spam filter before` goes back", "do nothing"] {
         assert!(body.contains(want), "{want}: {body}");
     }
     let filed = || {
@@ -2125,6 +2169,19 @@ mod wire {
         assert!(rx.try_recv().is_err(), "no write, no reload");
     }
 
+    /// A reply that doesn't list the examples is an error, never "none":
+    /// "none" would prove that a filter never trained.
+    #[test]
+    fn a_sample_list_without_ids_is_not_an_empty_one() {
+        let (port, _rx) = spawn_mock_server(vec![
+            NORMAL_SESSION_FIXTURE.to_string(),
+            reply("x:SpamTrainingSample/query", serde_json::json!({ "total": 700 })),
+        ]);
+        let client = StalwartClient::new(format!("http://127.0.0.1:{port}"), "k2-test-key");
+        let err = client.spam_sample_totals().expect_err("no ids");
+        assert!(err.contains("x:SpamTrainingSample/query"), "{err}");
+    }
+
     /// A5 on the wire (a box whose other steps are settled): the classifier
     /// patch carries exactly the four fields on the `singleton`, the reset
     /// is a `SpamFilterMaintenance` task of type `reset` (0.16.25 enum
@@ -2160,6 +2217,8 @@ mod wire {
             reply("x:SpamClassifier/get", serde_json::json!({ "list": [stalwart_classifier()], "notFound": [] })),
             reply("x:SpamTrainingSample/query", serde_json::json!({ "ids": ["s1", "s2"] })),
             reply("x:SpamTrainingSample/get", serde_json::json!({ "list": [{ "id": "s1", "isSpam": true }, { "id": "s2", "isSpam": false }] })),
+            reply("x:Account/query", serde_json::json!({ "ids": ["u1", "g1"] })),
+            reply("x:Account/get", serde_json::json!({ "list": [mailbox("u1", "Disabled").1, { "id": "g1", "@type": "Group" }] })),
             reply("x:SpamClassifier/set", serde_json::json!({ "updated": { "singleton": null } })),
             reply("x:Task/set", serde_json::json!({ "created": { "k2": { "id": "task-r1" } } })),
             reply("x:SpamTag/get", serde_json::json!({ "list": tags })),
@@ -2174,7 +2233,7 @@ mod wire {
         assert_eq!(out.settings_written, 4, "{:?}", out.lines);
         assert_eq!(out.markers.spam_classifier.as_ref().and_then(|c| c.reset_task.as_deref()), Some("task-r1"));
         let _session = rx.recv().expect("session");
-        let calls: Vec<Value> = (0..14).map(|_| body_json(&rx.recv().expect("call"))).collect();
+        let calls: Vec<Value> = (0..16).map(|_| body_json(&rx.recv().expect("call"))).collect();
         let names: Vec<&str> = calls.iter().map(|b| b["methodCalls"][0][0].as_str().expect("m")).collect();
         assert_eq!(
             names,
@@ -2186,6 +2245,8 @@ mod wire {
                 "x:SpamClassifier/get",
                 "x:SpamTrainingSample/query",
                 "x:SpamTrainingSample/get",
+                "x:Account/query",
+                "x:Account/get",
                 "x:SpamClassifier/set",
                 "x:Task/set",
                 "x:SpamTag/get",
@@ -2195,29 +2256,30 @@ mod wire {
                 "x:Action/set"
             ]
         );
+        assert_eq!(calls[8]["methodCalls"][0][1], serde_json::json!({ "ids": ["u1", "g1"], "properties": ["@type", "encryptionAtRest"] }));
         assert_eq!(
-            calls[7]["methodCalls"][0][1]["update"],
+            calls[9]["methodCalls"][0][1]["update"],
             serde_json::json!({ "singleton": {
                 "minHamSamples": 200, "minSpamSamples": 200, "learnSpamFromRblHits": 0, "learnSpamFromTraps": false } })
         );
-        let task = &calls[8]["methodCalls"][0][1]["create"]["k2"];
+        let task = &calls[10]["methodCalls"][0][1]["create"]["k2"];
         assert_eq!(task["@type"], "SpamFilterMaintenance");
         assert_eq!(task["maintenanceType"], "reset");
         assert_eq!(task["status"]["@type"], "Pending");
         assert!(task["status"]["due"].as_str().is_some_and(|d| d.ends_with('Z')), "{task}");
         assert_eq!(
-            calls[10]["methodCalls"][0][1]["update"],
+            calls[12]["methodCalls"][0][1]["update"],
             serde_json::json!({ "tag0": { "@type": "Score", "tag": "PROB_SPAM_HIGH", "score": 0.0 } })
         );
         assert_eq!(
-            calls[11]["methodCalls"][0][1]["update"],
+            calls[13]["methodCalls"][0][1]["update"],
             serde_json::json!({ "tag1": { "@type": "Score", "tag": "PROB_SPAM_MEDIUM", "score": 0.0 } })
         );
         assert_eq!(
-            calls[12]["methodCalls"][0][1]["update"],
+            calls[14]["methodCalls"][0][1]["update"],
             serde_json::json!({ "tag2": { "@type": "Score", "tag": "PROB_SPAM_LOW", "score": 0.0 } })
         );
-        assert_eq!(calls[11]["methodCalls"][0][1]["create"]["k2"]["@type"], "ReloadSettings");
+        assert_eq!(calls[15]["methodCalls"][0][1]["create"]["k2"]["@type"], "ReloadSettings");
         assert!(rx.try_recv().is_err(), "nothing else was sent");
     }
 
