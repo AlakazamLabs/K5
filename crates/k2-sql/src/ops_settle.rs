@@ -155,7 +155,8 @@ pub(super) fn k2_schema_sql() -> String {
 
 /// SQL: every object of the database with rights written on it, as
 /// `(what, owner, acl, pub)`. `what` is the object as GRANT names it; `pub`
-/// what PUBLIC loses there (NULL: nothing, as in a new database).
+/// what PUBLIC loses there (NULL: nothing, as in a new database). The
+/// database itself is there without any too: then PUBLIC may connect.
 pub(super) fn objects_sql() -> String {
     let ours = k2_schema_sql();
     let user = "n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp\\_%'";
@@ -178,7 +179,7 @@ pub(super) fn objects_sql() -> String {
          UNION ALL SELECT pg_catalog.format('FOREIGN DATA WRAPPER %I', w.fdwname), w.fdwowner, w.fdwacl, NULL FROM pg_catalog.pg_foreign_data_wrapper w WHERE w.fdwacl IS NOT NULL\n\
          UNION ALL SELECT pg_catalog.format('FOREIGN SERVER %I', s.srvname), s.srvowner, s.srvacl, NULL FROM pg_catalog.pg_foreign_server s WHERE s.srvacl IS NOT NULL\n\
          UNION ALL SELECT pg_catalog.format('LARGE OBJECT %s', o.oid), o.lomowner, o.lomacl, 'ALL' FROM pg_catalog.pg_largeobject_metadata o WHERE o.lomacl IS NOT NULL\n\
-         UNION ALL SELECT pg_catalog.format('DATABASE %I', d.datname), d.datdba, d.datacl, 'CREATE, CONNECT' FROM pg_catalog.pg_database d WHERE d.datacl IS NOT NULL AND d.datname = pg_catalog.current_database()",
+         UNION ALL SELECT pg_catalog.format('DATABASE %I', d.datname), d.datdba, coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba)), 'CREATE, CONNECT' FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()",
         ext_proc = ext("pg_proc", "p.oid"),
     )
 }
