@@ -23,11 +23,19 @@
 //!    accept is checked against the peer key over THIS box's transcript;
 //!    only then is the friend `accepted`, with its key pinned.
 //!
+//! **Two invites that cross** (each side asked before either request was
+//! answered): two pairings are open in opposite directions, and two servers
+//! that end up holding different ones show codes that don't match. So this
+//! server never both reveals its own and answers theirs ([`left_to_expire`]):
+//! the lower pairing id goes on, whatever the other server does, and the
+//! other one is only ever left to run out. It is never confirmed, rejected
+//! or revoked: another client could take that for the friendship's end.
+//!
 //! The handshake lives in memory (the SDK's states can't be stored, by
 //! design: the nonces are secrets). A restart mid-pairing loses it; the
 //! request then starts again or expires on the plane (600 s).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use k2_core::postal::sdk::address::Address;
@@ -194,11 +202,29 @@ pub fn registered_fingerprint(h: &store::Handle) -> Option<String> {
 
 // ---------------------------------------------------------------- 1. ask
 
+/// The requests of theirs the last [`sync`] found open and answered (or
+/// about to be): `(this box's address, theirs)`. An invite of ours to one of
+/// them isn't sent: theirs makes the same friendship.
+static THEIRS_OPEN: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+
+/// Is a request of `peer`'s to `local` open here ([`THEIRS_OPEN`])?
+pub fn theirs_open(local: &str, peer: &str) -> bool {
+    let g = THEIRS_OPEN.lock().unwrap_or_else(|p| p.into_inner());
+    g.as_ref().is_some_and(|s| s.contains(&(local.to_string(), peer.to_string())))
+}
+
+/// Tests: forget what [`sync`] found.
+#[cfg(test)]
+pub(crate) fn forget_theirs_open_for_test() {
+    *THEIRS_OPEN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// Send every request a person allowed that isn't on the plane yet, and
 /// only once this server can accept the answer: with no approval token
 /// here it is asked for first (unattended, so it waits after a failure);
 /// still none, nothing goes out and the requests wait here (if an invite
-/// can be sent, it can be accepted).
+/// can be sent, it can be accepted). One to a peer whose own request is
+/// open here waits too ([`THEIRS_OPEN`]), and goes out if theirs runs out.
 pub fn send_unsent(net: &Plane) -> Result<(), CallError> {
     let unsent = db(store::unsent_outgoing);
     if unsent.is_empty() {
@@ -210,7 +236,7 @@ pub fn send_unsent(net: &Plane) -> Result<(), CallError> {
     }
     for f in unsent {
         let Some(h) = db(|c| store::handle(c, &f.handle_id)) else { continue };
-        if h.status != "claimed" {
+        if h.status != "claimed" || theirs_open(&h.address, &f.peer_address) {
             continue;
         }
         let (Ok(from), Ok(to)) = (Address::parse(&h.address), Address::parse(&f.peer_address)) else { continue };
@@ -255,8 +281,15 @@ pub fn send_unsent(net: &Plane) -> Result<(), CallError> {
 /// next step on each.
 pub fn sync(net: &Plane) -> Result<(), CallError> {
     let list: PairList = net.box_json(&plane::pairs_list())?;
-    for item in list.pairs.iter().filter(|p| p.sas_version == 2) {
-        if let Err(e) = step(net, item) {
+    let pairs: Vec<PairItem> = list.pairs.into_iter().filter(|p| p.sas_version == 2).collect();
+    let theirs: HashSet<(String, String)> = pairs
+        .iter()
+        .filter(|p| is_theirs(p) && is_open(p) && (answered(p) || will_answer(p)))
+        .map(|p| (normal(&p.handle), normal(&p.peer)))
+        .collect();
+    *THEIRS_OPEN.lock().unwrap_or_else(|p| p.into_inner()) = Some(theirs);
+    for item in &pairs {
+        if let Err(e) = step(net, item, &pairs) {
             if !e.is_retryable() {
                 k2_core::log_debug!("[postal] pair {}: {}", item.id, e.code());
             } else {
@@ -267,7 +300,69 @@ pub fn sync(net: &Plane) -> Result<(), CallError> {
     Ok(())
 }
 
-fn step(net: &Plane, item: &PairItem) -> Result<(), CallError> {
+/// An address as the store keeps it (lowercase); as it is when it isn't one.
+fn normal(address: &str) -> String {
+    k2_core::postal::parse_address(address).map(|a| a.as_string()).unwrap_or_else(|| address.to_string())
+}
+
+fn is_theirs(p: &PairItem) -> bool {
+    p.side.as_deref() == Some("to")
+}
+
+fn is_open(p: &PairItem) -> bool {
+    matches!(p.status, PairStatus::PendingIn | PairStatus::PendingOut | PairStatus::Unknown)
+}
+
+fn revealed(p: &PairItem) -> bool {
+    p.step.as_deref() == Some("revealed")
+}
+
+fn answered(p: &PairItem) -> bool {
+    revealed(p) || p.step.as_deref() == Some("responded")
+}
+
+/// Would this server answer a request of theirs at all (not blocked, and
+/// room in the queue)? The plane expires one it doesn't answer.
+fn will_answer(p: &PairItem) -> bool {
+    let (local, peer) = (normal(&p.handle), normal(&p.peer));
+    db(|c| {
+        let Some(h) = store::handle_by_address(c, &local) else { return false };
+        let blocked = store::friend_by_peer(c, &h.id, &peer).is_some_and(|f| f.status == "blocked");
+        let (_, waiting, _) = store::counts(c, &h.id);
+        !blocked && waiting < store::PENDING_IN_CAP
+    })
+}
+
+/// Is `item` one this server takes no step on, so it runs out by itself?
+/// - Its peer, with the same key, is a friend here already through another
+///   pairing, or a person is being asked about that one: what is left of a
+///   crossing (or a second request that adds nothing).
+/// - Two requests cross. A pairing gives a code only after one side
+///   answers it and the other reveals it, so never doing both of ours keeps
+///   one of the two from ever finishing, whatever the other server does. A
+///   step already taken stands (it can't be taken back); before that, the
+///   lower id goes on, which the other server reads the same way. A request
+///   of ours whose state a restart lost, or one of theirs this server won't
+///   answer, can't finish and doesn't count.
+fn left_to_expire(item: &PairItem, all: &[PairItem], h: &store::Handle) -> bool {
+    let settled = db(|c| store::friend_by_peer(c, &h.id, &normal(&item.peer))).is_some_and(|f| {
+        let another = f.pair_id.as_deref().is_some_and(|p| p != item.id);
+        let holds = matches!(f.status.as_str(), "accepted" | "pending_in") || (f.status == "pending_out" && f.decided_by.is_some());
+        let key = item.peer_key_pem.as_deref().and_then(|pem| PublicKey::from_pem(pem).ok()).map(|k| k.fingerprint().to_hex());
+        another && holds && key.is_some() && key == f.peer_fingerprint
+    });
+    let crosses = |o: &&PairItem| is_open(o) && normal(&o.handle) == normal(&item.handle) && normal(&o.peer) == normal(&item.peer) && is_theirs(o) != is_theirs(item);
+    settled
+        || all.iter().filter(crosses).any(|o| {
+            if is_theirs(item) {
+                revealed(o) || (o.id < item.id && has(&o.id))
+            } else {
+                answered(o) || (o.id < item.id && will_answer(o))
+            }
+        })
+}
+
+fn step(net: &Plane, item: &PairItem, all: &[PairItem]) -> Result<(), CallError> {
     let local = db(|c| store::handle_by_address(c, &item.handle));
     let Some(h) = local.filter(|h| h.status == "claimed") else { return Ok(()) };
     let friend = db(|c| store::friend_by_pair(c, &item.id));
@@ -281,9 +376,9 @@ fn step(net: &Plane, item: &PairItem) -> Result<(), CallError> {
     let step = item.step.as_deref();
     match (side, step, item.status.clone()) {
         // B: answer a request for one of this box's handles.
-        (Some("to"), Some("requested"), PairStatus::PendingIn) if !has(&item.id) => respond(net, item, &h),
+        (Some("to"), Some("requested"), PairStatus::PendingIn) if !has(&item.id) && !left_to_expire(item, all, &h) => respond(net, item, &h),
         // A: the other box answered; reveal and get the handshake.
-        (Some("from"), Some("responded"), PairStatus::PendingIn) => reveal(net, item, &h, friend),
+        (Some("from"), Some("responded"), PairStatus::PendingIn) if !left_to_expire(item, all, &h) => reveal(net, item, &h, friend),
         // B: A revealed; check it against the commitment kept in step 2.
         (Some("to"), Some("revealed"), PairStatus::PendingIn) => finish_responder(item, &h),
         _ => Ok(()),
@@ -291,14 +386,11 @@ fn step(net: &Plane, item: &PairItem) -> Result<(), CallError> {
 }
 
 fn respond(net: &Plane, item: &PairItem, h: &store::Handle) -> Result<(), CallError> {
-    let Some(peer) = k2_core::postal::parse_address(&item.peer) else { return Ok(()) };
+    if k2_core::postal::parse_address(&item.peer).is_none() {
+        return Ok(());
+    }
     // Blocked, or too many waiting: no answer (the plane expires it).
-    let refused = db(|c| {
-        let blocked = store::friend_by_peer(c, &h.id, &peer.as_string()).is_some_and(|f| f.status == "blocked");
-        let (_, waiting, _) = store::counts(c, &h.id);
-        blocked || waiting >= store::PENDING_IN_CAP
-    });
-    if refused {
+    if !will_answer(item) {
         return Ok(());
     }
     let (Some(pem), Some(c_hex)) = (item.peer_key_pem.as_deref(), item.commitment.as_deref()) else { return Ok(()) };

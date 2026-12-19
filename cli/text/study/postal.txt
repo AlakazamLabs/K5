@@ -56,7 +56,10 @@ START TO FINISH: ALICE (SERVER X) AND SCOUT (SERVER Y)
      server, so the two people should tell each other what this is for.
      The invite goes out at that Allow (or once your server is connected to
      the Postal network) and stays open for 10 minutes from then.
-     Never ask from both sides: the codes may then not match.
+     One side is enough. If both ask at once it is still one friendship
+     with one exchange of codes, from K2 0.47.7 on either server. With an
+     older K2 on both, the codes may not match: let both invites run out,
+     then ask from one side.
   5. The two people swap codes
      Within a few minutes of that Allow (both servers connected), K2 puts a
      card on BOTH agents' Threads: "Let … be friends with … on Postal". It

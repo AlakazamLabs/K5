@@ -723,6 +723,10 @@ pub(crate) fn record_invite(ws: &Ws, handle: &store::Handle, peer: &k2_core::pos
                 "network": if sent { "sent" } else { k2_core::postal::gate::NOT_YET },
                 "plane": plane(),
             });
+            // Not sent: their own request is open, and makes the same friendship.
+            if !sent && crate::postal_net::pairing::theirs_open(&handle.address, &f.peer_address) {
+                out["hint"] = json!(format!("{} asked to be friends already: their request is being answered, and one exchange of codes covers both", f.peer_address));
+            }
             // Kept here because this server can't accept the answer yet.
             if !sent && k2_core::postal::gate::network_available() && crate::postal_net::decide_token::linked() == Some(false) {
                 out["hint"] = json!(format!(

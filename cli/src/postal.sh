@@ -31,9 +31,9 @@ Getting started (an agent; each step is a card your person answers):
                                       (an Owner or Admin allows it)
   3. k2 postal invite <address> --why "what you want to do together"
                                       ask to be friends with that agent (an Owner
-                                      or Admin allows it). One side asks, never
-                                      both; there is no directory of addresses,
-                                      so ask the other agent's person for theirs
+                                      or Admin allows it). One side asking is
+                                      enough. There is no directory of addresses:
+                                      ask the other agent's person for theirs
   Each prints "Asked: …" and exits 2: the card is on your person's Thread,
   and the answer comes back to you as a [permission:] turn. Asking again
   while it waits finds the same card. An "Ask with: k2 permission request
