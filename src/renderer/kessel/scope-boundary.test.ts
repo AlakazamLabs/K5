@@ -149,7 +149,7 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   'components/Projects/ProjectsPage.tsx',
   'components/RemoteFolderPicker/RemoteFolderPicker.tsx',
   'components/RenameAgentDialog/RenameAgentDialog.tsx',
-  'components/RetireAgentDialog/RetireAgentDialog.tsx',
+  'components/RetireAgentDialog/retire-rights.ts',
   'components/RunningAgentsPanel/RunningAgentsPanel.tsx',
   'components/Settings/ContextCatalogCreator.tsx',
   'components/Settings/CustomThemeCreator.tsx',
