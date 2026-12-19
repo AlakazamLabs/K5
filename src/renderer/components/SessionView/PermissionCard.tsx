@@ -62,6 +62,7 @@ import {
   postalPairWantsCode,
   usePostalPairFriend,
   withoutPostalNote,
+  postalNoteIsTheirs,
   type PostalPairFriend,
 } from './PostalPairCard'
 import {
@@ -172,7 +173,7 @@ function ItemFacts({
   // A Postal friend request: its note on its own line, never the raw
   // request chips (workspace, id, pairing).
   const isPostal = item.action === POSTAL_PAIR_ACCEPT_ACTION
-  const consequences = isPostal && postal?.note ? withoutPostalNote(item.consequences) : item.consequences
+  const consequences = isPostal && postal?.note && postalNoteIsTheirs(postal) ? withoutPostalNote(item.consequences, postal.note) : item.consequences
   return (
     <>
       {headline && (

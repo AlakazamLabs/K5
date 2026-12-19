@@ -694,6 +694,10 @@ fn invite(who: &Who, ws: &Ws, to: Option<&str>, why: Option<&str>) -> CliRespons
 
 /// A person's allowed invite (theirs, or a `postal.invite` card's Allow).
 pub(crate) fn record_invite(ws: &Ws, handle: &store::Handle, peer: &k2_core::postal::Address, note: Option<&str>, by: &str) -> CliResponse {
+    // Every way in (the route, a card's Allow) keeps the same note: no
+    // control characters, NOTE_MAX at most.
+    let note: Option<String> = note.map(|w| w.chars().filter(|c| !c.is_control()).take(NOTE_MAX).collect());
+    let note = note.as_deref().filter(|n| !n.trim().is_empty());
     let r = {
         let db = k2_core::db::shared();
         let conn = db.lock();

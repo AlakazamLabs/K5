@@ -24,7 +24,7 @@ export const POSTAL_PAIR_ACCEPT_ACTION = 'postal.pair.accept'
 /** The tab's words for the card's answers (the answers sent stay Allow and Deny). */
 export const POSTAL_PAIR_LABEL = { allow: 'Accept', code: 'Type their code', deny: 'Reject' } as const
 
-export type PostalPairFriend = Pick<PostalFriend, 'peer' | 'ownerName' | 'note' | 'direction' | 'status'>
+export type PostalPairFriend = Pick<PostalFriend, 'peer' | 'ownerName' | 'note' | 'direction' | 'status' | 'askedBy'>
 
 function valueOf(item: PermissionItem, key: string): string {
   return item.values.find((v) => v.key === key)?.value ?? ''
@@ -48,7 +48,7 @@ export function usePostalPairFriend(item: PermissionItem, scope: ServerScope | n
     fetchPostalFriends(scope, workspace)
       .then((v) => {
         const f = Array.isArray(v.friends) ? v.friends.find((x) => x.id === id) : undefined
-        if (live && f) setFriend({ peer: f.peer, ownerName: f.ownerName ?? null, note: f.note ?? null, direction: f.direction ?? null, status: f.status })
+        if (live && f) setFriend({ peer: f.peer, ownerName: f.ownerName ?? null, note: f.note ?? null, direction: f.direction ?? null, status: f.status, askedBy: f.askedBy ?? null })
       })
       .catch(() => {
         // The card's own words still say who asked; only the note waits.
@@ -61,10 +61,19 @@ export function usePostalPairFriend(item: PermissionItem, scope: ServerScope | n
 }
 
 /** The daemon puts the asker's note last in the card's words
- *  (` Their note: “…”`); a card that shows the note on its own line drops it
- *  there. */
-export function withoutPostalNote(consequences: string): string {
-  return consequences.replace(/\s*Their note: (“[\s\S]*”|"[\s\S]*"\.?)\s*$/, '')
+ *  (` Their note: “…”`); a card that shows the note on its own line drops
+ *  exactly that sentence there, and nothing before it. */
+export function withoutPostalNote(consequences: string, note: string): string {
+  const tail = ` Their note: “${note.trim()}”`
+  return consequences.endsWith(tail) ? consequences.slice(0, -tail.length) : consequences
+}
+
+/** Is the row's note the other side's (shown on its own line)? Not when this
+ *  side asked (`askedBy`, kept after the request ends), nor on a changed
+ *  key's card. A server before 0.47.7 is read by `direction`. */
+export function postalNoteIsTheirs(friend: PostalPairFriend | null): boolean {
+  if (!friend?.note?.trim() || friend.status === 'rekey_pending') return false
+  return !friend.askedBy && friend.direction !== 'out'
 }
 
 /** The asker's note, in quotes, on its own line. On a request of ours the
@@ -72,7 +81,7 @@ export function withoutPostalNote(consequences: string): string {
  *  old invite's note on a changed key's card. */
 export function PostalPairNote({ friend }: { friend: PostalPairFriend | null }): JSX.Element | null {
   const note = friend?.note?.trim()
-  if (!note || friend?.direction === 'out' || friend?.status === 'rekey_pending') return null
+  if (!note || !postalNoteIsTheirs(friend)) return null
   return (
     <div data-testid="postal-pair-note" className="whitespace-pre-wrap break-words" style={{ color: CARD_TEXT2 }}>
       <span style={{ color: CARD_MUTED }}>Their note: </span>“{note}”

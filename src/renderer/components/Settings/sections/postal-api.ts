@@ -68,6 +68,9 @@ export interface PostalFriend {
    *  is `pending_in` too once the other server answered it (a person here
    *  types their code). Absent from a server before 0.47.7. */
   direction?: 'in' | 'out' | null
+  /** Who asked here: set when this side sent the request, null when the
+   *  other side did. It stays after the request ends; `direction` doesn't. */
+  askedBy?: string | null
   ownerName?: string | null
   route?: string | null
   sasVersion?: number | string | null
@@ -85,6 +88,9 @@ export interface PostalFriend {
   createdAt?: PostalTime
   updatedAt?: PostalTime
 }
+
+/** The longest note a friend request keeps (the daemon's `NOTE_MAX`). */
+export const POSTAL_NOTE_MAX = 300
 
 export interface PostalFriends {
   ok: true

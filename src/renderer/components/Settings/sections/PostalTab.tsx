@@ -56,6 +56,7 @@ import {
   type PostalFriend,
   type PostalFriendStatus,
   type PostalStatus,
+  POSTAL_NOTE_MAX,
 } from './postal-api'
 import { CLI_NAME } from '@/lib/brand'
 
@@ -510,7 +511,7 @@ export function PostalTab({
                 onChange={(e) => setInviteWhy(e.target.value)}
                 placeholder="Note (optional)"
                 aria-label="Note with the friend request"
-                maxLength={500}
+                maxLength={POSTAL_NOTE_MAX}
               />
               <Button type="submit" variant="accent" disabled={busy !== null || inviteTo.trim() === ''}>
                 {busy === 'invite' ? 'Sending…' : 'Send request'}
