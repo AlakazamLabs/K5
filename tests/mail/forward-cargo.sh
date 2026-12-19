@@ -6,6 +6,7 @@
 #   k2 compute run <node> --sha <sha> --needs rust@stable,cmake@3,sys:sqlite3 \
 #     -- bash tests/mail/forward-cargo.sh check|test [cargo args…]
 set -uo pipefail
+export CONFINE_BASE="${CONFINE_BASE:-${K2_JOB_PORT_BASE:-20100}}"
 for v in $(compgen -e); do
   case "$v" in K2_* | K2SO_*) unset "$v" ;; esac
 done
@@ -73,6 +74,23 @@ for l in sys.stdin:
     target="${CARGO_TARGET_DIR:-$(cargo metadata --format-version 1 --no-deps | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')}"
     FW_LIVE_TEST_BIN="$bin" K2_E2E_DAEMON="$target/debug/k2-daemon" STALWART_PROBE=stalwart-forward-volume-e2e.py \
       exec bash tests/mail/stalwart-sandbox-forward-gap.sh 0.16.10 0.16.25 ;;
+  # The self-learning filter's modes on the pinned Stalwart, confined to
+  # loopback (tests/mail/stalwart-spam-filter-e2e.py). No root.
+  spam-filter)
+    work="$(mktemp -d)" && trap 'rm -rf "$work"' EXIT
+    curl -fsSL --retry 3 -o "$work/s.tgz" https://github.com/Alakazam-211/stalwart/releases/download/v0.16.25/stalwart-x86_64-unknown-linux-gnu.tar.gz &&
+      echo "8ba9cc0ea2795121df5c1264af41e82353c5a3d6860161c4ab70817906d912d3  $work/s.tgz" | sha256sum -c --quiet - &&
+      tar -xzf "$work/s.tgz" -C "$work" && chmod 0755 "$work/stalwart" &&
+      curl -fsSL --retry 3 -o "$work/rules.json.gz" https://github.com/stalwartlabs/spam-filter/releases/download/v3.0.2/spam-filter-rules.json.gz || exit 1
+    cargo test --locked -p k2-daemon --lib --no-run --message-format json >"$work/built" || exit 1
+    bin="$(python3 -I -c 'import json,sys
+for l in open(sys.argv[1]):
+    m = json.loads(l) if l.startswith("{") else {}
+    if m.get("executable") and m.get("profile", {}).get("test"):
+        print(m["executable"])' "$work/built")"
+    [ -x "$bin" ] || { echo "no k2-daemon test binary: $bin" >&2; exit 1; }
+    SF_TEST_BIN="$bin" SF_STALWART="$work/stalwart" SF_RULES="$work/rules.json.gz" \
+      python3 -I tests/mail/stalwart-spam-filter-e2e.py "$@" ;;
   # The default certificate and a change of primary on real Stalwart, both
   # versions, with real TLS handshakes (tests/mail/stalwart-default-cert-probe.py).
   default-cert)

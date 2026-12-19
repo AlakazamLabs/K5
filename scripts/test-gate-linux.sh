@@ -130,6 +130,7 @@ ALLOWLIST=(
   "domains::store::live_tests::live_default_certificate_on_a_real_stalwart" # a throwaway Stalwart; tests/mail/stalwart-default-cert-probe.py
   "jobs::runner::tests::leader_child_sleeps" # child process for a_leader_is_ours_only_with_its_run_id_in_its_environment
   "mail::forward_outcomes::tests::live_a_raised_daily_limit_on_real_webhook_batches" # a throwaway Stalwart; tests/mail/stalwart-forward-volume-e2e.py
+  "mail::self_learning::live_tests::live_spam_filter_step_on_a_real_stalwart" # a throwaway Stalwart; tests/mail/stalwart-spam-filter-e2e.py
   "mail::sieve_lockdown_live::live_forward_gap_probe" # root on a throwaway mail box (installs and wipes Stalwart)
   "mail::sieve_lockdown_live::live_sieve_lockdown_probe" # root on a throwaway mail box (installs and wipes Stalwart)
   "owner_reset_door::tests::root_rows_the_socket_admits_root_and_refuses_the_daemon_unit" # root on a throwaway box: the owner reset socket's root rows
