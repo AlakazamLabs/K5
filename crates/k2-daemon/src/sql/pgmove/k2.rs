@@ -229,6 +229,14 @@ impl MoveEnv for K2Env {
     fn roles_that_stay(&self, db: &str) -> Result<Vec<String>, String> {
         k2_sql::db_roles::move_stoppers(db).map_err(|e| e.hint)
     }
+    fn strangers(&self, to: Major, db: &str, names: &[String]) -> Result<Vec<String>, String> {
+        let Some(cl) = cluster::for_major(to) else { return Ok(Vec::new()) };
+        k2_sql::db_roles::strangers(ops(), &cl, db, names).map_err(|e| e.hint)
+    }
+    fn roles_made(&self, to: Major, db: &str, created: &[String]) -> Result<(), String> {
+        let cl = cluster::for_major(to).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {to} cluster"))?;
+        k2_sql::db_roles::mark_moved(ops(), &cl, db, created).map_err(|e| e.hint)
+    }
     fn rehost_running(&self, db: &str) -> Option<String> {
         let mut apps = self.users(db).apps;
         apps.extend(crate::apps::pg_choice::apps_using(db).into_iter().map(|u| u.app));
@@ -801,12 +809,19 @@ pub fn handle(who: Who, is_post: bool, body: &[u8], params: &HashMap<String, Str
             let names: Vec<String> = dbs.iter().map(|d| d.0.clone()).collect();
             let started = names.clone();
             let spawned = std::thread::Builder::new().name("db-upgrade".into()).spawn(move || {
-                let _busy = busy;
+                let mut busy = busy;
                 let door = crate::sql::daemon_real_door();
                 let ops = super::helper_ops::HelperOps { door };
                 let env = K2Env { actor: opts.actor.clone() };
-                // --all: one database at a time, stop at the first failure.
-                for db in names {
+                // --all: one database at a time, each held for its own move,
+                // stop at the first failure.
+                for (i, db) in names.into_iter().enumerate() {
+                    if i > 0 {
+                        if let Err(e) = busy.next(&db, std::time::Duration::from_secs(60)) {
+                            eprintln!("[db] upgrade {db}: {e}");
+                            break;
+                        }
+                    }
                     match run_move(&ops, &env, &db, &opts) {
                         Ok(p) => {
                             worker::settle(&p);

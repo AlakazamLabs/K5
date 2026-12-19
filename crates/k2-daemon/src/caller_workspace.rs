@@ -232,6 +232,12 @@ pub fn person_may_manage() -> bool {
     REQUEST_PERSON_MANAGES.with(|c| c.get()).unwrap_or(true)
 }
 
+/// What the request recorded about its person; `None`: nothing did. For
+/// what is never one of K2's own calls, so nothing recorded means no.
+pub fn recorded_person_manages() -> Option<bool> {
+    REQUEST_PERSON_MANAGES.with(|c| c.get())
+}
+
 /// Marker key written by [`stamp_principal`] so param-based handlers can
 /// detect a server-stamped identity without the request-scoped slot
 /// (e.g. pure unit tests of param maps).

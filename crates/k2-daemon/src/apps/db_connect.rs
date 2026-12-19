@@ -512,7 +512,7 @@ pub(crate) fn forget_for_uninstall(app: &AppRow) {
     }
     super::db_door::recheck_open();
     for c in &conns {
-        if let Err(e) = crate::sql::routes::revoke_app_roles(&c.database, &c.group_role, std::slice::from_ref(&c.login_role), true, false) {
+        if let Err(e) = crate::sql::routes::revoke_app_roles_for_good(&app.app_id, &c.database, &c.group_role, std::slice::from_ref(&c.login_role), &c.inherit_from) {
             k2_core::log_debug!("[apps] uninstall {}: {}'s access to {} not revoked: {}", app.app_id, c.login_role, c.database, e.hint());
         }
         crate::sql::routes::refresh_platform_roles(&c.database);
@@ -1152,6 +1152,9 @@ fn disconnect_route(who: &Who, body: &[u8]) -> R<J> {
     let as_name = super::routes::s(&v, "as").unwrap_or(DEFAULT_AS).to_string();
     let drop_roles = super::routes::b(&v, "dropRoles");
     let c = connection(&app.app_id, &as_name)?.ok_or_else(|| not_connected(&app.app_id, &as_name))?;
+    // Nothing goes while another change of the database runs: its roles are
+    // part of it.
+    let _hold = k2_sql::switch::hold(&c.database, k2_sql::ops::REVOKE_WAIT).map_err(|e| no("busy", 409, e.hint().to_string()))?;
     // The record first: the door refuses the login from the next
     // connection on, then open door sessions are cut.
     forget(&app.app_id, &as_name)?;

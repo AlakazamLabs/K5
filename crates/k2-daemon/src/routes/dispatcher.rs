@@ -15569,14 +15569,15 @@ async fn handle_one_request(
                 crate::caller_workspace::stamp_principal(&mut params, principal);
             }
             let p_owned = p.to_string();
+            let manages = super::http::token_is_owner_or_admin(&query, state.token.as_str());
             let resp = crate::rt::spawn_blocking(move || {
-                crate::caller_workspace::with_request_principal(scoped_principal, || {
+                crate::caller_workspace::with_request_principal(scoped_principal, || crate::caller_workspace::with_request_person(manages, || {
                     if p_owned == "/cli/db/tables" {
                         crate::sql::routes::handle_dump_tables_gated(&params, skin_pass)
                     } else {
                         crate::sql::routes::handle_dump_rows_gated(&params, skin_pass)
                     }
-                })
+                }))
             })
             .await
             .unwrap_or_else(|e| {
@@ -15630,11 +15631,10 @@ async fn handle_one_request(
                 return DispatchOutcome::Done;
             }
             let p_owned = p.to_string();
+            let manages = super::http::token_is_owner_or_admin(&query, state.token.as_str());
             let resp = crate::rt::spawn_blocking(move || {
                 if direct { crate::apps::attribution::whole_dsn_for_a_service(&from_service, &p_owned, &mut params); }
-                crate::caller_workspace::with_request_principal(scoped_principal, || {
-                    crate::cli::dispatch(&p_owned, &params)
-                })
+                crate::sql_routes::dispatch_get_as(&p_owned, &params, scoped_principal, manages)
             })
             .await
             .unwrap_or_else(|e| {

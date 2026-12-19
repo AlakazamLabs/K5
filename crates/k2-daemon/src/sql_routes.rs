@@ -101,6 +101,20 @@ pub fn dispatch_post_as(
     })
 }
 
+/// The TCP door for the reads: as [`dispatch_post_as`], the request's caller
+/// and whether its person is an Owner or Admin. What only they may see
+/// refuses a request that has nobody recorded on it.
+pub fn dispatch_get_as(
+    path: &str,
+    params: &std::collections::HashMap<String, String>,
+    principal: Option<crate::session_token::HookPrincipal>,
+    may_manage: bool,
+) -> CliResponse {
+    crate::caller_workspace::with_request_principal(principal, || {
+        crate::caller_workspace::with_request_person(may_manage, || crate::cli::dispatch(path, params))
+    })
+}
+
 pub fn is_owner_level_mutation(path: &str) -> bool {
     path.starts_with("/cli/db/server/") || path == "/cli/db/doctor" || path == "/cli/db/bind"
 }
@@ -457,6 +471,50 @@ mod tests {
         assert_eq!(json_of(&r)["error"]["code"], "postgres", "{}", r.body);
         let sent = fake.pg.lock().expect("pg").helper_sql.iter().any(|s| s.contains("CREATE ROLE") && s.contains("__marker"));
         assert!(sent, "the step reached Postgres");
+    }
+
+    /// What a database's roles are, their history and where a login's URL is
+    /// kept: for the workspace's own agent, or an Owner or Admin. Any other
+    /// person on the server, and a request with nobody recorded, gets nothing.
+    #[test]
+    fn who_reads_the_roles_of_a_database() {
+        let _home = crate::test_support::TempHome::new();
+        let _g = crate::sql::sql_server_test_lock();
+        k2_core::db::init_for_tests();
+        seed_running_sidecar();
+        let fake = fake();
+        let (id_a, db, id_b) = db_and_grantee(fake, "readers");
+        let member = login("mel", k2_core::connect_users::Role::Member);
+        let admin = login("ana", k2_core::connect_users::Role::Admin);
+        let agent = |ws: &str| Some(Principal { workspace_uuid: ws.to_string(), agent_address: "a".into() });
+        let params = |ws: &str, more: &[(&str, &str)]| -> HashMap<String, String> {
+            [("project", ws), ("db", db.as_str())].iter().chain(more).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let get = |path: &str, query: &str, who: Option<Principal>, p: &HashMap<String, String>| {
+            let manages = crate::routes::http::token_is_owner_or_admin(query, OWNER);
+            crate::sql::routes::with_fake_ops(fake, || dispatch_get_as(path, p, who, manages))
+        };
+        let code = |r: &CliResponse| json_of(r)["error"]["code"].as_str().unwrap_or("ok").to_string();
+        let ask = |more: &[(&'static str, &'static str)]| more.to_vec();
+        for (path, more) in [
+            ("/cli/db/roles", ask(&[])),
+            ("/cli/db/roles", ask(&[("platform", "1")])),
+            ("/cli/db/roles", ask(&[("check", "1")])),
+            ("/cli/db/history", ask(&[])),
+            ("/cli/db/dsn", ask(&[("ref", "1"), ("role", "loader")])),
+        ] {
+            let what = format!("{path} {more:?}");
+            let r = get(path, &member, None, &params(&id_a, &more));
+            assert_eq!(code(&r), "role_required", "{what}: {}", r.body);
+            let unnamed = crate::sql::routes::with_fake_ops(fake, || crate::cli::dispatch(path, &params(&id_a, &more)));
+            assert_eq!(code(&unnamed), "role_required", "{what}, nobody recorded: {}", unnamed.body);
+            let r = get(path, "token=passport", agent(&id_b), &params(&id_b, &more));
+            assert_eq!(code(&r), "not_your_database", "{what}, another workspace's agent: {}", r.body);
+            for (who, query, principal) in [("its agent", "token=passport", agent(&id_a)), ("an admin", admin.as_str(), None)] {
+                let r = get(path, query, principal, &params(&id_a, &more));
+                assert_ne!(code(&r), "role_required", "{what}, {who}: {}", r.body);
+            }
+        }
     }
 
     fn json_of(r: &CliResponse) -> serde_json::Value {

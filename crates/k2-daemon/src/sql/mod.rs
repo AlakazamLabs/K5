@@ -195,6 +195,11 @@ pub mod routes {
         k2_sql::routes::revoke_app_roles(db, group, logins, group_too, drop)
     }
 
+    pub fn revoke_app_roles_for_good(app: &str, db: &str, group: &str, logins: &[String], inherit_from: &str) -> Result<bool, k2_sql::ops::OpsError> {
+        super::init_host();
+        k2_sql::routes::revoke_app_roles_for_good(app, db, group, logins, inherit_from)
+    }
+
     pub fn refresh_platform_roles(db: &str) {
         super::init_host();
         k2_sql::routes::refresh_platform_roles(db)
@@ -441,6 +446,9 @@ impl SqlHost for DaemonSqlHost {
         crate::caller_workspace::principal_from_params(params).map(map_principal)
     }
 
+    fn recorded_person_manages(&self) -> Option<bool> {
+        crate::caller_workspace::recorded_person_manages()
+    }
     fn person_may_manage(&self) -> bool {
         crate::caller_workspace::person_may_manage()
     }
