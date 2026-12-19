@@ -90,7 +90,7 @@ import { useOnScreenRef } from '@/contexts/TabVisibilityContext'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { getDaemonWs, daemonWsBase } from '@/kessel/daemon-ws'
 import { jittered } from '@/lib/backoff'
-import { onBackOnline } from '@/lib/back-online'
+import { onBackOnline, remakeAfterSleep } from '@/lib/back-online'
 import {
   applyActivityCatchUp,
   applyActivityFrame,
@@ -477,7 +477,9 @@ export function useOverlayThread(opts: {
           // S4: an address that no longer resolves (older daemon after a
           // rename): the sidecar view looks its address up again.
           if (isThreadAddressMiss(e)) requestThreadAddressRelookup(sent)
-          // The socket's reconnect (or the next focus) tries again.
+          // The socket's reconnect (or the next focus) tries again, also
+          // when that is soon (the network isn't there yet on waking).
+          lastResyncAt = Number.NEGATIVE_INFINITY
           console.warn('[thread] catch-up failed:', e)
         }
       })
@@ -670,10 +672,12 @@ export function useOverlayThread(opts: {
 
     /** Window focus / visible / online: reconnect now if the socket is
      *  gone, else re-sync (a socket can sit half-open after sleep). */
-    /** Focus, being seen again and waking come together: once is enough. */
+    /** Focus, being seen again and waking come together: once is enough,
+     *  but `now` (the network is back) is never left out: what the others
+     *  began may have had none. */
     let wokeAt = Number.NEGATIVE_INFINITY
-    function wake(): void {
-      if (cancelled || performance.now() - wokeAt < 50) return
+    function wake(now = false): void {
+      if (cancelled || (!now && performance.now() - wokeAt < 50)) return
       wokeAt = performance.now()
       // Unsent posts try again at once (they stop at the first that is
       // still out of reach).
@@ -689,9 +693,9 @@ export function useOverlayThread(opts: {
         void connect(() => resyncSince(itemsRef.current))
         return
       }
-      const now = Date.now()
-      if (now - lastResyncAt < RESYNC_MIN_GAP_MS) return
-      lastResyncAt = now
+      const at = Date.now()
+      if (!now && at - lastResyncAt < RESYNC_MIN_GAP_MS) return
+      lastResyncAt = at
       void catchUp(() => resyncSince(itemsRef.current))
       void catchUpTurn()
     }
@@ -700,14 +704,14 @@ export function useOverlayThread(opts: {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') wake()
     }
     /** The computer woke up, or is online again: the next try is now, also when
-     *  one was still asking for the server's address. An open line stays. */
+     *  one was still asking for the server's address. */
     const onceMore = (): void => {
       if (connecting && !ws) {
         dialing?.abort()
         dialing = null
         connecting = false
       }
-      wake()
+      wake(true)
     }
     const onFocus = (): void => {
       viewingSender.update()
@@ -935,6 +939,19 @@ export function useOverlayThread(opts: {
       window.addEventListener('blur', onBlur)
     }
     const offBackOnline = onBackOnline(onceMore)
+    const offRemake = remakeAfterSleep({
+      line: () => (scope.isRemote ? ws : null),
+      background: () => !onScreenRef.current,
+      remake: () => {
+        const old = ws
+        ws = null
+        if (old) {
+          old.onclose = null
+          releaseOverlayWebSocket(old)
+        }
+        void connect(() => resyncSince(itemsRef.current))
+      },
+    })
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
     return () => {
       // Before the socket goes: `visible:false` while it can still be sent.
@@ -954,6 +971,7 @@ export function useOverlayThread(opts: {
         window.removeEventListener('blur', onBlur)
       }
       offBackOnline()
+      offRemake()
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       dialing?.abort()
       if (ws) {

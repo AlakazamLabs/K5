@@ -41,5 +41,5 @@ it.each([
   LiveSocket.made[0].open()
   expect(conn).toEqual(['connecting', 'open'])
   stream.close()
-  expect(LiveSocket.made[0].readyState).toBe(3)
+  expect(LiveSocket.made[0].readyState).toBe(2)
 })

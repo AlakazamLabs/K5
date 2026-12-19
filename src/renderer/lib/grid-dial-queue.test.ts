@@ -442,7 +442,7 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
     expect(urls()).toEqual(['gone-0', 'gone-1'])
     gone.abort()
     await turn()
-    expect([made('gone-0').readyState, made('gone-1').readyState]).toEqual([3, 3])
+    expect([made('gone-0').readyState, made('gone-1').readyState]).toEqual([2, 2])
     expect(urls()).toEqual(['gone-0', 'gone-1', 'shown'])
     for (let i = 0; i < 4; i++) {
       const hop = new AbortController()
@@ -481,7 +481,11 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
       const ws = await openQueuedWebSocket(opts.scope ?? remote, id, { ...kept, background: () => (typeof opts.background === 'function' ? opts.background() : opts.background === true), ...(opts.waits ? { waits: true } : {}) })
       ws.onclose = () => closed.push(id)
     }
-    const after = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
+    /** And the moment it takes a browser to say that a socket is closed. */
+    const after = async (ms: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms)
+      await vi.advanceTimersByTimeAsync(1)
+    }
     beforeEach(() => {
       closed.length = 0
       fakeClocks()
@@ -680,7 +684,7 @@ describe('the chat on screen and the chats kept out of sight (0.47.7)', () => {
       await openQueuedWebSocket(remote, 'slow', { signal: gone.signal })
       await after(5_000)
       gone.abort()
-      expect(made('slow').readyState).toBe(3)
+      expect(made('slow').readyState).toBe(2)
     })
 
     it('the computer wakes, or is online again: all that hang are closed at once, and nothing is held up any more', async () => {

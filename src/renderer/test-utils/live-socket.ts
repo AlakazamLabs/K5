@@ -1,5 +1,5 @@
-/** A socket as the browser's is, opened and refused by the test: closing one that is still connecting says `close`,
- *  1006. */
+/** A socket as the browser's is, opened and refused by the test: one that is closed says so only later, until then it is
+ *  closing; and one that was still connecting says `error` first, and 1006. */
 export class LiveSocket extends EventTarget {
   static readonly CONNECTING = 0
   static readonly OPEN = 1
@@ -25,8 +25,13 @@ export class LiveSocket extends EventTarget {
   open(): void { this.readyState = 1; this.tell('open') }
   refuse(): void { this.readyState = 3; this.tell('error'); this.tell('close', 1006) }
   close(): void {
-    if (this.readyState === 3) return
-    this.readyState = 3
-    queueMicrotask(() => this.tell('close', 1006))
+    if (this.readyState >= 2) return
+    const connecting = this.readyState === 0
+    this.readyState = 2
+    setTimeout(() => {
+      this.readyState = 3
+      if (connecting) this.tell('error')
+      this.tell('close', connecting ? 1006 : 1000)
+    })
   }
 }

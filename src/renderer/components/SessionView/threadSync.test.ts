@@ -383,8 +383,8 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
     }
   })
 
-  it('the computer wakes: a line that is open stays, on this computer and elsewhere, and what was missed is read over it', async () => {
-    for (const remote of [false, true]) {
+  it('only the network was away, or this computer’s own server: a line that is open stays', async () => {
+    for (const [remote, slept] of [[false, false], [false, true], [true, false]]) {
       FakeSocket.all = []
       server.rows = []
       const where = vi.spyOn(primaryScope(), 'isRemote', 'get').mockReturnValue(remote)
@@ -393,7 +393,7 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
       await waitFor(() => expect(live()).toHaveLength(1))
       act(() => live()[0].open())
       await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1']))
-      act(() => backOnline())
+      act(() => backOnline(slept))
       await nextFrame()
       expect(FakeSocket.all).toHaveLength(1)
       expect(FakeSocket.all[0].closed).toBe(false)
@@ -403,6 +403,61 @@ describe('Thread sync: every view converges on the daemon’s Thread', () => {
       where.mockRestore()
       await resetThreadViewCacheForTests()
     }
+  })
+
+  it('after a real sleep an open line to a server elsewhere is dead and doesn’t say so: it is made anew, and what was missed is there', async () => {
+    const where = vi.spyOn(primaryScope(), 'isRemote', 'get').mockReturnValue(true)
+    write('m1', 'sales', 'before')
+    const view = mountView()
+    await waitFor(() => expect(live()).toHaveLength(1))
+    act(() => live()[0].open())
+    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1']))
+    act(() => backOnline(true))
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
+    expect(FakeSocket.all[0].closed).toBe(true)
+    write('m2', 'sales', 'written before the new line is there')
+    act(() => live()[0].open())
+    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1', 'm2']))
+    act(() => live()[0].frame(write('m3', 'sales', 'live')))
+    expect(ids(view.result.current.items)).toEqual(['m1', 'm2', 'm3'])
+    view.unmount()
+    where.mockRestore()
+  })
+
+  it('the catch-up fails, as the network isn’t there yet: the next one is not left out, though it comes right after', async () => {
+    write('m1', 'sales', 'before')
+    const { view } = await mountLive()
+    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1']))
+    write('m2', 'sales', 'missed')
+    const answer = daemonCliGet.getMockImplementation()!
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
+    daemonCliGet.mockRejectedValue(new Error('no network'))
+    act(() => void window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(quiet).toHaveBeenCalledWith('[thread] catch-up failed:', expect.anything()))
+    daemonCliGet.mockImplementation(answer)
+    await new Promise((r) => setTimeout(r, 60))
+    act(() => void window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(ids(view.result.current.items)).toEqual(['m1', 'm2']))
+    now.mockRestore()
+    quiet.mockRestore()
+    view.unmount()
+  })
+
+  it('focus starts a try, and the network is back within the same moment: it goes on trying', async () => {
+    const view = mountView()
+    await waitFor(() => expect(live()).toHaveLength(1))
+    act(() => live()[0].open())
+    setOverlayReconnectBaseForTests(60_000)
+    act(() => live()[0].drop())
+    wsGate.creds = new Promise(() => {})
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+      wsGate.creds = null
+      backOnline()
+    })
+    await waitFor(() => expect(live()).toHaveLength(1))
+    view.unmount()
   })
 
   it('the computer wakes while the address of a line was still being asked for: nobody waits for that answer', async () => {
