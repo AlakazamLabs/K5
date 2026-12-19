@@ -1205,6 +1205,41 @@ pub fn set_live_chats(f: fn() -> Vec<LiveChat>) {
     let _ = LIVE_CHATS.set(f);
 }
 
+/// The workspace registered at `folder`, under any spelling of it.
+pub fn project_of_folder(conn: &Connection, folder: &str) -> Option<String> {
+    if let Some(id) = crate::workspace::agent_identity::resolve_project_id(conn, folder) {
+        return Some(id);
+    }
+    let all: Vec<(String, String)> = conn
+        .prepare("SELECT id, path FROM projects WHERE path != ''")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .ok()?;
+    all.into_iter().find(|(_, path)| crate::chat_history::same_folder(path, folder)).map(|(id, _)| id)
+}
+
+/// The conversation K2 has for the chat `agent` of the project `folder` is
+/// in: a tab (`tab-<pane>` or the pane) or a workspace's pinned chat (its
+/// project id), when it runs `provider`.
+pub fn known_conversation(conn: &Connection, folder: &str, agent: &str, provider: &str) -> Result<Option<String>, String> {
+    for project_id in family_projects(conn, folder).map_err(|e| format!("read the workspaces: {e}"))? {
+        if agent == project_id {
+            let pinned: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT harness, TRIM(session_id) FROM workspace_sessions WHERE project_id = ?1 AND TRIM(session_id) != ''",
+                    [&project_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| format!("read the main chat's conversation: {e}"))?;
+            return Ok(pinned.filter(|(harness, _)| runs(Some(harness), provider)).map(|(_, id)| id));
+        }
+        if let Some(own) = conversation_of_pane(conn, &project_id, agent, provider)? {
+            return Ok(Some(own));
+        }
+    }
+    Ok(None)
+}
+
 /// The registered workspaces of the project `folder` is in: the project's
 /// own and those of the worktrees under it.
 pub fn family_projects(conn: &Connection, folder: &str) -> rusqlite::Result<Vec<String>> {
@@ -1230,7 +1265,7 @@ pub fn held_by_open_chats(project_path: &str, provider: &str, asking: Option<&st
     let found = {
         let db = crate::db::shared();
         let conn = db.lock();
-        let own = crate::workspace::agent_identity::resolve_project_id(&conn, project_path);
+        let own = project_of_folder(&conn, project_path);
         let asking = asking.map(str::to_string).or(own).unwrap_or_default();
         read_held(&conn, project_path, provider, handles::normalize_pane_key(&asking))
     };

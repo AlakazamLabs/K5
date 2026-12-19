@@ -277,15 +277,50 @@ pub fn track(facts: TrackFacts, now: i64) {
 
 /// `new` registers. A kept session whose conversation K2 doesn't know (its
 /// daemon crashed, or was of a version that didn't say) can't tell one begun
-/// in its folder from another tab's: from when another one starts there, it
-/// takes none. Two kept ones take none at all: nothing says which is older.
+/// in its folder from another tab's: from when a new one starts there, it
+/// takes none begun after ([`kept_bound`] for the tabs that were there).
 fn leave_to_others(all: &HashMap<String, Arc<Slot>>, sid: &str, new: &Slot, now: i64) {
-    for (_, other) in all.iter().filter(|(id, o)| {
-        id.as_str() != sid && o.harness == new.harness && (o.kept || new.kept) && k2_core::chat_history::same_folder(&o.cwd, &new.cwd)
-    }) {
-        let until = if new.kept { 0 } else { now - ADOPT_SLACK_MS };
-        other.takes_before.fetch_min(until, Ordering::SeqCst);
-        new.takes_before.fetch_min(0, Ordering::SeqCst);
+    if new.kept {
+        return;
+    }
+    for (_, other) in all.iter().filter(|(id, o)| id.as_str() != sid && o.kept && same_place(o, new)) {
+        other.takes_before.fetch_min(now - ADOPT_SLACK_MS, Ordering::SeqCst);
+    }
+}
+
+fn same_place(a: &Slot, b: &Slot) -> bool {
+    a.harness == b.harness && k2_core::chat_history::same_folder(&a.cwd, &b.cwd)
+}
+
+/// Does this session have a conversation: one its follower is on, or the
+/// one its argv names?
+fn has_conversation(sid: &str, claims: &HashMap<String, String>) -> bool {
+    claims.contains_key(sid) || argv_conversation(sid).is_some()
+}
+
+/// The newest start of a conversation the kept session `sid` may take for
+/// its own (ms; `i64::MAX`: any). Begun after another tab of its folder
+/// started, it could be that tab's. A tab that was there as early (another
+/// kept one) and has no conversation of its own could have begun any of
+/// them: then none. One that has its own leaves the rest alone.
+pub(crate) fn kept_bound(sid: &str) -> i64 {
+    let Some(me) = slots().lock().get(sid).cloned() else { return i64::MAX };
+    if !me.kept {
+        return i64::MAX;
+    }
+    let peers: Vec<(String, Arc<Slot>)> = slots()
+        .lock()
+        .iter()
+        .filter(|(id, o)| id.as_str() != sid && (o.kept || o.registered_at <= me.registered_at))
+        .map(|(id, o)| (id.clone(), Arc::clone(o)))
+        .collect();
+    let bound = me.takes_before.load(Ordering::SeqCst);
+    let claims = claims_by_session();
+    let blind = peers.iter().any(|(id, o)| same_place(o, &me) && !has_conversation(id, &claims));
+    if blind {
+        0
+    } else {
+        bound
     }
 }
 
@@ -294,7 +329,17 @@ pub fn untrack(session_id: &str) {
     crate::agy_pairing::untrack(session_id, now_ms());
     let removed = slots().lock().remove(session_id);
     if let Some(slot) = removed {
+        let had_one = has_conversation(session_id, &claims_by_session()) || slot.follower.lock().conversation.is_some();
         release_claim(&slot.follower.lock());
+        // Gone with none of its own: whatever it began is anyone's now. The
+        // kept tabs that were there with it can't tell which, ever.
+        if !had_one {
+            let peers: Vec<Arc<Slot>> = slots().lock().values().cloned().collect();
+            // (A tab that started after one of them already set its bound.)
+            for o in peers.iter().filter(|o| o.kept && (slot.kept || slot.registered_at <= o.registered_at) && same_place(o, &slot)) {
+                o.takes_before.fetch_min(0, Ordering::SeqCst);
+            }
+        }
     }
 }
 
@@ -555,8 +600,7 @@ fn poll_one(sid: &str, slot: &Slot, now: i64) {
     }
     if f.reader.is_some() {
         if f.follow.is_none() && now >= f.next_resolve_at {
-            let takes_before = if slot.kept { slot.takes_before.load(Ordering::SeqCst) } else { i64::MAX };
-            resolve(&mut f, sid, takes_before, now);
+            resolve(&mut f, sid, kept_bound(sid), now);
         }
         // Claude rows keep their hook-driven re-resolve (`SessionStart`).
         let hookless = !view.had_hook && f.facts.harness != "claude";

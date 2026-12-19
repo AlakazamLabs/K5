@@ -13,14 +13,21 @@ use std::collections::HashSet;
 use super::*;
 
 /// `newest`, a provider's newest conversation for `folder`, or, when an open
-/// chat has it (`held`), the newest one begun in that very folder that none
-/// has and the provider can resume (Claude's history also names chats that
-/// are gone).
+/// chat has it (`held`) or the provider found none under that spelling of
+/// the folder, the newest one begun in that very folder that none has and
+/// the provider can resume (Claude's history also names chats that are
+/// gone).
 pub fn skip_held(provider: &str, folder: &str, newest: Option<String>, held: &HashSet<String>) -> Option<String> {
-    let newest = newest?;
-    if !held.contains(&newest) {
-        return Some(newest);
+    match newest {
+        Some(newest) if !held.contains(&newest) => Some(newest),
+        _ => newest_in_folder(provider, folder, held),
     }
+}
+
+/// The newest conversation of `provider` begun in `folder`, under any
+/// spelling of it ([`Family::spellings`]), that isn't in `skip` and can be
+/// resumed.
+pub fn newest_in_folder(provider: &str, folder: &str, skip: &HashSet<String>) -> Option<String> {
     let resume = crate::workspace::provider_resume::provider_resume_for_provider(provider)?;
     // Listed for the whole project, so each one names the folder it ran in.
     let family = Family::of(folder);
@@ -46,7 +53,7 @@ pub fn skip_held(provider: &str, folder: &str, newest: Option<String>, held: &Ha
     listed.sort_by_key(|(s, _)| std::cmp::Reverse(s.timestamp));
     listed
         .into_iter()
-        .filter(|(s, _)| !held.contains(&s.session_id))
+        .filter(|(s, _)| !skip.contains(&s.session_id))
         // Cursor names no folder: what it lists is the project's own.
         .filter(|(s, root)| same_folder(if s.project.is_empty() { root } else { &s.project }, folder))
         .find(|(s, root)| resume.session_file_exists(&s.session_id, root))
@@ -61,7 +68,7 @@ pub fn newest_to_resume(
     project_path: &str,
     pane_group_id: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let newest = detect_active_session(provider, folder.trim_end_matches('/'))?;
+    let newest = detect_active_session(provider, without_end_slash(folder))?;
     Ok(skip_held(provider, folder, newest, &crate::sidecar::held_by_open_chats(project_path, provider, pane_group_id)))
 }
 
@@ -69,5 +76,7 @@ pub fn newest_to_resume(
 /// `project_path` that just started, or none when an open tab has that one.
 pub fn newest_unless_held(provider: &str, project_path: &str) -> Result<Option<String>, String> {
     let held = crate::sidecar::held_by_open_chats(project_path, provider, None);
-    Ok(detect_active_session(provider, project_path)?.filter(|id| !held.contains(id)))
+    let newest = detect_active_session(provider, project_path)?;
+    let newest = newest.or_else(|| newest_in_folder(provider, project_path, &HashSet::new()));
+    Ok(newest.filter(|id| !held.contains(id)))
 }

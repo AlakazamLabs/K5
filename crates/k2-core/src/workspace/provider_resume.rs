@@ -467,7 +467,9 @@ impl ProviderResume {
     /// (this chat's isn't written yet).
     fn newest_begun_by_pinned_chat(&self, project_path: &str) -> Option<String> {
         let held = crate::sidecar::held_by_open_chats(project_path, self.provider, None);
-        self.newest_on_disk(project_path).filter(|id| !held.contains(id))
+        let newest = self.newest_on_disk(project_path);
+        let newest = newest.or_else(|| crate::chat_history::newest_in_folder(self.provider, project_path, &Default::default()));
+        newest.filter(|id| !held.contains(id))
     }
 }
 

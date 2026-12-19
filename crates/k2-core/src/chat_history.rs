@@ -1251,8 +1251,8 @@ mod folders;
 mod unclaimed;
 pub use agy_presence::{agy_conversations_held, agy_keeps_presence_locks};
 pub use agy::{agy_conversation_workspaces, agy_session_file_exists, detect_agy_session, parse_agy_sessions};
-pub use folders::{same_folder, Family};
-pub use unclaimed::{newest_to_resume, newest_unless_held, skip_held};
+pub use folders::{same_folder, without_end_slash, Family};
+pub use unclaimed::{newest_in_folder, newest_to_resume, newest_unless_held, skip_held};
 
 /// Provider dispatcher used by the daemon's post-spawn session-save
 /// task (and the Tauri UI's session-rediscovery). Returns `Ok(None)`

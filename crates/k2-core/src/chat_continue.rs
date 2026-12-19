@@ -775,9 +775,13 @@ fn adopt_codex(root: &Path, cwd: &str, since_ms: i64) -> Vec<AdoptCandidate> {
 
 /// agy records no start time, so a conversation begins with its file.
 fn adopt_agy(home: &Path, cwd: &str, since_ms: i64) -> Vec<AdoptCandidate> {
-    let Ok(sessions) = crate::chat_history::parse_agy_sessions(Some(cwd)) else {
-        return Vec::new();
-    };
+    let family = crate::chat_history::Family::of(cwd);
+    let mut sessions = Vec::new();
+    for spelling in family.spellings() {
+        sessions.extend(crate::chat_history::parse_agy_sessions(Some(spelling)).unwrap_or_default());
+    }
+    let mut seen = std::collections::HashSet::new();
+    sessions.retain(|s| seen.insert(s.session_id.clone()));
     let dir = home.join(".gemini").join("antigravity-cli").join("conversations");
     sessions
         .into_iter()

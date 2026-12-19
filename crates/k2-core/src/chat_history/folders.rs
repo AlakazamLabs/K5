@@ -6,6 +6,16 @@
 
 use super::*;
 
+/// `path` with no slash at the end; the disk's root stays `/`.
+pub fn without_end_slash(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && path.starts_with('/') {
+        "/"
+    } else {
+        trimmed
+    }
+}
+
 /// One spelling of a folder: where it really is on the disk, with no slash
 /// at the end. What is gone from the disk (a finished worktree) keeps its
 /// own name under the nearest folder that is there.
@@ -15,14 +25,17 @@ fn real_folder(path: &str) -> String {
         let Ok(real) = dunce::canonicalize(there) else { continue };
         let gone = path.strip_prefix(there).unwrap_or(Path::new(""));
         let real = real.join(gone).to_string_lossy().into_owned();
-        return if cfg!(windows) { windows_cwd_key(&real) } else { real.trim_end_matches('/').to_string() };
+        return if cfg!(windows) { windows_cwd_key(&real) } else { without_end_slash(&real).to_string() };
     }
     path.to_string_lossy().into_owned()
 }
 
-/// Are `a` and `b` one folder?
+/// Are `a` and `b` one folder? No folder (`""`) is none.
 pub fn same_folder(a: &str, b: &str) -> bool {
-    same_cwd(a, b.trim_end_matches('/')) || real_folder(a) == real_folder(b)
+    if a.trim().is_empty() || b.trim().is_empty() {
+        return false;
+    }
+    same_cwd(a, without_end_slash(b)) || same_cwd(b, without_end_slash(a)) || real_folder(a) == real_folder(b)
 }
 
 /// The project folder a worktree under its `.worktrees/` belongs to; any
@@ -41,17 +54,20 @@ pub struct Family {
 
 impl Family {
     pub fn of(folder: &str) -> Self {
-        let root = project_root(folder).trim_end_matches('/').to_string();
+        let root = without_end_slash(project_root(folder)).to_string();
         Self { real: real_folder(&root), root }
     }
 
     pub fn has(&self, folder: &str) -> bool {
-        let root = project_root(folder).trim_end_matches('/');
+        let root = without_end_slash(project_root(folder));
+        if root.trim().is_empty() || self.root.trim().is_empty() {
+            return false;
+        }
         root == self.root || real_folder(root) == self.real
     }
 
     /// The root as K2 and as a tool may have written it.
-    pub(super) fn spellings(&self) -> Vec<&str> {
+    pub fn spellings(&self) -> Vec<&str> {
         let mut out = vec![self.root.as_str(), self.real.as_str()];
         out.dedup();
         out
