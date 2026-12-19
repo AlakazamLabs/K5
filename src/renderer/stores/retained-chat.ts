@@ -94,6 +94,9 @@ interface RetainedChatState {
   slots: ReadonlyMap<string, RetainedChatSlot>
   /** Every registered slot per workspace, in registration order. */
   slotRecords: ReadonlyMap<string, readonly RetainedChatSlotRecord[]>
+  /** Where the chats live while the Agents page is drawn: a layer under the
+   *  first column's tabs (`PinnedChatStage`), null when there is none. */
+  stage: HTMLElement | null
   /** Display-only boot seeding ran for this host session (one-shot). */
   bootSeeded: boolean
 
@@ -120,6 +123,10 @@ interface RetainedChatState {
   /** Unregisters ONLY that element's slot — guards the unmount(old)/
    *  mount(new) interleave across slot remounts. */
   unregisterSlot: (projectId: string, el: HTMLElement) => void
+
+  registerStage: (el: HTMLElement) => void
+  /** Only that element's stage (a new one may have registered already). */
+  unregisterStage: (el: HTMLElement) => void
 }
 
 /** `slotRecords` with `projectId`'s list replaced, and `slots` re-resolved. */
@@ -151,6 +158,7 @@ export const useRetainedChatStore = create<RetainedChatState>((set, get) => ({
   mruOrder: [],
   slots: new Map(),
   slotRecords: new Map(),
+  stage: null,
   bootSeeded: false,
 
   recordVisit: (entry) => {
@@ -245,6 +253,9 @@ export const useRetainedChatStore = create<RetainedChatState>((set, get) => ({
       )
     })
   },
+
+  registerStage: (el) => set({ stage: el }),
+  unregisterStage: (el) => set((s) => (s.stage === el ? { stage: null } : s)),
 }))
 
 /** Reset to a clean session (host switch / tests). */

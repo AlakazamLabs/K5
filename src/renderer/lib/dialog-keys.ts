@@ -12,6 +12,7 @@
 // `useDialogCancel` (components/ui/dialog-cancel.tsx) registers every dialog
 // here. `lib/dialog-enter.ts` decides which Enter runs a dialog's main answer.
 
+import { isOffWindow, OFF_WINDOW_SELECTOR } from '@/lib/off-window-chat'
 import { SETTINGS_OVERLAY_Z } from '@/lib/overlay-layers'
 
 const ASKED_MS = 2000
@@ -198,7 +199,7 @@ function isHidden(el: HTMLElement): boolean {
 
 function offScreen(el: HTMLElement): boolean {
   // A chat kept alive in the background is off the window, not `display: none`.
-  if (el.closest('[data-pinned-chat-hidden-host]')) return true
+  if (el.closest(OFF_WINDOW_SELECTOR)) return true
   for (let e: HTMLElement | null = el; e; e = e.parentElement) if (getComputedStyle(e).display === 'none') return true
   return getComputedStyle(el).visibility === 'hidden'
 }
@@ -292,7 +293,8 @@ export function dialogOpened(id: number, box: () => HTMLElement | null, opts: { 
 function giveBack(to: Element[]): void {
   if (document.activeElement !== document.body) return
   for (const el of to) {
-    if (!el.isConnected) continue
+    // Never into a chat the person has switched away from.
+    if (!el.isConnected || isOffWindow(el)) continue
     ;(el as HTMLElement).focus({ preventScroll: true })
     // One that is hidden now doesn't take it.
     if (document.activeElement === el) return

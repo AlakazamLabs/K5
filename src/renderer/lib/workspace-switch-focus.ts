@@ -116,7 +116,8 @@ export function focusThreadComposeSlotTextarea(
   return true
 }
 
-function focusVisibleTerminal(): boolean {
+/** The first terminal on screen; never one of a chat kept out of sight. */
+export function focusVisibleTerminal(): boolean {
   const terminals = document.querySelectorAll('[data-terminal-container]')
   for (const el of terminals) {
     if (!(el instanceof HTMLElement)) continue
@@ -397,10 +398,24 @@ function watchForComposeBar(gen: number): void {
   }, COMPOSE_WATCH_MS)
 }
 
+let shownRun: (() => void) | null = null
+/** A kept chat just came into view: the switch's cursor goes to it now, in the
+ *  same event, so the next key is already its agent's. */
+export function switchedChatShown(): void {
+  const run = shownRun
+  shownRun = null
+  run?.()
+}
+
 /** Focus the configured workspace-switch input. Composer mode waits for
  *  the bar to mount (observer + retries) instead of immediately focusing
  *  the terminal. */
-export function applyWorkspaceSwitchFocus(): void {
+export function applyWorkspaceSwitchFocus(opts?: {
+  /** Called inside the switch, before React has drawn it: the input on screen
+   *  is still the agent's being left. The first try waits for the new page
+   *  (a microtask, or the kept chat coming into view: `switchedChatShown`). */
+  beforeDrawn?: boolean
+}): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return
   if (!shouldApply()) return
 
@@ -419,7 +434,10 @@ export function applyWorkspaceSwitchFocus(): void {
     }
   }
 
-  run(false)
+  const mine = (): void => run(false)
+  shownRun = mine
+  if (opts?.beforeDrawn) queueMicrotask(() => run(false))
+  else run(false)
   if (preferredWorkspaceSwitchFocus() === 'composer') {
     watchForComposeBar(gen)
   }
@@ -432,6 +450,8 @@ export function applyWorkspaceSwitchFocus(): void {
     window.setTimeout(() => run(false), 400)
     window.setTimeout(() => run(false), 800)
     window.setTimeout(() => run(true), 2000)
+    // Later, a chat coming into view is the person's own doing (a tab click).
+    window.setTimeout(() => { if (shownRun === mine) shownRun = null }, COMPOSE_WATCH_MS)
   })
 }
 

@@ -10,7 +10,7 @@
 // falls back to the inline pane when the workspace isn't exempt.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { cleanup, act } from '@testing-library/react'
+import { cleanup, act, waitFor } from '@testing-library/react'
 import { useEffect, useRef } from 'react'
 
 const h = vi.hoisted(() => ({
@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
   nextInstanceId: { value: 0 },
   mounts: { value: 0 },
   unmounts: { value: 0 },
+  /** Draws of every chat, by path. */
+  renders: {} as Record<string, number>,
   // Real AgentChatPane POSTs ensure-pinned-chat on mount. The mock
   // increments this so seedBoot/boot tests can assert no spawn.
   ensures: { value: 0 },
@@ -52,6 +54,7 @@ vi.mock('./AgentChatPane', async () => {
   const { useIsTabVisible } = await import('@/contexts/TabVisibilityContext')
   return {
     AgentChatPane: (props: { projectPath: string; agentName: string }) => {
+      h.renders[props.projectPath] = (h.renders[props.projectPath] ?? 0) + 1
       const idRef = useRef<number | null>(null)
       if (idRef.current === null) idRef.current = ++h.nextInstanceId.value
       // eslint-disable-next-line react-hooks/rules-of-hooks
@@ -77,7 +80,10 @@ vi.mock('./AgentChatPane', async () => {
   }
 })
 
-import { PinnedChatRetainer, PinnedChatGate } from './PinnedChatRetainer'
+import { PinnedChatRetainer, PinnedChatGate, PinnedChatStage } from './PinnedChatRetainer'
+import { BASE_RETAINED_CAP } from '@/kessel-term/retainedChat'
+import { TabVisibilityContext } from '@/contexts/TabVisibilityContext'
+import { PARKED_ATTR } from '@/lib/off-window-chat'
 import { useRetainedChatStore, resetRetainedChatStore } from '@/stores/retained-chat'
 import { useActiveStore } from '@/stores/active'
 import { useProjectsStore } from '@/stores/projects'
@@ -317,15 +323,17 @@ describe('hidden host mirrors the foreground slot dims', () => {
 })
 
 describe('MRU cap + pinned growth', () => {
-  it('cap 5: the sixth visit evicts the least-recently-visited instance', () => {
-    const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+  const full = Array.from({ length: BASE_RETAINED_CAP }, (_, i) => `w${i}`)
+
+  it('one visit more than the cap evicts the least-recently-visited instance', () => {
+    const ids = ['a', ...full]
     setActive(...ids)
     renderInRoom(room, <PinnedChatRetainer />)
     // One commit per visit so each pane actually MOUNTS before the
     // overflow evicts the oldest (mirrors real sequential switching).
     for (const id of ids) act(() => visit(id))
     expect(paneFor('a')).toBeNull() // visited longest ago — evicted
-    for (const id of ['b', 'c', 'd', 'e', 'f']) {
+    for (const id of full) {
       expect(paneFor(id)).not.toBeNull()
     }
     // Eviction = unmount of exactly the overflow instance.
@@ -333,7 +341,7 @@ describe('MRU cap + pinned growth', () => {
   })
 
   it('re-visiting rescues from eviction; the next-oldest becomes the victim', () => {
-    const ids = ['a', 'b', 'c', 'd', 'e']
+    const ids = ['a', 'b', ...full.slice(2)]
     setActive(...ids, 'f')
     renderInRoom(room, <PinnedChatRetainer />)
     act(() => {
@@ -346,8 +354,8 @@ describe('MRU cap + pinned growth', () => {
     expect(paneFor('f')).not.toBeNull()
   })
 
-  it('cap grows to the pinned-to-top count: 6 pinned Active workspaces all retain', () => {
-    const ids = ['a', 'b', 'c', 'd', 'e', 'f']
+  it('cap grows to the pinned-to-top count: pinned Active workspaces past the base all retain', () => {
+    const ids = ['a', 'b', ...full]
     setActive(...ids)
     setProjects(ids.map((id) => ({ id, path: `/ws/${id}`, manuallyActive: 1 })))
     renderInRoom(room, <PinnedChatRetainer />)
@@ -596,5 +604,151 @@ describe('more than one slot per workspace (Design tab, D-A7)', () => {
     // Closing the Design tab drops only its slot.
     act(() => useRetainedChatStore.getState().unregisterSlot('a', design))
     expect(chat.contains(paneFor('a'))).toBe(true)
+  })
+})
+
+describe('the stage: kept chats stay put', () => {
+  const ids = ['a', 'b', ...Array.from({ length: BASE_RETAINED_CAP - 2 }, (_, i) => `w${i}`)]
+
+  /** The first column: the stage, and the Chat tab of the agent that is open. */
+  function Column({ open, split = false, gone = false }: { open: string | null; split?: boolean; gone?: boolean }): React.JSX.Element {
+    return (
+      <>
+        <PinnedChatRetainer />
+        {!gone && <div data-tab-group-index={0}>
+          <div data-toast-host="workspace">
+            <PinnedChatStage />
+            {open && (
+              <div key={open} data-tab-id={`tab-${open}`}>
+                <div data-pane-group-id={`group-${open}`} data-pane-solo={split ? undefined : ''}>
+                  <div data-toast-host="pane">
+                    <TabVisibilityContext.Provider value>
+                      <PinnedChatGate agentName={`agent-${open}`} projectPath={`/ws/${open}`} />
+                    </TabVisibilityContext.Provider>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>}
+      </>
+    )
+  }
+  const box = (id: string): HTMLElement => document.querySelector(`[data-retained-chat="${id}"]`)!
+  const stage = (): HTMLElement => document.querySelector('[data-pinned-chat-stage]')!
+  const parked = (id: string): boolean => box(id).hasAttribute(PARKED_ATTR)
+
+  function openAll(): ReturnType<typeof renderInRoom> {
+    setActive(...ids)
+    setProjects(ids.map((id) => ({ id, path: `/ws/${id}`, manuallyActive: 0 })))
+    const view = renderInRoom(room, <Column open={null} />)
+    act(() => ids.forEach(visit))
+    return view
+  }
+
+  it('a switch takes nothing out of the page, draws only the two chats it is about, and leaves every other alone', () => {
+    const view = openAll()
+    view.rerender(<Column open="a" />)
+    expect(parked('a')).toBe(false)
+    for (const id of ids.slice(1)) expect(parked(id), id).toBe(true)
+    const moves: string[] = []
+    const watch = new MutationObserver((rs) => {
+      for (const r of rs) for (const n of [...r.addedNodes, ...r.removedNodes]) if (n instanceof HTMLElement && n.dataset.retainedChat) moves.push(n.dataset.retainedChat)
+    })
+    watch.observe(document.body, { childList: true, subtree: true })
+    const before = { ...h.renders }
+    view.rerender(<Column open="b" />)
+    for (const r of watch.takeRecords()) for (const n of [...r.addedNodes, ...r.removedNodes]) if (n instanceof HTMLElement && n.dataset.retainedChat) moves.push(n.dataset.retainedChat)
+    watch.disconnect()
+    expect(moves).toEqual([])
+    expect([parked('a'), parked('b')]).toEqual([true, false])
+    expect(box('b').style.transform).toBe('')
+    expect(box('a').style.transform).not.toBe('')
+    // However many are kept: the cost of a switch is two chats, not ten.
+    const drawn = ids.filter((id) => h.renders[`/ws/${id}`] !== before[`/ws/${id}`])
+    expect(drawn).toEqual(['a', 'b'])
+    expect(h.mounts.value).toBe(ids.length)
+    expect(h.unmounts.value).toBe(0)
+  })
+
+  it('the cursor never stays in a chat that went out of sight', async () => {
+    const view = openAll()
+    view.rerender(<Column open="a" />)
+    const old = box('a').querySelector('textarea')!
+    old.focus()
+    expect(document.activeElement).toBe(old)
+    view.rerender(<Column open="b" />)
+    await Promise.resolve()
+    expect(document.activeElement).not.toBe(old)
+    expect(box('a').contains(document.activeElement)).toBe(false)
+  })
+
+  it('a chat on screen stands for its pane: toasts, dropped tabs and the dock find it by the same names', () => {
+    const view = openAll()
+    view.rerender(<Column open="a" />)
+    expect(box('a').getAttribute('data-tab-id')).toBe('tab-a')
+    expect(box('a').getAttribute('data-pane-group-id')).toBe('group-a')
+    expect(box('a').getAttribute('data-toast-host')).toBe('pane')
+    view.rerender(<Column open="b" />)
+    // Out of sight it is hidden from every search for something visible.
+    expect(box('a').getAttribute('aria-hidden')).toBe('true')
+    expect(box('b').hasAttribute('aria-hidden')).toBe(false)
+  })
+
+  it('a Chat tab with split panes has the chat in its own place, and it goes back to the stage after', () => {
+    const view = openAll()
+    view.rerender(<Column open="a" split />)
+    expect(document.querySelector('[data-pinned-chat-slot="a"]')!.contains(box('a'))).toBe(true)
+    expect(box('a').style.transform).toBe('')
+    view.rerender(<Column open="b" />)
+    expect(stage().contains(box('a'))).toBe(true)
+    expect(parked('a')).toBe(true)
+  })
+
+  it('no stage (another page): the chats wait in the hidden host, the same ones', () => {
+    const view = openAll()
+    view.rerender(<Column open="a" />)
+    view.rerender(<Column open={null} gone />)
+    for (const id of ids) expect(hiddenHost().contains(box(id)), id).toBe(true)
+    expect(h.unmounts.value).toBe(0)
+  })
+
+  it('K5_CHAT_STAGE_OFF: moved between the tab and the hidden host, as before', () => {
+    localStorage.setItem('K5_CHAT_STAGE_OFF', '1')
+    try {
+      const view = openAll()
+      view.rerender(<Column open="a" />)
+      expect(document.querySelector('[data-pinned-chat-slot="a"]')!.contains(box('a'))).toBe(true)
+      expect(hiddenHost().contains(box('b'))).toBe(true)
+    } finally {
+      localStorage.removeItem('K5_CHAT_STAGE_OFF')
+    }
+  })
+
+  it('out of sight a chat is inert, once the frame that hid it is over, and back in sight it is not', async () => {
+    const view = openAll()
+    view.rerender(<Column open="a" />)
+    expect(box('a').hasAttribute('inert')).toBe(false)
+    await waitFor(() => { for (const id of ids.slice(1)) expect(box(id).hasAttribute('inert'), id).toBe(true) })
+    view.rerender(<Column open="b" />)
+    // At once: the cursor goes into it in the same event.
+    expect(box('b').hasAttribute('inert')).toBe(false)
+    await waitFor(() => expect(box('a').hasAttribute('inert')).toBe(true))
+    // Away and back before the frame is over: the one on screen is never the inert one.
+    view.rerender(<Column open="a" />)
+    view.rerender(<Column open="b" />)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(box('b').hasAttribute('inert')).toBe(false)
+    expect(hiddenHost().hasAttribute('inert')).toBe(true)
+  })
+
+  it('nothing puts the cursor in a chat out of sight, before it is inert either', () => {
+    const view = openAll()
+    view.rerender(<Column open="a" />)
+    const a = box('a').querySelector('textarea')!
+    view.rerender(<Column open="b" />)
+    expect(box('a').hasAttribute('inert')).toBe(false)
+    a.focus()
+    expect(document.activeElement).toBe(document.body)
   })
 })

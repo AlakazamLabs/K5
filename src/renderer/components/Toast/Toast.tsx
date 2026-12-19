@@ -135,7 +135,8 @@ function bestHostWithin(root: ParentNode): HTMLElement | null {
   ) {
     return root
   }
-  const pane = firstVisible(root, '[data-toast-host="pane"]')
+  // A kept chat lies over its tab's own (empty) pane.
+  const pane = firstVisible(root, '[data-retained-chat][data-toast-host="pane"]') ?? firstVisible(root, '[data-toast-host="pane"]')
   if (pane) return pane
 
   if (

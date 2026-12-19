@@ -12,8 +12,11 @@
 //     the same child position so branch switches never remount it) owns
 //     one `AgentChatPane` instance per retained workspace.
 //   - Each instance renders through `createPortal` into a STABLE
-//     per-workspace container div that is physically re-parented
-//     (appendChild) between the foreground tab's `PinnedChatSlot` and an
+//     per-workspace container div. While the Agents page is drawn the
+//     containers lie on top of each other on one layer (`PinnedChatStage`)
+//     and a switch moves one out of sight and one in (pinnedChatPlace.ts);
+//     a chat that can't be shown there is physically re-parented
+//     (appendChild) between its tab's `PinnedChatSlot` and an
 //     off-screen hidden host. The portal's container prop never changes
 //     — React would REMOUNT the children if it did (reconcileSinglePortal
 //     keys on containerInfo; the design note's "changing a portal's
@@ -32,7 +35,6 @@
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { markHolders } from '@/lib/dialog-keys'
 import { AgentChatPane } from './AgentChatPane'
 import { TabVisibilityContext, useIsTabVisible } from '@/contexts/TabVisibilityContext'
 import { useActiveStore } from '@/stores/active'
@@ -47,6 +49,8 @@ import {
 } from '@/stores/retained-chat'
 import { computeRetainedSet } from '@/kessel-term/retainedChat'
 import { readDebugKey } from '@/lib/debug-keys'
+import { guardOffWindowChats } from '@/lib/off-window-chat'
+import { PinnedChatPlaces } from './pinnedChatPlace'
 
 /** Escape hatch: `localStorage.K5_PINNED_RETAIN_OFF = '1'` (or the older
  *  `K2SO_PINNED_RETAIN_OFF`) restores park-on-hidden everywhere without a
@@ -54,6 +58,13 @@ import { readDebugKey } from '@/lib/debug-keys'
  *  switch). */
 export function retentionDisabled(): boolean {
   return readDebugKey('PINNED_RETAIN_OFF') === '1'
+}
+
+/** `localStorage.K5_CHAT_STAGE_OFF = '1'`: kept chats are moved between their
+ *  tab and the hidden host on every switch, as before 0.47.7. Read when the
+ *  Agents page is drawn. */
+function stageDisabled(): boolean {
+  return readDebugKey('CHAT_STAGE_OFF') === '1'
 }
 
 interface PinnedChatGateProps {
@@ -214,6 +225,21 @@ export function PinnedChatSlot({
   )
 }
 
+/** The layer the kept chats live in while the Agents page is drawn: in the
+ *  window's first column, over its (empty) Chat tab body and under the dock
+ *  and drop layers (pinnedChatPlace.ts). No `z-index`: it would shut in the
+ *  dim of a dialog drawn in a chat, which lies over the whole window. */
+export function PinnedChatStage(): React.JSX.Element {
+  const elRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const el = elRef.current
+    if (!el || stageDisabled()) return
+    useRetainedChatStore.getState().registerStage(el)
+    return () => useRetainedChatStore.getState().unregisterStage(el)
+  }, [])
+  return <div ref={elRef} data-pinned-chat-stage="" className="absolute inset-0 overflow-hidden pointer-events-none" />
+}
+
 /**
  * Per-window host for the retained instances. Mounted once in App —
  * as the FIRST child of every top-level layout branch (default / focus
@@ -228,11 +254,16 @@ export function PinnedChatRetainer(): React.JSX.Element | null {
   const entries = useRetainedChatStore((s) => s.entries)
   const mruOrder = useRetainedChatStore((s) => s.mruOrder)
   const slots = useRetainedChatStore((s) => s.slots)
+  const stage = useRetainedChatStore((s) => s.stage)
   const activeIds = useActiveStore((s) => s.activeProjectIds)
   const projects = useProjectsStore((s) => s.projects)
   // State (not ref): the first retained entry can arrive before the
   // hidden host exists; the setState re-render re-parents it in.
   const [hiddenHost, setHiddenHost] = useState<HTMLDivElement | null>(null)
+
+  const places = useMemo(() => new PinnedChatPlaces(stage), [stage])
+  useLayoutEffect(() => places.follow(), [places])
+  useLayoutEffect(() => guardOffWindowChats(), [])
 
   // Hidden host mirrors the FOREGROUND slot's box. Parked panes used to
   // measure the host's fixed 800×600 while the real content area was
@@ -324,6 +355,7 @@ export function PinnedChatRetainer(): React.JSX.Element | null {
       <div
         ref={setHiddenHost}
         aria-hidden
+        inert
         data-pinned-chat-hidden-host
         style={{
           position: 'fixed',
@@ -347,6 +379,7 @@ export function PinnedChatRetainer(): React.JSX.Element | null {
               slotEl={slot?.el ?? null}
               slotVisible={slot?.visible === true}
               hiddenHost={hiddenHost}
+              places={places}
             />
           </RetainedPaneBoundary>
         )
@@ -360,13 +393,17 @@ interface RetainedPaneProps {
   slotEl: HTMLElement | null
   slotVisible: boolean
   hiddenHost: HTMLElement | null
+  places: PinnedChatPlaces
 }
 
-function RetainedPane({
+/** Memoised: a switch changes the slots of two chats, and the others must not
+ *  draw again (a whole Thread and terminal each, for every chat kept). */
+const RetainedPane = React.memo(function RetainedPane({
   entry,
   slotEl,
   slotVisible,
   hiddenHost,
+  places,
 }: RetainedPaneProps): React.ReactPortal {
   // The STABLE portal container — created once per retained instance,
   // physically re-parented between the slot and the hidden host. The
@@ -384,19 +421,20 @@ function RetainedPane({
 
   useLayoutEffect(() => {
     const el = containerRef.current
-    if (!el) return
-    const host = slotEl ?? hiddenHost
-    if (!host || el.parentElement === host) return
-    host.appendChild(el)
-    markHolders()
-  }, [slotEl, hiddenHost])
+    if (el) places.place(el, { slot: slotEl, visible: slotVisible, hiddenHost })
+  }, [slotEl, slotVisible, hiddenHost, places])
 
   // Final removal on real unmount only (eviction / retainer teardown);
   // the re-parent effect above must never detach as a cleanup side
   // effect or every move would drop the DOM mid-commit.
+  const placesRef = useRef(places)
+  placesRef.current = places
   useLayoutEffect(() => {
     return () => {
-      containerRef.current?.remove()
+      const el = containerRef.current
+      if (!el) return
+      placesRef.current.leave(el)
+      el.remove()
     }
   }, [])
 
@@ -420,7 +458,7 @@ function RetainedPane({
     </TabVisibilityContext.Provider>,
     containerRef.current,
   )
-}
+})
 
 /** Crash containment: a retained pane crash must not take down the
  *  retainer (and every other retained chat) with it. Pattern:

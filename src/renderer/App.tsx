@@ -45,7 +45,7 @@ import TransferProgress from './components/TransferProgress/TransferProgress'
 import { useProjectsStore } from './stores/projects'
 import GateChrome from './components/TopBar/GateChrome'
 import { installPageSelectionMemory } from './lib/page-selection'
-import { installRoomPageSwitchFocus, preferredWorkspaceSwitchFocus, roomIsCovered, tryFocusPreferredWorkspaceInput } from './lib/workspace-switch-focus'
+import { focusVisibleTerminal, installRoomPageSwitchFocus, preferredWorkspaceSwitchFocus, roomIsCovered, tryFocusPreferredWorkspaceInput } from './lib/workspace-switch-focus'
 // Pinned-chat retention — per-window host that keeps exempt workspaces'
 // pinned chats mounted (attached + rendering) while hidden. Rendered as
 // the FIRST child of every top-level layout branch below so React's
@@ -747,11 +747,9 @@ function AppRoot(): React.JSX.Element {
           return
         }
 
-        // Find the visible terminal container in the active tab
-        const terminalContainer = document.querySelector('[data-terminal-container][data-terminal-visible="true"]') as HTMLElement
-        if (terminalContainer) {
-          terminalContainer.focus()
-        }
+        // The terminal on screen, never a kept chat's (its container says
+        // `data-terminal-visible` too, and comes first in the document).
+        focusVisibleTerminal()
       })
     }
 
@@ -787,11 +785,7 @@ function AppRoot(): React.JSX.Element {
         tryFocusPreferredWorkspaceInput()
         return
       }
-      // Find and focus the visible terminal
-      const terminalContainer = document.querySelector('[data-terminal-container][data-terminal-visible="true"]') as HTMLElement
-      if (terminalContainer) {
-        terminalContainer.focus()
-      }
+      focusVisibleTerminal()
     }, 200)
 
     document.addEventListener('click', handleGlobalClick, true) // capture phase

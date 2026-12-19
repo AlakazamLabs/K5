@@ -859,7 +859,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
           applyWorkspaceSwitchFocus()
           afterShown?.()
         })
-        applyWorkspaceSwitchFocus()
+        applyWorkspaceSwitchFocus({ beforeDrawn: true })
       }
 
       // P1.B — clicking a project in the icon rail is a real interaction:
@@ -955,7 +955,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       }
       applyWorkspaceSwitchFocus()
     })
-    applyWorkspaceSwitchFocus()
+    applyWorkspaceSwitchFocus({ beforeDrawn: true })
   },
 
   reorderProjects: async (ids: string[]) => {
