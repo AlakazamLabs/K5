@@ -377,6 +377,57 @@ async fn a_notice_reaches_no_member_through_the_inbox_stream() {
     assert!(none.is_err(), "the Member got a line of the notice: {none:?}");
 }
 
+/// A Member can't view K2's own notice on the session events socket, nor
+/// type in it: no `viewing_ok`, no line, and nobody viewing it sees the
+/// Member typing. The owner views it and gets its lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_neither_views_nor_types_in_a_notice() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let _env = setup(&[]);
+    let d = k2_daemon::test_harness::start(OWNER).await;
+    let port = d.port;
+    let tag = &uuid::Uuid::new_v4().to_string()[..6];
+    let notice = k2_core::feedback::create(k2_core::feedback::NewFeedback {
+        project_id: k2_core::db::AUDIT_SENTINEL_IDS[0].to_string(),
+        agent_name: "K2".into(),
+        kind: "fyi".into(),
+        title: "Disk".into(),
+        ..Default::default()
+    })
+    .expect("notice");
+    let conv = format!("ticket:{}", notice.id);
+    let member = format!("vmem{tag}");
+    k2_core::connect_users::add_user(&member, "password123").expect("add_user");
+    let member_tok = k2_core::connect_users::create_session(&member);
+    let url = |tok: &str| format!("ws://127.0.0.1:{port}/cli/sessions/events?token={}", enc(tok));
+    let view = json!({ "t": "viewing", "conversationId": conv, "visible": true }).to_string();
+
+    let (mut owner, _) = tokio_tungstenite::connect_async(&url(OWNER)).await.expect("socket");
+    owner.send(Message::Text(view.clone())).await.expect("send");
+    let ok = next_of(&mut owner, "viewing_ok").await;
+    assert_eq!(ok["conversation_id"], conv.as_str(), "{ok}");
+
+    let (mut mem, _) = tokio_tungstenite::connect_async(&url(&member_tok)).await.expect("socket");
+    mem.send(Message::Text(view)).await.expect("send");
+    let refused = next_of(&mut mem, "viewing_error").await;
+    assert_eq!(refused["code"], "not_found", "{refused}");
+
+    // The Member types in it: nobody viewing it hears.
+    let typing = json!({ "t": "typing", "thread": conv, "conversationId": conv }).to_string();
+    mem.send(Message::Text(typing)).await.expect("send");
+    let heard = tokio::time::timeout(std::time::Duration::from_secs(2), next_of(&mut owner, "thread_typing")).await;
+    assert!(heard.is_err(), "the owner heard the Member typing: {heard:?}");
+
+    // A line on it reaches the owner's view, never the Member's socket.
+    let r = post(port, "/cli/thread/post", OWNER, json!({ "addr": conv, "text": "seen by the owner" })).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let line = next_of(&mut owner, "thread_message").await;
+    assert!(line.to_string().contains("seen by the owner"), "{line}");
+    let none = tokio::time::timeout(std::time::Duration::from_secs(2), next_of(&mut mem, "thread_message")).await;
+    assert!(none.is_err(), "the Member got a line: {none:?}");
+}
+
 /// A Member's read mark or mute on K2's own notice answers as
 /// `GET /cli/thread` does (by address and by conversation id); the owner's
 /// works.

@@ -118,7 +118,28 @@ pub fn authorize(viewer_login: Option<&str>, conversation: &str) -> Result<(), (
     if conversation.to_ascii_lowercase().starts_with(&grokbot) && !k2_core::external_agents::settings::load().show {
         return Err(("forbidden", "Local Grok Bots are off on this server, so their Threads can't be viewed".into()));
     }
+    if hidden(viewer_login, conversation) {
+        return Err(("not_found", "no such Thread".into()));
+    }
     Ok(())
+}
+
+/// Is `conversation` a ticket's Thread this socket's login may not see (now:
+/// asked again for each frame, so a login that lost the right stops getting
+/// them)? Never for any other Thread.
+pub fn hidden(viewer_login: Option<&str>, conversation: &str) -> bool {
+    k2_core::overlay::ticket::is_ticket(conversation)
+        && viewer_login.is_none_or(|l| crate::overlay_routes::ticket_addr::hidden_from(conversation, l))
+}
+
+/// [`hidden`] from a socket's loop: the store is read off the async worker
+/// (any other Thread answers at once), and a failed read hides.
+pub async fn hidden_now(viewer_login: Option<&str>, conversation: &str) -> bool {
+    if !k2_core::overlay::ticket::is_ticket(conversation) {
+        return false;
+    }
+    let (who, c) = (viewer_login.map(str::to_string), conversation.to_string());
+    tokio::task::spawn_blocking(move || hidden(who.as_deref(), &c)).await.unwrap_or(true)
 }
 
 /// `viewing_ok`. `reason` is set only on a repeat answer the daemon sends

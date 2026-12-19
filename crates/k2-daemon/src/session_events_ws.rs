@@ -272,6 +272,14 @@ pub async fn serve_session_events_connection(
                     Some(h) => Some(h),
                     None => views.view.as_ref().and_then(|v| v.hit(&frame)),
                 };
+                let hit = match hit {
+                    Some(inbox_stream::Hit::Thread { conversation }) => {
+                        // Asked again for each frame: a login that lost the right stops here.
+                        let hidden = hub_viewing::hidden_now(viewer_login.as_deref(), &conversation).await;
+                        (!hidden).then_some(inbox_stream::Hit::Thread { conversation })
+                    }
+                    h => h,
+                };
                 let out = match hit {
                     None => None,
                     Some(inbox_stream::Hit::Thread { conversation }) => {
@@ -328,6 +336,9 @@ pub async fn serve_session_events_connection(
                         if !crate::thread_typing::for_socket(&f, &v.conversation, person.as_deref()) {
                             continue;
                         }
+                        if hub_viewing::hidden_now(viewer_login.as_deref(), &v.conversation).await {
+                            continue;
+                        }
                         if write.send(Message::Text(crate::thread_typing::hub_wire(&f))).await.is_err() {
                             break;
                         }
@@ -343,6 +354,9 @@ pub async fn serve_session_events_connection(
                 match frame {
                     Ok(f) => {
                         let Some(v) = views.view.as_ref().filter(|v| v.owns_activity(&f)) else { continue };
+                        if hub_viewing::hidden_now(viewer_login.as_deref(), &v.conversation).await {
+                            continue;
+                        }
                         if write.send(Message::Text(hub_viewing::activity_json(&v.conversation, &f))).await.is_err() {
                             break;
                         }
