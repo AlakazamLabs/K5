@@ -53,7 +53,7 @@ export function MySoundRows({
   save?: SaveState
 }): React.JSX.Element {
   const tone = sound.tone ?? sound.shared.tone
-  const { volume, drag } = useRestingVolume(sound.volume ?? sound.shared.volume, typeof save === 'object', onChange)
+  const { volume, drag } = useRestingVolume(sound.volume ?? sound.shared.volume, typeof save === 'object' ? save : null, onChange)
   return (
     <>
       <SettingRow
@@ -131,7 +131,8 @@ export function MySoundRows({
 /** The slider moves at once; the server hears where it came to rest. */
 function useRestingVolume(
   saved: number,
-  refused: boolean,
+  /** The last refusal: a new one each time, so a second in a row counts. */
+  refused: object | null,
   onChange: (c: SoundChange) => void,
 ): { volume: number; drag: (v: number) => void } {
   const [draft, setDraft] = useState<number | null>(null)
@@ -155,6 +156,7 @@ function useRestingVolume(
   useEffect(() => flush, [flush])
   const drag = useCallback(
     (v: number) => {
+      if (!Number.isFinite(v)) return
       setDraft(v)
       pending.current = v
       if (timer.current) clearTimeout(timer.current)

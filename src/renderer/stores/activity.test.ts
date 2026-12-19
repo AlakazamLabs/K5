@@ -87,6 +87,17 @@ vi.mock('@/lib/daemon-cli', () => ({
 }))
 vi.mock('@/lib/completion-sound', () => ({ playCompletionSound: vi.fn() }))
 
+// Your choices, held back until a test hands them over.
+const known = vi.hoisted(() => ({ wait: false, due: [] as Array<() => void> }))
+vi.mock('@/stores/my-sounds', () => ({
+  mySounds: () => null,
+  windowSounds: () => null,
+  whenMySoundsKnown: (_id: string, fn: (mine: null) => void) => {
+    if (known.wait) known.due.push(() => fn(null))
+    else fn(null)
+  },
+}))
+
 import { playCompletionSound } from '@/lib/completion-sound'
 import {
   CHIME_DEBOUNCE_MS,
@@ -832,6 +843,57 @@ describe('notifications (T-S5d, RL11, A36)', () => {
     expect(toaster.finished).toHaveBeenCalledTimes(1)
     expect(playCompletionSound).not.toHaveBeenCalled()
     expect(state().unseenDone.size).toBe(0)
+  })
+
+  // ── P1-4: everything that allowed the sound is asked again after the wait ──
+  describe('your choices arrive after the turn ended', () => {
+    beforeEach(() => void Object.assign(known, { wait: true, due: [] }))
+    afterEach(() => void (known.wait = false))
+    const handOver = (): void => known.due.splice(0).forEach((fn) => fn())
+    async function due(): Promise<void> {
+      await start([row('s1', 'working')])
+      await vi.advanceTimersByTimeAsync(SPAWN_GRACE_MS)
+      emit(frame(2, row('s1', 'idle'), ended('turn_done')))
+      await vi.advanceTimersByTimeAsync(CHIME_DEBOUNCE_MS)
+      expect(known.due).toHaveLength(1)
+    }
+
+    it('still unseen: it rings', async () => {
+      await due()
+      handOver()
+      expect(playCompletionSound).toHaveBeenCalledTimes(1)
+    })
+
+    it('you are looking at it by now: silent', async () => {
+      await due()
+      setViewing(SCOPE, 'tab-s1', true)
+      handOver()
+      setViewing(SCOPE, 'tab-s1', false)
+      expect(playCompletionSound).not.toHaveBeenCalled()
+    })
+
+    it('it works again, or its server was left: silent', async () => {
+      await due()
+      emit(frame(3, row('s1', 'working')))
+      handOver()
+      expect(playCompletionSound).not.toHaveBeenCalled()
+      resetActivity(SCOPE)
+      handOver()
+      expect(playCompletionSound).not.toHaveBeenCalled()
+    })
+
+    it('its room was closed meanwhile: silent', async () => {
+      vi.useFakeTimers()
+      snapshots.push(snap(1, [row('in', 'working')]))
+      attachActivity(SCOPE)
+      const close = registerActivityNotify(SCOPE, { toaster: null, projects: () => [], root: '/srv/ws' })
+      await vi.advanceTimersByTimeAsync(SPAWN_GRACE_MS)
+      emit(frame(2, row('in', 'idle'), ended('turn_done')))
+      await vi.advanceTimersByTimeAsync(CHIME_DEBOUNCE_MS)
+      close()
+      handOver()
+      expect(playCompletionSound).not.toHaveBeenCalled()
+    })
   })
 
   it('a pinned room host only chimes for rows under its root', async () => {

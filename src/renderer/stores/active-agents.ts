@@ -37,7 +37,7 @@ import {
   type ActivityDisplay,
   type ActivityRow,
 } from './activity'
-import { attachMySounds } from './my-sounds'
+import { attachMySounds, resetMySounds } from './my-sounds'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import type { listen as TauriListen } from '@tauri-apps/api/event'
 import { trackListeners, type TrackedListeners } from './tracked-listeners'
@@ -1070,6 +1070,8 @@ export function __resetAgentStateForHostSwitch(): void {
   // remote cwd falsely green).
   _liveSessionCwdByKey.clear()
   resetActivity(primaryScope())
+  // The last server's sound choices never decide for this one.
+  resetMySounds(primaryScope())
   useActiveAgentsStore.setState({
     agents: new Map(),
     liveSessionCwds: new Set(),

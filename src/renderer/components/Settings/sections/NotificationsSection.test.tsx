@@ -863,6 +863,11 @@ describe('Settings → Notifications: sounds (0.47.7)', () => {
     fireEvent.change(slider, { target: { value: '90' } })
     await waitFor(() => expect(mine.textContent).toContain('not now'), { timeout: 3000 })
     await waitFor(() => expect(slider.value).toBe('40'))
+    // And a second one in a row, with the first still showing.
+    cli.postError = new Error('still not')
+    fireEvent.change(slider, { target: { value: '95' } })
+    await waitFor(() => expect(mine.textContent).toContain('still not'), { timeout: 3000 })
+    await waitFor(() => expect(slider.value).toBe('40'))
   })
 
   it('an admin sets an agent’s default sound through the workspace’s own switch', async () => {

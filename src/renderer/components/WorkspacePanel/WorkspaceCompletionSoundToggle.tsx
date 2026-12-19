@@ -161,13 +161,16 @@ export function WorkspaceCompletionSoundBell({
   const room = useRoom()
   const [busy, setBusy] = useState(false)
   const prefs = useMySounds(room.scope)
-  // The server keeps each person's own; until it's read, what it has shared.
+  // The server keeps each person's own. Until it's read the bell shows what
+  // it has shared, says so, and a click still sets your own (the answer
+  // brings the rest).
   const own = room.scope.serverSupports(NOTIFY_SOUND_FEATURE)
-  const mine = agentSoundOn(prefs, project.id)
+  const mine = own ? agentSoundOn(prefs, project.id) : null
+  const unread = own && mine === null
   const enabled = mine ?? (project.completionSoundEnabled ?? 1) !== 0
 
   const toggle = useCallback(async (): Promise<void> => {
-    if (busy || room.readOnly || (own && mine === null)) return
+    if (busy || room.readOnly) return
     const next = !enabled
     setBusy(true)
     try {
@@ -178,7 +181,7 @@ export function WorkspaceCompletionSoundBell({
     } finally {
       setBusy(false)
     }
-  }, [busy, enabled, own, mine, room.scope, room.readOnly, project.id, project.path])
+  }, [busy, enabled, own, room.scope, room.readOnly, project.id, project.path])
 
   return (
     <button
@@ -194,7 +197,9 @@ export function WorkspaceCompletionSoundBell({
       })}
       data-bell-off={enabled ? undefined : ''}
       title={
-        tip(label
+        tip(unread
+          ? `Your choice for this agent couldn’t be read yet. Click to turn its sound ${enabled ? 'off' : 'on'} for you`
+          : label
           ? enabled
             ? label
             : (offLabel ?? `${label} (off)`)

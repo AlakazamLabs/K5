@@ -35,7 +35,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla'
 import { useStore } from 'zustand'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { playCompletionSound, type ChimeKind, type ChimeProject } from '@/lib/completion-sound'
-import { mySounds, whenMySoundsKnown, windowSounds } from '@/stores/my-sounds'
+import { whenMySoundsKnown, windowSounds } from '@/stores/my-sounds'
 import { asArray } from '@/lib/as-array'
 import { perfCount } from '@/lib/perf/perf-count'
 import { rowWithAgentName, rowsOfWorkspace, sameWorkspace } from '@/stores/activity-index'
@@ -554,17 +554,18 @@ function armDone(scopeId: string, n: Notifier, row: ActivityRow): void {
 }
 
 /** The sound for one row, by this person's choices on the row's own server
- *  (`stores/my-sounds`). */
+ *  (`stores/my-sounds`). Those may have to be read first, so everything that
+ *  allowed the sound is asked again then: the row is still as it was, nobody
+ *  is looking at it, and its room is still open. */
 function chime(scopeId: string, n: Notifier, row: ActivityRow, kind: ChimeKind): void {
   const host = hostsFor(n, row)[0]
   if (!host) return
-  whenMySoundsKnown(scopeId, () =>
-    playCompletionSound(row.projectId, host.projects(), {
-      kind,
-      mine: mySounds(scopeId),
-      window: windowSounds(),
-    }),
-  )
+  whenMySoundsKnown(scopeId, (mine) => {
+    const cur = currentRow(scopeId, row.sessionId)
+    if (!cur || !n.hosts.has(host) || isViewing(n, cur)) return
+    if (kind === 'done' ? !settled(cur) : cur.display !== 'waiting') return
+    playCompletionSound(cur.projectId, host.projects(), { kind, mine, window: windowSounds() })
+  })
 }
 
 function armNeedsYou(scopeId: string, n: Notifier, row: ActivityRow): void {

@@ -23,6 +23,7 @@ import {
   normalizeCompletionSound,
   type CompletionSoundId,
 } from './completion-sound-options'
+import { readSoundsHere } from './sounds-here'
 
 /** What made it: a finished turn, or an agent waiting on you. */
 export type ChimeKind = 'done' | 'needs_you'
@@ -35,6 +36,8 @@ export interface ChimeChoices {
     when: ChimeKind | 'both' | null
     tone: CompletionSoundId | null
     volume: number | null
+    /** That server's own shared switch. */
+    shared: { on: boolean }
   } | null
   workspaces: readonly { projectId: string; sound: boolean | null; soundSource: 'user' | 'all' | 'default' | null }[]
 }
@@ -149,12 +152,15 @@ function workspaceSoundEnabled(projectId: string | null | undefined, projects: r
   return (project?.completionSoundEnabled ?? 1) !== 0
 }
 
-/** Your own answer for this agent, or null when you haven't given one. */
-function ownChoice(projectId: string | null | undefined, mine: ChimeChoices | null): boolean | null {
-  if (!mine?.sound) return null
+/** Does this agent make a sound for you: what its own server says (your
+ *  choice, else that server's shared switches), as its bell shows. An older
+ *  server says nothing: the window's shared switch and the workspace's, as
+ *  before 0.47.7. */
+function soundOn(projectId: string | null | undefined, mine: ChimeChoices | null, windowShared: boolean, projects: readonly ChimeProject[]): boolean {
+  if (!mine?.sound) return windowShared && workspaceSoundEnabled(projectId, projects)
   const row = projectId ? mine.workspaces.find((w) => w.projectId === projectId) : undefined
-  if (row?.soundSource === 'user') return row.sound
-  return mine.sound.all
+  // No row: no agent of its own, or one that server hasn't listed to us yet.
+  return row?.sound ?? mine.sound.all ?? (mine.sound.shared.on && workspaceSoundEnabled(projectId, projects))
 }
 
 /** `projectId` is the fire-time pane bind. Null/undefined → no agent of its
@@ -168,15 +174,15 @@ export function playCompletionSound(
   { kind = 'done', mine = null, window = null }: ChimeOptions = {},
 ): void {
   const settings = useSettingsStore.getState()
-  // This computer kept quiet (local), whatever the choices are.
-  if (settings.soundsHere === false) return
+  // This computer kept quiet (local), whatever the choices are. Read where
+  // it is kept too: another window may have turned it off this moment.
+  if (settings.soundsHere === false || !readSoundsHere()) return
   // "Needs me" makes a sound only for who asked for it.
   const when = mine?.sound?.when ?? 'done'
   if (when !== 'both' && when !== kind) return
   // Off is checked BEFORE the 3s throttle so a muted agent finishing does
   // not swallow a later unmuted chime.
-  const on = ownChoice(projectId, mine) ?? (settings.completionSoundEnabled && workspaceSoundEnabled(projectId, projects))
-  if (!on) return
+  if (!soundOn(projectId, mine, settings.completionSoundEnabled, projects)) return
   const now = Date.now()
   if (now - _lastPlayedAt < THROTTLE_MS) return
   _lastPlayedAt = now

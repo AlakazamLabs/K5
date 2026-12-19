@@ -14,6 +14,7 @@ const cli = vi.hoisted(() => ({
   gets: [] as string[],
   posts: [] as Array<{ scope: string; route: string; body: Json }>,
   fail: false,
+  unread: false,
 }))
 const prefs = (): Json => ({
   principal: 'sam',
@@ -26,6 +27,7 @@ vi.mock('@tauri-apps/api/event', () => ({ emit: vi.fn(async () => undefined), li
 vi.mock('@/lib/daemon-cli', () => ({
   daemonCliGet: vi.fn(async (_s: unknown, route: string) => {
     cli.gets.push(route)
+    if (cli.unread) throw new Error('offline')
     if (route === 'notify/prefs') return prefs()
     throw new Error(`unexpected GET ${route}`)
   }),
@@ -61,7 +63,7 @@ const bell = (): HTMLElement => screen.getByTestId('workspace-completion-bell')
 
 beforeEach(() => {
   __resetMySoundsForTests()
-  Object.assign(cli, { sound: true, source: 'default', gets: [], posts: [], fail: false })
+  Object.assign(cli, { sound: true, source: 'default', gets: [], posts: [], fail: false, unread: false })
 })
 afterEach(() => {
   cleanup()
@@ -97,6 +99,19 @@ describe('an agent’s bell', () => {
     await waitFor(() => expect(bell().title).toContain('on, for you'))
     await act(async () => void fireEvent.click(bell()))
     expect(cli.posts).toEqual([])
+  })
+
+  it('choices that couldn’t be read: it says so, and a click still sets yours', async () => {
+    cli.unread = true
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    render(B)
+    await waitFor(() => expect(warn).toHaveBeenCalled())
+    expect(bell().title).toBe('Your choice for this agent couldn’t be read yet. Click to turn its sound off for you')
+    await act(async () => void fireEvent.click(bell()))
+    expect(cli.posts.map((p) => p.body)).toEqual([{ workspace: { projectId: 'p1', sound: false } }])
+    expect(bell().getAttribute('aria-checked')).toBe('false')
+    expect(bell().title).toBe('Sound from this agent: off, for you. Click to turn it on')
+    warn.mockRestore()
   })
 
   it('an older server keeps its one shared switch', async () => {

@@ -23,3 +23,14 @@ export function writeSoundsHere(on: boolean): void {
     /* quota / private mode */
   }
 }
+
+/** Another window on this computer changed it (the `storage` event reaches
+ *  every window but the one that wrote). */
+export function onSoundsHereChanged(cb: (on: boolean) => void): () => void {
+  if (typeof window === 'undefined') return () => undefined
+  const onStorage = (e: StorageEvent): void => {
+    if (e.key === LS_SOUNDS_HERE || e.key === null) cb(readSoundsHere())
+  }
+  window.addEventListener('storage', onStorage)
+  return () => window.removeEventListener('storage', onStorage)
+}

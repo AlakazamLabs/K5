@@ -22,11 +22,15 @@ vi.mock('@/stores/session-events', () => ({ onAppHello: on(net.hello), onNotifyP
 
 import type { ServerScope } from '@/kessel/server-scope'
 import { useToastStore } from '@/stores/toast'
+import { DaemonHttpError } from '@/lib/daemon-http-error'
 import {
+  RETRY_FIRST_MS,
+  RETRY_MAX_MS,
   __resetMySoundsForTests,
   agentSoundOn,
   attachMySounds,
   mySounds,
+  resetMySounds,
   setAgentSound,
   whenMySoundsKnown,
 } from './my-sounds'
@@ -78,10 +82,10 @@ describe('my sounds', () => {
     expect(agentSoundOn(mySounds('a'), 'p1')).toBeNull()
     const fn = vi.fn()
     whenMySoundsKnown('a', fn)
-    expect(fn).toHaveBeenCalledTimes(1)
+    expect(fn.mock.calls).toEqual([[null]])
   })
 
-  it('a sound due before your choices are read waits for them; a failed read lets it go on', async () => {
+  it('a sound due before your choices are read waits for them, and gets them', async () => {
     let give: (v: unknown) => void = () => {}
     net.get.mockReturnValueOnce(new Promise((r) => (give = r)))
     attachMySounds(scope('a'))
@@ -92,15 +96,7 @@ describe('my sounds', () => {
     give(answer(false))
     await settle()
     expect(fn).toHaveBeenCalledTimes(1)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    net.get.mockRejectedValue(new Error('offline'))
-    attachMySounds(scope('b'))
-    const late = vi.fn()
-    whenMySoundsKnown('b', late)
-    await settle()
-    expect(late).toHaveBeenCalledTimes(1)
-    expect(warn).toHaveBeenCalled()
-    warn.mockRestore()
+    expect(agentSoundOn(fn.mock.calls[0][0], 'p1')).toBe(false)
   })
 
   it('turning one agent off shows at once, writes only your own record, and a refusal puts it back', async () => {
@@ -137,5 +133,139 @@ describe('my sounds', () => {
     await settle()
     expect(agentSoundOn(mySounds('a'), 'new')).toBe(false)
     expect(agentSoundOn(mySounds('b'), 'new')).toBe(true)
+  })
+
+  // ── P1-1: one server's choices never decide for another ──
+  it('moving to an older server forgets the last server’s choices at once', async () => {
+    const primary = { id: 'primary', has: true, serverSupports: () => primary.has }
+    net.get.mockResolvedValue(answer(true, 'all', true))
+    attachMySounds(primary as unknown as ServerScope)
+    await settle()
+    expect(agentSoundOn(mySounds('primary'), 'p1')).toBe(true)
+    primary.has = false
+    resetMySounds(primary)
+    expect(mySounds('primary')).toBeNull()
+    await settle()
+    expect(net.get).toHaveBeenCalledTimes(1)
+    const fn = vi.fn()
+    whenMySoundsKnown('primary', fn)
+    expect(fn.mock.calls).toEqual([[null]])
+  })
+
+  it('a hello from a server without the feature clears the copy too', async () => {
+    const a = { id: 'a', has: true, serverSupports: () => a.has }
+    net.get.mockResolvedValue(answer(false))
+    attachMySounds(a as unknown as ServerScope)
+    await settle()
+    a.has = false
+    fire(net.hello, 'a')
+    expect(mySounds('a')).toBeNull()
+  })
+
+  it('an answer on its way from the last server is dropped, and lets go of a waiting sound', async () => {
+    let old: (v: unknown) => void = () => {}
+    let write: (v: unknown) => void = () => {}
+    net.get.mockReturnValueOnce(new Promise((r) => (old = r))).mockResolvedValueOnce(answer(false))
+    const a = scope('primary')
+    attachMySounds(a)
+    const due = vi.fn()
+    whenMySoundsKnown('primary', due)
+    net.post.mockReturnValueOnce(new Promise((r) => (write = r)))
+    const saving = setAgentSound(a, 'p1', true)
+    resetMySounds(a)
+    await settle()
+    old(answer(true, 'all', true))
+    write(answer(true))
+    await saving
+    await settle()
+    expect(agentSoundOn(mySounds('primary'), 'p1')).toBe(false)
+    expect(due).not.toHaveBeenCalled()
+  })
+
+  // ── P1-4: choices that can't be read ──
+  describe('a read that fails', () => {
+    let warn: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      vi.useFakeTimers()
+      warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+    afterEach(() => {
+      warn.mockRestore()
+      vi.useRealTimers()
+    })
+    const tick = (ms = 0): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
+
+    it('never known: that one sound is left out, and it recovers by itself', async () => {
+      net.get.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(answer(true))
+      attachMySounds(scope('a'))
+      const first = vi.fn()
+      whenMySoundsKnown('a', first)
+      await tick()
+      expect(first).not.toHaveBeenCalled()
+      await tick(RETRY_FIRST_MS)
+      expect(net.get).toHaveBeenCalledTimes(2)
+      await tick(RETRY_FIRST_MS * 2)
+      expect(net.get).toHaveBeenCalledTimes(3)
+      const next = vi.fn()
+      whenMySoundsKnown('a', next)
+      expect(next).toHaveBeenCalledTimes(1)
+      // Known now: nothing more is asked.
+      await tick(RETRY_MAX_MS * 3)
+      expect(net.get).toHaveBeenCalledTimes(3)
+    })
+
+    it('never known: the next finished turn asks again at once', async () => {
+      net.get.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(answer(false))
+      attachMySounds(scope('a'))
+      await tick()
+      const fn = vi.fn()
+      whenMySoundsKnown('a', fn)
+      await tick()
+      expect(fn).toHaveBeenCalledTimes(1)
+      expect(agentSoundOn(fn.mock.calls[0][0], 'p1')).toBe(false)
+    })
+
+    it('known before: the last known choices go on deciding, and it is tried again', async () => {
+      net.get.mockResolvedValueOnce(answer(false)).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(answer(true))
+      attachMySounds(scope('a'))
+      await tick()
+      fire(net.changed, 'a')
+      await tick()
+      const fn = vi.fn()
+      whenMySoundsKnown('a', fn)
+      expect(agentSoundOn(fn.mock.calls[0][0], 'p1')).toBe(false)
+      await tick(RETRY_FIRST_MS)
+      expect(agentSoundOn(mySounds('a'), 'p1')).toBe(true)
+    })
+
+    it('waits longer each time, a minute at most, and stops with its last reader', async () => {
+      net.get.mockRejectedValue(new Error('offline'))
+      const release = attachMySounds(scope('a'))
+      await tick()
+      const gaps: number[] = []
+      for (let n = 1; n < 7; n++) {
+        let waited = 0
+        while (net.get.mock.calls.length === n) {
+          await tick(1000)
+          waited += 1000
+        }
+        gaps.push(waited)
+      }
+      expect(gaps).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000])
+      release()
+      await tick(RETRY_MAX_MS * 3)
+      expect(net.get).toHaveBeenCalledTimes(7)
+    })
+
+    it('a login that can’t have choices there hears the shared default, and isn’t asked over and over', async () => {
+      net.get.mockRejectedValue(new DaemonHttpError('reserved', 403, 'reserved_login'))
+      attachMySounds(scope('a'))
+      const fn = vi.fn()
+      whenMySoundsKnown('a', fn)
+      await tick()
+      expect(fn.mock.calls).toEqual([[null]])
+      await tick(RETRY_MAX_MS * 3)
+      expect(net.get).toHaveBeenCalledTimes(1)
+    })
   })
 })

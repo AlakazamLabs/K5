@@ -340,7 +340,7 @@ describe('0.46.1 — completion sound volume and choice', () => {
 describe('0.47.7 — each person chooses for themselves', () => {
   const started = (): number => FakeAudioContext.oscillatorsStarted
   const choices = (sound: Partial<NonNullable<ChimeChoices['sound']>> = {}, rows: ChimeChoices['workspaces'] = []): ChimeChoices => ({
-    sound: { all: null, when: null, tone: null, volume: null, ...sound },
+    sound: { all: null, when: null, tone: null, volume: null, shared: { on: true }, ...sound },
     workspaces: rows,
   })
   const row = (projectId: string, sound: boolean, soundSource: 'user' | 'all' | 'default') => ({ projectId, sound, soundSource })
@@ -372,15 +372,22 @@ describe('0.47.7 — each person chooses for themselves', () => {
     expect(started()).toBe(2)
   })
 
-  it('nothing chosen: exactly the shared switches, even when the server’s own answer differs', () => {
-    // An update must not change what anyone hears, so the old rule decides.
-    const mine = choices({}, [row('ws-a', false, 'default')])
-    playCompletionSound('ws-a', projects, { mine })
-    expect(started()).toBe(2)
-    vi.setSystemTime(2_010_000)
+  // ── P1-2: the agent's own server decides, not the window's ──
+  it('nothing chosen: the agent’s own server’s shared switches, never the window’s', () => {
+    // That server is off, this window's is on.
+    playCompletionSound('ws-a', projects, { mine: choices({ shared: { on: false } }, [row('ws-a', false, 'default')]) })
+    playCompletionSound('not-listed-yet', projects, { mine: choices({ shared: { on: false } }) })
+    expect(started()).toBe(0)
+    // And the other way round.
     completionSoundEnabled = false
     playCompletionSound('ws-a', projects, { mine: choices({}, [row('ws-a', true, 'default')]) })
     expect(started()).toBe(2)
+  })
+
+  it('nothing chosen, an agent not listed yet: its workspace’s own switch counts', () => {
+    projects = [{ id: 'ws-a', completionSoundEnabled: 0 }]
+    playCompletionSound('ws-a', projects, { mine: choices() })
+    expect(started()).toBe(0)
   })
 
   it('all off holds for an agent the server hasn’t listed, and one agent is the exception', () => {
@@ -416,6 +423,12 @@ describe('0.47.7 — each person chooses for themselves', () => {
     FakeAudioContext.notes = []
     playCompletionSound('ws-a', projects, { mine: choices(), window: choices({ tone: 'pop', volume: 100 }) })
     expect(peaks()).toEqual([expect.closeTo(0.6)])
+  })
+
+  it('turned quiet in another window this moment: silent before this window’s store hears of it', () => {
+    vi.stubGlobal('localStorage', { getItem: (k: string) => (k === 'k2.soundsHere' ? 'false' : null) })
+    playCompletionSound('ws-a', projects, { mine: choices({ all: true }) })
+    expect(started()).toBe(0)
   })
 
   it('this computer kept quiet: silent whatever the choices are', () => {

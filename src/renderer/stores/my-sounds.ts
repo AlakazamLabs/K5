@@ -10,12 +10,18 @@
 //   too, shared with the logins marked "This is me".
 // - A server without `notify-sound-v1` has no copy: its sound stays the
 //   shared switch per workspace.
+// - A copy is one server's. When the window moves to another server
+//   (`resetMySounds`) it goes, and so does any answer still on its way.
+// - A read that fails keeps the copy there is and is tried again by itself.
+//   With no copy yet, an agent's sound is left out that once: a muted agent
+//   that rings is worse than one missed sound.
 
 import { create } from 'zustand'
 import { useEffect } from 'react'
 import type { ServerScope } from '@/kessel/server-scope'
 import { onAppHello, onNotifyPrefsChanged } from '@/stores/session-events'
 import { useToastStore } from '@/stores/toast'
+import { httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
 import { fetchNotifyPrefs, setMyAgent, type NotifyPrefs } from '@/components/Settings/sections/notify-api'
 
 export const NOTIFY_SOUND_FEATURE = 'notify-sound-v1'
@@ -27,7 +33,18 @@ interface Entry {
   /** Only the newest read or write lands. */
   generation: number
   reading: Promise<void> | null
+  /** Bumped when the window's server changed: whoever waits is let go. */
+  server: number
+  /** This login can't have choices there (the server said so for good): the
+   *  shared default decides, as on an older server. */
+  none: boolean
+  failures: number
+  retry: ReturnType<typeof setTimeout> | null
 }
+
+/** A failed read is tried again after 5 s, then 10, 20 … at most a minute. */
+export const RETRY_FIRST_MS = 5_000
+export const RETRY_MAX_MS = 60_000
 
 const entries = new Map<string, Entry>()
 
@@ -40,17 +57,52 @@ function put(scopeId: string, prefs: NotifyPrefs | null): void {
   })
 }
 
+function supported(e: Entry): boolean {
+  return e.scope.serverSupports(NOTIFY_SOUND_FEATURE)
+}
+
+function stopRetry(e: Entry): void {
+  if (e.retry) clearTimeout(e.retry)
+  e.retry = null
+}
+
+/** The server's answer for this person, however it came. */
+function landed(e: Entry, prefs: NotifyPrefs): void {
+  stopRetry(e)
+  e.failures = 0
+  e.none = false
+  put(e.scope.id, prefs)
+}
+
+/** A refusal that no retry changes: no such route, or a login that can't
+ *  have a record. */
+function neverAnswers(err: unknown): boolean {
+  return httpStatusOf(err) === 404 || httpCodeOf(err) === 'reserved_login'
+}
+
 function read(e: Entry): Promise<void> {
-  if (!e.scope.serverSupports(NOTIFY_SOUND_FEATURE)) return Promise.resolve()
+  stopRetry(e)
   const gen = ++e.generation
+  if (!supported(e)) {
+    e.reading = null
+    if (mySounds(e.scope.id)) put(e.scope.id, null)
+    return Promise.resolve()
+  }
   const done = fetchNotifyPrefs(e.scope)
     .then(
       (p) => {
-        if (gen === e.generation) put(e.scope.id, p)
+        if (gen === e.generation) landed(e, p)
       },
       (err: unknown) => {
-        // Kept: the last copy. The next hello or change reads it again.
-        console.warn('[my-sounds] read failed:', err)
+        if (gen !== e.generation) return
+        if (neverAnswers(err)) {
+          e.none = true
+          put(e.scope.id, null)
+          return
+        }
+        console.warn('[my-sounds] read failed, trying again:', err)
+        e.retry = setTimeout(() => void read(e), Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** e.failures))
+        e.failures += 1
       },
     )
     .finally(() => {
@@ -64,7 +116,7 @@ function read(e: Entry): Promise<void> {
 export function attachMySounds(scope: ServerScope): () => void {
   let e = entries.get(scope.id)
   if (!e) {
-    const made: Entry = { scope, refs: 0, unsubs: [], generation: 0, reading: null }
+    const made: Entry = { scope, refs: 0, unsubs: [], generation: 0, reading: null, server: 0, none: false, failures: 0, retry: null }
     made.unsubs = [onAppHello(scope, () => void read(made)), onNotifyPrefsChanged(scope, () => void read(made))]
     entries.set(scope.id, made)
     e = made
@@ -82,11 +134,25 @@ export function attachMySounds(scope: ServerScope): () => void {
     mine.refs -= 1
     if (mine.refs > 0) return
     mine.generation += 1
+    stopRetry(mine)
     for (const off of mine.unsubs) off()
     entries.delete(mine.scope.id)
     // The next login on this server is maybe not this person.
     put(mine.scope.id, null)
   }
+}
+
+/** The window moved to another server, or signed in again (`active-agents`'
+ *  host-switch reset): the copy and every answer on its way were the last
+ *  server's. Reads the new one. */
+export function resetMySounds(scope: Pick<ServerScope, 'id'>): void {
+  const e = entries.get(scope.id)
+  if (!e) return
+  e.server += 1
+  e.none = false
+  e.failures = 0
+  put(scope.id, null)
+  void read(e)
 }
 
 /** Your choices on a server, or null: an older one, or not read. */
@@ -99,16 +165,32 @@ export function windowSounds(): NotifyPrefs | null {
   return mySounds('primary')
 }
 
-/** Run `fn` once your choices on that server are known: now, or after the
- *  read in flight, so an agent you turned off never rings meanwhile. A read
- *  that fails still runs it (the shared default then decides). */
-export function whenMySoundsKnown(scopeId: string, fn: () => void): void {
+/** Run `fn` with your choices on that server: now, or after the read in
+ *  flight, so an agent you turned off never rings meanwhile. `null`: there are
+ *  none (an older server), so the shared default decides. Not run at all when
+ *  they can't be read (the read goes on trying), or when the window has moved
+ *  to another server or the room closed meanwhile. */
+export function whenMySoundsKnown(scopeId: string, fn: (mine: NotifyPrefs | null) => void): void {
   const e = entries.get(scopeId)
-  if (!e || mySounds(scopeId) || !e.scope.serverSupports(NOTIFY_SOUND_FEATURE)) {
-    fn()
-    return
+  if (!e || e.none || !supported(e)) return fn(null)
+  const known = mySounds(scopeId)
+  if (known) return fn(known)
+  void waitForRead(e).then((mine) => {
+    if (mine !== undefined) fn(mine)
+  })
+}
+
+/** `undefined`: not known, or no longer asked. */
+async function waitForRead(e: Entry): Promise<NotifyPrefs | null | undefined> {
+  const server = e.server
+  // A newer read (the choices changed meanwhile) replaces the one waited for.
+  for (let next: Promise<void> | null = e.reading ?? read(e); next; next = e.reading) {
+    await next
+    if (entries.get(e.scope.id) !== e || e.server !== server) return undefined
+    const now = mySounds(e.scope.id)
+    if (now || e.none) return now
   }
-  void (e.reading ?? read(e)).then(fn)
+  return undefined
 }
 
 /** React: your choices on `scope`'s server, kept fresh while mounted. */
@@ -131,6 +213,9 @@ export function agentSoundOn(prefs: NotifyPrefs | null, projectId: string): bool
 export async function setAgentSound(scope: ServerScope, projectId: string, on: boolean): Promise<void> {
   const before = mySounds(scope.id)
   const e = entries.get(scope.id)
+  // A read in flight is older than this choice: dropped, and read again only
+  // if the write fails.
+  const unread = !before || e?.reading != null
   const gen = e ? ++e.generation : 0
   const current = (): boolean => e !== undefined && entries.get(scope.id) === e && e.generation === gen
   if (before) {
@@ -141,9 +226,12 @@ export async function setAgentSound(scope: ServerScope, projectId: string, on: b
   }
   try {
     const next = await setMyAgent(projectId, { sound: on }, scope)
-    if (current()) put(scope.id, next)
+    if (e && current()) landed(e, next)
   } catch (err) {
-    if (current()) put(scope.id, before)
+    if (e && current()) {
+      put(scope.id, before)
+      if (unread) void read(e)
+    }
     const why = err instanceof Error ? err.message : String(err)
     useToastStore.getState().addToast(`Couldn’t change this agent’s sound: ${why}`, 'error')
   }
@@ -151,7 +239,11 @@ export async function setAgentSound(scope: ServerScope, projectId: string, on: b
 
 /** Tests: forget every server. */
 export function __resetMySoundsForTests(): void {
-  for (const e of entries.values()) for (const off of e.unsubs) off()
+  for (const e of entries.values()) {
+    stopRetry(e)
+    e.generation += 1
+    for (const off of e.unsubs) off()
+  }
   entries.clear()
   useStore.setState({ prefs: {} })
 }

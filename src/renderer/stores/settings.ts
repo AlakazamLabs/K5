@@ -39,7 +39,7 @@ import {
   type ThreadTextWidthPref,
 } from '@/components/SessionView/threadTextWidth'
 import { readLinkPreviewsSend, writeLinkPreviewsSend } from '@/lib/link-preview-setting'
-import { readSoundsHere, writeSoundsHere } from '@/lib/sounds-here'
+import { onSoundsHereChanged, readSoundsHere, writeSoundsHere } from '@/lib/sounds-here'
 // Phase 2 Unit 7a — settings live in the daemon; renderer hits
 // `/cli/settings/{get,update,reset}` directly. The Tauri `settings_*`
 // proxy commands still exist (back-compat for any caller not yet
@@ -1214,6 +1214,9 @@ export function bootSettings(): void {
     void useSettingsStore.getState().fetchSettings()
   })
 }
+
+// "Agent sounds on this computer", turned on or off in another window.
+onSoundsHereChanged((on) => useSettingsStore.setState({ soundsHere: on }))
 
 // #625 — on a real active-host CHANGE, re-fetch ALL app settings from the
 // NEW host's daemon. `fetchSettings()` does its own host-aware
