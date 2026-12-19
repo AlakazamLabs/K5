@@ -251,14 +251,21 @@ pub fn digest_once(now: i64) -> usize {
 }
 
 /// The daemon's hourly look for a summary that is due, headless.
+///
+/// First, once after the update, the owner's line about an admin agent that
+/// was already on ([`super::update_note`]).
 pub fn spawn_digest() {
+    let booted = chrono::Utc::now().timestamp();
     std::thread::Builder::new()
         .name("admin-agent-digest".into())
-        .spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_secs(3600));
-            if k2_core::db::try_shared().is_some() {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                digest_once(now);
+        .spawn(move || {
+            super::update_note::tell_when_ready(booted);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+                if k2_core::db::try_shared().is_some() {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                    digest_once(now);
+                }
             }
         })
         .map(|_| ())

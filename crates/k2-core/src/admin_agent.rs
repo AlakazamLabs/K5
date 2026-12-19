@@ -1199,6 +1199,19 @@ pub fn stored_admin_agents(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     rows.collect()
 }
 
+/// The admin agents that act now and did before `at` (unix seconds), each
+/// with when its switch was turned on, the earliest first. Empty while the
+/// server switch is off or was turned on since.
+pub fn acting_since(conn: &Connection, at: i64) -> rusqlite::Result<Vec<(String, i64)>> {
+    let server: Option<i64> = conn.query_row("SELECT set_at FROM admin_agent_server WHERE id = 1", [], |r| r.get(0)).optional()?.flatten();
+    if !server_on_with(conn) || server.is_some_and(|s| s >= at) {
+        return Ok(Vec::new());
+    }
+    let mut st = conn.prepare("SELECT workspace_id, set_at FROM admin_agents WHERE set_at < ?1 ORDER BY set_at, workspace_id")?;
+    let rows = st.query_map([at], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
 /// Is `ws` acting as an admin agent now? The server switch is on and its
 /// own switch is on. A read error is "not admin" (C-10.4): the admin verbs
 /// refuse it, the ordinary verbs treat it as any agent.

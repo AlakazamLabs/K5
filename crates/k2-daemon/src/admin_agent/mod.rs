@@ -22,6 +22,7 @@ pub mod provenance;
 pub mod routes;
 pub mod setup;
 pub mod ticket;
+pub(crate) mod update_note;
 
 /// A workspace's name as people see it (its name, else its handle).
 pub(crate) fn name_of(ws: &str) -> String {
