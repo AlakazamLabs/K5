@@ -21,6 +21,7 @@ vi.mock('@/lib/home-chat/events-socket', async (orig) => ({
   subscribeHomeChatEvents: () => () => undefined,
 }))
 
+import { useEffect } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import HomeChatView from './HomeChatView'
 import { applyHomeChatFrame, resetHomeChatForTests } from '@/stores/home-chat'
@@ -70,7 +71,7 @@ beforeEach(() => {
         {
           server.asked.push(p?.after)
           if (server.out) throw new Error('no line')
-          const after = server.rows.filter((r) => Number(r.id) > Number(p?.after ?? 0))
+          const after = (p?.conv === '700' ? [m(11), m(12)] : server.rows).filter((r) => Number(r.id) > Number(p?.after ?? 0))
           const answer = { ok: true, conv: '600', page: { items: after.slice(p?.after ? 0 : -Number(p?.limit)).slice(0, Number(p?.limit)), has_more: server.more } }
           if (server.gate) await server.gate
           return answer
@@ -179,15 +180,27 @@ it('nothing was ever loaded: the error shows, and goes by itself with the first 
   expect(screen.queryByTestId('home-chat-error')).toBeNull()
 })
 
+/** The server's hello in the very pass that opens `conv`: after the view's own effects, before it draws again. */
+function Hello({ conv }: { conv: string }): null {
+  useEffect(() => {
+    if (conv === '700') applyHomeChatFrame('local', { type: 'hello', chat: 'live' }, Date.now())
+  }, [conv])
+  return null
+}
+
 it('the line back in the moment another conversation is opened: that one is read whole, not from where the other was', async () => {
-  const view = render(<HomeChatView target={CHANNEL} />)
+  const at = (conv: string): React.JSX.Element => (
+    <>
+      <HomeChatView target={{ ...CHANNEL, conv, address: `${conv}::local` } as HomeChatTarget} />
+      <Hello conv={conv} />
+    </>
+  )
+  const view = render(at('600'))
   await screen.findByText('b2')
   h.get.mockClear()
-  act(() => {
-    view.rerender(<HomeChatView target={{ ...CHANNEL, conv: '700', address: '700::local' } as HomeChatTarget} />)
-    applyHomeChatFrame('local', { type: 'hello', chat: 'live' }, Date.now())
-  })
-  const its = (): (Record<string, unknown> | undefined)[] => h.get.mock.calls.filter((c) => c[1] === 'home-chat/messages' && c[2]?.conv === '700').map((c) => c[2])
-  await waitFor(() => expect(its().length).toBeGreaterThan(0))
-  expect(its()[0]?.after).toBeUndefined()
+  act(() => view.rerender(at('700')))
+  const its = (): unknown[] => h.get.mock.calls.filter((c) => c[1] === 'home-chat/messages' && c[2]?.conv === '700').map((c) => c[2]?.after)
+  await screen.findByText('b12')
+  // Whole first, and the hello's own from where that one ended.
+  await waitFor(() => expect(its()).toEqual([undefined, '12']))
 })
