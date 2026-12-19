@@ -16,6 +16,7 @@ use k2_core::permission::catalog::{
     ActionSpec, Area, Direction, Expiry, Floor, Grant, NotCardableSpec, ParamFrom, ParamKind, ParamSpec, Proof, SettingsRef, Undo,
     Wall, WallCoverage, WallMatch, WallMethod, Words,
 };
+use k2_core::{cli_name, product_name};
 
 use super::held::text_param;
 use super::switches::applied;
@@ -44,7 +45,7 @@ pub(crate) static SPAM_FILTER: ActionSpec = ActionSpec {
         retry: "",
     },
     undo: Undo::None,
-    settings: SettingsRef { page: "email-hosting", path: "Settings → Email hosting → Self-learning filter" },
+    settings: SettingsRef { page: "email-hosting", path: concat!(cli_name!(), " hostmail spam filter <mode> (a terminal outside ", product_name!(), ")") },
     walls: &[Wall {
         matches: WallMatch::Code { status: 403, code: "owner_only" },
         route_prefix: ROUTE,

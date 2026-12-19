@@ -48,6 +48,11 @@ fn the_card_is_registered_at_the_routes_admin_floor() {
     assert!(matches!(r.spec.undo, Undo::None));
     let params: Vec<(&str, ParamKind, bool, &[&str])> = r.spec.params.iter().map(|p| (p.key, p.kind, p.required, p.choices)).collect();
     assert_eq!(params, [("mode", ParamKind::Choice, true, &MODES[..])]);
+    // There is no switch for it in Settings: the card names the command.
+    assert_eq!(
+        r.spec.settings.path,
+        format!("{} hostmail spam filter <mode> (a terminal outside {})", k2_core::brand::CLI_NAME, k2_core::brand::PRODUCT_NAME)
+    );
     for m in MODES {
         assert!(crate::mail::spam_filter::parse_change(m).is_ok(), "{m}: the route takes every card choice");
     }
