@@ -145,11 +145,184 @@ fn every_source_is_in_the_list_newest_first() {
     );
     let text = v.to_string();
     assert!(!text.contains("THE-"), "no text, why or status: {text}");
-    assert_eq!(v["items"][0]["session"], json!({"id": "s-x", "kind": "sidecar", "name": "rev"}));
+    assert_eq!(v["items"][0]["session"], json!({"id": "s-x", "kind": "sidecar", "name": "rev", "login": null}));
     assert_eq!(v["items"][2]["session"]["name"], "rev", "a session is named as its change names it");
     assert_eq!((&v["items"][0]["rights"], &v["items"][1]["rights"]), (&json!("own"), &Value::Null));
     let (_, v) = call(&Who::Owner, &[("agent", &handle), ("limit", "2")]);
     assert_eq!((v["items"].as_array().map(Vec::len), &v["more"]), (Some(2), &json!(true)));
     let (_, v) = call(&Who::Owner, &[("agent", &handle), ("since", &(now - 15).to_string())]);
     assert_eq!(v["items"].as_array().map(Vec::len), Some(2));
+}
+
+/// Rows at fixed times for the window and kind tests (`start` a whole second):
+/// `n` changes, at `start + 500` ms and then every second, and a message at
+/// `start + 2000` (its table keeps whole seconds).
+fn seeded(name: &str, start: i64, n: i64) -> (String, String) {
+    let (ws, handle) = workspace(name);
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let rows: Vec<Row> = (0..n)
+        .map(|k| Row {
+            at: start + k * 1000 + 500,
+            workspace_id: ws.clone(),
+            what: format!("done {k}"),
+            rights: RIGHTS_OWN.into(),
+            proof: "passport".into(),
+            ..Row::default()
+        })
+        .collect();
+    store::insert(&conn, &rows).expect("changes");
+    conn.execute(
+        "INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, delivered, at, state) VALUES (?1, ?2, 'passport', 'ops', 1, ?3, 'typed_in')",
+        params![deliveries::new_id(), ws, (start + 2000) / 1000],
+    )
+    .expect("a message");
+    (ws, handle)
+}
+
+fn whats(v: &Value) -> Vec<String> {
+    v["items"].as_array().expect("items").iter().map(|i| i["what"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// `before=` is a cursor: the rows strictly older than an item's `at`, and the
+/// pages together are the whole list once.
+#[test]
+fn before_pages_through_the_list() {
+    let start = (chrono::Utc::now().timestamp() - 3600) * 1000;
+    let (_, h) = seeded("aa-before", start, 5);
+    let mut seen = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut pairs = vec![("agent", h.as_str()), ("limit", "2")];
+        if let Some(c) = cursor.as_deref() {
+            pairs.push(("before", c));
+        }
+        let (status, v) = call(&Who::Owner, &pairs);
+        assert_eq!(status, "200 OK", "{v}");
+        let items = v["items"].as_array().expect("items").clone();
+        assert!(items.iter().all(|i| cursor.as_deref().is_none_or(|c| i["at"].as_i64().unwrap() < c.parse::<i64>().unwrap())), "strictly older: {v}");
+        seen.extend(whats(&v));
+        if v["more"] != json!(true) {
+            break;
+        }
+        cursor = Some(items.last().expect("a page with more has items")["at"].as_i64().unwrap().to_string());
+    }
+    assert_eq!(seen, ["done 4", "done 3", "done 2", "msg", "done 1", "done 0"], "every row once, newest first");
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("before", &(start + 2000).to_string())]);
+    assert_eq!(whats(&v), ["done 1", "done 0"], "not the item at that time");
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("before", &(start + 2001).to_string())]);
+    assert_eq!(whats(&v), ["msg", "done 1", "done 0"]);
+    assert_eq!(v["before"], json!(start + 2001));
+    assert_eq!(call(&Who::Owner, &[("agent", &h), ("before", "soon")]).1["error"]["code"], "usage");
+}
+
+/// `until=` ends a window on the server, `since=` starts it; `more` is about
+/// that window.
+#[test]
+fn until_cuts_a_window() {
+    let start = (chrono::Utc::now().timestamp() - 7200) * 1000;
+    let (_, h) = seeded("aa-until", start, 5);
+    let (from, to) = ((start + 1000).to_string(), (start + 3000).to_string());
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("since", &(from.parse::<i64>().unwrap() / 1000).to_string()), ("until", &to)]);
+    assert_eq!(whats(&v), ["done 2", "msg", "done 1"], "from since, up to until and not at it: {v}");
+    assert_eq!((&v["more"], &v["until"]), (&json!(false), &json!(start + 3000)));
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("until", &to), ("limit", "2")]);
+    assert_eq!((whats(&v), &v["more"]), (vec!["done 2".to_string(), "msg".to_string()], &json!(true)));
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("until", &to), ("before", &(start + 2001).to_string())]);
+    assert_eq!(whats(&v), ["msg", "done 1", "done 0"], "the earlier of the two");
+}
+
+/// `kind=` filters on the server, so `more` is right under it.
+#[test]
+fn kind_filters_on_the_server() {
+    let start = (chrono::Utc::now().timestamp() - 10_800) * 1000;
+    let (_, h) = seeded("aa-kind", start, 120);
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("kind", "message"), ("limit", "5")]);
+    assert_eq!((whats(&v), &v["more"], &v["kind"]), (vec!["msg".to_string()], &json!(false), &json!("message")), "the one message, past 120 changes: {v}");
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("kind", "change"), ("limit", "5")]);
+    assert_eq!((v["items"].as_array().map(Vec::len), &v["more"]), (Some(5), &json!(true)));
+    assert!(v["items"].as_array().expect("items").iter().all(|i| i["kind"] == "change"), "{v}");
+    for k in KINDS {
+        assert_eq!(call(&Who::Owner, &[("agent", &h), ("kind", k)]).0, "200 OK", "{k}");
+    }
+    assert_eq!(call(&Who::Owner, &[("agent", &h), ("kind", "chat")]).1["error"]["code"], "usage");
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("kind", "vault")]);
+    assert!(whats(&v).is_empty(), "{v}");
+}
+
+/// A change that made a message is a message, under `kind=change` too.
+#[test]
+fn a_list_of_changes_leaves_out_what_became_a_message() {
+    let (ws, h) = workspace("aa-kind-made");
+    let now = chrono::Utc::now().timestamp() - 100;
+    let id = deliveries::new_id();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        store::insert(&conn, &[Row { at: now * 1000, workspace_id: ws.clone(), what: "msg".into(), reference: id.clone(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }])
+            .expect("the change");
+        conn.execute(
+            "INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, delivered, at, state) VALUES (?1, ?2, 'passport', 'ops', 1, ?3, 'typed_in')",
+            params![id, ws, now],
+        )
+        .expect("its message");
+    }
+    assert!(whats(&call(&Who::Owner, &[("agent", &h), ("kind", "change")]).1).is_empty());
+    assert_eq!(whats(&call(&Who::Owner, &[("agent", &h), ("kind", "message")]).1), ["msg"]);
+}
+
+/// When this server began keeping the list, from the migration.
+#[test]
+fn the_answer_says_when_the_list_began() {
+    let (_, h) = workspace("aa-started");
+    let (_, v) = call(&Who::Owner, &[("agent", &h)]);
+    let at = v["startedAt"].as_i64().unwrap_or_else(|| panic!("startedAt: {v}"));
+    assert!(at > 1_700_000_000_000 && at <= chrono::Utc::now().timestamp_millis(), "{at}");
+}
+
+/// A terminal row's session carries the login that opened it; others carry
+/// none.
+#[test]
+fn a_terminal_row_names_its_login() {
+    let (ws, h) = workspace("aa-login");
+    let now = chrono::Utc::now().timestamp() - 50;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let row = |at: i64, sid: &str, kind: &str, name: &str| Row {
+            at,
+            workspace_id: ws.clone(),
+            session_id: sid.into(),
+            session_kind: kind.into(),
+            session_name: name.into(),
+            what: "done".into(),
+            rights: RIGHTS_OWN.into(),
+            proof: "passport".into(),
+            ..Row::default()
+        };
+        store::insert(&conn, &[row(now * 1000, "t1", "terminal", "mo"), row(now * 1000 - 1, "t2", "terminal", ""), row(now * 1000 - 2, "m1", "main", "")]).expect("rows");
+    }
+    let (_, v) = call(&Who::Owner, &[("agent", &h)]);
+    let logins: Vec<&Value> = v["items"].as_array().expect("items").iter().map(|i| &i["session"]["login"]).collect();
+    assert_eq!(logins, [&json!("mo"), &Value::Null, &Value::Null]);
+}
+
+/// A setting change reads with its name in words beside its key.
+#[test]
+fn a_setting_change_has_its_name_in_words() {
+    assert_eq!(target_name("workspace set", "default_model"), "default model");
+    assert_eq!(target_name("settings update", "defaultModel, terminal"), "default model, terminal");
+    assert_eq!(target_name("settings update", "phonePushEnabled, …"), "phone push enabled, …");
+    assert_eq!(target_name("workspace set", "allow_remote_instruct"), "messages from agents on other servers");
+    assert_eq!(target_name("msg", "default_model"), "", "only a setting change");
+    assert_eq!(target_name("workspace set", ""), "");
+    let (ws, h) = workspace("aa-setting");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        store::insert(&conn, &[Row { at: chrono::Utc::now().timestamp_millis() - 1000, workspace_id: ws, what: "workspace set".into(), target: "default_model".into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }])
+            .expect("row");
+    }
+    let (_, v) = call(&Who::Owner, &[("agent", &h)]);
+    assert_eq!((&v["items"][0]["target"], &v["items"][0]["targetName"]), (&json!("default_model"), &json!("default model")));
 }

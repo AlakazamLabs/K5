@@ -25,3 +25,12 @@ CREATE TABLE IF NOT EXISTS agent_activity (
 CREATE INDEX IF NOT EXISTS agent_activity_by_agent ON agent_activity (workspace_id, at);
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS agent_activity_by_time ON agent_activity (at);
+--> statement-breakpoint
+-- When this server began keeping the list: the first time this ran, in Unix
+-- milliseconds. One row; never written again.
+CREATE TABLE IF NOT EXISTS agent_activity_started (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  at INTEGER NOT NULL
+);
+--> statement-breakpoint
+INSERT OR IGNORE INTO agent_activity_started (id, at) VALUES (1, CAST(strftime('%s', 'now') AS INTEGER) * 1000);

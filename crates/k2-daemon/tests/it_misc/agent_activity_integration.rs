@@ -19,7 +19,7 @@ fn rows(ws: &str) -> Vec<k2_core::agent_activity::Row> {
     k2_daemon::agent_activity::flush().expect("flush");
     let db = k2_core::db::shared();
     let conn = db.lock();
-    k2_core::agent_activity::list(&conn, Some(ws), None, 500).expect("list")
+    k2_core::agent_activity::list(&conn, Some(ws), None, None, 500).expect("list")
 }
 
 fn what(e: &Env) -> Vec<(String, String, String, String)> {

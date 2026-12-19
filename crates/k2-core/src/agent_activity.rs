@@ -85,13 +85,21 @@ pub fn insert(conn: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Rows newest first: one agent's, or every agent's with `None`.
-pub fn list(conn: &Connection, workspace_id: Option<&str>, since_ms: Option<i64>, limit: usize) -> rusqlite::Result<Vec<Row>> {
+/// When this server began keeping the list (Unix ms), or `None` when that
+/// isn't known.
+pub fn started_at(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT at FROM agent_activity_started WHERE id = 1", [], |r| r.get(0)).optional()
+}
+
+/// Rows newest first: one agent's, or every agent's with `None`; from
+/// `since_ms` on, and before `before_ms` (not at it).
+pub fn list(conn: &Connection, workspace_id: Option<&str>, since_ms: Option<i64>, before_ms: Option<i64>, limit: usize) -> rusqlite::Result<Vec<Row>> {
     let mut st = conn.prepare(&format!(
-        "SELECT {COLS} FROM agent_activity WHERE {} AND at >= ?2 ORDER BY at DESC, id DESC LIMIT ?3",
+        "SELECT {COLS} FROM agent_activity WHERE {} AND at >= ?2 AND at < ?4 ORDER BY at DESC, id DESC LIMIT ?3",
         if workspace_id.is_some() { "workspace_id = ?1" } else { "?1 IS NULL" }
     ))?;
-    let rows = st.query_map(params![workspace_id, since_ms.unwrap_or(i64::MIN), limit as i64], |r| {
+    let rows = st.query_map(params![workspace_id, since_ms.unwrap_or(i64::MIN), limit as i64, before_ms.unwrap_or(i64::MAX)], |r| {
         Ok(Row {
             at: r.get(0)?,
             workspace_id: r.get(1)?,
@@ -154,10 +162,23 @@ mod tests {
         let c = db();
         insert(&c, &[row("a", 10, "one"), row("b", 20, "two"), row("a", 30, "three")]).expect("insert");
         let what = |v: Vec<Row>| v.into_iter().map(|r| r.what).collect::<Vec<_>>();
-        assert_eq!(what(list(&c, Some("a"), None, 10).expect("list")), ["three", "one"]);
-        assert_eq!(what(list(&c, None, None, 10).expect("list")), ["three", "two", "one"]);
-        assert_eq!(what(list(&c, None, Some(20), 10).expect("list")), ["three", "two"], "since is included");
-        assert_eq!(what(list(&c, None, None, 1).expect("list")), ["three"]);
+        assert_eq!(what(list(&c, Some("a"), None, None, 10).expect("list")), ["three", "one"]);
+        assert_eq!(what(list(&c, None, None, None, 10).expect("list")), ["three", "two", "one"]);
+        assert_eq!(what(list(&c, None, Some(20), None, 10).expect("list")), ["three", "two"], "since is included");
+        assert_eq!(what(list(&c, None, None, None, 1).expect("list")), ["three"]);
+        assert_eq!(what(list(&c, None, None, Some(30), 10).expect("list")), ["two", "one"], "before is left out");
+        assert_eq!(what(list(&c, Some("a"), Some(10), Some(30), 10).expect("list")), ["one"], "a window");
+    }
+
+    #[test]
+    fn the_list_knows_when_it_began() {
+        let c = db();
+        let first = started_at(&c).expect("read").expect("written when the table was made");
+        assert!(first > 1_700_000_000_000, "milliseconds: {first}");
+        crate::db::run_migrations(&c).expect("again");
+        assert_eq!(started_at(&c).expect("read"), Some(first), "never written again");
+        c.execute("DELETE FROM agent_activity_started", []).expect("delete");
+        assert_eq!(started_at(&c).expect("read"), None, "unknown");
     }
 
     #[test]
@@ -178,7 +199,7 @@ mod tests {
             server: "alice.k2.dev".into(),
         };
         insert(&c, std::slice::from_ref(&r)).expect("insert");
-        assert_eq!(list(&c, Some("w"), None, 10).expect("list"), [r]);
+        assert_eq!(list(&c, Some("w"), None, None, 10).expect("list"), [r]);
     }
 
     #[test]
@@ -189,8 +210,8 @@ mod tests {
         rows.extend((0..5).map(|i| row("b", now - i, &format!("b{i}"))));
         insert(&c, &rows).expect("insert");
         assert_eq!(prune_to(&c, now, 3).expect("prune"), 3);
-        assert_eq!(list(&c, Some("a"), None, 10).expect("list").len(), 1);
-        let b: Vec<String> = list(&c, Some("b"), None, 10).expect("list").into_iter().map(|r| r.what).collect();
+        assert_eq!(list(&c, Some("a"), None, None, 10).expect("list").len(), 1);
+        let b: Vec<String> = list(&c, Some("b"), None, None, 10).expect("list").into_iter().map(|r| r.what).collect();
         assert_eq!(b, ["b0", "b1", "b2"], "the newest stay");
         assert_eq!(prune_to(&c, now, 3).expect("again"), 0);
     }
@@ -202,7 +223,7 @@ mod tests {
         c.execute("INSERT INTO projects (id, name, path) VALUES ('p', 'old', '/tmp/old')", []).expect("project");
         crate::db::schema::log_activity(&c, "p", Some("old"), "task.done", Some("old"), None, None, Some("x"));
         crate::db::run_migrations(&c).expect("upgrade");
-        assert_eq!(list(&c, None, None, 10).expect("list"), [], "nothing older is written into it");
+        assert_eq!(list(&c, None, None, None, 10).expect("list"), [], "nothing older is written into it");
         let feed: i64 = c.query_row("SELECT COUNT(*) FROM activity_feed", [], |r| r.get(0)).expect("feed");
         assert_eq!(feed, 1, "the old feed stays where it is");
     }
@@ -247,10 +268,10 @@ mod tests {
         let write = t.elapsed();
         let bytes = (size() - before) / n;
         let t = std::time::Instant::now();
-        let got = list(&c, Some(&rows[0].workspace_id), None, 50).expect("list").len();
+        let got = list(&c, Some(&rows[0].workspace_id), None, None, 50).expect("list").len();
         let read = t.elapsed();
         let t = std::time::Instant::now();
-        let all = list(&c, None, None, 50).expect("list").len();
+        let all = list(&c, None, None, None, 50).expect("list").len();
         let read_all = t.elapsed();
         let t = std::time::Instant::now();
         let gone = prune_to(&c, 1_797_000_000_000 + n, 2_500).expect("prune");

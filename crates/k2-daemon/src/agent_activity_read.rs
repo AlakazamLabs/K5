@@ -27,6 +27,53 @@ use crate::msg_log::{err, param, parse_since, resolve_ws};
 pub const PATH: &str = "/cli/agent-activity";
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 500;
+/// The kinds of item, as `kind=` takes them.
+pub const KINDS: &[&str] = &["change", "message", "job", "card", "vault", "event"];
+/// The most rows read from one source for one answer, while a `kind=`
+/// filter leaves too few.
+const MAX_ASK: usize = 20_000;
+
+/// Which part of the list an answer is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Window {
+    /// From this time on (Unix ms).
+    since: Option<i64>,
+    /// Before this time, not at it (Unix ms): `before=` and `until=`, the
+    /// earlier of the two.
+    upto: Option<i64>,
+    /// One kind of item only.
+    kind: Option<&'static str>,
+}
+
+impl Window {
+    fn has(&self, i: &Item) -> bool {
+        self.upto.is_none_or(|u| i.at < u) && self.since.is_none_or(|s| i.at >= s) && self.kind.is_none_or(|k| i.kind == k)
+    }
+
+    /// Is the source of `kind` (before merging) read for a list of this kind?
+    /// A change row turns into a message, a job or a card when that source has
+    /// the thing it made, so a list of changes reads those too; and it tells
+    /// which feed events it wrote.
+    fn reads(&self, kind: &str) -> bool {
+        match (self.kind, kind) {
+            (None, _) => true,
+            (Some(k), "change") => k != "vault",
+            (Some(k), "message" | "job" | "card") => k == kind || k == "change",
+            (Some(k), _) => k == kind,
+        }
+    }
+
+    /// `since` for a table that keeps whole seconds.
+    fn since_secs(&self) -> i64 {
+        self.since.map_or(i64::MIN, |ms| ms.div_euclid(1000))
+    }
+
+    /// `upto` for a table that keeps whole seconds: a second whose start is
+    /// before it.
+    fn before_secs(&self) -> i64 {
+        self.upto.map_or(i64::MAX, |ms| ms.div_euclid(1000) + i64::from(ms.rem_euclid(1000) != 0))
+    }
+}
 
 /// One line of the list, from any source.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -60,26 +107,50 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
         Some(Ok(n)) if (1..=MAX_LIMIT).contains(&n) => n,
         Some(_) => return err("400 Bad Request", "usage", format!("--limit is a number from 1 to {MAX_LIMIT}")),
     };
-    let since = match param(params, "since") {
-        None => None,
-        Some("today") => Some(midnight_ms()),
-        Some(raw) => match parse_since(raw, chrono::Utc::now().timestamp()) {
-            Some(secs) => Some(secs.saturating_mul(1000)),
-            None => {
+    let mut times = [None, None, None];
+    for (n, name) in ["since", "before", "until"].iter().enumerate() {
+        // `since` as v1 reads it; `before` and `until` take an item's `at` too.
+        let read = |raw: &str| if n == 0 { since_of(raw) } else { time_of(raw) };
+        times[n] = match param(params, name).map(read) {
+            None => None,
+            Some(Some(ms)) => Some(ms),
+            Some(None) => {
                 return err(
                     "400 Bad Request",
                     "usage",
-                    format!("--since takes an age (30m, 2h, 1d), a UTC time (2026-12-11 16:00, 2026-12-11) or today, not '{raw}'"),
+                    format!(
+                        "{name} takes {}an age (30m, 2h, 1d), a UTC time (2026-12-11 16:00, 2026-12-11) or today, not '{}'",
+                        if n == 0 { "" } else { "an item's at (Unix milliseconds), " },
+                        param(params, name).unwrap_or_default()
+                    ),
                 )
             }
+        };
+    }
+    let [since, before, until] = times;
+    let kind = match param(params, "kind") {
+        None => None,
+        Some(k) => match KINDS.iter().find(|x| **x == k) {
+            Some(k) => Some(*k),
+            None => return err("400 Bad Request", "usage", format!("kind is one of {}, not '{k}'", KINDS.join(", "))),
         },
     };
+    let upto = match (before, until) {
+        (Some(b), Some(u)) => Some(b.min(u)),
+        (b, u) => b.or(u),
+    };
+    let window = Window { since, upto, kind };
     // What was just done is in the list. A database that can't take it now
     // still answers with what it has.
     if let Err(e) = crate::agent_activity::flush() {
         k2_core::log_debug!("[agent-activity] a read without the newest rows: {e}");
     }
-    match answer(agent.as_deref(), since, limit) {
+    match answer(agent.as_deref(), window, limit).map(|mut v| {
+        v["before"] = json!(before);
+        v["until"] = json!(until);
+        v["kind"] = json!(kind);
+        v
+    }) {
         Ok(v) => CliResponse::ok_json(v.to_string()),
         Err(e) => err("500 Internal Server Error", "internal", e),
     }
@@ -124,6 +195,22 @@ fn whose(who: &Who, all: bool, named: Option<&str>, folder: Option<&str>) -> Res
     }
 }
 
+/// `since=` (Unix ms): today, or what the message log's `--since` takes.
+fn since_of(raw: &str) -> Option<i64> {
+    if raw == "today" {
+        return Some(midnight_ms());
+    }
+    parse_since(raw, chrono::Utc::now().timestamp()).map(|secs| secs.saturating_mul(1000))
+}
+
+/// `before=` and `until=` (Unix ms): an item's `at`, or what `since=` takes.
+fn time_of(raw: &str) -> Option<i64> {
+    if !raw.is_empty() && raw.len() <= 16 && raw.bytes().all(|b| b.is_ascii_digit()) {
+        return raw.parse().ok();
+    }
+    since_of(raw)
+}
+
 /// Today's start by this server's clock.
 fn midnight_ms() -> i64 {
     use chrono::{Local, NaiveTime, TimeZone};
@@ -138,26 +225,66 @@ fn local_time(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn answer(agent: Option<&str>, since: Option<i64>, limit: usize) -> Result<Value, String> {
-    let ask = limit + 1;
-    let (changes, mut others) = k2_core::db::read(|conn| -> rusqlite::Result<_> {
-        let changes: Vec<Item> = store::list(conn, agent, since, ask)?.into_iter().map(change).collect();
-        let mut others = messages(conn, agent, since, ask)?;
-        others.extend(compute_jobs(conn, agent, since, ask)?);
-        others.extend(job_runs(conn, agent, since, ask)?);
-        others.extend(cards(conn, agent, since, ask)?);
-        others.extend(events(conn, agent, since, ask)?);
-        Ok((changes, others))
-    })
-    .map_err(|e| format!("the activity records can't be read: {e}"))?;
-    let mut unavailable: Vec<&str> = Vec::new();
-    match vault_uses(agent, since, ask) {
-        Some(v) => others.extend(v),
-        None => unavailable.push("vault"),
+/// The items of `window`, newest first, at most `limit` and whether there
+/// are more; and whether the vault couldn't be read. With a `kind=` that
+/// leaves too few, every source is read again further back.
+fn gather(agent: Option<&str>, window: Window, limit: usize) -> Result<(Vec<Item>, bool, bool), String> {
+    let mut ask = limit + 1;
+    loop {
+        let (changes, mut others, mut full) = k2_core::db::read(|conn| -> rusqlite::Result<_> {
+            let mut full = false;
+            let mut take = |v: Vec<Item>| {
+                full |= v.len() >= ask;
+                v
+            };
+            let changes: Vec<Item> = if window.reads("change") {
+                take(store::list(conn, agent, window.since, window.upto, ask)?.into_iter().map(change).collect())
+            } else {
+                Vec::new()
+            };
+            let mut others = Vec::new();
+            if window.reads("message") {
+                others.extend(take(messages(conn, agent, window, ask)?));
+            }
+            if window.reads("job") {
+                others.extend(take(compute_jobs(conn, agent, window, ask)?));
+                others.extend(take(job_runs(conn, agent, window, ask)?));
+            }
+            if window.reads("card") {
+                others.extend(take(cards(conn, agent, window, ask)?));
+            }
+            if window.reads("event") {
+                others.extend(take(events(conn, agent, window, ask)?));
+            }
+            Ok((changes, others, full))
+        })
+        .map_err(|e| format!("the activity records can't be read: {e}"))?;
+        let mut vault_down = false;
+        if window.reads("vault") {
+            match vault_uses(agent, window, ask) {
+                Some(v) => {
+                    full |= v.len() >= ask;
+                    others.extend(v);
+                }
+                None => vault_down = true,
+            }
+        }
+        let mut items = merge(changes, others);
+        items.retain(|i| window.has(i));
+        if items.len() > limit || !full || ask >= MAX_ASK {
+            let more = items.len() > limit || (full && ask >= MAX_ASK);
+            items.truncate(limit);
+            return Ok((items, more, vault_down));
+        }
+        ask = (ask * 4).min(MAX_ASK);
     }
-    let mut items = merge(changes, others);
-    let more = items.len() > limit;
-    items.truncate(limit);
+}
+
+fn answer(agent: Option<&str>, window: Window, limit: usize) -> Result<Value, String> {
+    let (items, more, vault_down) = gather(agent, window, limit)?;
+    let unavailable: Vec<&str> = if vault_down { vec!["vault"] } else { Vec::new() };
+    let started = k2_core::db::read(store::started_at).ok().flatten();
+    let since = window.since;
 
     let mut handles: HashMap<String, String> = HashMap::new();
     let mut who = |id: &str| {
@@ -177,6 +304,7 @@ fn answer(agent: Option<&str>, since: Option<i64>, limit: usize) -> Result<Value
                 "session": session,
                 "what": i.what,
                 "target": i.target,
+                "targetName": target_name(&i.what, &i.target),
                 "for": i.acted_for,
                 "ref": i.reference,
                 "state": i.state,
@@ -192,6 +320,7 @@ fn answer(agent: Option<&str>, since: Option<i64>, limit: usize) -> Result<Value
         "agent": agent.map(&mut who),
         "since": since,
         "sinceTime": since.map(local_time),
+        "startedAt": started,
         "keptDays": KEEP_DAYS,
         "limit": limit,
         "more": more,
@@ -208,7 +337,59 @@ fn session_of(i: &Item, items: &[Item]) -> Value {
     }
     let known = i.session.clone().or_else(|| items.iter().find(|o| o.session_id == i.session_id).and_then(|o| o.session.clone()));
     let (kind, name) = known.unwrap_or_else(|| crate::agent_activity::live_session_name(&i.workspace_id, &i.session_id));
-    json!({ "id": i.session_id, "kind": kind, "name": name })
+    // A terminal is a person's: its name is the login that opened it.
+    let login = (kind == "terminal" && !name.is_empty()).then(|| name.clone());
+    json!({ "id": i.session_id, "kind": kind, "name": name, "login": login })
+}
+
+/// The routes' verbs that set settings: their target is the settings' keys.
+const SETTING_VERBS: &[&str] = &["workspace set", "settings update"];
+
+/// What a person reads for a setting change's keys ("default model"), or ""
+/// for any other row.
+fn target_name(what: &str, target: &str) -> String {
+    if !SETTING_VERBS.contains(&what) || target.is_empty() {
+        return String::new();
+    }
+    target.split(", ").map(setting_name).collect::<Vec<_>>().join(", ")
+}
+
+/// A setting's name in words: the ones a person knows by another name, else
+/// its key's words (`agent_mode`, `agentMode`: "agent mode").
+fn setting_name(key: &str) -> String {
+    const NAMED: &[(&str, &str)] = &[
+        ("default_model", "default model"),
+        ("defaultModel", "default model"),
+        ("default_agent", "default agent"),
+        ("defaultAgent", "default agent"),
+        ("heartbeat_enabled", "heartbeats"),
+        ("agent_enabled", "agent"),
+        ("pinned", "pin"),
+        ("use_session_stream", "session stream"),
+        ("allow_remote_instruct", "messages from agents on other servers"),
+        ("dns_manage_enabled", "DNS changes by agents"),
+        ("agents_can_create_connections", "connections made by agents"),
+        ("sandbox_fs_mode", "sandbox file mode"),
+        ("api_skip_permissions", "API sessions' permission prompts"),
+        ("mobile_tab_enabled", "mobile tab"),
+    ];
+    if let Some((_, n)) = NAMED.iter().find(|(k, _)| *k == key) {
+        return (*n).to_string();
+    }
+    let mut out = String::new();
+    for c in key.chars() {
+        match c {
+            '_' | '-' | '.' => out.push(' '),
+            c if c.is_ascii_uppercase() => {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                out.push(c.to_ascii_lowercase());
+            }
+            c => out.push(c),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // ── merging ──────────────────────────────────────────────────────────
@@ -292,13 +473,8 @@ fn change(r: Row) -> Item {
     }
 }
 
-/// `--since` for a table that keeps whole seconds.
-fn secs(since: Option<i64>) -> i64 {
-    since.map_or(i64::MIN, |ms| ms.div_euclid(1000))
-}
-
-fn messages(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize) -> rusqlite::Result<Vec<Item>> {
-    Ok(deliveries::sent(conn, agent, secs(since), n)?
+fn messages(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+    Ok(deliveries::sent(conn, agent, w.since_secs(), w.before_secs(), n)?
         .into_iter()
         .map(|d| {
             let path = d.target.is_empty() || d.target.starts_with('/') || d.target_workspace_id.as_deref() == Some(d.target.as_str());
@@ -320,12 +496,9 @@ fn messages(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize
         .collect())
 }
 
-fn compute_jobs(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize) -> rusqlite::Result<Vec<Item>> {
-    let filter = compute::store::JobFilter { node_id: None, workspace_id: agent, state: None, session_id: None, limit: n as i64, tier: None, tag: None };
-    let from = secs(since);
-    Ok(compute::store::list_jobs(conn, &filter)
+fn compute_jobs(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+    Ok(compute::store::jobs_between(conn, agent, w.since_secs(), w.before_secs(), n)?
         .into_iter()
-        .filter(|j| j.created_at >= from)
         .map(|j| Item {
             at: j.created_at * 1000,
             session_id: j.session_id.clone().unwrap_or_default(),
@@ -342,13 +515,14 @@ fn compute_jobs(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: u
 
 /// Runs somebody started by hand; a job's own schedule is not something the
 /// agent did.
-fn job_runs(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn job_runs(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
         "SELECT r.id, j.name, j.workspace_id, r.started_at, r.outcome FROM job_runs r JOIN jobs j ON j.id = r.job_id \
-         WHERE r.trigger != 'schedule' AND (?1 IS NULL OR j.workspace_id = ?1) AND r.started_at >= ?2 ORDER BY r.started_at DESC LIMIT ?3",
+         WHERE r.trigger != 'schedule' AND (?1 IS NULL OR j.workspace_id = ?1) AND r.started_at >= ?2 AND (?4 IS NULL OR r.started_at < ?4) ORDER BY r.started_at DESC LIMIT ?3",
     )?;
-    let from = since.map(rfc3339).unwrap_or_default();
-    let rows = st.query_map(params![agent, from, n as i64], |r| {
+    let from = w.since.map(rfc3339).unwrap_or_default();
+    let before = w.upto.map(|_| rfc3339(w.before_secs().saturating_mul(1000)));
+    let rows = st.query_map(params![agent, from, n as i64, before], |r| {
         let started: String = r.get(3)?;
         Ok(Item {
             at: ms_of(&started),
@@ -364,12 +538,12 @@ fn job_runs(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize
     rows.collect()
 }
 
-fn cards(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn cards(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
         "SELECT COALESCE(held_ref, id), workspace_id, session_id, action, state, created_at FROM permission_requests \
-         WHERE (?1 IS NULL OR workspace_id = ?1) AND created_at >= ?2 ORDER BY created_at DESC LIMIT ?3",
+         WHERE (?1 IS NULL OR workspace_id = ?1) AND created_at >= ?2 AND created_at < ?4 ORDER BY created_at DESC LIMIT ?3",
     )?;
-    let rows = st.query_map(params![agent, secs(since), n as i64], |r| {
+    let rows = st.query_map(params![agent, w.since_secs(), n as i64, w.before_secs()], |r| {
         Ok(Item {
             reference: r.get(0)?,
             workspace_id: r.get(1)?,
@@ -387,13 +561,13 @@ fn cards(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize) -
 
 /// The workspace's activity feed. Messages are in the list from their own
 /// record; a status line is the agent's own words, so only that it set one.
-fn events(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize) -> rusqlite::Result<Vec<Item>> {
+fn events(conn: &Connection, agent: Option<&str>, w: Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
         "SELECT project_id, event_type, CASE event_type WHEN 'status' THEN '' ELSE COALESCE(summary, '') END, created_at FROM activity_feed \
-         WHERE (?1 IS NULL OR project_id = ?1) AND event_type NOT LIKE 'message.%' AND event_type != 'checkin' AND created_at >= ?2 \
+         WHERE (?1 IS NULL OR project_id = ?1) AND event_type NOT LIKE 'message.%' AND event_type != 'checkin' AND created_at >= ?2 AND created_at < ?4 \
          ORDER BY created_at DESC LIMIT ?3",
     )?;
-    let rows = st.query_map(params![agent, secs(since), n as i64], |r| {
+    let rows = st.query_map(params![agent, w.since_secs(), n as i64, w.before_secs()], |r| {
         let summary: String = r.get(2)?;
         Ok(Item {
             workspace_id: r.get(0)?,
@@ -409,10 +583,11 @@ fn events(conn: &Connection, agent: Option<&str>, since: Option<i64>, n: usize) 
 
 /// What the agent's sessions, jobs and compute runs did with the vault;
 /// `None` when the vault isn't open.
-fn vault_uses(agent: Option<&str>, since: Option<i64>, n: usize) -> Option<Vec<Item>> {
+fn vault_uses(agent: Option<&str>, w: Window, n: usize) -> Option<Vec<Item>> {
     let vault = crate::vault::get().ok()?;
     vault.flush_rollups();
-    let rows = vault.audit_by_agent(agent, since.map(rfc3339).as_deref(), n).ok()?;
+    let before = w.upto.map(|_| rfc3339(w.before_secs().saturating_mul(1000)));
+    let rows = vault.audit_by_agent(agent, w.since.map(rfc3339).as_deref(), before.as_deref(), n).ok()?;
     Some(
         rows.into_iter()
             .filter_map(|(r, name)| {

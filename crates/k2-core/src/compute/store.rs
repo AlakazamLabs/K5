@@ -1513,6 +1513,17 @@ pub fn list_jobs(conn: &Connection, f: &JobFilter<'_>) -> Vec<JobRow> {
         .unwrap_or_default()
 }
 
+/// Jobs newest first: one workspace's, or every one's with `None`, created
+/// from `since` (Unix seconds) on and before `before` (not at it).
+pub fn jobs_between(conn: &Connection, workspace_id: Option<&str>, since: i64, before: i64, limit: usize) -> rusqlite::Result<Vec<JobRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {JOB_COLS} FROM compute_jobs WHERE {} AND created_at >= ?2 AND created_at < ?3 ORDER BY created_at DESC, id DESC LIMIT ?4",
+        if workspace_id.is_some() { "workspace_id = ?1" } else { "?1 IS NULL" }
+    ))?;
+    let rows = stmt.query_map(params![workspace_id, since, before, limit as i64], job_from_row)?;
+    rows.collect()
+}
+
 /// Jobs on `node_id` in any of `states`, oldest first.
 pub fn jobs_in_states(conn: &Connection, node_id: &str, states: &[&str]) -> Vec<JobRow> {
     let list = states.iter().map(|s| format!("'{}'", s.replace('\'', ""))).collect::<Vec<_>>().join(",");

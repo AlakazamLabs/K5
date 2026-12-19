@@ -647,6 +647,11 @@ fn session_name(ws: &str, session_id: &str, key: &str, agent: &str) -> (String, 
     let lane = crate::start_record::lane(ws, key);
     match lane.split_once(' ') {
         Some((kind, name)) => (kind.to_string(), clip(name)),
+        // A person's terminal: the login that opened it, `owner` for the owner.
+        None if lane == "terminal" => {
+            let opener = k2_core::session::SessionId::parse(session_id).and_then(|id| crate::session_origin::opener(&id)).unwrap_or_default();
+            (lane, clip(opener.strip_prefix("login:").unwrap_or(&opener)))
+        }
         None if lane == "sidecar" => {
             let name = sidecar_handle(ws, session_id, key).unwrap_or_default();
             (lane, clip(&name))
