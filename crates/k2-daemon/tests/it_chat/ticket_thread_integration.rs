@@ -258,7 +258,10 @@ async fn a_ticket_thread_follows_the_tickets_rights() {
     let r = post(port, "/cli/thread/catchup", OWNER, catchup.clone()).await;
     assert!(r.status == 200 && r.body.contains("Disk"), "the owner's catch-up: {}", r.body);
     let r = post(port, "/cli/thread/catchup", &member_tok, catchup).await;
-    assert!(!r.body.contains("Disk"), "a Member's catch-up: {} {}", r.status, r.body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let entry = &r.json()["threads"][0];
+    assert_eq!((entry["status"].as_u64(), entry["error"]["code"].as_str()), (Some(404), Some("not_found")), "a Member's catch-up answers as GET does: {}", r.body);
+    assert!(!r.body.contains("Disk"), "no word of it: {}", r.body);
     let r = thread(port, &member_tok, &addr, "").await;
     assert_eq!(r.status, 200, "a Member reads an ordinary ticket: {}", r.body);
 

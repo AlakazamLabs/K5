@@ -5539,7 +5539,7 @@ fn dispatch_post_as_inner(
                 crate::caller_workspace::principal_from_params(params)
                     .map(|p| format!("passport:{}:{}", p.workspace_uuid, p.agent_address))
             });
-        return catchup::handle(params, body, None, flight_key.as_deref(), None);
+        return catchup::handle_in_process(params, body, flight_key.as_deref(), session_author, request_skin().is_some());
     }
     let mut params = params.clone();
     // Stamp is already on this map (cell and HTTP stamp, then enter here).

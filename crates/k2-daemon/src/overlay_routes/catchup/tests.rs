@@ -236,3 +236,30 @@ fn a_request_without_since_rev_is_answered_as_before() {
     }
     panic!("the overlay rev never held still");
 }
+
+/// The in-process door reads each ticket Thread as the person it was called
+/// for, as TCP does: K2's own notice is a Member's 404, the owner's Thread.
+#[test]
+fn the_in_process_door_reads_a_notice_as_its_person() {
+    let _home = crate::test_support::TempHome::new();
+    k2_core::connect_users::add_user("ipmember", "password123").expect("add_user");
+    let notice = k2_core::feedback::create(k2_core::feedback::NewFeedback {
+        project_id: k2_core::db::AUDIT_SENTINEL_IDS[0].to_string(),
+        agent_name: "K2".into(),
+        kind: "fyi".into(),
+        title: "Disk".into(),
+        ..Default::default()
+    })
+    .expect("notice");
+    let body = json!({ "threads": [{ "addr": format!("ticket:{}", notice.id), "newest": true }] }).to_string();
+    let entry = |who: &str| {
+        let r = crate::overlay_routes::dispatch_post_as(ROUTE, &HashMap::new(), body.as_bytes(), who);
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        let v: Value = serde_json::from_str(&r.body).expect("json");
+        v["threads"][0].clone()
+    };
+    let m = entry("ipmember");
+    assert_eq!((m["status"].as_u64(), m["error"]["code"].as_str()), (Some(404), Some("not_found")), "{m}");
+    let o = entry(crate::session_author::OWNER_TOKEN);
+    assert!(o["error"].is_null() && o.to_string().contains("Disk"), "{o}");
+}

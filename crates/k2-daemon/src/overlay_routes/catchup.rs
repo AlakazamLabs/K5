@@ -480,11 +480,25 @@ pub(crate) fn handle(
     // Each ticket Thread is read as the person who asks, as on the other
     // Thread routes (`ticket_addr::login_sees`).
     let login = match caller {
-        Some(Caller::Owner) => Some(crate::session_author::OWNER_TOKEN.to_string()),
-        Some(Caller::Login { username }) => Some(username.clone()),
-        _ => None,
+        Some(Caller::Owner) => crate::session_author::OWNER_TOKEN.to_string(),
+        Some(Caller::Login { username }) => username.clone(),
+        // No classified caller: the person an in-process door bound stays.
+        _ => return handle_with_budget(params, body, gb_who, flight_key, caller, BUDGET_BYTES),
     };
-    super::ticket_addr::with_post_login(login, || handle_with_budget(params, body, gb_who, flight_key, caller, BUDGET_BYTES))
+    super::ticket_addr::with_post_login(Some(login), || handle_with_budget(params, body, gb_who, flight_key, caller, BUDGET_BYTES))
+}
+
+/// [`handle`] from the in-process door: a person (no passport, no App pass)
+/// reads each ticket Thread as themselves.
+pub fn handle_in_process(
+    params: &HashMap<String, String>,
+    body: &[u8],
+    flight_key: Option<&str>,
+    session_author: &str,
+    app_pass: bool,
+) -> CliResponse {
+    let person = (!app_pass && crate::caller_workspace::principal_from_params(params).is_none()).then(|| session_author.to_string());
+    super::ticket_addr::with_post_login(person, || handle(params, body, None, flight_key, None))
 }
 
 pub(crate) fn handle_with_budget(
