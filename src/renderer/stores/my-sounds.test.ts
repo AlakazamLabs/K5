@@ -20,9 +20,11 @@ const on = vi.hoisted(() => (m: Map<string, Set<() => void>>) => (s: { id: strin
 vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: net.get, daemonCliPost: net.post }))
 vi.mock('@/stores/session-events', () => ({ onAppHello: on(net.hello), onNotifyPrefsChanged: on(net.changed) }))
 
+import { readFileSync } from 'node:fs'
 import type { ServerScope } from '@/kessel/server-scope'
 import { useToastStore } from '@/stores/toast'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { fakeScope } from '@/test-utils/fake-scope'
 import {
   RETRY_FIRST_MS,
   RETRY_MAX_MS,
@@ -261,9 +263,31 @@ describe('my sounds', () => {
 
     it.each([
       ['the login’s name is reserved', refused(403, 'this login’s name is reserved', 'reserved_login')],
-      ['the server has no such route', refused(404, 'route not found')],
-      ['the server has no such route, told to a login', refused(404, 'unknown route', 'route_unclassified')],
     ])('for good (%s): the shared default decides, and it isn’t asked over and over', async (_why, err) => {
+      net.get.mockRejectedValue(err)
+      attachMySounds(scope('a'))
+      const fn = vi.fn()
+      whenMySoundsKnown('a', fn)
+      await tick()
+      expect(fn.mock.calls).toEqual([[null]])
+      await tick(RETRY_MAX_MS * 3)
+      expect(net.get).toHaveBeenCalledTimes(1)
+    })
+
+    // The daemon's own words, read from its source, through the app's real
+    // reading of an answer.
+    it.each([
+      ['told to the owner', 'crates/k2-daemon-ctx/src/cli_response.rs', /r#"(\{"error":"route not found"\})"#/],
+      ['told to a login', 'crates/k2-daemon/src/routes/route_policy.rs', /r#"(\{"error":"route_unclassified",.*?\})"#/],
+    ])('for good (the server has no such route, %s): the shared default decides, and it isn’t asked over and over', async (_to, file, says) => {
+      const body = readFileSync(file, 'utf8').match(says)?.[1]
+      if (!body) throw new Error(`${file} no longer says it this way`)
+      const real = await vi.importActual<typeof import('@/lib/daemon-cli')>('@/lib/daemon-cli')
+      const server: ServerScope = { ...fakeScope('a.example.com'), creds: async () => ({ port: 443, token: 't', host: 'a.example.com', secure: true }) }
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 404, headers: { 'content-type': 'application/json' } })))
+      const err: unknown = await real.daemonCliGet(server, 'notify/prefs').catch((e: unknown) => e)
+      vi.unstubAllGlobals()
+      expect(err).toBeInstanceOf(DaemonHttpError)
       net.get.mockRejectedValue(err)
       attachMySounds(scope('a'))
       const fn = vi.fn()

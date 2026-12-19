@@ -80,7 +80,8 @@ function landed(e: Entry, prefs: NotifyPrefs): void {
 function neverAnswers(err: unknown): boolean {
   const status = httpStatusOf(err)
   if (status === 403) return httpCodeOf(err) === 'reserved_login'
-  return status === 404 && (errorMessage(err).includes('route not found') || httpCodeOf(err) === 'route_unclassified')
+  // To the owner and to a login, in that order.
+  return status === 404 && /route not found|route_unclassified/.test(errorMessage(err))
 }
 
 function read(e: Entry): Promise<void> {
