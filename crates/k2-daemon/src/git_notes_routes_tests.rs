@@ -376,6 +376,69 @@ fn agents_add_edit_delete_and_send_their_own_notes_as_themselves() {
     assert_eq!(list(&ws, &o, &[])["notes"].as_array().expect("notes").len(), 1, "only the person's note is left");
 }
 
+/// An agent that names no `path` adds and sends on its own workspace, as
+/// with its other git calls. One it names is checked as ever, and a person
+/// always names it.
+#[test]
+fn an_agent_that_names_no_path_means_its_own_workspace() {
+    let _db = k2_core::db::scoped_for_test();
+    let (_d, ws) = workspace("own-path");
+    let (_o, other) = workspace("own-path-other");
+    let (a, o) = (agent(&ws), owner());
+    let route = |p: &str, body: &str| {
+        crate::git_routes::handle_agent_route_as(p, true, &HashMap::new(), body.as_bytes(), &ws, "agent:k2")
+    };
+    let note = |path: Option<serde_json::Value>| {
+        let mut b = serde_json::json!({ "filePath": "a.txt", "startLine": 1, "body": "a note" });
+        if let Some(p) = path {
+            b["path"] = p;
+        }
+        b.to_string()
+    };
+    let mut ids = Vec::new();
+    for path in [None, Some(serde_json::Value::Null), Some("".into()), Some("  ".into()), Some(ws.clone().into())] {
+        let r = route("/cli/git/notes/add", &note(path.clone()));
+        assert_eq!(r.status, "200 OK", "{path:?}: {}", r.body);
+        let n = json(&r)["note"].clone();
+        assert_eq!((n["workspacePath"].as_str(), n["author"].as_str()), (Some(ws.as_str()), Some("agent:k2")), "{path:?}: {n}");
+        ids.push(n["id"].as_str().expect("id").to_string());
+    }
+    let r = route("/cli/git/notes/add", &note(Some(other.clone().into())));
+    assert_eq!((r.status, json(&r)["code"].as_str()), ("403 Forbidden", Some("forbidden")), "another workspace: {}", r.body);
+    assert_eq!(route("/cli/git/notes/add", &note(Some(7.into()))).status, "400 Bad Request", "not a path at all");
+    assert_eq!(list(&other, &o, &[])["counts"]["open"], 0, "nothing on the other workspace");
+
+    // Its own notes, by id alone.
+    let r = route("/cli/git/notes/update", &serde_json::json!({ "id": ids[0], "body": "edited" }).to_string());
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert_eq!(route("/cli/git/notes/resolve", &serde_json::json!({ "id": ids[0] }).to_string()).status, "200 OK");
+    assert_eq!(route("/cli/git/notes/delete", &serde_json::json!({ "id": ids[0] }).to_string()).status, "200 OK");
+
+    let targets = Arc::new(Mutex::new(Vec::<String>::new()));
+    let t = targets.clone();
+    let fake = move |req: &DeliverRequest<'_>| -> DeliverResult {
+        t.lock().expect("targets").push(req.target.to_string());
+        DeliverResult { success: true, delivery_id: Some("m_own".into()), reason: None, hint: None }
+    };
+    let r = dispatch_post("/cli/git/notes/send", serde_json::json!({ "path": other }).to_string().as_bytes(), &a, &fake);
+    assert_eq!(r.status, "403 Forbidden", "{}", r.body);
+    let r = dispatch_post("/cli/git/notes/send", serde_json::json!({ "ids": [ids[1]] }).to_string().as_bytes(), &a, &fake);
+    assert_eq!((r.status, json(&r)["sent"].as_i64()), ("200 OK", Some(1)), "{}", r.body);
+    // No body at all: everything that waits.
+    let r = dispatch_post("/cli/git/notes/send", b"", &a, &fake);
+    assert_eq!((r.status, json(&r)["sent"].as_i64()), ("200 OK", Some(3)), "{}", r.body);
+    assert_eq!(*targets.lock().expect("targets"), [ws.clone(), ws.clone()]);
+
+    // A person names the workspace; leaving it out is refused as before.
+    for p in ["/cli/git/notes/add", "/cli/git/notes/send"] {
+        let r = dispatch_post(p, note(None).as_bytes(), &o, &no_deliver);
+        assert_eq!(r.status, "400 Bad Request", "{p}");
+        assert!(r.body.contains("missing field `path`"), "{p}: {}", r.body);
+        let r = dispatch_post(p, note(Some("".into())).as_bytes(), &o, &no_deliver);
+        assert!(r.status == "400 Bad Request" && r.body.contains("Missing 'path'"), "{p}: {}", r.body);
+    }
+}
+
 #[test]
 fn send_batches_open_unsent_notes_into_one_message_and_delivers_once() {
     let _db = k2_core::db::scoped_for_test();

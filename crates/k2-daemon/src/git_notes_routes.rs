@@ -17,8 +17,11 @@
 //! (`agent:<handle>`), never as a person. It edits or deletes only the
 //! notes it wrote; a person's note stays its author's or an Admin's. It
 //! resolves the notes on its own workspace; reopening one is a person's.
+//! `add` and `send` without a `path` are an agent's own workspace
+//! ([`with_own_path`]); a person names it.
 //! Every change emits `git_notes_changed`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
@@ -360,9 +363,42 @@ fn may_edit(caller: &Caller, n: &ReviewNote) -> bool {
     }
 }
 
+/// The body of an agent's `add` or `send`, its `path` filled in when it
+/// names none: the agent's own workspace, by the rule of its other git calls
+/// ([`crate::git_routes::agent_scope`]). Anything else is passed on as it
+/// came: a path it names is checked by the handler.
+fn with_own_path<'a>(body: &'a [u8], caller: &Caller) -> Result<Cow<'a, [u8]>, CliResponse> {
+    let Caller::Agent { own_workspace, .. } = caller else {
+        return Ok(Cow::Borrowed(body));
+    };
+    let body = if body.iter().all(u8::is_ascii_whitespace) { &b"{}"[..] } else { body };
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::from_slice(body) else {
+        return Ok(Cow::Borrowed(body));
+    };
+    let names_one = match fields.get("path") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::String(p)) => !p.trim().is_empty(),
+        Some(_) => true,
+    };
+    if names_one {
+        return Ok(Cow::Borrowed(body));
+    }
+    let own = crate::git_routes::agent_scope("", own_workspace)?;
+    fields.insert("path".to_string(), own.into());
+    Ok(Cow::Owned(serde_json::Value::Object(fields).to_string().into_bytes()))
+}
+
 /// Dispatch one POST notes route. `deliver` sends the batched message
 /// (`deliver_to_agent` in production; a fake in tests).
 pub fn dispatch_post(path: &str, body: &[u8], caller: &Caller, deliver: &Deliver) -> CliResponse {
+    let body = match path {
+        "/cli/git/notes/add" | "/cli/git/notes/send" => match with_own_path(body, caller) {
+            Ok(b) => b,
+            Err(r) => return r,
+        },
+        _ => Cow::Borrowed(body),
+    };
+    let body: &[u8] = &body;
     match path {
         "/cli/git/notes/add" => handle_add(body, caller),
         "/cli/git/notes/update" => handle_update(body, caller),

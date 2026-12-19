@@ -7,6 +7,9 @@
 #   cargo build -p k2-daemon && bash tests/cli/changes_cli_headless.sh
 #   bash tests/cli/changes_cli_headless.sh --build   (builds first)
 #
+# K5_CLI_UNDER_TEST=<k5 binary>: an agent's own notes are checked from the
+# native command line too.
+#
 # Discards go to $K2_GIT_TRASH_DIR (a temp dir), never the OS Trash.
 # Every check fails loudly with the command output.
 # bash-only: reads cli/k2 as source; the parity gate skips it for the binary.
@@ -16,6 +19,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 . "$SCRIPT_DIR/_cli_under_test.sh"; K2_CLI="$CLI_BASH_SOURCE"
+NATIVE_CLI=""
+[ "$CLI_UNDER_TEST" = "$CLI_BASH_SOURCE" ] || NATIVE_CLI="$CLI_UNDER_TEST"
 [ -x "$K2_CLI" ] || { echo "FAIL: $K2_CLI not found/executable" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "FAIL: python3 is required" >&2; exit 1; }
 
@@ -62,7 +67,7 @@ run() {
         envs+=(K2_HOOK_TOKEN="$PASSPORT" K2_HOOK_SOCK="$SOCK")
     fi
     set +e
-    OUT="$(cd "${CWD:-$REPO}" && env "${envs[@]}" "$K2_CLI" "$@" </dev/null 2>"$WORK/err")"
+    OUT="$(cd "${CWD:-$REPO}" && env "${envs[@]}" "${CLI:-$K2_CLI}" "$@" </dev/null 2>"$WORK/err")"
     RC=$?
     set -e
     ERR="$(cat "$WORK/err")"
@@ -411,13 +416,50 @@ want_rc 0 "agent notes list"
 has "$OUT" "$NOTE_ID  a.txt:2" "agent notes list"
 has "$OUT" "Why two?" "agent notes list"
 ok "agent: reads the notes left on its workspace"
-run agent changes notes add a.txt --line 1 -m "agent note"
-want_rc 3 "agent notes add"
-[ "$(errcode)" = "forbidden" ] || fail "agent add code: $ERR"
-run agent changes notes send
-want_rc 3 "agent notes send"
-[ "$(errcode)" = "forbidden" ] || fail "agent send code: $ERR"
-ok "agent: add / send → exit 3 forbidden"
+# Its own workspace, named or not; never another one. Both command lines
+# leave the path out inside a session: the daemon knows the workspace.
+agent_notes() {
+    local how="$1" a b
+    run agent changes notes add a.txt --line 1 -m "agent note"
+    want_rc 0 "$how: agent notes add"
+    a="$(sed -n 's/^Added note \(n_[0-9a-f]*\) .*/\1/p' <<<"$OUT")"
+    [ -n "$a" ] || fail "$how: no note id in: $OUT"
+    run agent changes notes add a.txt --line 1 -m "named" --workspace "$REPO"
+    want_rc 0 "$how: agent notes add --workspace its own"
+    b="$(sed -n 's/^Added note \(n_[0-9a-f]*\) .*/\1/p' <<<"$OUT")"
+    [ -n "$b" ] || fail "$how: no note id in: $OUT"
+    run agent changes notes --json
+    want_rc 0 "$how: agent notes --json"
+    jok "$OUT" "[(n['author'][:6], n['workspacePath'] == '$REPO') for n in j['notes'] if n['id'] in ('$a', '$b')] == [('agent:', True)] * 2" "$how: agent adds notes on its own workspace, as itself"
+    run agent changes notes add a.txt --line 1 -m "elsewhere" --workspace "$OTHER"
+    want_rc 3 "$how: agent notes add on another workspace"
+    [ "$(errcode)" = "forbidden" ] || fail "$how: agent add other code: $ERR"
+    run agent changes notes send --workspace "$OTHER"
+    want_rc 3 "$how: agent notes send from another workspace"
+    [ "$(errcode)" = "forbidden" ] || fail "$how: agent send other code: $ERR"
+    ok "$how: agent add / send on another workspace → exit 3 forbidden"
+    run agent changes notes send "$a" --no-wake
+    want_rc 0 "$how: agent notes send"
+    has "$OUT" "Sent 1 note to the agent of $REPO" "$how: agent notes send"
+    run agent changes notes edit "$b" -m "edited"
+    want_rc 0 "$how: agent notes edit"
+    run agent changes notes resolve "$b"
+    want_rc 0 "$how: agent notes resolve"
+    run agent changes notes delete "$a" "$b"
+    want_rc 0 "$how: agent notes delete"
+    ok "$how: agent sends, edits, resolves and deletes its own notes"
+}
+agent_notes "bash"
+if [ -n "$NATIVE_CLI" ]; then
+    CLI="$NATIVE_CLI"
+    agent_notes "native"
+    CLI=""
+else
+    echo "  (the native command line was not given: K5_CLI_UNDER_TEST)"
+fi
+# A person names the workspace.
+resp="$(curl -s -X POST -H 'Content-Type: application/json' -d '{"filePath":"a.txt","startLine":1,"body":"x"}' "$BASE/cli/git/notes/add?token=$DTOKEN")"
+jok "$resp" 'j["code"] == "bad_request" and "path" in j["error"]' "a person's add without a path is refused"
 run agent changes notes --workspace "$OTHER"
 want_rc 3 "agent notes on another workspace"
 [ "$(errcode)" = "forbidden" ] || fail "agent other notes code: $ERR"
@@ -500,6 +542,8 @@ run owner changes --workspace "$PLAIN" --json
 jok "$OUT" 'j["isRepo"] and j["unborn"]' "init: the workspace is now a repo (no commits yet)"
 git -C "$PLAIN" config user.name K2-Test
 git -C "$PLAIN" config user.email k2-test@example.com
+# A git without its templates makes no info/ folder.
+mkdir -p "$PLAIN/.git/info"
 printf '.k2/\n.claude/\nAGENTS.md\nCLAUDE.md\n' >>"$PLAIN/.git/info/exclude"
 printf 'hello\n' >"$PLAIN/hello.txt"
 run owner changes stage hello.txt --workspace "$PLAIN"
