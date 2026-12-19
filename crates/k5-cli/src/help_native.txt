@@ -238,6 +238,8 @@ connections --help|connections|out|0
 connections -h|connections|out|0
 db --help|db|out|0
 db -h|db|out|0
+db role --help|db/role|out|0
+db role -h|db/role|out|0
 desktop --help|desktop|out|0
 desktop -h|desktop|out|0
 dns --help|dns|out|0

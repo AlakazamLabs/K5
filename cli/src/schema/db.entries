@@ -215,7 +215,7 @@
     },
     {
       "name": "db dsn",
-      "usage": "k2 db dsn [--db <name|id>] [--reveal | --ref [--as NAME]] [--test [--actor migrator]] [--json] [--workspace <ws>]",
+      "usage": "k2 db dsn [--db <name|id>] [--reveal | --ref [--as NAME | --role <name>]] [--test [--actor migrator]] [--json] [--workspace <ws>]",
       "description": "The DSN of this workspace's Postgres LOGIN on the unscoped DB (its default: the oldest one it owns, else the first grant), or with --db on one database by name, id or create --id (owned or granted). Since 0.46.11 it prints NO password (dsnHasPassword: false and a dsnHint): --reveal prints the full DSN on purpose, k2 db run -- <cmd> hands it to a command without printing it, --ref keeps it in the vault. A script that did psql \"$(k2 db dsn)\" now fails auth: use k2 db run. --workspace/--project (path, handle, or uuid) selects that workspace. Owner token only for a foreign workspace; a cell stamp still pins identity. Never logs the DSN.",
       "args": [],
       "flags": [
@@ -223,6 +223,7 @@
         {"name": "--reveal", "arg": null, "description": "Print the full DSN, password included (keep it out of chats, logs, notes and git)."},
         {"name": "--ref", "arg": null, "description": "Keep it in the vault and print its k2v:// reference: DATABASE_URL (the default database), DATABASE_URL_<NAME> with --db, or --as NAME."},
         {"name": "--as", "arg": "NAME", "description": "With --ref: the reference's name."},
+        {"name": "--role", "arg": "name", "description": "With --ref: where the vault keeps the URL of one of the database's own logins (db role add)."},
         {"name": "--test", "arg": null, "description": "The test database's agent DSN (--actor migrator: its migrator's)."},
         {"name": "--json", "arg": null, "description": "JSON output ({name, dsn (no password), dsnHasPassword, dsnHint}, or {ref, name})."},
         {"name": "--workspace", "arg": "ws", "description": "Workspace path, handle, or uuid. Alias --project."},
@@ -231,12 +232,14 @@
     },
     {
       "name": "db run",
-      "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--as NAME] -- <command…>",
-      "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn.",
+      "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…>",
+      "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn. --role: as one of the database's own logins (k2 db role add --login) instead; with --passfile the connection string has no password and PGPASSFILE names a private file that is deleted when the command ends.",
       "args": [{"name": "command", "required": true}],
       "flags": [
         {"name": "--db", "arg": "name|id", "description": "One database by name, id or create --id (default: the workspace's default)."},
         {"name": "--test", "arg": null, "description": "The test database (--actor migrator: as its migrator)."},
+        {"name": "--role", "arg": "name", "description": "One of the database's own logins."},
+        {"name": "--passfile", "arg": null, "description": "With --role: the password in a file (PGPASSFILE), not in the command's environment."},
         {"name": "--as", "arg": "NAME", "description": "The env name (default DATABASE_URL)."}
       ]
     },
@@ -342,6 +345,125 @@
         {"name": "--db", "arg": "name|id", "description": "A database this workspace owns. Needed when it has more than one."},
         {"name": "--test", "arg": null, "description": "The test database only."},
         {"name": "--json", "arg": null, "description": "{dropped}."}
+      ]
+    },
+    {
+      "name": "db role add",
+      "usage": "k2 db role add <name> [--read all|<tables>] [--write all|<tables>] [--no-access all|<tables>] [--login | --owner] [--bypass-rls] [--exact-name <real name>] [--vault NAME] [--connections N] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Rights on tables are ordinary GRANTs, printed as they ran; the answer names tables whose row rules give the role nothing. Make a role of one of your databases: plain (to grant things to), --login (for this database only; K2 makes the password, keeps the URL in your vault and never shows it) or --owner (owns your tables, never logs in, one per database). The real name is <database>__<name>, or the --exact-name you ask for. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database). Refusals: role_exists, name_not_free, name_in_use_by_you, owner_exists, vault_name_taken, cluster_open (a role that skips row security could enter another database; exit 3), bad_role_name and name_reserved (exit 2).",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--read", "arg": "all|tables", "description": "Read every table, later ones too, or these: orders,app.items."},
+        {"name": "--write", "arg": "all|tables", "description": "Read and change them, with their sequences."},
+        {"name": "--no-access", "arg": "all|tables", "description": "No rights on these. all beside --read or --write names: only those."},
+        {"name": "--login", "arg": null, "description": "It can log in, to this database only."},
+        {"name": "--owner", "arg": null, "description": "The role that owns your tables."},
+        {"name": "--bypass-rls", "arg": null, "description": "It sees every row, whatever the policies say."},
+        {"name": "--exact-name", "arg": "name", "description": "The exact name in Postgres, for models that compare role names. First come, first served on the server."},
+        {"name": "--vault", "arg": "NAME", "description": "The vault entry for the login's URL (default: <NAME>_DATABASE_URL)."},
+        {"name": "--connections", "arg": "N", "description": "How many at once, 1 to 20 (default 10)."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role set",
+      "usage": "k2 db role set <name>|app:<app> [--read all|<tables>] [--write all|<tables>] [--no-access all|<tables>] [--login | --no-login] [--bypass-rls on|off] [--set-principal on|off] [--timeout <which>=<time>]... [--connections N] [--vault NAME] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Change what a role may do. --timeout (statement, lock, idle-transaction, idle, transaction) counts for this database only, from the next login on, not after SET ROLE; off takes one away. For app:<app>, an App of yours, only --timeout: K2 sets it again when the App gets a new login. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database). Refusals: bypass_alone, cluster_open, owner_no_login.",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--read", "arg": "all|tables", "description": "Read every table, later ones too, or these: orders,app.items."},
+        {"name": "--write", "arg": "all|tables", "description": "Read and change them, with their sequences."},
+        {"name": "--no-access", "arg": "all|tables", "description": "No rights on these. all beside --read or --write names: only those."},
+        {"name": "--login", "arg": null, "description": "Let it log in (a new password in your vault)."},
+        {"name": "--no-login", "arg": null, "description": "Stop it: its open sessions end, its password goes."},
+        {"name": "--bypass-rls", "arg": "on|off", "description": "Skip row security or not."},
+        {"name": "--set-principal", "arg": "on|off", "description": "May call k2.set_principal and k2.clear_principal."},
+        {"name": "--timeout", "arg": "which=time", "description": "statement=30s, lock=500ms, idle=1h, statement=off. Repeat for more."},
+        {"name": "--connections", "arg": "N", "description": "How many at once, 1 to 20."},
+        {"name": "--vault", "arg": "NAME", "description": "With --login: the vault entry."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role password",
+      "usage": "k2 db role password <name> [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "A new password for one of your logins, straight into your vault; nothing shows it. Names the Apps, jobs and workspaces that were handed the old one: they fail at their next login until they read the new value. Also turns a login on again that a restore to a moment turned off. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database).",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role join",
+      "usage": "k2 db role join <role>|agent|app:<app> <group> [--no-inherit] [--no-set] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Put a role in a group: it may then do what the group may. The role is one of this database, agent (the database's everyday login) or app:<app>, an App of yours connected to it; the group is a role of this database. Written as INHERIT TRUE, SET TRUE, ADMIN FALSE unless you say otherwise. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database). Refusals: role_circle, owner_alone, bypass_alone, never_available (pg_ roles, K2's logins), and cluster_open when any role of the database that skips row security could then enter another database.",
+      "args": [{"name": "role", "required": true}, {"name": "group", "required": true}],
+      "flags": [
+        {"name": "--no-inherit", "arg": null, "description": "It has the rights only after SET ROLE."},
+        {"name": "--no-set", "arg": null, "description": "It can't become the role with SET ROLE."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role leave",
+      "usage": "k2 db role leave <role>|agent|app:<app> <group> [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Take a membership away, whoever gave it: one of your roles, or a pg_ role (pg_monitor, ...) that a role of this database or an App of yours holds. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database).",
+      "args": [{"name": "role", "required": true}, {"name": "group", "required": true}],
+      "flags": [
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role drop",
+      "usage": "k2 db role drop <name> --yes [--drop-policies] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Drop a role: its sessions end, its rights go, its vault entry is turned off. Refused while it owns something (role_owns_things lists it) and, without --drop-policies, while a policy names only this role (role_in_policy). Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database).",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--yes", "arg": null, "description": "Required."},
+        {"name": "--drop-policies", "arg": null, "description": "Let the policies that name only this role go with it."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role list",
+      "usage": "k2 db role list [--check | --platform] [--db <name|id> | --test] [--json]",
+      "description": "The roles of one of your databases: what each may do and who is a member of what. --check adds what K2 didn't make, what differs from its record and any role that could reach another database. --platform lists K2's own roles there, as SELECT * FROM k2.platform_roles() does.",
+      "args": [],
+      "flags": [
+        {"name": "--check", "arg": null, "description": "Compare with the record and look for strays."},
+        {"name": "--platform", "arg": null, "description": "K2's own roles: name, kind, database."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--json", "arg": null, "description": "{db, roles: [{name, realName, kind, login, bypassRls, setPrincipal, connections, timeouts, memberOf, members, tables: {reads, writes, owns, of, readsNew, writesNew}, vault}], findings}; with --platform {platform: [{name, kind, database}]}."}
+      ]
+    },
+    {
+      "name": "db history",
+      "usage": "k2 db history [--db <name|id> | --test] [--json]",
+      "description": "The privileged steps K2 took on one of your databases, newest first (50): when, who, which, how it ended, and what changed. Also each change of K2's own roles there (platform.added, platform.removed). Never a password.",
+      "args": [],
+      "flags": [
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--json", "arg": null, "description": "{db, steps: [{id, at, actor, operation, role, detail, dryRun, outcome, settled, sqlstate, before, after, changeCount, changes}]}."}
       ]
     },
     {

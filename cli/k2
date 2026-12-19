@@ -17321,6 +17321,8 @@ REFUSED (409), and what to do
   handover_shared_roles   the App's guests hold box-wide roles naming A's room:
                           give them a role of this App, or take the room off
   handover_db_shared      choose --db share, or wait for per-App databases
+  handover_db_has_logins  the database has logins its agent made: drop them first
+                          (k2 db role drop <name> --yes)
   handover_db_busy        a database upgrade is running; hand over after
   handover_vault_closed   open the vault, then ask again
   handover_stale          what would move changed since the card: ask again
@@ -63849,7 +63851,7 @@ cmd_schema() {
     },
     {
       "name": "db dsn",
-      "usage": "k2 db dsn [--db <name|id>] [--reveal | --ref [--as NAME]] [--test [--actor migrator]] [--json] [--workspace <ws>]",
+      "usage": "k2 db dsn [--db <name|id>] [--reveal | --ref [--as NAME | --role <name>]] [--test [--actor migrator]] [--json] [--workspace <ws>]",
       "description": "The DSN of this workspace's Postgres LOGIN on the unscoped DB (its default: the oldest one it owns, else the first grant), or with --db on one database by name, id or create --id (owned or granted). Since 0.46.11 it prints NO password (dsnHasPassword: false and a dsnHint): --reveal prints the full DSN on purpose, k2 db run -- <cmd> hands it to a command without printing it, --ref keeps it in the vault. A script that did psql \"$(k2 db dsn)\" now fails auth: use k2 db run. --workspace/--project (path, handle, or uuid) selects that workspace. Owner token only for a foreign workspace; a cell stamp still pins identity. Never logs the DSN.",
       "args": [],
       "flags": [
@@ -63857,6 +63859,7 @@ cmd_schema() {
         {"name": "--reveal", "arg": null, "description": "Print the full DSN, password included (keep it out of chats, logs, notes and git)."},
         {"name": "--ref", "arg": null, "description": "Keep it in the vault and print its k2v:// reference: DATABASE_URL (the default database), DATABASE_URL_<NAME> with --db, or --as NAME."},
         {"name": "--as", "arg": "NAME", "description": "With --ref: the reference's name."},
+        {"name": "--role", "arg": "name", "description": "With --ref: where the vault keeps the URL of one of the database's own logins (db role add)."},
         {"name": "--test", "arg": null, "description": "The test database's agent DSN (--actor migrator: its migrator's)."},
         {"name": "--json", "arg": null, "description": "JSON output ({name, dsn (no password), dsnHasPassword, dsnHint}, or {ref, name})."},
         {"name": "--workspace", "arg": "ws", "description": "Workspace path, handle, or uuid. Alias --project."},
@@ -63865,12 +63868,14 @@ cmd_schema() {
     },
     {
       "name": "db run",
-      "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--as NAME] -- <command…>",
-      "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn.",
+      "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…>",
+      "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn. --role: as one of the database's own logins (k2 db role add --login) instead; with --passfile the connection string has no password and PGPASSFILE names a private file that is deleted when the command ends.",
       "args": [{"name": "command", "required": true}],
       "flags": [
         {"name": "--db", "arg": "name|id", "description": "One database by name, id or create --id (default: the workspace's default)."},
         {"name": "--test", "arg": null, "description": "The test database (--actor migrator: as its migrator)."},
+        {"name": "--role", "arg": "name", "description": "One of the database's own logins."},
+        {"name": "--passfile", "arg": null, "description": "With --role: the password in a file (PGPASSFILE), not in the command's environment."},
         {"name": "--as", "arg": "NAME", "description": "The env name (default DATABASE_URL)."}
       ]
     },
@@ -63976,6 +63981,125 @@ cmd_schema() {
         {"name": "--db", "arg": "name|id", "description": "A database this workspace owns. Needed when it has more than one."},
         {"name": "--test", "arg": null, "description": "The test database only."},
         {"name": "--json", "arg": null, "description": "{dropped}."}
+      ]
+    },
+    {
+      "name": "db role add",
+      "usage": "k2 db role add <name> [--read all|<tables>] [--write all|<tables>] [--no-access all|<tables>] [--login | --owner] [--bypass-rls] [--exact-name <real name>] [--vault NAME] [--connections N] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Rights on tables are ordinary GRANTs, printed as they ran; the answer names tables whose row rules give the role nothing. Make a role of one of your databases: plain (to grant things to), --login (for this database only; K2 makes the password, keeps the URL in your vault and never shows it) or --owner (owns your tables, never logs in, one per database). The real name is <database>__<name>, or the --exact-name you ask for. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database). Refusals: role_exists, name_not_free, name_in_use_by_you, owner_exists, vault_name_taken, cluster_open (a role that skips row security could enter another database; exit 3), bad_role_name and name_reserved (exit 2).",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--read", "arg": "all|tables", "description": "Read every table, later ones too, or these: orders,app.items."},
+        {"name": "--write", "arg": "all|tables", "description": "Read and change them, with their sequences."},
+        {"name": "--no-access", "arg": "all|tables", "description": "No rights on these. all beside --read or --write names: only those."},
+        {"name": "--login", "arg": null, "description": "It can log in, to this database only."},
+        {"name": "--owner", "arg": null, "description": "The role that owns your tables."},
+        {"name": "--bypass-rls", "arg": null, "description": "It sees every row, whatever the policies say."},
+        {"name": "--exact-name", "arg": "name", "description": "The exact name in Postgres, for models that compare role names. First come, first served on the server."},
+        {"name": "--vault", "arg": "NAME", "description": "The vault entry for the login's URL (default: <NAME>_DATABASE_URL)."},
+        {"name": "--connections", "arg": "N", "description": "How many at once, 1 to 20 (default 10)."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role set",
+      "usage": "k2 db role set <name>|app:<app> [--read all|<tables>] [--write all|<tables>] [--no-access all|<tables>] [--login | --no-login] [--bypass-rls on|off] [--set-principal on|off] [--timeout <which>=<time>]... [--connections N] [--vault NAME] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Change what a role may do. --timeout (statement, lock, idle-transaction, idle, transaction) counts for this database only, from the next login on, not after SET ROLE; off takes one away. For app:<app>, an App of yours, only --timeout: K2 sets it again when the App gets a new login. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database). Refusals: bypass_alone, cluster_open, owner_no_login.",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--read", "arg": "all|tables", "description": "Read every table, later ones too, or these: orders,app.items."},
+        {"name": "--write", "arg": "all|tables", "description": "Read and change them, with their sequences."},
+        {"name": "--no-access", "arg": "all|tables", "description": "No rights on these. all beside --read or --write names: only those."},
+        {"name": "--login", "arg": null, "description": "Let it log in (a new password in your vault)."},
+        {"name": "--no-login", "arg": null, "description": "Stop it: its open sessions end, its password goes."},
+        {"name": "--bypass-rls", "arg": "on|off", "description": "Skip row security or not."},
+        {"name": "--set-principal", "arg": "on|off", "description": "May call k2.set_principal and k2.clear_principal."},
+        {"name": "--timeout", "arg": "which=time", "description": "statement=30s, lock=500ms, idle=1h, statement=off. Repeat for more."},
+        {"name": "--connections", "arg": "N", "description": "How many at once, 1 to 20."},
+        {"name": "--vault", "arg": "NAME", "description": "With --login: the vault entry."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role password",
+      "usage": "k2 db role password <name> [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "A new password for one of your logins, straight into your vault; nothing shows it. Names the Apps, jobs and workspaces that were handed the old one: they fail at their next login until they read the new value. Also turns a login on again that a restore to a moment turned off. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database).",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role join",
+      "usage": "k2 db role join <role>|agent|app:<app> <group> [--no-inherit] [--no-set] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Put a role in a group: it may then do what the group may. The role is one of this database, agent (the database's everyday login) or app:<app>, an App of yours connected to it; the group is a role of this database. Written as INHERIT TRUE, SET TRUE, ADMIN FALSE unless you say otherwise. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database). Refusals: role_circle, owner_alone, bypass_alone, never_available (pg_ roles, K2's logins), and cluster_open when any role of the database that skips row security could then enter another database.",
+      "args": [{"name": "role", "required": true}, {"name": "group", "required": true}],
+      "flags": [
+        {"name": "--no-inherit", "arg": null, "description": "It has the rights only after SET ROLE."},
+        {"name": "--no-set", "arg": null, "description": "It can't become the role with SET ROLE."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role leave",
+      "usage": "k2 db role leave <role>|agent|app:<app> <group> [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Take a membership away, whoever gave it: one of your roles, or a pg_ role (pg_monitor, ...) that a role of this database or an App of yours holds. Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database).",
+      "args": [{"name": "role", "required": true}, {"name": "group", "required": true}],
+      "flags": [
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role drop",
+      "usage": "k2 db role drop <name> --yes [--drop-policies] [--db <name|id> | --test] [--dry-run] [--json]",
+      "description": "Drop a role: its sessions end, its rights go, its vault entry is turned off. Refused while it owns something (role_owns_things lists it) and, without --drop-policies, while a policy names only this role (role_in_policy). Needs your database switch (db_agent_access write; refused db_switch_off, exit 3), and no card. Only for databases your workspace owns (not_your_database).",
+      "args": [{"name": "name", "required": true}],
+      "flags": [
+        {"name": "--yes", "arg": null, "description": "Required."},
+        {"name": "--drop-policies", "arg": null, "description": "Let the policies that name only this role go with it."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--dry-run", "arg": null, "description": "Run it, show what would change, and undo it."},
+        {"name": "--json", "arg": null, "description": "{ok, db, step, operation, role, dryRun, changes: [...], changeCount, lines}; a refusal is {error: {code, hint}} on stderr."}
+      ]
+    },
+    {
+      "name": "db role list",
+      "usage": "k2 db role list [--check | --platform] [--db <name|id> | --test] [--json]",
+      "description": "The roles of one of your databases: what each may do and who is a member of what. --check adds what K2 didn't make, what differs from its record and any role that could reach another database. --platform lists K2's own roles there, as SELECT * FROM k2.platform_roles() does.",
+      "args": [],
+      "flags": [
+        {"name": "--check", "arg": null, "description": "Compare with the record and look for strays."},
+        {"name": "--platform", "arg": null, "description": "K2's own roles: name, kind, database."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--json", "arg": null, "description": "{db, roles: [{name, realName, kind, login, bypassRls, setPrincipal, connections, timeouts, memberOf, members, tables: {reads, writes, owns, of, readsNew, writesNew}, vault}], findings}; with --platform {platform: [{name, kind, database}]}."}
+      ]
+    },
+    {
+      "name": "db history",
+      "usage": "k2 db history [--db <name|id> | --test] [--json]",
+      "description": "The privileged steps K2 took on one of your databases, newest first (50): when, who, which, how it ended, and what changed. Also each change of K2's own roles there (platform.added, platform.removed). Never a password.",
+      "args": [],
+      "flags": [
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns (default: its default database)."},
+        {"name": "--test", "arg": null, "description": "The workspace's test database."},
+        {"name": "--json", "arg": null, "description": "{db, steps: [{id, at, actor, operation, role, detail, dryRun, outcome, settled, sqlstate, before, after, changeCount, changes}]}."}
       ]
     },
     {
@@ -79194,8 +79318,35 @@ TWO ACTORS
   After each file, K2 GRANTs USAGE + table DML + sequences on every
   migrator-owned schema to the agent. Do not `CREATE ROLE` /
   `CREATE USER` in `.k2/db/migrations` (roles are cluster-wide).
-  Do not hard-code `ws_*_agent` in files. Do not hand-mint cluster
-  roles; use `k2 db create --test` for two-role tests.
+  Do not hard-code `ws_*_agent` in files. Roles of your own:
+  `k2 db role add` (below), never by hand.
+
+ROLES (your own databases; needs db_agent_access=write, no card)
+  k2 db role add reporting --login --read all
+    a login for this database only. K2 makes the password, sends Postgres
+    only its verifier, and keeps the URL in your vault as
+    REPORTING_DATABASE_URL. Nobody sees it. Use it:
+  k2 db run --role reporting -- psql -c 'SELECT count(*) FROM orders'
+  k2 db role set loader --write orders,order_lines --no-access invoices
+    rights on tables; all counts for later tables too. The answer shows the
+    SQL, which works in a migration as well.
+  k2 db role add owner --owner          who owns your tables; never logs in
+  k2 db role join loader marker         a group; also agent, app:<app>
+  k2 db role set loader --timeout statement=30s
+  k2 db role password loader            a new one; names who has the old one
+  k2 db role list [--check]             what each may do, and what's off
+  k2 db dsn --ref --role loader         for a service K2 doesn't start
+  k2 db history                         every step and what it changed
+  Add --dry-run to see a change first. All of it: k2 db role --help.
+  Names: in SQL `loader` is `<db>__loader`. If a row rule of yours has to
+  hold the name, choose it: --exact-name app_loader (free on the whole
+  server, first come).
+  --bypass-rls reads past every row rule; a rule for that role alone is the
+  smaller way. It is refused when the role may enter a second database on
+  the server (cluster_open).
+  Tell K2's own roles from yours in a check:
+    SELECT name FROM k2.platform_roles();
+  Never available: SUPERUSER, CREATEROLE, CREATEDB, REPLICATION, pg_ roles.
 
 HOW MANY (the cap)
   Each workspace (its agent) may hold up to 25 ACTIVE databases by
@@ -79223,8 +79374,8 @@ HOW MANY (the cap)
   on the migrator DSN. Do not point destructive tests at the live DB.
 
 PASSPORT VS OWNERSHIP
-  `db_agent_access` (off / read / write, default off) is create-only.
-  It only gates `k2 db create`, and a restore that has to make a DB.
+  `db_agent_access` (off / read / write, default off) only gates
+  `k2 db create`, a restore that has to make a DB, and `k2 db role`.
   list / dsn / run / store work when this workspace owns a DB or has a
   grant covering the verb. migrate / dump / drop need one it owns.
   Hire `--db-access write` is that passport; it does not mint a DB.
@@ -79234,6 +79385,9 @@ AGENT VERBS (workspace identity from the token)
   k2 db create --test
   k2 db list | cap | dsn [--db <name>] | dsn --test | dsn --test --actor migrator
   k2 db run [--db <name>] [--test [--actor migrator]] -- <cmd>
+  k2 db run --role <name> [--passfile] -- <cmd>
+  k2 db role add | set | password | join | leave | drop | list
+  k2 db history
   k2 db migrate [--dir .k2/db/migrations] [--db <name>]
   k2 db dump / restore <workspace-relative-file> [--db <name>]
     A restore brings the rows back, never access: who may use the
@@ -79262,7 +79416,8 @@ NAMED CLUSTERS (the owner, or the Postgres-versions switch)
     in the old cluster (kept, closed). Logins and passwords go back to
     the moment too: K2 sets its own and each App's again, re-hosts the
     Apps (a moment's downtime). Who may use it is set before it opens.
-    Roll back with switch <db> --to <old>.
+    Logins you made are off until k2 db role password <name>; the answer
+    lists them. Roll back with switch <db> --to <old>.
   k2 db clusters --health --json     archiver: archivedCount,
     lastArchivedAt, failedCount, lastFailedAt, currentLsn (text LSN,
     0/1A2B3C4D); all null when the cluster isn't running.
@@ -115739,6 +115894,7 @@ _db_py() {
     D_REVEAL="${D_REVEAL:-false}" D_AS="${D_AS:-}" D_PERM_NOTE="${_K2_PERMISSION_NOTE:-}" \
     D_ALLOW="${D_ALLOW:-false}" D_DRY="${D_DRY:-false}" D_NO_LEDGER="${D_NO_LEDGER:-false}" \
     D_SQL_FILE="${D_SQL_FILE:-}" D_VERSION="${D_VERSION:-}" D_MIG_NAME="${D_MIG_NAME:-}" \
+    D_ROUTE="${D_ROUTE:-}" D_POST="${D_POST:-false}" D_BODY="${D_BODY:-}" \
     _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="$(_k5_py_headers)" python3 - <<'PYEOF'
 import json, os, sys, urllib.error, urllib.parse, urllib.request
 # Loopback and plain http skip the proxy; remote https may use it.
@@ -115767,7 +115923,7 @@ def die(err, exit_code=None):
                "major_mismatch", "import_unresolved", "import_target_not_empty",
                "import_migrations_folder", "roles_conflict")
     if exit_code is None:
-        exit_code = 3 if code in refused else 2 if code == "usage" else 1
+        exit_code = err["exit"] if err.get("exit") in (1, 2, 3) else 3 if code in refused else 2 if code == "usage" else 1
     sys.exit(exit_code)
 
 def request(method, route, params=None, body=None, timeout=60):
@@ -115889,7 +116045,7 @@ elif verb == "list":
     status, raw = request("GET", "/cli/db/list", {"project": ws_path})
     d = load(raw)
 elif verb == "dsn":
-    params = {"project": ws_path}
+    params = dict({"project": ws_path}, **({"role": os.environ["D_ROLE_REF"]} if os.environ.get("D_ROLE_REF") else {}))
     if os.environ.get("D_TEST") == "true":
         params["test"] = "1"
     if os.environ.get("D_ACTOR"):
@@ -116021,8 +116177,8 @@ elif verb == "reset_password":
     body = {"login": os.environ.get("D_GRANTEE", ""), "yes": os.environ.get("D_YES") == "true"}
     status, raw = request("POST", "/cli/db/reset-password", body=body)
     d = load(raw)
-else:
-    die({"code": "usage", "hint": "unknown db/store verb"})
+elif verb == "roles": b = dict({"project": ws_path}, **json.loads(os.environ["D_BODY"])); status, raw = request("POST", os.environ["D_ROUTE"], body=b, timeout=600) if os.environ.get("D_POST") == "true" else request("GET", os.environ["D_ROUTE"], b, timeout=600); d = load(raw)
+else: die({"code": "usage", "hint": "unknown db/store verb"})
 
 # 0.46.11 (field report F4): a refusal's `permission` object (the daemon
 # adds it while permission cards are on for this agent) becomes the one
@@ -116217,7 +116373,7 @@ elif verb == "doctor":
     print("ram unit: %s  oom=%s  dropinOk=%s" % (
         ram.get("unit"), ram.get("oomTarget"), ram.get("dropinOk")))
     gucs = d.get("gucs") or {}
-    print("gucsOk:   %s" % d.get("gucsOk"))
+    [print("roles:    %s" % x.get("text")) for x in d.get("roleFindings") or []]; print("gucsOk:   %s" % d.get("gucsOk"))
     for k in ("shared_buffers", "work_mem", "max_connections", "max_parallel_workers",
               "statement_timeout", "idle_in_transaction_session_timeout", "temp_file_limit"):
         if k in gucs:
@@ -116226,10 +116382,186 @@ elif verb == "doctor":
         print("hint:     %s" % d.get("hint"))
 elif verb == "reset_password":
     print(d.get("note"))
-else:
-    print(dumps(d))
+elif verb == "roles": [print(x) for x in d.get("lines") or []]
+else: print(dumps(d))
 sys.exit(0)
 PYEOF
+}
+
+# The request a role step or a list sends, as JSON: s:key=text, b:key=true,
+# n:key=5, t:statement=30s (a time limit; off takes it away).
+_db_role_json() {
+    python3 -c 'import json, sys
+b = {}
+for a in sys.argv[1:]:
+    k, v = a[2:].split("=", 1)
+    if a[0] == "t":
+        b.setdefault("timeouts", {})[k] = None if v == "off" else v
+    else:
+        b[k] = v == "true" if a[0] == "b" else int(v) if a[0] == "n" else v
+print(json.dumps(b))' "$@"
+}
+
+_db_on_off() {
+    case "${2:-}" in
+        on|off) ;;
+        *) _db_err "usage" "$1 takes on or off"; exit 2 ;;
+    esac
+}
+
+# k2 db role add|set|password|join|leave|drop|list: names and choices only;
+# the daemon builds every statement and answers the lines to print.
+_db_role() {
+    local step="${1:-}"
+    case "$step" in
+        add|set|password|join|leave|drop|list) shift ;;
+        "") _db_err "usage" "k2 db role add|set|password|join|leave|drop|list (k2 db role --help)"; exit 2 ;;
+        *) _db_err "usage" "there is no role step '$step': add, set, password, join, leave, drop or list"; exit 2 ;;
+    esac
+    local as_json=false db="" test="" dry="" name="" owner="" login="" bypass="" principal="" exact="" vault="" conns="" read="" write="" none="" group="" noinherit="" noset="" yes="" policies="" check="" platform=""
+    local limits=() send=()
+    while [ $# -gt 0 ]; do
+        case "$step $1" in
+            *" --json") as_json=true; shift ;;
+            *" --db") _db_need_db_value "$@"; db="$2"; shift 2 ;;
+            *" --db="*) db="${1#*=}"; shift ;;
+            *" --test") test=1; shift ;;
+            "list --check") check=1; shift ;;
+            "list --platform") platform=1; shift ;;
+            "list "*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+            *" --dry-run") dry=1; shift ;;
+            "add --owner") owner=1; shift ;;
+            "add --login"|"set --login") login=true; shift ;;
+            "set --no-login") login=false; shift ;;
+            "add --bypass-rls") bypass=on; shift ;;
+            "set --bypass-rls") _db_on_off "$@"; bypass="$2"; shift 2 ;;
+            "set --set-principal") _db_on_off "$@"; principal="$2"; shift 2 ;;
+            "add --exact-name") _need_value "$@"; exact="$2"; shift 2 ;;
+            "add --vault"|"set --vault") _need_value "$@"; vault="$2"; shift 2 ;;
+            "add --connections"|"set --connections")
+                _need_value "$@"
+                if [[ ! "$2" =~ ^[0-9]{1,4}$ ]]; then _db_err "usage" "--connections takes a number, 1 to 20"; exit 2; fi
+                conns="$2"; shift 2 ;;
+            "set --timeout")
+                _need_value "$@"
+                if [[ ! "$2" =~ ^[a-z-]+=[0-9a-z]+$ ]]; then _db_err "usage" "--timeout takes which=time, such as statement=30s (off takes it away)"; exit 2; fi
+                limits+=("t:$2"); shift 2 ;;
+            "add --read"|"set --read") _need_value "$@"; read="${read:+$read,}$2"; shift 2 ;;
+            "add --write"|"set --write") _need_value "$@"; write="${write:+$write,}$2"; shift 2 ;;
+            "add --no-access"|"set --no-access") _need_value "$@"; none="${none:+$none,}$2"; shift 2 ;;
+            "join --no-inherit") noinherit=1; shift ;;
+            "join --no-set") noset=1; shift ;;
+            "drop --yes") yes=1; shift ;;
+            "drop --drop-policies") policies=1; shift ;;
+            *" -"*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+            *)
+                if [ -n "$name" ] && [ -z "$group" ] && { [ "$step" = join ] || [ "$step" = leave ]; }; then group="$1"; shift; continue; fi
+                if [ -n "$name" ]; then _db_err "usage" "unexpected extra argument '$1'"; exit 2; fi
+                name="$1"; shift ;;
+        esac
+    done
+    [ -z "$db" ] || send+=("s:db=$db")
+    if [ "$step" = "list" ]; then
+        [ -z "$test" ] || send+=("s:test=1")
+        [ -z "$check" ] || send+=("s:check=1")
+        [ -z "$platform" ] || send+=("s:platform=1")
+        D_VERB="roles" D_JSON="$as_json" D_ROUTE="/cli/db/roles" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"})" _db_py
+        return
+    fi
+    case "$step" in
+        join|leave) [ -n "$name" ] && [ -n "$group" ] || { _db_err "usage" "k2 db role $step <role>|agent|app:<app> <group>"; exit 2; } ;;
+        *) [ -n "$name" ] || { _db_err "usage" "k2 db role $step <name>"; exit 2; } ;;
+    esac
+    [ -z "$test" ] || send+=("b:test=true")
+    [ -z "$dry" ] || send+=("b:dryRun=true")
+    send+=("s:op=$step" "s:name=$name")
+    [ -z "$owner" ] || send+=("b:owner=true")
+    [ -z "$login" ] || send+=("b:login=$login")
+    case "$bypass" in on) send+=("b:bypassRls=true") ;; off) send+=("b:bypassRls=false") ;; esac
+    case "$principal" in on) send+=("b:setPrincipal=true") ;; off) send+=("b:setPrincipal=false") ;; esac
+    [ -z "$exact" ] || send+=("s:exactName=$exact")
+    [ -z "$vault" ] || send+=("s:vault=$vault")
+    [ -z "$conns" ] || send+=("n:connections=$conns")
+    send+=(${limits[@]+"${limits[@]}"})
+    [ -z "$read" ] || send+=("s:read=$read")
+    [ -z "$write" ] || send+=("s:write=$write")
+    [ -z "$none" ] || send+=("s:noAccess=$none")
+    [ -z "$group" ] || send+=("s:group=$group")
+    [ -z "$noinherit" ] || send+=("b:inherit=false")
+    [ -z "$noset" ] || send+=("b:set=false")
+    [ -z "$yes" ] || send+=("b:yes=true")
+    [ -z "$policies" ] || send+=("b:dropPolicies=true")
+    D_VERB="roles" D_JSON="$as_json" D_POST=true D_ROUTE="/cli/db/role" D_BODY="$(_db_role_json "${send[@]}")" _db_py
+}
+
+# k2 db history: the steps on the database, newest first.
+_db_history() {
+    local as_json=false db="" test="" send=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=true; shift ;;
+            --db) _db_need_db_value "$@"; db="$2"; shift 2 ;;
+            --db=*) db="${1#*=}"; shift ;;
+            --test) test=1; shift ;;
+            *) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+        esac
+    done
+    [ -z "$db" ] || send+=("s:db=$db")
+    [ -z "$test" ] || send+=("s:test=1")
+    D_VERB="roles" D_JSON="$as_json" D_ROUTE="/cli/db/history" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"})" _db_py
+}
+
+# k2 db run --role <name> [--passfile]: the login's connection comes from the
+# daemon and goes to the command, in its environment or in a password file
+# that is gone when the command ends. Never on argv, never printed.
+_db_run_role() {
+    local role="$1" env_as="$2" passfile="$3" db="$4" test="$5"; shift 5
+    local send=() _run_out _run_url
+    [ -z "$db" ] || send+=("s:db=$db")
+    [ "$test" != true ] || send+=("b:test=true")
+    _run_out="$(D_VERB="roles" D_JSON=true D_POST=true D_ROUTE="/cli/db/role/connection" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"} "s:name=$role")" _db_py)" || exit $?
+    if [ "$passfile" = true ]; then
+        exec python3 -c 'import json, os, signal, subprocess, sys, tempfile
+with os.fdopen(3) as f:
+    c = json.load(f)
+folder = tempfile.mkdtemp(prefix="k2-pgpass-")
+path = os.path.join(folder, "pgpass")
+plain = lambda v: str(v).replace("\\", "\\\\").replace(":", "\\:")
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, (":".join(plain(c[k]) for k in ("host", "port", "db", "user", "password")) + "\n").encode())
+os.close(fd)
+env = dict(os.environ, PGPASSFILE=path)
+env[sys.argv[1]] = "postgres://%s@%s:%s/%s" % (c["user"], c["host"], c["port"], c["db"])
+if sys.argv[1] == "DATABASE_URL":
+    env.update(PGUSER=str(c["user"]), PGHOST=str(c["host"]), PGPORT=str(c["port"]), PGDATABASE=str(c["db"]))
+    for over in ("PGSERVICE", "PGHOSTADDR", "PGPASSWORD"):
+        env.pop(over, None)
+child = None
+def pass_on(sig, _frame):
+    if child is not None:
+        child.send_signal(sig)
+for sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, pass_on)
+for sig in (signal.SIGINT, signal.SIGQUIT):
+    signal.signal(sig, lambda *_: None)
+try:
+    try:
+        child = subprocess.Popen(sys.argv[2:], env=env)
+        code = child.wait()
+    except OSError as e:
+        sys.stderr.write("%s: %s\n" % (sys.argv[2], e.strerror))
+        code = 127 if isinstance(e, FileNotFoundError) else 126
+finally:
+    os.unlink(path)
+    os.rmdir(folder)
+sys.exit(code if code >= 0 else 128 - code)' "$env_as" "$@" 3< <(printf '%s' "$_run_out")
+    fi
+    _run_url="$(printf '%s' "$_run_out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dsn") or "")')"
+    [ -n "$_run_url" ] || { _db_err "engine" "the daemon answered no DSN"; exit 1; }
+    export "${env_as}=${_run_url}"
+    [ "$env_as" != DATABASE_URL ] || _db_pg_env "$_run_url"
+    unset _run_out _run_url
+    exec "$@"
 }
 
 cmd_help_db() {
@@ -116342,6 +116674,7 @@ AGENT (workspace — identity from token, never body project=)
                                  keep it in the vault and print its k2v:// reference:
                                  DATABASE_URL (the default DB), DATABASE_URL_<NAME>
                                  with --db, or NAME
+  dsn --ref --role <name>        the reference of one of your own logins
   dsn --test                     agent DSN on the test DB
   dsn --test --actor migrator    migrator DSN on the test DB (two-role tests)
   run [--db <name|id>] [--test [--actor migrator]] [--as NAME] -- <command…>
@@ -116352,6 +116685,11 @@ AGENT (workspace — identity from token, never body project=)
                                  stdout or in a log line:
                                  k2 db run -- node migrate.js (it reads
                                  process.env.DATABASE_URL)
+  run --role <name> [--passfile] [--db <name|id>] [--as NAME] -- <command…>
+                                 as one of the database's own logins
+                                 (k2 db role --help). --passfile: the password
+                                 in a private file that goes when the command
+                                 ends (PGPASSFILE), not in its environment
   migrate [--dir .k2/db/migrations] [--db <name|id>]
   migrate --sql <file|-> --version <digits> --name <name> [--db <name|id>]
                                  one migration as SQL text (a CI step): run
@@ -116388,7 +116726,8 @@ AGENT (workspace — identity from token, never body project=)
                                  workspace owns (a grant reaches dsn --db only)
   drop --test --yes              test DB only (404 if missing; never the live Skin)
   grant <workspace> --db … --level read|write [--relation schema.name …] [--manage]
-  revoke <workspace> --db …
+  revoke <workspace> --db …      for another workspace; for a login of your own
+                                 see k2 db role.
                                  grant and revoke: an Owner or Admin only (or this
                                  workspace's own agent, or a --manage grantee)
   reset-password <login> [--yes] [--json]
@@ -116396,6 +116735,15 @@ AGENT (workspace — identity from token, never body project=)
                                  K2 keeps: sets K2's again. Without --yes nothing
                                  changes and it says what would stop working. This
                                  workspace's own logins, or an Owner or Admin
+
+ROLES OF YOUR DATABASE (needs db_agent_access=write; no card, no person)
+  role add <name> --login --read all
+                                 a login of your own, for this database only;
+                                 its password goes straight to your vault
+  role set | password | join | leave | drop | list
+                                 rights on tables, time limits, groups.
+                                 All of it, with an example: k2 db role --help
+  history                        each step K2 did for you, and what it changed
 
 ANOTHER WORKSPACE'S DATABASE (read-only, on a card)
   browse [--app <app>] [--json]  every database on this server you could ask for:
@@ -116430,10 +116778,10 @@ TWO ACTORS
   After each migration file, K2 GRANTs USAGE + table DML + sequences on
   every migrator-owned schema to the agent (do not hard-code ws_*_agent;
   do not CREATE ROLE / CREATE USER in .k2/db/migrations — roles are
-  cluster-wide). Comments may mention FORCE RLS; executable FORCE is Usage.
+  cluster-wide: k2 db role add makes them). Comments may mention FORCE RLS; executable FORCE is Usage.
 
 Passport: db_agent_access (off/read/write, default off) only gates create,
-and a restore that has to make the database.
+a restore that has to make the database, and role.
 list/dsn/run/store work when this workspace owns a DB or has a grant that
 covers the verb. migrate/dump/drop are for a DB it owns: with none, they
 say so and name the ones shared with it (not_found, exit 1); restore makes one.
@@ -116469,6 +116817,134 @@ A refusal ends with the line to ask for it ("Ask with: k2 permission
 request …") or "It can't be requested." while permission cards are on.
 
 Exit: 0 ok · 1 error · 2 usage · 3 owner-only / gated / refused major
+EOF
+}
+
+cmd_help_db_role() {
+    cat <<'EOF'
+k2 db role — logins and roles of your own database
+
+A reporting tool that may read everything and change nothing:
+
+  k2 db role add reporting --login --read all
+  k2 db run --role reporting -- psql -c 'SELECT count(*) FROM orders'
+
+The first line makes the login; K2 makes its password and keeps it in your
+vault, where nobody sees it. The second runs any command as that login: it
+gets DATABASE_URL, and psql needs no URL at all.
+
+WHAT YOU NEED
+  One setting: db_agent_access = write, for a database your workspace owns.
+  No card, no person. An Owner or Admin turns it on in Settings →
+  Workspaces / Agents → your workspace → Permissions → Database. When it's
+  off, the refusal ends with the line that asks for it:
+    k2 permission request db.agent-access level=write --why "<why>"
+
+MAKE A ROLE
+  add <name> --login             a login, for this database only
+  add <name>                     a group: it can't log in; others join it
+  add <name> --owner             the role that owns your model's tables; it
+                                 never logs in. One per database
+    --read / --write             its rights on tables (below)
+    --connections N              at most N at once (1 to 20; 10 if not given)
+    --vault NAME                 the vault entry (else <NAME>_DATABASE_URL)
+    --bypass-rls                 row rules don't count for it
+    --exact-name <real name>     choose its name in SQL yourself
+
+RIGHTS ON TABLES
+  A new role may read nothing until you say so, and it may do nothing with a
+  table you haven't named.
+  set <name> --read all          every table, also ones made later
+  set <name> --write orders,order_lines
+                                 read and change these, with their sequences
+  set <name> --no-access invoices
+                                 nothing on this one
+  set <name> --no-access all --read orders
+                                 only this one
+  add reporting --login --read all --no-access salaries
+                                 everything but one: a name wins over all,
+                                 in any order
+  A later table comes in by itself with all, and salaries stays out. Drop it
+  and make it again, and it is a new table: say --no-access again.
+  A table is orders, or hr.salaries in another schema. A name that matches no
+  table is refused, with the near ones, and nothing changes.
+  The answer shows the SQL it ran: ordinary GRANTs, which you can also write
+  in a migration. There you name the role by its real name.
+  Row rules (policies) still count. The answer says which tables have rules
+  that give this role nothing.
+  A login that may do anything doesn't exist here. The nearest one changes
+  every row of every table, but not the tables themselves:
+    k2 db role add fixer --login --write all --bypass-rls
+
+CHANGE IT
+  set <name> --connections 5
+  set <name> --login | --no-login
+                                 --no-login ends its open connections
+  set <name> --timeout statement=30s      one statement
+                       lock=2s            waiting for a lock
+                       idle-transaction=1min  a transaction left open
+                       idle=1h            a connection that does nothing
+                       transaction=5min   a whole transaction (Postgres 17)
+                                 ms, s, min or h; off takes one away. A
+                                 connection that is open now isn't limited
+                                 until it connects again. Also for app:<app>
+  set <name> --bypass-rls on|off
+                                 on is refused when the role may enter a
+                                 second database on this server
+  set <name> --set-principal on|off
+                                 may say which person it acts for, as your
+                                 App's server does (k2.set_principal)
+  password <name>                a new password, straight into your vault. The
+                                 old one stops working at once; connections
+                                 that are open stay until they end. The answer
+                                 names the Apps and jobs that had the old one
+  drop <name> --yes              ends its connections, takes its rights away
+                                 and turns its vault entry off. Refused while
+                                 it owns a table (move or drop that first)
+    --drop-policies              needed when a row rule names only this role:
+                                 the rule goes too
+
+GROUPS
+  join <role> <group>            the role may do what the group may
+    --no-inherit                 only after SET ROLE
+    --no-set                     it can't become the group with SET ROLE
+  leave <role> <group>
+  In place of <role>: agent (your database's everyday login) or app:<app>.
+
+LOOK
+  list                           each role: login, group or owner, its rights
+                                 on tables, and its groups
+  list --check                   also what was changed by hand
+  list --platform                K2's own roles here, for your own checks
+                                 (in SQL: SELECT * FROM k2.platform_roles())
+  k2 db history                  each step, and what it changed
+
+USE A LOGIN
+  k2 db run --role <name> -- <command>
+                                 --passfile: the password in a private file
+                                 that goes when the command ends, not in its
+                                 environment
+  k2 db dsn --ref --role <name>  for a service K2 doesn't start this way: a
+                                 reference (k2v://…) to write in its settings.
+                                 K2 puts the URL in at its start (k2 study
+                                 vault). Logins work on this server only
+  End what a login is doing right now:
+    k2 db run --role <name> -- psql -c "SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity WHERE usename = current_user
+      AND pid <> pg_backend_pid()"
+    Or set <name> --no-login, then --login: that also makes a new password.
+
+THE REAL NAME
+  In SQL, reporting is <database>__reporting; add and list show it. Your test
+  database has another one. When your SQL has to hold the name, say in a row
+  rule that compares current_user, choose it: --exact-name app_reporting. It
+  must be free on the whole server.
+
+Every one takes --db <name|id> or --test, and --json. Every one that changes
+something takes --dry-run: it shows the change and makes none.
+Never available: SUPERUSER, CREATEROLE, CREATEDB, REPLICATION, or joining a
+pg_ role (leave works).
+To share a database with another workspace: k2 db grant.
 EOF
 }
 
@@ -116791,7 +117267,7 @@ elif w == "pitr-switch":
     arc = v.get("archive")
     if arc:
         print("  archive: %s" % json.dumps(arc))
-    print("rollback: %s" % v.get("rollback"))
+    [print("turn on:  %s" % x) for x in v.get("roleLoginsNext") or []]; print("rollback: %s" % v.get("rollback"))
     if not v.get("ok"):
         sys.exit(1)
 elif w == "pitr-drop":
@@ -116952,7 +117428,17 @@ for r in rows:
     print("  %-14s %-13s %-30s %s" % (r.get("id"), r.get("state"), db, tail))'
 }
 
+# psql and every other libpq program read these: no URL on their command
+# line (where `ps` shows it). $1: the DSN as K2 writes it. A service file's
+# settings would win over them, so none is named.
+_db_pg_env() {
+    [[ "$1" =~ ^postgres(ql)?://([^:@/]+):([^@/]+)@([^:@/]+):([0-9]+)/([^/?]+)$ ]] || return 0
+    export PGUSER="${BASH_REMATCH[2]}" PGPASSWORD="${BASH_REMATCH[3]}" PGHOST="${BASH_REMATCH[4]}" PGPORT="${BASH_REMATCH[5]}" PGDATABASE="${BASH_REMATCH[6]}"
+    unset PGSERVICE PGHOSTADDR
+}
+
 cmd_db() {
+    if [ "${1:-}" = role ] && { [ $# -eq 1 ] || _wants_help "$@"; }; then cmd_help_db_role; exit 0; fi
     if [ $# -eq 0 ] || _wants_help "$@"; then cmd_help_db; exit 0; fi
     if [ "$1" = "home" ]; then shift; _db_home "$@"; exit $?; fi
     _db_take_workspace_flags "$@"
@@ -117339,7 +117825,7 @@ else:
         requests) _db_requests "$@" ;;
         dsn|creds)
             # 0.46.11 (field report F1): no password unless --reveal.
-            local test=false actor="" vref=false db_sel="" reveal=false ref_as=""
+            local test=false actor="" vref=false db_sel="" reveal=false ref_as="" ref_role=""
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --json) as_json=true; shift ;;
@@ -117349,6 +117835,7 @@ else:
                     --as) ref_as="${2:-}"; shift 2 || { _db_err "usage" "--as needs a name"; exit 2; } ;;
                     --as=*) ref_as="${1#*=}"; shift ;;
                     --actor) _need_value "$@"; actor="${2:-}"; shift 2 ;;
+                    --role) _need_value "$@"; ref_role="${2:-}"; shift 2 ;;
                     --db) _db_need_db_value "$@"; db_sel="$2"; shift 2 ;;
                     --db=*) db_sel="${1#*=}"; shift ;;
                     *) _db_err "usage" "unexpected '$1'"; exit 2 ;;
@@ -117358,16 +117845,22 @@ else:
                 _db_err "usage" "--actor must be migrator"
                 exit 2
             fi
+            if [ -n "$ref_role" ] && { ! $vref || [ -n "$actor$ref_as" ]; }; then
+                _db_err "usage" "a role's login: k2 db dsn --ref --role <name> (its vault reference), or k2 db run --role <name> -- <command>"
+                exit 2
+            fi
             if $reveal && $vref; then
                 _db_err "usage" "--ref keeps the DSN in the vault and prints its reference; --reveal prints the DSN. Pick one"
                 exit 2
             fi
-            D_VERB="dsn" D_JSON="$as_json" D_TEST="$test" D_ACTOR="$actor" D_REF="$vref" D_DB="$db_sel" D_REVEAL="$reveal" D_AS="$ref_as" _db_py ;;
+            D_VERB="dsn" D_JSON="$as_json" D_TEST="$test" D_ACTOR="$actor" D_REF="$vref" D_DB="$db_sel" D_REVEAL="$reveal" D_AS="$ref_as" D_ROLE_REF="$ref_role" _db_py ;;
         run)
             # 0.46.11 (F1): `k2 db run [--db X] [--test [--actor migrator]]
             # [--as NAME] -- <cmd…>`: the command gets the DSN as $NAME
             # (DATABASE_URL), never on argv or stdout (as k2 vault run).
-            local test=false actor="" db_sel="" env_as="DATABASE_URL"
+            # --role X: as one of the database's own logins, with
+            # --passfile to keep the password out of the environment.
+            local test=false actor="" db_sel="" env_as="DATABASE_URL" run_role="" passfile=false
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --) shift; break ;;
@@ -117376,17 +117869,23 @@ else:
                     --db) _db_need_db_value "$@"; db_sel="$2"; shift 2 ;;
                     --db=*) db_sel="${1#*=}"; shift ;;
                     --as) _need_value "$@"; env_as="${2:-}"; shift 2 ;;
-                    *) _db_err "usage" "k2 db run [--db <name>] [--test [--actor migrator]] [--as NAME] -- <command…> (unexpected '$1')"; exit 2 ;;
+                    --role) _need_value "$@"; run_role="${2:-}"; shift 2 ;;
+                    --passfile) passfile=true; shift ;;
+                    *) _db_err "usage" "k2 db run [--db <name>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…> (unexpected '$1')"; exit 2 ;;
                 esac
             done
             [ $# -gt 0 ] || { _db_err "usage" "k2 db run … -- <command…>: name the command after --"; exit 2; }
             if [[ ! "$env_as" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then _db_err "usage" "--as takes an env name like DATABASE_URL"; exit 2; fi
             if [ -n "$actor" ] && [ "$actor" != "migrator" ]; then _db_err "usage" "--actor must be migrator"; exit 2; fi
+            if [ -n "$run_role" ] && [ -n "$actor" ]; then _db_err "usage" "--role and --actor name two logins: give one"; exit 2; fi
+            if $passfile && [ -z "$run_role" ]; then _db_err "usage" "--passfile goes with --role"; exit 2; fi
+            if [ -n "$run_role" ]; then _db_run_role "$run_role" "$env_as" "$passfile" "$db_sel" "$test" "$@"; fi
             local _run_out _run_url
             _run_out="$(D_VERB="dsn" D_JSON=true D_TEST="$test" D_ACTOR="$actor" D_DB="$db_sel" D_REVEAL=true _db_py)" || exit $?
             _run_url="$(printf '%s' "$_run_out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dsn") or "")')"
             [ -n "$_run_url" ] || { _db_err "engine" "the daemon answered no DSN"; exit 1; }
             export "${env_as}=${_run_url}"
+            [ "$env_as" != DATABASE_URL ] || _db_pg_env "$_run_url"
             unset _run_out _run_url
             exec "$@" ;;
         migrate)
@@ -117561,6 +118060,8 @@ else:
             [ -n "$grantee" ] || { _db_err "usage" "k2 db revoke <workspace> --db …"; exit 2; }
             [ -n "$db_spec" ] || { _db_err "usage" "revoke requires --db <id|name>"; exit 2; }
             D_VERB="revoke" D_JSON="$as_json" D_GRANTEE="$grantee" D_DB="$db_spec" _db_py ;;
+        role) _db_role "$@" ;;
+        history) _db_history "$@" ;;
         bind)
             local role="" db_spec=""
             while [ $# -gt 0 ]; do

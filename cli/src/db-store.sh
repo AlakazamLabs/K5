@@ -21,6 +21,7 @@ _db_py() {
     D_REVEAL="${D_REVEAL:-false}" D_AS="${D_AS:-}" D_PERM_NOTE="${_K2_PERMISSION_NOTE:-}" \
     D_ALLOW="${D_ALLOW:-false}" D_DRY="${D_DRY:-false}" D_NO_LEDGER="${D_NO_LEDGER:-false}" \
     D_SQL_FILE="${D_SQL_FILE:-}" D_VERSION="${D_VERSION:-}" D_MIG_NAME="${D_MIG_NAME:-}" \
+    D_ROUTE="${D_ROUTE:-}" D_POST="${D_POST:-false}" D_BODY="${D_BODY:-}" \
     _K5_PY_HTTP="$_K5_PY_HTTP" _K5_PY_HEADERS="$(_k5_py_headers)" python3 - <<'PYEOF'
 import json, os, sys, urllib.error, urllib.parse, urllib.request
 # Loopback and plain http skip the proxy; remote https may use it.
@@ -49,7 +50,7 @@ def die(err, exit_code=None):
                "major_mismatch", "import_unresolved", "import_target_not_empty",
                "import_migrations_folder", "roles_conflict")
     if exit_code is None:
-        exit_code = 3 if code in refused else 2 if code == "usage" else 1
+        exit_code = err["exit"] if err.get("exit") in (1, 2, 3) else 3 if code in refused else 2 if code == "usage" else 1
     sys.exit(exit_code)
 
 def request(method, route, params=None, body=None, timeout=60):
@@ -171,7 +172,7 @@ elif verb == "list":
     status, raw = request("GET", "/cli/db/list", {"project": ws_path})
     d = load(raw)
 elif verb == "dsn":
-    params = {"project": ws_path}
+    params = dict({"project": ws_path}, **({"role": os.environ["D_ROLE_REF"]} if os.environ.get("D_ROLE_REF") else {}))
     if os.environ.get("D_TEST") == "true":
         params["test"] = "1"
     if os.environ.get("D_ACTOR"):
@@ -303,8 +304,8 @@ elif verb == "reset_password":
     body = {"login": os.environ.get("D_GRANTEE", ""), "yes": os.environ.get("D_YES") == "true"}
     status, raw = request("POST", "/cli/db/reset-password", body=body)
     d = load(raw)
-else:
-    die({"code": "usage", "hint": "unknown db/store verb"})
+elif verb == "roles": b = dict({"project": ws_path}, **json.loads(os.environ["D_BODY"])); status, raw = request("POST", os.environ["D_ROUTE"], body=b, timeout=600) if os.environ.get("D_POST") == "true" else request("GET", os.environ["D_ROUTE"], b, timeout=600); d = load(raw)
+else: die({"code": "usage", "hint": "unknown db/store verb"})
 
 # 0.46.11 (field report F4): a refusal's `permission` object (the daemon
 # adds it while permission cards are on for this agent) becomes the one
@@ -499,7 +500,7 @@ elif verb == "doctor":
     print("ram unit: %s  oom=%s  dropinOk=%s" % (
         ram.get("unit"), ram.get("oomTarget"), ram.get("dropinOk")))
     gucs = d.get("gucs") or {}
-    print("gucsOk:   %s" % d.get("gucsOk"))
+    [print("roles:    %s" % x.get("text")) for x in d.get("roleFindings") or []]; print("gucsOk:   %s" % d.get("gucsOk"))
     for k in ("shared_buffers", "work_mem", "max_connections", "max_parallel_workers",
               "statement_timeout", "idle_in_transaction_session_timeout", "temp_file_limit"):
         if k in gucs:
@@ -508,15 +509,197 @@ elif verb == "doctor":
         print("hint:     %s" % d.get("hint"))
 elif verb == "reset_password":
     print(d.get("note"))
-else:
-    print(dumps(d))
+elif verb == "roles": [print(x) for x in d.get("lines") or []]
+else: print(dumps(d))
 sys.exit(0)
 PYEOF
+}
+
+# The request a role step or a list sends, as JSON: s:key=text, b:key=true,
+# n:key=5, t:statement=30s (a time limit; off takes it away).
+_db_role_json() {
+    python3 -c 'import json, sys
+b = {}
+for a in sys.argv[1:]:
+    k, v = a[2:].split("=", 1)
+    if a[0] == "t":
+        b.setdefault("timeouts", {})[k] = None if v == "off" else v
+    else:
+        b[k] = v == "true" if a[0] == "b" else int(v) if a[0] == "n" else v
+print(json.dumps(b))' "$@"
+}
+
+_db_on_off() {
+    case "${2:-}" in
+        on|off) ;;
+        *) _db_err "usage" "$1 takes on or off"; exit 2 ;;
+    esac
+}
+
+# k2 db role add|set|password|join|leave|drop|list: names and choices only;
+# the daemon builds every statement and answers the lines to print.
+_db_role() {
+    local step="${1:-}"
+    case "$step" in
+        add|set|password|join|leave|drop|list) shift ;;
+        "") _db_err "usage" "k2 db role add|set|password|join|leave|drop|list (k2 db role --help)"; exit 2 ;;
+        *) _db_err "usage" "there is no role step '$step': add, set, password, join, leave, drop or list"; exit 2 ;;
+    esac
+    local as_json=false db="" test="" dry="" name="" owner="" login="" bypass="" principal="" exact="" vault="" conns="" read="" write="" none="" group="" noinherit="" noset="" yes="" policies="" check="" platform=""
+    local limits=() send=()
+    while [ $# -gt 0 ]; do
+        case "$step $1" in
+            *" --json") as_json=true; shift ;;
+            *" --db") _db_need_db_value "$@"; db="$2"; shift 2 ;;
+            *" --db="*) db="${1#*=}"; shift ;;
+            *" --test") test=1; shift ;;
+            "list --check") check=1; shift ;;
+            "list --platform") platform=1; shift ;;
+            "list "*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+            *" --dry-run") dry=1; shift ;;
+            "add --owner") owner=1; shift ;;
+            "add --login"|"set --login") login=true; shift ;;
+            "set --no-login") login=false; shift ;;
+            "add --bypass-rls") bypass=on; shift ;;
+            "set --bypass-rls") _db_on_off "$@"; bypass="$2"; shift 2 ;;
+            "set --set-principal") _db_on_off "$@"; principal="$2"; shift 2 ;;
+            "add --exact-name") _need_value "$@"; exact="$2"; shift 2 ;;
+            "add --vault"|"set --vault") _need_value "$@"; vault="$2"; shift 2 ;;
+            "add --connections"|"set --connections")
+                _need_value "$@"
+                if [[ ! "$2" =~ ^[0-9]{1,4}$ ]]; then _db_err "usage" "--connections takes a number, 1 to 20"; exit 2; fi
+                conns="$2"; shift 2 ;;
+            "set --timeout")
+                _need_value "$@"
+                if [[ ! "$2" =~ ^[a-z-]+=[0-9a-z]+$ ]]; then _db_err "usage" "--timeout takes which=time, such as statement=30s (off takes it away)"; exit 2; fi
+                limits+=("t:$2"); shift 2 ;;
+            "add --read"|"set --read") _need_value "$@"; read="${read:+$read,}$2"; shift 2 ;;
+            "add --write"|"set --write") _need_value "$@"; write="${write:+$write,}$2"; shift 2 ;;
+            "add --no-access"|"set --no-access") _need_value "$@"; none="${none:+$none,}$2"; shift 2 ;;
+            "join --no-inherit") noinherit=1; shift ;;
+            "join --no-set") noset=1; shift ;;
+            "drop --yes") yes=1; shift ;;
+            "drop --drop-policies") policies=1; shift ;;
+            *" -"*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+            *)
+                if [ -n "$name" ] && [ -z "$group" ] && { [ "$step" = join ] || [ "$step" = leave ]; }; then group="$1"; shift; continue; fi
+                if [ -n "$name" ]; then _db_err "usage" "unexpected extra argument '$1'"; exit 2; fi
+                name="$1"; shift ;;
+        esac
+    done
+    [ -z "$db" ] || send+=("s:db=$db")
+    if [ "$step" = "list" ]; then
+        [ -z "$test" ] || send+=("s:test=1")
+        [ -z "$check" ] || send+=("s:check=1")
+        [ -z "$platform" ] || send+=("s:platform=1")
+        D_VERB="roles" D_JSON="$as_json" D_ROUTE="/cli/db/roles" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"})" _db_py
+        return
+    fi
+    case "$step" in
+        join|leave) [ -n "$name" ] && [ -n "$group" ] || { _db_err "usage" "k2 db role $step <role>|agent|app:<app> <group>"; exit 2; } ;;
+        *) [ -n "$name" ] || { _db_err "usage" "k2 db role $step <name>"; exit 2; } ;;
+    esac
+    [ -z "$test" ] || send+=("b:test=true")
+    [ -z "$dry" ] || send+=("b:dryRun=true")
+    send+=("s:op=$step" "s:name=$name")
+    [ -z "$owner" ] || send+=("b:owner=true")
+    [ -z "$login" ] || send+=("b:login=$login")
+    case "$bypass" in on) send+=("b:bypassRls=true") ;; off) send+=("b:bypassRls=false") ;; esac
+    case "$principal" in on) send+=("b:setPrincipal=true") ;; off) send+=("b:setPrincipal=false") ;; esac
+    [ -z "$exact" ] || send+=("s:exactName=$exact")
+    [ -z "$vault" ] || send+=("s:vault=$vault")
+    [ -z "$conns" ] || send+=("n:connections=$conns")
+    send+=(${limits[@]+"${limits[@]}"})
+    [ -z "$read" ] || send+=("s:read=$read")
+    [ -z "$write" ] || send+=("s:write=$write")
+    [ -z "$none" ] || send+=("s:noAccess=$none")
+    [ -z "$group" ] || send+=("s:group=$group")
+    [ -z "$noinherit" ] || send+=("b:inherit=false")
+    [ -z "$noset" ] || send+=("b:set=false")
+    [ -z "$yes" ] || send+=("b:yes=true")
+    [ -z "$policies" ] || send+=("b:dropPolicies=true")
+    D_VERB="roles" D_JSON="$as_json" D_POST=true D_ROUTE="/cli/db/role" D_BODY="$(_db_role_json "${send[@]}")" _db_py
+}
+
+# k2 db history: the steps on the database, newest first.
+_db_history() {
+    local as_json=false db="" test="" send=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) as_json=true; shift ;;
+            --db) _db_need_db_value "$@"; db="$2"; shift 2 ;;
+            --db=*) db="${1#*=}"; shift ;;
+            --test) test=1; shift ;;
+            *) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+        esac
+    done
+    [ -z "$db" ] || send+=("s:db=$db")
+    [ -z "$test" ] || send+=("s:test=1")
+    D_VERB="roles" D_JSON="$as_json" D_ROUTE="/cli/db/history" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"})" _db_py
+}
+
+# k2 db run --role <name> [--passfile]: the login's connection comes from the
+# daemon and goes to the command, in its environment or in a password file
+# that is gone when the command ends. Never on argv, never printed.
+_db_run_role() {
+    local role="$1" env_as="$2" passfile="$3" db="$4" test="$5"; shift 5
+    local send=() _run_out _run_url
+    [ -z "$db" ] || send+=("s:db=$db")
+    [ "$test" != true ] || send+=("b:test=true")
+    _run_out="$(D_VERB="roles" D_JSON=true D_POST=true D_ROUTE="/cli/db/role/connection" D_BODY="$(_db_role_json ${send[@]+"${send[@]}"} "s:name=$role")" _db_py)" || exit $?
+    if [ "$passfile" = true ]; then
+        exec python3 -c 'import json, os, signal, subprocess, sys, tempfile
+with os.fdopen(3) as f:
+    c = json.load(f)
+folder = tempfile.mkdtemp(prefix="k2-pgpass-")
+path = os.path.join(folder, "pgpass")
+plain = lambda v: str(v).replace("\\", "\\\\").replace(":", "\\:")
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, (":".join(plain(c[k]) for k in ("host", "port", "db", "user", "password")) + "\n").encode())
+os.close(fd)
+env = dict(os.environ, PGPASSFILE=path)
+env[sys.argv[1]] = "postgres://%s@%s:%s/%s" % (c["user"], c["host"], c["port"], c["db"])
+if sys.argv[1] == "DATABASE_URL":
+    env.update(PGUSER=str(c["user"]), PGHOST=str(c["host"]), PGPORT=str(c["port"]), PGDATABASE=str(c["db"]))
+    for over in ("PGSERVICE", "PGHOSTADDR", "PGPASSWORD"):
+        env.pop(over, None)
+child = None
+def pass_on(sig, _frame):
+    if child is not None:
+        child.send_signal(sig)
+for sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, pass_on)
+for sig in (signal.SIGINT, signal.SIGQUIT):
+    signal.signal(sig, lambda *_: None)
+try:
+    try:
+        child = subprocess.Popen(sys.argv[2:], env=env)
+        code = child.wait()
+    except OSError as e:
+        sys.stderr.write("%s: %s\n" % (sys.argv[2], e.strerror))
+        code = 127 if isinstance(e, FileNotFoundError) else 126
+finally:
+    os.unlink(path)
+    os.rmdir(folder)
+sys.exit(code if code >= 0 else 128 - code)' "$env_as" "$@" 3< <(printf '%s' "$_run_out")
+    fi
+    _run_url="$(printf '%s' "$_run_out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dsn") or "")')"
+    [ -n "$_run_url" ] || { _db_err "engine" "the daemon answered no DSN"; exit 1; }
+    export "${env_as}=${_run_url}"
+    [ "$env_as" != DATABASE_URL ] || _db_pg_env "$_run_url"
+    unset _run_out _run_url
+    exec "$@"
 }
 
 cmd_help_db() {
     cat <<'EOF'
 %include cli/text/help/db.txt
+EOF
+}
+
+cmd_help_db_role() {
+    cat <<'EOF'
+%include cli/text/help/db/role.txt
 EOF
 }
 
@@ -788,7 +971,7 @@ elif w == "pitr-switch":
     arc = v.get("archive")
     if arc:
         print("  archive: %s" % json.dumps(arc))
-    print("rollback: %s" % v.get("rollback"))
+    [print("turn on:  %s" % x) for x in v.get("roleLoginsNext") or []]; print("rollback: %s" % v.get("rollback"))
     if not v.get("ok"):
         sys.exit(1)
 elif w == "pitr-drop":
@@ -949,7 +1132,17 @@ for r in rows:
     print("  %-14s %-13s %-30s %s" % (r.get("id"), r.get("state"), db, tail))'
 }
 
+# psql and every other libpq program read these: no URL on their command
+# line (where `ps` shows it). $1: the DSN as K2 writes it. A service file's
+# settings would win over them, so none is named.
+_db_pg_env() {
+    [[ "$1" =~ ^postgres(ql)?://([^:@/]+):([^@/]+)@([^:@/]+):([0-9]+)/([^/?]+)$ ]] || return 0
+    export PGUSER="${BASH_REMATCH[2]}" PGPASSWORD="${BASH_REMATCH[3]}" PGHOST="${BASH_REMATCH[4]}" PGPORT="${BASH_REMATCH[5]}" PGDATABASE="${BASH_REMATCH[6]}"
+    unset PGSERVICE PGHOSTADDR
+}
+
 cmd_db() {
+    if [ "${1:-}" = role ] && { [ $# -eq 1 ] || _wants_help "$@"; }; then cmd_help_db_role; exit 0; fi
     if [ $# -eq 0 ] || _wants_help "$@"; then cmd_help_db; exit 0; fi
     if [ "$1" = "home" ]; then shift; _db_home "$@"; exit $?; fi
     _db_take_workspace_flags "$@"
@@ -1336,7 +1529,7 @@ else:
         requests) _db_requests "$@" ;;
         dsn|creds)
             # 0.46.11 (field report F1): no password unless --reveal.
-            local test=false actor="" vref=false db_sel="" reveal=false ref_as=""
+            local test=false actor="" vref=false db_sel="" reveal=false ref_as="" ref_role=""
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --json) as_json=true; shift ;;
@@ -1346,6 +1539,7 @@ else:
                     --as) ref_as="${2:-}"; shift 2 || { _db_err "usage" "--as needs a name"; exit 2; } ;;
                     --as=*) ref_as="${1#*=}"; shift ;;
                     --actor) _need_value "$@"; actor="${2:-}"; shift 2 ;;
+                    --role) _need_value "$@"; ref_role="${2:-}"; shift 2 ;;
                     --db) _db_need_db_value "$@"; db_sel="$2"; shift 2 ;;
                     --db=*) db_sel="${1#*=}"; shift ;;
                     *) _db_err "usage" "unexpected '$1'"; exit 2 ;;
@@ -1355,16 +1549,22 @@ else:
                 _db_err "usage" "--actor must be migrator"
                 exit 2
             fi
+            if [ -n "$ref_role" ] && { ! $vref || [ -n "$actor$ref_as" ]; }; then
+                _db_err "usage" "a role's login: k2 db dsn --ref --role <name> (its vault reference), or k2 db run --role <name> -- <command>"
+                exit 2
+            fi
             if $reveal && $vref; then
                 _db_err "usage" "--ref keeps the DSN in the vault and prints its reference; --reveal prints the DSN. Pick one"
                 exit 2
             fi
-            D_VERB="dsn" D_JSON="$as_json" D_TEST="$test" D_ACTOR="$actor" D_REF="$vref" D_DB="$db_sel" D_REVEAL="$reveal" D_AS="$ref_as" _db_py ;;
+            D_VERB="dsn" D_JSON="$as_json" D_TEST="$test" D_ACTOR="$actor" D_REF="$vref" D_DB="$db_sel" D_REVEAL="$reveal" D_AS="$ref_as" D_ROLE_REF="$ref_role" _db_py ;;
         run)
             # 0.46.11 (F1): `k2 db run [--db X] [--test [--actor migrator]]
             # [--as NAME] -- <cmd…>`: the command gets the DSN as $NAME
             # (DATABASE_URL), never on argv or stdout (as k2 vault run).
-            local test=false actor="" db_sel="" env_as="DATABASE_URL"
+            # --role X: as one of the database's own logins, with
+            # --passfile to keep the password out of the environment.
+            local test=false actor="" db_sel="" env_as="DATABASE_URL" run_role="" passfile=false
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --) shift; break ;;
@@ -1373,17 +1573,23 @@ else:
                     --db) _db_need_db_value "$@"; db_sel="$2"; shift 2 ;;
                     --db=*) db_sel="${1#*=}"; shift ;;
                     --as) _need_value "$@"; env_as="${2:-}"; shift 2 ;;
-                    *) _db_err "usage" "k2 db run [--db <name>] [--test [--actor migrator]] [--as NAME] -- <command…> (unexpected '$1')"; exit 2 ;;
+                    --role) _need_value "$@"; run_role="${2:-}"; shift 2 ;;
+                    --passfile) passfile=true; shift ;;
+                    *) _db_err "usage" "k2 db run [--db <name>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…> (unexpected '$1')"; exit 2 ;;
                 esac
             done
             [ $# -gt 0 ] || { _db_err "usage" "k2 db run … -- <command…>: name the command after --"; exit 2; }
             if [[ ! "$env_as" =~ ^[A-Z_][A-Z0-9_]*$ ]]; then _db_err "usage" "--as takes an env name like DATABASE_URL"; exit 2; fi
             if [ -n "$actor" ] && [ "$actor" != "migrator" ]; then _db_err "usage" "--actor must be migrator"; exit 2; fi
+            if [ -n "$run_role" ] && [ -n "$actor" ]; then _db_err "usage" "--role and --actor name two logins: give one"; exit 2; fi
+            if $passfile && [ -z "$run_role" ]; then _db_err "usage" "--passfile goes with --role"; exit 2; fi
+            if [ -n "$run_role" ]; then _db_run_role "$run_role" "$env_as" "$passfile" "$db_sel" "$test" "$@"; fi
             local _run_out _run_url
             _run_out="$(D_VERB="dsn" D_JSON=true D_TEST="$test" D_ACTOR="$actor" D_DB="$db_sel" D_REVEAL=true _db_py)" || exit $?
             _run_url="$(printf '%s' "$_run_out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("dsn") or "")')"
             [ -n "$_run_url" ] || { _db_err "engine" "the daemon answered no DSN"; exit 1; }
             export "${env_as}=${_run_url}"
+            [ "$env_as" != DATABASE_URL ] || _db_pg_env "$_run_url"
             unset _run_out _run_url
             exec "$@" ;;
         migrate)
@@ -1558,6 +1764,8 @@ else:
             [ -n "$grantee" ] || { _db_err "usage" "k2 db revoke <workspace> --db …"; exit 2; }
             [ -n "$db_spec" ] || { _db_err "usage" "revoke requires --db <id|name>"; exit 2; }
             D_VERB="revoke" D_JSON="$as_json" D_GRANTEE="$grantee" D_DB="$db_spec" _db_py ;;
+        role) _db_role "$@" ;;
+        history) _db_history "$@" ;;
         bind)
             local role="" db_spec=""
             while [ $# -gt 0 ]; do

@@ -13,8 +13,35 @@ TWO ACTORS
   After each file, K2 GRANTs USAGE + table DML + sequences on every
   migrator-owned schema to the agent. Do not `CREATE ROLE` /
   `CREATE USER` in `.k2/db/migrations` (roles are cluster-wide).
-  Do not hard-code `ws_*_agent` in files. Do not hand-mint cluster
-  roles; use `k2 db create --test` for two-role tests.
+  Do not hard-code `ws_*_agent` in files. Roles of your own:
+  `k2 db role add` (below), never by hand.
+
+ROLES (your own databases; needs db_agent_access=write, no card)
+  k2 db role add reporting --login --read all
+    a login for this database only. K2 makes the password, sends Postgres
+    only its verifier, and keeps the URL in your vault as
+    REPORTING_DATABASE_URL. Nobody sees it. Use it:
+  k2 db run --role reporting -- psql -c 'SELECT count(*) FROM orders'
+  k2 db role set loader --write orders,order_lines --no-access invoices
+    rights on tables; all counts for later tables too. The answer shows the
+    SQL, which works in a migration as well.
+  k2 db role add owner --owner          who owns your tables; never logs in
+  k2 db role join loader marker         a group; also agent, app:<app>
+  k2 db role set loader --timeout statement=30s
+  k2 db role password loader            a new one; names who has the old one
+  k2 db role list [--check]             what each may do, and what's off
+  k2 db dsn --ref --role loader         for a service K2 doesn't start
+  k2 db history                         every step and what it changed
+  Add --dry-run to see a change first. All of it: k2 db role --help.
+  Names: in SQL `loader` is `<db>__loader`. If a row rule of yours has to
+  hold the name, choose it: --exact-name app_loader (free on the whole
+  server, first come).
+  --bypass-rls reads past every row rule; a rule for that role alone is the
+  smaller way. It is refused when the role may enter a second database on
+  the server (cluster_open).
+  Tell K2's own roles from yours in a check:
+    SELECT name FROM k2.platform_roles();
+  Never available: SUPERUSER, CREATEROLE, CREATEDB, REPLICATION, pg_ roles.
 
 HOW MANY (the cap)
   Each workspace (its agent) may hold up to 25 ACTIVE databases by
@@ -42,8 +69,8 @@ HOW MANY (the cap)
   on the migrator DSN. Do not point destructive tests at the live DB.
 
 PASSPORT VS OWNERSHIP
-  `db_agent_access` (off / read / write, default off) is create-only.
-  It only gates `k2 db create`, and a restore that has to make a DB.
+  `db_agent_access` (off / read / write, default off) only gates
+  `k2 db create`, a restore that has to make a DB, and `k2 db role`.
   list / dsn / run / store work when this workspace owns a DB or has a
   grant covering the verb. migrate / dump / drop need one it owns.
   Hire `--db-access write` is that passport; it does not mint a DB.
@@ -53,6 +80,9 @@ AGENT VERBS (workspace identity from the token)
   k2 db create --test
   k2 db list | cap | dsn [--db <name>] | dsn --test | dsn --test --actor migrator
   k2 db run [--db <name>] [--test [--actor migrator]] -- <cmd>
+  k2 db run --role <name> [--passfile] -- <cmd>
+  k2 db role add | set | password | join | leave | drop | list
+  k2 db history
   k2 db migrate [--dir .k2/db/migrations] [--db <name>]
   k2 db dump / restore <workspace-relative-file> [--db <name>]
     A restore brings the rows back, never access: who may use the
@@ -81,7 +111,8 @@ NAMED CLUSTERS (the owner, or the Postgres-versions switch)
     in the old cluster (kept, closed). Logins and passwords go back to
     the moment too: K2 sets its own and each App's again, re-hosts the
     Apps (a moment's downtime). Who may use it is set before it opens.
-    Roll back with switch <db> --to <old>.
+    Logins you made are off until k2 db role password <name>; the answer
+    lists them. Roll back with switch <db> --to <old>.
   k2 db clusters --health --json     archiver: archivedCount,
     lastArchivedAt, failedCount, lastFailedAt, currentLsn (text LSN,
     0/1A2B3C4D); all null when the cluster isn't running.

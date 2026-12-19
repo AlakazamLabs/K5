@@ -1605,6 +1605,9 @@ fn switch_lines(p: &mut P, v: &Value) -> Result<Exit, Raise> {
     if let Some(arc) = py_get(v, "archive", 80)?.filter(|x| py::truthy(x)) {
         p.print(format!("  archive: {}", dumps_ascii(arc)));
     }
+    for x in py_iter(&or(py_get(v, "roleLoginsNext", 83)?, empty_list()), 83)? {
+        p.print(format!("turn on:  {}", st(Some(&x))));
+    }
     p.print(format!("rollback: {}", st(py_get(v, "rollback", 83)?)));
     if !on(v, "ok", 84)? {
         return Ok(Exit::Error);
@@ -1998,7 +2001,7 @@ mod tests {
             (80, "arc = v.get(\"archive\")"),
             (81, "if arc:"),
             (82, "print(\"  archive: %s\" % json.dumps(arc))"),
-            (83, "print(\"rollback: %s\" % v.get(\"rollback\"))"),
+            (83, "[print(\"turn on:  %s\" % x) for x in v.get(\"roleLoginsNext\") or []]; print(\"rollback: %s\" % v.get(\"rollback\"))"),
             (84, "if not v.get(\"ok\"):"),
             (85, "sys.exit(1)"),
             (87, "d = v.get(\"dropped\") or {}"),

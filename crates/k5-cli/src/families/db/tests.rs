@@ -151,9 +151,11 @@ fn the_lines_that_raise_are_the_shell_s() {
         (line::DOCTOR_GUCS, "if k in gucs:"),
         (line::DOCTOR_GUC, "print(\"  %s = %s\" % (k, gucs.get(k)))"),
         (line::DOCTOR_HINT, "if d.get(\"hint\"):"),
-        (line::OTHER, "print(dumps(d))"),
+        (line::OTHER, "else: print(dumps(d))"),
         (line::IMPORT_REPORT, "print_import(d[\"report\"])"),
         (line::IMPORT_PRINT, "print_import(d)"),
+        (line::DOCTOR_ROLES, "[print(\"roles:    %s\" % x.get(\"text\"))"),
+        (line::ROLE_LINES, "elif verb == \"roles\": [print(x)"),
         (line::PI_HEAD, "print(\"%s %s\" % (\"would import into\" if r.get(\"dryRun\")"),
         (line::PI_DROPPED, "dropped = r.get(\"dropped\") or {}"),
         (line::PI_SCHEMAS, "sch = dropped.get(\"schemas\") or {}"),
@@ -206,6 +208,7 @@ fn each_verb_calls_from_its_line() {
         (Verb::StorePut, "/cli/store/put"),
         (Verb::StoreDrop, "/cli/store/drop"),
         (Verb::ImportSupabase, "/cli/db/import/supabase"),
+        (Verb::RolePost, "D_ROUTE"),
     ] {
         let n = verb_line(verb);
         let text = &s[n as usize - 1];
@@ -230,6 +233,7 @@ fn verb_line(v: Verb) -> u32 {
         Verb::StoreDrop => 276,
         Verb::ResetPassword => 280,
         Verb::ImportSupabase => 201,
+        Verb::RolePost => 282,
         other => panic!("{other:?}"),
     }
 }
@@ -300,7 +304,7 @@ fn the_words_come_to_the_shell_s_forms() {
         hint(&["run", "x"]),
         concat!(
             cli_name!(),
-            " db run [--db <name>] [--test [--actor migrator]] [--as NAME] -- <command…> (unexpected 'x')"
+            " db run [--db <name>] [--test [--actor migrator]] [--role <name> [--passfile]] [--as NAME] -- <command…> (unexpected 'x')"
         )
     );
     match form(&["run", "--as", "PG", "--", "psql", "-c", "select 1"]) {

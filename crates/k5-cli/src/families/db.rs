@@ -53,6 +53,7 @@ pub mod cp;
 pub mod home;
 pub mod py;
 pub mod read;
+pub mod role;
 pub mod run;
 #[cfg(test)]
 mod tests;
@@ -74,6 +75,8 @@ pub const TOOL: &str = "db";
 pub enum Form {
     /// The help page, exit 0.
     Help,
+    /// `role`'s own page, exit 0.
+    HelpRole,
     /// `_db_home`.
     Home { keep: String, json: bool },
     /// `_db_cap`.
@@ -213,7 +216,11 @@ pub fn parse(words: &[&str]) -> Line {
     };
     // `_wants_help`: a help word before the first bare `--` (after it,
     // `db run`'s command's own).
-    if words.is_empty() || crate::dashdash::wants_help(words) {
+    let help = crate::dashdash::wants_help(words);
+    if words.first() == Some(&"role") && (help || words.len() == 1) {
+        return plain(Form::HelpRole);
+    }
+    if words.is_empty() || help {
         return plain(Form::Help);
     }
     if words[0] == "home" {
@@ -231,6 +238,13 @@ pub fn parse(words: &[&str]) -> Line {
     }
 }
 
+const ROLE_REF: &str = concat!(
+    "a role's login: ",
+    cli_name!(),
+    " db dsn --ref --role <name> (its vault reference), or ",
+    cli_name!(),
+    " db run --role <name> -- <command>"
+);
 const IMPORT_USAGE: &str = concat!(
     cli_name!(),
     " db import supabase <dump> --db <name> [--dry-run] [--allow-unresolved] [--no-schema-migrations] [--json]"
@@ -312,6 +326,8 @@ fn verb(words: &[&str]) -> Result<Form, Form> {
         "request-read" => read::request_read(&mut a)?,
         "requests" => read::requests(&mut a)?,
         "run" => run::parse(&mut a)?,
+        "role" => role::parse(&mut a)?,
+        "history" => role::history(&mut a)?,
         "versions-access" => cp::versions_access(&mut a)?,
         "cluster" => cp::cluster(&mut a)?,
         "import" => {
@@ -447,6 +463,7 @@ fn verb(words: &[&str]) -> Result<Form, Form> {
                         }
                     }
                     "--actor" => k.actor = a.value()?.to_string(),
+                    "--role" => k.role = a.value()?.to_string(),
                     "--db" => k.db = db_value(&mut a)?.to_string(),
                     _ if w.starts_with("--as=") => {
                         k.as_name = w["--as=".len()..].to_string();
@@ -461,6 +478,9 @@ fn verb(words: &[&str]) -> Result<Form, Form> {
             }
             if !k.actor.is_empty() && k.actor != "migrator" {
                 return Err(usage("--actor must be migrator"));
+            }
+            if !k.role.is_empty() && !(k.reference && k.actor.is_empty() && k.as_name.is_empty()) {
+                return Err(usage(ROLE_REF));
             }
             if k.reveal && k.reference {
                 return Err(usage(
@@ -974,6 +994,7 @@ fn run_with(args: &[OsString], line: Line, settings: Settings) -> Exit {
     let port_text = settings.port_text.clone().unwrap_or_default();
     let exit = match line.form {
         Form::Help => help_page("db"),
+        Form::HelpRole => help_page("db/role"),
         Form::Usage(hint) => {
             out::stderr_line(&err_line("usage", &hint));
             Exit::Usage

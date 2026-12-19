@@ -1,0 +1,123 @@
+k2 db role — logins and roles of your own database
+
+A reporting tool that may read everything and change nothing:
+
+  k2 db role add reporting --login --read all
+  k2 db run --role reporting -- psql -c 'SELECT count(*) FROM orders'
+
+The first line makes the login; K2 makes its password and keeps it in your
+vault, where nobody sees it. The second runs any command as that login: it
+gets DATABASE_URL, and psql needs no URL at all.
+
+WHAT YOU NEED
+  One setting: db_agent_access = write, for a database your workspace owns.
+  No card, no person. An Owner or Admin turns it on in Settings →
+  Workspaces / Agents → your workspace → Permissions → Database. When it's
+  off, the refusal ends with the line that asks for it:
+    k2 permission request db.agent-access level=write --why "<why>"
+
+MAKE A ROLE
+  add <name> --login             a login, for this database only
+  add <name>                     a group: it can't log in; others join it
+  add <name> --owner             the role that owns your model's tables; it
+                                 never logs in. One per database
+    --read / --write             its rights on tables (below)
+    --connections N              at most N at once (1 to 20; 10 if not given)
+    --vault NAME                 the vault entry (else <NAME>_DATABASE_URL)
+    --bypass-rls                 row rules don't count for it
+    --exact-name <real name>     choose its name in SQL yourself
+
+RIGHTS ON TABLES
+  A new role may read nothing until you say so, and it may do nothing with a
+  table you haven't named.
+  set <name> --read all          every table, also ones made later
+  set <name> --write orders,order_lines
+                                 read and change these, with their sequences
+  set <name> --no-access invoices
+                                 nothing on this one
+  set <name> --no-access all --read orders
+                                 only this one
+  add reporting --login --read all --no-access salaries
+                                 everything but one: a name wins over all,
+                                 in any order
+  A later table comes in by itself with all, and salaries stays out. Drop it
+  and make it again, and it is a new table: say --no-access again.
+  A table is orders, or hr.salaries in another schema. A name that matches no
+  table is refused, with the near ones, and nothing changes.
+  The answer shows the SQL it ran: ordinary GRANTs, which you can also write
+  in a migration. There you name the role by its real name.
+  Row rules (policies) still count. The answer says which tables have rules
+  that give this role nothing.
+  A login that may do anything doesn't exist here. The nearest one changes
+  every row of every table, but not the tables themselves:
+    k2 db role add fixer --login --write all --bypass-rls
+
+CHANGE IT
+  set <name> --connections 5
+  set <name> --login | --no-login
+                                 --no-login ends its open connections
+  set <name> --timeout statement=30s      one statement
+                       lock=2s            waiting for a lock
+                       idle-transaction=1min  a transaction left open
+                       idle=1h            a connection that does nothing
+                       transaction=5min   a whole transaction (Postgres 17)
+                                 ms, s, min or h; off takes one away. A
+                                 connection that is open now isn't limited
+                                 until it connects again. Also for app:<app>
+  set <name> --bypass-rls on|off
+                                 on is refused when the role may enter a
+                                 second database on this server
+  set <name> --set-principal on|off
+                                 may say which person it acts for, as your
+                                 App's server does (k2.set_principal)
+  password <name>                a new password, straight into your vault. The
+                                 old one stops working at once; connections
+                                 that are open stay until they end. The answer
+                                 names the Apps and jobs that had the old one
+  drop <name> --yes              ends its connections, takes its rights away
+                                 and turns its vault entry off. Refused while
+                                 it owns a table (move or drop that first)
+    --drop-policies              needed when a row rule names only this role:
+                                 the rule goes too
+
+GROUPS
+  join <role> <group>            the role may do what the group may
+    --no-inherit                 only after SET ROLE
+    --no-set                     it can't become the group with SET ROLE
+  leave <role> <group>
+  In place of <role>: agent (your database's everyday login) or app:<app>.
+
+LOOK
+  list                           each role: login, group or owner, its rights
+                                 on tables, and its groups
+  list --check                   also what was changed by hand
+  list --platform                K2's own roles here, for your own checks
+                                 (in SQL: SELECT * FROM k2.platform_roles())
+  k2 db history                  each step, and what it changed
+
+USE A LOGIN
+  k2 db run --role <name> -- <command>
+                                 --passfile: the password in a private file
+                                 that goes when the command ends, not in its
+                                 environment
+  k2 db dsn --ref --role <name>  for a service K2 doesn't start this way: a
+                                 reference (k2v://…) to write in its settings.
+                                 K2 puts the URL in at its start (k2 study
+                                 vault). Logins work on this server only
+  End what a login is doing right now:
+    k2 db run --role <name> -- psql -c "SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity WHERE usename = current_user
+      AND pid <> pg_backend_pid()"
+    Or set <name> --no-login, then --login: that also makes a new password.
+
+THE REAL NAME
+  In SQL, reporting is <database>__reporting; add and list show it. Your test
+  database has another one. When your SQL has to hold the name, say in a row
+  rule that compares current_user, choose it: --exact-name app_reporting. It
+  must be free on the whole server.
+
+Every one takes --db <name|id> or --test, and --json. Every one that changes
+something takes --dry-run: it shows the change and makes none.
+Never available: SUPERUSER, CREATEROLE, CREATEDB, REPLICATION, or joining a
+pg_ role (leave works).
+To share a database with another workspace: k2 db grant.

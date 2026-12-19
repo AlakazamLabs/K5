@@ -106,6 +106,7 @@ AGENT (workspace — identity from token, never body project=)
                                  keep it in the vault and print its k2v:// reference:
                                  DATABASE_URL (the default DB), DATABASE_URL_<NAME>
                                  with --db, or NAME
+  dsn --ref --role <name>        the reference of one of your own logins
   dsn --test                     agent DSN on the test DB
   dsn --test --actor migrator    migrator DSN on the test DB (two-role tests)
   run [--db <name|id>] [--test [--actor migrator]] [--as NAME] -- <command…>
@@ -116,6 +117,11 @@ AGENT (workspace — identity from token, never body project=)
                                  stdout or in a log line:
                                  k2 db run -- node migrate.js (it reads
                                  process.env.DATABASE_URL)
+  run --role <name> [--passfile] [--db <name|id>] [--as NAME] -- <command…>
+                                 as one of the database's own logins
+                                 (k2 db role --help). --passfile: the password
+                                 in a private file that goes when the command
+                                 ends (PGPASSFILE), not in its environment
   migrate [--dir .k2/db/migrations] [--db <name|id>]
   migrate --sql <file|-> --version <digits> --name <name> [--db <name|id>]
                                  one migration as SQL text (a CI step): run
@@ -152,7 +158,8 @@ AGENT (workspace — identity from token, never body project=)
                                  workspace owns (a grant reaches dsn --db only)
   drop --test --yes              test DB only (404 if missing; never the live Skin)
   grant <workspace> --db … --level read|write [--relation schema.name …] [--manage]
-  revoke <workspace> --db …
+  revoke <workspace> --db …      for another workspace; for a login of your own
+                                 see k2 db role.
                                  grant and revoke: an Owner or Admin only (or this
                                  workspace's own agent, or a --manage grantee)
   reset-password <login> [--yes] [--json]
@@ -160,6 +167,15 @@ AGENT (workspace — identity from token, never body project=)
                                  K2 keeps: sets K2's again. Without --yes nothing
                                  changes and it says what would stop working. This
                                  workspace's own logins, or an Owner or Admin
+
+ROLES OF YOUR DATABASE (needs db_agent_access=write; no card, no person)
+  role add <name> --login --read all
+                                 a login of your own, for this database only;
+                                 its password goes straight to your vault
+  role set | password | join | leave | drop | list
+                                 rights on tables, time limits, groups.
+                                 All of it, with an example: k2 db role --help
+  history                        each step K2 did for you, and what it changed
 
 ANOTHER WORKSPACE'S DATABASE (read-only, on a card)
   browse [--app <app>] [--json]  every database on this server you could ask for:
@@ -194,10 +210,10 @@ TWO ACTORS
   After each migration file, K2 GRANTs USAGE + table DML + sequences on
   every migrator-owned schema to the agent (do not hard-code ws_*_agent;
   do not CREATE ROLE / CREATE USER in .k2/db/migrations — roles are
-  cluster-wide). Comments may mention FORCE RLS; executable FORCE is Usage.
+  cluster-wide: k2 db role add makes them). Comments may mention FORCE RLS; executable FORCE is Usage.
 
 Passport: db_agent_access (off/read/write, default off) only gates create,
-and a restore that has to make the database.
+a restore that has to make the database, and role.
 list/dsn/run/store work when this workspace owns a DB or has a grant that
 covers the verb. migrate/dump/drop are for a DB it owns: with none, they
 say so and name the ones shared with it (not_found, exit 1); restore makes one.

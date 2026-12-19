@@ -57,6 +57,8 @@ REFUSED (409), and what to do
   handover_shared_roles   the App's guests hold box-wide roles naming A's room:
                           give them a role of this App, or take the room off
   handover_db_shared      choose --db share, or wait for per-App databases
+  handover_db_has_logins  the database has logins its agent made: drop them first
+                          (k2 db role drop <name> --yes)
   handover_db_busy        a database upgrade is running; hand over after
   handover_vault_closed   open the vault, then ask again
   handover_stale          what would move changed since the card: ask again

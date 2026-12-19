@@ -111,6 +111,14 @@ run_db PG_URL --as PG_URL
 [ "$RC" -eq 0 ] && ok "db run --as: exit 0" || bad "db run --as: exit $RC: $ERR"
 grep -qxF "PG_URL=$DSN" "$WORK/env.PG_URL" && ok "--as PG_URL names the variable" || bad "no PG_URL=<dsn> in the command's env"
 
+echo "== psql needs no URL: libpq's own variables =="
+for want in "PGUSER=ws_a_agent" "PGPASSWORD=$PW" "PGHOST=127.0.0.1" "PGPORT=5432" "PGDATABASE=ws_a"; do
+    grep -qxF "$want" "$WORK/env.DATABASE_URL" && ok "db run sets ${want%%=*}" || bad "no ${want%%=*} in the command's env"
+done
+if grep -q '^PG\(USER\|PASSWORD\|HOST\|PORT\|DATABASE\)=' "$WORK/env.PG_URL"; then bad "--as NAME set libpq's variables too"; else ok "--as NAME leaves libpq's variables alone"; fi
+PGSERVICE=other PGHOST=elsewhere PGHOSTADDR=10.0.0.1 run_db STALE
+if grep -q '^PGSERVICE=\|^PGHOSTADDR=\|^PGHOST=elsewhere' "$WORK/env.STALE"; then bad "another database's settings were left for psql"; else ok "another database's settings never win"; fi
+
 echo "== nowhere else =="
 if [ "$K2" != "$CLI_BASH_SOURCE" ]; then
     # The k5 binary answers db run itself: it starts no curl or python3

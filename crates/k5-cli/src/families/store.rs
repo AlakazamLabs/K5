@@ -234,7 +234,11 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         }
         Form::Shift(flag) => out::stop_need_value(&flag),
         Form::Shell => unreachable!("Garden data is answered above"),
-        Form::Home { .. } | Form::Cap { .. } | Form::Cp(_) | Form::Run(_) => {
+        Form::HelpRole
+        | Form::Home { .. }
+        | Form::Cap { .. }
+        | Form::Cp(_)
+        | Form::Run(_) => {
             unreachable!("store has no such form")
         }
     };

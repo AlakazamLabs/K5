@@ -42,6 +42,9 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// `import-supabase`'s `timeout=6 * 3600`.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 
+/// The role verbs' `timeout=600`.
+const ROLE_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// `migrate`'s `timeout=3600`.
 const MIGRATE_TIMEOUT: Duration = Duration::from_secs(3600);
 
@@ -143,12 +146,15 @@ pub mod line {
     pub const DOCTOR: u32 = 461;
     pub const DOCTOR_CLUSTERS: u32 = 467;
     pub const DOCTOR_CLUSTER: u32 = 469;
+    /// `roleFindings`, on the line that prints `gucsOk`.
+    pub const DOCTOR_ROLES: u32 = 478;
     pub const DOCTOR_RAM: u32 = 471;
     pub const DOCTOR_GUCS: u32 = 481;
     pub const DOCTOR_GUC: u32 = 482;
     pub const DOCTOR_HINT: u32 = 483;
     pub const RESET_PASSWORD: u32 = 486;
     pub const OTHER: u32 = 488;
+    pub const ROLE_LINES: u32 = 487;
     /// `import-supabase`: `print_import(d["report"])` before a refusal,
     /// and `print_import(d)` as the verb's lines.
     pub const IMPORT_REPORT: u32 = 209;
@@ -213,6 +219,10 @@ pub enum Verb {
     StoreRm,
     StoreDrop,
     ResetPassword,
+    /// `role …`, `history` and `run --role`: a POST with a body, or a GET
+    /// with its params; the answer holds its own lines (`roles`).
+    RolePost,
+    RoleGet,
 }
 
 impl Verb {
@@ -245,6 +255,7 @@ impl Verb {
             Verb::StoreRm => 273,
             Verb::StoreDrop => 276,
             Verb::ResetPassword => 280,
+            Verb::RolePost | Verb::RoleGet => 282,
         }
     }
 }
@@ -299,6 +310,10 @@ pub struct Ask {
     pub version: String,
     /// `D_MIG_NAME`: `migrate --name`.
     pub mig_name: String,
+    /// `D_ROUTE` and `D_BODY` of the role verbs: the body's fields, or the
+    /// query's, in order, after `project`.
+    pub route: &'static str,
+    pub fields: Vec<(&'static str, super::role::Field)>,
 }
 
 impl Ask {
@@ -336,6 +351,8 @@ impl Ask {
             sql: None,
             version: String::new(),
             mig_name: String::new(),
+            route: "",
+            fields: Vec::new(),
         }
     }
 }
@@ -649,7 +666,16 @@ impl<'a> Py<'a> {
             obj(vec![("code", code.clone()), ("hint", hint)]),
         )]));
         self.eprint(text);
-        let exit = if REFUSED.iter().any(|r| is_str(Some(&code), r)) {
+        // `err["exit"] if err.get("exit") in (1, 2, 3)`.
+        let own = at(err, "exit").and_then(|e| {
+            [(1, Exit::Error), (2, Exit::Usage), (3, Exit::Refused)]
+                .into_iter()
+                .find(|(n, _)| py_eq(e, &Value::Int(n.to_string())))
+                .map(|(_, x)| x)
+        });
+        let exit = if let Some(x) = own {
+            x
+        } else if REFUSED.iter().any(|r| is_str(Some(&code), r)) {
             Exit::Refused
         } else if is_str(Some(&code), "usage") {
             Exit::Usage
@@ -672,6 +698,7 @@ impl<'a> Py<'a> {
         let timeout = match self.ask.verb {
             Verb::ImportSupabase => IMPORT_TIMEOUT,
             Verb::Migrate => MIGRATE_TIMEOUT,
+            Verb::RolePost | Verb::RoleGet => ROLE_TIMEOUT,
             _ => TIMEOUT,
         };
         let mut req = Request::new(method, route, timeout).query(params);
@@ -795,6 +822,9 @@ impl<'a> Py<'a> {
             )?,
             Verb::Dsn => {
                 let mut params = vec![("project", self.ws.to_string())];
+                if !ask.role.is_empty() {
+                    params.push(("role", ask.role.clone()));
+                }
                 if ask.test {
                     params.push(("test", "1".to_string()));
                 }
@@ -992,6 +1022,16 @@ impl<'a> Py<'a> {
             Verb::StoreDrop => {
                 let body = obj(vec![("project", ws.clone()), ("name", s(&ask.name))]);
                 self.load(Method::Post, "/cli/store/drop", vec![], Some(body), from)?
+            }
+            Verb::RolePost => {
+                let mut body = vec![("project", ws.clone())];
+                body.extend(ask.fields.iter().map(|(k, f)| (*k, f.value())));
+                self.load(Method::Post, ask.route, vec![], Some(obj(body)), from)?
+            }
+            Verb::RoleGet => {
+                let mut params = vec![("project", self.ws.to_string())];
+                params.extend(ask.fields.iter().map(|(k, f)| (*k, py::str_of(&f.value()))));
+                self.load(Method::Get, ask.route, params, None, from)?
             }
         };
         if matches!(d, Value::Object(_))
@@ -1431,6 +1471,13 @@ impl Py<'_> {
                 self.print(dumps(d));
                 Ok(())
             }
+            Verb::RolePost | Verb::RoleGet => {
+                let lines = or(g(d, "lines", line::ROLE_LINES)?, empty_list());
+                for l in py_iter(&lines, line::ROLE_LINES)? {
+                    self.print(st(Some(&l)));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -1778,6 +1825,13 @@ impl Py<'_> {
             st(at(&ram, "dropinOk"))
         ));
         let gucs = or(at(d, "gucs"), empty_dict());
+        for x in py_iter(
+            &or(at(d, "roleFindings"), empty_list()),
+            line::DOCTOR_ROLES,
+        )? {
+            let t = format!("roles:    {}", gs!(&x, "text", line::DOCTOR_ROLES));
+            self.print(t);
+        }
         self.print(format!("gucsOk:   {}", st(at(d, "gucsOk"))));
         for k in [
             "shared_buffers",
