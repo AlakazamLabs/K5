@@ -356,6 +356,23 @@ for mode in refuse nf; do
     done
 done
 
+# The embedded Python reads an address as the shell does.
+if why="$("$PY" -I - "$CLI_BASH_SOURCE" 2>&1 <<'EOF'
+import re, subprocess, sys
+src = open(sys.argv[1]).read()
+py = re.search(r"\ndef k5_url_is_here\(url\):\n(?:    .*\n)+", src).group(0).replace("'\"'\"'", "'")
+sh = re.search(r"\n_k2_url_is_literal_loopback\(\) \{\n.*?\n\}\n", src, re.S).group(0)
+ns = {}
+exec(py, ns)
+here = ["http://127.0.0.1:1", "http://127.0.0.2:1/x", "http://127.255.255.255", "http://localhost:1", "http://LOCALHOST:1", "http://[::1]:1/x", "http://[::1]", "https://127.0.0.1"]
+away = ["http://0.0.0.0:1", "http://127.0.0.256:1", "http://127.0.0.1.example.com", "http://127.example.com", "http://localhost.example.com", "http://x.localhost:1",
+        "http://localhost@example.com", "http://example.com/127.0.0.1", "http://example.com?127.0.0.1", "http://128.0.0.1", "http://127.1", "http://127.0.0.01", "http://[::2]:1", "http://", ""]
+for url, want in [(u, True) for u in here] + [(u, False) for u in away]:
+    shell = subprocess.run(["bash", "-c", sh + '_k2_url_is_literal_loopback "$1"', "-", url]).returncode == 0
+    assert (ns["k5_url_is_here"](url), shell) == (want, want), (url, "want", want, "python", ns["k5_url_is_here"](url), "shell", shell)
+EOF
+)"; then ok "an address is this computer's to the Python as to the shell"; else bad "this computer's address: $(tail -n 1 <<<"$why")"; fi
+
 echo "== 3c. the owner token from a session names the agent, for the record"
 # acting: per request, its credential and whether X-K5-Acting-Passport is the
 # session's passport (+), something else (!) or absent.

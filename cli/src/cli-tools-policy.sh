@@ -699,6 +699,17 @@ def k5_request(req):
     for name, value in k5_headers:
         req.add_header(name, value)
     return req
+def k5_url_is_here(url):
+    """True when the URL'"'"'s host, as written, is this computer (the rule of _k2_url_is_literal_loopback)."""
+    import urllib.parse
+    try:
+        h = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    if h in ("localhost", "::1"):
+        return True
+    p = h.split(".")
+    return len(p) == 4 and p[0] == "127" and all(x.isascii() and x.isdigit() and str(int(x)) == x and int(x) < 256 for x in p)
 # Agent Isolation M1: a request to this machine'"'"'s daemon that carries
 # the session'"'"'s own passport goes over the session socket (the daemon
 # accepts a bound passport only there), marked X-K2-Via-Tcp for the same
@@ -763,7 +774,7 @@ if _k5_via.get("X-K2-Py-Badge") and _k5_via.get("X-K2-Py-Badge-Owner"):
                 return resp
             if getattr(req, "_k5_badge_tried", False):
                 return resp
-            if (req.host or "").rsplit(":", 1)[0].strip("[]") not in ("127.0.0.1", "localhost", "::1"):
+            if not k5_url_is_here(req.full_url):
                 return resp
             if not (code in (401, 403) or (code == 409 and req.get_method() == "POST") or (get and 400 <= code < 500)):
                 return resp
@@ -788,7 +799,7 @@ if _k5_via.get("X-K2-Py-Acting"):
     class _K5Acting(_k5_urlreq.BaseHandler):
         handler_order = 600
         def http_request(self, req):
-            if (req.host or "").rsplit(":", 1)[0].strip("[]") not in ("127.0.0.1", "localhost", "::1"):
+            if not k5_url_is_here(req.full_url):
                 return req
             cred = req.get_header("Authorization") or ""
             if cred.startswith("Bearer "):

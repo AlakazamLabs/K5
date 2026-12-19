@@ -229,6 +229,9 @@ fn forms(list: &str) -> Vec<String> {
     body.lines().filter(|l| !l.trim_start().starts_with('#')).flat_map(|l| l.split('"').skip(1).step_by(2)).map(str::to_string).collect()
 }
 
+/// The audit events these forms write when they do what they were asked.
+const WRITTEN_WHEN_IT_WORKED: &[&str] = &[];
+
 /// The badge is tried and the command goes on with the owner token, so a
 /// refused try must leave nothing: no card in front of a person, no line in the audit
 /// log. Every form, with Garden access on, permission cards on and an agent
@@ -276,14 +279,16 @@ async fn no_form_leaves_a_card_or_a_refusal_behind() {
         }
         all
     };
-    let refusal = |l: &String| ["refus", "needed", "denied", "wrong", "budget", "_off"].iter().any(|w| l.contains(w));
+    // Every new line counts, whatever its words, but for the events a form
+    // that worked writes.
+    let stray = |l: &String| !WRITTEN_WHEN_IT_WORKED.iter().any(|w| l.contains(&format!("\"event\":\"{w}\"")));
     // The set-up is what would leave one: an agent's read of that Garden.
     let read = format!("/cli/zen/get?garden={garden}&preview=both");
     let direct = super::passport_routes_integration::http(e.port, "GET", &read, Some(&e.passport));
     assert_eq!(direct.status, 403, "{}", direct.raw);
     let (seen_cards, seen_audit) = (cards(), audit());
     assert_eq!(seen_cards, ["garden.access"], "such a read puts a card up: {}", direct.raw);
-    assert!(seen_audit.iter().any(refusal), "and is in the audit log: {seen_audit:?}");
+    assert!(seen_audit.iter().any(|l| l.contains("zen.garden.access_needed") && stray(l)), "and is in the audit log: {seen_audit:?}");
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -294,25 +299,29 @@ async fn no_form_leaves_a_card_or_a_refusal_behind() {
     assert!(shown.len() > 60 && owners.len() > 15, "{} and {} forms", shown.len(), owners.len());
     let me = Who::Passport(&e.passport);
     let (mut left, mut lines) = (Vec::new(), audit().len());
-    for form in shown.iter().chain(&owners) {
-        let words: Vec<&str> = form
-            .split(' ')
-            .map(|w| match w {
-                "ws" => e.own.as_str(),
-                "g1" => garden.as_str(),
-                w => w,
-            })
-            .collect();
-        let r = cli.run(&me, &e.own, &words);
-        let now = audit();
-        let new: Vec<&String> = now[lines..].iter().filter(|l| refusal(l)).collect();
-        if !cards().is_empty() || !new.is_empty() {
-            left.push(format!("{form} (exit {:?}): cards {:?}, audit {new:?}", r.code, cards()));
-            let db = k2_core::db::shared();
-            let conn = db.lock();
-            conn.execute("DELETE FROM permission_requests", []).expect("start again");
+    // In its own workspace, and in one that isn't its own (there the badge is
+    // refused, and the second try does it).
+    for (ws, which) in [(e.own.as_str(), "its own workspace"), (e.other.as_str(), "another workspace")] {
+        for form in shown.iter().chain(&owners) {
+            let words: Vec<&str> = form
+                .split(' ')
+                .map(|w| match w {
+                    "ws" => ws,
+                    "g1" => garden.as_str(),
+                    w => w,
+                })
+                .collect();
+            let r = cli.run(&me, ws, &words);
+            let now = audit();
+            let new: Vec<&String> = now[lines..].iter().filter(|l| stray(l)).collect();
+            if !cards().is_empty() || !new.is_empty() {
+                left.push(format!("{which}: {form} (exit {:?}): cards {:?}, audit {new:?}", r.code, cards()));
+                let db = k2_core::db::shared();
+                let conn = db.lock();
+                conn.execute("DELETE FROM permission_requests", []).expect("start again");
+            }
+            lines = now.len();
         }
-        lines = now.len();
     }
     k2_core::permission::gate::set_server_switch(false);
     k2_core::zen::garden_access::set_switch(was_on);
