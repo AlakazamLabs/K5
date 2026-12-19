@@ -255,6 +255,9 @@ describe('sessions model', () => {
   it('guard: footer reads live of cap from the roster', () => {
     expect(buildSessionsModel(input()).footer).toBe('3 of 8 sidecars')
     expect(buildSessionsModel(input({ sidecars: { live: 1, cap: 8 } })).footer).toBe('1 of 8 sidecars')
+    // guard: more running than the limit (it was lowered after they started) never reads '12 of 8'.
+    expect(buildSessionsModel(input({ sidecars: { live: 12, cap: 8 } })).footer).toBe('12 sidecars (limit 8)')
+    expect(buildSessionsModel(input({ sidecars: { live: 8, cap: 8 } })).footer).toBe('8 of 8 sidecars')
     expect(buildSessionsModel(input({ sidecars: null })).footer).toBeNull()
   })
 

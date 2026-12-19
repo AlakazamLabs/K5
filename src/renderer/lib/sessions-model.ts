@@ -192,6 +192,12 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
   }
 }
 
+/** "3 of 8 sidecars"; when more run than the limit allows (it was lowered
+ *  after they started), "12 sidecars (limit 8)" instead of "12 of 8". */
+export function sidecarsFooter(live: number, cap: number): string {
+  return live > cap ? `${live} sidecars (limit ${cap})` : `${live} of ${cap} sidecars`
+}
+
 export function buildSessionsModel(input: SessionsModelInput): SessionsModel {
   let primary: SessionItem | null = null
   const sidecars: SessionItem[] = []
@@ -218,7 +224,7 @@ export function buildSessionsModel(input: SessionsModelInput): SessionsModel {
     sidecars,
     other,
     all,
-    footer: input.sidecars ? `${input.sidecars.live} of ${input.sidecars.cap} sidecars` : null,
+    footer: input.sidecars ? sidecarsFooter(input.sidecars.live, input.sidecars.cap) : null,
     needsYou: all.filter((s) => s.state === 'needs-you').length,
     working: all.filter((s) => s.state === 'working').length,
   }
