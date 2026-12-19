@@ -32,7 +32,7 @@
 //!    strategy goes `disable`, recorded per strategy; on ≥ 0.16.20 K2 puts
 //!    back only what it recorded (HF5/HF7). A `disable` a person set is
 //!    never touched.
-//! 3b. **A5 spam classifier** (0.47.x)
+//!    3b. **A5 spam classifier** (0.47.x)
 //!    — once per box: `x:SpamClassifier` fields still at
 //!    Stalwart's defaults move to K2's (train only from 200 ham AND 200
 //!    spam; never learn spam from DNSBL hits or traps, i.e. from the
