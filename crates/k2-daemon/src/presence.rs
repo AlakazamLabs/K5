@@ -602,6 +602,12 @@ pub struct SummaryActivity {
     pub busy: bool,
     /// D2: sessions per display.
     pub counts: SummaryCounts,
+    /// 0.47.7: who waits on a person here, the object of the session's own
+    /// activity row (`{by, on, since, confirmed}`), or `null`. With several
+    /// such sessions: a confirmed one, an agent before a subagent, the
+    /// longest wait.
+    #[serde(rename = "waitsOnPerson")]
+    pub waits_on_person: serde_json::Value,
     /// agent-unread-tickets-v1 (0.46.4): the CALLER's unread and waiting on
     /// this agent's Threads plus its tickets. `None` on a daemon without
     /// read state (migration 0190): the fields are left out, never 0.
@@ -668,6 +674,15 @@ pub struct SummarySession {
     pub busy: bool,
     /// `RowView::live` (the PTY has not exited).
     pub live: bool,
+    /// The row's `waitsOnPerson`, or null.
+    pub waits_on_person: serde_json::Value,
+}
+
+/// Which of several waits one row shows ([`SummaryActivity::waits_on_person`]);
+/// null comes last.
+fn wait_rank(w: &serde_json::Value) -> (bool, bool, bool, std::cmp::Reverse<i64>) {
+    let since = w["since"].as_i64();
+    (since.is_some(), w["confirmed"] == true, w["by"] == "lead", std::cmp::Reverse(since.unwrap_or(0)))
 }
 
 /// Pure fold of live sessions (and legacy shell cwds) onto registered
@@ -696,6 +711,7 @@ pub fn fold_agent_activity(
         counts: SummaryCounts,
         live: bool,
         busy: bool,
+        waits: serde_json::Value,
     }
     let paths: Vec<String> = workspaces.iter().map(|w| w.path.clone()).collect();
     let owner = |cwd: &str| {
@@ -711,6 +727,9 @@ pub fn fold_agent_activity(
         acc.counts.add(s.display);
         acc.live |= s.live;
         acc.busy |= s.busy;
+        if wait_rank(&s.waits_on_person) > wait_rank(&acc.waits) {
+            acc.waits = s.waits_on_person.clone();
+        }
         let best = acc.display.unwrap_or(Display::Idle);
         if acc.display.is_none() || crate::activity_events::rank(s.display) > crate::activity_events::rank(best) {
             acc.display = Some(s.display);
@@ -743,6 +762,7 @@ pub fn fold_agent_activity(
                 live: acc.live,
                 busy: acc.busy,
                 counts: acc.counts,
+                waits_on_person: acc.waits,
                 inbox,
             })
         })
@@ -772,6 +792,8 @@ pub fn fold_agent_activity(
 /// `ticketsWaiting` / `ticketsWaitingMe`; workspaces with any of these are
 /// listed even when idle. The caller comes from the credential the
 /// dispatcher checked, never from a request field.
+/// 0.47.7: each `agentActivity` entry adds `waitsOnPerson`, the waiting
+/// session's own row's (`null` when nobody is waited for).
 /// Auth (owner token OR live connect session; app/skin passes and agent
 /// passports refused) is gated in the dispatcher, same gate as the roster.
 pub fn handle_summary(owner: bool, username: Option<String>) -> crate::cli_response::CliResponse {
@@ -804,7 +826,13 @@ pub fn handle_summary(owner: bool, username: Option<String>) -> crate::cli_respo
         .filter_map(|s| {
             let (display, row) = displays.get(&s.session_id)?;
             let view = crate::activity_events::RowView::from_json(row)?;
-            Some(SummarySession { cwd: s.workspace_path, display: *display, busy: view.is_busy(), live: view.live })
+            Some(SummarySession {
+                cwd: s.workspace_path,
+                display: *display,
+                busy: view.is_busy(),
+                live: view.live,
+                waits_on_person: row["waitsOnPerson"].clone(),
+            })
         })
         .collect();
     let shells = crate::activity_events::legacy_shell_cwds();
@@ -1236,7 +1264,7 @@ mod tests {
 
 
     fn sess(cwd: &str, d: k2_core::activity::Display, busy: bool, live: bool) -> SummarySession {
-        SummarySession { cwd: cwd.to_string(), display: d, busy, live }
+        SummarySession { cwd: cwd.to_string(), display: d, busy, live, waits_on_person: serde_json::Value::Null }
     }
 
     fn act(id: &str, status: &str, display: &str) -> SummaryActivity {
@@ -1248,7 +1276,38 @@ mod tests {
             live: false,
             busy: false,
             counts: SummaryCounts::default(),
+            waits_on_person: serde_json::Value::Null,
             inbox: None,
+        }
+    }
+
+    /// One workspace, several sessions: the wait a person can act on. The
+    /// object is the row's own, as it is; nobody waiting is `null`.
+    #[test]
+    fn the_summary_names_who_waits_on_a_person() {
+        use k2_core::activity::Display;
+        let refs = vec![wref("id-a", "Alpha", "/w/alpha", "alpha"), wref("id-b", "Beta", "/w/beta", "beta")];
+        let wait = |by: &str, since: i64, confirmed: bool| serde_json::json!({ "by": by, "on": "permission", "since": since, "confirmed": confirmed });
+        let asks = |w: &serde_json::Value| SummarySession { waits_on_person: w.clone(), ..sess("/w/alpha", Display::Waiting, false, true) };
+        let quiet = sess("/w/beta", Display::Working, true, true);
+        let shown = |waits: &[&serde_json::Value]| {
+            let mut sessions: Vec<SummarySession> = waits.iter().map(|w| asks(*w)).collect();
+            sessions.push(quiet.clone());
+            let out = fold_agent_activity(&sessions, &[], &refs, None);
+            let j = serde_json::to_value(&out).expect("json");
+            assert_eq!(j[1].get("waitsOnPerson"), Some(&serde_json::Value::Null), "said, as null: {j}");
+            j[0]["waitsOnPerson"].clone()
+        };
+        let (lead, older, sub, unsure) = (wait("lead", 500, true), wait("lead", 400, true), wait("subagent", 100, true), wait("lead", 50, false));
+        for (waits, want) in [
+            (vec![&sub], &sub),
+            (vec![&sub, &lead], &lead),
+            (vec![&lead, &older], &older),
+            (vec![&unsure, &sub], &sub),
+            (vec![&serde_json::Value::Null, &unsure], &unsure),
+        ] {
+            assert_eq!(&shown(&waits), want);
+            assert_eq!(&shown(&waits.into_iter().rev().collect::<Vec<_>>()), want, "in any order");
         }
     }
 
@@ -1327,10 +1386,11 @@ mod tests {
             wref("id-shell", "Shell", "/shell", "shell"),
             wref("id-gone", "Gone", "/gone", "gone"),
         ];
+        let waits = serde_json::json!({ "by": "lead", "on": "permission", "since": 5, "confirmed": true });
         let out = fold_agent_activity(
             &[
                 // The lead asks while a subagent runs: waiting AND busy.
-                sess("/ask", Waiting, true, true),
+                SummarySession { waits_on_person: waits.clone(), ..sess("/ask", Waiting, true, true) },
                 sess("/ask/sub", Idle, false, true),
                 // Idle but its PTY is live.
                 sess("/live", Idle, false, true),
@@ -1346,6 +1406,7 @@ mod tests {
         ask.busy = true;
         ask.counts.waiting = 1;
         ask.counts.idle = 1;
+        ask.waits_on_person = waits.clone();
         let mut beat = act("id-hb", "idle", "idle");
         beat.heartbeat = true;
         let mut live = act("id-live", "idle", "idle");
@@ -1361,6 +1422,7 @@ mod tests {
                 "workspaceId": "id-ask", "status": "permission", "display": "waiting",
                 "heartbeat": false, "live": true, "busy": true,
                 "counts": { "working": 0, "monitoring": 0, "waiting": 1, "unverifiable": 0, "idle": 1 },
+                "waitsOnPerson": waits,
             })
         );
     }
@@ -1412,6 +1474,7 @@ mod tests {
                 "workspaceId": "id-unread", "status": "idle", "display": "idle",
                 "heartbeat": false, "live": false, "busy": false,
                 "counts": { "working": 0, "monitoring": 0, "waiting": 0, "unverifiable": 0, "idle": 0 },
+                "waitsOnPerson": null,
                 "unread": 4, "waiting": 0, "muted": true, "ticketsWaiting": 1, "ticketsWaitingMe": 0,
             })
         );

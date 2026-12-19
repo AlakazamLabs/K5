@@ -211,12 +211,14 @@ async fn summary_lists_busy_workspaces_from_activity_and_hooks() {
         let beat = serde_json::json!({
             "workspaceId": "ws-idle-id", "status": "idle", "display": "idle",
             "heartbeat": true, "live": false, "busy": false, "counts": counts(0, 0, 0),
+            "waitsOnPerson": null,
             "unread": 0, "waiting": 0, "muted": false, "ticketsWaiting": 0, "ticketsWaitingMe": 0,
         });
         let busy_ws = |status: &str, display: &str, busy: bool, c: serde_json::Value| {
             serde_json::json!({
                 "workspaceId": "ws-busy-id", "status": status, "display": display,
                 "heartbeat": false, "live": true, "busy": busy, "counts": c,
+                "waitsOnPerson": null,
                 "unread": 0, "waiting": 0, "muted": false, "ticketsWaiting": 0, "ticketsWaitingMe": 0,
             })
         };
@@ -268,11 +270,20 @@ async fn summary_lists_busy_workspaces_from_activity_and_hooks() {
             &format!("/hook/complete?token={OWNER_TOKEN}&paneId={sid}&tabId=t&eventType=PermissionRequest"),
         );
         assert_eq!(r.status, 200, "hook: {}", r.body);
-        await_activity(
-            port,
-            serde_json::json!([busy_ws("permission", "waiting", false, counts(0, 1, 0)), beat]),
-            "permission hook",
-        );
+        // Who waits is the session's own row's word, the same object.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let waits = loop {
+            let row = k2_daemon::activity_store::row_json(&sid).expect("the session's row");
+            if !row["waitsOnPerson"].is_null() {
+                break row["waitsOnPerson"].clone();
+            }
+            assert!(Instant::now() < deadline, "the row never waited: {row}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!((waits["by"].as_str(), waits["on"].as_str(), waits["confirmed"].as_bool()), (Some("lead"), Some("permission"), Some(true)), "{waits}");
+        let mut asks = busy_ws("permission", "waiting", false, counts(0, 1, 0));
+        asks["waitsOnPerson"] = waits;
+        await_activity(port, serde_json::json!([asks, beat]), "permission hook");
 
         // 3. A stop hook clears it: idle, still live.
         let r = http(
