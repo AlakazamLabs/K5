@@ -151,6 +151,11 @@ AGENT (workspace — identity from token, never body project=)
   revoke <workspace> --db …
                                  grant and revoke: an Owner or Admin only (or this
                                  workspace's own agent, or a --manage grantee)
+  reset-password <login> [--yes] [--json]
+                                 a login whose password in Postgres isn't the one
+                                 K2 keeps: sets K2's again. Without --yes nothing
+                                 changes and it says what would stop working. This
+                                 workspace's own logins, or an Owner or Admin
 
 ANOTHER WORKSPACE'S DATABASE (read-only, on a card)
   browse [--app <app>] [--json]  every database on this server you could ask for:

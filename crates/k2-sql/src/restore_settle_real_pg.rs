@@ -1039,11 +1039,16 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
     check("and acts as no workspace's login", member_of(srv, &g1) == [group(DB, &one)], member_of(srv, &g1), &mut f);
     x.grant(DB, &one, "read", false, &["public.people", "public.docs"]).expect("grant");
 
-    // A changed password doesn't stop it either: one start sets both right.
+    // A password changed by hand doesn't stop it either, and stays.
     older(&x, &one, &g1);
     srv.su("postgres", &format!("ALTER ROLE \"{mig}\" PASSWORD 'another';"));
     let said = start();
-    check("a changed migrator password: one start sets it back and moves the grant", member_of(srv, &mig).iter().all(|r| r.contains("__ws_") || *r == format!("{DB}_agent")) && reads().as_deref() == Ok("1"), format!("{:?} {said:?}", member_of(srv, &mig)), &mut f);
+    check("a changed migrator password: the start moves the grant all the same", member_of(srv, &mig).iter().all(|r| r.contains("__ws_") || *r == format!("{DB}_agent")) && reads().as_deref() == Ok("1"), format!("{:?} {said:?}", member_of(srv, &mig)), &mut f);
+
+    check("and the changed password goes on working", login(PORT, &mig, "another", DB, "SELECT 1;").as_deref() == Ok("1") && said.iter().any(|s| s.contains("nothing was changed")), &said, &mut f);
+    let reset = |who: Option<&str>, login: &str, yes: bool| x.on(|| ops::passwords::reset(srv, &x.secrets, who, login, yes)).map_err(|e| format!("{} {}", e.code(), e.hint()));
+    let r = reset(Some(&x.a.id), &mig, true);
+    check("the command sets the vault's", r.as_ref().is_ok_and(|v| v["changed"] == true) && login(PORT, &mig, "another", DB, "SELECT 1;").is_err(), &r, &mut f);
 
     // A busy table holds the start up for a moment, not the App, and the
     // next try finishes.
@@ -1157,7 +1162,10 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
     }
     let said = start();
     let same = logins.iter().all(|l| login(PORT, l, "theirs", DB, "SELECT 1;").as_deref() == Ok("1"));
-    check("four passwords at once that aren't the vault's: none is set, and it is said", same && said.iter().any(|s| s.contains("password")), &said, &mut f);
+    check("four passwords at once that aren't the vault's: the same, and it is said", same && said.iter().any(|s| s.contains("nothing was changed")), &said, &mut f);
+    let all: Vec<_> = logins.iter().map(|l| reset(None, l, true)).collect();
+    let back = logins.iter().all(|l| login(PORT, l, "theirs", DB, "SELECT 1;").is_err());
+    check("and the command sets each one, for an Owner too", back && all.iter().all(|r| r.as_ref().is_ok_and(|v| v["changed"] == true)), &all, &mut f);
 
     // A database shared with nobody: its migrator is a member of no one's.
     for w in [&one, &two] {

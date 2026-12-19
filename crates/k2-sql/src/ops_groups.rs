@@ -21,9 +21,9 @@ use sha2::{Digest, Sha256};
 
 use super::settle::{agent_of, migrator_of, own_roles, pg_name, How, Own, PassedOn, Strip};
 use super::{
-    active_row_by_name, cluster_of, default_agent_role, exec_as, grants_for, migrator_creds,
-    owner_agent_password, pg_quote_ident, pg_quote_literal, refuse_dangerous_role_sql_compat,
-    su_psql, sync_grants_for, vaulted_secret_for_role, DbRow, OpsError,
+    active_row_by_name, cluster_of, default_agent_role, grants_for, pg_quote_ident,
+    pg_quote_literal, refuse_dangerous_role_sql_compat, su_psql, sync_grants_for, DbRow,
+    OpsError,
 };
 use crate::cluster::Cluster;
 use crate::secrets::SecretStore;
@@ -706,11 +706,6 @@ pub(super) fn rebind(ops: &dyn SystemOps, row: &DbRow, new: Option<&str>) -> Res
 
 // ── at each start ───────────────────────────────────────────────────────
 
-/// More wrong passwords than this on one cluster at once: the vault and
-/// the server went apart (one of them restored, say), and setting them all
-/// would lock out whatever uses them.
-const MANY: usize = 3;
-
 /// At each start: databases that still wait for their records
 /// ([`super::settle::retry`]), then [`pass`] on every other one.
 pub fn boot(ops: &dyn SystemOps, secrets: &dyn SecretStore) -> Vec<String> {
@@ -719,8 +714,8 @@ pub fn boot(ops: &dyn SystemOps, secrets: &dyn SecretStore) -> Vec<String> {
     lines
 }
 
-/// Every active database not in `done` (by id): its logins' passwords as
-/// the vault has them, then its grants as this version keeps them. One that
+/// Every active database not in `done` (by id): its logins' passwords
+/// compared with the vault's ([`super::passwords::check`]), then its grants as this version keeps them. One that
 /// is moving, busy or refuses now stays out of `done`, as it was, for the
 /// next pass. One line per database something was said about, by a short
 /// hash.
@@ -743,7 +738,7 @@ pub fn pass(ops: &dyn SystemOps, secrets: &dyn SecretStore, done: &mut std::coll
     if rows.is_empty() {
         return Vec::new();
     }
-    let mut lines = check_passwords(ops, secrets, &rows);
+    let mut lines = super::passwords::check(ops, secrets, &rows);
     let mut odd_binds = Vec::new();
     for row in &rows {
         let id = crate::stale_sweep::role_hash(&row.name);
@@ -806,7 +801,7 @@ pub(super) fn said_once(file: &str, names: &[String]) -> bool {
 }
 
 /// An error's first line without the database's name.
-fn words(e: &OpsError, name: &str) -> String {
+pub(super) fn words(e: &OpsError, name: &str) -> String {
     e.hint()
         .lines()
         .next()
@@ -900,153 +895,6 @@ fn tell_taken(row: &DbRow, taken: &[String]) {
     );
     crate::host::get().file_owner_notice("Rights without a grant were taken away", &words);
     crate::host::get().tell_workspace(&row.project_id, &words);
-}
-
-/// The logins K2 keeps a password for on `row`'s database.
-fn logins(secrets: &dyn SecretStore, row: &DbRow) -> Result<Vec<(String, String)>, OpsError> {
-    let mut v = vec![(agent_of(&row.name), owner_agent_password(secrets, row)?)];
-    v.push((migrator_of(&row.name), migrator_creds(secrets, row)?.1));
-    let h = k2_core::db::shared();
-    let conn = h.lock();
-    for g in grants_for(&conn, &row.id) {
-        let role = default_agent_role(&g.project_id);
-        if let Some((_, pw)) = vaulted_secret_for_role(&conn, secrets, &role)? {
-            v.push((role, pw));
-        }
-    }
-    Ok(v)
-}
-
-/// Each login's password in Postgres is the vault's: compared with the
-/// verifier Postgres stores, never by an error's words (those are in the
-/// server's language). A few that aren't are set back and the owner told;
-/// more than [`MANY`] on one cluster are left, and the owner told that.
-fn check_passwords(ops: &dyn SystemOps, secrets: &dyn SecretStore, rows: &[DbRow]) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut on: Vec<(Cluster, Vec<Login>)> = Vec::new();
-    for row in rows {
-        match cluster_of(&row.name).and_then(|cl| Ok((cl, logins(secrets, row)?))) {
-            Ok((cl, v)) => {
-                let i = on.iter().position(|(c, _)| c.port == cl.port).unwrap_or_else(|| {
-                    on.push((cl, Vec::new()));
-                    on.len() - 1
-                });
-                for (role, pw) in v {
-                    if !on[i].1.iter().any(|(r, ..)| *r == role) {
-                        on[i].1.push((role, pw, row.name.clone()));
-                    }
-                }
-            }
-            Err(e) => lines.push(format!("{}: its logins' passwords weren't checked ({})", crate::stale_sweep::role_hash(&row.name), words(&e, &row.name))),
-        }
-    }
-    for (cl, logins) in on {
-        match wrong_passwords(ops, &cl, logins) {
-            Ok(wrong) if wrong.is_empty() => {}
-            Ok(wrong) if wrong.len() > MANY => {
-                let names: Vec<String> = wrong.iter().map(|(r, ..)| r.clone()).collect();
-                lines.push(format!("{} login passwords on {} aren't the vault's: none was changed", wrong.len(), cl.label()));
-                if said_once(&format!("passwords-told-{}-v1.json", cl.port), &names) {
-                    crate::host::get().file_owner_notice(
-                        "Many database passwords don't match the vault",
-                        &format!(
-                            "On {} the passwords of {} logins aren't the ones {PRODUCT_NAME} keeps: {}. That happens when the server or {PRODUCT_NAME}'s vault was restored from another moment, so {PRODUCT_NAME} changed none of them. \
-                             Bring the other one to the same moment: a login whose password matches again works at once.",
-                            cl.label(),
-                            wrong.len(),
-                            names.join(", ")
-                        ),
-                    );
-                }
-            }
-            Ok(wrong) => {
-                for (role, pw, db) in wrong {
-                    let sql = format!("ALTER ROLE {} PASSWORD {};", pg_quote_ident(&role), pg_quote_literal(&pw));
-                    if su_psql(ops, &cl, "postgres", &STOP, Some(sql.as_bytes())).is_err() {
-                        lines.push(format!("{}: a login's password isn't the vault's and couldn't be set back", crate::stale_sweep::role_hash(&db)));
-                        continue;
-                    }
-                    lines.push(format!("{}: a login's password was set back to the vault's", crate::stale_sweep::role_hash(&db)));
-                    crate::host::get().file_owner_notice(
-                        "A database login's password was changed outside its server",
-                        &format!(
-                            "The login {role} (database {db}) no longer took the password {PRODUCT_NAME} keeps for it, so {PRODUCT_NAME} set that password again at its start. \
-                             An interrupted password change can do this. If nobody changed it by hand, look at what used that login since the last start."
-                        ),
-                    );
-                }
-            }
-            Err(e) => lines.push(format!("logins' passwords on {} weren't checked ({})", cl.label(), words(&e, ""))),
-        }
-    }
-    lines
-}
-
-/// A role, the vault's password, a database it opens.
-type Login = (String, String, String);
-
-/// Those of `logins` whose stored verifier is another password's.
-fn wrong_passwords(ops: &dyn SystemOps, cl: &Cluster, logins: Vec<Login>) -> Result<Vec<Login>, OpsError> {
-    let names: Vec<String> = logins.iter().map(|(r, ..)| pg_quote_literal(r)).collect();
-    let sql = format!(
-        "SELECT pg_catalog.concat_ws(E'\\t', 'k2login', rolname, coalesce(rolpassword, '-')) FROM pg_catalog.pg_authid WHERE rolcanlogin AND rolname = ANY (ARRAY[{}]::pg_catalog.text[]);",
-        names.join(", ")
-    );
-    let out = su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
-    let stored: std::collections::HashMap<&str, &str> = out
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.trim().split('\t');
-            (f.next() == Some("k2login")).then(|| Some((f.next()?, f.next()?))).flatten()
-        })
-        .collect();
-    Ok(logins
-        .into_iter()
-        .filter(|(role, pw, db)| match stored.get(role.as_str()) {
-            None => false,
-            Some(v) => !is_password_of(v, pw).unwrap_or_else(|| exec_as(ops, db, role, pw, "SELECT 1;").is_ok()),
-        })
-        .collect())
-}
-
-/// Is `pw` the password of this stored `SCRAM-SHA-256$<rounds>:<salt>$
-/// <stored key>:<server key>`? With its own salt and rounds: a new verifier
-/// of the same password never looks the same. `None`: another kind.
-fn is_password_of(verifier: &str, pw: &str) -> Option<bool> {
-    use base64::Engine as _;
-    if verifier == "-" {
-        return Some(false);
-    }
-    let (how, keys) = verifier.strip_prefix("SCRAM-SHA-256$")?.split_once('$')?;
-    let (rounds, salt) = how.split_once(':')?;
-    let rounds: u32 = rounds.parse().ok()?;
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let (salt, stored) = (b64.decode(salt).ok()?, b64.decode(keys.split_once(':')?.0).ok()?);
-    // K2's are Postgres's 4096. Far more isn't K2's, nor worth computing.
-    if rounds > 1_000_000 {
-        return Some(false);
-    }
-    // PBKDF2's first block (RFC 8018), then RFC 5802's StoredKey.
-    let mut u = hmac(pw.as_bytes(), &[&salt[..], &[0, 0, 0, 1]].concat());
-    let mut salted = u;
-    for _ in 1..rounds {
-        u = hmac(pw.as_bytes(), &u);
-        salted.iter_mut().zip(u).for_each(|(s, b)| *s ^= b);
-    }
-    Some(Sha256::digest(hmac(&salted, b"Client Key"))[..] == stored[..])
-}
-
-/// HMAC-SHA-256 (RFC 2104).
-fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let pad = |x: u8| k.map(|b| b ^ x);
-    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(msg).finalize();
-    Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize().into()
 }
 
 #[cfg(test)]
@@ -1147,17 +995,6 @@ mod tests {
         for yes in ["app_reader", "app_user", "reporting", "rw"] {
             bind_name_ok(yes).unwrap_or_else(|e| panic!("{yes}: {}", e.hint()));
         }
-    }
-
-    #[test]
-    fn a_stored_verifier_is_read_with_its_own_salt() {
-        // Made with Python's hashlib for "pencil", RFC 7677's salt.
-        let v = "SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:x";
-        assert_eq!(is_password_of(v, "pencil"), Some(true));
-        assert_eq!(is_password_of(v, "Pencil"), Some(false));
-        assert_eq!(is_password_of("-", "pencil"), Some(false), "no password at all");
-        assert_eq!(is_password_of("SCRAM-SHA-256$2000000000:W22ZaJ0SNY7soEsUEjb6gQ==$AAAA:x", "pencil"), Some(false));
-        assert_eq!(is_password_of("md5d41d8cd98f00b204e9800998ecf8427e", "pencil"), None, "asked another way");
     }
 
     #[test]

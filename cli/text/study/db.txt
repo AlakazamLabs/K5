@@ -87,6 +87,10 @@ DSN
   it is never on argv, printed or logged. `k2 db dsn --reveal` prints
   it on purpose: never log it, paste it into notes or commit it.
   Unflagged dsn is the live agent.
+  Told that a login has another password in Postgres than K2 keeps? K2
+  leaves it alone, so what uses the new one goes on working. To set K2's
+  again: k2 db reset-password <login>. Without --yes it only says what
+  would stop working. It's yours to run for your workspace's own logins.
   Dump-table HTTP is the guest path that never holds a DSN.
 
 MIGRATIONS

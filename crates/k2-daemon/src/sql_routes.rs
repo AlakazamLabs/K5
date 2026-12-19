@@ -29,6 +29,7 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
         | "/cli/db/create"
         | "/cli/db/migrate"
         | "/cli/db/dump"
+        | "/cli/db/reset-password"
         | "/cli/db/restore"
         | crate::sql::import_supabase::ROUTE
         | "/cli/db/drop"
@@ -59,6 +60,7 @@ pub fn dispatch_post(path: &str, body: &[u8]) -> CliResponse {
         "/cli/db/create" => routes::handle_create(body),
         "/cli/db/migrate" => routes::handle_migrate(body),
         "/cli/db/dump" => routes::handle_dump(body),
+        "/cli/db/reset-password" => routes::handle_reset_password(body),
         "/cli/db/restore" => routes::handle_restore(body),
         // prd-app-supabase-compat-v1 S2: a Supabase dump, mapped.
         crate::sql::import_supabase::ROUTE => crate::sql::import_supabase::handle(body),

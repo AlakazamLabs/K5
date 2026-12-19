@@ -1350,6 +1350,16 @@ exit: 0
       ]
     },
     {
+      "name": "db reset-password",
+      "usage": "k2 db reset-password <login> [--yes] [--json]",
+      "description": "Set the password K2 keeps for a database login in Postgres again, when Postgres has another one (somebody changed it there, or the server or the vault was restored). K2 never does that by itself: what uses the other password goes on working, and the owner and the agent whose login it is are told once. Without --yes nothing is changed: note says what would stop working (who is signed in now), what would work again, and the command. With --yes: changed is true. For the workspace whose login it is, or an Owner or Admin (forbidden or role_required otherwise, exit 3). It never prints a password.",
+      "args": [{"name": "login", "required": true}],
+      "flags": [
+        {"name": "--yes", "arg": null, "description": "Do it."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
       "name": "db bind",
       "usage": "k2 db bind --role <pg_role> [--db <id|name>] [--json]",
       "description": "Owner/admin: set the Postgres role this workspace's assistant uses (default ws_<id>_agent). An App connected to the database may act as it too. Does not mint RLS at spawn and never prints a DSN or password. Agents exit 3.",

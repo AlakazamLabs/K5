@@ -528,19 +528,47 @@ fn real_pg_a_login_is_its_own_workspaces() {
         &mut f,
     );
 
-    // A password changed behind the server's back is the vault's again.
+    // A password changed by hand goes on working after a start. Only the
+    // command sets K2's again, and says first what stops working.
     srv.su(
         "postgres",
         &format!("ALTER ROLE \"{agent_b}\" PASSWORD 'another';"),
     );
     let said = crate::routes::with_test_ops(srv, || ops::groups::boot(srv, &secrets));
-    let r = login(&agent_b, &pw_b, &db_b, "SELECT v FROM own;");
-    check(
-        "a login's password is the vault's after a start",
-        r.as_deref() == Ok("mine") && said.len() == 1,
-        format!("{said:?} {r:?}"),
-        &mut f,
-    );
+    let by_hand = || login(&agent_b, "another", &db_b, "SELECT v FROM own;").as_deref() == Ok("mine");
+    let k2s = || login(&agent_b, &pw_b, &db_b, "SELECT v FROM own;").as_deref() == Ok("mine");
+    check("a password changed by hand works after a start, and it is said", by_hand() && !k2s() && said.len() == 1, &said, &mut f);
+    let reset = |who: Option<&str>, yes: bool| {
+        crate::routes::with_test_ops(srv, || ops::passwords::reset(srv, &secrets, who, &agent_b, yes)).map_err(|e| e.code().to_string())
+    };
+    let open = std::process::Command::new(format!("{}/psql", bin()))
+        .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", &agent_b, "-d", &db_b, "-c", "SELECT pg_sleep(30);"])
+        .env("PGPASSWORD", "another")
+        .env("PGAPPNAME", "nightly report")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut open = open.expect("psql");
+    for _ in 0..50 {
+        if srv.su("postgres", "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'nightly report';") == ["1"] {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let r = reset(Some(&b), false);
+    let note = r.as_ref().map(|v| v["note"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+    check("without --yes nothing changes", by_hand() && r.as_ref().is_ok_and(|v| v["changed"] == false), &r, &mut f);
+    check("and it says who would be refused, and the command", note.contains("nightly report (1)") && note.contains(&format!("db reset-password {agent_b} --yes")), &note, &mut f);
+    let r = reset(Some(&a), true);
+    check("another workspace's agent may not", r.as_ref().is_err_and(|c| c == "forbidden") && by_hand(), &r, &mut f);
+    let r = reset(Some(&b), true);
+    check("the workspace's own agent may: the vault's works, the other one doesn't", r.as_ref().is_ok_and(|v| v["changed"] == true) && k2s() && !by_hand(), &r, &mut f);
+    let still = srv.su("postgres", "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'nightly report';");
+    check("an open session stays", still == ["1"], &still, &mut f);
+    let _ = open.kill();
+    let _ = open.wait();
+    let r = reset(Some(&b), true);
+    check("once more: nothing to do", r.as_ref().is_ok_and(|v| v["changed"] == false), &r, &mut f);
 
     // Taken back: nothing of it is left but the policy's name for it.
     on(&|| ops::revoke_access(srv, None, &db_a, &b)).expect("revoke");

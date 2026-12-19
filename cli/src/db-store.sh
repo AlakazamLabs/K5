@@ -299,6 +299,10 @@ elif verb == "store_rm":
 elif verb == "store_drop":
     status, raw = request("POST", "/cli/store/drop", body={"project": ws_path, "name": os.environ.get("D_NAME", "")})
     d = load(raw)
+elif verb == "reset_password":
+    body = {"login": os.environ.get("D_GRANTEE", ""), "yes": os.environ.get("D_YES") == "true"}
+    status, raw = request("POST", "/cli/db/reset-password", body=body)
+    d = load(raw)
 else:
     die({"code": "usage", "hint": "unknown db/store verb"})
 
@@ -502,6 +506,8 @@ elif verb == "doctor":
             print("  %s = %s" % (k, gucs.get(k)))
     if d.get("hint"):
         print("hint:     %s" % d.get("hint"))
+elif verb == "reset_password":
+    print(d.get("note"))
 else:
     print(dumps(d))
 sys.exit(0)
@@ -1564,6 +1570,18 @@ else:
             done
             [ -n "$role" ] || { _db_err "usage" "k2 db bind --role <pg_role>"; exit 2; }
             D_VERB="bind" D_JSON="$as_json" D_ROLE="$role" D_DB="$db_spec" _db_py ;;
+        reset-password)
+            local db_login="" yes=false
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --json) as_json=true; shift ;;
+                    --yes) yes=true; shift ;;
+                    -*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+                    *) [ -z "$db_login" ] || { _db_err "usage" "unexpected extra argument '$1'"; exit 2; }; db_login="$1"; shift ;;
+                esac
+            done
+            [ -n "$db_login" ] || { _db_err "usage" "k2 db reset-password <login> [--yes]"; exit 2; }
+            D_VERB="reset_password" D_JSON="$as_json" D_GRANTEE="$db_login" D_YES="$yes" _db_py ;;
         --help|-h) cmd_help_db; exit 0 ;;
         *) _db_err "usage" "unknown db command '$sub' — see k2 db --help"; exit 2 ;;
     esac

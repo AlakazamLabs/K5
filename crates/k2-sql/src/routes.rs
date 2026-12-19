@@ -1769,6 +1769,29 @@ struct RevokeBody {
     db: String,
 }
 
+#[derive(Debug, serde::Deserialize, Default)]
+#[serde(default)]
+struct ResetPasswordBody {
+    login: String,
+    yes: bool,
+}
+
+/// `POST /cli/db/reset-password`: who may is [`ops::passwords::reset`]'s.
+pub fn handle_reset_password(body: &[u8]) -> CliResponse {
+    let b: ResetPasswordBody = match serde_json::from_slice(body) {
+        Ok(b) => b,
+        Err(e) => return err_json("400 Bad Request", "usage", format!("invalid JSON body: {e}")),
+    };
+    let login = b.login.trim();
+    if login.is_empty() {
+        return err_json("400 Bad Request", "usage", "missing 'login': the Postgres login to set the password of");
+    }
+    match ops::passwords::reset(ops(), &FileSecretStore::default(), caller_project_id().as_deref(), login, b.yes) {
+        Ok(v) => ok_json(v),
+        Err(e) => ops_err(e),
+    }
+}
+
 pub fn handle_revoke(body: &[u8]) -> CliResponse {
     let b: RevokeBody = match serde_json::from_slice(body) {
         Ok(b) => b,

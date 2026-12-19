@@ -292,6 +292,24 @@ fn db_answers_as_the_shell_does() {
             0,
         ),
         case(
+            "reset-password, no login",
+            &["reset-password", "--yes"],
+            &[],
+            vec![],
+            owner_and_port,
+            2,
+            0,
+        ),
+        case(
+            "reset-password, two logins",
+            &["reset-password", "a", "b"],
+            &[],
+            vec![],
+            owner_and_port,
+            2,
+            0,
+        ),
+        case(
             "bind, no role",
             &["bind"],
             &[],
@@ -568,6 +586,20 @@ fn db_answers_as_the_shell_does() {
             "revoke",
             &["revoke", "w2", "--db", "d"],
             vec![ok(r#"{"ok":true,"name":"d","projectId":"p2","apps":[]}"#)],
+        ),
+        // covers: db reset-password
+        ok_owner(
+            "reset-password",
+            &["reset-password", "ws_x_agent"],
+            vec![ok(
+                r#"{"ok":true,"changed":false,"note":"Nothing was changed é.\nTwo lines"}"#,
+            )],
+        ),
+        // covers: db reset-password --yes --json
+        ok_owner(
+            "reset-password --yes --json",
+            &["reset-password", "--yes", "ws_x_agent", "--json"],
+            vec![ok(r#"{"ok":true,"changed":true,"note":"n"}"#)],
         ),
         // covers: db bind
         ok_owner(

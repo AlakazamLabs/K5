@@ -143,6 +143,7 @@ fn the_lines_that_raise_are_the_shell_s() {
         (line::REVOKE_APPS, "for a in d.get(\"apps\") or []:"),
         (line::REVOKE_APP, "print(\"app:      %s\""),
         (line::BIND, "print(\"bind role: %s\""),
+        (line::RESET_PASSWORD, "print(d.get(\"note\"))"),
         (line::DOCTOR, "print(\"ok:       %s\" % d.get(\"ok\"))"),
         (line::DOCTOR_CLUSTERS, "for c in d.get(\"clusters\") or []:"),
         (line::DOCTOR_CLUSTER, "c.get(\"major\"), c.get(\"port\")"),
@@ -227,6 +228,7 @@ fn verb_line(v: Verb) -> u32 {
         Verb::Grant => 232,
         Verb::StorePut => 261,
         Verb::StoreDrop => 276,
+        Verb::ResetPassword => 280,
         Verb::ImportSupabase => 201,
         other => panic!("{other:?}"),
     }
@@ -244,6 +246,7 @@ fn the_usage_hints_are_the_shell_s() {
         concat!(cli_name!(), " db cap [<n>|default] [--workspace WS]"),
         concat!(cli_name!(), " db revoke <workspace> --db …"),
         concat!(cli_name!(), " db bind --role <pg_role>"),
+        concat!(cli_name!(), " db reset-password <login> [--yes]"),
         concat!(cli_name!(), " db home [--keep k2.db|k2so.db] [--json]"),
         concat!("--db needs a database name or id (", cli_name!(), " db list)"),
         "--ref keeps the DSN in the vault and prints its reference; --reveal prints the DSN. Pick one",

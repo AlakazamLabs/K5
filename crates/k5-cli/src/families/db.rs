@@ -674,6 +674,25 @@ fn verb(words: &[&str]) -> Result<Form, Form> {
             }
             Form::Py(Box::new(k))
         }
+        "reset-password" => {
+            let mut k = Ask::new(Verb::ResetPassword);
+            while let Some(w) = a.first() {
+                match w {
+                    "--json" => k.json = true,
+                    "--yes" => k.yes = true,
+                    _ if w.starts_with('-') => return Err(unexpected(w)),
+                    _ if !k.grantee.is_empty() => {
+                        return Err(usage(format!("unexpected extra argument '{w}'")))
+                    }
+                    _ => k.grantee = w.to_string(),
+                }
+                a.shift(1);
+            }
+            if k.grantee.is_empty() {
+                return Err(usage(concat!(cli_name!(), " db reset-password <login> [--yes]")));
+            }
+            Form::Py(Box::new(k))
+        }
         _ => usage(format!(
             concat!("unknown db command '{}' — see ", cli_name!(), " db --help"),
             sub

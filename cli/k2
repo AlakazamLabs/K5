@@ -63827,6 +63827,16 @@ cmd_schema() {
       ]
     },
     {
+      "name": "db reset-password",
+      "usage": "k2 db reset-password <login> [--yes] [--json]",
+      "description": "Set the password K2 keeps for a database login in Postgres again, when Postgres has another one (somebody changed it there, or the server or the vault was restored). K2 never does that by itself: what uses the other password goes on working, and the owner and the agent whose login it is are told once. Without --yes nothing is changed: note says what would stop working (who is signed in now), what would work again, and the command. With --yes: changed is true. For the workspace whose login it is, or an Owner or Admin (forbidden or role_required otherwise, exit 3). It never prints a password.",
+      "args": [{"name": "login", "required": true}],
+      "flags": [
+        {"name": "--yes", "arg": null, "description": "Do it."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
       "name": "db bind",
       "usage": "k2 db bind --role <pg_role> [--db <id|name>] [--json]",
       "description": "Owner/admin: set the Postgres role this workspace's assistant uses (default ws_<id>_agent). An App connected to the database may act as it too. Does not mint RLS at spawn and never prints a DSN or password. Agents exit 3.",
@@ -79261,6 +79271,10 @@ DSN
   it is never on argv, printed or logged. `k2 db dsn --reveal` prints
   it on purpose: never log it, paste it into notes or commit it.
   Unflagged dsn is the live agent.
+  Told that a login has another password in Postgres than K2 keeps? K2
+  leaves it alone, so what uses the new one goes on working. To set K2's
+  again: k2 db reset-password <login>. Without --yes it only says what
+  would stop working. It's yours to run for your workspace's own logins.
   Dump-table HTTP is the guest path that never holds a DSN.
 
 MIGRATIONS
@@ -115987,6 +116001,10 @@ elif verb == "store_rm":
 elif verb == "store_drop":
     status, raw = request("POST", "/cli/store/drop", body={"project": ws_path, "name": os.environ.get("D_NAME", "")})
     d = load(raw)
+elif verb == "reset_password":
+    body = {"login": os.environ.get("D_GRANTEE", ""), "yes": os.environ.get("D_YES") == "true"}
+    status, raw = request("POST", "/cli/db/reset-password", body=body)
+    d = load(raw)
 else:
     die({"code": "usage", "hint": "unknown db/store verb"})
 
@@ -116190,6 +116208,8 @@ elif verb == "doctor":
             print("  %s = %s" % (k, gucs.get(k)))
     if d.get("hint"):
         print("hint:     %s" % d.get("hint"))
+elif verb == "reset_password":
+    print(d.get("note"))
 else:
     print(dumps(d))
 sys.exit(0)
@@ -116351,6 +116371,11 @@ AGENT (workspace — identity from token, never body project=)
   revoke <workspace> --db …
                                  grant and revoke: an Owner or Admin only (or this
                                  workspace's own agent, or a --manage grantee)
+  reset-password <login> [--yes] [--json]
+                                 a login whose password in Postgres isn't the one
+                                 K2 keeps: sets K2's again. Without --yes nothing
+                                 changes and it says what would stop working. This
+                                 workspace's own logins, or an Owner or Admin
 
 ANOTHER WORKSPACE'S DATABASE (read-only, on a card)
   browse [--app <app>] [--json]  every database on this server you could ask for:
@@ -117526,6 +117551,18 @@ else:
             done
             [ -n "$role" ] || { _db_err "usage" "k2 db bind --role <pg_role>"; exit 2; }
             D_VERB="bind" D_JSON="$as_json" D_ROLE="$role" D_DB="$db_spec" _db_py ;;
+        reset-password)
+            local db_login="" yes=false
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --json) as_json=true; shift ;;
+                    --yes) yes=true; shift ;;
+                    -*) _db_err "usage" "unexpected '$1'"; exit 2 ;;
+                    *) [ -z "$db_login" ] || { _db_err "usage" "unexpected extra argument '$1'"; exit 2; }; db_login="$1"; shift ;;
+                esac
+            done
+            [ -n "$db_login" ] || { _db_err "usage" "k2 db reset-password <login> [--yes]"; exit 2; }
+            D_VERB="reset_password" D_JSON="$as_json" D_GRANTEE="$db_login" D_YES="$yes" _db_py ;;
         --help|-h) cmd_help_db; exit 0 ;;
         *) _db_err "usage" "unknown db command '$sub' — see k2 db --help"; exit 2 ;;
     esac

@@ -133,6 +133,8 @@ pub(crate) use dump_to_file::refuse_if_held;
 mod restore_copy;
 #[path = "ops_groups.rs"]
 pub mod groups;
+#[path = "ops_passwords.rs"]
+pub(crate) mod passwords;
 #[path = "ops_restore_grants.rs"]
 mod restore_grants;
 #[path = "ops_settle.rs"]

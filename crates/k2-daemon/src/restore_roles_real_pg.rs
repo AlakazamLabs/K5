@@ -294,7 +294,7 @@ fn real_pg_restore_keeps_every_role_as_it_is() {
             std::fs::write(theirs_at(&format!("{DUMP}.grants.json")), text).unwrap();
             srv.su(&a_db, "DELETE FROM notes");
             let (status, v) = restore(srv, door, &g, &member, DUMP);
-            check(&format!("{door:?}: handed over, {what}: the dump comes back"), status.starts_with("200") && v.get("notes").is_none(), (&status, &v), &mut fails);
+            check(&format!("{door:?}: handed over, {what}: the dump comes back"), status.starts_with("200") && v.get("grantsNotRestored").is_none(), (&status, &v), &mut fails);
             let own = kept(&secrets, &a_db);
             let r = sign_in(&own[0].0, &own[0].1, &a_db, "SELECT count(*) FROM notes");
             check(&format!("{door:?}: handed over, {what}: the App reads its rows"), r.as_deref() == Ok("2"), &r, &mut fails);
