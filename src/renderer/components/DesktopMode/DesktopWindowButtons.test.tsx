@@ -6,7 +6,7 @@
 // their own strip (never in the bottom bar), nothing on the web. And the
 // grid rules that put the nav under the buttons and widen a collapsed rail.
 
-import { readFileSync } from 'fs'
+import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +19,7 @@ vi.mock('@/components/TopBar/TrafficLightSpacer', () => ({ default: () => <div d
 vi.mock('@/components/TopBar/LinuxStoplights', () => ({ default: () => <div data-testid="squares" /> }))
 vi.mock('@/components/TopBar/WindowControls', () => ({ default: () => <div data-testid="controls" /> }))
 
-import { DesktopSidebarTop } from './DesktopWindowButtons'
+import { DesktopSidebarTop, desktopLightsPlace } from './DesktopWindowButtons'
 import { desktopLightsOn } from '@/lib/desktop-mode/desktop-lights'
 
 const set = (c: Partial<typeof h.chrome>) => (h.chrome = { trafficLightSpacer: false, linuxStoplights: false, windowControls: false, ...c })
@@ -55,6 +55,32 @@ describe('where the buttons go', () => {
     set({})
     expect(render(<DesktopSidebarTop />).container.innerHTML).toBe('')
   })
+
+  it('guard: the shell is told where the buttons go (data-lights), per system', () => {
+    set({ trafficLightSpacer: true })
+    expect(desktopLightsPlace()).toBe('sidebar')
+    set({ linuxStoplights: true })
+    expect(desktopLightsPlace()).toBe('sidebar')
+    set({ windowControls: true })
+    expect(desktopLightsPlace()).toBe('strip')
+    set({})
+    expect(desktopLightsPlace()).toBeUndefined()
+  })
+})
+
+describe('the stylesheets', () => {
+  // A :has() on a big container makes WebKit recompute styles on every
+  // workspace switch, and so does a <style> inside a repeated component: the
+  // mode's look reads attributes React sets instead.
+  it('guard: no :has() in any Desktop mode stylesheet, and no <style> in its components', () => {
+    const dir = __dirname
+    // Changing on another branch; drop it from this list when that lands.
+    const elsewhere = new Set(['desktop-mode.css'])
+    for (const f of readdirSync(dir)) {
+      if (/\.css$/.test(f) && !elsewhere.has(f)) expect(readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''), f).not.toMatch(/:has\(/)
+      if (/\.tsx$/.test(f) && !/\.test\./.test(f)) expect(readFileSync(join(dir, f), 'utf8'), f).not.toMatch(/<style[\s>]/)
+    }
+  })
 })
 
 describe('desktop-lights.css', () => {
@@ -63,19 +89,19 @@ describe('desktop-lights.css', () => {
   const rule = (sel: string): string => rules.find((r) => r.sel === sel)?.body ?? ''
 
   it('guard: the nav runs to the top under the buttons\' strip, which lies over it', () => {
-    const nav = rule('[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :first-child:is([data-nav-tile], [data-nav-rail], [data-home-rail])')
+    const nav = rule('[data-desktop-shell][data-lights="sidebar"] > :first-child:is([data-nav-tile], [data-nav-rail], [data-home-rail])')
     expect(nav).toMatch(/grid-area:\s*1 \/ 1 \/ 4 \/ 2/)
     expect(nav).toMatch(/padding-top:\s*var\(--k2-topbar-height, 38px\)/)
     expect(rule('[data-desktop-shell] > [data-desktop-sidebar-top]')).toMatch(/z-index:\s*1/)
   })
 
   it('guard: a collapsed rail is as wide as the buttons need, never under the rail\'s own 48px', () => {
-    expect(rule('[data-desktop-shell]:has(> [data-desktop-sidebar-top]) > :is([data-nav-rail], [data-home-rail])')).toMatch(/width:\s*max\(48px,/)
+    expect(rule('[data-desktop-shell][data-lights="sidebar"] > :is([data-nav-rail], [data-home-rail])')).toMatch(/width:\s*max\(48px,/)
   })
 
   it('guard: Windows: the strip across the top of the desktop column, the desktop under it', () => {
-    expect(rule('[data-desktop-shell]:has(> [data-desktop-window-strip]) > [data-desktop-window-strip]')).toMatch(/grid-area:\s*1 \/ 2 \/ 2 \/ 3/)
-    expect(rule('[data-desktop-shell]:has(> [data-desktop-window-strip]) > [data-call-tile-area]')).toMatch(/grid-area:\s*2 \/ 2 \/ 3 \/ 3/)
+    expect(rule('[data-desktop-shell][data-lights="strip"] > [data-desktop-window-strip]')).toMatch(/grid-area:\s*1 \/ 2 \/ 2 \/ 3/)
+    expect(rule('[data-desktop-shell][data-lights="strip"] > [data-call-tile-area]')).toMatch(/grid-area:\s*2 \/ 2 \/ 3 \/ 3/)
   })
 
   it('every rule is the mode\'s own', () => {

@@ -24,15 +24,21 @@ import { Surface } from '@/components/ui/Surface'
 import { TopBarLeftCluster, TopBarRightCluster } from '@/components/TopBar/TopBar'
 import { DesktopDockHost } from './DesktopDockHost'
 import { DesktopOverviewControl } from './DesktopOverview'
+import { useWindowDesktop } from './window-desktop'
+import { useDesktopState } from '@/stores/desktop-mode'
 import './desktop-bar.css'
 
 export function DesktopBottomBar(): React.JSX.Element {
+  // Pinned: the bar keeps the dock's room (desktop-bar.css). An attribute on
+  // the bar itself, never a :has() over its children.
+  const pinned = useDesktopState(useWindowDesktop().key).dockPinned
   return (
     <Surface
       role2="surface"
       data-chrome="bar"
       data-bar-edge="bottom"
       data-desktop-bar=""
+      data-dock-pinned={pinned ? '' : undefined}
       bordered={false}
       className="relative flex min-w-0 flex-shrink-0 flex-col justify-end border-t border-[var(--color-border)] select-none"
       onMouseDown={titleBarDragOnMouseDown}

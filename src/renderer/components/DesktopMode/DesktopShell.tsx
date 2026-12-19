@@ -13,13 +13,13 @@
 // and pages reload, as the setting's own words say. The voice call's band
 // and `[data-call-tile-area]` are the same elements as today.
 
-import { getDesktopChrome } from '@/lib/desktop-chrome'
+import { desktopLightsPlace } from './DesktopWindowButtons'
 import './desktop-mode.css'
 
 export { DesktopBottomBar } from './DesktopBottomBar'
 /** The window's own buttons: in the sidebar's top on macOS and Linux, at the
  *  top right on Windows, none on the web (DesktopWindowButtons.tsx). */
-export { DesktopSidebarTop } from './DesktopWindowButtons'
+export { DesktopSidebarTop, desktopLightsPlace } from './DesktopWindowButtons'
 
 /** The content row's class with the mode on (the grid is in the CSS). */
 export const DESKTOP_ROW_CLASS = 'flex-1 overflow-hidden gap-[var(--gap-pane)]'
@@ -28,6 +28,5 @@ export const DESKTOP_ROW_CLASS = 'flex-1 overflow-hidden gap-[var(--gap-pane)]'
  *  lights, Linux's buttons)? Layout marks the shell with it, so the grid
  *  needs no `:has()`. */
 export function hasDesktopSidebarTop(): boolean {
-  const chrome = getDesktopChrome()
-  return chrome.trafficLightSpacer || chrome.linuxStoplights
+  return desktopLightsPlace() === 'sidebar'
 }

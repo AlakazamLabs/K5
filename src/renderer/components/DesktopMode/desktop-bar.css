@@ -33,7 +33,7 @@ html[data-style="glass"] [data-desktop-bar-strip] { padding-inline: 0; }
 
 /* Pinned: the bar keeps the dock's room, so the desktop ends above it and no
    window ever sits under the dock. */
-[data-desktop-bar]:has([data-dock-pinned]) {
+[data-desktop-bar][data-dock-pinned] {
   padding-top: calc(var(--dm-dock-h) + var(--dm-dock-lift) - var(--dm-strip-h));
 }
 

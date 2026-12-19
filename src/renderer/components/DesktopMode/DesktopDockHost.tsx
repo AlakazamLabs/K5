@@ -4,17 +4,14 @@
 // claims its box over a Browser page.
 
 import { useCallback, useRef } from 'react'
-import { useStore } from 'zustand'
-import { primaryRoom } from '@/stores/room'
-import { desktopKey, useDesktopModeStore, useDesktopState } from '@/stores/desktop-mode'
+import { useDesktopModeStore, useDesktopState } from '@/stores/desktop-mode'
+import { useWindowDesktop } from './window-desktop'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
 import { DesktopDock } from './DesktopDock'
 import { useDockShown } from './useDockShown'
 
 export function DesktopDockHost(): React.JSX.Element | null {
-  const room = primaryRoom()
-  const layoutKey = useStore(room.tabs, (s) => s.activeWorkspaceKey)
-  const key = layoutKey ? desktopKey(room.scope.id, layoutKey) : null
+  const { room, key } = useWindowDesktop()
   const state = useDesktopState(key)
   const pinned = state.dockPinned
   const dockRef = useRef<HTMLElement | null>(null)

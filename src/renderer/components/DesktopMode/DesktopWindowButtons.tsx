@@ -27,6 +27,17 @@ const DRAG = {
   onContextMenu: titleBarOnContextMenu,
 }
 
+/** Where the window's buttons go on this system: above the sidebar (macOS,
+ *  Linux), in a strip at the top right (Windows), or nowhere (the web).
+ *  `Layout` puts it on the shell (`data-lights`), so the grid places the
+ *  pieces without asking which children are there. */
+export function desktopLightsPlace(): 'sidebar' | 'strip' | undefined {
+  const chrome = getDesktopChrome()
+  if (chrome.windowControls) return 'strip'
+  if (chrome.trafficLightSpacer || chrome.linuxStoplights) return 'sidebar'
+  return undefined
+}
+
 /** The window's buttons in Desktop mode (see above). */
 export function DesktopSidebarTop(): React.JSX.Element | null {
   const chrome = getDesktopChrome()

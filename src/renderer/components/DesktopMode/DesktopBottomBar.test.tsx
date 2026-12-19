@@ -192,6 +192,8 @@ describe('the pin', () => {
     expect(pin().getAttribute('aria-pressed')).toBe('true')
     expect(dock(container).getAttribute('data-dock-state')).toBe('shown')
     expect(dock(container).hasAttribute('data-dock-pinned')).toBe(true)
+    // The bar itself carries it (its room for the dock), never a :has() over its children.
+    expect(container.querySelector('[data-desktop-bar]')!.hasAttribute('data-dock-pinned')).toBe(true)
     // Pinned, it doesn't float over windows, so it claims nothing over a page.
     expect(h.overlay.at(-1)).toBe(false)
     await act(async () => {
