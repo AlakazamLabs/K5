@@ -24,7 +24,7 @@ import { getDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { primaryScope } from '@/kessel/server-scope'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
-import { ZONE, ZONE_SUFFIX, boxHost } from '@/lib/hosts'
+import { BOX_NAME_ZONES, ZONE, ZONE_SUFFIX, boxHost } from '@/lib/hosts'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 import { ACCOUNT_SITE } from '@/lib/brand-copy'
 
@@ -372,6 +372,21 @@ function hostPortFromUrl(url: string): string {
   return rest.split('/')[0] ?? rest
 }
 
+const BOX_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+/** If `host` is a single label under one of `BOX_NAME_ZONES` (e.g. `acme.k2.dev`),
+ *  return that label (`acme`); else null. Never matches nested names or other zones. */
+function labelInBoxZones(host: string): string | null {
+  for (const z of BOX_NAME_ZONES) {
+    const suffix = `.${z}`
+    if (host.endsWith(suffix)) {
+      const bare = host.slice(0, host.length - suffix.length)
+      if (BOX_LABEL_RE.test(bare)) return bare
+    }
+  }
+  return null
+}
+
 export function peerMatchesHostname(peer: FederationPeer, hostname: string): boolean {
   const raw0 = hostname.trim().toLowerCase()
   if (!raw0) return false
@@ -381,14 +396,29 @@ export function peerMatchesHostname(peer: FederationPeer, hostname: string): boo
   const wantIp = ipv4Literal(hostOnly)
   const sameHost = (candidate: string): boolean => {
     const key = hostKey(candidate)
-    if (key && (key === hostOnly || hostOnly === key)) return true
+    if (key && key === hostOnly) return true
     const ip = ipv4Literal(key || candidate)
     return !!(wantIp && ip && wantIp === ip)
   }
-  const sub = (peer.subdomain || '').trim().toLowerCase()
-  if (sub) {
-    if (sameHost(sub)) return true
-    if (hostOnly === boxHost(sub)) return true
+  const matchesBoxLabel = (bare: string): boolean =>
+    sameHost(bare) || BOX_NAME_ZONES.some((z) => hostOnly === `${bare}.${z}`)
+
+  const daemonHost = (peer.host || '').trim().toLowerCase()
+  if (daemonHost) {
+    if (sameHost(daemonHost)) return true
+    const peerLabel = labelInBoxZones(hostKey(daemonHost))
+    if (peerLabel && matchesBoxLabel(peerLabel)) return true
+  } else {
+    const sub = (peer.subdomain || '').trim().toLowerCase()
+    if (sub) {
+      if (sameHost(sub)) return true
+      const subLabel = labelInBoxZones(hostKey(sub))
+      if (subLabel) {
+        if (matchesBoxLabel(subLabel)) return true
+      } else if (BOX_LABEL_RE.test(sub) && matchesBoxLabel(sub)) {
+        return true
+      }
+    }
   }
   const base = (peer.base_url || peer.baseUrl || '').trim().toLowerCase()
   if (base) {

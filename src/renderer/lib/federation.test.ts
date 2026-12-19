@@ -8,7 +8,10 @@
 // idempotency (skip when already mutually trusted), and fail-loud on an
 // unknown/signed-out remote host.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
+import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
+import { BOX_NAME_ZONES, BRAND_IS_OURS, ZONE, ZONE_SUFFIX, boxHost } from '@/lib/hosts'
+import { brandHostsModule } from '@/test-utils/brand-hosts-module'
 
 // Active ("local") daemon = a fixed loopback base + owner token.
 const LOCAL_BASE = 'http://127.0.0.1:9000'
@@ -252,6 +255,11 @@ describe('parseAgentAtHost', () => {
 })
 
 describe('peerMatchesHostname', () => {
+  afterEach(() => {
+    vi.doUnmock('@/lib/hosts.generated')
+    vi.resetModules()
+  })
+
   const peer = (partial: Partial<FederationPeer>): FederationPeer => ({
     fingerprint: 'abc',
     label: '',
@@ -261,16 +269,89 @@ describe('peerMatchesHostname', () => {
     ...partial,
   })
 
-  it('matches subdomain.k2.dev and bare subdomain', () => {
+  it('matches subdomain in every box zone and bare subdomain', () => {
     const p = peer({ subdomain: 'rpm' })
-    expect(peerMatchesHostname(p, 'rpm.k2.dev')).toBe(true)
+    const q = peer({ subdomain: 'acme' })
+    for (const z of BOX_NAME_ZONES) {
+      expect(peerMatchesHostname(q, `acme.${z}`)).toBe(true)
+      expect(peerMatchesHostname(q, `ACME.${z.toUpperCase()}`)).toBe(true)
+    }
     expect(peerMatchesHostname(p, 'rpm')).toBe(true)
-    expect(peerMatchesHostname(p, 'RPM.K2.DEV')).toBe(true)
+    if (BRAND_IS_OURS) {
+      expect(peerMatchesHostname(q, 'acme.k2.dev')).toBe(true)
+      expect(peerMatchesHostname(q, 'acme.k5.dev')).toBe(true)
+    }
+    expect(peerMatchesHostname(q, 'acme.other.example')).toBe(false)
+  })
+
+  it('uses peer.host when sent and matches the same label on our other zone only', () => {
+    const onOwn = peer({ host: `acme.${ZONE}`, subdomain: 'acme' })
+    expect(peerMatchesHostname(onOwn, `acme.${ZONE}`)).toBe(true)
+    expect(peerMatchesHostname(onOwn, 'acme')).toBe(true)
+    expect(peerMatchesHostname(onOwn, 'acme.other.example')).toBe(false)
+    if (BRAND_IS_OURS) {
+      expect(peerMatchesHostname(peer({ host: 'acme.k2.dev', subdomain: 'acme' }), 'acme.k5.dev')).toBe(true)
+      expect(peerMatchesHostname(peer({ host: 'acme.k5.dev', subdomain: 'acme' }), 'acme.k2.dev')).toBe(true)
+    }
+    const partner = peer({ host: 'acme.partner.example', subdomain: 'acme' })
+    expect(peerMatchesHostname(partner, 'acme.partner.example')).toBe(true)
+    expect(peerMatchesHostname(partner, `acme.${ZONE}`)).toBe(false)
+    expect(peerMatchesHostname(partner, 'acme.k2.dev')).toBe(false)
+    expect(peerMatchesHostname(partner, 'acme.k5.dev')).toBe(false)
+    expect(peerMatchesHostname(partner, 'acme')).toBe(false)
+  })
+
+  it('matches across k2.dev and k5.dev in brand k2 and brand k5, and keeps partner brands to their own zone', async () => {
+    for (const brandDir of ['brand/k2', 'brand/k5']) {
+      const file = brandHostsModule(brandDir)
+      vi.resetModules()
+      vi.doMock('@/lib/hosts.generated', () => import(/* @vite-ignore */ file))
+      const mod = await import('@/lib/federation')
+      // peer.host sent: exact match + same label on the other our zone + bare label; never unrelated zone.
+      const k2Host = peer({ host: 'acme.k2.dev', subdomain: 'acme' })
+      expect(mod.peerMatchesHostname(k2Host, 'acme.k2.dev'), `${brandDir} k2->k2`).toBe(true)
+      expect(mod.peerMatchesHostname(k2Host, 'acme.k5.dev'), `${brandDir} k2->k5`).toBe(true)
+      expect(mod.peerMatchesHostname(k2Host, 'ACME.K5.DEV'), `${brandDir} k2->K5`).toBe(true)
+      expect(mod.peerMatchesHostname(k2Host, 'acme'), `${brandDir} k2->bare`).toBe(true)
+      expect(mod.peerMatchesHostname(k2Host, 'acme.other.example'), `${brandDir} k2->other`).toBe(false)
+      const k5Host = peer({ host: 'acme.k5.dev', subdomain: 'acme' })
+      expect(mod.peerMatchesHostname(k5Host, 'acme.k5.dev'), `${brandDir} k5->k5`).toBe(true)
+      expect(mod.peerMatchesHostname(k5Host, 'acme.k2.dev'), `${brandDir} k5->k2`).toBe(true)
+      expect(mod.peerMatchesHostname(k5Host, 'acme'), `${brandDir} k5->bare`).toBe(true)
+      expect(mod.peerMatchesHostname(k5Host, 'acme.other.example'), `${brandDir} k5->other`).toBe(false)
+      // peer.host on a partner zone does not falsely match our zones even when subdomain is bare.
+      const partnerHost = peer({ host: 'acme.partner.example', subdomain: 'acme' })
+      expect(mod.peerMatchesHostname(partnerHost, 'acme.partner.example'), `${brandDir} partner->partner`).toBe(true)
+      expect(mod.peerMatchesHostname(partnerHost, 'acme.k2.dev'), `${brandDir} partner->k2`).toBe(false)
+      expect(mod.peerMatchesHostname(partnerHost, 'acme.k5.dev'), `${brandDir} partner->k5`).toBe(false)
+      expect(mod.peerMatchesHostname(partnerHost, 'acme'), `${brandDir} partner->bare`).toBe(false)
+      // peer.host absent: subdomain matches bare and both of our zones.
+      const subOnly = peer({ subdomain: 'acme' })
+      expect(mod.peerMatchesHostname(subOnly, 'acme.k2.dev'), `${brandDir} sub->k2`).toBe(true)
+      expect(mod.peerMatchesHostname(subOnly, 'acme.k5.dev'), `${brandDir} sub->k5`).toBe(true)
+      expect(mod.peerMatchesHostname(subOnly, 'acme'), `${brandDir} sub->bare`).toBe(true)
+      expect(mod.peerMatchesHostname(subOnly, 'acme.other.example'), `${brandDir} sub->other`).toBe(false)
+    }
+    const xyFile = brandHostsModule('brand/xy')
+    vi.resetModules()
+    vi.doMock('@/lib/hosts.generated', () => import(/* @vite-ignore */ xyFile))
+    const xyMod = await import('@/lib/federation')
+    const xyHosts = await import('@/lib/hosts')
+    const xyPeer = peer({ host: `acme.${xyHosts.ZONE}`, subdomain: 'acme' })
+    expect(xyMod.peerMatchesHostname(xyPeer, `acme.${xyHosts.ZONE}`)).toBe(true)
+    expect(xyMod.peerMatchesHostname(xyPeer, 'acme')).toBe(true)
+    expect(xyMod.peerMatchesHostname(xyPeer, 'acme.k2.dev')).toBe(false)
+    expect(xyMod.peerMatchesHostname(xyPeer, 'acme.k5.dev')).toBe(false)
+    const xySub = peer({ subdomain: 'acme' })
+    expect(xyMod.peerMatchesHostname(xySub, `acme.${xyHosts.ZONE}`)).toBe(true)
+    expect(xyMod.peerMatchesHostname(xySub, 'acme')).toBe(true)
+    expect(xyMod.peerMatchesHostname(xySub, 'acme.k2.dev')).toBe(false)
+    expect(xyMod.peerMatchesHostname(xySub, 'acme.k5.dev')).toBe(false)
   })
 
   it('ignores unrelated hosts', () => {
     const p = peer({ subdomain: 'rpm' })
-    expect(peerMatchesHostname(p, 'other.k2.dev')).toBe(false)
+    expect(peerMatchesHostname(p, `other.${ZONE}`)).toBe(false)
     expect(peerMatchesHostname(p, '')).toBe(false)
   })
 
@@ -294,10 +375,10 @@ describe('peerMatchesHostname', () => {
 
 describe('federatedHostFromSubdomain / federatedPeerHost', () => {
   it('suffixes Connect labels only — never LAN IP:port.k2.dev', () => {
-    expect(federatedHostFromSubdomain('rosita')).toBe('rosita.k2.dev')
+    expect(federatedHostFromSubdomain('rosita')).toBe(boxHost('rosita'))
     expect(federatedHostFromSubdomain('rpm.k2.dev')).toBe('rpm.k2.dev')
     expect(federatedHostFromSubdomain('192.168.1.50:38471')).toBe('192.168.1.50:38471')
-    expect(federatedHostFromSubdomain('10.2.40.28:38471.k2.dev')).toBe('10.2.40.28:38471')
+    expect(federatedHostFromSubdomain(`10.2.40.28:38471${ZONE_SUFFIX}`)).toBe('10.2.40.28:38471')
     expect(federatedHostFromSubdomain('box.ts.net')).toBe('box.ts.net')
     expect(federatedHostFromSubdomain('')).toBe('')
   })
@@ -309,7 +390,7 @@ describe('federatedHostFromSubdomain / federatedPeerHost', () => {
         base_url: 'http://192.168.1.50:38471',
       }),
     ).toBe('192.168.1.50:38471')
-    expect(federatedPeerHost({ subdomain: 'rpm', base_url: '' })).toBe('rpm.k2.dev')
+    expect(federatedPeerHost({ subdomain: 'acme', base_url: '' })).toBe(boxHost('acme'))
     expect(
       federatedPeerHost({ subdomain: 'rpm', base_url: 'https://rpm.k2.dev' }),
     ).toBe('rpm.k2.dev')
@@ -321,7 +402,7 @@ describe('federatedHostFromSubdomain / federatedPeerHost', () => {
     // client never builds it. Here the other way round: the daemon's wins.
     expect(federatedPeerHost({ subdomain: 'rosita', base_url: '', host: 'rosita.k5.dev' })).toBe('rosita.k5.dev')
     // An older daemon sends no host: as before.
-    expect(federatedPeerHost({ subdomain: 'rosita', base_url: '' })).toBe('rosita.k2.dev')
+    expect(federatedPeerHost({ subdomain: 'rosita', base_url: '' })).toBe(boxHost('rosita'))
     // A full name or a base URL is the client's own, as before.
     expect(federatedPeerHost({ subdomain: 'zoe.k5.dev', base_url: '', host: 'other.k2.dev' })).toBe('zoe.k5.dev')
     expect(
@@ -373,7 +454,7 @@ describe('autoPairWithHost', () => {
   it('tells the user to update an older remote server (no pairing-v2 route)', async () => {
     const rec = installFetch({ localPeers: [], remotePeers: [], remoteTooOld: true })
     await expect(autoPairWithHost('rpm.k2.dev')).rejects.toThrow(
-      /older K2 .*Update "rpm\.k2\.dev" to K2 0\.45\.2 or later/,
+      new RegExp(`older ${PRODUCT_NAME} .*Update "${new URL(REMOTE_BASE).hostname.replace(/\./g, '\\.')}" to ${PRODUCT_NAME} 0\\.45\\.2 or later`),
     )
     expect(rec.some((r) => r.url.includes('/cli/federation/pair/confirm'))).toBe(false)
     expect(rec.some((r) => r.url.includes('/cli/federation/pair/request'))).toBe(false)
@@ -466,7 +547,7 @@ describe('autoPairWithHost', () => {
     expect(asked).toHaveLength(1)
     expect(asked[0].code).toBe('424242')
     expect(asked[0].host).toBe('192.168.1.50')
-    const token = asked[0].verifyCommand.replace(/^k2 fed pair-verify /, '')
+    const token = asked[0].verifyCommand.replace(new RegExp(`^${CLI_NAME} fed pair-verify `), '')
     expect(token.startsWith('k2pair3:')).toBe(true)
     const b64 = token.slice('k2pair3:'.length).replace(/-/g, '+').replace(/_/g, '/')
     expect(JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)))).toEqual({
@@ -541,7 +622,7 @@ describe('autoPairWithHost', () => {
     expect(dialogPrompts).toHaveLength(1)
     expect(dialogPrompts[0].title).toBe('Compare pairing codes')
     expect(dialogPrompts[0].message).toContain('424242')
-    expect(dialogPrompts[0].message).toContain('k2 fed pair-verify k2pair3:')
+    expect(dialogPrompts[0].message).toContain(`${CLI_NAME} fed pair-verify k2pair3:`)
     expect(dialogPrompts[0].message).toMatch(/plain http/)
   })
 
@@ -662,7 +743,7 @@ describe('addRemoteConnection', () => {
       localBaseUrl: 'http://192.168.1.40:38471',
     })
     await expect(
-      autoPairWithHost('10.2.40.28:38471.k2.dev'),
+      autoPairWithHost(`10.2.40.28:38471${ZONE_SUFFIX}`),
     ).resolves.toBeUndefined()
   })
 })
@@ -698,7 +779,7 @@ describe('addRemoteConnection reverse row', () => {
     const ru = new URL(reverse[0].url)
     expect(ru.searchParams.get('project')).toBe('/srv/ai')
     expect(ru.searchParams.get('action')).toBe('add')
-    expect(ru.searchParams.get('target')).toBe('corvina::mybox.k2.dev')
+    expect(ru.searchParams.get('target')).toBe(`corvina::${boxHost('mybox')}`)
   })
 
   it('refuses to pair (loud) when this server has no tunnel subdomain', async () => {
@@ -763,7 +844,7 @@ describe('removeRemoteConnection reverse row', () => {
     const ru = new URL(reverse[0].url)
     expect(ru.searchParams.get('project')).toBe('/srv/ai')
     expect(ru.searchParams.get('action')).toBe('remove')
-    expect(ru.searchParams.get('target')).toBe('corvina::mybox.k2.dev')
+    expect(ru.searchParams.get('target')).toBe(`corvina::${boxHost('mybox')}`)
   })
 
   it('does not reject when the reverse cleanup fails on the remote', async () => {
@@ -983,8 +1064,8 @@ describe('re-pair helpers', () => {
       'rosita.k2.dev',
     )
     const text = steps.join('\n')
-    expect(text).toMatch(/sign in to box\.k2\.dev/)
-    for (const cmd of ['k2 fed pair-start', 'k2 fed pair-join', 'k2 fed pair-finish', 'k2 fed pair-verify', 'k2 fed confirm']) {
+    expect(text).toContain(`sign in to ${boxHost('box')}`)
+    for (const cmd of [`${CLI_NAME} fed pair-start`, `${CLI_NAME} fed pair-join`, `${CLI_NAME} fed pair-finish`, `${CLI_NAME} fed pair-verify`, `${CLI_NAME} fed confirm`]) {
       expect(text).toContain(cmd)
     }
     expect(text).toMatch(/Both must confirm/)

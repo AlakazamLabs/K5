@@ -85,6 +85,11 @@ export const OUR_ZONES: readonly string[] = BRAND_OUR_ZONES
  *  isn't ours. Asks whose a box's names are (ours, or a provider's). */
 export const PLATFORM_ZONES: readonly string[] = BRAND_PLATFORM_ZONES
 
+/** The zones a box's name may be under (the daemon's `hosts::BOX_NAME_ZONES`),
+ *  this brand's box zone first: both of our zones in our brands, and this
+ *  brand's own box zone alone in a brand that isn't ours. */
+export const BOX_NAME_ZONES: readonly string[] = IS_OURS ? PLATFORM_ZONES : [ZONE]
+
 /** `<label>.<zone>`. The label is used as given, as a template string
  *  would use it. */
 export function boxHost(label: string | null | undefined): string {
