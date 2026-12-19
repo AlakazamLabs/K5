@@ -20,11 +20,11 @@ grep -A4 'verb == "spam_filter"' "$K2" | grep -q '"/cli/mail/spam-filter"' \
   || fail "spam_filter verb must use /cli/mail/spam-filter"
 
 help="$("$K2" hostmail spam filter --help)"
-for want in 'learning' 'start-over' 'never move mail' 'rule checks' '200' 'k2 mail import' \
+for want in 'learning' 'start-over' 'before works only there' 'can send a message to Junk alone' 'never move mail' 'rule checks' '200' 'k2 mail import' \
             'k2 permission request mail.spam-filter mode=<mode>'; do
   printf '%s' "$help" | grep -qF -- "$want" || fail "spam filter --help must mention '$want'"
 done
-"$K2" hostmail spam --help | grep -qF 'k2 hostmail spam filter [off|learning|on|start-over]' \
+"$K2" hostmail spam --help | grep -qF 'k2 hostmail spam filter [off|learning|on|before|start-over]' \
   || fail "hostmail spam --help must list filter"
 
 expect_usage() {
@@ -98,13 +98,13 @@ k2() {
 }
 
 show="$(k2 hostmail spam filter)"
-printf '%s' "$show" | grep -q '^self-learning filter: learning (the default)' || fail "show output: $show"
+printf '%s' "$show" | grep -q '^self-learning filter: learning (nobody chose a mode)' || fail "show output: $show"
 printf '%s' "$show" | grep -qF 'marked by people: 103 Not junk, 41 Junk' || fail "show counts: $show"
 printf '%s' "$show" | grep -qF 'not counted: 579 learned at delivery, 12 from k2 mail import' || fail "show not-counted: $show"
 printf '%s' "$show" | grep -qF 'on: not yet. ' || fail "show on: $show"
 printf '%s' "$show" | grep -qF 'rule checks (DKIM, SPF, DMARC, lists, links) always run' || fail "show rule checks: $show"
 k2 hostmail spam filter --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="learning", d'
-for m in learning on off start-over; do
+for m in learning on off before start-over; do
   out="$(k2 hostmail spam filter "$m")"
   printf '%s' "$out" | grep -qF "set to $m (test)" || fail "$m output: $out"
 done
@@ -113,7 +113,7 @@ cat >"$WORK/check.py" <<'PY'
 import json, sys
 rows = [l.split(" ", 2) for l in open(sys.argv[1]).read().splitlines()]
 want = [("GET", "/cli/mail/spam-filter", None), ("GET", "/cli/mail/spam-filter", None)] + [
-    ("POST", "/cli/mail/spam-filter", {"mode": m}) for m in ["learning", "on", "off", "start-over"]]
+    ("POST", "/cli/mail/spam-filter", {"mode": m}) for m in ["learning", "on", "off", "before", "start-over"]]
 if len(rows) != len(want):
     sys.exit("FAIL: expected %d requests, got %r" % (len(want), rows))
 for (m, p, b), (wm, wp, wb) in zip(rows, want):

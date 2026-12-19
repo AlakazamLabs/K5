@@ -32,17 +32,21 @@
 //!    strategy goes `disable`, recorded per strategy; on ≥ 0.16.20 K2 puts
 //!    back only what it recorded (HF5/HF7). A `disable` a person set is
 //!    never touched.
-//!    3b. **A5 spam classifier** (0.47.x)
-//!    — once per box: `x:SpamClassifier` fields still at
-//!    Stalwart's defaults move to K2's (train only from 200 ham AND 200
-//!    spam; never learn spam from DNSBL hits or traps, i.e. from the
-//!    filter's own verdicts), then ONE `SpamFilterMaintenance` reset drops
-//!    a model trained under the old defaults. Then the box's mode
-//!    ([`FilterMode`], default `learning`): the classifier's `PROB_*` tags
+//!    3b. **A5 spam classifier** (0.47.7).
+//!    Looked at once per server. A server whose classifier
+//!    has been trained, or can't be shown not to have been
+//!    ([`filter_history`]), keeps everything: its model, its settings and
+//!    its verdicts (mode [`FilterMode::Before`]), and the owner gets one
+//!    notice of the modes. On a server it never trained on (a new one
+//!    too) its verdict never counted, so the safe settings land: train only
+//!    from 200 ham AND 200 spam, never learn spam from DNSBL hits or traps
+//!    (the filter's own verdicts), and the mode is [`DEFAULT_FILTER_MODE`].
+//!    The modes: the classifier's `PROB_*` tags
 //!    score 0 in `learning` (it learns from people, never moves mail),
 //!    `on` caps the spam ones at 4.0 / 3.0 (below the 5.0 line: never
-//!    junks alone), `off` disables the model. A value a person set is
-//!    never touched; no mail is moved or deleted.
+//!    junks alone), `off` disables the model, `before` puts back what K2
+//!    changed. A value a person set is never touched; no mail is moved or
+//!    deleted, and the trained model is dropped only by "start over".
 //! 4. **One `ReloadSettings`** when anything above changed Stalwart's
 //!    settings. If Stalwart refuses it, one restart through the usual
 //!    doors (mail helper, then plain sudo); with no door the settings stay
@@ -203,15 +207,23 @@ pub struct ClassifierMark {
     /// The values K2 wrote.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub to: serde_json::Map<String, Value>,
-    /// The `SpamFilterMaintenance` reset task K2 queued (once).
+    /// The server's filter had (or may have) a trained model before K2 first
+    /// looked: it stays as it was ([`FilterMode::Before`]) until a person
+    /// picks a mode, and they can always go back to that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+    /// The owner has not been told of the modes yet ([`post_kept_notice`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notice_due: bool,
+    /// The last `SpamFilterMaintenance` reset task K2 queued ("Start over").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_task: Option<String>,
-    /// A reset is owed (the first look, "Start over", or queueing failed):
+    /// A reset is owed ("Start over", or queueing it failed):
     /// queued by the next run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset_due: bool,
-    /// The "Self-learning filter" mode a person chose (`None` = the
-    /// default, [`DEFAULT_FILTER_MODE`]). The person's setting, kept here
+    /// The "Self-learning filter" mode a person chose (`None` = nobody did:
+    /// [`effective_mode`]). The person's setting, kept here
     /// beside what K2 changed for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<FilterMode>,
@@ -219,8 +231,8 @@ pub struct ClassifierMark {
     /// when the mode leaves `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_model: Option<Value>,
-    /// The mark was made by the switch before K2's first look at this
-    /// box's classifier (the look still runs).
+    /// K2's safe settings are still to land: the mark was made by the switch
+    /// before K2's first look, or a person left [`FilterMode::Before`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first_look_due: bool,
     pub at: i64,
@@ -441,6 +453,9 @@ pub trait DefaultsApi: CertMgmtApi {
     /// One `SpamFilterMaintenance` task of type `reset` (drops the trained
     /// model; the training samples stay). Returns the task id.
     fn queue_spam_classifier_reset(&self) -> Result<String, String>;
+    /// How many training samples Stalwart holds, (ham, spam), whoever
+    /// classified them.
+    fn spam_sample_totals(&self) -> Result<(u64, u64), String>;
     /// Every `x:SpamTag`.
     fn spam_tags(&self) -> Result<Vec<Value>, String>;
     fn spam_tag_set(&self, id: &str, obj: Value) -> Result<(), String>;
@@ -488,6 +503,9 @@ impl DefaultsApi for StalwartClient {
     }
     fn queue_spam_classifier_reset(&self) -> Result<String, String> {
         StalwartClient::queue_spam_classifier_reset(self)
+    }
+    fn spam_sample_totals(&self) -> Result<(u64, u64), String> {
+        StalwartClient::spam_sample_totals(self)
     }
     fn spam_tags(&self) -> Result<Vec<Value>, String> {
         self.registry_list("SpamTag")
@@ -793,10 +811,13 @@ fn url_mark(previous: Option<&UrlMark>, current: Option<String>, to: &str, at: i
 // that passes DKIM and DMARC (-0.7 between them). On one server it trained on
 // 103 ham vs 620 spam (12-02) and then junked almost everything.
 //
-// K2 now runs it in one of three modes (the per-server "Self-learning
-// filter" switch; the rule checks — DKIM/DMARC/lists/links — always run):
+// K2 now offers modes for it (the per-server "Self-learning filter"
+// switch; the rule checks — DKIM/DMARC/lists/links — always run):
+// - `before`: Stalwart's own settings and model, as they were. What a
+//   server keeps whose classifier was trained before K2 looked: its
+//   verdicts move mail today, so an update must not stop that by itself;
 // - `off`: model `Disabled` (no verdicts, no samples);
-// - `learning` (the default): it trains only from what people do (marking
+// - `learning` (the default where it never trained): it trains only from what people do (marking
 //   Junk / Not junk, replying, saving a contact) and its verdict scores 0,
 //   so it never moves mail;
 // - `on`: its verdict counts, capped below the spam line (4.0 / 3.0), so
@@ -805,6 +826,9 @@ fn url_mark(previous: Option<&UrlMark>, current: Option<String>, to: &str, at: i
 
 /// Stalwart's `scoreSpam` default (`x:SpamSettings`).
 pub const STALWART_SCORE_SPAM: f64 = 5.0;
+
+/// Stalwart's own floor for each class (`minHamSamples`, `minSpamSamples`).
+pub const STALWART_MIN_SAMPLES: u64 = 100;
 
 /// The floor K2 sets for each class before the classifier may train, and
 /// the person-marked count of each kind `on` needs.
@@ -818,6 +842,9 @@ pub const CLASSIFIER_MAX_RATIO: u64 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FilterMode {
+    /// As the mail server had it before K2 looked (only on a server whose
+    /// classifier was trained by then, [`ClassifierMark::kept`]).
+    Before,
     Off,
     Learning,
     On,
@@ -826,6 +853,7 @@ pub enum FilterMode {
 impl FilterMode {
     pub fn as_str(self) -> &'static str {
         match self {
+            FilterMode::Before => "before",
             FilterMode::Off => "off",
             FilterMode::Learning => "learning",
             FilterMode::On => "on",
@@ -834,6 +862,7 @@ impl FilterMode {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "before" => Some(FilterMode::Before),
             "off" => Some(FilterMode::Off),
             "learning" => Some(FilterMode::Learning),
             "on" => Some(FilterMode::On),
@@ -842,7 +871,8 @@ impl FilterMode {
     }
 }
 
-/// The mode a box runs when nobody chose one.
+/// The mode of a server whose classifier never trained, when nobody chose
+/// one.
 pub const DEFAULT_FILTER_MODE: FilterMode = FilterMode::Learning;
 
 /// `x:SpamClassifier` fields K2 moves once: (field, Stalwart's default,
@@ -876,9 +906,11 @@ pub const CLASSIFIER_TAGS: [(&str, f64, f64, f64); 6] = [
 ];
 
 /// The score K2 wants for one [`CLASSIFIER_TAGS`] row in `mode` (`off`
-/// never writes tags: its model is disabled).
+/// never writes tags: its model is disabled; `before` only puts back the
+/// scores K2 changed, [`back_to_before`]).
 pub fn tag_target(row: &(&str, f64, f64, f64), mode: FilterMode) -> f64 {
     match mode {
+        FilterMode::Before => row.1,
         FilterMode::Off | FilterMode::Learning => row.2,
         FilterMode::On => row.3,
     }
@@ -907,15 +939,58 @@ fn model_type(obj: &Value) -> Option<&str> {
     obj.get("model").and_then(|m| m.get("@type")).and_then(|t| t.as_str())
 }
 
-/// The mode this box runs: the one a person chose, else the default.
+/// The mode this server runs: the one a person chose; else `before` while
+/// K2 has changed nothing (not looked yet, or it kept a trained filter),
+/// else the default.
 pub fn effective_mode(mark: Option<&ClassifierMark>) -> FilterMode {
-    mark.and_then(|m| m.mode).unwrap_or(DEFAULT_FILTER_MODE)
+    match mark {
+        None => FilterMode::Before,
+        Some(m) => m.mode.unwrap_or(if m.kept || m.first_look_due { FilterMode::Before } else { DEFAULT_FILTER_MODE }),
+    }
+}
+
+/// What K2 can show about a classifier it finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterHistory {
+    /// It never trained, so its verdict never counted: why.
+    NeverTrained(String),
+    /// It trained, or K2 can't show that it didn't: why.
+    MayHaveTrained(String),
+}
+
+/// Did this server's classifier ever train (pure)? Stalwart says it
+/// nowhere, so K2 proves the opposite or assumes it did. Stalwart (0.16.25,
+/// `spam_train`) trains only once it has seen `minHamSamples` AND
+/// `minSpamSamples`, and keeps each sample for `holdSamplesFor`. So on a
+/// mail server younger than that, every sample it ever saw is still there,
+/// and fewer than the minimum of either kind means it never trained. (Not
+/// seen: samples of a mailbox with encryption at rest, which Stalwart
+/// deletes after the training they were used in.)
+pub fn filter_history(obj: &Value, totals: (u64, u64), installed_at: Option<i64>, now: i64) -> FilterHistory {
+    let Ok(hold) = hold_ms(obj) else {
+        return FilterHistory::MayHaveTrained("the mail server doesn't say how long it keeps its examples".into());
+    };
+    let Some(age) = installed_at.map(|at| now - at).filter(|age| *age >= 0) else {
+        return FilterHistory::MayHaveTrained("the mail server's age is unknown".into());
+    };
+    if age >= hold / 1000 {
+        return FilterHistory::MayHaveTrained("the mail server is older than its oldest examples".into());
+    }
+    // The lower of today's floor and Stalwart's default: the floor may have
+    // been raised since.
+    let floor = |field: &str| obj.get(field).and_then(Value::as_u64).unwrap_or(0).min(STALWART_MIN_SAMPLES);
+    let (ham, spam) = totals;
+    if ham < floor("minHamSamples") || spam < floor("minSpamSamples") {
+        FilterHistory::NeverTrained(format!("{ham} ham and {spam} spam examples, too few to have trained"))
+    } else {
+        FilterHistory::MayHaveTrained(format!("{ham} ham and {spam} spam examples"))
+    }
 }
 
 /// The A5 first look (once per box).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClassifierPlan {
-    /// Patch these fields (Stalwart defaults → K2's), then queue one reset.
+    /// Patch these fields (Stalwart defaults → K2's).
     Write { patch: Value, from: serde_json::Map<String, Value>, to: serde_json::Map<String, Value> },
     /// Nothing to change: record the look so it is never redone. `off` =
     /// the classifier was already off (a person's choice: the box's mode
@@ -969,7 +1044,7 @@ pub fn plan_model(obj: &Value, mark: &ClassifierMark) -> ModelPlan {
     let disabled = model_type(obj) == Some("Disabled");
     match (effective_mode(Some(mark)), disabled) {
         (FilterMode::Off, false) => ModelPlan::Disable { saved: obj.get("model").cloned().unwrap_or(Value::Null) },
-        (FilterMode::Learning | FilterMode::On, true) => match (&mark.saved_model, mark.mode) {
+        (FilterMode::Before | FilterMode::Learning | FilterMode::On, true) => match (&mark.saved_model, mark.mode) {
             (Some(m), _) => ModelPlan::Restore { model: m.clone() },
             (None, Some(_)) => ModelPlan::Restore { model: stalwart_default_model() },
             (None, None) => ModelPlan::Keep,
@@ -1135,8 +1210,20 @@ pub fn on_allowed(c: &SampleCounts) -> Result<(), String> {
 
 /// The person's switch (pure; the route, CLI and UI call it, 0.47.1):
 /// record `mode` in the mark (the reconcile applies it). `on` is refused
-/// until [`on_allowed`]. Returns whether anything changed.
+/// until [`on_allowed`], `before` where there is nothing to go back to.
+/// Returns whether anything changed.
 pub fn choose_mode(m: &mut Markers, mode: FilterMode, counts: Option<&SampleCounts>, now: i64) -> Result<bool, String> {
+    if mode == FilterMode::Before {
+        let Some(mark) = m.spam_classifier.as_mut().filter(|c| c.kept) else {
+            return Err(NOTHING_BEFORE.into());
+        };
+        if effective_mode(Some(mark)) == mode {
+            return Ok(false);
+        }
+        mark.mode = Some(mode);
+        mark.first_look_due = false;
+        return Ok(true);
+    }
     if mode == FilterMode::On {
         let c = counts.ok_or_else(|| format!("{} could not count the filter's examples, so it can't turn it on yet", k2_core::brand::PRODUCT_NAME))?;
         on_allowed(c)?;
@@ -1145,9 +1232,19 @@ pub fn choose_mode(m: &mut Markers, mode: FilterMode, counts: Option<&SampleCoun
     if mark.mode == Some(mode) {
         return Ok(false);
     }
+    // Leaving `before`: K2's safe settings land now, for the first time or
+    // again.
+    if mark.kept && matches!(mark.mode, None | Some(FilterMode::Before)) {
+        mark.first_look_due = true;
+    }
     mark.mode = Some(mode);
+    // They know the modes: no notice of them any more.
+    mark.notice_due = false;
     Ok(true)
 }
+
+/// `before` on a server K2 never had to leave as it was.
+pub const NOTHING_BEFORE: &str = "this mail server's filter had learned nothing before its modes came, so there is nothing to go back to: use learning or off";
 
 /// "Start over" (pure): owe one model reset; the reconcile queues it. The
 /// samples stay, so the next model learns from what people marked.
@@ -1160,9 +1257,127 @@ fn kv_list(m: &serde_json::Map<String, Value>) -> String {
     m.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")
 }
 
-/// A5 step: the first look (safe settings + one reset), the mode's model
-/// and tag scores. Returns the settings writes that need a reload.
-fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, now: i64, lines: &mut Vec<String>) -> usize {
+/// "Start over": the one reset owed, retried until queued.
+fn queue_owed_reset(api: &dyn DefaultsApi, m: &mut Markers, lines: &mut Vec<String>) {
+    let Some(mark) = m.spam_classifier.as_mut().filter(|c| c.reset_due && !c.first_look_due) else { return };
+    match api.queue_spam_classifier_reset() {
+        Ok(task) => {
+            lines.push(format!(
+                "{P} spam classifier: queued ONE model reset (task {task}) — the trained model is \
+                 dropped, the training samples stay"
+            ));
+            mark.reset_task = Some(task);
+            mark.reset_due = false;
+        }
+        Err(e) => lines.push(format!("{P} spam classifier: model reset FAILED (retried next boot): {e}")),
+    }
+}
+
+/// `before`: put back what K2 changed (the model object it disabled, its
+/// four fields, its tag scores), each only while it still has K2's value.
+/// Nothing at all on a server nobody ever switched. What fails stays marked
+/// and is retried. Returns the settings writes.
+fn back_to_before(api: &dyn DefaultsApi, obj: &Value, m: &mut Markers, lines: &mut Vec<String>) -> usize {
+    let mut written = 0usize;
+    let Some(mark) = m.spam_classifier.as_mut() else { return 0 };
+    let mut patch = serde_json::Map::new();
+    if let Some(model) = mark.saved_model.clone().filter(|_| model_type(obj) == Some("Disabled")) {
+        patch.insert("model".into(), model);
+    }
+    for (field, was) in &mark.from {
+        if obj.get(field).zip(mark.to.get(field)).is_some_and(|(cur, ours)| same_value(cur, ours)) {
+            patch.insert(field.clone(), was.clone());
+        }
+    }
+    let fields = if patch.is_empty() { Ok(()) } else { api.spam_classifier_set(Value::Object(patch.clone())) };
+    match fields {
+        Ok(()) => {
+            if !patch.is_empty() {
+                written += 1;
+                lines.push(format!("{P} spam classifier: as before again: {}", kv_list(&patch)));
+            }
+            mark.saved_model = None;
+            mark.from.clear();
+            mark.to.clear();
+        }
+        Err(e) => lines.push(format!("{P} spam classifier: putting its settings back FAILED (retried next boot): {e}")),
+    }
+    if m.spam_tags.is_empty() {
+        return written;
+    }
+    let tags = match api.spam_tags() {
+        Ok(t) => t,
+        Err(e) => {
+            lines.push(format!("{P} spam classifier: could not read the spam tags (retried next boot): {e}"));
+            return written;
+        }
+    };
+    let mut left = Vec::new();
+    for t in std::mem::take(&mut m.spam_tags) {
+        let live = tags.iter().find(|o| str_field(o, "id") == Some(t.id.as_str()));
+        let Some(live) = live.filter(|o| o.get("score").and_then(Value::as_f64) == Some(t.to)) else {
+            continue; // gone, or a person's score now
+        };
+        let mut body = writable_body(live);
+        body["score"] = serde_json::json!(t.from);
+        match api.spam_tag_set(&t.id, body) {
+            Ok(()) => {
+                written += 1;
+                lines.push(format!("{P} spam classifier: {} {} → {} (as before)", t.tag, t.to, t.from));
+            }
+            Err(e) => {
+                lines.push(format!("{P} spam classifier: {} FAILED (retried next boot): {e}", t.tag));
+                left.push(t);
+            }
+        }
+    }
+    m.spam_tags = left;
+    written
+}
+
+/// The owner's notice on a server whose filter stays as it was: its title.
+pub const KEPT_NOTICE_TITLE: &str = "You can now choose how this mail server's self-learning spam filter works";
+
+/// Its body (pure).
+pub fn kept_notice_body() -> String {
+    let (cmd, name) = (k2_core::brand::CLI_NAME, k2_core::brand::PRODUCT_NAME);
+    format!(
+        "Nothing changed with this update. The filter goes on as before, with everything it has learned.\n\n\
+         It can send a message to Junk on its own, even from a sender who passes every other check. \
+         With few or one-sided examples it gets that wrong. {name} can now hold it back. An owner or an \
+         Admin runs one of these on the server:\n\n\
+         - `{cmd} hostmail spam filter learning`: it goes on learning from what people mark, and never moves mail. \
+         The other spam checks decide, so more spam may reach the inbox than today.\n\
+         - `{cmd} hostmail spam filter on`: its opinion counts, but never enough to send a message to Junk alone. \
+         It needs {CLASSIFIER_MIN_SAMPLES} messages marked Junk and {CLASSIFIER_MIN_SAMPLES} marked Not junk by people.\n\
+         - `{cmd} hostmail spam filter off`: it neither learns nor counts.\n\n\
+         `{cmd} hostmail spam filter before` goes back to how it is now. If it works well for you, do nothing."
+    )
+}
+
+/// File the notice a kept filter owes, once: not while the same one is open.
+/// The flag goes only when it is filed.
+fn post_kept_notice(m: &mut Markers) {
+    let Some(mark) = m.spam_classifier.as_mut().filter(|c| c.notice_due) else { return };
+    let ws = k2_core::db::AUDIT_SENTINEL_IDS[0];
+    let open = k2_core::feedback::list_for_project(ws, &k2_core::feedback::ListFilter::Open)
+        .unwrap_or_default()
+        .iter()
+        .any(|i| i.title == KEPT_NOTICE_TITLE);
+    if !open {
+        if let Err(e) = crate::feedback_routes::file_owner_notice(ws, "Hosted mail", KEPT_NOTICE_TITLE, &kept_notice_body()) {
+            k2_core::log_debug!("{P} spam classifier: the owner's notice was not filed (retried next boot): {e}");
+            return;
+        }
+    }
+    mark.notice_due = false;
+}
+
+/// A5 step: the first look, then the mode's model and tag scores. Returns
+/// the settings writes that need a reload. Until the first look is done
+/// nothing else is written: a server's verdicts must not change because a
+/// read failed.
+fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, installed_at: Option<i64>, now: i64, lines: &mut Vec<String>) -> usize {
     let mut written = 0usize;
     let obj = match api.spam_classifier() {
         Ok(o) => Some(o),
@@ -1174,7 +1389,38 @@ fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, now: i64, lines: &mut
     if let Some(obj) = &obj {
         // A mark made by the switch before the first look still gets it.
         let first = m.spam_classifier.as_ref().filter(|c| !c.first_look_due);
-        match plan_classifier(obj, first) {
+        let plan = plan_classifier(obj, first);
+        // Once: was it trained? Then it stays as it is, unless a person has
+        // picked a mode by now.
+        let looked = matches!(plan, ClassifierPlan::Settled | ClassifierPlan::Record { off: true, .. })
+            || m.spam_classifier.as_ref().is_some_and(|c| c.kept);
+        if !looked {
+            let totals = match api.spam_sample_totals() {
+                Ok(t) => t,
+                Err(e) => {
+                    lines.push(format!("{P} spam classifier: could not count its examples, so nothing is changed (retried next boot): {e}"));
+                    return written;
+                }
+            };
+            match filter_history(obj, totals, installed_at, now) {
+                FilterHistory::NeverTrained(why) => lines.push(format!("{P} spam classifier: never trained ({why})")),
+                FilterHistory::MayHaveTrained(why) => {
+                    let mark = m.spam_classifier.get_or_insert_with(|| ClassifierMark { at: now, ..Default::default() });
+                    mark.kept = true;
+                    if mark.mode.is_none() {
+                        lines.push(format!("{P} spam classifier: kept as it is ({why}); the owner is told of the modes"));
+                        mark.first_look_due = false;
+                        mark.notice_due = true;
+                    }
+                }
+            }
+        }
+        if effective_mode(m.spam_classifier.as_ref()) == FilterMode::Before && m.spam_classifier.as_ref().is_some_and(|c| c.kept) {
+            written += back_to_before(api, obj, m, lines);
+            queue_owed_reset(api, m, lines);
+            return written;
+        }
+        match plan {
             ClassifierPlan::Write { patch, from, to } => match api.spam_classifier_set(patch) {
                 Ok(()) => {
                     written += 1;
@@ -1189,7 +1435,6 @@ fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, now: i64, lines: &mut
                     mark.to = to;
                     mark.at = now;
                     mark.first_look_due = false;
-                    mark.reset_due = true;
                 }
                 Err(e) => lines.push(format!("{P} spam classifier: FAILED (retried next boot): {e}")),
             },
@@ -1204,9 +1449,12 @@ fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, now: i64, lines: &mut
             ClassifierPlan::Settled => {}
         }
     }
+    if m.spam_classifier.as_ref().is_none_or(|c| c.first_look_due) {
+        return written;
+    }
     // The mode: model on/off (only once the first look is done).
     let mode = effective_mode(m.spam_classifier.as_ref());
-    if let (Some(obj), Some(mark)) = (&obj, m.spam_classifier.as_mut().filter(|c| !c.first_look_due)) {
+    if let (Some(obj), Some(mark)) = (&obj, m.spam_classifier.as_mut()) {
         match plan_model(obj, mark) {
             ModelPlan::Disable { saved } => match api.spam_classifier_set(serde_json::json!({ "model": { "@type": "Disabled" } })) {
                 Ok(()) => {
@@ -1227,22 +1475,10 @@ fn classifier_step(api: &dyn DefaultsApi, m: &mut Markers, now: i64, lines: &mut
             ModelPlan::Keep => {}
         }
     }
-    // The one reset (first look, or "Start over"), retried until queued.
-    if let Some(mark) = m.spam_classifier.as_mut().filter(|c| c.reset_due && !c.first_look_due) {
-        match api.queue_spam_classifier_reset() {
-            Ok(task) => {
-                lines.push(format!(
-                    "{P} spam classifier: queued ONE model reset (task {task}) — the trained model is \
-                     dropped, the training samples stay"
-                ));
-                mark.reset_task = Some(task);
-                mark.reset_due = false;
-            }
-            Err(e) => lines.push(format!("{P} spam classifier: model reset FAILED (retried next boot): {e}")),
-        }
-    }
+    queue_owed_reset(api, m, lines);
     // `off`: the model is disabled, so its tags don't count; leave them.
-    if mode == FilterMode::Off {
+    // `before`: never score anything (here only when the read above failed).
+    if matches!(mode, FilterMode::Off | FilterMode::Before) {
         return written;
     }
     match api.spam_tags() {
@@ -1577,6 +1813,8 @@ pub struct Ctx<'a> {
     pub cert: CertInputs<'a>,
     /// `mail_server.installed_version`.
     pub installed: Option<&'a str>,
+    /// `mail_server.installed_at` (`None`: not recorded).
+    pub mail_installed_at: Option<i64>,
     pub now: i64,
 }
 
@@ -1762,7 +2000,7 @@ pub fn reconcile(
 
     // 3b. A5 — spam classifier: safe settings + one reset (once), tag caps.
     if markers_ok {
-        written += classifier_step(api, &mut m, ctx.now, &mut lines);
+        written += classifier_step(api, &mut m, ctx.mail_installed_at, ctx.now, &mut lines);
     }
 
     // 4. One reload (restart only if Stalwart refuses it).
@@ -2222,6 +2460,7 @@ fn run_live(reason: &'static str) {
             points_here: &points,
         },
         installed: installed.as_deref(),
+        mail_installed_at: mail_installed_at(),
         now: now_secs(),
     };
     let markers = match load_markers() {
@@ -2233,7 +2472,7 @@ fn run_live(reason: &'static str) {
     };
     let readable = markers.is_some();
     let mut restart = restart_live;
-    let out = reconcile(&client, &ctx, markers, &mut restart);
+    let mut out = reconcile(&client, &ctx, markers, &mut restart);
     // FW3: the outside-forward throttles (defer above the hourly caps), with
     // the owner's number.
     for line in reconcile_configured_throttles(&client).lines {
@@ -2244,6 +2483,7 @@ fn run_live(reason: &'static str) {
         super::cert_trigger::note_boot_order(&host, &seen, ctx.now);
     }
     if readable {
+        post_kept_notice(&mut out.markers);
         if let Err(e) = save_markers(&out.markers) {
             k2_core::log_debug!("{P} FAILED to record what {PRODUCT_NAME} changed: {e}");
         }
@@ -2270,6 +2510,13 @@ pub(crate) fn live_points_here(host: &str) -> PointsHere {
     super::cert_names::refresh_public_ipv4_if_stale();
     let addrs = super::cert_names::box_addrs_local(super::cert_names::cached_public_ipv4().as_deref());
     super::cert_names::points_here(&resolver, host, &addrs)
+}
+
+/// When this mail server was installed (unix seconds; `None`: not recorded).
+fn mail_installed_at() -> Option<i64> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT installed_at FROM mail_server WHERE id = 1", [], |r| r.get::<_, Option<i64>>(0)).ok().flatten()
 }
 
 /// Restart through the usual doors (mail helper, then plain sudo).

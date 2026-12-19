@@ -3488,7 +3488,7 @@ elif verb == "spam_filter":
         if as_json:
             print(dumps(d))
         else:
-            print("self-learning filter: %s%s" % (d.get("mode") or "?", "" if d.get("chosen") else " (the default)"))
+            print("self-learning filter: %s%s" % (d.get("mode") or "?", "" if d.get("chosen") else " (nobody chose a mode)"))
             print("  %s" % (d.get("words") or ""))
             c = d.get("counts")
             if c:

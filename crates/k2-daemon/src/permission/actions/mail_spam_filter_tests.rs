@@ -117,3 +117,30 @@ fn on_is_still_guarded_after_allow_and_start_over_is_always_needed() {
     let (s, v) = ask(&me, ACTION, json!({ "mode": "auto" }));
     assert!(s.starts_with("400"), "{s}: {v}");
 }
+
+/// `before` on a card: only where the server kept a trained filter, and not
+/// when it is in that mode already.
+#[test]
+fn before_is_asked_for_only_where_there_is_something_to_go_back_to() {
+    let _db = k2_core::db::scoped_for_test();
+    let _env = env();
+    let me = seed("sfb");
+    let mark = |kept: bool, mode: Option<FilterMode>| {
+        let m = crate::mail::defaults::Markers {
+            spam_classifier: Some(crate::mail::defaults::ClassifierMark { kept, mode, ..Default::default() }),
+            ..Default::default()
+        };
+        crate::mail::defaults::save_markers(&m).expect("save");
+    };
+    mark(true, None);
+    let (_, v) = ask(&me, ACTION, json!({ "mode": "before" }));
+    assert_eq!(v["status"], "already_done", "{v}");
+    mark(false, Some(FilterMode::Learning));
+    let (_, v) = ask(&me, ACTION, json!({ "mode": "before" }));
+    assert!(v.to_string().contains("nothing to go back to"), "{v}");
+    mark(true, Some(FilterMode::Learning));
+    let card = card_of(&ask_ok(&me, ACTION, json!({ "mode": "before" })));
+    let (_, a) = answer_as("owner", &me, &card, json!({ "answer": "Allow" }));
+    assert_eq!(a["action"]["result"]["outcome"], "approved", "{a}");
+    assert_eq!(mode(), Some(FilterMode::Before));
+}

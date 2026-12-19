@@ -57,6 +57,36 @@ impl StalwartClient {
         ctx: &crate::mail::defaults::CountCtx<'_>,
     ) -> Result<crate::mail::defaults::SampleCounts, String> {
         let mut counts = crate::mail::defaults::SampleCounts::default();
+        self.each_spam_sample_page(&["accountId", "isSpam", "expiresAt"], &mut |page| {
+            crate::mail::defaults::count_samples(page, ctx, &mut counts)
+        })?;
+        Ok(counts)
+    }
+
+    /// Every training sample Stalwart holds, (ham, spam), whoever
+    /// classified it.
+    pub fn spam_sample_totals(&self) -> Result<(u64, u64), String> {
+        let (mut ham, mut spam) = (0u64, 0u64);
+        self.each_spam_sample_page(&["isSpam"], &mut |page| {
+            for s in page {
+                match s.get("isSpam").and_then(|v| v.as_bool()) {
+                    Some(true) => spam += 1,
+                    Some(false) => ham += 1,
+                    None => return Err(format!("x:SpamTrainingSample/get: sample {} has no isSpam", s["id"])),
+                }
+            }
+            Ok(())
+        })?;
+        Ok((ham, spam))
+    }
+
+    /// Read every `x:SpamTrainingSample` with these `properties`, a page at
+    /// a time.
+    fn each_spam_sample_page(
+        &self,
+        properties: &[&str],
+        page: &mut dyn FnMut(&[serde_json::Value]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut position = 0usize;
         loop {
             let q = self.registry_call(
@@ -64,21 +94,17 @@ impl StalwartClient {
                 serde_json::json!({ "position": position, "limit": 1000 }),
             )?;
             let ids = parse_query_ids(&q);
-            if ids.is_empty() {
-                break;
-            }
             for chunk in ids.chunks(250) {
                 let resp = self.registry_call(
                     "x:SpamTrainingSample/get",
-                    serde_json::json!({ "ids": chunk, "properties": ["accountId", "isSpam", "expiresAt"] }),
+                    serde_json::json!({ "ids": chunk, "properties": properties }),
                 )?;
-                crate::mail::defaults::count_samples(&parse_get_list("x:SpamTrainingSample/get", &resp)?, ctx, &mut counts)?;
+                page(&parse_get_list("x:SpamTrainingSample/get", &resp)?)?;
             }
             position += ids.len();
             if ids.len() < 1000 {
-                break;
+                return Ok(());
             }
         }
-        Ok(counts)
     }
 }

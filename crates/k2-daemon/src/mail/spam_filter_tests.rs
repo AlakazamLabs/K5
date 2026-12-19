@@ -46,15 +46,23 @@ fn modes_parse_with_start_over() {
     assert_eq!(parse_change("off"), Ok(Change::Mode(FilterMode::Off)));
     assert_eq!(parse_change("start-over"), Ok(Change::StartOver));
     let e = parse_change("auto").expect_err("unknown");
-    assert!(e.contains("off, learning, on or start-over") && e.contains("'auto'"), "{e}");
-    for c in [Change::Mode(FilterMode::Off), Change::Mode(FilterMode::Learning), Change::Mode(FilterMode::On), Change::StartOver] {
+    assert!(e.contains("off, learning, on, before or start-over") && e.contains("'auto'"), "{e}");
+    for c in [Change::Mode(FilterMode::Off), Change::Mode(FilterMode::Learning), Change::Mode(FilterMode::On), Change::Mode(FilterMode::Before), Change::StartOver] {
         assert_eq!(parse_change(c.as_str()), Ok(c));
     }
 }
 
 #[test]
 fn status_says_mode_counts_and_whether_on_is_allowed() {
-    let m = Markers::default();
+    // Before the first look nothing has been changed, so it says so.
+    let v = status_json(&Markers::default(), &Ok(counts(0, 0)));
+    assert_eq!((&v["mode"], &v["chosen"], &v["canGoBack"]), (&json!("before"), &json!(false), &json!(false)), "{v}");
+    let kept = Markers { spam_classifier: Some(ClassifierMark { kept: true, ..Default::default() }), ..Default::default() };
+    let v = status_json(&kept, &Ok(counts(0, 0)));
+    assert_eq!((&v["mode"], &v["canGoBack"]), (&json!("before"), &json!(true)), "{v}");
+    assert!(v["words"].as_str().expect("words").contains("can send a message to Junk on its own"), "{v}");
+
+    let m = Markers { spam_classifier: Some(ClassifierMark::default()), ..Default::default() };
     let v = status_json(&m, &Ok(counts(250, 260)));
     assert_eq!(v["mode"], "learning");
     assert_eq!(v["chosen"], false);
@@ -112,6 +120,10 @@ fn post_records_the_choice_and_guards_on() {
     let (s, v) = post("on");
     assert_eq!((s.as_str(), &v["mode"]), ("200 OK", &json!("on")), "{v}");
     assert!(!crate::mail::supervisor::enable_running().load(std::sync::atomic::Ordering::SeqCst), "the lock is released");
+
+    // Nothing to go back to on a server that kept nothing.
+    let (s, v) = post("before");
+    assert_eq!((s.as_str(), &v["error"]["code"]), ("409 Conflict", &json!("nothing_before")), "{v}");
 
     // Start over: one owed reset, the mode stays.
     let (s, v) = post("start-over");

@@ -101237,7 +101237,7 @@ elif verb == "spam_filter":
         if as_json:
             print(dumps(d))
         else:
-            print("self-learning filter: %s%s" % (d.get("mode") or "?", "" if d.get("chosen") else " (the default)"))
+            print("self-learning filter: %s%s" % (d.get("mode") or "?", "" if d.get("chosen") else " (nobody chose a mode)"))
             print("  %s" % (d.get("words") or ""))
             c = d.get("counts")
             if c:
@@ -108199,7 +108199,7 @@ cmd_hostmail_spam_sender() {
 
 
 # 0.47.1: the "Self-learning filter" switch (GET/POST /cli/mail/spam-filter).
-# No mode = show it; off | learning | on | start-over = set it (owner/admin;
+# No mode = show it; off | learning | on | before | start-over = set it (owner/admin;
 # an agent is refused and asks with the mail.spam-filter card).
 cmd_hostmail_spam_filter() {
     if _wants_help "$@"; then cmd_help_hostmail_spam_filter; exit 0; fi
@@ -108207,11 +108207,11 @@ cmd_hostmail_spam_filter() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) as_json=true; shift ;;
-            off|learning|on|start-over)
-                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|start-over] [--json]"; exit 2; }
+            off|learning|on|before|start-over)
+                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"; exit 2; }
                 mode="$1"; shift ;;
             *)
-                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|start-over] [--json]"
+                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"
                 exit 2 ;;
         esac
     done
@@ -113417,7 +113417,7 @@ USAGE
   k2 hostmail spam allow|block <sender> [--json]
   k2 hostmail spam quarantine list --address <addr> [--json]
   k2 hostmail spam quarantine release|discard <id> --address <addr> [--json]
-  k2 hostmail spam filter [off|learning|on|start-over] [--json]
+  k2 hostmail spam filter [off|learning|on|before|start-over] [--json]
 EOF
 }
 
@@ -113433,15 +113433,22 @@ links) always run, whatever the mode.
 
 USAGE
   k2 hostmail spam filter [--json]          show the mode and what people marked
-  k2 hostmail spam filter learning          learn from people's marks, never move mail (the default)
+  k2 hostmail spam filter learning          learn from people's marks, never move mail
   k2 hostmail spam filter on                let its verdict count, capped so it never sends
                                             a message to Junk on its own
   k2 hostmail spam filter off               neither learn nor score
+  k2 hostmail spam filter before            as the mail server had it before these modes
+                                            came (it can send a message to Junk alone)
   k2 hostmail spam filter start-over        drop what it learned (people's marks stay)
 
 on needs 200 messages marked Not junk and 200 marked Junk by people, the
 smaller at least a third of the larger. Mail learned at delivery and mail
 brought in with k2 mail import don't count.
+
+A server starts in learning, except one whose filter had learned before
+these modes came: it stays in before, with everything it learned, until
+the owner or an Admin picks a mode. before works only there. No mode
+drops what the filter learned; start-over does.
 
 The owner or an Admin sets it. An agent is refused and asks with:
   k2 permission request mail.spam-filter mode=<mode> --why "…"

@@ -204,7 +204,7 @@ cmd_hostmail_spam_sender() {
 
 
 # 0.47.1: the "Self-learning filter" switch (GET/POST /cli/mail/spam-filter).
-# No mode = show it; off | learning | on | start-over = set it (owner/admin;
+# No mode = show it; off | learning | on | before | start-over = set it (owner/admin;
 # an agent is refused and asks with the mail.spam-filter card).
 cmd_hostmail_spam_filter() {
     if _wants_help "$@"; then cmd_help_hostmail_spam_filter; exit 0; fi
@@ -212,11 +212,11 @@ cmd_hostmail_spam_filter() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --json) as_json=true; shift ;;
-            off|learning|on|start-over)
-                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|start-over] [--json]"; exit 2; }
+            off|learning|on|before|start-over)
+                [ -z "$mode" ] || { _mail_err "usage" "one mode only — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"; exit 2; }
                 mode="$1"; shift ;;
             *)
-                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|start-over] [--json]"
+                _mail_err "usage" "unknown argument '$1' — usage: k2 hostmail spam filter [off|learning|on|before|start-over] [--json]"
                 exit 2 ;;
         esac
     done

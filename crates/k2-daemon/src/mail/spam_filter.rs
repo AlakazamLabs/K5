@@ -4,11 +4,12 @@
 //!
 //! - `GET` → the mode, whether a person chose it, what people have marked
 //!   (counts only, never an address), and whether `on` is allowed.
-//! - `POST {"mode": "off"|"learning"|"on"|"start-over"}` → records the
+//! - `POST {"mode": "off"|"learning"|"on"|"before"|"start-over"}` → records the
 //!   choice in `mail_server.outbound_json` and runs the defaults reconcile,
 //!   which applies it to Stalwart (one settings reload, no restart). `on`
 //!   is refused until people have marked enough of both kinds
-//!   ([`defaults::on_allowed`]); `start-over` owes one model reset.
+//!   ([`defaults::on_allowed`]); `before` goes back to how a server that
+//!   had a trained filter ran; `start-over` owes one model reset.
 //!
 //! Owner/admin only on both methods (`is_owner_level_mutation`), never the
 //! "agents manage hosted mail" toggle: an agent is refused `owner_only`
@@ -38,19 +39,22 @@ impl Change {
     }
 }
 
-/// `"off"` | `"learning"` | `"on"` | `"start-over"` (pure).
+/// `"off"` | `"learning"` | `"on"` | `"before"` | `"start-over"` (pure).
 pub fn parse_change(word: &str) -> Result<Change, String> {
     match word.trim().to_ascii_lowercase().as_str() {
         "start-over" => Ok(Change::StartOver),
         w => FilterMode::parse(w)
             .map(Change::Mode)
-            .ok_or_else(|| format!("mode must be off, learning, on or start-over, not '{}'", word.trim())),
+            .ok_or_else(|| format!("mode must be off, learning, on, before or start-over, not '{}'", word.trim())),
     }
 }
 
 /// One line per mode, for the CLI and Settings.
 pub fn mode_words(mode: FilterMode) -> &'static str {
     match mode {
+        FilterMode::Before => {
+            "before: the mail server's own filter works as it did before these modes came; it can send a message to Junk on its own"
+        }
         FilterMode::Off => "off: the self-learning filter neither learns nor scores; the rule checks still run",
         FilterMode::Learning => {
             "learning: it learns from what people mark (Junk / Not junk, replies, contacts) and never moves mail; the rule checks decide"
@@ -75,6 +79,7 @@ pub fn status_json(m: &Markers, counts: &Result<SampleCounts, String>) -> Value 
         "mode": mode.as_str(),
         "chosen": mark.and_then(|c| c.mode).is_some(),
         "default": defaults::DEFAULT_FILTER_MODE.as_str(),
+        "canGoBack": mark.is_some_and(|c| c.kept),
         "words": mode_words(mode),
         "ruleChecks": "always on",
         "counts": counts.as_ref().ok(),
@@ -176,7 +181,10 @@ pub(crate) fn apply_change(change: Change, actor: &str) -> CliResponse {
             None => None,
         };
         let changed = plan_change(&mut m, change, counts.as_ref(), now_secs())
-            .map_err(|e| err("409 Conflict", "not_enough_marks", e))?;
+            .map_err(|e| {
+                let code = if change == Change::Mode(FilterMode::Before) { "nothing_before" } else { "not_enough_marks" };
+                err("409 Conflict", code, e)
+            })?;
         if changed {
             defaults::save_markers(&m).map_err(|e| err("500 Internal Server Error", "state", e))?;
         }
@@ -209,7 +217,7 @@ pub fn handle_post(body: &[u8]) -> CliResponse {
         Err(e) => return CliResponse::bad_request(format!("invalid JSON body: {e}")),
     };
     let Some(word) = v.get("mode").and_then(Value::as_str) else {
-        return err("400 Bad Request", "usage", "send {\"mode\": \"off\"|\"learning\"|\"on\"|\"start-over\"}");
+        return err("400 Bad Request", "usage", "send {\"mode\": \"off\"|\"learning\"|\"on\"|\"before\"|\"start-over\"}");
     };
     match parse_change(word) {
         Ok(c) => apply_change(c, "owner"),

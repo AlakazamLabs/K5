@@ -1,4 +1,4 @@
-//! `mail.spam-filter mode=<off|learning|on|start-over>` (0.47.1): an agent
+//! `mail.spam-filter mode=<off|learning|on|before|start-over>` (0.47.1): an agent
 //! asks a person to set this server's "Self-learning filter" (hosted mail),
 //! or to start it over. `k2 hostmail spam filter <mode>` (`POST
 //! /cli/mail/spam-filter {mode}`) is a person's: an agent is refused
@@ -21,11 +21,12 @@ use k2_core::{cli_name, product_name};
 use super::held::text_param;
 use super::switches::applied;
 use super::{Answerer, Applied, Check, Ctx, Registered};
+use crate::mail::defaults::FilterMode;
 use crate::mail::spam_filter::{self, Change};
 
 pub(crate) const ACTION: &str = "mail.spam-filter";
 pub(crate) const ROUTE: &str = spam_filter::ROUTE;
-pub(crate) const MODES: [&str; 4] = ["off", "learning", "on", "start-over"];
+pub(crate) const MODES: [&str; 5] = ["off", "learning", "on", "before", "start-over"];
 
 pub(crate) static SPAM_FILTER: ActionSpec = ActionSpec {
     id: ACTION,
@@ -39,7 +40,7 @@ pub(crate) static SPAM_FILTER: ActionSpec = ActionSpec {
     words: Words {
         setting: "this server's self-learning spam filter",
         what_changes: "Set the self-learning spam filter to {mode}",
-        consequences: "Hosted mail on this server only. off: the filter neither learns nor scores. learning: it learns from what people mark and never moves mail. on: its verdict counts, capped so it never sends a message to Junk alone (allowed only once people have marked 200 of each kind). start-over: it drops what it learned and keeps what people marked. The rule checks (DKIM, SPF, DMARC, lists, links) always run. {ws} gets no other access to mail.",
+        consequences: "Hosted mail on this server only. off: the filter neither learns nor scores. learning: it learns from what people mark and never moves mail. on: its verdict counts, capped so it never sends a message to Junk alone (allowed only once people have marked 200 of each kind). before: it works as it did before these modes came, and can send a message to Junk alone. start-over: it drops what it learned and keeps what people marked. The rule checks (DKIM, SPF, DMARC, lists, links) always run. {ws} gets no other access to mail.",
         scope: "this server's hosted mail",
         duration: "until someone changes it again",
         retry: "",
@@ -58,7 +59,7 @@ pub(crate) static SPAM_FILTER: ActionSpec = ActionSpec {
 };
 
 fn change_of(ctx: &Ctx) -> Result<Change, String> {
-    let word = text_param(ctx, "mode").ok_or("say which: mode=off|learning|on|start-over")?;
+    let word = text_param(ctx, "mode").ok_or("say which: mode=off|learning|on|before|start-over")?;
     spam_filter::parse_change(word)
 }
 
@@ -68,6 +69,11 @@ fn check(ctx: &Ctx) -> Check {
         Ok(Change::StartOver) => Check::Needed,
         Ok(Change::Mode(mode)) => match crate::mail::defaults::load_markers() {
             Ok(m) if m.spam_classifier.as_ref().and_then(|c| c.mode) == Some(mode) => Check::AlreadyDone,
+            Ok(m) if mode == FilterMode::Before => match m.spam_classifier.as_ref() {
+                Some(c) if !c.kept => Check::Moved(crate::mail::defaults::NOTHING_BEFORE.into()),
+                c if crate::mail::defaults::effective_mode(c) == mode => Check::AlreadyDone,
+                _ => Check::Needed,
+            },
             _ => Check::Needed,
         },
     }

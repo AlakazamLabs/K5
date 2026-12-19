@@ -537,7 +537,7 @@ pub fn dispatch_post_at(path: &str, body: &[u8], daemon_port: Option<u16>) -> Cl
         "/cli/mail/bans/migrate/restore" => crate::mail::bans::handle_migrate_restore(body),
         // Calendars S2: {action: status|enable|disable, files?: on|off}.
         "/cli/mail/dav" => crate::mail::dav::handle_dav_post(body),
-        // 0.47.1: {mode: off|learning|on|start-over}.
+        // 0.47.1: {mode: off|learning|on|before|start-over}.
         "/cli/mail/spam-filter" => crate::mail::spam_filter::handle_post(body),
         // MCS3: {enabled: true|false} — calendars on linked inboxes.
         "/cli/mail/link/calendars" => {
