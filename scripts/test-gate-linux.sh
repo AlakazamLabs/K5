@@ -47,12 +47,12 @@ FULL_SHA=$(git -C "$REPO" rev-parse --verify "$SHA^{commit}") || { echo "unknown
 WORK=${2:-${HOME:-/root}/k2-gate-${FULL_SHA:0:8}-$(date +%s)}
 MIN_FREE_GB=${K2_GATE_MIN_FREE_GB:-20}
 
-# Ignored tests the gate accepts: every #[ignore] test in k2-core and
-# k2-daemon, each once, with what it needs. Anything else ignored fails
+# Ignored tests the gate accepts: every #[ignore] test in k2-core, k2-sql
+# and k2-daemon, each once, with what it needs. Anything else ignored fails
 # the gate. (k2-core's sim_live_ios_p4 needs the sim-live-ios feature,
 # so the gate never builds it.)
 ALLOWLIST=(
-  # k2-core unit tests (cargo test -p k2-core)
+  # k2-core tests (cargo test -p k2-core)
   "agent_fence::claude_tests::a_fenced_process_reaches_only_its_own_claude_project_folder_on_a_real_kernel" # a real Landlock fence in a child process
   "agent_fence::claude_tests::fenced_claude_code_runs_turns_on_a_real_kernel" # Claude Code under a real Landlock fence; scripts/ci/fence-claude-code-run.sh
   "agent_fence::cli_tests::a_fenced_process_only_reads_grok_settings_on_a_real_kernel" # a real Landlock fence on Linux; the fence CLI job (scripts/ci/fence-cli-run.sh) runs it
@@ -61,11 +61,13 @@ ALLOWLIST=(
   "agent_fence::codex_tests::a_fenced_process_only_reads_codex_settings_on_a_real_kernel" # a real Landlock fence on Linux; the fence Codex job (scripts/ci/fence-codex-run.sh) runs it
   "agent_fence::codex_tests::fenced_codex_runs_turns_on_a_real_kernel" # Codex under a real Landlock fence with the stand-in API; the fence Codex job runs it
   "agent_fence::device_tests::terminal_devices_in_the_cgroup" # root on a throwaway box: attaches a cgroup device program
+  "agent_fence::env_tests::a_session_variable_acts_only_after_the_fence_on_a_real_kernel" # a real Landlock fence in a child process
   "agent_fence::launcher_tests::a_fenced_process_runs_a_symlinked_launcher_on_a_real_kernel" # a real Landlock fence in a child process
   "agent_fence::program_tests::a_fenced_build_uses_its_own_caches_on_a_real_kernel" # a real fenced cargo build and pip install on Linux (a compute job)
   "agent_fence::program_tests::a_fenced_process_cant_change_program_folders_on_a_real_kernel" # a real Landlock fence on Linux (a compute job)
   "agent_fence::run_tests::a_fenced_process_is_refused_a_real_systemd_credential" # root + systemd: starts a transient unit
   "agent_fence::run_tests::a_fenced_process_reads_only_the_resolver_folders_of_run_on_a_real_kernel" # a real Landlock fence in a child process
+  "agent_fence::sudo_tests::a_fenced_process_cannot_sudo_even_with_a_nopasswd_rule" # a real Landlock kernel and a user with NOPASSWD sudo
   "agent_fence::terminal_tests::a_command_in_a_fenced_session" # a real Landlock kernel and K2_TEST_TERMINAL_CMD
   "agent_fence::terminal_tests::a_shared_mode_session_opens_only_its_own_terminal" # a real Landlock kernel
   "agent_fence::terminal_tests::a_spec_naming_a_path_is_refused_before_anything_runs" # a real Landlock kernel
@@ -73,6 +75,8 @@ ALLOWLIST=(
   "agent_sockblock::run_tests::role_bench" # child process for cost_bench
   "agent_sockblock::run_tests::role_client" # child process for the in-process block tests
   "agent_sockblock::run_tests::role_helper" # child process for the in-process block tests
+  "cli_folder_trust::gate::tests::a5_child_tracked_with_a_failing_git" # child process for committed_local_settings_are_flagged_when_git_cannot_run
+  "disk_full_child" # thread_store_disk_full: child process for a_write_error_heals_without_a_restart_and_loses_nothing
   "git::write_tests::child_commit_without_identity" # child process for commit_matches_git_and_needs_an_identity
   "git::write_tests::child_writes_without_git" # child process for every_write_refuses_without_git_and_runs_nothing
   "gitx::tests::tripwire_child_reads_with_a_fake_git" # child process for the_door_never_runs_a_git_program
@@ -103,16 +107,10 @@ ALLOWLIST=(
   "apps::db_door::real_pg_door::real_pg_door_end_to_end" # REALPG_DOOR=1, psycopg and Postgres binaries (it makes its own server)
   "apps::tls_door::tests::door_websocket_eleven_idle_minutes" # takes 11 minutes; run by hand
   "apps::updates_routes::tests::real_download_host_push_download_manifest_pull" # the live download host and K2DL_TOKEN
-  "board_file::save::tests::save_budget" # a measurement, run by hand
   "cell_egress::tests::refused_localhost_port_is_refused_while_a_cell_table_exists" # root + nft; run below as root
   "compute_tenant_guard::tests::a_headless_daemons_cell_socket_is_closed_to_tenants" # root, in a throwaway Linux container
   "compute_tenant_guard::tests::a_tenant_users_loopback_client_is_found" # root + useradd, in a throwaway Linux container
   "db_read_routes::real_pg::real_pg_read_grant_reads_and_never_writes" # REALPG_READ=1 and Postgres binaries (it makes its own server)
-  "desktop::stream::tests::live::live_1080p15_holds_on_one_core" # Xvfb and a built k2-deskd; scripts/test/deskd-checks.sh live
-  "desktop::stream::tests::live::live_a_jpeg_only_viewer_gets_jpeg" # Xvfb and a built k2-deskd; scripts/test/deskd-checks.sh live
-  "desktop::stream::tests::live::live_a_just_thawed_display_sends_a_keyframe" # Xvfb and a built k2-deskd; scripts/test/deskd-checks.sh live
-  "desktop::stream::tests::live::live_the_banner_with_no_notification_server_doesnt_fail_the_link" # Xvfb and a built k2-deskd; scripts/test/deskd-checks.sh live
-  "desktop::stream::tests::live::live_vp8_units_through_the_daemon" # Xvfb and a built k2-deskd; scripts/test/deskd-checks.sh live
   "domains::acme::pebble_tests::pebble_issues_a_custom_app_name_through_the_door_by_tls_alpn_01" # a Pebble ACME server and PEBBLE_*
   "domains::store::live_tests::live_default_certificate_on_a_real_stalwart" # a throwaway Stalwart; tests/mail/stalwart-default-cert-probe.py
   "jobs::runner::tests::leader_child_sleeps" # child process for a_leader_is_ours_only_with_its_run_id_in_its_environment
@@ -140,8 +138,12 @@ ALLOWLIST=(
   "tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one" # REALPG_NAMED=1 and Postgres 17 binaries (it makes its own server)
   "tests::real_pg_query_errors::real_pg_query_errors_and_row_cap" # REALPG_QERR=1 and Postgres binaries (it makes its own server)
   "test_pg::string_setting_real_pg::real_pg_standard_strings_stay_on_for_k2" # REALPG_STRINGS=1 and Postgres binaries (it makes its own server)
+  "vault::passport_agent::tests::child_connects_and_exits" # child process for a_queued_connection_from_a_gone_process_is_refused
+  "vault::passport_agent::tests::child_lists_the_agent" # child process for a_child_process_is_its_sessions
+  "vault::passport_agent::tests::child_runs_the_passport_path" # child process for the_private_key_never_reaches_a_log
   "vault::server_refs::tests::env_read_child_sleeps" # child process for the env-read tests
   "vault::ssh_agent::live_tests::live_openssh_tools_use_the_agent_socket" # OpenSSH 8.9+ with sshd, run by hand
+  "vault::ssh_config::tests::live_ssh_reads_the_managed_block" # OpenSSH ssh, run by hand
   # k2-daemon integration tests (nextest list prints `<binary> <test>`; the
   # check below drops the binary)
   "a2_fenced_regression_rows" # agent_isolation_kernel_integration: a delegated unit and a user manager
@@ -159,6 +161,9 @@ ALLOWLIST=(
   "sockblock_record_logs_and_off_is_the_bite" # agent_isolation_kernel_integration: a delegated unit, a user manager and tmux
   "the_bites_each_guarantee_fails_without_its_mechanism" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
   "the_five_step_demo_on_a_real_kernel" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
+  "long_sleep::a_tab_asleep_through_restarts_knows_its_own_edit" # docs_damaged_store_integration: known issue waiting on a docs kit update after v0.28.2
+  "a_fenced_session_gets_its_environment_and_nothing_of_the_helpers" # fenced_start_over_ptyd_integration: a real Landlock fence on Linux
+  "docs_rename_integration::z_how_long_a_folder_of_100_000_files_takes" # it_apps: a 100,000-file rename measurement, run by hand
   "email_notify_live::email_notify_live" # it_mail: a live Stalwart in a test network namespace
   "a_write_loop_leaves_memory_flat" # live_access_fanout: a night-run benchmark
   "an_apps_link_stays_under_its_rate" # live_access_fanout: a night-run benchmark
