@@ -212,6 +212,10 @@ pub fn owner_only_response() -> CliResponse {
 mod door_tests;
 
 #[cfg(test)]
+#[path = "restore_roles_real_pg.rs"]
+mod restore_roles_real_pg;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

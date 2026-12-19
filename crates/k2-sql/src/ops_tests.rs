@@ -498,3 +498,28 @@ fn refuse_user_migration_does_not_scan_ensure_role_sql() {
     refuse_user_migration_sql("-- platform CREATE ROLE lives elsewhere\nSELECT 1;\n")
         .expect("comment mentioning CREATE ROLE applies");
 }
+
+/// A secret goes with a workspace's own login.
+#[test]
+fn a_secret_goes_with_a_workspaces_own_login() {
+    use crate::{secrets::MemSecretStore, sysops::FakeSystemOps};
+    k2_core::db::init_for_tests();
+    let id = uuid::Uuid::new_v4().to_string();
+    k2_core::db::shared()
+        .lock()
+        .execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![id, format!("/tmp/k2-mint-{id}")])
+        .unwrap();
+    let (ops, secrets, cl) = (FakeSystemOps::baked(), MemSecretStore::default(), Cluster::legacy_primary(16));
+    let own = default_agent_role(&id);
+    let stranger = default_agent_role(&uuid::Uuid::new_v4().to_string());
+    let migrator = format!("{}_migrator", pg_ident_for_project(&id));
+    for role in ["postgres", "service_role", "shop_migrator", "shop_agent", "shop_authenticator", "ws_shop_agent", &stranger, &migrator] {
+        for create in [true, false] {
+            let e = mint_workspace_agent_secret(&ops, &secrets, role, create, &cl).expect_err(role);
+            assert_eq!(e.code(), "usage", "{role}: {}", e.hint());
+        }
+    }
+    assert!(ops.pg.lock().unwrap().helper_sql.is_empty(), "nothing ran");
+    mint_workspace_agent_secret(&ops, &secrets, &own, true, &cl).expect("its own login");
+    assert!(ops.pg.lock().unwrap().helper_sql.iter().any(|s| s.contains(&own)));
+}

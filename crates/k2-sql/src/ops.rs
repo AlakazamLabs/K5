@@ -2588,6 +2588,17 @@ fn pg_database_gone(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<
     Ok(out.trim() == "k2gone")
 }
 
+/// `role` is [`default_agent_role`] of a workspace on this server.
+fn is_workspace_login(conn: &rusqlite::Connection, role: &str) -> Result<bool, OpsError> {
+    let mut stmt = conn
+        .prepare("SELECT id FROM projects")
+        .map_err(|e| OpsError::Engine(format!("prepare workspaces: {e}")))?;
+    let mut ids = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| OpsError::Engine(format!("query workspaces: {e}")))?;
+    Ok(ids.any(|id| id.is_ok_and(|id| default_agent_role(&id) == role)))
+}
+
 /// Mint or reuse the workspace-role LOGIN secret. Never ALTER a role
 /// that already authenticates with a vaulted secret elsewhere.
 /// `create_if_missing` is the grant path; dsn/store upgrade fails loud
@@ -2598,6 +2609,9 @@ fn pg_role_is_a_name(ops: &dyn SystemOps, cl: &Cluster, role: &str) -> Result<bo
     Ok(su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?.trim() == "k2nologin")
 }
 
+///
+/// `role` is the login of a workspace on this server; anything else is an
+/// error.
 fn mint_workspace_agent_secret(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
@@ -2608,6 +2622,9 @@ fn mint_workspace_agent_secret(
     let found = {
         let db = k2_core::db::shared();
         let conn = db.lock();
+        if !is_workspace_login(&conn, role)? {
+            return Err(OpsError::Usage(format!("{role} is not the login of a workspace on this server")));
+        }
         vaulted_secret_for_role(&conn, secrets, role)?
     };
     if let Some(found) = found {

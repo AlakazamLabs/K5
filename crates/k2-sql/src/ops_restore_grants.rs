@@ -180,6 +180,13 @@ pub(super) fn ensure_login(ops: &dyn SystemOps, secrets: &dyn SecretStore, cl: &
     if pg_role_exists(ops, cl, &role)? {
         return Ok(());
     }
+    // A workspace that is gone from this server signs in nowhere: its grant
+    // needs the name only.
+    let gone = project_name(&k2_core::db::shared().lock(), project_id).is_none();
+    if gone {
+        su_psql(ops, cl, "postgres", &STOP, Some(create_nologin_role_sql(&role).as_bytes()))?;
+        return Ok(());
+    }
     let (_, pw) = mint_workspace_agent_secret(ops, secrets, &role, true, cl)?;
     let sql = ensure_role_sql(&role, &pw);
     refuse_dangerous_role_sql(&sql)?;

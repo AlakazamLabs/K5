@@ -125,6 +125,7 @@ ALLOWLIST=(
   "cell_egress::tests::refused_localhost_port_is_refused_while_a_cell_table_exists" # root + nft; run below as root
   "compute_tenant_guard::tests::a_headless_daemons_cell_socket_is_closed_to_tenants" # root, in a throwaway Linux container
   "compute_tenant_guard::tests::a_tenant_users_loopback_client_is_found" # root + useradd, in a throwaway Linux container
+  "sql_routes::restore_roles_real_pg::real_pg_restore_keeps_every_role_as_it_is" # REALPG_ROLES=1 and Postgres binaries (it makes its own server)
   "db_read_routes::real_pg::real_pg_read_grant_reads_and_never_writes" # REALPG_READ=1 and Postgres binaries (it makes its own server)
   "domains::acme::pebble_tests::pebble_issues_a_custom_app_name_through_the_door_by_tls_alpn_01" # a Pebble ACME server and PEBBLE_*
   "domains::store::live_tests::live_default_certificate_on_a_real_stalwart" # a throwaway Stalwart; tests/mail/stalwart-default-cert-probe.py
