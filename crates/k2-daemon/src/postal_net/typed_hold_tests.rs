@@ -56,8 +56,13 @@ fn agent(b: &Box1) -> Rig {
 /// A received message planned for the terminal: its delivery row and its
 /// stored file, as `receive::deliver` leaves them.
 fn received(b: &Box1) -> String {
+    received_for(b, vec![Target::Terminal])
+}
+
+/// [`received`], planned for `targets`.
+fn received_for(b: &Box1, targets: Vec<Target>) -> String {
     let id = k2_core::hire::deliveries::new_id();
-    let plan = Plan { targets: vec![Target::Terminal], wake: false, adjusted: vec![] };
+    let plan = Plan { targets, wake: false, adjusted: vec![] };
     let workspace_id = db(|c| {
         let ws = k2_core::postal::store::handle(c, &b.handle_id).expect("the handle").workspace_id;
         let row = k2_core::hire::deliveries::Delivery {
@@ -221,4 +226,73 @@ fn a_typed_held_landing_from_0_47_6_goes_to_the_inbox_once_and_is_never_typed() 
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(rig.events(), events, "nothing typed, not even an Enter or a pointer");
     assert!(submitted(&rig).is_empty());
+}
+
+/// The receiving workspace retired (only its row, as the retire writes it
+/// first): its id.
+fn retire(b: &Box1) -> String {
+    use k2_core::agent_retirement as ar;
+    db(|c| {
+        let id: String = c.query_row("SELECT id FROM projects WHERE path = ?1", [b.ws_path.to_string_lossy().into_owned()], |r| r.get(0)).expect("the project");
+        let row = ar::Retirement { project_id: id.clone(), retired_at: 1, retired_by: "t".into(), door: "login".into(), note: "ask ops".into(), successor: String::new() };
+        ar::set(c, &row, &[]).expect("retire");
+        id
+    })
+}
+
+/// A typed Postal message whose agent is retired: its row says
+/// what the retire answers (`agent_retired`, with who to ask), never that it
+/// reached nowhere, and the landing keeps it in the retired agent's inbox,
+/// once. Nothing is typed. Bite: `finish_held(.., Landed::Nowhere)` in
+/// `end_retired`.
+#[test]
+fn a_typed_postal_message_to_a_retired_agent_is_answered_and_kept_in_its_inbox() {
+    let b = setup();
+    let mut rig = agent(&b);
+    let id = typed_at_a_prompt(&b, &mut rig);
+    let events = rig.events();
+    let ws = retire(&b);
+    let ended = crate::held_messages::end_for_retired(&ws);
+    assert_eq!(ended.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec![id.as_str()]);
+    wait_for("the stored file goes", || stored(&id).is_none());
+    let d = row(&id);
+    assert_eq!((d.state.as_deref(), d.delivered, d.reason.as_deref()), (Some("failed"), false, Some("agent_retired")), "{d:?}");
+    assert!(d.hint.as_deref().is_some_and(|h| h.contains("ask ops")), "who to ask: {d:?}");
+    let (n, words) = inbox(&b.ws_path);
+    assert_eq!(n, 1, "kept in the retired agent's inbox, once");
+    assert!(words.contains(TEXT), "{words}");
+    rig.scene("idle");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(rig.events(), events, "nothing typed");
+}
+
+/// A typed Postal message given up: its row says the inbox has
+/// it, as the landing makes true. Bite: `Landed::Nowhere` in `give_up`.
+#[test]
+fn a_typed_postal_message_given_up_says_the_inbox_has_it() {
+    let b = setup();
+    let mut rig = agent(&b);
+    let id = typed_at_a_prompt(&b, &mut rig);
+    testing::age(&rig.id(), k2_core::msg_hold::HELD_MAX_AGE_MS);
+    wait_for("the stored file goes", || stored(&id).is_none());
+    assert_eq!(inbox(&b.ws_path).0, 1, "in the inbox");
+    let d = row(&id);
+    assert_eq!(d.state.as_deref(), Some("failed"), "{d:?}");
+    assert!(d.reason.as_deref().is_some_and(|r| r.contains("is in the recipient's inbox")), "the row says where it is: {d:?}");
+}
+
+/// A stored Postal message whose landing comes after its agent's
+/// retire is kept in the inbox only: never a Thread line (counted as the
+/// retire's refusal). Bite: drop the retired check on `Target::Thread` in
+/// `notify`.
+#[test]
+fn a_postal_landing_after_the_retire_posts_no_thread_line() {
+    let b = setup();
+    let id = received_for(&b, vec![Target::Thread("owner".into())]);
+    let ws = retire(&b);
+    land_now(&id);
+    wait_for("the stored file goes", || stored(&id).is_none());
+    assert_eq!(inbox(&b.ws_path).0, 1, "kept in the inbox");
+    let refused = db(|c| k2_core::agent_retirement::refusals(c, &ws));
+    assert!(refused.iter().any(|r| r.sender == FROM && r.path == "postal"), "the Thread line was refused: {refused:?}");
 }

@@ -4,6 +4,7 @@
 
 pub(crate) mod rig;
 mod raw_fallback;
+mod retire_cascade;
 
 use std::time::Duration;
 

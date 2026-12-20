@@ -1349,6 +1349,18 @@ pub(crate) mod testing {
         RETIRE_SETTLES.lock().unwrap_or_else(|p| p.into_inner()).push((id.to_string(), still));
     }
 
+    /// A give-up (or anything else) running for `key` now, until dropped.
+    pub fn busy(key: &str) -> impl Drop {
+        struct Busy(String);
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                waiting().busy.remove(&self.0);
+            }
+        }
+        assert!(waiting().busy.insert(key.to_string()), "{key} is busy already");
+        Busy(key.to_string())
+    }
+
     /// What [`at_retire_settle`] saw for `id`, if a retire settled it.
     pub fn held_at_retire_settle(id: &str) -> Option<bool> {
         RETIRE_SETTLES.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(x, _)| x == id).map(|(_, s)| *s)
