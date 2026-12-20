@@ -180,6 +180,11 @@ pub fn sync_from_settings(s: &crate::app_settings::AppSettings) {
     });
 }
 
+/// The Org Chart runs on a test clock (`K2_TEST_CLOCK=1`, a headless check).
+pub fn test_clock_on() -> bool {
+    std::env::var("K2_TEST_CLOCK").map(|v| v == "1").unwrap_or(false)
+}
+
 /// Now, for the Org Chart. A test clock only when `K2_TEST_CLOCK=1`: then
 /// `K2_ORG_CHART_NOW_FILE` names a file holding unix seconds or an RFC 3339
 /// time (read on every call, so a headless check can walk through a night).
@@ -187,7 +192,7 @@ pub fn now() -> chrono::DateTime<chrono::Utc> {
     if let Some(t) = TEST_NOW.with(|c| c.get()) {
         return t;
     }
-    if std::env::var("K2_TEST_CLOCK").map(|v| v == "1").unwrap_or(false) {
+    if test_clock_on() {
         if let Ok(path) = std::env::var("K2_ORG_CHART_NOW_FILE") {
             if let Ok(raw) = std::fs::read_to_string(path) {
                 let raw = raw.trim();

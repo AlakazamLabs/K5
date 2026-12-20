@@ -145,7 +145,13 @@ pub struct RealProbe;
 
 impl Probe for RealProbe {
     fn machine(&self) -> Machine {
-        Machine::read()
+        let mut m = Machine::read();
+        // A test that walks the Org Chart's clock (K2_TEST_CLOCK=1) runs on a
+        // shared test machine: its wakes never wait for that machine's load.
+        if k2_core::org_chart::test_clock_on() {
+            m.load1 = None;
+        }
+        m
     }
     fn busy(&self, project_id: &str) -> bool {
         crate::activity_events::displays().values().any(|(_, row)| {
