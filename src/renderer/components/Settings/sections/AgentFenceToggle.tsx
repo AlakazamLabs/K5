@@ -10,12 +10,16 @@
 // `agentIsolation.landlock`), or after the daemon refuses with
 // `fence_unavailable`, the switch can't be turned on and says the daemon's
 // reason. Every value shown is the daemon's (agent-fence-api.ts).
+// The role is read first (a Member gets no card and no other request); the
+// state starts over for each server and agent, and a late answer for an
+// earlier one is dropped.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BetaTag, Toggle } from '@/components/ui'
 import { fetchViewerRole } from '@/components/Presence/PresenceKickButton'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
+import { scopeHostNow, useScopeHost } from '@/lib/reread-features'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { ProjectWithWorkspaces } from '@/stores/projects'
 import {
@@ -62,37 +66,60 @@ export function AgentFenceToggle({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const save = useSaveStatus()
+  const host = useScopeHost(scope)
+  // One generation per (server, agent): an answer from an earlier one is
+  // dropped, never shown on (or sent for) the agent on screen now.
+  const shownAs = useRef(0)
 
-  const load = useCallback(async (): Promise<void> => {
-    try {
-      setOn(await readAgentFenced(scope, project.id))
-    } catch (e) {
-      // An older server, or a login that may not read it: no switch.
-      const st = httpStatusOf(e)
-      if (st === 403 || st === 404) {
-        setHidden(true)
-        return
+  const load = useCallback(
+    async (mine: number, at: string): Promise<void> => {
+      const here = (): boolean => shownAs.current === mine && scopeHostNow(scope) === at
+      try {
+        const fenced = await readAgentFenced(scope, project.id)
+        if (here()) setOn(fenced)
+      } catch (e) {
+        if (!here()) return
+        // An older server, or a login that may not read it: no switch.
+        const st = httpStatusOf(e)
+        if (st === 403 || st === 404) {
+          setHidden(true)
+          return
+        }
+        setError(daemonErrorText(e))
       }
-      setError(daemonErrorText(e))
-    }
-  }, [scope, project.id])
+    },
+    [scope, project.id],
+  )
 
   useEffect(() => {
-    let live = true
+    const mine = ++shownAs.current
+    setRole(null)
+    setOn(null)
+    setHidden(false)
+    setSupport({ can: null })
+    setRefusedOn(null)
+    setBusy(false)
+    setError(null)
+    const at = scopeHostNow(scope)
+    const here = (): boolean => shownAs.current === mine && scopeHostNow(scope) === at
+    // The role first: a Member gets nothing drawn and nothing else asked.
     void fetchViewerRole(scope).then((r) => {
-      if (live) setRole(r)
+      if (!here()) return
+      setRole(r)
+      if (r !== 'owner' && r !== 'admin') return
+      void readFenceSupport(scope).then((sup) => {
+        if (here()) setSupport(sup)
+      })
+      void load(mine, at)
     })
-    void readFenceSupport(scope).then((s) => {
-      if (live) setSupport(s)
-    })
-    void load()
     return () => {
-      live = false
+      shownAs.current += 1
     }
-  }, [scope, load])
+  }, [scope, host, project.id, load])
 
+  if (role === null || hidden) return null
   const rights = fenceRights(role, on === true)
-  if (hidden || !rights.show) return null
+  if (!rights.show) return null
 
   // Can't be turned on here: the daemon said why. Turning off stays open.
   const cantFence =
@@ -102,14 +129,20 @@ export function AgentFenceToggle({
 
   const toggle = async (): Promise<void> => {
     if (busy || !canFlip || on === null) return
+    const mine = shownAs.current
+    const at = scopeHostNow(scope)
+    const here = (): boolean => shownAs.current === mine && scopeHostNow(scope) === at
     const next = !on
     setBusy(true)
     setError(null)
     setOn(next) // optimistic
     try {
-      setOn(await setAgentFence(scope, project.path, next))
+      const fence = await setAgentFence(scope, project.path, next)
+      if (!here()) return
+      setOn(fence)
       save.saved()
     } catch (e) {
+      if (!here()) return
       setOn(!next)
       save.reset()
       const code = httpCodeOf(e)
@@ -118,13 +151,15 @@ export function AgentFenceToggle({
         setRefusedOn(text)
       } else {
         setError(text)
-        // On for new terminals, something still runs without it: read what
-        // the daemon holds now.
-        if (code === FENCE_NOT_APPLIED) void load()
+        // On for new terminals, something still runs without it: the
+        // switch shows what the daemon holds now before it moves again.
+        if (code === FENCE_NOT_APPLIED) await load(mine, at)
       }
     } finally {
-      setBusy(false)
-      onChanged?.()
+      if (here()) {
+        setBusy(false)
+        onChanged?.()
+      }
     }
   }
 
@@ -143,7 +178,7 @@ export function AgentFenceToggle({
               disabled={busy || !canFlip || on === null}
               data-testid="agent-folder-fence"
               title={
-                role === null || on === null
+                on === null
                   ? 'Checking this server'
                   : reason
                     ? reason
@@ -164,7 +199,7 @@ export function AgentFenceToggle({
           agents&apos; folders, ~/.k2 or ~/.ssh. No root while fenced (no installs, no sudo cards). Turning it on ends what the agent
           runs now; new terminals start fenced.
         </div>
-        {reason && on !== null && role !== null ? (
+        {reason && on !== null ? (
           <p className={SETTING_SERVER_REASON} data-testid="agent-folder-fence-reason">
             {reason}
           </p>
@@ -183,10 +218,12 @@ export function AgentFenceToggle({
  *  fence: "No root: fenced"), read again after every flip. */
 export function AgentFenceGroups({ project, scope }: { project: ProjectWithWorkspaces; scope: ServerScope }): React.JSX.Element {
   const [rev, setRev] = useState(0)
+  // A fresh pair per server and agent: nothing of one carries to the next.
+  const key = `${useScopeHost(scope)}:${project.id}`
   return (
     <>
-      <AgentFenceToggle project={project} scope={scope} onChanged={() => setRev((n) => n + 1)} />
-      <AgentRootRow workspaceId={project.id} scope={scope} rev={rev} />
+      <AgentFenceToggle key={key} project={project} scope={scope} onChanged={() => setRev((n) => n + 1)} />
+      <AgentRootRow key={`root:${key}`} workspaceId={project.id} scope={scope} rev={rev} />
     </>
   )
 }
