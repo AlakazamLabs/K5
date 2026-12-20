@@ -116,6 +116,8 @@ fn a_switch_closes_the_old_copy_sets_the_logins_and_moves_the_one_row() {
     let _g = crate::sql_server_test_lock();
     let f = fx();
     let o = ops();
+    // The workspace it is shared with is on this server.
+    k2_core::db::shared().lock().execute("INSERT OR IGNORE INTO projects (id, name, path) VALUES ('p-other', 'other', '/tmp/k2-switch-other-ws')", []).unwrap();
     let v = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap();
     assert_eq!((v["ok"].clone(), v["switched"].clone()), (json!(true), json!(true)), "{v}");
     assert_eq!(for_db("app_db").unwrap().name, "fb_old");
@@ -311,4 +313,22 @@ fn a_switch_reads_again_once_it_holds_the_database() {
     assert!(helper_sql(&o).iter().all(|s| !s.contains("ALTER ROLE")), "no login set");
     assert_eq!(for_db("app_db").unwrap().name, "fb_old", "where the other switch left it");
     assert_eq!(active_rows_named("app_db"), 1);
+}
+
+/// A workspace gone from this server signs in nowhere, also after a switch:
+/// its login on the target is left as it is, never given LOGIN, and the
+/// answer names it.
+#[test]
+fn a_switch_gives_no_login_to_a_workspace_that_is_gone() {
+    let _g = crate::sql_server_test_lock();
+    let f = fx();
+    let o = ops();
+    k2_core::db::shared().lock().execute("DELETE FROM projects WHERE id = 'p-other'", []).unwrap();
+    let v = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap();
+    assert_eq!(v["switched"], true, "{v}");
+    let sql = helper_sql(&o).join("\n");
+    assert!(!sql.contains("grantee-pass-now"), "no password, no LOGIN for the gone workspace's login: {sql}");
+    assert!(sql.contains("PASSWORD 'agent-pass-now'"), "the database's own logins are set: {sql}");
+    assert_eq!(v["loginsSet"].as_array().unwrap().len(), 2, "{v}");
+    assert!(v.to_string().contains(&crate::ops::groups::login_of("app_db", "p-other")), "named as left as it is: {v}");
 }

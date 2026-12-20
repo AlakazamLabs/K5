@@ -174,10 +174,15 @@ fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str, shared: bool) -> 
                 Ok((r.get(0)?, r.get(1)?))
             })
             .map_err(|e| EnsureError::Helper(format!("read {db}'s logins: {e}")))?;
+        // A workspace gone from this server signs in nowhere: its login
+        // stays as it is (without LOGIN where it was just made).
         let mut st = conn
-            .prepare("SELECT project_id, agent_secret_ref FROM sql_grants WHERE database_id = ?1 AND agent_secret_ref IS NOT NULL ORDER BY project_id")
+            .prepare(
+                "SELECT g.project_id, CASE WHEN EXISTS (SELECT 1 FROM projects p WHERE p.id = g.project_id) THEN g.agent_secret_ref END \
+                 FROM sql_grants g WHERE g.database_id = ?1 AND g.agent_secret_ref IS NOT NULL ORDER BY g.project_id",
+            )
             .map_err(|e| EnsureError::Helper(e.to_string()))?;
-        let g: Vec<(String, String)> = st
+        let g: Vec<(String, Option<String>)> = st
             .query_map(rusqlite::params![db_id], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(|e| EnsureError::Helper(e.to_string()))?
             .flatten()
@@ -185,7 +190,7 @@ fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str, shared: bool) -> 
         (a, m, g)
     };
     let want: Vec<(String, Option<String>)> = if shared {
-        grants.into_iter().map(|(p, r)| (super::ops::groups::login_of(db, &p), Some(r))).filter(|(login, _)| !login.is_empty()).collect()
+        grants.into_iter().map(|(p, r)| (super::ops::groups::login_of(db, &p), r)).filter(|(login, _)| !login.is_empty()).collect()
     } else {
         vec![(format!("{db}_migrator"), migrator_ref), (format!("{db}_agent"), agent_ref)]
     };
