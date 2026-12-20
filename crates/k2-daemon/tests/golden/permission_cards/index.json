@@ -1435,7 +1435,7 @@
     {
       "file": "push__permission__legacy.json",
       "form": "legacy",
-      "sha256": "ec6a62b06400befbe05d4cff8703f6571c1130e3106a1c4a19899f075026d0d1",
+      "sha256": "d7f863dee5ed6a41cd07c613fa8a4f4cfef19beec4089f025da3ca56cc5f9ef8",
       "state": "permission",
       "transport": "push",
       "view": "push"
@@ -1443,7 +1443,7 @@
     {
       "file": "push__permission__sealed-plaintext.json",
       "form": "sealed-plaintext",
-      "sha256": "81225fa05004cbbfc28000b7d06948756aadc8cee78d05a9b09f5ddb9cc6811b",
+      "sha256": "9a3ad4516fa126098347d9ba1ee6b92efc7d60bddd6be0b71fa6a385303fbce1",
       "state": "permission",
       "transport": "push",
       "view": "push"

@@ -4296,7 +4296,10 @@ mod tests {
         // line's seq, so a phone can clear it by seq (0.46.8).
         assert_eq!(
             e.data(),
-            serde_json::json!({ "kind": "project", "groupId": gid, "seq": seq.to_string(), "unreadTotal": "1", "waitingTotal": "0" })
+            serde_json::json!({
+                "kind": "project", "groupId": gid, "seq": seq.to_string(), "unreadTotal": "1", "waitingTotal": "0",
+                "chats": "1", "homeChats": "1", "homeScope": "all",
+            })
         );
 
         // The PoC's own post is still an agent post → pushes too

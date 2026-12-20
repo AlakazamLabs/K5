@@ -1823,7 +1823,10 @@ mod tests {
         assert_eq!(mine[1].body(), "New message in Apollo");
         assert_eq!(
             mine[1].data(),
-            serde_json::json!({ "kind": "project", "groupId": gid, "seq": "12", "unreadTotal": "0", "waitingTotal": "0" }),
+            serde_json::json!({
+                "kind": "project", "groupId": gid, "seq": "12", "unreadTotal": "0", "waitingTotal": "0",
+                "chats": "0", "homeChats": "0", "homeScope": "all",
+            }),
             "content-free: ids, the post's seq and the person's totals only"
         );
     }
