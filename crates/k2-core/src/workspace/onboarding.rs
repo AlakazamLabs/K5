@@ -35,7 +35,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fs_atomic::atomic_write_str;
 use crate::brand::PRODUCT_NAME;
 
 /// A harness file detected on the workspace root, returned to the
@@ -256,10 +255,7 @@ pub fn agents_md_generate_enabled(project_path: &str) -> bool {
 pub fn set_agents_md_generate_enabled(project_path: &str, enabled: bool) -> Result<(), String> {
     let flag = agents_md_generate_flag_path(project_path);
     if enabled {
-        if let Some(parent) = flag.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create .k2/: {e}"))?;
-        }
-        atomic_write_str(&flag, "").map_err(|e| format!("write agents-md-generate flag: {e}"))?;
+        crate::workspace::own_file::write(project_path, &flag, "").map_err(|e| format!("write agents-md-generate flag: {e}"))?;
     } else if flag.exists() {
         fs::remove_file(&flag).map_err(|e| format!("remove agents-md-generate flag: {e}"))?;
     }
@@ -316,9 +312,10 @@ pub fn root_agents_md_is_ours(project_path: &str) -> bool {
     if !meta.file_type().is_file() {
         return false;
     }
-    fs::read_to_string(&root)
-        .map(|s| has_agents_md_compose_banner(&s))
-        .unwrap_or(false)
+    crate::workspace::own_file::head(project_path, &root)
+        .ok()
+        .flatten()
+        .is_some_and(|s| has_agents_md_compose_banner(&s))
 }
 
 /// If root `AGENTS.md` is already ours and the generate marker is
@@ -354,7 +351,7 @@ pub fn plant_root_agents_md(project_path: &str, composed_body: &str) -> PlantRes
                 reason: format!("remove dangling {PRODUCT_NAME} link failed: {e}"),
             };
         }
-        if let Err(e) = atomic_write_str(&target, composed_body) {
+        if let Err(e) = crate::workspace::own_file::write(project_path, &target, composed_body) {
             return PlantResult::Skipped {
                 reason: format!("write failed: {e}"),
             };
@@ -379,12 +376,12 @@ pub fn plant_root_agents_md(project_path: &str, composed_body: &str) -> PlantRes
                 }
             }
         }
-        Ok(meta) if meta.file_type().is_file() => match fs::read_to_string(&target) {
-            Ok(existing) if has_agents_md_compose_banner(&existing) => {
+        Ok(meta) if meta.file_type().is_file() => match crate::workspace::own_file::text_inside(project_path, &target, crate::workspace::own_file::BODY_BYTES) {
+            Ok(Some(existing)) if has_agents_md_compose_banner(&existing) => {
                 if agents_md_compose_key(&existing) == agents_md_compose_key(composed_body) {
                     return PlantResult::Overwritten;
                 }
-                if let Err(e) = atomic_write_str(&target, composed_body) {
+                if let Err(e) = crate::workspace::own_file::write(project_path, &target, composed_body) {
                     crate::log_debug!(
                         "[agents-md-generate] overwrite failed at {}: {e}",
                         target.display()
@@ -406,7 +403,7 @@ pub fn plant_root_agents_md(project_path: &str, composed_body: &str) -> PlantRes
             }
         },
         _ => {
-            if let Err(e) = atomic_write_str(&target, composed_body) {
+            if let Err(e) = crate::workspace::own_file::write(project_path, &target, composed_body) {
                 crate::log_debug!(
                     "[agents-md-generate] write failed at {}: {e}",
                     target.display()
@@ -542,8 +539,8 @@ pub fn inspect_root_agents_md_plant(project_path: &str) -> PlantResult {
                 }
             }
         }
-        Ok(meta) if meta.file_type().is_file() => match fs::read_to_string(&target) {
-            Ok(existing) if has_agents_md_compose_banner(&existing) => PlantResult::Overwritten,
+        Ok(meta) if meta.file_type().is_file() => match crate::workspace::own_file::text_inside(project_path, &target, crate::workspace::own_file::BODY_BYTES) {
+            Ok(Some(existing)) if has_agents_md_compose_banner(&existing) => PlantResult::Overwritten,
             _ => PlantResult::Skipped {
                 reason: PLANT_SKIP_USER_FILE.to_string(),
             },
@@ -562,10 +559,7 @@ pub fn inspect_root_agents_md_plant(project_path: &str) -> PlantResult {
 pub fn set_harness_fanout_enabled(project_path: &str, enabled: bool) -> Result<(), String> {
     let flag = harness_fanout_flag_path(project_path);
     if enabled {
-        if let Some(parent) = flag.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create .k2so/: {e}"))?;
-        }
-        atomic_write_str(&flag, "").map_err(|e| format!("write harness-fanout flag: {e}"))?;
+        crate::workspace::own_file::write(project_path, &flag, "").map_err(|e| format!("write harness-fanout flag: {e}"))?;
     } else if flag.exists() {
         fs::remove_file(&flag).map_err(|e| format!("remove harness-fanout flag: {e}"))?;
     }
@@ -576,10 +570,7 @@ pub fn set_harness_fanout_enabled(project_path: &str, enabled: bool) -> Result<(
 /// the (empty) marker file.
 pub fn skip_harness_management(project_path: &str) -> Result<(), String> {
     let flag = skip_flag_path(project_path);
-    if let Some(parent) = flag.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create .k2so/: {e}"))?;
-    }
-    atomic_write_str(&flag, "").map_err(|e| format!("write skip flag: {e}"))?;
+    crate::workspace::own_file::write(project_path, &flag, "").map_err(|e| format!("write skip flag: {e}"))?;
     Ok(())
 }
 

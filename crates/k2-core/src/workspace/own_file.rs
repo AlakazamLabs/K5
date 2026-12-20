@@ -144,6 +144,7 @@ fn fence_over(conn: Option<&Connection>, ws: &Path) -> Result<Option<(PathBuf, O
 const HOME_WORKSPACE_FILES: &[&str] = &[
     "agent", "PROJECT.md", "AGENTS.md", "CLAUDE.md", "skills", "heartbeats", "context", "inbox", "done", "reviews", "wiki",
     "review-checklist.md", "reservations.json", "migration", "backups", "prds", ".last-skill-regen", ".regen-in-flight",
+    ".skip-harness-management", ".harness-fanout-enabled", ".agents-md-generate", ".harvest-0.32.7-done",
 ];
 
 /// `file` (asked for in workspace `project`, which is the home folder) is
@@ -153,6 +154,24 @@ const HOME_WORKSPACE_FILES: &[&str] = &[
 /// K2's own parts of those kinds, which a home workspace may read but not
 /// change: the host catalog of packs every workspace is offered.
 const HOME_WORKSPACE_READ_ONLY: &[&[&str]] = &[&["context", "catalog", "packs"]];
+
+/// Names that differ only in letter case (or, on Windows, trailing dots
+/// and spaces) are one folder on this system's usual file systems.
+const FOLDS_CASE: bool = cfg!(any(target_os = "macos", windows));
+
+/// `names` (below the dot folder) are in one of the read-only parts; with
+/// `fold`, compared as one folder whatever the letter case.
+fn read_only_part(names: &[&std::ffi::OsStr], fold: bool) -> bool {
+    let same = |a: &str, b: &std::ffi::OsStr| {
+        let b = b.to_string_lossy();
+        if fold {
+            a.eq_ignore_ascii_case(b.trim_end_matches(['.', ' ']))
+        } else {
+            a == b
+        }
+    };
+    HOME_WORKSPACE_READ_ONLY.iter().any(|p| p.len() <= names.len() && p.iter().zip(names).all(|(a, b)| same(a, b)))
+}
 
 fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Path, write: bool) -> bool {
     if home.is_none_or(|h| canon(h) != ws) {
@@ -173,7 +192,7 @@ fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Pa
         return false;
     }
     let names: Vec<_> = rest.iter().map(|c| c.as_os_str()).collect();
-    if write && HOME_WORKSPACE_READ_ONLY.iter().any(|p| p.len() <= names.len() && p.iter().zip(&names).all(|(a, b)| std::ffi::OsStr::new(a) == *b)) {
+    if write && read_only_part(&names, FOLDS_CASE) {
         return false;
     }
     let folder = canon(&ws.join(dot));
@@ -203,6 +222,11 @@ fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, 
     // K2's own folder (under every name) and the credential folders, for
     // every workspace, inside it or not; only a home that is a workspace
     // keeps its own files in its `.k2`.
+    // With no home folder to check against, the daemon's own folder is still
+    // closed (the credential folders are the home's).
+    if home.is_none() && real.starts_with(canon(&k2_home)) {
+        return Some(format!("{IT} is in {}'s own folder", crate::brand::PRODUCT_NAME));
+    }
     if let Some(h) = home.as_deref() {
         let r = AgentReach { home: h, k2_home: &k2_home, workspace: &ws, tmp_dir: None, fenced: false };
         if let Some(why) = agent_fence::resolved_refusal(&r, real, Path::new(IT)) {
@@ -238,7 +262,8 @@ fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, 
     }
     // Another workspace's own folder, or anything of a fenced one.
     let Ok(all) = places(conn) else { return Some(format!("{IT} is outside the workspace, and the workspaces can't be read")) };
-    for p in all.iter().filter(|p| !ws.starts_with(&p.path) && real.starts_with(&p.path)) {
+    // Every other workspace, a workspace this one is inside included.
+    for p in all.iter().filter(|p| p.path != ws && real.starts_with(&p.path)) {
         let inner = real.strip_prefix(&p.path).ok().and_then(|r| r.components().next());
         let own_folder = inner.is_some_and(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy()));
         if p.fenced || own_folder {
@@ -263,17 +288,32 @@ fn open_plain(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PathBuf, 
 
 #[cfg(not(unix))]
 fn open_plain(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PathBuf, u64)> {
+    open_by_name(path)
+}
+
+/// The opener where the opened file can't say where it is (Windows until
+/// the handle is asked, 0.47.8): the path is resolved first. Compiled for
+/// the tests everywhere, so the rule above it is tested with it on Linux.
+#[cfg(any(not(unix), test))]
+fn open_by_name(path: &Path) -> std::io::Result<(fs::File, fs::Metadata, PathBuf, u64)> {
     let real = fs::canonicalize(path)?;
     let f = fs::File::open(&real)?;
     let meta = f.metadata()?;
     Ok((f, meta, real, 1))
 }
 
+type Opener = fn(&Path) -> std::io::Result<(fs::File, fs::Metadata, PathBuf, u64)>;
+
 /// `Ok(None)`: there is no such file.
 fn open(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result<Option<fs::File>, Refused> {
+    Ok(open_at(conn, project_path, file, open_plain)?.map(|(f, _)| f))
+}
+
+/// [`open`], and where the opened file really is.
+fn open_at(conn: Option<&Connection>, project_path: &str, file: &Path, opener: Opener) -> Result<Option<(fs::File, PathBuf)>, Refused> {
     let project = Path::new(project_path);
     let no = |why: String| Refused { file: shown(project, file), why, writing: false };
-    let (f, meta, real, links) = match open_plain(file) {
+    let (f, meta, real, links) = match opener(file) {
         Ok(o) => o,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
         Err(e) => return Err(no(format!("it can't be opened ({})", e.kind()))),
@@ -283,7 +323,7 @@ fn open(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result<Op
     }
     match refusal(conn, project, file, &real, links, false) {
         Some(why) => Err(no(why)),
-        None => Ok(Some(f)),
+        None => Ok(Some((f, real))),
     }
 }
 
@@ -351,9 +391,14 @@ pub fn text_inside(project_path: &str, file: &Path, max: u64) -> Result<Option<S
 /// [`text_inside`] for a file that needn't be text (an icon, a backup).
 /// Read from the handle that was checked.
 pub fn bytes_inside(project_path: &str, file: &Path, max: u64) -> Result<Option<Vec<u8>>, Refused> {
+    bytes_inside_by(project_path, file, max, open_plain)
+}
+
+fn bytes_inside_by(project_path: &str, file: &Path, max: u64, opener: Opener) -> Result<Option<Vec<u8>>, Refused> {
     let ws = canon(Path::new(project_path));
-    let Some(f) = open(None, project_path, file)? else { return Ok(None) };
-    let real = real_of(&f).unwrap_or_default();
+    // Where the opener found it (the handle's own path, or the resolved
+    // name where the handle can't say).
+    let Some((f, real)) = open_at(None, project_path, file, opener)? else { return Ok(None) };
     let home = crate::paths::home_dir();
     if !real.starts_with(&ws) && !home_workspace_file(Path::new(project_path), &ws, home.as_deref(), file, &real, false) {
         return Err(Refused { file: shown(Path::new(project_path), file), why: "the file it leads to is outside the workspace".into(), writing: false });
@@ -372,16 +417,6 @@ fn read_capped(f: fs::File, project_path: &str, file: &Path, max: u64) -> Result
         return Err(no(if max >= 1024 * 1024 { format!("it is bigger than {} MB", max / (1024 * 1024)) } else { format!("it is bigger than {} KB", max / 1024) }));
     }
     Ok(bytes)
-}
-
-#[cfg(unix)]
-fn real_of(f: &fs::File) -> Option<PathBuf> {
-    agent_fence::fd_path(f)
-}
-
-#[cfg(not(unix))]
-fn real_of(_: &fs::File) -> Option<PathBuf> {
-    None
 }
 
 fn body_by(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result<Option<String>, Refused> {
@@ -497,6 +532,31 @@ pub fn body_in_dot_dir(file: &Path) -> Option<String> {
     }
 }
 
+/// `dir` is a folder really in the workspace at `project_path`: no link
+/// anywhere from the workspace down to it (itself included), and its real
+/// path inside the workspace. For a folder about to be moved or trashed by
+/// its name.
+pub fn own_dir(project_path: &str, dir: &Path) -> Result<(), String> {
+    let project = Path::new(project_path);
+    let no = |why: &str| String::from(Refused { file: shown(project, dir), why: why.into(), writing: true });
+    let below = dir.strip_prefix(project).map_err(|_| no("it isn't in the workspace"))?;
+    let mut at = project.to_path_buf();
+    for part in below.components() {
+        let std::path::Component::Normal(n) = part else { return Err(no("it isn't a plain path")) };
+        at.push(n);
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() => return Err(no("a part of its path is a link")),
+            Ok(_) => {}
+            Err(e) => return Err(no(&format!("it can't be checked ({})", e.kind()))),
+        }
+    }
+    let real = fs::canonicalize(dir).map_err(|e| no(&format!("it can't be checked ({})", e.kind())))?;
+    if !real.starts_with(canon(project)) {
+        return Err(no("the folder it leads to is outside the workspace"));
+    }
+    Ok(())
+}
+
 /// Make the folder `dir` of the workspace (and the ones above it that are
 /// missing), never through a link and never outside the workspace.
 pub fn make_dir(project_path: &str, dir: &Path) -> Result<(), String> {
@@ -516,6 +576,53 @@ pub fn make_dir(project_path: &str, dir: &Path) -> Result<(), String> {
 }
 
 fn write_by(conn: Option<&Connection>, project_path: &str, file: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_from_by(conn, project_path, file, &mut &bytes[..], u64::MAX).map(|_| ())
+}
+
+/// [`write`] with what `src` gives, at most `max` bytes (more: nothing is
+/// written). The number of bytes written.
+pub fn write_from(project_path: &str, file: &Path, src: &mut dyn std::io::Read, max: u64) -> Result<u64, String> {
+    write_from_by(None, project_path, file, src, max)
+}
+
+/// A temp file's name from `name`: at most 64 bytes of it, cut where a
+/// letter ends.
+#[cfg(unix)]
+fn cut_name(name: &std::ffi::OsStr) -> String {
+    let full = name.to_string_lossy();
+    let mut end = full.len().min(64);
+    while !full.is_char_boundary(end) {
+        end -= 1;
+    }
+    full[..end].to_string()
+}
+
+fn too_big(max: u64) -> String {
+    if max >= 1024 * 1024 {
+        format!("it is bigger than {} MB", max / (1024 * 1024))
+    } else {
+        format!("it is bigger than {} KB", max / 1024)
+    }
+}
+
+fn write_from_by(conn: Option<&Connection>, project_path: &str, file: &Path, src: &mut dyn std::io::Read, max: u64) -> Result<u64, String> {
+    let no = |why: String| String::from(Refused { file: shown(Path::new(project_path), file), why, writing: true });
+    let (opened, name) = folder_for(conn, project_path, file)?;
+    opened.replace_from(name, src, max).map_err(|e| no(format!("{e}")))
+}
+
+/// Put a link at `at` in the workspace that leads to `target` (a harness's
+/// copy of a skill), replacing what is at that name in one step: its folder
+/// made and checked as for [`write`], never through a link.
+pub fn symlink(project_path: &str, at: &Path, target: &Path) -> Result<(), String> {
+    let no = |why: String| String::from(Refused { file: shown(Path::new(project_path), at), why, writing: true });
+    let (opened, name) = folder_for(None, project_path, at)?;
+    opened.link(name, target).map_err(|e| no(format!("{e}")))
+}
+
+/// The folder `file` goes in, opened (its missing folders made from the
+/// opened one, never through a link) and checked, and the file's name.
+fn folder_for<'a>(conn: Option<&Connection>, project_path: &str, file: &'a Path) -> Result<(folder::Folder, &'a std::ffi::OsStr), String> {
     let project = Path::new(project_path);
     let no = |why: String| String::from(Refused { file: shown(project, file), why, writing: true });
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
@@ -534,7 +641,7 @@ fn write_by(conn: Option<&Connection>, project_path: &str, file: &Path, bytes: &
     if let Some(why) = refusal(conn, project, file, &opened.real.join(name), 1, true) {
         return Err(no(why));
     }
-    opened.replace(name, bytes).map_err(|e| no(format!("{e}")))
+    Ok((opened, name))
 }
 
 /// An open folder: files are put in the folder that was opened, whatever
@@ -543,7 +650,7 @@ fn write_by(conn: Option<&Connection>, project_path: &str, file: &Path, bytes: &
 mod folder {
     use std::ffi::{CString, OsStr};
     use std::fs::File;
-    use std::io::{self, Write};
+    use std::io;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
@@ -595,10 +702,35 @@ mod folder {
             Ok(cur)
         }
 
-        pub fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+        /// A link named `name` in this folder that leads to `target`,
+        /// replacing what was at that name in one step.
+        pub fn link(&self, name: &OsStr, target: &Path) -> io::Result<()> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let to = c(name)?;
-            let short: String = name.to_string_lossy().chars().take(64).collect();
+            let short = super::cut_name(name);
+            let tmp = c(OsStr::new(&format!(".{short}.{}.{}.link", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))?;
+            let t = c(target.as_os_str())?;
+            let fd = self.dir.as_raw_fd();
+            // SAFETY: a live fd we own and NUL-terminated names.
+            if unsafe { libc::symlinkat(t.as_ptr(), fd, tmp.as_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: live fds we own and NUL-terminated names.
+            if unsafe { libc::renameat(fd, tmp.as_ptr(), fd, to.as_ptr()) } != 0 {
+                let e = io::Error::last_os_error();
+                // SAFETY: a live fd we own and a NUL-terminated name.
+                unsafe { libc::unlinkat(fd, tmp.as_ptr(), 0) };
+                return Err(e);
+            }
+            Ok(())
+        }
+
+        /// Replace the file `name` in this folder, in one step, with what `src` gives, at most `max` bytes
+        /// (more: nothing is put there). The number of bytes put there.
+        pub fn replace_from(&self, name: &OsStr, src: &mut dyn io::Read, max: u64) -> io::Result<u64> {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let to = c(name)?;
+            let short = super::cut_name(name);
             let tmp = c(OsStr::new(&format!(".{short}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))?;
             let fd = self.dir.as_raw_fd();
             let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
@@ -609,13 +741,16 @@ mod folder {
             }
             // SAFETY: openat just returned this fd to us.
             let mut t = unsafe { File::from_raw_fd(t) };
-            let done = t.write_all(bytes).and_then(|_| t.sync_all()).and_then(|_| {
-                // SAFETY: live fds we own and NUL-terminated names.
-                match unsafe { libc::renameat(fd, tmp.as_ptr(), fd, to.as_ptr()) } {
-                    0 => Ok(()),
-                    _ => Err(io::Error::last_os_error()),
-                }
-            });
+            let done = io::copy(&mut io::Read::take(&mut *src, max.saturating_add(1)), &mut t)
+                .and_then(|n| if n > max { Err(io::Error::other(super::too_big(max))) } else { Ok(n) })
+                .and_then(|n| t.sync_all().map(|_| n))
+                .and_then(|n| {
+                    // SAFETY: live fds we own and NUL-terminated names.
+                    match unsafe { libc::renameat(fd, tmp.as_ptr(), fd, to.as_ptr()) } {
+                        0 => Ok(n),
+                        _ => Err(io::Error::last_os_error()),
+                    }
+                });
             if done.is_err() {
                 // SAFETY: a live fd we own and a NUL-terminated name.
                 unsafe { libc::unlinkat(fd, tmp.as_ptr(), 0) };
@@ -646,6 +781,19 @@ mod folder {
         }
         pub fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
             crate::fs_atomic::atomic_write(&self.real.join(name), bytes)
+        }
+
+        pub fn link(&self, name: &OsStr, target: &Path) -> io::Result<()> {
+            crate::fs_atomic::atomic_symlink(target, &self.real.join(name))
+        }
+
+        pub fn replace_from(&self, name: &OsStr, src: &mut dyn io::Read, max: u64) -> io::Result<u64> {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut io::Read::take(&mut *src, max.saturating_add(1)), &mut bytes)?;
+            if bytes.len() as u64 > max {
+                return Err(io::Error::other(super::too_big(max)));
+            }
+            self.replace(name, &bytes).map(|_| bytes.len() as u64)
         }
     }
 }

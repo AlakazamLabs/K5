@@ -127,11 +127,15 @@ fn deliver_federated_files(
                 p.display()
             ));
         }
-        let bytes = match std::fs::read(p) {
+        // Opened like any file handed in (a regular file, without waiting),
+        // and read only up to what the tray can still take.
+        let left = k2_core::federation::TRAY_MAX_BYTES.saturating_sub(total);
+        let bytes = match k2_core::workspace::work_item::open_delivered(p).and_then(|f| {
+            let mut b = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(f, left + 1), &mut b).map(|_| b).map_err(|e| format!("read {}: {e}", p.display()))
+        }) {
             Ok(b) => b,
-            Err(e) => {
-                return CliResponse::bad_request(format!("read {}: {e}", p.display()))
-            }
+            Err(e) => return CliResponse::bad_request(e),
         };
         total += bytes.len() as u64;
         let name = p
@@ -1044,6 +1048,20 @@ mod tests {
     /// M2 (S0): an agent delivers only files it may read itself. A
     /// credential folder (`~/.ssh`) or K2's own folder is refused for any
     /// agent; with its folder fence on, anything outside its workspace is
+    /// A federated tray send opens each file by the rule for its folder,
+    /// before anything leaves: one in the daemon's own folder is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_federated_tray_send_refuses_a_file_in_the_daemons_folder() {
+        let _home = k2_core::test_env::TempHome::new();
+        let k2 = k2_core::paths::k2_home();
+        std::fs::create_dir_all(&k2).unwrap();
+        std::fs::write(k2.join("daemon.token"), "TOKEN").unwrap();
+        let r = deliver_federated_files(&HashMap::new(), "agent", "nowhere.invalid", &[k2.join("daemon.token")]);
+        assert_eq!(r.status, "400 Bad Request", "{}", r.body);
+        assert!(r.body.contains("own folder") || r.body.contains("didn't read"), "{}", r.body);
+    }
+
     /// refused too. Nothing lands. The owner delivers as before.
     #[cfg(unix)]
     #[test]

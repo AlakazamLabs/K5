@@ -69,7 +69,7 @@ pub fn archive_orphan_top_tier_agents(project_path: &str) -> Vec<String> {
     }
 
     let archive_root = agents_root.join(".archive");
-    if fs::create_dir_all(&archive_root).is_err() {
+    if crate::workspace::own_file::make_dir(project_path, &archive_root).is_err() {
         return archived;
     }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
@@ -83,6 +83,10 @@ pub fn archive_orphan_top_tier_agents(project_path: &str) -> Vec<String> {
     for orphan in orphans {
         let src = agents_root.join(&orphan);
         let dst = archive_root.join(format!("{}-{}", orphan, stamp));
+        // Moved by name: only between folders really in the workspace.
+        if crate::workspace::own_file::own_dir(project_path, &src).is_err() || crate::workspace::own_file::own_dir(project_path, &archive_root).is_err() {
+            continue;
+        }
         if fs::rename(&src, &dst).is_err() {
             continue;
         }
@@ -509,8 +513,8 @@ pub fn migrate_filenames_to_uppercase(project_path: &str) {
                 }
                 let agent_path = entry.path();
 
-                case_rename(&agent_path.join("agent.md"), &agent_path.join("AGENT.md"));
-                case_rename(&agent_path.join("wakeup.md"), &agent_path.join("WAKEUP.md"));
+                case_rename(project_path, &agent_path.join("agent.md"), &agent_path.join("AGENT.md"));
+                case_rename(project_path, &agent_path.join("wakeup.md"), &agent_path.join("WAKEUP.md"));
 
                 let heartbeats_dir = agent_path.join("heartbeats");
                 if let Ok(hb_entries) = fs::read_dir(&heartbeats_dir) {
@@ -520,6 +524,7 @@ pub fn migrate_filenames_to_uppercase(project_path: &str) {
                         }
                         let sched_path = hb.path();
                         case_rename(
+                            project_path,
                             &sched_path.join("wakeup.md"),
                             &sched_path.join("WAKEUP.md"),
                         );
@@ -546,8 +551,12 @@ pub fn migrate_filenames_to_uppercase(project_path: &str) {
 /// Rename `from` → `to` with a temp-name intermediate step to survive
 /// case-insensitive filesystems. No-op if `from` doesn't exist OR if
 /// `to` already exists with different content (we don't want to clobber).
-fn case_rename(from: &std::path::Path, to: &std::path::Path) {
+fn case_rename(project_path: &str, from: &std::path::Path, to: &std::path::Path) {
     if !from.exists() {
+        return;
+    }
+    // Renamed by name: only in a folder really in the workspace.
+    if from.parent().is_none_or(|d| crate::workspace::own_file::own_dir(project_path, d).is_err()) {
         return;
     }
     if to.exists() {
@@ -810,7 +819,7 @@ pub fn harvest_per_agent_claude_md_files(project_path: &str) {
         log_if_err(
             "harvest sentinel",
             &sentinel,
-            fs_atomic::atomic_write(&sentinel, b""),
+            crate::workspace::own_file::write(project_path, &sentinel, ""),
         );
     } else {
         log_if_err::<(), _>(

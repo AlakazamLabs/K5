@@ -699,3 +699,186 @@ fn only_a_file_in_the_staging_folders_is_read_as_given() {
     assert!(r.is_err(), "{r:?}");
     assert!(p.holds("secret-token").is_empty());
 }
+
+// ── Windows, deliveries, staging, skills and onboarding ───────────────
+
+/// Where the opened file can't say where it is (Windows), the name
+/// is resolved first: a file of the workspace is still read, and a link
+/// out of it is still refused.
+#[test]
+fn the_name_resolving_opener_reads_inside_and_refuses_a_link_out() {
+    let p = Place::new("off");
+    fs::write(&p.role, "Invoices\n").unwrap();
+    assert_eq!(bytes_inside_by(&p.path(), &p.role, BODY_BYTES, open_by_name), Ok(Some(b"Invoices\n".to_vec())));
+    let out = p.at("notes/outside.txt", "secret\n");
+    p.link(&out);
+    assert!(bytes_inside_by(&p.path(), &p.role, BODY_BYTES, open_by_name).is_err());
+}
+
+/// An attachment is never written through a linked inbox folder.
+#[test]
+fn a_delivery_never_writes_through_a_linked_inbox_folder() {
+    let p = Place::new("off");
+    let src = p.ws.join("report.bin");
+    fs::write(&src, "attachment-bytes").unwrap();
+    let dot = crate::workspace_dot_dir(p.path());
+    let files = dot.join("inbox/evil.files").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let out = p.linked_dir(&files, "notes/keys");
+    let r = crate::inbox::deliver_files(&p.ws, std::slice::from_ref(&src), Some("evil"), Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    let r = crate::inbox::deliver_files(&p.ws, &[src.clone(), p.ws.join("report.bin")], Some("evil"), Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    // The inbox folder itself linked out.
+    let _ = fs::remove_file(dot.join("inbox/evil.files"));
+    let inbox = dot.join("inbox").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let _ = fs::remove_dir_all(dot.join("inbox"));
+    let out2 = p.linked_dir(&inbox, "notes/inbox");
+    let r = crate::inbox::deliver_files(&p.ws, std::slice::from_ref(&src), Some("plain"), Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(fs::read_dir(&out2).unwrap().count(), 0);
+}
+
+/// The host's packs are read-only for a home that is a workspace,
+/// whatever the letter case where names are one folder in any case.
+#[test]
+fn the_read_only_packs_hold_in_any_letter_case_where_the_system_folds_it() {
+    fn names(v: &[&'static str]) -> Vec<&'static std::ffi::OsStr> {
+        v.iter().map(|s| std::ffi::OsStr::new(*s)).collect()
+    }
+    assert!(read_only_part(&names(&["context", "catalog", "Packs", "x.md"]), true));
+    assert!(read_only_part(&names(&["Context", "CATALOG", "packs. ", "x.md"]), true));
+    assert!(read_only_part(&names(&["context", "catalog", "packs", "x.md"]), false));
+    // Case-sensitive systems: another folder.
+    assert!(!read_only_part(&names(&["context", "catalog", "Packs", "x.md"]), false));
+    assert_eq!(FOLDS_CASE, cfg!(any(target_os = "macos", windows)));
+}
+
+/// In the staging folders, a hard link and a Postal envelope are not
+/// read; a Postal message's file is.
+#[test]
+fn staging_refuses_a_hard_link_and_a_postal_envelope() {
+    let p = Place::new("off");
+    let k2 = crate::paths::k2_home();
+    fs::create_dir_all(&k2).unwrap();
+    fs::write(k2.join("daemon.token"), "secret-token\n").unwrap();
+    let staged = k2.join("run/agent-reads/h/0/todo.md");
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    fs::hard_link(k2.join("daemon.token"), &staged).unwrap();
+    let r = crate::inbox::deliver_files(&p.ws, &[staged], None, Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    let postal = crate::postal::files::inbound_root();
+    fs::create_dir_all(postal.join("d1.files")).unwrap();
+    fs::write(postal.join("d1.json"), "{\"secret\":\"secret-token\"}").unwrap();
+    let r = crate::inbox::deliver_files(&p.ws, &[postal.join("d1.json")], Some("t"), Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    fs::write(postal.join("d1.files/message.md"), "# Hello\n\nfrom postal\n").unwrap();
+    let r = crate::inbox::deliver_files(&p.ws, &[postal.join("d1.files/message.md")], None, Some("agent"), Some("test"), None);
+    assert!(r.is_ok(), "{r:?}");
+    assert!(p.holds("secret-token").is_empty());
+}
+
+/// A daemon folder set without a dot-folder name is still closed to
+/// a delivery and to the work-item reader.
+#[test]
+fn a_daemon_folder_without_a_dot_name_is_still_closed() {
+    let p = Place::new("off");
+    let bare = p.home.path().join("k2-daemon-home");
+    fs::create_dir_all(&bare).unwrap();
+    fs::write(bare.join("daemon.token"), "secret-token\n").unwrap();
+    let _k5 = crate::test_env::EnvVar::set("K5_HOME_OVERRIDE", &bare);
+    let _k2 = crate::test_env::EnvVar::set("K2_HOME_OVERRIDE", &bare);
+    assert_eq!(crate::paths::k2_home(), bare);
+    let r = crate::inbox::deliver_files(&p.ws, &[bare.join("daemon.token")], Some("t"), Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    assert!(crate::workspace::work_item::safe_read_to_string(&bare.join("daemon.token")).is_err());
+    assert!(p.holds("secret-token").is_empty());
+}
+
+/// A skill is neither made nor trashed through a linked skills folder.
+#[test]
+fn a_skill_is_neither_made_nor_trashed_through_a_linked_folder() {
+    let p = Place::new("off");
+    let dot = crate::workspace_dot_dir(p.path());
+    let rel = dot.join("skills").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let out = p.linked_dir(&rel, "notes/skills");
+    fs::create_dir_all(out.join("keep")).unwrap();
+    fs::write(out.join("keep/SKILL.md"), "# Keep\n").unwrap();
+    assert!(crate::skills::crud::create(&p.path(), "made", None).is_err());
+    assert!(!out.join("made").exists());
+    assert!(crate::skills::crud::remove(&p.path(), "keep").is_err());
+    assert!(out.join("keep/SKILL.md").exists());
+}
+
+/// No folder is made outside through a linked context folder.
+#[test]
+fn a_roster_makes_no_folder_through_a_linked_context_folder() {
+    let p = Place::new("off");
+    let out = p.linked_dir(".k2/context", "notes/context");
+    let _ = crate::workspace::context_layers::sync_connections_roster_file(&p.path());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+}
+
+/// A harness's copy of a skill is never put through a linked folder.
+#[test]
+fn a_harness_skill_link_is_never_put_through_a_linked_folder() {
+    let p = Place::new("off");
+    crate::workspace::onboarding::set_harness_fanout_enabled(&p.path(), true).expect("fan-out on");
+    let out = p.linked_dir(".claude/skills", "notes/claude-skills");
+    crate::skills::writer::write_skill_to_all_harnesses(&p.path(), "notes", "custom", 1, "Notes", "# Notes\n", false);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+}
+
+/// Onboarding's flags and a disabled CLAUDE.md never go through a
+/// linked dot folder.
+#[test]
+fn onboarding_flags_and_a_disabled_claude_md_stay_in_the_workspace() {
+    let p = Place::new("off");
+    let dot = crate::workspace_dot_dir(p.path());
+    let rel = dot.strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let out = p.linked_dir(&rel, "notes/dot");
+    assert!(crate::workspace::onboarding::skip_harness_management(&p.path()).is_err());
+    assert!(crate::workspace::onboarding::set_harness_fanout_enabled(&p.path(), true).is_err());
+    fs::write(p.ws.join("CLAUDE.md"), "mine\n").unwrap();
+    assert!(crate::workspace::harness::disable_workspace_claude_md(p.path()).is_err());
+    assert!(p.ws.join("CLAUDE.md").exists());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+}
+
+/// The filename migration renames nothing through a linked folder.
+#[test]
+fn the_filename_migration_renames_nothing_through_a_linked_folder() {
+    let p = Place::new("off");
+    let agents = crate::workspace::agent_identity::agents_dir(&p.path());
+    let rel = agents.strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let out = p.linked_dir(&rel, "notes/agents");
+    fs::create_dir_all(out.join("x")).unwrap();
+    fs::write(out.join("x/agent.md"), "outside\n").unwrap();
+    crate::workspace::migrations::migrate_filenames_to_uppercase(&p.path());
+    let names: Vec<String> = fs::read_dir(out.join("x")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["agent.md".to_string()]);
+}
+
+/// A tray bundle is opened by the rule for its folder: one in the
+/// daemon's own folder is refused.
+#[test]
+fn a_tray_bundle_in_the_daemons_folder_is_refused() {
+    let p = Place::new("off");
+    let k2 = crate::paths::k2_home();
+    fs::create_dir_all(&k2).unwrap();
+    let bundle = k2.join("b.tar.gz");
+    {
+        let gz = flate2::write::GzEncoder::new(fs::File::create(&bundle).unwrap(), flate2::Compression::default());
+        let mut tb = tar::Builder::new(gz);
+        let data = b"secret-bundle\n";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        tb.append_data(&mut h, "files/x.md", &data[..]).unwrap();
+        tb.into_inner().unwrap().finish().unwrap();
+    }
+    let r = crate::inbox::unpack_tray_bundle(&p.ws, &bundle, Some("t"), Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    assert!(p.holds("secret-bundle").is_empty());
+}

@@ -1502,14 +1502,7 @@ fn sync_live_kind_file(project_path: &str, kind: LiveKind) -> Result<(), Context
     let (path, _, _) = live_kind_meta(kind);
     let rel = normalize_catalog_path(project_path, path)?;
     let abs = Path::new(project_path).join(&rel);
-    if let Some(parent) = abs.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            ContextError::Db(format!(
-                "cannot create context catalog directory {}: {e}",
-                parent.display()
-            ))
-        })?;
-    }
+    // Its folders are made by the write, never through a link.
     let body = render_live_file(project_path, kind);
     if own_file::body(project_path, &abs).ok().flatten().as_deref() == Some(body.as_str()) {
         return Ok(());
@@ -2028,14 +2021,7 @@ fn materialize_pack_if_needed(
 
     let abs = Path::new(project_path).join(rel_path);
     if !abs.is_file() {
-        if let Some(parent) = abs.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                ContextError::Db(format!(
-                    "cannot create context catalog directory {}: {e}",
-                    parent.display()
-                ))
-            })?;
-        }
+        // Its folders are made by the write, never through a link.
         let body = match entry.source.as_str() {
             "catalog:manager" => MANAGER_PACK_MD,
             // An old row whose file went missing gets the old body back.

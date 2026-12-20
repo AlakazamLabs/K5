@@ -108,7 +108,8 @@ future wake of every agent.
 pub fn upsert_k2_section(project_path: &str, file_path: &Path, content: &str) {
     let section = format!("{}\n{}\n{}", K2_SECTION_BEGIN, content, K2_SECTION_END);
 
-    let existing = match own_file::body(project_path, file_path) {
+    // Only text really in the workspace is kept (it is written back there).
+    let existing = match own_file::text_inside(project_path, file_path, own_file::BODY_BYTES) {
         Ok(text) => text.unwrap_or_default(),
         Err(r) => return own_file::told(project_path, &r),
     };
@@ -207,23 +208,17 @@ pub fn write_skill_to_all_harnesses(
         return;
     }
 
-    // Claude Code: .claude/skills/{name}/SKILL.md → symlink
-    let claude_dir = root.join(".claude/skills").join(skill_name);
-    let _ = fs::create_dir_all(&claude_dir);
-    force_symlink(&canonical_path, &claude_dir.join("SKILL.md"));
-
-    // OpenCode: .opencode/agent/{name}.md → symlink
-    let opencode_dir = root.join(".opencode/agent");
-    let _ = fs::create_dir_all(&opencode_dir);
-    force_symlink(
-        &canonical_path,
-        &opencode_dir.join(format!("{}.md", skill_name)),
-    );
-
-    // Pi: .pi/skills/{name}/SKILL.md → symlink
-    let pi_dir = root.join(".pi/skills").join(skill_name);
-    let _ = fs::create_dir_all(&pi_dir);
-    force_symlink(&canonical_path, &pi_dir.join("SKILL.md"));
+    // Each harness's copy is a link to the canonical file, put in the
+    // workspace's own folders (made there, never through a link).
+    // Claude Code: .claude/skills/{name}/SKILL.md; OpenCode:
+    // .opencode/agent/{name}.md; Pi: .pi/skills/{name}/SKILL.md.
+    for at in [
+        root.join(".claude/skills").join(skill_name).join("SKILL.md"),
+        root.join(".opencode/agent").join(format!("{}.md", skill_name)),
+        root.join(".pi/skills").join(skill_name).join("SKILL.md"),
+    ] {
+        log_if_err("harness skill link", &at, own_file::symlink(project_path, &at, &canonical_path));
+    }
 
     // Marker-injected shared files. Only the workspace skill writes
     // here — otherwise each per-agent run clobbers the block written
@@ -231,7 +226,6 @@ pub fn write_skill_to_all_harnesses(
     if write_shared_markers {
         // cwd AGENTS.md is owned by generate — never marker-inject here.
         let github_dir = root.join(".github");
-        let _ = fs::create_dir_all(&github_dir);
         upsert_k2_section(project_path, &github_dir.join("copilot-instructions.md"), content);
     }
 }

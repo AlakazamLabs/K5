@@ -291,7 +291,13 @@ pub fn disable_workspace_claude_md(project_path: String) -> Result<(), String> {
     let disabled = crate::workspace_dot_dir(&project_path).join("CLAUDE.md.disabled");
 
     if claude_md.exists() {
-        // Move to .k2so/ rather than delete — preserves any user edits
+        // Move to .k2so/ rather than delete — preserves any user edits;
+        // only into the workspace's own folder, never through a link.
+        let dot = crate::workspace_dot_dir(&project_path);
+        if fs::symlink_metadata(&dot).is_err() {
+            crate::workspace::own_file::make_dir(&project_path, &dot)?;
+        }
+        crate::workspace::own_file::own_dir(&project_path, &dot)?;
         fs::rename(&claude_md, &disabled)
             .map_err(|e| format!("Failed to disable CLAUDE.md: {}", e))?;
     }

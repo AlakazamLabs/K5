@@ -172,15 +172,10 @@ pub fn create(
         return Err(format!("Skill '{}' already exists", name));
     }
 
-    // Make sure `.k2so/skills/` itself exists — the parent of `dir`.
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!("Failed to create skills root {}: {}", parent.display(), e)
-        })?;
-    }
-    fs::create_dir_all(&dir).map_err(|e| {
-        format!("Failed to create skill dir {}: {}", dir.display(), e)
-    })?;
+    // The skills folder and this skill's are made in the workspace's own
+    // folder, never through a link.
+    crate::workspace::own_file::make_dir(project_path, &dir)
+        .map_err(|e| format!("Failed to create skill dir {}: {}", dir.display(), e))?;
 
     let body = match from_skill {
         Some(seed_name) => {
@@ -218,6 +213,9 @@ pub fn remove(project_path: &str, name: &str) -> Result<(), String> {
     if !dir.exists() {
         return Err(format!("Skill '{}' does not exist", name));
     }
+    // Only a folder really in the workspace: a link on the way would send
+    // something else to the Trash.
+    crate::workspace::own_file::own_dir(project_path, &dir).map_err(|e| format!("Skill '{}' wasn't trashed: {}", name, e))?;
     safe_delete::trash(&dir).map_err(|e| format!("Failed to trash skill '{}': {}", name, e))?;
     refresh_agents_md_if_skills_roster(project_path);
     Ok(())

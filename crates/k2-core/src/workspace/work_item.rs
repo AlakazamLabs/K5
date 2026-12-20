@@ -87,6 +87,9 @@ pub fn read_work_item(path: &Path, folder: &str) -> Option<WorkItem> {
 /// A file in a workspace's `.k2` folder is read by the rule for the
 /// workspace's own files ([`super::own_file`]).
 pub fn safe_read_to_string(path: &Path) -> Result<String, String> {
+    if let Some(why) = in_bare_k2_home(path) {
+        return Err(why);
+    }
     if path.components().any(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy())) {
         return match super::own_file::in_dot_dir(path, MAX_FILE_SIZE) {
             Ok(text) => text.ok_or_else(|| format!("Cannot read {}: there is no such file", path.display())),
@@ -122,11 +125,16 @@ pub fn read_delivered(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("Failed to read {}: it isn't UTF-8 text", path.display()))
 }
 
-/// Copy a file handed in to be delivered to `to` (see [`open_delivered`]).
-pub fn copy_delivered(path: &Path, to: &Path) -> Result<u64, String> {
+/// The most a delivered attachment may be.
+pub const DELIVERED_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Copy a file handed in to be delivered (see [`open_delivered`]) to `to`
+/// in `workspace`'s own folder: written by [`super::own_file`]'s rule (its
+/// folders made there, never through a link, nothing outside the
+/// workspace), at most [`DELIVERED_MAX_BYTES`]. The bytes copied.
+pub fn copy_delivered(workspace: &Path, path: &Path, to: &Path) -> Result<u64, String> {
     let mut f = open_delivered(path)?;
-    let mut out = fs::File::create(to).map_err(|e| format!("copy {}: {e}", path.display()))?;
-    std::io::copy(&mut f, &mut out).map_err(|e| format!("copy {}: {e}", path.display()))
+    super::own_file::write_from(&workspace.to_string_lossy(), to, &mut f, DELIVERED_MAX_BYTES).map_err(|e| format!("copy {}: {e}", path.display()))
 }
 
 /// Open a file handed in to be delivered:
@@ -143,6 +151,9 @@ pub fn copy_delivered(path: &Path, to: &Path) -> Result<u64, String> {
 pub fn open_delivered(path: &Path) -> Result<fs::File, String> {
     if let Some(root) = staged_root(path) {
         return open_staged(&root, path);
+    }
+    if let Some(why) = in_bare_k2_home(path) {
+        return Err(why);
     }
     if path.components().any(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy())) {
         return match super::own_file::open_in_dot_dir(path) {
@@ -179,11 +190,34 @@ fn staging_roots() -> [PathBuf; 2] {
 }
 
 /// The staging folder `path` is in by name (absolute, plain names only).
+/// In the Postal folder only a message's files (`<id>.files/…`), never the
+/// stored envelopes beside them.
 fn staged_root(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) {
         return None;
     }
-    staging_roots().into_iter().find(|r| path.starts_with(r) && path != r.as_path())
+    let [reads, postal] = staging_roots();
+    if path.starts_with(&reads) && path != reads.as_path() {
+        return Some(reads);
+    }
+    let rest = path.strip_prefix(&postal).ok()?;
+    let mut parts = rest.components();
+    let first = parts.next()?.as_os_str().to_string_lossy().into_owned();
+    (first.ends_with(".files") && parts.next().is_some()).then_some(postal)
+}
+
+/// When the daemon's folder has no dot-folder name (`K2_HOME` set to such a
+/// folder), the rule for a workspace's own files doesn't know it by name:
+/// a path in it is refused here, under any name that leads there.
+fn in_bare_k2_home(path: &Path) -> Option<String> {
+    let k2 = crate::paths::k2_home();
+    if k2.components().any(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy())) {
+        return None;
+    }
+    let real_k2 = fs::canonicalize(&k2).unwrap_or(k2.clone());
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    (path.starts_with(&k2) || real.starts_with(&real_k2))
+        .then(|| format!("Cannot read {}: it is in {}'s own folder", path.display(), crate::brand::PRODUCT_NAME))
 }
 
 /// A staged file: no link anywhere from the daemon's folder down to it,
@@ -205,7 +239,21 @@ fn open_staged(root: &Path, path: &Path) -> Result<fs::File, String> {
     if !real.starts_with(&real_root) {
         return Err(no("it isn't in the daemon's staging folder"));
     }
-    open_plain_file(path, true)
+    let f = open_plain_file(path, true)?;
+    // Checked again on what was opened: where it is, and that it has one name.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = crate::agent_fence::fd_path(&f).ok_or_else(|| no("where it is can't be read"))?;
+        if !opened.starts_with(&real_root) || opened.to_string_lossy().ends_with(" (deleted)") {
+            return Err(no("it isn't in the daemon's staging folder"));
+        }
+        let links = f.metadata().map_err(|e| no(&e.to_string()))?.nlink();
+        if links != 1 {
+            return Err(no("it has more than one name (a hard link), or none"));
+        }
+    }
+    Ok(f)
 }
 
 /// Thin wrapper around [`crate::fs_atomic::atomic_write_str`]

@@ -364,7 +364,7 @@ pub fn compose(
     let body_r = crate::redaction::redact(body);
     let (title, body) = (title_r.as_str(), body_r.as_str());
     let root = inbox_root(workspace);
-    fs::create_dir_all(&root).map_err(|e| format!("create inbox dir: {e}"))?;
+    crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &root).map_err(|e| format!("create inbox dir: {e}"))?;
 
     let filename = allocate_md_filename(&root, title);
     let priority = priority.unwrap_or("normal").to_string();
@@ -447,7 +447,7 @@ pub fn deliver_file(
         .unwrap_or(false);
 
     let root = inbox_root(workspace);
-    fs::create_dir_all(&root).map_err(|e| format!("create inbox dir: {e}"))?;
+    crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &root).map_err(|e| format!("create inbox dir: {e}"))?;
 
     if is_md {
         deliver_markdown_file(
@@ -460,6 +460,7 @@ pub fn deliver_file(
         )
     } else {
         deliver_binary_file(
+            workspace,
             &root,
             source_path,
             title_override,
@@ -565,13 +566,13 @@ pub fn deliver_files(
     let source_tag = source.unwrap_or("msg-inbox").to_string();
     let from_tag = from.unwrap_or("self").to_string();
     let root = inbox_root(workspace);
-    fs::create_dir_all(&root).map_err(|e| format!("create inbox dir: {e}"))?;
+    crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &root).map_err(|e| format!("create inbox dir: {e}"))?;
 
     let title = resolve_multi_title(title_override, source_paths);
     let filename = allocate_md_filename(&root, &title);
     let id = filename.strip_suffix(".md").unwrap_or(&filename).to_string();
     let files_dir = root.join(format!("{id}.files"));
-    fs::create_dir_all(&files_dir).map_err(|e| format!("create sidecar dir: {e}"))?;
+    crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &files_dir).map_err(|e| format!("create sidecar dir: {e}"))?;
 
     let mut sidecar_paths: Vec<String> = Vec::with_capacity(source_paths.len());
     let mut body_lines: Vec<String> = Vec::with_capacity(source_paths.len() + 8);
@@ -597,9 +598,8 @@ pub fn deliver_files(
         used_names.push(safe_name.clone());
 
         let sidecar = files_dir.join(&safe_name);
-        crate::workspace::work_item::copy_delivered(source_path, &sidecar)
+        let file_size = crate::workspace::work_item::copy_delivered(workspace, source_path, &sidecar)
             .map_err(|e| format!("copy sidecar: {e}"))?;
-        let file_size = fs::metadata(&sidecar).map(|m| m.len()).unwrap_or(0);
         let size_human = human_bytes(file_size);
         let rel_sidecar = format!("{id}.files/{safe_name}");
         body_lines.push(format!(
@@ -664,8 +664,10 @@ pub fn unpack_tray_bundle(
     fs::create_dir_all(&tmp_root).map_err(|e| format!("create unpack dir: {e}"))?;
 
     let extract_result = (|| -> Result<Vec<PathBuf>, String> {
-        let file = fs::File::open(bundle_tar_gz_path)
-            .map_err(|e| format!("open bundle {}: {e}", bundle_tar_gz_path.display()))?;
+        // Opened like any file handed in: a regular file only, without
+        // waiting, by the rule for its folder.
+        let file = crate::workspace::work_item::open_delivered(bundle_tar_gz_path)
+            .map_err(|e| format!("open bundle: {e}"))?;
         let dec = flate2::read::GzDecoder::new(file);
         let mut ar = tar::Archive::new(dec);
         let mut extracted: Vec<PathBuf> = Vec::new();
@@ -944,6 +946,7 @@ fn deliver_markdown_file(
 }
 
 fn deliver_binary_file(
+    workspace: &Path,
     root: &Path,
     source_path: &Path,
     title_override: Option<&str>,
@@ -957,20 +960,16 @@ fn deliver_binary_file(
         .and_then(|n| n.to_str())
         .unwrap_or("attachment");
     let safe_name = sanitize_sidecar_filename(original_name);
-    let file_size = fs::metadata(source_path)
-        .map(|m| m.len())
-        .unwrap_or(0);
-    let size_human = human_bytes(file_size);
-
     let filename = allocate_md_filename(root, &title);
     let id = filename.strip_suffix(".md").unwrap_or(&filename).to_string();
     let files_dir = root.join(format!("{id}.files"));
-    fs::create_dir_all(&files_dir).map_err(|e| format!("create sidecar dir: {e}"))?;
     let sidecar = files_dir.join(&safe_name);
 
-    // Copy bytes (not rename — source stays with the caller).
-    crate::workspace::work_item::copy_delivered(source_path, &sidecar)
+    // Copy bytes (not rename — source stays with the caller), into the
+    // workspace's own folder only; the size is what was copied.
+    let file_size = crate::workspace::work_item::copy_delivered(workspace, source_path, &sidecar)
         .map_err(|e| format!("copy sidecar: {e}"))?;
+    let size_human = human_bytes(file_size);
 
     let rel_sidecar = format!("{id}.files/{safe_name}");
     let created = simple_date_now();
