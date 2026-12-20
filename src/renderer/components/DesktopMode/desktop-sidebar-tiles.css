@@ -221,3 +221,16 @@ html[data-style="terminal"] .dsl-root [data-nav-footer] [data-nav-collapse]:hove
   color: var(--color-text-secondary);
   background: var(--color-wash-1);
 }
+
+/* The rail's Active zone: its label under the rule, one line, centred in
+   the column (the nav's section label sets its size and ink). */
+.dsl-root .dsl-active-label { display: block; line-height: 1.4; text-align: center; }
+
+/* The open Active drawer: its shortcut hint and its row numbers take the
+   small-label size (the type scale's hint size), so neither is the smallest
+   text in the sidebar. The size only: the ink, and its contrast, stay the
+   shared ones. Scoped here, so the sidebar with the mode off keeps both. */
+.dsl-root [data-active-bar] [data-shortcut-hint],
+.dsl-root [data-active-bar] [data-slot="number"] {
+  font-size: var(--type-sm);
+}

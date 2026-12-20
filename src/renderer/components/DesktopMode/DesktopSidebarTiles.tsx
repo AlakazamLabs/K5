@@ -55,6 +55,7 @@ import { NAV_COLLAPSE_GAP_PX, SidebarCollapseButton } from '@/components/Sidebar
 import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from '@/components/Sidebar/add-menu'
 import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
 import { NavRowDivider, SingleProjectItem, navListedProjects } from '@/components/Sidebar/Sidebar'
+import { NavSectionLabel } from '@/components/Sidebar/NavSection'
 import { openAgentRowMenu } from '@/components/Sidebar/agent-row-menu'
 import { NAV_ROW_TEXT_INSET, RowDropLine, reorderedZoneIds, useRowDragReorder } from '@/components/Sidebar/row-drag-reorder'
 import { activeShortcutText } from '@/components/Sidebar/active-pins-reorder'
@@ -361,6 +362,7 @@ function AgentTile({
   nameGap,
   padY,
   extraLabel,
+  zone,
 }: {
   project: ProjectWithWorkspaces
   m: TileMetrics
@@ -375,6 +377,10 @@ function AgentTile({
   padY: number
   /** More for the accessible name (the Active zone's shortcut). */
   extraLabel?: string | null
+  /** The zone's word before the name in the tip and the accessible name
+   *  ("Active · docs"), so a kept tile never reads as a copy of the tile
+   *  above it. */
+  zone?: string
 }): React.JSX.Element {
   const tip = useTip()
   const view = useAgentStatus(primaryScope(), { projectId: project.id, path: project.path, heartbeatEnabled: project.heartbeatEnabled })
@@ -390,8 +396,9 @@ function AgentTile({
   // The state in the marks' own words (the rows' tips): the tip and the
   // accessible name both carry it, so a hover says what the mark means.
   const said = [project.name, mark ? markTitle : '', hasUnread ? `${unread!.unread} unread${unread!.muted ? ' (muted)' : ''}` : ''].filter(Boolean)
-  const label = [...said, extraLabel ?? ''].filter(Boolean).join(', ')
-  const tipText = said.join(' · ')
+  const lead = zone ? `${zone} · ` : ''
+  const label = lead + [...said, extraLabel ?? ''].filter(Boolean).join(', ')
+  const tipText = lead + said.join(' · ')
   return (
     <button
       type="button"
@@ -572,8 +579,10 @@ export function DesktopRailTiles(): React.JSX.Element {
       </div>
 
       {/* The rail's Active zone (today: small icons under a rule, at most
-          40% of the rail): small tiles with their names, in the column on
-          the big tiles' axis and at their width. */}
+          40% of the rail): under the rule its "Active" label, then small
+          tiles with their names, in the column on the big tiles' axis and
+          at their width. Each says "Active · <name>", so a kept agent that
+          is also in the list reads as the kept set, not a copy. */}
       {active.length > 0 && (
         <div
           className="dsl-rail-active hide-scrollbar w-full flex-shrink min-h-0 max-h-[40%] overflow-y-auto overflow-x-hidden border-t border-[var(--color-border)]"
@@ -582,6 +591,11 @@ export function DesktopRailTiles(): React.JSX.Element {
           aria-label="Active"
         >
           <div className="flex flex-col items-center" style={{ gap: 2, padding: '6px 0 4px' }}>
+            {/* Its name under the rule, the nav's section label (the group
+                already says it to a screen reader). */}
+            <span className="dsl-active-label" data-dsl-active-label="" aria-hidden="true">
+              <NavSectionLabel>Active</NavSectionLabel>
+            </span>
             {active.map((p, i) => (
               <AgentTile
                 key={p.id}
@@ -595,6 +609,7 @@ export function DesktopRailTiles(): React.JSX.Element {
                 nameGap={activeNameGap}
                 padY={activePadY}
                 extraLabel={activeShortcutText(i, shortcutLayout)}
+                zone="Active"
               />
             ))}
           </div>
