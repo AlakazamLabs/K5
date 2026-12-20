@@ -59,7 +59,7 @@ describe('markdown task boxes', () => {
 
   it('guard: every markdown surface renders through the wrapper, which stamps the boxes', () => {
     const src = readFileSync(join(__dirname, 'Markdown.tsx'), 'utf8')
-    expect(src).toContain('const rehypePlugins = [...(props.rehypePlugins ?? []), ...(inGarden ? [] : [markTaskBoxes]),')
+    expect(src).toContain('const rehypePlugins = [...(props.rehypePlugins ?? []), ...(inGarden ? [] : [markTaskBoxes, sizeOrderedLists]),')
     expect(readFileSync(join(repo, 'src/renderer/components/FileViewerPane/MarkdownPreview.tsx'), 'utf8')).toContain("import Markdown from '@/components/Markdown/Markdown'")
     expect(readFileSync(join(repo, 'src/renderer/components/common/ChatMessage.tsx'), 'utf8')).toContain("import Markdown from '@/components/Markdown/Markdown'")
   })

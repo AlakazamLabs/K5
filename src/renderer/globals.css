@@ -955,9 +955,24 @@ html[data-style="glass"][data-palette="veil"] [data-chrome="bar"] :is(.hover\:bg
   color: var(--color-text-primary);
 }
 
-/* Meslo "10." is about 3em. The box hides overflow, so a tighter pad clips the digits. */
-.chat-markdown ol {
+/* A Garden keeps the room it always had for a numbered list's markers. */
+.chat-markdown ol:where([data-zen-root] *) {
   padding-left: 3em;
+}
+
+/* Every list keeps exactly the room its own markers need, so none clips (a
+   chat body cuts its sides) and none sits far in. The marker is the number
+   (or the bullet), then ". " or " ": `--md-ol-digits` characters (the
+   Markdown wrapper writes it on each numbered list, from its widest number)
+   plus 2. `ch` is the body font's own digit width, so it holds in Meslo and
+   in the system font. A bullet list takes a one-digit list's room, so bullets
+   and numbers at one level start their words together, and a nested list
+   steps in by the same rule from its parent item's words. The variable is
+   set again on each list (the wrapper's inline value wins), so a nested list
+   never takes its parent's width. Not in a Garden: :where() keeps the weight. */
+:is(.markdown-content, .chat-markdown) :is(ul, ol):where(:not([data-zen-root] *)) {
+  --md-ol-digits: 1;
+  padding-left: calc(var(--md-ol-digits) * 1ch + 2ch);
 }
 
 .chat-markdown li {

@@ -69,6 +69,36 @@ function markTaskBoxes(): (tree: HastNode) => void {
   return walk
 }
 
+/** The widest number an ordered list shows, in characters (a minus sign
+ *  counts as one): the start, or its last item, `start + n - 1` (going down
+ *  when `reversed`). */
+export function orderedListDigits(start: number, count: number, reversed = false): number {
+  const first = Number.isFinite(start) ? Math.trunc(start) : 1
+  const n = Math.max(count, 1)
+  const last = reversed ? first - (n - 1) : first + (n - 1)
+  return Math.max(String(first).length, String(last).length)
+}
+
+/** A rehype step that tells each numbered list how wide its widest number
+ *  is (`--md-ol-digits`, read by globals.css), so the list keeps exactly the
+ *  room its own markers need: one digit for 1-9, two for 8-11, three for
+ *  98-101. A fixed room clipped "10." or left 1-3 far in. Not in a Garden,
+ *  which keeps the room it always had. */
+function sizeOrderedLists(): (tree: HastNode) => void {
+  const walk = (node: HastNode): void => {
+    if (node.type === 'element' && node.tagName === 'ol') {
+      const p = (node.properties ??= {})
+      const start = typeof p.start === 'number' ? p.start : Number(p.start ?? 1)
+      const items = (node.children ?? []).filter((c) => c.type === 'element' && c.tagName === 'li').length
+      const reversed = p.reversed === true || p.reversed === ''
+      const own = typeof p.style === 'string' && p.style.trim() ? `${p.style.trim().replace(/;$/, '')}; ` : ''
+      p.style = `${own}--md-ol-digits: ${orderedListDigits(start, items, reversed)}`
+    }
+    for (const child of node.children ?? []) walk(child)
+  }
+  return walk
+}
+
 /** A rehype step that drops every `title` (a link's or an image's hover
  *  tip), for "Show hover tips" off. */
 function dropTitles(): (tree: HastNode) => void {
@@ -82,6 +112,6 @@ function dropTitles(): (tree: HastNode) => void {
 export default function Markdown(props: Options): React.JSX.Element {
   const tipsShown = useTipsShown()
   const inGarden = useContext(MarkdownInGardenContext)
-  const rehypePlugins = [...(props.rehypePlugins ?? []), ...(inGarden ? [] : [markTaskBoxes]), ...(tipsShown ? [] : [dropTitles])]
+  const rehypePlugins = [...(props.rehypePlugins ?? []), ...(inGarden ? [] : [markTaskBoxes, sizeOrderedLists]), ...(tipsShown ? [] : [dropTitles])]
   return <ReactMarkdown urlTransform={safeUrlTransform} {...props} rehypePlugins={rehypePlugins} />
 }
