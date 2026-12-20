@@ -332,3 +332,208 @@ async fn a_member_still_opens_every_agent() {
     .await
     .expect("client thread");
 }
+
+fn get(port: u16, path_and_query: &str) -> Resp {
+    let req = format!("GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let mut stream = StdTcpStream::connect(("127.0.0.1", port)).expect("connect to test daemon");
+    stream.set_read_timeout(Some(Duration::from_secs(30))).expect("set read timeout");
+    stream.write_all(req.as_bytes()).expect("write request");
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).expect("read the answer");
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("no status line: {text:?}"));
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_else(|| panic!("no body: {text:?}"));
+    Resp { status, body }
+}
+
+fn project_count() -> i64 {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0)).expect("count projects")
+}
+
+fn icon_of(id: &str) -> Option<String> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.query_row("SELECT icon_url FROM projects WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).expect("icon row")
+}
+
+fn set_principal(id: &str, login_id: Option<&str>) {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    conn.execute("UPDATE projects SET principal_login = ?1 WHERE id = ?2", rusqlite::params![login_id, id]).expect("principal");
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_./".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_names_a_folder_only_as_its_own_workspace_is_stored() {
+    let _g = lock();
+    let home = k2_core::test_env::TempHome::new();
+    seed(home.path());
+    let root = home.path().to_path_buf();
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    let ada = add_login("ada", Role::Member);
+    tokio::task::spawn_blocking(move || {
+        let mut wrong = Vec::new();
+        let own = folder(&root, "ada-own").to_string_lossy().to_string();
+        let owners = folder(&root, "owner-ws").to_string_lossy().to_string();
+        let spellings = [
+            ("a list in a string", serde_json::to_string(&vec![owners.clone()]).expect("json")),
+            ("its own with a slash", format!("{own}/")),
+            ("its own with a dot", format!("{own}/.")),
+            ("its own with spaces", format!(" {own} ")),
+        ];
+        for (what, path) in spellings {
+            for route in ["/cli/projects/create", "/cli/projects/add-without-git", "/cli/projects/add-from-path", "/cli/projects/init-git-and-open"] {
+                let before = project_count();
+                let r = post(port, route, &ada, &json!({ "name": "again", "path": path, "seedWiki": false, "seedAgentsMd": false }));
+                if r.status != 403 || r.code() != "fs_needs_admin" {
+                    wrong.push(format!("{route} {what}: a Member got {} {}", r.status, r.body));
+                }
+                if project_count() != before {
+                    wrong.push(format!("{route} {what}: a refused request added a workspace"));
+                }
+            }
+        }
+        finish(wrong);
+    })
+    .await
+    .expect("client thread");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_keeps_a_found_icon_only_in_its_own_workspace() {
+    let _g = lock();
+    let home = k2_core::test_env::TempHome::new();
+    seed(home.path());
+    let root = home.path().to_path_buf();
+    for id in ["ada-own", "ben-ws"] {
+        std::fs::write(folder(&root, id).join("favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").expect("icon file");
+    }
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    let ada = add_login("ada", Role::Member);
+    tokio::task::spawn_blocking(move || {
+        let mut wrong = Vec::new();
+        let at = |id: &str| enc(&folder(&root, id).to_string_lossy());
+        let mut ask = |who: &str, tok: &str, path_of: &str, id: &str, kept: bool| {
+            let r = get(port, &format!("/cli/projects/get-icon?token={tok}&path={}&project_id={id}", at(path_of)));
+            if r.status != 200 {
+                wrong.push(format!("get-icon {who} {path_of}->{id}: {} {}", r.status, r.body));
+            }
+            if icon_of(id).is_some() != kept {
+                wrong.push(format!("get-icon {who} {path_of}->{id}: icon kept {}, want {kept}", icon_of(id).is_some()));
+            }
+        };
+        // Its own folder's icon into another's workspace: never kept.
+        ask("Member", &ada, "ada-own", "owner-ws", false);
+        // Another's own folder into that workspace: not the Member's to keep.
+        ask("Member", &ada, "ben-ws", "ben-ws", false);
+        // A folder that isn't the workspace's: not kept, whoever asks.
+        ask("owner", OWNER_TOKEN, "ada-own", "loose", false);
+        // Its own: kept, as before; the owner keeps any workspace's own.
+        ask("Member", &ada, "ada-own", "ada-own", true);
+        ask("owner", OWNER_TOKEN, "ben-ws", "ben-ws", true);
+        finish(wrong);
+    })
+    .await
+    .expect("client thread");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_person_an_agent_acts_for_decides_whose_it_is() {
+    let _g = lock();
+    let home = k2_core::test_env::TempHome::new();
+    seed(home.path());
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    let ada = add_login("ada", Role::Member);
+    let ben = add_login("ben", Role::Member);
+    let ada_id = connect_users::user_uuid("ada").expect("store").expect("ada's id");
+    let ben_id = connect_users::user_uuid("ben").expect("store").expect("ben's id");
+    // Hired by ada, acting for ben: ben's. No hire record, acting for ada: ada's.
+    set_principal("ada-own", Some(&ben_id));
+    set_principal("loose", Some(&ada_id));
+    // A name, not an id, is never a match.
+    set_principal("owner-ws", Some("ada"));
+    tokio::task::spawn_blocking(move || {
+        let mut wrong = Vec::new();
+        let mut expect = |who: &str, tok: &str, id: &str, want: u16| {
+            let r = post(port, "/cli/projects/pin", tok, &json!({ "projectId": id, "pinned": true }));
+            if r.status != want {
+                wrong.push(format!("pin {who} {id}: got {} want {want} {}", r.status, r.body));
+            }
+        };
+        expect("ada", &ada, "ada-own", 404);
+        expect("ben", &ben, "ada-own", 200);
+        expect("ada", &ada, "loose", 200);
+        expect("ben", &ben, "loose", 404);
+        expect("ada", &ada, "owner-ws", 404);
+        // The login removed and made again is another person: a new id.
+        connect_users::remove_user("ada").expect("remove");
+        connect_users::add_user("ada", PW).expect("add again");
+        let ada2 = connect_users::create_session("ada");
+        expect("ada (new)", &ada2, "loose", 404);
+        finish(wrong);
+    })
+    .await
+    .expect("client thread");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_sets_only_its_own_workspaces_settings() {
+    let _g = lock();
+    let home = k2_core::test_env::TempHome::new();
+    seed(home.path());
+    let root = home.path().to_path_buf();
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    let ada = add_login("ada", Role::Member);
+    let adm = add_login("adm", Role::Admin);
+    tokio::task::spawn_blocking(move || {
+        let mut wrong = Vec::new();
+        let set = |tok: &str, project: &str| post(port, "/cli/workspace/set", tok, &json!({ "project": project, "fields": { "agent_mode": "manager" } }));
+        let mode = |id: &str| -> Option<String> {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.query_row("SELECT agent_mode FROM projects WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0)).expect("mode")
+        };
+        for id in OTHERS {
+            let before = mode(id);
+            let by_path = folder(&root, id).to_string_lossy().to_string();
+            for project in [by_path.as_str(), id] {
+                let r = set(&ada, project);
+                if r.status != 404 {
+                    wrong.push(format!("workspace/set {project}: a Member got {} {}", r.status, r.body));
+                }
+            }
+            if mode(id) != before {
+                wrong.push(format!("workspace/set {id}: a refused request changed it"));
+            }
+        }
+        let r = set(&ada, "no-such-ws");
+        if r.status != 404 {
+            wrong.push(format!("workspace/set no-such-ws: {} {}", r.status, r.body));
+        }
+        for (who, tok, id) in [("Member", ada.as_str(), "ada-own"), ("admin", adm.as_str(), "ben-ws"), ("owner", OWNER_TOKEN, "owner-ws")] {
+            let r = set(tok, &folder(&root, id).to_string_lossy());
+            if r.status != 200 || mode(id).as_deref() != Some("manager") {
+                wrong.push(format!("workspace/set {id}: the {who} got {} {} (mode {:?})", r.status, r.body, mode(id)));
+            }
+        }
+        finish(wrong);
+    })
+    .await
+    .expect("client thread");
+}

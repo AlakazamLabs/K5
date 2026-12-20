@@ -172,7 +172,12 @@ pub fn project_icon(params: &HashMap<String, String>) -> CliResponse {
         return CliResponse::bad_request("Missing 'path' parameter");
     }
     let project_id = params.get("project_id").filter(|s| !s.is_empty()).cloned();
-    match projects_ops::projects_get_icon(&path, project_id.as_deref()) {
+    // A login below Admin keeps a detected icon only in its own workspaces.
+    let may_write = match crate::fs_scope::scoped_login_in(params) {
+        Some(who) => project_id.as_deref().is_some_and(|id| crate::member_workspace::may_change(&who.username, id)),
+        None => true,
+    };
+    match projects_ops::projects_get_icon_as(&path, project_id.as_deref(), may_write) {
         Ok(icon) => {
             let icon_rev = rev_value(Some(&projects_ops::icon_rev_of(icon.data_url.as_deref())));
             match serde_json::to_string(&ProjectIconAnswer { icon, icon_rev }) {

@@ -7207,6 +7207,11 @@ async fn handle_one_request(
                     }
                 }
             }
+            // A login below Admin changes only its own workspaces' settings.
+            if let Some(r) = crate::member_workspace::workspace_set_gate(super::http::extract_token(&query), &body_bytes) {
+                super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
+                return DispatchOutcome::Done;
+            }
             let cred = crate::agent_access::presence::credential_from_tcp(p, &query, bearer_token.as_deref(), state.token.as_str());
             let result = crate::rt::spawn_blocking(move || {
                 crate::agent_access::presence::workspace_set_door(&cred, &body_bytes, || crate::workspace_routes::handle_workspace_set(&body_bytes))

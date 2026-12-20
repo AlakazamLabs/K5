@@ -1,7 +1,9 @@
 //! Which workspaces a Member login changes (0.47.7): its own.
 //!
-//! **Own.** A workspace is a login's own when the hire record names that
-//! login as its hirer, or names an agent whose workspace is the login's own
+//! **Own.** A workspace is a login's own when it names that login, by its
+//! id, as the person its agent acts for (`projects.principal_login`); with
+//! no such person set, when the hire record names that login as its hirer,
+//! or names an agent whose workspace is the login's own
 //! ([`k2_core::admin_agent::hired_by_login_with`]). Members still reach
 //! every agent through messages, files and Threads; what they change on the
 //! workspace itself (its row, its place on the Active bar, its picture, its
@@ -17,6 +19,9 @@
 //! (`path`) that is another login's registered workspace answers exactly
 //! as a folder that isn't registered: the files gate's 403
 //! (`fs_scope::Category::RegisterWorkspace`).
+//!
+//! `POST /cli/workspace/set`, which writes the same settings as
+//! `/cli/projects/update`, takes the same floor ([`workspace_set_gate`]).
 //!
 //! **Every route is classified.** [`RULES`] names each POST route under
 //! `/cli/projects/` and `/cli/workspaces/`; a test fails when the route
@@ -83,18 +88,29 @@ pub fn rule(path: &str) -> Option<Names> {
 }
 
 /// May login `user` change workspace `project_id`? Only one that exists
-/// and is its own.
+/// and is its own: the person the agent acts for (`projects.principal_login`,
+/// a login id) when one is set, and then only that login, matched by its id;
+/// with none set, the login the hire record names
+/// ([`k2_core::admin_agent::hired_by_login_with`]).
 pub fn may_change(user: &str, project_id: &str) -> bool {
     let id = project_id.trim();
     if id.is_empty() {
         return false;
     }
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    let exists = conn
-        .query_row("SELECT 1 FROM projects WHERE id = ?1", rusqlite::params![id], |_| Ok(()))
-        .is_ok();
-    exists && k2_core::admin_agent::hired_by_login_with(&conn, user, id)
+    let principal = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let Ok(principal) =
+            conn.query_row("SELECT principal_login FROM projects WHERE id = ?1", rusqlite::params![id], |r| r.get::<_, Option<String>>(0))
+        else {
+            return false;
+        };
+        match principal.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+            Some(p) => p,
+            None => return k2_core::admin_agent::hired_by_login_with(&conn, user, id),
+        }
+    };
+    matches!(k2_core::connect_users::user_uuid(user), Ok(Some(uid)) if !uid.is_empty() && uid == principal)
 }
 
 /// The workspace a worktree row belongs to.
@@ -105,9 +121,10 @@ fn worktree_project(id: &str) -> Option<String> {
         .ok()
 }
 
-/// The registered workspaces whose folder is `raw` (links resolved).
-fn projects_at(raw: &str) -> Vec<String> {
-    let Ok(real) = dunce::canonicalize(raw.trim()) else { return Vec::new() };
+/// The registered workspaces whose folder is `raw` once links are resolved
+/// (as the files gate resolves it): each id with the folder as stored.
+fn projects_at(raw: &str) -> Vec<(String, String)> {
+    let Ok(real) = dunce::canonicalize(raw) else { return Vec::new() };
     let rows: Vec<(String, String)> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -115,7 +132,15 @@ fn projects_at(raw: &str) -> Vec<String> {
         let Ok(found) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return Vec::new() };
         found.flatten().collect()
     };
-    rows.into_iter().filter(|(_, p)| dunce::canonicalize(p).is_ok_and(|c| c == real)).map(|(id, _)| id).collect()
+    rows.into_iter().filter(|(_, p)| dunce::canonicalize(p).is_ok_and(|c| c == real)).collect()
+}
+
+/// A login below Admin may name a folder only exactly as its own
+/// workspace's folder is stored: a workspace there, every workspace there
+/// its own, and the same spelling (so no second row for the same folder).
+fn may_name_folder(user: &str, raw: &str) -> bool {
+    let at = projects_at(raw);
+    !at.is_empty() && at.iter().all(|(id, _)| may_change(user, id)) && at.iter().any(|(_, stored)| stored == raw)
 }
 
 /// The answer for a workspace the login may not change: the same as for
@@ -154,12 +179,26 @@ pub fn gate(path: &str, token: Option<&str>, body: &[u8]) -> Option<CliResponse>
             None => true,
         },
         Names::Folder(k) => {
-            let ids = projects_at(v.get(k).and_then(Value::as_str)?);
-            let theirs = ids.iter().any(|p| !may_change(&user, p));
-            return theirs.then(|| crate::fs_scope::refusal(crate::fs_scope::Category::RegisterWorkspace));
+            let named = v.get(k).and_then(Value::as_str).is_some_and(|raw| may_name_folder(&user, raw));
+            return (!named).then(|| crate::fs_scope::refusal(crate::fs_scope::Category::RegisterWorkspace));
         }
     };
     (!ok).then(not_found)
+}
+
+/// The same floor for `POST /cli/workspace/set` (`{project, fields}`), which
+/// writes the same workspace settings as `/cli/projects/update`: a login
+/// below Admin naming a workspace that isn't its own gets the route's own
+/// answer for a workspace it can't find. A body that names none goes on to
+/// the handler's 400.
+pub fn workspace_set_gate(token: Option<&str>, body: &[u8]) -> Option<CliResponse> {
+    let user = crate::session_origin::below_admin_login(token)?;
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let project = v.get("project").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+    let own = crate::workspace_msg::resolve_workspace(project)
+        .and_then(|path| crate::agent_runtime_choice::id_of_path(&path))
+        .is_some_and(|id| may_change(&user, &id));
+    (!own).then(|| crate::workspace_routes::workspace_not_found_response(project))
 }
 
 #[cfg(test)]

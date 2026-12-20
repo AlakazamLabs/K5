@@ -1238,6 +1238,14 @@ pub struct IconResult {
 }
 
 pub fn projects_get_icon(path: &str, project_id: Option<&str>) -> Result<IconResult, String> {
+    projects_get_icon_as(path, project_id, true)
+}
+
+/// [`projects_get_icon`] for a caller that may (`may_write`) or may not
+/// change `project_id`'s row. An icon detected in `path` is kept in that row
+/// only when the caller may, and only when `path` is that workspace's own
+/// folder (links resolved).
+pub fn projects_get_icon_as(path: &str, project_id: Option<&str>, may_write: bool) -> Result<IconResult, String> {
     if let Some(pid) = project_id {
         let db = db::shared();
         let conn = db.lock();
@@ -1252,17 +1260,24 @@ pub fn projects_get_icon(path: &str, project_id: Option<&str>) -> Result<IconRes
     }
 
     if let Some(data_url) = detect_project_icon(path) {
-        if let Some(pid) = project_id {
+        if let Some(pid) = project_id.filter(|_| may_write) {
             let db = db::shared();
             let conn = db.lock();
-            Project::update(
-                &conn,
-                pid,
-                None, None, None, None, None,
-                Some(Some(data_url.as_str())),
-                None, None, None, None, None, None, None, None, None, None, None, None,
-            )
-            .ok();
+            let same_folder = |a: &str, b: &str| match (dunce::canonicalize(a), dunce::canonicalize(b)) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => false,
+            };
+            let its_own = Project::get(&conn, pid).is_ok_and(|p| same_folder(path, &p.path));
+            if its_own {
+                Project::update(
+                    &conn,
+                    pid,
+                    None, None, None, None, None,
+                    Some(Some(data_url.as_str())),
+                    None, None, None, None, None, None, None, None, None, None, None, None,
+                )
+                .ok();
+            }
         }
         return Ok(IconResult {
             found: true,
@@ -2039,6 +2054,35 @@ mod tests {
         assert_eq!(icon_rev_of(Some("abc")), "ba7816bf8f01cfea");
         assert_eq!(icon_rev_of(Some("")), "");
         assert_eq!(icon_rev_of(None), "");
+    }
+
+    /// A detected icon is kept only in the row of the workspace whose folder
+    /// it came from, and only for a caller that may change that row.
+    #[test]
+    fn get_icon_keeps_a_found_icon_only_in_its_own_folders_row() {
+        let _scoped_db = db::scoped_for_test();
+        let stored = |id: &str| {
+            let db = db::shared();
+            let conn = db.lock();
+            Project::get(&conn, id).expect("row").icon_url
+        };
+        let with_icon = icon_temp_dir("kept-own");
+        std::fs::write(with_icon.join("favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        let other = icon_temp_dir("kept-other");
+        let own = with_icon.to_string_lossy().into_owned();
+        icon_project("kept-own", &own, None, "#112233");
+        icon_project("kept-other", &other.to_string_lossy(), None, "#445566");
+
+        let got = projects_get_icon(&own, Some("kept-other")).expect("get-icon");
+        assert!(got.found, "the icon in the folder asked about is still answered");
+        assert_eq!(stored("kept-other"), None, "another folder's icon is never kept in this row");
+
+        let got = projects_get_icon_as(&own, Some("kept-own"), false).expect("get-icon");
+        assert!(got.found);
+        assert_eq!(stored("kept-own"), None, "a caller that may not change the row keeps nothing");
+
+        let got = projects_get_icon(&own, Some("kept-own")).expect("get-icon");
+        assert_eq!(stored("kept-own"), got.data_url, "its own folder, a caller that may: kept");
     }
 
     /// The list's `iconRev` and the push's `avatarRev` are the same

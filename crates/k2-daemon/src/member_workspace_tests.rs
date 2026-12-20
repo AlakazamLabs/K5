@@ -50,6 +50,7 @@ fn a_request_without_a_login_is_never_held() {
         assert!(gate(path, Some(""), b"{}").is_none(), "{path}");
     }
     assert!(gate("/cli/sections/create", None, b"{}").is_none());
+    assert!(workspace_set_gate(None, br#"{"project":"x","fields":{"agent_mode":"manager"}}"#).is_none());
 }
 
 #[test]
