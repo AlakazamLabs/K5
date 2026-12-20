@@ -2365,7 +2365,10 @@ mod tests {
                         assert!(why.contains("own folder"), "{why}");
                         assert!(open_for_agent(&r, &at(f)).is_err(), "{n}/{f}");
                     }
-                    assert_eq!(reach_refusal(&r, &at("agents/ws-a/tmp/own.txt")), None, "its own temp dir under {n}, fenced {fenced}");
+                    // Its own temp dir only in the folder in use; another
+                    // install's folder of the same name is that install's.
+                    let own = reach_refusal(&r, &at("agents/ws-a/tmp/own.txt"));
+                    assert_eq!(own.is_none(), n == used, "its temp dir under {n} while {used} is in use, fenced {fenced}: {own:?}");
                     // A link of the agent's own to it.
                     let link = ws.join("link");
                     let _ = std::fs::remove_file(&link);

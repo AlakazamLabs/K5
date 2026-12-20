@@ -250,7 +250,20 @@ fn a_home_that_is_a_workspace_keeps_its_own_files() {
         assert_eq!(body(&at, &role), Ok(Some("Mine\n".into())), "{name}");
         write(&at, &role, "Mine\n").unwrap();
         assert_eq!(body_in_dot_dir(&role).as_deref(), Some("Mine\n"), "{name}: by its path");
-        write_in_dot_dir(&dot.join("global.json"), "{}").unwrap();
+        write_in_dot_dir(&dot.join("skills/notes/SKILL.md"), "x").unwrap();
+        write(&at, &dot.join("backups/t1/ROLE.md"), "Old\n").unwrap();
+        assert!(write(&at, &dot.join("agents/x/tmp/a.md"), "x").is_err(), "{name}: K2's agents folder");
+        // The host catalog every workspace is offered: read, never changed.
+        let pack = crate::workspace::context_layers::host_catalog_packs_dir().join("shared/layer.md");
+        fs::create_dir_all(pack.parent().unwrap()).unwrap();
+        fs::write(&pack, "Offered\n").unwrap();
+        let mine = dot.join("context/catalog/packs/shared/layer.md");
+        assert_eq!(body(&at, &mine), Ok(Some("Offered\n".into())), "{name}");
+        assert!(write(&at, &mine, "Changed\n").is_err(), "{name}");
+        assert_eq!(fs::read_to_string(&pack).unwrap(), "Offered\n");
+        write(&at, &dot.join("context/catalog/connections-roster.md"), "Roster\n").unwrap();
+        // K2's own files there aren't the workspace's.
+        assert!(write_in_dot_dir(&dot.join("global.json"), "{}").is_err(), "{name}");
     }
     // Another name in the home that leads into it isn't one of its files.
     symlink(used.join("notes.md"), home.path().join("link.md")).unwrap();
@@ -445,14 +458,15 @@ fn the_review_checklist_never_reads_or_writes_through_a_link() {
     let owner = p.at("notes/owner.txt", "- [ ] keep me\n");
     let list = p.ws.join(".k2/review-checklist.md");
     symlink(&owner, &list).unwrap();
-    let items = vec![ChecklistItem { text: "x".into(), checked: false, section: "Review".into() }];
+    let items = vec![ChecklistItem { text: "x".into(), checked: false, section: "verify".into() }];
     assert!(read(&p.path()).is_err());
-    assert!(write_list(&p.path(), &items, "a", "b").is_err());
     assert!(toggle(&p.path(), 0, "a", "b").is_err());
     assert!(init(&p.path(), &items, "a", "b").is_ok());
     assert_eq!(fs::read_to_string(&owner).unwrap(), "- [ ] keep me\n");
-    fs::remove_file(&list).unwrap();
+    // A write replaces the link itself, never the file it leads to.
     write_list(&p.path(), &items, "a", "b").unwrap();
+    assert_eq!(fs::read_to_string(&owner).unwrap(), "- [ ] keep me\n");
+    assert!(!fs::symlink_metadata(&list).unwrap().file_type().is_symlink());
     assert_eq!(read(&p.path()).unwrap().len(), 1);
 }
 

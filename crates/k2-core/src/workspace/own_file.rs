@@ -91,8 +91,9 @@ struct Place {
 }
 
 /// Every registered workspace and worktree, links resolved. `Err` when they
-/// can't be read, or one has no absolute folder: then every agent counts as
-/// fenced. A mode that is NULL or anything but `off` is fenced.
+/// can't be read, or a fenced one has no absolute folder: then every agent
+/// counts as fenced. A mode that is NULL or anything but `off` is fenced.
+/// The audit rows have no folder and aren't workspaces.
 fn places(conn: Option<&Connection>) -> Result<Vec<Place>, ()> {
     let rows = |c: &Connection| -> rusqlite::Result<Vec<(String, String, String, bool)>> {
         c.prepare(
@@ -110,11 +111,18 @@ fn places(conn: Option<&Connection>) -> Result<Vec<Place>, ()> {
     };
     let mut out = Vec::new();
     for (id, path, mode, worktree) in found.map_err(|_| ())? {
+        if crate::db::AUDIT_SENTINEL_IDS.contains(&id.as_str()) {
+            continue;
+        }
+        let fenced = mode != "off";
         let p = Path::new(path.trim());
         if !p.is_absolute() {
-            return Err(());
+            if fenced {
+                return Err(());
+            }
+            continue;
         }
-        out.push(Place { id, path: canon(p), fenced: mode != "off", worktree });
+        out.push(Place { id, path: canon(p), fenced, worktree });
     }
     Ok(out)
 }
@@ -130,16 +138,23 @@ fn fence_over(conn: Option<&Connection>, ws: &Path) -> Result<Option<(PathBuf, O
 
 /// The files a home folder that is itself a workspace keeps in the product's
 /// own folder (its `.k2`): what a workspace keeps there, nothing of K2's.
+/// `agents` and `agent-templates` are K2's own there (agents' temp folders,
+/// the template library), so a home workspace's old per-agent folders of
+/// those names aren't its files.
 const HOME_WORKSPACE_FILES: &[&str] = &[
     "agent", "PROJECT.md", "AGENTS.md", "CLAUDE.md", "skills", "heartbeats", "context", "inbox", "done", "reviews", "wiki",
-    "review-checklist.md", "reservations.json", "migration",
+    "review-checklist.md", "reservations.json", "migration", "backups",
 ];
 
 /// `file` (asked for in workspace `project`, which is the home folder) is
 /// one of the workspace's own files in the product's folder: a workspace
 /// file kind by name, reached only through the dot folder's own name, with no
 /// other link on the way.
-fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Path) -> bool {
+/// K2's own parts of those kinds, which a home workspace may read but not
+/// change: the host catalog of packs every workspace is offered.
+const HOME_WORKSPACE_READ_ONLY: &[&[&str]] = &[&["context", "catalog", "packs"]];
+
+fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Path, write: bool) -> bool {
     if home.is_none_or(|h| canon(h) != ws) {
         return false;
     }
@@ -155,6 +170,10 @@ fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Pa
     }
     let Some(Component::Normal(kind)) = rest.first() else { return false };
     if !HOME_WORKSPACE_FILES.iter().any(|k| *kind == std::ffi::OsStr::new(k)) {
+        return false;
+    }
+    let names: Vec<_> = rest.iter().map(|c| c.as_os_str()).collect();
+    if write && HOME_WORKSPACE_READ_ONLY.iter().any(|p| p.len() <= names.len() && p.iter().zip(&names).all(|(a, b)| std::ffi::OsStr::new(a) == *b)) {
         return false;
     }
     let folder = canon(&ws.join(dot));
@@ -187,7 +206,7 @@ fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, 
     if let Some(h) = home.as_deref() {
         let r = AgentReach { home: h, k2_home: &k2_home, workspace: &ws, tmp_dir: None, fenced: false };
         if let Some(why) = agent_fence::resolved_refusal(&r, real, Path::new(IT)) {
-            if !home_workspace_file(project, &ws, home.as_deref(), file, real) {
+            if !home_workspace_file(project, &ws, home.as_deref(), file, real, write) {
                 return Some(why);
             }
         }
@@ -321,7 +340,7 @@ pub fn text_inside(project_path: &str, file: &Path, max: u64) -> Result<Option<S
     let Some(f) = open(None, project_path, file)? else { return Ok(None) };
     let real = real_of(&f).unwrap_or_default();
     let home = crate::paths::home_dir();
-    if !real.starts_with(&ws) && !home_workspace_file(Path::new(project_path), &ws, home.as_deref(), file, &real) {
+    if !real.starts_with(&ws) && !home_workspace_file(Path::new(project_path), &ws, home.as_deref(), file, &real, false) {
         return Err(Refused { file: shown(Path::new(project_path), file), why: "the file it leads to is outside the workspace".into(), writing: false });
     }
     drop(f);
