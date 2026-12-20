@@ -275,30 +275,27 @@ fn read_row(conn: &Connection, project_id: &str, workspace_id: &str) -> rusqlite
     }
 }
 
-/// Every tab of a tab layout.
+/// Every tab of a tab layout, in every column: column 0's `tabs`, then
+/// each split column's `extraGroups[*].tabs`. A missing or odd key is
+/// skipped. The one walker for anything that asks which tabs a layout
+/// holds (this store's orphan view, the daemon's shell-tab floor), so the
+/// two can't drift.
 pub fn layout_tabs(v: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
-    v.get("tabs").and_then(serde_json::Value::as_array).into_iter().flatten()
+    fn tabs_of(g: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+        g.get("tabs").and_then(serde_json::Value::as_array).into_iter().flatten()
+    }
+    let split = v.get("extraGroups").and_then(serde_json::Value::as_array).into_iter().flatten().flat_map(tabs_of);
+    tabs_of(v).chain(split)
 }
 
-/// The tab ids in a tab layout (every column), or None when there is no
-/// layout or it has no tab list (then nothing counts as gone).
+/// The tab ids in a tab layout (every column, [`layout_tabs`]), or None
+/// when there is no layout or it has no tab list (then nothing counts as
+/// gone).
 fn tab_ids_of(layout_json: Option<&str>) -> Option<HashSet<String>> {
     let v: serde_json::Value = serde_json::from_str(layout_json?).ok()?;
     // A layout without its tab list says nothing about which tabs are gone.
     v.get("tabs").and_then(|t| t.as_array())?;
-    let mut ids = HashSet::new();
-    let mut take = |tabs: Option<&serde_json::Value>| {
-        for t in tabs.and_then(|t| t.as_array()).into_iter().flatten() {
-            if let Some(id) = t.get("id").and_then(|i| i.as_str()) {
-                ids.insert(id.to_string());
-            }
-        }
-    };
-    take(v.get("tabs"));
-    for g in v.get("extraGroups").and_then(|g| g.as_array()).into_iter().flatten() {
-        take(g.get("tabs"));
-    }
-    Some(ids)
+    Some(layout_tabs(&v).filter_map(|t| t.get("id").and_then(|i| i.as_str())).map(str::to_string).collect())
 }
 
 /// Drop windows whose tab left the tab layout (drawer apps stay).

@@ -655,15 +655,15 @@ fn live_id_visible(user: &str, id: &str) -> bool {
         .is_none_or(|s| member_may_type(user, &s.session_id, s.program.as_deref()))
 }
 
-/// The renderer tabs (ids, from the saved layouts) a login below Admin
-/// may not see: a tab holding a live `tab-<pane>` session it may not type
-/// into (another person's shell tab).
+/// The renderer tabs (ids, from the saved layouts, every column) a login
+/// below Admin may not see: a tab holding a live `tab-<pane>` session it
+/// may not type into (another person's shell tab).
 fn hidden_tabs(user: &str) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     let Ok(layouts) = k2_core::db_ops::workspace_layout_load_all_read() else { return out };
     for layout in layouts {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&layout.layout_json) else { continue };
-        for tab in crate::companion_routes::find_tabs_array(&v).into_iter().flatten() {
+        for tab in k2_core::workspace_desktop::layout_tabs(&v) {
             let Some(id) = tab.get("id").and_then(serde_json::Value::as_str) else { continue };
             let panes = tab.get("paneGroups").and_then(serde_json::Value::as_object);
             if panes.is_some_and(|m| m.keys().any(|pg| !live_named_visible(user, &format!("tab-{pg}")))) {
