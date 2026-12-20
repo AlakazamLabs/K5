@@ -115,4 +115,19 @@ describe('fetchViewerRole — whoami single-flight cache', () => {
     expect(await Promise.all([fetchViewerRole(), fetchViewerRole(other), fetchViewerRole(other), fetchViewerRole()])).toEqual(['owner', 'member', 'member', 'owner'])
     expect([...cli.getCalls].sort()).toEqual(['auth/whoami', 'other auth/whoami'])
   })
+
+describe('fetchViewerRole: a failed ask is not kept', () => {
+  it('asks again after an error, and keeps the answer once there is one', async () => {
+    __resetWhoamiCacheForTests()
+    cli.getCalls.length = 0
+    vi.mocked(daemonCliGet).mockImplementationOnce(async () => {
+      throw new Error('503: starting')
+    })
+    expect(await fetchViewerRole()).toBeNull()
+    cli.whoami = { role: 'admin' }
+    expect(await fetchViewerRole()).toBe('admin')
+    expect(await fetchViewerRole()).toBe('admin')
+    expect(vi.mocked(daemonCliGet).mock.calls.filter((c) => c[1] === 'auth/whoami').length).toBeGreaterThanOrEqual(2)
+  })
+})
 })

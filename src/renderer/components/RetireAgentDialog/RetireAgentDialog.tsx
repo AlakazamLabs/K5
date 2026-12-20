@@ -43,9 +43,24 @@ export default function RetireAgentDialog(): React.JSX.Element | null {
  *  back) before the answer to this dialog's own request is in. */
 function Asked({ project }: { project: ProjectWithWorkspaces }): React.JSX.Element {
   const [wasRetired] = useState(!!project.retired)
-  // The server it was opened on: every request goes there.
-  const [scope] = useState<ServerScope>(primaryScope)
-  return wasRetired ? <BringBack project={project} scope={scope} /> : <Retire project={project} scope={scope} />
+  // The server it was opened on, by its connection. The window's scope
+  // follows the window, so each request first checks the window is still
+  // there (a switch also closes the dialog: stores/retire-agent-dialog).
+  const [opened] = useState(() => primaryScope().connectionKey)
+  const scope = primaryScope()
+  const onItsServer = (): boolean => primaryScope().connectionKey === opened
+  return wasRetired ? (
+    <BringBack project={project} scope={scope} onItsServer={onItsServer} />
+  ) : (
+    <Retire project={project} scope={scope} onItsServer={onItsServer} />
+  )
+}
+
+interface DialogProps {
+  project: ProjectWithWorkspaces
+  scope: ServerScope
+  /** False once the window moved to another server. */
+  onItsServer: () => boolean
 }
 
 /** A request's error as words, or `null` when the window moved to another
@@ -86,7 +101,7 @@ function Problem({ text }: { text: string | null }): React.JSX.Element | null {
   )
 }
 
-function Retire({ project, scope }: { project: ProjectWithWorkspaces; scope: ServerScope }): React.JSX.Element {
+function Retire({ project, scope, onItsServer }: DialogProps): React.JSX.Element {
   const close = useRetireAgentDialogStore((s) => s.close)
   const projects = useProjectsStore((s) => s.projects)
   const [pick, setPick] = useState(NOBODY)
@@ -126,6 +141,7 @@ function Retire({ project, scope }: { project: ProjectWithWorkspaces; scope: Ser
   const ready = preview !== null && !busy && (pick !== OTHER_SERVER || successor !== '')
 
   const retire = async (): Promise<void> => {
+    if (!onItsServer()) return close()
     setBusy(true)
     setProblem(null)
     try {
@@ -207,7 +223,7 @@ function Retire({ project, scope }: { project: ProjectWithWorkspaces; scope: Ser
   )
 }
 
-function BringBack({ project, scope }: { project: ProjectWithWorkspaces; scope: ServerScope }): React.JSX.Element {
+function BringBack({ project, scope, onItsServer }: DialogProps): React.JSX.Element {
   const close = useRetireAgentDialogStore((s) => s.close)
   const projects = useProjectsStore((s) => s.projects)
   const [refusals, setRefusals] = useState<Refusal[] | null>(null)
@@ -234,8 +250,11 @@ function BringBack({ project, scope }: { project: ProjectWithWorkspaces; scope: 
   const bringBack = async (): Promise<void> => {
     setBusy(true)
     setProblem(null)
+    if (!onItsServer()) return close()
     try {
-      setOff(await unretireAgent(scope, project.path))
+      const off = await unretireAgent(scope, project.path)
+      if (!onItsServer()) return close()
+      setOff(off)
       setBusy(false)
       await useProjectsStore.getState().fetchProjects()
     } catch (e) {

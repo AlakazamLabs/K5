@@ -541,7 +541,8 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // retired one would refuse to start (its row stays in the list).
       const working = workingAgents(projectsWithWorkspaces)
       const state = get()
-      if (state.activeProjectId && !projectsWithWorkspaces.find((p) => p.id === state.activeProjectId)) {
+      // The active agent gone, or retired (here or from elsewhere): move on.
+      if (state.activeProjectId && !working.find((p) => p.id === state.activeProjectId)) {
         if (working.length > 0) {
           const first = working[0]
           set({ activeProjectId: first.id, activeWorkspaceId: first.workspaces[0]?.id ?? null })
@@ -558,7 +559,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
 
         // Home P1 (H15) — a Home row opened on this host wins over the
         // per-host last-session restore.
-        const homePick = takeHostSelect(useConnectHostStore.getState().activeHost, projectsWithWorkspaces)
+        const homePick = takeHostSelect(useConnectHostStore.getState().activeHost, working)
         if (homePick) {
           restoredProject = homePick.workspace
           restoredWorkspaceId = homePick.workspace.workspaces[0]?.id ?? null
@@ -748,8 +749,9 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
 
       // Select first remaining project if active was deleted
       const updated = get()
-      if (!updated.activeProjectId && updated.projects.length > 0) {
-        const first = updated.projects[0]
+      const stillWorking = workingAgents(updated.projects)
+      if (!updated.activeProjectId && stillWorking.length > 0) {
+        const first = stillWorking[0]
         const firstWorkspaceId = first.workspaces[0]?.id ?? null
         set({
           activeProjectId: first.id,

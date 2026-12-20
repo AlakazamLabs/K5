@@ -75,7 +75,12 @@ export function fetchViewerRole(scope: ServerScope = primaryScope()): Promise<Wi
           // Pre-#629 daemons return no role; `owner:true` still means owner.
           return data.owner ? 'owner' : null
         })
-        .catch(() => null),
+        .catch(() => {
+          // Not an answer (offline, a 503 while it starts): not kept, so
+          // the next ask tries again.
+          whoamiCache.delete(scope.hostKey)
+          return null
+        }),
     }
     whoamiCache.set(scope.hostKey, entry)
   }

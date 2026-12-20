@@ -26,6 +26,8 @@ export async function canRetireNow(): Promise<boolean> {
 export function useRetireRights(): { supported: boolean; may: boolean } {
   const host = useConnectHostStore((s) => s.activeHost)
   useConnectHostStore((s) => s.serverVersion)
+  // Asked again once the server answers (a role not read while it was out).
+  const status = useConnectHostStore((s) => s.connectionStatus)
   const [role, setRole] = useState<string | null>(null)
   useEffect(() => {
     let live = true
@@ -36,7 +38,7 @@ export function useRetireRights(): { supported: boolean; may: boolean } {
     return () => {
       live = false
     }
-  }, [host])
+  }, [host, status])
   const supported = serverRetires()
   return { supported, may: supported && mayRetire(role) }
 }

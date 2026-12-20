@@ -245,6 +245,34 @@ describe('projects store — Plan B host-aware migration', () => {
     expect(useProjectsStore.getState().activeProjectId).toBe('p2')
   })
 
+  it('moves off the active agent once it is retired', async () => {
+    useProjectsStore.setState({ activeProjectId: 'p1', activeWorkspaceId: 'w1' })
+    daemonCliGet.mockImplementation((route: string) => {
+      if (route === 'projects/list') {
+        return Promise.resolve([
+          { ...mkProject('p1'), retired: { at: 1, note: '', successor: '' }, workspaces: [mkWorkspace('w1', 'p1')] },
+          { ...mkProject('p2'), workspaces: [mkWorkspace('w2', 'p2')] },
+        ])
+      }
+      throw new Error(`unexpected GET ${route}`)
+    })
+    await useProjectsStore.getState().fetchProjects()
+    expect(useProjectsStore.getState().activeProjectId).toBe('p2')
+  })
+
+  it('after a remove, never falls back on a retired agent', async () => {
+    useProjectsStore.setState({ activeProjectId: 'p3', activeWorkspaceId: 'w3' })
+    daemonCliPost.mockResolvedValue({ success: true })
+    daemonCliGet.mockImplementation((route: string) => {
+      if (route === 'projects/list') {
+        return Promise.resolve([{ ...mkProject('p1'), retired: { at: 1, note: '', successor: '' }, workspaces: [mkWorkspace('w1', 'p1')] }])
+      }
+      throw new Error(`unexpected GET ${route}`)
+    })
+    await useProjectsStore.getState().removeProject('p3')
+    expect(useProjectsStore.getState().activeProjectId).toBeNull()
+  })
+
   it('opens nothing by itself when every agent is retired', async () => {
     daemonCliGet.mockImplementation((route: string) => {
       if (route === 'projects/list') {

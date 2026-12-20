@@ -53,9 +53,8 @@ import { SectionErrorBoundary } from '../SectionErrorBoundary'
 import type { SettingEntry } from '../searchManifest'
 import { SaveTemplateRow } from '@/components/AgentTemplates/SaveTemplateSheet'
 import { useRemoveWorkspaceDialogStore } from '@/stores/remove-workspace-dialog'
-import { useRetireAgentDialogStore } from '@/stores/retire-agent-dialog'
 import { useRetireRights } from '@/components/RetireAgentDialog/retire-rights'
-import { retiredOn } from '@/lib/agent-retire'
+import RetireSettingsRow from '@/components/RetireAgentDialog/RetireSettingsRow'
 import { HeartbeatsPanel, HistoryPanel, WakeupEditor, type HeartbeatRow } from './HeartbeatsSection'
 import { ContextStackEditor, type ContextEditTarget } from './ContextStackEditor'
 import { WikiLocationPanel } from './WikiLocationPanel'
@@ -1445,7 +1444,6 @@ function ProjectDetail({
   const [canonicalModalMode, setCanonicalModalMode] = useState<'setup' | 'manage' | null>(null)
   // 0.47.7: retire an agent, or bring a retired one back.
   const retireRights = useRetireRights()
-  const canRetire = retireRights.supported
   const [canonicalProbes, setCanonicalProbes] = useState<HarnessProbe[]>([])
   // Consume the deep-link on first paint so manage → Heartbeats does not
   // flash Agent, and so a remount still sees the requested tab.
@@ -1803,23 +1801,9 @@ function ProjectDetail({
                   <SaveTemplateRow project={project} />
                 </SettingsGroup>
 
-                <SettingsGroup title={canRetire ? 'Retire or remove' : 'Remove'} card>
-                  {canRetire ? (
-                    <SettingRow
-                      label={project.retired ? `Retired ${retiredOn(project.retired.at)}` : 'Retire agent'}
-                      hint={
-                        project.retired
-                          ? 'It doesn’t work here now. Anyone who messages it is told so, and who to ask instead.'
-                          : 'It stops working here but keeps its folder, Thread and history. Anyone who messages it is told who to ask instead. You can bring it back.'
-                      }
-                    >
-                      {retireRights.may ? (
-                        <Button variant="quiet" onClick={() => useRetireAgentDialogStore.getState().open(project.id)}>
-                          {project.retired ? 'Bring back…' : 'Retire…'}
-                        </Button>
-                      ) : null}
-                    </SettingRow>
-                  ) : null}
+                {/* A Member sees that an agent is retired, never Retire. */}
+                <SettingsGroup title={retireRights.may ? 'Retire or remove' : 'Remove'} card>
+                  <RetireSettingsRow project={project} rights={retireRights} />
                   <SettingRow
                     label="Remove workspace"
                     hint="Asks what to do with its files and Apps first."
