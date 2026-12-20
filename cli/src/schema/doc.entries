@@ -370,14 +370,14 @@
     },
     {
       "name": "doc open",
-      "usage": "k2 doc open <f> [--tab | --hidden] | k2 doc open <f> --for <person>",
-      "description": "Stay present in the doc until k2 doc leave. Hidden by default: no tab on anyone's screen; the people of the doc's workspace see it in their list of docs agents have open. With --tab: also a tab for it at the end of the workspace's first column, for everyone there (nobody's selected tab or focus changes; nothing if a tab for it is there). With --for: open it as a tab in that person's app, in the background (never taking focus), and post a line with its link in your Thread. Agents: --tab and --for in your own workspace only; --for your own person (owner) at once, anyone else is a permission card. Exit: 2 --tab with --for or --hidden; 3 refused (another workspace; another person: the docs.open-for card); 4 no such person or file.",
-      "args": [{"name": "f", "required": true, "description": "The doc's path; it is the last argument."}],
+      "usage": "k2 doc open [--tab | --hidden] <f> | k2 doc open <f> --for <person>",
+      "description": "Stay present in the doc until k2 doc leave; it returns at once (exit 0). Hidden by default (--hidden): no tab on anyone's screen; people see it in the agents button at the right of their tab bar. With --tab: also a tab for it at the end of the tab strip in the workspace's leftmost column, for everyone there; nobody's selected tab or focus changes. Already present? Run it again with --tab to add the tab. A tab for it already there: exit 0, nothing added; you stay present either way. Leaving doesn't close a tab --tab added; it's the people's now. With --for: open it as a tab in that person's app, in the background (never taking focus), and post a line with its link in your Thread. Agents: --tab and --for in your own workspace only; --for owner opens at once; anyone else: refused (exit 3) with the line that asks for a docs.open-for card, and the owner's Allow on that card opens the tab (nothing to rerun). Exit: 0 ok; 1 the tab couldn't be added (you stay present); 2 --tab together with --for or with --hidden; 3 refused (another workspace; another person); 4 no such person or file.",
+      "args": [{"name": "f", "required": true, "description": "The doc's path; the flags may come before or after it."}],
       "flags": [
-        {"name": "--tab", "arg": null, "description": "Also show it as a tab in the doc's workspace, for its people."},
-        {"name": "--hidden", "arg": null, "description": "No tab (the default)."},
+        {"name": "--tab", "arg": null, "description": "Also a tab for it at the end of the tab strip in the workspace's leftmost column, for everyone there."},
+        {"name": "--hidden", "arg": null, "description": "No tab (the default); people see it in the agents button at the right of their tab bar."},
         {"name": "--for", "arg": "person", "description": "Open it in this person's app (a login, or owner)."},
-        {"name": "--json", "arg": null, "description": "The whole answer: opened, for, path, workspace, focus, threadLine."}
+        {"name": "--json", "arg": null, "description": "The whole answer: with --for opened, for, path, workspace, focus, threadLine; else doc, version, rights and, with --tab, tab (added, already or error)."}
       ]
     },
     {

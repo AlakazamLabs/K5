@@ -100,15 +100,23 @@ Presence:
                                       note). --to: one person or agent who can
                                       read it; --at: what you look at (@cam:c1);
                                       at most 1024 bytes, 5 at once then 1 / 3 s
-  k2 doc open <f> · leave <f>         stay present / leave now. Hidden (the
-                                      default, --hidden): no tab on anyone's
-                                      screen; the workspace's people see it
-                                      in their list of docs agents have open
-  k2 doc open <f> --tab               the same, and a tab for it at the end of
-                                      the workspace's first column, for
-                                      everyone there (no selection or focus
-                                      changes; once). Agents: your own
-                                      workspace (exit 3); not with --for
+  k2 doc open [--tab | --hidden] <f>  stay present until k2 doc leave; it
+                                      returns at once (exit 0). --hidden (the
+                                      default): no tab on anyone's screen;
+                                      people see it in the agents button at
+                                      the right of their tab bar. --tab: also
+                                      a tab for it at the end of the tab strip
+                                      in the workspace's leftmost column, for
+                                      everyone there (nobody's selected tab or
+                                      focus changes). Already present? Run it
+                                      again with --tab to add the tab. A tab
+                                      already there: exit 0, nothing added;
+                                      you stay present either way. Leaving
+                                      doesn't close the tab; it's the
+                                      people's now. Agents: --tab in your own
+                                      workspace only (exit 3). Exit 2: --tab
+                                      together with --for or with --hidden
+  k2 doc leave <f>                    leave now
   k2 doc watch <f>                    print each change as it lands (also: tail -f)
 Build a doc while your person watches (agents: your own workspace only):
   k2 doc new <f> [--type dxf|md|...] [--opt key=value]...   make the file and
@@ -119,8 +127,10 @@ Build a doc while your person watches (agents: your own workspace only):
   k2 doc open <f> --for <person>      a tab in that person's app, in the
                                       background (it never takes focus), and a
                                       line with its link in your Thread. Your
-                                      own person (owner) opens at once; anyone
-                                      else is a permission card (exit 3)
+                                      own person (owner): at once; anyone
+                                      else: refused (exit 3) with the line
+                                      that asks for a card; the owner's Allow
+                                      on it opens the tab (nothing to rerun)
   k2 doc view <f> --out view.png|view.svg [--region R | --as <person>] [--layers a,b] [--max-px N]
                                       draw the doc as it is now with its core's
                                       renderer and write the image (no renderer
