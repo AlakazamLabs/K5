@@ -22,6 +22,8 @@ mod members;
 mod starts_and_revokes;
 #[path = "settle_after_restore_real_pg.rs"]
 mod after_restore;
+#[path = "settle_logins_real_pg.rs"]
+mod logins;
 
 static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5484);
 static COPY_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5485);

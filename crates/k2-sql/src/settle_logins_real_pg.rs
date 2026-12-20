@@ -1,0 +1,48 @@
+//! Real Postgres: `db reset-password` for a login that can't sign in.
+//!
+//! `#[ignore]`: REALPG_RESTORE=1 and `REALPG_BIN`, on a Linux compute node;
+//! `bash scripts/test/db-restore-drills.sh restore`.
+
+use super::*;
+
+/// A login switched off, left as a name, or gone in Postgres: the answer
+/// says so, never "nothing to do", and nothing is changed.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_reset_password_says_when_a_login_cant_sign_in() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    x.migrate(DB, "0001_init", SCHEMA);
+    let one = ws("one");
+    x.grant(DB, &one, "read", false, &[]).expect("grant");
+    let r1 = role(&one);
+    let reset = |yes: bool| x.on(|| ops::passwords::reset(srv, &x.secrets, Some(&one.id), &r1, yes)).map_err(|e| format!("{} {}", e.code(), e.hint()));
+    let note = |r: &Result<Value, String>| r.as_ref().map_or_else(Clone::clone, |v| v["note"].as_str().unwrap_or("").to_string());
+    let state = || srv.su("postgres", &format!("SELECT rolcanlogin || ' ' || (rolpassword IS NULL) FROM pg_authid WHERE rolname = '{r1}';"));
+
+    srv.su("postgres", &format!("ALTER ROLE \"{r1}\" NOLOGIN;"));
+    for yes in [false, true] {
+        let r = reset(yes);
+        check(
+            &format!("switched off (--yes {yes}): said as it is, never 'nothing to do'"),
+            r.as_ref().is_ok_and(|v| v["changed"] == false) && note(&r).contains("switched off") && !note(&r).contains("nothing to do"),
+            &r,
+            &mut f,
+        );
+    }
+    check("and it stays off with its password", state() == ["false false"], state(), &mut f);
+
+    srv.su("postgres", &format!("ALTER ROLE \"{r1}\" PASSWORD NULL;"));
+    let r = reset(true);
+    check("a name only: said as it is", note(&r).contains("a name only") && !note(&r).contains("nothing to do"), &r, &mut f);
+    check("and left so", state() == ["false true"], state(), &mut f);
+
+    // Gone from Postgres altogether.
+    srv.su(DB, &format!("REASSIGN OWNED BY \"{r1}\" TO postgres; DROP OWNED BY \"{r1}\";"));
+    srv.su("postgres", &format!("DROP OWNED BY \"{r1}\"; DROP ROLE \"{r1}\";"));
+    let r = reset(true);
+    check("a login Postgres hasn't got: not found, and said so", r.as_ref().is_err_and(|e| e.starts_with("not_found") && e.contains("has no role") && !e.contains("nothing to do")), &r, &mut f);
+    done(x, vec![&one], f);
+}

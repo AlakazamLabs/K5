@@ -224,12 +224,34 @@ pub fn reset(ops: &dyn SystemOps, secrets: &dyn SecretStore, caller: Option<&str
     if caller.is_some_and(|p| on.iter().any(|(_, l)| l.project != p)) {
         return Err(OpsError::Forbidden("that login is another workspace's: its own agent may set its password again, or an Owner or Admin of this server".into()));
     }
-    let mut other: Vec<(Cluster, Login)> = Vec::new();
+    // A login Postgres hasn't got, or that can't sign in there, is said as
+    // it is: nothing is set for it (one switched off stays off).
+    let (mut live, mut not_on, mut missing) = (Vec::new(), Vec::new(), 0);
     for (cl, l) in on.iter().cloned() {
+        match super::ws_login::state(ops, &cl, login)? {
+            super::ws_login::Login::On => live.push((cl, l)),
+            super::ws_login::Login::Missing => {
+                missing += 1;
+                not_on.push(format!("Postgres on {} has no role {login}", cl.label()));
+            }
+            super::ws_login::Login::Off => not_on.push(format!("{login} is switched off on {} (NOLOGIN): it stays off and keeps its password", cl.label())),
+            super::ws_login::Login::NameOnly => not_on.push(format!("{login} is a name only on {} (no password, no LOGIN): {PRODUCT_NAME} signs it in again when a grant or `{CLI_NAME} db dsn` needs it", cl.label())),
+        }
+    }
+    if live.is_empty() {
+        let said = format!("Nothing was changed. {}.", not_on.join("; "));
+        if missing == on.len() {
+            return Err(OpsError::NotFound(said));
+        }
+        return Ok(serde_json::json!({ "ok": true, "login": login, "changed": false, "note": said }));
+    }
+    let also = if not_on.is_empty() { String::new() } else { format!(" Not changed: {}.", not_on.join("; ")) };
+    let mut other: Vec<(Cluster, Login)> = Vec::new();
+    for (cl, l) in live {
         refuse_if_moving(&l.db)?;
         other.extend(with_another(ops, &cl, vec![l])?.into_iter().map(|l| (cl.clone(), l)));
     }
-    let answer = |changed: bool, note: String| Ok(serde_json::json!({ "ok": true, "login": login, "changed": changed, "note": note }));
+    let answer = |changed: bool, note: String| Ok(serde_json::json!({ "ok": true, "login": login, "changed": changed, "note": format!("{note}{also}") }));
     if other.is_empty() {
         return answer(false, format!("Postgres has the password {PRODUCT_NAME} keeps for {login}: nothing to do."));
     }
