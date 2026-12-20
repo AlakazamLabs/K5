@@ -187,7 +187,6 @@ ALLOWLIST=(
   "sockblock_record_logs_and_off_is_the_bite" # agent_isolation_kernel_integration: a delegated unit, a user manager and tmux
   "the_bites_each_guarantee_fails_without_its_mechanism" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
   "the_five_step_demo_on_a_real_kernel" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
-  "long_sleep::a_tab_asleep_through_restarts_knows_its_own_edit" # docs_damaged_store_integration: known issue waiting on a docs kit update after v0.28.2
   "a_fenced_session_gets_its_environment_and_nothing_of_the_helpers" # fenced_start_over_ptyd_integration: a real Landlock fence on Linux
   "docs_rename_integration::z_how_long_a_folder_of_100_000_files_takes" # it_apps: a 100,000-file rename measurement, run by hand
   "email_notify_live::email_notify_live" # it_mail: a live Stalwart in a test network namespace
