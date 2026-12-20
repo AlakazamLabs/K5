@@ -197,6 +197,7 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
           current: false,
           kind: s.parentId ? 'watch' : 'phone',
           parentId: s.parentId ?? null,
+          attest: null,
         }
         // A watch goes right under its phone.
         const at = s.parentId ? v.devices.findIndex((d) => d.id === s.parentId) + 1 : 0

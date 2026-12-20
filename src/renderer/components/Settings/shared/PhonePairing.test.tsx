@@ -265,7 +265,12 @@ describe('PhonePairing in Settings → K2 Companion (mode="all")', () => {
 
   it('an older server’s rows read as phones', () => {
     const [d] = parseDevices({ devices: [PHONE] }).devices
-    expect([d.kind, d.parentId]).toEqual(['phone', null])
+    expect([d.kind, d.parentId, d.attest]).toEqual(['phone', null, null])
+  })
+
+  it('a watch row keeps how its phone vouched for it', () => {
+    const [, w] = parseDevices({ devices: [PHONE, { ...PHONE, id: 'w-1', kind: 'watch', parentId: 'sess-1', attest: 'paired_watch' }] }).devices
+    expect([w.kind, w.parentId, w.attest]).toEqual(['watch', 'sess-1', 'paired_watch'])
   })
 
   it('Cancel keeps the phone; a failed remove stays in the dialog with the reason', async () => {
@@ -653,6 +658,7 @@ describe('PhonePairing success state (0.46.6)', () => {
       deviceName: 'iPad',
       sessionId: 's',
     })
+    expect(parsePairCodeStatus({ codeId: 'pc_1', state: 'paired', user: 'a', deviceName: 'W', sessionId: 'w', parentId: 'sess-1' })?.parentId, 'a watch names its phone').toBe('sess-1')
     expect(parsePairCodeStatus({ codeId: 'pc_1', state: 'exploded' })).toBeNull()
     expect(parsePairCodeStatus(null)).toBeNull()
   })

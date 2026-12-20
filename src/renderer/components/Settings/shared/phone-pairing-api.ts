@@ -39,6 +39,9 @@ export interface PairedPhone {
   kind: 'phone' | 'watch'
   /** A watch's phone (that row's `id`); null for a phone. */
   parentId: string | null
+  /** How the phone vouched for a watch (`biometric`, `passcode`,
+   *  `paired_watch`): its claim. Null for a phone or from an older server. */
+  attest: string | null
 }
 
 export interface DaemonError {
@@ -129,6 +132,7 @@ export function parseDevices(body: unknown): DevicesView {
       current: r.current === true,
       kind: r.kind === 'watch' ? 'watch' : 'phone',
       parentId: typeof r.parentId === 'string' && r.parentId ? r.parentId : null,
+      attest: typeof r.attest === 'string' && r.attest ? r.attest : null,
     })
   }
   const pa = (b.pairAs && typeof b.pairAs === 'object' ? b.pairAs : {}) as Record<string, unknown>
@@ -318,6 +322,7 @@ export function parsePairCodeStatus(body: unknown): PairCodeStatus | null {
     user: str(b.user),
     deviceName: typeof b.deviceName === 'string' ? b.deviceName : null,
     sessionId: typeof b.sessionId === 'string' ? b.sessionId : null,
+    ...(typeof b.parentId === 'string' && b.parentId ? { parentId: b.parentId } : {}),
   }
 }
 
