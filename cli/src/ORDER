@@ -175,6 +175,7 @@ mail-reader-and-help.sh
 dns.sh
 domains-certs.sh
 preset.sh
+model.sh
 db-store.sh
 garden-data.sh
 board.sh

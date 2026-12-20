@@ -1833,6 +1833,7 @@ cmd_help() {
         inbox)                    cmd_help_inbox ;;
         agent)                    cmd_help_agent ;;
         preset)                   cmd_help_preset ;;
+        model)                    cmd_help_model ;;
         sidecar)                  _sidecar_usage ;;
         compute)                  _compute_usage ;;
         ci)                       _ci_usage ;;

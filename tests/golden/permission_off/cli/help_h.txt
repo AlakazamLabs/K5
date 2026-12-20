@@ -51,6 +51,8 @@ AGENTS
                                         list/retire/context — see `k2 agent --help`)
   preset                                Agent PRESETS: the launchable agent roster + custom
                                         agents (list/show/add/set/remove — `k2 preset --help`)
+  model find                            Add an AI model, such as the one in your Ollama:
+                                        find, draft, test, add — `k2 model --help`
   sidecar new <name> --harness <preset> Open a named sidecar (<workspace>/<name>) with a brief;
                                         list / stop / access — see `k2 sidecar --help`
   llm tokens list                       This server's LLM subscriptions and API tokens

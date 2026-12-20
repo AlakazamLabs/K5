@@ -73,6 +73,13 @@ pub fn tool_id(verb: &str, sub: &str) -> &'static str {
             "" | "help" | "--help" | "-h" => "",
             _ => "organization",
         },
+        // 0.47.7: `cli/src/model.sh`; `preset`, its old name, for the new
+        // commands only.
+        "model" => "models",
+        "preset" => match sub {
+            "find" | "draft" | "test" => "models",
+            _ => "",
+        },
         "heartbeat" | "remind" | "reminders" => "heartbeat",
         "mail" | "hostmail" | "calendar" | "cal" => "mail",
         "db" => "db",
@@ -152,6 +159,7 @@ pub const ID_TOOLS: &[&str] = &[
     "compliance",
     "sudo",
     "server-login",
+    "models",
 ];
 
 /// `_cli_tool_default_mode TOOL` is `id`.

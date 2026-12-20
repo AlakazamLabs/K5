@@ -971,6 +971,25 @@ exit: 0
       "flags": [{"name": "--json", "arg": null, "description": "JSON output."}]
     },
     {
+      "name": "model",
+      "usage": "k2 model list | find [--server <which>] | draft <id> [--from <what>] [--llm <name>] [--command '<...>'] [<setting>=<value>]... [--anyway] | draft <id> --discard | test <id> [--minutes N] | add <id> --why \"…\" [--anyway] [--to <login>] | remove <id> --why \"…\" | show <id> [--file]",
+      "description": "The AI models agents on this server can run on (a terminal program and the LLM it uses, under one id). find: what could be added here (programs, and the LLMs in Ollama, LM Studio, llama.cpp, vLLM, with those too weak for an agent named). draft: write one down or change one (nobody can use a draft). test: start it, send it one message and say what works; exit 0 means it does. add and remove: an Owner or Admin does it at once; from an agent a card goes up on its person's Thread (\"Asked: …\", exit 0) and the answer comes as a [permission:] message. show: settings, who uses it, the last test. `k2 preset` is the old name. See k2 study models.",
+      "args": [{"name": "command", "required": false, "description": "list (default) | find | draft | test | add | remove | show"}, {"name": "id", "required": false, "description": "The model's id: draft, test, add, remove, show."}],
+      "flags": [
+        {"name": "--from", "arg": "what", "description": "draft: a ready-made program find lists, a model on this server, or a file (a path with a / or ending in .json)."},
+        {"name": "--llm", "arg": "name", "description": "draft: the LLM, as find shows it. One too weak for an agent is refused, with what to get instead."},
+        {"name": "--server", "arg": "which", "description": "find, draft: ollama, lmstudio, llama.cpp, vllm or http://host:port."},
+        {"name": "--command", "arg": "argv", "description": "draft: your own program and its arguments, instead of --from."},
+        {"name": "--anyway", "arg": null, "description": "draft: take a too-weak LLM, to chat with in a terminal only. add: without a passed test; the card shows what failed."},
+        {"name": "--discard", "arg": null, "description": "draft: throw the draft away."},
+        {"name": "--minutes", "arg": "n", "description": "test: how long it may take, 1 to 20 (default 5)."},
+        {"name": "--why", "arg": "text", "description": "add, remove: the reason; your person reads it on the card."},
+        {"name": "--to", "arg": "login", "description": "add, remove: ask this person (repeatable)."},
+        {"name": "--file", "arg": null, "description": "show: the model as a file for another server, with no secret and no folder name in it."},
+        {"name": "--json", "arg": null, "description": "The daemon's JSON."}
+      ]
+    },
+    {
       "name": "feedback ask",
       "usage": "k2 tickets ask <title> [--html <f|->] [--body <t>|--body-file <f>] [--kind <k>] [--option <label>]... [--options \"a; b\"] [--priority <1-5>] [--assign <users>] [--file <path[:line]>]... [--wait [--timeout <s>]] [--json]",
       "description": "Ask a human for input as a DURABLE item on this server's Feedback page (not a dead terminal prompt). Workspace + session auto-detected. Assign every ticket with --assign <user> (a user on this server); without one this server warns (assignee_required) or refuses, per the owner's setting (k2 tickets settings). --wait blocks and prints the BARE answer (exit 0); errors are always JSON on stderr. Exit codes: 0 ok, 1 error, 2 bad usage, 4 not found.",

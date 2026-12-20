@@ -59,6 +59,12 @@ k2 preset add --id my-agent --command 'my-agent --serve-loop' \
 k2 agent hire ~/agents/scout --agent my-agent --template worker
 ```
 
+An agent can do the first half itself, for a program of yours or for a local LLM
+(0.47.7): `k2 model find`, `draft`, `test` and `add`. It writes the model down,
+runs it once for real, and a person clicks Allow on one card; `k2 study models`
+is the page it reads. What it makes is a **model profile**
+(`crates/k2-core/src/models/`), and the preset then runs by it.
+
 `k2 preset list | show | add | set | remove` is the whole management surface
 (also editable in Settings → Editors & Agents; mutations require the owner
 token or an Owner/Admin session).

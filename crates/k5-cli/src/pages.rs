@@ -687,6 +687,10 @@ pub const STUDY_TITLES: &[(&str, &str)] = &[
         "Retiring an agent: what stops, what is kept, what a sender sees",
     ),
     (
+        "models",
+        "Add an AI model: find, draft, test, add, and what to do when one fails",
+    ),
+    (
         "permissions",
         concat!(
             "Permission cards: ask a person to allow what ",
@@ -1256,6 +1260,7 @@ pub const HELP_WORDS: &[&str] = &[
     "inbox",
     "agent",
     "preset",
+    "model",
     "sidecar",
     "compute",
     "ci",
@@ -1619,7 +1624,7 @@ mod tests {
         let off = catalog_json(false);
         assert!(!off.contains("\"permissions\""), "{off}");
         assert!(
-            off.ends_with("\"id\":\"retire\",\"title\":\"Retiring an agent: what stops, what is kept, what a sender sees\"}]}\n"),
+            off.ends_with("\"id\":\"retire\",\"title\":\"Retiring an agent: what stops, what is kept, what a sender sees\"},{\"id\":\"models\",\"title\":\"Add an AI model: find, draft, test, add, and what to do when one fails\"}]}\n"),
             "{off}"
         );
     }

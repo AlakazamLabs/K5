@@ -2,7 +2,7 @@
 # Static in-CLI copy. Not --help. Not a crawl of .k2/wiki or .k2/prds.
 # Runtime cannot cat sibling markdown after install — pages live here.
 
-_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates retire"
+_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates retire models"
 
 _study_usage() {
     cat <<'EOF'
@@ -98,6 +98,7 @@ _study_title() {
         phone-approvals) echo "Turning an agent's permissions ON from a phone" ;;
         sudo) echo "Root for agents: plain sudo, installs, cards and the fence" ;;
         updates) echo "How K2 updates: the app, a server, by hand" ;;
+        models) echo "Add an AI model: find, draft, test, add, and what to do when one fails" ;;
         notifications) echo "Thread posts and phone pushes" ;;
         data-sources) echo "Data sources and triggers" ;;
         projects) echo "K2 projects and who may change them" ;;
@@ -293,6 +294,7 @@ _study_page() {
         phone-approvals) _study_page_phone_approvals ;;
         sudo) _study_page_sudo ;;
         updates) _study_page_updates ;;
+        models) _study_page_models ;;
         *) return 1 ;;
     esac
 }

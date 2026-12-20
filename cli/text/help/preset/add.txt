@@ -1,4 +1,5 @@
-Add a CUSTOM agent preset.
+Add a CUSTOM agent preset (a person's step; an agent asks for a model with
+k2 model draft, test and add).
 
 USAGE
   k2 preset add --id <slug> --command '<argv string>' [flags]

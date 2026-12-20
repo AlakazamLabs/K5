@@ -352,6 +352,11 @@ fn strerror(code: i32) -> String {
     c_strerror(code).to_string()
 }
 
+/// `e.strerror` of the `OSError` Python raises for `e`.
+pub fn c_words(e: &std::io::Error) -> String {
+    strerror(errno_of(e))
+}
+
 /// The errno Python's `OSError` carries for `e`. On Unix the OS's code.
 /// On Windows the Windows error turned into one, as the C library Python
 /// uses there turns it for `open` (a missing file or folder is `ENOENT`,

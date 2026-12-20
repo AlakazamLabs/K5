@@ -1,0 +1,122 @@
+k2 study models: add an AI model to this server, start to finish
+
+Read k2 model --help first: it has the commands. This page shows what you will
+see, what to do when something fails, and every setting.
+
+WHAT find SHOWS
+  Programs
+    qwen-code   Qwen Code  installed (/usr/local/bin/qwen)
+    opencode    OpenCode   not installed: npm install -g opencode-ai
+  LLMs in Ollama 0.40.24 (http://127.0.0.1:11434)
+    some-llm:9b  can run commands with goose, which asks for more room; with
+                 another program too weak: as it is set up now it holds only
+                 4096 tokens
+    gemma3:1b    too weak: it can't use tools, so it can't run a command ...
+  No pair of a program and a local LLM has passed K2's own test yet. ...
+  Next: give some-llm:9b more room, and draft with that. The first line makes a
+  second entry of it, some-llm-9b-agent, with more room; it takes about 11 GB ...
+    printf 'FROM some-llm:9b\nPARAMETER num_ctx 32768\n' > Modelfile && ollama ...
+    k2 model draft qwen-local --from qwen-code --llm some-llm-9b-agent
+
+  The second entry shares the first one's files: no new download, and
+  ollama rm some-llm-9b-agent takes it away. K2 picks the size that fits this
+  computer's memory. A graphics card with less than the GB it names runs part of
+  it on the processor, which is much slower.
+
+  "Can run commands" is what its server says. Whether it does as it is told is
+  what test finds out. "Tested with ..." means we tried that very pair.
+  Install a missing program as you install any tool. K2 never does it for you.
+  Aider is a terminal only: it can't run commands by itself.
+
+WHAT test SHOWS
+  Works   Its LLM can use tools    (some-llm-9b-agent called one in 4.1 s)
+  Works   It starts                (ready in 2.1 s)
+  Works   It takes a message
+  Works   It answers in a Thread   (after 14 s)
+  Works   It can be stopped        (esc)
+  Result: it works. Next: k2 model add qwen-local --why "..."
+  Note: K2 can't tell yet when an added model is done or needs a person. That
+  is so for every added model and doesn't count against this one.
+
+  The test runs in your own folder and your own name, and can do no more than
+  you could by typing the command. Inside it only the answer to the test
+  message works, and nobody else sees it.
+
+WHEN A LINE FAILS
+  Run the command after "Try:", then test again. Change one thing at a time.
+    It never said it can be        start-wait=5s
+    typed to
+    The message was typed, but     send-keys="paste return return"
+    not sent
+    It asks before it runs a       auto-approve=<its own flag>; say so in
+    command                        --why, because the card shows it
+    It wrote its answer in its     the LLM didn't follow the instruction: try a
+    terminal                       larger one. Or, if your person wants it only
+                                   to chat with: send-keys= (a terminal only)
+    No answer in the time it had   no graphics card? --minutes 20
+    It needs <NAME>                run the line it prints: a card asks your person
+                                   for the key
+    Its provider refused the key   your person saves a new one
+    It asks to sign in             only your person can: ask them to sign in to
+                                   that program in a terminal, then test again
+  Three tries and still failing? Show your person the result and ask.
+
+WHICH LLMS ARE GOOD ENOUGH
+  An agent's LLM must be able to use tools and hold what its program tells it,
+  with some room to work. find knows the number for each program: about 20,000
+  tokens for Qwen Code, 16,000 for OpenCode, 12,000 for Goose, and more with a
+  long AGENTS.md. 32,000 is right for real work. Ollama often gives an LLM only
+  4,096, even one made for far more: find prints the line that raises it. Goose
+  needs no such line: it asks Ollama for the room itself.
+  With a local LLM, K2 starts Qwen Code without the tools that take much room or
+  do what K2 does (schedules, goals, worktrees, helpers of its own). Shell,
+  files, web, skills and MCP servers stay. They are in its args: change them
+  there.
+  Qwen Code doesn't know how much a local LLM holds, so in a long chat the start
+  gets lost. Your person can tell it, in ~/.qwen/settings.json:
+    {"model": {"generationConfig": {"contextWindowSize": 32768}}}
+  draft refuses one that is too weak. Tell your person something like:
+    "gemma3:1b can chat, but it can't run commands, so it can't work as an
+     agent or answer you in a Thread. A larger one made for tools may; shall I
+     get one and test it?"
+  They only want to chat with it in a terminal? ollama run gemma3:1b does that
+  without K2. To have it in the + menu, add --anyway to draft: it is listed as
+  "Terminal only" and never answers in a Thread.
+
+AFTER add
+  The card shows the exact command, the program's path, the folders it reads
+  and the test result. One click by an owner or admin, on a computer or the
+  phone. k2 model show <id> tells you who answered, and why not.
+  A program that is a small script, or lies in an agent's folder, needs the
+  owner at a computer: they read it first, and only that very file starts.
+
+SETTINGS (k2 model draft <id> <setting>=<value> ...)
+  name, icon, docs     what people see
+  program, args        what runs: program=/opt/helper/helper args="--quiet"
+  env.NAME             a variable it starts with: env.OLLAMA_API_BASE=http://...
+  secret               a key it needs, by name: secret=MISTRAL_API_KEY. Never
+                       the key itself. You have none yet? Your person saves it:
+                       k2 thread secret <you> --name MISTRAL_API_KEY --delivery env
+  start-wait           how long after its start it can be typed to: 4s, or auto
+                       (it says so itself; most do)
+  send-keys            what sends a message: "paste return". None: a terminal
+                       only, which is never written to
+  stop-key             what stops it without closing it: esc, "esc esc" or ctrl-c
+  auto-approve         its flag for running commands without asking
+  llm-flag             its flag for choosing an LLM: --model
+  instructions-flag    its flag for extra instructions. Without one, K2 adds a
+                       line to the first messages
+  first-message-flag   its flag for a first message, or last (no flag, at the
+                       end)
+  chat-id-flag, reopen how it names a chat and opens it again:
+                       chat-id-flag=--session-id reopen="--resume {id}"
+  settings-folder      its own folder: ~/.qwen
+  sign-in, install     the commands a person is shown
+  An empty value takes a setting away: auto-approve=
+
+YOUR OWN PROGRAM
+  k2 model draft helper --command /opt/helper/helper
+  Messages are typed into its terminal, one line each:
+    [from sam] [thread:helper] are you there?
+  It answers by running: k2 thread helper "yes". Nobody sees what it prints.
+  A script: make it executable, with a first line like #!/usr/bin/env python3.

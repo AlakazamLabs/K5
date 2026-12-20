@@ -147,6 +147,13 @@ _cli_tool_id_for_verb() {
         # Its bare help needs no passport.
         organization)
             case "${2:-}" in ""|help|--help|-h) echo "" ;; *) echo "organization" ;; esac ;;
+        # 0.47.7: `k2 model` is an `id` tool and locked, so inside a K2
+        # terminal it sends the session passport (an agent drafts and tests
+        # its own; adding one is its person's card), never the owner token.
+        # Its old name takes the new commands, and sends the same for them.
+        model) echo "models" ;;
+        preset)
+            case "${2:-}" in find|draft|test) echo "models" ;; *) echo "" ;; esac ;;
         heartbeat|remind|reminders) echo "heartbeat" ;;
         mail|hostmail) echo "mail" ;;
         # Calendars S3 (CAL23.4, security): `k2 calendar` rides the mail
@@ -249,7 +256,7 @@ _cli_tool_default_mode() {
         help|schema|whats-new|checkin|activity|read|skills|wiki|tools-policy|study|"") echo "open" ;;
         msg|inbox|respond|awareness|connections|heartbeat|sidecar|project|organization) echo "id" ;;
         mail|db|store|dns|publish|connect-account|sessions-spawn|fs|daemon-admin|users-admin|api-key|skin|remote-session) echo "id" ;;
-        browser-open|settings|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login) echo "id" ;;
+        browser-open|settings|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login|models) echo "id" ;;
         *) echo "open" ;;
     esac
 }
@@ -257,7 +264,7 @@ _cli_tool_default_mode() {
 # True when the tool is a locked production floor (cannot be set Open).
 _cli_tool_is_locked() {
     case "${1:-}" in
-        mail|db|store|dns|publish|connect-account|sessions-spawn|fs|daemon-admin|users-admin|api-key|skin|remote-session|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login) return 0 ;;
+        mail|db|store|dns|publish|connect-account|sessions-spawn|fs|daemon-admin|users-admin|api-key|skin|remote-session|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login|models) return 0 ;;
         *) return 1 ;;
     esac
 }

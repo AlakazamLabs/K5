@@ -822,6 +822,13 @@ _cli_tool_id_for_verb() {
         # Its bare help needs no passport.
         organization)
             case "${2:-}" in ""|help|--help|-h) echo "" ;; *) echo "organization" ;; esac ;;
+        # 0.47.7: `k2 model` is an `id` tool and locked, so inside a K2
+        # terminal it sends the session passport (an agent drafts and tests
+        # its own; adding one is its person's card), never the owner token.
+        # Its old name takes the new commands, and sends the same for them.
+        model) echo "models" ;;
+        preset)
+            case "${2:-}" in find|draft|test) echo "models" ;; *) echo "" ;; esac ;;
         heartbeat|remind|reminders) echo "heartbeat" ;;
         mail|hostmail) echo "mail" ;;
         # Calendars S3 (CAL23.4, security): `k2 calendar` rides the mail
@@ -924,7 +931,7 @@ _cli_tool_default_mode() {
         help|schema|whats-new|checkin|activity|read|skills|wiki|tools-policy|study|"") echo "open" ;;
         msg|inbox|respond|awareness|connections|heartbeat|sidecar|project|organization) echo "id" ;;
         mail|db|store|dns|publish|connect-account|sessions-spawn|fs|daemon-admin|users-admin|api-key|skin|remote-session) echo "id" ;;
-        browser-open|settings|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login) echo "id" ;;
+        browser-open|settings|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login|models) echo "id" ;;
         *) echo "open" ;;
     esac
 }
@@ -932,7 +939,7 @@ _cli_tool_default_mode() {
 # True when the tool is a locked production floor (cannot be set Open).
 _cli_tool_is_locked() {
     case "${1:-}" in
-        mail|db|store|dns|publish|connect-account|sessions-spawn|fs|daemon-admin|users-admin|api-key|skin|remote-session|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login) return 0 ;;
+        mail|db|store|dns|publish|connect-account|sessions-spawn|fs|daemon-admin|users-admin|api-key|skin|remote-session|llm-accounts|compute|vault|sources|agent-teams|agent-identity|agent-harness|changes|usage|hostchat|jobs|sim|desktop|chat|migrate|docs|focus-groups|compliance|sudo|server-login|models) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -61953,6 +61960,7 @@ cmd_help() {
         inbox)                    cmd_help_inbox ;;
         agent)                    cmd_help_agent ;;
         preset)                   cmd_help_preset ;;
+        model)                    cmd_help_model ;;
         sidecar)                  _sidecar_usage ;;
         compute)                  _compute_usage ;;
         ci)                       _ci_usage ;;
@@ -63448,6 +63456,25 @@ cmd_schema() {
       "description": "Delete a CUSTOM preset (built-ins can only be disabled, never deleted). Owner/admin only.",
       "args": [{"name": "preset", "required": true}],
       "flags": [{"name": "--json", "arg": null, "description": "JSON output."}]
+    },
+    {
+      "name": "model",
+      "usage": "k2 model list | find [--server <which>] | draft <id> [--from <what>] [--llm <name>] [--command '<...>'] [<setting>=<value>]... [--anyway] | draft <id> --discard | test <id> [--minutes N] | add <id> --why \"…\" [--anyway] [--to <login>] | remove <id> --why \"…\" | show <id> [--file]",
+      "description": "The AI models agents on this server can run on (a terminal program and the LLM it uses, under one id). find: what could be added here (programs, and the LLMs in Ollama, LM Studio, llama.cpp, vLLM, with those too weak for an agent named). draft: write one down or change one (nobody can use a draft). test: start it, send it one message and say what works; exit 0 means it does. add and remove: an Owner or Admin does it at once; from an agent a card goes up on its person's Thread (\"Asked: …\", exit 0) and the answer comes as a [permission:] message. show: settings, who uses it, the last test. `k2 preset` is the old name. See k2 study models.",
+      "args": [{"name": "command", "required": false, "description": "list (default) | find | draft | test | add | remove | show"}, {"name": "id", "required": false, "description": "The model's id: draft, test, add, remove, show."}],
+      "flags": [
+        {"name": "--from", "arg": "what", "description": "draft: a ready-made program find lists, a model on this server, or a file (a path with a / or ending in .json)."},
+        {"name": "--llm", "arg": "name", "description": "draft: the LLM, as find shows it. One too weak for an agent is refused, with what to get instead."},
+        {"name": "--server", "arg": "which", "description": "find, draft: ollama, lmstudio, llama.cpp, vllm or http://host:port."},
+        {"name": "--command", "arg": "argv", "description": "draft: your own program and its arguments, instead of --from."},
+        {"name": "--anyway", "arg": null, "description": "draft: take a too-weak LLM, to chat with in a terminal only. add: without a passed test; the card shows what failed."},
+        {"name": "--discard", "arg": null, "description": "draft: throw the draft away."},
+        {"name": "--minutes", "arg": "n", "description": "test: how long it may take, 1 to 20 (default 5)."},
+        {"name": "--why", "arg": "text", "description": "add, remove: the reason; your person reads it on the card."},
+        {"name": "--to", "arg": "login", "description": "add, remove: ask this person (repeatable)."},
+        {"name": "--file", "arg": null, "description": "show: the model as a file for another server, with no secret and no folder name in it."},
+        {"name": "--json", "arg": null, "description": "The daemon's JSON."}
+      ]
     },
     {
       "name": "feedback ask",
@@ -74604,7 +74631,7 @@ EOF
 # Static in-CLI copy. Not --help. Not a crawl of .k2/wiki or .k2/prds.
 # Runtime cannot cat sibling markdown after install — pages live here.
 
-_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates retire"
+_STUDY_TOPIC_IDS="what source map identity send human people auth errors context db mail connect-boundary apps app-deploys app-move app-api app-errors live app-heartbeats app-tickets app-identity app-surfaces app-resources app-runtime app-handover app-push app-pairing auth-pages app-profile app-account-deletion app-transfers app-transfers-http app-rest app-storage app-chat app-recording chat-voice chat-voice-rooms voice-rooms tauri tauri-voice skins feedback-loop ticket-brief zen sidecars sessions llm-tokens llm-accounts publish-framing publish-visibility publish-dev compute compute-shared ci ci-release ci-stats provenance vault notifications data-sources projects hooks agent-hire garden-data garden-access garden-changes changes docs sim design db-upgrade app-databases supabase-compat app-cron jobs heartbeats mail-watch mail-reader folder-trust isolation email-notifications box-move server-move board chat-refresh desktop send-feedback organization agent-templates suite-apps postal compliance phone-approvals sudo updates retire models"
 
 _study_usage() {
     cat <<'EOF'
@@ -74721,6 +74748,7 @@ _study_title() {
         phone-approvals) echo "Turning an agent's permissions ON from a phone" ;;
         sudo) echo "Root for agents: plain sudo, installs, cards and the fence" ;;
         updates) echo "How K2 updates: the app, a server, by hand" ;;
+        models) echo "Add an AI model: find, draft, test, add, and what to do when one fails" ;;
         notifications) echo "Thread posts and phone pushes" ;;
         data-sources) echo "Data sources and triggers" ;;
         projects) echo "K2 projects and who may change them" ;;
@@ -74907,6 +74935,7 @@ K2 is MIT-licensed open source. To change this box, `k2 feedback ask` with a bri
   sudo                Root for agents: plain sudo, installs with no card, cards, the fence
   updates             How K2 updates: the app, a server, and when to download by hand
   retire              Retiring an agent: what stops, what is kept, what a sender sees, unretire
+  models              Add an AI model (one from Ollama too): find, draft, test, add
 
 Usage: k2 study [list|<topic>|--json]
 EOF
@@ -75019,6 +75048,7 @@ _study_page() {
         phone-approvals) _study_page_phone_approvals ;;
         sudo) _study_page_sudo ;;
         updates) _study_page_updates ;;
+        models) _study_page_models ;;
         *) return 1 ;;
     esac
 }
@@ -93154,6 +93184,8 @@ AGENTS
                                         list/retire/context — see `k2 agent --help`)
   preset                                Agent PRESETS: the launchable agent roster + custom
                                         agents (list/show/add/set/remove — `k2 preset --help`)
+  model find                            Add an AI model, such as the one in your Ollama:
+                                        find, draft, test, add — `k2 model --help`
   sidecar new <name> --harness <preset> Open a named sidecar (<workspace>/<name>) with a brief;
                                         list / stop / access — see `k2 sidecar --help`
   llm tokens list                       This server's LLM subscriptions and API tokens
@@ -115583,6 +115615,10 @@ command string plus metadata the daemon uses at spawn time:
                  LLM's terminal (paste|esc|space|return). NULL = default
                  paste / return / return.
 
+This is the old name, for a person who knows every setting. To add a model, or
+for an agent to ask for one: k2 model --help (find, draft, test, add). Those
+commands work under this name too.
+
 USAGE
   k2 preset list [--json]
   k2 preset show <preset> [--json]
@@ -115613,7 +115649,8 @@ EOF
 
 cmd_help_preset_add() {
     cat <<'EOF'
-Add a CUSTOM agent preset.
+Add a CUSTOM agent preset (a person's step; an agent asks for a model with
+k2 model draft, test and add).
 
 USAGE
   k2 preset add --id <slug> --command '<argv string>' [flags]
@@ -115870,6 +115907,324 @@ cmd_preset_remove() {
     _preset_py
 }
 
+# BEGIN_CLI_MODEL
+# `k2 model list | find | draft | test | add | remove | show` (0.47.7): the AI
+# models on this server, and an agent's way from a draft to a person's yes.
+# The daemon reads the words (`model_words`) and answers with the text to
+# print and the code to end with, so this hands them over as typed:
+#   POST /cli/models/run {args, cwd, file?}
+#        -> {ok, text, exit?, wait?, …} | {error{code, hint}, exit}
+# `--from <path>` (a path with a / or ending in .json) is read here and its
+# text sent. `wait` is a test that still runs: ask again with ["_wait", …] and
+# print each new part.
+# An `id` tool and locked: inside a K2 terminal it sends the session's
+# passport, never the owner token, so an agent drafts as itself and adding
+# is its person's card.
+# Exit: 0 done (an agent's add: the card is up) · 1 it didn't work · 2 typed
+# wrong · 3 not yours to do · 4 no such model.
+
+cmd_help_model() {
+    cat <<'EOF'
+k2 model: the AI models agents on this server can run on
+
+A model in K2 is two things under one id: a program that works in a terminal
+(Claude, Qwen Code, OpenCode, your own) and the LLM it uses. An LLM alone,
+such as one in Ollama, can talk but can't run commands: a program has to drive it.
+
+ADD ONE: an LLM in this computer's Ollama, for example
+  1. k2 model find
+  2. k2 model draft qwen-local --from qwen-code --llm <llm>
+  3. k2 model test qwen-local
+  4. k2 model add qwen-local --why "you asked for your Ollama model"
+  <llm>: pick one with find. It ends with the lines to run next; take those for
+  step 2 (in a fresh Ollama the LLM needs more room first). You choose the id.
+  No program named? Take the one find says. From an agent, step 4 prints
+  "Asked: ..." and puts up a card on your person's Thread. Carry on: the answer
+  comes to you as a [permission:] message, and Allow puts it on the server. Run
+  add again only after you changed the draft, or after a no (it is kept).
+  Then a person picks it in the + menu. To put an agent on it:
+    k2 agent hire <its folder> --agent qwen-local
+  No local LLM has passed our own test yet. Those we tried answered only in
+  their terminal, where nobody sees it: qwen3:8b, gpt-oss:20b and qwen3:30b.
+
+COMMANDS
+  list               on this server, ready to use, and how many agents use
+                     each; then your own drafts
+  find               not added yet, but could be: programs, and the LLMs in
+                     Ollama, LM Studio, llama.cpp and vLLM. Changes nothing
+  draft <id> ...     write down a new model, or change one. Only a draft:
+                     nobody can use it. A mistake is named, and nothing saved
+  draft <id> --discard   throw your draft away
+  test <id>          start your draft and send it one message (up to 5 minutes)
+  add <id> --why ""  put your draft on the server (from an agent: puts up a card)
+  remove <id> --why ""   take a model off the server (from an agent: puts up a
+                     card, answered by a [permission:] message like add's)
+  show <id>          one model or draft: its settings, who uses it, its last
+                     test, and whether it was asked for, allowed or denied
+  show <id> --file   print it as a file, to use on another server
+
+WHAT test SAYS
+  Works or Fails for each thing it could check. A line that fails says what to
+  try; then test again. A Note is for your information: go on. Exit 0 means it
+  works. add refuses a draft that wasn't tested or that failed, unless you say
+  --anyway; the card then shows what failed.
+
+FLAGS OF draft
+  --from <what>       a ready-made program from find, or a file
+  --llm <name>        its LLM, as find shows it. A too-weak one is refused, and
+                      the error says what to get instead
+  --anyway            take a too-weak LLM, only to chat with in a terminal (you
+                      can do that without K2 too: ollama run <name>)
+  --server <which>    ollama, lmstudio, llama.cpp, vllm or http://host:port
+  --command '<...>'   your own program instead of --from; it needs no --llm
+  <setting>=<value>   start-wait=4s        wait 4 seconds before typing to it
+                      auto-approve=--yolo  its own flag for "run commands
+                                           without asking"
+                      (show prints the ones in use; all: k2 study models)
+
+CHANGE ONE THAT IS ON THE SERVER: same id, no --from. The draft starts from the
+settings in use; agents running on it keep those until their next start
+  k2 model draft qwen-local "name=Local Qwen"  its name in the list. No new test
+                                               needed: just add
+  k2 model draft qwen-local start-wait=4s      how it runs: test again, then add
+
+REMOVE ONE: chats running on it go on until they stop. Agents set to it start
+their next chat on the server's default model. The card and show name them.
+
+SHARE ONE: k2 model show qwen-local --file > qwen.json; on the other server
+k2 model draft qwen-local --from qwen.json, test and add. No secrets and no
+folder names are in it. The program and the LLM don't travel with it.
+
+Every command takes --json. An error says why and what to run next. Exit: 0 done
+1 it didn't work · 2 typed wrong · 3 not yours to do · 4 no such model
+EOF
+}
+
+# The request body: the words, the folder, and the file `--from` names.
+_model_body() {
+    python3 -c '
+import json, os, sys
+args = sys.argv[1:]
+body = {"args": args, "cwd": os.getcwd()}
+v = None
+for i, a in enumerate(args):
+    if a == "--from" and i + 1 < len(args):
+        v = args[i + 1]
+    elif a.startswith("--from="):
+        v = a[7:]
+if v and ("/" in v or v.endswith(".json")):
+    try:
+        with open(os.path.expanduser(v), "rb") as f:
+            raw = f.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("it is larger than 64 KB")
+        body["file"] = raw.decode("utf-8")
+    except (OSError, ValueError) as e:
+        why = getattr(e, "strerror", None) or ("it is not text" if isinstance(e, UnicodeDecodeError) else str(e))
+        print("Error (usage): %s: %s" % (v, why), file=sys.stderr)
+        sys.exit(2)
+print(json.dumps(body))
+' "$@"
+}
+
+# Read "<body>\n<status>" on stdin. Prints the text (or the body with
+# --json, once nothing more comes). Ends 100 while a test still runs, its
+# next words on descriptor 3; else with the answer's own code.
+_model_print() {
+    MJ="$1" python3 -c '
+import json, os, sys
+raw = sys.stdin.read()
+body, _, status = raw.rpartition("\n")
+as_json = os.environ["MJ"] == "true"
+def fail(code, hint, rc, whole=None):
+    if as_json:
+        print(whole or json.dumps({"error": {"code": code, "hint": hint}}), file=sys.stderr)
+    else:
+        print("Error (%s): %s" % (code, hint), file=sys.stderr)
+    sys.exit(rc)
+if status in ("", "000", "0"):
+    fail("daemon_unreachable", "no answer from the K2 daemon", 1)
+try:
+    d = json.loads(body)
+    if not isinstance(d, dict):
+        raise ValueError
+except ValueError:
+    fail("daemon_error", "this server answered HTTP %s; is it older than this command?" % status, 1)
+err = d.get("error")
+if err or not status.startswith("2"):
+    if isinstance(err, dict):
+        code, hint = str(err.get("code") or "error"), str(err.get("hint") or err.get("message") or "")
+    else:
+        code, hint = "error", str(err or "HTTP %s" % status)
+    if status == "404" and "exit" not in d:
+        hint = "this server is older than this command: it has no k2 model"
+    rc = d.get("exit")
+    fail(code, hint, rc if isinstance(rc, int) else 3 if status in ("401", "403") else 1, body)
+wait = d.get("wait")
+if as_json:
+    if not wait:
+        print(body)
+elif d.get("text"):
+    print(d["text"])
+sys.stdout.flush()
+if wait:
+    with os.fdopen(3, "w") as f:
+        f.write("\n".join(str(w) for w in wait))
+    sys.exit(100)
+rc = d.get("exit")
+sys.exit(rc if isinstance(rc, int) else 0)
+'
+}
+
+cmd_model() {
+    if _wants_help "$@" || [ "${1:-}" = help ]; then cmd_help_model; exit 0; fi
+    local as_json=false a body raw rc next looking=false lost=0
+    for a in "$@"; do [ "$a" = "--json" ] && as_json=true; done
+    body="$(_model_body "$@")" || exit $?
+    while :; do
+        # A look changes nothing: unanswered, it is only asked again.
+        raw="$($looking && _K2_NOANSWER_SOFT=1; cli_send_json POST /cli/models/run "$body")"
+        # One lost look is not the end of the test, which goes on without it.
+        case "${raw##*$'\n'}" in
+            ""|0|000)
+                if $looking && [ "$lost" -lt 5 ]; then lost=$((lost + 1)); sleep 1; continue; fi ;;
+        esac
+        lost=0 looking=true
+        rc=0
+        { next="$(printf '%s' "$raw" | _model_print "$as_json" 3>&1 >&4)" || rc=$?; } 4>&1
+        [ "$rc" -eq 100 ] || exit "$rc"
+        # Two words, one on each line: the run, and the lines seen.
+        body="$(_model_body _wait "${next%%$'\n'*}" "${next#*$'\n'}")" || exit $?
+    done
+}
+# END_CLI_MODEL
+
+_study_page_models() {
+    cat <<'EOF'
+k2 study models: add an AI model to this server, start to finish
+
+Read k2 model --help first: it has the commands. This page shows what you will
+see, what to do when something fails, and every setting.
+
+WHAT find SHOWS
+  Programs
+    qwen-code   Qwen Code  installed (/usr/local/bin/qwen)
+    opencode    OpenCode   not installed: npm install -g opencode-ai
+  LLMs in Ollama 0.40.24 (http://127.0.0.1:11434)
+    some-llm:9b  can run commands with goose, which asks for more room; with
+                 another program too weak: as it is set up now it holds only
+                 4096 tokens
+    gemma3:1b    too weak: it can't use tools, so it can't run a command ...
+  No pair of a program and a local LLM has passed K2's own test yet. ...
+  Next: give some-llm:9b more room, and draft with that. The first line makes a
+  second entry of it, some-llm-9b-agent, with more room; it takes about 11 GB ...
+    printf 'FROM some-llm:9b\nPARAMETER num_ctx 32768\n' > Modelfile && ollama ...
+    k2 model draft qwen-local --from qwen-code --llm some-llm-9b-agent
+
+  The second entry shares the first one's files: no new download, and
+  ollama rm some-llm-9b-agent takes it away. K2 picks the size that fits this
+  computer's memory. A graphics card with less than the GB it names runs part of
+  it on the processor, which is much slower.
+
+  "Can run commands" is what its server says. Whether it does as it is told is
+  what test finds out. "Tested with ..." means we tried that very pair.
+  Install a missing program as you install any tool. K2 never does it for you.
+  Aider is a terminal only: it can't run commands by itself.
+
+WHAT test SHOWS
+  Works   Its LLM can use tools    (some-llm-9b-agent called one in 4.1 s)
+  Works   It starts                (ready in 2.1 s)
+  Works   It takes a message
+  Works   It answers in a Thread   (after 14 s)
+  Works   It can be stopped        (esc)
+  Result: it works. Next: k2 model add qwen-local --why "..."
+  Note: K2 can't tell yet when an added model is done or needs a person. That
+  is so for every added model and doesn't count against this one.
+
+  The test runs in your own folder and your own name, and can do no more than
+  you could by typing the command. Inside it only the answer to the test
+  message works, and nobody else sees it.
+
+WHEN A LINE FAILS
+  Run the command after "Try:", then test again. Change one thing at a time.
+    It never said it can be        start-wait=5s
+    typed to
+    The message was typed, but     send-keys="paste return return"
+    not sent
+    It asks before it runs a       auto-approve=<its own flag>; say so in
+    command                        --why, because the card shows it
+    It wrote its answer in its     the LLM didn't follow the instruction: try a
+    terminal                       larger one. Or, if your person wants it only
+                                   to chat with: send-keys= (a terminal only)
+    No answer in the time it had   no graphics card? --minutes 20
+    It needs <NAME>                run the line it prints: a card asks your person
+                                   for the key
+    Its provider refused the key   your person saves a new one
+    It asks to sign in             only your person can: ask them to sign in to
+                                   that program in a terminal, then test again
+  Three tries and still failing? Show your person the result and ask.
+
+WHICH LLMS ARE GOOD ENOUGH
+  An agent's LLM must be able to use tools and hold what its program tells it,
+  with some room to work. find knows the number for each program: about 20,000
+  tokens for Qwen Code, 16,000 for OpenCode, 12,000 for Goose, and more with a
+  long AGENTS.md. 32,000 is right for real work. Ollama often gives an LLM only
+  4,096, even one made for far more: find prints the line that raises it. Goose
+  needs no such line: it asks Ollama for the room itself.
+  With a local LLM, K2 starts Qwen Code without the tools that take much room or
+  do what K2 does (schedules, goals, worktrees, helpers of its own). Shell,
+  files, web, skills and MCP servers stay. They are in its args: change them
+  there.
+  Qwen Code doesn't know how much a local LLM holds, so in a long chat the start
+  gets lost. Your person can tell it, in ~/.qwen/settings.json:
+    {"model": {"generationConfig": {"contextWindowSize": 32768}}}
+  draft refuses one that is too weak. Tell your person something like:
+    "gemma3:1b can chat, but it can't run commands, so it can't work as an
+     agent or answer you in a Thread. A larger one made for tools may; shall I
+     get one and test it?"
+  They only want to chat with it in a terminal? ollama run gemma3:1b does that
+  without K2. To have it in the + menu, add --anyway to draft: it is listed as
+  "Terminal only" and never answers in a Thread.
+
+AFTER add
+  The card shows the exact command, the program's path, the folders it reads
+  and the test result. One click by an owner or admin, on a computer or the
+  phone. k2 model show <id> tells you who answered, and why not.
+  A program that is a small script, or lies in an agent's folder, needs the
+  owner at a computer: they read it first, and only that very file starts.
+
+SETTINGS (k2 model draft <id> <setting>=<value> ...)
+  name, icon, docs     what people see
+  program, args        what runs: program=/opt/helper/helper args="--quiet"
+  env.NAME             a variable it starts with: env.OLLAMA_API_BASE=http://...
+  secret               a key it needs, by name: secret=MISTRAL_API_KEY. Never
+                       the key itself. You have none yet? Your person saves it:
+                       k2 thread secret <you> --name MISTRAL_API_KEY --delivery env
+  start-wait           how long after its start it can be typed to: 4s, or auto
+                       (it says so itself; most do)
+  send-keys            what sends a message: "paste return". None: a terminal
+                       only, which is never written to
+  stop-key             what stops it without closing it: esc, "esc esc" or ctrl-c
+  auto-approve         its flag for running commands without asking
+  llm-flag             its flag for choosing an LLM: --model
+  instructions-flag    its flag for extra instructions. Without one, K2 adds a
+                       line to the first messages
+  first-message-flag   its flag for a first message, or last (no flag, at the
+                       end)
+  chat-id-flag, reopen how it names a chat and opens it again:
+                       chat-id-flag=--session-id reopen="--resume {id}"
+  settings-folder      its own folder: ~/.qwen
+  sign-in, install     the commands a person is shown
+  An empty value takes a setting away: auto-approve=
+
+YOUR OWN PROGRAM
+  k2 model draft helper --command /opt/helper/helper
+  Messages are typed into its terminal, one line each:
+    [from sam] [thread:helper] are you there?
+  It answers by running: k2 thread helper "yes". Nobody sees what it prints.
+  A script: make it executable, with a first line like #!/usr/bin/env python3.
+EOF
+}
 # ── k2 db / k2 store (workspace data sidecar) ─────────────────────────
 
 _db_err() {
@@ -133354,11 +133709,17 @@ case "${1:-help}" in
             add)    shift 2; cmd_preset_add "$@" ;;
             set)    shift 2; cmd_preset_set "$@" ;;
             remove) shift 2; cmd_preset_remove "$@" ;;
+            # 0.47.7: the old name takes the new commands too.
+            find|draft|test) shift; cmd_model "$@" ;;
             --help|-h|'') cmd_help_preset; exit 0 ;;
             *)
                 _preset_err "usage" "unknown command '${2:-}' — see k2 preset --help"
                 exit 2 ;;
         esac
+        ;;
+    model)
+        # 0.47.7: the AI models on this server. See `k2 model --help`.
+        shift; cmd_model "$@"
         ;;
     feedback|tickets)
         # Feedback F1 — durable agent→human asks (ask/list/show/

@@ -14,6 +14,10 @@ command string plus metadata the daemon uses at spawn time:
                  LLM's terminal (paste|esc|space|return). NULL = default
                  paste / return / return.
 
+This is the old name, for a person who knows every setting. To add a model, or
+for an agent to ask for one: k2 model --help (find, draft, test, add). Those
+commands work under this name too.
+
 USAGE
   k2 preset list [--json]
   k2 preset show <preset> [--json]

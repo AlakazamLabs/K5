@@ -1,0 +1,72 @@
+k2 model: the AI models agents on this server can run on
+
+A model in K2 is two things under one id: a program that works in a terminal
+(Claude, Qwen Code, OpenCode, your own) and the LLM it uses. An LLM alone,
+such as one in Ollama, can talk but can't run commands: a program has to drive it.
+
+ADD ONE: an LLM in this computer's Ollama, for example
+  1. k2 model find
+  2. k2 model draft qwen-local --from qwen-code --llm <llm>
+  3. k2 model test qwen-local
+  4. k2 model add qwen-local --why "you asked for your Ollama model"
+  <llm>: pick one with find. It ends with the lines to run next; take those for
+  step 2 (in a fresh Ollama the LLM needs more room first). You choose the id.
+  No program named? Take the one find says. From an agent, step 4 prints
+  "Asked: ..." and puts up a card on your person's Thread. Carry on: the answer
+  comes to you as a [permission:] message, and Allow puts it on the server. Run
+  add again only after you changed the draft, or after a no (it is kept).
+  Then a person picks it in the + menu. To put an agent on it:
+    k2 agent hire <its folder> --agent qwen-local
+  No local LLM has passed our own test yet. Those we tried answered only in
+  their terminal, where nobody sees it: qwen3:8b, gpt-oss:20b and qwen3:30b.
+
+COMMANDS
+  list               on this server, ready to use, and how many agents use
+                     each; then your own drafts
+  find               not added yet, but could be: programs, and the LLMs in
+                     Ollama, LM Studio, llama.cpp and vLLM. Changes nothing
+  draft <id> ...     write down a new model, or change one. Only a draft:
+                     nobody can use it. A mistake is named, and nothing saved
+  draft <id> --discard   throw your draft away
+  test <id>          start your draft and send it one message (up to 5 minutes)
+  add <id> --why ""  put your draft on the server (from an agent: puts up a card)
+  remove <id> --why ""   take a model off the server (from an agent: puts up a
+                     card, answered by a [permission:] message like add's)
+  show <id>          one model or draft: its settings, who uses it, its last
+                     test, and whether it was asked for, allowed or denied
+  show <id> --file   print it as a file, to use on another server
+
+WHAT test SAYS
+  Works or Fails for each thing it could check. A line that fails says what to
+  try; then test again. A Note is for your information: go on. Exit 0 means it
+  works. add refuses a draft that wasn't tested or that failed, unless you say
+  --anyway; the card then shows what failed.
+
+FLAGS OF draft
+  --from <what>       a ready-made program from find, or a file
+  --llm <name>        its LLM, as find shows it. A too-weak one is refused, and
+                      the error says what to get instead
+  --anyway            take a too-weak LLM, only to chat with in a terminal (you
+                      can do that without K2 too: ollama run <name>)
+  --server <which>    ollama, lmstudio, llama.cpp, vllm or http://host:port
+  --command '<...>'   your own program instead of --from; it needs no --llm
+  <setting>=<value>   start-wait=4s        wait 4 seconds before typing to it
+                      auto-approve=--yolo  its own flag for "run commands
+                                           without asking"
+                      (show prints the ones in use; all: k2 study models)
+
+CHANGE ONE THAT IS ON THE SERVER: same id, no --from. The draft starts from the
+settings in use; agents running on it keep those until their next start
+  k2 model draft qwen-local "name=Local Qwen"  its name in the list. No new test
+                                               needed: just add
+  k2 model draft qwen-local start-wait=4s      how it runs: test again, then add
+
+REMOVE ONE: chats running on it go on until they stop. Agents set to it start
+their next chat on the server's default model. The card and show name them.
+
+SHARE ONE: k2 model show qwen-local --file > qwen.json; on the other server
+k2 model draft qwen-local --from qwen.json, test and add. No secrets and no
+folder names are in it. The program and the LLM don't travel with it.
+
+Every command takes --json. An error says why and what to run next. Exit: 0 done
+1 it didn't work · 2 typed wrong · 3 not yours to do · 4 no such model

@@ -111,11 +111,17 @@ case "${1:-help}" in
             add)    shift 2; cmd_preset_add "$@" ;;
             set)    shift 2; cmd_preset_set "$@" ;;
             remove) shift 2; cmd_preset_remove "$@" ;;
+            # 0.47.7: the old name takes the new commands too.
+            find|draft|test) shift; cmd_model "$@" ;;
             --help|-h|'') cmd_help_preset; exit 0 ;;
             *)
                 _preset_err "usage" "unknown command '${2:-}' — see k2 preset --help"
                 exit 2 ;;
         esac
+        ;;
+    model)
+        # 0.47.7: the AI models on this server. See `k2 model --help`.
+        shift; cmd_model "$@"
         ;;
     feedback|tickets)
         # Feedback F1 — durable agent→human asks (ask/list/show/

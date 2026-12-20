@@ -131,6 +131,7 @@ pub mod onboarding;
 pub mod organization;
 pub mod permission;
 pub mod postal;
+pub mod model;
 pub mod preset;
 pub mod project;
 pub mod publish;
