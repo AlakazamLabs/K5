@@ -600,3 +600,54 @@ fn without_a_name_only_the_workspaces_own_database_counts() {
     assert_eq!(target_row(&owner, None).unwrap().name, shared);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A dump's grants file is read only from inside the workspace, only when
+/// it is a file, and no further than a grants file can be.
+#[cfg(unix)]
+#[test]
+fn a_grants_file_is_read_only_from_inside_the_workspace() {
+    use crate::sysops::FakeSystemOps;
+    let top = std::env::temp_dir().join(format!("k2-side-{}", uuid::Uuid::new_v4()));
+    let ws = top.join("ws");
+    std::fs::create_dir_all(ws.join(".k2/db/dumps")).unwrap();
+    let ws = dunce::canonicalize(&ws).unwrap();
+    let path = ws.to_string_lossy().into_owned();
+    let ops = FakeSystemOps::default();
+    let at = |name: &str| ws.join(format!(".k2/db/dumps/{name}"));
+    let load = |name: &str| load_grants_sidecar(&ops, &path, &format!(".k2/db/dumps/{name}"), &at(name));
+    let good = br#"{"databaseId":"","databaseName":"","grants":[]}"#;
+
+    // Outside the workspace, through a link beside the dump.
+    std::fs::write(top.join("elsewhere.json"), good).unwrap();
+    std::fs::write(at("out.dump"), b"").unwrap();
+    std::os::unix::fs::symlink(top.join("elsewhere.json"), at("out.dump.grants.json")).unwrap();
+    let e = load("out.dump").expect_err("a grants file outside the workspace is refused");
+    assert_eq!(e.code(), "usage", "{}", e.hint());
+
+    // A pipe: refused at once, never waited on.
+    std::fs::write(at("pipe.dump"), b"").unwrap();
+    let fifo = std::ffi::CString::new(at("pipe.dump.grants.json").to_string_lossy().into_owned()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0, "mkfifo");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (p2, f2) = (path.clone(), at("pipe.dump"));
+    std::thread::spawn(move || {
+        let ops = FakeSystemOps::default();
+        let _ = tx.send(load_grants_sidecar(&ops, &p2, ".k2/db/dumps/pipe.dump", &f2).map(|s| s.is_some()).map_err(|e| e.code().to_string()));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("a pipe as the grants file is answered within 10 s");
+    assert_eq!(got, Err("usage".to_string()), "a pipe isn't a grants file");
+
+    // Too large: refused, and read no further than one byte past the limit.
+    std::fs::write(at("big.dump"), b"").unwrap();
+    std::fs::write(at("big.dump.grants.json"), vec![b' '; super::restore_grants::MAX_FILE + 10]).unwrap();
+    assert_eq!(load("big.dump").expect_err("too large").code(), "usage");
+    assert_eq!(read_at_most(&at("big.dump.grants.json"), 7).unwrap().len(), 7, "the read stops at its limit");
+
+    // Inside, a file: read; none at all: none.
+    std::fs::write(at("ok.dump"), b"").unwrap();
+    std::fs::write(at("ok.dump.grants.json"), good).unwrap();
+    assert!(load("ok.dump").unwrap_or_else(|e| panic!("{}", e.hint())).is_some());
+    std::fs::write(at("none.dump"), b"").unwrap();
+    assert!(load("none.dump").unwrap_or_else(|e| panic!("{}", e.hint())).is_none());
+    let _ = std::fs::remove_dir_all(top);
+}

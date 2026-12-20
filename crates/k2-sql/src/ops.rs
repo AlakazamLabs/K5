@@ -2129,34 +2129,64 @@ fn parse_grants_sidecar(bytes: &[u8]) -> Result<GrantsSidecar, OpsError> {
 }
 
 fn load_grants_sidecar(
-    ops: &dyn SystemOps,
+    _ops: &dyn SystemOps,
     ws_path: &str,
     dump_rel: &str,
     dump_src: &Path,
 ) -> Result<Option<GrantsSidecar>, OpsError> {
     let rel = grants_sidecar_rel(dump_rel);
-    let sibling = grants_sidecar_sibling(dump_src);
-    let sibling_s = sibling.to_string_lossy().into_owned();
-    let bytes = ops
-        .read_file(&sibling_s)
-        .ok()
-        .or_else(|| std::fs::read(&sibling).ok());
-    let bytes = match bytes {
-        Some(b) => Some(b),
-        None => match resolve_in_path(ws_path, &rel) {
-            Ok(p) => ops
-                .read_file(&p.to_string_lossy())
-                .ok()
-                .or_else(|| std::fs::read(&p).ok()),
-            Err(InPathError::NotFound(_)) => None,
-            Err(InPathError::Usage(h)) => return Err(OpsError::Usage(h)),
-        },
-    };
-    match bytes {
-        None => Ok(None),
-        Some(b) if b.len() > restore_grants::MAX_FILE => Err(OpsError::Usage(format!("the grants file {rel} is larger than {} KiB: it isn't one {PRODUCT_NAME} wrote", restore_grants::MAX_FILE / 1024))),
-        Some(b) => parse_grants_sidecar(&b).map(Some),
+    // Where the dump's name says, then beside the file it is: each only
+    // inside the workspace, and only a file, read no further than a grants
+    // file can be.
+    let mut places = vec![rel.clone()];
+    if let Ok(root) = dunce::canonicalize(Path::new(ws_path)) {
+        if let Ok(beside) = grants_sidecar_sibling(dump_src).strip_prefix(&root) {
+            let beside = beside.to_string_lossy().into_owned();
+            if beside != rel {
+                places.push(beside);
+            }
+        }
     }
+    for place in &places {
+        let path = match resolve_in_path(ws_path, place) {
+            Ok(p) => p,
+            Err(InPathError::Usage(h)) => return Err(OpsError::Usage(h)),
+            Err(InPathError::NotFound(_)) => {
+                // Something by that name that isn't a file here: never
+                // passed over as if there were none.
+                if Path::new(ws_path).join(place).symlink_metadata().is_ok() {
+                    return Err(OpsError::Usage(format!("the grants file {place} isn't a file in the workspace")));
+                }
+                continue;
+            }
+        };
+        let bytes = read_at_most(&path, restore_grants::MAX_FILE + 1).map_err(|e| OpsError::Usage(format!("the grants file {place} can't be read: {e}")))?;
+        if bytes.len() > restore_grants::MAX_FILE {
+            return Err(OpsError::Usage(format!("the grants file {place} is larger than {} KiB: it isn't one {PRODUCT_NAME} wrote", restore_grants::MAX_FILE / 1024)));
+        }
+        return parse_grants_sidecar(&bytes).map(Some);
+    }
+    Ok(None)
+}
+
+/// At most `limit` bytes of the file at `path`, which must be a file when it
+/// is opened (never a pipe or a device, which could keep the read waiting).
+fn read_at_most(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
+    let mut out = Vec::new();
+    file.take(limit as u64).read_to_end(&mut out)?;
+    Ok(out)
 }
 
 fn refuse_sidecar_role(role: &str) -> Result<(), OpsError> {
