@@ -300,16 +300,29 @@ fn test_words(s: &Stored) -> String {
     format!("works. {}", t.level.label())
 }
 
+/// Why the program isn't the very file that was asked for, when it isn't:
+/// a pinned one must be at the path the draft names and read as its hash.
+/// Anything that can't be told is a no.
+pub(crate) fn pin_problem(p: &Profile, prog: &review::Program) -> Option<String> {
+    let shown = prog.path.display();
+    match &p.sha256 {
+        None if prog.pinned() => Some(format!("{shown} is a script, and the draft doesn't hold it: run {} model add again", cli_name!())),
+        None => None,
+        Some(_) if prog.path != std::path::Path::new(&p.find[0]) => Some(format!("{shown} isn't the file that was asked for ({})", p.find[0])),
+        Some(want) => match k2_core::models::engine::file_sha256(&prog.path) {
+            Ok(have) if have == *want => None,
+            Ok(_) => Some(format!("{shown} changed after it was asked for")),
+            Err(e) => Some(format!("{shown} can't be read: {e}")),
+        },
+    }
+}
+
 fn check(ctx: &Ctx) -> Check {
     match asked(ctx) {
         Err(why) => Check::Moved(why),
         Ok((_, p)) => match model_routes::program_of(&p) {
             Err(e) => Check::Moved(e),
-            Ok(prog) => match (&p.sha256, k2_core::models::engine::file_sha256(&prog.path)) {
-                (Some(want), Ok(have)) if *want != have => Check::Moved(format!("{} changed after it was asked for", prog.path.display())),
-                (None, _) if prog.pinned() => Check::Moved(format!("{} is a script, and the draft doesn't hold it: run {} model add again", prog.path.display(), cli_name!())),
-                _ => Check::Needed,
-            },
+            Ok(prog) => pin_problem(&p, &prog).map_or(Check::Needed, Check::Moved),
         },
     }
 }
@@ -337,6 +350,10 @@ fn apply_as(ctx: &Ctx, who: &Answerer, wider: bool) -> Applied {
         Ok(g) => g,
         Err(e) => return refused("stale", e),
     };
+    // Looked at again as it is allowed: the file may have changed since.
+    if let Some(e) = pin_problem(&p, &program) {
+        return refused("stale", e);
+    }
     let why = owners(&p, &program);
     let owner = matches!(who, Answerer::OwnerToken) || matches!(who, Answerer::Login { role, .. } if role == "owner");
     if (wider || !why.is_empty()) && !owner {

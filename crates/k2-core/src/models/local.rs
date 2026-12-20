@@ -255,6 +255,28 @@ pub fn look(fetch: &dyn Fetch, url: &str) -> Option<Server> {
     ollama(fetch, url).or_else(|| lm_studio(fetch, url)).or_else(|| llama_cpp(fetch, url)).or_else(|| openai(fetch, url))
 }
 
+/// The most LLMs read from one server.
+pub const MAX_MODELS: usize = 100;
+
+/// How long one server is asked about its LLMs, all told.
+pub const LOOK_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A name an LLM may have: what servers use (letters, digits and
+/// `._:/@+-`), and nothing a shell would read as more than a word. A
+/// server's answer is somebody else's text, and these names are put in
+/// lines people and agents run.
+pub fn fair_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'+' | b'-'))
+}
+
+/// An LLM's name in a server's answer, when it is a [`fair_name`].
+fn name_of(v: &Value, key: &str) -> Option<String> {
+    text(v, key).filter(|n| fair_name(n))
+}
+
 fn text(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
 }
@@ -267,11 +289,17 @@ fn ollama(fetch: &dyn Fetch, url: &str) -> Option<Server> {
     let version = text(&fetch.get(&format!("{url}/api/version")).ok()?, "version")?;
     let tags = fetch.get(&format!("{url}/api/tags")).ok()?;
     let loaded = fetch.get(&format!("{url}/api/ps")).unwrap_or(Value::Null);
+    let until = std::time::Instant::now() + LOOK_LIMIT;
     let models = list(&tags, "models")?
         .iter()
-        .filter_map(|m| Some((m, text(m, "name")?)))
+        .filter_map(|m| Some((m, name_of(m, "name")?)))
+        .take(MAX_MODELS)
         .filter_map(|(m, name)| {
-            let about = fetch.post(&format!("{url}/api/show"), &json!({ "model": name })).unwrap_or(Value::Null);
+            // Past the limit, what the list says is all that is known.
+            let about = match std::time::Instant::now() < until {
+                true => fetch.post(&format!("{url}/api/show"), &json!({ "model": name })).unwrap_or(Value::Null),
+                false => Value::Null,
+            };
             let can: Option<Vec<&str>> = list(&about, "capabilities").map(|c| c.iter().filter_map(Value::as_str).collect());
             // One that only makes embeddings is nobody's chat model.
             if can.as_ref().is_some_and(|c| !c.contains(&"completion")) {
@@ -308,13 +336,14 @@ fn lm_studio(fetch: &dyn Fetch, url: &str) -> Option<Server> {
         .filter(|m| m["type"] != "embeddings")
         .filter_map(|m| {
             Some(Model {
-                name: text(m, "id")?,
+                name: name_of(m, "id")?,
                 tools: list(m, "capabilities").map(|c| c.iter().any(|x| x == "tool_use")),
                 context: m.get("loaded_context_length").and_then(Value::as_u64),
                 context_max: m.get("max_context_length").and_then(Value::as_u64),
                 size: None,
             })
         })
+        .take(MAX_MODELS)
         .collect();
     Some(Server { kind: Kind::LmStudio, url: url.into(), version: None, models, memory: None })
 }
@@ -329,8 +358,9 @@ fn llama_cpp(fetch: &dyn Fetch, url: &str) -> Option<Server> {
         .into_iter()
         .flatten()
         .filter_map(|m| {
-            Some(Model { name: text(m, "id")?, tools, context: Some(context), context_max: m.pointer("/meta/n_ctx_train").and_then(Value::as_u64), size: None })
+            Some(Model { name: name_of(m, "id")?, tools, context: Some(context), context_max: m.pointer("/meta/n_ctx_train").and_then(Value::as_u64), size: None })
         })
+        .take(MAX_MODELS)
         .collect();
     Some(Server { kind: Kind::LlamaCpp, url: url.into(), version: text(&props, "build_info"), models, memory: None })
 }
@@ -343,8 +373,9 @@ fn openai(fetch: &dyn Fetch, url: &str) -> Option<Server> {
         .iter()
         .filter_map(|m| {
             let context = m.get("max_model_len").and_then(Value::as_u64);
-            Some(Model { name: text(m, "id")?, tools: None, context, context_max: None, size: None })
+            Some(Model { name: name_of(m, "id")?, tools: None, context, context_max: None, size: None })
         })
+        .take(MAX_MODELS)
         .collect();
     let version = vllm.then(|| fetch.get(&format!("{url}/version")).ok().and_then(|v| text(&v, "version"))).flatten();
     Some(Server { kind: if vllm { Kind::Vllm } else { Kind::Other }, url: url.into(), version, models, memory: None })

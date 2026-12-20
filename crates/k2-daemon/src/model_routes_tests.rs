@@ -75,9 +75,17 @@ fn uid(tag: &str) -> String {
     format!("{tag}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
 }
 
-/// What a test that went through writes.
+/// What a test that went through writes, for the program file as it is now.
 fn passed(id: &str) {
-    result(id, r#"{"level":"threads","works":true,"lines":[{"what":"It starts","result":"works","text":"ready in 1.0 s"}]}"#);
+    let sha = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let s = store::newest(&conn, id).expect("read").expect("a draft");
+        let p = k2_core::models::parse(&s.text).expect("a profile").profile;
+        model_find::locate(&p.find).and_then(|f| k2_core::models::engine::file_sha256(&f).ok())
+    };
+    let tested = json!({ "level": "threads", "works": true, "program_sha256": sha, "lines": [{ "what": "It starts", "result": "works", "text": "ready in 1.0 s" }] });
+    result(id, &tested.to_string());
 }
 
 fn result(id: &str, json: &str) {
@@ -287,6 +295,8 @@ fn a_mistake_saves_nothing_and_says_what_to_type() {
 /// file starts.
 #[test]
 fn a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read() {
+    // What starts is a copy under the home's own folder.
+    let _home = k2_core::test_env::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     let bin = Bin::new();
     let (ws, id) = (seed("ms"), uid("helper"));
@@ -305,6 +315,10 @@ fn a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read() {
     assert!(preset_now(&id).is_none(), "{a}");
     assert_eq!(row(v["request"].as_str().expect("id")).state, RequestState::Stale);
 
+    // The test was of the file as it was: a changed file is tested again.
+    let (code, why) = k2(&me, &["add", &id, "--why", "our own"]);
+    assert!(code == 1 && why.contains(&format!("{CLI_NAME} model test {id}")), "a test of another file counts for nothing: {why}");
+    passed(&id);
     let (card, _, shown) = asked(&ws, &id);
     assert!(shown.to_string().contains("echo two"), "{shown}");
     let (s, a) = answer_as("owner", &ws, &card, json!({ "answer": "Allow" }));
@@ -314,8 +328,115 @@ fn a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read() {
 
     let started = |id: &str| crate::session_preset::Started::starting("not-a-tab", Some(id)).script_changed();
     assert_eq!(started(&id), None);
+    // What starts is the daemon's copy of the bytes checked, never the file.
+    let run = crate::session_preset::Started::starting("not-a-tab", Some(&id)).program_to_run(Some(p.command.clone())).expect("it starts").expect("a program");
+    assert!(run.contains("/bin/.models/") && run.ends_with("/helper") && std::fs::read_to_string(&run).expect("the copy").contains("echo two"), "{run}");
     bin.write("own/helper", "#!/bin/sh\necho three\n");
     assert!(started(&id).is_some_and(|w| w.contains("changed since")), "every start looks");
+}
+
+/// An agent names no program it couldn't read itself: none in another
+/// agent's folder, and the answer is the same whether the file is there or
+/// not, so it tells nothing about it.
+#[test]
+fn an_agent_names_no_program_in_another_agents_folder() {
+    let _db = k2_core::db::scoped_for_test();
+    let _bin = Bin::new();
+    let (mine, theirs) = (seed("mo"), seed("mt"));
+    let folder = |ws: &Ws| -> PathBuf {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        PathBuf::from(conn.query_row("SELECT path FROM projects WHERE id = ?1", [&ws.id], |r| r.get::<_, String>(0)).expect("its folder"))
+    };
+    let there = folder(&theirs);
+    std::fs::create_dir_all(&there).expect("their folder");
+    k2_core::test_env::write_executable(&there.join("notes"), "#!/bin/sh\necho their secret plan\n");
+    let me = agent(&mine);
+    let mut said = Vec::new();
+    for name in ["notes", "not-there"] {
+        let id = uid("peek");
+        let (code, v) = k2_json(&me, &["draft", &id, "--command", &there.join(name).to_string_lossy()], None);
+        assert_eq!((code, v["error"]["code"].as_str()), (3, Some("path_out_of_reach")), "{v}");
+        let hint = v["error"]["hint"].as_str().expect("a hint").replace(name, "<name>");
+        assert!(!hint.contains("their secret plan"), "{hint}");
+        said.push(hint);
+    }
+    assert_eq!(said[0], said[1], "the same words whether the file is there or not");
+    let _ = std::fs::remove_dir_all(&there);
+}
+
+/// An agent in a sandbox starts nothing on the server and asks no model
+/// server on its network; writing a draft down is still its own.
+#[test]
+fn a_sandboxed_agent_tests_and_finds_nothing_outside_its_sandbox() {
+    let _db = k2_core::db::scoped_for_test();
+    let _bin = Bin::new();
+    let (ws, id) = (seed("mv"), uid("qwen"));
+    let boxed = Caller { sandboxed: true, ..caller(&agent(&ws), None).expect("an agent") };
+    let words = |line: &[&str]| model_words::read(&line.iter().map(|w| w.to_string()).collect::<Vec<_>>()).expect("words");
+    run(&boxed, words(&["draft", &id, "--from", "qwen-code"]), None).unwrap_or_else(|n| panic!("{}", n.hint));
+    for line in [vec!["find"], vec!["test", id.as_str()], vec!["draft", id.as_str(), "--llm", "qwen3:8b"]] {
+        let n = run(&boxed, words(&line), None).err().unwrap_or_else(|| panic!("{line:?} ran"));
+        assert_eq!((n.status, n.code), ("403 Forbidden", "sandboxed"), "{line:?}: {}", n.hint);
+        assert!(n.hint.contains("sandbox"), "{}", n.hint);
+    }
+    assert!(run(&boxed, words(&["list"]), None).is_ok());
+}
+
+/// What takes the Owner is added at a computer, never from a paired phone,
+/// by a card or straight away.
+#[test]
+fn the_owners_own_add_waits_for_a_computer_when_it_comes_from_a_phone() {
+    let _db = k2_core::db::scoped_for_test();
+    let _bin = Bin::new();
+    let id = uid("helper");
+    ok(&Who::Owner, &["draft", &id, "--command", "helper"]);
+    passed(&id);
+    let r = handle_from(&Who::Owner, true, true, json!({ "args": ["add", &id] }).to_string().as_bytes());
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(v["error"]["code"], crate::agent_access::DESKTOP_ONLY, "{v}");
+    assert!(preset_now(&id).is_none(), "nothing was added from the phone");
+    ok(&Who::Owner, &["add", &id]);
+    assert!(preset_now(&id).is_some(), "at a computer it is");
+}
+
+/// A card is allowed only for the very file asked for: one that can't be
+/// read, or isn't the file the draft names, is a no.
+#[test]
+fn a_pin_that_cant_be_checked_is_a_no() {
+    use crate::permission::actions::models::pin_problem;
+    let dir = k2_core::test_env::short_tmp(format!("pin-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let file = dir.join("helper");
+    std::fs::write(&file, "#!/bin/sh\necho one\n").expect("write");
+    let sha = k2_core::models::engine::file_sha256(&file).expect("hash");
+    let profile = |find: &Path, sha: Option<&str>| {
+        let mut p = k2_core::models::parse(&settings::new_file("x", "X", &find.to_string_lossy(), &[]).to_string()).expect("a profile").profile;
+        p.sha256 = sha.map(str::to_string);
+        p
+    };
+    let prog = |path: &Path| review::Program { path: path.to_path_buf(), script: Some("#!/bin/sh\n".into()), loose: true };
+    assert_eq!(pin_problem(&profile(&file, Some(&sha)), &prog(&file)), None);
+    let gone = dir.join("gone");
+    assert!(pin_problem(&profile(&gone, Some(&sha)), &prog(&gone)).is_some_and(|w| w.contains("can't be read")), "unreadable is a no");
+    assert!(pin_problem(&profile(&dir.join("other"), Some(&sha)), &prog(&file)).is_some_and(|w| w.contains("isn't the file")), "another file");
+    assert!(pin_problem(&profile(&file, None), &prog(&file)).is_some_and(|w| w.contains("doesn't hold it")), "a script with no pin");
+    std::fs::write(&file, "#!/bin/sh\necho two\n").expect("write");
+    assert!(pin_problem(&profile(&file, Some(&sha)), &prog(&file)).is_some_and(|w| w.contains("changed")));
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// An agent asks the model servers on this computer; another computer on
+/// the network is its person's to name.
+#[test]
+fn an_agent_asks_no_other_computers_model_server() {
+    let _db = k2_core::db::scoped_for_test();
+    let _bin = Bin::new();
+    let ws = seed("mn");
+    for line in [vec!["find", "--server", "http://192.168.1.9:11434"], vec!["draft", "x", "--from", "qwen-code", "--llm", "qwen3:8b", "--server", "http://10.0.0.3:8000"]] {
+        let (code, v) = k2_json(&agent(&ws), &line, None);
+        assert_eq!((code, v["error"]["code"].as_str()), (3, Some("server_elsewhere")), "{line:?}: {v}");
+    }
 }
 
 #[test]

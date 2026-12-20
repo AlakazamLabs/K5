@@ -100,6 +100,11 @@ struct Caller {
     folder: Option<String>,
     admin: bool,
     owner: bool,
+    /// An agent in a sandbox (microVM): nothing it asks for runs or looks
+    /// outside it.
+    sandboxed: bool,
+    /// A person on a paired phone: what takes the Owner at a computer waits.
+    phone: bool,
 }
 
 impl Caller {
@@ -126,7 +131,8 @@ pub(crate) async fn serve_tcp(stream: &mut tokio::net::TcpStream, buf: &mut [u8]
         }
     };
     let who = crate::caller_who::who_from_tcp(query, bearer, owner_token);
-    let r = crate::rt::spawn_blocking(move || handle(&who, true, &body))
+    let phone = crate::agent_access::phone_of(crate::agent_access::presented(query, bearer)).is_some();
+    let r = crate::rt::spawn_blocking(move || handle_from(&who, phone, true, &body))
         .await
         .unwrap_or_else(|e| CliResponse::internal_error(format!("worker join: {e}")));
     http::send_response(stream, r.status, r.content_type, &r.body).await;
@@ -147,6 +153,11 @@ fn refusal(n: No) -> CliResponse {
 
 /// `{"args": […], "file": "…", "cwd": "…"}`, by who sends it.
 pub fn handle(who: &Who, is_post: bool, body: &[u8]) -> CliResponse {
+    handle_from(who, false, is_post, body)
+}
+
+/// [`handle`], from a paired phone or not.
+fn handle_from(who: &Who, phone: bool, is_post: bool, body: &[u8]) -> CliResponse {
     if !is_post {
         return CliResponse::method_not_allowed();
     }
@@ -155,7 +166,7 @@ pub fn handle(who: &Who, is_post: bool, body: &[u8]) -> CliResponse {
         Err(e) => return CliResponse::bad_request(format!("not JSON: {e}")),
     };
     let caller = match caller(who, body["cwd"].as_str()) {
-        Ok(c) => c,
+        Ok(c) => Caller { phone, ..c },
         Err(n) => return refusal(n),
     };
     let args: Vec<String> = body["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -171,7 +182,16 @@ pub fn handle(who: &Who, is_post: bool, body: &[u8]) -> CliResponse {
 }
 
 fn caller(who: &Who, cwd: Option<&str>) -> Result<Caller, No> {
-    let person = |by: String| Caller { ws: None, session: String::new(), by, folder: cwd.map(str::to_string), admin: who.is_admin(), owner: who.is_owner() };
+    let person = |by: String| Caller {
+        ws: None,
+        session: String::new(),
+        by,
+        folder: cwd.map(str::to_string),
+        admin: who.is_admin(),
+        owner: who.is_owner(),
+        sandboxed: false,
+        phone: false,
+    };
     match who {
         Who::Owner => Ok(person("owner".into())),
         Who::Login { username, .. } => Ok(person(format!("login:{username}"))),
@@ -183,16 +203,40 @@ fn caller(who: &Who, cwd: Option<&str>) -> Result<Caller, No> {
             folder: crate::caller_who::ws_by_id(project_id).map(|w| w.path),
             admin: false,
             owner: false,
+            sandboxed: sandboxed(session_id),
+            phone: false,
         }),
         Who::Wrong => Err(forbidden("wrong_credential", "this credential isn't for models")),
         Who::Invalid => Err(forbidden("forbidden", "invalid or missing token")),
     }
 }
 
+/// Is this live session an agent in a microVM? A session that's gone is
+/// not (its passport still names its workspace, as everywhere else).
+fn sandboxed(session_id: &str) -> bool {
+    crate::v2_session_map::snapshot()
+        .into_iter()
+        .find(|(_, s)| s.session_id.to_string() == session_id)
+        .is_some_and(|(_, s)| matches!(s.sandbox, k2_core::terminal::SandboxSpec::Microvm))
+}
+
 fn run(c: &Caller, cmd: Cmd, file: Option<&str>) -> Said {
     let looks = matches!(cmd, Cmd::List | Cmd::Show { .. });
     if c.ws.is_none() && !c.admin && !looks {
         return Err(forbidden("role_required", "adding and changing models takes an owner or an admin of this server"));
+    }
+    // A test starts a program on this server, and finding or naming an LLM
+    // asks model servers on its network: neither from inside a sandbox.
+    let reaches_out = match &cmd {
+        Cmd::Find { .. } | Cmd::Test { .. } => true,
+        Cmd::Draft(d) => d.llm.is_some(),
+        _ => false,
+    };
+    if c.sandboxed && reaches_out {
+        return Err(forbidden(
+            "sandboxed",
+            format!("you run in a sandbox, and this would start a program or ask model servers outside it. Ask your person to run it at the server: {CLI_NAME} model …"),
+        ));
     }
     match cmd {
         Cmd::List => list(c),
@@ -579,7 +623,7 @@ fn share(text: &str) -> Result<String, No> {
 fn find(c: &Caller, which: Option<&str>) -> Said {
     let added = added_tokens(c.folder.as_deref());
     let tools = model_find::tools();
-    let servers = model_find::servers(which).map_err(|e| not_now("server", e))?;
+    let servers = servers_for(c, which)?;
     let mut out = vec!["Programs".to_string()];
     for t in &tools {
         let about = match &t.at {
@@ -880,14 +924,26 @@ struct Llm {
 }
 
 /// `raises`: the program asks this kind of server for the room it needs.
-fn llm(d: &Draft, least: u64, raises: impl Fn(local::Kind) -> bool) -> Result<Option<Llm>, No> {
+/// The model servers `which` names, as `c` may ask them: an agent asks
+/// this computer's; another computer on the network, a person names.
+fn servers_for(c: &Caller, which: Option<&str>) -> Result<Vec<local::Server>, No> {
+    if c.ws.is_some() && which.is_some_and(|w| w.contains("://") && !k2_core::models::profile::is_loopback_url(w)) {
+        return Err(forbidden(
+            "server_elsewhere",
+            format!("an agent asks the model servers on this computer only. Another computer's is for your person to look at: {CLI_NAME} model find --server <address>"),
+        ));
+    }
+    model_find::servers(which).map_err(|e| not_now("server", e))
+}
+
+fn llm(c: &Caller, d: &Draft, least: u64, raises: impl Fn(local::Kind) -> bool) -> Result<Option<Llm>, No> {
     let Some(name) = &d.llm else {
         return match &d.server {
             Some(_) => Err(typed("--server says where the LLM is: name it too, with --llm")),
             None => Ok(None),
         };
     };
-    let servers = model_find::servers(d.server.as_deref()).map_err(|e| not_now("server", e))?;
+    let servers = servers_for(c, d.server.as_deref())?;
     let hits: Vec<(&local::Server, &local::Model)> = servers.iter().flat_map(|s| s.models.iter().map(move |m| (s, m))).filter(|(_, m)| model_find::is_llm(m, name)).collect();
     let (server, m) = match hits.as_slice() {
         [one] => *one,
@@ -965,7 +1021,7 @@ fn draft(c: &Caller, d: Draft, file: Option<&str>) -> Said {
     // Asked before the database is held: a server may take its time.
     let program = program_word(c, &d)?;
     let least = local::least(shipped::find(&program).map_or(local::USUAL_OWN, |s| s.own_tokens()), added_tokens(c.folder.as_deref()));
-    let llm = llm(&d, least, |kind| shipped::find(&program).is_some_and(|s| s.raises_context(kind)))?;
+    let llm = llm(c, &d, least, |kind| shipped::find(&program).is_some_and(|s| s.raises_context(kind)))?;
     let db = k2_core::db::shared();
     let conn = db.lock();
     if preset(&conn, &d.id)?.is_some_and(|p| p.is_built_in != 0) {
@@ -990,6 +1046,7 @@ fn draft(c: &Caller, d: Draft, file: Option<&str>) -> Said {
     if let Some(why) = review::hides_what_runs(&checked.profile) {
         return Err(typed(format!("nothing was saved: {why}")));
     }
+    in_reach(c, &checked.profile)?;
     let before = newest_of(&conn, &d.id)?;
     let author = Author { by: &c.by, origin: if c.ws.is_none() && b.origin == "agent" { "person" } else { b.origin }, workspace_id: c.ws.as_deref() };
     let (revision, checked) = store::save_draft(&conn, &text, author)?;
@@ -1066,6 +1123,7 @@ fn test(c: &Caller, id: &str, minutes: u64) -> Said {
         let p = read(&s)?;
         (s, p)
     };
+    in_reach(c, &p)?;
     if model_find::locate(&p.find).is_none() {
         let how = p.install.clone().map(|i| format!(" Install it first: {i}")).unwrap_or_default();
         return Err(not_now("not_installed", format!("{} isn't installed here.{how}", p.find[0])));
@@ -1105,6 +1163,39 @@ pub(crate) fn agent_folders() -> Vec<PathBuf> {
     k2_core::agent_fence::registered_workspaces().unwrap_or_default().into_iter().filter(|w| !home.starts_with(w)).collect()
 }
 
+/// An agent names only programs it could read itself: never one in another
+/// agent's folder, in K2's own or a credential folder, or past its fence.
+/// Checked before anything is looked up, so the answer tells nothing about
+/// a file out of its reach.
+fn in_reach(c: &Caller, p: &Profile) -> Result<(), No> {
+    let Some(ws) = c.ws.as_deref() else { return Ok(()) };
+    let own = c.folder.as_deref().map(|f| dunce::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f)));
+    let named: Vec<PathBuf> = p.find.iter().filter(|f| f.contains(['/', '\\'])).map(PathBuf::from).collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    let others: Vec<PathBuf> = agent_folders().into_iter().map(|w| dunce::canonicalize(&w).unwrap_or(w)).filter(|w| own.as_ref() != Some(w)).collect();
+    for path in &named {
+        let real = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
+        if others.iter().any(|w| real.starts_with(w) || path.starts_with(w)) && !own.as_ref().is_some_and(|o| real.starts_with(o)) {
+            return Err(forbidden("path_out_of_reach", format!("{} is in another agent's folder: name a program in your own folder, or an installed one", path.display())));
+        }
+    }
+    match crate::agent_isolation::reach_refusal_named(ws, &named, "look at") {
+        None => Ok(()),
+        Some(r) => {
+            let v: Value = serde_json::from_str(&r.body).unwrap_or_default();
+            Err(forbidden("path_out_of_reach", v["error"]["hint"].as_str().unwrap_or("that program is out of your reach").to_string()))
+        }
+    }
+}
+
+/// [`program_of`] for a caller, checked [`in_reach`] first.
+fn program_of_for(c: &Caller, p: &Profile) -> Result<review::Program, No> {
+    in_reach(c, p)?;
+    program_of(p).map_err(|e| not_now("not_installed", e))
+}
+
 /// What the program of `p` is now.
 pub(crate) fn program_of(p: &Profile) -> Result<review::Program, String> {
     let at = model_find::locate(&p.find).ok_or_else(|| format!("{} isn't installed here", p.find[0]))?;
@@ -1122,22 +1213,28 @@ fn add(c: &Caller, id: &str, why: &str, to: &[String], anyway: bool) -> Said {
         let p = read(&s)?;
         (s, p)
     };
+    let program = program_of_for(c, &p)?;
+    // What runs is the file at the end of every link, by its own path: a
+    // link swapped later starts nothing new. A file anybody could change
+    // starts only as it is now.
+    let real = program.path.to_string_lossy().into_owned();
+    let sha = if program.pinned() { Some(k2_core::models::engine::file_sha256(&program.path).map_err(|e| not_now("program", e.to_string()))?) } else { None };
+    let by_path = program.pinned() || p.find.iter().any(|f| f.contains(['/', '\\']));
+    if (by_path && p.find != [real.clone()]) || p.sha256 != sha {
+        let mut v: Value = serde_json::from_str(&s.text).map_err(|e| not_now("broken", e.to_string()))?;
+        v["program"]["find"] = json!([real]);
+        match &sha {
+            Some(sha) => v["program"]["sha256"] = json!(sha),
+            None => drop(v["program"].as_object_mut().and_then(|o| o.remove("sha256"))),
+        }
+        s = repin(c, &s, &v.to_string(), &program.path)?;
+    }
+    // Its test counts for the file as it is now, so this comes after the pin.
     match tested(&s) {
         Some(t) if t.works || anyway => {}
         Some(_) => return Err(not_now("test_failed", format!("its last test failed: {CLI_NAME} model show {id} says what. Fix it and test again, or add it all the same with --anyway; the card then shows what failed"))),
         None if anyway => {}
         None => return Err(not_now("not_tested", format!("it isn't tested as it is now: {CLI_NAME} model test {id}. Can't be tested here? Add --anyway; the card says so"))),
-    }
-    let program = program_of(&p).map_err(|e| not_now("not_installed", e))?;
-    // A file anybody could change starts only as it is now.
-    if program.pinned() {
-        let sha = k2_core::models::engine::file_sha256(&program.path).map_err(|e| not_now("program", e.to_string()))?;
-        if p.sha256.as_deref() != Some(sha.as_str()) {
-            let mut v: Value = serde_json::from_str(&s.text).map_err(|e| not_now("broken", e.to_string()))?;
-            v["program"]["find"] = json!([program.path.to_string_lossy()]);
-            v["program"]["sha256"] = json!(sha);
-            s = repin(c, &s, &v.to_string())?;
-        }
     }
     let now = read(&s)?;
     let owner_needed = {
@@ -1148,6 +1245,9 @@ fn add(c: &Caller, id: &str, why: &str, to: &[String], anyway: bool) -> Said {
     if c.ws.is_none() {
         if !owner_needed.is_empty() && !c.owner {
             return Err(forbidden("owner_only", format!("this one takes the server's owner: {}", owner_needed.join("; "))));
+        }
+        if !owner_needed.is_empty() && c.phone {
+            return Err(forbidden(crate::agent_access::DESKTOP_ONLY, format!("read it on a computer to add it: {}", owner_needed.join("; "))));
         }
         let put = put(&s, &c.by)?;
         return Ok((added_words(&s.id, put.existed), json!({ "added": s.id, "revision": s.revision })));
@@ -1171,12 +1271,16 @@ fn add(c: &Caller, id: &str, why: &str, to: &[String], anyway: bool) -> Said {
 }
 
 /// Save the same draft with its program pinned; its test still counts.
-fn repin(c: &Caller, s: &Stored, text: &str) -> Result<Stored, No> {
+/// The draft with its program's real path and pin. Its test still counts
+/// only for the very file that was tested.
+fn repin(c: &Caller, s: &Stored, text: &str, program: &Path) -> Result<Stored, No> {
+    let now = k2_core::models::engine::file_sha256(program).ok();
     let db = k2_core::db::shared();
     let conn = db.lock();
     let author = Author { by: &c.by, origin: &s.origin, workspace_id: s.workspace_id.as_deref() };
     let (rev, checked) = store::save_draft(&conn, text, author)?;
-    if let Some(t) = &s.tested {
+    let same_file = tested(s).is_some_and(|t| t.program_sha256.is_some() && t.program_sha256 == now);
+    if let (Some(t), true) = (&s.tested, same_file) {
         store::set_tested(&conn, &s.id, rev, &checked.runs_hash, t)?;
     }
     store::get(&conn, &s.id, rev)?.ok_or_else(|| not_found("the draft isn't there any more"))

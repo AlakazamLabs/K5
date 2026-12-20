@@ -987,13 +987,18 @@ fn is_local_endpoint(name: &str, value: &str) -> bool {
 
 /// `http://` to this computer, by address, with no name or password in it.
 pub fn is_loopback_url(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("http://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = match authority.strip_prefix("[::1]") {
-        Some(after) if after.is_empty() || after.starts_with(':') => return true,
-        _ => authority.split(':').next().unwrap_or(""),
+    // Read as a client reads it: what stands before an `@` is a login, and
+    // the host is what follows.
+    let Ok(u) = url::Url::parse(value) else { return false };
+    let to_here = match u.host() {
+        Some(url::Host::Domain(d)) => d == "localhost",
+        Some(url::Host::Ipv4(a)) => a.is_loopback(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback(),
+        None => false,
     };
-    !authority.contains('@') && (host == "localhost" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback()))
+    // Written as it was meant: the parser keeps a value it had to repair.
+    let plain = value.starts_with("http://") && !value[7..].split(['/', '?', '#']).next().unwrap_or("").contains(['@', '\\', '%']);
+    u.scheme() == "http" && u.username().is_empty() && u.password().is_none() && to_here && plain
 }
 
 /// A name only the preset on this server sets, never a profile: where

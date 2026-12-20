@@ -2305,7 +2305,7 @@ pub(crate) fn type_signal(live: &session_lookup::LiveSession, line: &str) -> Res
             .map_err(|e| write_failed(&e).code());
     }
     let outcome = {
-        let lock = lock_for(&live.session_id());
+        let lock = crate::session_preset::after_start(live, || lock_for(&live.session_id()));
         let _guard = lock.try_lock_for(INJECT_LOCK_TIMEOUT).ok_or(MsgReason::PtyStalled.code())?;
         if crate::held_messages::queue_behind(&live.session_id()) || crate::prompt_gate::open_prompt_in(live).is_some() {
             InjectOutcome::GateHold
@@ -2379,7 +2379,7 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
     if let Some(why) = crate::retire_guard::session_blocked(&live.0) {
         return held_for_retired(why);
     }
-    let lock = lock_for(&session);
+    let lock = crate::session_preset::after_start(live, || lock_for(&session));
     let Some(_guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else { return Tried::Later("the terminal is busy") };
     if crate::inject_steps::retry(progress.submit_only, hold_on(live)) == crate::inject_steps::Retry::SubmitOnly {
         return submit_owed(live, untrusted, progress.submit_from);
@@ -2510,7 +2510,7 @@ fn inject_and_submit_with_timeout_as(
     }
     // D1/D2 — acquire the per-session lock on the RESOLVED live session,
     // bounded by the deadline so a stuck holder can't pin this waiter.
-    let lock = lock_for(&live.session_id());
+    let lock = crate::session_preset::after_start(live, || lock_for(&live.session_id()));
     let _guard = match lock.try_lock_for(lock_timeout) {
         Some(g) => g,
         None => {
@@ -3620,7 +3620,7 @@ fn deliver_post_wake_as(
     profile: &k2_core::workspace::provider_resume::InjectionProfile,
     untrusted: bool,
 ) -> InjectOutcome {
-    let start = crate::session_preset::waiting_from(&live.session_id());
+    let (start, _waiting) = crate::session_preset::waiting_from(&live.session_id());
     if profile.ready_via_bracketed_paste {
         // Honest / polling: poll from t=0. Extra 1s only on a real 0→1
         // `?2004h` flip (fresh spawn / dormant wake). Already-on skips

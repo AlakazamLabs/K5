@@ -203,6 +203,44 @@ pub fn reach_refusal(ws: &str, paths: &[PathBuf], what: &str) -> Option<crate::c
     Some(out_of_reach_response(ws.trim(), what, Some(path), why))
 }
 
+/// [`reach_refusal`] for paths an agent names that may not exist yet: one
+/// that is there is judged where it resolves; one that isn't, where its
+/// nearest folder that is there resolves, with the rest of its name. So
+/// whether a file exists out of the agent's reach changes nothing in the
+/// answer.
+pub fn reach_refusal_named(ws: &str, paths: &[PathBuf], what: &str) -> Option<crate::cli_response::CliResponse> {
+    let reach = match Reach::of(ws, what) {
+        Ok(r) => r,
+        Err(resp) => return Some(resp),
+    };
+    let v = reach.view();
+    let (path, why) = paths.iter().find_map(|p| {
+        if !p.is_absolute() {
+            return Some((p, format!("{} isn't an absolute path", p.display())));
+        }
+        k2_core::agent_fence::resolved_refusal(&v, &as_it_would_resolve(p), p).map(|w| (p, w))
+    })?;
+    Some(out_of_reach_response(ws.trim(), what, Some(path), why))
+}
+
+/// `path` with its links followed as far as it exists.
+fn as_it_would_resolve(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return rest.iter().rev().fold(real, |p, name| p.join(name));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(up), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = up;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// Files the daemon read for an agent, each from the handle it checked
 /// (review F3), copied into a folder only the daemon writes
 /// (`~/.k2/run/agent-reads/<uuid>/<n>/<file name>`, 0700). The copies keep

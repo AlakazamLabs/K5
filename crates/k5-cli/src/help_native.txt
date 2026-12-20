@@ -31,6 +31,7 @@
 --help job|job|out|0
 --help llm|llm|out|0
 --help mail|mail|out|0
+--help model|model|out|0
 --help msg|msg|out|0
 --help preset|preset|out|0
 --help project|project|out|0
@@ -85,6 +86,7 @@
 -h job|job|out|0
 -h llm|llm|out|0
 -h mail|mail|out|0
+-h model|model|out|0
 -h msg|msg|out|0
 -h preset|preset|out|0
 -h project|project|out|0
@@ -337,6 +339,7 @@ help jobs|job|out|0
 help job|job|out|0
 help llm|llm|out|0
 help mail|mail|out|0
+help model|model|out|0
 help msg|msg|out|0
 help preset|preset|out|0
 help project|project|out|0
@@ -618,6 +621,8 @@ mail watch --help|mail/watch|out|0
 mail watch -h|mail/watch|out|0
 migrate --help|migrate|out|0
 migrate -h|migrate|out|0
+model --help|model|out|0
+model -h|model|out|0
 msg --help|msg|out|0
 msg -h|msg|out|0
 notifications --help|notifications|out|0

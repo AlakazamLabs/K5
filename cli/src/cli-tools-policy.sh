@@ -151,7 +151,9 @@ _cli_tool_id_for_verb() {
         # terminal it sends the session passport (an agent drafts and tests
         # its own; adding one is its person's card), never the owner token.
         # Its old name takes the new commands, and sends the same for them.
-        model) echo "models" ;;
+        # Its help needs no passport.
+        model)
+            case "${2:-}" in help|--help|-h) echo "" ;; *) echo "models" ;; esac ;;
         preset)
             case "${2:-}" in find|draft|test) echo "models" ;; *) echo "" ;; esac ;;
         heartbeat|remind|reminders) echo "heartbeat" ;;

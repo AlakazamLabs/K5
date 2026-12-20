@@ -69,6 +69,10 @@ pub struct Tested {
     /// What was checked, in the words the person who approves it reads.
     #[serde(default)]
     pub lines: Vec<TestedLine>,
+    /// The SHA-256 of the program file the test started: its result counts
+    /// for that file only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_sha256: Option<String>,
     /// It answered rightly, but only in its terminal: good to chat with
     /// there, when a person wants just that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -141,13 +145,25 @@ impl CustomModel {
     /// Why it must not start: the script a person read and allowed isn't
     /// the one on disk any more. Checked at every start.
     pub fn script_changed(&self) -> Option<String> {
-        let p = self.profile.as_ref()?;
-        let want = p.sha256.as_deref()?;
+        self.pinned_program().err()
+    }
+
+    /// What starts when the program is pinned: a copy of the very bytes a
+    /// person allowed, in a folder agents only read and run from
+    /// (`<product home>/bin/.models/<sha256>/<its name>`, from
+    /// [`crate::paths::k2_home`], 0700; fenced agents reach
+    /// its `bin` read-only, so it starts for them too). The file is read
+    /// once and its bytes are what is checked and copied, so a change
+    /// after the check never runs. `Ok(None)`: not pinned, the program
+    /// starts where it is. `Err`: it changed, or can't be read.
+    pub fn pinned_program(&self) -> Result<Option<std::path::PathBuf>, String> {
+        let Some(p) = self.profile.as_ref() else { return Ok(None) };
+        let Some(want) = p.sha256.as_deref() else { return Ok(None) };
         let file = &p.find[0];
-        match file_sha256(std::path::Path::new(file)) {
-            Ok(have) if have == want => None,
-            Ok(_) => Some(format!("{file} changed since {} was allowed", self.name)),
-            Err(e) => Some(format!("{file} can't be read: {e}")),
+        match pinned_copy(std::path::Path::new(file), want, &crate::paths::k2_home().join("bin").join(".models")) {
+            Ok(copy) => Ok(Some(copy)),
+            Err(Pin::Changed) => Err(format!("{file} changed since {} was allowed", self.name)),
+            Err(Pin::Unreadable(e)) => Err(format!("{file} can't be read: {e}")),
         }
     }
 
@@ -296,6 +312,67 @@ impl CustomModel {
     pub fn turn_source(&self) -> Option<&'static str> {
         self.shaping()?.turn_source()
     }
+}
+
+/// Why a pinned program can't start.
+#[derive(Debug)]
+pub enum Pin {
+    Changed,
+    Unreadable(std::io::Error),
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The copy of `src` whose bytes hash to `want`, under `store`: `src` is
+/// read once and must still be those bytes; the copy is made from that
+/// read, or reused while it is intact.
+pub fn pinned_copy(src: &std::path::Path, want: &str, store: &std::path::Path) -> Result<std::path::PathBuf, Pin> {
+    let unreadable = |e: std::io::Error| Pin::Unreadable(e);
+    let name = src.file_name().ok_or_else(|| unreadable(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name")))?;
+    if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Pin::Changed);
+    }
+    let bytes = std::fs::read(src).map_err(unreadable)?;
+    if sha256_hex(&bytes) != want {
+        return Err(Pin::Changed);
+    }
+    let dir = store.join(want);
+    let copy = dir.join(name);
+    if file_sha256(&copy).is_ok_and(|have| have == want) {
+        return Ok(copy);
+    }
+    private_dir(store).and_then(|()| private_dir(&dir)).map_err(unreadable)?;
+    let part = dir.join(format!(".{}.{}", uuid::Uuid::new_v4().simple(), name.to_string_lossy()));
+    let written = (|| {
+        use std::io::Write;
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o700);
+        let mut f = open.open(&part)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&part, &copy)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(unreadable(e));
+    }
+    Ok(copy)
+}
+
+/// A folder only this user reaches (0700 on Unix).
+fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// A file's sha256, in hex.

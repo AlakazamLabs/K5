@@ -235,6 +235,8 @@ struct Test<'a> {
     keys: Vec<String>,
     /// Why its LLM, as it is set up, can't hold what it is told.
     too_small: Option<String>,
+    /// The SHA-256 of the program file it started.
+    program_sha256: Option<String>,
 }
 
 /// What came of waiting for an answer.
@@ -267,6 +269,7 @@ impl<'a> Test<'a> {
             chat_only: false,
             keys: Vec::new(),
             too_small: None,
+            program_sha256: None,
         }
     }
 
@@ -275,6 +278,8 @@ impl<'a> Test<'a> {
     }
 
     fn line(&mut self, what: &str, result: TestResult, text: String, try_this: Option<String>) {
+        // What it said and showed is its own text: never a key in it.
+        let (text, try_this) = (hide(&text, &self.keys), try_this.map(|t| hide(&t, &self.keys)));
         let word = if result == TestResult::Works { "Works" } else { "Fails" };
         let mut shown = format!("{word:<7} {what}");
         if !text.is_empty() {
@@ -403,9 +408,9 @@ impl<'a> Test<'a> {
             let how = self.profile.install.as_ref().map(|i| format!(". Install it: {i}")).unwrap_or_default();
             format!("{} isn't installed here{how}", self.profile.find[0])
         })?;
-        if let Some(why) = self.model.script_changed() {
-            return Err(why);
-        }
+        // A pinned program starts as the daemon's copy of the bytes checked.
+        let program = self.model.pinned_program()?.unwrap_or(program);
+        self.program_sha256 = k2_core::models::engine::file_sha256(&program).ok();
         let sid = SessionId::new();
         let ws = self.place.workspace_id.clone();
         let mut env: HashMap<String, String> = self.profile.launch.env.clone().into_iter().collect();
@@ -423,7 +428,9 @@ impl<'a> Test<'a> {
         let port = k2_core::hook_config::get_port().to_string();
         let badge = [("HOOK_TOKEN", self.token.as_str()), ("HOOK_SOCK", none.as_str()), ("PORT", port.as_str()), ("PANE_ID", self.addr.as_str()), ("SESSION_ID", self.addr.as_str()), ("CELL", "sidecar"), ("PRIMARY", "test"), ("NO_OWNER_FALLBACK", "1")];
         for (name, value) in badge {
-            for prefix in ["K5_", "K2_", "K2SO_"] {
+            // A brand of its own (`BRAND_PREFIX`) reads only its own names.
+            let own = Some(k2_core::env_names::BRAND_PREFIX).filter(|p| !p.is_empty()).map(|p| format!("{p}_"));
+            for prefix in ["K5_", "K2_", "K2SO_"].into_iter().map(str::to_string).chain(own) {
                 env.insert(format!("{prefix}{name}"), value.to_string());
             }
         }
@@ -456,6 +463,8 @@ impl<'a> Test<'a> {
             l.0.kill();
             // A child that made its own group outlives a group's end.
             end(&ids);
+            // One that left the tree too still carries the test's address.
+            end_marked(&self.addr);
         }
     }
 
@@ -476,7 +485,7 @@ impl<'a> Test<'a> {
         if rows.is_empty() {
             return String::new();
         }
-        let shown = rows[from..].iter().map(|r| format!("        | {}", hide(r, &self.keys).chars().take(110).collect::<String>())).collect::<Vec<_>>().join("\n");
+        let shown = hide_rows(&rows, &self.keys)[from..].iter().map(|r| format!("        | {}", r.chars().take(110).collect::<String>())).collect::<Vec<_>>().join("\n");
         format!("\n        Its screen:\n{shown}")
     }
 
@@ -758,7 +767,7 @@ impl<'a> Test<'a> {
         let says_threads = self.profile.message.as_ref().and_then(Part::here).is_some();
         let failed = self.lines.iter().any(|l| l.result == TestResult::Fails);
         let level = if self.answered { Level::Threads } else { Level::Terminal };
-        Tested { level, works: self.started && !failed && (self.answered || !says_threads), at: k2_core::overlay::now_secs(), lines: self.lines.clone(), chat_only: self.chat_only }
+        Tested { level, works: self.started && !failed && (self.answered || !says_threads), at: k2_core::overlay::now_secs(), lines: self.lines.clone(), program_sha256: self.program_sha256.clone(), chat_only: self.chat_only }
     }
 }
 
@@ -850,6 +859,23 @@ fn hide(row: &str, keys: &[String]) -> String {
     out
 }
 
+/// [`hide`] for the rows of a screen, a key that runs on from one row to
+/// the next included.
+fn hide_rows(rows: &[String], keys: &[String]) -> Vec<String> {
+    let mut rows = rows.to_vec();
+    for k in keys.iter().filter(|k| k.len() >= 6) {
+        for i in 0..rows.len().saturating_sub(1) {
+            let (a, b) = (rows[i].trim_end().to_string(), rows[i + 1].trim_start().to_string());
+            let joined = format!("{a}{b}");
+            if let Some(at) = joined.find(k.as_str()).filter(|at| *at < a.len() && at + k.len() > a.len()) {
+                rows[i] = format!("{}[key]", &a[..at]);
+                rows[i + 1] = b[at + k.len() - a.len()..].to_string();
+            }
+        }
+    }
+    rows.iter().map(|r| hide(r, keys)).collect()
+}
+
 /// The provider's answer to a wrong key, as programs show it.
 fn key_refused(rows: &[String]) -> bool {
     let text = rows.join(" ").to_lowercase();
@@ -937,6 +963,50 @@ fn end(ids: &[(i32, u64)]) {
             unsafe { libc::kill(*pid, libc::SIGKILL) };
         }
     }
+}
+
+/// The name every process a test starts carries in its environment, with
+/// the test's own address as its value.
+const MARK: &str = "K2_SESSION_ID";
+
+/// End every process of this user that carries the test's address in its
+/// environment ([`MARK`]): what the test started, however it left its
+/// tree (a double fork, a group of its own). Read again just before the
+/// end, so a number used again since is never ended for it.
+fn end_marked(addr: &str) {
+    if addr.is_empty() {
+        return;
+    }
+    let me = std::process::id() as i64;
+    let own = Some(k2_core::env_names::BRAND_PREFIX).filter(|p| !p.is_empty()).map(|p| format!("{p}_SESSION_ID"));
+    let has = |pid: i64, name: &str| crate::vault::server_refs::process_env_has(pid, name, addr.as_bytes()) == Some(true);
+    let marked = |pid: i64| pid != me && (has(pid, MARK) || own.as_deref().is_some_and(|n| has(pid, n)));
+    for _ in 0..3 {
+        let found: Vec<i64> = pids().into_iter().filter(|p| marked(*p)).collect();
+        if found.is_empty() {
+            return;
+        }
+        for pid in found {
+            #[cfg(unix)]
+            if marked(pid) {
+                // SAFETY: signals one process that carries this test's mark.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
+            #[cfg(not(unix))]
+            let _ = pid;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Every process number on this computer.
+fn pids() -> Vec<i64> {
+    #[cfg(target_os = "linux")]
+    return std::fs::read_dir("/proc").into_iter().flatten().filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i64>().ok()).collect();
+    #[cfg(target_os = "macos")]
+    return k2_core::mac_proc::all_pids().unwrap_or_default().into_iter().map(i64::from).collect();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    Vec::new()
 }
 
 /// Elsewhere the session's own end (its process group, or the tree on

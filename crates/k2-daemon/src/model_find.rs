@@ -131,8 +131,39 @@ fn addresses(which: Option<&str>) -> Result<Vec<String>, String> {
     }
 }
 
+/// The most looks for model servers at a time, from everybody.
+const MOST_LOOKS: usize = 2;
+
+static LOOKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One of the [`MOST_LOOKS`]; given back when dropped.
+struct Look;
+
+impl Look {
+    fn take() -> Option<Look> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut n = LOOKING.load(SeqCst);
+        loop {
+            if n >= MOST_LOOKS {
+                return None;
+            }
+            match LOOKING.compare_exchange(n, n + 1, SeqCst, SeqCst) {
+                Ok(_) => return Some(Look),
+                Err(now) => n = now,
+            }
+        }
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        LOOKING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The model servers that answer. `Err`: the one named can't be asked.
 pub(crate) fn servers(which: Option<&str>) -> Result<Vec<Server>, String> {
+    let _look = Look::take().ok_or_else(|| "model servers are being looked at already: try again in a few seconds".to_string())?;
     let asked = addresses(which)?;
     let named = which.is_some();
     let looks: Vec<_> = asked
@@ -206,6 +237,19 @@ mod tests {
             assert!(Http::to(no, Duration::from_secs(1)).is_err(), "{no}");
         }
         assert!(!near("::ffff:169.254.169.254".parse().expect("ip")), "an IPv4 address in IPv6 clothes");
+    }
+
+    /// At most a few looks at a time, from everybody: the rest are told to
+    /// try again, and a look that ends gives its place back.
+    #[test]
+    fn only_a_few_looks_run_at_once() {
+        let held: Vec<Look> = std::iter::from_fn(Look::take).take(MOST_LOOKS + 3).collect();
+        assert_eq!(held.len(), MOST_LOOKS);
+        let refused = servers(Some("ollama")).expect_err("one look too many");
+        assert!(refused.contains("try again"), "{refused}");
+        drop(held);
+        let again = Look::take();
+        assert!(again.is_some(), "a place given back");
     }
 
     #[test]

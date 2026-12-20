@@ -1,52 +1,56 @@
 #!/usr/bin/env bash
-# "Add model" (`model ...`): the bites. Each one takes one guard away, and
-# the test that pins it must FAIL. Guards that don't touch each other are
-# taken away in one build: every bite names its own test, so each one is
-# still proved on its own. The files are put back from a copy. Run on a
+# "Add model" (`model ...`): the bites. Each one takes one guard away, alone,
+# and the test that pins it must FAIL; then the file is put back from a copy.
+# One build per bite, so a failure is that bite's and no other's. Run on a
 # compute node from a clean checkout:
 #   bash scripts/test/add-model-bites.sh
-# BITE_DRY=1 only checks that each change applies.
+# BITE_RANGE=FROM-TO runs bites FROM..TO (1-based, in file order), so the set
+# splits across jobs. BITE_DRY=1 only checks that each change applies.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-T="$(mktemp -d)"; pass=0; fail=0; FILES=(); TESTS=(); NAMES=()
+T="$(mktemp -d)"; pass=0; fail=0; idx=0
 D=crates/k2-daemon/src; A=$D/permission/actions/models.rs; R=$D/model_routes.rs; M=$D/model_test.rs
 
-bite() { # <name> <file> <old> <new> <test>
-    local copy; copy="$T/$(printf '%s' "$2" | tr / _)"
-    if [ ! -e "$copy" ]; then cp "$2" "$copy"; FILES+=("$2"); fi
-    if python3 - "$2" "$3" "$4" <<'PY'
+bite() { # <name> <file> <old> <new> <test> [<package> <target...>]
+    local name="$1" file="$2" old="$3" new="$4" test="$5"; shift 5
+    local pkg="${1:-k2-daemon}"; [ $# -gt 0 ] && shift; local target=("$@"); [ ${#target[@]} -gt 0 ] || target=(--lib)
+    idx=$((idx + 1))
+    if [ -n "${BITE_RANGE:-}" ]; then
+        local from="${BITE_RANGE%-*}" to="${BITE_RANGE#*-}"
+        { [ "$idx" -ge "$from" ] && [ "$idx" -le "$to" ]; } || return 0
+    fi
+    local copy="$T/copy" log="$T/log"
+    cp "$file" "$copy"
+    if ! python3 - "$file" "$old" "$new" <<'PY2'
 import sys
 p, old, new = sys.argv[1:4]
 s = open(p).read()
 if s.count(old) != 1:
     sys.exit(1)
 open(p, "w").write(s.replace(old, new, 1))
-PY
-    then NAMES+=("$1"); TESTS+=("$5")
-    else echo "BITE $1: the line to change wasn't found once (stale bite)"; fail=$((fail + 1)); fi
-}
-
-build() { # <nextest target args...>: run the tests named since the last build
-    local log="$T/log" i filter=""
+PY2
+    then echo "BITE $idx $name: STALE (the line to change wasn't found once)"; fail=$((fail + 1)); return 0; fi
     if [ -n "${BITE_DRY:-}" ]; then
-        for i in "${!NAMES[@]}"; do echo "BITE ${NAMES[$i]}: applies"; pass=$((pass + 1)); done
-    elif [ "${#NAMES[@]}" -gt 0 ]; then
-        for i in "${!TESTS[@]}"; do filter="$filter${filter:+ | }test(/${TESTS[$i]}\$/)"; done
-        RUSTFLAGS="${RUSTFLAGS:-} --cap-lints allow" cargo nextest run --locked --no-fail-fast -p "${PKG:-k2-daemon}" "$@" -E "$filter" >"$log" 2>&1
-        if grep -qE '^error(\[E|: could not compile)' "$log"; then echo "the build broke:"; grep -E -A6 '^error' "$log" | head -30; fi
-        for i in "${!NAMES[@]}"; do
-            if grep -qE "^ *(FAIL|TRY [0-9]+ FAIL|TIMEOUT) .*${TESTS[$i]}" "$log"; then echo "BITE ${NAMES[$i]}: caught by ${TESTS[$i]}"; pass=$((pass + 1))
-            else echo "BITE ${NAMES[$i]}: NOT caught by ${TESTS[$i]}"; tail -5 "$log"; fail=$((fail + 1)); fi
-        done
+        echo "BITE $idx $name: applies"; pass=$((pass + 1))
+    else
+        # The flags the tests are built with, so a warm build is used again.
+        cargo nextest run --locked --no-fail-fast -p "$pkg" "${target[@]}" -E "test(/${test}\$/)" >"$log" 2>&1
+        if grep -qE '^error(\[E|: could not compile)' "$log"; then
+            echo "BITE $idx $name: BUILD BROKE"; grep -E -A6 '^error' "$log" | head -12; fail=$((fail + 1))
+        elif grep -qE "^ *(FAIL|TRY [0-9]+ FAIL|TIMEOUT) .*${test}" "$log"; then
+            why="$(grep -A2 'panicked at' "$log" | grep -vE 'panicked at|^--$' | head -1 | sed 's/^ *//' | cut -c1-200)"
+            echo "BITE $idx $name: CAUGHT by $test | $why"; pass=$((pass + 1))
+        else
+            echo "BITE $idx $name: MISSED by $test"; grep -E 'Summary|PASS .*'"$test" "$log" | tail -2; fail=$((fail + 1))
+        fi
     fi
-    for i in "${FILES[@]}"; do cp "$T/$(printf '%s' "$i" | tr / _)" "$i"; rm "$T/$(printf '%s' "$i" | tr / _)"; done
-    FILES=(); TESTS=(); NAMES=()
+    cp "$copy" "$file"
 }
 
-# ── one build: guards apart from each other ──
+# ── k2-daemon ──
 bite "an admin agent may add a model" $A 'Answerer::AdminAgent(_) => None,' 'Answerer::AdminAgent(_) => Some("agent".into()),' no_agent_answers_one_not_even_a_k5_admin_agent
-bite "a script changed since the card is added" $A 'if *want != have =>' 'if *want != have && false =>' a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read
+bite "a script changed since the card is added" $A 'Ok(_) => Some(format!("{shown} changed after it was asked for")),' 'Ok(_) => None,' a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read
 bite "a changed flag keeps the old test" $R 'if same && old.runs_hash == now.runs_hash {' 'if true || (same && old.runs_hash == now.runs_hash) {' a_new_name_keeps_the_test_and_a_new_flag_does_not
 bite "every agent sees every draft" $R 'Some(ws) => s.workspace_id.as_ref() == Some(ws),' 'Some(_) => true,' drafts_are_their_agents_own_and_a_member_only_looks
 bite "a shared file names this computer" $R '*f = n.into();' 'let _ = n;' a_shared_file_holds_no_secret_and_no_place_on_this_computer
@@ -59,22 +63,51 @@ bite "an LLM too small for what it is told isn't named" $M 'm.context.filter(|c|
 bite "a key on the screen is shown" $M 'out = out.replace(k.as_str(), "[key]");' 'let _ = k;' a_key_is_kept_off_the_screen_and_a_refused_one_is_told
 bite "a missing key isn't named" $M '.filter(|v| !v.is_empty()).map(|v| (n.clone(), v)).ok_or_else(|| n.clone())' '.or(Some(String::new())).map(|v| (n.clone(), v)).ok_or_else(|| n.clone())' a_test_gets_its_own_workspaces_key_and_never_anothers
 bite "a change of flags passes as a rename" $A 'all(|c| c.setting == "name") && was.runs_hash == now.runs_hash' 'any(|c| c.setting == "name")' a_renames_card_says_the_old_name_and_the_new_one
-build --lib
 
-# ── one build: the rest ──
 bite "an untested draft is added" $R 'None if anyway => {}' 'None if true => {}' an_agents_draft_becomes_a_model_by_one_yes
-bite "a changed script still starts" crates/k2-core/src/models/engine.rs 'Ok(have) if have == want => None,' 'Ok(_) if true => None,' a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read
-build --lib
+bite "a changed script still starts" crates/k2-core/src/models/engine.rs 'if sha256_hex(&bytes) != want {' 'if false {' a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read
 
 # ── k2-core ──
-bite "the room ignores the memory" crates/k2-core/src/models/local.rs '(Some(have), Some(need)) => need <= have,' '(Some(have), Some(need)) => need <= have || true,' the_room_fits_the_computer
-bite "a size too small for the instructions is offered" crates/k2-core/src/models/local.rs '.filter(|c| *c >= least && *c <= most).find(fits).unwrap_or(least)' '.filter(|c| *c <= most).find(fits).unwrap_or(8_192)' the_room_holds_the_programs_own_instructions
-PKG=k2-core build --lib
+bite "the room ignores the memory" crates/k2-core/src/models/local.rs '(Some(have), Some(need)) => need <= have,' '(Some(have), Some(need)) => need <= have || true,' the_room_fits_the_computer k2-core
+bite "a size too small for the instructions is offered" crates/k2-core/src/models/local.rs '.filter(|c| *c >= least && *c <= most).find(fits).unwrap_or(least)' '.filter(|c| *c <= most).find(fits).unwrap_or(8_192)' the_room_holds_the_programs_own_instructions k2-core
+
+# ── the review's fixes (0.47.8) ──
+C=crates/k2-core/src/models; RV=$C/review.rs
+bite "a writable file outside an installer's folder is installed" $RV "let loose = by_open || inside(&open) || (writable(&path) && !inside(&installed));" "let loose = by_open || inside(&open);" only_an_installers_own_folder_makes_a_tool_installed k2-core
+bite "a file with no #! runs as a script" $RV '    if script.is_none() {
+        not_a_bare_script(&path)?;
+    }' '' only_an_installers_own_folder_makes_a_tool_installed k2-core
+bite "only the first name is looked at" $RV 'p.find.iter().find_map(|f| name_runs_text(Path::new(f)))' 'p.find.iter().take(1).find_map(|f| name_runs_text(Path::new(f)))' a_shell_as_the_program_is_refused_with_what_to_do k2-core
+bite "a versioned interpreter passes" $RV '(runs(name) || runs(bare))' 'runs(name)' a_shell_as_the_program_is_refused_with_what_to_do k2-core
+bite "a link in an agent's folder isn't looked at" $RV '        by_open |= open.iter().any(|d| standing(&hop).starts_with(d));' '' a_link_is_followed_to_its_end_and_checked_on_the_way k2-core
+bite "a login before an @ makes another host look local" crates/k2-core/src/models/profile.rs '&& to_here && plain' '&& plain' a_loopback_url_is_this_computer_and_nothing_else k2-core
+bite "a pinned program starts where anybody can change it" crates/k2-core/src/models/engine.rs '    if file_sha256(&copy).is_ok_and(|have| have == want) {
+        return Ok(copy);
+    }' '    if copy.exists() {
+        return Ok(copy);
+    }' a_pinned_program_starts_as_a_private_copy_of_what_was_checked k2-core
+bite "a server's name can be a shell line" $C/local.rs "        && !name.starts_with('-')" '' a_servers_names_are_words_and_there_are_not_too_many k2-core
+bite "the daemon's copy isn't what starts" $D/session_preset.rs 'Some(copy) => Some(copy.to_string_lossy().into_owned()),' 'Some(_) => program,' a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read
+bite "a sandboxed agent tests" $R 'if c.sandboxed && reaches_out {' 'if false && reaches_out {' a_sandboxed_agent_tests_and_finds_nothing_outside_its_sandbox
+bite "an agent names another agent's program" $R '    in_reach(c, &checked.profile)?;' '    in_reach(c, &checked.profile).ok();' an_agent_names_no_program_in_another_agents_folder
+bite "an unreadable pin is a yes" $A "Err(e) => Some(format!(\"{shown} can't be read: {e}\"))," 'Err(_) => None,' a_pin_that_cant_be_checked_is_a_no
+bite "a phone adds what takes the Owner" $R 'if !owner_needed.is_empty() && c.phone {' 'if false && c.phone {' the_owners_own_add_waits_for_a_computer_when_it_comes_from_a_phone
+bite "a test of another file is kept" $R 'let same_file = tested(s).is_some_and(|t| t.program_sha256.is_some() && t.program_sha256 == now);' 'let same_file = true;' a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read
+bite "an agent asks another computer's server" $R 'if c.ws.is_some() && which.is_some_and(' 'if false && which.is_some_and(' an_agent_asks_no_other_computers_model_server
+bite "any number of looks at once" $D/model_find.rs 'if n >= MOST_LOOKS {' 'if false {' only_a_few_looks_run_at_once
+bite "a second message doesn't wait for the first" $D/session_preset.rs '|s| matches!(s, Waiting::By(t) if *t != me)' '|_| false' the_prompt_wait_is_one_and_the_rest_go_after_it
+bite "what a test started outlives it" $M 'unsafe { libc::kill(pid as i32, libc::SIGKILL) };' 'let _ = pid;' what_a_test_started_ends_even_when_it_left_the_tree
+bite "what it said keeps a key" $M '        let (text, try_this) = (hide(&text, &self.keys), try_this.map(|t| hide(&t, &self.keys)));' '' a_key_is_kept_off_a_wrapped_screen_and_off_what_it_said
+bite "a key over two rows is shown" $M '                rows[i] = format!("{}[key]", &a[..at]);' '                let _ = at;' a_key_is_kept_off_a_wrapped_screen_and_off_what_it_said
+bite "any verb's --from reads a file" crates/k5-cli/src/families/model.rs '    if rest.next() != Some("draft") {
+        return None;
+    }' '    let _ = rest.next();' only_drafts_from_names_a_file k5-cli
+bite "model --help needs a passport" crates/k5-cli/src/tools.rs '            "help" | "--help" | "-h" => "",
+            _ => "models",' '            _ => "models",' a_few_rows k5-cli
 
 # ── the real dispatcher, a program that loads for two seconds ──
 bite "the first message is typed while it loads" $D/session_preset.rs '    wait_for_start(live);
-    then()' '    then()' the_first_message_waits_until_the_model_can_read
-build --test it_chat
+    then()' '    then()' the_first_message_waits_until_the_model_can_read k2-daemon --test it_chat
 
-echo "add-model bites: $pass caught, $fail not"
+echo "add-model bites${BITE_RANGE:+ $BITE_RANGE}: $pass caught, $fail not"
 [ "$fail" = 0 ]

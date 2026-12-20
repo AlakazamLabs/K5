@@ -47,14 +47,32 @@ pub const UNDER_PRESET: &[&str] = &["find", "draft", "test"];
 /// The largest file `--from` reads.
 const MAX_FILE: u64 = 65536;
 
-/// The path `--from` names, when it is one and not a program's name.
+/// The flags of `draft` that take a value, as the daemon reads them
+/// (`model_words`): the word after one is its value, whatever it says.
+const DRAFT_VALUES: &[&str] = &["--from", "--llm", "--command", "--server"];
+
+/// The path `draft --from` names, when it is one and not a program's name:
+/// read as the daemon reads the words, so a value of another flag, or
+/// `--from` on another command, never reads a file.
 pub fn file_word<'a>(words: &[&'a str]) -> Option<&'a str> {
-    let mut named = words.iter().enumerate().filter_map(|(i, w)| match w.strip_prefix("--from=") {
-        Some(v) => Some(v),
-        None if *w == "--from" => words.get(i + 1).copied(),
-        None => None,
-    });
-    named.next_back().filter(|v| v.contains('/') || v.ends_with(".json"))
+    let mut rest = words.iter().copied().skip_while(|w| *w == "--json");
+    if rest.next() != Some("draft") {
+        return None;
+    }
+    let mut from = None;
+    while let Some(w) = rest.next() {
+        let (flag, inline) = match w.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (w, None),
+        };
+        if DRAFT_VALUES.contains(&flag) {
+            let v = inline.or_else(|| rest.next());
+            if flag == "--from" {
+                from = v;
+            }
+        }
+    }
+    from.filter(|v| v.contains('/') || v.ends_with(".json"))
 }
 
 fn read_file(word: &str, home: Option<&str>) -> Result<String, String> {
@@ -274,6 +292,20 @@ mod tests {
         assert_eq!(file_word(&["draft", "q", "--from", "./q"]), Some("./q"));
         assert_eq!(file_word(&["draft", "q", "--from=q.json", "x=1"]), Some("q.json"));
         assert_eq!(file_word(&["draft", "q", "--from"]), None);
+        assert_eq!(file_word(&["--json", "draft", "q", "--from", "a/b"]), Some("a/b"));
+    }
+
+    /// Read as the daemon reads the words: `--from` is draft's, and the
+    /// word after a flag that takes a value is that value, never a file.
+    #[test]
+    fn only_drafts_from_names_a_file() {
+        assert_eq!(file_word(&["add", "m", "--why", "--from=/etc/passwd"]), None, "a reason, not a file");
+        assert_eq!(file_word(&["add", "m", "--from", "/etc/passwd"]), None, "add takes no --from");
+        assert_eq!(file_word(&["show", "m", "--from=x.json"]), None);
+        assert_eq!(file_word(&["draft", "q", "--command", "--from=/etc/passwd"]), None, "the command's words");
+        assert_eq!(file_word(&["draft", "q", "--llm", "--from", "/etc/passwd"]), None, "--from is the LLM's name here; /etc/passwd an extra word");
+        assert_eq!(file_word(&["draft", "q", "--from", "--from", "/etc/passwd"]), None, "the first --from's value is the word --from");
+        assert_eq!(file_word(&["draft", "q", "--from", "a.json", "--from=b/c"]), Some("b/c"), "the last one, as the daemon keeps it");
     }
 
     #[test]

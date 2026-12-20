@@ -116,13 +116,19 @@ if [ "$SERVE" = 1 ]; then
         printf ' PATH=%q' "$WORK/cli:/usr/bin:/bin:/usr/sbin:/sbin"
         printf ' "$@"\n'
     } >"$WORK/as-agent"
-    printf '#!/bin/bash\n# answer <card> <Allow|Deny>\ncurl -sS -X POST "http://127.0.0.1:%s/cli/thread/answer?token=%s" -H "content-type: application/json" -d "{\\"addr\\":\\"helper\\",\\"id\\":\\"$1\\",\\"answer\\":\\"$2\\"}"\n' "$K2SO_PORT" "$K2SO_TOKEN" >"$WORK/answer"
+    printf '#!/bin/bash\n# answer <card> <Allow|Deny>\ncurl -sS --fail-with-body -X POST "http://127.0.0.1:%s/cli/thread/answer?token=%s" -H "content-type: application/json" -d "{\\"addr\\":\\"helper\\",\\"id\\":\\"$1\\",\\"answer\\":\\"$2\\"}"\n' "$K2SO_PORT" "$K2SO_TOKEN" >"$WORK/answer"
     chmod 700 "$WORK/as-agent" "$WORK/answer"
     printf 'READY: a throwaway server with a stand-in Ollama.\nThe agent, one command at a time:\n  %q k5 model --help\nThe owner, for a card it puts up:\n  %q <card> Allow\nCtrl-C (or kill %s) ends it and removes both.\n' "$WORK/as-agent" "$WORK/answer" "$$"
     while :; do sleep 1; done
 fi
 
 as_agent() { (cd "$A" && env -i "${AGENT_ENV[@]}" "$K2_CLI" "$@"); }
+# The owner's Allow on a card of the helper's Thread: refused or unanswered fails.
+allow() { # <card>
+    [ -n "$1" ] && [ "$1" != null ] || fail "no card to allow"
+    curl -sS --fail-with-body -X POST "http://127.0.0.1:$K2SO_PORT/cli/thread/answer?token=$K2SO_TOKEN" -H 'content-type: application/json' \
+        -d "{\"addr\":\"helper\",\"id\":\"$1\",\"answer\":\"Allow\"}" >"$WORK/allow.json" || fail "the owner's Allow: $(cat "$WORK/allow.json")"
+}
 pass=0
 fail() { echo "FAIL: $*" >&2; echo "--- daemon log tail" >&2; tail -40 "$SANDBOX_HOME/daemon.log" >&2; exit 1; }
 ok() { echo "  PASS: $*"; pass=$((pass + 1)); }
@@ -148,7 +154,9 @@ if [ "$CLOUD" = 1 ]; then
     nowhere() { # <key file> <what was printed>
         ! grep -Fq -f "$1" <<<"$2" || fail "the key is in what was printed"
         ! grep -Fq -f "$1" "$SANDBOX_HOME/daemon.log" || fail "the key is in K2's log"
-        ! grep -Fq -f "$1" <<<"$(k2 thread helper --json; k2 thread writer --json 2>/dev/null || true)" || fail "the key is in a Thread"
+        local threads; threads="$(k2 thread helper --json)" || fail "the helper's Thread can't be read"
+        if [ -d "$SANDBOX_HOME/work/writer" ]; then threads+="$(k2 thread writer --json)" || fail "the writer's Thread can't be read"; fi
+        ! grep -Fq -f "$1" <<<"$threads" || fail "the key is in a Thread"
         local at; at="$(grep -rlF -f "$1" "$SANDBOX_HOME" 2>/dev/null | head -5 || true)"
         [ -z "$at" ] || fail "the key is in: $at"
     }
@@ -161,7 +169,7 @@ if [ "$CLOUD" = 1 ]; then
     save_key "$WORK/wrong.key"; run as_agent model test cloud --minutes 3; show "model test cloud"
     nowhere "$WORK/wrong.key" "$out"
     [ "$rc" = 1 ] || fail "a wrong key: exit $rc"; has "$out" "its provider refused the key"
-    run as_agent model show cloud; nowhere "$WORK/wrong.key" "$out"
+    run as_agent model show cloud; [ "$rc" = 0 ] || fail "show: exit $rc: $out"; nowhere "$WORK/wrong.key" "$out"
     ok "a wrong key is told in one sentence, and stands nowhere"
     [ -n "$KEY_FILE" ] || { echo "model_e2e --cloud: no key file, so only the failures were tried"; exit 0; }
 
@@ -171,11 +179,11 @@ if [ "$CLOUD" = 1 ]; then
     run as_agent model add cloud --why "you asked for a cloud model"; show "model add cloud"; [ "$rc" = 0 ] || fail "add"
     card="$(k2 thread helper --json | jq -r '[.items[]?.doc | select(.choice.action.view != null)] | last | .id')"
     k2 thread helper --json | jq '[.items[]?.doc | select(.choice.action.view != null)] | last | .choice.action.view | {whatChanges, consequences, values}'
-    curl -s -X POST "http://127.0.0.1:$K2SO_PORT/cli/thread/answer?token=$K2SO_TOKEN" -H 'content-type: application/json' -d "{\"addr\":\"helper\",\"id\":\"$card\",\"answer\":\"Allow\"}" >/dev/null
+    allow "$card"
     k2 agent hire "$SANDBOX_HOME/work/writer" --name Writer --agent cloud --json >"$WORK/hire-c.json" || fail "hire on it: $(cat "$WORK/hire-c.json")"
     k2 vault set OPENAI_API_KEY --scope ws:writer --delivery env <"$KEY_FILE" >/dev/null 2>&1 || fail "the writer's key"
     printf 'kestrel is the code word\n' >"$SANDBOX_HOME/work/writer/notes.txt"
-    k2 agent restart "$SANDBOX_HOME/work/writer" --json >/dev/null 2>&1 || true
+    k2 agent restart "$SANDBOX_HOME/work/writer" --json >"$WORK/restart.json" 2>&1 || fail "the writer's restart: $(cat "$WORK/restart.json")"
     from_writer() { k2 thread writer --json | jq "[.items[]?.doc | select(.choice == null and .author.kind != \"owner\")] | $1"; }
     right=0; asked=0; n="${REAL_MESSAGES:-10}"; need=$(((n * 9 + 9) / 10))
     while [ "$asked" -lt "$n" ] && [ $((right + n - asked)) -ge "$need" ]; do
@@ -198,7 +206,6 @@ fi
 if [ -n "$REAL" ]; then
     say() { printf '\n\n%s $ k5 %s\n' "$(date +%H:%M:%S)" "$*"; }
     step() { say "$@"; run as_agent "$@"; printf '%s\n(exit %s)\n' "$out" "$rc"; }
-    owner() { curl -s -X POST "http://127.0.0.1:$K2SO_PORT/cli/thread/answer?token=$K2SO_TOKEN" -H 'content-type: application/json' -d "{\"addr\":\"helper\",\"id\":\"$1\",\"answer\":\"Allow\"}" >/dev/null; }
     step model find
     if [ -n "$REAL_LLM" ]; then
         id=mine; step model draft mine --from "$REAL_PROGRAM" --llm "$REAL_LLM"
@@ -224,21 +231,22 @@ if [ -n "$REAL" ]; then
     echo; echo "--- the card on the person's Thread"
     k2 thread helper --json | jq '[.items[]?.doc | select(.choice.action.view != null)] | last | .choice.action.view | {setting, whatChanges, consequences, values, why, approvers}'
     card="$(k2 thread helper --json | jq -r '[.items[]?.doc | select(.choice.action.view != null)] | last | .id')"
-    echo "--- the owner clicks Allow on $card"; owner "$card"
-    step model list
+    echo "--- the owner clicks Allow on $card"; allow "$card"
+    step model list; [ "$rc" = 0 ] || fail "list"
     B="$SANDBOX_HOME/work/writer"
     say agent hire writer --agent "$id" --launch
     k2 agent hire "$B" --name "Writer" --agent "$id" --launch || fail "hire on it"
     printf '\n--- the person writes to it: What is 17 plus 25? Answer with the number.\n'
     person_says writer "What is 17 plus 25? Answer with the number." || fail "a person's message"
-    began=$SECONDS
+    began=$SECONDS answered=0
     while [ $((SECONDS - began)) -lt 1200 ]; do
-        [ "$(k2 thread writer --json | jq '[.items[]?.doc | select(.choice == null)] | length')" -ge 2 ] && break
+        [ "$(k2 thread writer --json | jq '[.items[]?.doc | select(.choice == null)] | length')" -ge 2 ] && { answered=1; break; }
         sleep 3
     done
     echo "--- the Thread, after $((SECONDS - began)) s"; k2 thread writer
     k2 thread writer --json | jq -c '.items[]?.doc | {from, body}'
-    step model show "$id"
+    step model show "$id"; [ "$rc" = 0 ] || fail "show"
+    [ "$answered" = 1 ] || fail "no answer in the writer's Thread in 1200 s"
     exit 0
 fi
 
@@ -272,9 +280,9 @@ has "$out" "Goose would ask for more room itself, but it isn't installed here.";
 run as_agent model find; follow "$out"; printf '%s\n' "$out"
 [ "$rc" = 0 ] && [ "$id" = qwen-local ] || fail "draft: $out"
 has "$out" "Nobody can use it yet"; has "$out" "LLM                 qwen3-8b-agent"
-run as_agent model show qwen-local
+run as_agent model show qwen-local; [ "$rc" = 0 ] || fail "show: $out"
 has "$out" "http://$OLLAMA_HOST/v1"; has "$out" "--model qwen3-8b-agent --exclude-tools tool_search,tool_call,"
-run as_agent model find
+run as_agent model find; [ "$rc" = 0 ] || fail "find: $out"
 grep -Eq '^  qwen3-8b-agent +can run commands' <<<"$out" || fail "more room, and still not good: $out"
 has "$out" "model draft qwen-local --from qwen-code --llm qwen3-8b-agent"
 run as_agent model add qwen-local --why "you asked"
@@ -289,12 +297,13 @@ has "$out" "Result: it works. Next:"; has "$out" "doesn't count against this one
 leftover="$(pgrep -f "$WORK/node_modules/([.]bin/qwen|@qwen-code)" || true)"
 [ -z "$leftover" ] || fail "the test left something running: $leftover"
 run as_agent thread helper --json
+[ "$rc" = 0 ] || fail "the helper's Thread: exit $rc: $out"
 hasnt "$out" "17 plus 25"
 ok "every check works, nothing is left running, and no Thread heard of it"
 
 echo "== 4. what goes wrong is told with the setting to try =="
 wrong() { # <kind> <what the line says> <what it tells to try>
-    as_agent model draft bad --from qwen-code --llm qwen3-8b-agent "env.FAKE_QWEN=$1" ${4:-} >/dev/null || fail "draft $1"
+    run as_agent model draft bad --from qwen-code --llm qwen3-8b-agent "env.FAKE_QWEN=$1" ${4:-}; [ "$rc" = 0 ] || fail "draft $1: $out"
     run as_agent model test bad --minutes "${WRONG_MINUTES:-1}"
     [ "$rc" = 1 ] || fail "$1: exit $rc: $out"
     has "$out" "$2"; [ -z "$3" ] || has "$out" "Try: "; has "$out" "$3"
@@ -308,41 +317,41 @@ WRONG_MINUTES=5 wrong quiet "wrote its answer in its terminal" ""
 [ $((SECONDS - t0)) -lt 100 ] || fail "an answer that stands in the terminal is told at once, not after $((SECONDS - t0)) s"
 wrong stubborn "esc doesn't stop it" 'stop-key="esc esc"'
 # Only to chat with: offered, never done by itself.
-as_agent model draft bad "env.FAKE_QWEN=quiet" >/dev/null
-run as_agent model test bad --minutes 5; has "$out" "your person chooses that: k"; has "$out" "model draft bad send-keys="
-as_agent model draft bad send-keys= >/dev/null || fail "a terminal only"
+run as_agent model draft bad "env.FAKE_QWEN=quiet"; [ "$rc" = 0 ] || fail "draft quiet: $out"
+run as_agent model test bad --minutes 5; [ "$rc" = 1 ] || fail "quiet: exit $rc: $out"; has "$out" "your person chooses that: k"; has "$out" "model draft bad send-keys="
+run as_agent model draft bad send-keys=; [ "$rc" = 0 ] || fail "a terminal only: $out"
 run as_agent model test bad --minutes 1
 [ "$rc" = 0 ] || fail "only to chat with: $out"; has "$out" "a terminal only"; hasnt "$out" "It answers in a Thread  "
 ok "one that answers only in its terminal can be kept to chat with, when the person wants that"
-as_agent model draft bad --discard >/dev/null
-as_agent model draft bad --from qwen-code --llm qwen3-8b-agent >/dev/null
+run as_agent model draft bad --discard; [ "$rc" = 0 ] || fail "discard: $out"
+run as_agent model draft bad --from qwen-code --llm qwen3-8b-agent; [ "$rc" = 0 ] || fail "draft bad: $out"
 
 # A key it needs and this agent hasn't got: named, with the line that asks for it.
-as_agent model draft keyed --from qwen-code secret=OPENAI_API_KEY >/dev/null || fail "draft keyed"
+run as_agent model draft keyed --from qwen-code secret=OPENAI_API_KEY; [ "$rc" = 0 ] || fail "draft keyed: $out"
 run as_agent model test keyed --minutes 1
 [ "$rc" = 1 ] || fail "no key: exit $rc: $out"; has "$out" "it needs OPENAI_API_KEY"; has "$out" "thread secret helper --name OPENAI_API_KEY --delivery env"
 ok "a missing key is named, with how to ask for it"
-as_agent model draft keyed --discard >/dev/null
+run as_agent model draft keyed --discard; [ "$rc" = 0 ] || fail "discard keyed: $out"
 
 # An answer near the end of the time it has still counts.
-as_agent model draft bad "env.FAKE_QWEN=late" >/dev/null || fail "draft late"
+run as_agent model draft bad "env.FAKE_QWEN=late"; [ "$rc" = 0 ] || fail "draft late: $out"
 run as_agent model test bad --minutes 1
 [ "$rc" = 0 ] || fail "late: exit $rc: $out"; has "$out" "It answers in a Thread"
 ok "late: a slow answer within the minutes it was given counts"
-as_agent model draft bad --discard >/dev/null
+run as_agent model draft bad --discard; [ "$rc" = 0 ] || fail "discard: $out"
 
 echo "== 5. add: one card, one click, and the agent carries on =="
 run as_agent model add qwen-local --why "you asked for your Ollama model" --json
 [ "$rc" = 0 ] || fail "add: exit $rc: $out"
 card="$(jq -r .card <<<"$out")"; jq -r .text <<<"$out"
 [ -n "$card" ] && [ "$card" != null ] || fail "no card: $out"
-run as_agent model list; has "$out" "asked, waiting for an answer"
+run as_agent model list; [ "$rc" = 0 ] || fail "list: $out"; has "$out" "asked, waiting for an answer"
 answer() { curl -s -o "$WORK/answer.json" -w '%{http_code}' -X POST "http://127.0.0.1:$K2SO_PORT/cli/thread/answer?token=$1" -H 'content-type: application/json' -d "{\"addr\":\"helper\",\"id\":\"$2\",\"answer\":\"Allow\"}"; }
 st="$(answer "$PASSPORT" "$card")"
 [ "$st" = 403 ] || fail "the agent answered its own card: $st $(cat "$WORK/answer.json")"
 st="$(answer "$K2SO_TOKEN" "$card")"
 [ "$st" = 200 ] || fail "the owner's Allow: $st $(cat "$WORK/answer.json")"
-run as_agent model list; show "model list"
+run as_agent model list; show "model list"; [ "$rc" = 0 ] || fail "list: exit $rc"
 grep -Eq '^  qwen-local +Qwen Code \(qwen3-8b-agent\) +Threads' <<<"$out" || fail "it isn't on the server: $out"
 hasnt "$out" "Your drafts"
 ok "the card adds it, and the agent can't answer its own"
@@ -359,31 +368,32 @@ for _ in $(seq 1 120); do
 done
 [ -n "$got" ] || fail "no answer in the Thread; its screen: $(k2 read writer --lines 30 2>&1 | tail -30)"
 k2 thread writer
-run as_agent model show qwen-local; show "model show qwen-local"
+run as_agent model show qwen-local; show "model show qwen-local"; [ "$rc" = 0 ] || fail "show: exit $rc"
 has "$out" "Set to it: writer."; has "$out" "Running on it now: 1 chat (writer)."
 ok "a person's message is answered in the Thread by the new model"
 
 echo "== 7. share, change, remove =="
-as_agent model show qwen-local --file >"$WORK/shared.json"
+as_agent model show qwen-local --file >"$WORK/shared.json" || fail "show --file: $(cat "$WORK/shared.json")"
 jq -e '.program.find == ["qwen"]' "$WORK/shared.json" >/dev/null || fail "the shared file: $(cat "$WORK/shared.json")"
 if grep -Fq "$SANDBOX_HOME" "$WORK/shared.json"; then fail "it names this computer"; fi
 run as_agent model draft theirs --from "$WORK/shared.json"
 [ "$rc" = 0 ] || fail "draft from a file: $out"
 run as_agent model draft qwen-local start-wait=2s
 [ "$rc" = 0 ] || fail "change: $out"
-run as_agent model show qwen-local; has "$out" "start-wait: auto -> 2s"
+run as_agent model show qwen-local; [ "$rc" = 0 ] || fail "show: $out"; has "$out" "start-wait: auto -> 2s"
 run as_agent model remove qwen-local --why "a better one came" --json
 [ "$rc" = 0 ] || fail "remove: exit $rc: $out"
 has "$(jq -r .text <<<"$out")" "Set to it: writer. After it is removed"
 st="$(answer "$K2SO_TOKEN" "$(jq -r .card <<<"$out")")"
 [ "$st" = 200 ] || fail "the owner's Allow: $st $(cat "$WORK/answer.json")"
-run as_agent model list
-grep -Eq '^  qwen-local +Qwen Code' <<<"$out" && fail "still there: $out"
+run as_agent model list; [ "$rc" = 0 ] || fail "list: $out"
+if grep -Eq '^  qwen-local +Qwen Code' <<<"$out"; then fail "still there: $out"; fi
 ok "a file with no place in it, a change that shows itself, and a removal that names who it touches"
 
 echo "== 8. the old name, and words that were meant otherwise =="
 run as_agent preset find; [ "$rc" = 0 ] || fail "preset find: $out"; has "$out" "qwen3:8b"
 run as_agent preset list; [ "$rc" = 0 ] || fail "preset list: $out"; has "$out" "SOURCE"
+run as_agent model add theirs --why "--from=/nonexistent/x.json"; [ "$rc" = 1 ] || fail "a reason read as a file: exit $rc: $out"; has "$out" "model test theirs"
 run as_agent model submit theirs; [ "$rc" = 2 ] || fail "submit: exit $rc: $out"; has "$out" "model add"
 run as_agent model --help; [ "$rc" = 0 ] || fail "--help: $out"; has "$out" "ADD ONE"
 ok "preset still works, and a wrong word names the right one"

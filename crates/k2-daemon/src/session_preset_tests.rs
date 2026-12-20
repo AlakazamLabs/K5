@@ -138,3 +138,44 @@ fn only_the_preset_rows_environment_is_a_persons() {
     let (env, _) = engine::start_facts(&db.lock(), &id, None, None);
     assert_eq!(env.map(|e| e.len()), Some(2), "the start gets the profile's value too");
 }
+
+/// The wait for a new model's prompt is taken once: another message goes
+/// after it, never into a program still loading and never holding a lock
+/// while it waits; the one waiting doesn't wait for itself; and a wait
+/// nobody ends lets the others go on at their limit.
+#[test]
+fn the_prompt_wait_is_one_and_the_rest_go_after_it() {
+    use std::time::{Duration, Instant};
+    let wait = Arc::new(PromptWait::default());
+    let first = wait.take(Duration::from_secs(5)).expect("the first takes it");
+    assert!(wait.take(Duration::from_secs(5)).is_none(), "on its own thread it doesn't wait for itself");
+    let (w2, order) = (wait.clone(), Arc::new(Mutex::new(Vec::new())));
+    let o2 = order.clone();
+    let second = std::thread::spawn(move || {
+        let at = Instant::now();
+        let mine = w2.take(Duration::from_secs(10));
+        o2.lock().expect("order").push("second");
+        (mine.is_none(), at.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    order.lock().expect("order").push("first typed");
+    drop(first);
+    let (none, waited) = second.join().expect("joined");
+    assert!(none, "the wait is done: nobody waits again");
+    assert!(waited >= Duration::from_millis(250), "it went after the first: {waited:?}");
+    assert_eq!(*order.lock().expect("order"), ["first typed", "second"]);
+
+    // Somebody else's wait that never ends holds nobody past the limit.
+    let stuck = Arc::new(PromptWait::default());
+    let s2 = stuck.clone();
+    let held = std::thread::spawn(move || {
+        let w = s2.take(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(3));
+        drop(w);
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let at = Instant::now();
+    assert!(stuck.take(Duration::from_millis(500)).is_none());
+    assert!(at.elapsed() < Duration::from_secs(2), "bounded: {:?}", at.elapsed());
+    held.join().expect("joined");
+}

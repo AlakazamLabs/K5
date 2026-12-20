@@ -75,7 +75,11 @@ pub fn tool_id(verb: &str, sub: &str) -> &'static str {
         },
         // 0.47.7: `cli/src/model.sh`; `preset`, its old name, for the new
         // commands only.
-        "model" => "models",
+        // Its help needs no passport.
+        "model" => match sub {
+            "help" | "--help" | "-h" => "",
+            _ => "models",
+        },
         "preset" => match sub {
             "find" | "draft" | "test" => "models",
             _ => "",
@@ -178,6 +182,10 @@ mod tests {
         assert_eq!(tool_id("agent", "team"), "agent-teams");
         assert_eq!(tool_id("organization", "--help"), "");
         assert_eq!(tool_id("organization", "bulletin"), "organization");
+        for help in ["help", "--help", "-h"] {
+            assert_eq!(tool_id("model", help), "", "its help needs no passport");
+        }
+        assert_eq!((tool_id("model", ""), tool_id("model", "draft")), ("models", "models"));
         assert_eq!(tool_id("nope", "x"), "");
         assert!(is_id("mail") && !is_id("help") && !is_id("") && !is_id("tools-policy"));
     }

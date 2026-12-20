@@ -7,7 +7,7 @@
 //! what runs. Those are read by the Owner, and only the file they read
 //! starts ([`Profile::sha256`]).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::profile::Profile;
 
@@ -32,27 +32,60 @@ impl Program {
     }
 }
 
-/// Folders tools are installed in by an installer, below a home or not.
-const INSTALLED: &[&str] = &[
-    "node_modules", "site-packages", "dist-packages", "pipx", "uv", "Cellar", "Caskroom", "homebrew", "linuxbrew", "mise", "asdf", ".nvm", ".volta", ".bun", ".cargo",
-    ".pyenv", ".rbenv", "nix", "snap",
-];
-
-fn installed(path: &Path) -> bool {
-    path.components().any(|c| matches!(c, Component::Normal(n) if INSTALLED.iter().any(|i| n == *i)))
+/// Where installers put tools, below the user's home or not. A path counts
+/// only by its start: a folder of the same name anywhere else is anybody's.
+fn installer_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = [
+        "/opt/homebrew", "/usr/local/Cellar", "/usr/local/Caskroom", "/usr/local/lib/node_modules", "/home/linuxbrew/.linuxbrew", "/nix/store", "/snap",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    if let Some(home) = crate::paths::home_dir() {
+        for d in [
+            ".npm-global", ".local/lib/node_modules", ".nvm/versions", ".volta", ".bun", ".local/share/pnpm", "Library/pnpm", ".cargo/bin", ".local/share/uv",
+            ".local/share/pipx", ".local/pipx", ".local/share/mise", ".asdf/installs", ".pyenv/versions", ".rbenv/versions", ".deno/bin",
+        ] {
+            roots.push(home.join(d));
+        }
+    }
+    // A test's stand-in programs, in the shim folders a test names: the
+    // `node_modules` one, as npm installs them.
+    for dir in std::env::var_os(crate::terminal::agent_spawn_guard::SHIM_DIR_ENV).iter().flat_map(std::env::split_paths) {
+        let mut at = PathBuf::new();
+        for c in dir.components() {
+            at.push(c);
+            if c.as_os_str() == "node_modules" {
+                roots.push(at.clone());
+                break;
+            }
+        }
+    }
+    roots.iter().map(|r| dunce::canonicalize(r).unwrap_or_else(|_| r.clone())).collect()
 }
 
-/// Not the server user's file to change.
+/// Somebody but the system can change this file, or a folder above it, so
+/// whoever that is decides what it holds: the server user (unless it is
+/// root), another user, or anybody.
 #[cfg(unix)]
-fn systems(path: &Path) -> bool {
+fn writable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid has no arguments and can't fail.
     let me = unsafe { libc::geteuid() };
-    me != 0 && std::fs::metadata(path).is_ok_and(|m| m.uid() == 0)
+    let changeable = |p: &Path| {
+        if me != 0 {
+            // SAFETY: a NUL-terminated path; access only reads it.
+            return std::ffi::CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0);
+        }
+        std::fs::metadata(p).is_ok_and(|m| m.uid() != 0 || (m.mode() & 0o002 != 0 && m.mode() & 0o1000 == 0))
+    };
+    path.ancestors().any(|p| !p.as_os_str().is_empty() && changeable(p))
 }
 
+/// Windows: only the folders named as anybody's count.
 #[cfg(not(unix))]
-fn systems(_: &Path) -> bool {
+fn writable(_: &Path) -> bool {
     false
 }
 
@@ -63,18 +96,70 @@ pub fn program(found: &Path, workspaces: &[PathBuf]) -> Result<Program, String> 
     if cfg!(unix) {
         open.extend(["/tmp", "/var/tmp", "/dev/shm"].map(PathBuf::from));
     }
-    program_in(found, &open)
+    program_in(found, &open, &installer_roots())
 }
 
-/// [`program`] with the folders an agent can write to.
-fn program_in(found: &Path, open: &[PathBuf]) -> Result<Program, String> {
+/// [`program`] with the folders an agent can write to, and installers'.
+///
+/// What runs is the file at the end of every link: that path is what a
+/// model keeps ([`Program::path`]), so a link swapped later changes
+/// nothing. Each link on the way is looked at too: a name that runs text
+/// is refused, and a link in a folder agents write to makes the program
+/// theirs (the Owner reads it, and it is pinned). The file is an installed
+/// tool when an installer put it there, or nobody but the system can
+/// change it; anything else is somebody's own, read by the Owner and
+/// pinned.
+fn program_in(found: &Path, open: &[PathBuf], installed: &[PathBuf]) -> Result<Program, String> {
     let path = dunce::canonicalize(found).map_err(|e| format!("{}: {e}", found.display()))?;
-    let loose = open.iter().any(|dir| path.starts_with(dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())));
-    if systems(&path) || (installed(&path) && !loose) {
+    let canon = |roots: &[PathBuf]| roots.iter().map(|d| dunce::canonicalize(d).unwrap_or_else(|_| d.clone())).collect::<Vec<_>>();
+    let (open, installed) = (canon(open), canon(installed));
+    // A link by where it stands: its folder's real path, and its own name.
+    let standing = |p: &Path| match (p.parent().and_then(|d| dunce::canonicalize(d).ok()), p.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => p.to_path_buf(),
+    };
+    let (mut hop, mut by_open) = (found.to_path_buf(), false);
+    for _ in 0..40 {
+        if let Some(why) = name_runs_text(&hop) {
+            return Err(why);
+        }
+        by_open |= open.iter().any(|d| standing(&hop).starts_with(d));
+        match std::fs::read_link(&hop) {
+            Ok(next) => hop = hop.parent().map_or(next.clone(), |d| d.join(&next)),
+            Err(_) => break,
+        }
+    }
+    if let Some(why) = name_runs_text(&path) {
+        return Err(why);
+    }
+    let inside = |roots: &[PathBuf]| roots.iter().any(|dir| path.starts_with(dir));
+    let loose = by_open || inside(&open) || (writable(&path) && !inside(&installed));
+    if !loose {
+        not_a_bare_script(&path)?;
         return Ok(Program { path, script: None, loose: false });
     }
     let script = read_script(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if script.is_none() {
+        not_a_bare_script(&path)?;
+    }
     Ok(Program { path, script, loose })
+}
+
+/// A file that is neither a program a system loads nor a script with its
+/// `#!` line: a shell would run it as a script nobody was shown.
+fn not_a_bare_script(path: &Path) -> Result<(), String> {
+    if !cfg!(unix) {
+        return Ok(());
+    }
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let head = &head[..n];
+    let known = [&b"#!"[..], b"\x7fELF", b"MZ", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"];
+    if known.iter().any(|m| head.starts_with(m)) {
+        return Ok(());
+    }
+    Err(format!("{} is neither a program nor a script with a first line like #!/bin/sh, so a shell would run it as a script nobody was shown. Give it its #! line", path.display()))
 }
 
 /// The text of a script (`#!`), up to [`MAX_SCRIPT`].
@@ -96,22 +181,32 @@ fn read_script(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
-/// Programs that run whatever text they are handed.
+/// Programs that run whatever text or command they are handed.
 const RUNS_TEXT: &[&str] = &[
-    "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "pwsh", "powershell", "cmd", "node", "deno", "bun", "ruby", "perl", "php", "lua", "osascript", "env", "xargs",
-    "sudo", "nohup", "script",
+    "sh", "bash", "zsh", "dash", "fish", "ksh", "mksh", "csh", "tcsh", "ash", "busybox", "nu", "xonsh", "elvish", "pwsh", "powershell", "cmd", "node", "nodejs", "deno",
+    "bun", "bunx", "npx", "tsx", "ts-node", "uv", "uvx", "pipx", "ruby", "irb", "perl", "php", "lua", "luajit", "tclsh", "wish", "expect", "awk", "gawk", "mawk", "nawk",
+    "python", "pypy", "ipython", "go", "swift", "rscript", "r", "julia", "osascript", "env", "xargs", "sudo", "doas", "su", "nohup", "script", "timeout", "nice", "ionice",
+    "stdbuf", "setsid", "taskset", "chroot", "unshare", "nsenter", "flock", "watch", "strace", "ltrace", "time", "unbuffer", "caffeinate", "systemd-run", "xvfb-run",
 ];
 
-/// A shell or an interpreter as the program hides what really runs.
-pub fn hides_what_runs(p: &Profile) -> Option<String> {
-    let name = Path::new(&p.find[0]).file_name()?.to_str()?.to_ascii_lowercase();
+/// The name of `path` is a program that runs what it is handed: its name,
+/// or the same with a version after it (`node20`, `ruby3.2`, `python3.12`).
+fn name_runs_text(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     let name = name.trim_end_matches(".exe");
-    let python = name.strip_prefix("python").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'));
-    (python || RUNS_TEXT.contains(&name)).then(|| {
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-' || c == '_');
+    let runs = |n: &str| !n.is_empty() && RUNS_TEXT.contains(&n);
+    (runs(name) || runs(bare)).then(|| {
         format!(
-            "{name} runs whatever it is handed, so a person couldn't see what they allow. Name the program itself: for a script, make it executable with a first line like #!/usr/bin/env {name}, and use program=/full/path/to/it. Variables go in env.NAME=value"
+            "{name} runs whatever it is handed, so a person couldn't see what they allow. Name the program itself: for a script, make it executable with a first line like #!/usr/bin/env {bare}, and use program=/full/path/to/it. Variables go in env.NAME=value"
         )
     })
+}
+
+/// A shell or an interpreter as the program, under any of the names it is
+/// looked up by, hides what really runs.
+pub fn hides_what_runs(p: &Profile) -> Option<String> {
+    p.find.iter().find_map(|f| name_runs_text(Path::new(f)))
 }
 
 /// Why this takes the Owner, on a computer. Empty: an Admin may say yes.

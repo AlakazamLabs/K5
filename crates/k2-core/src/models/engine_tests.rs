@@ -146,6 +146,8 @@ fn a_session_keeps_the_revision_it_started_with() {
 /// A script a person read starts only as it was read.
 #[test]
 fn a_script_that_changed_since_it_was_allowed_does_not_start() {
+    // What starts is a copy under the home's own folder.
+    let _home = crate::test_env::TempHome::new();
     let dir = crate::test_env::short_tmp(format!("scr-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).expect("folder");
     let file = dir.join("agent.sh");
@@ -159,4 +161,32 @@ fn a_script_that_changed_since_it_was_allowed_does_not_start() {
     assert!(model(&v).script_changed().is_some_and(|w| w.contains("changed since S was allowed")));
     std::fs::remove_dir_all(&dir).expect("gone");
     assert!(model(&v).script_changed().is_some_and(|w| w.contains("can't be read")));
+}
+
+/// A pinned program starts as a copy of the bytes that were checked, in a
+/// folder only its user reaches: a file changed after the check never runs.
+#[cfg(unix)]
+#[test]
+fn a_pinned_program_starts_as_a_private_copy_of_what_was_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::test_env::short_tmp(format!("pin-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&root).expect("a folder");
+    let (src, store) = (root.join("helper"), root.join("store"));
+    std::fs::write(&src, "#!/bin/sh\necho allowed\n").expect("write");
+    let want = file_sha256(&src).expect("hash");
+    let copy = pinned_copy(&src, &want, &store).expect("a copy");
+    assert_ne!(copy, src, "what starts is not the file anybody can change");
+    assert_eq!(copy.file_name(), src.file_name(), "it keeps its name");
+    assert_eq!(std::fs::read_to_string(&copy).expect("read"), "#!/bin/sh\necho allowed\n");
+    assert_eq!(std::fs::metadata(&copy).expect("meta").permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(copy.parent().expect("dir")).expect("meta").permissions().mode() & 0o777, 0o700);
+    // A copy someone spoiled is made again from the checked bytes.
+    std::fs::write(&copy, "#!/bin/sh\necho spoiled\n").expect("spoil");
+    let again = pinned_copy(&src, &want, &store).expect("a copy");
+    assert_eq!(std::fs::read_to_string(&again).expect("read"), "#!/bin/sh\necho allowed\n");
+    // The file changed: nothing starts.
+    std::fs::write(&src, "#!/bin/sh\necho swapped\n").expect("swap");
+    assert!(matches!(pinned_copy(&src, &want, &store), Err(Pin::Changed)));
+    assert!(matches!(pinned_copy(&src, "../../etc", &store), Err(Pin::Changed)), "a pin is a hash, never a path");
+    std::fs::remove_dir_all(&root).expect("clean up");
 }

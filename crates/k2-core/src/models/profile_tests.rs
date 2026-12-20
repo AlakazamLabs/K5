@@ -341,3 +341,28 @@ fn a_pinned_script_is_one_full_path_and_a_whole_sha256() {
     problem_at(&p(serde_json::json!(["x"]), &sha), "program.sha256");
     problem_at(&p(serde_json::json!([full]), "abc"), "program.sha256");
 }
+
+/// A local endpoint is this computer by address, read the way a client reads
+/// it: a login before an `@` never makes another host look like this one.
+#[test]
+fn a_loopback_url_is_this_computer_and_nothing_else() {
+    for yes in ["http://127.0.0.1:11434", "http://localhost:1234/v1", "http://[::1]:8080/v1", "http://[::1]", "http://127.0.0.2/x?y#z"] {
+        assert!(is_loopback_url(yes), "{yes}");
+    }
+    for no in [
+        "http://[::1]:x@attacker.example.com/v1",
+        "http://[::1]@attacker.example.com",
+        "http://127.0.0.1:1@evil.example",
+        "http://localhost@evil.example/v1",
+        "http://user:pw@127.0.0.1:11434",
+        "http://127.0.0.1%2f@evil.example",
+        "http://127.0.0.1\\@evil.example",
+        "https://127.0.0.1:11434",
+        "http://evil.example/127.0.0.1",
+        "http://10.0.0.5:11434",
+        "127.0.0.1:11434",
+        "",
+    ] {
+        assert!(!is_loopback_url(no), "{no}");
+    }
+}

@@ -42,7 +42,7 @@ fn a_tests_passport_opens_nothing() {
     assert_eq!(with_run(&id, |r| r.said.len()), Some(1));
     assert_eq!(status(&answer("/cli/thread/post", true, "", Some("model-test.made-up"), format!("addr={addr}&text=x").as_bytes())), "403");
 
-    with_run(&id, |r| r.done = Some(Tested { level: Level::Threads, works: true, at: 0, lines: vec![], chat_only: false }));
+    with_run(&id, |r| r.done = Some(Tested { level: Level::Threads, works: true, at: 0, lines: vec![], program_sha256: None, chat_only: false }));
     assert_eq!(status(&post("/cli/thread/post", &format!("addr={addr}&text=late"))), "403", "when the test is over, so is its token");
 }
 
@@ -135,6 +135,50 @@ fn a_key_is_kept_off_the_screen_and_a_refused_one_is_told() {
     for r in ["> [from a-person] [thread:test-401abc] What is 17 plus 25?", "401 tokens used", "Connection refused"] {
         assert!(!key_refused(&rows(r)), "{r}");
     }
+}
+
+/// A key runs on from one row of the screen to the next, and what it said
+/// in a Thread is its own text: neither shows a key.
+#[test]
+fn a_key_is_kept_off_a_wrapped_screen_and_off_what_it_said() {
+    let key = "sk-or-v1-0123456789abcdef".to_string();
+    let keys = vec![key.clone()];
+    let rows = vec!["Using key sk-or-v1-01234".to_string(), "56789abcdef for this run".to_string(), "next".to_string()];
+    let shown = hide_rows(&rows, &keys).join("\n");
+    assert!(!shown.contains("01234") && !shown.contains("56789abcdef") && shown.contains("[key]") && shown.contains("for this run"), "{shown}");
+
+    let s = Subject { id: "x".into(), revision: 1, runs_hash: String::new(), profile: k2_core::models::parse(&k2_core::models::settings::new_file("x", "X", "qwen", &[]).to_string()).expect("a profile").profile };
+    let mut t = Test::new("no-such-run", &s, Place { workspace_id: String::new(), folder: "/".into() }, Duration::from_secs(1));
+    t.keys = keys;
+    t.works("It answers in a Thread", format!("after 2 s, but it said {key:?} to 17 plus 25"));
+    t.fails("It answers", format!("it ran thread with {key}"), Some(format!("unset {key}")));
+    let kept = serde_json::to_string(&t.tested()).expect("json");
+    assert!(!kept.contains("0123456789") && kept.contains("[key]"), "{kept}");
+}
+
+/// What a test started ends with it, however it left the tree: a process
+/// that carries the test's address in its environment is ended too.
+#[cfg(unix)]
+#[test]
+fn what_a_test_started_ends_even_when_it_left_the_tree() {
+    let addr = format!("test-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    // The shell starts a sleep in the background and leaves: the sleep's
+    // parent is no longer anything of the test's.
+    let out = std::process::Command::new("sh").args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).env(MARK, &addr).output().expect("sh");
+    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("a pid");
+    // SAFETY: asks after one process, sends nothing.
+    let alive = |p: i32| unsafe { libc::kill(p, 0) } == 0 && !std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| s.contains(") Z "));
+    let at = std::time::Instant::now();
+    while crate::vault::server_refs::process_env_has(pid as i64, MARK, addr.as_bytes()) != Some(true) && at.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(alive(pid), "it outlived its shell");
+    end_marked(&addr);
+    let at = std::time::Instant::now();
+    while alive(pid) && at.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(pid), "ended by its mark");
 }
 
 /// A draft whose LLM can't hold what it is told is named before the test,

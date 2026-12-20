@@ -826,7 +826,9 @@ _cli_tool_id_for_verb() {
         # terminal it sends the session passport (an agent drafts and tests
         # its own; adding one is its person's card), never the owner token.
         # Its old name takes the new commands, and sends the same for them.
-        model) echo "models" ;;
+        # Its help needs no passport.
+        model)
+            case "${2:-}" in help|--help|-h) echo "" ;; *) echo "models" ;; esac ;;
         preset)
             case "${2:-}" in find|draft|test) echo "models" ;; *) echo "" ;; esac ;;
         heartbeat|remind|reminders) echo "heartbeat" ;;
@@ -116007,11 +116009,19 @@ import json, os, sys
 args = sys.argv[1:]
 body = {"args": args, "cwd": os.getcwd()}
 v = None
-for i, a in enumerate(args):
-    if a == "--from" and i + 1 < len(args):
-        v = args[i + 1]
-    elif a.startswith("--from="):
-        v = a[7:]
+# Read as the daemon reads the words: only draft takes --from, and the word
+# after a flag of draft that takes a value is that value.
+words = iter(args)
+verb = next((w for w in words if w != "--json"), None)
+if verb == "draft":
+    for w in words:
+        flag, eq, inline = w.partition("=")
+        if not (eq and flag.startswith("--")):
+            flag, inline = w, None
+        if flag in ("--from", "--llm", "--command", "--server"):
+            value = inline if inline is not None else next(words, None)
+            if flag == "--from":
+                v = value
 if v and ("/" in v or v.endswith(".json")):
     try:
         with open(os.path.expanduser(v), "rb") as f:

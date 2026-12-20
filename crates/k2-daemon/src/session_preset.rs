@@ -46,9 +46,8 @@ pub struct Started {
     pub turn_source: Option<String>,
     /// The tab's agent mark this start set, put back unless it runs.
     mark: Option<Arc<TabMark>>,
-    /// A custom model started here: its prompt has been waited for. Held
-    /// while somebody waits, so the next message waits with it.
-    waited: Option<Arc<Mutex<bool>>>,
+    /// A custom model started here: the wait for its prompt, once.
+    waited: Option<Arc<PromptWait>>,
 }
 
 /// A tab's agent mark set by a start that hasn't run yet: put back as it
@@ -90,7 +89,7 @@ impl Started {
     /// refused or fails puts the tab back as it was.
     pub fn starting(agent_name: &str, preset_id: Option<&str>) -> Started {
         let mut started = Started::load(preset_id, None);
-        started.waited = started.model.as_ref().map(|_| Arc::new(Mutex::new(false)));
+        started.waited = started.model.as_ref().map(|_| Arc::new(PromptWait::default()));
         if k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
             let before = engine::is_agent_tab(agent_name);
             engine::set_agent_tab(agent_name, started.takes_messages());
@@ -103,6 +102,18 @@ impl Started {
     /// one a person read and allowed.
     pub fn script_changed(&self) -> Option<String> {
         self.model.as_ref()?.script_changed()
+    }
+
+    /// The program this start runs, given `program`: for a pinned one, the
+    /// daemon's copy of the very bytes a person allowed
+    /// ([`k2_core::models::CustomModel::pinned_program`]). `Err`: it must
+    /// not start, and why.
+    pub fn program_to_run(&self, program: Option<String>) -> Result<Option<String>, String> {
+        let Some(model) = self.model.as_ref() else { return Ok(program) };
+        Ok(match model.pinned_program()? {
+            Some(copy) => Some(copy.to_string_lossy().into_owned()),
+            None => program,
+        })
     }
 
     fn takes_messages(&self) -> bool {
@@ -235,14 +246,61 @@ pub fn ready_profile(live: &LiveSession, provider: &str) -> InjectionProfile {
 /// The longest a first message waits for an added model's prompt.
 pub(crate) const FIRST_PROMPT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A wake's own wait for the prompt of the just-started session `id` begins
-/// now, by the same rule, so the next message needn't wait again: when it
-/// began.
-pub(crate) fn waiting_from(id: &SessionId) -> std::time::Instant {
-    if let Some(w) = started(id).and_then(|s| s.waited) {
-        *w.lock().unwrap_or_else(|p| p.into_inner()) = true;
+/// Where the wait for a just-started model's prompt is. One waits; every
+/// other message waits for that one, without holding anything, and goes
+/// after it.
+#[derive(Debug, Default)]
+pub(crate) struct PromptWait {
+    state: Mutex<Waiting>,
+    done: std::sync::Condvar,
+}
+
+#[derive(Debug, Default)]
+enum Waiting {
+    #[default]
+    Before,
+    /// Somebody is waiting, on this thread.
+    By(std::thread::Thread),
+    Done,
+}
+
+/// The wait taken: done, and the others told, when this is dropped.
+#[derive(Debug)]
+pub(crate) struct Waited(Arc<PromptWait>);
+
+impl Drop for Waited {
+    fn drop(&mut self) {
+        *self.0.state.lock().unwrap_or_else(|p| p.into_inner()) = Waiting::Done;
+        self.0.done.notify_all();
     }
-    std::time::Instant::now()
+}
+
+impl PromptWait {
+    /// The wait, when nobody has taken it yet: `Some` makes this thread
+    /// the one that waits. Somebody else waiting: theirs ends first, up to
+    /// `limit` (what is open then is for the gates after it).
+    fn take(self: &Arc<Self>, limit: std::time::Duration) -> Option<Waited> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut state, _) = self
+            .done
+            .wait_timeout_while(state, limit, |s| matches!(s, Waiting::By(t) if t.id() != std::thread::current().id()))
+            .unwrap_or_else(|p| p.into_inner());
+        match *state {
+            Waiting::Before => {
+                *state = Waiting::By(std::thread::current());
+                Some(Waited(self.clone()))
+            }
+            Waiting::By(_) | Waiting::Done => None,
+        }
+    }
+}
+
+/// A wake's own wait for the prompt of the just-started session `id` begins
+/// now, by the same rule: every other message goes after this one has
+/// been typed, while the wait it returns is held. When it began.
+pub(crate) fn waiting_from(id: &SessionId) -> (std::time::Instant, Option<Waited>) {
+    let waited = started(id).and_then(|s| s.waited).and_then(|w| w.take(FIRST_PROMPT_LIMIT));
+    (std::time::Instant::now(), waited)
 }
 
 /// `then`, once `live` can read ([`wait_for_start`]): what is typed next
@@ -258,18 +316,14 @@ pub(crate) fn after_start<T>(live: &LiveSession, then: impl FnOnce() -> T) -> T 
 /// doesn't know nothing notices that. Once per start, and never for a
 /// built-in. What is open when the wait ends is for the gates after it.
 pub(crate) fn wait_for_start(live: &LiveSession) {
-    let Some(waited) = started(&live.session_id()).and_then(|s| s.waited) else { return };
-    let mut waited = waited.lock().unwrap_or_else(|p| p.into_inner());
-    if *waited {
-        return;
-    }
+    let Some(wait) = started(&live.session_id()).and_then(|s| s.waited) else { return };
     let profile = ready_profile(live, "");
     let limit = FIRST_PROMPT_LIMIT.max(profile.post_spawn_settle * 2);
+    let Some(_mine) = wait.take(limit) else { return };
     let seen = crate::workspace_msg::wait_for_first_prompt(live, &profile, None, limit);
     if seen != crate::workspace_msg::FirstPrompt::Ready {
         k2_core::log_debug!("[session-preset] session={} showed no prompt ({seen:?}); its first message goes on", live.session_id());
     }
-    *waited = true;
 }
 
 /// The key that stops a turn of the custom model in `live`: its profile's,
