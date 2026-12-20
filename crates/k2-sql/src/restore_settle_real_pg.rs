@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "first_start_many_real_pg.rs"]
 mod many;
+#[path = "settle_members_real_pg.rs"]
+mod members;
 
 const PORT: u16 = 5484;
 const COPY_PORT: u16 = 5485;
@@ -26,7 +28,7 @@ const DB2: &str = "ws_settle_drill_of_a_database_with_a_long_name_xyz_two";
 type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Two clusters as the helper sees them, and a hook called after every
-/// step on either: `restored` after `pg_restore`, `main: <sql>` or
+/// step on either: `restoring` before and `restored` after `pg_restore`, `main: <sql>` or
 /// `copy: <sql>` after each superuser run there, with its first line.
 struct Rig {
     main: &'static Server,
@@ -82,6 +84,9 @@ impl SystemOps for Rig {
     }
     fn run_cmd(&self, cmd: &str, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
         let port = args.windows(2).find(|w| w[0] == "-p").map_or("", |w| w[1]);
+        if cmd.ends_with("pg_restore") && args.first() != Some(&"-l") {
+            self.at("restoring");
+        }
         let r = self.of_port(port).run_cmd(cmd, args, env, stdin);
         if cmd.ends_with("pg_restore") && args.first() != Some(&"-l") {
             self.at("restored");
@@ -539,7 +544,7 @@ fn real_pg_functions_that_run_as_their_owner() {
         "the answer names the function with the GRANT that opens it again",
         closed.as_array().is_some_and(|a| a.len() == 1)
             && closed[0]["function"] == "app.is_member()"
-            && closed[0]["grant"] == "GRANT EXECUTE ON FUNCTION app.is_member() TO PUBLIC;"
+            && closed[0]["grant"] == "GRANT EXECUTE ON ROUTINE app.is_member() TO PUBLIC;"
             && r.as_ref().unwrap()["notes"].to_string().contains("app.is_member()"),
         say(&r),
         &mut f,
@@ -999,6 +1004,7 @@ fn older_on(x: &Fx, db: &str, w: &Ws, app_group: &str) {
         "GRANT \"{l}\" TO \"{mig}\"; GRANT \"{l}\" TO \"{app_group}\"; REVOKE \"{g}\" FROM \"{app_group}\", \"{l}\", \"{mig}\";"
     ));
     x.rig.main.su(db, &sql);
+    k2_core::db::shared().lock().execute("DELETE FROM app_settings WHERE key = 'db_grants_moved_v1'", []).unwrap();
     k2_core::db::shared()
         .lock()
         .execute("UPDATE app_db_connections SET inherit_from = ?1 WHERE group_role = ?2", [l.as_str(), app_group])

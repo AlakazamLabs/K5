@@ -125,7 +125,7 @@ ALLOWLIST=(
   "cell_egress::tests::refused_localhost_port_is_refused_while_a_cell_table_exists" # root + nft; run below as root
   "compute_tenant_guard::tests::a_headless_daemons_cell_socket_is_closed_to_tenants" # root, in a throwaway Linux container
   "compute_tenant_guard::tests::a_tenant_users_loopback_client_is_found" # root + useradd, in a throwaway Linux container
-  "sql_routes::restore_roles_real_pg::real_pg_restore_keeps_every_role_as_it_is" # REALPG_ROLES=1 and Postgres binaries (it makes its own server)
+  "sql_routes::restore_roles_real_pg::real_pg_restore_keeps_every_role_as_it_is" # REALPG_ROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh roles)
   "db_read_routes::real_pg::real_pg_read_grant_reads_and_never_writes" # REALPG_READ=1 and Postgres binaries (it makes its own server)
   "domains::acme::pebble_tests::pebble_issues_a_custom_app_name_through_the_door_by_tls_alpn_01" # a Pebble ACME server and PEBBLE_*
   "domains::store::live_tests::live_default_certificate_on_a_real_stalwart" # a throwaway Stalwart; tests/mail/stalwart-default-cert-probe.py
@@ -154,6 +154,19 @@ ALLOWLIST=(
   "ops::restore_settle_real_pg::real_pg_a_switch_opens_after_the_records_are_set" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_the_first_start_moves_grants_and_no_app_is_locked_out" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::many::real_pg_a_start_with_many_databases" # REALPG_MANY=1 and Postgres binaries, alone on its node (scripts/test/db-restore-drills.sh many)
+  "ops::restore_settle_real_pg::members::real_pg_a_password_is_set_by_its_databases_owner" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_only_those_on_record_are_members" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_what_a_workspace_made_is_the_databases_once_its_grant_is_gone" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_the_database_opens_for_those_on_record_only" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_one_change_to_a_database_at_a_time" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_an_interrupted_restore_is_over_before_the_database_opens" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_a_policys_function_finds_the_same_rows_after_a_start" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_a_grant_stays_on_a_login_that_a_policy_names" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_a_database_that_waits_for_its_move_is_served_meanwhile" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_rights_passed_on_go_whoever_gave_them" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_a_login_left_as_a_name_signs_in_again" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_a_copy_keeps_every_word_that_isnt_a_role" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::members::real_pg_apps_keep_every_kind_of_object_of_another_role" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_less_is_less" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::one_query::real_pg::real_pg_database_changes_run_as_one_query" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
   "pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals" # REALMOVE=1 on a throwaway systemd box where this binary is the daemon

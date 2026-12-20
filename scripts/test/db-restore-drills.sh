@@ -7,10 +7,12 @@
 #     copy a major upgrade or a move between clusters makes;
 #   - each workspace's login through sharing, App connects and binds;
 #   - `db migrate`, `db grant` and `db revoke` where another role than the
-#     migrator owns tables (k2-sql), on each major.
+#     migrator owns tables (k2-sql), on each major;
+#   - what each role may do through every way into a database, before and
+#     after a restore (k2-daemon), on each major.
 #
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 40G \
-#     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner]...
+#     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner|roles]...
 #
 # `many` measures times, so it is not in the usual set: run it alone on a node.
 #
@@ -73,7 +75,7 @@ drill() {
     fi
 }
 
-for w in ${*:-restore move groups owner}; do
+for w in ${*:-restore move groups owner roles}; do
     case "$w" in
         restore)
             for m in 16 17; do
@@ -114,6 +116,13 @@ for w in ${*:-restore move groups owner}; do
                 b="REALPG_BIN$m"
                 drill "logins and shared databases on PG $m" REALPG_GROUPS=1 "REALPG_BIN=${!b}" -- \
                     test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::grant_groups_real_pg
+            done
+            ;;
+        roles)
+            for m in 16 17; do
+                b="REALPG_BIN$m"
+                drill "every role through every door on PG $m" REALPG_ROLES=1 "REALPG_BIN=${!b}" -- \
+                    test --locked -p k2-daemon --lib -- --ignored --nocapture --test-threads=1 restore_roles_real_pg
             done
             ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
