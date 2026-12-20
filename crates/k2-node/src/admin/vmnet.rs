@@ -55,6 +55,8 @@ pub const HOST_TABLE: &str = "k2vm_host";
 pub const IFNAME_MAX: usize = 15;
 /// The VM's chain for what its tap sends.
 pub const FROM_VM: &str = "from_vm";
+/// The VM table's set of blocked destinations.
+pub const BLOCKED_SET: &str = "blocked4";
 /// Mail ports, closed (G7).
 pub const MAIL_PORTS: [u16; 3] = [25, 465, 587];
 
@@ -273,7 +275,7 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
         Egress::Masquerade => format!("iifname \"{tap}\" oifname \"{uplink}\" ip saddr {guest} masquerade"),
     };
     let mut s = format!("add table inet {table}\ndelete table inet {table}\ntable inet {table} {{\n");
-    s.push_str(&set_lines("blocked4", "ipv4_addr", &n.blocked_v4()));
+    s.push_str(&set_lines(BLOCKED_SET, "ipv4_addr", &n.blocked_v4()));
     s.push_str(&format!(
         "\tchain forward {{\n\
          \t\ttype filter hook forward priority filter; policy accept;\n\
@@ -288,7 +290,7 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
          \t\tmeta nfproto ipv6 drop\n\
          \t\tct state invalid drop\n\
          \t\tip saddr != {guest} drop\n\
-         \t\tip daddr @blocked4 drop\n\
+         \t\tip daddr @{BLOCKED_SET} drop\n\
          \t\ttcp dport {{ {mail} }} drop\n\
          \t\tct state new limit rate over {per}/second burst {burst} packets jump new_over\n\
          \t\tct state new ct count over {flows} jump flows_over\n\
@@ -322,6 +324,96 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
         p_flows = log_prefix(&tap, "flows over"),
     ));
     Ok(s)
+}
+
+/// A base chain's hook as `nft -j` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hook {
+    /// `filter`, `nat`.
+    pub kind: String,
+    pub hook: String,
+    /// nft's number for it (`filter` 0, `srcnat` 100).
+    pub prio: i64,
+    pub policy: String,
+}
+
+/// One chain of a table of ours: its hook if it is a base chain, and how
+/// many rules root loads into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainShape {
+    pub name: String,
+    pub hook: Option<Hook>,
+    pub rules: usize,
+}
+
+/// What a table of ours holds once root has loaded it, read off the
+/// script root renders: its chains with their hooks,
+/// priorities, policies and rule counts, and its named sets (each holds
+/// elements). The watch and Ready compare the live table with it
+/// ([`super::vmnethost::table_holds`]), so a flushed chain, a changed
+/// policy or an emptied set counts as a lost table. Not the rules' text:
+/// nft lists that in its own form; nothing stateful (counters, limits) is
+/// compared, so it never flaps.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableShape {
+    pub chains: Vec<ChainShape>,
+    pub sets: Vec<String>,
+}
+
+/// nft's named priorities, as numbers (what `nft -j` lists).
+fn prio_of(p: &str) -> Option<i64> {
+    match p {
+        "filter" => Some(0),
+        "srcnat" => Some(100),
+        n => n.parse().ok(),
+    }
+}
+
+/// The shape of a script from [`vm_table`] or [`host_table`]. Pure: it
+/// reads only this module's own layout (a chain or set opens with a tab
+/// and closes with `\t}`; a base chain's first line is its `type`).
+pub fn shape_of(script: &str) -> Result<TableShape, String> {
+    let mut t = TableShape::default();
+    let mut chain: Option<ChainShape> = None;
+    let mut in_set = false;
+    for line in script.lines() {
+        if let Some(rest) = line.strip_prefix("\tchain ") {
+            let name = rest.strip_suffix(" {").ok_or_else(|| format!("{line:?}"))?;
+            chain = Some(ChainShape {
+                name: name.to_string(),
+                hook: None,
+                rules: 0,
+            });
+        } else if let Some(rest) = line.strip_prefix("\tset ") {
+            t.sets.push(rest.strip_suffix(" {").ok_or_else(|| format!("{line:?}"))?.to_string());
+            in_set = true;
+        } else if line == "\t}" {
+            t.chains.extend(chain.take());
+            in_set = false;
+        } else if let Some(c) = chain.as_mut() {
+            let l = line.trim();
+            match l.strip_prefix("type ") {
+                Some(h) if c.rules == 0 && c.hook.is_none() => {
+                    // `filter hook forward priority filter; policy accept;`
+                    let w: Vec<&str> = h.split_whitespace().map(|w| w.trim_end_matches(';')).collect();
+                    let [kind, "hook", hook, "priority", prio, "policy", policy] = w[..] else {
+                        return Err(format!("chain {}: {l:?}", c.name));
+                    };
+                    c.hook = Some(Hook {
+                        kind: kind.into(),
+                        hook: hook.into(),
+                        prio: prio_of(prio).ok_or_else(|| format!("chain {}: priority {prio:?}", c.name))?,
+                        policy: policy.into(),
+                    });
+                }
+                _ => c.rules += 1,
+            }
+        }
+    }
+    if chain.is_some() || in_set || t.chains.is_empty() {
+        return Err("not a table script of ours".into());
+    }
+    Ok(t)
 }
 
 /// The script that removes VM `key`'s table (fine if it's gone).
@@ -511,6 +603,51 @@ mod tests {
         for bad in ["", "k2vf29c4549775c", "eno1\" accept", "all"] {
             assert!(VmNet { uplink: bad.into(), ..net() }.names().is_err(), "{bad:?}");
         }
+    }
+
+    /// What the watch compares a live table with, read off the scripts
+    /// root loads (the goldens).
+    #[test]
+    fn a_table_s_shape_is_read_off_its_script() {
+        let base = |kind: &str, hook: &str, prio: i64, policy: &str| {
+            Some(Hook {
+                kind: kind.into(),
+                hook: hook.into(),
+                prio,
+                policy: policy.into(),
+            })
+        };
+        let c = |name: &str, hook: Option<Hook>, rules: usize| ChainShape {
+            name: name.into(),
+            hook,
+            rules,
+        };
+        let want = TableShape {
+            chains: vec![
+                c("forward", base("filter", "forward", 0, "accept"), 2),
+                c("input", base("filter", "input", 0, "accept"), 1),
+                c(FROM_VM, None, 8),
+                c("new_over", None, 2),
+                c("flows_over", None, 2),
+                c("to_vm", None, 3),
+                c("to_host", None, 1),
+                c("postrouting", base("nat", "postrouting", 100, "accept"), 1),
+            ],
+            sets: vec![BLOCKED_SET.into()],
+        };
+        for g in ["vm-net-masquerade.nft", "vm-net-snat.nft"] {
+            assert_eq!(shape_of(&golden(g)).unwrap(), want, "{g}");
+        }
+        assert_eq!(shape_of(&vm_table(&net()).unwrap()).unwrap(), want);
+        assert_eq!(
+            shape_of(&host_table("eno1").unwrap()).unwrap(),
+            TableShape {
+                chains: vec![c("forward", base("filter", "forward", 0, "drop"), 2)],
+                sets: vec![],
+            }
+        );
+        assert!(shape_of(&remove_vm_table(KEY).unwrap()).is_err(), "no chains");
+        assert!(shape_of("table inet x {\n\tchain c {\n\t\ttype filter hook input priority mangle; policy accept;\n\t}\n}\n").is_err());
     }
 
     #[test]

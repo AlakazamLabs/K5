@@ -25,22 +25,28 @@
 //! change (netlink), and every [`WATCH_SECS`] regardless. Each tick first
 //! runs [`guard`] without the VM lock, so a start's long disk prepare
 //! can't blind it: a missing table, unreadable tables or no valid config
-//! closes everything. Then [`refresh`] under the lock reloads and reopens
-//! (an unreadable lease file closes everything too). Root start closes
-//! everything before its recovery, then reopens each live VM. A VM tap
-//! with no live lease stays down until the sweep. A changed host address
-//! re-renders every VM table (each an atomic replace). The VM range's own
-//! addresses (the taps' gateways) don't count as a change, so one VM's
-//! start or stop leaves the others' rate and flow state alone.
+//! closes everything. A table counts as there only if it holds what root
+//! loads into it ([`table_holds`]): its chains with their
+//! hooks, priorities, policies and rule counts, and its blocked set with
+//! every range root always blocks; so a flushed chain or an emptied set
+//! closes everything just as a lost table does. Then [`refresh`] under
+//! the lock reloads and reopens (an unreadable lease file closes everything
+//! too). Root start closes everything before its recovery, then reopens
+//! each live VM. A VM tap with no live lease stays down until the sweep. A
+//! changed host address re-renders every VM table (each an atomic replace).
+//! The VM range's own addresses (the taps' gateways) don't count as a
+//! change, so one VM's start or stop leaves the others' rate and flow state
+//! alone.
 //!
 //! **Ready** ([`net_ready`]) offers `public` only with a valid
 //! `[microvm.net]` (infra required, the pinned pool home inside it), the
 //! uplink there, the egress IP on the host, `nf_conntrack_max` enough for
 //! every VM's flow cap plus [`CONNTRACK_RESERVE`], IPv6 forwarding off,
-//! the host table loaded, and no forward drop K2 doesn't own (Docker's
-//! iptables `FORWARD` policy drop is reported plainly; a foreign chain's
-//! drop *rules* under an accept policy are not read). No DNAT, ever: no
-//! rule here or in [`super::vmnet`] opens anything inbound.
+//! the host table loaded as root renders it, and no forward drop K2
+//! doesn't own (Docker's iptables `FORWARD` policy drop is reported
+//! plainly; a foreign chain's drop *rules* under an accept policy are not
+//! read). No DNAT, ever: no rule here or in [`super::vmnet`] opens anything
+//! inbound.
 //!
 //! Only fixed argv (`ip`, `nft -f -`), never a shell; every name is
 //! checked ([`valid_ifname`], [`is_vm_table`]) before it reaches a command
@@ -59,8 +65,8 @@ use serde_json::Value;
 
 use super::vm::{tap_name, VmUids};
 use super::vmnet::{
-    host_table, is_vm_table, remove_vm_table, valid_ifname, vm_addrs, vm_table, Cidr, Egress, VmNet, BLOCKED_V4, FLOWS_MAX, FLOWS_MIN, HOST_TABLE,
-    NEW_BURST_MAX, NEW_PER_SEC_MAX,
+    host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, BLOCKED_SET, BLOCKED_V4,
+    FLOWS_MAX, FLOWS_MIN, HOST_TABLE, NEW_BURST_MAX, NEW_PER_SEC_MAX,
 };
 
 /// Conntrack entries kept for the host itself beside every VM's cap.
@@ -214,11 +220,33 @@ impl NetPlan {
         }
     }
 
+    /// What every VM table blocks whatever the host's addresses: the
+    /// built-in ranges, the VM range and the infra ranges (v4).
+    pub fn must_block(&self) -> Vec<Cidr> {
+        let mut v: Vec<Cidr> = BLOCKED_V4.iter().map(|c| Cidr::parse(c).expect("a valid built-in range")).collect();
+        v.push(self.vm_range);
+        v.extend(self.infra.iter().filter(|c| c.addr.is_ipv4()).copied());
+        v
+    }
+
+    /// What a VM's table holds once loaded: the same for every VM.
+    pub fn vm_shape(&self) -> Result<TableShape, String> {
+        shape_of(&vm_table(&self.vm(SHAPE_KEY, 0, vec![]))?)
+    }
+
+    /// What the host table holds once loaded.
+    pub fn host_shape(&self) -> Result<TableShape, String> {
+        shape_of(&host_table(&self.uplink)?)
+    }
+
     /// Conntrack entries every VM's cap plus the host's reserve need.
     pub fn conntrack_needed(&self) -> u64 {
         u64::from(self.max_flows) * u64::from(self.slots) + CONNTRACK_RESERVE
     }
 }
+
+/// Any VM key: the shape of a VM's table doesn't depend on it.
+const SHAPE_KEY: &str = "00000000000000000000000000000000-g1";
 
 /// What Ready reads off the machine for the network.
 #[derive(Debug, Clone)]
@@ -228,8 +256,8 @@ pub struct NetFacts {
     pub ipv6_forwarding: Result<bool, String>,
     /// Forward drops K2 doesn't own ([`foreign_forward_drops`]).
     pub foreign_forward: Result<Vec<String>, String>,
-    /// The inet tables loaded.
-    pub tables: Result<BTreeSet<String>, String>,
+    /// The host table as `nft -j` lists it (`None`: not loaded).
+    pub host_table: Result<Option<String>, String>,
     /// The interfaces.
     pub links: BTreeSet<String>,
     pub host_addrs: Vec<IpAddr>,
@@ -268,9 +296,15 @@ pub fn net_ready(net: Option<&VmNetConfig>, slots: u32, f: &NetFacts) -> Result<
         Ok(d) => why.push(format!("a forward drop {PRODUCT_NAME} doesn't own would drop VM traffic: {}", d.join("; "))),
         Err(e) => why.push(format!("the forward chains: {e}")),
     }
-    match &f.tables {
-        Ok(t) if t.contains(HOST_TABLE) => {}
-        Ok(_) => why.push(format!(
+    match &f.host_table {
+        Ok(Some(j)) => {
+            if let Err(e) = p.host_shape().and_then(|s| table_holds(j, HOST_TABLE, &s, &[])) {
+                why.push(format!(
+                    "the {HOST_TABLE} table isn't as root loads it ({e}); root reloads it before any forwarding"
+                ));
+            }
+        }
+        Ok(None) => why.push(format!(
             "the {HOST_TABLE} table isn't loaded (root loads it at start, before any forwarding; see its log)"
         )),
         Err(e) => why.push(format!("nft: {e}")),
@@ -300,6 +334,152 @@ pub fn foreign_forward_drops(json: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// One element of an IPv4 interval set as `nft -j` lists it (an
+/// address, a prefix or a range, maybe wrapped as `elem`), as the
+/// addresses it covers.
+fn elem_range(v: &Value) -> Option<(u32, u32)> {
+    if let Some(inner) = v.get("elem").and_then(|e| e.get("val")) {
+        return elem_range(inner);
+    }
+    let addr = |v: &Value| v.as_str().and_then(|s| s.parse::<Ipv4Addr>().ok()).map(u32::from);
+    if let Some(a) = addr(v) {
+        return Some((a, a));
+    }
+    if let Some(p) = v.get("prefix") {
+        return cidr_range(&Cidr {
+            addr: IpAddr::V4(addr(&p["addr"])?.into()),
+            len: u8::try_from(p["len"].as_u64()?).ok()?,
+        });
+    }
+    match v.get("range").and_then(Value::as_array).map(Vec::as_slice) {
+        Some([lo, hi]) => Some((addr(lo)?, addr(hi)?)).filter(|(lo, hi)| lo <= hi),
+        _ => None,
+    }
+}
+
+/// The addresses a v4 range covers.
+fn cidr_range(c: &Cidr) -> Option<(u32, u32)> {
+    let IpAddr::V4(a) = c.network() else { return None };
+    if c.len > 32 {
+        return None;
+    }
+    let host = if c.len == 0 { u32::MAX } else { (1u32 << (32 - c.len)).wrapping_sub(1) };
+    Some((u32::from(a), u32::from(a) | host))
+}
+
+/// Does `json` (`nft -j list table inet <table>`) hold what root loads
+/// into `table`? Every chain of `want` with its hook, type,
+/// priority and policy and exactly its number of rules; every set with
+/// elements; and every range of `blocks` inside one element of the
+/// blocked set (nft's auto-merge may join ranges, never split one). Rule
+/// text, handles and anything stateful aren't compared. Pure.
+pub fn table_holds(json: &str, table: &str, want: &TableShape, blocks: &[Cidr]) -> Result<(), String> {
+    let v: Value = serde_json::from_str(json).map_err(|e| format!("nft -j: {e}"))?;
+    let items = v["nftables"].as_array().ok_or("nft -j: no nftables array")?;
+    let ours = |o: &&Value| o["family"] == "inet" && o["table"] == table;
+    let of = |kind: &'static str| items.iter().filter_map(move |i| i.get(kind)).filter(ours);
+    let mut why = Vec::new();
+    for c in &want.chains {
+        let Some(got) = of("chain").find(|o| o["name"] == c.name.as_str()) else {
+            why.push(format!("chain {} is gone", c.name));
+            continue;
+        };
+        match &c.hook {
+            Some(h) => {
+                let same = got["type"] == h.kind.as_str()
+                    && got["hook"] == h.hook.as_str()
+                    && got["prio"].as_i64() == Some(h.prio)
+                    && got["policy"] == h.policy.as_str();
+                if !same {
+                    let s = |k: &str| match &got[k] {
+                        Value::String(s) => s.clone(),
+                        Value::Null => "-".into(),
+                        v => v.to_string(),
+                    };
+                    why.push(format!(
+                        "chain {}: {} {} {} policy {}, root loads {} {} {} policy {}",
+                        c.name,
+                        s("type"),
+                        s("hook"),
+                        s("prio"),
+                        s("policy"),
+                        h.kind,
+                        h.hook,
+                        h.prio,
+                        h.policy
+                    ));
+                }
+            }
+            None if got.get("hook").is_some() => why.push(format!("chain {} has a hook", c.name)),
+            None => {}
+        }
+        let n = of("rule").filter(|r| r["chain"] == c.name.as_str()).count();
+        if n != c.rules {
+            why.push(format!("chain {}: {n} rule(s), root loads {}", c.name, c.rules));
+        }
+    }
+    for name in &want.sets {
+        let Some(set) = of("set").find(|o| o["name"] == name.as_str()) else {
+            why.push(format!("set {name} is gone"));
+            continue;
+        };
+        let elems = set.get("elem").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if elems.is_empty() {
+            why.push(format!("set {name} is empty"));
+            continue;
+        }
+        if name == BLOCKED_SET {
+            let have: Vec<(u32, u32)> = elems.iter().filter_map(elem_range).collect();
+            let lacks: Vec<String> = blocks
+                .iter()
+                .filter(|b| match cidr_range(b) {
+                    Some((lo, hi)) => !have.iter().any(|(a, z)| *a <= lo && hi <= *z),
+                    None => false,
+                })
+                .map(|b| b.to_string())
+                .collect();
+            if !lacks.is_empty() {
+                why.push(format!("set {name} lacks {}", lacks.join(", ")));
+            }
+        }
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// The tables VM taps `taps` need (the host table too) that are gone or
+/// don't hold what root loads, each with why. `list` is
+/// `nft -j list table inet <t>`.
+pub fn bad_tables<'a>(
+    p: &NetPlan,
+    taps: impl IntoIterator<Item = &'a String>,
+    tables: &BTreeSet<String>,
+    list: &dyn Fn(&str) -> Result<String, String>,
+) -> Vec<(String, String)> {
+    let (host, vm, blocks) = (p.host_shape(), p.vm_shape(), p.must_block());
+    let check = |t: &str, shape: &Result<TableShape, String>, blocks: &[Cidr]| -> Option<String> {
+        if !tables.contains(t) {
+            return Some("gone".into());
+        }
+        let shape = shape.as_ref().map_err(|e| format!("its shape: {e}"));
+        shape.and_then(|s| list(t).and_then(|j| table_holds(&j, t, s, blocks))).err()
+    };
+    let mut out: Vec<(String, String)> = std::iter::once(HOST_TABLE.to_string())
+        .filter_map(|t| check(&t, &host, &[]).map(|w| (t, w)))
+        .chain(taps.into_iter().filter_map(|t| check(t.as_str(), &vm, &blocks).map(|w| (t.clone(), w))))
+        .collect();
+    out.sort();
+    out
+}
+
+fn bad_why(bad: &[(String, String)]) -> String {
+    let list: Vec<String> = bad.iter().map(|(t, w)| format!("{t} ({w})")).collect();
+    format!("LOST: table(s) {} (a flush?)", list.join(", "))
 }
 
 /// The inet tables in `nft -j list tables`. Pure.
@@ -438,6 +618,11 @@ pub fn tables_now() -> Result<BTreeSet<String>, String> {
     inet_tables(&run("nft", &strs(&["-j", "list", "tables"]), None)?)
 }
 
+/// `nft -j list table inet <t>`, as is.
+pub fn table_json(t: &str) -> Result<String, String> {
+    run("nft", &strs(&["-j", "list", "table", "inet", t]), None)
+}
+
 /// The forward drops K2 doesn't own: nft's, and a legacy iptables
 /// `filter` table if one is loaded (its policy isn't read here).
 pub fn foreign_forward_now() -> Result<Vec<String>, String> {
@@ -526,7 +711,7 @@ pub fn facts_now() -> NetFacts {
             }),
         ipv6_forwarding: read_sysctl(Path::new("/proc/sys/net/ipv6/conf/all/forwarding")).map(|s| s != "0"),
         foreign_forward: foreign_forward_now(),
-        tables: tables_now(),
+        host_table: tables_now().and_then(|t| if t.contains(HOST_TABLE) { table_json(HOST_TABLE).map(Some) } else { Ok(None) }),
         links: links_now(),
         host_addrs: host_addrs_now(),
     }
@@ -566,9 +751,12 @@ impl SystemNet {
     }
 
     /// The uplink's forwarding on: noted first, so a restart can turn it
-    /// off. Only after the host table is there.
+    /// off. Only after the host table is there as root renders it
+    /// (reloaded if it isn't).
     fn uplink_on(&self, uplink: &str) -> Result<(), String> {
-        if !tables_now()?.contains(HOST_TABLE) {
+        let shape = shape_of(&host_table(uplink)?)?;
+        let holds = tables_now()?.contains(HOST_TABLE) && table_json(HOST_TABLE).and_then(|j| table_holds(&j, HOST_TABLE, &shape, &[])).is_ok();
+        if !holds {
             nft_load(&host_table(uplink)?)?;
         }
         std::fs::write(self.uplink_file(), uplink).map_err(|e| format!("{}: {e}", self.uplink_file().display()))?;
@@ -757,19 +945,10 @@ pub fn close_all(state_dir: &Path, plan_uplink: Option<&str>, why: &str) -> Vec<
     out
 }
 
-/// Tables a set of VM taps needs and `tables` lacks (the host table too).
-fn missing_tables<'a>(taps: impl IntoIterator<Item = &'a String>, tables: &BTreeSet<String>) -> Vec<String> {
-    let mut m: Vec<String> = std::iter::once(HOST_TABLE.to_string())
-        .chain(taps.into_iter().cloned())
-        .filter(|t| !tables.contains(t))
-        .collect();
-    m.sort();
-    m
-}
-
 /// The watch's first look, before the VM lock (so a long start can't
 /// blind it): is every VM tap there covered by its table and the host
-/// table? If that can't be checked or isn't so, close everything.
+/// table, each holding what root loads ([`bad_tables`])? If that can't be
+/// checked or isn't so, close everything.
 pub fn guard(net: &SystemNet) -> Vec<String> {
     let taps = vm_taps_now();
     if taps.is_empty() {
@@ -778,9 +957,9 @@ pub fn guard(net: &SystemNet) -> Vec<String> {
     let why = match (&net.plan, tables_now()) {
         (None, _) => Some("no valid [microvm.net]".to_string()),
         (_, Err(e)) => Some(format!("the tables can't be read: {e}")),
-        (Some(_), Ok(t)) => {
-            let m = missing_tables(&taps, &t);
-            (!m.is_empty()).then(|| format!("LOST: table(s) {} gone (a flush ruleset?)", m.join(", ")))
+        (Some(p), Ok(t)) => {
+            let bad = bad_tables(p, &taps, &t, &table_json);
+            (!bad.is_empty()).then(|| bad_why(&bad))
         }
     };
     match why {
@@ -880,11 +1059,13 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
     };
     let addrs = blockable_addrs(p);
     let changed = rendered().lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&addrs);
+    let bad = bad_tables(p, vms.iter().map(|v| &v.2), &tables, &table_json);
+    let holds = |t: &str| !bad.iter().any(|(b, _)| b == t);
     let states: Vec<TapState> = vms
         .iter()
         .map(|(_, _, t)| TapState {
             tap: t.clone(),
-            table: tables.contains(t),
+            table: holds(t),
             up: link_up_now(t),
             forwarding: forwarding_on(t),
         })
@@ -924,7 +1105,7 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
             }
         }
     };
-    match fix_for(&states, tables.contains(HOST_TABLE), forwarding_on(&p.uplink), changed) {
+    match fix_for(&states, holds(HOST_TABLE), forwarding_on(&p.uplink), changed) {
         Fix::Nothing => {}
         Fix::Rerender => {
             if load_all(&mut out) {
@@ -933,7 +1114,7 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
             }
         }
         Fix::CloseAndReload { missing } => {
-            let why = format!("LOST: table(s) {} gone (a flush ruleset?)", missing.join(", "));
+            let why = bad_why(&bad.iter().filter(|(t, _)| missing.contains(t)).cloned().collect::<Vec<_>>());
             out.extend(close_all(&net.state_dir, Some(&p.uplink), &why));
             reopen(&mut out);
         }
@@ -1069,6 +1250,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admin::vmnet::FROM_VM;
 
     /// The guest's namespace in the root proof (the veth's far end).
     const PROOF_GUEST_NS: &str = "k2vproofg";
@@ -1112,6 +1294,16 @@ mod tests {
             ),
             "refresh" => refresh(&net, &[(key.clone(), index)]),
             "guard" => guard(&net),
+            // Each table of ours as the watch judges it (empty: all hold
+            // what root loads).
+            "holds" => {
+                let taps: Vec<String> = vm_taps_now().into_iter().collect();
+                let tables = tables_now().unwrap();
+                bad_tables(&plan, &taps, &tables, &table_json)
+                    .into_iter()
+                    .map(|(t, w)| format!("{t}: {w}"))
+                    .collect()
+            }
             "guard-blind" => guard(&SystemNet { plan: None, ..net }),
             "close" => close_all(&net.state_dir, Some(&plan.uplink), "root start"),
             "ready" => vec![format!("{:?}", net_ready(Some(&cfg), slots, &facts_now()).map(|_| "public offered"))],
@@ -1146,7 +1338,7 @@ mod tests {
             conntrack_max: Ok(262_144),
             ipv6_forwarding: Ok(false),
             foreign_forward: Ok(vec![]),
-            tables: Ok(["k2_host_fw", HOST_TABLE].iter().map(|s| s.to_string()).collect()),
+            host_table: Ok(Some(HOST_JSON.into())),
             links: ["lo", "eno1"].iter().map(|s| s.to_string()).collect(),
             host_addrs: vec!["203.0.113.154".parse().unwrap()],
         }
@@ -1260,10 +1452,24 @@ mod tests {
             ),
             (
                 NetFacts {
-                    tables: Ok(BTreeSet::new()),
+                    host_table: Ok(None),
                     ..facts()
                 },
                 "k2vm_host table isn't loaded",
+            ),
+            (
+                NetFacts {
+                    host_table: Ok(Some(HOST_JSON.replace("\"policy\": \"drop\"", "\"policy\": \"accept\""))),
+                    ..facts()
+                },
+                "k2vm_host table isn't as root loads it (chain forward: filter forward 0 policy accept",
+            ),
+            (
+                NetFacts {
+                    host_table: Ok(Some(flushed(HOST_JSON, "forward"))),
+                    ..facts()
+                },
+                "chain forward: 0 rule(s), root loads 2",
             ),
             (
                 NetFacts {
@@ -1282,6 +1488,139 @@ mod tests {
             ..cfg()
         };
         assert!(net_ready(Some(&snat), 16, &facts()).unwrap_err().contains("isn't an address of this host"));
+    }
+
+    /// The host table as `nft -j list table inet k2vm_host` lists it
+    /// (nft 1.0.9's form), for uplink eno1.
+    const HOST_JSON: &str = r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "Old Doc Yak #3", "json_schema_version": 1}},
+        {"table": {"family": "inet", "name": "k2vm_host", "handle": 7}},
+        {"chain": {"family": "inet", "table": "k2vm_host", "name": "forward", "handle": 1, "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}},
+        {"rule": {"family": "inet", "table": "k2vm_host", "chain": "forward", "handle": 2, "expr": [
+            {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "k2v*"}},
+            {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "eno1"}}, {"accept": null}]}},
+        {"rule": {"family": "inet", "table": "k2vm_host", "chain": "forward", "handle": 3, "expr": [
+            {"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "eno1"}},
+            {"match": {"op": "==", "left": {"meta": {"key": "oifname"}}, "right": "k2v*"}},
+            {"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": ["established", "related"]}}, {"accept": null}]}}]}"#;
+
+    /// The blocked set's elements as nft lists them after its auto-merge,
+    /// for [`cfg`] (one range form, one bare address, 224/4 and 240/4
+    /// joined).
+    const BLOCKED_ELEMS: &str = r#"[{"range": ["0.0.0.0", "0.255.255.255"]}, "1.2.3.4", {"prefix": {"addr": "10.0.0.0", "len": 8}},
+        {"prefix": {"addr": "100.64.0.0", "len": 10}}, {"prefix": {"addr": "127.0.0.0", "len": 8}},
+        {"prefix": {"addr": "169.254.0.0", "len": 16}}, {"prefix": {"addr": "172.16.0.0", "len": 12}},
+        {"prefix": {"addr": "192.0.0.0", "len": 24}}, {"prefix": {"addr": "192.0.2.0", "len": 24}},
+        {"prefix": {"addr": "192.168.0.0", "len": 16}}, {"prefix": {"addr": "198.18.0.0", "len": 15}},
+        {"prefix": {"addr": "198.51.100.0", "len": 24}}, {"prefix": {"addr": "203.0.113.0", "len": 24}},
+        {"prefix": {"addr": "224.0.0.0", "len": 3}}]"#;
+
+    /// A VM table as `nft -j` lists it once root has loaded it: its
+    /// chains, `n` rules each as root loads them (each with a counter of
+    /// `hits`, which must never matter), and the blocked set.
+    fn vm_json(table: &str, hits: u64) -> String {
+        let shape = cfg().check(16).unwrap().vm_shape().unwrap();
+        let mut items = vec![
+            serde_json::json!({"metainfo": {"version": "1.0.9", "json_schema_version": 1}}),
+            serde_json::json!({"table": {"family": "inet", "name": table, "handle": 9}}),
+            serde_json::json!({"set": {"family": "inet", "name": BLOCKED_SET, "table": table, "type": "ipv4_addr", "handle": 1,
+                "flags": ["interval"], "auto-merge": true, "elem": serde_json::from_str::<Value>(BLOCKED_ELEMS).unwrap()}}),
+        ];
+        let mut handle = 10;
+        for c in &shape.chains {
+            let mut chain = serde_json::json!({"family": "inet", "table": table, "name": c.name, "handle": handle});
+            if let Some(h) = &c.hook {
+                chain["type"] = h.kind.clone().into();
+                chain["hook"] = h.hook.clone().into();
+                chain["prio"] = h.prio.into();
+                chain["policy"] = h.policy.clone().into();
+            }
+            items.push(serde_json::json!({ "chain": chain }));
+            for _ in 0..c.rules {
+                handle += 1;
+                items.push(serde_json::json!({"rule": {"family": "inet", "table": table, "chain": c.name, "handle": handle,
+                    "expr": [{"counter": {"packets": hits, "bytes": hits * 60}}, {"drop": null}]}}));
+            }
+            handle += 1;
+        }
+        serde_json::json!({ "nftables": items }).to_string()
+    }
+
+    /// `json` with every rule of `chain` gone (`nft flush chain`).
+    fn flushed(json: &str, chain: &str) -> String {
+        edit(json, |items| items.retain(|i| i["rule"]["chain"] != chain))
+    }
+
+    fn edit(json: &str, f: impl FnOnce(&mut Vec<Value>)) -> String {
+        let mut v: Value = serde_json::from_str(json).unwrap();
+        f(v["nftables"].as_array_mut().unwrap());
+        v.to_string()
+    }
+
+    /// A table counts as there only if it holds what root loads; counters
+    /// and handles never matter.
+    #[test]
+    fn a_table_holds_only_what_root_loads() {
+        let p = cfg().check(16).unwrap();
+        let (vm, host, blocks) = (p.vm_shape().unwrap(), p.host_shape().unwrap(), p.must_block());
+        let t = "k2vf29c4549775c";
+        table_holds(HOST_JSON, HOST_TABLE, &host, &[]).unwrap();
+        for hits in [0, 7, 1 << 40] {
+            table_holds(&vm_json(t, hits), t, &vm, &blocks).unwrap();
+        }
+        let e = |j: String| table_holds(&j, t, &vm, &blocks).unwrap_err();
+        assert!(e(flushed(&vm_json(t, 0), FROM_VM)).contains("chain from_vm: 0 rule(s), root loads 8"));
+        assert!(e(flushed(&vm_json(t, 0), "to_host")).contains("chain to_host: 0 rule(s), root loads 1"));
+        let one_more = edit(&vm_json(t, 0), |i| {
+            i.push(serde_json::json!({"rule": {"family": "inet", "table": t, "chain": FROM_VM, "handle": 999, "expr": [{"accept": null}]}}))
+        });
+        assert!(e(one_more).contains("chain from_vm: 9 rule(s)"));
+        let gone = edit(&vm_json(t, 0), |i| i.retain(|i| i["chain"]["name"] != "to_vm"));
+        assert!(e(gone).contains("chain to_vm is gone"));
+        let accept_host = HOST_JSON.replace(r#""policy": "drop""#, r#""policy": "accept""#);
+        assert!(table_holds(&accept_host, HOST_TABLE, &host, &[]).unwrap_err().contains("policy accept, root loads filter forward 0 policy drop"));
+        let emptied = edit(&vm_json(t, 0), |i| {
+            for x in i.iter_mut().filter(|x| x.get("set").is_some()) {
+                x["set"].as_object_mut().unwrap().remove("elem");
+            }
+        });
+        assert!(e(emptied).contains("set blocked4 is empty"));
+        let no_ten = edit(&vm_json(t, 0), |i| {
+            for x in i.iter_mut().filter(|x| x.get("set").is_some()) {
+                x["set"]["elem"].as_array_mut().unwrap().retain(|v| v["prefix"]["addr"] != "10.0.0.0");
+            }
+        });
+        let w = e(no_ten);
+        assert!(w.contains("set blocked4 lacks 10.0.0.0/8, 10.213.0.0/16"), "{w}");
+        let set_gone = edit(&vm_json(t, 0), |i| i.retain(|x| x.get("set").is_none()));
+        assert!(e(set_gone).contains("set blocked4 is gone"));
+        // Another table's chains never count for ours.
+        assert!(table_holds(&vm_json("k2v000000000000", 0), t, &vm, &blocks).unwrap_err().contains("chain forward is gone"));
+        assert!(table_holds("nope", t, &vm, &blocks).is_err());
+    }
+
+    /// The watch's look: a VM table and the host table loaded by name are
+    /// not enough; one flushed counts as lost, like a table gone.
+    #[test]
+    fn the_watch_counts_a_flushed_table_as_lost() {
+        let p = cfg().check(16).unwrap();
+        let (a, b) = ("k2vf29c4549775c".to_string(), "k2v0123456789ab".to_string());
+        let tables: BTreeSet<String> = [HOST_TABLE, a.as_str(), b.as_str(), "k2_host_fw"].iter().map(|s| s.to_string()).collect();
+        let good = |t: &str| -> Result<String, String> { Ok(if t == HOST_TABLE { HOST_JSON.to_string() } else { vm_json(t, 3) }) };
+        assert_eq!(bad_tables(&p, [&a, &b], &tables, &good), vec![]);
+        let a_flushed = |t: &str| good(t).map(|j| if t == "k2vf29c4549775c" { flushed(&j, FROM_VM) } else { j });
+        let bad = bad_tables(&p, [&a, &b], &tables, &a_flushed);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert_eq!(bad[0].0, a);
+        assert!(bad[0].1.contains("chain from_vm: 0 rule(s)"), "{bad:?}");
+        assert!(bad_why(&bad).starts_with("LOST: table(s) k2vf29c4549775c (chain from_vm"), "{}", bad_why(&bad));
+        let host_flushed = |t: &str| good(t).map(|j| if t == HOST_TABLE { flushed(&j, "forward") } else { j });
+        assert_eq!(bad_tables(&p, [&a], &tables, &host_flushed)[0].0, HOST_TABLE);
+        // Gone by name, and unreadable, count too.
+        let mut fewer = tables.clone();
+        fewer.remove(&b);
+        assert_eq!(bad_tables(&p, [&a, &b], &fewer, &good), vec![(b.clone(), "gone".to_string())]);
+        let unreadable = |_t: &str| -> Result<String, String> { Err("nft: planted".into()) };
+        assert_eq!(bad_tables(&p, [&a], &tables, &unreadable).len(), 2);
     }
 
     #[test]
