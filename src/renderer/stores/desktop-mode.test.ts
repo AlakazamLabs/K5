@@ -256,3 +256,113 @@ describe('desktop-mode store, cheap checks', () => {
     expect(useDesktopModeStore.getState().desktops).toBe(before)
   })
 })
+
+describe('desktop-mode store, pending ops over a base', () => {
+  /** A promise the test settles by hand. */
+  function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void; reject: (e: Error) => void } {
+    let resolve: (v: T) => void = () => {}
+    let reject: (e: Error) => void = () => {}
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  it('guard: two ops fail while offline (load fails too): neither stays; the view is the base', async () => {
+    const first = deferred<never>()
+    const second = deferred<never>()
+    setDesktopBackend({
+      load: async () => Promise.reject(new Error('offline')),
+      apply: async (_k, _t, ops) => (ops[0].op === 'pin' ? first.promise : second.promise),
+    })
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 5 })
+    const a = useDesktopModeStore.getState().apply(KEY, [{ op: 'pin', on: true }])
+    const b = useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'tab-2', r: [0, 0, 0.5, 0.5] }])
+    first.reject(new Error('offline'))
+    await expect(a).rejects.toThrow('offline')
+    second.reject(new Error('offline'))
+    await expect(b).rejects.toThrow('offline')
+    expect(useDesktopModeStore.getState().desktops[KEY]).toEqual({ state: emptyDesktopState(), revision: 5 })
+  })
+
+  it('guard: at one revision, one op fails and one succeeds: only the successful op\'s change stays, and the failed one is gone at once (not only after the other settles)', async () => {
+    const mem = memoryDesktopBackend()
+    const first = deferred<never>()
+    const second = deferred<void>()
+    setDesktopBackend({
+      load: mem.load,
+      apply: async (k, t, ops) => {
+        if (ops[0].op === 'pin') return first.promise
+        await second.promise
+        return mem.apply(k, t, ops)
+      },
+    })
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 0 })
+    const a = useDesktopModeStore.getState().apply(KEY, [{ op: 'pin', on: true }])
+    const b = useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'tab-2', r: [0, 0, 0.5, 0.5] }])
+    first.reject(new Error('refused'))
+    await expect(a).rejects.toThrow('refused')
+    expect(useDesktopModeStore.getState().desktops[KEY].state.dockPinned).toBe(false)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-2']).toBeTruthy()
+    second.resolve()
+    await b
+    expect(useDesktopModeStore.getState().desktops[KEY].state.dockPinned).toBe(false)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-2']).toBeTruthy()
+    expect(useDesktopModeStore.getState().desktops[KEY].revision).toBe(1)
+  })
+
+  it('guard: at different revisions (the first answer is rev+1 while the second is in flight): the second op\'s change never disappears, and the final view has the right ops', async () => {
+    const mem = memoryDesktopBackend()
+    const first = deferred<void>()
+    const second = deferred<void>()
+    setDesktopBackend({
+      load: mem.load,
+      apply: async (k, t, ops) => {
+        await (ops[0].op === 'pin' ? first.promise : second.promise)
+        return mem.apply(k, t, ops)
+      },
+    })
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 0 })
+    const a = useDesktopModeStore.getState().apply(KEY, [{ op: 'pin', on: true }])
+    const b = useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'tab-2', r: [0, 0, 0.5, 0.5] }])
+    const seen: boolean[] = []
+    const unsubscribe = useDesktopModeStore.subscribe((s) => void seen.push(!!s.desktops[KEY]?.state.windows['tab-2']))
+    try {
+      first.resolve()
+      await a
+      expect(useDesktopModeStore.getState().desktops[KEY].revision).toBe(1)
+      expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-2']).toBeTruthy()
+      expect(useDesktopModeStore.getState().desktops[KEY].state.dockPinned).toBe(true)
+      second.resolve()
+      await b
+    } finally {
+      unsubscribe()
+    }
+    expect(seen.every(Boolean)).toBe(true)
+    expect(useDesktopModeStore.getState().desktops[KEY].revision).toBe(2)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.dockPinned).toBe(true)
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-2']).toBeTruthy()
+  })
+
+  it('guard: a host switch drops pending ops too', async () => {
+    attachDesktop(SCOPE, 'p-website', 'w-1', '/w/website')()
+    const old = deferred<{ state: ReturnType<typeof emptyDesktopState>; revision: number }>()
+    setDesktopBackend({ load: async () => Promise.reject(new Error('offline')), apply: async () => old.promise })
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 9 })
+    const a = useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'tab-old', r: [0, 0, 0.5, 0.5] }])
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows['tab-old']).toBeTruthy()
+    dropWindowServerDesktops()
+    // The new server's layout, at a lower revision, is taken as it is.
+    useDesktopModeStore.getState().receive(KEY, { state: emptyDesktopState(), revision: 1 })
+    expect(useDesktopModeStore.getState().desktops[KEY]).toEqual({ state: emptyDesktopState(), revision: 1 })
+    // Nothing is pending on the new server, so its own change at that
+    // revision is taken too.
+    useDesktopModeStore.getState().receive(KEY, { state: { ...emptyDesktopState(), dockPinned: true }, revision: 1 })
+    expect(useDesktopModeStore.getState().desktops[KEY]).toEqual({ state: { ...emptyDesktopState(), dockPinned: true }, revision: 1 })
+    // The old server's late answer is not laid over the new server's layout.
+    old.resolve({ state: { ...emptyDesktopState(), windows: { 'tab-old': { r: [0, 0, 0.5, 0.5] } } }, revision: 10 })
+    await a
+    expect(useDesktopModeStore.getState().desktops[KEY]).toEqual({ state: { ...emptyDesktopState(), dockPinned: true }, revision: 1 })
+  })
+})
