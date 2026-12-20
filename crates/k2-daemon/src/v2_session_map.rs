@@ -588,6 +588,17 @@ pub(crate) fn select_workspace_session_keys(
         .collect()
 }
 
+/// The session ids [`stop_workspace_sessions`] would stop now (a retire
+/// ends their agent panes first).
+pub fn workspace_session_ids(project_id: &str, path: &str) -> Vec<String> {
+    let project_paths: Vec<String> = k2_core::projects_ops::projects_list().unwrap_or_default().into_iter().map(|p| p.path).collect();
+    let all = snapshot();
+    let entries: Vec<(String, Option<String>)> =
+        all.iter().map(|(name, s)| (name.clone(), s.cwd.as_ref().map(|p| p.to_string_lossy().into_owned()))).collect();
+    let keys = select_workspace_session_keys(&entries, project_id, path, &project_paths);
+    all.iter().filter(|(name, _)| keys.contains(name)).map(|(_, s)| s.session_id.to_string()).collect()
+}
+
 /// GH #66 — stop every session the daemon runs for a workspace that is
 /// being removed (pinned chat, sidecar / `tab-*` tabs, API cells). Each
 /// goes through [`unregister`], the same force-kill + reap chokepoint a

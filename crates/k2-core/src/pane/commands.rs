@@ -1387,6 +1387,12 @@ pub const PROCESS_EXITED: &str = "process_exited";
 /// by [`failed_sent_unacked`]. Runs in the caller's transaction.
 /// Returns how many it ended.
 pub fn fail_open(conn: &Connection, session_id: &str, which: OpenRows) -> rusqlite::Result<usize> {
+    fail_open_as(conn, session_id, which, PROCESS_EXITED, PROCESS_EXITED).map(|seqs| seqs.len())
+}
+
+/// [`fail_open`] with its own reason and error kind (a retired agent's pane:
+/// `agent_retired`, the retire's answer). Returns the commands it ended.
+pub fn fail_open_as(conn: &Connection, session_id: &str, which: OpenRows, reason: &str, kind: &str) -> rusqlite::Result<Vec<u64>> {
     let only_sent = matches!(which, OpenRows::SentUnacked);
     let open: Vec<i64> = {
         let mut stmt = conn.prepare(&format!(
@@ -1399,11 +1405,11 @@ pub fn fail_open(conn: &Connection, session_id: &str, which: OpenRows) -> rusqli
         rows.collect::<rusqlite::Result<_>>()?
     };
     let now = super::now_ms();
-    let mut n = 0;
+    let mut ended = Vec::new();
     for seq in open {
-        let mv = Move::to(DeliveryState::Failed).reason(PROCESS_EXITED).error_kind(PROCESS_EXITED);
+        let mv = Move::to(DeliveryState::Failed).reason(reason).error_kind(kind);
         if let Settled::Moved { .. } = settle_in(conn, Target::Seq { session_id, seq: seq as u64 }, &mv, now)? {
-            n += 1;
+            ended.push(seq as u64);
         }
     }
     // A raw refusal's kept text can't be typed into this session:
@@ -1414,7 +1420,7 @@ pub fn fail_open(conn: &Connection, session_id: &str, which: OpenRows) -> rusqli
             params![session_id],
         )?;
     }
-    Ok(n)
+    Ok(ended)
 }
 
 /// A command is held at most this long; then the sweep fails it, so its

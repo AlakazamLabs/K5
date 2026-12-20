@@ -446,13 +446,21 @@ pub(crate) const RAW_NOT_KEPT_WORDS: &str = "The agent's raw CLI was open, and i
 /// The words for a message a retired agent's pane never took: the retire's
 /// answer for `project_id` (who to ask instead).
 pub(crate) fn retired_words(project_id: &str) -> String {
-    let hint = crate::agent_retirement_routes::told(project_id, None).1;
+    retired_words_with(&crate::agent_retirement_routes::told(project_id, None).1)
+}
+
+fn retired_words_with(hint: &str) -> String {
     format!("The agent was retired before it took this message; it was not delivered. {hint}")
 }
 
 pub(crate) fn failure_words(c: &CommandState) -> String {
     let why = c.state_reason.as_deref().unwrap_or("no reason given");
     let kind = c.error_kind.as_deref();
+    // The retire ended its pane: its reason is the retire's
+    // answer.
+    if kind == Some(k2_core::agent_retirement::REASON) {
+        return retired_words_with(why);
+    }
     // The agent had it; its turn then failed.
     if kind == Some(commands::TURN_FAILED) {
         return format!("The agent took this message, then its turn failed ({why}).");

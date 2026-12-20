@@ -601,6 +601,41 @@ pub fn deliver_bypassing(session_id: &str, text: &str) -> bool {
     }
 }
 
+/// A retired agent's pane sessions: what each pane still held fails with
+/// the retire's answer (`agent_retired`; the worker tells each sender where
+/// it looks), then the session ends on purpose, a takeover waiting on it
+/// too. Returns the delivery id (or `<session>:<seq>`) and origin of each
+/// message it ended.
+pub fn end_for_retired(project_id: &str, session_ids: &[String]) -> Vec<(String, String)> {
+    let hint = crate::agent_retirement_routes::told(project_id, None).1;
+    let mut out = Vec::new();
+    for sid in session_ids {
+        let ended = {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            if k2_core::pane::sessions::get(&conn, sid).ok().flatten().is_none() {
+                continue;
+            }
+            let seqs = commands::fail_open_as(&conn, sid, commands::OpenRows::All, &hint, k2_core::agent_retirement::REASON).unwrap_or_else(|e| {
+                log_debug!("[pane-deliver] session={sid}: its open commands were not ended for the retire: {e}");
+                Vec::new()
+            });
+            seqs.into_iter()
+                .map(|seq| {
+                    let id = commands::get(&conn, sid, seq).ok().flatten().and_then(|c| c.delivery_id);
+                    let origin = id.as_deref().map(|d| Origin::of(d).to_string()).unwrap_or_else(|| "pane".to_owned());
+                    (id.unwrap_or_else(|| format!("{sid}:{seq}")), origin)
+                })
+                .collect::<Vec<_>>()
+        };
+        out.extend(ended);
+        if let Err(e) = crate::pane_link::death::end_session(sid, k2_core::agent_retirement::REASON) {
+            log_debug!("[pane-deliver] session={sid}: not ended for the retire: {e}");
+        }
+    }
+    out
+}
+
 /// The interrupt: queue `Command::Interrupt` and wait for its
 /// ack by session and number.
 pub fn interrupt(session_id: &str, wait: Duration) -> InterruptAnswer {

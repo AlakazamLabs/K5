@@ -946,10 +946,13 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
 
     // (2) Close sessions, under the canonical key's spawn lock: a racing
     // canonical spawn either finished (and is stopped now) or sees the row.
-    let stopped = {
+    // Its agent panes end first, on purpose (a takeover waiting too), and
+    // what they held is answered: never the child's exit's "pane ended".
+    let (stopped, pane_ended) = {
         let lock = crate::spawn::canonical_spawn_lock(&crate::canonical_session::canonical_key_for(&ws.id));
         let _g = lock.lock();
-        crate::v2_session_map::stop_workspace_sessions(&ws.id, &ws.path)
+        let pane_ended = crate::pane_deliveries::end_for_retired(&ws.id, &crate::v2_session_map::workspace_session_ids(&ws.id, &ws.path));
+        (crate::v2_session_map::stop_workspace_sessions(&ws.id, &ws.path), pane_ended)
     };
     let mut legacy_killed: Vec<String> = Vec::new();
     {
@@ -1111,7 +1114,9 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
             .and_then(|mut s| s.query_map([&ws.id], |r| r.get(0)).map(|it| it.flatten().collect()))
             .unwrap_or_default()
     };
-    let (queued, outbox_dead) = answer_queued(&ws.id, &ws.path, &ws.handle, &hb_names, tray_before, held_ended);
+    let (mut queued, outbox_dead) = answer_queued(&ws.id, &ws.path, &ws.handle, &hb_names, tray_before, held_ended);
+    // (c3) what its agent panes held: each sender is told where it looks.
+    queued.extend(pane_ended.into_iter().map(|(id, sender)| Queued { kind: "pane", id, sender, answered: "notice" }));
     let owner_note_id = owner_note(&ws.handle, &queued);
     steps.push(step("answer-queued", "done", json!({ "items": queued, "outboxDeadLettered": outbox_dead, "ownerNote": owner_note_id })));
 

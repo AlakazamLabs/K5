@@ -231,6 +231,10 @@ pub fn recheck_registered(project_id: Option<&str>, cwd: &str, key: &str, sessio
     crate::v2_session_map::unregister(key);
     session.kill();
     crate::session_token::revoke_session(&session.session_id);
+    // Its agent pane, if it has one, ends with it (no claim left).
+    if let Err(e) = crate::pane_link::death::end_session(&sid, ar::REASON) {
+        log_debug!("[retire] session {key}: its pane session was not ended: {e}");
+    }
     count_spawn(&why, key);
     log_debug!("[retire] session {key} registered, then stopped: {}", why.error());
     Err(why)
