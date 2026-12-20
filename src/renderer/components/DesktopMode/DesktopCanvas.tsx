@@ -28,6 +28,10 @@ export function DesktopCanvas({ cwd }: { cwd: string }): React.JSX.Element {
   const projectPath = useRoomProjects((projects) => (parts ? projects.find((p) => p.id === parts.projectId)?.path ?? null : null))
   const key = layoutKey ? desktopKey(room.scope.id, layoutKey) : null
   const [shown, setShown] = useState(0)
+  // No workspace, no window layer: nothing is drawn, whatever it last said.
+  useEffect(() => {
+    if (!key) setShown(0)
+  }, [key])
   useEffect(() => {
     if (!parts || !projectPath) return
     return attachDesktop(room.scope, parts.projectId, parts.workspaceId, projectPath)

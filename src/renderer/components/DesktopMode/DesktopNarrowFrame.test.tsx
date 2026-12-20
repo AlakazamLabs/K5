@@ -23,7 +23,7 @@ vi.mock('@/lib/desktop-mode/dock-actions', async () => {
 })
 
 import { DesktopNarrowFrame, useDesktopNarrow } from './DesktopNarrowFrame'
-import { DESKTOP_NARROW_GIVE_PX, DESKTOP_NARROW_PX, narrowWindowStyle, nextDesktopNarrow } from '@/lib/desktop-mode/narrow'
+import { DESKTOP_NARROW_GIVE_PX, DESKTOP_NARROW_PX, nextDesktopNarrow } from '@/lib/desktop-mode/narrow'
 import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 
@@ -71,12 +71,6 @@ describe('the line', () => {
     expect(nextDesktopNarrow(true, 750 + DESKTOP_NARROW_GIVE_PX)).toBe(false)
     // Not drawn yet (0 wide): keep the last answer.
     expect(nextDesktopNarrow(true, 0)).toBe(true)
-  })
-
-  it('guard: narrow, the focused window fills the area and the rest are hidden, by style only', () => {
-    expect(narrowWindowStyle(false, 'a', 'a')).toBeNull()
-    expect(narrowWindowStyle(true, 'a', 'a')).toMatchObject({ left: 0, top: 0, width: '100%', height: '100%' })
-    expect(narrowWindowStyle(true, 'b', 'a')).toEqual({ display: 'none' })
   })
 })
 

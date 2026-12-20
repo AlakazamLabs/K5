@@ -13,7 +13,7 @@
 // Terminal, a flush square tray with chamfered buttons. Both read the live
 // theme tokens (`desktop-bar.css`), and the menus are the app's own.
 
-import { useCallback, useMemo, type RefObject } from 'react'
+import { useCallback, useMemo, useRef, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
 import { useDesktopStack } from '@/stores/desktop-stacking'
@@ -127,6 +127,9 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
   const apps = useMemo(() => dockModel(allDesktopTabs(tabs, extraGroups), state), [tabs, extraGroups, state])
   const focusedApp = apps.find((a) => a.windows.some((w) => w.id === focused && w.placed && !w.minimised))?.kind ?? null
   const ctx = useMemo<DockActionContext>(() => ({ room, key: storeKey }), [room, storeKey])
+  // A menu waits on the person: what it picks goes to the workspace shown then.
+  const ctxRef = useRef(ctx)
+  ctxRef.current = ctx
   const pinned = state.dockPinned
 
   const withMenu = useCallback(
@@ -146,22 +149,22 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
       e.preventDefault()
       const picked = await withMenu(e.currentTarget, dockAppMenuItems(app, pinned))
       if (!picked) return
-      if (picked.startsWith('window:')) desktopDockActions().showWindow(ctx, picked.slice('window:'.length))
-      else if (picked === 'minimise-all') desktopDockActions().minimiseAll(ctx, app)
+      if (picked.startsWith('window:')) desktopDockActions().showWindow(ctxRef.current, picked.slice('window:'.length))
+      else if (picked === 'minimise-all') desktopDockActions().minimiseAll(ctxRef.current, app)
       else if (picked === 'pin') onPin(!pinned)
     },
-    [ctx, onPin, pinned, withMenu],
+    [onPin, pinned, withMenu],
   )
 
   const openLauncher = useCallback(
     async (e: React.MouseEvent<HTMLButtonElement>) => {
       const el = e.currentTarget
-      const cwd = room.cwd()
-      if (!usePresetsStore.getState().presetsLoaded) await usePresetsStore.getState().fetchPresets()
-      const picked = await withMenu(el, dockLauncherItems(room, cwd))
-      if (picked) runDockLauncherPick(room, picked, cwd, ctx)
+      // Presets that can't load leave the menu without them, never no menu.
+      if (!usePresetsStore.getState().presetsLoaded) await usePresetsStore.getState().fetchPresets().catch(() => {})
+      const picked = await withMenu(el, dockLauncherItems(room, room.cwd()))
+      if (picked) runDockLauncherPick(room, picked, room.cwd(), ctxRef.current)
     },
-    [ctx, room, withMenu],
+    [room, withMenu],
   )
 
   // ← → move along the dock; Esc hands focus back.

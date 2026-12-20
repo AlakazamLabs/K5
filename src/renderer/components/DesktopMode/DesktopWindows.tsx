@@ -57,7 +57,7 @@ import {
   withoutGeometry,
   type WindowActionContext,
 } from '@/lib/desktop-mode/window-actions'
-import { setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
+import { desktopDockActions, setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
 import type { Tab } from '@/stores/tabs-types'
 import { setDesktopDrawers, desktopDrawerHooks, type DesktopDrawerHooks, type PanelTab } from '@/stores/panels'
 import { DESKTOP_APP_IDS, type DesktopAppId } from '@/lib/desktop-mode/types'
@@ -107,7 +107,7 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   const narrow = useDesktopNarrow()
   const narrowRef = useRef(narrow)
   narrowRef.current = narrow
-  const frameCtx: WindowActionContext = useMemo(
+  const frameCtx = useMemo<WindowActionContext>(
     () => ({ room, key: desktopKey, keep: (ops) => (narrowRef.current ? withoutGeometry(ops) : ops) }),
     [room, desktopKey],
   )
@@ -132,9 +132,14 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
 
   // The dock (bottom bar) acts through this layer's window actions while it
   // is drawn: each client's stacking decides "most recent".
+  // Only this layer's own actions are taken back when it goes (another
+  // layer may have set its own since).
   useEffect(() => {
-    setDesktopDockActions(windowDockActions)
-    return () => setDesktopDockActions(null)
+    const mine = { ...windowDockActions }
+    setDesktopDockActions(mine)
+    return () => {
+      if (desktopDockActions() === mine) setDesktopDockActions(null)
+    }
   }, [])
 
   // The drawer apps that have a place (the dock opens them).
