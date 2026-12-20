@@ -18,9 +18,9 @@
 //! - [`GuestSession`] holds the order: `Ready` first, then `Out`/`Stats`
 //!   while the command runs, then its artifacts one at a time, then one
 //!   `Exit`, which is always the last frame (or `Fail` instead). An `Out`
-//!   with no bytes is refused ([`EMPTY_OUT`]). Anything out of order, past
-//!   a cap, or after the end ends the session with a [`ProtoError`]. Caps
-//!   are per job ([`Caps`]).
+//!   or an `ArtifactChunk` with no bytes is refused ([`EMPTY_OUT`],
+//!   [`EMPTY_CHUNK`]). Anything out of order, past a cap, or after the end
+//!   ends the session with a [`ProtoError`]. Caps are per job ([`Caps`]).
 //! - What the guest reports about itself (`Stats`, `Exit`) reaches the
 //!   host only inside [`Untrusted`], so billing and limits can't take it
 //!   by mistake.
@@ -72,6 +72,12 @@ pub const NAME_COMPONENT_MAX: usize = 255;
 /// [`GuestSession`]. It still decodes as a frame; a guest that sends one
 /// ends its session.
 pub const EMPTY_OUT: &str = "an Out frame with no output";
+
+/// Why an `ArtifactChunk` with no bytes is refused, as [`EMPTY_OUT`]: it
+/// counts nothing against the artifact's size, so a stream of them would be
+/// free. A zero-size artifact needs no chunk (`ArtifactStart` then
+/// `ArtifactEnd`).
+pub const EMPTY_CHUNK: &str = "an ArtifactChunk frame with no bytes";
 
 /// Output stream ids in an `Out` frame's first byte.
 pub const STDOUT: u8 = 1;
@@ -472,7 +478,12 @@ impl GuestFrame {
             GuestFrame::Stats(v) => json(kind::STATS, v),
             GuestFrame::Exit(v) => json(kind::EXIT, v),
             GuestFrame::ArtifactStart(v) => json(kind::ARTIFACT_START, v),
-            GuestFrame::ArtifactChunk(b) => frame(kind::ARTIFACT_CHUNK, b),
+            GuestFrame::ArtifactChunk(b) => {
+                if b.is_empty() {
+                    return Err(ProtoError::BadPayload(kind::ARTIFACT_CHUNK, EMPTY_CHUNK.into()));
+                }
+                frame(kind::ARTIFACT_CHUNK, b)
+            }
             GuestFrame::ArtifactEnd => frame(kind::ARTIFACT_END, &[]),
             GuestFrame::Fail(v) => json(kind::FAIL, v),
         }
@@ -857,6 +868,10 @@ impl GuestSession {
             }
             (State::Running, _) => {
                 return Err(ProtoError::Order("artifact data outside an artifact"))
+            }
+            // As an empty Out: it counts nothing against the artifact's size.
+            (State::Artifact { .. }, GuestFrame::ArtifactChunk(b)) if b.is_empty() => {
+                return Err(ProtoError::BadPayload(kind::ARTIFACT_CHUNK, EMPTY_CHUNK.into()))
             }
             (State::Artifact { name, left }, GuestFrame::ArtifactChunk(b)) => {
                 let n = b.len() as u64;

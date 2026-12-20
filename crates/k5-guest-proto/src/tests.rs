@@ -112,7 +112,7 @@ fn guest_frames(r: &mut Rng) -> GuestFrame {
             name: format!("{}/{}.log", r.word(8), r.word(8)),
             size: r.below(1 << 20),
         }),
-        5 => GuestFrame::ArtifactChunk(r.bytes(4096)),
+        5 => GuestFrame::ArtifactChunk([vec![b'c'], r.bytes(4095)].concat()),
         6 => GuestFrame::ArtifactEnd,
         _ => GuestFrame::Fail(Fail {
             code: "setup_failed".into(),
@@ -352,6 +352,32 @@ fn an_empty_out_is_refused_by_both_ends() {
     assert!(check_guest_stream(&stream(&[ready(), GuestFrame::Out(STDOUT, vec![0]), exit0()]), Caps::default()).is_ok());
 }
 
+/// An empty `ArtifactChunk` counts
+/// nothing against the artifact's size, so neither end lets one through;
+/// an empty artifact is a start and an end.
+#[test]
+fn an_empty_artifact_chunk_is_refused_by_both_ends() {
+    assert!(matches!(GuestFrame::ArtifactChunk(vec![]).encode(), Err(ProtoError::BadPayload(0x46, m)) if m == EMPTY_CHUNK));
+    let start = |size| {
+        GuestFrame::ArtifactStart(ArtifactStart {
+            name: "a".into(),
+            size,
+        })
+    };
+    // By hand, past the encoder: the frame decodes, the session ends there.
+    let empty = raw(0x46, b"");
+    assert!(matches!(read_frame::<GuestFrame>(&empty), Ok(Some((GuestFrame::ArtifactChunk(ref b), 5))) if b.is_empty()));
+    for size in [0, 3] {
+        let s = [stream(&[ready(), start(size)]), empty.repeat(3)].concat();
+        assert!(
+            matches!(check_guest_stream(&s, Caps::default()), Err(ProtoError::BadPayload(0x46, m)) if m == EMPTY_CHUNK),
+            "size {size}"
+        );
+    }
+    let ok = [vec![ready()], artifact("a", b""), artifact("b", b"xyz"), vec![exit0()]].concat();
+    assert!(check_guest_stream(&stream(&ok), Caps::default()).is_ok());
+}
+
 #[test]
 fn bounds_are_checked_on_both_ends() {
     let long = "a".repeat(VERSION_MAX + 1);
@@ -452,15 +478,17 @@ fn artifact_names_are_plain_relative_paths() {
 
 // ------------------------------------------------------------- session
 
+/// An artifact as an honest guest sends it: no chunk when it is empty.
 fn artifact(name: &str, data: &[u8]) -> Vec<GuestFrame> {
-    vec![
-        GuestFrame::ArtifactStart(ArtifactStart {
-            name: name.into(),
-            size: data.len() as u64,
-        }),
-        GuestFrame::ArtifactChunk(data.to_vec()),
-        GuestFrame::ArtifactEnd,
-    ]
+    let mut f = vec![GuestFrame::ArtifactStart(ArtifactStart {
+        name: name.into(),
+        size: data.len() as u64,
+    })];
+    if !data.is_empty() {
+        f.push(GuestFrame::ArtifactChunk(data.to_vec()));
+    }
+    f.push(GuestFrame::ArtifactEnd);
+    f
 }
 
 #[test]
