@@ -477,7 +477,7 @@ describe('helpers', () => {
   })
 
   it('pidName prefers the roster', () => {
-    const people = [{ pid: 'agent:w1', name: 'Ledger', colour: '', kind: 'agent', region: null, away: false }]
+    const people = [{ pid: 'agent:w1', name: 'Ledger', colour: '', kind: 'agent', region: null, away: false, held: false, role: 'editor' as const, openedAt: null }]
     expect(pidName('agent:w1', people)).toBe('Ledger')
     expect(pidName('person:ada', people)).toBe('ada')
   })

@@ -40,6 +40,12 @@ export interface Tier0Person {
   kind: string
   region: string | null
   away: boolean
+  /** Kept in the doc until they leave it (an agent's `doc open`), not only
+   *  until idle. */
+  held: boolean
+  role: 'editor' | 'viewer'
+  /** When they joined (epoch ms); null from a daemon that doesn't say. */
+  openedAt: number | null
 }
 
 export interface Tier0Version {
@@ -122,7 +128,7 @@ export function parseTier0Status(body: unknown): Tier0Status {
 }
 
 export function parseTier0Who(body: unknown): Tier0Person[] {
-  return list(obj(body, 'who').roster, 'roster').map((e) => {
+  return list(obj(body, 'who').roster, 'roster').map((e): Tier0Person => {
     const o = obj(e, 'roster entry')
     return {
       pid: str(o.pid, 'roster.pid'),
@@ -131,6 +137,9 @@ export function parseTier0Who(body: unknown): Tier0Person[] {
       kind: typeof o.kind === 'string' ? o.kind : 'person',
       region: optStr(o.region),
       away: o.away === true,
+      held: o.held === true,
+      role: o.role === 'viewer' ? 'viewer' : 'editor',
+      openedAt: optNum(o.openedAt),
     }
   })
 }
