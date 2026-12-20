@@ -1635,12 +1635,12 @@ mod tests {
             table_holds(&vm_json(t, hits), t, &vm, &blocks).unwrap();
         }
         let e = |j: String| table_holds(&j, t, &vm, &blocks).unwrap_err();
-        assert!(e(flushed(&vm_json(t, 0), FROM_VM)).contains("chain from_vm: 0 rule(s), root loads 8"));
+        assert!(e(flushed(&vm_json(t, 0), FROM_VM)).contains("chain from_vm: 0 rule(s), root loads 9"));
         assert!(e(flushed(&vm_json(t, 0), "to_host")).contains("chain to_host: 0 rule(s), root loads 1"));
         let one_more = edit(&vm_json(t, 0), |i| {
             i.push(serde_json::json!({"rule": {"family": "inet", "table": t, "chain": FROM_VM, "handle": 999, "expr": [{"accept": null}]}}))
         });
-        assert!(e(one_more).contains("chain from_vm: 9 rule(s)"));
+        assert!(e(one_more).contains("chain from_vm: 10 rule(s)"));
         let gone = edit(&vm_json(t, 0), |i| i.retain(|i| i["chain"]["name"] != "to_vm"));
         assert!(e(gone).contains("chain to_vm is gone"));
         let accept_host = HOST_JSON.replace(r#""policy": "drop""#, r#""policy": "accept""#);

@@ -12,7 +12,11 @@
 //!   offered); conntrack's `invalid` dropped before anything else (such a
 //!   packet would pass the new-flow caps below, which match only `new`,
 //!   and leave un-NATted, the guest's private source on the uplink); a
-//!   source other than the guest's dropped; destinations in
+//!   new TCP flow that doesn't start with a bare SYN dropped
+//!   too ([`NEW_TCP_NOT_SYN`]: with `nf_conntrack_tcp_loose=1`, the
+//!   kernel's default, conntrack takes a lone ACK up as a new flow rather
+//!   than calling it invalid, so the result doesn't rest on that
+//!   sysctl); a source other than the guest's dropped; destinations in
 //!   the blocked set dropped (private, link-local with the metadata
 //!   address, CGNAT, TEST-NETs, multicast, broadcast, reserved, every
 //!   address of the host, the infra ranges, the VM range); mail ports
@@ -84,6 +88,11 @@ pub const BLOCKED_V4: [&str; 16] = [
 ];
 
 /// Bounds on the per-VM limits.
+/// A new TCP flow from a VM starts with a SYN and nothing else; anything
+/// else conntrack took up as new (a lone ACK under the kernel's default
+/// `nf_conntrack_tcp_loose=1`, a SYN-ACK: no VM is ever reached from
+/// outside) is dropped before the caps and the NAT.
+pub const NEW_TCP_NOT_SYN: &str = "tcp flags & (fin|syn|rst|ack) != syn ct state new drop";
 pub const NEW_PER_SEC_MAX: u32 = 1000;
 pub const NEW_BURST_MAX: u32 = 10_000;
 pub const FLOWS_MIN: u32 = 16;
@@ -293,6 +302,7 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
          \tchain {FROM_VM} {{\n\
          \t\tmeta nfproto ipv6 drop\n\
          \t\tct state invalid drop\n\
+         \t\t{NEW_TCP_NOT_SYN}\n\
          \t\tip saddr != {guest} drop\n\
          \t\tip daddr @{BLOCKED_SET} drop\n\
          \t\ttcp dport {{ {mail} }} drop\n\
@@ -631,7 +641,7 @@ mod tests {
             chains: vec![
                 c("forward", base("filter", "forward", 0, "accept"), 2),
                 c("input", base("filter", "input", 0, "accept"), 1),
-                c(FROM_VM, None, 8),
+                c(FROM_VM, None, 9),
                 c("new_over", None, 2),
                 c("flows_over", None, 2),
                 c("to_vm", None, 3),
@@ -653,6 +663,25 @@ mod tests {
         );
         assert!(shape_of(&remove_vm_table(KEY).unwrap()).is_err(), "no chains");
         assert!(shape_of("table inet x {\n\tchain c {\n\t\ttype filter hook input priority mangle; policy accept;\n\t}\n}\n").is_err());
+    }
+
+    /// A new TCP flow must start with a bare SYN, whatever conntrack's
+    /// tcp_loose says: the rule comes right after the invalid drop, before
+    /// the source check, the caps and the accept.
+    #[test]
+    fn a_new_tcp_flow_must_start_with_a_bare_syn() {
+        let t = vm_table(&net()).unwrap();
+        let from_vm = t.split("chain from_vm {\n").nth(1).unwrap().split("\t}\n").next().unwrap();
+        let rules: Vec<&str> = from_vm.lines().map(str::trim).collect();
+        let at = |r: &str| rules.iter().position(|l| *l == r).unwrap_or_else(|| panic!("{r:?} not in {rules:?}"));
+        assert_eq!(at(NEW_TCP_NOT_SYN), at("ct state invalid drop") + 1, "{rules:?}");
+        assert_eq!(NEW_TCP_NOT_SYN, "tcp flags & (fin|syn|rst|ack) != syn ct state new drop");
+        for later in ["ip saddr != 10.213.0.22 drop", "ip daddr @blocked4 drop", "accept"] {
+            assert!(at(NEW_TCP_NOT_SYN) < at(later), "{later}");
+        }
+        assert!(rules.iter().filter(|l| l.contains("ct state new") && l.contains("jump")).all(|l| at(l) > at(NEW_TCP_NOT_SYN)));
+        let snat = vm_table(&VmNet { egress: Egress::Ip("198.51.100.20".parse().unwrap()), ..net() }).unwrap();
+        assert!(snat.contains(&format!("\t\tct state invalid drop\n\t\t{NEW_TCP_NOT_SYN}\n")));
     }
 
     #[test]
