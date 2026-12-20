@@ -172,6 +172,8 @@ for _ in $(seq 1 100); do [ -s "$SANDBOX/relay/port" ] && break; sleep 0.05; don
 RELAY_PORT="$(cat "$SANDBOX/relay/port")"
 # 1,200,000 bytes: one 2 MiB chunk, about 1.6 MB of base64 in its JSON.
 python3 -c 'import os, sys; open(sys.argv[1], "wb").write(os.urandom(1200000))' "$SANDBOX/mid.bin"
+# The relay is another address for this computer's key: allowed first, as a person would.
+HOME="$DHOME" "$K2" daemon allow-host "http://127.0.0.1:$RELAY_PORT" >/dev/null
 # covers: store --widget
 set +e
 HOME="$DHOME" K2_PORT="$RELAY_PORT" "$K2" store blob put "$SANDBOX/mid.bin" --widget board >"$SANDBOX/out" 2>"$SANDBOX/err"
