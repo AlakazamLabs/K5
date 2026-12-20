@@ -35,6 +35,10 @@ interface LayoutProps {
   /** The window's own workspace room fills the main area (not another
    *  server's room, a chat or a Grok Bot). Desktop mode needs both. */
   isWorkspaceRoom?: boolean
+  /** Desktop mode draws the agents as tiles in place of the sidebar and
+   *  rail: the Agents view's only. Home keeps its own sidebar and rail.
+   *  Unset: tiles only when no page rail is given. */
+  sidebarTiles?: boolean
 }
 
 export default function Layout({
@@ -47,7 +51,8 @@ export default function Layout({
   workspaceName,
   remoteServer,
   desktopMode = false,
-  isWorkspaceRoom = false
+  isWorkspaceRoom = false,
+  sidebarTiles = rail === undefined
 }: LayoutProps): React.JSX.Element {
   // The saved width, raised to the setup checklist's floor while it shows.
   const sidebarWidth = useSidebarDisplayWidth()
@@ -62,6 +67,7 @@ export default function Layout({
   // (DesktopShell.tsx), so the room and the sidebar never remount when it
   // turns on or off. With it off, every element and attribute is today's.
   const desktop = desktopMode && isWorkspaceRoom
+  const tiles = desktop && sidebarTiles
 
   // App shell — ST3: window inset + canvas layer (both flush/0 in Terminal)
   return (
@@ -84,15 +90,15 @@ export default function Layout({
       >
         {/* Primary sidebar: icon rail (always) + expanded panel (when not collapsed) */}
         {isCollapsed ? (
-          // Desktop mode: the agents as tiles (DesktopSidebarTiles.tsx).
-          desktop ? <DesktopRailTiles /> : (rail ?? <IconRail />)
+          // Desktop mode on Agents: the agents as tiles (DesktopSidebarTiles.tsx).
+          tiles ? <DesktopRailTiles /> : (rail ?? <IconRail />)
         ) : (
           <>
             {/* The Sidebar's painted surface — Sidebar.tsx's own root is
                 transparent; this wrapper is the chrome container Glass
                 paints with material (the Projects nav wears it too). */}
             <NavTile ref={sidebarRef} style={{ width: sidebarWidth }}>
-              {desktop ? <DesktopSidebarTiles /> : sidebar}
+              {tiles ? <DesktopSidebarTiles /> : sidebar}
             </NavTile>
           </>
         )}
