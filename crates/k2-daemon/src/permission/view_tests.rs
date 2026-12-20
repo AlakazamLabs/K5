@@ -577,3 +577,28 @@ fn a_watch_looks_at_cards_as_a_member() {
         }
     });
 }
+
+/// pair.child.v1: the owner person's watch never meets a Garden owner's
+/// floor (no Approve, no answer); their phone does.
+#[test]
+fn a_watch_never_meets_the_garden_owner_floor() {
+    use k2_core::connect_users as cu;
+    use k2_core::permission::catalog::Floor;
+    use k2_core::terminal::write_floor::with_credential;
+    crate::test_support::with_temp_home(|| {
+        let name = "viewgown";
+        cu::add_user(name, "password123").expect("add_user");
+        cu::set_role(name, cu::Role::Admin).expect("role");
+        let mut s = k2_core::app_settings::load();
+        s.owner_accounts = vec![name.to_string()];
+        k2_core::app_settings::save(&s).expect("link the owner's account");
+        let epoch = cu::live_user_epoch(name).expect("epoch");
+        let phone = cu::create_device_session(name, epoch, "ios-g", "Phone", &format!("user:{name}"), true).expect("phone");
+        let sid = cu::validate_device_session(&phone).expect("live").1;
+        let watch = cu::create_child_session(name, epoch, &sid, "watch-g", "Watch", true).expect("watch").token;
+        let who = crate::permission::actions::Answerer::Login { user: name.to_string(), role: "admin".to_string() };
+        let meets = |tok: &str| with_credential(Some(tok.into()), || present::meets_floor(Floor::GardenOwner, &who));
+        assert!(meets(&phone), "the owner person's phone");
+        assert!(!meets(&watch), "never their watch");
+    });
+}
