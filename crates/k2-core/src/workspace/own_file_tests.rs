@@ -537,7 +537,7 @@ fn an_inbox_item_that_leads_out_gives_no_priority() {
 fn an_old_skill_that_leads_out_brings_no_notes_into_the_role() {
     let p = Place::new("off");
     p.role_here();
-    let dot = crate::workspace_dot_dir(&p.path());
+    let dot = crate::workspace_dot_dir(p.path());
     let rel = dot.join("skills/k2so/SKILL.md").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
     p.linked_file(&rel, "notes/old-skill.txt", &format!("# old\n\n{}\nsecret-notes\n", crate::workspace::skill_regen::SKILL_USER_NOTES_SENTINEL));
     crate::workspace::skill_regen::reap_old_workspace_skill_shape(&p.path());
@@ -547,7 +547,7 @@ fn an_old_skill_that_leads_out_brings_no_notes_into_the_role() {
 #[test]
 fn a_skill_folder_that_leads_out_is_not_written() {
     let p = Place::new("off");
-    let dot = crate::workspace_dot_dir(&p.path());
+    let dot = crate::workspace_dot_dir(p.path());
     let rel = dot.join("skills/notes").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
     let out = p.linked_dir(&rel, "notes/skill");
     assert!(crate::skills::crud::write_skill_md(&p.path(), "notes", "# Notes\n").is_err());
@@ -586,7 +586,7 @@ fn a_legacy_persona_is_not_moved_through_a_linked_backup_folder() {
 #[test]
 fn reservations_that_lead_out_are_neither_read_nor_written() {
     let p = Place::new("off");
-    let rel = crate::workspace_dot_dir(&p.path()).join("reservations.json").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let rel = crate::workspace_dot_dir(p.path()).join("reservations.json").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
     let out = p.linked_file(&rel, "notes/res.json", "keep");
     let r = crate::workspace::agent_channel::reserve(p.path(), "billing".into(), "src/x.rs".into());
     assert!(r.is_err(), "{r:?}");
@@ -609,7 +609,7 @@ fn a_harness_file_outside_is_neither_shown_nor_adopted() {
 #[test]
 fn teardown_freezes_nothing_from_an_agents_file_that_leads_out() {
     let p = Place::new("off");
-    let dot = crate::workspace_dot_dir(&p.path());
+    let dot = crate::workspace_dot_dir(p.path());
     let rel = dot.join("AGENTS.md").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
     p.linked_file(&rel, "notes/secret.txt", "secret-freeze\n");
     symlink(dot.join("AGENTS.md"), p.ws.join("CLAUDE.md")).unwrap();
