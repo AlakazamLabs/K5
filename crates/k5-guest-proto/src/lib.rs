@@ -17,9 +17,10 @@
 //!   chunks) are raw bytes.
 //! - [`GuestSession`] holds the order: `Ready` first, then `Out`/`Stats`
 //!   while the command runs, then its artifacts one at a time, then one
-//!   `Exit`, which is always the last frame (or `Fail` instead). Anything
-//!   out of order, past a cap, or after the end ends the session with a
-//!   [`ProtoError`]. Caps are per job ([`Caps`]).
+//!   `Exit`, which is always the last frame (or `Fail` instead). An `Out`
+//!   with no bytes is refused ([`EMPTY_OUT`]). Anything out of order, past
+//!   a cap, or after the end ends the session with a [`ProtoError`]. Caps
+//!   are per job ([`Caps`]).
 //! - What the guest reports about itself (`Stats`, `Exit`) reaches the
 //!   host only inside [`Untrusted`], so billing and limits can't take it
 //!   by mistake.
@@ -65,6 +66,12 @@ pub const MESSAGE_MAX: usize = 4096;
 pub const CODE_MAX: usize = 64;
 pub const NAME_MAX: usize = 1024;
 pub const NAME_COMPONENT_MAX: usize = 255;
+
+/// Why an `Out` frame with no output bytes is refused: by
+/// [`GuestFrame::encode`], so an honest guest never sends one, and by
+/// [`GuestSession`]. It still decodes as a frame; a guest that sends one
+/// ends its session.
+pub const EMPTY_OUT: &str = "an Out frame with no output";
 
 /// Output stream ids in an `Out` frame's first byte.
 pub const STDOUT: u8 = 1;
@@ -451,6 +458,9 @@ impl GuestFrame {
                 if *stream != STDOUT && *stream != STDERR {
                     return Err(ProtoError::BadPayload(kind::OUT, "stream".into()));
                 }
+                if b.is_empty() {
+                    return Err(ProtoError::BadPayload(kind::OUT, EMPTY_OUT.into()));
+                }
                 if b.len() + 1 > FRAME_MAX {
                     return Err(ProtoError::TooLarge(b.len() as u64 + 1));
                 }
@@ -793,6 +803,12 @@ impl GuestSession {
             ),
             (State::AwaitReady, _) => return Err(ProtoError::Order("Ready must come first")),
             (_, GuestFrame::Ready(_)) => return Err(ProtoError::Order("Ready twice")),
+            // An empty one counts nothing against the output cap, so a
+            // stream of them would be free: refused, like any other frame
+            // that says nothing ([`EMPTY_OUT`]).
+            (State::Running, GuestFrame::Out(_, bytes)) if bytes.is_empty() => {
+                return Err(ProtoError::BadPayload(kind::OUT, EMPTY_OUT.into()))
+            }
             (State::Running, GuestFrame::Out(stream, bytes)) => {
                 self.out_bytes = self.out_bytes.saturating_add(bytes.len() as u64);
                 if self.out_bytes > self.caps.out_bytes {

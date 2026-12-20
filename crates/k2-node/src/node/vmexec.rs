@@ -743,9 +743,9 @@ mod tests {
         assert!(n.vm.is_empty(), "the start record went with the release");
     }
 
-    /// The Steward (3a review): a flood of 1-byte and empty frames, on
-    /// alternating streams so nothing merges, keeps the STORED log within
-    /// the job's cap, record headers included.
+    /// A flood of 1-byte frames, on alternating streams so nothing
+    /// merges, keeps the STORED log within the job's cap, record headers
+    /// included. (Empty frames end the session: vmguest's own test.)
     #[tokio::test]
     async fn a_flood_of_tiny_frames_keeps_the_stored_log_within_the_cap() {
         // 900 payload bytes: within the session's cap (payload only), but
@@ -753,7 +753,6 @@ mod tests {
         let mut f = vec![ready()];
         for i in 0..900 {
             f.push(GuestFrame::Out(if i % 2 == 0 { STDOUT } else { STDERR }, vec![b'x']));
-            f.push(GuestFrame::Out(STDOUT, vec![]));
         }
         f.push(exit(0));
         let r = root(Guest::Says(f));

@@ -96,7 +96,7 @@ fn host_frames(r: &mut Rng) -> HostFrame {
 fn guest_frames(r: &mut Rng) -> GuestFrame {
     match r.below(8) {
         0 => ready(),
-        1 => GuestFrame::Out(if r.below(2) == 0 { STDOUT } else { STDERR }, r.bytes(4096)),
+        1 => GuestFrame::Out(if r.below(2) == 0 { STDOUT } else { STDERR }, [vec![b'o'], r.bytes(4095)].concat()),
         2 => GuestFrame::Stats(Stats {
             cpu_ms: (r.below(2) == 0).then_some(r.next()),
             peak_rss_bytes: Some(r.next()),
@@ -336,6 +336,22 @@ fn empty_kinds_take_no_payload_and_out_needs_a_stream() {
     assert!(GuestFrame::Out(3, vec![]).encode().is_err());
 }
 
+/// An empty `Out` costs nothing against the output cap,
+/// so neither end lets one through.
+#[test]
+fn an_empty_out_is_refused_by_both_ends() {
+    for st in [STDOUT, STDERR] {
+        assert!(matches!(GuestFrame::Out(st, vec![]).encode(), Err(ProtoError::BadPayload(0x42, m)) if m == EMPTY_OUT));
+    }
+    // By hand, past the encoder: the frame decodes, the session ends there.
+    let empty = raw(0x42, &[STDOUT]);
+    assert!(matches!(read_frame::<GuestFrame>(&empty), Ok(Some((GuestFrame::Out(STDOUT, ref b), 6))) if b.is_empty()));
+    let s = [stream(&[ready()]), empty.repeat(3), stream(&[exit0()])].concat();
+    assert!(matches!(check_guest_stream(&s, Caps::default()), Err(ProtoError::BadPayload(0x42, m)) if m == EMPTY_OUT));
+    // One byte is output.
+    assert!(check_guest_stream(&stream(&[ready(), GuestFrame::Out(STDOUT, vec![0]), exit0()]), Caps::default()).is_ok());
+}
+
 #[test]
 fn bounds_are_checked_on_both_ends() {
     let long = "a".repeat(VERSION_MAX + 1);
@@ -498,7 +514,7 @@ fn order_rules() {
     // Ready first.
     assert!(check_guest_stream(&stream(&[exit0()]), c).is_err());
     assert!(check_guest_stream(
-        &stream(&[GuestFrame::Out(STDOUT, vec![]), ready(), exit0()]),
+        &stream(&[GuestFrame::Out(STDOUT, vec![b'x']), ready(), exit0()]),
         c
     )
     .is_err());

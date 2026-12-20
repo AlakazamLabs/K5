@@ -302,9 +302,10 @@ pub fn read_guest(s: &mut UnixStream, caps: Caps, deadline: Instant, cancel: &At
             match ev {
                 Event::Ready { guest_version } => sink.ready(&guest_version),
                 // Empty output reaches no sink: it counts nothing against
-                // the cap, so it mustn't cost a stored record either. A
-                // sink counts what it stores, record overhead included
-                // (3b), so tiny frames can't grow the log past the cap.
+                // the cap, so it mustn't cost a stored record either (the
+                // session refuses it first; this is the sink's own guard).
+                // A sink counts what it stores, record overhead included,
+                // so tiny frames can't grow the log past it.
                 Event::Out { bytes, .. } if bytes.is_empty() => {}
                 Event::Out { stream, bytes } => sink.out(stream, &bytes),
                 Event::Stats(st) => sink.stats(&st),
@@ -347,7 +348,7 @@ mod tests {
     }
 
     fn kind_out() -> u8 {
-        kinds(&[GuestFrame::Out(STDOUT, vec![])])
+        kinds(&[GuestFrame::Out(STDOUT, vec![b'x'])])
     }
 
     fn all(caps: Caps, b: &[u8]) -> Result<Vec<Event>, ProtoError> {
@@ -410,8 +411,8 @@ mod tests {
         let cases: Vec<(&str, Vec<u8>)> = vec![
             ("a host kind from the guest", [r.clone(), host_start].concat()),
             ("an unknown kind", [r.clone(), header(0, 0x7f)].concat()),
-            ("an Out with no stream byte", [r.clone(), header(0, kinds(&[GuestFrame::Out(STDOUT, vec![])]))].concat()),
-            ("an Out on stream 9", [r.clone(), header(2, kinds(&[GuestFrame::Out(STDOUT, vec![])])), vec![9, b'x']].concat()),
+            ("an Out with no stream byte", [r.clone(), header(0, kinds(&[GuestFrame::Out(STDOUT, vec![b'x'])]))].concat()),
+            ("an Out on stream 9", [r.clone(), header(2, kinds(&[GuestFrame::Out(STDOUT, vec![b'x'])])), vec![9, b'x']].concat()),
             ("Exit with an unknown field", [r.clone(), json_frame(&[exit(0)], br#"{"code":0,"root":true}"#)].concat()),
             ("Exit with nothing in it", [r.clone(), json_frame(&[exit(0)], b"{}")].concat()),
             ("Ready from another protocol", json_frame(&[ready()], br#"{"proto":99,"guest_version":"x"}"#)),
@@ -734,22 +735,23 @@ mod tests {
         assert_eq!(read_guest(&mut node, node_caps(1000), soon(), &AtomicBool::new(false), &mut Log::default()), End::Broken(ProtoError::Cap("output")));
     }
 
-    /// The Steward (3a review): empty output frames never reach the sink,
-    /// so they can't each cost a stored record.
+    /// Empty output frames never reach the sink, so they can't each cost
+    /// a stored record: k5-guest-proto refuses them, and the first one
+    /// ends the session.
     #[test]
-    fn empty_output_never_reaches_the_sink() {
+    fn an_empty_output_frame_ends_the_session_and_reaches_no_sink() {
         let (mut node, mut worker) = UnixStream::pair().unwrap();
-        let mut f = vec![ready()];
-        f.extend(std::iter::repeat_n(GuestFrame::Out(STDOUT, vec![]), 5000));
-        f.push(GuestFrame::Out(STDERR, b"x".to_vec()));
-        f.push(exit(0));
-        let b = bytes(&f);
+        let empty = [header(1, kind_out()), vec![STDOUT]].concat();
+        let b = [bytes(&[ready(), GuestFrame::Out(STDOUT, b"a".to_vec())]), empty.repeat(5000), bytes(&[GuestFrame::Out(STDERR, b"x".to_vec()), exit(0)])].concat();
         let w = std::thread::spawn(move || worker.write_all(&b).map(|_| worker));
         let mut log = Log::default();
         let end = read_guest(&mut node, node_caps(1000), soon(), &AtomicBool::new(false), &mut log);
         let _ = w.join();
-        assert!(matches!(end, End::Exit(_)), "{end:?}");
-        assert_eq!(log.out, vec![(STDERR, b"x".to_vec())], "only the non-empty frame");
+        assert!(matches!(&end, End::Broken(ProtoError::BadPayload(_, m)) if m == k5_guest_proto::EMPTY_OUT), "{end:?}");
+        // What came before it in the same read may be lost with the batch
+        // (a broken stream keeps nothing of that read); nothing after it,
+        // and no empty frame, ever reaches the sink.
+        assert!(log.out.iter().all(|(st, b)| *st == STDOUT && b == b"a"), "{:?}", log.out);
     }
 
     #[test]
