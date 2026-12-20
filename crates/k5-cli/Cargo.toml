@@ -49,6 +49,11 @@ k2-release-keys = { path = "../k2-release-keys" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 
+# sha256 of bytes already in hand: the move (no sha256sum run as root, no
+# second read) and the owner token's host names (owner_host.rs, every OS).
+# The version k2-core and the daemon use: no new crate.
+sha2 = "0.10"
+
 # libc (Unix): a broken pipe on stdout ends the process by SIGPIPE, as the
 # shell CLI's does (src/out/mod.rs); the notice test opens a pseudo
 # terminal; and bash inherits the one descriptor of the file the front
@@ -66,9 +71,6 @@ k2-root-proto = { path = "../k2-root-proto" }
 # (Threads, live documents). The version the daemon writes them with
 # (k2-core, k2-docs), so Cargo.lock gains no crate.
 redb = "2"
-# The move's sha256 of bytes already in hand (no sha256sum run as root, no
-# second read). The version k2-core and the daemon use: no new crate.
-sha2 = "0.10"
 
 # windows-sys (Windows): the console for `app shell` (raw mode, the
 # window's size), what stdin is (a pipe or a file, `app exec`), and the
