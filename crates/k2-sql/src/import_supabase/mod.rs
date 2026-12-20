@@ -321,7 +321,7 @@ pub fn import(ops: &dyn SystemOps, secrets: &dyn SecretStore, o: &Opts<'_>) -> R
     // Asked once it is held, as a switch does.
     ops::refuse_if_held(&row.name)?;
     let (mig, pw) = ops::migrator_creds(secrets, &row)?;
-    let cl = ops::cluster_of(&row.name)?;
+    let cl = ops::cluster_of_row(&row)?;
     let (bin, _) = cl.restore_bin(ops);
     let trusted: BTreeSet<String> = ops::exec_as(ops, &row.name, &mig, &pw, "SELECT DISTINCT name FROM pg_catalog.pg_available_extension_versions WHERE trusted ORDER BY 1;")?
         .lines()

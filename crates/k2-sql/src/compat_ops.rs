@@ -79,10 +79,20 @@ pub fn auth_schema_owner(ops: &dyn SystemOps, db: &str) -> Result<String, OpsErr
 /// claims key.
 /// `others`: the other compat databases of the box (their door logins and
 /// migrators keep their memberships of the standard roles).
-pub fn turn_on(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, existing: Option<(&str, &str)>, others: &[String]) -> Result<OnResult, OpsError> {
+/// `database_id`: the one the App's workspace owns; it may wait for its turn,
+/// and is looked at again then.
+pub fn turn_on(ops: &dyn SystemOps, secrets: &dyn SecretStore, database_id: &str, db: &str, existing: Option<(&str, &str)>, others: &[String]) -> Result<OnResult, OpsError> {
     ops::require_running()?;
     ops::refuse_if_moving(db)?;
-    let _busy = ops::lock_db(db)?;
+    let target = ops::row_by_id(database_id)?;
+    let _busy = ops::lock_row(&target)?;
+    // The layer finds its database by the name: it must be this one.
+    if ops::active_row_by_name(db)?.id != target.id {
+        return Err(OpsError::Refused(
+            "compat_name_shared",
+            format!("another live database is also called {db}; the layer needs a name of its own. Nothing was changed."),
+        ));
+    }
     let login = k2_auth::authenticator_role(db).ok_or_else(|| OpsError::Usage(format!("{db} can't have a door login (name)")))?;
     let (_busy, _) = ops::settle::changing(ops, &ops::active_row_by_name(db)?)?;
     match auth_schema_owner(ops, db)?.as_str() {

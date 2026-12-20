@@ -79,7 +79,7 @@ fn rig(port: u16, tag: &str) -> Rig {
     let created = ops::create_database(srv, &secrets, &pid, 1, None, None).expect("create db");
     let db = created["name"].as_str().expect("db name").to_string();
     ops::migrate(srv, &secrets, &pid, &path, None).expect("migrate");
-    let on = crate::compat_ops::turn_on(srv, &secrets, &db, None, &[]).expect("compat on");
+    let on = crate::compat_ops::turn_on(srv, &secrets, &crate::db_roles::record::id_of(&db), &db, None, &[]).expect("compat on");
     Rig {
         srv,
         _stop: stop,

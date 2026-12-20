@@ -495,7 +495,8 @@ pub struct Hold(#[allow(dead_code)] DbBusy);
 pub fn hold(db: &str, wait: std::time::Duration) -> Result<Hold, super::ops::OpsError> {
     super::ops::refuse_if_moving(db)?;
     match DbBusy::wait(db, wait) {
-        Some(b) => Ok(Hold(b)),
+        // A move may have begun while this waited.
+        Some(b) => super::ops::refuse_if_moving(db).map(|()| Hold(b)),
         None => Err(super::ops::OpsError::Refused("busy", format!("another change of {db} is running; try again when it ends. Nothing was changed"))),
     }
 }
@@ -577,7 +578,9 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     }
     // What was read above may have changed until the database was held:
     // another switch may have ended meanwhile. Read again, and go on only
-    // when it is still the same; the Apps are read again in any case.
+    // when it is still the same and isn't on the move; the Apps are read
+    // again in any case.
+    super::ops::refuse_if_moving(db).map_err(|e| EnsureError::Refused(e.hint().to_string()))?;
     let now = cluster::for_db(db).map_err(EnsureError::NotFound)?;
     if active_row(db)?.0 != id || now.name != from.name || direction(db, &now, &to).as_ref() != Some(&dir) {
         return Err(EnsureError::Refused(format!(

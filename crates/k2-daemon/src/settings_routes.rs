@@ -268,6 +268,8 @@ pub(crate) const OWNER_ONLY_KEYS: &[&str] = &[
     "generalCards",
     "cardTiers",
     "cardTiersDefaultApplied",
+    // The mark of the database switch's one notice.
+    "dbRolesNoticeDone",
     // Cards for one person (`--for`, `--person`): a preview, default off.
     "cardForPreview",
     // Garden access lists (prd-garden-access-v1 G0): always on from 0.46.3

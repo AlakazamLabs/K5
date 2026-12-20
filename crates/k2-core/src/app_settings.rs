@@ -720,6 +720,11 @@ pub struct AppSettings {
     /// changes `cardTiers` again, so an owner's off sticks. Owner-only.
     #[serde(default)]
     pub card_tiers_default_applied: bool,
+    /// The owners were told once what the database switch allows
+    /// (`dbRolesNoticeDone`, [`mark_once`]). A field, so that a later
+    /// settings write keeps it. Owner-only.
+    #[serde(default)]
+    pub db_roles_notice_done: bool,
     /// Cards for one person (`k2 thread ask --for`, `k2 thread secret
     /// --person`; wire `cardForPreview`, prd-permission-card-tiers-v1 §5,
     /// §15). Owner-only, **default off**, not in Settings: a preview until
@@ -1575,6 +1580,7 @@ impl Default for AppSettings {
             general_cards: true,
             card_tiers: true,
             card_tiers_default_applied: false,
+            db_roles_notice_done: false,
             card_for_preview: false,
             garden_access: true,
             apps: true,
@@ -2139,6 +2145,8 @@ pub fn apply_new_server_defaults(server_in_use: &dyn Fn() -> bool) -> Result<New
         kessel_first_run: true,
         permission_cards_default_applied: true,
         card_tiers_default_applied: true,
+        // A new server has no agent that had the database switch before.
+        db_roles_notice_done: true,
         usage_single_record_default_applied: true,
         // Its k5CliBeta is the default already (on in brand k5), so the
         // k5 pass leaves the file alone on the next boot.

@@ -126,7 +126,7 @@ mod lock;
 #[path = "ops_dumpable.rs"]
 mod dumpable;
 pub(crate) use dumpable::unreadable;
-pub(crate) use lock::{lock_db, lock_row, lock_row_at_once};
+pub(crate) use lock::{lock_row, lock_row_at_once};
 pub(crate) use at_start::{seal_left_over, with_short_limits};
 pub use at_start::seal_existing_databases;
 pub use role_sql::{alter_role_password_sql, app_roles_sql, create_nologin_role_sql, create_role_sql, ensure_role_sql, provision_app_roles};
@@ -409,7 +409,7 @@ pub(crate) fn ensure_k2_helpers_sql() -> String {
     [PRINCIPAL_HELPERS_SQL, super::actor::ACTOR_HELPERS_SQL, k2_root_proto::k2_db::PLATFORM_ROLES_SQL].concat()
 }
 
-use restore_run::{owner_has_no_members_sql, SUPERUSER_OWNED_SQL};
+use restore_run::SUPERUSER_OWNED_SQL;
 const PRINCIPAL_HELPERS_SQL: &str = k2_root_proto::k2_db::PRINCIPAL_HELPERS_SQL;
 
 /// One grant in a privilege sync: the role that holds it ([`groups`]) and
@@ -1494,7 +1494,7 @@ fn dsn_json(
     let user = connect_user(row, via, caller_project_id);
     let (pw, note) = match via {
         ResolvedVia::Owned => (owner_agent_password(secrets, row)?, None),
-        ResolvedVia::Grant => ws_login::mint(ops, secrets, &user, false, &cluster_of(&row.name)?).map(|m| (m.password, m.note))?,
+        ResolvedVia::Grant => ws_login::mint(ops, secrets, &user, false, &cluster_of_row(row)?).map(|m| (m.password, m.note))?,
     };
     if via == ResolvedVia::Owned {
         ensure_owned_bind(ops, row)?;
@@ -2191,7 +2191,7 @@ pub(crate) fn restore_or_make(
     };
     refuse_if_moving(&row.name)?;
     let _busy = lock_row(&row)?;
-    let cl = cluster_of(&row.name)?;
+    let cl = cluster_of_row(&row)?;
     // Asked once it is held, as a switch does.
     refuse_if_held(&row.name)?;
     // A file no pg_restore here can read stops before anything changes, and
@@ -2252,7 +2252,7 @@ fn drop_row(ops: &dyn SystemOps, row: &DbRow) -> Result<serde_json::Value, OpsEr
         name = pg_quote_literal(&row.name),
         ident = pg_quote_ident(&row.name),
     );
-    su_psql(ops, &cluster_of(&row.name)?, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
+    su_psql(ops, &cluster_of_row(row)?, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     let grant_roles: Vec<String> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -2808,6 +2808,8 @@ pub fn grant_access(
     refuse_if_moving(&row.name)?;
     caller_can_manage(caller_project, &row)?;
     let _busy = lock_row(&row)?;
+    // It may have waited: whether the caller may still.
+    caller_can_manage(caller_project, &row)?;
     if grantee_project_id == row.project_id {
         return Err(OpsError::Usage(
             "that workspace owns this database — it already has manage/write (cross-workspace grants only)"
@@ -2933,6 +2935,8 @@ pub fn revoke_access(
     refuse_if_moving(&row.name)?;
     caller_can_manage(caller_project, &row)?;
     let _busy = lock_row(&row)?;
+    // It may have waited: whether the caller may still.
+    caller_can_manage(caller_project, &row)?;
     if grantee_project_id == row.project_id {
         return Err(OpsError::Usage(
             "cannot revoke the owning workspace — drop the database instead".into(),
@@ -3251,7 +3255,7 @@ fn store_dml_creds(
     let user = connect_user(&row, via, project_id);
     let password = match via {
         ResolvedVia::Owned => owner_agent_password(secrets, &row)?,
-        ResolvedVia::Grant => ws_login::mint(ops, secrets, &user, false, &cluster_of(&row.name)?)?.password,
+        ResolvedVia::Grant => ws_login::mint(ops, secrets, &user, false, &cluster_of_row(&row)?)?.password,
     };
     let bind = if via == ResolvedVia::Owned {
         ensure_owned_bind(ops, &row)?;

@@ -391,7 +391,7 @@ fn real_pg_one_change_to_a_database_at_a_time() {
         ("migrate", code(x.on(|| ops::migrate_db(x.rig, &x.secrets, &x.a.id, Some(DB), &x.a.path, None)).map(|_| ()))),
         ("migrate --sql", code(x.on(|| ops::migrate_sql(x.rig, &x.secrets, &row, "20260101000000", "late", "CREATE TABLE late_b (id int);")).map(|_| ()))),
         ("drop", code(x.on(|| ops::drop_database_db(x.rig, &x.a.id, Some(DB))).map(|_| ()))),
-        ("Supabase layer", code(x.on(|| crate::compat_ops::turn_on(x.rig, &x.secrets, DB, None, &[])).map(|_| ()))),
+        ("Supabase layer", code(x.on(|| crate::compat_ops::turn_on(x.rig, &x.secrets, &row.id, DB, None, &[])).map(|_| ()))),
     ];
     let not_ready = OpsError::NotReady(String::new()).code();
     for (what, r) in &tried {

@@ -85,7 +85,7 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &Db
     sidecar_refuses_secrets(&sidecar)?;
     let sidecar_bytes = serde_json::to_vec_pretty(&sidecar)
         .map_err(|e| OpsError::Engine(format!("serialize grants sidecar: {e}")))?;
-    let cl = cluster_of(&row.name)?;
+    let cl = cluster_of_row(row)?;
     let port = cl.port_arg();
     let (dump, sidecar) = (Part::beside(&dest)?, Part::beside(&sidecar_dest)?);
     let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];

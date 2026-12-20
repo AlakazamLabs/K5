@@ -97,6 +97,8 @@ fn seal_one(ops: &dyn SystemOps, id: &str, name: &str) -> String {
     let done = crate::switch::DbBusy::take(name)
         .map_err(|_| OpsError::Refused("busy", "another change is running on it".into()))
         .and_then(|_busy| {
+            // A move may have begun since the database was listed.
+            super::refuse_if_moving(name)?;
             with_short_limits(|| {
                 let cl = crate::cluster::for_database(id, name).map_err(OpsError::NotReady)?;
                 ensure_k2_helpers_db_noted(ops, Some(id), name, &cl, true)

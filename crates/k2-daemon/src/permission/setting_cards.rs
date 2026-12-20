@@ -77,7 +77,7 @@ pub(crate) const ORDINARY: &[&str] = &[
     "sessionArchiveDays", "workspaceLayouts", "defaultAgent", "defaultModels", "timer", "agenticSystemsEnabled",
     "keepDaemonOnQuit", "claudeAuthAutoRefresh", "lastActiveProjectId", "lastActiveWorkspaceId", "activeWindowHours",
     "ownerDisplayName", "ownerTimezone", "orgChart", "orgChartNight", "computePreview", "usageSingleRecord",
-    "usageSingleRecordDefaultApplied", "usageAntigravityLimits", "usageAntigravityTokens", "agentProcessNames",
+    "usageSingleRecordDefaultApplied", "dbRolesNoticeDone", "usageAntigravityLimits", "usageAntigravityTokens", "agentProcessNames",
     "ciPreview", "voiceRoomsPreview", "homeChat", "homeChatPush", "homeChatPushPreviews", "linkPreviews",
     "boardFilePreview", "betaUpdates", "setupChecklist", "kesselFirstRun", "videoRoomsPreview", "voiceTunnelPreview",
     "voiceRoomsCount", "computePlacement", "gardenAccess", "apps", "appsAutoPrepare", "appsEngineHeal",

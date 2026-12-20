@@ -222,7 +222,12 @@ pub fn logins_again(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Clu
         let Some(sref) = r.verifier_ref.as_deref() else { continue };
         let Some(verifier) = secrets.resolve(sref).map_err(|e| StepError::failed("vault", format!("{}'s verifier can't be read: {e}", r.name)))? else { continue };
         // Read back, never sent: a statement with it could be logged.
-        let q = format!("SELECT 'k2pw|' || coalesce(rolpassword, '') FROM pg_authid WHERE rolname = {};\n", crate::ops::pg_quote_literal(&r.pg_role));
+        // Only ours: a role there of the name alone is left as it is.
+        let q = format!(
+            "SELECT 'k2pw|' || coalesce(a.rolpassword, '') FROM pg_authid a WHERE a.rolname = {} AND coalesce(shobj_description(a.oid, 'pg_authid'), '') = {};\n",
+            crate::ops::pg_quote_literal(&r.pg_role),
+            crate::ops::pg_quote_literal(&sql::mark(&r.id))
+        );
         let have = sql::tagged(&sql::ask(ops, cl, "postgres", &q)?, "k2pw");
         let Some(have) = have.first().map(|v| v.join("|")) else { continue };
         if have == verifier {
@@ -269,7 +274,7 @@ pub fn roles_in_line(
         // [login, limit, mark, password...]: the password may hold no `|`,
         // but is joined back to be sure.
         let (s_pw, d_pw) = (s[3..].join("|"), d[3..].join("|"));
-        if d[2] != sql::mark(&r.id) || (s[0] == d[0] && s[1] == d[1] && s_pw == d_pw) {
+        if d[2] != sql::mark(&r.id) || s[2] != sql::mark(&r.id) || (s[0] == d[0] && s[1] == d[1] && s_pw == d_pw) {
             continue;
         }
         out.push(r.pg_role.clone());

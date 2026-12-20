@@ -816,11 +816,16 @@ pub(crate) fn apply(r: &reqs::AppRequest, by: &str) -> R<J> {
 
 /// A database that changes hands: held for the whole handover, and without
 /// logins its agent made (their passwords would stay behind). `owner`: the
-/// workspace that has it now; another may have one of the name.
-fn hold_database(owner: &str, name: Option<&str>) -> R<Option<k2_sql::switch::Hold>> {
+/// workspace that has it now; another may have one of the name. `id`: the
+/// database, when the handover's journal names it.
+fn hold_database(owner: &str, name: Option<&str>, id: Option<&str>) -> R<Option<k2_sql::switch::Hold>> {
     let Some(name) = name else { return Ok(None) };
     let hold = k2_sql::switch::hold(name, k2_sql::ops::REVOKE_WAIT).map_err(|e| no("busy", 409, e.hint().to_string()))?;
-    match k2_sql::db_roles::handover_refusal(owner, name) {
+    let refusal = match id {
+        Some(id) => k2_sql::db_roles::recorded_logins(id).map(|l| (!l.is_empty()).then(|| k2_sql::db_roles::handover_words(name, &l))).map_err(|e| e.hint),
+        None => k2_sql::db_roles::handover_refusal(owner, name),
+    };
+    match refusal {
         Ok(None) => Ok(Some(hold)),
         Ok(Some(why)) => Err(no(hp::DB_HAS_LOGINS, 409, why)),
         Err(e) => Err(no("db_error", 500, e)),
@@ -830,7 +835,7 @@ fn hold_database(owner: &str, name: Option<&str>) -> R<Option<k2_sql::switch::Ho
 /// The commit point and the steps after it.
 fn run(id: &str, plan: &Plan, by: &str) -> R<J> {
     let _busy = Busy::enter(&plan.app.app_id, &plan.room_from, &plan.to.id);
-    let _hold = match hold_database(&plan.room_from, plan.db.name.as_deref().filter(|_| plan.db.case == "sole")) {
+    let _hold = match hold_database(&plan.room_from, plan.db.name.as_deref().filter(|_| plan.db.case == "sole"), None) {
         Ok(h) => h,
         Err(e) => {
             let _ = hov_db(|c| hs::transition(c, id, &[hs::APPLYING], hs::ABORTED, deploy::now()));
@@ -1559,7 +1564,7 @@ pub(crate) fn apply_undo(r: &reqs::AppRequest, by: &str) -> R<J> {
     let room_from = j["roomFrom"].as_str().unwrap_or(&from).to_string();
     let to = row.to_workspace.clone();
     let _busy = Busy::enter(&app.app_id, &to, &room_from);
-    let _hold = hold_database(&to, j["db"]["name"].as_str().filter(|_| j["db"]["case"] == "sole"))?;
+    let _hold = hold_database(&to, j["db"]["name"].as_str().filter(|_| j["db"]["case"] == "sole"), j["db"]["databaseId"].as_str())?;
     let _gap = k2_core::skin::handover::begin_handing_over(&app.service_id, &to, &room_from);
     // The daemon DB, one transaction.
     {
@@ -1613,13 +1618,21 @@ pub(crate) fn apply_undo(r: &reqs::AppRequest, by: &str) -> R<J> {
             }
         }
         match j["db"]["case"].as_str() {
-            Some("sole") => {
-                tx.execute(
-                    "UPDATE sql_databases SET project_id = ?3 WHERE name = ?1 AND project_id = ?2 AND status = 'active'",
-                    rusqlite::params![j["db"]["name"].as_str(), to, room_from],
-                )
-                .map_err(db_err)?;
-            }
+            // The database the handover moved, by its id: the
+            // new owner may have another of the name by now.
+            Some("sole") => match j["db"]["databaseId"].as_str() {
+                Some(id) => {
+                    tx.execute("UPDATE sql_databases SET project_id = ?3 WHERE id = ?1 AND project_id = ?2 AND status = 'active'", rusqlite::params![id, to, room_from])
+                        .map_err(db_err)?;
+                }
+                None => {
+                    tx.execute(
+                        "UPDATE sql_databases SET project_id = ?3 WHERE name = ?1 AND project_id = ?2 AND status = 'active'",
+                        rusqlite::params![j["db"]["name"].as_str(), to, room_from],
+                    )
+                    .map_err(db_err)?;
+                }
+            },
             Some("shared") if j["db"]["grantAdded"] == true => {
                 tx.execute("DELETE FROM sql_grants WHERE database_id = ?1 AND project_id = ?2", rusqlite::params![j["db"]["databaseId"].as_str(), to]).map_err(db_err)?;
             }

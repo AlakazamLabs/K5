@@ -32,20 +32,20 @@ pub fn body(agents: &[String]) -> String {
 }
 
 /// The workspaces whose agent has the switch on.
-pub fn switched_on() -> Vec<String> {
-    let projects = match k2_core::projects_ops::projects_list() {
-        Ok(p) => p,
-        Err(e) => {
-            k2_core::log_debug!("[db] the database switch notice: no workspaces ({e})");
-            return Vec::new();
-        }
-    };
-    projects.into_iter().filter(|p| p.db_agent_access == "write").map(|p| p.name).collect()
+pub fn switched_on() -> Result<Vec<String>, String> {
+    Ok(k2_core::projects_ops::projects_list()?.into_iter().filter(|p| p.db_agent_access == "write").map(|p| p.name).collect())
 }
 
 /// Once per server. Returns whether it filed the notice.
 pub fn notify() -> bool {
-    let agents = switched_on();
+    // Unreadable now: nothing is marked, the next start looks again.
+    let agents = match switched_on() {
+        Ok(a) => a,
+        Err(e) => {
+            k2_core::log_debug!("ERROR [db] the database switch notice: no workspaces ({e})");
+            return false;
+        }
+    };
     match k2_core::app_settings::mark_once(NOTICE_KEY) {
         Ok(true) if !agents.is_empty() => {}
         Ok(_) => return false,

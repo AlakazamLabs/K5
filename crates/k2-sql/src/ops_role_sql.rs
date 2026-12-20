@@ -86,11 +86,8 @@ pub(crate) fn k2_helper_owner_sql(db_name: &str, roles: &[crate::db_roles::recor
     format!(
         "ALTER FUNCTION k2.skin_uid() OWNER TO {migrator};\n\
          ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n\
-         ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{rights}{alone}",
+         ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{rights}",
         rights = k2_function_rights_sql(db_name, roles),
-        // The owner role has no members; a restore K5 stopped in may have
-        // left the migrator in it.
-        alone = roles.iter().filter(|r| r.owner).map(|r| owner_has_no_members_sql(&r.pg_role, &format!("{db_name}_migrator"))).collect::<String>(),
     )
 }
 

@@ -100,11 +100,13 @@ pub(super) fn run(
         list.left_out,
     );
     let tmp = Tmp::new("db-restore")?;
-    let keep = tmp.write("keep.list", &list.keep)?;
+    // Default rights another role gives (the database's owner role) can't
+    // come back as the migrator, which is in no role of the agent's: they
+    // are read from the dump on their own, checked, and set by K5. (A copy
+    // of another database has its rights in `rights`, set as the migrator.)
+    let (others, keep): (Vec<String>, Vec<String>) = list.keep.into_iter().partition(|l| others_default_acl(l, &user));
+    let keep = tmp.write("keep.list", &keep)?;
     let rights_list = tmp.write("rights.list", &rights)?;
-    // The owner role's default rights come back only from one of its
-    // members: the migrator is one for the length of the restore.
-    let _member = OwnerForRestore::take(ops, cl, row, &user)?;
     let port = cl.port_arg();
     let mut args = vec![
         "-h",
@@ -153,6 +155,12 @@ pub(super) fn run(
         }
         _ => restored,
     };
+    let defaults = if others.is_empty() { Ok(()) } else { default_rights(ops, row, cl, tool, src, &tmp, &others) };
+    let restored = match (restored, defaults) {
+        (Err(a), Err(b)) => Err(OpsError::Engine(format!("{}\n{}", a.hint(), b.hint()))),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        _ => Ok(()),
+    };
     // As after a move: the extensions' functions are PUBLIC's again, and the
     // rights are the dump's. Both are set whatever came of the restore.
     let set = settle::finish(ops, row, cl, made.is_ok());
@@ -181,46 +189,131 @@ fn with_rights(restored: Result<(), OpsError>, refused: Result<Vec<String>, OpsE
     Err(OpsError::Engine(format!("{first}\n{more}")))
 }
 
-/// The migrator in the database's owner role (one the agent made, with its
-/// mark), until this goes. The setup at a start takes it back too, if K5
-/// stopped in between ([`owner_has_no_members_sql`]).
-struct OwnerForRestore<'a> {
-    ops: &'a dyn SystemOps,
-    cl: &'a Cluster,
-    sql: Option<String>,
+/// Is this `pg_restore -l` line default rights that a role other than
+/// `migrator` gives (`<id>; 826 <oid> DEFAULT ACL <schema> DEFAULT
+/// PRIVILEGES FOR TABLES <owner>`)?
+fn others_default_acl(line: &str, migrator: &str) -> bool {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    f.len() >= 8 && f[3] == "DEFAULT" && f[4] == "ACL" && f.last().is_some_and(|o| *o != migrator)
 }
 
-impl<'a> OwnerForRestore<'a> {
-    fn take(ops: &'a dyn SystemOps, cl: &'a Cluster, row: &DbRow, migrator: &str) -> Result<Self, OpsError> {
-        let roles = crate::db_roles::record::roles(&row.id).map_err(|e| OpsError::Engine(e.hint))?;
-        let Some(owner) = roles.into_iter().find(|r| r.owner && r.origin == "made" && r.ready()) else { return Ok(Self { ops, cl, sql: None }) };
-        let (o, m, mark) = (super::pg_quote_literal(&owner.pg_role), super::pg_quote_literal(migrator), super::pg_quote_literal(&crate::db_roles::sql::mark(&owner.id)));
-        let give = format!(
-            "DO $k2own$BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = {o} AND coalesce(pg_catalog.shobj_description(r.oid, 'pg_authid'), '') = {mark}) \
-             THEN EXECUTE pg_catalog.format('GRANT %I TO %I WITH INHERIT TRUE, SET TRUE', {o}, {m}); END IF; END$k2own$;\n"
-        );
-        super::su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(give.as_bytes()))?;
-        Ok(Self { ops, cl, sql: Some(owner_has_no_members_sql(&owner.pg_role, migrator)) })
-    }
-}
-
-impl Drop for OwnerForRestore<'_> {
-    fn drop(&mut self) {
-        if let Some(sql) = &self.sql {
-            if let Err(e) = super::su_psql(self.ops, self.cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes())) {
-                eprintln!("[db] restore: the migrator is still in the owner role ({}); the next start takes it out", e.hint());
-            }
+/// The default rights of the database's own roles, from the dump: written
+/// out as SQL without running it, every statement checked to be only
+/// `ALTER DEFAULT PRIVILEGES FOR ROLE <one of its roles> … TO|FROM <one of
+/// its roles>`, then set as the superuser. Nothing else from the dump runs
+/// with more than the migrator's rights.
+fn default_rights(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, tool: &Tool, src: &str, tmp: &Tmp, lines: &[String]) -> Result<(), OpsError> {
+    let list = tmp.write("default-rights.list", lines)?;
+    let out = tmp.write("default-rights.sql", &[])?;
+    ops.run_cmd(&tool.bin, &["-L", &list, "-f", &out, src], &[("LC_ALL", "C")], None).map_err(|e| OpsError::Engine(explain(&e)))?;
+    let text = std::fs::read_to_string(&out).map_err(|e| OpsError::Engine(format!("the dump's default rights: {e}")))?;
+    let roles = crate::db_roles::record::roles(&row.id).map_err(|e| OpsError::Engine(e.hint))?;
+    let givers: Vec<String> = roles.iter().filter(|r| r.origin == "made").map(|r| r.pg_role.clone()).collect();
+    let mut takers = givers.clone();
+    takers.extend(roles.iter().map(|r| r.pg_role.clone()));
+    takers.extend([format!("{}_migrator", row.name), format!("{}_agent", row.name), crate::db_roles::names::pg_name(&row.name, "inspect")]);
+    let (mut ok, mut refused) = (Vec::new(), Vec::new());
+    for stmt in statements(&text) {
+        if default_acl_ok(&stmt, &givers, &takers) {
+            ok.push(stmt);
+        } else {
+            refused.push(stmt);
         }
     }
+    if !ok.is_empty() {
+        let sql: String = ok.iter().map(|s| format!("{s}\n")).collect();
+        super::su_psql(ops, cl, &row.name, &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
+    }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(OpsError::Engine(format!(
+            "{} default right(s) in the dump weren't set: each must be one of {}'s own roles giving to another of them. {}",
+            refused.len(),
+            row.name,
+            refused.iter().map(|s| s.chars().take(200).collect::<String>()).collect::<Vec<_>>().join(" | ")
+        )))
+    }
 }
 
-/// Take `migrator` out of the owner role `owner`, when it is in it.
-pub(super) fn owner_has_no_members_sql(owner: &str, migrator: &str) -> String {
-    let (o, m) = (super::pg_quote_literal(owner), super::pg_quote_literal(migrator));
-    format!(
-        "DO $k2own$BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members am WHERE am.roleid = pg_catalog.to_regrole({o}) AND am.member = pg_catalog.to_regrole({m})) \
-         THEN EXECUTE pg_catalog.format('REVOKE %I FROM %I', {o}, {m}); END IF; END$k2own$;\n"
-    )
+/// The statements of `pg_restore -f` output, without its session settings,
+/// comments and psql meta-commands.
+fn statements(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("--") && !l.starts_with('\\') && !l.starts_with("SET ") && !l.starts_with("SELECT pg_catalog.set_config("))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A name as Postgres writes it (`"a""b"` or `ab`), unquoted.
+fn ident_token(t: &str) -> Option<String> {
+    if let Some(q) = t.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        (!q.is_empty() && !q.replace("\"\"", "").contains('"')).then(|| q.replace("\"\"", "\""))
+    } else {
+        (!t.is_empty() && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'$')).then(|| t.to_string())
+    }
+}
+
+/// The words of a statement; a quoted name is one, spaces and all.
+fn words_of(stmt: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in stmt.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if quoted {
+        return None;
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    Some(out)
+}
+
+/// `ALTER DEFAULT PRIVILEGES FOR ROLE <giver> [IN SCHEMA <s>] GRANT|REVOKE
+/// <rights> ON <kind> TO|FROM <taker> [WITH GRANT OPTION];`, and nothing
+/// else.
+fn default_acl_ok(stmt: &str, givers: &[String], takers: &[String]) -> bool {
+    const RIGHTS: [&str; 12] = ["ALL", "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "USAGE", "EXECUTE", "CREATE", "MAINTAIN"];
+    let Some(body) = stmt.strip_suffix(';') else { return false };
+    let Some(w) = words_of(body) else { return false };
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    if w.len() < 11 || w[..5] != ["ALTER", "DEFAULT", "PRIVILEGES", "FOR", "ROLE"] {
+        return false;
+    }
+    let Some(giver) = ident_token(w[5]) else { return false };
+    let mut i = 6;
+    if w.get(i) == Some(&"IN") {
+        if w.get(i + 1) != Some(&"SCHEMA") || w.get(i + 2).and_then(|s| ident_token(s)).is_none() {
+            return false;
+        }
+        i += 3;
+    }
+    let (Some(verb), Some(rights), Some(on), Some(kind), Some(to), Some(taker)) = (w.get(i), w.get(i + 1), w.get(i + 2), w.get(i + 3), w.get(i + 4), w.get(i + 5)) else { return false };
+    let grant = *verb == "GRANT";
+    let tail = &w[i + 6..];
+    let tail_ok = tail.is_empty() || (grant && tail == ["WITH", "GRANT", "OPTION"]);
+    (grant || *verb == "REVOKE")
+        && rights.split(',').all(|r| RIGHTS.contains(&r))
+        && *on == "ON"
+        && ["TABLES", "SEQUENCES", "FUNCTIONS", "TYPES", "SCHEMAS"].contains(kind)
+        && *to == if grant { "TO" } else { "FROM" }
+        && tail_ok
+        && givers.contains(&giver)
+        && ident_token(taker).is_some_and(|t| takers.contains(&t))
 }
 
 /// The restore's answer: every part that failed is in the error. When the
@@ -314,6 +407,35 @@ fn explain(e: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_default_rights_between_the_database_s_own_roles_are_set() {
+        let (g, t) = (vec!["jobs__owner".to_string()], vec!["jobs__owner".to_string(), "jobs__writer".to_string(), "we ird".to_string()]);
+        for ok in [
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner GRANT SELECT,INSERT,DELETE,UPDATE ON TABLES TO jobs__writer;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner IN SCHEMA app GRANT ALL ON SEQUENCES TO jobs__writer;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner REVOKE ALL ON TABLES FROM jobs__owner;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner GRANT USAGE ON SCHEMAS TO \"we ird\" WITH GRANT OPTION;",
+        ] {
+            assert!(default_acl_ok(ok, &g, &t), "{ok}");
+        }
+        for bad in [
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner GRANT ALL ON TABLES TO PUBLIC;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner GRANT ALL ON TABLES TO other_role;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT ALL ON TABLES TO jobs__writer;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner GRANT ALL ON TABLES TO jobs__writer; DROP TABLE x;",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner GRANT ALL ON TABLES TO jobs__writer",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE jobs__owner REVOKE ALL ON TABLES FROM jobs__writer WITH GRANT OPTION;",
+            "SET ROLE jobs__owner;",
+            "GRANT jobs__owner TO jobs_migrator;",
+        ] {
+            assert!(!default_acl_ok(bad, &g, &t), "{bad}");
+        }
+        let lines = "3; 826 16400 DEFAULT ACL - DEFAULT PRIVILEGES FOR TABLES jobs__owner\n4; 826 16401 DEFAULT ACL - DEFAULT PRIVILEGES FOR TABLES jobs_migrator";
+        let others: Vec<bool> = lines.lines().map(|l| others_default_acl(l, "jobs_migrator")).collect();
+        assert_eq!(others, [true, false]);
+        assert_eq!(statements("SET statement_timeout = 0;\n\\restrict abc\n-- c\nSELECT pg_catalog.set_config('search_path', '', false);\nALTER DEFAULT PRIVILEGES FOR ROLE a GRANT ALL ON TABLES TO b;\n"), ["ALTER DEFAULT PRIVILEGES FOR ROLE a GRANT ALL ON TABLES TO b;"]);
+    }
 
     const MIG: &str = "ws_jobs_migrator";
 

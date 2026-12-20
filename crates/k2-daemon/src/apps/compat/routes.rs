@@ -385,7 +385,7 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         .or(kept.as_ref().map(|k| &k.stored).filter(|s| s.config.database_id == db_id))
         .map(|e| (e.config.authenticator_secret_ref.as_str(), e.claims_key_ref.as_str()));
     let others: Vec<String> = door_config::all().map_err(failed)?.into_iter().map(|s| s.config.database).collect();
-    let made = compat_ops::turn_on(crate::sql::routes::current_ops(), &secrets, &db_name, refs, &others).map_err(ops_refusal)?;
+    let made = compat_ops::turn_on(crate::sql::routes::current_ops(), &secrets, &db_id, &db_name, refs, &others).map_err(ops_refusal)?;
     if !made.stripped.is_empty() {
         eprintln!("[compat] {}: memberships of the standard roles that weren't {PRODUCT_NAME}'s were revoked: {}", db_name, made.stripped);
     }

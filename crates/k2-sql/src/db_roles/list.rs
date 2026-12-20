@@ -236,7 +236,8 @@ pub fn doctor(ops: &dyn crate::sysops::SystemOps, secrets: &dyn crate::secrets::
     let all: Vec<String> = record::with(|c| c.prepare("SELECT id FROM sql_databases WHERE status = 'active' ORDER BY name")?.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
     for id in all {
         let Ok(row) = ops::row_by_id(&id) else { continue };
-        match ops::unreadable(ops, &row) {
+        // A doctor never waits on a database that is busy.
+        match ops::with_short_limits(|| ops::unreadable(ops, &row)) {
             Ok(lines) => out.extend(lines.into_iter().map(|t| json!({ "code": "dump_unreadable", "db": row.name, "text": t }))),
             Err(e) => out.push(json!({ "code": "not_checked", "db": row.name, "text": format!("Whether {} can be dumped couldn't be checked: {}", row.name, e.hint()) })),
         }
