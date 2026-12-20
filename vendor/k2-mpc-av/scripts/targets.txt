@@ -9,4 +9,4 @@ k2-mpc-av|feature|mutants||check
 k2-mpc-av|test|set||check
 k2-mpc-av|test|config||check
 k2-mpc-av|test|mutants|mutants|check
-k2-mpc-av|example|av-read||built-only:check: a tool run by hand over a set (its summary is a row); clippy and the suite build it
+k2-mpc-av|example|av-read||built-only:check: prints a set's reading for a person and asserts nothing; it needs a set of drawings, which no gate holds (set::summary, what it prints by default, has its rows in tests/set.rs); clippy and the suite build it

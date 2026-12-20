@@ -12,6 +12,8 @@ cargo clippy -q --locked -p k2-mpc-av --all-targets --all-features -- -D warning
 RUSTDOCFLAGS="-D warnings" cargo doc -q --locked --no-deps -p k2-mpc-av
 cargo test -q --locked -p k2-mpc-av --all-targets
 cargo test -q --locked -p k2-mpc-av --features mutants --test mutants
+# what a plain run leaves out, each test by name and counted apart; the planted bugs ran above
+sh scripts/not-run.sh --ran mutants
 sh scripts/check-licences.sh
 sh scripts/oss-check.sh
 sh scripts/check-private.sh

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.5: pairs with k2-mpc-cad v0.6.2 and kit v0.29.1
+
+Pairs with CAD v0.6.2 and kit v0.29.1; locks only; behaviour unchanged. It builds with
+**`k2-mpc-cad` v0.6.2** (the drawing model and the DXF reader) and **`k2-mpc-base` v0.29.1**, both
+checked out beside this repo; `Cargo.lock` names them. The library's code is unchanged from
+v0.3.4. The drawing-model calls this pack makes are the same in CAD v0.6.2, whose libraries are
+unchanged from v0.6.1 (its tests moved to the kit's `index::Attrs`).
+
+- **A test that isn't run says so** (tests and tooling; no library change): `scripts/not-run.sh`, in
+  `scripts/check.sh`, names each test a plain run leaves out (`#[ignore]`d, behind a feature, switched
+  off in the manifest) as `NOT RUN:` with its reason and counts them, and fails on a test that returns
+  early when what it needs isn't there.
+- `scripts/targets.txt`: `av-read`'s reason says why no gate runs it (it prints a set's reading for
+  a person and asserts nothing, and needs a set of drawings no gate holds); the kit's
+  `check-targets` no longer takes "by hand" as a reason (tooling; no library change).
+- `Cargo.lock`: k2-mpc-base 0.29.1, k2-mpc-cad-model and k2-mpc-dxf 0.6.2 in place of 0.6.1, and
+  the crate version 0.3.5; nothing else moves.
+
 ## v0.3.4: pairs with k2-mpc-cad v0.6.1 and kit v0.28.0
 
 Pairs with CAD v0.6.1 and kit v0.28.0; locks only; behaviour unchanged. It builds with
