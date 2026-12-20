@@ -114,6 +114,8 @@ ALLOWLIST=(
   "apps::compat::cutover_real_pg::removal_marks::real_pg_who_may_remove_people_and_who_hears_of_it" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_nobody_is_removed_without_a_whole_dump" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured" # a measurement: REALPG_DUMP_GB and Postgres binaries, by hand on an idle node
+  "apps::compat::cutover_real_pg::removal_guard::real_pg_while_people_are_removed_nobody_comes_back_among_them" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
+  "apps::compat::cutover_real_pg::removal_guard::real_pg_an_app_that_leaves_takes_no_one_with_it" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::real_pg_a_cutover_deletes_nobody_k2_did_not_remove" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::db_connect::real_pg_connect::real_pg_connect_end_to_end" # REALPG_CONNECT=1 and Postgres binaries (it makes its own server)
   "apps::db_connect::real_pg_switch::real_pg_switch_and_rollback" # REALPG_SWITCH=1 and Postgres binaries (it makes its own two servers)

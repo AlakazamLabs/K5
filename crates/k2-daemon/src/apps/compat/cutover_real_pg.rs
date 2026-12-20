@@ -32,6 +32,8 @@ use k2_sql::import_supabase::standin;
 mod removal_dump;
 #[path = "removal_marks_real_pg.rs"]
 mod removal_marks;
+#[path = "removal_guard_real_pg.rs"]
+mod removal_guard;
 
 const PORT: u16 = 5467;
 const PEOPLE: [&str; 3] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"];

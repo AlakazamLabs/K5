@@ -8,7 +8,7 @@ use super::*;
 use crate::apps::runtime_notes::NOTICES_FAIL;
 
 /// A second App of the same workspace, on the same database.
-fn beside(a: &App, id: &'static str) -> App {
+pub(super) fn beside(a: &App, id: &'static str) -> App {
     let h = k2_core::db::shared();
     let conn = h.lock();
     let s = ps::insert(&conn, &a.ws, id, "node s.js", "/tmp", 4351, "local", "stopped", "cmd", "").unwrap();
@@ -21,7 +21,7 @@ fn marks(a: &App) -> usize {
     skin::compat::removals(std::slice::from_ref(&a.svc)).unwrap().len()
 }
 
-fn off_the_app(a: &App, id: &str) {
+pub(super) fn off_the_app(a: &App, id: &str) {
     assert!(skin::delete_grant_by_key("principal", id, "app", &a.svc).unwrap(), "{id} was no user of {}", a.id);
 }
 
