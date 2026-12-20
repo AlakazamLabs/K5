@@ -300,3 +300,71 @@ fn a_prune_waits_after_a_start_and_a_failing_write_backs_off() {
     assert!(prune_due(m(90), Some(m(60))));
     assert_eq!((flush_wait(1), flush_wait(3), flush_wait(30)), (Duration::from_secs(2), Duration::from_secs(8), FLUSH_BACKOFF_MAX));
 }
+
+/// Every URL in a name loses its login, a password with `/` in it too; every
+/// query and fragment goes, with no scheme too.
+#[test]
+fn every_url_in_a_name_loses_its_secrets() {
+    for (s, want) in [
+        ("cb?token=SECRET-1&next=https://x.example", "cb"),
+        ("https://proxy.example/fetch/https://u:SECRET-2@inner.example/p", "https://proxy.example/fetch/https://inner.example/p"),
+        ("https://user:p/w-SECRET-3@host.example/db", "https://host.example/db"),
+        ("file.txt#SECRET-4", "file.txt"),
+        ("file.txt?SECRET-5", "file.txt"),
+        ("a https://u:SECRET-6@h1.example b https://v:SECRET-7@h2.example/x", "a https://h1.example b https://h2.example/x"),
+    ] {
+        assert_eq!(without_secrets(s), want, "{s}");
+    }
+}
+
+/// A value the vault knows is found before a name is cut to its length.
+#[test]
+fn a_long_secret_is_found_before_it_is_cut() {
+    let secret = format!("vaultvalue{}", "Z".repeat(130));
+    let s2 = secret.clone();
+    k2_core::redaction::install(Box::new(move |t: &str| t.replace(&s2, "[k2v:KEY]")));
+    let who = Acting { session_id: "s-long".into(), ..acting(RIGHTS_OWN, "sales") };
+    let n = names("/cli/x/make", &json!({"name": "ok"}).to_string());
+    let r = rows_of("s-long", || finish("/cli/x/make", who, n, "200 OK", &json!({"ok": true, "id": secret}).to_string()));
+    assert_eq!(r[0].reference, "", "{:?}", r[0]);
+    assert!(!kept(&format!("https://h.example/{}?k={secret}", "p".repeat(130))).contains("ZZZ"));
+}
+
+/// No control character, terminal escape or invisible format character in a
+/// name.
+#[test]
+fn a_name_is_plain_text() {
+    let t = |v: &str| target("/cli/x/make", json!({ "name": v }));
+    assert_eq!(t("\u{1b}[31mred\u{1b}[0m team"), "red team");
+    assert_eq!(t("\u{1b}]0;title\u{7}name"), "name");
+    assert_eq!(t("a\u{202e}b\u{2066}c\u{200b}d"), "abcd");
+    assert_eq!(t("x\u{7}y\u{0}z\u{7f}"), "xyz");
+    assert_eq!(kept("sid\u{1b}[2Kecar"), "sidecar", "a session's name the same");
+}
+
+/// When too much waits, a request's body and answer are not read at all, on
+/// the request or later; a database that is down never holds them.
+#[test]
+fn too_much_waiting_drops_the_body_and_a_failed_write_lets_go() {
+    let base = PENDING.load(Ordering::Relaxed);
+    PENDING.store(MAX_PENDING, Ordering::Relaxed);
+    let mut n = Names::default();
+    n.hold_body("/cli/workspace/msg", json!({"target": "ops"}).to_string().as_bytes());
+    assert_eq!((n.pending.is_none(), n.settled("/cli/workspace/msg").target()), (true, String::new()), "not kept, not read");
+    let who = Acting { session_id: "s-full".into(), ..acting(RIGHTS_OWN, "sales") };
+    finish("/cli/workspace/msg", who, n, "200 OK", r#"{"ok":true,"deliveryId":"m_1"}"#);
+    {
+        let g = WAITING.lock().unwrap_or_else(|p| p.into_inner());
+        let w = g.iter().find(|w| w.who.session_id == "s-full").expect("waiting");
+        assert_eq!(w.answer, Answer::Read(Some(String::new())), "the answer isn't read either");
+    }
+    PENDING.store(base, Ordering::Relaxed);
+    let mut n = Names::default();
+    n.hold_body("/cli/workspace/msg", json!({"target": "ops"}).to_string().as_bytes());
+    let held = PENDING.load(Ordering::Relaxed);
+    let w = Waiting { key: String::new(), path: "/cli/workspace/msg".into(), who: acting(RIGHTS_OWN, "sales"), names: n, answer: Answer::Kept(Held::keep(br#"{"ok":true,"deliveryId":"m_2"}"#).expect("room")), at: 1 };
+    let before = built(&w).expect("a row");
+    let w = w.settled();
+    assert_eq!(PENDING.load(Ordering::Relaxed), held - "{\"target\":\"ops\"}".len(), "nothing kept after settling");
+    assert_eq!(built(&w).expect("a row"), before, "the same row");
+}

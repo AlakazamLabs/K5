@@ -248,19 +248,14 @@ fn finish(path: &str, who: Acting, names: Names, status: &str, body: &str) {
     if !status.starts_with('2') {
         return;
     }
-    // An answer the writer reads for how it went ([`outcome`]); one that can't
-    // wait is read now.
+    // An answer the writer reads for how it went ([`outcome`]). One that
+    // can't wait (too much waits already) isn't read at all: a 2xx with no
+    // ref. Nothing is parsed here, on the request.
     let answer = if body.len() > MAX_ANSWER || !body.trim_start().starts_with('{') {
         Answer::Read(Some(String::new()))
     } else {
-        match Held::keep(body.as_bytes()) {
-            Some(h) => Answer::Kept(h),
-            None => Answer::Read(outcome(status, body)),
-        }
+        Held::keep(body.as_bytes()).map_or(Answer::Read(Some(String::new())), Answer::Kept)
     };
-    if answer == Answer::Read(None) {
-        return;
-    }
     let key = crate::workspace_roster::map_key_for_session(Some(&who.session_id)).unwrap_or_default();
     push(Waiting { key, path: path.to_string(), who, names, answer, at: now_ms() });
 }
@@ -292,9 +287,9 @@ fn built(w: &Waiting) -> Option<Row> {
         session_id: w.who.session_id.clone(),
         what: verb(&w.path, &names.action),
         value: names.switch_value(),
-        target: kept_name(&target),
-        acted_for: kept_name(&acted_for),
-        reference: kept_name(&reference),
+        target: kept(&target),
+        acted_for: kept(&acted_for),
+        reference: kept(&reference),
         rights: w.who.rights.to_string(),
         proof: w.who.proof.to_string(),
         ..Row::default()
@@ -444,7 +439,7 @@ fn outcome(status: &str, body: &str) -> Option<String> {
     const IDS: &[&str] = &["deliveryId", "jobId", "requestId", "request_id", "runId", "run", "messageId", "id"];
     const THINGS: &[&str] = &["job", "request", "message", "item", "ticket", "reminder", "run", "post"];
     let id = |o: &serde_json::Map<String, Value>| {
-        IDS.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).filter(|s| token_shaped(s)).map(clip)
+        IDS.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).filter(|s| token_shaped(s)).map(str::to_string)
     };
     let nested = || THINGS.iter().find_map(|k| v.get(*k).and_then(Value::as_object).and_then(id));
     Some(id(&v).or_else(nested).unwrap_or_default())
@@ -522,15 +517,12 @@ pub struct Names {
 }
 
 impl Names {
-    /// Keep a request's body for the writer; read it now when too much
-    /// waits already. A body over [`MAX_BODY`] is not read.
-    fn hold_body(&mut self, path: &str, raw: &[u8]) {
-        if raw.len() > MAX_BODY {
-            return;
-        }
-        match Held::keep(raw) {
-            Some(h) => self.pending = Some(h),
-            None => self.add_body(path, raw),
+    /// Keep a request's body for the writer. A body over [`MAX_BODY`], or one
+    /// that can't wait because too much waits already, is not read: the names
+    /// the query has are the row's. Nothing is parsed here, on the request.
+    fn hold_body(&mut self, _path: &str, raw: &[u8]) {
+        if raw.len() <= MAX_BODY {
+            self.pending = Held::keep(raw);
         }
     }
 
@@ -583,7 +575,7 @@ impl Names {
             return;
         }
         match key {
-            "agent" if token_shaped(value) => self.agent = clip(&kept_name(value)),
+            "agent" if token_shaped(value) => self.agent = kept(value),
             "action" => self.action = value.to_string(),
             _ => {}
         }
@@ -593,12 +585,12 @@ impl Names {
             return;
         }
         // A URL's login and query never; a credential never.
-        let value = kept_name(value);
+        let value = kept(value);
         if value.is_empty() {
             return;
         }
         if self.best.as_ref().is_none_or(|(r, _)| rank < *r) {
-            self.best = Some((rank, clip(&value)));
+            self.best = Some((rank, value));
         }
     }
 
@@ -617,8 +609,8 @@ impl Names {
         for (k, v) in params {
             if !settings {
                 self.add(k, v);
-            } else if k == "field" && token_shaped(v) {
-                self.fields.insert(clip(v));
+            } else if k == "field" && token_shaped(v) && !kept(v).is_empty() {
+                self.fields.insert(kept(v));
             } else if k == "value" {
                 self.flag_param = flag_of_text(v);
             }
@@ -641,7 +633,10 @@ impl Names {
         if is_settings(path) {
             if let Ok(SettingNames(names)) = serde_json::from_str(s) {
                 for (k, flag) in names.iter().filter(|(k, _)| !NOT_A_SETTING.contains(&k.as_str()) && token_shaped(k)) {
-                    let k = clip(k);
+                    let k = kept(k);
+                    if k.is_empty() {
+                        continue;
+                    }
                     if let Flag(Some(on)) = flag {
                         self.flags.insert(k.clone(), *on);
                     }
@@ -862,11 +857,19 @@ pub fn is_switch(key: &str) -> bool {
 
 const NOT_A_SETTING: &[&str] = &["fields", "field", "value", "values", "project", "project_path", "project_id", "workspace", "token", "app", "key", "name"];
 
-/// A name as a row may keep it: no login or query of a URL or a DSN
-/// ([`without_secrets`]), and nothing at all when it looks like a credential
-/// or holds a value the vault knows.
+/// A name as a row may keep it ([`kept_name`]), at most [`MAX_NAME`]
+/// characters: cleaned first, cut after, so a long secret is never cut short
+/// of what finds it.
+fn kept(s: &str) -> String {
+    clip(&kept_name(s))
+}
+
+/// A name as a row may keep it: no control character, terminal escape or
+/// invisible format character ([`plain_text`]), no login, query or fragment of
+/// a URL or a DSN ([`without_secrets`]), and nothing at all when it looks like
+/// a credential or holds a value the vault knows.
 fn kept_name(s: &str) -> String {
-    let s = without_secrets(s);
+    let s = without_secrets(&plain_text(s));
     if s.is_empty() || k2_core::secret_paths::looks_like_credential(&s) {
         return String::new();
     }
@@ -877,26 +880,105 @@ fn kept_name(s: &str) -> String {
     s
 }
 
-/// `s` without what may carry a credential: a URL's or a DSN's login
-/// (`user:password@`) and its query and fragment (`?token=…`, `#…`).
+/// `s` without control characters, terminal escape sequences (CSI and OSC)
+/// and the invisible format characters that reorder or hide text (bidi
+/// controls, zero-width characters).
+fn plain_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            match it.peek() {
+                // CSI: up to its final byte.
+                Some('[') => {
+                    it.next();
+                    for c in it.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: up to BEL or ST.
+                Some(']') => {
+                    it.next();
+                    while let Some(c) = it.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && it.peek() == Some(&'\\')) {
+                            if c == '\u{1b}' {
+                                it.next();
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    it.next();
+                }
+            }
+            continue;
+        }
+        if c.is_control() || is_format(c) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Unicode format characters that reorder or hide text: bidi embeddings,
+/// overrides, isolates and marks, zero-width characters, the soft hyphen
+/// and the byte order mark.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
+/// `s` without what may carry a credential, in every part of it (split at
+/// white space and commas): every URL's login (`scheme://user:password@`, a
+/// password with `/`, `?` or `#` in it too), every query and fragment, and a
+/// DSN's login with no scheme (`user:password@host`).
 fn without_secrets(s: &str) -> String {
-    let cut_query = |t: &str| t.find(['?', '#']).map_or(t, |i| &t[..i]).to_string();
-    if let Some(i) = s.find("://") {
-        let (scheme, rest) = s.split_at(i + 3);
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, tail) = rest.split_at(end);
-        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        return format!("{scheme}{host}{}", cut_query(tail));
+    let mut out = String::with_capacity(s.len());
+    let mut part = String::new();
+    for c in s.chars() {
+        if c.is_whitespace() || c == ',' {
+            out.push_str(&scrub(&part));
+            part.clear();
+            out.push(c);
+        } else {
+            part.push(c);
+        }
+    }
+    out.push_str(&scrub(&part));
+    out
+}
+
+/// [`without_secrets`] of one part with no white space or comma.
+fn scrub(p: &str) -> String {
+    // Each URL's login: from its `://` to the last `@` before the next `://`.
+    let mut s = p.to_string();
+    let mut from = 0;
+    while let Some(i) = s[from..].find("://").map(|i| from + i + 3) {
+        let next = s[i..].find("://").map_or(s.len(), |j| i + j);
+        match s[i..next].rfind('@') {
+            Some(at) => {
+                s.replace_range(i..=i + at, "");
+                from = i;
+            }
+            None => from = i,
+        }
+    }
+    // A query or a fragment, anywhere.
+    if let Some(q) = s.find(['?', '#']) {
+        s.truncate(q);
     }
     // `user:password@host` with no scheme; an email address has no `:`.
-    let s = match s.rsplit_once('@') {
-        Some((login, host)) if login.contains(':') => host,
-        _ => s,
-    };
-    match s.split_once('?') {
-        Some((head, q)) if q.contains('=') => head.to_string(),
-        _ => s.to_string(),
+    if !s.contains("://") {
+        if let Some((login, host)) = s.rsplit_once('@') {
+            if login.contains(':') {
+                return host.to_string();
+            }
+        }
     }
+    s
 }
 
 /// One word of ordinary characters.
@@ -928,6 +1010,18 @@ struct Waiting {
     names: Names,
     answer: Answer,
     at: i64,
+}
+
+impl Waiting {
+    /// This row with its kept body and answer read, so nothing it holds counts
+    /// against [`MAX_PENDING`] any more.
+    fn settled(self) -> Waiting {
+        let answer = match &self.answer {
+            Answer::Kept(h) => Answer::Read(outcome("200 OK", &String::from_utf8_lossy(&h.0))),
+            Answer::Read(r) => Answer::Read(r.clone()),
+        };
+        Waiting { names: self.names.settled(&self.path), answer, ..self }
+    }
 }
 
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
@@ -970,6 +1064,8 @@ pub fn flush() -> Result<(), String> {
         None => Err("the database isn't open".to_string()),
     };
     if written.is_err() {
+        // Read now what was kept: a database that is down never holds bodies.
+        let batch: Vec<Waiting> = batch.into_iter().map(Waiting::settled).collect();
         let mut g = WAITING.lock().unwrap_or_else(|p| p.into_inner());
         let newer = std::mem::replace(&mut *g, batch);
         g.extend(newer);
@@ -992,7 +1088,7 @@ static TOUCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 fn finished(w: &Waiting, server: &str) -> Option<Row> {
     let mut r = built(w)?;
     (r.session_kind, r.session_name) = session_name(&r.workspace_id, &r.session_id, &w.key, &w.who.agent);
-    r.session_name = kept_name(&r.session_name);
+    r.session_name = kept(&r.session_name);
     r.server = server.to_string();
     Some(r)
 }
@@ -1000,22 +1096,22 @@ fn finished(w: &Waiting, server: &str) -> Option<Row> {
 /// A session's kind and its own name: a sidecar's or a heartbeat's, a job's.
 fn session_name(ws: &str, session_id: &str, key: &str, agent: &str) -> (String, String) {
     if let Some(job) = agent.strip_prefix("job:") {
-        return ("job".into(), clip(job));
+        return ("job".into(), job.to_string());
     }
     if key.is_empty() {
         return ("unknown".into(), String::new());
     }
     let lane = crate::start_record::lane(ws, key);
     match lane.split_once(' ') {
-        Some((kind, name)) => (kind.to_string(), clip(name)),
+        Some((kind, name)) => (kind.to_string(), name.to_string()),
         // A person's terminal: the login that opened it, `owner` for the owner.
         None if lane == "terminal" => {
             let opener = k2_core::session::SessionId::parse(session_id).and_then(|id| crate::session_origin::opener(&id)).unwrap_or_default();
-            (lane, clip(opener.strip_prefix("login:").unwrap_or(&opener)))
+            (lane, opener.strip_prefix("login:").unwrap_or(&opener).to_string())
         }
         None if lane == "sidecar" => {
             let name = sidecar_handle(ws, session_id, key).unwrap_or_default();
-            (lane, clip(&name))
+            (lane, name)
         }
         None => (lane, String::new()),
     }

@@ -91,6 +91,26 @@ pub fn insert(conn: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// A row as [`list`] and [`changes_by_ref`] select it ([`COLS`], then `id`).
+fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        at: r.get(0)?,
+        workspace_id: r.get(1)?,
+        session_id: r.get(2)?,
+        session_kind: r.get(3)?,
+        session_name: r.get(4)?,
+        what: r.get(5)?,
+        target: r.get(6)?,
+        acted_for: r.get(7)?,
+        reference: r.get(8)?,
+        rights: r.get(9)?,
+        proof: r.get(10)?,
+        server: r.get(11)?,
+        value: r.get(12)?,
+        id: r.get(13)?,
+    })
+}
+
 /// When this server began keeping the list (Unix ms), or `None` when that
 /// isn't known.
 pub fn started_at(conn: &Connection) -> rusqlite::Result<Option<i64>> {
@@ -105,24 +125,7 @@ pub fn list(conn: &Connection, workspace_id: Option<&str>, since_ms: Option<i64>
         "SELECT {COLS}, id FROM agent_activity WHERE {} AND at >= ?2 AND at < ?4 ORDER BY at DESC, id DESC LIMIT ?3",
         if workspace_id.is_some() { "workspace_id = ?1" } else { "?1 IS NULL" }
     ))?;
-    let rows = st.query_map(params![workspace_id, since_ms.unwrap_or(i64::MIN), limit as i64, before_ms.unwrap_or(i64::MAX)], |r| {
-        Ok(Row {
-            at: r.get(0)?,
-            workspace_id: r.get(1)?,
-            session_id: r.get(2)?,
-            session_kind: r.get(3)?,
-            session_name: r.get(4)?,
-            what: r.get(5)?,
-            target: r.get(6)?,
-            acted_for: r.get(7)?,
-            reference: r.get(8)?,
-            rights: r.get(9)?,
-            proof: r.get(10)?,
-            server: r.get(11)?,
-            value: r.get(12)?,
-            id: r.get(13)?,
-        })
-    })?;
+    let rows = st.query_map(params![workspace_id, since_ms.unwrap_or(i64::MIN), limit as i64, before_ms.unwrap_or(i64::MAX)], row_of)?;
     rows.collect()
 }
 
@@ -156,15 +159,24 @@ pub fn prune_over(conn: &Connection, workspace_id: &str, cap: i64, batch: usize)
     )
 }
 
-/// Of these (workspace, ref) pairs, the ones a change row made: what a list
-/// shows with its change, wherever that change is.
-pub fn made_by_a_change(conn: &Connection, refs: &[(String, String)]) -> rusqlite::Result<std::collections::HashSet<(String, String)>> {
-    let mut found = std::collections::HashSet::new();
+/// [`changes_by_ref`]'s query.
+fn by_ref_sql() -> String {
+    format!("SELECT {COLS}, id FROM agent_activity WHERE ref = ?1 AND ref != '' AND workspace_id = ?2 LIMIT 1")
+}
+
+/// The change row that made each of these (workspace, ref) pairs, where one
+/// did: a list shows the thing with its change.
+pub fn changes_by_ref(conn: &Connection, refs: &[(String, String)]) -> rusqlite::Result<Vec<Row>> {
     // `ref != ''` lets SQLite use the index on ref (it leaves out empty refs).
-    let mut st = conn.prepare_cached("SELECT 1 FROM agent_activity WHERE ref = ?1 AND ref != '' AND workspace_id = ?2 LIMIT 1")?;
+    let mut st = conn.prepare_cached(&by_ref_sql())?;
+    let mut found = Vec::new();
     for (ws, r) in refs {
-        if !r.is_empty() && st.exists(params![r, ws])? {
-            found.insert((ws.clone(), r.clone()));
+        if r.is_empty() {
+            continue;
+        }
+        let mut rows = st.query_map(params![r, ws], row_of)?;
+        if let Some(row) = rows.next() {
+            found.push(row?);
         }
     }
     Ok(found)
@@ -257,7 +269,7 @@ mod tests {
     fn a_ref_is_found_by_its_index() {
         let c = db();
         let plan: Vec<String> = c
-            .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM agent_activity WHERE ref = ?1 AND ref != '' AND workspace_id = ?2 LIMIT 1")
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", by_ref_sql()))
             .expect("plan")
             .query_map(params!["m_1", "a"], |r| r.get::<_, String>(3))
             .expect("rows")
@@ -271,7 +283,8 @@ mod tests {
         let c = db();
         insert(&c, &[Row { reference: "m_1".into(), ..row("a", 10, "msg") }]).expect("insert");
         let refs = [("a".to_string(), "m_1".to_string()), ("b".to_string(), "m_1".to_string()), ("a".to_string(), "m_2".to_string()), ("a".to_string(), String::new())];
-        assert_eq!(made_by_a_change(&c, &refs).expect("read"), [("a".to_string(), "m_1".to_string())].into_iter().collect());
+        let found: Vec<(String, String)> = changes_by_ref(&c, &refs).expect("read").into_iter().map(|r| (r.workspace_id, r.reference)).collect();
+        assert_eq!(found, [("a".to_string(), "m_1".to_string())]);
     }
 
     #[test]

@@ -50,9 +50,14 @@ struct Window {
 
 impl Window {
     fn has(&self, i: &Item) -> bool {
+        self.in_time(i) && self.kind.is_none_or(|k| i.kind == k)
+    }
+
+    /// The item is inside the window's time and after its cursor, whatever
+    /// its kind.
+    fn in_time(&self, i: &Item) -> bool {
         self.upto.is_none_or(|u| i.at < u)
             && self.since.is_none_or(|s| i.at >= s)
-            && self.kind.is_none_or(|k| i.kind == k)
             && self.after.as_ref().is_none_or(|(at, id)| i.at < *at || (i.at == *at && i.id.as_str() < id.as_str()))
     }
 
@@ -119,13 +124,27 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
         Some(Ok(n)) if (1..=MAX_LIMIT).contains(&n) => n,
         Some(_) => return err("400 Bad Request", "usage", format!("--limit is a number from 1 to {MAX_LIMIT}")),
     };
+    // `before=<at>:<id>` (the answer's nextBefore): the item a page ended with,
+    // its `at` in Unix milliseconds. Only digits before the first `:` make it
+    // one; any other `before` is a time (`2026-12-11 16:00` has colons too).
+    let after = match param(params, "before").and_then(|b| b.split_once(':')).filter(|(at, _)| !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit())) {
+        None => None,
+        Some((at, id)) => match (at.parse::<i64>().ok().filter(|a| (0..=LAST_MS).contains(a)), !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_graphic())) {
+            (Some(at), true) => Some((at, id.to_string())),
+            _ => return err("400 Bad Request", "usage", "before takes a time, or <at>:<id> as nextBefore gives it"),
+        },
+    };
     let mut times = [None, None, None];
     for (n, name) in ["since", "before", "until"].iter().enumerate() {
+        if n == 1 {
+            if let Some((at, _)) = &after {
+                times[1] = Some(*at);
+                continue;
+            }
+        }
         // `since` as v1 reads it; `before` and `until` take an item's `at` too.
         let read = |raw: &str| if n == 0 { since_of(raw) } else { time_of(raw) };
-        // `<at>:<id>` is read below.
-        let raw = param(params, name).map(|v| if n == 1 { v.split_once(':').map_or(v, |(at, _)| at) } else { v });
-        times[n] = match raw.map(read) {
+        times[n] = match param(params, name).map(read) {
             None => None,
             Some(Some(ms)) if (0..=LAST_MS).contains(&ms) => Some(ms),
             Some(_) => {
@@ -142,14 +161,6 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
         };
     }
     let [since, before, until] = times;
-    // `before=<at>:<id>`: the item a page ended with.
-    let after = match param(params, "before").and_then(|b| b.split_once(':')) {
-        None => None,
-        Some((at, id)) => match (at.parse::<i64>(), !id.is_empty() && id.len() <= 200 && id.bytes().all(|b| b.is_ascii_graphic())) {
-            (Ok(at), true) => Some((at, id.to_string())),
-            _ => return err("400 Bad Request", "usage", "before takes an item's at, or <at>:<id> as nextBefore gives it"),
-        },
-    };
     let kind = match param(params, "kind") {
         None => None,
         Some(k) => match KINDS.iter().find(|x| **x == k) {
@@ -292,7 +303,10 @@ fn gather(agent: Option<&str>, window: &Window, limit: usize) -> Result<(Vec<Ite
             if window.reads("event") {
                 others.extend(take(events(conn, agent, window, ask)?));
             }
-            let elsewhere = elsewhere(conn, agent, &changes, &others)?;
+            let mut elsewhere = elsewhere(conn, window, &changes, &others)?;
+            let mut changes = changes;
+            let known: std::collections::HashSet<String> = changes.iter().map(|c| c.id.clone()).collect();
+            changes.extend(std::mem::take(&mut elsewhere.join).into_iter().filter(|c| !known.contains(&c.id)));
             Ok((changes, others, full, elsewhere))
         })
         .map_err(|e| format!("the activity records can't be read: {e}"))?;
@@ -483,24 +497,49 @@ const SAME_MOMENT_MS: i64 = 4_000;
 /// [`Elsewhere`] for these items: which of the others' refs a change made
 /// that isn't among `changes`, and the changes within a few seconds of the
 /// feed events that aren't either.
-fn elsewhere(conn: &Connection, agent: Option<&str>, changes: &[Item], others: &[Item]) -> rusqlite::Result<Elsewhere> {
+fn elsewhere(conn: &Connection, window: &Window, changes: &[Item], others: &[Item]) -> rusqlite::Result<Elsewhere> {
     let here: std::collections::HashSet<(&str, &str)> = changes.iter().map(|c| (c.workspace_id.as_str(), c.reference.as_str())).collect();
     let refs: Vec<(String, String)> = others
         .iter()
         .filter(|o| o.kind != "event" && !o.reference.is_empty() && !here.contains(&(o.workspace_id.as_str(), o.reference.as_str())))
         .map(|o| (o.workspace_id.clone(), o.reference.clone()))
         .collect();
-    let made = store::made_by_a_change(conn, &refs)?;
-    let ats = others.iter().filter(|o| o.kind == "event").map(|o| o.at);
-    let near = match (ats.clone().min(), ats.max()) {
-        (Some(lo), Some(hi)) => store::list(conn, agent, Some(lo - SAME_MOMENT_MS), Some(hi + SAME_MOMENT_MS + 1), NEAR_MAX)?.into_iter().map(change).collect(),
-        _ => Vec::new(),
-    };
-    Ok(Elsewhere { made, near })
+    // The change that made each: inside the window it is this page's (read
+    // too, so the two are one item); outside it, the item was shown with it.
+    let (mut made, mut join) = (std::collections::HashSet::new(), Vec::new());
+    for row in store::changes_by_ref(conn, &refs)? {
+        let c = change(row);
+        if window.in_time(&c) {
+            join.push(c);
+        } else {
+            made.insert((c.workspace_id.clone(), c.reference.clone()));
+        }
+    }
+    // The changes within a few seconds of each feed event a change writes,
+    // the events' times put together where they overlap.
+    let mut spans: HashMap<&str, Vec<(i64, i64)>> = HashMap::new();
+    for o in others.iter().filter(|o| o.kind == "event" && !written_by(&o.what).is_empty()) {
+        spans.entry(o.workspace_id.as_str()).or_default().push((o.at - SAME_MOMENT_MS, o.at + SAME_MOMENT_MS));
+    }
+    let mut near = Vec::new();
+    for (ws, mut v) in spans {
+        v.sort();
+        let mut merged: Vec<(i64, i64)> = Vec::new();
+        for (lo, hi) in v {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        for (lo, hi) in merged {
+            near.extend(store::list(conn, Some(ws), Some(lo), Some(hi + 1), NEAR_MAX)?.into_iter().map(change));
+        }
+    }
+    Ok(Elsewhere { made, near, join })
 }
 
-/// The most changes read around a page's feed events.
-const NEAR_MAX: usize = 5_000;
+/// The most changes read around one feed event's few seconds.
+const NEAR_MAX: usize = 200;
 
 /// What the changes of other pages say about this page's items: the (workspace,
 /// ref) pairs a change made, and the changes near this page's feed events.
@@ -508,6 +547,8 @@ const NEAR_MAX: usize = 5_000;
 struct Elsewhere {
     made: std::collections::HashSet<(String, String)>,
     near: Vec<Item>,
+    /// Changes in the window that made one of the page's items, read by ref.
+    join: Vec<Item>,
 }
 
 /// One list, newest first, by `at` then `id`. A change whose ref names a
@@ -644,7 +685,7 @@ fn compute_jobs(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) ->
 fn job_runs(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
         "SELECT r.id, j.name, j.workspace_id, r.started_at, r.outcome FROM job_runs r JOIN jobs j ON j.id = r.job_id \
-         WHERE r.trigger != 'schedule' AND (?1 IS NULL OR j.workspace_id = ?1) AND r.started_at >= ?2 AND (?4 IS NULL OR r.started_at < ?4) ORDER BY r.started_at DESC LIMIT ?3",
+         WHERE r.trigger != 'schedule' AND (?1 IS NULL OR j.workspace_id = ?1) AND r.started_at >= ?2 AND (?4 IS NULL OR r.started_at < ?4) ORDER BY r.started_at DESC, r.id DESC LIMIT ?3",
     )?;
     let from = w.since.map(rfc3339).unwrap_or_default();
     let before = w.upto.map(|_| rfc3339(w.before_secs().saturating_mul(1000)));
@@ -669,7 +710,7 @@ fn job_runs(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rus
 fn cards(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
     let mut st = conn.prepare(
         "SELECT COALESCE(held_ref, id), workspace_id, session_id, action, state, created_at, id FROM permission_requests \
-         WHERE (?1 IS NULL OR workspace_id = ?1) AND created_at >= ?2 AND created_at < ?4 ORDER BY created_at DESC LIMIT ?3",
+         WHERE (?1 IS NULL OR workspace_id = ?1) AND created_at >= ?2 AND created_at < ?4 ORDER BY created_at DESC, id DESC LIMIT ?3",
     )?;
     let rows = st.query_map(params![agent, w.since_secs(), n as i64, w.before_secs()], |r| {
         Ok(Item {
@@ -698,7 +739,7 @@ fn events(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusql
         "SELECT project_id, event_type, created_at, rowid FROM activity_feed \
          WHERE (?1 IS NULL OR project_id = ?1) AND project_id NOT IN ('_orphan', '_broadcast') \
          AND event_type NOT LIKE 'message.%' AND event_type != 'checkin' AND created_at >= ?2 AND created_at < ?4 \
-         ORDER BY created_at DESC LIMIT ?3",
+         ORDER BY created_at DESC, rowid DESC LIMIT ?3",
     )?;
     let rows = st.query_map(params![agent, w.since_secs(), n as i64, w.before_secs()], |r| {
         let what: String = r.get(1)?;

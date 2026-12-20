@@ -532,3 +532,113 @@ fn measure_reads_on_a_large_table() {
         assert_eq!(status, "200 OK", "{v}");
     }
 }
+
+/// `before=` takes a UTC time with colons, and an item's `<at>:<id>` reads
+/// its `at` as milliseconds whatever its length.
+#[test]
+fn before_takes_a_time_with_colons() {
+    let start = (chrono::Utc::now().timestamp() / 60 - 300) * 60 * 1000;
+    let (_, h) = seeded("aa-before-time", start, 3);
+    let minute_after = chrono::DateTime::from_timestamp_millis(start + 60_000).expect("a time").format("%Y-%m-%d %H:%M").to_string();
+    let (status, v) = call(&Who::Owner, &[("agent", &h), ("before", &minute_after)]);
+    assert_eq!(status, "200 OK", "{v}");
+    assert_eq!(whats(&v), ["done 2", "msg", "done 1", "done 0"]);
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("before", "1700000000:c:1")]);
+    assert_eq!((&v["before"], &v["beforeId"]), (&json!(1_700_000_000_i64), &json!("c:1")), "the at as written, in ms");
+}
+
+/// Items in one second page in the order the list has them, however they
+/// were stored: messages, cards and feed events (every agent's too).
+#[test]
+fn a_second_of_items_pages_in_the_list_s_order() {
+    let (ws, h) = workspace("aa-order");
+    let t = chrono::Utc::now().timestamp() - 1200;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        // Stored in an order unlike their ids'.
+        for id in ["m_a", "m_e", "m_b", "m_d", "m_c"] {
+            conn.execute("INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, delivered, at, state) VALUES (?1, ?2, 'passport', ?1, 1, ?3, 'typed_in')", params![format!("{id}-{ws}"), ws, t])
+                .expect("a message");
+        }
+        for id in ["p_a", "p_e", "p_b", "p_d", "p_c"] {
+            conn.execute(
+                "INSERT INTO permission_requests (id, workspace_id, session_id, action, params_hash, text_hash, why, state, floor, created_at, expires_at) VALUES (?1, ?2, 's', ?1, 'h', 'h', 'w', 'approved', 'admin', ?3, ?3)",
+                params![format!("{id}-{ws}"), ws, t - 60],
+            )
+            .expect("a card");
+        }
+        for _ in 0..5 {
+            conn.execute("INSERT INTO activity_feed (project_id, actor, event_type, summary, created_at) VALUES (?1, 'a', 'workspace.created', '', ?2)", params![ws, t - 120]).expect("an event");
+        }
+    }
+    let page_all = |pairs: Vec<(&str, &str)>| -> Vec<String> {
+        let (mut seen, mut cursor) = (Vec::new(), None::<String>);
+        loop {
+            let mut p = pairs.clone();
+            p.push(("limit", "1"));
+            if let Some(c) = cursor.as_deref() {
+                p.push(("before", c));
+            }
+            let (_, v) = call(&Who::Owner, &p);
+            seen.extend(v["items"].as_array().expect("items").iter().map(|i| i["id"].as_str().unwrap().to_string()));
+            match v["nextBefore"].as_str() {
+                Some(n) => cursor = Some(n.to_string()),
+                None => return seen,
+            }
+        }
+    };
+    for kind in ["message", "card"] {
+        let seen = page_all(vec![("agent", h.as_str()), ("kind", kind)]);
+        let mut sorted = seen.clone();
+        sorted.sort_by(|a, b| b.cmp(a));
+        assert_eq!((seen.len(), &seen), (5, &sorted), "{kind}: each once, newest id first");
+    }
+    let events = page_all(vec![("all", "1"), ("kind", "event")]);
+    assert_eq!(events.len(), 5, "every agent's events, each once: {events:?}");
+}
+
+/// A card whose change is far down the list still shows under `kind=card`,
+/// with its change.
+#[test]
+fn a_card_under_many_newer_changes_still_shows() {
+    let (ws, h) = workspace("aa-deep-card");
+    let t = chrono::Utc::now().timestamp() - 7200;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO permission_requests (id, workspace_id, session_id, action, params_hash, text_hash, why, state, floor, created_at, expires_at) VALUES ('p_deep', ?1, 's', 'x.y', 'h', 'h', 'w', 'pending', 'admin', ?2, ?2)",
+            params![ws, t],
+        )
+        .expect("the card");
+        let mut rows = vec![Row { at: t * 1000 + 250, workspace_id: ws.clone(), what: "permission request".into(), reference: "p_deep".into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }];
+        rows.extend((0..2_100).map(|k| Row { at: (t + 10) * 1000 + k, workspace_id: ws.clone(), what: "workspace set".into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }));
+        store::insert(&conn, &rows).expect("changes");
+    }
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("kind", "card")]);
+    let items = v["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{v}");
+    assert_eq!((&items[0]["kind"], &items[0]["state"], &items[0]["rights"]), (&json!("card"), &json!("pending"), &json!("own")), "with its change: {v}");
+}
+
+/// A feed event written by a change is left out however far down that change
+/// is; one no change writes stays.
+#[test]
+fn a_feed_event_finds_its_change_anywhere() {
+    let (ws, h) = workspace("aa-near");
+    let t = chrono::Utc::now().timestamp() - 20_000;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let row = |at: i64, what: &str| Row { at, workspace_id: ws.clone(), what: what.into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() };
+        let mut rows = vec![row(t * 1000 + 250, "done"), row((t + 10_000) * 1000 + 250, "done")];
+        rows.extend((0..5_100).map(|k| row((t + 100) * 1000 + k * 1000, "workspace set")));
+        store::insert(&conn, &rows).expect("changes");
+        for (kind, at) in [("task.done", t), ("task.done", t + 10_000), ("workspace.created", t + 50)] {
+            conn.execute("INSERT INTO activity_feed (project_id, actor, event_type, summary, created_at) VALUES (?1, 'a', ?2, '', ?3)", params![ws, kind, at]).expect("an event");
+        }
+    }
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("kind", "event")]);
+    assert_eq!(whats(&v), ["workspace.created"], "{v}");
+}
