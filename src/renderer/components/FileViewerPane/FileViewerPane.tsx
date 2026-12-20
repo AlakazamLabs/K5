@@ -214,7 +214,13 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
   const [liveEnded, setLiveEnded] = useState(false)
   const liveCore = useLiveDocCore(room.scope, filePath, liveEpoch)
   const { refusedWords, refusedReadOnly, onLiveRefused, reload: reloadLive, refusedBar } = useLiveRefused(filePath, () => void (setLiveEpoch((e) => e + 1), loadFile())) // a declined live open or session: the usual view, and why; Reload reads the file and retries the live open
-  const liveOn = liveCore.status === 'live' && textLock === null && !isDirty && refusedWords === null
+  // Live only for a file that's there: one this pane has read as text. The
+  // daemon names the core from the path alone, so a new document (Cmd+N's
+  // Untitled, a tab until its first save) would otherwise open live on a file
+  // that doesn't exist and be refused. Its first save makes the file (and the
+  // path read OK), and live starts then.
+  const readOk = readOkPathRef.current === filePath && !isNewUntitledFile(filePath, readOkPathRef.current)
+  const liveOn = liveCore.status === 'live' && readOk && textLock === null && !isDirty && refusedWords === null
   // The "Any other file" core: the usual view, with the panel beside it.
   const anyFile = liveCore.status === 'any-file'
   const [anyFilePanelOpen, setAnyFilePanelOpen] = useState(true)

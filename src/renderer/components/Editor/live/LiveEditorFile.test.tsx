@@ -288,6 +288,25 @@ describe('a refused open (closed before any welcome)', () => {
     expect(onRefused.mock.calls[0][0]).toEqual({ reason: 'declined', code: 'protected', message: WHY })
   })
 
+  it('a not_found close before the welcome (no file there yet) is handed to the host too', async () => {
+    const onRefused = vi.fn()
+    const t = new RefusingTransport({ type: 'closed', reason: 'not_found', retry: false })
+    render(<LiveEditorFile scope={scope} filePath="/w/Untitled" kind="code" roomReadOnly={null} onCoreOff={() => undefined} onRefused={onRefused} width={1440} createTransport={() => t} />)
+    await waitFor(() => expect(onRefused).toHaveBeenCalledTimes(1))
+    expect(onRefused.mock.calls[0][0]).toEqual({ reason: 'not_found' })
+    expect(t.connects).toBe(1)
+  })
+
+  it('a not_found close after the welcome stays a closed session (not handed back)', async () => {
+    const onRefused = vi.fn()
+    const t = new ScriptedTransport()
+    render(<LiveEditorFile scope={scope} filePath="/w/page.txt" kind="code" roomReadOnly={null} onCoreOff={() => undefined} onRefused={onRefused} width={1440} createTransport={() => t} />)
+    await waitFor(() => expect(screen.getByTestId('ed-live-file').dataset.liveState).toBe('live'))
+    act(() => t.end({ reason: 'not_found', retry: false }))
+    await waitFor(() => expect(screen.getByTestId('ed-live-file').dataset.liveState).toBe('closed'))
+    expect(onRefused).not.toHaveBeenCalled()
+  })
+
   it('a live file that closes declined later is handed back too, and its preview is the file as read', async () => {
     const onRefused = vi.fn()
     const asked: (string | null)[] = []

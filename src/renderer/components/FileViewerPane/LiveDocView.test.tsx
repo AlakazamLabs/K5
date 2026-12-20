@@ -218,6 +218,25 @@ describe('LiveDocView', () => {
     expect(onDeclined.mock.calls[0][0]).toEqual({ reason: 'declined', code: 'path_escapes' })
     expect(screen.getByTestId('live-doc-status').textContent).toBe('This file is in another workspace’s folder, so it opens read-only here. Open it from that workspace to edit it live.')
   })
+
+  it('a not_found close before the welcome (no file there yet) is handed to the host too', async () => {
+    const onDeclined = vi.fn()
+    const t = new RefusingTransport({ type: 'closed', reason: 'not_found', retry: false })
+    render(<LiveDocView scope={scope} filePath="/w/Untitled" markdown={false} onDeclined={onDeclined} createTransport={() => t} />)
+    await waitFor(() => expect(onDeclined).toHaveBeenCalledTimes(1))
+    expect(onDeclined.mock.calls[0][0]).toEqual({ reason: 'not_found' })
+    expect(t.connects).toBe(1)
+  })
+
+  it('a not_found close after the welcome says the file is gone and is not handed back', async () => {
+    const onDeclined = vi.fn()
+    const t = new ScriptedTransport('hello')
+    render(<LiveDocView scope={scope} filePath="/w/notes.md" markdown onDeclined={onDeclined} createTransport={() => t} />)
+    await waitFor(() => expect(screen.getByTestId('live-doc-view').dataset.state).toBe('live'))
+    act(() => t.end({ reason: 'not_found', retry: false }))
+    await waitFor(() => expect(screen.getByTestId('live-doc-status').textContent).toBe('This file is gone.'))
+    expect(onDeclined).not.toHaveBeenCalled()
+  })
 })
 
 /** A socket the daemon refuses: its `closed` frame comes before any

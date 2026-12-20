@@ -26,7 +26,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { daemonCliPost } from '@/lib/daemon-cli'
 import type { LiveTransport } from '@/lib/docs-live-transport'
 import type { LiveDocClose, LiveDocSnapshot } from '@/lib/editor/live/live-doc-source'
-import { liveNoticeView, readOnlyReason, type LiveActionId } from '@/lib/editor/live/live-notices'
+import { liveNoticeView, readOnlyReason, refusedOpen, type LiveActionId } from '@/lib/editor/live/live-notices'
 import { LIVE_UI, liveReadOnly, liveSaveStatus, pickLiveNotice, showsMerged, type LiveUi, type SaveFlow } from '@/lib/editor/live/pick-notice'
 import { replaceText } from '@/lib/editor/live/replace'
 import { readLocalFlag } from '@/lib/editor/local-flag'
@@ -95,7 +95,8 @@ export interface LiveEditorFileProps {
    *  ended (any close, any reason): the host then draws the file as it read
    *  it. An ended or refused live session never blanks the preview. */
   renderPreview?: (text: string | null) => React.ReactNode
-  /** The daemon declined this file (`closed {declined}`), before the welcome
+  /** The daemon declined this file (`closed {declined}`), or found no file
+   *  to open (`not_found` before the welcome), before the welcome
    *  (a protected folder, a secret, not text…) or after it, from any server
    *  version: the host opens it the usual way and says why. Without it the
    *  closed notice stays. */
@@ -135,9 +136,12 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
   const liveText = snap.tier === 'live' && !closed ? text : null
   const refusedRef = useRef(onRefused)
   refusedRef.current = onRefused
+  // A `not_found` close before the welcome (no file there to open) goes back
+  // to the plain editor too, as a declined one does.
+  const welcomed = snap.tier === 'live'
   useEffect(() => {
-    if (closed && closed.reason === 'declined') refusedRef.current?.(closed)
-  }, [closed])
+    if (closed && (closed.reason === 'declined' || refusedOpen(closed, welcomed))) refusedRef.current?.(closed)
+  }, [closed, welcomed])
 
   // What you did about the notices (the data stays in the source).
   const [ui, setUi] = useState<LiveUi>(LIVE_UI)

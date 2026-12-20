@@ -16,7 +16,8 @@
 //   - a closed state: the core turned off hands the tab back to today's view
 //     (`onEnded`); a declined close (before or after the welcome, from any
 //     server version) hands the tab to the plain view too (`onDeclined`), so
-//     it is never blank; any other close (idle, removed, rights lost,
+//     it is never blank, and so does a `not_found` close before the welcome
+//     (no file there to open); any other close (idle, removed, rights lost,
 //     renamed...) says why and offers Reopen.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -32,7 +33,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { createDaemonLiveTransport } from '@/lib/docs-live-daemon'
 import type { LiveTransport } from '@/lib/docs-live-transport'
 import { wireLiveHost } from '@/components/LiveEditor/host-wiring'
-import { DECLINED_PLAIN, closeInfo, declinedWords } from '@/lib/editor/live/live-notices'
+import { DECLINED_PLAIN, closeInfo, declinedWords, refusedOpen } from '@/lib/editor/live/live-notices'
 
 /** How a Live view ended for good (the editor closed and won't reconnect). */
 export interface LiveDocClosed {
@@ -165,15 +166,21 @@ export function LiveDocView({ scope, filePath, markdown, extensions, onCoreOff, 
 
     const unwire = wireLiveHost(el, () => editor.current)
 
+    // Welcomed at least once on this mount: a `not_found` close before that
+    // is an open of a file that isn't there (never a session that ended).
+    let welcomed = false
     const offs = [
-      ed.on('state', (s) => setState(s)),
+      ed.on('state', (s) => {
+        if (s === 'live') welcomed = true
+        setState(s)
+      }),
       ed.on('roster', (entries) => setOthers(Math.max(0, entries.length - 1))),
       ed.on('note', (n) => setNotes((prev) => [...prev, n])),
       ed.on('closed', (c) => {
         const info: LiveDocClosed = closeInfo(c)
         setClosed(info)
         if (info.code === 'core_off') onCoreOffRef.current?.(info)
-        else if (info.reason === 'declined') onDeclinedRef.current?.(info)
+        else if (info.reason === 'declined' || refusedOpen(info, welcomed)) onDeclinedRef.current?.(info)
       }),
     ]
     return () => {

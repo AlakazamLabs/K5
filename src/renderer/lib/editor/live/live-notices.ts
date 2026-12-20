@@ -99,6 +99,13 @@ export const OTHER_WORKSPACE_WORDS = 'This file is in another workspace’s fold
 const OTHER_WORKSPACE = new Set(['workspace_mismatch', 'path_escapes', 'other_workspace'])
 export const isOtherWorkspace = (code: string | undefined): boolean => code !== undefined && OTHER_WORKSPACE.has(code)
 
+/** A close that hands the tab to the plain view like `declined`: the daemon
+ *  found no file to open (`not_found`) before any welcome. Nothing was live,
+ *  so the tab opens the usual way and can still be typed in and saved. */
+export function refusedOpen(c: { reason: string }, welcomed: boolean): boolean {
+  return c.reason === 'not_found' && !welcomed
+}
+
 /** A declined close with neither a code this build knows nor any words. */
 export const DECLINED_PLAIN = 'Live editing isn’t available for this file here.'
 
