@@ -34,7 +34,8 @@ pub use crate::workspace::canonical::{
 use crate::skills::writer::force_symlink;
 use crate::workspace::canonical::K2_GENERATED_SIGNATURE;
 use crate::workspace::wake_prompts::strip_frontmatter;
-use crate::fs_atomic::{atomic_write_str, log_if_err};
+use crate::fs_atomic::log_if_err;
+use crate::workspace::own_file;
 use crate::workspace::migrations::{
     archive_claude_md_file, harvest_per_agent_claude_md_files, move_to_migration,
     inject_first_migration_banner,
@@ -145,40 +146,41 @@ pub(crate) fn write_workspace_harness_discovery_targets(project_path: &str, cano
 /// `.k2/AGENTS.md` body. A pre-existing user-authored file is archived
 /// (recoverable) before being overwritten.
 fn write_cursor_rules_mdc(project_path: &str, canonical: &Path) {
-    let Ok(Some(raw)) = crate::workspace::own_file::body(project_path, canonical) else { return };
+    let Ok(Some(raw)) = own_file::body(project_path, canonical) else { return };
     let body = strip_frontmatter(&raw).trim().to_string();
     if body.is_empty() {
         return;
     }
 
-    let dir = PathBuf::from(project_path).join(".cursor").join("rules");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let target = dir.join("k2so.mdc");
+    let target = PathBuf::from(project_path).join(".cursor").join("rules").join("k2so.mdc");
 
     // Distinguish OUR managed output (signature present → overwrite in
     // place, R5 idempotent) from a real user-authored file. A user file is
-    // MOVED into .k2/migration/ before the atomic_write below writes our
-    // version — never a delete; if the move fails we bail rather than
-    // overwrite, so user data can't be lost.
-    if let Ok(meta) = fs::symlink_metadata(&target) {
-        if meta.file_type().is_symlink() {
-            // A stale symlink we (or the user) left — atomic_write below
-            // replaces it; nothing to recover. Managed-artifact / link.
-        } else if let Ok(existing) = fs::read_to_string(&target) {
-            let is_our_output = existing.contains(K2_GENERATED_SIGNATURE);
-            if !is_our_output
-                && move_to_migration(project_path, &target, "cursor/rules/k2so.mdc").is_none()
-            {
-                crate::log_debug!(
-                    "[workspace-skill] fan-out: could not move {} into .k2/migration — left in place, NOT overwritten",
-                    target.display()
-                );
-                return;
+    // MOVED into .k2/migration/ before the write below puts our version in
+    // its place — never a delete; if the move fails we bail rather than
+    // overwrite, so user data can't be lost. The file is the workspace's
+    // own: read only from the workspace itself, and written only there
+    // (folders included). One that isn't read is left as it is, and told.
+    let is_link = fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+    if !is_link {
+        match own_file::text_inside(project_path, &target, own_file::BODY_BYTES) {
+            Ok(None) => {}
+            Ok(Some(existing)) => {
+                if !existing.contains(K2_GENERATED_SIGNATURE)
+                    && move_to_migration(project_path, &target, "cursor/rules/k2so.mdc").is_none()
+                {
+                    crate::log_debug!(
+                        "[workspace-skill] fan-out: could not move {} into .k2/migration — left in place, NOT overwritten",
+                        target.display()
+                    );
+                    return;
+                }
             }
+            Err(r) => return own_file::told(project_path, &r),
         }
     }
+    // A link at that name (a stale one we or the user left) is replaced by
+    // the write: nothing it leads to is read or written.
 
     let mdc = format!(
         "---\n{signature}\ndescription: {PRODUCT_NAME} workspace context — generated from .k2/AGENTS.md (AGENT.md persona + PROJECT.md)\nalwaysApply: true\n---\n\n{body}\n",
@@ -188,7 +190,7 @@ fn write_cursor_rules_mdc(project_path: &str, canonical: &Path) {
     log_if_err(
         "write_cursor_rules_mdc",
         &target,
-        atomic_write_str(&target, &mdc),
+        own_file::write(project_path, &target, &mdc),
     );
 }
 
@@ -203,17 +205,18 @@ pub(crate) fn scaffold_aider_conf(project_path: &str) {
         log_if_err(
             "scaffold_aider_conf create",
             &path,
-            atomic_write_str(
+            own_file::write(
+                project_path,
                 &path,
                 concat!("# ", product_name!(), ": ship workspace context to Aider on every session.\nread:\n  - AGENTS.md\n"),
             ),
         );
         return;
     }
-    let existing = match crate::workspace::own_file::body(project_path, &path) {
+    let existing = match own_file::body(project_path, &path) {
         Ok(text) => text.unwrap_or_default(),
         // Left as it is: its text would end up in the new file.
-        Err(r) => return crate::workspace::own_file::told(project_path, &r),
+        Err(r) => return own_file::told(project_path, &r),
     };
     if existing.contains("AGENTS.md") {
         return;
@@ -260,7 +263,7 @@ pub(crate) fn scaffold_aider_conf(project_path: &str) {
     log_if_err(
         "scaffold_aider_conf merge",
         &path,
-        atomic_write_str(&path, &final_out),
+        own_file::write(project_path, &path, &final_out),
     );
 }
 
@@ -303,6 +306,10 @@ pub fn disable_workspace_claude_md(project_path: String) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+#[path = "harness_own_file_tests.rs"]
+mod own_file_tests;
 
 #[cfg(test)]
 mod tests {

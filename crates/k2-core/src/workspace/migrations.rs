@@ -16,7 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::db::schema::{AgentHeartbeat, WorkspaceSession};
-use crate::fs_atomic::{self, atomic_write_str, log_if_err, unique_archive_path};
+use crate::fs_atomic::{atomic_write_str, log_if_err, unique_archive_path};
+use crate::workspace::own_file;
 use crate::heartbeats::control::ensure_agent_wakeup;
 use crate::heartbeats::k2_heartbeat_add;
 use crate::workspace::agent_identity::{
@@ -842,35 +843,17 @@ pub fn harvest_per_agent_claude_md_files(project_path: &str) {
 // `workspace/` module family.
 
 /// Copy a file to `.k2so/migration/<relative>-<timestamp>.<ext>`.
-/// Returns the path of the archive on success.
+/// Returns the path of the archive on success. The file is read as the
+/// workspace's own, only from the workspace itself, and the copy is written
+/// by the same rule; a file that isn't read isn't archived (and is told).
 pub(crate) fn archive_claude_md_file(
     project_path: &str,
     source: &Path,
     relative_id: &str,
 ) -> Option<PathBuf> {
-    let content = fs::read_to_string(source).ok()?;
-    let (subdir, leaf) = match relative_id.rsplit_once('/') {
-        Some((parent, leaf)) => (Some(parent), leaf),
-        None => (None, relative_id),
-    };
-    let mut target_dir = crate::workspace_dot_dir(project_path).join("migration");
-    if let Some(sub) = subdir {
-        target_dir = target_dir.join(sub);
-    }
-    if let Err(e) = fs::create_dir_all(&target_dir) {
-        log_if_err::<(), _>(
-            "archive_claude_md_file create_dir",
-            &target_dir,
-            Err::<(), _>(e),
-        );
-        return None;
-    }
-    let (leaf_stem, leaf_ext) = match leaf.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{}", ext)),
-        _ => (leaf.to_string(), String::new()),
-    };
-    let archive_path = unique_archive_path(&target_dir, &leaf_stem, &leaf_ext);
-    if let Err(e) = fs_atomic::atomic_write(&archive_path, content.as_bytes()) {
+    let content = own_text(project_path, source)?;
+    let archive_path = archive_path_for(project_path, relative_id);
+    if let Err(e) = own_file::write(project_path, &archive_path, &content) {
         log_if_err::<(), _>("archive_claude_md_file write", &archive_path, Err::<(), _>(e));
         return None;
     }
@@ -885,21 +868,20 @@ pub(crate) fn archive_claude_md_file(
     Some(archive_path)
 }
 
-/// MOVE (rename) a displaced user file into `.k2/migration/<relative>` — one
-/// step, no copy and no leftover original to clean up afterwards. The
-/// `.k2/migration/` folder is the single, in-workspace backup the user can
-/// browse + restore from (we deliberately do NOT use the system recycle bin,
-/// which alarms people and implies a 30-day clock). Returns the destination.
-///
-/// Falls back to copy-then-remove only if the rename crosses a filesystem
-/// boundary (`.k2/migration/` is normally on the same FS as the workspace, so
-/// the rename fast-path wins). Best-effort: on total failure it logs and
-/// returns `None`, leaving the original in place rather than destroying it.
-pub(crate) fn move_to_migration(
-    project_path: &str,
-    source: &Path,
-    relative_id: &str,
-) -> Option<PathBuf> {
+/// The text of a displaced file, read as the workspace's own and only from
+/// the workspace itself. `None`: none there, or not read (then told once).
+fn own_text(project_path: &str, source: &Path) -> Option<String> {
+    match own_file::text_inside(project_path, source, own_file::BODY_BYTES) {
+        Ok(text) => text,
+        Err(r) => {
+            own_file::told(project_path, &r);
+            None
+        }
+    }
+}
+
+/// A new name in `.k2/migration/<relative_id's folder>/` for `relative_id`.
+fn archive_path_for(project_path: &str, relative_id: &str) -> PathBuf {
     let (subdir, leaf) = match relative_id.rsplit_once('/') {
         Some((parent, leaf)) => (Some(parent), leaf),
         None => (None, relative_id),
@@ -908,25 +890,37 @@ pub(crate) fn move_to_migration(
     if let Some(sub) = subdir {
         target_dir = target_dir.join(sub);
     }
-    if let Err(e) = fs::create_dir_all(&target_dir) {
-        log_if_err::<(), _>("move_to_migration create_dir", &target_dir, Err::<(), _>(e));
-        return None;
-    }
     let (leaf_stem, leaf_ext) = match leaf.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{}", ext)),
         _ => (leaf.to_string(), String::new()),
     };
-    let dest = unique_archive_path(&target_dir, &leaf_stem, &leaf_ext);
-    if fs::rename(source, &dest).is_err() {
-        // Cross-filesystem (or other) rename failure → copy then remove.
-        let content = fs::read_to_string(source).ok()?;
-        if let Err(e) = fs_atomic::atomic_write(&dest, content.as_bytes()) {
-            log_if_err::<(), _>("move_to_migration copy-fallback", &dest, Err::<(), _>(e));
-            return None;
-        }
-        if let Err(e) = fs::remove_file(source) {
-            log_if_err::<(), _>("move_to_migration remove-original", source, Err::<(), _>(e));
-        }
+    unique_archive_path(&target_dir, &leaf_stem, &leaf_ext)
+}
+
+/// Move a displaced user file into `.k2/migration/<relative>`: its text is
+/// written there, then the original name is removed. The `.k2/migration/`
+/// folder is the single, in-workspace backup the user can browse + restore
+/// from (we deliberately do NOT use the system recycle bin, which alarms
+/// people and implies a 30-day clock). Returns the destination.
+///
+/// The file is read as the workspace's own, only from the workspace itself,
+/// and the copy is written by the same rule (in the workspace, never through
+/// a link out of it). Best-effort: a file that isn't read, or a copy that
+/// can't be written, logs and returns `None`, leaving the original in place
+/// rather than destroying it.
+pub(crate) fn move_to_migration(
+    project_path: &str,
+    source: &Path,
+    relative_id: &str,
+) -> Option<PathBuf> {
+    let content = own_text(project_path, source)?;
+    let dest = archive_path_for(project_path, relative_id);
+    if let Err(e) = own_file::write(project_path, &dest, &content) {
+        log_if_err::<(), _>("move_to_migration write", &dest, Err::<(), _>(e));
+        return None;
+    }
+    if let Err(e) = fs::remove_file(source) {
+        log_if_err::<(), _>("move_to_migration remove-original", source, Err::<(), _>(e));
     }
     log_adoption_event(
         project_path,

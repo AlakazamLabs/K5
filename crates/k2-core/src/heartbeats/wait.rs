@@ -94,7 +94,16 @@ pub fn body_of(raw: &str) -> WakeupBody {
 
 /// Classify the WAKEUP.md at `path`.
 pub fn wakeup_body(path: &Path) -> WakeupBody {
-    match super::wakeup_wait::read_file(path) {
+    of_read(super::wakeup_wait::read_file(path))
+}
+
+/// [`wakeup_body`] for a WAKEUP.md of the workspace at `project_path`.
+pub fn wakeup_body_in(project_path: &Path, path: &Path) -> WakeupBody {
+    of_read(super::wakeup_wait::read_file_in(project_path, path))
+}
+
+fn of_read(r: std::io::Result<String>) -> WakeupBody {
+    match r {
         Ok(raw) => body_of(&raw),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => WakeupBody::Missing,
         Err(_) => WakeupBody::Unreadable,
@@ -713,7 +722,7 @@ pub fn boot_reconcile_with(conn: &Connection) -> Result<BootReconcile, String> {
         let label = format!("{project_path}::{}", hb.name);
         if !hb.enabled && hb.disabled_reason.as_deref() == Some(DISABLED_WAKEUP_MISSING) {
             let abs = Path::new(&project_path).join(&hb.wakeup_path);
-            if wakeup_body(&abs) == WakeupBody::Empty {
+            if wakeup_body_in(Path::new(&project_path), &abs) == WakeupBody::Empty {
                 AgentHeartbeat::auto_disable(conn, &hb.project_id, &hb.name, DISABLED_WAKEUP_EMPTY)
                     .map_err(|e| format!("relabel {label}: {e}"))?;
                 out.relabelled.push(label.clone());

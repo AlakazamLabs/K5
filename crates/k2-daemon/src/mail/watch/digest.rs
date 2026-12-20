@@ -157,15 +157,20 @@ pub fn build(rows: &[PendingRow], hb: &AgentHeartbeat, wakeup: Option<&str>, sub
     Some(Digest { prompt: format!("{head}{body}{more}{tail}"), ids })
 }
 
-/// Prepare this agent's digest, or say there's nothing to send.
-pub fn prepare(project_id: &str, hb: &AgentHeartbeat, wakeup_abs: &std::path::Path, subjects: &Subjects) -> Option<Digest> {
+/// Prepare this agent's digest, or say there's nothing to send. Its
+/// WAKEUP.md is the workspace's own file: one that isn't read is told to the
+/// workspace, and the digest goes without it.
+pub fn prepare(project_path: &str, project_id: &str, hb: &AgentHeartbeat, wakeup_abs: &std::path::Path, subjects: &Subjects) -> Option<Digest> {
     let rows = {
         let db = k2_core::db::shared();
         let conn = db.lock();
         store::pending_for_digest(&conn, project_id).unwrap_or_default()
     };
-    let wakeup = std::fs::read_to_string(wakeup_abs)
-        .ok()
+    let wakeup = k2_core::workspace::own_file::body(project_path, wakeup_abs)
+        .unwrap_or_else(|r| {
+            k2_core::workspace::own_file::told(project_path, &r);
+            None
+        })
         .map(|raw| k2_core::workspace::wake_prompts::strip_frontmatter(&raw).trim().to_string());
     build(&rows, hb, wakeup.as_deref(), subjects)
 }

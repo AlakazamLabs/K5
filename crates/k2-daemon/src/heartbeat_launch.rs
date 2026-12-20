@@ -198,7 +198,7 @@ fn launch_mail_digest(
     use crate::mail::watch::digest;
     let agent_name = resolve_agent_name(project_path).unwrap_or_default();
     let wakeup_abs = Path::new(project_path).join(&hb.wakeup_path);
-    let Some(prepared) = digest::prepare(project_id, hb, &wakeup_abs, &digest::real_subjects) else {
+    let Some(prepared) = digest::prepare(project_path, project_id, hb, &wakeup_abs, &digest::real_subjects) else {
         digest::record_empty(project_id, hb, &agent_name);
         return serde_json::json!({
             "success": false,
@@ -241,8 +241,8 @@ pub fn launch_when(project_path: &str, project_id: &str, name: &str, found: &str
 /// whole thing is pasted while it fits the inline limit; past it the body
 /// goes as the usual pointer to the file, and the found block (at most
 /// 3 KiB) still follows it, so a pointer never hides what was found.
-fn when_delivery(wakeup_abs: &Path, name: &str, found: &str) -> Option<wake::WakeDelivery> {
-    let body = wake::compose_wake_prompt_from_path(wakeup_abs)?;
+fn when_delivery(project_path: &str, wakeup_abs: &Path, name: &str, found: &str) -> Option<wake::WakeDelivery> {
+    let body = wake::compose_wake_prompt_in(project_path, wakeup_abs)?;
     let body_bytes = body.len();
     if body_bytes + 7 + found.len() <= wake::WAKE_PROMPT_INLINE_MAX_BYTES {
         return Some(wake::WakeDelivery { prompt: format!("{body}\n\n---\n\n{found}"), mode: wake::WakePromptMode::Inline, body_bytes });
@@ -860,8 +860,8 @@ fn run_fresh_fire(
     catchup_of: Option<&str>,
     cause: FreshCause,
 ) -> serde_json::Value {
-    let Some(delivery) = row_delivery(hb, wakeup_abs) else {
-        return skip_unavailable_wakeup(project_id, agent_name, hb, wakeup_abs);
+    let Some(delivery) = row_delivery(project_path, hb, wakeup_abs) else {
+        return skip_unavailable_wakeup(project_path, project_id, agent_name, hb, wakeup_abs);
     };
     let prompt = delivery.prompt.clone();
 
@@ -1152,8 +1152,8 @@ fn run_workspace_session_delivery(
     wakeup_abs: &Path,
     catchup_of: Option<&str>,
 ) -> serde_json::Value {
-    let Some(delivery) = row_delivery(hb, wakeup_abs) else {
-        return skip_unavailable_wakeup(project_id, agent_name, hb, wakeup_abs);
+    let Some(delivery) = row_delivery(project_path, hb, wakeup_abs) else {
+        return skip_unavailable_wakeup(project_path, project_id, agent_name, hb, wakeup_abs);
     };
 
     // 0.38.6: heartbeat-initiated delivery is internal-to-daemon, not
@@ -1245,16 +1245,21 @@ fn run_inject(
     catchup_of: Option<&str>,
 ) -> serde_json::Value {
     let delivery = if hb.kind != k2_core::db::schema::HEARTBEAT_KIND {
-        match row_delivery(hb, wakeup_abs) {
+        match row_delivery(project_path, hb, wakeup_abs) {
             Some(d) => d,
-            None => return skip_unavailable_wakeup(project_id, agent_name, hb, wakeup_abs),
+            None => return skip_unavailable_wakeup(project_path, project_id, agent_name, hb, wakeup_abs),
         }
     } else {
-        let body_raw = match std::fs::read_to_string(wakeup_abs) {
-            Ok(s) => s,
-            // A WAKEUP.md that can't be read is a skip, never a failure
-            // that could count toward an auto-disable.
-            Err(_) => return skip_unavailable_wakeup(project_id, agent_name, hb, wakeup_abs),
+        // The workspace's own file: a WAKEUP.md that isn't read, or can't
+        // be, is a skip, never a failure that could count toward an
+        // auto-disable.
+        let body_raw = match k2_core::workspace::own_file::body(project_path, wakeup_abs) {
+            Ok(Some(s)) => s,
+            Ok(None) => return skip_unavailable_wakeup(project_path, project_id, agent_name, hb, wakeup_abs),
+            Err(r) => {
+                k2_core::workspace::own_file::told(project_path, &r);
+                return skip_unavailable_wakeup(project_path, project_id, agent_name, hb, wakeup_abs);
+            }
         };
         let body = wake::strip_frontmatter(&body_raw);
         let body_trimmed = body.trim();
@@ -1262,7 +1267,7 @@ fn run_inject(
             // S5 HB33: empty is a wait, not a failure (no backoff, no
             // failure count). The helper sees the empty file and answers
             // `wakeup_empty` without disabling.
-            return skip_unavailable_wakeup(project_id, agent_name, hb, wakeup_abs);
+            return skip_unavailable_wakeup(project_path, project_id, agent_name, hb, wakeup_abs);
         }
         // 0.45.6: a long body goes as a pointer to the file, never pasted
         // where the TUI could keep only its tail.
@@ -1393,8 +1398,8 @@ fn run_resume_and_fire(
     resolved: &k2_core::workspace::agent_resolve::ResolvedAgentCommand,
     catchup_of: Option<&str>,
 ) -> serde_json::Value {
-    let Some(delivery) = row_delivery(hb, wakeup_abs) else {
-        return skip_unavailable_wakeup(project_id, agent_name, hb, wakeup_abs);
+    let Some(delivery) = row_delivery(project_path, hb, wakeup_abs) else {
+        return skip_unavailable_wakeup(project_path, project_id, agent_name, hb, wakeup_abs);
     };
 
     // Slice 3b: the resume argv + prompt-delivery mode come from the
@@ -1843,7 +1848,7 @@ fn write_audit(
 }
 
 /// What a fire sends: a reminder's line, or the heartbeat's WAKEUP.md.
-fn row_delivery(hb: &AgentHeartbeat, wakeup_abs: &Path) -> Option<wake::WakeDelivery> {
+fn row_delivery(project_path: &str, hb: &AgentHeartbeat, wakeup_abs: &Path) -> Option<wake::WakeDelivery> {
     if hb.is_reminder() {
         return Some(reminder_delivery(hb));
     }
@@ -1855,9 +1860,9 @@ fn row_delivery(hb: &AgentHeartbeat, wakeup_abs: &Path) -> Option<wake::WakeDeli
         return Some(wake::WakeDelivery { prompt, mode: wake::WakePromptMode::Inline, body_bytes });
     }
     if let Some(found) = WHEN_FOUND.with(|c| c.borrow().clone()) {
-        return when_delivery(wakeup_abs, &hb.name, &found);
+        return when_delivery(project_path, wakeup_abs, &hb.name, &found);
     }
-    wake::compose_wake_delivery_from_path(wakeup_abs, &hb.name)
+    wake::compose_wake_delivery_in(project_path, wakeup_abs, &hb.name)
 }
 
 /// A reminder is always inline: its body is capped well under the
@@ -1901,6 +1906,7 @@ fn error_value(decision: &str, reason: &str, name: &str) -> serde_json::Value {
 /// every heartbeat on a box turned off that way during a short host
 /// outage, and they stayed off for hours.
 fn skip_unavailable_wakeup(
+    project_path: &str,
     project_id: &str,
     agent_name: &str,
     hb: &AgentHeartbeat,
@@ -1908,7 +1914,7 @@ fn skip_unavailable_wakeup(
 ) -> serde_json::Value {
     use k2_core::heartbeats::wait::{self, WakeupBody};
     release_lease(project_id, &hb.name);
-    let reason = match wait::wakeup_body(wakeup_abs) {
+    let reason = match wait::wakeup_body_in(Path::new(project_path), wakeup_abs) {
         WakeupBody::Empty => {
             let detail = wait::WAKEUP_EMPTY_DETAIL;
             write_audit(project_id, agent_name, hb, wait::DECISION_WAKEUP_EMPTY, detail);
@@ -1934,6 +1940,10 @@ fn skip_unavailable_wakeup(
 /// Launch decision (and audit row) for a fire skipped because WAKEUP.md
 /// is missing or can't be read. A skip, never a disable.
 pub const DECISION_WAKEUP_UNAVAILABLE: &str = "skipped_wakeup_unavailable";
+
+#[cfg(all(test, unix))]
+#[path = "heartbeat_launch_own_file_tests.rs"]
+mod own_file_tests;
 
 #[cfg(test)]
 mod decision_tests {

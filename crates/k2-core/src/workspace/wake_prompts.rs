@@ -83,7 +83,7 @@ pub fn read_agent_wakeup(
 ) -> Option<String> {
     let template = wakeup_template_for(agent_type)?;
     let path = agent_wakeup_path(project_path, agent_name);
-    match super::own_file::body_in_dot_dir(&path) {
+    match own_body(project_path, &path) {
         Some(s) if !s.trim().is_empty() => Some(s),
         _ => Some(template.to_string()),
     }
@@ -138,8 +138,7 @@ pub fn compose_manager_wake_from_body(raw_body: Option<&str>) -> String {
 /// parameter because the workspace has at most one manager-mode
 /// primary by design.
 pub fn compose_wake_prompt_for_workspace(project_path: &str) -> String {
-    let raw = default_heartbeat_wakeup_abs(project_path)
-        .and_then(|p| super::own_file::body_in_dot_dir(std::path::Path::new(&p)));
+    let raw = default_heartbeat_wakeup_abs(project_path).and_then(|p| own_body(project_path, std::path::Path::new(&p)));
     compose_manager_wake_from_body(raw.as_deref())
 }
 
@@ -189,6 +188,24 @@ pub fn compose_wake_prompt_from_path(
 ) -> Option<String> {
     let content = super::own_file::body_in_dot_dir(wakeup_path)?;
     compose_agent_wake_from_body(Some(&content))
+}
+
+/// [`compose_wake_prompt_from_path`] for a WAKEUP.md of the workspace at
+/// `project_path`, read as its own file. A file that isn't read is told to
+/// the workspace once and gives no prompt.
+pub fn compose_wake_prompt_in(project_path: &str, wakeup_path: &std::path::Path) -> Option<String> {
+    let content = own_body(project_path, wakeup_path)?;
+    compose_agent_wake_from_body(Some(&content))
+}
+
+/// A wake file of the workspace at `project_path`, read as its own file
+/// wherever in the workspace it is (no dot folder needed). One that isn't
+/// read is told to the workspace once and gives `None`.
+fn own_body(project_path: &str, file: &std::path::Path) -> Option<String> {
+    super::own_file::body(project_path, file).unwrap_or_else(|r| {
+        super::own_file::told(project_path, &r);
+        None
+    })
 }
 
 // ── Wake delivery: inline vs pointer (0.45.6) ──────────────────────────
@@ -316,6 +333,13 @@ pub fn compose_wake_delivery_from_path(
     heartbeat_name: &str,
 ) -> Option<WakeDelivery> {
     let body = compose_wake_prompt_from_path(wakeup_path)?;
+    Some(wake_delivery_for_body(body, wakeup_path, heartbeat_name))
+}
+
+/// [`compose_wake_delivery_from_path`] for a WAKEUP.md of the workspace at
+/// `project_path` ([`compose_wake_prompt_in`]).
+pub fn compose_wake_delivery_in(project_path: &str, wakeup_path: &std::path::Path, heartbeat_name: &str) -> Option<WakeDelivery> {
+    let body = compose_wake_prompt_in(project_path, wakeup_path)?;
     Some(wake_delivery_for_body(body, wakeup_path, heartbeat_name))
 }
 
@@ -730,13 +754,18 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ))
-        // Where heartbeats keep it: the workspace's own `.k2` folder.
-        .join(".k2/heartbeats/hb");
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("WAKEUP.md");
         std::fs::write(&p, body).unwrap();
         p
+    }
+
+    /// The delivery for a wake file read as the workspace's own: the folder
+    /// it is in is the workspace (a wake file needs no dot folder).
+    fn deliver(path: &std::path::Path, name: &str) -> Option<WakeDelivery> {
+        let ws = path.parent().unwrap().to_string_lossy().into_owned();
+        compose_wake_delivery_in(&ws, path, name)
     }
 
     /// 0.45.6 — a 20 KB wake file is delivered as the pointer, never as
@@ -745,7 +774,7 @@ mod tests {
     fn twenty_kb_wake_file_is_delivered_as_pointer_never_tail() {
         let body = head_tail_body(20 * 1024);
         let path = temp_wakeup("20k", &body);
-        let d = compose_wake_delivery_from_path(&path, "daily-look")
+        let d = deliver(&path, "daily-look")
             .expect("20 KB file must compose");
         assert_eq!(d.mode, WakePromptMode::Pointer);
         assert_eq!(d.body_bytes, 20 * 1024);
@@ -768,7 +797,7 @@ mod tests {
     #[test]
     fn appa_sized_wake_file_is_delivered_as_pointer() {
         let path = temp_wakeup("8540", &head_tail_body(8540));
-        let d = compose_wake_delivery_from_path(&path, "daily-look").unwrap();
+        let d = deliver(&path, "daily-look").unwrap();
         assert_eq!(d.mode, WakePromptMode::Pointer);
     }
 
@@ -777,7 +806,7 @@ mod tests {
     fn wake_file_at_limit_is_delivered_inline_whole() {
         let body = head_tail_body(WAKE_PROMPT_INLINE_MAX_BYTES);
         let path = temp_wakeup("limit", &body);
-        let d = compose_wake_delivery_from_path(&path, "hb").unwrap();
+        let d = deliver(&path, "hb").unwrap();
         assert_eq!(d.mode, WakePromptMode::Inline);
         assert_eq!(d.prompt, body.trim(), "inline delivery is the whole body");
         assert!(d.prompt.starts_with("# STEP 0 HEAD-MARKER"));
@@ -789,7 +818,7 @@ mod tests {
     #[test]
     fn wake_file_one_byte_over_limit_is_pointer() {
         let path = temp_wakeup("over", &head_tail_body(WAKE_PROMPT_INLINE_MAX_BYTES + 1));
-        let d = compose_wake_delivery_from_path(&path, "hb").unwrap();
+        let d = deliver(&path, "hb").unwrap();
         assert_eq!(d.mode, WakePromptMode::Pointer);
     }
 
@@ -797,9 +826,9 @@ mod tests {
     #[test]
     fn wake_delivery_none_for_missing_or_empty_file() {
         let missing = std::env::temp_dir().join("k2-wake-delivery-definitely-missing/WAKEUP.md");
-        assert!(compose_wake_delivery_from_path(&missing, "hb").is_none());
+        assert!(deliver(&missing, "hb").is_none());
         let empty = temp_wakeup("empty", "---\ndescription:\n---\n\n");
-        assert!(compose_wake_delivery_from_path(&empty, "hb").is_none());
+        assert!(deliver(&empty, "hb").is_none());
     }
 
     #[test]

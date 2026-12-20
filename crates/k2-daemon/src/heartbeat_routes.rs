@@ -849,10 +849,14 @@ fn owner_show(project_path: &str, name: &str) -> Result<String, String> {
         hb::wait::overlay_no_ticks_now(&conn, &mut rows);
         rows.remove(0)
     };
-    let (body, rel) = hb::k2_heartbeat_instructions(project_path, name)?;
+    let (body, rel, not_read) = hb::k2_heartbeat_instructions_read(project_path, name)?;
     let mut v = hb::rows_with_zone_label(std::slice::from_ref(&row))?.remove(0);
     v["instructions"] = serde_json::Value::String(body);
     v["wakeupPath"] = serde_json::Value::String(rel);
+    // Only when WAKEUP.md isn't read as the workspace's own file: why.
+    if let Some(why) = not_read {
+        v["instructionsNotRead"] = serde_json::Value::String(why);
+    }
     Ok(v.to_string())
 }
 

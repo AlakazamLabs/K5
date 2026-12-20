@@ -359,7 +359,7 @@ fn release_once(heartbeat_id: &str, force_now: bool) -> Release {
         return hold_why(heartbeat_id, checks::WHY_BUSY, None);
     }
     let wakeup = Path::new(&path).join(&hb.wakeup_path);
-    if k2_core::workspace::wake_prompts::compose_wake_prompt_from_path(&wakeup).is_none() {
+    if k2_core::workspace::wake_prompts::compose_wake_prompt_in(&path, &wakeup).is_none() {
         return hold_why(heartbeat_id, checks::WHY_INSTRUCTIONS, None);
     }
     let text = checks::wake_text(&held, &hb.name);

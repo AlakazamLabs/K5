@@ -1199,7 +1199,9 @@ if isinstance(w, dict) and isinstance(w.get('showLines'), list):
         print(line)
 print('Instructions:')
 body = row.get('instructions') or ''
-if body.strip():
+if row.get('instructionsNotRead'):
+    print(f\"  ({row.get('instructionsNotRead')})\")
+elif body.strip():
     for line in body.splitlines():
         print(f'  {line}')
 else:

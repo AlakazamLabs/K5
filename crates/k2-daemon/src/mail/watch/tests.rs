@@ -584,3 +584,52 @@ fn pause_all_is_a_persons_call_and_an_agents_change_tells_its_people() {
     assert_eq!(r.status, "403 Forbidden", "{}", r.body);
     assert!(r.body.contains("person's call"), "{}", r.body);
 }
+
+/// The digest's WAKEUP.md is the workspace's own file: a plain one rides
+/// along, one that leads out of the workspace gives no text (the digest
+/// still goes), and turning notices on makes it only in the workspace.
+#[cfg(unix)]
+#[test]
+fn the_digest_wakeup_is_the_workspaces_own_file() {
+    let _h = home();
+    k2_core::db::init_for_tests();
+    let (path, id) = workspace("ownwake");
+    let inbox = hosted_inbox(&id, "own@x.test");
+    pick(&id, &inbox, Wake::All);
+    digest::upsert_row(&id, 3600, None, None, true).expect("digest row");
+    handle(&FakeSink::default(), &inbox, "own@x.test", &mail("o1", "b@else.test", "subject words", &[]));
+    let hb = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        AgentHeartbeatRow::get(&conn, &id)
+    };
+    let wakeup = std::path::Path::new(&path).join(&hb.wakeup_path);
+    std::fs::create_dir_all(wakeup.parent().expect("its folder")).expect("folder");
+    let subjects = |_: &str, _: &[String], _: i64| HashMap::new();
+
+    std::fs::write(&wakeup, "---\ndescription:\n---\n\nSort the mail.\n").expect("plain");
+    let d = digest::prepare(&path, &id, &hb, &wakeup, &subjects).expect("digest");
+    assert!(d.prompt.contains("Sort the mail."), "{}", d.prompt);
+
+    let outside = std::env::temp_dir().join(format!("k2-watch-outside-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&outside).expect("outside");
+    let there = outside.join("notes.txt");
+    std::fs::write(&there, "text-of-a-file-elsewhere").expect("there");
+    std::fs::remove_file(&wakeup).expect("remove");
+    std::os::unix::fs::symlink(&there, &wakeup).expect("link");
+    let d = digest::prepare(&path, &id, &hb, &wakeup, &subjects).expect("the digest still goes");
+    assert!(!d.prompt.contains("text-of-a-file-elsewhere"), "{}", d.prompt);
+    assert!(d.prompt.contains(&format!("{CLI_NAME} mail read")), "{}", d.prompt);
+
+    // Turned on in a workspace whose heartbeats folder leads elsewhere:
+    // nothing is made there.
+    let (path2, _id2) = workspace("ownset");
+    let hbs = std::path::Path::new(&path2).join(".k2/heartbeats");
+    std::fs::create_dir_all(hbs.parent().expect(".k2")).expect(".k2");
+    std::os::unix::fs::symlink(&outside, &hbs).expect("folder link");
+    let body = serde_json::json!({ "project": path2, "on": true }).to_string();
+    let r = routes::handle_set(body.as_bytes());
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    assert!(!outside.join(digest::DIGEST_NAME).exists(), "nothing made outside the workspace");
+    let _ = std::fs::remove_dir_all(&outside);
+}

@@ -36,6 +36,7 @@ use super::lock::{self, TemplateLock};
 use super::render::{placeholders, render};
 use super::save::TemplateError;
 use crate::skills::version::{SKILL_BEGIN_MARKER, SKILL_END_MARKER};
+use crate::workspace::own_file;
 use crate::product_name;
 
 type R<T> = Result<T, TemplateError>;
@@ -102,21 +103,45 @@ fn caller_of(by: &str) -> HireCaller {
     HireCaller::Owner
 }
 
+/// A file of the workspace, read as its own and only from the workspace
+/// itself. `None`: none there, a link at its name, or not read ([`not_own`]
+/// says why before anything is written).
 fn read(ws: &str, rel: &str) -> Option<String> {
     let p = Path::new(ws).join(rel);
     let meta = std::fs::symlink_metadata(&p).ok()?;
     if !meta.is_file() {
         return None;
     }
-    std::fs::read_to_string(p).ok()
+    own_file::text_inside(ws, &p, own_file::BODY_BYTES).ok().flatten()
+}
+
+/// Why the file at `rel` is left as it is: it isn't read as the workspace's
+/// own, or its folder isn't in the workspace (it is told to the workspace
+/// once). `None`: it is the workspace's.
+fn not_own(ws: &str, rel: &str) -> Option<String> {
+    let p = Path::new(ws).join(rel);
+    if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+        if let Err(r) = own_file::text_inside(ws, &p, own_file::BODY_BYTES) {
+            own_file::told(ws, &r);
+            return Some(r.why);
+        }
+    }
+    let there = p.parent()?.ancestors().find(|a| a.exists())?;
+    let inside = match (std::fs::canonicalize(there), std::fs::canonicalize(ws)) {
+        (Ok(t), Ok(w)) => t.starts_with(w),
+        _ => false,
+    };
+    (!inside).then(|| "its folder is outside the workspace".to_string())
 }
 
 fn write(ws: &str, rel: &str, text: &str) -> R<()> {
     let p = Path::new(ws).join(rel);
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| TemplateError::new(500, "upgrade_failed", format!("{rel}: {e}")))?;
-    }
-    crate::fs_atomic::atomic_write_str(&p, text).map_err(|e| TemplateError::new(500, "upgrade_failed", format!("{rel}: {e}")))
+    own_file::write(ws, &p, text).map_err(|e| TemplateError::new(500, "upgrade_failed", e))
+}
+
+/// The row for a file left as it is because it isn't the workspace's own.
+fn left_alone(step: &'static str, rel: &str, why: &str) -> UpRow {
+    up(step, rel, "report", Some(format!("left as it is: {PRODUCT_NAME} didn't read it ({why})")))
 }
 
 /// `<rel>.proposed`, written only when it would change.
@@ -218,6 +243,10 @@ impl Pass<'_> {
     /// `risky`: the new text can't be rendered faithfully (an old lock with
     /// no recorded values), so even an untouched file is only proposed.
     fn file(&mut self, step: &'static str, rel: &str, new: &str, risky: bool) -> R<()> {
+        if let Some(why) = not_own(self.ws, rel) {
+            self.rows.push(left_alone(step, rel, &why));
+            return Ok(());
+        }
         let Some(locked) = self.lock.files.get(rel).cloned() else {
             match read(self.ws, rel) {
                 None => {
@@ -392,6 +421,10 @@ impl Pass<'_> {
             .strip_prefix(self.ws)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| ROLE_REL.to_string());
+        if let Some(why) = not_own(self.ws, &rel) {
+            self.rows.push(left_alone("role", &rel, &why));
+            return Ok(());
+        }
         let Some(current) = read(self.ws, &rel) else {
             self.rows.push(up("role", &rel, "deleted", Some("the agent deleted it; it stays deleted".into())));
             return Ok(());
@@ -447,6 +480,9 @@ impl Pass<'_> {
         for id in self.lock.catalog.clone() {
             let Ok(e) = crate::workspace::context_layers::resolve_catalog_entry(&id) else { continue };
             let Some(body) = crate::workspace::context_layers::static_pack_body(&e.source) else { continue };
+            if not_own(self.ws, &e.path).is_some() {
+                continue;
+            }
             let Some(current) = read(self.ws, &e.path) else { continue };
             if current == body {
                 self.lock.files.insert(e.path.clone(), sha256_text(body));
@@ -636,7 +672,7 @@ fn version_steps(pass: &mut Pass<'_>, t: &Template) -> R<()> {
             pass.note(&wiki, id, &rel, &text, risky)?;
             continue;
         }
-        let fresh = !lock.files.contains_key(&rel) && read(ws, &rel).is_none();
+        let fresh = !lock.files.contains_key(&rel) && read(ws, &rel).is_none() && not_own(ws, &rel).is_none();
         match (&kind, fresh) {
             // A new layer is stacked; a new skill is made the skills way.
             (FileKind::Context(label), true) => {

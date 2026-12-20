@@ -42,9 +42,7 @@ use crate::db::schema::WorkspaceSession;
 use crate::skills::content::compose_agent_wake_context;
 use crate::workspace::agent_identity::{agent_dir, parse_frontmatter, resolve_project_id};
 use crate::workspace::scheduler::{agent_work_dir, priority_rank};
-use crate::workspace::wake_prompts::{
-    compose_wake_prompt_for_agent, compose_wake_prompt_from_path,
-};
+use crate::workspace::wake_prompts::compose_wake_prompt_for_agent;
 use crate::workspace::work_item::{read_work_item, WorkItem};
 
 /// See module docs. Returns the launch JSON for the chosen wake
@@ -278,7 +276,7 @@ pub fn k2_agents_build_launch(
     // own workflow. Manual launches pass None and get the agent's
     // default wakeup.
     let wake_body = match wakeup_override.as_deref() {
-        Some(p) => compose_wake_prompt_from_path(Path::new(p)),
+        Some(p) => crate::workspace::wake_prompts::compose_wake_prompt_in(&project_path, Path::new(p)),
         None => compose_wake_prompt_for_agent(&project_path, &agent_name),
     };
 

@@ -471,6 +471,8 @@ pub mod session_token;
 pub mod session_origin;
 #[cfg(test)]
 mod shell_floor_e2e_tests;
+#[cfg(all(test, unix))]
+mod heartbeat_own_file_e2e_tests;
 pub mod session_fence;
 // Which agent preset a session was started from.
 pub mod session_preset;

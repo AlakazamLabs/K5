@@ -20,6 +20,7 @@ use std::fs;
 use serde::Serialize;
 
 use crate::workspace::agent_identity::{resolve_agent_name, resolve_project_id};
+use crate::workspace::own_file;
 use crate::db::schema::{AgentHeartbeat, HeartbeatFire};
 
 // Phase 2.5c: cron schedule parsing + next-fire computation.
@@ -257,10 +258,12 @@ fn add_row(
     // workspace-level path the runtime reads from.
     let hb_dir = crate::workspace::agent_identity::workspace_heartbeats_dir(&project_path)
         .join(&name);
-    fs::create_dir_all(&hb_dir)
-        .map_err(|e| format!("Failed to create heartbeat folder: {}", e))?;
     let wakeup_file = hb_dir.join("WAKEUP.md");
-    if !wakeup_file.exists() {
+    // The workspace's own file: one there that isn't read refuses the add
+    // with the reason (before the row exists); its folders are made only in
+    // the workspace.
+    let existing = own_file::body_on(&conn, &project_path, &wakeup_file).map_err(String::from)?;
+    if existing.is_none() {
         // Empty body by design. WAKEUP.md is sent verbatim (frontmatter
         // stripped) on every fire — Launch button or cron — so any
         // placeholder text would become noise in the actual wake
@@ -273,8 +276,7 @@ fn add_row(
         // the user can fill it in.
         let _ = name; // template is name-agnostic now
         let template = "---\ndescription:\n---\n\n";
-        fs::write(&wakeup_file, template)
-            .map_err(|e| format!("Failed to write wakeup.md: {}", e))?;
+        own_file::write_on(&conn, &project_path, &wakeup_file, template)?;
     }
 
     // Store workspace-relative path so project moves don't break rows.
@@ -313,12 +315,12 @@ fn add_row(
     // 0.46.3: a WAKEUP.md that already has a body (a clone brought it, or
     // the folder was kept from an earlier heartbeat of this name) is never
     // overwritten here; `--instructions` is then reported as not written.
-    let existing_body = wakeup_body_bytes(&wakeup_file);
+    let existing_body = wakeup_body_bytes(&project_path, &wakeup_file);
     let kept_existing = instructions.is_some() && existing_body > 0;
     let instructions = if kept_existing { None } else { instructions };
     let has_instructions = instructions.is_some();
     if let Some(text) = instructions {
-        if let Err(e) = fs::write(&wakeup_file, wakeup_file_with_body(&text)) {
+        if let Err(e) = own_file::write_on(&conn, &project_path, &wakeup_file, &wakeup_file_with_body(&text)) {
             // Undo the insert: a row whose instructions silently failed
             // to land would sit waiting on an empty file.
             let _ = AgentHeartbeat::delete(&conn, &project_id, &name);
@@ -365,7 +367,7 @@ fn add_row(
         // 0.46.3: what WAKEUP.md holds now (the body, frontmatter
         // stripped like a fire sends it), so the CLI never calls
         // a file with 102 KB of instructions empty.
-        "wakeupBodyBytes": wakeup_body_bytes(&wakeup_file),
+        "wakeupBodyBytes": wakeup_body_bytes(&project_path, &wakeup_file),
         // `--instructions` was given but the existing body was kept.
         "instructionsKeptExisting": kept_existing,
         // S3: the stored values — the same single source the list reads.
@@ -383,8 +385,10 @@ fn add_row(
 
 /// Bytes of WAKEUP.md's body as a fire would send it (frontmatter
 /// stripped, trimmed); 0 when missing, unreadable or blank.
-fn wakeup_body_bytes(path: &std::path::Path) -> usize {
-    std::fs::read_to_string(path)
+fn wakeup_body_bytes(project_path: &str, path: &std::path::Path) -> usize {
+    own_file::body(project_path, path)
+        .ok()
+        .flatten()
         .map(|raw| crate::workspace::wake_prompts::strip_frontmatter(&raw).trim().len())
         .unwrap_or(0)
 }
@@ -1050,24 +1054,33 @@ pub fn k2_heartbeat_set_instructions(
             .ok_or_else(|| no_such_heartbeat(&name))?;
         wakeup_abs_path(&project_path, &hb.wakeup_path)
     };
-    let existing = fs::read_to_string(&wakeup_abs).unwrap_or_default();
+    // The workspace's own file: one that isn't read is left as it is, and
+    // the edit says why.
+    let existing = own_file::body(&project_path, &wakeup_abs).map_err(String::from)?.unwrap_or_default();
     let next = wakeup_file_replacing_body(&existing, &instructions);
-    if let Some(parent) = wakeup_abs.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create heartbeat folder: {e}"))?;
-    }
-    fs::write(&wakeup_abs, next)
-        .map_err(|e| format!("Failed to write WAKEUP.md instructions: {e}"))?;
+    own_file::write(&project_path, &wakeup_abs, &next)?;
     refresh_wait_after_write(&project_path); // S3 (HB19)
     Ok(())
 }
 
 /// AH9 — a heartbeat's WAKEUP.md body (frontmatter stripped) and its
-/// workspace-relative path. A missing file reads as an empty body.
+/// workspace-relative path. A missing file reads as an empty body, and so
+/// does one that isn't the workspace's own ([`k2_heartbeat_instructions_read`]
+/// says why).
 pub fn k2_heartbeat_instructions(
     project_path: &str,
     name: &str,
 ) -> Result<(String, String), String> {
+    k2_heartbeat_instructions_read(project_path, name).map(|(body, rel, _)| (body, rel))
+}
+
+/// [`k2_heartbeat_instructions`] and, for a WAKEUP.md that isn't read as the
+/// workspace's own file, why (the body is then empty; the workspace is told
+/// once).
+pub fn k2_heartbeat_instructions_read(
+    project_path: &str,
+    name: &str,
+) -> Result<(String, String, Option<String>), String> {
     let db = crate::db::shared();
     let conn = db.lock();
     let project_id = resolve_project_id(&conn, project_path)
@@ -1077,13 +1090,19 @@ pub fn k2_heartbeat_instructions(
         .ok_or_else(|| no_such_heartbeat(name))?;
     drop(conn);
     let abs = wakeup_abs_path(project_path, &hb.wakeup_path);
-    let raw = fs::read_to_string(&abs).unwrap_or_default();
+    let (raw, not_read) = match own_file::body(project_path, &abs) {
+        Ok(text) => (text.unwrap_or_default(), None),
+        Err(r) => {
+            own_file::told(project_path, &r);
+            (String::new(), Some(r.to_string()))
+        }
+    };
     let body = crate::workspace::wake_prompts::strip_frontmatter(&raw);
     let rel = abs
         .strip_prefix(project_path)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| format!(".k2/heartbeats/{}/WAKEUP.md", hb.name));
-    Ok((body, rel))
+    Ok((body, rel, not_read))
 }
 
 /// `wakeup_path` is stored workspace-relative, with an absolute fallback
@@ -1317,7 +1336,7 @@ fn heartbeat_tick_candidates(project_path: &str) -> Vec<HeartbeatFireCandidate> 
         // `wakeup_added` and the schedule counts from then: slots that
         // passed while empty are skipped, never replayed as catch-ups.
         let episode = wait::open_episode(&conn, &project_id, &hb.name, hb.last_fired.as_deref());
-        match wait::wakeup_body(&wakeup_abs) {
+        match wait::wakeup_body_in(std::path::Path::new(project_path), &wakeup_abs) {
             wait::WakeupBody::Empty => {
                 if episode != Some(wait::WakeupEpisode::Empty) {
                     let _ = HeartbeatFire::insert_with_schedule(

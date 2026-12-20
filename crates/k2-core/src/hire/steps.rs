@@ -2,7 +2,6 @@
 //! and create (the recipe). Each returns whether it changed anything, so a
 //! converge re-run reports `changed: false`.
 
-use std::fs;
 use std::path::Path;
 
 use super::recipe::{HeartbeatIn, InlineLayer, SkillIn, WikiNote};
@@ -220,10 +219,8 @@ pub fn add_inline_layer(path: &str, label: &str, markdown: &str) -> Result<bool,
     let safe = sanitize_layer_label(label).map_err(HireError::usage)?;
     let rel = format!(".k2/context/{safe}.md");
     let dest = Path::new(path).join(&rel);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| HireError::usage(format!("mkdir context: {e}")))?;
-    }
-    fs::write(&dest, markdown).map_err(|e| HireError::usage(format!("write context layer: {e}")))?;
+    // The workspace's own file: written only in the workspace, folders too.
+    crate::workspace::own_file::write(path, &dest, markdown).map_err(HireError::usage)?;
     match context_layers::add_layer(path, Some(&rel), None, Some(&safe)) {
         Ok(_) => Ok(true),
         Err(ContextError::DuplicateLayer(_)) => Ok(false),

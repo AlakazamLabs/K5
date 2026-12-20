@@ -460,16 +460,17 @@ pub fn handle_set(body: &[u8]) -> CliResponse {
     }
     // The digest's optional instructions file, so there's something to edit.
     if current_row.is_none() && enabled {
+        // The workspace's own file: made only where it isn't, and only in
+        // the workspace (the digest goes without it otherwise).
         let wakeup = std::path::Path::new(&path).join(format!(".k2/heartbeats/{}/WAKEUP.md", digest::DIGEST_NAME));
-        if let Some(dir) = wakeup.parent() {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                k2_core::log_debug!("[mail-watch] digest folder: {e}");
+        match k2_core::workspace::own_file::body(&path, &wakeup) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                if let Err(e) = k2_core::workspace::own_file::write(&path, &wakeup, "---\ndescription: what to do with the new mail\n---\n\n") {
+                    k2_core::log_debug!("[mail-watch] digest WAKEUP.md: {e}");
+                }
             }
-        }
-        if !wakeup.exists() {
-            if let Err(e) = std::fs::write(&wakeup, "---\ndescription: what to do with the new mail\n---\n\n") {
-                k2_core::log_debug!("[mail-watch] digest WAKEUP.md: {e}");
-            }
+            Err(r) => k2_core::workspace::own_file::told(&path, &r),
         }
     }
     if let Err(e) = k2_core::heartbeats::wait::refresh_project(&path) {

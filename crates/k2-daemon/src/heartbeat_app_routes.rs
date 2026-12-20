@@ -545,10 +545,13 @@ fn handle_read(
                 })
                 .unwrap_or(false);
             if pass.has_cap_in_room(&room.project_id, CAP_FILES_READ) && body_in_scope {
-                match hb::k2_heartbeat_instructions(root, name) {
-                    Ok((body, rel)) => {
+                match hb::k2_heartbeat_instructions_read(root, name) {
+                    Ok((body, rel, not_read)) => {
                         v["instructions"] = Value::String(body);
                         v["wakeupPath"] = Value::String(rel);
+                        if let Some(why) = not_read {
+                            v["instructionsNotRead"] = Value::String(why);
+                        }
                     }
                     Err(e) => return core_err(root, &e),
                 }

@@ -80,10 +80,12 @@ pub fn lock_path(workspace: &str) -> PathBuf {
 /// template in).
 pub fn read(workspace: &str) -> Result<Option<TemplateLock>, HireError> {
     let p = lock_path(workspace);
-    let text = match std::fs::read_to_string(&p) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(HireError::internal(format!("{}: {e}", p.display()))),
+    // The workspace's own file, read only from the workspace itself; one
+    // that isn't read is said, never taken as absent.
+    let text = match crate::workspace::own_file::text_inside(workspace, &p, crate::workspace::own_file::BODY_BYTES) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Ok(None),
+        Err(r) => return Err(HireError::new(409, "bad_template_lock", format!("{r} Fix or remove it, then re-run."))),
     };
     toml::from_str(&text)
         .map(Some)
@@ -92,12 +94,9 @@ pub fn read(workspace: &str) -> Result<Option<TemplateLock>, HireError> {
 
 pub fn write(workspace: &str, lock: &TemplateLock) -> Result<(), HireError> {
     let p = lock_path(workspace);
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| HireError::internal(format!("{}: {e}", parent.display())))?;
-    }
     let mut text = String::from(concat!("# Written by ", product_name!(), " when this agent was made from a template. Don't edit.\n"));
     text.push_str(&toml::to_string(lock).map_err(|e| HireError::internal(format!("template lock: {e}")))?);
-    crate::fs_atomic::atomic_write_str(&p, &text).map_err(|e| HireError::internal(format!("{}: {e}", p.display())))
+    crate::workspace::own_file::write(workspace, &p, &text).map_err(HireError::internal)
 }
 
 /// One take of a pending hello at a time in this process, so two starts

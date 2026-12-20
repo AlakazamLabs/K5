@@ -239,3 +239,41 @@ pub(crate) fn event_mark() -> usize {
 pub(crate) fn events_since(mark: usize) -> Vec<(String, serde_json::Value)> {
     captured_events().lock().expect("capture sink lock")[mark..].to_vec()
 }
+
+/// Run `f`; a read that waits on the pipe at `pipe` is let go after 4 s, so
+/// a wait fails the test instead of hanging it.
+#[cfg(unix)]
+pub(crate) fn at_once<R>(pipe: &std::path::Path, f: impl FnOnce() -> R) -> R {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let t = std::thread::spawn({
+        let (done, pipe) = (done.clone(), pipe.to_path_buf());
+        move || {
+            use std::os::unix::fs::OpenOptionsExt;
+            let start = Instant::now();
+            while !done.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+                if start.elapsed() > Duration::from_secs(4) {
+                    let _ = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&pipe);
+                }
+            }
+        }
+    });
+    let start = Instant::now();
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    let took = start.elapsed();
+    done.store(true, Ordering::SeqCst);
+    t.join().expect("the pipe opener");
+    let out = out.unwrap_or_else(|p| std::panic::resume_unwind(p));
+    assert!(took < Duration::from_secs(4), "it waited {took:?}");
+    out
+}
+
+/// A named pipe at `p`.
+#[cfg(unix)]
+pub(crate) fn mkfifo(p: &std::path::Path) {
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).expect("a path without NUL");
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo {}", p.display());
+}

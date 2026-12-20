@@ -259,3 +259,105 @@ fn template_line_diff_marks_changes() {
     assert_eq!(line_diff("a\nb\nc\n", "a\nB\nc\n"), "@@ line 2\n+B\n-b");
     assert_eq!(line_diff("same\n", "same\n"), "");
 }
+
+// ── the workspace's own files ─────────────────────────────────────────
+
+const ELSEWHERE: &str = "text-of-a-file-elsewhere";
+
+/// v1 hired, then a v2 that changes only files (the same catalog).
+#[cfg(unix)]
+fn hired_files_only(home: &crate::test_env::TempHome) -> (String, String) {
+    let id = uniq("own");
+    let v1: &[(&str, &str)] = &[("ROLE.md", "You are {{name}}. Version one.\n"), ("wiki/Notes.md", "# Notes\n"), ("context/style.md", "# Style v1\n")];
+    library(home, &id, 1, V1_TOML, v1);
+    let path = home.path().join("agents").join(uniq("ag")).to_string_lossy().into_owned();
+    let r = ApplyRequest { path: Some(path.clone()), name: Some("Max".into()), ..ApplyRequest::new(&id) };
+    apply(&r, &HireCaller::Owner).expect("hire v1");
+    let v2: &[(&str, &str)] = &[("ROLE.md", "You are {{name}}. Version two.\n"), ("wiki/Notes.md", "# Notes v2\n"), ("context/style.md", "# Style v2\n")];
+    library(home, &id, 2, V1_TOML, v2);
+    (path, id)
+}
+
+/// A layer whose folder leads out of the workspace, or that has a second
+/// name, is left as it is (its row says why); the rest upgrades.
+#[cfg(unix)]
+#[test]
+fn template_upgrade_leaves_a_file_that_is_not_the_workspaces_own() {
+    let home = setup();
+    let elsewhere = home.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+
+    // A second name for a file outside the workspace.
+    let (path, _) = hired_files_only(&home);
+    let style = Path::new(&path).join(".k2/context/style.md");
+    let there = elsewhere.join("second-name.md");
+    fs::write(&there, "# Style v1\n").unwrap();
+    fs::remove_file(&style).unwrap();
+    fs::hard_link(&there, &style).unwrap();
+    let done = upgrade(&path, None, "user:sam", false, false).expect("upgrade");
+    assert_eq!(status(&done, "style.md"), Some("report"), "{:?}", done.rows);
+    assert_eq!(fs::read_to_string(&there).unwrap(), "# Style v1\n", "the file there is as it was");
+    assert_eq!(rd(&path, ".k2/wiki/Notes.md"), "# Notes v2\n", "the rest upgrades");
+
+    // The context folder leads to an ordinary folder outside the workspace.
+    let (path, _) = hired_files_only(&home);
+    let context = Path::new(&path).join(".k2/context");
+    let there = elsewhere.join("context");
+    fs::rename(&context, &there).unwrap();
+    std::os::unix::fs::symlink(&there, &context).unwrap();
+    let before = fs::read_to_string(there.join("style.md")).unwrap();
+    let done = upgrade(&path, None, "user:sam", false, false).expect("upgrade");
+    assert_eq!(status(&done, "style.md"), Some("report"), "{:?}", done.rows);
+    assert_eq!(fs::read_to_string(there.join("style.md")).unwrap(), before, "the file there is as it was");
+    assert!(!there.join("style.md.proposed").exists(), "nothing is made there");
+    assert_eq!(rd(&path, ".k2/wiki/Notes.md"), "# Notes v2\n", "the rest upgrades");
+}
+
+/// A template lock that isn't the workspace's own file is said, with no
+/// text of what it leads to, and never waits.
+#[cfg(unix)]
+#[test]
+fn template_lock_is_read_only_as_the_workspaces_own_file() {
+    let home = setup();
+    let (path, _) = hired(&home);
+    let lock_file = lock::lock_path(&path);
+    let there = home.path().join("elsewhere-lock.txt");
+    fs::write(&there, format!("{ELSEWHERE} = = =\n")).unwrap();
+    fs::remove_file(&lock_file).unwrap();
+    std::os::unix::fs::symlink(&there, &lock_file).unwrap();
+    let e = lock::read(&path).expect_err("not read");
+    assert!(!e.hint.contains(ELSEWHERE), "{}", e.hint);
+    assert!(e.hint.contains("template.lock"), "it names the file: {}", e.hint);
+    assert_eq!(fs::read_to_string(&there).unwrap(), format!("{ELSEWHERE} = = =\n"));
+
+    fs::remove_file(&lock_file).unwrap();
+    let c = std::ffi::CString::new(lock_file.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let pipe = lock_file.clone();
+    let opener = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&pipe);
+    });
+    let start = std::time::Instant::now();
+    let r = lock::read(&path);
+    assert!(start.elapsed() < std::time::Duration::from_secs(4), "it waited {:?}", start.elapsed());
+    assert!(r.is_err(), "a pipe is not a lock");
+    opener.join().unwrap();
+}
+
+/// A hire's inline layer is written only in the workspace.
+#[cfg(unix)]
+#[test]
+fn an_inline_layer_is_written_only_in_the_workspace() {
+    let home = setup();
+    let path = home.path().join("agents").join(uniq("ag"));
+    fs::create_dir_all(path.join(".k2")).unwrap();
+    let there = home.path().join(uniq("context-elsewhere"));
+    fs::create_dir_all(&there).unwrap();
+    std::os::unix::fs::symlink(&there, path.join(".k2/context")).unwrap();
+    let r = crate::hire::steps::add_inline_layer(&path.to_string_lossy(), "style", "# Style\n");
+    assert!(r.is_err(), "refused");
+    assert_eq!(fs::read_dir(&there).unwrap().count(), 0, "nothing is made there");
+}

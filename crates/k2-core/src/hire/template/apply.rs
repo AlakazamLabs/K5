@@ -575,7 +575,7 @@ pub fn workspace_steps(inp: &StepInput<'_>) -> Result<WorkspaceOutcome, HireErro
         for id in &t.meta.context.catalog {
             let Ok(e) = crate::workspace::context_layers::resolve_catalog_entry(id) else { continue };
             let Some(body) = crate::workspace::context_layers::static_pack_body(&e.source) else { continue };
-            if !files.contains_key(&e.path) && std::fs::read_to_string(Path::new(inp.path).join(&e.path)).is_ok_and(|t| t == body) {
+            if !files.contains_key(&e.path) && crate::workspace::own_file::text_inside(inp.path, &Path::new(inp.path).join(&e.path), crate::workspace::own_file::BODY_BYTES).ok().flatten().is_some_and(|t| t == body) {
                 files.insert(e.path.clone(), sha256_text(body));
             }
         }
