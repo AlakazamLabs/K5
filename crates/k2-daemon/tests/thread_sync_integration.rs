@@ -240,8 +240,10 @@ async fn frame_for(ws: &mut Ws, id: &str, what: &str) -> J {
     panic!("no frame for id {id} ({what}) within 8 frames");
 }
 
-/// No Text frame within `ms` (Pings allowed).
-async fn assert_no_frame(ws: &mut Ws, ms: u64, what: &str) {
+/// No frame for `id` within `ms`. Another message's frame may come: a held
+/// message's line says what it waits for, and that can change meanwhile (a
+/// card asked on the Thread is a question open).
+async fn assert_no_frame_for(ws: &mut Ws, id: &str, ms: u64, what: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -250,9 +252,11 @@ async fn assert_no_frame(ws: &mut Ws, ms: u64, what: &str) {
         }
         match timeout(left, ws.next()).await {
             Err(_) => return,
+            Ok(Some(Ok(Message::Text(t)))) => {
+                let f: J = serde_json::from_str(&t).unwrap_or_else(|e| panic!("frame JSON ({e}): {t}"));
+                assert_ne!(f["id"], id, "{what}: must not receive {t}");
+            }
             Ok(Some(Ok(Message::Ping(_)))) | Ok(Some(Ok(Message::Pong(_)))) => continue,
-            Ok(Some(Ok(Message::Text(t)))) if t.contains(r#""collection":"activity""#) => continue,
-            Ok(Some(Ok(Message::Text(t)))) => panic!("{what}: must not receive {t}"),
             Ok(other) => panic!("{what}: unexpected {other:?}"),
         }
     }
@@ -405,7 +409,7 @@ async fn every_thread_write_reaches_every_live_view() {
             let prose_id = prose["id"].as_str().expect("id").to_string();
             for (ws, who) in [(&mut a, "window A"), (&mut b, "window B")] {
                 frame_for(ws, &prose_id, &format!("prose on {who}")).await;
-                assert_no_frame(ws, 300, &format!("a card update after prose on {who}")).await;
+                assert_no_frame_for(ws, &ask2_id, 300, &format!("a card update after prose on {who}")).await;
             }
             let tapped = post_as(port, OWNER_TOKEN, "/cli/thread/answer", serde_json::json!({
                 "addr": sales, "id": ask2_id, "answer": "Blue"
@@ -419,13 +423,27 @@ async fn every_thread_write_reaches_every_live_view() {
                 assert_eq!(f["seq"], ask2["seq"], "a card keeps its seq: {f}");
             }
 
-            // 3 (fail-closed). Another room's socket saw none of it.
-            assert_no_frame(&mut elsewhere, 300, "a socket on another conversation").await;
+            // 3 (fail-closed). Another room's socket saw none of it: only its
+            // own warm-up's line may change there (it waits for its agent).
+            let own_warm_up = |f: &J| f["doc"]["body"] == "warm-up";
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+            while let Ok(m) = timeout(deadline.saturating_duration_since(tokio::time::Instant::now()), elsewhere.next()).await {
+                match m {
+                    Some(Ok(Message::Text(t))) if t.contains(r#""collection":"activity""#) => {}
+                    Some(Ok(Message::Text(t))) => {
+                        let f: J = serde_json::from_str(&t).unwrap_or_else(|e| panic!("frame JSON ({e}): {t}"));
+                        assert!(own_warm_up(&f), "a socket on another conversation: must not receive {t}");
+                    }
+                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+                    other => panic!("a socket on another conversation: unexpected {other:?}"),
+                }
+            }
             // ...and a post there never reaches this room's guest.
             let there = post_as(port, OWNER_TOKEN, "/cli/thread/post", serde_json::json!({
                 "addr": other, "text": "other room", "via": "compose"
             }));
-            let f = next_frame(&mut elsewhere, "post on the other room").await;
+            let there_id = there["id"].as_str().expect("id").to_string();
+            let f = frame_for(&mut elsewhere, &there_id, "post on the other room").await;
             assert_eq!(f["id"], there["id"], "{f}");
             // Drain this room's own remaining frames for 500 ms: Thread
             // frames of this room only.
