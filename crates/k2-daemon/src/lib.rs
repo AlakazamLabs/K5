@@ -687,6 +687,7 @@ pub mod garden_access;
 // Permission cards on by default (0.46.11): the boot pass and the owner's
 // one notice.
 pub mod permission_default;
+pub mod db_switch_notice;
 pub mod card_tiers;
 pub mod cards_routes;
 pub(crate) mod card_audit;

@@ -1840,6 +1840,8 @@ pub fn migrate_legacy_apps_switch() -> Result<bool, String> {
 
 mod usage_default;
 mod beta_updates;
+mod mark_once;
+pub use mark_once::mark_once;
 pub use beta_updates::{apply_beta_updates_rc_default, BetaUpdatesRcDefault};
 pub use usage_default::{apply_usage_single_record_default, default_antigravity_limits, UsageSingleRecordDefault, USAGE_SINGLE_RECORD_DEFAULT_KEY};
 /// The settings key that records the 0.46.11 permission-cards pass.
@@ -2515,6 +2517,7 @@ mod tests {
     use super::*;
     mod usage_default_tests;
     mod beta_updates_tests;
+    mod mark_once_tests;
 
     /// Each test points HOME at a fresh tempdir so `~/.k2/settings.json`
     /// is isolated from the developer's real settings file and from

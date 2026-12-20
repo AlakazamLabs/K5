@@ -2088,8 +2088,8 @@ async fn async_main() {
     if crate::garden_access::boot() {
         log_debug!("[daemon] Garden access: the one-time upgrade pass ran");
     }
-    // Permission cards (0.46.11): the owner's one notice, when the boot
-    // pass above turned the switch on.
+    crate::db_switch_notice::notify(); // once: what the database switch allows
+    // Permission cards: the owner's notice, when the pass above turned the switch on.
     if crate::permission_default::notify(permission_cards_default) {
         log_debug!("[daemon] Permission cards: on by default; the owner was told");
     }
