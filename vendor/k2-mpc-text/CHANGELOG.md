@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.2.33: pairs with kit v0.29.1
+
+**Requires `k2-mpc-base` v0.29.1**: kit v0.29.1 retires `switch_to_standard` and
+`revert_switch`, which this pack's parity list no longer names. This pack's behaviour is
+unchanged from v0.2.32.
+
+- **The engine switch goes one way, to the native engine** (pairs with the kit's change; needs the
+  next kit release). The parity list's engine-switch row lists `engine_info`, `switch_to_native`
+  and `confirm_switch`; `switch_to_standard` and `revert_switch` are gone from the kit, with their
+  agent verbs, and so from this list and `docs/PARITY.md`. No behaviour of this pack changes.
+- Pairs with kit v0.29.1, and so with kit v0.28.0's changes, for which this pack had no release
+  (its lock moved to k2-mpc-base 0.28.0 with no code change). Of kit v0.29.1's changes, the one
+  that breaks a pack (a draft node's `attrs` and `weak` are `index::Attrs`) is for packs that
+  build a structure index, which this one doesn't; its pack additions (`Pack::end_records`,
+  `Pack::checks_edit_neighbours`, `VerbCtx::base`) are opt-in. The other changes are the host's
+  (`Session::subscribe` sends one shared event) and the native engine's (off).
+- `Cargo.lock`: k2-mpc-base 0.29.1 and the crate version 0.2.33.
+
 ## v0.2.32: pairs with kit v0.27.0
 
 **Requires `k2-mpc-base` v0.27.0**. This pack's behaviour is unchanged from v0.2.31.
