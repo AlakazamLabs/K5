@@ -350,17 +350,11 @@ id = "GHSA-v6wh-96g9-6wx3"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "Dev server only (vite 8 for the renderer, vite 5 inside vitest); never ships and vite.config.ts doesn't set server.host, so it listens on localhost. launch-editor items are Windows dev machines. Fix: newer vite/vitest majors."
 
-# vite 8.0.1
+# vite 5.4.21 (vitest 2.1.9 and vite-node 2.1.9 only; the renderer's vite is 8.1.7, fixed)
 [[IgnoredVulns]]
-id = "GHSA-p9ff-h696-f583"
+id = "GHSA-p4f5-76q4-ffq7"
 ignoreUntil = 2027-01-15T00:00:00Z
-reason = "Dev server only (vite 8 for the renderer, vite 5 inside vitest); never ships and vite.config.ts doesn't set server.host, so it listens on localhost. launch-editor items are Windows dev machines. Fix: newer vite/vitest majors."
-
-# vite 8.0.1
-[[IgnoredVulns]]
-id = "GHSA-v2wj-q39q-566r"
-ignoreUntil = 2027-01-15T00:00:00Z
-reason = "Dev server only (vite 8 for the renderer, vite 5 inside vitest); never ships and vite.config.ts doesn't set server.host, so it listens on localhost. launch-editor items are Windows dev machines. Fix: newer vite/vitest majors."
+reason = "Test runner only: the hole needs a vite dev server exposed to the network (--host or server.host). vitest 2.1.9 runs vite 5 in-process (vitest run, node environment, no UI, no browser mode), so it never listens; never ships. No 5.x fix (fixed in 6.4.6), and vitest 2 requires vite 5. Fix: vitest 3+ (own upgrade, many tests), then drop this entry."
 
 # vitest 2.1.9
 [[IgnoredVulns]]
