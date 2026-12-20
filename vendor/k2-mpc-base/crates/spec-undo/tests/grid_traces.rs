@@ -1767,10 +1767,7 @@ fn holders_differ(
 // ---------- the runs ----------
 
 fn traces_per_class() -> u64 {
-    std::env::var("GRID_TRACES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(256 / CLASSES.len() as u64 + 1)
+    k2_mpc_base::differential::runs("GRID_TRACES", 256 / CLASSES.len() as u64 + 1)
 }
 
 /// One class's share of a run.
@@ -1935,10 +1932,7 @@ fn grid_traces_model_equals_kit() {
 /// class `write_with_no_identity` (an outside save recorded with no identity).
 #[test]
 fn grid_mutants_each_fail() {
-    let per: u64 = std::env::var("GRID_MUTANT_TRACES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(24);
+    let per: u64 = k2_mpc_base::differential::runs("GRID_MUTANT_TRACES", 24);
     let shard = std::env::var("GRID_CLASSES").ok();
     let job = std::env::var("K2_COMPUTE_JOB").unwrap_or_default();
     let mut survived = Vec::new();

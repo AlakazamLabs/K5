@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::index_read::node_of;
 use super::struct_index::Target;
-use super::verbs::{check_plan, Ran};
+use super::verbs::{check_plan, Caller, PackRefused, Ran};
 use super::*;
 use crate::index::read::{self as iread, NodeChange, NodeChangeKind};
 use crate::index::{IndexView, KeyClass, NodeKey};
@@ -38,11 +38,7 @@ pub(super) struct BaseSide {
 /// What the base side found: go on at head, or the pack refused the call at `v`.
 pub(super) enum BaseRun {
     Side(Box<BaseSide>),
-    Refused {
-        entry: &'static crate::errors::ErrorEntry,
-        why: String,
-        next: String,
-    },
+    Refused(PackRefused),
 }
 
 /// The node-level changes: either one overlaps any other change to the node.
@@ -105,7 +101,7 @@ impl BlobSession {
         verb: &BlobVerb,
         args: &[String],
         json: bool,
-        caller: &str,
+        caller: &Caller,
     ) -> std::result::Result<BaseRun, ToolRunError> {
         if planted!(BaseWholeDoc) {
             return Err(SessionError::Stale {
@@ -137,9 +133,7 @@ impl BlobSession {
                         (d, touched)
                     }
                 }
-                Ran::Refused { entry, why, next } => {
-                    return Ok(BaseRun::Refused { entry, why, next })
-                }
+                Ran::Refused(r) => return Ok(BaseRun::Refused(r)),
             }
         };
         let side = self.base_side_from(v, t, spec, head, view_v, d_v, touched)?;
@@ -180,7 +174,8 @@ impl BlobSession {
         // the outside saves since V: only a writer the pack proves keeps keys may lie between
         if !planted!(PairingAssumed) {
             let versions = t.store.blob_versions(self.doc_id)?;
-            let crossings = self.crossings(spec, &t.store, &t.space, &versions, v, t.version)?;
+            let crossings =
+                self.crossings(spec, &t.store, &t.space, &versions, v, t.version, t.wa)?;
             if let Some(c) = crossings
                 .iter()
                 .find(|c| c.pairing != Some(SavePairing::Proven))
@@ -305,6 +300,7 @@ impl BlobSession {
         {
             let target = Target {
                 store: t.store.clone(),
+                wa: t.wa,
                 space: t.space.clone(),
                 version: *vid,
                 ver: ver.clone(),

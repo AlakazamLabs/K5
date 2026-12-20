@@ -9,36 +9,47 @@
 //!
 //! The contract is in `docs/SESSIONS.md`, "Tier 0".
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use super::beneath::{self, Beneath, Refusal};
 use super::config::Config;
-use super::disk::{self, DiskCheck, DiskState, FileStat, FlushOutcome, NotWritten, Probe};
+use super::disk::{
+    self, outside_name, shown_path, DiskCheck, DiskState, FileStat, FlushOutcome, NotWritten, Probe,
+};
 use super::error::{Result, SessionError};
 use super::host::{Action, AuditEvent, Host, LeaseEnd, LeaveReason, Need, PurgedScope};
 use super::live::{probe_error, probe_problem, Joined, NotReached, PurgeOutcome};
-use super::pack::Declined;
+use super::open_files::{FileClaim, FileToken};
+use super::pack::{Declined, PackRefusal};
 use super::participant::{
     ConnId, Participant, ParticipantKind, RosterEntry, Stay, EXTERNAL_PID, IMPORT_PID,
 };
 use super::presence::{self, Presence};
 use super::ratelimit::Bucket;
+use super::unmerged::UnmergedSave;
 
 mod annot;
 mod base;
 mod batch;
+mod change_check;
+mod holds_source;
 mod index_page;
 mod index_read;
 mod index_tool;
+mod lineage;
+mod markup;
 mod node_claims;
 mod opened;
 mod promote;
+#[cfg(test)]
+pub(super) use promote::SECOND_DIFF;
+mod purge_text;
 mod revert;
 mod struct_index;
 mod verb_log;
@@ -47,20 +58,26 @@ use crate::anchor::{AnchorJudgment, AnchorRules, CandidateWhy};
 use crate::blob::{
     BlobError, BlobId, BlobReader, BlobStore, CheapSet, HintSource, LockWait, VersionPut,
 };
-use crate::index::{Fingerprint, IndexDraft, IndexLimits, IndexNode, IndexRefused, IndexSpec};
+use crate::fair::{Announced, FairGuard, FairMutex};
+use crate::index::{
+    Fingerprint, IndexDraft, IndexLimits, IndexNode, IndexRefused, IndexSpec, NodeKey,
+};
 use crate::store::{
     Approval, ApprovalState, BlobReason, BlobSync, BlobVersion, ChunkCommit, DocId, DocKey,
-    DocMeta, DocStore, PurgeCounts, StoreError, VersionId, BLOB_DOC_PACK,
+    DocMeta, DocStore, Namer, PurgeCounts, StoreError, TextQuery, VersionId, WriteAs,
+    BLOB_DOC_PACK,
 };
 pub use batch::BatchCall;
+pub use change_check::{BlobChange, BlobChangeHow};
 pub use index_read::INDEX_ADDRS_MAX;
 pub use node_claims::NODE_CLAIM_ROOT;
 pub use promote::{Promoted, Promotion};
+pub use purge_text::{FoundIn, PurgeText, PurgeTextOutcome, TextRead, TextSearch, VersionSearch};
 pub use revert::RevertWhat;
 pub use struct_index::{IndexInput, IndexJob};
 pub use verbs::{
     BlobPlan, BlobVerb, BlobVerbCtx, BlobVerbFn, BlobVerbKind, BlobVerbOut, BlobVerbRefused,
-    MergeBound, Span, VerbInput, VerbMerge, BASE_REPLANS_MAX,
+    MergeBound, Span, VerbInput, VerbMerge, BASE_REPLANS_MAX, EXPECT_TIME_MAX_MS, KIT_DETAIL_KEYS,
 };
 
 /// The participant a pack's merge of a conflicting save is attributed to (tier 0.5).
@@ -112,7 +129,9 @@ impl Lineage {
 }
 
 /// How many of a doc's latest versions the kit reads to find the one a save's stamp names
-/// ([`BlobPack::save_lineage`]); a stamp naming none of them is another writer's line.
+/// ([`BlobPack::save_lineage`]); a stamp naming none of them is another writer's line. Also how
+/// far back it reads for the last outside save, for a save over the kit's write
+/// ([`BlobPack::merge3_bytes`]); with none among them the save keeps both.
 pub const LINEAGE_VERSIONS_READ: usize = 32;
 
 /// An outside save to merge from a base the kit knows ([`BlobPack::merge3_known`]).
@@ -132,6 +151,12 @@ pub struct SaveMerge<'a> {
 /// [`AnyFile`]; a later pack (tier 0.5) supplies [`BlobPack::merge3_bytes`] to turn
 /// conflicting saves into merges.
 pub trait BlobPack: Send + Sync {
+    /// The pack's name in the holds index ([`super::HoldRow::pack`], v0.29.1): `pptx`, `psd`.
+    /// Default: the kit's tier-0 pack name ([`crate::store::BLOB_DOC_PACK`]).
+    fn pack_name(&self) -> &str {
+        crate::store::BLOB_DOC_PACK
+    }
+
     /// Whether [`BlobPack::merge3_bytes`] can do anything (the kit then reads base, ours and
     /// theirs into memory, up to [`Config::blob_merge_max_bytes`] each). Default: no.
     fn can_merge(&self) -> bool {
@@ -139,8 +164,12 @@ pub trait BlobPack: Send + Sync {
     }
 
     /// Merge `ours` (the doc's current version) and `theirs` (what another program saved)
-    /// from `base` (what the file held before). Called with the session locked: bounded, no
-    /// I/O. Default: [`BlobMerge::Unsupported`].
+    /// from `base` (what the file held before). When the file held the kit's write, the kit asks
+    /// it once for each image the file held since the last outside save (that save, then each
+    /// the kit wrote, at most 9), and takes the merge only when every one gives the same bytes
+    /// (`docs/SESSIONS.md`, "A save over the kit's write"): so it must answer from its three
+    /// arguments alone. Called with the session locked: bounded, no I/O. Default:
+    /// [`BlobMerge::Unsupported`].
     fn merge3_bytes(&self, base: &[u8], ours: &[u8], theirs: &[u8]) -> BlobMerge {
         let _ = (base, ours, theirs);
         BlobMerge::Unsupported
@@ -148,8 +177,8 @@ pub trait BlobPack: Send + Sync {
 
     /// Merge a save whose base the kit knows ([`SaveMerge::base_is`]): the version the app
     /// opened ([`BlobSession::note_opened`]). The kit asks it even after it wrote the file
-    /// since the last outside save, where it keeps both without asking
-    /// [`BlobPack::merge3_bytes`]: the base predates its write. Called with the session locked:
+    /// since the last outside save, from that one base, where with no known base it asks
+    /// [`BlobPack::merge3_bytes`] from each image the file held since. Called with the session locked:
     /// bounded, no I/O. Default: [`BlobPack::merge3_bytes`] on the known base.
     fn merge3_known(&self, m: &SaveMerge<'_>) -> BlobMerge {
         self.merge3_bytes(m.base, m.ours, m.theirs)
@@ -229,6 +258,32 @@ pub trait BlobPack: Send + Sync {
         crate::anchor::candidate_by_default(was, node)
     }
 
+    /// **Whether a node's address can hold a word of the file's** (`docs/SESSIONS.md`,
+    /// "Annotations"): a name, a path, a text, escaped or as a digest of it. Asked by a purge: an
+    /// address that can is content, so it goes from the comments, their history and the verb logs
+    /// once the version that had it is purged, and [`crate::index::PURGED_ADDRESS`] stands there.
+    /// A file type whose addresses are the file's own numbers or ids answers `false`, and they
+    /// stay: a comment finds its node again should it come back. Default: any address the kit
+    /// didn't mint can.
+    fn address_holds_words(&self, key: &NodeKey) -> bool {
+        !key.is_minted()
+    }
+
+    /// **Whether this file holds `text`**, asked by an owner's purge by text of each version whose
+    /// index and raw bytes don't show it as the owner wrote it ([`BlobSession::purge_text`]): `src`
+    /// gives the version's `size` bytes. Hold each string a person could have put it in to
+    /// [`TextQuery::find_in`], which has the kit's rule. [`TextRead::All`] only after reading every
+    /// one, compressed parts included: the owner is then told what the file holds, or that it
+    /// doesn't; [`TextRead::AllButPictures`] when it holds pictures, whose text isn't read. A copy
+    /// found ends the reading: then the rest needn't be read. [`TextRead::AllButNumbers`] where the
+    /// text can be how a cell's number looks, which no string of the file shows. Default
+    /// [`TextRead::NotSearched`],
+    /// and told so.
+    fn holds_text(&self, src: &mut dyn Read, size: u64, text: &TextQuery) -> TextRead {
+        let _ = (src, size, text);
+        TextRead::NotSearched
+    }
+
     /// The pack's view schema, with its
     /// [`crate::view_index::BlobView`]: how a version's structure index maps to the view index
     /// ([`crate::view_index::ViewIndex::blob`], [`BlobSession::view_index`]). The same schema
@@ -279,6 +334,17 @@ pub trait BlobPack: Send + Sync {
     /// one is cut by content only. Default 0: never asked.
     fn chunk_hints_up_to(&self) -> u64 {
         0
+    }
+
+    /// **The attributes [`BlobPack::index`] leaves out** of a node when they have their usual value
+    /// (`docs/SESSIONS.md`, "Attributes left out"): the kit fills them in when a node is read
+    /// ([`BlobSession::index_nodes`], the show verb) and on either side of an attribute an edit
+    /// changed. They are never stored, hashed or compared, so declaring one changes no row.
+    /// A host's own read of the index ([`BlobSession::index_view`]) and a verb's
+    /// ([`BlobVerbCtx::index`]) have the nodes as stored ([`crate::index::fill_attrs`] gives
+    /// the rest). Default: none.
+    fn attr_defaults(&self) -> &'static [crate::index::AttrDefault] {
+        &[]
     }
 
     /// **The file type's own verbs** (`docs/SESSIONS.md`, "Verbs on a blob doc"): each a pure
@@ -349,6 +415,42 @@ pub trait BlobPack: Send + Sync {
     /// none.
     fn errors(&self) -> &'static [crate::errors::ErrorEntry] {
         &[]
+    }
+
+    /// Whether the kit asks [`BlobPack::check_change`] of every new version it commits. Default
+    /// `false`: the hook is never called and nothing is read for it, so a pack that doesn't opt
+    /// in pays nothing.
+    fn checks_changes(&self) -> bool {
+        false
+    }
+
+    /// **Whether the file type can take a new version** (asked only when
+    /// [`BlobPack::checks_changes`]; `docs/SESSIONS.md`, "A pack's check of every new version"),
+    /// as [`super::Pack::check_edit`] is asked of a live change. Every writer's version is asked,
+    /// people's included, just before its commit: a verb's, a batch's (once, as a whole), a
+    /// whole-file write's, a host's own save's ([`BlobSession::expect_save`], before the host
+    /// writes the file), a restore's, a revert's, an undo's and a redo's; and the file type's
+    /// merge of an outside save. `before` is the doc's current version, `after` the new one, each
+    /// read forward and only as far as the pack needs; `change` says what makes it and who.
+    ///
+    /// A refusal is `MPC-E823` `pack_refused` at the call (the pack's own code in the report's
+    /// details): nothing is written, the version doesn't move, and a dry run refuses alike. A
+    /// refused **merge** refuses nobody: the save is on disk already, so it keeps both, as a
+    /// merge that answers [`BlobMerge::Conflict`] does.
+    ///
+    /// Not asked: an outside save itself and the import (they are the file), a purge (erasure
+    /// always goes through), and a version with the current one's bytes (none is made).
+    ///
+    /// Pure and bounded, no I/O of its own: a restore's and a merge's are asked with the session
+    /// locked. Default: every version passes.
+    fn check_change(
+        &self,
+        change: &BlobChange<'_>,
+        before: &mut dyn Read,
+        after: &mut dyn Read,
+    ) -> std::result::Result<(), PackRefusal> {
+        let _ = (change, before, after);
+        Ok(())
     }
 }
 
@@ -819,6 +921,10 @@ pub struct BlobLogEntry {
     /// The version a revert, undo or redo took away ([`BlobVersion::revert`]); `None`
     /// otherwise.
     pub reverts: Option<VersionId>,
+    /// Whether it is a **markup** ([`BlobVerb::is_markup`]): a version a markup verb made, a batch
+    /// of nothing else, or a revert, undo or redo of one. `kind` is [`BlobLogKind::Write`] for
+    /// these as for any verb. False for a kept tier-0 history (a doc promoted to text).
+    pub markup: bool,
 }
 
 /// Returned by [`BlobSession::status`]. Metadata only.
@@ -834,6 +940,9 @@ pub struct BlobStatus {
     pub lease: Option<LeaseInfo>,
     /// `None` without a file.
     pub disk: Option<DiskState>,
+    /// The save the file holds that couldn't be recorded as a version, whatever `disk` says
+    /// ([`UnmergedSave::left_alone`] is always `false` for a stored file: the kit goes on trying).
+    pub unmerged_save: Option<UnmergedSave>,
     /// The doc's conflict copies that exist now (recorded by the kit; oldest first).
     pub conflict_copies: Vec<ConflictCopy>,
     /// Where the current version's structure index stands ([`BlobSession::index_status`]);
@@ -899,6 +1008,8 @@ struct BDisk {
     /// Cleared by every outside save taken in (v0.9.5: a write of ours from before a
     /// person's save, back again, is that person's save).
     own: VecDeque<BlobId>,
+    /// The file is this doc's alone (`open_files.rs`), for as long as this session syncs with it.
+    claim: FileClaim,
     /// The file as last seen, with git's racy mark (`disk::Seen`).
     stat: Option<disk::Seen>,
     /// The file holds an outside save the last look couldn't record: `stat` isn't kept, so every
@@ -913,11 +1024,24 @@ struct BDisk {
     /// pinned version ([`crate::session::Config::opened_hold_ms`]); cleared by an outside save.
     /// In memory only.
     hold_until: Option<u64>,
+    /// The store holds a write-back an ended process left in flight, and no look has read the file
+    /// since: whether it landed isn't known yet ([`BlobSession::settle_in_flight`]).
+    in_flight: bool,
+}
+
+impl BDisk {
+    /// The file seen as `stat` just now.
+    fn saw(&mut self, stat: FileStat) {
+        self.claim.saw(&stat);
+        self.stat = Some(disk::Seen::now(stat));
+    }
 }
 
 /// An outside save in the file that couldn't be recorded ([`BDisk::unrecorded`]).
 struct Unrecorded {
     id: BlobId,
+    /// Since when the file has held a save no version does ([`UnmergedSave::since_ms`]).
+    since_ms: u64,
     /// What the host was told: once, and again when the cause changes.
     error: String,
     /// The tick tries again from `next_ms` on, waiting twice as long after each failure (up to
@@ -941,6 +1065,11 @@ struct BState {
     /// read at the load: the next version is past it ([`BState::next_vid`]). A rollback closes
     /// the session, and the next load reads it again.
     lost_through: VersionId,
+    /// The store's rollback epoch when the doc was loaded (grouped commits,
+    /// [`DocStore::rollback_epoch`]): read before the load's reads. Behind the store's, the
+    /// doc may hold what the store's reopen dropped: it is refused at its lock, and every write
+    /// it makes is refused by the store ([`BState::wa`]). A rollback closes the session.
+    store_epoch: u64,
     cur: BlobVersion,
     members: Vec<BMember>,
     joins: u64,
@@ -970,6 +1099,15 @@ struct BState {
 }
 
 impl BState {
+    /// The doc's writes, at the rollback epoch it was loaded at ([`WriteAs::Doc`]): the plant
+    /// `anyfile-commit-skips-epoch` makes them the kit's.
+    fn wa(&self) -> WriteAs {
+        if crate::beta_plant::planted("anyfile-commit-skips-epoch") {
+            return WriteAs::Kit;
+        }
+        WriteAs::Doc(self.store_epoch)
+    }
+
     /// The version the doc's next commit takes: past head and past its lost versions.
     fn next_vid(&self) -> VersionId {
         self.vid.max(self.lost_through) + 1
@@ -1008,7 +1146,7 @@ pub(super) fn place_conflict_copy(
     let dir = match host.conflict_dir(&real) {
         None => file.parent(),
         Some(d) => {
-            let what = || format!("the conflict-copy folder {}", d.display());
+            let what = || format!("the conflict-copy folder {}", shown_path(&d, file.root()));
             match Beneath::new(file.root(), &d) {
                 Ok(at) => match beneath::create_dirs(&at) {
                     Ok(Ok(())) => at,
@@ -1056,48 +1194,76 @@ pub(super) fn place_conflict_copy(
         return Ok(None);
     };
     let target = dir.child(OsStr::new(&chosen));
-    let Some(rec) = relative_path(base, &target.path())
-        .to_str()
-        .map(str::to_owned)
-    else {
+    let Some(rec) = copy_record(base, &target.path()) else {
         return Err((
             "the conflict copy's path".into(),
             "not UTF-8: not written".into(),
         ));
     };
-    match disk::atomic_write_at(&target, disk::Place::Create, fill) {
-        Ok(Ok(_)) => Ok(Some(rec)),
-        Ok(Err(NotWritten::Refused(p))) => Err((
+    let written = match disk::atomic_write_at(&target, disk::Place::Create, fill) {
+        Ok(w) => w,
+        Err(e) => return Err(("writing the conflict copy".into(), disk::cause(&e))),
+    };
+    // a temp file the write couldn't remove goes with its outcome's words
+    let left = |why: String| match &written.left {
+        None => why,
+        Some(l) => format!("{why}; and {l}"),
+    };
+    match &written.result {
+        // landed: a write meant to create leaves nothing behind once its rename is done (no
+        // swap, no old file, no attribute to put back), so `left` is empty here
+        Ok(_) => {
+            debug_assert!(written.left.is_none(), "{:?}", written.left);
+            Ok(Some(rec))
+        }
+        Err(NotWritten::Refused(p)) => Err((
             "writing the conflict copy".into(),
-            probe_problem(&target.path(), &p),
+            left(probe_problem(&target.path(), file.root(), p)),
         )),
         // a write meant to create never gives up this way (only a write-back does)
-        Ok(Err(NotWritten::Replaced)) => Err((
+        Err(NotWritten::Replaced) => Err((
             "writing the conflict copy".into(),
-            "another file took its place: not written".into(),
+            left("another file took its place: not written".into()),
         )),
-        Err(e) => Err(("writing the conflict copy".into(), e.to_string())),
     }
 }
 
-/// `target` relative to `base` (both absolute and canonical): `..` up to their common
-/// prefix, then down.
-fn relative_path(base: &Path, target: &Path) -> PathBuf {
+/// How a conflict copy at `target` is recorded: relative to the file's folder `base` (both
+/// absolute and canonical), `..` up to their common prefix, then down, with `/` between the
+/// names on every platform. `None` when a name isn't UTF-8.
+///
+/// On Windows a folder on another drive or share has nothing in common with `base`: its copy is
+/// recorded by its absolute path, spelled as Windows spells it (a `\\?\` path takes no `/`).
+fn copy_record(base: &Path, target: &Path) -> Option<String> {
     let b: Vec<Component<'_>> = base.components().collect();
     let t: Vec<Component<'_>> = target.components().collect();
     let common = b.iter().zip(&t).take_while(|(x, y)| x == y).count();
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
+    if common == 0 {
+        return target.to_str().map(str::to_owned);
     }
-    for c in &t[common..] {
-        out.push(c.as_os_str());
+    let up = (common..b.len()).map(|_| Some(".."));
+    let down = t[common..].iter().map(|c| c.as_os_str().to_str());
+    let names: Vec<&str> = up.chain(down).collect::<Option<_>>()?;
+    Some(names.join("/"))
+}
+
+/// `rec` as it leaves the kit, in an audit event and on the wire. For a copy (at `copy`) under the
+/// doc's `root` it is as recorded; one in a folder of the host's outside it says `<outside>` for
+/// the folder, as an error does ([`crate::errors::redact`]), and keeps the copy's name, by which a
+/// person finds it in the folder the host chose: the record climbs out with `..`, or on Windows
+/// names another drive, and either way goes through folders with people's names. The store keeps
+/// the whole record: the cleanup needs it.
+pub(super) fn shown_record(rec: &str, copy: &Path, root: &Path) -> String {
+    if copy.starts_with(root) {
+        return rec.to_owned();
     }
-    out
+    outside_name(copy)
 }
 
 /// A recorded copy's path: `rec` joined to the file's folder `base`, `..` resolved lexically
-/// (`base` is canonical). An absolute `rec` stands on its own.
+/// (`base` is canonical). An absolute `rec` stands on its own. The separators are the platform's:
+/// `/` on every one, and on Windows `\` too, which a kit before this one recorded there. On Unix
+/// a `\` is a character of a name and stays one.
 pub(super) fn resolve_copy(base: &Path, rec: &str) -> PathBuf {
     let mut out = base.to_path_buf();
     for c in Path::new(rec).components() {
@@ -1114,18 +1280,21 @@ pub(super) fn resolve_copy(base: &Path, rec: &str) -> PathBuf {
 
 /// A doc's blob versions as log entries, oldest first (a blob doc's `log`; a promoted
 /// doc's tier-0 history). `base`: the file's folder, against which conflict copies resolve.
+/// `pack`: the file type, which says what its verbs are (none: no entry is a markup).
 pub(super) fn blob_log(
     store: &DocStore,
     doc_id: DocId,
     base: Option<&Path>,
+    pack: Option<&dyn BlobPack>,
 ) -> Result<Vec<BlobLogEntry>> {
     let approvals: HashMap<VersionId, ApprovalState> = store
         .blob_approvals(doc_id)?
         .into_iter()
         .map(|(v, a)| (v, a.state))
         .collect();
-    Ok(store
-        .blob_versions(doc_id)?
+    let versions = store.blob_versions(doc_id)?;
+    let marked = pack.map_or_else(Default::default, |p| markup::markups(p, &versions));
+    Ok(versions
         .into_iter()
         .map(|(id, v)| {
             let kind = match v.reason {
@@ -1159,6 +1328,7 @@ pub(super) fn blob_log(
                 verb: v.verb,
                 calls: v.calls,
                 reverts: v.revert.map(|r| r.version),
+                markup: marked.contains(&id),
             }
         })
         .collect())
@@ -1180,12 +1350,21 @@ pub struct BlobSession {
     /// This load of the doc, unique across loads and processes (in practice): a ticket from
     /// an earlier load reads as [`NotRecorded::Reloaded`].
     load: u64,
-    state: Mutex<BState>,
+    state: FairMutex<BState>,
+    /// Its file's entry (`open_files.rs`), here for a close that can't take the session's lock.
+    file: std::sync::OnceLock<FileToken>,
     last_used_ms: AtomicU64,
+    /// The [`AuditEvent::DiskError`]s raised so far: whether a close already said why the file
+    /// doesn't hold the doc ([`Self::last_word`]).
+    disk_errors: AtomicU64,
+    /// As [`super::Session`]'s: taken out of the manager while a call held it.
+    retired: std::sync::atomic::AtomicBool,
     index_flight: Arc<struct_index::InFlight>,
     /// Comment writes hold it shared from their admission to their commit; a participant's
     /// erasure holds it alone, so no comment admitted before an erasure commits after it.
     annot_gate: std::sync::RwLock<()>,
+    /// Its link to the manager's holds index (`holds.rs`, v0.29.1).
+    holds: super::holds::HoldsLink,
 }
 
 /// A value no other load of any doc has had: a per-process base from the wall clock, plus a
@@ -1287,6 +1466,7 @@ impl BlobSession {
         key: DocKey,
         (vid, cur): (VersionId, BlobVersion),
         lost_through: VersionId,
+        store_epoch: u64,
     ) -> Self {
         let now = host.now_ms();
         Self {
@@ -1296,13 +1476,18 @@ impl BlobSession {
             pack,
             doc_id,
             load: next_load(),
+            file: std::sync::OnceLock::new(),
             last_used_ms: AtomicU64::new(now),
-            state: Mutex::new(BState {
+            disk_errors: AtomicU64::new(0),
+            retired: std::sync::atomic::AtomicBool::new(false),
+            holds: Default::default(),
+            state: FairMutex::session(BState {
                 key,
                 store: Some(store),
                 closed: None,
                 vid,
                 lost_through,
+                store_epoch,
                 cur,
                 members: Vec::new(),
                 joins: 0,
@@ -1332,6 +1517,8 @@ impl BlobSession {
         store: Arc<DocStore>,
         doc_id: DocId,
     ) -> Result<Self> {
+        // before any read: a commit that fails at the disk during the load leaves it behind
+        let epoch = store.rollback_epoch();
         let meta = store.meta(doc_id)?;
         if meta.pack != BLOB_DOC_PACK {
             return Err(SessionError::PackMismatch {
@@ -1351,12 +1538,14 @@ impl BlobSession {
             meta.key,
             current,
             lost_through,
+            epoch,
         ))
     }
 
     /// Create a blob doc at `key` whose first version is the stored blob `info` (by
     /// [`IMPORT_PID`]), with the file's sync state when it came from a file, in one
-    /// transaction.
+    /// transaction. `epoch` is the store's rollback epoch read before `put` was made: the doc's
+    /// writes are made at it (`store/group.rs`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn import(
         host: Arc<dyn Host>,
@@ -1367,6 +1556,7 @@ impl BlobSession {
         key: DocKey,
         put: &VersionPut,
         from_file: Option<FileStat>,
+        epoch: u64,
     ) -> Result<Self> {
         let info = put.info();
         let now = host.now_ms();
@@ -1400,8 +1590,13 @@ impl BlobSession {
             blob: info.id,
             stat: disk::Seen::now(s).persisted(),
         });
-        let (doc_id, vid) =
-            store.create_blob_doc_with(&meta, &first, sync.as_ref(), put.chunked())?;
+        let (doc_id, vid) = store.create_blob_doc_with(
+            &meta,
+            &first,
+            sync.as_ref(),
+            put.chunked(),
+            WriteAs::Doc(epoch),
+        )?;
         let for_index = (store.clone(), key.clone(), first.blob, first.size);
         let s = Self::build(
             host,
@@ -1413,6 +1608,7 @@ impl BlobSession {
             key,
             (vid, first),
             0,
+            epoch,
         );
         s.want_index_key(&for_index.0, &for_index.1, vid, for_index.2, for_index.3);
         Ok(s)
@@ -1420,20 +1616,33 @@ impl BlobSession {
 
     // ----- plumbing -----
 
-    fn lock(&self) -> Result<MutexGuard<'_, BState>> {
+    fn lock(&self) -> Result<FairGuard<'_, BState>> {
         let g = self.lock_any()?;
         if let Some(e) = &g.closed {
             return Err(e.clone());
         }
         // grouped commits: refused until the session manager reopens the store after a commit
-        // failed at the disk (as a text doc's session: `MPC-E526`, retry)
-        if g.store.as_ref().is_some_and(|s| s.rollback_pending()) {
-            return Err(crate::store::StoreError::Recovering.into());
+        // failed at the disk (as a text doc's session: `MPC-E526`, retry); and a doc loaded at an
+        // earlier rollback epoch is refused until it is loaded again, the store reopened or not
+        if let Some(s) = g.store.as_ref() {
+            if s.rollback_pending() || s.rollback_epoch() != g.store_epoch {
+                return Err(crate::store::StoreError::Recovering.into());
+            }
         }
         Ok(g)
     }
 
-    fn lock_any(&self) -> Result<MutexGuard<'_, BState>> {
+    /// The session lock; a doc taken out of the manager ([`BlobSession::retire`]) is closed here
+    /// by whoever comes next, and refuses.
+    fn lock_any(&self) -> Result<FairGuard<'_, BState>> {
+        let g = self.lock_plain()?;
+        if self.retired.load(Ordering::Acquire) {
+            return Err(self.close_retired(g));
+        }
+        Ok(g)
+    }
+
+    fn lock_plain(&self) -> Result<FairGuard<'_, BState>> {
         self.state
             .lock()
             .map_err(|_| SessionError::Broken("session lock poisoned by a panic".into()))
@@ -1450,6 +1659,9 @@ impl BlobSession {
     }
 
     fn emit(&self, ev: AuditEvent) {
+        if matches!(ev, AuditEvent::DiskError { .. }) {
+            self.disk_errors.fetch_add(1, Ordering::Relaxed);
+        }
         self.host.on_event(&ev);
     }
 
@@ -1464,6 +1676,9 @@ impl BlobSession {
         let conn = st.members[i].conn;
         self.end_node_claims_of(st, conn);
         let m = st.members.remove(i);
+        // the holds index: the pid's row changes, or goes with its last connection
+        let last = !st.members.iter().any(|o| o.p.pid == m.pres.p.pid);
+        self.holds.mark(&m.pres.p.pid, last.then_some(reason));
         self.emit(AuditEvent::Left {
             key: st.key.clone(),
             pid: m.pres.p.pid,
@@ -1512,6 +1727,8 @@ impl BlobSession {
             return Err(SessionError::Forbidden { need: n });
         }
         st.members[i].last_active_ms = now;
+        let pid = st.members[i].p.pid.clone();
+        self.holds.mark(&pid, None);
         Ok(i)
     }
 
@@ -1650,6 +1867,7 @@ impl BlobSession {
         if shared {
             if let Some(m) = st.members.iter_mut().find(|m| m.shares_with(&p)) {
                 m.p = p;
+                self.holds.mark(&m.p.pid, None);
                 m.last_active_ms = now;
                 if stay == Stay::Held {
                     m.stay = Stay::Held;
@@ -1664,11 +1882,22 @@ impl BlobSession {
                     kept: false,
                     prev_ended: None,
                     writers_full: false,
+                    shared_writer: false,
                 });
             }
         }
         st.joins += 1;
-        let pres = Presence::new(p, shared, rights, stay, st.joins, now);
+        let mut pres = Presence::new(p, shared, rights, stay, st.joins, now);
+        // its pid's since, kept while the pid has a connection here (`holds.rs`)
+        if let Some(since) = st
+            .members
+            .iter()
+            .filter(|m| m.p.pid == pres.p.pid)
+            .map(|m| m.since_ms)
+            .min()
+        {
+            pres.since_ms = since;
+        }
         let conn = pres.conn;
         self.emit(AuditEvent::Joined {
             key: st.key.clone(),
@@ -1679,7 +1908,9 @@ impl BlobSession {
         if st.disk.is_some() {
             let _ = self.disk_check(st, now, false);
         }
+        let pid = pres.p.pid.clone();
         st.members.push(BMember { pres, region: None });
+        self.holds.mark(&pid, None);
         Ok(Joined {
             conn,
             client: 0,
@@ -1690,6 +1921,7 @@ impl BlobSession {
             kept: false,
             prev_ended: None,
             writers_full: false,
+            shared_writer: false,
         })
     }
 
@@ -1711,6 +1943,27 @@ impl BlobSession {
     pub fn kick(&self, pid: &str) -> Result<usize> {
         let mut st = self.lock()?;
         Ok(self.remove_pid(&mut st, pid, LeaveReason::Kicked))
+    }
+
+    /// Set this connection's doing line, or clear it, as [`super::Session::set_doing`] does
+    /// (v0.29.1): on the roster row ([`RosterEntry::doing`]) and the holds index's row. Needs
+    /// read. Returns the line as kept.
+    pub fn set_doing(&self, conn: ConnId, doing: Option<&str>) -> Result<Option<String>> {
+        let line = super::participant::doing_line(doing)?;
+        let now = self.now();
+        let mut st = self.lock()?;
+        let i = self.admit(&mut st, conn, Need::Read, Action::View, now)?;
+        st.members[i].doing = line.clone().map(|d| (d, now));
+        Ok(line)
+    }
+
+    /// The holds index: link this doc to its manager's index (once).
+    pub(crate) fn attach_holds(
+        &self,
+        index: &Arc<super::holds::HoldsIndex>,
+        me: std::sync::Weak<dyn super::holds::HoldSource>,
+    ) {
+        self.holds.attach(index, me);
     }
 
     /// Keep a connection present. Needs read.
@@ -1862,6 +2115,8 @@ impl BlobSession {
 
     fn end_lease(&self, st: &mut BState, how: LeaseEnd) {
         if let Some(l) = st.lease.take() {
+            // the holder's mode in the holds index
+            self.holds.mark(&l.pid, None);
             self.emit(AuditEvent::LeaseEnded {
                 key: st.key.clone(),
                 pid: l.pid,
@@ -2082,7 +2337,7 @@ impl BlobSession {
         self.admit(&mut st, conn, Need::History, Action::History, now)?;
         let base = Self::copy_base(&st);
         let store = Self::store(&st)?;
-        blob_log(&store, self.doc_id, base.as_deref())
+        blob_log(&store, self.doc_id, base.as_deref(), Some(&*self.pack))
     }
 
     /// The doc's **live log** (`docs/SESSIONS.md`, "Text → tier 0"): every change it logged
@@ -2200,17 +2455,37 @@ impl BlobSession {
     }
 
     /// Name (or rename) a version (`version --name`). Named versions are never removed by
-    /// retention. Needs edit.
+    /// retention. Needs edit. Refused: an agent or an app over a name a person gave
+    /// ([`SessionError::NamedByPerson`]).
     pub fn name_version(&self, conn: ConnId, vid: VersionId, name: &str) -> Result<()> {
-        let out = self.name_version_inner(conn, vid, name);
+        let out = self.set_version_name(conn, vid, Some(name)).map(|_| ());
         self.for_viewer(conn, out, |_, v| v)
     }
 
-    fn name_version_inner(&self, conn: ConnId, vid: VersionId, name: &str) -> Result<()> {
+    /// Take the name off a version (`version --unname`). `Ok(false)`: it had none. Needs edit.
+    /// Refused: an agent or an app taking off a name a person gave
+    /// ([`SessionError::NamedByPerson`]).
+    pub fn remove_version_name(&self, conn: ConnId, vid: VersionId) -> Result<bool> {
+        let out = self.set_version_name(conn, vid, None);
+        self.for_viewer(conn, out, |_, v| v)
+    }
+
+    /// Version `vid` under `name`, or none. Whether it had one.
+    fn set_version_name(&self, conn: ConnId, vid: VersionId, name: Option<&str>) -> Result<bool> {
         let now = self.now();
         let mut st = self.lock()?;
-        self.admit(&mut st, conn, Need::Edit, Action::Versions, now)?;
-        Ok(Self::store(&st)?.name_blob_version(self.doc_id, vid, name)?)
+        let i = self.admit(&mut st, conn, Need::Edit, Action::Versions, now)?;
+        let by = Namer::from(st.members[i].p.kind);
+        let pid = st.members[i].p.pid.as_str();
+        let store = Self::store(&st)?;
+        let had = store.blob_version(self.doc_id, vid)?.name.is_some();
+        if had && !store.may_rename(self.doc_id, vid, true, by)? {
+            return Err(SessionError::NamedByPerson { version: vid });
+        }
+        if had || name.is_some() {
+            store.set_blob_version_name(self.doc_id, vid, name, by, Some(pid), st.wa())?;
+        }
+        Ok(had)
     }
 
     /// Metadata only; no connection needed.
@@ -2234,6 +2509,7 @@ impl BlobSession {
             connections: st.members.len(),
             lease: st.lease.clone(),
             disk: Self::disk_state(&st),
+            unmerged_save: Self::unmerged_save(&st),
             conflict_copies,
             index,
             merge: self.merge_bound(st.cur.size),
@@ -2255,6 +2531,8 @@ impl BlobSession {
     /// - **a current base**: `base` must be the current version, else
     ///   [`SessionError::Stale`] `{ expected: base, actual }` (re-read and retry). Never
     ///   last-writer-wins. Checked before the upload and again at commit.
+    /// - **the file type's check**, for one that checks every new version
+    ///   ([`BlobPack::check_change`]): its refusal is [`SessionError::PackRefused`].
     ///
     /// The upload runs without the session lock. The new version is durable before this
     /// returns, then written to the file (atomic; echo-suppressed). Equal bytes record
@@ -2289,7 +2567,7 @@ impl BlobSession {
         opts: &BlobWriteOptions,
     ) -> Result<BlobWriteResult> {
         let now = self.now();
-        let (space, pid, auto, cheap, respect, check) = {
+        let (space, pid, auto, cheap, respect, check, ask, wa) = {
             let mut st = self.lock()?;
             let i = self.admit_write(&mut st, conn, Action::WriteBase, now)?;
             self.check_agent_write(&st, i)?;
@@ -2302,6 +2580,7 @@ impl BlobSession {
                 });
             }
             let (respect, check) = self.hold_check(&mut st, i, opts, now)?;
+            let ask = self.change_check(&st, i)?;
             let auto = st.lease.is_none();
             if auto {
                 self.grant(&mut st, i, self.config.lease_auto_ms.max(1), now, true);
@@ -2313,44 +2592,63 @@ impl BlobSession {
                 Self::cheap_set(&st, Some(i)),
                 respect,
                 check,
+                ask,
+                st.wa(),
             )
         };
         // while others hold nodes: the source spooled, read with the file type's index for
-        // what it reaches into, then stored from the spool; off the lock
+        // what it reaches into, then stored from the spool; for a file type that checks every
+        // new version, the spool read again by its check once stored; off the lock
         let mut reach = None;
-        let put = match &check {
-            None => self.blobs.put_version(
+        let mut refused = None;
+        let put = if check.is_none() && ask.is_none() {
+            self.blobs.put_version(
                 &space,
                 Some(self.doc_id),
                 src,
                 LockWait::Try,
                 &cheap,
                 &PackHints(&*self.pack),
-            ),
-            Some((holders, t)) => {
-                let spooled = self.blobs.spool_source(src).map_err(SessionError::from);
-                let checked = spooled.and_then(|mut f| {
-                    let len = f.len();
-                    let r = self.write_reach(t, &mut f, len, holders)?;
-                    f.rewind()?;
-                    Ok((f, r))
-                });
-                match checked {
-                    Ok((mut f, r)) => {
-                        reach = Some(r);
-                        self.blobs.put_version(
-                            &space,
-                            Some(self.doc_id),
-                            &mut f,
-                            LockWait::Try,
-                            &cheap,
-                            &PackHints(&*self.pack),
-                        )
+                wa,
+            )
+        } else {
+            let spooled = self.blobs.spool_source(src).map_err(SessionError::from);
+            let checked = spooled.and_then(|mut f| {
+                let len = f.len();
+                let r = match &check {
+                    Some((holders, t)) => Some(self.write_reach(t, &mut f, len, holders)?),
+                    None => None,
+                };
+                f.rewind()?;
+                Ok((f, r))
+            });
+            match checked {
+                Ok((mut f, r)) => {
+                    reach = r;
+                    let put = self.blobs.put_version(
+                        &space,
+                        Some(self.doc_id),
+                        &mut f,
+                        LockWait::Try,
+                        &cheap,
+                        &PackHints(&*self.pack),
+                        wa,
+                    );
+                    if let (Ok(p), Some((t, who))) = (&put, &ask) {
+                        if p.info().id != t.ver.blob {
+                            let (how, len) = (BlobChangeHow::Write, f.len());
+                            refused = f
+                                .rewind()
+                                .map_err(SessionError::from)
+                                .and_then(|()| self.check_change(t, how, Some(who), &mut f, len))
+                                .err();
+                        }
                     }
-                    Err(e) => {
-                        self.end_auto_lease(auto, &pid);
-                        return Err(e);
-                    }
+                    put
+                }
+                Err(e) => {
+                    self.end_auto_lease(auto, &pid);
+                    return Err(e);
                 }
             }
         };
@@ -2358,9 +2656,10 @@ impl BlobSession {
         let mut guard = self.lock()?;
         let st = &mut *guard;
         let holds = respect.then(|| reach.as_ref().map(|(r, _)| r));
-        let out = match &put {
-            Ok(p) => self.commit_write(st, conn, p, base, opts, holds, now),
-            Err(e) => Err(e.clone().into()),
+        let out = match (&put, refused) {
+            (Ok(_), Some(e)) => Err(e),
+            (Ok(p), None) => self.commit_write(st, conn, p, base, opts, holds, now),
+            (Err(e), _) => Err(e.clone().into()),
         };
         // the put no longer waits: referenced by the version, or given up
         if let Ok(p) = put {
@@ -2377,6 +2676,19 @@ impl BlobSession {
             }
         }
         out
+    }
+
+    /// What the file type's check of a write by member `i` needs ([`BlobPack::check_change`]):
+    /// the current version and who writes; `None` for a file type that checks none.
+    fn change_check(
+        &self,
+        st: &BState,
+        i: usize,
+    ) -> Result<Option<(struct_index::Target, Participant)>> {
+        if !self.asks_change() {
+            return Ok(None);
+        }
+        Ok(Some((self.target_of(st, None)?, st.members[i].p.clone())))
     }
 
     /// Whether an agent's whole-file write by member `i` is checked against others' holds
@@ -2545,6 +2857,7 @@ impl BlobSession {
             std::slice::from_ref(&v),
             None,
             chunked.as_slice(),
+            st.wa(),
         )?[0];
         st.vid = vid;
         st.cur = v;
@@ -2571,6 +2884,8 @@ impl BlobSession {
     ///   With no lease held, the ticket takes one for its length (`auto`), so nobody else
     ///   writes, restores or opens a ticket meanwhile;
     /// - **a current base**: else [`SessionError::Stale`].
+    /// - **the file type's check** ([`BlobPack::check_change`]), here, before the host writes the
+    ///   file: its refusal is [`SessionError::PackRefused`] and no ticket is given.
     ///
     /// One ticket per doc: a new one replaces the open one (only the same participant can
     /// take one: the lease rule). A doc with no file gives [`SessionError::BadPath`].
@@ -2625,15 +2940,29 @@ impl BlobSession {
             return Err(SessionError::BadPath("this session has no file".into()));
         }
         // while others hold nodes: the bytes read with the file type's index for what they
-        // reach into, off the lock, then the call admitted again as it stands now (with no
-        // holds when admitted, the lock is held throughout, so none can arrive)
-        let (_, check) = self.hold_check(st, i, opts, now)?;
-        let (mut guard, i) = match check {
-            None => (guard, i),
-            Some((holders, t)) => {
+        // reach into, and for a file type that checks every new version, its check, off the
+        // lock, then the call admitted again as it stands now (with neither, the lock is held
+        // throughout, so no hold can arrive)
+        let (respect, check) = self.hold_check(st, i, opts, now)?;
+        let ask = self.change_check(st, i)?;
+        let (mut guard, i) = match (check, ask) {
+            (None, None) => (guard, i),
+            (check, ask) => {
                 drop(guard);
-                let (reach, _) =
-                    self.write_reach(&t, &mut &bytes[..], bytes.len() as u64, &holders)?;
+                let size = bytes.len() as u64;
+                let reach = match &check {
+                    Some((holders, t)) => {
+                        Some(self.write_reach(t, &mut &bytes[..], size, holders)?.0)
+                    }
+                    None => None,
+                };
+                if let Some((t, who)) = &ask {
+                    // the current version's own bytes make no version
+                    if self.blobs.id_of(&t.space, &mut &bytes[..])?.0 != t.ver.blob {
+                        let how = BlobChangeHow::Save;
+                        self.check_change(t, how, Some(who), &mut &bytes[..], size)?;
+                    }
+                }
                 let now = self.now();
                 let mut guard = self.lock()?;
                 let st = &mut *guard;
@@ -2646,7 +2975,8 @@ impl BlobSession {
                         actual: st.vid,
                     });
                 }
-                self.check_write_holds(st, &pid, Some(Some(&reach)), now)?;
+                // holds taken since admission can't be judged without the read: they refuse
+                self.check_write_holds(st, &pid, respect.then_some(reach.as_ref()), now)?;
                 (guard, i)
             }
         };
@@ -2658,6 +2988,7 @@ impl BlobSession {
             LockWait::Try,
             &Self::cheap_set(st, Some(i)),
             &PackHints(&*self.pack),
+            st.wa(),
         )?;
         let info = put.info();
         let ttl = self.config.save_ticket_ms.max(1);
@@ -2801,15 +3132,15 @@ impl BlobSession {
         // the file as it is now, hashed as an outside save is
         // (through a handle opened beneath the root: no link followed)
         let on_disk = match disk::open(&path, &root) {
-            Ok(Ok(mut f)) => {
+            Ok(Ok(f)) => {
                 let stat = f.stat;
-                match self.blobs.id_of(&space, &mut f.file).map_err(blob_io) {
+                match self.blobs.id_of(&space, &mut &f).map_err(|e| f.why(e)) {
                     Ok((fid, fsize)) => Some((fid, fsize, stat)),
-                    Err(e) => return Err(self.disk_error(st, &f.real.display().to_string(), e)),
+                    Err(e) => return Err(self.file_error(st, &shown_path(&f.real, &root), &e)),
                 }
             }
             Ok(Err(_)) => None,
-            Err(e) => return Err(self.disk_error(st, &path.display().to_string(), e)),
+            Err(e) => return Err(self.file_error(st, &shown_path(&path, &root), &e)),
         };
         let stat = match on_disk {
             Some((fid, _, stat)) if fid == t.blob => stat,
@@ -2862,6 +3193,7 @@ impl BlobSession {
             std::slice::from_ref(&v),
             Some(&sync),
             chunked.as_slice(),
+            st.wa(),
         );
         // the ticket's put no longer waits: referenced by the save's version, or given up
         match put {
@@ -2879,6 +3211,7 @@ impl BlobSession {
         let d = st.disk.as_mut().expect("has disk");
         d.synced = t.blob;
         d.unrecorded = None;
+        d.claim.saw(&stat);
         d.stat = Some(seen);
         d.own.push_back(t.blob);
         while d.own.len() > OWN_WRITES_KEPT {
@@ -2973,6 +3306,12 @@ impl BlobSession {
             });
         }
         let space = st.key.space.clone();
+        // the file type's check of the version it would make current again
+        if self.asks_change() {
+            let t = self.target_of(st, None)?;
+            let (how, who) = (BlobChangeHow::Restore(vid), &st.members[i].p);
+            self.check_stored_change(&t, how, who, &old.blob, &[], old.size)?;
+        }
         let put = if self.blobs.is_chunked(self.doc_id, &old.blob)? {
             // a chunked version: its bytes read back through its chunks and written again
             // (a restore needs history, so its cheap set is every version's: nothing is
@@ -2985,6 +3324,7 @@ impl BlobSession {
                 LockWait::Try,
                 &Self::cheap_set(st, Some(i)),
                 &PackHints(&*self.pack),
+                st.wa(),
             )?)
         } else {
             if self.blobs.info(&space, &old.blob)?.is_none() {
@@ -3082,7 +3422,7 @@ impl BlobSession {
             }
         }
         let new = cur.settled(state, pid.clone(), now);
-        store.set_blob_approval(self.doc_id, vid, &new)?;
+        store.set_blob_approval_as(self.doc_id, vid, &new, st.wa())?;
         self.emit(AuditEvent::Approval {
             key: st.key.clone(),
             seq: vid,
@@ -3202,7 +3542,7 @@ impl BlobSession {
         let store = Self::store(st)?;
         // a store holding a newer kit's data can't be rewritten: refuse before anything
         // changes (v0.9.5)
-        store.check_rewritable()?;
+        crate::session::purge_check::may_purge(&store, &*self.host)?;
         let all = store.blob_versions(self.doc_id)?;
         let vids: Vec<VersionId> = match version {
             Some(v) if v == st.vid => return Err(StoreError::CurrentVersion(self.doc_id, v).into()),
@@ -3219,8 +3559,22 @@ impl BlobSession {
                 .collect(),
         };
         let mut not_reached = Vec::new();
-        // the file holds the current content first (an outside save is recorded, not lost);
-        // a purge doesn't wait for an app reading a pinned version
+        self.purge_file_first(st, now, &mut not_reached);
+        let gone = self.addresses_gone(st, version.as_ref().map(std::slice::from_ref))?;
+        let counts = self.purge_rows(st, &store, &vids, &gone, now, &mut not_reached)?;
+        let rewrite = Self::purge_rewrite(&store, &st.key, &mut not_reached);
+        self.emit(AuditEvent::Purged {
+            key: st.key.clone(),
+            by,
+            scope: PurgedScope::BlobVersions { version },
+            counts,
+        });
+        Ok(PurgeOutcome::of_blobs(counts, not_reached, rewrite))
+    }
+
+    /// Before a purge: the file holds the current content (an outside save is recorded, not
+    /// lost); a purge doesn't wait for an app reading a pinned version.
+    fn purge_file_first(&self, st: &mut BState, now: u64, not_reached: &mut Vec<NotReached>) {
         if let Some(d) = st.disk.as_mut() {
             d.hold_until = None;
         }
@@ -3231,11 +3585,56 @@ impl BlobSession {
                 not_reached.push(NotReached::File);
             }
         }
+    }
+
+    /// A purge's store rewrite, so no freed page keeps a byte it took; what no purge reaches is
+    /// added to `not_reached`, the doc `key`'s copies set aside with it.
+    fn purge_rewrite(
+        store: &DocStore,
+        key: &DocKey,
+        not_reached: &mut Vec<NotReached>,
+    ) -> Option<crate::store::RewriteReport> {
+        let rewrite = match store.rewrite_file() {
+            Ok(r) => {
+                // the rewrite the purge's commit asked for at the next open is done
+                let _ = store.clear_rewrite_pending();
+                Some(r)
+            }
+            Err(_) => {
+                not_reached.push(NotReached::StoreFile);
+                None
+            }
+        };
+        super::live::always(store, key, not_reached);
+        rewrite
+    }
+
+    /// Purge versions `vids` (none of them the current one): their rows, their blobs nothing else
+    /// uses, the conflict copies that hold their bytes, and the node addresses `gone` takes. The
+    /// store's rewrite is the caller's.
+    fn purge_rows(
+        &self,
+        st: &mut BState,
+        store: &DocStore,
+        vids: &[VersionId],
+        gone: &dyn Fn(&NodeKey) -> bool,
+        now: u64,
+        not_reached: &mut Vec<NotReached>,
+    ) -> Result<PurgeCounts> {
+        let all = store.blob_versions(self.doc_id)?;
         let space = st.key.space.clone();
         // chunked versions: their chunks' rows and bytes, compacted out of every segment of the
-        // doc, in the purge's own transaction
-        let (released, approvals, anchors) =
-            self.blobs.purge_versions(&space, self.doc_id, &vids, now)?;
+        // doc, in the purge's own transaction. A node's address is content where it holds a word
+        // of the file's: it goes with the last of these versions unless the current one has the
+        // node
+        let goes = |k: &NodeKey, _: Option<VersionId>| gone(k);
+        let ((released, approvals, anchors), owed) =
+            self.blobs
+                .purge_versions(&space, self.doc_id, vids, &goes, now, st.wa())?;
+        // a chunked version's segment files its removals couldn't delete now (the list keeps them)
+        if owed > 0 {
+            not_reached.push(NotReached::LeftForBlobGc(owed));
+        }
         let purged: Vec<BlobId> = released.iter().map(|r| r.1).collect();
         let free: Vec<(u64, BlobId, u64)> = released
             .iter()
@@ -3246,17 +3645,40 @@ impl BlobSession {
         if shared > 0 {
             not_reached.push(NotReached::SharedBlobs(shared));
         }
-        let (blobs_removed, _) = self.blobs.remove_unreferenced_now(&free)?;
+        // after the commit nothing stops the purge: blobs that can't be removed now are left for
+        // `gc`, and said
+        let blobs_removed = match self.blobs.remove_unreferenced_now(&free, st.wa()) {
+            Ok((n, _)) => n,
+            Err(_) => {
+                not_reached.push(NotReached::LeftForBlobGc(free.len() as u64));
+                0
+            }
+        };
         // conflict copies the kit wrote for this doc (recorded on the versions; beside the
         // file, or in the host's folder)
         let (mut copies_removed, mut copies_left) = (0, 0);
         if let Some(base) = Self::copy_base(st) {
             let root = Self::copy_root(st);
-            for p in self.copy_paths(st, &base)? {
+            // the recorded copies as the versions read before the commit, when they can't be read
+            // again now: every one of them is said
+            let paths = match self.copy_paths(st, &base) {
+                Ok(p) => p,
+                Err(_) => {
+                    let recorded = all.iter().filter(|(_, v)| v.conflict_copy.is_some());
+                    copies_left += recorded.count() as u64;
+                    Vec::new()
+                }
+            };
+            for p in paths {
                 // beneath the root (or in the host's folder), never through a link
                 let disk::CopyLook::File(at, seen) = disk::look_copy(&p, &root) else {
                     continue;
                 };
+                // a copy somebody opened as a document has a history of its own: its file stays
+                if crate::session::live::copy_is_a_doc(store, &st.key.space, &root, &p)? {
+                    copies_left += 1;
+                    continue;
+                }
                 let Some(mut f) = disk::open_copy(&at, &seen) else {
                     continue;
                 };
@@ -3283,33 +3705,81 @@ impl BlobSession {
         if let Some(d) = st.disk.as_mut() {
             d.own.retain(|b| !purged.contains(b));
         }
-        let counts = PurgeCounts {
+        Ok(PurgeCounts {
             blob_versions: vids.len() as u64,
             blobs_removed,
             conflict_copies: copies_removed,
             approvals,
             anchors,
             ..PurgeCounts::default()
-        };
-        let rewrite = match store.rewrite_file() {
-            Ok(r) => {
-                // the rewrite the purge's commit asked for at the next open is done
-                let _ = store.clear_rewrite_pending();
-                Some(r)
+        })
+    }
+
+    /// Which node addresses a purge of `vids` (`None`: the whole history) takes: those that can
+    /// hold a word of the file's ([`BlobPack::address_holds_words`]), that one of them had, and that
+    /// the current version doesn't have. A version with no index to ask is taken to have had every
+    /// one. A current one whose index isn't recorded yet is read here ([`Self::nodes_now`]), so a
+    /// purge never waits for an index; one that can't be indexed is taken to have none, and every
+    /// such address goes.
+    fn addresses_gone(
+        &self,
+        st: &BState,
+        vids: Option<&[VersionId]>,
+    ) -> Result<impl Fn(&NodeKey) -> bool + '_> {
+        let store = Self::store(st)?;
+        let held = store.node_addresses(self.doc_id)?;
+        let held = held.iter().any(|k| self.pack.address_holds_words(k));
+        let spec = self.pack.index_spec().filter(|_| held);
+        let nodes = |v: Option<VersionId>| -> Result<Option<HashSet<NodeKey>>> {
+            let Some(spec) = &spec else {
+                return Ok(None);
+            };
+            match self.load_view(&self.target_of(st, v)?, spec) {
+                Ok(view) => {
+                    let keys = view.nodes.into_iter().flat_map(|n| [Some(n.key), n.native]);
+                    Ok(Some(keys.flatten().collect()))
+                }
+                Err(SessionError::IndexPending { .. }) if v.is_none() => self.nodes_now(st, spec),
+                Err(_) => Ok(None),
             }
-            Err(_) => {
-                not_reached.push(NotReached::StoreFile);
-                None
-            }
         };
-        not_reached.extend(NotReached::ALWAYS);
-        self.emit(AuditEvent::Purged {
-            key: st.key.clone(),
-            by,
-            scope: PurgedScope::BlobVersions { version },
-            counts,
-        });
-        Ok(PurgeOutcome::of_blobs(counts, not_reached, rewrite))
+        let now = nodes(None)?.unwrap_or_default();
+        let had = match vids {
+            Some(vids) => {
+                let each = vids.iter().map(|v| nodes(Some(*v)));
+                let each = each.collect::<Result<Option<Vec<_>>>>()?;
+                each.map(|sets| sets.into_iter().flatten().collect::<HashSet<NodeKey>>())
+            }
+            None => None,
+        };
+        Ok(move |k: &NodeKey| {
+            self.pack.address_holds_words(k)
+                && !now.contains(k)
+                && had.as_ref().map_or(true, |h| h.contains(k))
+        })
+    }
+
+    /// The addresses the current version's nodes have in the file, read from its bytes: nothing is
+    /// recorded, and no index job is waited for. `None` when it can't be indexed (too large, or the
+    /// file type can't read it).
+    fn nodes_now(&self, st: &BState, spec: &IndexSpec) -> Result<Option<HashSet<NodeKey>>> {
+        let t = self.target_of(st, None)?;
+        if t.ver.size > self.config.blob_index_max_bytes {
+            return Ok(None);
+        }
+        let Ok(mut src) = self.blobs.reader_of(&t.space, self.doc_id, &t.ver.blob) else {
+            return Ok(None);
+        };
+        let limits = struct_index::limits_of(&self.config);
+        let Ok(draft) = self.pack.index(&mut src, t.ver.size, &limits) else {
+            return Ok(None);
+        };
+        // (checked as an index job checks it: a draft the kit would refuse names nothing)
+        if self.output_view(&t, spec, &draft, t.version).is_err() {
+            return Ok(None);
+        }
+        let keys = draft.nodes.into_iter().filter_map(|n| n.key);
+        Ok(Some(keys.map(NodeKey).collect()))
     }
 
     /// The doc's recorded conflict copies that exist now (beside its file, or in the host's
@@ -3493,8 +3963,15 @@ impl BlobSession {
                 "a blob doc can't move to another space (its blobs are keyed by space)".into(),
             ));
         }
-        Self::store(&st)?.rekey(self.doc_id, new.clone())?;
+        Self::store(&st)?.rekey_as(self.doc_id, new.clone(), st.wa())?;
         st.key = new;
+        // the holds index moves the doc's rows (`holds.rs`); the plant: it doesn't hear of it
+        if !crate::beta_plant::planted("holds-rekey-no-move") {
+            self.holds.mark_doc();
+        }
+        if let Some(d) = &st.disk {
+            d.claim.rekeyed(&st.key);
+        }
         Ok(())
     }
 
@@ -3503,6 +3980,7 @@ impl BlobSession {
     /// it); later calls fail with [`SessionError::Deleted`].
     pub(crate) fn close_deleted(&self) {
         let Ok(mut st) = self.lock_any() else {
+            self.let_go_file();
             return;
         };
         if st.closed.is_some() {
@@ -3518,9 +3996,67 @@ impl BlobSession {
             connections,
         });
         st.closed = Some(SessionError::Deleted);
+        // the holds index: its rows go, with the reason (`holds.rs`)
+        self.holds.mark_closed(st.closed.as_ref());
+        self.let_go_file();
         st.store = None;
         st.members.clear();
         st.lease = None;
+    }
+
+    /// [`super::Session::ask_hold`], for an any-file doc.
+    pub(crate) fn ask_hold(&self) -> AskedHoldBlob<'_> {
+        AskedHoldBlob(self.state.announce())
+    }
+
+    /// [`super::Session::retire`], for an any-file doc.
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// [`super::Session::close_held_as_is`], for an any-file doc.
+    pub(crate) fn close_held_as_is(&self, held: HeldBlob<'_>) {
+        self.close_retired(held.0);
+    }
+
+    fn close_retired(&self, st: FairGuard<'_, BState>) -> SessionError {
+        if let Some(e) = &st.closed {
+            return e.clone();
+        }
+        let e = SessionError::LetGo;
+        self.close_locked(st, e.clone(), false);
+        e
+    }
+
+    /// [`super::Session::key_and_file_for_tests`], for an any-file doc.
+    #[cfg(test)]
+    pub(crate) fn key_and_file_for_tests(&self) -> (DocKey, Option<PathBuf>) {
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(crate::fair::Poisoned::into_guard);
+        (st.key.clone(), st.disk.as_ref().map(|d| d.path.clone()))
+    }
+
+    /// Close this session because its doc is set aside: its current version written to the file
+    /// first; where that can't be, or it has no file here, the version's number is returned (it can
+    /// still be read, [`super::SessionManager::aside_blob_version`]).
+    pub(crate) fn close_aside(&self, reason: &'static str) -> Result<Option<VersionId>> {
+        let left = {
+            let mut st = self.lock()?;
+            let now = self.host.now_ms();
+            if let Some(d) = st.disk.as_mut() {
+                d.hold_until = None;
+            }
+            let wrote = st.disk.is_some()
+                && self.write_back(&mut st, now).is_ok()
+                && matches!(Self::disk_state(&st), Some(DiskState::Clean));
+            // the plant: nobody is told of the version that didn't reach the file
+            let told = !wrote && !crate::beta_plant::planted("aside-drops-the-last-words");
+            told.then_some(st.vid)
+        };
+        self.close_by_host(reason);
+        Ok(left)
     }
 
     /// The host closes this session ([`super::SessionManager::close`]), members or not: the
@@ -3529,6 +4065,7 @@ impl BlobSession {
     pub(crate) fn close_by_host(&self, reason: &'static str) {
         {
             let Ok(st) = self.lock_any() else {
+                self.let_go_file();
                 return;
             };
             if st.closed.is_some() {
@@ -3549,17 +4086,33 @@ impl BlobSession {
     }
 
     pub(crate) fn close(&self, reason: SessionError) {
-        let Ok(mut st) = self.lock_any() else {
+        let Ok(st) = self.lock_any() else {
+            self.let_go_file();
             return;
         };
+        self.close_locked(st, reason, true);
+    }
+
+    /// [`BlobSession::close`] with the lock had. `write`: false for a doc taken out of the
+    /// manager ([`BlobSession::retire`]): its file is left as it is.
+    fn close_locked(&self, mut st: FairGuard<'_, BState>, reason: SessionError, write: bool) {
         if st.closed.is_some() {
             return;
         }
-        if st.disk.as_ref().is_some_and(|d| d.dirty_since.is_some()) {
+        // until this returns whoever asks for the file tries again, then it is free
+        let _closing = st.disk.as_ref().map(|d| d.claim.closing());
+        if write && st.disk.as_ref().is_some_and(|d| d.dirty_since.is_some()) {
             let now = self.host.now_ms();
-            let _ = self.write_back(&mut st, now);
+            let said = self.disk_errors.load(Ordering::Relaxed);
+            let wrote = self.write_back(&mut st, now);
+            // (a store that failed a commit closes its docs so too, and says what it lost itself)
+            if !matches!(reason, SessionError::Broken(_)) {
+                self.last_word(&st, said, wrote.err());
+            }
         }
         st.closed = Some(reason);
+        // the holds index: its rows go, with the reason (`holds.rs`)
+        self.holds.mark_closed(st.closed.as_ref());
         st.store = None;
         st.members.clear();
         st.lease = None;
@@ -3659,9 +4212,13 @@ impl BlobSession {
         };
         match disk::probe(new_path, &d.root) {
             Ok(Probe::File { .. }) => {}
-            Ok(p) => return Err(probe_error(new_path, &p)),
-            Err(e) => return Err(SessionError::Disk(format!("{}: {e}", new_path.display()))),
+            Ok(p) => return Err(probe_error(new_path, &d.root, &p)),
+            Err(e) => {
+                let file = shown_path(new_path, &d.root);
+                return Err(disk::failed(&file, &e));
+            }
         }
+        d.claim.moved(new_path, &d.root);
         d.path = new_path.to_owned();
         d.stat = None;
         self.disk_check(st, now, true)
@@ -3716,35 +4273,50 @@ impl BlobSession {
         Ok(self.lock()?.disk.as_ref().map(|d| d.path.clone()))
     }
 
-    /// Start syncing with the file at `path` (inside canonical `root`): settle a write-back
-    /// a crash interrupted, then reconcile like an outside save.
-    pub(crate) fn attach_file(&self, path: &Path, root: &Path) -> Result<DiskCheck> {
+    /// The session is closed: its file is nobody's (`open_files.rs`), whoever still holds this.
+    fn let_go_file(&self) {
+        if let Some(t) = self.file.get() {
+            t.let_go();
+        }
+    }
+
+    /// Start syncing with the file at `path` (inside canonical `root`): settle a write-back that
+    /// was cut off, then reconcile like an outside save. `claim`: the file is this doc's to open
+    /// (`open_files.rs`); one that is attached already has its own.
+    pub(crate) fn attach_file(
+        &self,
+        path: &Path,
+        root: &Path,
+        claim: FileClaim,
+    ) -> Result<DiskCheck> {
         let now = self.host.now_ms();
         let mut st = self.lock()?;
         let st = &mut *st;
         if let Some(d) = &st.disk {
             if d.path == path && d.root == root {
-                let look = self.disk_check(st, now, false);
-                // opened already: a save that can't be recorded refuses its next write, not this
-                return match st.disk.as_ref().is_some_and(|d| d.unrecorded.is_some()) {
-                    true => Ok(DiskCheck::Unchanged),
-                    false => look,
-                };
+                return self.open_check(st, now);
             }
             return Err(SessionError::BadPath(format!(
                 "doc is open at {}; report a rename with file_moved",
-                d.path.display()
+                shown_path(&d.path, &d.root)
             )));
         }
         let store = Self::store(st)?;
-        let (synced, pending) = store.blob_sync_states(self.doc_id)?;
+        let (synced, pending) = match store.blob_sync_states(self.doc_id) {
+            Err(e) if crate::store::sync_damaged(&e) => {
+                self.rebuild_sync(st, path, root, e)?;
+                store.blob_sync_states(self.doc_id)?
+            }
+            states => states?,
+        };
         let synced = synced.unwrap_or(BlobSync {
             blob: st.cur.blob,
             stat: None,
         });
-        let mut d = BDisk {
+        let d = BDisk {
             path: path.to_owned(),
             root: root.to_owned(),
+            claim,
             synced: synced.blob,
             own: VecDeque::new(),
             stat: synced
@@ -3758,43 +4330,72 @@ impl BlobSession {
             dirty_since: None,
             last_check_ms: now,
             hold_until: None,
+            // a write-back an ended process left in flight: whether it landed is for the first
+            // look that reads the file, below or later (`disk_check`). (The plant: it is given
+            // up, as it was for a file that could not be read here)
+            in_flight: pending.is_some() && !crate::beta_plant::planted("unread-write-given-up"),
         };
         // temp files an interrupted write left beside the file, through its folder's handle
         disk::clean_temps(path, root);
-        // a write-back that was interrupted: did it land? (hashed through a handle opened
-        // beneath the root)
-        if let Some(p) = pending {
-            let landed = match disk::open(path, root) {
-                Ok(Ok(mut f)) => self
-                    .blobs
-                    .id_of(&st.key.space, &mut f.file)
-                    .ok()
-                    .map(|(id, _)| (id, f.stat))
-                    .filter(|(id, _)| *id == p.blob),
-                _ => None,
-            };
-            match landed {
-                Some((id, stat)) => {
-                    store.set_blob_synced(
-                        self.doc_id,
-                        &BlobSync {
-                            blob: id,
-                            stat: disk::Seen::now(stat).persisted(),
-                        },
-                    )?;
-                    d.synced = id;
-                    d.stat = Some(disk::Seen::now(stat));
-                }
-                None => store.clear_blob_pending(self.doc_id)?,
-            }
-        }
+        let _ = self.file.set(d.claim.token());
         st.disk = Some(d);
-        let out = self.disk_check(st, now, false)?;
+        let out = self.open_check(st, now)?;
         // a version the file never got (a crash before write-back): write it soon
         if st.disk.as_ref().is_some_and(|d| d.synced != st.cur.blob) {
             Self::mark_dirty(st, now);
         }
         Ok(out)
+    }
+
+    /// The row of what the doc's file held when the two were last in step doesn't decode (`damage`):
+    /// written again, and the host told, where the file is the current version, byte for byte (by
+    /// its keyed id). Else nothing says who wrote the file last: the doc refuses and the file stays.
+    fn rebuild_sync(
+        &self,
+        st: &BState,
+        path: &Path,
+        root: &Path,
+        damage: StoreError,
+    ) -> Result<()> {
+        let Ok(Ok(mut f)) = disk::open(path, root) else {
+            return Err(damage.into());
+        };
+        let held = self.blobs.id_of(&st.key.space, &mut f.file).ok();
+        // the plants: refused all the same, as it was; and taken as in step, whatever it holds
+        let same = held.is_some_and(|(id, _)| id == st.cur.blob)
+            && !crate::beta_plant::planted("sync-not-rebuilt");
+        if !same && !crate::beta_plant::planted("sync-rebuilt-over-a-save") {
+            return Err(damage.into());
+        }
+        Self::store(st)?.set_blob_synced(
+            self.doc_id,
+            &BlobSync {
+                blob: st.cur.blob,
+                stat: disk::Seen::now(f.stat).persisted(),
+            },
+            st.wa(),
+        )?;
+        self.emit(AuditEvent::Rebuilt {
+            key: st.key.clone(),
+            what: "sync",
+        });
+        Ok(())
+    }
+
+    /// An open's look at the file. While the file holds a save that couldn't be recorded, a look
+    /// that fails refuses the doc's next write, not this: the doc opens at its current version,
+    /// the file left as it is, and [`BlobStatus::unmerged_save`] says so. With no such save a
+    /// failed look refuses the open, and so does a store waiting to be reopened (every call is
+    /// refused until then). A file that can't be opened is refused before this, by the manager.
+    fn open_check(&self, st: &mut BState, now: u64) -> Result<DiskCheck> {
+        let look = self.disk_check(st, now, false);
+        let waits = Self::store(st).is_ok_and(|s| s.rollback_pending());
+        let held = st.disk.as_ref().is_some_and(|d| d.unrecorded.is_some());
+        // (the plant: the open refused, as it was)
+        if held && !waits && !crate::beta_plant::planted("open-refuses-an-unmerged-save") {
+            return Ok(DiskCheck::Unchanged);
+        }
+        look
     }
 
     fn mark_dirty(st: &mut BState, now: u64) {
@@ -3811,9 +4412,56 @@ impl BlobSession {
             DiskState::Missing
         } else if let Some(since_ms) = d.dirty_since {
             DiskState::Dirty { since_ms }
+        } else if d.unrecorded.is_some() {
+            DiskState::Unmerged
         } else {
             DiskState::Clean
         })
+    }
+
+    /// The save in the file that couldn't be recorded ([`BlobStatus::unmerged_save`]).
+    fn unmerged_save(st: &BState) -> Option<UnmergedSave> {
+        let d = st.disk.as_ref()?;
+        // (the plant: not said of a doc with a version to write, as `DiskState` can't)
+        if d.dirty_since.is_some() && crate::beta_plant::planted("unmerged-save-hidden-by-dirty") {
+            return None;
+        }
+        Some(UnmergedSave::tried_on(d.unrecorded.as_ref()?.since_ms))
+    }
+
+    /// A close, a release or an unload tried its last write-back (`e`, its error): when the file
+    /// still doesn't hold the doc's version, the host is told, whatever it was told before (`said`:
+    /// the disk errors by then). A file that is missing or declined has its own event, and its own
+    /// state.
+    fn last_word(&self, st: &BState, said: u64, e: Option<SessionError>) {
+        let Some(d) = st.disk.as_ref() else {
+            return;
+        };
+        let told = self.disk_errors.load(Ordering::Relaxed) != said;
+        let gone = d.missing || d.declined.is_some();
+        // (the plant: nothing said, as it was)
+        let quiet = crate::beta_plant::planted("last-word-not-said");
+        if d.dirty_since.is_none() || told || gone || quiet {
+            return;
+        }
+        let _ = self.disk_error(
+            st,
+            &shown_path(&d.path, &d.root),
+            super::unmerged::unwritten(e),
+        );
+    }
+
+    /// [`Self::disk_error`] for a call on the doc's file that ended in `e`: one another program
+    /// has is told as such ([`SessionError::FileInUse`]). Nothing waits for it here, under the
+    /// session's lock: the next look or tick tries again.
+    fn file_error(&self, st: &BState, what: &str, e: &std::io::Error) -> SessionError {
+        match disk::failed(what, e) {
+            SessionError::FileInUse => {
+                self.disk_error(st, what, SessionError::FileInUse);
+                SessionError::FileInUse
+            }
+            _ => self.disk_error(st, what, e),
+        }
     }
 
     fn disk_error(&self, st: &BState, what: &str, e: impl std::fmt::Display) -> SessionError {
@@ -3830,6 +4478,7 @@ impl BlobSession {
         if !d.missing {
             d.missing = true;
             d.stat = None;
+            d.unrecorded = None;
             let unflushed = d.dirty_since.is_some();
             self.emit(AuditEvent::FileMissing {
                 key: st.key.clone(),
@@ -3847,10 +4496,30 @@ impl BlobSession {
                 blob,
                 stat: disk::Seen::now(stat).persisted(),
             },
+            st.wa(),
         )?;
         let d = st.disk.as_mut().expect("has disk");
         d.synced = blob;
-        d.stat = Some(disk::Seen::now(stat));
+        d.saw(stat);
+        Ok(())
+    }
+
+    /// The write-back an ended process left in flight: did it land? `on_disk` is what the file
+    /// holds, hashed just now. Landed, the file is synced at it (the look that asks records so),
+    /// and it is the kit's own write, never an outside save; else it is forgotten.
+    fn settle_in_flight(&self, st: &mut BState, on_disk: BlobId) -> Result<()> {
+        let store = Self::store(st)?;
+        // (a purge since the file was attached forgets it)
+        let pending = store.blob_sync_states(self.doc_id)?.1;
+        let landed = pending.as_ref().is_some_and(|p| p.blob == on_disk);
+        if pending.is_some() && !landed {
+            store.clear_blob_pending(self.doc_id, st.wa())?;
+        }
+        let d = st.disk.as_mut().expect("has disk");
+        if landed {
+            d.synced = on_disk;
+        }
+        d.in_flight = false;
         Ok(())
     }
 
@@ -3866,17 +4535,17 @@ impl BlobSession {
         let stat = match disk::probe(&path, &root) {
             Ok(Probe::File { stat, .. }) => stat,
             Ok(_) => return Ok(self.set_missing(st)),
-            Err(e) => return Err(self.disk_error(st, &path.display().to_string(), e)),
+            Err(e) => return Err(self.file_error(st, &shown_path(&path, &root), &e)),
         };
-        if !force && !d.missing && d.stat.is_some_and(|s| s.vouches_for(stat)) {
+        if !force && !d.missing && !d.in_flight && d.stat.is_some_and(|s| s.vouches_for(stat)) {
             return Ok(DiskCheck::Unchanged);
         }
         // hashed (and taken in) through a handle opened beneath the root: a link put on the
         // path since the look above is refused (gone), never followed
-        let mut f = match disk::open(&path, &root) {
+        let f = match disk::open(&path, &root) {
             Ok(Ok(f)) => f,
             Ok(Err(_)) => return Ok(self.set_missing(st)),
-            Err(e) => return Err(self.disk_error(st, &path.display().to_string(), e)),
+            Err(e) => return Err(self.file_error(st, &shown_path(&path, &root), &e)),
         };
         let real = f.real.clone();
         let max = self.blobs.config().max_blob_bytes;
@@ -3885,16 +4554,17 @@ impl BlobSession {
         } else {
             let id = self
                 .blobs
-                .id_of(&st.key.space, &mut f.file)
-                .map_err(blob_io);
+                .id_of(&st.key.space, &mut &f)
+                .map_err(|e| f.why(e));
             id.map(|id| Some((id.0, f.stat)))
         };
         let (id, stat) = match hashed {
             Ok(Some(v)) => v,
             Ok(None) => {
                 let d = st.disk.as_mut().expect("has disk");
-                d.stat = Some(disk::Seen::now(stat));
+                d.saw(stat);
                 d.missing = false;
+                d.unrecorded = None;
                 if d.declined.is_none() {
                     d.declined = Some(format!("the file is over the {max}-byte blob limit"));
                     self.emit(AuditEvent::FileDeclined {
@@ -3907,13 +4577,16 @@ impl BlobSession {
                     message: format!("the file is over the {max}-byte blob limit"),
                 }));
             }
-            Err(e) => return Err(self.disk_error(st, &real.display().to_string(), e)),
+            Err(e) => return Err(self.file_error(st, &shown_path(&real, &root), &e)),
         };
+        if st.disk.as_ref().is_some_and(|d| d.in_flight) {
+            self.settle_in_flight(st, id)?;
+        }
         let d = st.disk.as_mut().expect("has disk");
         let was_missing = std::mem::replace(&mut d.missing, false);
         let before = d.unrecorded.take();
         let was_declined = d.declined.take().is_some();
-        d.stat = Some(disk::Seen::now(stat));
+        d.saw(stat);
         if was_missing || was_declined {
             self.emit(AuditEvent::FileRestored {
                 key: st.key.clone(),
@@ -3949,7 +4622,7 @@ impl BlobSession {
             });
             return Ok(DiskCheck::OwnWrite);
         }
-        let out = match self.ingest(st, &mut f, now) {
+        let out = match self.ingest(st, &f, now) {
             Ok(out) => out,
             Err(e) => return Err(self.save_unrecorded(st, id, &real, before, e, now)),
         };
@@ -3978,7 +4651,8 @@ impl BlobSession {
             return e;
         }
         let e = unrecorded_error(e);
-        let error = format!("{}: {e}", real.display());
+        let error = format!("{}: {e}", shown_path(real, &d.root));
+        let since_ms = before.as_ref().map_or(now, |u| u.since_ms);
         let same = before.filter(|u| u.id == id);
         let told = same.as_ref().is_some_and(|u| u.error == error);
         let poll = self.config.disk_poll_ms;
@@ -3990,6 +4664,7 @@ impl BlobSession {
             d.stat = None;
             d.unrecorded = Some(Unrecorded {
                 id,
+                since_ms,
                 error: error.clone(),
                 next_ms: now.saturating_add(wait_ms),
                 wait_ms,
@@ -4006,26 +4681,28 @@ impl BlobSession {
 
     /// Record the file's new content (another program saved it).
     /// `f` is the file as `disk_check` opened it beneath the root (read again from its start).
-    fn ingest(&self, st: &mut BState, f: &mut disk::Opened, now: u64) -> Result<DiskCheck> {
+    fn ingest(&self, st: &mut BState, f: &disk::Opened, now: u64) -> Result<DiskCheck> {
         let real = f.real.clone();
         let real = real.as_path();
         let stored = f
-            .file
-            .seek(SeekFrom::Start(0))
+            .rewind()
             .map_err(|e| BlobError::Io(e.to_string()))
-            .and_then(|_| {
-                let stat = f.stat;
+            .and_then(|()| {
                 let put = self.blobs.put_version(
                     &st.key.space,
                     Some(self.doc_id),
-                    &mut f.file,
+                    &mut &*f,
                     LockWait::Try,
                     &Self::cheap_set(st, None),
                     &PackHints(&*self.pack),
+                    st.wa(),
                 )?;
-                Ok((put, stat))
+                Ok((put, f.stat))
             });
         let (put, stat) = stored.map_err(|e| {
+            if f.is_held() {
+                return SessionError::FileInUse;
+            }
             let failed = !matches!(e, BlobError::TooLarge { .. });
             SessionError::Disk(unrecorded_text(&e.to_string(), failed))
         })?;
@@ -4068,9 +4745,11 @@ impl BlobSession {
         );
         // the file holds a version the kit wrote (an agent's write, a restore, a merge): an
         // app that opened the file before that write may be saving over it, and nothing says
-        // which. Its save keeps both, never replaces the kit's write silently. Decided from
-        // the current version's persisted reason and via (`kit_wrote`), so a restart between
-        // the write and the save changes nothing
+        // which. Its save is a conflict, never replaces the kit's write silently: a pack that
+        // can merge merges it from each image the file held since the last outside save, and
+        // only a merge they all give is taken (below); else it keeps both. Decided from the
+        // current version's persisted reason and via (`kit_wrote`), so a restart between the
+        // write and the save changes nothing
         //
         // The version the app opened (`note_opened`), when noted and still held, is the save's
         // base: what the app had, whatever the kit wrote since. Then a save is a conflict only
@@ -4131,13 +4810,14 @@ impl BlobSession {
                 std::slice::from_ref(&theirs),
                 Some(&sync),
                 put.chunked().as_slice(),
+                st.wa(),
             )?[0];
             st.vid = vid;
             st.cur = theirs;
             self.want_index(st, st.vid, st.cur.blob, st.cur.size);
             let d = st.disk.as_mut().expect("has disk");
             d.synced = info.id;
-            d.stat = Some(disk::Seen::now(stat));
+            d.saw(stat);
             d.dirty_since = None;
             self.emit(AuditEvent::ExternalEdit {
                 key: st.key.clone(),
@@ -4146,22 +4826,36 @@ impl BlobSession {
             return Ok(DiskCheck::Ingested { version: vid });
         }
         let (kept, ours) = (st.vid, st.cur.clone());
-        // no merge over a kit write: the base would be the kit's own version, and a merge from
-        // it takes the save whole (what the app started from is unknown)
-        let merged = if stale_over_kit || unknown_stamp {
+        // the save's base: the version its stamp names or the app opened; else what the file held
+        // since the last outside save (`file_images`): that save itself, or, over the kit's write,
+        // that save and each image the kit wrote since, every one of which must give the same
+        // merge (never the kit's write alone: a merge from it would take a stale save whole).
+        // Read from the stored versions, so a restart changes nothing; a store that can't say
+        // keeps both
+        let bases = if unknown_stamp || !self.pack.can_merge() {
             None
+        } else if base_is.is_some() {
+            Some(vec![pinned.unwrap_or(base)])
         } else {
-            self.try_merge(
+            match self.file_images(&store, st.vid, base) {
+                Ok(lineage::Images::Outside) => Some(vec![base]),
+                Ok(lineage::Images::Since(images)) => Some(images),
+                Ok(lineage::Images::Unknown) | Err(_) => None,
+            }
+        };
+        let merged = match bases {
+            Some(bases) => self.try_merge(
                 st,
                 &store,
                 real,
-                (pinned.unwrap_or(base), base_is),
+                (&bases, base_is),
                 &ours,
                 (&theirs, put),
                 &sync,
                 stat,
                 now,
-            )?
+            )?,
+            None => None,
         };
         if let Some(out) = merged {
             return Ok(out);
@@ -4181,6 +4875,7 @@ impl BlobSession {
             std::slice::from_ref(&theirs),
             Some(&sync),
             put.chunked().as_slice(),
+            st.wa(),
         );
         let vid = match committed {
             Ok(vids) => vids[0],
@@ -4203,24 +4898,26 @@ impl BlobSession {
         }
         let d = st.disk.as_mut().expect("has disk");
         d.synced = info.id;
-        d.stat = Some(disk::Seen::now(stat));
+        d.saw(stat);
         d.dirty_since = None;
         self.emit(AuditEvent::ExternalEdit {
             key: st.key.clone(),
             seq: vid,
         });
+        let path = copy.as_deref().zip(real.parent());
+        let path = path.map(|(c, base)| resolve_copy(base, c));
+        let shown = copy.as_deref().zip(path.as_deref());
         self.emit(AuditEvent::BlobConflict {
             key: st.key.clone(),
             current: vid,
             kept,
-            copy: copy.clone(),
+            copy: shown.map(|(c, at)| shown_record(c, at, &Self::copy_root(st))),
             lease_holder: holder.map(|l| l.pid),
         });
-        let base = real.parent().map(Path::to_owned);
         Ok(DiskCheck::Conflict {
             version: vid,
             kept,
-            copy: copy.and_then(|c| base.map(|b| resolve_copy(&b, &c))),
+            copy: path,
         })
     }
 
@@ -4285,15 +4982,16 @@ impl BlobSession {
         Stamp::Unknown
     }
 
-    /// Tier 0.5: let the pack merge a conflicting save. `None`: no merge (tier 0, too big,
-    /// or the pack reported a conflict).
+    /// Tier 0.5: let the pack merge a conflicting save, from a known base (`base_is`, one of
+    /// `bases`) or from each of `bases` ([`BlobSession::merge_from_each`]). `None`: no merge
+    /// (tier 0, too big, the pack reported a conflict, or the bases gave different merges).
     #[allow(clippy::too_many_arguments)]
     fn try_merge(
         &self,
         st: &mut BState,
         store: &DocStore,
         real: &Path,
-        (base, base_is): (BlobId, Option<SaveBase>),
+        (bases, base_is): (&[BlobId], Option<SaveBase>),
         ours: &BlobVersion,
         (theirs, theirs_put): (&BlobVersion, &VersionPut),
         sync: &BlobSync,
@@ -4315,34 +5013,56 @@ impl BlobSession {
             if theirs.size > max {
                 return Err(BlobError::TooLarge { limit: max });
             }
-            let b = Self::read_again(st, real).map_err(|e| BlobError::Io(e.to_string()))?;
+            let b = Self::read_again(st, real).map_err(|e| BlobError::Io(disk::cause(&e)))?;
             if self.blobs.id_of(&space, &mut &b[..])?.0 != theirs.blob {
                 return Err(BlobError::Damaged("the file changed".into()));
             }
             Ok(b)
         };
-        let (Ok(b), Ok(o), Ok(t)) = (read(&base), read(&ours.blob), read_theirs()) else {
+        let (Ok(o), Ok(t)) = (read(&ours.blob), read_theirs()) else {
             return Ok(None);
         };
-        let merged = match base_is {
-            Some(base_is) => self.pack.merge3_known(&SaveMerge {
-                base: &b,
-                ours: &o,
-                theirs: &t,
-                base_is,
-            }),
-            None => self.pack.merge3_bytes(&b, &o, &t),
+        let merged = match (base_is, bases) {
+            (Some(base_is), [base]) => {
+                let Ok(b) = read(base) else {
+                    return Ok(None);
+                };
+                self.pack.merge3_known(&SaveMerge {
+                    base: &b,
+                    ours: &o,
+                    theirs: &t,
+                    base_is,
+                })
+            }
+            (Some(_), _) => return Ok(None),
+            (None, _) => match self.merge_from_each(bases, &o, &t, &read) {
+                Some(m) => BlobMerge::Merged(m),
+                None => return Ok(None),
+            },
         };
         let BlobMerge::Merged(m) = merged else {
             return Ok(None);
         };
+        // the file type's check of the merge: the save is on disk already, so a merge it
+        // refuses (or that can't be checked) keeps both, as a conflict does
+        if self.asks_change() && m != o {
+            let t = self.target_of(st, None)?;
+            let (how, size) = (BlobChangeHow::Merge, m.len() as u64);
+            if self.check_change(&t, how, None, &mut &m[..], size).is_err() {
+                return Ok(None);
+            }
+        }
         // a merge is the kit's, for no connection: the current version's chunks only
         let cheap = Self::cheap_set(st, None);
         let put = match theirs_put.as_chunked() {
-            Some(prev) => {
-                self.blobs
-                    .put_version_after(&space, prev, &m, &cheap, &PackHints(&*self.pack))
-            }
+            Some(prev) => self.blobs.put_version_after(
+                &space,
+                prev,
+                &m,
+                &cheap,
+                &PackHints(&*self.pack),
+                st.wa(),
+            ),
             None => self.blobs.put_version_bytes(
                 &space,
                 Some(self.doc_id),
@@ -4350,6 +5070,7 @@ impl BlobSession {
                 LockWait::Try,
                 &cheap,
                 &PackHints(&*self.pack),
+                st.wa(),
             ),
         };
         let mput = match put {
@@ -4382,6 +5103,7 @@ impl BlobSession {
             &[theirs.clone(), merged.clone()],
             Some(sync),
             &chunked,
+            st.wa(),
         );
         // the put no longer waits: referenced by the merge's version, or given up
         self.blobs.finish(&space, mput);
@@ -4392,7 +5114,7 @@ impl BlobSession {
         self.want_index(st, st.vid, st.cur.blob, st.cur.size);
         let d = st.disk.as_mut().expect("has disk");
         d.synced = theirs.blob;
-        d.stat = Some(disk::Seen::now(stat));
+        d.saw(stat);
         self.emit(AuditEvent::ExternalEdit {
             key: st.key.clone(),
             seq: vids[0],
@@ -4411,14 +5133,14 @@ impl BlobSession {
     fn read_again(st: &BState, real: &Path) -> io::Result<Vec<u8>> {
         let root = Self::copy_root(st);
         match disk::open(real, &root)? {
-            Ok(mut f) => {
+            Ok(f) => {
                 let mut b = Vec::new();
-                f.file.read_to_end(&mut b)?;
+                (&f).read_to_end(&mut b)?;
                 Ok(b)
             }
             Err(p) => Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                probe_problem(real, &p),
+                probe_problem(real, &root, &p),
             )),
         }
     }
@@ -4515,14 +5237,14 @@ impl BlobSession {
                 return Ok(false);
             }
             Err(e) => {
-                let p = path.display().to_string();
-                return Err(self.disk_error(st, &p, e));
+                let p = shown_path(&path, &root);
+                return Err(self.file_error(st, &p, &e));
             }
         };
         let seen = read.unwrap_or(looked);
         let store = Self::store(st)?;
         let blob = st.cur.blob;
-        store.set_blob_pending(self.doc_id, &BlobSync { blob, stat: None })?;
+        store.set_blob_pending(self.doc_id, &BlobSync { blob, stat: None }, st.wa())?;
         let space = st.key.space.clone();
         // beneath the root, through the folder's handle: a link put on the path since the look
         // above refuses it (gone), and nothing is written; a file deleted since is never made
@@ -4534,6 +5256,14 @@ impl BlobSession {
                 .map_err(blob_io)?;
             Ok(())
         });
+        // what the write couldn't clean up after itself (a temp file it couldn't remove) is
+        // reported whatever the outcome, never dropped
+        let written = written.map(|w| {
+            if let Some(e) = w.left {
+                self.disk_error(st, "the write-back's clean-up", e);
+            }
+            w.result
+        });
         let stat = match written {
             Ok(Ok((stat, dir_sync))) => {
                 if let Some(e) = dir_sync {
@@ -4544,19 +5274,19 @@ impl BlobSession {
             // gone (deleted, or a link or a folder put there, since the look or before the
             // rename): as a delete found before the write-back (the versions kept)
             Ok(Err(NotWritten::Refused(_))) => {
-                let _ = store.clear_blob_pending(self.doc_id);
+                let _ = store.clear_blob_pending(self.doc_id, st.wa());
                 self.set_missing(st);
                 return Ok(false);
             }
             // another program's file took its place: left as it is, the version still
             // unwritten; the next write-back's check takes that file in first
             Ok(Err(NotWritten::Replaced)) => {
-                let _ = store.clear_blob_pending(self.doc_id);
+                let _ = store.clear_blob_pending(self.doc_id, st.wa());
                 return Ok(false);
             }
             Err(e) => {
-                let _ = store.clear_blob_pending(self.doc_id);
-                return Err(self.disk_error(st, &real.display().to_string(), e));
+                let _ = store.clear_blob_pending(self.doc_id, st.wa());
+                return Err(self.file_error(st, &shown_path(&real, &root), &e));
             }
         };
         // the file is in place: if recording it fails, the next open hashes the file,
@@ -4566,13 +5296,56 @@ impl BlobSession {
         }
         let d = st.disk.as_mut().expect("has disk");
         d.synced = blob;
-        d.stat = Some(disk::Seen::now(stat));
+        d.saw(stat);
         d.own.push_back(blob);
         while d.own.len() > OWN_WRITES_KEPT {
             d.own.pop_front();
         }
         d.dirty_since = None;
         Ok(true)
+    }
+}
+
+/// An any-file doc's lock asked for, for a move of its doc ([`BlobSession::ask_hold`]).
+pub(crate) struct AskedHoldBlob<'a>(Announced<'a, BState>);
+
+impl<'a> AskedHoldBlob<'a> {
+    /// As [`super::live::AskedHold::until_any`].
+    pub(crate) fn until_any(self, end: std::time::Instant) -> Option<HeldBlob<'a>> {
+        self.0
+            .until(end)
+            .map(|g| HeldBlob(g.unwrap_or_else(crate::fair::Poisoned::into_guard)))
+    }
+
+    /// As [`super::live::AskedHold::until`].
+    pub(crate) fn until(self, end: std::time::Instant) -> Result<Option<HeldBlob<'a>>> {
+        match self.0.until(end) {
+            None => Ok(None),
+            Some(Ok(g)) => Ok(Some(HeldBlob(g))),
+            Some(Err(_)) => Err(SessionError::Broken(
+                "a call failed while it held the session".into(),
+            )),
+        }
+    }
+}
+
+/// An any-file doc's session held for a move of its doc.
+pub(crate) struct HeldBlob<'a>(FairGuard<'a, BState>);
+
+impl HeldBlob<'_> {
+    /// The doc is at `key` now, and its file where `file` says, as a live doc's.
+    pub(crate) fn moved(mut self, key: DocKey, file: impl Fn(&Path) -> Option<PathBuf>) {
+        self.0.key = key;
+        let st = &mut *self.0;
+        let Some(d) = st.disk.as_mut() else {
+            return;
+        };
+        d.claim.rekeyed(&st.key);
+        if let Some(p) = file(&d.path) {
+            d.claim.moved(&p, &d.root);
+            d.path = p;
+            d.stat = None;
+        }
     }
 }
 
@@ -4598,5 +5371,73 @@ mod tests {
         );
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+    }
+
+    /// A copy's record has `/` between its names on every platform and reads back to the copy;
+    /// a name's own characters, a `\` on Unix among them, are recorded as they are.
+    #[test]
+    fn a_copys_record_is_spelled_the_same_everywhere() {
+        let ws = std::path::absolute("ws").unwrap();
+        let base = ws.join("docs").join("sub");
+        let beside = base.join("a (conflict).pdf");
+        let away = ws.join("conflicts").join("sub").join("a (conflict).pdf");
+        for (copy, want) in [
+            (&beside, "a (conflict).pdf"),
+            (&away, "../../conflicts/sub/a (conflict).pdf"),
+        ] {
+            let rec = copy_record(&base, copy).unwrap();
+            assert_eq!(rec, want);
+            assert_eq!(&resolve_copy(&base, &rec), copy);
+        }
+        // a record a kit before this one made on Windows, or a file named so on Unix
+        let old = "..\\..\\conflicts\\sub\\a (conflict).pdf";
+        if cfg!(windows) {
+            assert_eq!(resolve_copy(&base, old), away);
+        } else {
+            let named = base.join(old);
+            assert_eq!(resolve_copy(&base, old), named);
+            assert_eq!(copy_record(&base, &named).unwrap(), old);
+        }
+    }
+
+    /// What the kit gives out of a record: one under the root whole; one outside it, by `..` or by
+    /// an absolute path, with `<outside>` for its folder and the copy's name, spaces and all.
+    #[test]
+    fn a_record_outside_the_root_leaves_without_its_folder() {
+        let ws = std::path::absolute("ws").unwrap();
+        let base = ws.join("docs").join("sub");
+        let shown = |rec: &str| shown_record(rec, &resolve_copy(&base, rec), &ws);
+        for rec in ["a (conflict).pdf", "../../conflicts/a (conflict).pdf"] {
+            assert_eq!(shown(rec), rec);
+        }
+        let absolute: &[&str] = if cfg!(windows) {
+            &[
+                r"Z:\Users\bob\a (conflict Bob 1).pdf",
+                r"\\?\Z:\Users\bob\a (conflict Bob 1).pdf",
+                r"\\nas\bob\a (conflict Bob 1).pdf",
+            ]
+        } else {
+            &["/home/bob/a (conflict Bob 1).pdf"]
+        };
+        // `ws2` only starts like the root
+        let climbs = [
+            "../../../bob/a (conflict Bob 1).pdf",
+            "../../../ws2/a (conflict Bob 1).pdf",
+        ];
+        for rec in absolute.iter().copied().chain(climbs) {
+            assert_eq!(shown(rec), "<outside>/a (conflict Bob 1).pdf", "{rec}");
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_on_another_drive_is_recorded_whole() {
+        for copy in [r"D:\copies\a.pdf", r"\\?\D:\copies\a.pdf"] {
+            let rec = copy_record(Path::new(r"C:\ws\docs"), Path::new(copy)).unwrap();
+            assert_eq!(rec, copy);
+            assert_eq!(
+                resolve_copy(Path::new(r"C:\ws\docs"), &rec),
+                Path::new(copy)
+            );
+        }
     }
 }

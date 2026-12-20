@@ -9,7 +9,7 @@
 // - `rebaseIncoming` (the client mirror): an incoming server change carried through the
 //   client's own pending change; at a tie the incoming one goes before. Never refuses.
 
-import { coalesce, utf8Len, type Hunk } from "./hunk";
+import { apply, byteToIndex, coalesce, utf8Len, type Hunk } from "./hunk";
 
 /** Where a rebase found competing text (rule 4 (b)), as the kit's `LiveConflict`. */
 export interface LiveConflict {
@@ -143,9 +143,11 @@ function carry(
   theirs: readonly Hunk[],
   after: boolean,
   check: number | null,
+  before: (() => string) | null = null,
 ): { ok: Piece[] } | { conflict: LiveConflict } {
   const out: Piece[] = [];
   for (const p of ps) {
+    let placed: number | null = null;
     if (check !== null) {
       for (const t of theirs) {
         const ts = t.start;
@@ -173,12 +175,15 @@ function carry(
             p.at < te &&
             insideDeleted(p.lo, theirs) // r2.3 S3: strictly inside under both placements
           ) {
-            return conflict(p.at, p.at, "insert_inside_deleted");
+            // placed behind a changed word where the edit asks for it and it has a clear place
+            const off = before ? behindWord(before(), t, p.at, p.insert) : null;
+            if (off === null) return conflict(p.at, p.at, "insert_inside_deleted");
+            placed = mapPoint(ts, theirs, false) + off;
           }
         }
       }
     }
-    const at = mapPoint(p.at, theirs, after);
+    const at = placed ?? mapPoint(p.at, theirs, after);
     const lo = Math.min(mapPoint(p.lo, theirs, false), at);
     const dels: Array<[number, number]> = [];
     for (const [s, e] of p.dels) dels.push(...mapRange(s, e, theirs));
@@ -228,8 +233,14 @@ export class Carried {
 
   /** Carried through `theirs` (applied first by the server): ours after at a tie; competing
    * text refuses (rule 4 (b)), naming our hunk's index as sent and the `step`. */
-  through(theirs: readonly Hunk[], step: number): { ok: Carried } | { conflict: LiveConflict } {
-    const r = carry(this.ps, theirs, true, step);
+  /** `before`: the text before `theirs`, for an edit that asks for what is typed behind a changed
+   * word to be placed there (`behindWord`; asked only where it would refuse). */
+  through(
+    theirs: readonly Hunk[],
+    step: number,
+    before: (() => string) | null = null,
+  ): { ok: Carried } | { conflict: LiveConflict } {
+    const r = carry(this.ps, theirs, true, step, before);
     return "conflict" in r ? r : { ok: new Carried(r.ok) };
   }
 
@@ -260,12 +271,20 @@ export class Carried {
  * **The server's rebase** (rules 2–5): carry `ours` (hunks on the base version's text) through
  * `since` (each change applied after the base, in server order, each in its own pre-change
  * coordinates), as sent (r2.3). At a tie ours goes after; competing text refuses. The result
- * is canonical, on the text after the last change.
+ * is canonical, on the text after the last change. `base`: the base version's text, for an edit
+ * that asks for what is typed behind a changed word to be placed there (`behindWord`).
  */
-export function rebaseOurs(ours: readonly Hunk[], since: readonly (readonly Hunk[])[]): RebaseResult {
+export function rebaseOurs(
+  ours: readonly Hunk[],
+  since: readonly (readonly Hunk[])[],
+  base: string | null = null,
+): RebaseResult {
+  let text = base;
   let c = Carried.of(ours);
   for (let step = 0; step < since.length; step++) {
-    const r = c.through(since[step], step);
+    const now = text;
+    const r = c.through(since[step], step, now === null ? null : () => now);
+    if (text !== null) text = apply(text, since[step]);
     if ("conflict" in r) return r;
     c = r.ok;
   }
@@ -280,4 +299,149 @@ export function rebaseOurs(ours: readonly Hunk[], since: readonly (readonly Hunk
  */
 export function rebaseIncoming(incoming: readonly Hunk[], pending: readonly Hunk[]): Hunk[] {
   return Carried.of(incoming).mirrored(pending).hunks();
+}
+
+// ---- typed behind a word that changed (the kit's `rebase::behind_word`) ----
+// The word rules are the kit's (`text::diff::units`, `text::lines`), character for character.
+
+/** A character's code point. */
+const cp = (c: string): number => c.codePointAt(0) ?? 0;
+
+/** Rust's `char::is_whitespace` (Unicode White_Space). */
+function isSpace(c: string): boolean {
+  const x = cp(c);
+  return (
+    (x >= 0x9 && x <= 0xd) || x === 0x20 || x === 0x85 || x === 0xa0 || x === 0x1680 ||
+    (x >= 0x2000 && x <= 0x200a) || x === 0x2028 || x === 0x2029 || x === 0x202f || x === 0x205f || x === 0x3000
+  );
+}
+
+/** The kit's `lines::stands_alone`: a Chinese or Japanese character is a word of its own. */
+function standsAlone(c: string): boolean {
+  const x = cp(c);
+  return (
+    x >= 0x2e80 &&
+    ((x >= 0x2e80 && x <= 0x2fdf) || (x >= 0x3005 && x <= 0x3007) || (x >= 0x3040 && x <= 0x30ff) ||
+      (x >= 0x3100 && x <= 0x312f) || (x >= 0x31a0 && x <= 0x31bf) || (x >= 0x31f0 && x <= 0x31ff) ||
+      (x >= 0x3400 && x <= 0x4dbf) || (x >= 0x4e00 && x <= 0x9fff) || (x >= 0xf900 && x <= 0xfaff) ||
+      (x >= 0xff66 && x <= 0xff9f) || (x >= 0x20000 && x <= 0x3ffff))
+  );
+}
+
+/** The kit's `lines::is_mark`: a mark that belongs to the character before it. */
+function isMark(c: string): boolean {
+  const x = cp(c);
+  return (
+    x >= 0x300 &&
+    ((x >= 0x300 && x <= 0x36f) || x === 0x200d || (x >= 0x3099 && x <= 0x309a) || (x >= 0xfe00 && x <= 0xfe0f) ||
+      (x >= 0xff9e && x <= 0xff9f) || (x >= 0xe0100 && x <= 0xe01ef))
+  );
+}
+
+/** The kit's `lines::is_punctuation`: a sign that stands around words. */
+export function isPunctuation(c: string): boolean {
+  const x = cp(c);
+  return (
+    (x >= 0x21 && x <= 0x2f) || (x >= 0x3a && x <= 0x40) || (x >= 0x5b && x <= 0x60) || (x >= 0x7b && x <= 0x7e) ||
+    x === 0xa1 || x === 0xa7 || x === 0xab || x === 0xb6 || x === 0xb7 || x === 0xbb || x === 0xbf ||
+    (x >= 0x2010 && x <= 0x2027) || (x >= 0x2030 && x <= 0x205e) || (x >= 0x3001 && x <= 0x3003) ||
+    (x >= 0x3008 && x <= 0x3011) || (x >= 0x3014 && x <= 0x301f) || x === 0x30fb || (x >= 0xff01 && x <= 0xff0f) ||
+    (x >= 0xff1a && x <= 0xff20) || (x >= 0xff3b && x <= 0xff40) || (x >= 0xff5b && x <= 0xff65)
+  );
+}
+
+/** The kit's `diff::starts_word`: a word starts at `b`, after `a`. */
+function startsWord(a: string, b: string): boolean {
+  if (isMark(b)) return isSpace(a);
+  if (a === "\r" && b === "\n") return false;
+  if (a === "\n" || a === "\r" || b === "\n" || b === "\r") return true;
+  if (isSpace(b)) return false;
+  return isSpace(a) || standsAlone(a) || standsAlone(b);
+}
+
+/** Rust's `char::is_alphanumeric`, and `_`: a name's characters. */
+const NAME = /^[\p{Alphabetic}\p{N}_]$/u;
+
+/** The kit's `diff::parts_name`: text without blanks may be cut between `a` and `b`. */
+function partsName(a: string, b: string): boolean {
+  return !(isSpace(b) || isMark(b) || (NAME.test(a) && NAME.test(b)));
+}
+
+/** The kit's `diff::units`: `s` cut where each word starts (a word with the blanks after it), and
+ * a piece of more than 128 characters (`WORD_REACH`) also where text without blanks may be. */
+function units(s: string): string[] {
+  const chars = Array.from(s);
+  const out: string[][] = [];
+  for (let i = 0; i < chars.length; i++) {
+    if (i === 0 || startsWord(chars[i - 1], chars[i])) out.push([]);
+    out[out.length - 1].push(chars[i]);
+  }
+  const cut: string[] = [];
+  for (const u of out) {
+    if (u.length <= 128) {
+      cut.push(u.join(""));
+      continue;
+    }
+    let from = 0;
+    for (let i = 1; i < u.length; i++) {
+      if (partsName(u[i - 1], u[i])) {
+        cut.push(u.slice(from, i).join(""));
+        from = i;
+      }
+    }
+    cut.push(u.slice(from).join(""));
+  }
+  return cut;
+}
+
+/** The ends of `s`'s words, in UTF-8 bytes. */
+function wordEnds(s: string): number[] {
+  const out: number[] = [];
+  let at = 0;
+  for (const u of units(s)) {
+    const w = trimEndSpace(u);
+    if (w !== "") out.push(at + utf8Len(w));
+    at += utf8Len(u);
+  }
+  return out;
+}
+
+/** `s` without the blanks at its end (Rust's `trim_end`). */
+function trimEndSpace(s: string): string {
+  const c = Array.from(s);
+  let n = c.length;
+  while (n > 0 && isSpace(c[n - 1])) n--;
+  return c.slice(0, n).join("");
+}
+
+/**
+ * **Typed behind a word that changed** (the kit's `rebase::behind_word`): `typed`, at byte `at` of
+ * `before`, is strictly inside what `t` replaced. The offset into `t.insert` where it goes, or
+ * `null` (it stays refused): it starts a word of its own (a blank, a stop or a comma first), `at`
+ * ends a word of what `t` took, that word has a clear place in `t`'s new text (behind its last
+ * word when it was the last taken, else behind the word in the same place when `t` has as many),
+ * and it would be joined to nothing after it.
+ */
+export function behindWord(before: string, t: Hunk, at: number, typed: string): number | null {
+  const tc = Array.from(typed);
+  if (tc.length === 0) return null;
+  if (!(isSpace(tc[0]) || isPunctuation(tc[0])) || t.start >= at || at >= t.end) return null;
+  const from = byteToIndex(before, t.start);
+  const to = byteToIndex(before, t.end);
+  if (from < 0 || to < 0) return null;
+  const took = wordEnds(before.slice(from, to));
+  const k = took.findIndex((e) => t.start + e === at);
+  if (k < 0) return null;
+  const put = wordEnds(t.insert);
+  let off: number;
+  if (k + 1 === took.length) {
+    if (put.length === 0) return null;
+    off = put[put.length - 1];
+  } else if (put.length === took.length) off = put[k];
+  else return null;
+  const last = tc[tc.length - 1];
+  const rest = t.insert.slice(byteToIndex(t.insert, off));
+  const next = rest.length > 0 ? Array.from(rest)[0] : Array.from(before.slice(to))[0];
+  const apart = (n: string) => isSpace(n) || isPunctuation(n) || startsWord(last, n);
+  return next === undefined || apart(next) ? off : null;
 }

@@ -84,6 +84,8 @@ struct Planned {
     draft: crate::index::IndexDraft,
     reach: BTreeSet<NodeKey>,
     digest: String,
+    /// The version taken away is a markup ([`super::markup::markups`]).
+    markup: bool,
 }
 
 /// The caller's undo and redo targets, from their own versions' records ([`own_stacks`]).
@@ -252,7 +254,7 @@ impl BlobSession {
         let dry = f.dry_run;
         let now = self.now();
         // 1. admit, under the lock, and find what to take away
-        let (pid, agent, path, mut t, mut cheap, k) = {
+        let (who, agent, path, mut t, mut cheap, k) = {
             let mut st = self.lock()?;
             let st = &mut *st;
             let i = if dry {
@@ -326,7 +328,7 @@ impl BlobSession {
                 }
             };
             (
-                pid,
+                st.members[i].p.clone(),
                 st.members[i].p.kind == ParticipantKind::Agent,
                 st.key.path.clone(),
                 self.target_of(st, None)?,
@@ -343,7 +345,7 @@ impl BlobSession {
         }
         let mut seed = None;
         let out = self.revert_planned(
-            conn, step, k, &f, opts, as_data, &spec, &pid, agent, &path, &mut t, &mut cheap,
+            conn, step, k, &f, opts, as_data, &spec, &who, agent, &path, &mut t, &mut cheap,
             &mut seed,
         );
         if let Some((version, draft)) = seed {
@@ -395,27 +397,20 @@ impl BlobSession {
         opts: &crate::tools::ToolOptions,
         as_data: bool,
         spec: &IndexSpec,
-        pid: &str,
+        who: &Participant,
         agent: bool,
         path: &str,
         t: &mut Target,
         cheap: &mut CheapSet,
         seed: &mut Option<(VersionId, crate::index::IndexDraft)>,
     ) -> std::result::Result<ToolOutput, ToolRunError> {
+        let pid = who.pid.as_str();
         let dry = f.dry_run;
         let mut replanned = false;
         loop {
             // 2 and 3: off the lock
             let p = self.revert_plan(k, t, spec)?;
-            if let Some(x) = &f.expect {
-                if *x != p.digest {
-                    return Err(SessionError::NotAsPreviewed {
-                        expected: x.clone(),
-                        actual: p.digest.clone(),
-                    }
-                    .into());
-                }
-            }
+            f.check_expect(&p.digest, &p.digest)?;
             let put = self
                 .blobs
                 .put_version(
@@ -425,8 +420,18 @@ impl BlobSession {
                     LockWait::Try,
                     cheap,
                     &PackHints(&*self.pack),
+                    t.wa,
                 )
                 .map_err(SessionError::from)?;
+            // the file type's check of the new version (the same bytes as head make none)
+            if put.info().id != t.ver.blob {
+                let (mut after, size) = (&p.bytes[..], p.bytes.len() as u64);
+                let how = BlobChangeHow::Revert(k);
+                if let Err(e) = self.check_change(t, how, Some(who), &mut after, size) {
+                    self.blobs.finish(&t.space, put);
+                    return Err(e.into());
+                }
+            }
             // 4 and 5: under the lock
             let now = self.now();
             let mut guard = match self.lock() {
@@ -552,10 +557,12 @@ impl BlobSession {
         let changed: BTreeSet<NodeKey> = d_k.iter().map(|c| c.key.clone()).collect();
         let addresses =
             || -> Vec<String> { changed.iter().map(|k| k.as_str().to_owned()).collect() };
+        let versions = t.store.blob_versions(self.doc_id)?;
+        let markup = super::markup::markups(&*self.pack, &versions).contains(&k);
         // the outside saves since K-1: only a writer the pack proves keeps keys may lie between
         if !planted!(PairingAssumed) {
-            let versions = t.store.blob_versions(self.doc_id)?;
-            let crossings = self.crossings(spec, &t.store, &t.space, &versions, prev, t.version)?;
+            let crossings =
+                self.crossings(spec, &t.store, &t.space, &versions, prev, t.version, t.wa)?;
             if let Some(c) = crossings
                 .iter()
                 .find(|c| c.pairing != Some(SavePairing::Proven))
@@ -668,6 +675,7 @@ impl BlobSession {
             draft,
             reach,
             digest,
+            markup,
         })
     }
 
@@ -685,7 +693,16 @@ impl BlobSession {
         as_data: bool,
     ) -> ToolOutput {
         let verb = step.verb();
-        let data = Value::obj([("reverts", Value::from(p.k))]);
+        let mut data = Value::obj([("reverts", Value::from(p.k))]);
+        if let (true, Value::Obj(fields)) = (p.markup, &mut data) {
+            fields.push(("markup".to_owned(), Value::from(true)));
+        }
+        // what the text output calls the version taken away
+        let what = if p.markup {
+            "markup version"
+        } else {
+            "version"
+        };
         if same {
             let o = tool_output(
                 Vec::new(),
@@ -704,7 +721,8 @@ impl BlobSession {
             };
             return with_notes(o, rd, Vec::new(), as_data);
         }
-        let (units, more): (Vec<ChangedUnit>, usize) = units_of_diff(&p.diff, &p.head, &p.after);
+        let (units, more): (Vec<ChangedUnit>, usize) =
+            units_of_diff(self.pack.attr_defaults(), &p.diff, &p.head, &p.after);
         let changed = Value::obj([
             ("counts", counts_of_diff(&p.diff, &p.head, &p.after)),
             (
@@ -728,13 +746,13 @@ impl BlobSession {
         ]);
         let summary = match after {
             None => format!(
-                "would {verb} version {} of {path} · v{} (dry run, nothing applied)",
+                "would {verb} {what} {} of {path} · v{} (dry run, nothing applied)",
                 p.k, t.version
             ),
-            Some(v) => format!("{} version {} of {path} · v{v}", word(step), p.k),
+            Some(v) => format!("{} {what} {} of {path} · v{v}", word(step), p.k),
         };
         let o = tool_output(
-            format!("{} version {}\n", word(step), p.k).into_bytes(),
+            format!("{} {what} {}\n", word(step), p.k).into_bytes(),
             summary,
             exit::OK,
             after.unwrap_or(t.version),

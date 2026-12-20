@@ -18,7 +18,8 @@ use k2_mpc_base::annot::{
     ThreadId, ThreadQuery, ThreadStatus,
 };
 use k2_mpc_base::blob::{BlobConfig, BlobStore};
-use k2_mpc_base::differential::under_env_annot_mutant;
+use k2_mpc_base::differential::{under_env_annot_mutant, with_annot_mutant, AnnotMutant};
+use k2_mpc_base::index::PURGED_ADDRESS;
 use k2_mpc_base::parity::{check_annotations, render, Registry, Tier, ANNOTATION_VERBS};
 use k2_mpc_base::session::{
     AnyFile, AuditEvent, BlobPack, BlobSession, Config, ConnId, Host, Need, NotReached,
@@ -58,11 +59,15 @@ struct Fx {
     host: Arc<TestHost>,
     store: Arc<DocStore>,
     mgr: SessionManager,
+    /// Left in place after the row (an N-1 row's store, read by another build).
+    keep: bool,
 }
 
 impl Drop for Fx {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        if !self.keep {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -74,6 +79,11 @@ fn fx_with(tag: &str, tweak: impl FnOnce(&mut Config)) -> Fx {
         N.fetch_add(1, Ordering::SeqCst)
     ));
     let _ = fs::remove_dir_all(&dir);
+    fx_in(dir, tweak, false)
+}
+
+/// The fixture in `dir` (made if missing); `keep` leaves it in place after the row.
+fn fx_in(dir: PathBuf, tweak: impl FnOnce(&mut Config), keep: bool) -> Fx {
     fs::create_dir_all(&dir).unwrap();
     let host = Arc::new(TestHost {
         now: AtomicU64::new(1_000_000),
@@ -101,6 +111,7 @@ fn fx_with(tag: &str, tweak: impl FnOnce(&mut Config)) -> Fx {
         host,
         store,
         mgr,
+        keep,
     }
 }
 
@@ -474,13 +485,13 @@ fn purge_removes_comment_bodies_and_rewrites_the_store() {
                 ..
             }
         )));
-        // a text shorter than a window is refused
+        // one letter says too little: refused
         assert_eq!(
-            s.purge_annotations(o, AnnotPurge::Text("short".into()))
+            s.purge_annotations(o, AnnotPurge::Text("s".into()))
                 .unwrap_err()
                 .report()
                 .id(),
-            "MPC-E321"
+            "MPC-E178"
         );
         // all
         let t4 = s
@@ -700,6 +711,221 @@ fn a_version_purge_takes_the_anchors_copies() {
             state(&th),
             Some(AnchorState::Suspect(AnchorDoubt::HintsPurged))
         );
+    });
+}
+
+/// A doc whose format names a node by a person's word (`@ob:<name>`, as a 3D file's objects are):
+/// comments that hold that address each way one can, then a version without the node. The doc, its
+/// owner, the name, the version that had it, and the three threads.
+fn named_node(f: &Fx, tag: &str) -> (Arc<BlobSession>, ConnId, String, u64, [ThreadId; 3]) {
+    let name = secret(tag);
+    let at = format!("@ob:{name}");
+    let line = format!("{at}|raster|{name}|-|1|-|-");
+    let other = "@n:9|raster|Other|-|1|-|-";
+    let s = f.open("a.idx", &file(&[line.as_str(), other]));
+    let o = f.join(&s, "owner", owner());
+    let bot = f.join_as(&s, "bot", ParticipantKind::Agent, Rights::editor());
+    // on the node; proposed for it, waiting; and moved to it and away again
+    let on = s.comment(o, on_node(&at, "on it")).unwrap().id;
+    let proposed = s.comment(o, NewComment::new(NewAnchor::Doc, "where?"));
+    let proposed = proposed.unwrap().id;
+    let r = s.reanchor(bot, proposed, NewAnchor::node(&at, None));
+    assert!(matches!(r, Ok(Reanchored::Proposed(_))), "control: {r:?}");
+    let moved = s.comment(o, on_node("@n:9", "by it")).unwrap().id;
+    s.reanchor(o, moved, NewAnchor::node(&at, None)).unwrap();
+    s.reanchor(o, moved, NewAnchor::node("@n:9", None)).unwrap();
+    let v1 = s.status().unwrap().version;
+    s.write_bytes(o, &file(&[other]), v1).unwrap();
+    index(&s);
+    let held = addresses(&s, o, &name);
+    assert_eq!(held.len(), 4, "control: every way one is held: {held:?}");
+    (s, o, name, v1, [on, proposed, moved])
+}
+
+/// Where the doc's comments hold an address with `name` in it.
+fn addresses(s: &BlobSession, o: ConnId, name: &str) -> Vec<String> {
+    let has = |t: &AnchorTarget| format!("{t:?}").contains(name);
+    let mut out = Vec::new();
+    for t in s.comments(o, &ThreadQuery::new()).unwrap().threads {
+        if has(&t.anchor.target) {
+            out.push(format!("{}'s anchor", t.id));
+        }
+        if t.pending_anchor.as_ref().is_some_and(|p| has(&p.to)) {
+            out.push(format!("{}'s proposal", t.id));
+        }
+    }
+    for e in s.annotation_log(o, None, 0, 100).unwrap() {
+        if e.to.as_ref().is_some_and(has) {
+            out.push(format!("the history of {}: {}", e.thread, e.op.name()));
+        }
+    }
+    out
+}
+
+/// The comments themselves are all there; the one that was on the node says its place was taken
+/// away, and a person can put it somewhere else.
+fn all_kept(s: &BlobSession, o: ConnId, threads: [ThreadId; 3]) {
+    for (t, body) in threads.into_iter().zip(["on it", "where?", "by it"]) {
+        let t = s.thread(o, t, None).unwrap();
+        assert_eq!(t.comments[0].body.as_deref(), Some(body), "row: {}", t.id);
+    }
+    let on = s.thread(o, threads[0], None).unwrap();
+    let at = on.anchor.key().expect("row: still on a node");
+    assert!(at.is_purged(), "row: its place was removed: {at}");
+    assert_eq!(state(&on), Some(AnchorState::Orphaned), "row: its state");
+    let proposed = s.thread(o, threads[1], None).unwrap().pending_anchor;
+    let to = format!("{:?}", proposed.expect("row: the proposal is there").to);
+    assert!(to.contains(PURGED_ADDRESS), "row: without its place: {to}");
+    let by = s.thread(o, threads[2], None).unwrap();
+    let key = by.anchor.key().map(ToString::to_string);
+    assert_eq!(key.as_deref(), Some("@n:9"), "row: a number stays");
+    // (made on the purged version: its copy of the node went, the node is found by its number)
+    let found = AnchorState::Suspect(AnchorDoubt::HintsPurged);
+    assert_eq!(state(&by), Some(found), "row: and is found");
+    let r = s.reanchor(o, threads[0], NewAnchor::node("@n:9", None));
+    let Ok(Reanchored::Applied(moved)) = r else {
+        panic!("row: a person moves it: {r:?}")
+    };
+    assert_eq!(state(&moved), Some(AnchorState::Attached), "row: attached");
+    // no query can name what was taken
+    let q = ThreadQuery::new().on(PURGED_ADDRESS);
+    assert!(s.comments(o, &q).is_err(), "row: no address to ask for");
+}
+
+/// A node's address can be a word of the file's. Once the last version that has the node is purged
+/// no byte of the store holds it, and the comments stay.
+#[test]
+fn a_version_purge_takes_an_address_that_is_a_name() {
+    m(|| {
+        let f = fx("named-version");
+        let (s, o, name, v1, threads) = named_node(&f, "named-version");
+        s.purge(o, Some(v1)).unwrap();
+        let left = addresses(&s, o, &name);
+        let scan = f.store.scan_for(&[name.as_bytes()]).unwrap().len();
+        println!("PURGED-ADDRESS version: scan {scan}, {left:?}");
+        assert!(
+            !f.holds(&[name.as_bytes()]),
+            "row: the name is gone: {left:?}"
+        );
+        all_kept(&s, o, threads);
+    });
+}
+
+/// A purge of the whole history takes the addresses an older kit's purge left: there is no version
+/// left to purge, and the name goes all the same.
+#[test]
+fn a_purge_of_the_history_takes_what_an_older_one_left() {
+    m(|| {
+        let f = fx("named-left");
+        let (s, o, name, v1, threads) = named_node(&f, "named-left");
+        let older = AnnotMutant::PurgeKeepsAddresses;
+        with_annot_mutant(older, || s.purge(o, Some(v1)).unwrap());
+        assert!(f.holds(&[name.as_bytes()]), "control: an older kit's purge");
+        s.purge(o, None).unwrap();
+        assert!(!f.holds(&[name.as_bytes()]), "row: the name is gone");
+        all_kept(&s, o, threads);
+    });
+}
+
+/// An address the current version has stays, whatever version is purged: the name is in the file. So
+/// does one the purged version didn't have, till a version that had it goes.
+#[test]
+fn a_version_purge_keeps_the_addresses_of_nodes_that_are_there() {
+    m(|| {
+        let f = fx("named-kept");
+        let (one, two) = (secret("stays"), secret("goes"));
+        let (a, b) = (format!("@ob:{one}"), format!("@ob:{two}"));
+        let line = |k: &str| format!("{k}|raster|x|-|1|-|-");
+        let s = f.open("a.idx", &file(&[&line(&a), &line(&b)]));
+        let o = f.join(&s, "owner", owner());
+        let on = [&a, &b].map(|k| s.comment(o, on_node(k, "x")).unwrap().id);
+        let mut v = vec![s.status().unwrap().version];
+        // a version without the second node, then one more
+        for n in ["@n:7", "@n:8"] {
+            let bytes = file(&[&line(&a), &line(n)]);
+            let head = s.status().unwrap().version;
+            v.push(s.write_bytes(o, &bytes, head).unwrap().version);
+            index(&s);
+        }
+        let keys = || {
+            on.map(|t| {
+                s.thread(o, t, None)
+                    .unwrap()
+                    .anchor
+                    .key()
+                    .unwrap()
+                    .to_string()
+            })
+        };
+        s.purge(o, Some(v[1])).unwrap();
+        assert_eq!(
+            keys(),
+            [a.clone(), b.clone()],
+            "row: neither was only there"
+        );
+        s.purge(o, Some(v[0])).unwrap();
+        let want = [a, PURGED_ADDRESS.to_owned()];
+        assert_eq!(keys(), want, "row: the node that is gone, alone");
+        assert!(f.holds(&[one.as_bytes()]), "control: the file has the one");
+        assert!(!f.holds(&[two.as_bytes()]), "row: no byte has the other");
+    });
+}
+
+/// A purge never waits for the current version's index. One that isn't recorded yet is read from the
+/// file, so a comment on a node that is there keeps its place; where the file can't be indexed every
+/// address that can be a word goes.
+#[test]
+fn a_version_purge_never_waits_for_an_index() {
+    m(|| {
+        let f = fx("named-pending");
+        let (one, two) = (secret("pending-stays"), secret("pending-goes"));
+        let line = |k: &str| format!("@ob:{k}|raster|x|-|1|-|-");
+        let s = f.open("a.idx", &file(&[&line(&one), &line(&two)]));
+        let o = f.join(&s, "owner", owner());
+        let on = [&one, &two].map(|k| {
+            let c = on_node(&format!("@ob:{k}"), "x");
+            s.comment(o, c).unwrap().id
+        });
+        let v1 = s.status().unwrap().version;
+        // two versions, neither index asked for: one the file type reads, one it can't
+        let next = file(&[&line(&one), "@n:10|raster|More|-|1|-|-"]);
+        let v2 = s.write_bytes(o, &next, v1).unwrap().version;
+        let pending = s.index_view(None).unwrap_err();
+        assert_eq!(pending.report().id(), "MPC-E713", "control: {pending}");
+        let at = || on.map(|t| s.thread(o, t, None).unwrap().anchor.key().cloned().unwrap());
+        s.purge(o, Some(v1)).expect("row: it doesn't wait");
+        let [first, second] = at();
+        assert_eq!(first.to_string(), format!("@ob:{one}"), "row: it is there");
+        assert!(second.is_purged(), "row: it isn't");
+        assert!(!f.holds(&[two.as_bytes()]), "row: no byte has it");
+        s.write_bytes(o, b"not an index file", v2).unwrap();
+        s.purge(o, None).expect("row: nor for one that never comes");
+        assert!(at()[0].is_purged(), "row: nothing says the node is there");
+        assert!(!f.holds(&[one.as_bytes()]), "row: no byte has it");
+        assert_eq!(
+            s.thread(o, on[0], None).unwrap().comments[0]
+                .body
+                .as_deref(),
+            Some("x")
+        );
+    });
+}
+
+/// A purge by text looks at the addresses too.
+#[test]
+fn a_purge_by_text_takes_an_address_that_holds_it() {
+    m(|| {
+        let f = fx("named-text");
+        let (s, o, name, v1, threads) = named_node(&f, "named-text");
+        s.purge_annotations(o, AnnotPurge::Text(name.clone()))
+            .unwrap();
+        let left = addresses(&s, o, &name);
+        println!("PURGED-ADDRESS text: {left:?}");
+        assert!(left.is_empty(), "row: no comment holds it: {left:?}");
+        // (the version that had the node holds its name until it is purged)
+        s.purge(o, Some(v1)).unwrap();
+        assert!(!f.holds(&[name.as_bytes()]), "row: and no byte does");
+        all_kept(&s, o, threads);
     });
 }
 
@@ -1397,5 +1623,248 @@ fn run_tool_runs_the_annotation_verbs() {
                 v.name
             );
         }
+    });
+}
+
+/// `tools/n1` `node-addresses`: the folder the stores are in, and the name in each.
+fn n1_dir() -> PathBuf {
+    PathBuf::from(std::env::var("K2MB_N1_OUT").expect("K2MB_N1_OUT"))
+}
+
+/// `tools/n1` `node-addresses`: a store whose comments lost an address that was a name, as a purge
+/// leaves it (`ours/`), for the previous release to read.
+#[test]
+#[ignore = "tools/n1/n1.sh: writes the store for the previous release's consumer"]
+fn n1_addresses_producer() {
+    let dir = n1_dir().join("ours");
+    let f = fx_in(dir.clone(), |_| {}, true);
+    let (s, o, name, v1, _) = named_node(&f, "n1-ours");
+    s.purge(o, Some(v1)).unwrap();
+    assert!(!f.holds(&[name.as_bytes()]), "control: the name is gone");
+    fs::write(dir.join("name.txt"), &name).unwrap();
+    drop(s);
+    f.mgr.release().unwrap();
+    println!("N-1 ADDRESSES this build purged a name from its comments' addresses");
+}
+
+/// `tools/n1` `node-addresses`, after the previous release used that store and wrote one of its own
+/// (`theirs/`), whose purge left the name in a comment's address: this build reads the first, and
+/// its purge of the history takes the name out of the second.
+#[test]
+#[ignore = "tools/n1/n1.sh: reads the stores the previous release's consumer left"]
+fn n1_addresses_after() {
+    let dir = n1_dir();
+    let name = fs::read_to_string(dir.join("ours/name.txt")).unwrap();
+    let f = fx_in(dir.join("ours"), |_| {}, true);
+    let pack = || Arc::new(IxPack::default());
+    let s = f.mgr.open_blob(pack(), &key("a.idx"), None).unwrap();
+    let o = f.join(&s, "owner", owner());
+    let threads = s.comments(o, &ThreadQuery::new()).unwrap().threads;
+    assert_eq!(threads.len(), 3, "row: every comment is there");
+    let moved = threads[0].anchor.key().map(ToString::to_string);
+    assert_eq!(
+        moved.as_deref(),
+        Some("@n:9"),
+        "row: moved by the older kit"
+    );
+    assert_eq!(threads[0].comments.len(), 2, "row: with its reply");
+    assert!(
+        addresses(&s, o, &name).is_empty(),
+        "row: no address came back"
+    );
+    drop(s);
+    f.mgr.release().unwrap();
+
+    let name = fs::read_to_string(dir.join("theirs/name.txt")).unwrap();
+    let f = fx_in(dir.join("theirs"), |_| {}, true);
+    let left: u64 = fs::read_to_string(dir.join("theirs/left.txt"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let held = f.holds(&[name.as_bytes()]);
+    assert_eq!(held, left > 0, "control: as the older purge left it");
+    println!("N-1 ADDRESSES the older purge left the name in {left} place(s)");
+    let s = f.mgr.open_blob(pack(), &key("b.idx"), None).unwrap();
+    let o = f.join(&s, "owner", owner());
+    s.purge(o, None).unwrap();
+    assert!(!f.holds(&[name.as_bytes()]), "row: the name is gone now");
+    let t = &s.comments(o, &ThreadQuery::new()).unwrap().threads[0];
+    assert!(
+        t.anchor.key().unwrap().is_purged(),
+        "row: its place was removed"
+    );
+    assert_eq!(t.comments[0].body.as_deref(), Some("here"), "row: it stays");
+    println!("N-1 ADDRESSES this build took the name an older purge left");
+}
+
+/// The threads cap counts what people can see and add to (`Config::annot_threads_max`): a doc
+/// whose people make threads and delete them never reaches it. Each round makes a thread, deletes
+/// its comment and resolves it, one and a half times the cap over; then one more is made. An open
+/// thread whose comments were all deleted still counts (it can be added to), a reply brings a
+/// resolved one back, and at the cap of threads that count a new one is refused.
+/// `MPC_ANNOT_MUTANT=cap-counts-every-thread` (every thread ever made counts) fails the churn.
+#[test]
+fn a_doc_whose_threads_are_made_and_deleted_never_reaches_the_cap() {
+    m(|| {
+        let cap = 100;
+        let f = fx_with("threads-churn", |c| c.annot_threads_max = cap);
+        let s = f.open("a.idx", &file(TREE));
+        let a = f.join(&s, "alice", Rights::editor());
+        for k in 0..cap * 3 / 2 {
+            let t = s
+                .comment(a, NewComment::new(NewAnchor::Doc, format!("round {k}")))
+                .unwrap_or_else(|e| panic!("row: round {k}: refused: {e}"))
+                .id;
+            s.delete_comment(a, t, 0).unwrap();
+            s.resolve(a, t).unwrap();
+        }
+        let id = |r: Result<Thread, SessionError>| r.unwrap_err().report().id();
+        let open = s
+            .comment(a, NewComment::new(NewAnchor::Doc, "one more"))
+            .unwrap_or_else(|e| panic!("row: after the churn: refused: {e}"))
+            .id;
+        // an open thread with its comments deleted still counts
+        s.delete_comment(a, open, 0).unwrap();
+        for k in 1..cap {
+            s.comment(a, NewComment::new(NewAnchor::Doc, format!("held {k}")))
+                .unwrap_or_else(|e| panic!("row: held {k}: refused: {e}"));
+        }
+        assert_eq!(
+            id(s.comment(a, NewComment::new(NewAnchor::Doc, "over"))),
+            "MPC-E907",
+            "row: at the cap of threads that count"
+        );
+        // resolved, it stops counting; a reply brings it back
+        s.resolve(a, open).unwrap();
+        let last = s
+            .comment(a, NewComment::new(NewAnchor::Doc, "in its place"))
+            .unwrap_or_else(|e| panic!("row: a resolved, emptied thread still counts: {e}"))
+            .id;
+        s.delete_comment(a, last, 0).unwrap();
+        s.resolve(a, last).unwrap();
+        s.reply(a, open, "back".into(), Vec::new(), Vec::new())
+            .unwrap();
+        assert_eq!(
+            id(s.comment(a, NewComment::new(NewAnchor::Doc, "over again"))),
+            "MPC-E907",
+            "row: a reply brings a thread back"
+        );
+    });
+}
+
+/// A purge that empties a thread's comments makes it stop counting toward the threads cap (and an
+/// erasure that empties one): the cap reached, a purge of one thread, then a new one is made.
+#[test]
+fn a_purge_that_empties_a_thread_makes_it_stop_counting() {
+    m(|| {
+        let f = fx_with("threads-purged", |c| c.annot_threads_max = 2);
+        let s = f.open("a.idx", &file(TREE));
+        let o = f.join(&s, "owen", owner());
+        let a = f.join(&s, "alice", Rights::editor());
+        let first = s
+            .comment(o, NewComment::new(NewAnchor::Doc, "one"))
+            .unwrap()
+            .id;
+        s.comment(a, NewComment::new(NewAnchor::Doc, "two"))
+            .unwrap();
+        let id = |r: Result<Thread, SessionError>| r.unwrap_err().report().id();
+        assert_eq!(
+            id(s.comment(o, NewComment::new(NewAnchor::Doc, "three"))),
+            "MPC-E907",
+            "control: at the cap"
+        );
+        s.purge_annotations(o, AnnotPurge::Thread(first)).unwrap();
+        s.comment(o, NewComment::new(NewAnchor::Doc, "three"))
+            .unwrap_or_else(|e| panic!("row: a purged thread still counts: {e}"));
+        s.erase_participant(o, "alice", "someone").unwrap();
+        s.comment(o, NewComment::new(NewAnchor::Doc, "four"))
+            .unwrap_or_else(|e| panic!("row: an erased person's emptied thread still counts: {e}"));
+    });
+}
+
+/// The table names in the store file at `path`, read with the store library itself.
+fn store_tables(path: &std::path::Path) -> Vec<String> {
+    use redb::TableHandle;
+    let d = redb::Database::open(path).unwrap();
+    let r = d.begin_read().unwrap();
+    let mut names: Vec<String> = r
+        .list_tables()
+        .unwrap()
+        .map(|t| t.name().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The threads cap counts the same after a reopen (the count is kept in memory, never in a
+/// table, and made again from the threads): at the cap, the store closed and opened again, a new
+/// thread is still refused; one stops counting, a new one is made, and the next is refused. The
+/// store file, read with the store library, holds the threads and no `annot_live` table.
+#[test]
+fn the_threads_cap_counts_the_same_after_a_reopen() {
+    m(|| {
+        let dir = std::env::temp_dir().join(format!("k2mb-annot-reopen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cap = |c: &mut Config| c.annot_threads_max = 3;
+        let id = |r: Result<Thread, SessionError>| r.unwrap_err().report().id();
+        let f = fx_in(dir.clone(), cap, true);
+        let s = f.open("a.idx", &file(TREE));
+        let a = f.join(&s, "alice", Rights::editor());
+        let note = |s: &BlobSession, t: &str| s.comment(a, NewComment::new(NewAnchor::Doc, t));
+        note(&s, "one").unwrap();
+        // deleted and resolved: it doesn't count
+        let gone = note(&s, "two").unwrap().id;
+        s.delete_comment(a, gone, 0).unwrap();
+        s.resolve(a, gone).unwrap();
+        note(&s, "three").unwrap();
+        // the third that counts, made only because the deleted and resolved one doesn't: what the
+        // reopen must count the same way
+        let last = note(&s, "four")
+            .unwrap_or_else(|e| panic!("row: a deleted and resolved thread doesn't count: {e}"))
+            .id;
+        assert_eq!(id(note(&s, "over")), "MPC-E907", "control: at the cap");
+        f.mgr.release().unwrap();
+        drop(s);
+        drop(f);
+        let names = store_tables(&dir.join("docs.redb"));
+        assert!(
+            names.iter().any(|n| n == "annot_threads"),
+            "control: the threads are in the file: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n == "annot_live"),
+            "row: no table of the count: {names:?}"
+        );
+
+        let f = fx_in(dir.clone(), cap, true);
+        let s = f
+            .mgr
+            .open_blob(Arc::new(IxPack::default()), &key("a.idx"), None)
+            .unwrap();
+        let a = f.join(&s, "alice", Rights::editor());
+        let note = |s: &BlobSession, t: &str| s.comment(a, NewComment::new(NewAnchor::Doc, t));
+        assert_eq!(
+            id(note(&s, "over")),
+            "MPC-E907",
+            "row: at the cap after a reopen, as before it"
+        );
+        s.delete_comment(a, last, 0).unwrap();
+        s.resolve(a, last).unwrap();
+        note(&s, "in its place")
+            .unwrap_or_else(|e| panic!("row: one stopped counting after a reopen: {e}"));
+        assert_eq!(
+            id(note(&s, "over again")),
+            "MPC-E907",
+            "row: at the cap again, by the same count"
+        );
+        f.mgr.release().unwrap();
+        drop(s);
+        drop(f);
+        let names = store_tables(&dir.join("docs.redb"));
+        assert!(
+            !names.iter().any(|n| n == "annot_live"),
+            "row: no table of the count after the reopen: {names:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     });
 }

@@ -16,16 +16,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod index_pack;
-use index_pack::{plans, set_hook, IxPack, VERB_SET};
+use index_pack::{plans, run_hook, set_hook, take_checks, IxPack, VERB_SET};
 
+use k2_mpc_base::annot::{Attachment, NewAnchor, NewComment, ThreadQuery};
 use k2_mpc_base::blob::{BlobConfig, BlobStore};
-use k2_mpc_base::errors::{capabilities, Value};
-use k2_mpc_base::index::{Digest, IndexSpec, NodeChangeKind, NodeKey};
+use k2_mpc_base::errors::{capabilities, ErrorReport, Value};
+use k2_mpc_base::index::{Digest, IndexSpec, NodeChangeKind, NodeKey, PURGED_ADDRESS};
 use k2_mpc_base::parity::{PersonAction, Registry, Source, VerbKind};
 use k2_mpc_base::session::{
-    AgentWrites, AuditEvent, BlobPack, BlobPlan, BlobSession, BlobVerb, BlobVerbCtx, BlobVerbOut,
-    BlobVerbRefused, ClaimPolicy, Config, ConnId, Host, Participant, ParticipantKind, Rights,
-    SessionError, SessionManager, Stay, VerbInput, VerbMerge,
+    AgentWrites, AuditEvent, BatchCall, BlobPack, BlobPlan, BlobSession, BlobVerb, BlobVerbCtx,
+    BlobVerbOut, BlobVerbRefused, ClaimPolicy, Config, ConnId, DiskCheck, FoundIn, Host,
+    NotReached, OpenedAt, Participant, ParticipantKind, PurgeRequest, PurgeScope, PurgeText,
+    RevertWhat, Rights, SavePairing, SessionError, SessionManager, Stay, TextFilePack, TextSearch,
+    VerbInput, VerbMerge, EXPECT_TIME_MAX_MS,
 };
 use k2_mpc_base::store::{
     DocKey, DocStore, LoggedCall, StoreError, VerbLog, VerbLogEntry, VersionId, VERB_LOG_MAX_BYTES,
@@ -65,11 +68,15 @@ struct Fx {
     blobs: Arc<BlobStore>,
     config: Config,
     mgr: SessionManager,
+    /// Kept after the row (an N-1 row's store, read by another build): not removed on drop.
+    keep: bool,
 }
 
 impl Drop for Fx {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        if !self.keep {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -81,6 +88,11 @@ fn fx(tag: &str, tweak: impl FnOnce(&mut Config)) -> Fx {
         N.fetch_add(1, Ordering::SeqCst)
     ));
     let _ = fs::remove_dir_all(&dir);
+    fx_in(dir, tweak, false)
+}
+
+/// The fixture in `dir` (made if missing); `keep` leaves it in place after the row.
+fn fx_in(dir: PathBuf, tweak: impl FnOnce(&mut Config), keep: bool) -> Fx {
     fs::create_dir_all(dir.join("ws")).unwrap();
     let dir = fs::canonicalize(dir).unwrap();
     let ws = dir.join("ws");
@@ -115,6 +127,7 @@ fn fx(tag: &str, tweak: impl FnOnce(&mut Config)) -> Fx {
         blobs,
         config: c,
         mgr,
+        keep,
     }
 }
 
@@ -1941,6 +1954,876 @@ fn next_page_on_blob_doc() {
     println!("next_page_on_blob_doc: 3 calls, each in text and as data");
 }
 
+// ---------- who runs a verb, and when ----------
+
+/// The plan that sets line `key`'s note (its eighth field) to `note`.
+fn note_plan(src: &mut dyn Read, key: &str, note: &str) -> Result<BlobPlan, BlobVerbRefused> {
+    let mut text = String::new();
+    src.read_to_string(&mut text)
+        .map_err(|_| BlobVerbRefused::usage("the version can't be read"))?;
+    let mut at = 0u64;
+    for line in text.split_inclusive('\n') {
+        let l = line.trim_end_matches('\n');
+        if l.split('|').next() == Some(key) {
+            let mut f: Vec<&str> = l.split('|').take(7).collect();
+            f.push(note);
+            return Ok(BlobPlan::new().span(at, l.len() as u64, f.join("|").into_bytes()));
+        }
+        at += line.len() as u64;
+    }
+    Err(BlobVerbRefused::usage(format!("{key}: no such part")))
+}
+
+/// The key a test verb's first argument names.
+fn key_arg(args: &[String]) -> Result<&str, BlobVerbRefused> {
+    args.first()
+        .map(String::as_str)
+        .ok_or_else(|| BlobVerbRefused::usage("missing KEY"))
+}
+
+/// Who the context says runs the verb, and when: `pid/name/kind/via/on-behalf-of@ms`.
+fn signature(ctx: &BlobVerbCtx<'_>) -> String {
+    let p = ctx.participant();
+    format!(
+        "{}/{}/{:?}/{}/{}@{}",
+        p.pid,
+        p.name,
+        p.kind,
+        p.via,
+        p.on_behalf_of.as_deref().unwrap_or("-"),
+        ctx.now_ms()
+    )
+}
+
+/// `KEY`: the line's note set to the caller and the time, as an annotation's author and date
+/// would be. Nothing in its arguments says either.
+fn part_sign(
+    ctx: &BlobVerbCtx<'_>,
+    src: &mut dyn Read,
+    args: &[String],
+) -> Result<BlobVerbOut, BlobVerbRefused> {
+    run_hook();
+    let key = key_arg(args)?;
+    let plan = note_plan(src, key, &signature(ctx))?;
+    Ok(BlobVerbOut::edit(plan, format!("signed {key}\n")).touching(key))
+}
+
+/// The caller and the time (a read).
+fn part_who(
+    ctx: &BlobVerbCtx<'_>,
+    _: &mut dyn Read,
+    _: &[String],
+) -> Result<BlobVerbOut, BlobVerbRefused> {
+    Ok(BlobVerbOut::read(format!("{}\n", signature(ctx))))
+}
+
+/// verb_knows_its_caller: a verb's context says who runs it, the participant the host stamped on
+/// the connection (kind, surface and the person an agent acts for included), and the time of the
+/// call by the host's clock: in a read, an edit, a batch's every call, and, with the same time, a
+/// second plan on a moved head. Two callers of one verb with the same arguments write their own
+/// names. Plant: `caller-not-given`.
+#[test]
+fn verb_knows_its_caller() {
+    let f = fx("caller", |_| {});
+    let verbs = verbs![
+        BlobVerb::edit(
+            "part sign",
+            "KEY",
+            E,
+            VerbMerge::Pack,
+            VerbInput::Whole,
+            part_sign
+        )
+        .with_word("signed"),
+        BlobVerb::read("part who", "", R, VerbInput::Stream, part_who),
+    ];
+    let s = f.open_file("who.idx", DOC, IxPack { verbs, ..pack() });
+    let ann = f.join(&s, "ann", ParticipantKind::Person);
+    f.host
+        .rights
+        .lock()
+        .unwrap()
+        .insert("bot".into(), Rights::full().with_owner(true));
+    let bot = s
+        .join(
+            Participant::new("bot", "Robo", "#123456", ParticipantKind::Agent, "app")
+                .on_behalf_of("ann"),
+            Stay::Held,
+        )
+        .unwrap()
+        .conn;
+    let head = |c: ConnId| String::from_utf8(bytes_at(&s, c, s.status().unwrap().version)).unwrap();
+    let note = |text: &str, key: &str| {
+        text.lines()
+            .find(|l| l.split('|').next() == Some(key))
+            .and_then(|l| l.split('|').nth(7))
+            .unwrap_or("no such line")
+            .to_owned()
+    };
+    let set_now = |ms: u64| f.host.now.store(ms, Ordering::SeqCst);
+    // a read, in text
+    set_now(2_000_000);
+    let read = match s.run_tool(bot, &argv(&["part", "who"]), &ToolOptions::new()) {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(e) => format!("refused {}", e.report().id()),
+    };
+    // the same call by two callers
+    // (each version's index recorded before the next verb, as a host's index job does: the rows
+    // of the verb's own seeding are `seeded_index_is_the_jobs` and `next_verb_needs_no_job`)
+    set_now(3_000_000);
+    let a = call(&s, ann, &["part", "sign", "@n:1"]);
+    index(&s);
+    set_now(4_000_000);
+    let b = call(&s, bot, &["part", "sign", "@n:2"]);
+    index(&s);
+    let text = head(ann);
+    let two = (a.exit, b.exit, note(&text, "@n:1"), note(&text, "@n:2"));
+    // a batch: every call at the batch's time
+    set_now(5_000_000);
+    let calls = [
+        BatchCall::new(argv(&["part", "sign", "@n:1"])),
+        BatchCall::new(argv(&["part", "sign", "@n:3"])),
+    ];
+    let o = s
+        .run_batch(bot, &[], &calls, &ToolOptions::new())
+        .map_or_else(|e| e.exit(), |o| o.exit);
+    index(&s);
+    let text = head(ann);
+    let batch = (o, note(&text, "@n:1"), note(&text, "@n:3"));
+    // head moves while the verb plans, and the clock with it: the second plan has the call's time
+    set_now(6_000_000);
+    let moved = Rc::new(Cell::new(0usize));
+    let (s2, n, host, path) = (
+        s.clone(),
+        moved.clone(),
+        f.host.clone(),
+        f.ws.join("who.idx"),
+    );
+    set_hook(Some(Box::new(move || {
+        n.set(n.get() + 1);
+        host.now.fetch_add(1_000, Ordering::SeqCst);
+        if n.get() > 1 {
+            return;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replace("|L3|", "|L3 saved|")).unwrap();
+        s2.file_changed().unwrap();
+        index(&s2);
+    })));
+    let o = call(&s, bot, &["part", "sign", "@n:2"]);
+    set_hook(None);
+    let text = head(ann);
+    let replanned = (
+        o.exit,
+        moved.get(),
+        text.contains("|L3 saved|"),
+        note(&text, "@n:2"),
+    );
+    let robo = |ms: u64| format!("bot/Robo/Agent/app/ann@{ms}");
+    assert_eq!(
+        (read, two, batch, replanned),
+        (
+            format!("{}\n", robo(2_000_000)),
+            (
+                0,
+                0,
+                "ann/ann/Person/cli/-@3000000".to_owned(),
+                robo(4_000_000)
+            ),
+            (0, robo(5_000_000), robo(5_000_000)),
+            (0, 2, true, robo(6_000_000)),
+        ),
+        "verb_knows_its_caller: the verb is told who runs it and when (the session's participant, \
+         the host's clock at the call)"
+    );
+    let last = s.versions(ann).unwrap().pop().unwrap().1;
+    assert_eq!(
+        (last.author.as_str(), last.on_behalf_of.as_deref()),
+        ("bot", Some("ann")),
+        "verb_knows_its_caller: the version is the same participant's"
+    );
+    println!("verb_knows_its_caller: a read, 3 edits and a batch of 2");
+}
+
+/// expect_keeps_the_previewed_time: a verb that writes the time can still be previewed. Its dry
+/// run's digest carries the time it was given (`sha256:<hex>@<ms>`), and the real run with
+/// `--expect` and that value gets that time: 5 minutes later, and at the limit
+/// (`EXPECT_TIME_MAX_MS`), it stores exactly the previewed bytes, its result's `changed` the dry
+/// run's, while the version's own time is the commit's. Past the limit, or with a time still to
+/// come, it is refused (`MPC-E729`) and writes nothing; the dry run made again then lands. The
+/// author is always the caller: another participant's call with the same value is refused. A
+/// batch is the same; head moving while the verb plans is refused, its bytes being others; a verb
+/// that never asks for the time has the digest alone, and one given a time has only its digest
+/// compared; a value that isn't a digest and a time is a usage error. Plant:
+/// `expect-time-ignored`.
+#[test]
+fn expect_keeps_the_previewed_time() {
+    const T: u64 = 10_000_000;
+    const MIN: u64 = 60_000;
+    let f = fx("expect-time", |_| {});
+    let verbs = verbs![
+        BlobVerb::edit(
+            "part sign",
+            "KEY",
+            E,
+            VerbMerge::Pack,
+            VerbInput::Whole,
+            part_sign
+        )
+        .with_word("signed"),
+        BlobVerb::edit(
+            "part warn",
+            "KEY NOTE [WARNING...]",
+            E,
+            VerbMerge::Pack,
+            VerbInput::Whole,
+            part_warn
+        )
+        .with_word("noted"),
+    ];
+    let set_now = |ms: u64| f.host.now.store(ms, Ordering::SeqCst);
+    let open = |name: &str| {
+        set_now(T);
+        let s = f.open_file(name, DOC, IxPack { verbs, ..pack() });
+        let ann = f.join(&s, "ann", ParticipantKind::Person);
+        let bot = f.join(&s, "bot", ParticipantKind::Agent);
+        (s, ann, bot)
+    };
+    let sign = ["part", "sign", "@n:2"];
+    let shown = |o: &ToolOutput| {
+        res(o)
+            .get("changed")
+            .and_then(|c| c.get("bytes"))
+            .and_then(|b| b.get("after_digest"))
+            .and_then(Value::as_str)
+            .unwrap_or("none")
+            .to_owned()
+    };
+    let dry = |s: &BlobSession, c: ConnId, a: &[&str]| {
+        let a: Vec<&str> = a.iter().copied().chain(["--dry-run"]).collect();
+        call(s, c, &a)
+    };
+    let real = |s: &BlobSession, c: ConnId, a: &[&str], token: &str| {
+        let a: Vec<&str> = a.iter().copied().chain(["--expect", token]).collect();
+        call(s, c, &a)
+    };
+    // what a call came to: the version made, its digest, the lines signed and its own time; or
+    // the refusal's id and exit, with the doc as it was
+    let told = |s: &BlobSession, c: ConnId, o: &ToolOutput| {
+        let (v, ver) = s.versions(c).unwrap().pop().unwrap();
+        let bytes = bytes_at(s, c, v);
+        let notes: Vec<String> = String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|l| l.contains("/cli/"))
+            .filter_map(|l| l.split('|').nth(7).map(str::to_owned))
+            .collect();
+        match err_id(o) {
+            Some(id) => format!("{id} exit {}, v{v} {notes:?}", o.exit),
+            None => format!("v{v} at {} {notes:?} {}", ver.at_ms, sha(&bytes)),
+        }
+    };
+    let signed = |who: &str, ms: u64| format!("{who}@{ms}");
+    let (ann_is, bot_is) = ("ann/ann/Person/cli/-", "bot/bot/Agent/cli/-");
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    let mut row = |what: &str, g: String, w: String| {
+        got.push(format!("{what}: {g}"));
+        want.push(format!("{what}: {w}"));
+    };
+    // in time: 5 minutes later, and at the limit to the millisecond
+    for (what, later) in [("5 minutes", 5 * MIN), ("the limit", EXPECT_TIME_MAX_MS)] {
+        let (s, _, bot) = open(&format!("{}.idx", later));
+        let p = dry(&s, bot, &sign);
+        let token = shown(&p);
+        let digest = token.split('@').next().unwrap_or("").to_owned();
+        set_now(T + later);
+        let r = real(&s, bot, &sign, &token);
+        let w = format!("v2 at {} [{:?}] {digest}", T + later, signed(bot_is, T));
+        row(what, told(&s, bot, &r), w);
+        row("its token", token, format!("{digest}@{T}"));
+        let same = res(&p).get("changed") == res(&r).get("changed");
+        row("its change", same.to_string(), "true".into());
+    }
+    // out of it: refused, nothing written, and the dry run made again lands
+    let (s, _, bot) = open("late.idx");
+    let token = shown(&dry(&s, bot, &sign));
+    let puts = f.blobs.waiting_puts();
+    let late = T + EXPECT_TIME_MAX_MS + 1;
+    set_now(late);
+    let r = real(&s, bot, &sign, &token);
+    row(
+        "too old",
+        told(&s, bot, &r),
+        "MPC-E729 exit 1, v1 []".into(),
+    );
+    set_now(T - 1);
+    let r = real(&s, bot, &sign, &token);
+    row(
+        "to come",
+        told(&s, bot, &r),
+        "MPC-E729 exit 1, v1 []".into(),
+    );
+    let left = (f.blobs.waiting_puts() == puts, s.lease().unwrap().is_none());
+    row("left", format!("{left:?}"), "(true, true)".into());
+    set_now(late);
+    let token = shown(&dry(&s, bot, &sign));
+    let digest = token.split('@').next().unwrap_or("").to_owned();
+    set_now(late + MIN);
+    let r = real(&s, bot, &sign, &token);
+    let w = format!("v2 at {} [{:?}] {digest}", late + MIN, signed(bot_is, late));
+    row("previewed again", told(&s, bot, &r), w);
+    // another participant's call is theirs, so it isn't what was previewed
+    let (s, ann, bot) = open("other.idx");
+    let token = shown(&dry(&s, bot, &sign));
+    let r = real(&s, ann, &sign, &token);
+    row(
+        "another's",
+        told(&s, ann, &r),
+        "MPC-E729 exit 1, v1 []".into(),
+    );
+    let mine = shown(&dry(&s, ann, &sign));
+    let r = real(&s, ann, &sign, &mine);
+    let digest = mine.split('@').next().unwrap_or("").to_owned();
+    let w = format!("v2 at {T} [{:?}] {digest}", signed(ann_is, T));
+    row("their own", told(&s, ann, &r), w);
+    // a batch: the time asked for by one of its calls
+    let (s, _, bot) = open("batch.idx");
+    let calls = [
+        BatchCall::new(argv(&["part", "warn", "@n:1", "x"])),
+        BatchCall::new(argv(&["part", "sign", "@n:3"])),
+    ];
+    let data = ToolOptions::new().result_json(true);
+    let batch = |a: &[&str]| s.run_batch(bot, &argv(a), &calls, &data).unwrap();
+    let token = shown(&batch(&["--dry-run"]));
+    let digest = token.split('@').next().unwrap_or("").to_owned();
+    set_now(T + EXPECT_TIME_MAX_MS + 1);
+    let r = batch(&["--expect", &token]);
+    row(
+        "a late batch",
+        told(&s, bot, &r),
+        "MPC-E729 exit 1, v1 []".into(),
+    );
+    set_now(T + 5 * MIN);
+    let r = batch(&["--expect", &token]);
+    let w = format!("v2 at {} [{:?}] {digest}", T + 5 * MIN, signed(bot_is, T));
+    row("a batch", told(&s, bot, &r), w);
+    // an app saves while the verb plans: the same time on the new head, and other bytes
+    let (s, _, bot) = open("moved.idx");
+    let token = shown(&dry(&s, bot, &sign));
+    let plans = Rc::new(Cell::new(0usize));
+    let (s2, n, path) = (s.clone(), plans.clone(), f.ws.join("moved.idx"));
+    set_hook(Some(Box::new(move || {
+        n.set(n.get() + 1);
+        if n.get() == 1 {
+            fs::write(&path, DOC.replace("|L3|", "|L3 saved|")).unwrap();
+            s2.file_changed().unwrap();
+            index(&s2);
+        }
+    })));
+    let r = real(&s, bot, &sign, &token);
+    set_hook(None);
+    let g = format!("{}, {} plans", told(&s, bot, &r), plans.get());
+    row("head moved", g, "MPC-E729 exit 1, v2 [], 2 plans".into());
+    // a verb that never asks for the time: the digest alone, and a time given is no matter
+    let (s, _, bot) = open("plain.idx");
+    let warn = ["part", "warn", "@n:2", "y"];
+    let token = shown(&dry(&s, bot, &warn));
+    let stored = sha(DOC.replace(LINE2, "@n:2|line|L2|0|1|-|-|y").as_bytes());
+    row("no time asked", token.clone(), stored.clone());
+    for bad in ["@", "@-1", "@12x", "@1@2", "@99999999999999999999"] {
+        let r = real(&s, bot, &warn, &format!("{token}{bad}"));
+        let g = format!("exit {}, v{}", r.exit, s.status().unwrap().version);
+        row(bad, g, "exit 2, v1".into());
+    }
+    let r = real(&s, bot, &warn, &format!("{token}@5"));
+    row(
+        "a time given",
+        told(&s, bot, &r),
+        format!("v2 at {T} [] {stored}"),
+    );
+    let rows = got.len();
+    assert_eq!(
+        (got, rows),
+        (want, 22),
+        "expect_keeps_the_previewed_time: the real run with its dry run's digest stores the \
+         previewed bytes at the previewed time"
+    );
+    println!("expect_keeps_the_previewed_time: {rows} checks");
+}
+
+// ---------- a refusal's typed details ----------
+
+/// `PAGE`: refuses by the pack's id, with typed details: the page asked, the pages there are, and
+/// three under keys the kit keeps for itself. `part turn plain`: the same refusal with none.
+fn part_turn(
+    _: &BlobVerbCtx<'_>,
+    _: &mut dyn Read,
+    args: &[String],
+) -> Result<BlobVerbOut, BlobVerbRefused> {
+    let page = key_arg(args)?;
+    let refused = BlobVerbRefused::pack(
+        &index_pack::IDX_ERRORS[0],
+        format!("page {page} is locked"),
+        "Pick another page.",
+    );
+    if page == "plain" {
+        return Err(refused);
+    }
+    Err(refused
+        .with_detail("page", 0u64)
+        .with_detail("page", 7u64)
+        .with_detail("pages", Value::list(["1", "2"]))
+        .with_detail("at", Value::obj([("x", Value::from(3u64))]))
+        .with_detail("code", "mine")
+        .with_detail("verb", "mine")
+        .with_detail("next", "mine")
+        .with_detail("conflicts", Value::list(["mine"])))
+}
+
+/// refusal_carries_details: a verb's refusal by the pack's id carries the pack's typed details to
+/// the host's report, in text (`ToolOutput::refusal`) and as data (the result's
+/// `error.details`), after the kit's own; a detail under a key of the kit's never replaces it,
+/// and a key is there once; a batch's refused call and a dry run carry the same; stdout, the exit
+/// and the message are the same refusal's without them. Plant: `refusal-details-dropped`.
+#[test]
+fn refusal_carries_details() {
+    let f = fx("details", |_| {});
+    let verbs = verbs![
+        BlobVerb::edit(
+            "part turn",
+            "PAGE",
+            E,
+            VerbMerge::Pack,
+            VerbInput::Stream,
+            part_turn
+        )
+        .with_word("turned"),
+        BlobVerb::read("part look", "PAGE", R, VerbInput::Stream, part_turn),
+    ];
+    let s = f.open("d.idx", DOC, IxPack { verbs, ..pack() });
+    let c = f.join(&s, "bot", ParticipantKind::Agent);
+    let details = |r: &k2_mpc_base::errors::ErrorReport| {
+        Value::obj(r.details().iter().map(|(k, v)| (*k, v.clone()))).to_json()
+    };
+    let run = |a: &[&str]| s.run_tool(c, &argv(a), &ToolOptions::new()).unwrap();
+    let text = run(&["part", "turn", "7"]);
+    let in_text = text.refusal.as_ref().map(&details).unwrap_or_default();
+    let data = call(&s, c, &["part", "turn", "7"]);
+    let as_data = at(res(&data), &["error", "details"]).to_json();
+    let dry = call(&s, c, &["part", "turn", "7", "--dry-run"]);
+    let in_dry = at(res(&dry), &["error", "details"]).to_json();
+    let read = run(&["part", "look", "7"]);
+    let in_read = read.refusal.as_ref().map(&details).unwrap_or_default();
+    let calls = [BatchCall::new(argv(&["part", "turn", "7"]))];
+    let batch = s.run_batch(c, &[], &calls, &ToolOptions::new()).unwrap();
+    let in_batch = batch.refusal.as_ref().map(&details).unwrap_or_default();
+    let want = |verb: &str| {
+        format!(
+            r#"{{"code":"part_locked","next":"Pick another page.","verb":"{verb}","page":7,"pages":["1","2"],"at":{{"x":3}}}}"#
+        )
+    };
+    let edit = want("part turn");
+    assert_eq!(
+        [in_text, as_data, in_dry, in_read, in_batch],
+        [
+            edit.clone(),
+            edit.clone(),
+            edit.clone(),
+            want("part look"),
+            edit
+        ],
+        "refusal_carries_details: the pack's typed details reach the report, after the kit's \
+         own and never over them"
+    );
+    // the rest of the refusal is as without details
+    let plain = run(&["part", "turn", "plain"]);
+    let swap = |o: &ToolOutput| String::from_utf8_lossy(&o.stdout).replace("plain", "7");
+    assert_eq!(
+        (text.exit, swap(&text), text.stderr_summary.clone()),
+        (plain.exit, swap(&plain), plain.stderr_summary.clone()),
+        "refusal_carries_details: stdout, the exit and the summary are the plain refusal's"
+    );
+    assert_eq!(
+        (text.exit, err_id(&data), s.status().unwrap().version),
+        (2, Some("IDX-E001".to_owned()), 1),
+        "refusal_carries_details: the pack's id and exit, nothing written"
+    );
+    println!("refusal_carries_details: 5 refusals with details, one without");
+}
+
+// ---------- what a verb warns of ----------
+
+/// `KEY NOTE [WARNING...]`: the line's note set (`=`: no change at all), with a warning for each
+/// argument after it.
+fn part_warn(
+    _: &BlobVerbCtx<'_>,
+    src: &mut dyn Read,
+    args: &[String],
+) -> Result<BlobVerbOut, BlobVerbRefused> {
+    let key = key_arg(args)?;
+    let note = args.get(1).map_or("-", String::as_str);
+    let out = if note == "=" {
+        BlobVerbOut::edit(BlobPlan::new(), "same\n")
+    } else {
+        BlobVerbOut::edit(note_plan(src, key, note)?, format!("noted {key}\n")).touching(key)
+    };
+    Ok(args.iter().skip(2).fold(out, |o, w| o.warning(w.as_str())))
+}
+
+/// `KEY [WARNING...]`: a read that warns.
+fn part_peer(
+    _: &BlobVerbCtx<'_>,
+    _: &mut dyn Read,
+    args: &[String],
+) -> Result<BlobVerbOut, BlobVerbRefused> {
+    let out = BlobVerbOut::read(format!("{}\n", key_arg(args)?));
+    Ok(args.iter().skip(1).fold(out, |o, w| o.warning(w.as_str())))
+}
+
+/// verb_warnings_reach_the_host: what a verb warns of reaches the host in
+/// `ToolOutput::warnings` (a `note: ` line each, for stderr) and, with the result asked for, in
+/// the result's `warnings`, the same lines: on an edit, its dry run, an edit that changes nothing,
+/// a read, and a batch (naming the call). The exit, stdout and the version made are those of the
+/// same call without a warning; a warning is one line whatever it holds, and an empty one is none.
+/// Plant: `verb-warnings-dropped`.
+#[test]
+fn verb_warnings_reach_the_host() {
+    let f = fx("warnings", |_| {});
+    let verbs = verbs![
+        BlobVerb::edit(
+            "part warn",
+            "KEY NOTE [WARNING...]",
+            E,
+            VerbMerge::Pack,
+            VerbInput::Whole,
+            part_warn
+        )
+        .with_word("noted"),
+        BlobVerb::read(
+            "part peer",
+            "KEY [WARNING...]",
+            R,
+            VerbInput::Stream,
+            part_peer
+        ),
+    ];
+    let s = f.open("w.idx", DOC, IxPack { verbs, ..pack() });
+    let twin = f.open("t.idx", DOC, IxPack { verbs, ..pack() });
+    let c = f.join(&s, "bot", ParticipantKind::Agent);
+    let d = f.join(&twin, "bot", ParticipantKind::Agent);
+    let two = ["the font isn't embedded", "two\nlines\u{1b}[31m", " \n "];
+    let want = ["note: the font isn't embedded", "note: two lines [31m"];
+    // each call in text, and again with the result asked for
+    // (each version's index recorded before the next verb, as a host's index job does)
+    let text = |s: &BlobSession, c: ConnId, a: &[&str]| {
+        let o = s.run_tool(c, &argv(a), &ToolOptions::new());
+        index(s);
+        o.map_err(|e| format!("refused {}", e.report().id()))
+    };
+    let lines = |o: &ToolOutput| o.warnings.lines().to_vec();
+    let in_result = |o: &ToolOutput| at(res(o), &["warnings"]).to_json();
+    let as_list = |w: &[&str]| Value::list(w.iter().copied()).to_json();
+    let mut wrong = Vec::new();
+    let mut checked = 0;
+    for (what, base) in [
+        ("an edit", vec!["part", "warn", "@n:2", "one"]),
+        (
+            "a dry run",
+            vec!["part", "warn", "@n:2", "dry", "--dry-run"],
+        ),
+        ("no change", vec!["part", "warn", "@n:2", "="]),
+        ("a read", vec!["part", "peer", "@n:2"]),
+    ] {
+        let a: Vec<&str> = base.iter().copied().chain(two).collect();
+        // the same call without a warning, on a twin doc
+        let (t, plain) = match (text(&s, c, &a), text(&twin, d, &base)) {
+            (Ok(t), Ok(p)) => (t, p),
+            (t, p) => {
+                let r = |x: &Result<ToolOutput, String>| x.as_ref().err().cloned();
+                wrong.push(format!("{what}: {:?} {:?}", r(&t), r(&p)));
+                continue;
+            }
+        };
+        if lines(&t) != want || !plain.warnings.is_empty() {
+            wrong.push(format!("{what}, in text: {:?}", lines(&t)));
+        }
+        // the exit, stdout and version are the call's without a warning
+        let (g, w) = (
+            (t.exit, &t.stdout, t.version_made()),
+            (0, &plain.stdout, plain.version_made()),
+        );
+        if g != w {
+            wrong.push(format!("{what}, not as without a warning: {g:?}, {w:?}"));
+        }
+        // as data, on another note (the edit's one is there now)
+        let a: Vec<&str> = a
+            .iter()
+            .map(|x| if *x == "one" { "two" } else { *x })
+            .collect();
+        let j = call(&s, c, &a);
+        index(&s);
+        if in_result(&j) != as_list(&want) || j.exit != 0 {
+            wrong.push(format!("{what}, as data: {} ({})", in_result(&j), j.exit));
+        }
+        checked += 2;
+    }
+    let calls = [
+        BatchCall::new(argv(&["part", "warn", "@n:1", "a"])),
+        BatchCall::new(argv(&["part", "warn", "@n:3", "b", "low ink"])),
+    ];
+    match s.run_batch(c, &[], &calls, &ToolOptions::new()) {
+        Ok(b) if (b.exit, lines(&b)) == (0, vec!["note: batch call 2: low ink".to_owned()]) => {}
+        Ok(b) => wrong.push(format!("a batch: {} {:?}", b.exit, lines(&b))),
+        Err(e) => wrong.push(format!("a batch: refused {}", e.report().id())),
+    }
+    assert_eq!(
+        (wrong, checked),
+        (Vec::<String>::new(), 8),
+        "verb_warnings_reach_the_host: what the verb warned of, in text and as data"
+    );
+    println!("verb_warnings_reach_the_host: {checked} calls and a batch");
+}
+
+// ---------- a pack's check of every new version ----------
+
+/// The test pack with its check on ([`index_pack::HALVES`]), and a merge by line.
+fn checking_pack() -> IxPack {
+    IxPack {
+        checks: true,
+        line_merge: true,
+        pairing: Some(SavePairing::Proven),
+        ..pack()
+    }
+}
+
+/// [`DOC`] with the notes of `@n:2` and `@n:3` set.
+fn noted(two: &str, three: &str) -> String {
+    let with = |text: &str, line: &str, note: &str| {
+        let set = format!("{}{note}", line.strip_suffix('-').unwrap());
+        text.replace(line, &set)
+    };
+    let text = with(DOC, LINE2, two);
+    with(&text, "@n:3|line|L3|0|1|-|-|-", three)
+}
+
+/// A refusal as a row compares it: its id, its exit and the pack's own code.
+fn refusal_of(r: &ErrorReport) -> String {
+    let code = r.detail("code").and_then(Value::as_str).unwrap_or("-");
+    format!("{} exit {} {code}", r.id(), r.exit())
+}
+
+/// pack_check_refuses_every_writer: a pack that checks every new version
+/// (`BlobPack::check_change`) is asked before each commit, with the current version's bytes and
+/// the new one's, whoever writes and however: a verb, its dry run, a batch as a whole, a
+/// whole-file write, a host's own save before the host writes the file, a
+/// restore, a revert and an undo. Its refusal is `MPC-E823` with its own code, and leaves
+/// nothing: the version, the file, the open puts and the lease are as they were. An accepted
+/// version lands; the import, an outside save and the current version's own bytes are never
+/// asked; a pack that doesn't opt in never is. Plant: `change-check-dropped`.
+#[test]
+fn pack_check_refuses_every_writer() {
+    let f = fx("check", |_| {});
+    take_checks();
+    let s = f.open_file("c.idx", DOC, checking_pack());
+    let path = f.ws.join("c.idx");
+    let c = f.join(&s, "ann", ParticipantKind::Person);
+    let version = || s.status().unwrap().version;
+    // another program saves what the pack would refuse: it is the file, so it is taken in
+    let both = noted("HALFA", "HALFB");
+    fs::write(&path, &both).unwrap();
+    let saved = s.file_changed().unwrap();
+    index(&s);
+    assert_eq!(
+        (saved, take_checks()),
+        (DiskCheck::Ingested { version: 2 }, Vec::<String>::new()),
+        "pack_check_refuses_every_writer: the import and an outside save aren't asked"
+    );
+    // ann's verb takes one half out: accepted
+    let o = call(&s, c, &["part", "set", "@n:3", "note", "fine"]);
+    // its index recorded before the next verb, as a host's index job does (the verb's own
+    // seeding has rows of its own)
+    index(&s);
+    let head = fs::read(&path).unwrap();
+    let took = (o.exit, version(), take_checks());
+    let mut got = Vec::new();
+    let mut asked = Vec::new();
+    let state = || {
+        (
+            version(),
+            fs::read(&path).unwrap(),
+            f.blobs.waiting_puts(),
+            s.lease().unwrap(),
+        )
+    };
+    let before = state();
+    let mut row = |what: &str, refused: Option<ErrorReport>| {
+        let kept = if state() == before { "kept" } else { "CHANGED" };
+        let r = refused.as_ref().map_or("landed".to_owned(), refusal_of);
+        got.push(format!("{what}: {r}, {kept}"));
+        asked.extend(take_checks());
+    };
+    let text = ToolOptions::new();
+    let run = |a: &[&str]| s.run_tool(c, &argv(a), &text).err().map(|e| e.report());
+    let set = ["part", "set", "@n:3", "note", "HALFB"];
+    let dry = ["part", "set", "@n:3", "note", "HALFB", "--dry-run"];
+    row("a dry run", run(&dry));
+    row("a verb", run(&set));
+    let calls = [
+        BatchCall::new(argv(&["part", "set", "@n:1", "note", "x"])),
+        BatchCall::new(argv(&set)),
+    ];
+    let e = s.run_batch(c, &[], &calls, &text).err();
+    row("a batch", e.map(|e| e.report()));
+    let e = s.write_bytes(c, both.as_bytes(), 3).err();
+    row("a write", e.map(|e| e.report()));
+    let e = s.expect_save(c, 3, both.as_bytes()).err();
+    row("a save", e.map(|e| e.report()));
+    let e = s.restore(c, 2).err();
+    row("a restore", e.map(|e| e.report()));
+    let revert = |w: RevertWhat| s.run_revert(c, w, &[], &text).err().map(|e| e.report());
+    row("a revert", revert(RevertWhat::Version(3)));
+    row("an undo", revert(RevertWhat::Undo));
+    let want: Vec<String> = [
+        "a dry run",
+        "a verb",
+        "a batch",
+        "a write",
+        "a save",
+        "a restore",
+        "a revert",
+        "an undo",
+    ]
+    .iter()
+    .map(|w| format!("{w}: MPC-E823 exit 2 both_halves, kept"))
+    .collect();
+    let want_asked: Vec<String> = [
+        r#"Verb("part set")"#,
+        r#"Verb("part set")"#,
+        "Batch",
+        "Write",
+        "Save",
+        "Restore(2)",
+        "Revert(3)",
+        "Revert(3)",
+    ]
+    .iter()
+    .map(|h| format!("{h} on v3 by ann"))
+    .collect();
+    assert_eq!(
+        (took, got, asked),
+        (
+            (0, 3, vec![r#"Verb("part set") on v2 by ann"#.to_owned()]),
+            want,
+            want_asked
+        ),
+        "pack_check_refuses_every_writer: the file type's check is asked of every writer's \
+         version, and a refusal leaves nothing written"
+    );
+    // the current version's own bytes make no version and aren't asked; an accepted write and a
+    // host's own save land
+    let same = s.write_bytes(c, &head, 3).unwrap();
+    let unasked = take_checks();
+    let fine = noted("HALFA", "ok");
+    let w = s.write_bytes(c, fine.as_bytes(), 3).unwrap();
+    let last = noted("ok", "HALFB");
+    let ticket = s.expect_save(c, w.version, last.as_bytes()).unwrap();
+    fs::write(&path, &last).unwrap();
+    let r = s.record_saved(c, ticket).unwrap();
+    assert_eq!(
+        (same.changed, unasked, w.version, r.version, take_checks()),
+        (
+            false,
+            Vec::<String>::new(),
+            4,
+            5,
+            vec![
+                "Write on v3 by ann".to_owned(),
+                "Save on v4 by ann".to_owned()
+            ]
+        ),
+        "pack_check_refuses_every_writer: an accepted version lands"
+    );
+    // the same pack, not opted in
+    let s = f.open(
+        "off.idx",
+        DOC,
+        IxPack {
+            checks: false,
+            ..checking_pack()
+        },
+    );
+    let c = f.join(&s, "ann", ParticipantKind::Person);
+    let w = s.write_bytes(c, both.as_bytes(), 1).unwrap();
+    assert_eq!(
+        (w.changed, take_checks()),
+        (true, Vec::<String>::new()),
+        "pack_check_refuses_every_writer: a pack that doesn't opt in is never asked"
+    );
+    println!("pack_check_refuses_every_writer: 8 refusals, 3 accepted");
+}
+
+/// pack_check_of_outside_saves: an outside save is on disk already, so the pack's check can't
+/// refuse it and isn't asked of it; it is asked of the merge the pack makes of one. A merge it
+/// refuses keeps both, as a conflict does: the save is current, what it replaced is a version and
+/// a conflict copy. A merge it accepts lands as before. Plant: `change-check-dropped`.
+#[test]
+fn pack_check_of_outside_saves() {
+    let f = fx("check-merge", |_| {});
+    // an app opened version 1; an agent's verb sets one note; the app saves the other from
+    // version 1, so the two merge by line
+    let case = |name: &str, note: &str| {
+        let s = f.open_file(name, DOC, checking_pack());
+        let path = f.ws.join(name);
+        let ann = f.join(&s, "ann", ParticipantKind::Person);
+        let bot = f.join(&s, "bot", ParticipantKind::Agent);
+        s.note_opened(ann, OpenedAt::Version(1)).unwrap();
+        let o = call(&s, bot, &["part", "set", "@n:2", "note", "HALFA"]);
+        assert_eq!(
+            (o.exit, after_of(&o)),
+            (0, Some(2)),
+            "pack_check_of_outside_saves: the agent's verb lands: {}",
+            res(&o).to_json()
+        );
+        take_checks();
+        fs::write(&path, noted("-", note)).unwrap();
+        let out = s.file_changed().unwrap();
+        let now = String::from_utf8(bytes_at(&s, ann, s.status().unwrap().version)).unwrap();
+        let kept = match &out {
+            DiskCheck::Conflict {
+                kept,
+                copy: Some(p),
+                ..
+            } => (
+                String::from_utf8(bytes_at(&s, ann, *kept)).unwrap(),
+                fs::read_to_string(p).unwrap(),
+            ),
+            other => (format!("{other:?}"), String::new()),
+        };
+        (now, kept, take_checks())
+    };
+    let refused = case("r.idx", "HALFB");
+    let merged = case("m.idx", "fine");
+    let asked = vec!["Merge on v2 by the kit".to_owned()];
+    assert_eq!(
+        (refused, merged),
+        (
+            (
+                noted("-", "HALFB"),
+                (noted("HALFA", "-"), noted("HALFA", "-")),
+                asked.clone()
+            ),
+            (
+                noted("HALFA", "fine"),
+                ("Merged { version: 4 }".to_owned(), String::new()),
+                asked
+            )
+        ),
+        "pack_check_of_outside_saves: a merge the file type's check refuses keeps both; one it \
+         accepts lands"
+    );
+    println!("pack_check_of_outside_saves: 2 saves");
+}
+
 // ---------- the verb log of a version ----------
 
 /// A string no doc here holds: what the stored logs' arguments carry, looked for in the store
@@ -1963,7 +2846,7 @@ fn log_of(base: VersionId, value: &str) -> VerbLog {
 
 /// How many times `needle` is in the store file's bytes.
 fn store_hits(f: &Fx, needle: &str) -> usize {
-    let b = fs::read(f.dir.join("docs.redb")).unwrap();
+    let b = f.store.file_bytes_for_tests().unwrap();
     b.windows(needle.len())
         .filter(|w| *w == needle.as_bytes())
         .count()
@@ -2093,6 +2976,536 @@ fn verb_log_stored_and_read_back() {
     println!("verb_log_stored_and_read_back: {} checks", checks.len());
 }
 
+/// One place of a doc that can hold a text: its name, and what puts it there (nothing to do with
+/// the doc's content, which never holds it).
+type Place = (&'static str, fn(&Fx, &Arc<BlobSession>, ConnId, ConnId));
+/// What puts the text in one or several of them.
+type Put<'a> = &'a dyn Fn(&Fx, &Arc<BlobSession>, ConnId, ConnId);
+
+/// The places of an any-file doc, `LOG_SECRET` put in each alone.
+const PLACES: [Place; 7] = [
+    ("a comment's body", |_, s, own, _| {
+        let c = NewComment::new(NewAnchor::Doc, format!("see {LOG_SECRET}"));
+        s.comment(own, c).unwrap();
+    }),
+    ("a comment's suggestion", |_, s, own, _| {
+        let c = NewComment::new(NewAnchor::Doc, "this one");
+        let path = format!("out/{LOG_SECRET}.idx");
+        s.comment(own, c.with_attachment(Attachment::proposal(path)))
+            .unwrap();
+    }),
+    ("a comment's hint", |_, s, own, _| {
+        let at = NewAnchor::node("@n:2", None).with_hint(LOG_SECRET);
+        s.comment(own, NewComment::new(at, "here")).unwrap();
+    }),
+    ("a version's name", |_, s, own, _| {
+        // (a version of its own each time)
+        let h = s.status().unwrap().version;
+        let bytes = format!("{DOC}#attr v={h}\n");
+        let v = s.write_bytes(own, bytes.as_bytes(), h).unwrap().version;
+        s.name_version(own, v, LOG_SECRET).unwrap();
+    }),
+    ("the log of an earlier version", |_, s, own, bot| {
+        logged(s, bot);
+        let h = s.status().unwrap().version;
+        s.write_bytes(own, DOC.as_bytes(), h).unwrap();
+    }),
+    ("the current version's log", |_, s, _, bot| logged(s, bot)),
+    ("a claim's note", |_, s, _, bot| {
+        index(s);
+        let k = [NodeKey::parse("@n:2").unwrap()];
+        s.claim_nodes(bot, &k, None, Some(LOG_SECRET.to_owned()))
+            .unwrap();
+    }),
+];
+
+/// A verb's version of `s` with `LOG_SECRET` in its log's arguments.
+fn logged(s: &Arc<BlobSession>, bot: ConnId) {
+    index(s);
+    let head = s.status().unwrap().version;
+    let note = format!("x{head}");
+    let o = call(s, bot, &["part", "set", "@n:2", "note", &note]);
+    let v = after_of(&o).unwrap();
+    s.record_verb_log(bot, v, &log_of(head, LOG_SECRET))
+        .expect("control: the log is recorded");
+}
+
+/// How many comments, comments' places, verb logs and version names hold `LOG_SECRET`, read one by
+/// one as anybody reads them: what the answer of a purge is held to.
+fn holding(s: &BlobSession, own: ConnId) -> [u64; 4] {
+    let has = |x: &str| x.contains(LOG_SECRET);
+    let mut n = [0; 4];
+    for t in s.comments(own, &ThreadQuery::new()).unwrap().threads {
+        for c in &t.comments {
+            let body = c.body.as_deref().is_some_and(has);
+            n[0] += u64::from(body || c.attachments.iter().any(|a| has(&a.target)));
+        }
+        n[1] += u64::from(t.anchor.hint.as_deref().is_some_and(has));
+    }
+    for (v, info) in s.versions(own).unwrap() {
+        let log = s.verb_log(own, v).unwrap().map(|e| e.log.calls);
+        let argued = log.iter().flatten().any(|c| c.argv.iter().any(|a| has(a)));
+        n[2] += u64::from(argued);
+        n[3] += u64::from(info.name.as_deref().is_some_and(has));
+    }
+    n
+}
+
+/// a_purge_by_text_reaches_every_place: the text an owner names is gone from every place of an
+/// any-file doc but its content, by the store's bytes, and each number in the answer is the number
+/// of things that held it, counted apart. Each place alone, once and twice, in a store of its own,
+/// so one left is named; then all of them together. A claim's note was never stored.
+#[test]
+fn a_purge_by_text_reaches_every_place() {
+    let reading = || IxPack {
+        reads_text: true,
+        ..log_pack()
+    };
+    let purged = |what: &str, put: Put<'_>| {
+        let f = fx("text-places", |_| {});
+        let s = f.open("a.idx", DOC, reading());
+        let own = f.join(&s, "own", ParticipantKind::Person);
+        let bot = f.join(&s, "bot", ParticipantKind::Agent);
+        put(&f, &s, own, bot);
+        let (held, before) = (holding(&s, own), store_hits(&f, LOG_SECRET));
+        let out = s.purge_text(own, &PurgeText::new(LOG_SECRET)).unwrap();
+        assert!(out.purge.rewrite.is_some(), "control: {what}: rewritten");
+        let after = store_hits(&f, LOG_SECRET);
+        let c = &out.purge.counts;
+        let said = [c.comments, out.places, c.verb_logs, c.version_names];
+        println!(
+            "PURGE-TEXT {what}: in the store {before} then {after}; held {held:?}, said {said:?}"
+        );
+        assert_eq!(said, held, "row: {what}: the answer's numbers");
+        assert_eq!(holding(&s, own), [0; 4], "row: {what}: none is left");
+        assert_eq!(before > 0, held != [0; 4], "control: {what}: in the bytes");
+        (after, held, out.describe())
+    };
+    let mut left = Vec::new();
+    for (what, put) in PLACES {
+        for times in [1, 2] {
+            let (after, held, told) = purged(what, &|f, s, own, bot| {
+                for _ in 0..times {
+                    put(f, s, own, bot);
+                }
+            });
+            if what == "a claim's note" {
+                assert_eq!(held, [0; 4], "control: never stored");
+                assert_eq!(told, ["Nothing held this text."], "row: said so");
+            } else {
+                assert_eq!(held.iter().sum::<u64>(), times, "control: {what}");
+                assert!(!told.join(" ").contains('0'), "row: {what}: no zeros");
+            }
+            if after > 0 {
+                left.push(what);
+            }
+        }
+    }
+    assert!(left.is_empty(), "row: the text is still in {left:?}");
+    let (after, held, told) = purged("all of them", &|f, s, own, bot| {
+        for (_, put) in PLACES {
+            put(f, s, own, bot);
+        }
+    });
+    assert_eq!((after, held), (0, [2, 1, 2, 1]), "row: all of them");
+    assert_eq!(
+        told[0], "Removed from 2 comments, 2 logs and 1 version name.",
+        "row: in the answer"
+    );
+    let place = "1 comment points at something named with this text: that name was removed.";
+    assert_eq!(told[1], place, "row: and the comment's place");
+}
+
+/// a_purge_by_text_says_which_versions_hold_it: the kept versions whose content holds the text are
+/// listed, with where it was found, and stay; one nothing could search is told as that, never as
+/// "not there", unless the file type read it all. Asked to, the same call purges them whole. The
+/// current version is never changed, and the answer says when it holds the text.
+#[test]
+fn a_purge_by_text_says_which_versions_hold_it() {
+    let by_name = DOC.replace("|L2|", &format!("|{LOG_SECRET}|"));
+    let in_bytes = format!("{DOC}#attr e={LOG_SECRET}\n");
+    for reads_text in [false, true] {
+        let f = fx("text-versions", |_| {});
+        let p = IxPack {
+            reads_text,
+            ..log_pack()
+        };
+        let s = f.open("a.idx", &by_name, p);
+        let own = f.join(&s, "own", ParticipantKind::Person);
+        let mut v = vec![s.status().unwrap().version];
+        for bytes in [in_bytes.as_str(), DOC] {
+            let h = s.status().unwrap().version;
+            v.push(s.write_bytes(own, bytes.as_bytes(), h).unwrap().version);
+            index(&s);
+        }
+        s.name_version(own, v[0], LOG_SECRET).unwrap();
+        let clean = match reads_text {
+            true => TextSearch::Absent,
+            false => TextSearch::NotSearched,
+        };
+        let want = [
+            (v[0], TextSearch::Found(FoundIn::Index)),
+            (v[1], TextSearch::Found(FoundIn::Bytes)),
+            (v[2], clean),
+        ];
+        let out = s.purge_text(own, &PurgeText::new(LOG_SECRET)).unwrap();
+        let said: Vec<_> = out.versions.iter().map(|v| (v.version, v.text)).collect();
+        assert_eq!(said, want, "row: what each version's search says");
+        assert_eq!(out.holding(), v[..2], "row: listed");
+        assert_eq!(out.not_searched().is_empty(), reads_text, "row: told apart");
+        let said = |n: NotReached| out.purge.not_reached.contains(&n);
+        assert!(said(NotReached::VersionsHoldingText(2)), "row: counted");
+        assert_eq!(said(NotReached::VersionsNotSearched(1)), !reads_text);
+        assert_eq!(out.purge.counts.version_names, 1, "row: a name removed");
+        let told = out.describe().join("\n");
+        for part in [
+            "1 version name.",
+            "without its name",
+            "2 older versions hold it",
+        ] {
+            assert!(told.contains(part), "row: {part}: {told}");
+        }
+        assert_eq!(out.purge.live_matches, 0, "row: not in the current one");
+        let old = s.read_version(own, v[0]).unwrap();
+        drop(old);
+
+        let whole = PurgeText::new(LOG_SECRET).whole_versions(true);
+        let out = s.purge_text(own, &whole).unwrap();
+        assert_eq!(out.purged, v[..2], "row: purged whole when asked");
+        assert!(out.holding().is_empty(), "row: none holds it");
+        assert_eq!(out.purge.counts.blob_versions, 2, "row: counted");
+        for old in &v[..2] {
+            assert!(s.read_version(own, *old).is_err(), "row: v{old} is gone");
+        }
+        assert_eq!(store_hits(&f, LOG_SECRET), 0, "row: no byte has it");
+
+        // the current version holds it: told, and left as it is
+        let h = s.status().unwrap().version;
+        let now = s.write_bytes(own, by_name.as_bytes(), h).unwrap().version;
+        index(&s);
+        let out = s.purge_text(own, &whole).unwrap();
+        assert_eq!(out.purge.live_matches, 1, "row: the current one has it");
+        let told = out.describe().join("\n");
+        assert!(told.contains("The current version holds it"), "row: {told}");
+        assert_eq!(
+            (out.holding(), out.purged),
+            (vec![now], vec![]),
+            "row: kept"
+        );
+        assert_eq!(s.status().unwrap().version, now, "row: no new version");
+    }
+    // a version with a picture counts as searched, and the answer says what wasn't read
+    let f = fx("text-pictures", |_| {});
+    let p = IxPack {
+        reads_text: true,
+        ..log_pack()
+    };
+    let s = f.open("a.idx", &DOC.replace("|line|L2|", "|picture|L2|"), p);
+    let own = f.join(&s, "own", ParticipantKind::Person);
+    let out = s.purge_text(own, &PurgeText::new(LOG_SECRET)).unwrap();
+    assert_eq!(out.versions[0].text, TextSearch::Absent, "row: searched");
+    let told = out.describe();
+    let said = "Text inside pictures isn't searched.";
+    assert!(told.iter().any(|l| l == said), "row: {told:?}");
+    // numbers that are shown another way than they are kept: a text that can be how one looks isn't
+    // said to be absent, with the reason; any other text is searched, and one that is there is found
+    let line = "Dates and formatted numbers in cells can't be found by how they look.";
+    let look = "2 January 2024";
+    let cells = DOC.replace("|line|L2|", "|number|L2|");
+    let typed = cells.replace("|L2|", &format!("|{look}|"));
+    for (what, doc, text, want, says) in [
+        ("may be", &cells, look, TextSearch::NotSearched, true),
+        ("a name", &cells, "Ann Lee", TextSearch::Absent, false),
+        (
+            "typed",
+            &typed,
+            look,
+            TextSearch::Found(FoundIn::Index),
+            false,
+        ),
+    ] {
+        let f = fx("text-numbers", |_| {});
+        let p = IxPack {
+            reads_text: true,
+            ..log_pack()
+        };
+        let s = f.open("a.idx", doc, p);
+        let own = f.join(&s, "own", ParticipantKind::Person);
+        index(&s);
+        let out = s.purge_text(own, &PurgeText::new(text)).unwrap();
+        let told = out.describe();
+        println!("PURGE-TEXT numbers, {what}: {told:?}");
+        assert_eq!(out.versions[0].text, want, "row: numbers, {what}");
+        assert_eq!(out.versions[0].numbers, says, "row: numbers, {what}");
+        let why = told.iter().any(|l| l == line);
+        assert_eq!(why, says, "row: numbers, {what}: {told:?}");
+    }
+    let e = format!("{:?}", PurgeText::new(LOG_SECRET));
+    assert!(
+        !e.contains(LOG_SECRET),
+        "row: a request's debug has no text"
+    );
+}
+
+/// a_purge_by_text_of_a_name: what goes and what stays where a person would look. A comment goes
+/// when it holds the whole text, never for a part of it; a short text has to be a word of its own.
+/// Copies in other case stay, are counted, and go when asked. One too short to mean one thing is
+/// refused, with nothing changed and the way out in the message. The answer names no text.
+#[test]
+fn a_purge_by_text_of_a_name() {
+    const SAID: [&str; 10] = [
+        "ask Ann",
+        "Ann's plan",
+        "Ann-Marie has it",
+        "the Annex is closed",
+        "ask Ann Example",
+        "for Example this",
+        "ANN decides",
+        "by ann example",
+        "\u{738b}\u{82b3}\u{540c}\u{610f}",
+        "an example",
+    ];
+    // what is left of `SAID` after a purge of `text`, and its answer
+    let after = |tag: &str, text: &str, any: bool| {
+        let f = fx(tag, |_| {});
+        let s = f.open("a.idx", &DOC.replace("|L2|", "|for Example|"), log_pack());
+        let own = f.join(&s, "own", ParticipantKind::Person);
+        let h = s.status().unwrap().version;
+        s.name_version(own, h, "before Ann left").unwrap();
+        s.write_bytes(own, DOC.as_bytes(), h).unwrap();
+        index(&s);
+        let on = SAID.map(|body| {
+            let c = NewComment::new(NewAnchor::Doc, body);
+            s.comment(own, c).unwrap().id
+        });
+        let out = s.purge_text(own, &PurgeText::new(text).any_case(any));
+        let left: Vec<&str> = SAID
+            .iter()
+            .zip(on)
+            .filter(|(_, t)| s.thread(own, *t, None).unwrap().comments[0].body.is_some())
+            .map(|(b, _)| *b)
+            .collect();
+        (left, out)
+    };
+    let all_but = |gone: &[&str]| -> Vec<&str> {
+        let kept = SAID.iter().filter(|b| !gone.contains(b));
+        kept.copied().collect()
+    };
+
+    let (left, out) = after("name-short", "Ann", false);
+    let out = out.unwrap();
+    let gone = [
+        "ask Ann",
+        "Ann's plan",
+        "Ann-Marie has it",
+        "ask Ann Example",
+    ];
+    assert_eq!(left, all_but(&gone), "row: the word, not the longer one");
+    assert_eq!(out.purge.counts.version_names, 1, "row: a name with it");
+    assert_eq!(out.other.comments, 2, "row: the other spellings, counted");
+    let told = out.describe();
+    println!("PURGE-NAME the answer:\n{}", told.join("\n"));
+    assert_eq!(told[0], "Removed from 4 comments and 1 version name.");
+    let other = "Written differently, and not removed: 2 comments.";
+    assert!(told.iter().any(|l| l == other), "row: {told:?}");
+    assert!(!told.join(" ").contains("Ann"), "row: not the text itself");
+
+    let (left, out) = after("name-any", "Ann", true);
+    let gone = [&gone[..], &["ANN decides", "by ann example"]].concat();
+    assert_eq!(left, all_but(&gone), "row: every spelling, when asked");
+    assert_eq!(out.unwrap().other.comments, 0, "row: none is left");
+
+    let (left, out) = after("name-whole", "Ann Example", false);
+    let out = out.unwrap();
+    assert_eq!(
+        left,
+        all_but(&["ask Ann Example"]),
+        "row: not for a part of it"
+    );
+    assert_eq!(out.other.comments, 1, "row: \"by ann example\"");
+    assert!(
+        out.holding().is_empty(),
+        "row: a version with \"for Example\""
+    );
+    let unread = "2 versions couldn't be searched, and may hold it. To be sure, delete those \
+                  versions or the whole history for good.";
+    assert!(
+        out.describe().iter().any(|l| l == unread),
+        "row: told apart"
+    );
+
+    let (left, out) = after("name-han", "\u{738b}\u{82b3}", false);
+    assert_eq!(left, all_but(&[SAID[8]]), "row: two characters, anywhere");
+    assert_eq!(
+        out.unwrap().note,
+        None,
+        "row: nothing to say of its letters"
+    );
+    let (_, out) = after("name-accent", "Zoë", false);
+    let told = out.unwrap().describe();
+    assert!(
+        told.last().unwrap().starts_with("Letters with accents"),
+        "row: {told:?}"
+    );
+
+    for (tag, text) in [("name-one", "A"), ("name-han-one", "\u{738b}")] {
+        let (left, out) = after(tag, text, false);
+        let e = out.unwrap_err();
+        println!("PURGE-NAME {text:?}: {e}");
+        assert_eq!(e.report().id(), "MPC-E178", "row: refused: {e:?}");
+        assert!(
+            e.to_string().starts_with("A "),
+            "row: a sentence alone: {e}"
+        );
+        assert!(
+            e.to_string().contains("delete the comment"),
+            "row: what to do"
+        );
+        assert_eq!(left, SAID, "row: nothing went");
+    }
+}
+
+/// a_place_that_went_with_its_version_is_not_told_as_the_texts: a comment on another node of a
+/// version that is deleted whole loses its copy of that node with it. The purge counts that; the
+/// answer doesn't say that the comment points at something named with the text.
+#[test]
+fn a_place_that_went_with_its_version_is_not_told_as_the_texts() {
+    let f = fx("text-places-gone", |_| {});
+    let held = DOC.replace("|L2|", &format!("|{LOG_SECRET}|"));
+    let s = f.open("a.idx", &held, log_pack());
+    let own = f.join(&s, "own", ParticipantKind::Person);
+    let at = NewAnchor::node("@n:3", None);
+    let t = s.comment(own, NewComment::new(at, "this line")).unwrap().id;
+    let v = s.status().unwrap().version;
+    s.write_bytes(own, DOC.as_bytes(), v).unwrap();
+    index(&s);
+    let whole = PurgeText::new(LOG_SECRET).whole_versions(true);
+    let out = s.purge_text(own, &whole).unwrap();
+    let (gone, told) = (out.purge.counts.anchors, out.describe());
+    println!(
+        "PURGE-TEXT a place that went with its version: {gone} gone, {} told; {told:?}",
+        out.places
+    );
+    assert_eq!(out.purged, [v], "control: the version went");
+    assert_eq!(gone, 1, "control: and the comment's copy with it");
+    assert_eq!(out.places, 0, "row: not counted as the text's");
+    let line = |l: &String| l.contains("points at");
+    assert!(!told.iter().any(line), "row: nor told: {told:?}");
+    let t = s.thread(own, t, None).unwrap();
+    assert_eq!(
+        t.comments[0].body.as_deref(),
+        Some("this line"),
+        "row: it stays"
+    );
+}
+
+/// a_purge_by_text_never_takes_a_version_for_a_chance_match: the few bytes of a short name turn up by
+/// chance in a compressed file. Such a version isn't purged for them, also when the owner asks for
+/// versions whole: it is named as not searched, with what to do to be sure.
+#[test]
+fn a_purge_by_text_never_takes_a_version_for_a_chance_match() {
+    let packed = b"PK\x03\x04\x14\x00\x08\x9c\xff Ann \x00\xd3\x81\xfe";
+    let f = fx("text-chance", |_| {});
+    let s = f.open("a.idx", DOC, log_pack());
+    let own = f.join(&s, "own", ParticipantKind::Person);
+    let h = s.status().unwrap().version;
+    let v = s.write_bytes(own, packed, h).unwrap().version;
+    s.write_bytes(own, DOC.as_bytes(), v).unwrap();
+    index(&s);
+    assert!(
+        packed.windows(3).any(|w| w == b"Ann"),
+        "control: they are there"
+    );
+    let ask = PurgeText::new("Ann").whole_versions(true);
+    let out = s.purge_text(own, &ask).unwrap();
+    assert!(
+        out.purged.is_empty(),
+        "row: no version goes: {:?}",
+        out.purged
+    );
+    assert!(out.holding().is_empty(), "row: nor is one said to hold it");
+    assert!(
+        out.not_searched().contains(&v),
+        "row: named as not searched"
+    );
+    let mut kept = Vec::new();
+    let mut read = s.read_version(own, v).unwrap().reader;
+    std::io::Read::read_to_end(&mut read, &mut kept).unwrap();
+    assert_eq!(kept, packed, "row: its content is whole");
+    let told = out.describe().join("\n");
+    assert!(told.contains("couldn't be searched"), "row: {told}");
+    assert!(
+        told.contains("or the whole history"),
+        "row: what to do: {told}"
+    );
+}
+
+/// The same for a live doc's version names: `PurgeScope::Text`.
+#[test]
+fn a_purge_by_text_reaches_a_live_docs_version_names() {
+    let f = fx("text-live", |_| {});
+    let md = Arc::new(TextFilePack::new("markdown", 1 << 20));
+    let s = f.mgr.open(md, &key("a.md"), Some(b"one\n")).unwrap();
+    f.host
+        .rights
+        .lock()
+        .unwrap()
+        .insert("own".into(), Rights::full().with_owner(true));
+    let who = Participant::new("own", "Own", "#123456", ParticipantKind::Person, "tab");
+    let own = s.join(who, Stay::Held).unwrap().conn;
+    s.name_version(own, LOG_SECRET, None).unwrap();
+    let before = store_hits(&f, LOG_SECRET);
+    s.purge(
+        own,
+        PurgeRequest::new(PurgeScope::Text(LOG_SECRET.to_owned())),
+    )
+    .unwrap();
+    let after = store_hits(&f, LOG_SECRET);
+    println!("PURGE-TEXT a live doc's version name: in the store before {before}, after {after}");
+    assert!(before > 0, "control: the name is stored");
+    assert_eq!(after, 0, "row: the text is still in the version's name");
+}
+
+/// verb_log_purge_takes_old_addresses: where a node's address is its name, the log of the version
+/// that renamed it names the old address. Once every version that had the node is purged, no byte of
+/// the store holds that name, and the current version's log still reads.
+#[test]
+fn verb_log_purge_takes_old_addresses() {
+    let f = fx("vlog-address", |_| {});
+    let p = IxPack {
+        verbs: index_pack::NAMED_SET,
+        ..log_pack()
+    };
+    let old = format!("@ob:{LOG_SECRET}");
+    let doc = format!("IDX\n{old}|raster|a|-|1|-|-\n@n:2|raster|b|-|1|-|-\n");
+    let s = f.open("a.idx", &doc, p);
+    let own = f.join(&s, "own", ParticipantKind::Person);
+    let bot = f.join(&s, "bot", ParticipantKind::Agent);
+    let head = s.status().unwrap().version;
+    let o = call(&s, bot, &["part", "rename", &old, "@ob:Crate"]);
+    assert_eq!(o.exit, 0, "control: renamed: {}", res(&o).to_json());
+    let v = after_of(&o).unwrap();
+    let renamed = LoggedCall::new(
+        argv(&["part", "rename", &old, "@ob:Crate"]),
+        vec![old.clone()],
+        vec![old.clone(), "@ob:Crate".into()],
+    );
+    s.record_verb_log(bot, v, &VerbLog::new(Some(head), head, vec![renamed]))
+        .expect("control: the log is recorded");
+    s.purge(own, None).unwrap();
+    let log = s.verb_log(own, v).unwrap().expect("row: its log reads").log;
+    let gone = PURGED_ADDRESS;
+    let want = LoggedCall::new(
+        argv(&["part", "rename", gone, "@ob:Crate"]),
+        vec![gone.into()],
+        vec![gone.into(), "@ob:Crate".into()],
+    );
+    assert_eq!(log.calls, [want], "row: the call, without the old address");
+    let hits = store_hits(&f, LOG_SECRET);
+    println!("PURGED-ADDRESS verb log: {hits} in the store's bytes");
+    assert_eq!(hits, 0, "row: the old address is gone with its versions");
+}
+
 /// verb_log_purge_removes: a purge of the version leaves no verb-log argument behind: its log
 /// reads as none, and the store file holds none of its bytes. Plant: `verb-log-kept-on-purge`.
 #[test]
@@ -2168,4 +3581,232 @@ fn verb_log_erasure_removes() {
         "verb_log_erasure_removes: an erasure leaves no verb-log argument of their versions behind"
     );
     println!("verb_log_erasure_removes: v{v} erased, v{v2} kept");
+}
+
+// ---------- N-1: the verb log's table on the previous release (tools/n1/n1.sh) ----------
+
+/// The N-1 rows' folder (`K2MB_N1_OUT`, set by tools/n1/n1.sh).
+fn n1_out() -> PathBuf {
+    PathBuf::from(std::env::var("K2MB_N1_OUT").expect("K2MB_N1_OUT: run by tools/n1/n1.sh"))
+}
+
+/// The N-1 store's logged versions, each made and logged by an agent of its own: the version's
+/// name in the folder's files, the agent, and the argument only its log holds. A release that
+/// knows the table purges the first and erases the second's agent, and keeps the third.
+const N1_LOGGED: [(&str, &str, &str); 3] = [
+    ("v", "bot", LOG_SECRET),
+    ("e", "eve", "zq81ERASEDLOGk2"),
+    ("k", "kim", LOG_OTHER),
+];
+
+/// A log as both builds write it down to compare (`tools/n1/consumer-verb-log`'s `plain`): its
+/// version and agent, what its calls were made on, then a line per call.
+fn n1_plain(e: &VerbLogEntry) -> String {
+    let mut out = format!(
+        "{} {} {:?} {}",
+        e.version, e.agent, e.log.base, e.log.ran_on
+    );
+    for c in &e.log.calls {
+        out.push_str(&format!("\n{:?} {:?} {:?}", c.argv, c.read, c.wrote));
+    }
+    out
+}
+
+/// n1_verb_log_producer: writes the store the previous release opens (tools/n1/n1.sh
+/// `node-verb-log`): `a.idx`, a blob doc with no file, where each agent of [`N1_LOGGED`] made a
+/// version with a verb and recorded its verb log, and the person `own` wrote a version on top, so
+/// none of them is the head. Writes, beside the store, each version's number (`v.txt`), its log's
+/// argument (`v.arg`), the version its call read (`v.base`) and its entry as it reads back
+/// (`v.log`); and `head.txt` and `head.bytes`.
+#[test]
+#[ignore = "N-1: tools/n1/n1.sh node-verb-log"]
+fn n1_verb_log_producer() {
+    let out = n1_out();
+    let f = fx_in(out.clone(), |_| {}, true);
+    let s = f.open("a.idx", DOC, log_pack());
+    let own = f.join(&s, "own", ParticipantKind::Person);
+    for (name, agent, arg) in N1_LOGGED {
+        let conn = f.join(&s, agent, ParticipantKind::Agent);
+        let base = s.status().unwrap().version;
+        let o = call(&s, conn, &["part", "set", "@n:2", "note", agent]);
+        assert_eq!(
+            o.exit,
+            0,
+            "n1_verb_log_producer: {agent}'s verb lands: {}",
+            res(&o).to_json()
+        );
+        let v = after_of(&o).unwrap();
+        s.record_verb_log(conn, v, &log_of(base, arg)).unwrap();
+        assert!(
+            store_hits(&f, arg) > 0,
+            "{agent}'s log is in the store file"
+        );
+        let entry = s.verb_log(own, v).unwrap().expect("the log reads back");
+        fs::write(out.join(format!("{name}.txt")), v.to_string()).unwrap();
+        fs::write(out.join(format!("{name}.arg")), arg).unwrap();
+        fs::write(out.join(format!("{name}.base")), base.to_string()).unwrap();
+        fs::write(out.join(format!("{name}.log")), n1_plain(&entry)).unwrap();
+        println!("N-1 VERB LOG this build wrote a.idx v{v}: {agent}'s verb, its log recorded");
+    }
+    let last = s.status().unwrap().version;
+    let w = s.write_bytes(own, DOC.as_bytes(), last).unwrap();
+    assert!(w.changed && w.version != last, "a version on top of them");
+    let head_bytes = bytes_at(&s, own, w.version);
+    fs::write(out.join("head.txt"), w.version.to_string()).unwrap();
+    fs::write(out.join("head.bytes"), &head_bytes).unwrap();
+    drop(s);
+    f.mgr.release().unwrap();
+    println!("N-1 VERB LOG this build wrote a.idx: head v{}", w.version);
+}
+
+/// n1_verb_log_after: this build on the store the previous release left (tools/n1/n1.sh
+/// `node-verb-log`): the previous release's version is the head with its bytes. From a release
+/// that doesn't know the table (`N1_PREV_KNOWS_VERB_LOG` 0) every log reads back as recorded; from
+/// one that does (1), the version it purged and the one whose agent it erased have none, nothing
+/// of either is in the store file, and the third's reads back as recorded, by its agent. Each log
+/// still there then goes with its version's purge here. From v0.29.0 (`N1_PREV_029` 1) the third's
+/// reads back as this build's purge of the first leaves it (v0.29.0: store/verb_logs.rs:227-259,
+/// :344-357).
+#[test]
+#[ignore = "N-1: tools/n1/n1.sh node-verb-log"]
+fn n1_verb_log_after() {
+    let out = n1_out();
+    let knows = match std::env::var("N1_PREV_KNOWS_VERB_LOG").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        v => panic!("N1_PREV_KNOWS_VERB_LOG: 0 or 1, not {v:?} (set by tools/n1/n1.sh)"),
+    };
+    let prev_029 = match std::env::var("N1_PREV_029").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        v => panic!("N1_PREV_029: 0 or 1, not {v:?} (set by tools/n1/n1.sh)"),
+    };
+    let num = |f: &str| -> u64 {
+        fs::read_to_string(out.join(f))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let prev = num("prev.txt");
+    let f = fx_in(out.clone(), |_| {}, true);
+    let s = f
+        .mgr
+        .open_blob(Arc::new(log_pack()), &key("a.idx"), None)
+        .unwrap();
+    let own = f.join(&s, "own", ParticipantKind::Person);
+    assert_eq!(
+        s.status().unwrap().version,
+        prev,
+        "the previous release's version is the head"
+    );
+    assert_eq!(
+        bytes_at(&s, own, prev),
+        fs::read(out.join("prev.bytes")).unwrap(),
+        "the previous release's bytes"
+    );
+    let mut kept = 0;
+    for (name, agent, arg) in N1_LOGGED {
+        let (v, base) = (num(&format!("{name}.txt")), num(&format!("{name}.base")));
+        let log = entry_of(s.verb_log(own, v).unwrap());
+        if knows && name != "k" {
+            assert_eq!(
+                (log, store_hits(&f, arg)),
+                (None, 0),
+                "row: v{v}'s log went with what the previous release erased"
+            );
+            continue;
+        }
+        let mut want = log_of(base, arg);
+        if prev_029 {
+            // as v0.29.0's purge of the first version left it, as this build's does
+            for c in &mut want.calls {
+                for a in c.argv.iter_mut().chain(&mut c.read).chain(&mut c.wrote) {
+                    if a.as_str() == "@n:2" {
+                        PURGED_ADDRESS.clone_into(a);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            log,
+            Some((v, agent.to_owned(), want)),
+            "row: v{v}'s log reads back as recorded"
+        );
+        s.purge(own, Some(v)).unwrap();
+        assert_eq!(
+            (s.verb_log(own, v).unwrap().is_none(), store_hits(&f, arg)),
+            (true, 0),
+            "row: v{v}'s log goes with its purge here, from the store file too"
+        );
+        kept += 1;
+        println!("N-1 VERB LOG this build read v{v}'s log, then purged it");
+    }
+    assert_eq!(kept, if knows { 1 } else { 3 }, "the logs still there");
+    drop(s);
+    f.mgr.release().unwrap();
+    println!("N-1 VERB LOG this build read the previous release's v{prev} and {kept} log(s)");
+}
+
+/// n1_verb_log_prev_store: a store the previous release made, its verb logs recorded by that
+/// release, opened by this build (tools/n1/n1.sh `node-verb-log`), as a host's update does: three
+/// agents' logs (one call on a given base, one on none, and a batch's) read back as they were
+/// recorded and stay through a rewrite of the store; a purge of one's version and an erasure of
+/// another's agent take those two, nothing of either left in the store file; and the third is whole
+/// after both and after the store is opened again. So are the versions and their bytes.
+#[test]
+#[ignore = "N-1: tools/n1/n1.sh node-verb-log"]
+fn n1_verb_log_prev_store() {
+    let out = n1_out();
+    let file = |f: String| fs::read_to_string(out.join(&f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+    let num = |name: &str| -> u64 { file(format!("{name}.txt")).trim().parse().unwrap() };
+    let head = num("head");
+    let check = |f: &Fx, s: &BlobSession, own: ConnId, there: [bool; 3], when: &str| {
+        for (name, there) in ["v", "e", "k"].into_iter().zip(there) {
+            let v = num(name);
+            assert_eq!(
+                s.verb_log(own, v).unwrap().map(|e| n1_plain(&e)),
+                there.then(|| file(format!("{name}.log"))),
+                "row: {when}, the log the previous release recorded for v{v}"
+            );
+            assert_eq!(
+                store_hits(f, &file(format!("{name}.arg"))) > 0,
+                there,
+                "row: {when}, v{v}'s log in the store file"
+            );
+        }
+        assert_eq!(s.status().unwrap().version, head, "row: {when}, the head");
+        assert_eq!(
+            bytes_at(s, own, head),
+            fs::read(out.join("head.bytes")).unwrap(),
+            "row: {when}, the head's bytes"
+        );
+        println!("N-1 VERB LOG this build, {when}: the previous release's logs there {there:?}");
+    };
+    let open = |f: &Fx| {
+        let s = f
+            .mgr
+            .open_blob(Arc::new(log_pack()), &key("a.idx"), None)
+            .expect("row: this build opens the previous release's doc");
+        let own = f.join(&s, "own", ParticipantKind::Person);
+        (s, own)
+    };
+    let f = fx_in(out.clone(), |_| {}, true);
+    let (s, own) = open(&f);
+    check(&f, &s, own, [true, true, true], "as the update finds them");
+    f.store.rewrite_file().expect("row: the rewrite");
+    check(&f, &s, own, [true, true, true], "after a rewrite");
+    s.purge(own, Some(num("v"))).expect("row: the purge of v");
+    check(&f, &s, own, [false, true, true], "after a purge of v");
+    s.erase_participant(own, "eve", "erased-n1")
+        .expect("row: the erasure of eve");
+    check(&f, &s, own, [false, false, true], "after an erasure of eve");
+    drop(s);
+    f.mgr.release().unwrap();
+    drop(f);
+    let f = fx_in(out.clone(), |_| {}, true);
+    let (s, own) = open(&f);
+    check(&f, &s, own, [false, false, true], "opened again");
+    drop(s);
+    f.mgr.release().unwrap();
 }

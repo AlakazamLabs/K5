@@ -5,11 +5,11 @@
 #   tools/test-bundle.sh --env PART=base-a1 tools/tests/full.sh <out> $(tools/tests/full-paths.sh base-a1)
 set -eu
 # .cargo/config.toml: the untrusted-wire acknowledgement the kit's own tests need
-KIT="Cargo.toml Cargo.lock .cargo/config.toml .config/nextest.toml crates/base/Cargo.toml crates/base/src vendor/yrs"
+KIT="tools/each-target.sh tools/targets.txt Cargo.toml Cargo.lock .cargo/config.toml .config/nextest.toml crates/base/Cargo.toml crates/base/src vendor/yrs"
 # the kit for a part that doesn't run its unit tests: without the test-only module files (each
 # `#[cfg(test)] mod x;`, never compiled when the kit is a dependency); v0.9.3, to make room
 # for vendor/yrs
-KIT_LIB="Cargo.toml Cargo.lock .cargo/config.toml .config/nextest.toml crates/base/Cargo.toml vendor/yrs $(git ls-files crates/base/src | grep -vE '(^|/)([a-z0-9_]+_tests|tests)\.rs$' | tr '\n' ' ')"
+KIT_LIB="tools/each-target.sh tools/targets.txt Cargo.toml Cargo.lock .cargo/config.toml .config/nextest.toml crates/base/Cargo.toml vendor/yrs $(git ls-files crates/base/src | grep -vE '(^|/)([a-z0-9_]+_tests|tests)\.rs$' | tr '\n' ' ')"
 # base-c's integration tests (v0.9.3: base-a alone was over a job's variable limit)
 C="soak edit_paths edit_cost history presence sessions roster app_view overflow"
 # the errors part's integration tests (v0.10: the error surface put base-a over the limit, so
@@ -39,7 +39,7 @@ case ${1:?part: base-a1, base-a2, base-b, base-c, base-d, errors, spec-undo, wir
   evidence) EF="scripts/check-licences.sh"
       echo "tools/evidence docs/evidence tools/check-private.sh tools/test-check-private.sh tools/private-allow.txt" \
       "tools/check-windows-names.sh tools/test-windows-names.sh tools/check-tag-line.sh tools/test-check-tag-line.sh" $EF \
-      "tools/oss-check.sh tools/test-oss-check.sh LICENSE-MIT LICENSE-APACHE NOTICE.md" \
+      "tools/job.sh tools/test-job.sh tools/part-line.sh tools/each-target.sh tools/test-each-target.sh tools/add-up.sh tools/test-add-up.sh tools/every-test.sh tools/test-every-test.sh tools/not-in-gate.txt tools/gate-parts.txt tools/not-run.sh tools/test-not-run.sh tools/oss-check.sh tools/test-oss-check.sh LICENSE-MIT LICENSE-APACHE NOTICE.md" \
       "scripts/pack-checks/carrier-row.sh tools/test-carrier-row.sh tools/mpc-tools.sh tools/mpc-tools/Cargo.toml tools/mpc-tools/Cargo.lock tools/mpc-tools/src" \
       "tools/check-targets.sh tools/test-check-targets.sh tools/targets.txt tools/tests tools/n1/n1.sh tools/undo/traces-large.sh tools/README.md crates" \
       "client/LICENSE-MIT client/LICENSE-APACHE" \
@@ -65,7 +65,7 @@ case ${1:?part: base-a1, base-a2, base-b, base-c, base-d, errors, spec-undo, wir
   # fmt and clippy need every target of every crate: a --repo job only
   lint) echo "full-paths.sh: lint runs only as a --repo job (tools/README.md, \"Test jobs\")" >&2; exit 2 ;;
   # the tools binary and its pin tables (tools/mpc-tools; its own workspace)
-  tools) echo "tools/mpc-tools.sh tools/mpc-tools" ;;
+  tools) echo "tools/mpc-tools.sh tools/mpc-tools tools/each-target.sh tools/targets.txt" ;;
   # not suite parts: what tools/tests/soak.sh and the edit-path measurements need
   soak) echo "$KIT_LIB crates/base/tests/soak.rs" ;;
   measure) echo "$KIT_LIB crates/base/tests/edit_cost.rs crates/base/tests/edit_paths.rs crates/base/tests/soak.rs" ;;

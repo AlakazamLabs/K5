@@ -11,8 +11,9 @@ Status: **Text, MovableList and Map are implemented, each with its suite.** Mova
 Map (kit v0.10 work, for the CSV grid): ops, readers and the applied stream in `elem`; the
 `mlist.*`, `map.*`, `table.*` (the CSV table's composition) and `stream.*` rules in the
 conformance suite, over engine-neutral structured capabilities, with planted negatives, the
-Yrs deviations pinned in the kit Doc's `KNOWN_DEVIATIONS`, and kessel-crdt-model and the native
-engine awaiting their list and map primitives. The others are
+Yrs deviations pinned in the kit Doc's `KNOWN_DEVIATIONS`. The rules also run on the reference
+model's keyed face and, test-only, on the kit's Doc on the native engine (no host opens a list
+or map root there: `MPC-E162`; the suite's generated report has each rule's state). The others are
 specified here and are built, each with its suite, when the first pack needs them. Declaring an unimplemented kind fails loudly at `Doc::new`, and so does a
 root name that is empty, repeated, or holds `/`.
 

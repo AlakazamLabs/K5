@@ -47,6 +47,9 @@ fn run_many_with(
     let mut hunk_diffs = Vec::new();
     let (mut traces, mut steps) = (0u64, 0usize);
     let (mut wb_conflicts, mut wb_regions) = (0u64, 0u64);
+    let mut tabs_back = 0;
+    let mut lost_to_the_bound = 0;
+    let mut net_empty = 0;
     let (mut wb_multi, mut wb_multi_regions) = (0u64, 0u64);
     let mut wb_labels: BTreeMap<String, u64> = [trace::WB_EXACT, trace::WB_COALESCED]
         .into_iter()
@@ -86,6 +89,9 @@ fn run_many_with(
         tx += r.touching_revert_extra;
         reverts += r.reverts_checked;
         wb_conflicts += r.write_conflicts;
+        tabs_back += r.tabs_back;
+        lost_to_the_bound += r.history_lost_to_the_bound;
+        net_empty += r.own_only_net_empty;
         wb_regions += r.write_regions;
         wb_multi += r.write_multi;
         wb_multi_regions += r.write_multi_regions;
@@ -112,6 +118,12 @@ fn run_many_with(
     println!(
         "write --base conflict regions compared (root, base range, lines in base, ours, \
          theirs): {wb_conflicts} refused writes, {wb_regions} regions"
+    );
+    println!("tabs that came back after a purge and caught up: {tabs_back}");
+    println!("history lost to the step bound (U6, v1.19): {lost_to_the_bound}");
+    println!(
+        "U10a by the applied regions alone, a step of a request that changed nothing (v1.15): \
+         {net_empty}"
     );
     println!("write --base regions by label (kit against the oracle): {wb_labels:?}");
     println!(
@@ -168,6 +180,7 @@ fn run_many_with(
         fields.push(format!("\"{k}\":{n}"));
     }
     fields.push(format!("\"write_base_conflicts_compared\":{wb_conflicts}"));
+    fields.push(format!("\"tabs_back\":{tabs_back}"));
     fields.push(format!("\"write_base_regions_compared\":{wb_regions}"));
     let wb_other: u64 = wb_labels
         .iter()
@@ -280,6 +293,7 @@ fn run_many_with(
         mismatches.len(),
         mismatches[0].seed
     );
+    assert!(tabs_back > 0, "no tab caught up after a purge");
     assert!(unmet.is_empty(), "{} floors unmet: {unmet:?}", unmet.len());
     (wb_conflicts, wb_regions)
 }
@@ -527,7 +541,86 @@ const GROUP: Floors = Floors {
         ("restore_part:o4a", 0),
         ("own_only_checked", 1275),
         ("own_only_removed", 3732),
-        ("own_only_removed_root_author_not_actor", 221),
+        // 197 reached since every Chinese or Japanese character is a word by itself (417 before, by
+        // a floor of 221): `日` stands between what different people typed beside it. With a Latin
+        // letter in its place it is 406, before and since; [`GROUP_LATIN`] holds that
+        ("own_only_removed_root_author_not_actor", 98),
+        ("own_only_unresolved", 0),
+        ("reverts_checked", 0),
+        ("revert_regions", 0),
+        ("revert_extra", 0),
+        ("touching_revert_regions", 0),
+        ("touching_revert_extra", 0),
+        ("wb_conflicts_compared", 0),
+        ("wb_regions_compared", 0),
+        ("wb_exact", 0),
+        ("wb_coalesced_touching", 0),
+        ("wb_multi_separate", 0),
+        ("wb_multi_separate_regions", 0),
+    ],
+};
+
+/// The grouping traces' floors in Latin letters, at 256 traces: half of what seeds 0..256 give.
+const GROUP_LATIN: Floors = Floors {
+    per: 256,
+    rates: false,
+    of: &[
+        ("steps", 12594),
+        ("append_at_end", 12),
+        ("insert_inside_another_range", 8),
+        ("multi_hunk_partial", 2),
+        ("stays_on_top", 35),
+        ("redo_after_partial", 0),
+        ("revert_after_restart", 0),
+        ("undo_across_purge", 0),
+        ("multi_connection_pid", 156),
+        ("empty_base_double_write", 0),
+        ("last_line_delete_after_append", 12),
+        ("whole_doc_delete_then_append", 2),
+        ("touching_regions_one_step", 0),
+        ("revert_beyond_compaction", 0),
+        ("revert_outside_window", 0),
+        ("taint", 118),
+        ("revert_over_erased", 0),
+        ("undo_for_person", 0),
+        ("steps_n", 82),
+        ("undo_drop", 0),
+        ("history_lost_after_restart", 38),
+        ("multi_root_batch", 0),
+        ("repeated_text_identity", 0),
+        ("revert_restart_transparent", 0),
+        ("exact_sides_differ_from_rediff", 522),
+        ("concurrent_restores_of_one_root", 18),
+        ("concurrent_restore_o4", 0),
+        ("concurrent_restore_o4a", 0),
+        ("concurrent_restore_base_by_root", 18),
+        ("d1_widened", 3074),
+        ("d1_widened_then_undone", 1215),
+        ("end_break_a", 0),
+        ("end_break_b", 0),
+        ("end_break_c", 0),
+        ("end_break_d", 0),
+        ("write_base_shared_start", 0),
+        ("write_base_shared_start_was_conflict", 0),
+        ("write_base_words_same_line", 0),
+        ("write_base_multiline_rewrite", 0),
+        ("group_joined", 849),
+        ("group_closed_idle", 47),
+        ("group_closed_noncontiguous", 237),
+        ("group_closed_boundary", 336),
+        ("group_closed_newline", 161),
+        ("group_closed_token", 99),
+        ("group_closed_foreign", 215),
+        ("group_self_undone", 55),
+        ("group_undone", 143),
+        ("group_redone", 9),
+        ("group_agent_token", 295),
+        ("restore_part:base_by_root", 18),
+        ("restore_part:o4_restore", 0),
+        ("restore_part:o4a", 0),
+        ("own_only_checked", 1277),
+        ("own_only_removed", 3868),
+        ("own_only_removed_root_author_not_actor", 203),
         ("own_only_unresolved", 0),
         ("reverts_checked", 0),
         ("revert_regions", 0),
@@ -729,7 +822,9 @@ const LARGE_GROUP: Floors = Floors {
         ("stays_on_top", 671),
         ("steps_n", 1225),
         ("taint", 2059),
-        ("touching_regions_one_step", 32),
+        // 14 since every Chinese or Japanese character is a word by itself, 32 before; with a Latin
+        // letter in its place 28, before and since ([`LARGE_GROUP_LATIN`])
+        ("touching_regions_one_step", 14),
         ("undo_across_purge", 0),
         ("undo_drop", 0),
         ("undo_for_person", 0),
@@ -759,12 +854,86 @@ const LARGE_GROUP: Floors = Floors {
     ],
 };
 
+/// [`LARGE_GROUP`] in Latin letters ([`trace::run_group_latin`]), the same seeds: what 2,000 traces gave,
+/// the same before every Chinese or Japanese character was a word by itself and since.
+const LARGE_GROUP_LATIN: Floors = Floors {
+    per: 2000,
+    rates: true,
+    of: &[
+        ("steps", 201714),
+        ("append_at_end", 201),
+        ("concurrent_restore_base_by_root", 260),
+        ("concurrent_restore_o4", 0),
+        ("concurrent_restore_o4a", 0),
+        ("concurrent_restores_of_one_root", 260),
+        ("d1_widened", 49822),
+        ("d1_widened_then_undone", 18658),
+        ("empty_base_double_write", 0),
+        ("end_break_a", 0),
+        ("end_break_b", 0),
+        ("end_break_c", 0),
+        ("end_break_d", 0),
+        ("exact_sides_differ_from_rediff", 8126),
+        ("group_agent_token", 5047),
+        ("group_closed_boundary", 5393),
+        ("group_closed_foreign", 3584),
+        ("group_closed_idle", 763),
+        ("group_closed_newline", 2388),
+        ("group_closed_noncontiguous", 3976),
+        ("group_closed_token", 1960),
+        ("group_joined", 14479),
+        ("group_redone", 263),
+        ("group_self_undone", 953),
+        ("group_undone", 2386),
+        ("history_lost_after_restart", 695),
+        ("insert_inside_another_range", 120),
+        ("last_line_delete_after_append", 199),
+        ("multi_connection_pid", 2307),
+        ("multi_hunk_partial", 43),
+        ("multi_root_batch", 0),
+        ("redo_after_partial", 3),
+        ("repeated_text_identity", 0),
+        ("revert_after_restart", 0),
+        ("revert_beyond_compaction", 0),
+        ("revert_outside_window", 0),
+        ("revert_over_erased", 0),
+        ("revert_restart_transparent", 0),
+        ("stays_on_top", 659),
+        ("steps_n", 1233),
+        ("taint", 2115),
+        ("touching_regions_one_step", 28),
+        ("undo_across_purge", 0),
+        ("undo_drop", 0),
+        ("undo_for_person", 0),
+        ("whole_doc_delete_then_append", 6),
+        ("write_base_multiline_rewrite", 0),
+        ("write_base_shared_start", 0),
+        ("write_base_shared_start_was_conflict", 0),
+        ("write_base_words_same_line", 0),
+        ("restore_part:base_by_root", 260),
+        ("restore_part:o4_restore", 0),
+        ("restore_part:o4a", 0),
+        ("own_only_checked", 19668),
+        ("own_only_removed", 58970),
+        ("own_only_removed_root_author_not_actor", 2598),
+        ("own_only_unresolved", 0),
+        ("reverts_checked", 0),
+        ("revert_regions", 0),
+        ("revert_extra", 0),
+        ("touching_revert_regions", 0),
+        ("touching_revert_extra", 0),
+        ("wb_conflicts_compared", 0),
+        ("wb_regions_compared", 0),
+        ("wb_exact", 0),
+        ("wb_coalesced_touching", 0),
+        ("wb_multi_separate", 0),
+        ("wb_multi_separate_regions", 0),
+    ],
+};
+
 /// The trace count: `SPEC_UNDO_TRACES`, else `default`.
 fn traces_or(default: u64) -> u64 {
-    std::env::var("SPEC_UNDO_TRACES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(default)
+    k2_mpc_base::differential::runs("SPEC_UNDO_TRACES", default)
 }
 
 /// A large run's seeds and class minimum, or a part of them: `SPEC_UNDO_SEEDS=START..END`
@@ -843,6 +1012,109 @@ fn u22a_revert_inherits_a_tainted_neighbour() {
     }
 }
 
+/// R9 (r8 (a)): a purge takes, whole, a record piece that holds any character of a copy of the
+/// text, however few: change 3 took 3 letters of the secret, so its revert conflicts as erased.
+/// The control: change 4 took the word beside the secret, none of its characters, and a later
+/// deletion across it tainted it: its revert conflicts as tainted, never as erased. The kit and
+/// the oracle must agree on both.
+#[test]
+fn r9_a_piece_holding_a_character_of_a_copy_goes_whole_and_its_neighbour_stays() {
+    use trace::{edit, revert, script, Step};
+    let secret = "QWERTYUPSDFGHJKL";
+    let steps = vec![
+        edit(0, 0, &[(3, 3, "QWERTYUPSDFGHJKL ")]), // change 2: "aa QWERTYUPSDFGHJKL bb cc\n"
+        edit(1, 0, &[(8, 11, "")]),                 // change 3 takes "YUP" of the secret
+        edit(1, 0, &[(17, 19, "")]),                // change 4 takes "bb", beside it
+        edit(0, 0, &[(16, 18, "")]),                // across change 4's place: tainted
+        Step::Purge {
+            p: 0,
+            s: 0,
+            secret: secret.into(),
+        },
+        revert(1, 4), // tainted, not erased
+        revert(1, 3), // erased
+    ];
+    if let Some(m) = script(["aa bb cc\n", ""], 2, steps) {
+        panic!("{m}");
+    }
+}
+
+/// p0 writes a word and reverts it; one undo of two steps takes both back (the revert's undo
+/// puts the word back, the write's undo takes it out: one change that changes nothing, v1.15);
+/// a redo puts the word back, and a redo of the revert takes it out again.
+fn steps_of_an_undo_that_cancels() -> Vec<trace::Step> {
+    use spec_undo::model::Mode;
+    use trace::{edit, revert, undo, Step};
+    vec![
+        edit(0, 0, &[(2, 2, "WORD ")]), // change 2: "a WORD b c\n"
+        revert(0, 2),                   // change 3: "a b c\n"
+        Step::Undo {
+            p: 0,
+            s: 0,
+            steps: 2,
+            mode: Mode::All,
+            for_person: None,
+            redo: false,
+        }, // the word back, then out: no change
+        undo(0, true),                  // the write again: "a WORD b c\n"
+        undo(0, true),                  // the revert again: "a b c\n"
+    ]
+}
+
+/// U10a on the kit, for a redo whose undo was one step of a request that changed nothing as a
+/// whole: the redo of the revert removes the roots its undo step put back (the word's), which
+/// U10a allows. The trace can't tell from the change ids what each step of that request made, so
+/// it checks such a step by the regions it applied alone (the plant
+/// `trace-net-empty-as-nothing`, such a step read as having made nothing, fails it).
+#[test]
+fn a_redo_of_a_step_whose_request_changed_nothing_removes_what_it_put_back() {
+    if let Some(m) = trace::script(["a b c\n", ""], 2, steps_of_an_undo_that_cancels()) {
+        // what the trace refused first, then its step log
+        panic!("{}\n{m}", m.lines().last().unwrap_or_default());
+    }
+}
+
+/// The same trace, with a redo of a step of that request seen to remove one more character than
+/// the kit did: one it left, whose root no region the redo applied inserted (as a kit that removed
+/// text its undo never put back). The check by the applied regions must catch it, though the step
+/// was one of a request that changed nothing. Built at the check's input, not by a fault in the
+/// kit: a kit that removed that text would leave the oracle's text, and the trace compares the
+/// texts before this check, so the texts would catch it first and this check would never be shown.
+#[test]
+fn a_redo_that_removes_what_its_undo_never_put_back_is_caught() {
+    let m = trace::with_a_foreign_removal_seen(|| {
+        trace::script(["a b c\n", ""], 2, steps_of_an_undo_that_cancels())
+    });
+    let m = m.expect("row: the removal is caught");
+    assert!(
+        m.contains("own_only (U10a, v1.9: applied regions) on the kit"),
+        "row: caught by the applied regions: {m}"
+    );
+}
+
+/// r10 (a), against the kit: the secret still stands in the document, split by a later line break,
+/// and the walk finds it whole only in a state made of live characters: no reason to go wider. The
+/// revert of change 3, which never touched it, applies on both sides (model/tests.rs
+/// `purge_takes_no_history_for_a_copy_split_in_the_document`).
+#[test]
+fn r9_a_copy_split_in_the_document_takes_no_history() {
+    use trace::{edit, revert, script, Step};
+    let steps = vec![
+        edit(0, 0, &[(3, 3, "QWERTYUPSDFGHJKL ")]), // change 2
+        edit(1, 0, &[(23, 25, "dd")]),              // change 3: "cc" to "dd"
+        edit(1, 0, &[(11, 11, " \n")]),             // change 4: inside the secret
+        Step::Purge {
+            p: 0,
+            s: 0,
+            secret: "QWERTYUPSDFGHJKL".into(),
+        },
+        revert(1, 3),
+    ];
+    if let Some(m) = script(["aa bb cc\n", ""], 2, steps) {
+        panic!("{m}");
+    }
+}
+
 /// Undo spec U22a (v1.6), restart transparency: stack-free traces, each also run on a kit
 /// that never restarts; a restart at any point changes no outcome (reverts included) and
 /// no text. 128 traces (64 before v0.11.1, whose small classes moved by half with any
@@ -913,10 +1185,7 @@ const REPEAT_SEEDS: [u64; 11] = [
 /// the kit's client IDs from the seed).
 #[test]
 fn trace_counts_repeat() {
-    let runs: usize = std::env::var("REPEAT_RUNS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8);
+    let runs: usize = k2_mpc_base::differential::runs("REPEAT_RUNS", 8);
     let counts = |r: &trace::TraceResult| {
         format!(
             "steps {} mismatch {:?} classes {:?} reverts {} {} {} {} {} restores {:?} \
@@ -968,10 +1237,7 @@ fn group_trace(seed: u64) -> trace::TraceResult {
 /// traces (`SPEC_UNDO_GROUP_TRACES=<n>` for another count), every grouping class hit.
 #[test]
 fn group_trace_equivalence() {
-    let n = std::env::var("SPEC_UNDO_GROUP_TRACES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(256);
+    let n = k2_mpc_base::differential::runs("SPEC_UNDO_GROUP_TRACES", 256);
     run_many_with(
         "group_traces",
         0..n,
@@ -979,6 +1245,38 @@ fn group_trace_equivalence() {
         1,
         group_trace,
         &GROUP,
+    );
+}
+
+/// The nodes' run in Latin letters, as `group_trace_equivalence_large`: the rarest case, two regions
+/// that touch in one step, is met twice as often there ([`LARGE_GROUP_LATIN`]). Run by
+/// tools/undo/traces-large.sh PART=group-latin. Not run here.
+#[test]
+#[ignore = "run by tools/undo/traces-large.sh (release)"]
+fn group_traces_in_latin_letters_large() {
+    let (name, seeds, min) = large_part("group_traces_latin_large", 3_000_000..3_010_000, 100);
+    run_many_with(
+        &name,
+        seeds,
+        trace::GROUP_CLASSES,
+        min,
+        trace::run_group_latin,
+        &LARGE_GROUP_LATIN,
+    );
+}
+
+/// The same traces with a Latin letter in place of the character that is a word by itself, so runs of
+/// letters by several authors are as common as they were: the reversals that remove another author's
+/// characters by the root rule are reached as often as before ([`GROUP_LATIN`]).
+#[test]
+fn group_trace_equivalence_in_latin_letters() {
+    run_many_with(
+        "group_traces_latin",
+        0..256,
+        trace::GROUP_CLASSES,
+        1,
+        trace::run_group_latin,
+        &GROUP_LATIN,
     );
 }
 
@@ -1006,10 +1304,7 @@ fn group_trace_equivalence_large() {
 #[test]
 fn group_mutants_are_caught() {
     use k2_mpc_base::differential::{with_group_mutant, GroupMutant};
-    let n: u64 = std::env::var("GROUP_MUTANT_TRACES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(256);
+    let n: u64 = k2_mpc_base::differential::runs("GROUP_MUTANT_TRACES", 256);
     for (m, name) in [
         (GroupMutant::NeverClosesOnForeign, "never_closes_on_foreign"),
         (GroupMutant::NeverClosesOnIdle, "never_closes_on_idle"),
@@ -1078,6 +1373,28 @@ fn end_break_trace_class_large() {
     );
 }
 
+/// What others are told of a text written whole is the words its author changed, worked out by the
+/// reference's own code: told to the character, or a paragraph as one change, each fails a trace
+/// that passes without the fault.
+#[test]
+fn told_mutants_are_caught() {
+    use k2_mpc_base::differential::{with_told_mutant, ToldMutant};
+    for m in [ToldMutant::Characters, ToldMutant::WholeLines] {
+        let caught = (0..256).find_map(|seed| {
+            let r = with_told_mutant(m, || trace::run(seed));
+            r.mismatch.map(|x| (seed, x.what))
+        });
+        let (seed, what) = caught.unwrap_or_else(|| panic!("{m:?}: never caught"));
+        assert!(
+            what.contains("applied hunks of"),
+            "{m:?}: caught by it: {what}"
+        );
+        let without = trace::run(seed).mismatch.map(|x| x.what);
+        assert_eq!(without, None, "{m:?}: trace {seed} without the fault");
+        println!("[told mutant {m:?}] caught by trace {seed}: {what}");
+    }
+}
+
 /// `write --base`'s planted faults in the kit (`differential::MergeMutant`) are each caught by
 /// the trace classes within `END_BREAK_MUTANT_TRACES` traces (default 512), and the catching
 /// trace passes without its fault: (i) v0.9.7's character-trimmed merge, (ii) the final line
@@ -1085,10 +1402,7 @@ fn end_break_trace_class_large() {
 #[test]
 fn end_break_mutants_are_caught() {
     use k2_mpc_base::differential::{with_merge_mutant, MergeMutant};
-    let n: u64 = std::env::var("END_BREAK_MUTANT_TRACES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(512);
+    let n: u64 = k2_mpc_base::differential::runs("END_BREAK_MUTANT_TRACES", 512);
     for (m, name) in [
         (MergeMutant::CharSides, "char_sides"),
         (MergeMutant::EndFollowsTheirs, "end_follows_theirs"),
@@ -1141,4 +1455,61 @@ fn replay_one() {
         }
         None => println!("seed {seed}: {} steps, no mismatch", r.steps),
     }
+}
+
+/// No byte of a purged text survives in history, for the seeds named in `SPEC_UNDO_SEED_LIST`
+/// (space- or comma-separated): each trace run to each of its purges in turn, every earlier purge
+/// checked as every trace checks it (no 8-byte window of the text in a revert record, a waiting
+/// change's kept inserted side included, nor one the live text doesn't hold in a kept version's text
+/// or a change's hunks as told; the store's file counted), and at the
+/// purge asked for, every change waiting for a yes or no reverted, as a "no" does, each checked to
+/// put nothing of the text back. A trace's purges are checked up to its first disagreement with the
+/// oracle, where it stops. Prints `PURGE-CHECK RESULT`.
+#[test]
+#[ignore = "run by name: tools/README.md"]
+fn purge_leaves_nothing_of_the_text() {
+    let list = std::env::var("SPEC_UNDO_SEED_LIST").expect("SPEC_UNDO_SEED_LIST=<seeds>");
+    let seeds: Vec<u64> = list
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().expect("a seed"))
+        .collect();
+    let (mut purges, mut waiting, mut applied, mut looked) = (0usize, 0usize, 0usize, 0usize);
+    let mut file_found = 0usize;
+    let mut leaks = Vec::new();
+    for &seed in &seeds {
+        for n in 1.. {
+            let (r, found) = trace::purge_check(seed, n);
+            if let Some(m) = &r.mismatch {
+                if m.what.starts_with("PURGE LEAK") {
+                    leaks.push(format!("seed {seed} step {}: {}", m.step, m.what));
+                }
+            }
+            let Some(f) = found else {
+                break;
+            };
+            purges += 1;
+            waiting += f.waiting;
+            applied += f.applied;
+            looked += f.looked;
+            file_found += f.file_found;
+            println!(
+                "PURGE-CHECK seed {seed} purge {n}: {} waiting reverted ({} applied), {} windows looked for in the file ({} places hold one), put back {:?}",
+                f.waiting, f.applied, f.looked, f.file_found, f.put_back
+            );
+            for p in &f.put_back {
+                leaks.push(format!("seed {seed} purge {n}: {p}"));
+            }
+        }
+    }
+    println!(
+        "PURGE-CHECK RESULT: {} seeds, {purges} purges checked, {waiting} waiting changes reverted ({applied} applied), {looked} file windows looked for ({file_found} places hold one), {} leaks",
+        seeds.len(),
+        leaks.len()
+    );
+    assert!(
+        purges > 0 && waiting > 0,
+        "the check reached no purge or no waiting change"
+    );
+    assert!(leaks.is_empty(), "purged text survives: {leaks:#?}");
 }

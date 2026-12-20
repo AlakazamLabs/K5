@@ -1,0 +1,21 @@
+MPC-E419 file_in_use (disk and outside edits)
+exit:     1
+message:  Another program is using this file right now. Try again in a moment.
+next:     Another program (a virus scanner, a backup, an app saving it) has the file and shares it with nobody for now. Nothing is lost: the doc keeps its changes, and they are written once the file is free. Try again in a moment.
+rule:     K-DISK-2, K-DISK-10
+verbs:    flush; mv; a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPC-E419",
+  "name": "file_in_use",
+  "area": "disk and outside edits",
+  "exit": 1,
+  "message": "Another program is using this file right now. Try again in a moment.",
+  "next": "Another program (a virus scanner, a backup, an app saving it) has the file and shares it with nobody for now. Nothing is lost: the doc keeps its changes, and they are written once the file is free. Try again in a moment.",
+  "rule": "K-DISK-2, K-DISK-10",
+  "verbs": ["flush", "mv", "(host)"],
+  "returned_by": ["flush", "mv"],
+  "status": "live",
+  "since_or_until": null
+}

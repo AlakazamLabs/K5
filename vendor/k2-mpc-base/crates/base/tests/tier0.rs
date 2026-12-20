@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use k2_mpc_base::blob::{BlobConfig, BlobError, BlobStore};
-use k2_mpc_base::differential::{self, Tier0Mutant};
+use k2_mpc_base::differential::{self, LineageMutant, Tier0Mutant};
 use k2_mpc_base::session::{
     Action, AnyFile, Approval, ApprovalState, AuditEvent, BlobLogEntry, BlobLogKind, BlobMerge,
     BlobPack, BlobSession, BlobWriteResult, Config, ConnId, DiskCheck, DiskState, Host, LeaseEnd,
@@ -174,8 +174,11 @@ impl Fx {
         dir
     }
     fn open(&self, name: &str) -> Arc<BlobSession> {
+        self.open_with(Arc::new(AnyFile), name)
+    }
+    fn open_with(&self, pack: Arc<dyn BlobPack>, name: &str) -> Arc<BlobSession> {
         self.mgr
-            .open_blob_file(Arc::new(AnyFile), &key(name), &self.path(name), &self.ws)
+            .open_blob_file(pack, &key(name), &self.path(name), &self.ws)
             .unwrap()
     }
     fn join(&self, s: &BlobSession, p: Participant) -> ConnId {
@@ -872,6 +875,39 @@ fn named_versions_are_kept_by_retention() {
     assert_eq!(vs[0].1.name.as_deref(), Some("approved"));
 }
 
+/// A name a person gave a version is a person's to change here too: an agent can neither take it
+/// off nor put its own in its place (`MPC-E209`); its own it can.
+#[test]
+fn a_persons_name_is_not_an_agents_to_change() {
+    let f = fx("whose-name");
+    fs::write(f.path("a.bin"), b"one").unwrap();
+    f.grant("alice", Rights::full());
+    f.grant("bot", Rights::full());
+    let s = f.open("a.bin");
+    let a = f.join(&s, person("alice", "Alice"));
+    let bot = f.join(&s, agent("bot"));
+    let v2 = s.write_bytes(a, b"two", 1).unwrap().version;
+    let name_of = |v| s.read_version(a, v).unwrap().info.name;
+    s.name_version(a, 1, "approved").unwrap();
+    let refused = |v| {
+        let e = SessionError::NamedByPerson { version: v };
+        assert_eq!(s.name_version(bot, v, "run"), Err(e.clone()), "row");
+        assert_eq!(s.remove_version_name(bot, v), Err(e), "row");
+        assert_eq!(name_of(v).as_deref(), Some("approved"), "row: unchanged");
+    };
+    refused(1);
+    s.name_version(bot, v2, "run 1").unwrap();
+    s.name_version(bot, v2, "run 2").unwrap();
+    assert_eq!(name_of(v2).as_deref(), Some("run 2"), "row: its own");
+    assert_eq!(s.remove_version_name(bot, v2), Ok(true), "row: its own");
+    assert_eq!(name_of(v2), None, "row: the name is off");
+    assert_eq!(s.remove_version_name(bot, v2), Ok(false), "row: none");
+    s.name_version(bot, v2, "run 3").unwrap();
+    s.name_version(a, v2, "approved").unwrap();
+    refused(v2);
+    assert_eq!(s.remove_version_name(a, v2), Ok(true), "row: a person any");
+}
+
 // ---------- the blob store ----------
 
 #[test]
@@ -1520,6 +1556,48 @@ fn old_records_beside_the_file_still_resolve() {
             (key("b.bin"), new_b.0.clone())
         ]
     );
+}
+
+/// A host's folder outside the doc's root: the copy is there and recorded whole, so it is found
+/// and removed in time; the event tells its name and not the folders on the way.
+#[test]
+fn a_copy_outside_the_root_is_told_without_its_folder() {
+    let f = fx("outside-copy");
+    f.conflicts_in(Some("../away"));
+    fs::write(f.path("p.bin"), b"base").unwrap();
+    f.grant("alice", Rights::full());
+    let s = f.open("p.bin");
+    let a = f.join(&s, person("alice", "Alice"));
+    let (copy, _, _) = conflict(&f, &s, a, b"mine", b"theirs");
+    assert_eq!(fs::read(&copy).unwrap(), b"mine");
+    assert!(!copy.starts_with(&f.ws), "control: outside the root");
+    let name = copy.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        s.status().unwrap().current.conflict_copy,
+        Some(format!("../away/{name}")),
+        "row: recorded whole"
+    );
+    let told: Vec<Option<String>> = f
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            AuditEvent::BlobConflict { copy, .. } => Some(copy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [Some(format!("<outside>/{name}"))],
+        "row: told by its name"
+    );
+    f.advance(30 * DAY);
+    let rep = f.mgr.tick().unwrap();
+    assert_eq!(
+        rep.conflict_copies_removed,
+        [(key("p.bin"), copy.clone())],
+        "row: found by its record, and removed"
+    );
+    assert!(!copy.exists());
 }
 
 /// The purge byte scan covers copies in the host's folder.
@@ -3281,18 +3359,19 @@ fn stale_save_after_a_kit_write_keeps_both() {
     row_stale_save_after_a_kit_write_keeps_both().unwrap();
 }
 
-/// The same with a pack that can merge: no merge over a kit write (the base would be the
-/// kit's own version, so a merge would take the save whole). Kept both.
+/// The same with a pack that can merge three ways ([`Sets3`]): the save's base is the file's
+/// first version or the kit's write, and the two give different merges (from the first, the
+/// save removed `a` and added `c`, beside the kit's `b`; from the kit's write it removed both),
+/// so it isn't merged. Kept both. (Before S0 the pack was an add-only set and never asked; an
+/// add-only set gives one merge from every base, and merges now:
+/// [`a_stale_save_merges_where_every_image_gives_the_same_merge`].)
 fn row_stale_save_after_a_kit_write_is_not_merged() -> Result<(), String> {
     const ROW: &str = "row_stale_save_after_a_kit_write_is_not_merged";
     let f = fx("stale-kit-merge");
     let path = f.path("set.txt");
     fs::write(&path, "a\n").unwrap();
     f.grant("bot", Rights::full());
-    let s = f
-        .mgr
-        .open_blob_file(Arc::new(LineSets), &key("set.txt"), &path, &f.ws)
-        .unwrap();
+    let s = f.open_with(Arc::new(Sets3), "set.txt");
     let g = f.join(&s, agent("bot"));
     let w = s.write_bytes(g, b"a\nb\n", 1).unwrap();
     assert!(w.written && s.lease().unwrap().is_none());
@@ -3405,6 +3484,397 @@ fn row_stale_save_after_a_kit_write_across_a_restart() -> Result<(), String> {
 #[test]
 fn stale_save_after_a_kit_write_across_a_restart() {
     row_stale_save_after_a_kit_write_across_a_restart().unwrap();
+}
+
+// ---------- a save over the kit's write: its base from what the file held (S0) ----------
+
+thread_local! {
+    /// The bases [`Sets3`] was asked to merge from on this thread, in order.
+    static ASKED: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The bases [`Sets3`] was asked to merge from since the last call, as text.
+fn asked() -> Vec<String> {
+    ASKED
+        .with(|a| a.take())
+        .into_iter()
+        .map(|b| String::from_utf8(b).unwrap())
+        .collect()
+}
+
+/// A toy pack whose files are sets of lines, merged three ways: a line the save removed from the
+/// base goes, a line it added comes in, and the doc's own changes stay. Merged from the kit's
+/// write alone, a save made before it reads as removing what the kit wrote. It notes each base
+/// it is asked from ([`asked`]).
+struct Sets3;
+impl BlobPack for Sets3 {
+    fn can_merge(&self) -> bool {
+        true
+    }
+    fn merge3_bytes(&self, base: &[u8], ours: &[u8], theirs: &[u8]) -> BlobMerge {
+        ASKED.with(|a| a.borrow_mut().push(base.to_vec()));
+        let lines = |b: &[u8]| -> Vec<String> {
+            String::from_utf8_lossy(b)
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        };
+        let (base, ours, theirs) = (lines(base), lines(ours), lines(theirs));
+        let mut out: Vec<String> = ours
+            .into_iter()
+            .filter(|l| !base.contains(l) || theirs.contains(l))
+            .collect();
+        for l in theirs {
+            if !base.contains(&l) && !out.contains(&l) {
+                out.push(l);
+            }
+        }
+        BlobMerge::Merged(format!("{}\n", out.join("\n")).into_bytes())
+    }
+}
+
+/// The file's folder holds only `name`: no conflict copy.
+fn no_copy(f: &Fx, name: &str) -> bool {
+    fs::read_dir(&f.ws)
+        .unwrap()
+        .all(|e| e.unwrap().file_name().to_str() == Some(name))
+}
+
+/// The agent writes `bytes` over head; the kit writes the file at once (no lease, no pin).
+fn bot_writes(s: &BlobSession, g: ConnId, bytes: &[u8]) -> BlobWriteResult {
+    let head = s.status().unwrap().version;
+    let w = s.write_bytes(g, bytes, head).unwrap();
+    assert!(w.written, "control: the kit's write is on disk");
+    w
+}
+
+/// After the agent's write is on the file (no lease, no pin), the person's app reads it in and
+/// saves its own line: the pack is asked from the last outside save (the file's first version)
+/// and from the kit's write, both give the same merge, and the save merges: no copy, no
+/// conflict. (Before S0 the pack was never asked over a kit write, and the save kept both.)
+fn row_a_save_that_read_the_agent_s_write_merges() -> Result<(), String> {
+    const ROW: &str = "row_a_save_that_read_the_agent_s_write_merges";
+    let f = fx("s0-read");
+    let path = f.path("set.txt");
+    fs::write(&path, "a\n").unwrap();
+    f.grant("bot", Rights::full());
+    let s = f.open_with(Arc::new(Sets3), "set.txt");
+    let g = f.join(&s, agent("bot"));
+    bot_writes(&s, g, b"a\nw\n");
+    assert_eq!(s.lease().unwrap(), None, "control: no lease is held");
+    asked();
+    f.advance(1_000);
+    app_save(&path, b"a\nw\np\n");
+    let out = s.file_changed().unwrap();
+    let DiskCheck::Merged { version } = out else {
+        return Err(format!("{ROW}: expected a merge, got {out:?}"));
+    };
+    let bases = asked();
+    need(bases == ["a\n", "a\nw\n"], ROW, || {
+        format!("asked from the outside save, then the kit's write: {bases:?}")
+    })?;
+    need(fs::read(&path).unwrap() == b"a\nw\np\n", ROW, || {
+        "the file holds both lines".into()
+    })?;
+    let st = s.status().unwrap();
+    need(
+        st.version == version && st.current.reason == BlobReason::Merged,
+        ROW,
+        || format!("the merge is current: {:?}", st.current.reason),
+    )?;
+    need(no_copy(&f, "set.txt"), ROW, || "no conflict copy".into())?;
+    need(conflict_events(&f, "set.txt").is_empty(), ROW, || {
+        "no BlobConflict".into()
+    })
+}
+
+#[test]
+fn a_save_that_read_the_agent_s_write_merges() {
+    row_a_save_that_read_the_agent_s_write_merges().unwrap();
+}
+
+/// The same across a restart: the lineage is the doc's stored versions, so a save made while the
+/// host was down (found on open) and one made after it reopened both merge.
+fn row_the_lineage_survives_a_restart() -> Result<(), String> {
+    const ROW: &str = "row_the_lineage_survives_a_restart";
+    let f = fx("s0-restart");
+    let (one, two) = (f.path("one.txt"), f.path("two.txt"));
+    fs::write(&one, "a\n").unwrap();
+    fs::write(&two, "b\n").unwrap();
+    f.grant("bot", Rights::full());
+    {
+        let s = f.open_with(Arc::new(Sets3), "one.txt");
+        let g = f.join(&s, agent("bot"));
+        bot_writes(&s, g, b"a\nw\n");
+        let t = f.open_with(Arc::new(Sets3), "two.txt");
+        let g = f.join(&t, agent("bot"));
+        bot_writes(&t, g, b"b\nw\n");
+    }
+    let f = restart(f);
+    f.grant("bot", Rights::full());
+    asked();
+    // saved while the host was down: found on open
+    f.advance(1_000);
+    app_save(&two, b"b\nw\np\n");
+    let t = f.open_with(Arc::new(Sets3), "two.txt");
+    let st = t.status().unwrap();
+    need(st.current.reason == BlobReason::Merged, ROW, || {
+        format!("two.txt: merged on open: {:?}", st.current.reason)
+    })?;
+    let bases = asked();
+    need(bases == ["b\n", "b\nw\n"], ROW, || {
+        format!("two.txt: asked from both images: {bases:?}")
+    })?;
+    // reopened, then saved
+    let s = f.open_with(Arc::new(Sets3), "one.txt");
+    app_save(&one, b"a\nw\np\n");
+    let out = s.file_changed().unwrap();
+    need(matches!(out, DiskCheck::Merged { .. }), ROW, || {
+        format!("one.txt: expected a merge, got {out:?}")
+    })?;
+    need(fs::read(&one).unwrap() == b"a\nw\np\n", ROW, || {
+        "one.txt: the file holds both lines".into()
+    })?;
+    need(fs::read(&two).unwrap() == b"b\nw\np\n", ROW, || {
+        "two.txt: the file holds both lines".into()
+    })?;
+    need(
+        conflict_events(&f, "one.txt").is_empty() && conflict_events(&f, "two.txt").is_empty(),
+        ROW,
+        || "no BlobConflict".into(),
+    )
+}
+
+#[test]
+fn the_lineage_survives_a_restart() {
+    row_the_lineage_survives_a_restart().unwrap();
+}
+
+/// Under a lease, after the agent's write is on the file, an app that opened the file before it
+/// saves: from the kit's write alone the save would read as removing the agent's line, and the
+/// merge would drop it from the file with no conflict. From both images the merges differ, so
+/// it keeps both: the save is current, the kit's write is the kept version and the copy.
+fn row_a_stale_save_under_a_lease_over_a_kit_write_keeps_both() -> Result<(), String> {
+    const ROW: &str = "row_a_stale_save_under_a_lease_over_a_kit_write_keeps_both";
+    let f = fx("s0-lease");
+    let path = f.path("set.txt");
+    fs::write(&path, "a\n").unwrap();
+    f.grant("bot", Rights::full());
+    let s = f.open_with(Arc::new(Sets3), "set.txt");
+    let g = f.join(&s, agent("bot"));
+    let w = bot_writes(&s, g, b"a\nw\n");
+    s.acquire_lease(g, None).unwrap();
+    f.advance(1_000);
+    app_save(&path, b"a\np\n");
+    let out = s.file_changed().unwrap();
+    let DiskCheck::Conflict { kept, copy, .. } = out else {
+        return Err(format!("{ROW}: expected a conflict, got {out:?}"));
+    };
+    need(kept == w.version, ROW, || "the kit's write is kept".into())?;
+    let copy = copy.ok_or_else(|| format!("{ROW}: a conflict copy was written"))?;
+    need(fs::read(&copy).unwrap() == b"a\nw\n", ROW, || {
+        "the copy holds the kit's write".into()
+    })?;
+    need(fs::read(&path).unwrap() == b"a\np\n", ROW, || {
+        "the file is the save".into()
+    })
+}
+
+#[test]
+fn a_stale_save_under_a_lease_over_a_kit_write_keeps_both() {
+    row_a_stale_save_under_a_lease_over_a_kit_write_keeps_both().unwrap();
+}
+
+/// A pack whose merge gives one result from every image (the add-only [`LineSets`]): a save
+/// after the kit's write merges, whatever the app opened. (Before S0 it kept both.)
+#[test]
+fn a_stale_save_merges_where_every_image_gives_the_same_merge() {
+    let f = fx("s0-addonly");
+    let path = f.path("set.txt");
+    fs::write(&path, "a\n").unwrap();
+    f.grant("bot", Rights::full());
+    let s = f.open_with(Arc::new(LineSets), "set.txt");
+    let g = f.join(&s, agent("bot"));
+    bot_writes(&s, g, b"a\nb\n");
+    f.advance(1_000);
+    app_save(&path, b"c\n");
+    let out = s.file_changed().unwrap();
+    assert!(
+        matches!(out, DiskCheck::Merged { .. }),
+        "expected a merge, got {out:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"a\nb\nc\n", "every added line");
+    assert!(no_copy(&f, "set.txt"), "no conflict copy");
+}
+
+/// `n` writes of the agent's, each a new image on the file, then the person's app reads the
+/// last and saves its own line: what the save became.
+fn writes_then_a_reading_save(f: &Fx, name: &str, n: usize) -> DiskCheck {
+    let path = f.path(name);
+    fs::write(&path, "a\n").unwrap();
+    let s = f.open_with(Arc::new(Sets3), name);
+    let g = f.join(&s, agent("bot"));
+    let mut last = b"a\n".to_vec();
+    for i in 0..n {
+        last.extend_from_slice(format!("w{i}\n").as_bytes());
+        bot_writes(&s, g, &last);
+    }
+    f.advance(1_000);
+    last.extend_from_slice(b"p\n");
+    app_save(&path, &last);
+    s.file_changed().unwrap()
+}
+
+/// The cap, counted: 8 images of the kit's since the last outside save are candidates, and a
+/// save that read them in merges; a 9th makes the base unknown, and the save keeps both, as every
+/// save over the kit's write did before. The next outside save gives the count back: one more
+/// write, and a save that read it in merges again.
+fn row_past_the_image_cap_keeps_both_then_merges_again() -> Result<(), String> {
+    const ROW: &str = "row_past_the_image_cap_keeps_both_then_merges_again";
+    let f = fx("s0-cap");
+    f.grant("bot", Rights::full());
+    asked();
+    let out = writes_then_a_reading_save(&f, "eight.txt", 8);
+    need(matches!(out, DiskCheck::Merged { .. }), ROW, || {
+        format!("eight images: expected a merge, got {out:?}")
+    })?;
+    let n = asked().len();
+    need(n == 9, ROW, || {
+        format!("eight images: asked from 9 bases, was {n}")
+    })?;
+    let out = writes_then_a_reading_save(&f, "nine.txt", 9);
+    need(matches!(out, DiskCheck::Conflict { .. }), ROW, || {
+        format!("nine images: expected a conflict, got {out:?}")
+    })?;
+    need(asked().is_empty(), ROW, || {
+        "nine images: never asked".into()
+    })?;
+    // given back: the save above is the last outside save now
+    let s = f.open_with(Arc::new(Sets3), "nine.txt");
+    let g = f.join(&s, agent("bot"));
+    let mut now = fs::read(f.path("nine.txt")).unwrap();
+    now.extend_from_slice(b"x\n");
+    bot_writes(&s, g, &now);
+    f.advance(1_000);
+    now.extend_from_slice(b"q\n");
+    app_save(&f.path("nine.txt"), &now);
+    let out = s.file_changed().unwrap();
+    need(matches!(out, DiskCheck::Merged { .. }), ROW, || {
+        format!("given back: expected a merge, got {out:?}")
+    })?;
+    let n = asked().len();
+    need(n == 2, ROW, || {
+        format!("given back: asked from 2 bases, was {n}")
+    })
+}
+
+#[test]
+fn past_the_image_cap_keeps_both_then_merges_again() {
+    row_past_the_image_cap_keeps_both_then_merges_again().unwrap();
+}
+
+/// The long row: ordinary use, many times over. Each round the agent writes 1 to 3 times, and
+/// the person's app reads the file and saves its own line: every save merges, from as many bases
+/// as the agent wrote since the last save, plus that save; the count never grows with the rounds.
+/// Once, the agent writes 9 times before a save: that save keeps both (the person's save in the
+/// file, the agent's version a copy), and the round after it merges again.
+#[test]
+fn many_rounds_of_writes_and_saves_each_merge() {
+    const ROUNDS: usize = 120;
+    const BURST: usize = 60;
+    let f = fx("s0-long");
+    let path = f.path("set.txt");
+    fs::write(&path, "a\nw\np0\n").unwrap();
+    f.grant("bot", Rights::full());
+    let s = f.open_with(Arc::new(Sets3), "set.txt");
+    let g = f.join(&s, agent("bot"));
+    asked();
+    for i in 1..=ROUNDS {
+        let writes = if i == BURST { 9 } else { i % 3 + 1 };
+        let mut agents = String::new();
+        for j in 0..writes {
+            agents = format!("w{i}.{j}");
+            bot_writes(&s, g, format!("a\n{agents}\np{}\n", i - 1).as_bytes());
+        }
+        f.advance(1_000);
+        app_save(&path, format!("a\n{agents}\np{i}\n").as_bytes());
+        let out = s.file_changed().unwrap();
+        let n = asked().len();
+        if i == BURST {
+            assert!(
+                matches!(out, DiskCheck::Conflict { .. }),
+                "round {i}: past the cap keeps both: {out:?}"
+            );
+            assert_eq!(n, 0, "round {i}: never asked");
+        } else {
+            assert!(
+                matches!(out, DiskCheck::Merged { .. }),
+                "round {i}: expected a merge, got {out:?}"
+            );
+            assert_eq!(n, writes + 1, "round {i}: asked from each image");
+        }
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            format!("a\n{agents}\np{i}\n").as_bytes(),
+            "round {i}: the file holds the agent's line and the person's"
+        );
+    }
+    assert_eq!(
+        s.status().unwrap().conflict_copies.len(),
+        1,
+        "one copy, from the burst"
+    );
+}
+
+/// The planted faults in a save's base over the kit's write: each named row goes red, at its own
+/// assertion.
+#[test]
+fn the_planted_lineage_faults_are_caught_by_name() {
+    type Row = fn() -> Result<(), String>;
+    let cases: [(LineageMutant, &str, Row, &str); 5] = [
+        (
+            LineageMutant::NewestOnly,
+            "row_a_stale_save_under_a_lease_over_a_kit_write_keeps_both",
+            row_a_stale_save_under_a_lease_over_a_kit_write_keeps_both,
+            "expected a conflict, got Merged",
+        ),
+        (
+            LineageMutant::NewestOnly,
+            "row_stale_save_after_a_kit_write_is_not_merged",
+            row_stale_save_after_a_kit_write_is_not_merged,
+            "expected a conflict, got Merged",
+        ),
+        (
+            LineageMutant::OldestOnly,
+            "row_stale_save_after_a_kit_write_is_not_merged",
+            row_stale_save_after_a_kit_write_is_not_merged,
+            "expected a conflict, got Merged",
+        ),
+        (
+            LineageMutant::CapIgnored,
+            "row_past_the_image_cap_keeps_both_then_merges_again",
+            row_past_the_image_cap_keeps_both_then_merges_again,
+            "nine images: expected a conflict, got Merged",
+        ),
+        (
+            LineageMutant::BoundaryIgnored,
+            "row_a_save_that_read_the_agent_s_write_merges",
+            row_a_save_that_read_the_agent_s_write_merges,
+            "expected a merge, got Conflict",
+        ),
+    ];
+    for (m, name, row, at) in cases {
+        let e = differential::with_lineage_mutant(m, row)
+            .expect_err(&format!("{m:?} planted, {name} must fail"));
+        assert!(
+            e.starts_with(&format!("{name}: {at}")),
+            "{m:?}: {name} failed elsewhere: {e}"
+        );
+    }
+    // and with nothing planted, each is green
+    for (_, name, row, _) in cases {
+        row().unwrap_or_else(|e| panic!("{name}, nothing planted: {e}"));
+    }
 }
 
 /// Unchanged: an outside save over the file's own content (the first version read from the

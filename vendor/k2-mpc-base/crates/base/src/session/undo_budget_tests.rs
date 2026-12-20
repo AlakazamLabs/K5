@@ -1,6 +1,6 @@
 //! The undo history at the size it holds (v0.24). Each kept batch is trimmed to what it holds,
-//! and [`Config::undo_max_bytes`] bounds the bytes held (capacities and slots), not the texts'
-//! lengths alone.
+//! and [`Config::undo_max_bytes`] bounds the bytes the steps' regions hold (capacities and slots),
+//! not the texts' lengths alone; over it the oldest steps let their regions go (U6, v1.19).
 //!
 //! Plant (`MPC_BETA_PLANT`): `undo-batch-unshrunk` (a batch kept as built) fails
 //! `a_kept_batch_holds_only_what_it_needs` at its slot assert.
@@ -98,13 +98,15 @@ fn a_kept_batch_holds_only_what_it_needs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The budget bounds the bytes held: the history's count is the sum of its batches' (each at
-/// least its slots and its texts' capacities); with the budget at four and a half batches,
-/// four are kept and the oldest go first, so undoing everything kept leaves the text as the
-/// fourth-newest edit found it.
+/// The budget bounds the regions held and every step's fixed part (U6, v1.19): the history's count
+/// of regions is the sum of what its steps' regions hold (each at least its region's slot and its
+/// texts' capacities); with the budget at the eight steps' fixed parts and four and a half steps'
+/// regions, the four newest hold their regions and the oldest let theirs go, and every step stays:
+/// undoing all of them gives the text before the first edit. (Before v1.19 the oldest steps were
+/// dropped for bytes: that undo stopped at the fifth edit.)
 #[test]
-fn the_undo_budget_bounds_the_bytes_held_oldest_first() {
-    // one batch's bytes, from a probe with no byte bound
+fn the_undo_budget_bounds_the_regions_held_and_drops_no_step() {
+    // one step's bytes, from a probe with no byte bound
     let (dir, mgr, s, c) = open("probe", config());
     add(&s, c, 0);
     add(&s, c, 1);
@@ -116,20 +118,22 @@ fn the_undo_budget_bounds_the_bytes_held_oldest_first() {
             .iter()
             .map(|b| b.2)
             .sum::<usize>(),
-        "row: the history counts its batches' bytes"
+        "row: the history counts its steps' regions' bytes"
     );
     assert!(
-        one > std::mem::size_of::<super::undo::Batch>()
-            + std::mem::size_of::<super::undo::Region>(),
-        "row: a batch counts its slots and what its region holds: {one}"
+        one > std::mem::size_of::<super::undo::Region>(),
+        "row: a step counts its region's slot and what it holds: {one}"
     );
     mgr.release().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    // the bound at four and a half batches
+    // the bound at four and a half steps' regions, beside each step's fixed part (its slot: no
+    // person it was made for, no typing group)
+    let fixed = 8 * std::mem::size_of::<super::undo::Batch>();
+    let bound = fixed + one * 9 / 2;
     let (dir, mgr, s, c) = open(
         "bound",
         Config {
-            undo_max_bytes: one * 9 / 2,
+            undo_max_bytes: bound,
             ..config()
         },
     );
@@ -140,19 +144,25 @@ fn the_undo_budget_bounds_the_bytes_held_oldest_first() {
     }
     let held = s.undo_bytes_for_tests("ann").unwrap();
     assert!(
-        held <= one * 9 / 2,
-        "row: the history holds at most the bound: {held}"
+        held + fixed <= bound,
+        "row: the history holds at most the bound: {held} and {fixed}"
     );
-    let kept = s.undo_slots_for_tests("ann").unwrap().len();
-    assert_eq!(kept, 4, "row: four batches fit the bound");
+    let slots = s.undo_slots_for_tests("ann").unwrap();
+    assert_eq!(slots.len(), 8, "row: every step stays on the stack");
+    let holding: Vec<bool> = slots.iter().map(|b| b.0 > 0).collect();
+    assert_eq!(
+        holding,
+        [false, false, false, false, true, true, true, true],
+        "row: the oldest steps let their regions go first, the four newest hold theirs"
+    );
     match s.undo(c, 100).unwrap() {
-        UndoOutcome::Applied { steps, .. } => assert_eq!(steps, 4, "row: four steps undone"),
-        o => panic!("row: the kept batches undo: {o:?}"),
+        UndoOutcome::Applied { steps, .. } => assert_eq!(steps, 8, "row: every step undone"),
+        o => panic!("row: the steps undo: {o:?}"),
     }
     assert_eq!(
         s.read(c).unwrap().text_by_root[0].1,
-        after[8 - 4],
-        "row: the oldest batches went first: undoing every kept one leaves edit 4's text"
+        after[0],
+        "row: undoing every step leaves the text before the first edit"
     );
     mgr.release().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

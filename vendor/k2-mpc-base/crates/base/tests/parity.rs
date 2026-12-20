@@ -56,16 +56,9 @@ fn row(a: PersonAction) -> ParityRow {
         P::Approve => ParityRow::live(a, &["approve", "decline"]),
         P::Pending => ParityRow::live(a, &["log --pending"]),
         P::Revert => ParityRow::live(a, &["revert"]),
-        P::SwitchEngine => ParityRow::live(
-            a,
-            &[
-                "engine_info",
-                "switch_to_native",
-                "switch_to_standard",
-                "confirm_switch",
-                "revert_switch",
-            ],
-        ),
+        P::SwitchEngine => {
+            ParityRow::live(a, &["engine_info", "switch_to_native", "confirm_switch"])
+        }
         // tier 0 only: a text doc merges; the text list has no rows for these
         P::Lease | P::ReleaseLease | P::BreakLease => ParityRow::not_applicable(
             a,

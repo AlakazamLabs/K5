@@ -28,7 +28,8 @@ use k2_mpc_base::session::{
     UndoOutcome, WriteOutcome,
 };
 use k2_mpc_base::store::{scan_file, DocKey, DocStore, Finding, StoreError};
-use k2_mpc_base::Doc;
+use k2_mpc_base::text::diff::Hunk;
+use k2_mpc_base::{Doc, Edit};
 
 const MD: TextFilePack = TextFilePack::new("markdown", 4 << 20);
 const ROOT: &str = TextFilePack::ROOT;
@@ -81,6 +82,10 @@ fn config() -> Config {
 }
 
 fn fx(tag: &str) -> Fx {
+    fx_with(tag, config())
+}
+
+fn fx_with(tag: &str, c: Config) -> Fx {
     static N: AtomicU64 = AtomicU64::new(0);
     let p = std::env::temp_dir().join(format!(
         "k2mb-erase-{tag}-{}-{}",
@@ -107,7 +112,7 @@ fn fx(tag: &str) -> Fx {
         )
         .unwrap(),
     );
-    let mgr = SessionManager::new(store.clone(), host.clone(), config()).with_blob_store(blobs);
+    let mgr = SessionManager::new(store.clone(), host.clone(), c).with_blob_store(blobs);
     let f = Fx {
         _dir: TmpDir(p),
         ws,
@@ -250,7 +255,7 @@ fn history_purge_leaves_no_bytes_behind() {
     // s3: only in a named version (and history) once deleted
     s.replace_text(ed, ROOT, &format!("{base}v: {s3}\n"))
         .unwrap();
-    s.name_version(ed, "with s3", None).unwrap();
+    let with_s3 = s.name_version(ed, "with s3", None).unwrap();
     s.replace_text(ed, ROOT, &base).unwrap();
     // s4: written to the file (the sync replica holds it), deleted, not yet written back
     s.replace_text(ed, ROOT, &format!("{base}file: {s4}\n"))
@@ -313,20 +318,18 @@ fn history_purge_leaves_no_bytes_behind() {
     // undo and redo: cleared (U19), said once
     assert_eq!(s.redo(ed, 1).unwrap(), UndoOutcome::ClearedByPurge);
     assert_eq!(s.undo(ed, 1).unwrap(), UndoOutcome::Nothing);
-    // versions keep their entries, named ones their names, without content
+    // versions keep their entries, without content; the names given to them go with the history
     let vs = s.versions(own).unwrap();
-    let named = vs
-        .iter()
-        .find(|v| v.name.as_deref() == Some("with s3"))
-        .unwrap();
+    let named = vs.iter().find(|v| v.id == with_s3).unwrap();
+    assert_eq!(named.name, None, "the name given goes with the history");
     assert!(!named.redacted.is_empty());
     assert!(!s.show(own, named.id).unwrap()[0].1.contains(&s3[..8]));
 }
 
 /// A change D1 widened keeps its authored hunks beside its record (v0.9.7, the `authored`
 /// rows), and those hold inserted text: a secret an agent appended to someone else's word
-/// is in the row (the widened record has the whole token). A history purge blanks the row
-/// as it blanks the record, and the store file holds no byte of the secret after it. The
+/// is in the row (the widened record has the whole token). A history purge removes the row
+/// and blanks the record, and the store file holds no byte of the secret after it. The
 /// negative control: the row, the file and the scan hold it before.
 #[test]
 fn purge_reaches_the_authored_hunks_of_a_widened_change() {
@@ -340,8 +343,16 @@ fn purge_reaches_the_authored_hunks_of_a_widened_change() {
     // ed's word, then the agent appends the secret to it: D1 widens the change to the token
     s.replace_text(ed, ROOT, &format!("{base}wordX\n")).unwrap();
     let rx = s.subscribe(ag).unwrap();
+    // a change that names its place (a text written whole is told by its words)
+    let at = base.len() + "wordX".len();
+    let hunks = vec![Hunk {
+        start: at,
+        end: at,
+        insert: sec.clone(),
+    }];
+    let root = ROOT.to_owned();
     let seq = s
-        .replace_text(ag, ROOT, &format!("{base}wordX{sec}\n"))
+        .edit(ag, vec![Edit::Text { root, hunks }], None)
         .unwrap()
         .version;
     let ev = rx.try_recv().unwrap();
@@ -371,14 +382,11 @@ fn purge_reaches_the_authored_hunks_of_a_widened_change() {
         "store file"
     );
     assert_eq!(in_file(&f.path("w.md"), &[&sec]), Vec::<usize>::new());
-    // the row keeps its positions, without the text
-    let row = f.store.authored_hunks(id, seq).unwrap().unwrap();
-    assert_eq!(
-        (row[0].1[0].start, row[0].1[0].end),
-        (ev.hunks[0].start, ev.hunks[0].end)
-    );
-    assert!(row[0].1[0].insert.is_empty());
-    assert_eq!(f.store.change_hunks(id, seq).unwrap(), Some(row));
+    // the told row is gone, and the change is told by its record: positions, without the text
+    assert_eq!(f.store.authored_hunks(id, seq).unwrap(), None);
+    let left = f.store.change_hunks(id, seq).unwrap().unwrap();
+    assert_eq!(left[0].1.len(), 1);
+    assert!(left[0].1[0].insert.is_empty());
     assert_eq!(text(&s, ed), base);
 }
 
@@ -459,21 +467,39 @@ fn reload_and_convergence_after_purge() {
 // ---------- scopes ----------
 
 /// `Changes`: the targeted change's text goes from everywhere (its record, a version, the
-/// record of the change that deleted it); unrelated history stays.
+/// record of the change that deleted it); unrelated history stays. Change 2's record goes whole:
+/// its one piece took the secret and wrote the other text, and the answer says so.
 #[test]
 fn purge_changes_reaches_copies_and_spares_the_rest() {
     let f = fx("changes");
     let s = f.open("a.md", "a\n");
     let own = join(&s, person("own"));
     let ed = join(&s, person("ed"));
-    let (sec, other) = (secret(), secret());
+    // `x` at both ends: no character of `other` is ever one of the secret's
+    let (sec, other) = (secret(), format!("x{}x", secret()));
     let pasted = s
         .replace_text(ed, ROOT, &format!("a\n{sec}\n"))
         .unwrap()
         .version;
     s.name_version(ed, "v", None).unwrap();
-    s.replace_text(ed, ROOT, &format!("a\n{other}\n")).unwrap(); // deletes sec, adds other
-    s.replace_text(ed, ROOT, "a\n").unwrap(); // deletes other
+    // deletes sec, adds other; the line break after it stays the pasted change's
+    s.replace_text(ed, ROOT, &format!("a\n{other}\n")).unwrap();
+    // deletes other alone, not that line break
+    let gone = Hunk {
+        start: 2,
+        end: 2 + other.len(),
+        insert: String::new(),
+    };
+    s.edit(
+        ed,
+        vec![Edit::Text {
+            root: ROOT.into(),
+            hunks: vec![gone],
+        }],
+        None,
+    )
+    .unwrap();
+    s.replace_text(ed, ROOT, "a\n").unwrap(); // deletes the line break
     assert_eq!(in_store(&f.store, &[&sec, &other]), vec![0, 1]);
     let out = purge(
         &s,
@@ -485,11 +511,16 @@ fn purge_changes_reaches_copies_and_spares_the_rest() {
     );
     assert_eq!(out.live_matches, 0);
     assert_eq!(in_store(&f.store, &[&sec]), Vec::<usize>::new());
-    // the other secret's records weren't targeted and don't hold the purged text
+    // the record that deleted other holds nothing of the pasted change's
     assert_eq!(
         in_store(&f.store, &[&other]),
         vec![0],
         "untargeted history stays"
+    );
+    assert_eq!(out.counts.whole_changes, 1, "change 2's piece went whole");
+    assert_eq!(
+        out.counts.went_whole().as_deref(),
+        Some("1 change's text went whole because a piece of it couldn't be told apart")
     );
     // the version that held it keeps its entry, without the span
     let v = s
@@ -505,6 +536,40 @@ fn purge_changes_reaches_copies_and_spares_the_rest() {
         (2, sec.len() as u64 + 1)
     );
     assert_eq!(s.show(own, v.id).unwrap()[0].1, "a\n");
+}
+
+/// A record's piece goes whole: a later change that deleted the other text together with one
+/// character the targeted change wrote (its line break) loses all of that piece, and the answer
+/// counts it. In doubt, one change too many, never one too few.
+#[test]
+fn a_piece_holding_one_character_of_a_purged_change_goes_whole_and_is_counted() {
+    let f = fx("piece");
+    let s = f.open("a.md", "a\n");
+    let own = join(&s, person("own"));
+    let ed = join(&s, person("ed"));
+    let (sec, other) = (secret(), format!("x{}x", secret()));
+    let pasted = s
+        .replace_text(ed, ROOT, &format!("a\n{sec}\n"))
+        .unwrap()
+        .version;
+    s.replace_text(ed, ROOT, &format!("a\n{other}\n")).unwrap();
+    // deletes other and the pasted change's line break, in one piece
+    s.replace_text(ed, ROOT, "a\n").unwrap();
+    assert_eq!(in_store(&f.store, &[&sec, &other]), vec![0, 1]);
+    let out = purge(
+        &s,
+        own,
+        PurgeScope::Changes {
+            from: pasted,
+            to: pasted,
+        },
+    );
+    assert_eq!(in_store(&f.store, &[&sec, &other]), Vec::<usize>::new());
+    assert_eq!(out.counts.whole_changes, 2, "changes 2 and 3 went whole");
+    assert_eq!(
+        out.counts.went_whole().as_deref(),
+        Some("2 changes' text went whole because a piece of each couldn't be told apart")
+    );
 }
 
 /// `Text`, with and without `and_remove`. Without it, live text is left alone and the
@@ -549,45 +614,46 @@ fn purge_text_and_and_remove() {
     ));
 }
 
-/// A text under 8 bytes would match innocent text across the whole history: refused with a
-/// usage error (exit 2) and a hint, and nothing is purged (the control: an 8-byte text is
-/// accepted).
+/// A short text is taken as a word of its own, as every purge by text takes it (`TextQuery`):
+/// "4821" goes from the history, and "48219", written by another change, stays. One letter says
+/// too little: refused (`TextTooShort`, exit 2) and nothing is purged.
 #[test]
-fn a_purge_text_under_8_bytes_is_refused() {
+fn a_short_purge_text_is_a_word_and_one_letter_is_refused() {
     let f = fx("short");
-    let s = f.open(
-        "a.md", "a
-",
-    );
+    let s = f.open("a.md", "a\n");
     let own = join(&s, person("own"));
     let ed = join(&s, person("ed"));
-    s.replace_text(ed, ROOT, "pin 4821 and innocent words\n")
-        .unwrap();
+    s.replace_text(ed, ROOT, "a\npin 4821 noted\n").unwrap();
     s.replace_text(ed, ROOT, "a\n").unwrap();
-    for t in ["4821", "1234567"] {
-        let e = s
-            .purge(own, PurgeRequest::new(PurgeScope::Text(t.into())))
-            .unwrap_err();
-        assert_eq!(k2_mpc_base::tools::session_exit(&e), 2);
-        match &e {
-            SessionError::BadEdit(m) => {
-                assert!(m.contains("at least 8 bytes"), "{m}");
-                assert!(m.contains("change/version/participant"), "{m}");
-            }
-            e => panic!("expected BadEdit, got {e:?}"),
-        }
-    }
+    s.replace_text(ed, ROOT, "a\nkeep 48219 here\n").unwrap();
+    s.replace_text(ed, ROOT, "a\n").unwrap();
+    let e = s
+        .purge(own, PurgeRequest::new(PurgeScope::Text("x".into())))
+        .unwrap_err();
+    assert_eq!(k2_mpc_base::tools::session_exit(&e), 2);
+    assert!(
+        matches!(
+            e,
+            SessionError::TextTooShort(k2_mpc_base::store::ShortText::Letters)
+        ),
+        "{e:?}"
+    );
     assert!(!f
         .events()
         .iter()
         .any(|e| matches!(e, AuditEvent::Purged { .. })));
     assert_eq!(
-        in_store(&f.store, &["innocent words"]),
-        vec![0],
+        in_store(&f.store, &["pin 4821", "keep 48219 here"]),
+        vec![0, 1],
         "nothing purged"
     );
-    s.purge(own, PurgeRequest::new(PurgeScope::Text("pin 4821".into())))
+    s.purge(own, PurgeRequest::new(PurgeScope::Text("4821".into())))
         .unwrap();
+    assert_eq!(
+        in_store(&f.store, &["pin 4821", "keep 48219 here"]),
+        vec![1],
+        "the word goes, a longer number that holds it stays"
+    );
 }
 
 /// `and_remove` is two store transactions: a crash after the deletion leaves the purge
@@ -694,6 +760,24 @@ fn a_redacted_version_is_no_merge_base_and_restores_without_the_span() {
     assert_eq!(
         s.write_base(ed, ROOT, at, "a\nX\nb\n").unwrap(),
         WriteOutcome::BaseExpired
+    );
+    // a name given after the purge leaves the version what it is: without the text, no base
+    let cut = |s: &Session| {
+        let all = s.versions(own).unwrap();
+        all.into_iter().find(|v| v.id == vid).unwrap().redacted
+    };
+    let spans = cut(&s);
+    assert!(!spans.is_empty(), "control: the purge left its spans");
+    s.name_version(ed, "renamed", Some(vid)).unwrap();
+    assert_eq!(
+        cut(&s),
+        spans,
+        "row: renamed, it still says what is cut out"
+    );
+    assert_eq!(
+        s.write_base(ed, ROOT, at, "a\nX\nb\n").unwrap(),
+        WriteOutcome::BaseExpired,
+        "row: renamed, still no base"
     );
     s.restore(own, vid).unwrap();
     assert_eq!(text(&s, ed), "a\n\nb\n");
@@ -816,17 +900,40 @@ fn own_write_hashes_expire() {
 /// U20: the pid is replaced by a pseudonym everywhere the store attributes
 /// (log, changes, versions, approvals, the client table), counts kept; their content goes;
 /// their connections are removed. Refusals: an empty or reserved pseudonym, self-erasure.
+/// At no cap and at a cap of one: bob, an agent, keeps a line in the text, and blame and the log
+/// name the pseudonym for it, never the pid. At no cap his writer is the pseudonym's; where he
+/// shares (cap 1) no owner row names either. Then a person, cy, who shares at a cap of one (and
+/// holds a writer of her own at no cap) is erased the same way.
 #[test]
 fn participant_erasure() {
-    let f = fx("erase");
+    for cap in [0, 1] {
+        participant_erasure_at(cap);
+    }
+}
+
+fn participant_erasure_at(cap: usize) {
+    println!("participant_erasure: cap {cap}");
+    let mut c = config();
+    c.writers_max = cap;
+    let f = fx_with(&format!("erase-{cap}"), c);
     let pid = "bob-the-agent-0042";
     let s = f.open("a.md", "a\n");
     let own = join(&s, person("own"));
-    let bob = join(&s, agent(pid));
+    let bob = s.join(agent(pid), Stay::Held).unwrap();
+    assert_eq!(
+        bob.shared_writer,
+        cap == 1,
+        "control: cap {cap}: bob shares"
+    );
+    let bob = bob.conn;
     let sec = secret();
     s.replace_text(bob, ROOT, &format!("a\n{sec}\n")).unwrap();
     s.name_version(own, "after bob", None).unwrap();
-    s.replace_text(own, ROOT, "a\nb\n").unwrap();
+    // own's line has no letter a hex secret has: a whole-text replace keeps any character of
+    // the line it replaces that the new one has (a "b" of bob's secret stayed bob's)
+    s.replace_text(own, ROOT, "a\nown\n").unwrap();
+    // a line of bob's that stays in the text, for blame to name
+    s.replace_text(bob, ROOT, "a\nown\nkept\n").unwrap();
     let id = f.id("a.md");
     assert_eq!(in_store(&f.store, &[pid, &sec]), vec![0, 1]);
     let changes = s.log(own, &Default::default()).unwrap().len();
@@ -862,8 +969,102 @@ fn participant_erasure() {
             i,
             k2_mpc_base::session::LogItem::Change { info, .. } if info.author == "erased-1"
         )));
-    assert!(f.store.client_owned_by(id, "erased-1").unwrap().is_some());
-    assert!(f.store.client_owned_by(id, pid).unwrap().is_none());
+    let lines = |s: &Session| -> Vec<(String, String)> {
+        let b = s.blame(own, ROOT, None).unwrap();
+        b.lines
+            .iter()
+            .skip(1)
+            .map(|l| (l.text.clone(), l.author.clone()))
+            .collect()
+    };
+    let authors = |s: &Session| -> Vec<String> {
+        s.log(own, &Default::default())
+            .unwrap()
+            .into_iter()
+            .filter_map(|i| match i {
+                k2_mpc_base::session::LogItem::Change { info, .. } => Some(info.author),
+                _ => None,
+            })
+            .collect()
+    };
+    let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
+        p.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        lines(&s),
+        pairs(&[("own", "own"), ("kept", "erased-1")]),
+        "row: cap {cap}: blame names the pseudonym for bob's text, own for own's"
+    );
+    let by = authors(&s);
+    assert_eq!(
+        by.iter().filter(|a| *a == "erased-1").count(),
+        2,
+        "row: cap {cap}: the log names the pseudonym for both of bob's changes: {by:?}"
+    );
+    assert!(
+        !by.iter().any(|a| a == pid),
+        "row: cap {cap}: and never the pid: {by:?}"
+    );
+    // bob's writer is the pseudonym's at no cap; where he shared, no owner row names either
+    assert_eq!(
+        f.store.client_owned_by(id, "erased-1").unwrap().is_some(),
+        cap == 0,
+        "row: cap {cap}: bob's writer, the pseudonym's at no cap; where he shared, none"
+    );
+    assert!(
+        f.store.client_owned_by(id, pid).unwrap().is_none(),
+        "row: cap {cap}: no owner row names his pid"
+    );
+    // a person who shares at a cap of one, and holds a writer of her own at no cap
+    let cy = "cy-person-0077";
+    f.grant(cy, Rights::editor());
+    let j = s.join(person(cy), Stay::Held).unwrap();
+    assert_eq!(j.shared_writer, cap == 1, "control: cap {cap}: who shares");
+    s.replace_text(j.conn, ROOT, "a\nown\nkept\ncy\n").unwrap();
+    assert_eq!(in_store(&f.store, &[cy]), vec![0], "control: cap {cap}");
+    purge(
+        &s,
+        own,
+        PurgeScope::Participant {
+            pid: cy.into(),
+            pseudonym: "erased-2".into(),
+        },
+    );
+    assert_eq!(
+        in_store(&f.store, &[cy]),
+        Vec::<usize>::new(),
+        "row: cap {cap}: the store names her nowhere"
+    );
+    assert!(
+        s.touch(j.conn).is_err(),
+        "row: cap {cap}: her connection was removed"
+    );
+    assert_eq!(
+        lines(&s),
+        pairs(&[("own", "own"), ("kept", "erased-1"), ("cy", "erased-2")]),
+        "row: cap {cap}: blame names her pseudonym for her line"
+    );
+    let by = authors(&s);
+    assert_eq!(
+        by.iter().filter(|a| *a == "erased-2").count(),
+        1,
+        "row: cap {cap}: the log names her pseudonym for her change: {by:?}"
+    );
+    assert!(
+        !by.iter().any(|a| a == cy),
+        "row: cap {cap}: and never her pid: {by:?}"
+    );
+    assert_eq!(
+        f.store.client_owned_by(id, "erased-2").unwrap().is_some(),
+        cap == 0,
+        "row: cap {cap}: her writer, the pseudonym's at no cap; where she shared, none"
+    );
+    assert!(
+        f.store.client_owned_by(id, cy).unwrap().is_none(),
+        "cap {cap}"
+    );
 }
 
 // ---------- tier 0 ----------
@@ -1170,11 +1371,7 @@ fn join_blob(s: &BlobSession, p: Participant) -> ConnId {
 // ---------- at scale ----------
 
 fn scale() -> usize {
-    std::env::var("MPC_ERASURE_SCALE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|n: &usize| *n > 0)
-        .unwrap_or(1)
+    k2_mpc_base::differential::runs("MPC_ERASURE_SCALE", 1)
 }
 
 /// The gate at size: many docs and changes around a doc whose history holds secrets; a
@@ -1241,7 +1438,7 @@ fn a_purge_of_a_store_holding_a_newer_kits_table_is_refused_unchanged() {
     f.store.add_table_for_tests("later_kit", false).unwrap();
     let id = f.id("notes.md");
     let versions = f.store.versions(id).unwrap().len();
-    let before = fs::read(f.store.path()).unwrap();
+    let before = f.store.file_bytes_for_tests().unwrap();
     let err = s
         .purge(own, PurgeRequest::new(PurgeScope::History))
         .expect_err("refused");
@@ -1258,7 +1455,7 @@ fn a_purge_of_a_store_holding_a_newer_kits_table_is_refused_unchanged() {
     );
     assert_eq!(k2_mpc_base::tools::session_exit(&err), 6);
     assert_eq!(
-        fs::read(f.store.path()).unwrap(),
+        f.store.file_bytes_for_tests().unwrap(),
         before,
         "the store unchanged"
     );

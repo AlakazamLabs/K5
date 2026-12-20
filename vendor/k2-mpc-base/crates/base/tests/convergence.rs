@@ -290,14 +290,11 @@ fn broadcast(cs: &mut [Client], from: u64, at: u32, u: Vec<u8>) {
 
 #[test]
 fn converges_across_seeds() {
-    let (from, n): (u64, u64) = match std::env::var("SIM_SEED") {
-        Ok(s) => (s.parse().expect("SIM_SEED must be a number"), 1),
-        // SIM_SEEDS=n widens the sweep to seeds 1..=n (default 40)
-        Err(_) => (
-            1,
-            std::env::var("SIM_SEEDS")
-                .map_or(40, |n| n.parse().expect("SIM_SEEDS must be a number")),
-        ),
+    use k2_mpc_base::differential::{given, runs};
+    // SIM_SEED=n runs one seed; SIM_SEEDS=n widens the sweep to seeds 1..=n
+    let (from, n): (u64, u64) = match given("SIM_SEED") {
+        Some(s) => (s, 1),
+        None => (1, runs("SIM_SEEDS", 40)),
     };
     for seed in from..from + n {
         run(seed, 600);

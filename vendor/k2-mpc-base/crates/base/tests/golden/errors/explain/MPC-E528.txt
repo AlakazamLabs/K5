@@ -1,0 +1,27 @@
+MPC-E528 let_go (store)
+exit:     1
+message:  the manager let this doc go after a failed commit or move, while a call held it; open it again
+next:     A commit or a move failed at the disk while a call held this doc for longer than the manager waits for one, so the manager let the doc go instead of reloading it or moving it back. Letting it go loses nothing: its file is as it was, and when it is opened again it loads afresh from the store at what the disk holds, as every doc does after a failed commit.
+step:     open; why: The manager let this doc go after a failed commit or move; open it again, then run your verb. Letting it go lost nothing.
+rule:     a doc let go
+verbs:    any verb on a doc
+status:   live
+--- json
+{
+  "id": "MPC-E528",
+  "name": "let_go",
+  "area": "store",
+  "exit": 1,
+  "message": "the manager let this doc go after a failed commit or move, while a call held it; open it again",
+  "next": "A commit or a move failed at the disk while a call held this doc for longer than the manager waits for one, so the manager let the doc go instead of reloading it or moving it back. Letting it go loses nothing: its file is as it was, and when it is opened again it loads afresh from the store at what the disk holds, as every doc does after a failed commit.",
+  "next_step": {
+    "verb": "open",
+    "args": [],
+    "why": "The manager let this doc go after a failed commit or move; open it again, then run your verb. Letting it go lost nothing."
+  },
+  "rule": "a doc let go",
+  "verbs": ["*"],
+  "returned_by": ["open", "leave", "cat", "wc", "head", "tail", "sed", "view", "grep", "who", "activity", "claim", "claim --renew", "claim --release", "follow", "cursor", "insert", "replace", "delete", "sed -i", "patch", "apply", "append", "write", "undo", "redo", "undo --drop", "undo --partial", "status", "flush", "watch", "tail -f", "log", "diff --version", "show --version", "export", "export --version", "diff", "blame", "restore", "version --name", "mv", "approve", "decline", "log --pending", "approvals", "revert", "engine_info", "switch_to_native", "confirm_switch", "lease", "lease --renew", "lease --release", "lease --break"],
+  "status": "live",
+  "since_or_until": null
+}

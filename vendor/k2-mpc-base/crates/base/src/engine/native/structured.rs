@@ -7,14 +7,14 @@
 //! engine keeps that surface out of its documentation and may change it within its 0.0.x
 //! releases; a change there is met in this one file.
 //!
-//! **Written against the native engine 0.0.5**, the kit's exact pin.
+//! **Written against the native engine 0.0.6**, the kit's exact pin.
 //!
 //! Where the two engines differ, this module keeps the kit's contract (the Yrs adapter's
 //! behaviour), as `docs/design/native-list-map.md` sets out: a dropped element reads as unknown,
 //! the holders the kit doesn't report stay unreported, an op that writes nothing gets its entry
 //! here, and the engine's op refusals become the kit's by their codes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kessel_crdt::api::ReadStructured as _;
 use kessel_crdt::change::{Applied as NApplied, Change, Edit as NEdit};
@@ -32,7 +32,7 @@ use super::{planted, AdapterPlant};
 use crate::doc::{ClientId, DocError, Edit};
 use crate::elem::{
     check_map_key, Anchor, Applied, Effect, ElemState, Facet, Key, ListApplied, ListOp, ListOpKind,
-    MapApplied, MapOp, MapOpKind, OpRefusal, Value, WriteId,
+    MapApplied, MapOp, MapOpKind, OpRefusal, StreamOp, Value, WriteId,
 };
 use crate::schema::Kind;
 
@@ -101,6 +101,17 @@ fn place_out(a: &Anchor) -> Result<Place, DocError> {
     })
 }
 
+/// Where a move goes ([`place_out`]); under the plant `move-lands-before`, a move to right after
+/// an element goes to right before it.
+fn move_place_out(a: &Anchor) -> Result<Place, DocError> {
+    Ok(
+        match (place_out(a)?, planted(AdapterPlant::MoveLandsBefore)) {
+            (Place::After(k), true) => Place::Before(k),
+            (p, _) => p,
+        },
+    )
+}
+
 fn facet_out(f: Facet) -> NFacet {
     match f {
         Facet::Value => NFacet::Value,
@@ -120,7 +131,7 @@ fn list_op_out(op: &ListOp) -> Result<NListOp, DocError> {
         },
         ListOp::Move { key, to } => NListOp::Move {
             key: key_out(key)?,
-            to: place_out(to)?,
+            to: move_place_out(to)?,
         },
         ListOp::Delete { key } => NListOp::Delete { key: key_out(key)? },
         ListOp::Restore { key } => NListOp::Restore { key: key_out(key)? },
@@ -277,6 +288,60 @@ pub(super) fn op_refusal_parts(r: &Refusal) -> Option<(String, usize, &'static s
         } => Some((root.clone(), *index, code.0)),
         _ => None,
     }
+}
+
+/// The plant `noop-refused`: the refusal of the change's first op that would write nothing (a
+/// restore of a live element as a drop of one; a delete of a deleted element, or of an absent
+/// map key, as of an unknown one), before the engine sees the change. An op on a key an earlier
+/// op of the change names isn't judged.
+pub(super) fn planted_noop_refusal(doc: &NDoc, sent: &[&Edit]) -> Option<DocError> {
+    if !planted(AdapterPlant::NoopRefused) {
+        return None;
+    }
+    let mut named: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for e in sent {
+        let root = e.root();
+        let refused = |index: usize, refusal: OpRefusal| {
+            Some(DocError::Op {
+                root: root.to_owned(),
+                index,
+                refusal,
+            })
+        };
+        match e {
+            Edit::List { ops, .. } => {
+                for (i, op) in ops.iter().enumerate() {
+                    let key = op.key().as_str();
+                    if !named.insert((root, key)) {
+                        continue;
+                    }
+                    let state = NKey::new(key).and_then(|k| doc.elem(root, &k).ok());
+                    match (op, state) {
+                        (ListOp::Restore { .. }, Some(NElemState::Live(_))) => {
+                            return refused(i, OpRefusal::NotDeleted(key.to_owned()))
+                        }
+                        (ListOp::Delete { .. }, Some(NElemState::Hidden)) => {
+                            return refused(i, OpRefusal::UnknownKey(key.to_owned()))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Edit::Map { ops, .. } => {
+                for (i, op) in ops.iter().enumerate() {
+                    let first = named.insert((root, op.key()));
+                    if first
+                        && matches!(op, MapOp::Delete { .. })
+                        && matches!(doc.map_get(root, op.key()), Ok(None))
+                    {
+                        return refused(i, OpRefusal::UnknownKey(op.key().to_owned()));
+                    }
+                }
+            }
+            Edit::Text { .. } => {}
+        }
+    }
+    None
 }
 
 // ---- the applied entries ----
@@ -820,6 +885,8 @@ pub(super) fn elem(doc: &NDoc, root: &str, key: &str, err: ErrOf) -> Result<Elem
     Ok(match doc.elem(root, &k).map_err(err)? {
         NElemState::Live(i) => ElemState::Live(i),
         NElemState::Hidden => ElemState::Deleted,
+        // the plant `dropped-reads-live`
+        NElemState::Dropped if planted(AdapterPlant::DroppedReadsLive) => ElemState::Live(0),
         NElemState::Dropped | NElemState::Unknown => ElemState::Unknown,
         other => {
             return Err(malformed(format!(
@@ -851,6 +918,41 @@ pub(super) fn hidden(doc: &NDoc, root: &str, err: ErrOf) -> Result<BTreeMap<Key,
 
 pub(super) fn places(doc: &NDoc, root: &str, err: ErrOf) -> Result<Vec<Key>, DocError> {
     doc.places(root).map_err(err)?.iter().map(key_in).collect()
+}
+
+/// How many runs of the engine's event IDs the current places of `keys` (in this order) take: a
+/// run continues while the next key's place comes right after the previous one's and its position
+/// write is the same agent's next event. The engine lists each element's current place only, so a
+/// place a move left behind isn't seen between two. `None` when a key has no place (the
+/// conformance suite's `mlist.chain_one_run`).
+#[cfg(feature = "conformance")]
+pub(super) fn slot_runs(
+    doc: &NDoc,
+    root: &str,
+    keys: &[Key],
+    err: ErrOf,
+) -> Result<Option<usize>, DocError> {
+    let places = places(doc, root, err)?;
+    let at: BTreeMap<&Key, usize> = places.iter().enumerate().map(|(i, k)| (k, i)).collect();
+    let mut runs = 0;
+    let mut next: Option<(usize, u64, u64)> = None;
+    for k in keys {
+        let Some(&p) = at.get(k) else {
+            return Ok(None);
+        };
+        let holder = doc
+            .winner(root, k.as_str(), NFacet::Position)
+            .map_err(err)?;
+        let Some(w) = holder else {
+            return Ok(None);
+        };
+        let (agent, seq) = (w.agent.get(), w.seq.get());
+        if next != Some((p, agent, seq)) {
+            runs += 1;
+        }
+        next = Some((p + 1, agent, seq + 1));
+    }
+    Ok(Some(runs))
 }
 
 /// A key's left chain, at most `max`: the engine's (at most its cap), or for a longer one the
@@ -890,6 +992,111 @@ pub(super) fn left_chain(
         }
     }
     Ok(out)
+}
+
+/// The places of `keys` in list `root` (`EngineDoc::places_of`). A live key's from its live
+/// index; a deleted key's from its left chain, when the chain reaches a live element or the
+/// list's start (O(LEFT_CHAIN_CAP log n) a key). The order is (live elements up to and
+/// including it, slots after the nearest live one before it). A chain that stops at the cap
+/// with no live element in it reads the root whole, once, for every key of the call
+/// ([`places_full`]). A dropped or unknown key has none.
+pub(super) fn places_of(
+    doc: &NDoc,
+    root: &str,
+    keys: &[Key],
+    err: ErrOf,
+) -> Result<Vec<Option<crate::engine::Place>>, DocError> {
+    use crate::engine::Place;
+    let mut out = Vec::with_capacity(keys.len());
+    for key in keys {
+        let Some(k) = NKey::new(key.as_str()) else {
+            out.push(None);
+            continue;
+        };
+        let place = match doc.elem(root, &k).map_err(err)? {
+            NElemState::Live(i) => Some(Place {
+                order: (i + 1, 0),
+                live_before: i,
+                live: true,
+            }),
+            NElemState::Hidden => {
+                let chain = doc.left_chain(root, &k).map_err(err)?;
+                let nearest = match chain.last() {
+                    Some(last) => match doc.elem(root, last).map_err(err)? {
+                        NElemState::Live(j) => Some(j),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                match nearest {
+                    Some(j) => Some(Place {
+                        order: (j + 1, chain.len()),
+                        live_before: j + 1,
+                        live: false,
+                    }),
+                    // the chain went back to the list's start: no live element before it
+                    None if chain.len() < LEFT_CHAIN_CAP || planted_chain_cap_ignored() => {
+                        Some(Place {
+                            order: (0, chain.len() + 1),
+                            live_before: 0,
+                            live: false,
+                        })
+                    }
+                    // the chain stopped at its cap: the root is read whole, once
+                    None => return places_full(doc, root, keys, err),
+                }
+            }
+            _ => None,
+        };
+        out.push(place);
+    }
+    Ok(out)
+}
+
+/// The planted fault [`crate::differential::KeyedMutant::NeighboursLongRunAsFirst`].
+fn planted_chain_cap_ignored() -> bool {
+    plant_on!(
+        crate::differential::keyed_mutant()
+            == Some(crate::differential::KeyedMutant::NeighboursLongRunAsFirst)
+    )
+}
+
+/// [`places_of`] from one read of the whole root (its places and its live order), in the same
+/// form of order. O(n).
+fn places_full(
+    doc: &NDoc,
+    root: &str,
+    keys: &[Key],
+    err: ErrOf,
+) -> Result<Vec<Option<crate::engine::Place>>, DocError> {
+    use crate::engine::Place;
+    #[cfg(any(test, feature = "differential"))]
+    crate::differential::count_place_full_read();
+    let places = doc.places(root).map_err(err)?;
+    let shown = doc.list(root).map_err(err)?;
+    let live: BTreeSet<&str> = shown.iter().map(|(k, _)| k.as_str()).collect();
+    let mut at: BTreeMap<&str, Place> = BTreeMap::new();
+    let (mut upto, mut off) = (0usize, 0usize);
+    for p in &places {
+        let place = if live.contains(p.as_str()) {
+            upto += 1;
+            off = 0;
+            Place {
+                order: (upto, 0),
+                live_before: upto - 1,
+                live: true,
+            }
+        } else {
+            off += 1;
+            Place {
+                order: (upto, off),
+                live_before: upto,
+                live: false,
+            }
+        };
+        at.insert(p.as_str(), place);
+    }
+    Ok(keys.iter().map(|k| at.get(k.as_str()).copied()).collect())
 }
 
 pub(super) fn map(doc: &NDoc, root: &str, err: ErrOf) -> Result<BTreeMap<String, Value>, DocError> {
@@ -949,6 +1156,46 @@ pub(super) fn winner(
         && doc.elem_id(root, &k).map_err(err)? == Some(h)
         && doc.elem_value(root, &k).map_err(err)? == Some(NValue::Null)
     {
+        return Ok(None);
+    }
+    Ok(Some(write_of(h)))
+}
+
+/// The write a merge's stream names for `op` (§3 of the design): the engine's own holder of the
+/// op's register, unmasked, when a write of that kind made it.
+///
+/// Every write has its event here, and an element's event ID is its insert's. So the holder is
+/// told apart by one comparison: an insert is the write of an insert only, and a restore, a move or
+/// a set whose register the element's insert holds names none. (A restore meets one when another
+/// writer's insert of the same key takes the key over; a move, when comparing the list before and
+/// after shows a neighbour moving.) A map key's holder needs none: it is a set while the key is
+/// there and a delete while it is absent. An element dropped for good names none, as everywhere.
+pub(super) fn stream_write(
+    doc: &NDoc,
+    root: &str,
+    key: &str,
+    op: StreamOp,
+    err: ErrOf,
+) -> Result<Option<WriteId>, DocError> {
+    let holder = |facet| doc.winner(root, key, facet_out(facet)).map_err(err);
+    let kind = match op {
+        StreamOp::Map => return Ok(holder(op.facet())?.map(write_of)),
+        StreamOp::List(kind) => kind,
+    };
+    let Some(k) = NKey::new(key) else {
+        return Ok(None);
+    };
+    if matches!(
+        doc.elem(root, &k).map_err(err)?,
+        NElemState::Unknown | NElemState::Dropped
+    ) {
+        return Ok(None);
+    }
+    let Some(h) = holder(op.facet())? else {
+        return Ok(None);
+    };
+    let inserts = kind == ListOpKind::Insert || planted(AdapterPlant::StreamNamesInsert);
+    if !inserts && doc.elem_id(root, &k).map_err(err)? == Some(h) {
         return Ok(None);
     }
     Ok(Some(write_of(h)))

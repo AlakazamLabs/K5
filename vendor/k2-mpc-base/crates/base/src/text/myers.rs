@@ -52,12 +52,12 @@ impl Budget {
         Self::new(BUDGET_BASE.saturating_add(BUDGET_PER_BYTE.saturating_mul(bytes)))
     }
 
-    fn spend(&mut self, units: usize) {
+    pub(crate) fn spend(&mut self, units: usize) {
         self.left = self.left.saturating_sub(units);
         self.spent = self.spent.saturating_add(units);
     }
 
-    fn exhausted(&self) -> bool {
+    pub(crate) fn exhausted(&self) -> bool {
         self.left == 0
     }
 

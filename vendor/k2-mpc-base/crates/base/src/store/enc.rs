@@ -22,6 +22,14 @@ impl W {
         self.0.extend_from_slice(&v.to_le_bytes());
         self
     }
+    /// A number in as few bytes as it needs: seven bits each, the lowest first.
+    pub fn var(&mut self, mut v: u64) -> &mut Self {
+        while v >= 0x80 {
+            self.0.push(v as u8 | 0x80);
+            v >>= 7;
+        }
+        self.u8(v as u8)
+    }
     pub fn bytes(&mut self, v: &[u8]) -> &mut Self {
         self.u32(u32::try_from(v.len()).expect("record field over 4 GiB"));
         self.0.extend_from_slice(v);
@@ -76,6 +84,21 @@ impl<'a> R<'a> {
     }
     pub fn u64(&mut self) -> Result<u64, StoreError> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    /// [`W::var`]: one encoding a number, so a longer one is refused, as one past 64 bits is.
+    pub fn var(&mut self) -> Result<u64, StoreError> {
+        let mut v = 0u64;
+        for k in 0..10 {
+            let b = self.u8()?;
+            if (k == 9 && b > 1) || (k > 0 && b == 0) {
+                break;
+            }
+            v |= u64::from(b & 0x7f) << (7 * k);
+            if b < 0x80 {
+                return Ok(v);
+            }
+        }
+        Err(StoreError::Corrupt(self.what))
     }
     pub fn bytes(&mut self) -> Result<Vec<u8>, StoreError> {
         let n = self.u32()? as usize;

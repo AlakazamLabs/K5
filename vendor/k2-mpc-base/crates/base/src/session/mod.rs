@@ -32,21 +32,27 @@ mod disk;
 mod error;
 mod foreign;
 mod handles;
+mod holds;
 mod host;
 mod live;
 mod manager;
+mod open_files;
 mod opened;
 mod pack;
 mod participant;
 pub mod position;
 mod presence;
 mod prov;
+mod purge_check;
 mod ratelimit;
 pub mod rebase;
+mod rebuild;
+mod record_check;
 mod roster;
 mod summary;
 mod tier0;
 mod undo;
+mod unmerged;
 mod view;
 
 /// Helpers for packs' own tests (feature `test-support`; no host enables it): build an
@@ -72,8 +78,8 @@ pub const WIRE_VERSION: u32 = 3;
 
 pub use crate::memory::HostRelease;
 pub use crate::memory::Release as MemoryRelease;
-pub use crate::store::{Approval, ApprovalState};
-pub use crate::store::{ChangeInfo, ChangeKind, VersionInfo};
+pub use crate::store::{Approval, ApprovalState, WaitingPurged};
+pub use crate::store::{ChangeInfo, ChangeKind, VersionInfo, ORIGINAL_NAME};
 pub use crate::turn::Turn;
 pub(crate) use awareness::pair_text;
 pub use awareness::{
@@ -87,10 +93,16 @@ pub use config::NativeKeysFor;
 pub use config::{
     CadenceError, Config, CutCadence, CutDue, CutQueueError, CutQueueSettings, KeyedLimit,
     LimitSource, BATCH_CALLS_CEILING, DEFAULT_BLAME_CHECK_EVERY, DEFAULT_BLAME_CHECK_EVERY_LARGE,
-    DEFAULT_BLAME_CHECK_LARGE_AT, WRITERS_NOTICE_MAX, WRITERS_PER_PERSON_NOTICE,
+    DEFAULT_BLAME_CHECK_LARGE_AT, DEFAULT_UNDO_CHECK_EVERY, DEFAULT_UNDO_CHECK_SCALE_PLACES,
+    DEFAULT_UNDO_PLAN_LOCKED_MAX, DEFAULT_UNDO_REBUILD_LOCKED_MAX, WRITERS_NOTICE_MAX,
+    WRITERS_PER_PERSON_NOTICE,
 };
 pub use disk::{file_identity, is_write_temp, DiskCheck, DiskState, FileIdentity, FlushOutcome};
 pub use error::{BaseConflict, DroppedBy, EditWithError, ElemsClaim, NodesClaim, SessionError};
+pub use holds::{
+    EndedPid, HoldMode, HoldPatch, HoldRow, HoldTier, HoldsCounts, HoldsEnded, HoldsEvent,
+    HoldsFilter, HoldsSnapshot,
+};
 pub use host::{Action, AuditEvent, Host, LeaseEnd, LeaveReason, Need, PurgedScope, Rights};
 #[cfg(feature = "conformance")]
 pub use live::CharBlame;
@@ -107,19 +119,20 @@ pub use live::{
 pub use live::{
     Blame, BlameLine, ChangeEvent, CursorAtVersion, CursorDrop, Demotion, DeviceKey, DiffOutput,
     EditAtBase, EditOptions, EditResult, FileBytes, FileCodec, FileCopy, HistoryOptions,
-    JoinOptions, Joined, LogItem, LogQuery, NotReached, PurgeOutcome, PurgeRequest, PurgeScope,
-    ReadResult, RightsChange, Session, SettingsChanged, Status, SyncDrift, UndoMode, UndoOutcome,
-    UndoRequest, ViewAt, ViewUnit, WriteOptions, WriteOutcome, WriteReport, WriterLease, DEMOTED,
-    DEVICE_KEY_MAX,
+    JoinOptions, Joined, LogItem, LogQuery, NotReached, PurgeOutcome, PurgePreview, PurgeRequest,
+    PurgeScope, PurgeToken, ReadResult, RightsChange, Session, SettingsChanged, SplitCopy, Status,
+    SyncDrift, UndoMode, UndoOutcome, UndoRequest, ViewAt, ViewUnit, WriteOptions, WriteOutcome,
+    WriteReport, WriterLease, DEMOTED, DEVICE_KEY_MAX,
 };
 pub use live::{
-    Confirmed, EngineInfo, PendingSwitch, Reverted, SwitchOptions, Switched, ENGINE_SWITCHED,
+    Confirmed, EngineInfo, PendingSwitch, SwitchOptions, Switched, ENGINE_SWITCHED,
     SWITCH_RESTORE_PID,
 };
-pub(crate) use live::{Shown, VerbRefused};
+pub use live::{ManyNames, Named, COUNTERS_PID, DROP_PID, DROP_SHARE_PERCENT, MANY_NAMES};
+pub(crate) use live::{Shown, VerbRefused, Walked};
 pub use manager::{
-    DocEngine, NativeCut, NativeCutOutcome, NativeCutWhy, OpenOptions, PoolStats, SessionManager,
-    TickReport,
+    AsideVersion, DocEngine, MoveAnswer, MoveOptions, MovePlan, NativeCut, NativeCutOutcome,
+    NativeCutWhy, OpenOptions, PoolStats, SessionManager, TickReport,
 };
 pub use opened::{Opened, OpenedAt, OpenedVia};
 pub use pack::{
@@ -130,23 +143,25 @@ pub(crate) use participant::view_address_ok;
 pub use participant::{
     CellCursor, ConnId, CursorAt, Device, ElemFocus, ElemRange, ElemSelection, Participant,
     ParticipantKind, PlayState, Point, Rect, Role, RosterEntry, Stay, TimePosition,
-    DEVICE_LABEL_MAX, ELEM_SELECTION_MAX, EXTERNAL_PID, IMPORT_PID, PRESENCE_ADDRESS_MAX,
-    RESERVED_PID_PREFIX, UNKNOWN_PID,
+    DEVICE_LABEL_MAX, DOING_MAX, ELEM_SELECTION_MAX, EXTERNAL_PID, IMPORT_PID, LOST_PID,
+    PRESENCE_ADDRESS_MAX, RESERVED_PID_PREFIX, UNKNOWN_PID,
 };
 pub use position::{At, Cursor, LineCol, LineRange};
 pub use roster::{ClaimActor, RosterEvent, RosterMember, Who};
 pub use tier0::{
     conflict_copy_name, AgentWrites, AnyFile, BatchCall, BlobApproval, BlobAuthor, BlobBlame,
-    BlobLogEntry, BlobLogKind, BlobMerge, BlobPack, BlobPlan, BlobRead, BlobSession, BlobStatus,
-    BlobVerb, BlobVerbCtx, BlobVerbFn, BlobVerbKind, BlobVerbOut, BlobVerbRefused,
-    BlobWriteOptions, BlobWriteResult, ConflictCopy, HoldReach, IndexInput, IndexJob, LeaseInfo,
-    Lineage, MergeBound, NotRecorded, Promoted, Promotion, RevertWhat, SaveBase, SaveFacts,
-    SaveMerge, SavePairing, SaveTicket, Span, VerbInput, VerbMerge, BASE_REPLANS_MAX,
-    INDEX_ADDRS_MAX, LINEAGE_VERSIONS_READ, MERGE_PID, NODE_CLAIM_ROOT, REGION_MAX_BYTES,
-    SAVE_TICKETS_KEPT,
+    BlobChange, BlobChangeHow, BlobLogEntry, BlobLogKind, BlobMerge, BlobPack, BlobPlan, BlobRead,
+    BlobSession, BlobStatus, BlobVerb, BlobVerbCtx, BlobVerbFn, BlobVerbKind, BlobVerbOut,
+    BlobVerbRefused, BlobWriteOptions, BlobWriteResult, ConflictCopy, FoundIn, HoldReach,
+    IndexInput, IndexJob, LeaseInfo, Lineage, MergeBound, NotRecorded, Promoted, Promotion,
+    PurgeText, PurgeTextOutcome, RevertWhat, SaveBase, SaveFacts, SaveMerge, SavePairing,
+    SaveTicket, Span, TextRead, TextSearch, VerbInput, VerbMerge, VersionSearch, BASE_REPLANS_MAX,
+    EXPECT_TIME_MAX_MS, INDEX_ADDRS_MAX, KIT_DETAIL_KEYS, LINEAGE_VERSIONS_READ, MERGE_PID,
+    NODE_CLAIM_ROOT, REGION_MAX_BYTES, SAVE_TICKETS_KEPT,
 };
 pub use undo::{ConflictKind, ConflictRegion};
-pub use view::View;
+pub use unmerged::UnmergedSave;
+pub use view::{Neighbours, View};
 
 #[cfg(test)]
 mod author_kind_tests;
@@ -154,18 +169,72 @@ mod author_kind_tests;
 mod blob_ref_tests;
 #[cfg(test)]
 mod cut_queue_tests;
+#[cfg(all(test, feature = "native"))]
+mod damaged_doc_tests;
 #[cfg(test)]
 mod disk_crash_tests;
 #[cfg(test)]
+mod doing_bounds_tests;
+#[cfg(test)]
+mod doing_wire_tests;
+#[cfg(test)]
 mod engine_check_tests;
+#[cfg(test)]
+mod event_copy_tests;
 #[cfg(test)]
 mod fair_lock_tests;
 #[cfg(test)]
+mod file_in_use_tests;
+/// The kit's grid tests' table pack: one record per line, fields split by `,`.
+#[cfg(test)]
+#[path = "../../tests/grid_pack/mod.rs"]
+mod grid_pack;
+#[cfg(test)]
 mod grouped_commit_tests;
+#[cfg(test)]
+mod holds_behind_snapshot_tests;
+#[cfg(test)]
+mod holds_closed_and_moved_tests;
+#[cfg(test)]
+mod holds_coalesce_tests;
+#[cfg(test)]
+mod holds_end_one_event_tests;
+#[cfg(test)]
+mod holds_flush_cost_tests;
+#[cfg(test)]
+mod holds_held_doc_tests;
+#[cfg(test)]
+mod holds_index_matches_rosters_tests;
+#[cfg(test)]
+mod holds_join_parity_tests;
+#[cfg(test)]
+mod holds_mode_rules_tests;
+#[cfg(test)]
+mod holds_never_outlive_agent_tests;
+#[cfg(test)]
+mod holds_pin_counted_tests;
+#[cfg(test)]
+mod holds_row_no_content_tests;
+#[cfg(test)]
+mod holds_seq_order_tests;
+#[cfg(test)]
+mod holds_since_first_join_tests;
+#[cfg(test)]
+mod holds_soak_tests;
+#[cfg(test)]
+mod holds_test_kit;
+#[cfg(test)]
+mod holds_ts_rust_converge_tests;
+#[cfg(test)]
+mod holds_watcher_listed_tests;
+#[cfg(test)]
+mod line_work_tests;
 #[cfg(test)]
 mod live_cap_tests;
 #[cfg(test)]
 mod manager_tests;
+#[cfg(test)]
+mod message_path_tests;
 #[cfg(test)]
 mod n1_retired_tests;
 #[cfg(test)]
@@ -175,15 +244,41 @@ mod native_writer_seq_tests;
 #[cfg(all(test, feature = "native"))]
 mod native_writer_tests;
 #[cfg(test)]
+mod one_file_tests;
+#[cfg(test)]
 mod one_writer_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod open_beneath_tests;
 #[cfg(test)]
+mod original_tests;
+#[cfg(test)]
+mod outside_text_tests;
+#[cfg(test)]
+mod part_of_tests;
+#[cfg(test)]
 mod promote_crash_tests;
+#[cfg(test)]
+mod promoted_record_tests;
+#[cfg(test)]
+mod purge_event_tests;
+#[cfg(test)]
+mod purge_finish_tests;
+#[cfg(test)]
+mod purge_keys_tests;
+#[cfg(test)]
+mod purge_left_tests;
+#[cfg(test)]
+mod purge_waiting_tests;
+#[cfg(test)]
+mod redo_run_cache_tests;
 #[cfg(test)]
 mod redo_run_tests;
 #[cfg(test)]
 mod release_tests;
+#[cfg(test)]
+mod save_author_tests;
+#[cfg(test)]
+mod text_index_tests;
 #[cfg(test)]
 mod tier0_crash_tests;
 #[cfg(test)]
@@ -191,8 +286,24 @@ mod undo_atomic_tests;
 #[cfg(test)]
 mod undo_budget_tests;
 #[cfg(test)]
+mod undo_rebuild_tests;
+#[cfg(test)]
+mod unread_write_tests;
+#[cfg(test)]
+mod version_author_tests;
+#[cfg(test)]
+mod versions_kept_tests;
+#[cfg(test)]
+mod walk_pieces_tests;
+#[cfg(test)]
+mod walk_tests;
+#[cfg(test)]
+mod word_author_tests;
+#[cfg(test)]
+mod work_bars_tests;
+#[cfg(test)]
 mod writeback_diff_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod writeback_missing_tests;
 
 // Compile-time check: sessions and the manager are shared across threads.

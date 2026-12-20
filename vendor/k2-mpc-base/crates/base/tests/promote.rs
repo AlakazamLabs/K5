@@ -16,7 +16,7 @@ use k2_mpc_base::session::{
     AnyFile, ApprovalState, AuditEvent, BlobLogKind, BlobSession, ChangeKind, Config, ConnId, Host,
     LogItem, LogQuery, Need, NotReached, Pack, Participant, ParticipantKind, Promoted,
     PurgeRequest, PurgeScope, Rights, SessionError, SessionManager, Stay, TextFilePack,
-    EXTERNAL_PID, IMPORT_PID,
+    EXTERNAL_PID, IMPORT_PID, ORIGINAL_NAME,
 };
 use k2_mpc_base::store::{scan_file, DocKey, DocStore, StoreError, VersionReason};
 
@@ -347,7 +347,7 @@ fn promote_after_a_mixed_endings_refusal_then_a_fix_keeps_history() {
                 1,
                 at[1],
                 VersionReason::Import,
-                None,
+                Some(ORIGINAL_NAME.to_owned()),
                 vec![EXTERNAL_PID.to_owned()]
             ),
             (
@@ -917,4 +917,135 @@ fn a_promoted_docs_comments_are_reached_by_its_purges() {
             "a promoted doc's comments are reached by its erasure"
         );
     });
+}
+
+/// A promoted version records the change it made, not a second diff of the texts. A line deleted
+/// beside one that starts alike is that line; a plain diff of the texts names the deleted line's end
+/// and the next line's start instead, and a revert then put the next line's characters, another
+/// author's, into the line it brought back.
+#[test]
+fn a_promoted_deletion_records_the_line_it_deleted() {
+    let fx = fx("alike");
+    let agent = |pid: &str| Participant::new(pid, pid, "#336699", ParticipantKind::Agent, "cli");
+    fx.grant("p16", Rights::full());
+    fx.grant("p14", Rights::full());
+    let s = fx
+        .mgr
+        .open_blob(Arc::new(AnyFile), &key("al.md"), Some(&mut &b"x\n"[..]))
+        .unwrap();
+    let (p16, p14) = (join_blob(&s, agent("p16")), join_blob(&s, agent("p14")));
+    for (who, text, base) in [
+        (p16, "x\nseed:2\n", 1),
+        (p14, "x\nseed:2\nseed:3\n", 2),
+        (p16, "x\nseed:3\n", 3),
+    ] {
+        fx.advance(1_000);
+        s.write_bytes(who, text.as_bytes(), base).unwrap();
+    }
+    let (t, done) = fx.mgr.promote_blob(md(), &key("al.md")).unwrap();
+    let change = |vid: u64| {
+        let (_, _, c, _) = text_of(&done.versions.iter().find(|(v, _)| *v == vid).unwrap().1);
+        c.expect("a change")
+    };
+    let (two, three, deleted) = (change(2), change(3), change(4));
+    let id = fx.store.find(&key("al.md")).unwrap().unwrap();
+    let hunks = fx.store.change_hunks(id, deleted).unwrap().unwrap();
+    let c = t.join(alice(), Stay::Held).unwrap().conn;
+    t.revert(c, deleted, false).unwrap();
+    let after = text(&t, c);
+    let roots: Vec<(char, Option<u64>)> = t
+        .char_blame(TextFilePack::ROOT)
+        .unwrap()
+        .iter()
+        .map(|x| (x.ch, x.root_change))
+        .collect();
+    let at = after.find("seed:2").unwrap();
+    println!("PROMOTED {hunks:?}; after the revert {after:?}, {roots:?}");
+    assert_eq!(after, "x\nseed:2\nseed:3\n", "row: the text");
+    let whose =
+        |from: usize| -> Vec<Option<u64>> { roots[from..from + 7].iter().map(|r| r.1).collect() };
+    assert_eq!(whose(at), vec![Some(two); 7], "row: the line brought back");
+    assert_eq!(
+        whose(at + 7),
+        vec![Some(three); 7],
+        "row: the line after it"
+    );
+    assert_eq!(
+        hunks[0]
+            .1
+            .iter()
+            .map(|h| (h.start, h.end))
+            .collect::<Vec<_>>(),
+        [(2, 9)],
+        "row: the hunks recorded"
+    );
+}
+
+/// A purge of the whole history of a doc that was an any-file doc: its comments, a deleted one
+/// too, are history nobody reaches on the live doc, and go: no body, mention, author or name of
+/// theirs is left in the store file, and the answer counts them. `MPC_BETA_PLANT=
+/// purge-keeps-plain-file-comments` (the text purge's rule alone) fails at the row's first "row" assert.
+#[test]
+fn a_history_purge_empties_a_promoted_docs_comments() {
+    use k2_mpc_base::annot::{NewAnchor, NewComment};
+    const MARKS: [&str; 5] = [
+        "qbodyalicemkq",
+        "qbodycarolmkq",
+        "qbodygonemkqq",
+        "qcarolpidmkqq",
+        "qcarolnamemkq",
+    ];
+    let fx = fx("plaincomments");
+    fs::write(fx.path("c.md"), b"hello\n").unwrap();
+    fx.grant("alice", Rights::full().with_owner(true));
+    fx.grant("qcarolpidmkqq", Rights::editor());
+    let b = fx.open_blob("c.md");
+    let a = b.join(alice(), Stay::Held).unwrap().conn;
+    let carol = Participant::new(
+        "qcarolpidmkqq",
+        "qcarolnamemkq",
+        "#111111",
+        ParticipantKind::Person,
+        "tab",
+    );
+    let cc = b.join(carol, Stay::Held).unwrap().conn;
+    b.comment(a, NewComment::new(NewAnchor::Doc, "said qbodyalicemkq"))
+        .unwrap();
+    b.comment(
+        cc,
+        NewComment::new(NewAnchor::Doc, "said qbodycarolmkq").with_mentions(["alice"]),
+    )
+    .unwrap();
+    let t = b
+        .comment(a, NewComment::new(NewAnchor::Doc, "said qbodygonemkqq"))
+        .unwrap();
+    b.delete_comment(a, t.id, 0).unwrap();
+    drop(b);
+    let (t, _) = fx.promote("c.md").unwrap();
+    let c = t.join(alice(), Stay::Held).unwrap().conn;
+    let left = || {
+        MARKS
+            .iter()
+            .copied()
+            .filter(|m| fx.find(m.as_bytes()) > 0)
+            .collect::<Vec<_>>()
+    };
+    // the deleted comment's body is gone with its delete; the row still counts its row
+    let stored: Vec<&str> = MARKS
+        .iter()
+        .copied()
+        .filter(|m| *m != "qbodygonemkqq")
+        .collect();
+    assert_eq!(left(), stored, "control: each mark is stored before");
+    let out = t.purge(c, PurgeRequest::new(PurgeScope::History)).unwrap();
+    assert_eq!(
+        left(),
+        Vec::<&str>::new(),
+        "row: no body, author or name of the comments is left"
+    );
+    assert_eq!(
+        out.counts.plain_file_comments_gone().as_deref(),
+        Some("3 comments from when this was a plain file are gone."),
+        "row: the answer counts them"
+    );
 }

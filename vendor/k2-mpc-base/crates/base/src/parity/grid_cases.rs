@@ -1095,6 +1095,14 @@ pub fn kit_grid_cases(action: PersonAction) -> Vec<GridCase> {
                 p20_name_person,
                 p20_name_agent,
             ),
+            c(
+                action,
+                "version --name",
+                "a name taken off",
+                p20_unname_person,
+                p20_unname_agent,
+            )
+            .setup(grid_history_setup),
         ],
         P::Rename => vec![c(action, "mv", "file and key move", p21_person, p21_agent)],
         P::Blame => vec![

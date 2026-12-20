@@ -1,9 +1,12 @@
 //! The engine switch's session rows (`engine_switch.rs`), through real sessions and the
-//! manager's verbs: round trips both ways (plain, Unicode with a BOM and CRLF, many authors),
-//! identity, the checks before and after the commit and their restores, busy and live sessions
-//! (the lock held through the check), the gate and the limits, the native engine's row at the
-//! head, the old copy (revert, carry, confirm), erasure while a switch is pending and after it
-//! is confirmed, and an open's restore of a switch that wasn't verified.
+//! manager's verbs. The switch goes one way, to the native engine: a doc switched (plain,
+//! Unicode with a BOM and CRLF, many authors), identity, the checks before and after the
+//! commit and their restores, busy and live sessions (the lock held through the check), the
+//! gate and the limits, the native engine's row at the head, the old copy (confirm), erasure
+//! while a switch is pending and after it is confirmed, and an open's restore of a switch that
+//! wasn't verified (from either engine: an earlier kit could also switch to the standard engine,
+//! and [`SessionManager::switch_to_standard_as_an_earlier_kit`] makes that state for these rows
+//! alone).
 //!
 //! Each row's own asserts say `row:`; a plant (`MPC_BETA_PLANT`) fails the rows
 //! `tools/tests/full.sh` names, each at such an assert.
@@ -86,6 +89,8 @@ struct Fx {
     mgr: Option<SessionManager>,
     beta: bool,
     with_keys: bool,
+    /// The writers cap set in the config ([`Fx::at_cap`]); `None`: the default config's.
+    cap: Option<usize>,
 }
 
 impl Drop for Fx {
@@ -112,6 +117,15 @@ impl Fx {
         Fx::with(tag, true, true)
     }
 
+    /// [`Fx::new`] at writers cap `cap`, set in its config (0: no cap; 1: everybody but the
+    /// import writes under the doc's shared writer, `live/shared.rs`).
+    fn at_cap(tag: &str, cap: usize) -> Fx {
+        let mut fx = Fx::new(tag);
+        fx.cap = Some(cap);
+        fx.restart();
+        fx
+    }
+
     fn with(tag: &str, beta: bool, with_keys: bool) -> Fx {
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -136,6 +150,7 @@ impl Fx {
             mgr: None,
             beta,
             with_keys,
+            cap: None,
         };
         fx.restart();
         fx
@@ -146,7 +161,11 @@ impl Fx {
         if let Some(m) = self.mgr.take() {
             let _ = m.release();
         }
-        let m = SessionManager::new(self.store.clone(), self.host.clone(), config(self.beta));
+        let mut c = config(self.beta);
+        if let Some(cap) = self.cap {
+            c.writers_max = cap;
+        }
+        let m = SessionManager::new(self.store.clone(), self.host.clone(), c);
         #[cfg(feature = "native")]
         let m = match self.with_keys {
             true => m.with_native_keys(self.keys.clone()),
@@ -185,7 +204,7 @@ impl Fx {
 
     /// The store file's bytes, hashed: "nothing written" compares them.
     fn file_sha(&self) -> [u8; 32] {
-        crate::hash::sha256(&std::fs::read(self.dir.join("docs.redb")).unwrap())
+        crate::hash::sha256(&self.store.file_bytes_for_tests().unwrap())
     }
 
     fn events(&self) -> Vec<AuditEvent> {
@@ -221,13 +240,17 @@ fn engine(native: bool) -> DocEngine {
     DocEngine::Standard
 }
 
-/// Switch doc `k` to `to_native`'s engine, by `ada`.
-fn switch(fx: &Fx, k: &DocKey, to_native: bool) -> Result<Switched> {
-    let opts = SwitchOptions::new();
-    if to_native {
-        return fx.m().switch_to_native(Arc::new(MD), k, "ada", &opts);
-    }
-    fx.m().switch_to_standard(Arc::new(MD), k, "ada", &opts)
+/// Switch doc `k` to the native engine, by `ada` (the switch goes one way).
+fn switch(fx: &Fx, k: &DocKey) -> Result<Switched> {
+    fx.m()
+        .switch_to_native(Arc::new(MD), k, "ada", &SwitchOptions::new())
+}
+
+/// An earlier kit's switch of doc `k` to the standard engine, by `ada` (v0.25.0 to v0.28.x had
+/// the call): only for the rows that need the state it leaves (an open's restore, MPC-E193).
+fn switch_as_earlier_kit(fx: &Fx, k: &DocKey) -> Result<Switched> {
+    fx.m()
+        .switch_to_standard_as_an_earlier_kit(Arc::new(MD), k, "ada")
 }
 
 /// A doc as people read it, through a reader's connection.
@@ -285,14 +308,18 @@ fn worked(fx: &Fx, k: &DocKey, native: bool, first: &str, script: Script) {
     script(&s, &j);
 }
 
-/// Doc `k` through a switch to the other engine and back, each hop through the manager's
-/// verbs and real sessions: at each, the text and the file equal, blame's porcelain equal,
-/// the log, versions and approvals equal, the head unchanged; then the next edit is at the head
-/// plus one and blames only its own line. Each hop's switch is confirmed before the next.
+/// Doc `k`, on the standard engine, through a switch to the native engine (the switch goes one
+/// way), through the manager's verbs and real sessions: the text and the file equal, blame's
+/// porcelain equal, the log, versions and approvals equal, the head unchanged; then the next edit
+/// is at the head plus one and blames only its own line. The switch is confirmed. Returns the
+/// hops run (one).
 fn round_trip(fx: &Fx, k: &DocKey, what: &str) -> u64 {
-    let start = fx.open(k).is_native_for_tests().unwrap();
-    let mut hops = 0;
-    for to in [!start, start] {
+    assert!(
+        !fx.open(k).is_native_for_tests().unwrap(),
+        "{what}: the doc starts on the standard engine"
+    );
+    let (to, hops) = (true, 0);
+    {
         let s = fx.open(k);
         let r = join(&s, "reader", ParticipantKind::Person);
         let before = view(&s, r);
@@ -300,7 +327,7 @@ fn round_trip(fx: &Fx, k: &DocKey, what: &str) -> u64 {
             before.lines.len() > 2 && before.version > 2,
             "{what}: a worked doc (the vacuous-pass guard)"
         );
-        let sw = switch(fx, k, to)
+        let sw = switch(fx, k)
             .unwrap_or_else(|e| panic!("row: {what}: hop {hops}: the switch failed: {e:?}"));
         assert!(
             !sw.already,
@@ -383,27 +410,24 @@ fn round_trip(fx: &Fx, k: &DocKey, what: &str) -> u64 {
             "row: {what}: hop {hops}: every other line blames as before"
         );
         fx.m().confirm_switch(k, "ada").unwrap();
-        hops += 1;
     }
-    hops
+    hops + 1
 }
 
 fn round_trips(tag: &str, first: &str, script: Script) {
-    for native in [false, true] {
-        let fx = Fx::new(tag);
-        let k = key("d.md");
-        worked(&fx, &k, native, first, script);
-        let what = format!("{tag} from {:?}", engine(native));
-        let hops = round_trip(&fx, &k, &what);
-        assert_eq!(hops, 2, "row: {what}: both hops ran");
-        println!("{what}: round trip equal at both hops");
-    }
+    let fx = Fx::new(tag);
+    let k = key("d.md");
+    worked(&fx, &k, false, first, script);
+    let what = format!("{tag} from {:?}", engine(false));
+    let hops = round_trip(&fx, &k, &what);
+    assert_eq!(hops, 1, "row: {what}: the hop ran");
+    println!("{what}: equal after the switch");
 }
 
 // ------------------------------------------------------------------------------- round trips
 
-/// Plain text, both ways (the standard engine to the native engine and back, and the native
-/// engine to the standard engine and back). `switch-skips-commit` fails at the reopen.
+/// Plain text, the standard engine to the native engine. `switch-skips-commit` fails at the
+/// reopen.
 #[cfg(feature = "native")]
 #[test]
 fn switch_round_trip_plain() {
@@ -415,7 +439,7 @@ fn switch_round_trip_plain() {
 }
 
 /// Astral emoji, ZWJ sequences, combining marks, CJK and RTL text, in a file with a BOM and
-/// CRLF line endings (the codec), both ways.
+/// CRLF line endings (the codec).
 #[cfg(feature = "native")]
 #[test]
 fn switch_round_trip_unicode() {
@@ -426,7 +450,7 @@ fn switch_round_trip_unicode() {
     );
 }
 
-/// Many authors interleaved (many runs), both ways.
+/// Many authors interleaved (many runs).
 #[cfg(feature = "native")]
 #[test]
 fn switch_round_trip_many_authors() {
@@ -437,8 +461,8 @@ fn switch_round_trip_many_authors() {
     );
 }
 
-/// The doc's id, key, hash key, codec and native doc id are the same after each switch, and
-/// back on the native engine it runs under the same keys.
+/// The doc's id, key, hash key, codec and native doc id are the same after the switch to the
+/// native engine, which runs it under the keys of that native id.
 #[cfg(feature = "native")]
 #[test]
 fn switch_keeps_identity() {
@@ -447,7 +471,7 @@ fn switch_keeps_identity() {
     worked(
         &fx,
         &k,
-        true,
+        false,
         "\u{feff}# T\r\nfirst\r\n",
         super::remint_tests::plain_script,
     );
@@ -457,23 +481,20 @@ fn switch_keeps_identity() {
         (
             fx.store.find(&k).unwrap(),
             m.key.clone(),
-            fx.store.doc_key(id).unwrap(),
+            fx.store.doc_key(id, crate::store::KIT).unwrap(),
             m.codec.clone(),
-            crate::NativeDocId::new(fx.store.native_salt().unwrap(), id),
+            crate::NativeDocId::new(fx.store.native_salt(crate::store::KIT).unwrap(), id),
         )
     };
     let before = ident(&fx);
     fx.keys.asked.lock().unwrap().clear();
-    for (n, to) in [false, true].into_iter().enumerate() {
-        switch(&fx, &k, to).expect("row: the switch");
-        fx.m().confirm_switch(&k, "ada").expect("row: the confirm");
-        assert_eq!(ident(&fx), before, "row: hop {n}: the doc's identity");
-        assert_eq!(
-            fx.open(&k).is_native_for_tests().unwrap(),
-            to,
-            "row: hop {n}: the engine"
-        );
-    }
+    switch(&fx, &k).expect("row: the switch");
+    fx.m().confirm_switch(&k, "ada").expect("row: the confirm");
+    assert_eq!(ident(&fx), before, "row: the doc's identity");
+    assert!(
+        fx.open(&k).is_native_for_tests().unwrap(),
+        "row: the engine"
+    );
     let asked = fx.keys.asked.lock().unwrap().clone();
     assert!(!asked.is_empty(), "row: the keys were asked for");
     assert!(
@@ -482,8 +503,7 @@ fn switch_keeps_identity() {
     );
 }
 
-/// The keys never reach the store: a byte scan after a switch, a confirm and a revert finds
-/// neither.
+/// The keys never reach the store: a byte scan after a switch and a confirm finds neither.
 #[cfg(feature = "native")]
 #[test]
 fn switch_keys_never_in_store() {
@@ -496,19 +516,14 @@ fn switch_keys_never_in_store() {
         "# T\nfirst\n",
         super::remint_tests::plain_script,
     );
-    let nid = crate::NativeDocId::new(fx.store.native_salt().unwrap(), fx.id(&k));
+    let nid = crate::NativeDocId::new(fx.store.native_salt(crate::store::KIT).unwrap(), fx.id(&k));
     let (d, s) = (key_bytes(b"digest", &nid), key_bytes(b"secret", &nid));
     let scan = |what: &str| {
         let found = fx.store.scan_for(&[&d, &s]).unwrap();
         assert!(found.is_empty(), "row: after {what}: a key in the store");
     };
-    switch(&fx, &k, true).expect("row: the switch");
+    switch(&fx, &k).expect("row: the switch");
     scan("the switch");
-    fx.m()
-        .revert_switch(Arc::new(MD), &k, "ada")
-        .expect("row: the revert");
-    scan("the revert");
-    switch(&fx, &k, true).expect("row: the switch");
     fx.m().confirm_switch(&k, "ada").expect("row: the confirm");
     scan("the confirm");
 }
@@ -521,7 +536,9 @@ fn switch_keys_never_in_store() {
 #[cfg(feature = "native")]
 #[test]
 fn switch_verifies_before_commit() {
-    for native in [false, true] {
+    // from the standard engine (the switch goes one way)
+    let native = false;
+    {
         let fx = Fx::new("verify");
         let k = key("d.md");
         worked(
@@ -534,10 +551,10 @@ fn switch_verifies_before_commit() {
         let s = fx.open(&k);
         let p = join(&s, "ada", ParticipantKind::Person);
         // the store's salt for native doc ids is minted at its first ask (a store-wide value)
-        fx.store.native_salt().unwrap();
+        fx.store.native_salt(crate::store::KIT).unwrap();
         let sha = fx.file_sha();
         SWITCH_CORRUPT.with(|c| c.set(Some(Corrupt::DropLastChar)));
-        let e = switch(&fx, &k, !native).expect_err("row: refused");
+        let e = switch(&fx, &k).expect_err("row: refused");
         SWITCH_CORRUPT.with(|c| c.set(None));
         assert_eq!(
             e,
@@ -563,99 +580,88 @@ fn switch_verifies_before_commit() {
 /// The rows read back after the commit differ from the plan (a byte changed in its write):
 /// refused `MPC-E192` `check: commit`, the doc restored byte for byte on its old engine (the
 /// switch's version aside), no old copy left. And blame differing after the commit (two fresh
-/// clients' owners swapped by a fixture): `check: blame`, restored the same way.
+/// clients' owners swapped by a fixture): `check: blame`, restored the same way. At cap 1, where
+/// people write under the doc's shared writer and have no writer of their own to swap, the blame
+/// case gives the shared writer's fresh client an owner instead (blame then names it for text its
+/// changes say others wrote): refused `check: blame` and restored the same way. Each from the
+/// standard engine (the switch goes one way).
 #[cfg(feature = "native")]
 #[test]
 fn switch_post_commit_mismatch_restores() {
-    use crate::store::engine_switch_tests::{dump, has_switch_table, less_version};
     let mut seen = 0;
-    for native in [false, true] {
+    for cap in [0, 1] {
         for (case, check) in [
             ("commit", crate::store::SwitchCheck::Commit),
             ("blame", crate::store::SwitchCheck::Blame),
         ] {
-            let fx = Fx::new("post-commit");
-            let k = key("d.md");
-            worked(
-                &fx,
-                &k,
-                native,
-                "# T\nfirst\n",
-                super::remint_tests::plain_script,
-            );
-            let id = fx.id(&k);
-            let _s = fx.open(&k);
-            let before = dump(&fx.store, id);
-            match case {
-                "commit" => crate::store::SWITCH_FLIP_ROW.with(|c| c.set(true)),
-                _ => SWITCH_CORRUPT.with(|c| c.set(Some(Corrupt::SwapOwners))),
-            }
-            let e = switch(&fx, &k, !native).expect_err("row: refused");
-            SWITCH_CORRUPT.with(|c| c.set(None));
-            crate::store::SWITCH_FLIP_ROW.with(|c| c.set(false));
-            assert!(
-                matches!(&e, SessionError::EngineSwitchMismatch { check: c, .. } if *c == check),
-                "row: {case} from {native}: refused E192 {check:?}: {e:?}"
-            );
-            let vid = fx
-                .store
-                .version_infos(id)
-                .unwrap()
-                .last()
-                .map(|v| v.id)
-                .unwrap();
-            assert_eq!(
-                less_version(dump(&fx.store, id), id, vid),
-                before,
-                "row: {case} from {native}: every row byte-equal to before (the version aside)"
-            );
-            assert!(
-                !has_switch_table(&fx.store),
-                "row: {case}: no old copy left"
-            );
-            assert_eq!(
-                fx.open(&k).is_native_for_tests().unwrap(),
-                native,
-                "row: the old engine"
-            );
+            post_commit_mismatch(cap, false, case, check);
             seen += 1;
         }
     }
     assert_eq!(seen, 4);
 }
 
-// ------------------------------------------------------------------------- busy and live
-
-/// Busy, each refused `MPC-E191` with nothing changed and the session open: another live
-/// instance holds the native doc (its cut or purge may run there), and the file can't be
-/// written at the head. `switch-open-check-skipped` fails at the first.
 #[cfg(feature = "native")]
-#[test]
-fn switch_refused_while_busy() {
-    // another live instance of the native doc
-    let fx = Fx::new("busy");
+fn post_commit_mismatch(cap: usize, native: bool, case: &str, check: crate::store::SwitchCheck) {
+    use crate::store::engine_switch_tests::{dump, has_switch_table, same_but_the_version};
+    let what = format!("cap {cap}: {case} from {native}");
+    let fx = Fx::at_cap("post-commit", cap);
     let k = key("d.md");
     worked(
         &fx,
         &k,
-        true,
+        native,
         "# T\nfirst\n",
         super::remint_tests::plain_script,
     );
-    let s = fx.open(&k);
-    let p = join(&s, "ada", ParticipantKind::Person);
-    let other = fx.store.hold_native(fx.id(&k));
-    let sha = fx.file_sha();
-    let e = switch(&fx, &k, false);
+    let id = fx.id(&k);
+    let _s = fx.open(&k);
+    let before = dump(&fx.store, id);
+    let damage = match cap {
+        0 => Corrupt::SwapOwners,
+        _ => Corrupt::OwnShared,
+    };
+    match case {
+        "commit" => crate::store::SWITCH_FLIP_ROW.with(|c| c.set(true)),
+        _ => SWITCH_CORRUPT.with(|c| c.set(Some(damage))),
+    }
+    let e = switch(&fx, &k).expect_err("row: refused");
+    SWITCH_CORRUPT.with(|c| c.set(None));
+    crate::store::SWITCH_FLIP_ROW.with(|c| c.set(false));
     assert!(
-        matches!(e, Err(SessionError::EngineSwitchBusy { .. })),
-        "row: another instance: refused E191: {e:?}"
+        matches!(&e, SessionError::EngineSwitchMismatch { check: c, .. } if *c == check),
+        "row: {what}: refused E192 {check:?}: {e:?}"
     );
-    assert_eq!(fx.file_sha(), sha, "row: another instance: nothing written");
-    drop(other);
-    s.replace_text(p, ROOT, "# T\nafter the refusal\n")
-        .expect("row: another instance: the session is open");
-    // the file can't be written: it became a folder
+    let vid = fx
+        .store
+        .version_infos(id)
+        .unwrap()
+        .last()
+        .map(|v| v.id)
+        .unwrap();
+    if let Err(d) = same_but_the_version(dump(&fx.store, id), &before, id, vid) {
+        panic!("row: {what}: every row byte-equal to before (the version aside): {d}");
+    }
+    assert!(
+        !has_switch_table(&fx.store),
+        "row: {what}: no old copy left"
+    );
+    assert_eq!(
+        fx.open(&k).is_native_for_tests().unwrap(),
+        native,
+        "row: {what}: the old engine"
+    );
+}
+
+// ------------------------------------------------------------------------- busy and live
+
+/// Busy: the file can't be written at the head, refused `MPC-E191` with nothing changed and
+/// the session open. (A switch runs only on a doc on the standard engine, which no other live
+/// instance holds as the native engine's docs are held, so that busy case is gone with the
+/// switch back.)
+#[cfg(feature = "native")]
+#[test]
+fn switch_refused_while_busy() {
     let fx = Fx::new("busy-file");
     let k = key("f.md");
     let path = fx.dir.join("ws").join("f.md");
@@ -669,7 +675,7 @@ fn switch_refused_while_busy() {
         .unwrap();
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    let e = switch(&fx, &k, true);
+    let e = switch(&fx, &k);
     assert!(
         matches!(e, Err(SessionError::EngineSwitchBusy { .. })),
         "row: the file: refused E191: {e:?}"
@@ -716,7 +722,7 @@ fn switch_closes_the_session() {
     )
     .unwrap();
     let text = s.read(p).unwrap().text_by_root[0].1.clone();
-    let sw = switch(&fx, &k, true).expect("row: the switch");
+    let sw = switch(&fx, &k).expect("row: the switch");
     let conns: Vec<ConnId> = sw.connections.iter().map(|(c, _)| *c).collect();
     assert!(
         conns.contains(&p) && conns.contains(&a),
@@ -823,7 +829,7 @@ fn switch_waits_then_closes() {
                 false
             }));
         });
-        let sw = switch(&fx, &k, true);
+        let sw = switch(&fx, &k);
         SWITCH_HOOK.with(|h| *h.borrow_mut() = None);
         assert!(
             reached.load(Ordering::SeqCst),
@@ -881,7 +887,7 @@ fn switch_base_after_switch() {
         .rev()
         .find(|q| !versions.contains(q))
         .expect("a position that isn't a version");
-    switch(&fx, &k, true).expect("row: the switch");
+    switch(&fx, &k).expect("row: the switch");
     let s = fx.open(&k);
     let a = join(&s, "agent-a", ParticipantKind::Agent);
     let out = s
@@ -918,7 +924,7 @@ fn switch_takes_outside_save_first() {
     s.replace_text(p, ROOT, "# T\nfirst\nada's line\n").unwrap();
     s.flush(p).unwrap();
     std::fs::write(&path, "# T\nfirst\nada's line\nsaved from outside\n").unwrap();
-    switch(&fx, &k, true).expect("row: the switch");
+    switch(&fx, &k).expect("row: the switch");
     let s = fx.m().open_file(Arc::new(MD), &k, &path, &ws).unwrap();
     assert!(
         s.is_native_for_tests().unwrap(),
@@ -998,13 +1004,6 @@ fn switch_to_native_gate_and_limits() {
         "row: the Beta off"
     );
     assert_eq!(fx.file_sha(), sha, "row: the Beta off: nothing written");
-    // back to the standard engine is never gated: a no-op here
-    assert!(
-        fx.m()
-            .switch_to_standard(Arc::new(MD), &k, "ada", &opts)
-            .unwrap()
-            .already
-    );
     // a structured root
     let fx = Fx::new("gate-mixed");
     let k = key("m.mixed");
@@ -1028,21 +1027,17 @@ fn switch_to_native_gate_and_limits() {
     let big = "a long line of text to fill the doc past the cap\n".repeat(90_000);
     assert!(big.len() > 4 << 20);
     fx.make(&k, big.as_bytes(), false);
-    fx.store.native_salt().unwrap();
+    fx.store.native_salt(crate::store::KIT).unwrap();
     let sha = fx.file_sha();
-    assert_eq!(
-        id_of(switch(&fx, &k, true)),
-        "MPC-E909",
-        "row: over the cap"
-    );
+    assert_eq!(id_of(switch(&fx, &k)), "MPC-E909", "row: over the cap");
     assert_eq!(fx.file_sha(), sha, "row: over the cap: nothing written");
     // no keys
     let fx = Fx::with("gate-keys", true, false);
     let k = key("d.md");
     fx.make(&k, b"# T\nfirst\n", false);
-    fx.store.native_salt().unwrap();
+    fx.store.native_salt(crate::store::KIT).unwrap();
     let sha = fx.file_sha();
-    assert_eq!(id_of(switch(&fx, &k, true)), "MPCE-E566", "row: no keys");
+    assert_eq!(id_of(switch(&fx, &k)), "MPCE-E566", "row: no keys");
     assert_eq!(fx.file_sha(), sha, "row: no keys: nothing written");
 }
 
@@ -1062,7 +1057,7 @@ fn switch_to_native_head_row() {
     );
     let id = fx.id(&k);
     let head = fx.store.switch_head(id).unwrap();
-    switch(&fx, &k, true).expect("row: the switch");
+    switch(&fx, &k).expect("row: the switch");
     let row = fx.store.switch_head_entry(id, head).unwrap();
     assert!(
         matches!(row.as_ref().map(|e| &e.body), Some(EntryBody::Native(_))),
@@ -1192,7 +1187,7 @@ fn refused_to_native_on_a_fresh_store_writes_nothing() {
     fx.make(&k, b"# T\nfirst\n", false);
     fx.restart();
     let sha = fx.file_sha();
-    assert_eq!(refused_id(switch(&fx, &k, true), "E196"), "MPC-E196");
+    assert_eq!(refused_id(switch(&fx, &k), "E196"), "MPC-E196");
     unchanged(&fx, sha, "the Beta off (MPC-E196)");
     no_keys_asked(&fx, "the Beta off (MPC-E196)");
     // over the cap
@@ -1201,7 +1196,7 @@ fn refused_to_native_on_a_fresh_store_writes_nothing() {
     fx.make(&k, big.as_bytes(), false);
     fx.restart();
     let sha = fx.file_sha();
-    assert_eq!(refused_id(switch(&fx, &k, true), "E909"), "MPC-E909");
+    assert_eq!(refused_id(switch(&fx, &k), "E909"), "MPC-E909");
     unchanged(&fx, sha, "over the cap (MPC-E909)");
     no_keys_asked(&fx, "over the cap (MPC-E909)");
     // no keys
@@ -1209,7 +1204,7 @@ fn refused_to_native_on_a_fresh_store_writes_nothing() {
     fx.make(&k, b"# T\nfirst\n", false);
     fx.restart();
     let sha = fx.file_sha();
-    assert_eq!(refused_id(switch(&fx, &k, true), "E566"), "MPCE-E566");
+    assert_eq!(refused_id(switch(&fx, &k), "E566"), "MPCE-E566");
     unchanged(&fx, sha, "no keys (MPCE-E566)");
     // a structured root
     let mut fx = Fx::new("fresh-mixed");
@@ -1238,18 +1233,7 @@ fn refused_to_native_on_a_fresh_store_writes_nothing() {
     let fx = Fx::new("fresh-none");
     let sha = fx.file_sha();
     let none = key("none.md");
-    assert!(matches!(
-        switch(&fx, &none, true),
-        Err(SessionError::NotFound(_))
-    ));
-    assert!(matches!(
-        switch(&fx, &none, false),
-        Err(SessionError::NotFound(_))
-    ));
-    assert!(matches!(
-        fx.m().revert_switch(Arc::new(MD), &none, "ada"),
-        Err(SessionError::NotFound(_))
-    ));
+    assert!(matches!(switch(&fx, &none), Err(SessionError::NotFound(_))));
     assert!(matches!(
         fx.m().confirm_switch(&none, "ada"),
         Err(SessionError::NotFound(_))
@@ -1257,29 +1241,33 @@ fn refused_to_native_on_a_fresh_store_writes_nothing() {
     unchanged(&fx, sha, "no such doc (NotFound)");
 }
 
-/// Every other refusal of a switch writes nothing: a switch while one is pending
-/// (`MPC-E193`), a tier-0 doc (`not_text`), each with the doc unloaded first; a file that
-/// can't be written (`MPC-E191`); and the check before the commit (`MPC-E192`, a fixture's corrupted target) of a doc whose file has an edit
-/// not yet written, both ways: the write-back comes after that check.
-/// `switch-check-after-write-back` fails at the check's case.
+/// Every other refusal of a switch writes nothing, and so does a second switch while one is
+/// pending (a no-op: the doc is on the native engine already); a tier-0 doc (`not_text`), with
+/// the doc unloaded first; a file that can't be written (`MPC-E191`); and the check before the
+/// commit (`MPC-E192`, a fixture's corrupted target) of a doc whose file has an edit not yet
+/// written: the write-back comes after that check. Each from the standard engine (the switch
+/// goes one way). `switch-check-after-write-back` fails at the check's case.
 #[cfg(feature = "native")]
 #[test]
 fn refused_switch_writes_nothing() {
     let k = key("d.md");
-    // a switch while one is pending
+    // a second switch while one is pending: a no-op
     let mut fx = Fx::new("refused-pending");
     worked(
         &fx,
         &k,
-        true,
+        false,
         "# T\nfirst\n",
         super::remint_tests::plain_script,
     );
-    switch(&fx, &k, false).expect("row: the switch");
+    switch(&fx, &k).expect("row: the switch");
     fx.restart();
     let sha = fx.file_sha();
-    assert_eq!(refused_id(switch(&fx, &k, true), "E193"), "MPC-E193");
-    unchanged(&fx, sha, "a switch while one is pending (MPC-E193)");
+    assert!(
+        switch(&fx, &k).expect("row: a no-op").already,
+        "row: a second switch while one is pending: a no-op"
+    );
+    unchanged(&fx, sha, "a second switch while one is pending (a no-op)");
     // a tier-0 doc
     let mut fx = Fx::new("refused-tier0");
     let h = fx.host.clone();
@@ -1300,7 +1288,7 @@ fn refused_switch_writes_nothing() {
     let sha = fx.file_sha();
     match fx
         .m()
-        .switch_to_standard(Arc::new(MD), &kb, "ada", &SwitchOptions::new())
+        .switch_to_native(Arc::new(MD), &kb, "ada", &SwitchOptions::new())
     {
         Err(SessionError::Declined(d)) => assert_eq!(d.code, "not_text", "row: tier 0"),
         r => panic!("row: a tier-0 doc: declined not_text, not {r:?}"),
@@ -1308,25 +1296,23 @@ fn refused_switch_writes_nothing() {
     unchanged(&fx, sha, "a tier-0 doc (not_text)");
     // the file can't be written (it became a folder), an edit not yet in it
     let fx = Fx::new("refused-file");
-    let s = make_file(&fx, "f.md", true, "# T\nfirst\n");
+    let s = make_file(&fx, "f.md", false, "# T\nfirst\n");
     unwritten_edit(&s, "an edit the file doesn't have yet");
     let path = fx.dir.join("ws").join("f.md");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     let sha = fx.file_sha();
-    assert_eq!(
-        refused_id(switch(&fx, &key("f.md"), false), "file"),
-        "MPC-E191"
-    );
+    assert_eq!(refused_id(switch(&fx, &key("f.md")), "file"), "MPC-E191");
     unchanged(&fx, sha, "its file can't be written (MPC-E191)");
     // the check before the commit, an edit not yet in the file
-    for native in [true, false] {
+    {
+        let native = false;
         let fx = Fx::new("refused-check");
         let s = make_file(&fx, "f.md", native, "# T\nfirst\n");
         unwritten_edit(&s, "an edit the file doesn't have yet");
         let sha = fx.file_sha();
         SWITCH_CORRUPT.with(|c| c.set(Some(Corrupt::DropLastChar)));
-        let r = switch(&fx, &key("f.md"), !native);
+        let r = switch(&fx, &key("f.md"));
         SWITCH_CORRUPT.with(|c| c.set(None));
         assert_eq!(refused_id(r, "E192"), "MPC-E192");
         unchanged(
@@ -1359,10 +1345,7 @@ fn a_fresh_stores_salt_is_written_by_the_switch_alone() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     let sha = fx.file_sha();
-    assert_eq!(
-        refused_id(switch(&fx, &key("f.md"), true), "file"),
-        "MPC-E191"
-    );
+    assert_eq!(refused_id(switch(&fx, &key("f.md")), "file"), "MPC-E191");
     unchanged(
         &fx,
         sha,
@@ -1376,7 +1359,7 @@ fn a_fresh_stores_salt_is_written_by_the_switch_alone() {
     fx.restart();
     fx.keys.none.store(true, Ordering::SeqCst);
     let sha = fx.file_sha();
-    assert_eq!(refused_id(switch(&fx, &k, true), "E566"), "MPCE-E566");
+    assert_eq!(refused_id(switch(&fx, &k), "E566"), "MPCE-E566");
     unchanged(&fx, sha, "a fresh store, no keys for the doc (MPCE-E566)");
     assert_eq!(fx.store.native_salt_stored().unwrap(), None, "row: no salt");
     assert!(
@@ -1394,20 +1377,20 @@ fn a_fresh_stores_salt_is_written_by_the_switch_alone() {
     );
     let made: Made = Arc::new(Mutex::new(None));
     {
-        let (store, path, made) = (fx.store.clone(), fx.dir.join("docs.redb"), made.clone());
+        let (store, made) = (fx.store.clone(), made.clone());
         SWITCH_HOOK.with(|h| {
             *h.borrow_mut() = Some(Box::new(move |p| {
                 if p == SwitchPoint::Build {
                     // another doc's first native open makes the salt here
-                    let salt = store.native_salt().unwrap();
-                    let sha = crate::hash::sha256(&std::fs::read(&path).unwrap());
+                    let salt = store.native_salt(crate::store::KIT).unwrap();
+                    let sha = crate::hash::sha256(&store.file_bytes_for_tests().unwrap());
                     *made.lock().unwrap() = Some((salt, sha));
                 }
                 false
             }));
         });
     }
-    let e = switch(&fx, &k, true);
+    let e = switch(&fx, &k);
     SWITCH_HOOK.with(|h| *h.borrow_mut() = None);
     let got = *made.lock().unwrap();
     let (salt, sha) = got.expect("row: the hook made the salt (the race formed)");
@@ -1423,7 +1406,7 @@ fn a_fresh_stores_salt_is_written_by_the_switch_alone() {
         fx.store.switch_marker(fx.id(&k)).unwrap().is_none(),
         "row: the race: nothing pending"
     );
-    switch(&fx, &k, true).unwrap_or_else(|e| panic!("row: the race: the retry switches: {e:?}"));
+    switch(&fx, &k).unwrap_or_else(|e| panic!("row: the race: the retry switches: {e:?}"));
     assert_eq!(
         fx.store.native_salt_stored().unwrap(),
         Some(salt),
@@ -1446,7 +1429,7 @@ fn a_fresh_stores_salt_is_written_by_the_switch_alone() {
     };
     assert_eq!(fx.store.native_salt_stored().unwrap(), None);
     fx.keys.asked.lock().unwrap().clear();
-    switch(&fx, &k, true).expect("row: the switch");
+    switch(&fx, &k).expect("row: the switch");
     let salt = fx
         .store
         .native_salt_stored()
@@ -1470,82 +1453,6 @@ fn a_fresh_stores_salt_is_written_by_the_switch_alone() {
         before,
         "row: under the same keys"
     );
-}
-
-/// A revert's refusals write nothing: nothing pending (`MPC-E194`, the doc unloaded first);
-/// back to the native engine without keys (`MPCE-E566`, nothing changed since the switch: only
-/// the check after the commit would read the old copy, so the keys are asked first), and the
-/// check of its carry before the commit (`MPC-E192`, a fixture's corrupted carry, of a doc whose
-/// file has an edit not yet written: checked before the write-back).
-/// `revert-keys-after-flush` fails at the keys' case, `revert-check-after-write-back` at the
-/// check's.
-#[cfg(feature = "native")]
-#[test]
-fn refused_revert_writes_nothing() {
-    let k = key("f.md");
-    // nothing pending
-    let mut fx = Fx::new("revert-none");
-    fx.make(&key("d.md"), b"# T\nfirst\n", false);
-    fx.restart();
-    let sha = fx.file_sha();
-    let r = fx.m().revert_switch(Arc::new(MD), &key("d.md"), "ada");
-    assert_eq!(refused_id(r, "E194"), "MPC-E194");
-    unchanged(&fx, sha, "nothing pending (MPC-E194)");
-    // back to the native engine, no keys, nothing changed since the switch (the old copy goes
-    // back byte for byte, and only the check after the commit would read it)
-    let mut fx = Fx::new("revert-keys");
-    worked(
-        &fx,
-        &k,
-        true,
-        "# T\nfirst\n",
-        super::remint_tests::plain_script,
-    );
-    switch(&fx, &k, false).expect("row: the switch");
-    pending(&fx, &k);
-    fx.with_keys = false;
-    fx.restart();
-    let sha = fx.file_sha();
-    let r = fx.m().revert_switch(Arc::new(MD), &k, "ada");
-    assert_eq!(refused_id(r, "E566"), "MPCE-E566");
-    unchanged(&fx, sha, "back to the native engine, no keys (MPCE-E566)");
-    // the carry's check before the commit, both ways
-    for native in [true, false] {
-        let fx = Fx::new("revert-check");
-        drop(make_file(&fx, "f.md", native, "# T\nfirst\n"));
-        switch(&fx, &k, !native).expect("row: the switch");
-        pending(&fx, &k);
-        let s = open_file(&fx, "f.md");
-        unwritten_edit(&s, "an edit the file doesn't have yet");
-        let sha = fx.file_sha();
-        SWITCH_CORRUPT.with(|c| c.set(Some(Corrupt::DropLastChar)));
-        let r = fx.m().revert_switch(Arc::new(MD), &k, "ada");
-        SWITCH_CORRUPT.with(|c| c.set(None));
-        assert_eq!(refused_id(r, "revert E192"), "MPC-E192");
-        unchanged(
-            &fx,
-            sha,
-            &format!("from native {native}: the carry's check before the commit (MPC-E192)"),
-        );
-    }
-}
-
-/// Without the native engine, a revert of a switch from it (`MPC-E195`) writes nothing, the
-/// doc unloaded first.
-#[cfg(not(feature = "native"))]
-#[test]
-fn revert_needs_the_engine_writes_nothing() {
-    let mut fx = Fx::new("needs-engine");
-    let k = key("d.md");
-    fx.make(&k, b"# T\nfirst\n", false);
-    let id = fx.id(&k);
-    let head = fx.store.switch_head(id).unwrap();
-    crate::store::engine_switch_tests::put_native_marker(&fx.store, id, head);
-    fx.restart();
-    let sha = fx.file_sha();
-    let r = fx.m().revert_switch(Arc::new(MD), &k, "ada");
-    assert_eq!(refused_id(r, "E195"), "MPC-E195");
-    unchanged(&fx, sha, "a switch from the native engine (MPC-E195)");
 }
 
 // --------------------------------------------------------------------- the lock-time sweep
@@ -1748,8 +1655,8 @@ fn sweep_doc(
 }
 
 /// The lock-time sweep: how long a switch holds the doc's lock, from its start to
-/// its `verified: true` (`Switched::lock_ms`), in both directions, at about 10k, 100k and 1M
-/// chars and at the largest live text the native engine holds (4,000,000 bytes: its cap,
+/// its `verified: true` (`Switched::lock_ms`), to the native engine (the switch goes one way),
+/// at about 10k, 100k and 1M chars and at the largest live text the native engine holds (4,000,000 bytes: its cap,
 /// `text_cap.rs`, is the engine's `string_bytes_per_op`, 4,194,304 bytes, so this stays 194,304
 /// bytes under it), plus one doc of about 100k chars with 3,000 changes; and a doc of 5M chars
 /// on the standard engine, whose switch to the native engine is refused `MPC-E909` with the
@@ -1757,7 +1664,7 @@ fn sweep_doc(
 /// quiet machine.
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "the lock-time sweep, timed: in release on one node; run by name: crates/base/src/session/live/engine_switch_tests.rs"]
+#[ignore = "a measurement: tools/perf/measure.sh runs it (release, on a node); the measures part once, small: tools/tests/full.sh"]
 fn switch_lock_time_sweep() {
     let points: [(&str, SweepSize, usize, usize); 5] = [
         ("10k", SweepSize::Chars(10_000), 60, 50),
@@ -1775,8 +1682,14 @@ fn switch_lock_time_sweep() {
         }
     );
     let mut lines = 0;
-    for (name, size, edits, initial_pct) in points {
-        for to_native in [true, false] {
+    let points = &points[..if crate::differential::small() {
+        1
+    } else {
+        points.len()
+    }];
+    for (name, size, edits, initial_pct) in points.iter().copied() {
+        {
+            let to_native = true;
             let fx = Fx::new("sweep");
             let k = key("sweep.md");
             let (text, build_ms) = sweep_doc(&fx, &k, !to_native, size, edits, initial_pct);
@@ -1785,7 +1698,7 @@ fn switch_lock_time_sweep() {
                 let r = join(&s, "reader", ParticipantKind::Person);
                 s.read(r).unwrap().version
             };
-            let sw = switch(&fx, &k, to_native)
+            let sw = switch(&fx, &k)
                 .unwrap_or_else(|e| panic!("row: sweep {name} to native {to_native}: {e:?}"));
             assert!(
                 !sw.already && sw.runs > 1,
@@ -1836,7 +1749,7 @@ fn switch_lock_time_sweep() {
     let text = s.read(p).unwrap().text_by_root[0].1.clone();
     drop(s);
     let sha = fx.file_sha();
-    let e = switch(&fx, &k, true)
+    let e = switch(&fx, &k)
         .map(|_| ())
         .expect_err("row: sweep 5M: refused");
     let (limit, would_be) = match &e {
@@ -1854,115 +1767,15 @@ fn switch_lock_time_sweep() {
         e.report().id(),
     );
     lines += 1;
-    assert_eq!(lines, 11, "row: every point ran");
+    assert_eq!(lines, points.len() + 1, "row: every point ran");
     println!("SWEEP OK: {lines} points");
 }
 
 // --------------------------------------------------------------------------- the old copy
 
-/// A switch then a revert with no edit since: every one of the doc's rows byte-equal to before
-/// the switch (its version aside), the native bit as before, the switch's table gone.
-#[cfg(feature = "native")]
-#[test]
-fn revert_before_confirm_restores_rows() {
-    use crate::store::engine_switch_tests::{dump, has_switch_table, less_version};
-    for native in [false, true] {
-        let fx = Fx::new("revert-rows");
-        let k = key("d.md");
-        worked(
-            &fx,
-            &k,
-            native,
-            "# T\nfirst\n",
-            super::remint_tests::plain_script,
-        );
-        let id = fx.id(&k);
-        let _ = fx.open(&k);
-        let before = dump(&fx.store, id);
-        let bit = native_bit(&fx.store);
-        let sw = switch(&fx, &k, !native).expect("row: the switch");
-        let rv = fx
-            .m()
-            .revert_switch(Arc::new(MD), &k, "ada")
-            .expect("row: the revert");
-        assert_eq!(rv.carried_changes, 0, "row: nothing to carry");
-        assert_eq!(
-            less_version(dump(&fx.store, id), id, sw.version),
-            before,
-            "row: from {native}: every row byte-equal to before"
-        );
-        assert_eq!(native_bit(&fx.store), bit, "row: the native bit");
-        assert!(!has_switch_table(&fx.store), "row: the table is gone");
-        assert_eq!(
-            fx.open(&k).is_native_for_tests().unwrap(),
-            native,
-            "row: the old engine"
-        );
-    }
-}
-
-/// A switch, edits by a person and an agent on the new engine, then a revert: the old engine,
-/// the text current, blame equal to before the revert, the changes since kept in the log.
-/// `revert-drops-edits` fails at the revert.
-#[cfg(feature = "native")]
-#[test]
-fn revert_carries_edits_since() {
-    for native in [false, true] {
-        let fx = Fx::new("revert-carry");
-        let k = key("d.md");
-        worked(
-            &fx,
-            &k,
-            native,
-            "# T\nfirst\n",
-            super::remint_tests::plain_script,
-        );
-        switch(&fx, &k, !native).expect("row: the switch");
-        let s = fx.open(&k);
-        let p = join(&s, "cy", ParticipantKind::Person);
-        let a = join(&s, "agent-d", ParticipantKind::Agent);
-        let t = s.read(p).unwrap().text_by_root[0].1.clone();
-        s.replace_text(p, ROOT, &format!("cy's top line\n{t}"))
-            .unwrap();
-        let t = s.read(a).unwrap().text_by_root[0].1.clone();
-        let cut = t.find("alpha").expect("the plain script's text");
-        s.replace_text(
-            a,
-            ROOT,
-            &format!("{}{}agent's tail\n", &t[..cut], &t[cut + 6..]),
-        )
-        .unwrap();
-        let r = join(&s, "reader", ParticipantKind::Person);
-        let before = view(&s, r);
-        drop(s);
-        let rv = fx
-            .m()
-            .revert_switch(Arc::new(MD), &k, "ada")
-            .unwrap_or_else(|e| panic!("row: from {native}: the revert failed: {e:?}"));
-        assert_eq!(rv.carried_changes, 2, "row: two changes carried");
-        let s = fx.open(&k);
-        assert_eq!(
-            s.is_native_for_tests().unwrap(),
-            native,
-            "row: back on the old engine"
-        );
-        let r = join(&s, "reader", ParticipantKind::Person);
-        let after = view(&s, r);
-        assert_eq!(
-            after.texts, before.texts,
-            "row: from {native}: the text is current"
-        );
-        assert_eq!(
-            after.porcelain, before.porcelain,
-            "row: from {native}: blame as before the revert"
-        );
-        assert_eq!(after.log, before.log, "row: from {native}: the log kept");
-    }
-}
-
 /// Confirm needs no load and no keys: on a doc nobody has open (after a restart, a manager
 /// without keys) and on a doc edited since the switch. After it nothing is pending, the
-/// switch's table is gone, and a revert is refused `MPC-E194`.
+/// switch's table is gone, and a second confirm is a no-op.
 #[cfg(feature = "native")]
 #[test]
 fn confirm_unopened_and_edited() {
@@ -1973,11 +1786,11 @@ fn confirm_unopened_and_edited() {
         worked(
             &fx,
             &k,
-            true,
+            false,
             "# T\nfirst\n",
             super::remint_tests::plain_script,
         );
-        switch(&fx, &k, false).expect("row: the switch");
+        switch(&fx, &k).expect("row: the switch");
         if edited {
             let s = fx.open(&k);
             let p = join(&s, "ada", ParticipantKind::Person);
@@ -1995,37 +1808,67 @@ fn confirm_unopened_and_edited() {
         );
         assert_eq!(fx.m().engine_info(&k).unwrap().pending, None);
         assert!(!has_switch_table(&fx.store), "row: the table is gone");
-        assert!(fx.m().confirm_switch(&k, "ada").unwrap().already);
-        let e = fx
-            .m()
-            .revert_switch(Arc::new(MD), &k, "ada")
-            .expect_err("row: refused");
-        assert_eq!(
-            e.report().id(),
-            "MPC-E194",
-            "row: a revert after the confirm"
+        assert!(
+            fx.m().confirm_switch(&k, "ada").unwrap().already,
+            "row: edited {edited}: a second confirm is a no-op"
         );
     }
 }
 
-/// A second switch while one is pending, and a demotion while one is pending (a doc switched
-/// to the standard engine): each refused `MPC-E193`, nothing written.
+/// While a switch to the native engine is pending: a second switch is a no-op (the doc is on
+/// the native engine already) and a demotion is refused as a native doc's (`MPC-E721`), each
+/// with nothing written. While an older kit's switch to the standard engine is pending (the
+/// state such a kit could leave in a store): a switch to the native engine and a demotion are
+/// each refused `MPC-E193`, nothing written.
 #[cfg(feature = "native")]
 #[test]
 fn second_switch_and_demote_while_pending() {
-    let mut fx = Fx::new("pending");
-    let h = fx.host.clone();
-    let blobs = crate::blob::BlobStore::open(
-        fx.store.clone(),
-        fx.dir.join("blobs"),
-        crate::blob::BlobConfig::default(),
-        Arc::new(move || h.now_ms()),
-    )
-    .unwrap();
-    fx.restart();
-    let m = fx.mgr.take().unwrap().with_blob_store(Arc::new(blobs));
-    fx.mgr = Some(m);
+    let with_blobs = |tag: &str| {
+        let mut fx = Fx::new(tag);
+        let h = fx.host.clone();
+        let blobs = crate::blob::BlobStore::open(
+            fx.store.clone(),
+            fx.dir.join("blobs"),
+            crate::blob::BlobConfig::default(),
+            Arc::new(move || h.now_ms()),
+        )
+        .unwrap();
+        fx.restart();
+        let m = fx.mgr.take().unwrap().with_blob_store(Arc::new(blobs));
+        fx.mgr = Some(m);
+        fx
+    };
+    let demote = |fx: &Fx, k: &DocKey| {
+        fx.m()
+            .demote_text(Arc::new(MD), Arc::new(crate::session::AnyFile), k)
+            .map(|_| ())
+            .unwrap_err()
+    };
+    // a switch to the native engine, pending
+    let fx = with_blobs("pending");
     let k = key("d.md");
+    worked(
+        &fx,
+        &k,
+        false,
+        "# T\nfirst\n",
+        super::remint_tests::plain_script,
+    );
+    switch(&fx, &k).expect("row: the switch");
+    let _ = fx.open(&k);
+    let sha = fx.file_sha();
+    let sw = switch(&fx, &k).expect("row: a second switch");
+    assert!(sw.already, "row: a second switch: a no-op");
+    assert_eq!(fx.file_sha(), sha, "row: a second switch: nothing written");
+    let e = demote(&fx, &k);
+    assert_eq!(
+        e,
+        SessionError::NativeNoTier0 { verb: "demote" },
+        "row: a demotion of the native doc"
+    );
+    assert_eq!(fx.file_sha(), sha, "row: a demotion: nothing written");
+    // an older kit's switch to the standard engine, pending
+    let fx = with_blobs("pending-earlier");
     worked(
         &fx,
         &k,
@@ -2033,25 +1876,22 @@ fn second_switch_and_demote_while_pending() {
         "# T\nfirst\n",
         super::remint_tests::plain_script,
     );
-    switch(&fx, &k, false).expect("row: the switch");
+    switch_as_earlier_kit(&fx, &k).expect("row: the earlier kit's switch");
     let _ = fx.open(&k);
     let sha = fx.file_sha();
-    let e = switch(&fx, &k, true).expect_err("row: refused");
-    assert_eq!(e, SessionError::EngineSwitchPending, "row: a second switch");
+    let e = switch(&fx, &k).expect_err("row: refused");
+    assert_eq!(e, SessionError::EngineSwitchPending, "row: a switch");
     assert_eq!(e.report().id(), "MPC-E193");
-    assert_eq!(fx.file_sha(), sha, "row: a second switch: nothing written");
-    let e = fx
-        .m()
-        .demote_text(Arc::new(MD), Arc::new(crate::session::AnyFile), &k)
-        .map(|_| ())
-        .unwrap_err();
+    assert_eq!(fx.file_sha(), sha, "row: a switch: nothing written");
+    let e = demote(&fx, &k);
     assert_eq!(e, SessionError::EngineSwitchPending, "row: a demotion");
     assert_eq!(fx.file_sha(), sha, "row: a demotion: nothing written");
 }
 
 // ------------------------------------------------------------------------------ erasure
 
-/// The strong form, while a switch is pending and after it is confirmed, both ways: two runs
+/// The strong form, while a switch is pending and after it is confirmed (from the standard
+/// engine: the switch goes one way): two runs
 /// typed then deleted before the switch (their roots stand-ins after it) are purged by text,
 /// and their author is erased; then the whole store file holds neither run's text nor the
 /// erased name. `erasure-keeps-old-copy` fails at the pending case's scan.
@@ -2062,7 +1902,8 @@ fn erasure_strong_form_reaches_every_copy() {
     const RUN_B: &str = "WKVP bravo purged run 8082\n";
     const ERIN: &str = "erin-erased-participant-9093";
     let mut seen = 0;
-    for native in [false, true] {
+    {
+        let native = false;
         for confirmed in [false, true] {
             let fx = Fx::new("erasure");
             let k = key("d.md");
@@ -2076,7 +1917,7 @@ fn erasure_strong_form_reaches_every_copy() {
             s.replace_text(e, ROOT, "# Plan\n\nkept intro\nerin's live line\n")
                 .unwrap();
             drop(s);
-            let sw = switch(&fx, &k, !native).expect("row: the switch");
+            let sw = switch(&fx, &k).expect("row: the switch");
             assert!(
                 sw.roots_stand_in > 0,
                 "the deleted runs' roots are stand-ins"
@@ -2125,19 +1966,21 @@ fn erasure_strong_form_reaches_every_copy() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 4);
+    assert_eq!(seen, 2);
 }
 
 // ------------------------------------------------------------------------ restore on open
 
 /// An abrupt stop between the commit and the check (a test hook stops the switch there), then an
 /// open on this build: the doc is restored before it is served, on its old engine, every row
-/// byte-equal to before the switch (its version aside), with nothing pending.
-/// `switch-unverified-served` fails at the engine.
+/// byte-equal to before the switch (its version aside), with nothing pending. From the standard
+/// engine (a switch this kit makes) and from the native engine (an earlier kit's switch to the
+/// standard engine, the state such a kit could leave). `switch-unverified-served` fails at the
+/// engine.
 #[cfg(feature = "native")]
 #[test]
 fn restore_on_open_after_an_abrupt_stop() {
-    use crate::store::engine_switch_tests::{dump, has_switch_table, less_version};
+    use crate::store::engine_switch_tests::{dump, has_switch_table, same_but_the_version};
     for native in [false, true] {
         let mut fx = Fx::new("restore");
         let k = key("d.md");
@@ -2154,7 +1997,10 @@ fn restore_on_open_after_an_abrupt_stop() {
         SWITCH_HOOK.with(|h| {
             *h.borrow_mut() = Some(Box::new(|p| p == SwitchPoint::Committed));
         });
-        let e = switch(&fx, &k, !native);
+        let e = match native {
+            false => switch(&fx, &k),
+            true => switch_as_earlier_kit(&fx, &k),
+        };
         SWITCH_HOOK.with(|h| *h.borrow_mut() = None);
         assert!(e.is_err(), "row: the switch stopped after its commit");
         let m = fx.store.switch_marker(id).unwrap().expect("row: a marker");
@@ -2170,11 +2016,9 @@ fn restore_on_open_after_an_abrupt_stop() {
             "row: from {native}: restored on the old engine before it was served"
         );
         drop(s);
-        assert_eq!(
-            less_version(dump(&fx.store, id), id, m.version),
-            before,
-            "row: from {native}: every row byte-equal to before the switch"
-        );
+        if let Err(d) = same_but_the_version(dump(&fx.store, id), &before, id, m.version) {
+            panic!("row: from {native}: every row byte-equal to before the switch: {d}");
+        }
         assert!(!has_switch_table(&fx.store), "row: nothing pending");
         assert!(fx.events().iter().any(|e| matches!(
             e,
@@ -2188,7 +2032,6 @@ fn restore_on_open_after_an_abrupt_stop() {
 /// restore on its opens), opens the doc on the standard engine and edits it; then an open on
 /// this build restores it on the native engine with that edit present, its blame kept, and
 /// nothing pending. `switch-unverified-restore-drops-edits` fails at the restoring open.
-/// (On the kit's own tree, the N-1 harness runs the same with the previous release itself.)
 #[cfg(feature = "native")]
 #[test]
 fn restore_on_open_carries_an_older_kits_edit() {
@@ -2206,7 +2049,7 @@ fn restore_on_open_carries_an_older_kits_edit() {
     SWITCH_HOOK.with(|h| {
         *h.borrow_mut() = Some(Box::new(|p| p == SwitchPoint::Committed));
     });
-    let e = switch(&fx, &k, false);
+    let e = switch_as_earlier_kit(&fx, &k);
     SWITCH_HOOK.with(|h| *h.borrow_mut() = None);
     assert!(e.is_err(), "row: the switch stopped after its commit");
     assert!(
@@ -2264,29 +2107,88 @@ fn restore_on_open_carries_an_older_kits_edit() {
     )));
 }
 
-/// Without the native engine: a switch to the standard engine is a no-op, a revert with
-/// nothing pending `MPC-E194`, a confirm a no-op, and the engine info the standard engine.
+/// Without the native engine: a switch to the native engine is refused `MPC-E196` (its Beta is
+/// off) with nothing written, a confirm is a no-op, the engine info is the standard engine,
+/// and nothing is pending.
 #[cfg(not(feature = "native"))]
 #[test]
 fn switch_without_the_native_engine() {
     let fx = Fx::new("no-native");
     let k = key("d.md");
     fx.make(&k, b"# T\nfirst\n", false);
-    assert!(switch(&fx, &k, false).unwrap().already, "row: a no-op");
-    let e = fx
-        .m()
-        .revert_switch(Arc::new(MD), &k, "ada")
-        .expect_err("row: refused");
-    assert_eq!(e.report().id(), "MPC-E194", "row: nothing to revert");
-    assert!(fx.m().confirm_switch(&k, "ada").unwrap().already);
-    let info = fx.m().engine_info(&k).unwrap();
-    assert_eq!(info.engine, Some(DocEngine::Standard), "row: the engine");
-    assert_eq!(info.pending, None);
-    assert!(fx.m().pending_switches().unwrap().is_empty());
-    let e = switch(&fx, &k, true).expect_err("row: refused");
+    let sha = fx.file_sha();
+    let e = switch(&fx, &k).expect_err("row: refused");
     assert_eq!(
         e.report().id(),
         "MPC-E196",
         "row: no native engine: its Beta is off"
+    );
+    assert_eq!(fx.file_sha(), sha, "row: the refusal wrote nothing");
+    assert!(
+        fx.m().confirm_switch(&k, "ada").unwrap().already,
+        "row: a confirm is a no-op"
+    );
+    let info = fx.m().engine_info(&k).unwrap();
+    assert_eq!(info.engine, Some(DocEngine::Standard), "row: the engine");
+    assert_eq!(info.pending, None, "row: nothing pending");
+    assert!(
+        fx.m().pending_switches().unwrap().is_empty(),
+        "row: no pending switch listed"
+    );
+}
+
+/// An open that finds a revert waiting for its check (an abrupt stop of an open's restore)
+/// undoes it, then finds the switch's marker gone (a test hook drops it there: damage to that
+/// doc's own record): the open is refused `MPC-E503`, naming the doc, `details.what` the switch
+/// marker, and so is the next open; the store's other doc opens and an edit lands on it.
+#[cfg(feature = "native")]
+#[test]
+fn restore_on_open_marker_gone_refuses_that_doc_alone() {
+    let mut fx = Fx::new("marker-gone");
+    let (ka, kb) = (key("a.md"), key("b.md"));
+    worked(
+        &fx,
+        &ka,
+        false,
+        "# T\nfirst\n",
+        super::remint_tests::plain_script,
+    );
+    fx.make(&kb, b"# B\nfirst\n", false);
+    switch(&fx, &ka).expect("row: the switch");
+    let a = fx.id(&ka);
+    // a revert that waits for its check, left by an abrupt stop
+    fx.store
+        .switch_revert_kept(a, None, crate::store::KIT)
+        .expect("row: the revert kept");
+    fx.restart();
+    for n in 0..2 {
+        MARKER_GONE_AFTER_UNDO.with(|g| g.set(n == 0));
+        let e = fx
+            .m()
+            .open(Arc::new(MD), &ka, None)
+            .map(|_| ())
+            .expect_err("row: doc a's open is refused");
+        MARKER_GONE_AFTER_UNDO.with(|g| g.set(false));
+        let r = e.report();
+        assert_eq!(r.id(), "MPC-E503", "row: open {n}: E503, not {e:?}");
+        assert_eq!(
+            r.detail("doc").and_then(|d| d.as_u64()),
+            Some(a),
+            "row: open {n}: it names the doc"
+        );
+        assert_eq!(
+            r.detail("what").and_then(|w| w.as_str()),
+            Some("engine switch marker"),
+            "row: open {n}: the damaged record"
+        );
+    }
+    let s = fx.open(&kb);
+    let p = join(&s, "bo", ParticipantKind::Person);
+    s.replace_text(p, ROOT, "# B\nedited\n")
+        .expect("row: an edit lands on the other doc");
+    assert_eq!(
+        s.read(p).unwrap().text_by_root[0].1,
+        "# B\nedited\n",
+        "row: the other doc's text"
     );
 }

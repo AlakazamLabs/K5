@@ -38,11 +38,12 @@
 //! writer of that person and device (reuse mints nothing); that person's free writer of
 //! another device (re-tagged to this one); that person's oldest parked writer, let go early
 //! as the park expiry lets it go (its reclaim keeps nothing and is told when its lease ended).
-//! Otherwise, and for any other join that would need a new writer, the connection reads only
-//! (`Joined::writers_full`) and every edit is refused `MPC-E908`. The outside participant, the
-//! import and a tier-0 promotion's authors are never refused, and count.
+//! Otherwise, and for any other join that would need a new writer, the connection's edits go in under
+//! the doc's one shared writer (`shared.rs`; `Joined::shared_writer`), which isn't counted. The outside
+//! participant, an own replica (whose replica writes as its own ID: it can't share), the
+//! import and a tier-0 promotion's authors always get a writer of their own, and count.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::session::{WRITERS_NOTICE_MAX, WRITERS_PER_PERSON_NOTICE};
@@ -85,6 +86,10 @@ struct Writer {
 #[derive(Debug, Default)]
 pub(super) struct Writers {
     map: BTreeMap<ClientId, Writer>,
+    /// The clients of an erased person's writers [`Writers::forget`] dropped after a purge whose
+    /// rows couldn't be read again: the store names them under the pseudonym, memory holds them no
+    /// more (the next load reads them).
+    forgotten: BTreeSet<ClientId>,
 }
 
 impl Writers {
@@ -110,11 +115,22 @@ impl Writers {
                 },
             );
         }
-        Ok(Self { map })
+        Ok(Self {
+            map,
+            forgotten: BTreeSet::new(),
+        })
     }
 
     pub(super) fn contains(&self, client: ClientId) -> bool {
         self.map.contains_key(&client)
+    }
+
+    /// `client` is a row of this load that may still go to a connection: any row but a retired
+    /// one, held, parked (expired or not) or free. A reclaim naming its lease keeps it whatever
+    /// the park says ([`Session::pick_person_writer`] checks no expiry there), and a free or
+    /// expired row goes to its person's next tab on that device under the same id.
+    pub(super) fn may_hand_out(&self, client: ClientId) -> bool {
+        self.map.get(&client).is_some_and(|w| !w.row.retired)
     }
 
     /// The rows that differ from the store's, to write (only writers a connection that could
@@ -140,6 +156,49 @@ impl Writers {
             if let Some(w) = self.map.get_mut(c) {
                 w.stored = Some(*row);
             }
+        }
+    }
+
+    /// The rows read again from the store (a purge), with `old`'s rows in their place but an
+    /// `erased` person's (nothing of theirs stays; the store's rows name their pseudonym). Memory
+    /// holds every row of this load as it is now: the handles of the connections that share and
+    /// the writers no change has landed under yet, which the store never had; a lease the
+    /// store's row doesn't name yet (one taken at the cap since the last change), or whose end
+    /// it doesn't hold; and a present connection's lease, which the store's row, read as at a
+    /// load, would take for one a process end left. Their clients go on.
+    pub(super) fn keep_live(&mut self, old: &Writers, erased: Option<&str>) {
+        for (c, w) in &old.map {
+            let keep = if planted(Plant::PurgeDropsHandles) {
+                false
+            } else if planted(Plant::PurgeKeepsOnlyUnstored) {
+                w.stored.is_none()
+            } else if planted(Plant::PurgeKeepsOnlyDirty) {
+                w.stored != Some(w.row)
+            } else {
+                true
+            };
+            if keep && Some(w.owner.as_str()) != erased {
+                self.map.insert(*c, w.clone());
+            }
+        }
+    }
+
+    /// A purge whose rows couldn't be read again (`Session::reload_writers` failed after its
+    /// commit): memory's rows (every row of this load) but the `erased` person's, whose stored rows
+    /// name the pseudonym now. A row of theirs kept would write their pid back when dirty. The
+    /// pseudonym's rows are in memory again at the next load; nobody joins as the pseudonym, so
+    /// none is handed out meanwhile.
+    pub(super) fn forget(&mut self, erased: Option<&str>) {
+        let Some(p) = erased else { return };
+        let gone: Vec<ClientId> = self
+            .map
+            .iter()
+            .filter(|(_, w)| w.owner == p)
+            .map(|(c, _)| *c)
+            .collect();
+        for c in gone {
+            self.map.remove(&c);
+            self.forgotten.insert(c);
         }
     }
 }
@@ -192,8 +251,8 @@ pub(super) struct Pick {
     /// The present member holding it, to close first (a hand-over).
     pub(super) from: Option<usize>,
     pub(super) prev_ended: Option<Seq>,
-    /// The doc is at its writers cap and `client` isn't a writer it counts: the connection
-    /// reads only.
+    /// The doc is at its writers cap and `client` isn't a writer it counts: the connection's edits
+    /// go in under the doc's shared writer, and `client` is its handle.
     pub(super) full: bool,
 }
 
@@ -237,7 +296,7 @@ impl Session {
     /// hand-over; or parked with that lease), else the lowest free writer of this person and
     /// device (a parked one whose park expired too), else a fresh one. At the writers cap
     /// (`room.full`), a writer the doc counts: that person's free writer of another device, else
-    /// that person's oldest parked writer; else the connection reads only (`Pick::full`).
+    /// that person's oldest parked writer; else it shares (`Pick::full`).
     pub(super) fn pick_person_writer(
         &self,
         st: &State,
@@ -292,6 +351,22 @@ impl Session {
                 {
                     prev_ended = Some(w.row.ended_seq);
                 }
+            } else if !held(l.client)
+                && self
+                    .store(st)?
+                    .client_owner(self.doc_id, l.client)?
+                    .is_none()
+                && !crate::beta_plant::planted("handle-reclaim-untold")
+            {
+                // never a writer of the doc: the handle of a connection that shared (`shared.rs`),
+                // from an earlier load (this one keeps its handles' rows, through an erasure
+                // too). A handle doesn't outlive its load: every change under it that is its
+                // client's is at or before the version this load began at; one after it is a
+                // later connection's, even one drawn the same id after the reload
+                prev_ended = Some(match planted(Plant::HandleReclaimCurrentVersion) {
+                    true => st.version,
+                    false => st.loaded_seq,
+                });
             }
         }
         let park = self.config.person_writer_park_ms;
@@ -372,7 +447,7 @@ impl Session {
                 });
             }
         }
-        // a free writer the doc doesn't count, or a new one: past the cap it reads only
+        // a free writer the doc doesn't count, or a new one: past the cap a handle
         let (client, fresh) = match free {
             Some(c) => (c, false),
             None => {
@@ -404,13 +479,13 @@ impl Session {
     }
 
     /// `pid`'s connections that could not write so far and can now: each is counted when the
-    /// doc has room for its writer (or counts it already), else it reads only from now on (its
-    /// writer can't change mid-connection). A watcher is skipped until it is let in.
+    /// doc has room for its writer (or counts it already), else it shares the doc's from now on (its
+    /// handle stays). A watcher is skipped until it is let in.
     pub(super) fn count_gains(&self, st: &mut State, pid: &str) -> Result<()> {
         let gaining: Vec<usize> = (0..st.members.len())
             .filter(|&k| {
                 let m = &st.members[k];
-                m.p.pid == pid && !m.counted && !m.writers_full && m.may_write()
+                m.p.pid == pid && !m.counted && !m.shares && m.may_write()
             })
             .collect();
         if gaining.is_empty() {
@@ -419,8 +494,9 @@ impl Session {
         for k in gaining {
             let room = self.writer_room(st)?;
             let c = st.members[k].client;
-            if room.full && !counted(st, c) && !planted(Plant::CapJoinOnly) {
-                st.members[k].writers_full = true;
+            let own = st.members[k].p.own_replica || planted(Plant::CapJoinOnly);
+            if room.full && !counted(st, c) && !own {
+                st.members[k].shares = true;
             } else {
                 st.members[k].counted = true;
             }
@@ -436,8 +512,9 @@ impl Session {
             return;
         }
         let max = match self.config.writers_max {
-            0 if planted(Plant::NoNearCapNotice) => return,
-            0 => WRITERS_NOTICE_MAX,
+            0 | 1 if planted(Plant::NoNearCapNotice) => return,
+            // 1: everybody shares by design; what still has a writer of its own counts as with no cap
+            0 | 1 => WRITERS_NOTICE_MAX,
             m => m,
         };
         let count = count_writers(st);
@@ -455,7 +532,7 @@ impl Session {
     /// connection can have, and its person owns [`WRITERS_PER_PERSON_NOTICE`] or more here.
     pub(super) fn note_visits(&self, st: &mut State, i: usize) {
         let m = &st.members[i];
-        if st.visits_told || m.lease.is_some() || !takes_part(&m.p) {
+        if st.visits_told || m.shares || m.lease.is_some() || !takes_part(&m.p) {
             return;
         }
         let pid = m.p.pid.clone();
@@ -487,15 +564,6 @@ impl Session {
         });
     }
 
-    /// `MPC-E908` for this doc now.
-    pub(super) fn writers_full_error(&self, st: &mut State) -> Result<SessionError> {
-        self.owners(st)?;
-        Ok(SessionError::WritersFull {
-            count: count_writers(st) as u64,
-            max: self.config.writers_max as u64,
-        })
-    }
-
     /// Lease `client` to a connection of `pid` on device `tag` with `token`; `can_write`: the
     /// connection has edit rights (else its row waits until it does).
     #[allow(clippy::too_many_arguments)]
@@ -518,9 +586,13 @@ impl Session {
         w.row.leased = true;
         w.row.token = token;
         w.row.device = tag;
-        // only a connection that can write makes its id a writer of the doc: a reader's lease is one
-        // a later connection may take, and holds no room until somebody on it can write
-        let own = w.writable || planted(Plant::ReaderCountsWriter);
+        // only a connection that writes as `client` makes it a writer of the doc. A reader's lease is
+        // one a later connection may take, and holds no room until somebody on it can write; the
+        // handle of one that shares (`shared.rs`) is none ever: counted, its next connection would
+        // take it for a writer of its own (the plant `handles-are-writers`)
+        let own = w.writable
+            || planted(Plant::ReaderCountsWriter)
+            || crate::beta_plant::planted("handles-are-writers");
         if let Some(o) = st.owners.as_mut().filter(|_| own) {
             o.entry(client).or_insert_with(|| pid.to_owned());
         }
@@ -571,7 +643,7 @@ impl Session {
             return;
         }
         if let Some(s) = st.store.as_ref() {
-            if s.put_person_writers(self.doc_id, &rows).is_ok() {
+            if s.put_person_writers(self.doc_id, &rows, st.wa()).is_ok() {
                 st.writers.stored(&rows);
             }
         }
@@ -579,12 +651,27 @@ impl Session {
 
     /// A participant purge renamed owners and rotated the hash key: the rows are read again
     /// (an erased person's writers are never picked again; tags from before match nothing).
-    pub(super) fn reload_writers(&self, st: &mut State) -> Result<()> {
+    /// Every row of this load stays as memory holds it (`Writers::keep_live`), but `erased`'s: a
+    /// tab that shares reclaims its handle as before, a newcomer's handle stays somebody else's
+    /// for a reclaim of the same id, and a lease the store's row doesn't name or end yet goes
+    /// on, its end recorded when it ends.
+    pub(super) fn reload_writers(&self, st: &mut State, erased: Option<&str>) -> Result<()> {
         if !self.config.reuse_person_writers {
             return Ok(());
         }
+        // test builds: the rows can't be read again ([`crate::differential::with_writers_unread`])
+        #[cfg(any(test, feature = "differential"))]
+        if crate::differential::writers_unread() {
+            let e = crate::store::StoreError::Db(
+                "the writer rows couldn't be read (test fault)".into(),
+            );
+            return Err(e.into());
+        }
         let now = self.host.now_ms();
-        let w = Writers::load(self.store(st)?, self.doc_id, st.version, now)?;
+        let mut w = Writers::load(self.store(st)?, self.doc_id, st.version, now)?;
+        #[cfg(any(test, feature = "differential"))]
+        memory_holds_every_row(&w, &st.writers);
+        w.keep_live(&st.writers, erased);
         st.writers = w;
         Ok(())
     }
@@ -640,7 +727,7 @@ impl Session {
 
 /// The writers the doc's count holds ([`Config::writers_max`]): the owner rows (built), the
 /// person writers whose rows are written, and the counted present connections, each once.
-fn count_writers(st: &State) -> usize {
+pub(super) fn count_writers(st: &State) -> usize {
     let owners = st.owners.as_ref().expect("built by the caller");
     let rows = st
         .writers
@@ -701,6 +788,10 @@ enum Plant {
     NoNearCapNotice,
     WatcherCountsWriter,
     ReaderCountsWriter,
+    HandleReclaimCurrentVersion,
+    PurgeDropsHandles,
+    PurgeKeepsOnlyUnstored,
+    PurgeKeepsOnlyDirty,
 }
 
 #[cfg(any(test, feature = "differential"))]
@@ -722,6 +813,10 @@ fn planted(p: Plant) -> bool {
         Plant::NoNearCapNotice => ClientMutant::NoNearCapNotice,
         Plant::WatcherCountsWriter => ClientMutant::WatcherCountsWriter,
         Plant::ReaderCountsWriter => ClientMutant::ReaderCountsWriter,
+        Plant::HandleReclaimCurrentVersion => ClientMutant::HandleReclaimCurrentVersion,
+        Plant::PurgeDropsHandles => ClientMutant::PurgeDropsHandles,
+        Plant::PurgeKeepsOnlyUnstored => ClientMutant::PurgeKeepsOnlyUnstored,
+        Plant::PurgeKeepsOnlyDirty => ClientMutant::PurgeKeepsOnlyDirty,
     };
     client_mutant() == Some(m)
 }
@@ -752,4 +847,85 @@ pub(super) fn planted_watcher_counts_writer() -> bool {
 /// refused at the cap.
 pub(super) fn planted_cap_on_external() -> bool {
     planted(Plant::CapOnExternal)
+}
+
+/// Test builds: an erasure's reload (`reload_writers`) finds no lease row in the store that
+/// memory lacks. Memory holds every row of the load (the load reads them all; a join or a change
+/// puts a row there before the store has it), so the store adds none, and keeping memory's rows
+/// (`Writers::keep_live`) rests on that. A change that reads rows lazily goes red here.
+#[cfg(any(test, feature = "differential"))]
+fn memory_holds_every_row(stored: &Writers, memory: &Writers) {
+    for c in stored.map.keys().filter(|c| !memory.forgotten.contains(c)) {
+        assert!(
+            memory.map.contains_key(c),
+            "an erasure found the store's lease row of writer {c}, which memory lacks: memory \
+             must hold every row of the load"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(owner: &str) -> Writer {
+        Writer {
+            owner: owner.into(),
+            row: PersonWriterRow::default(),
+            stored: Some(PersonWriterRow::default()),
+            writable: true,
+        }
+    }
+
+    #[test]
+    fn memory_holding_every_stored_row_passes() {
+        let mut stored = Writers::default();
+        stored.map.insert(7, row("erased-1"));
+        let mut memory = Writers::default();
+        memory.map.insert(7, row("ada"));
+        memory.map.insert(9, row("bea"));
+        memory_holds_every_row(&stored, &memory);
+    }
+
+    #[test]
+    #[should_panic(expected = "which memory lacks")]
+    fn a_stored_row_memory_lacks_is_caught() {
+        let mut stored = Writers::default();
+        stored.map.insert(7, row("ada"));
+        stored.map.insert(9, row("bea"));
+        let mut memory = Writers::default();
+        memory.map.insert(7, row("ada"));
+        memory_holds_every_row(&stored, &memory);
+    }
+
+    /// After a purge whose rows couldn't be read again, the store holds the erased person's rows
+    /// under the pseudonym and memory doesn't (`Writers::forget`): the guard passes those and no
+    /// other.
+    #[test]
+    fn the_rows_a_failed_read_back_forgot_are_the_stores_alone() {
+        let mut stored = Writers::default();
+        stored.map.insert(7, row("erased-1"));
+        stored.map.insert(9, row("bea"));
+        let mut memory = Writers::default();
+        memory.map.insert(7, row("eve"));
+        memory.map.insert(9, row("bea"));
+        memory.forget(Some("eve"));
+        assert!(
+            !memory.map.contains_key(&7),
+            "row: eve's row is gone from memory"
+        );
+        memory_holds_every_row(&stored, &memory);
+    }
+
+    #[test]
+    #[should_panic(expected = "which memory lacks")]
+    fn a_stored_row_memory_lacks_is_caught_beside_a_forgotten_one() {
+        let mut stored = Writers::default();
+        stored.map.insert(7, row("erased-1"));
+        stored.map.insert(9, row("bea"));
+        let mut memory = Writers::default();
+        memory.map.insert(7, row("eve"));
+        memory.forget(Some("eve"));
+        memory_holds_every_row(&stored, &memory);
+    }
 }

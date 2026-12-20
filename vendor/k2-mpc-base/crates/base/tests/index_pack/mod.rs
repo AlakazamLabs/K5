@@ -25,14 +25,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use k2_mpc_base::anchor::{judge_across_save_by_default, AnchorJudgment};
 use k2_mpc_base::errors::{ErrorEntry, Value};
 use k2_mpc_base::index::{
-    cut_text, Digest, DraftNode, Fingerprint, IndexDraft, IndexLimits, IndexNode, IndexRefused,
-    IndexSpec, IndexVerbs, NodeKey, INDEX_TEXT_MAX,
+    cut_text, AttrDefault, Digest, DraftNode, Fingerprint, IndexDraft, IndexLimits, IndexNode,
+    IndexRefused, IndexSpec, IndexVerbs, NodeKey, INDEX_TEXT_MAX,
 };
 use k2_mpc_base::parity::PersonAction;
 use k2_mpc_base::session::{
-    AgentWrites, BlobMerge, BlobPack, BlobPlan, BlobVerb, BlobVerbCtx, BlobVerbOut,
-    BlobVerbRefused, HoldReach, SaveFacts, SavePairing, VerbInput, VerbMerge,
+    AgentWrites, BlobChange, BlobMerge, BlobPack, BlobPlan, BlobVerb, BlobVerbCtx, BlobVerbOut,
+    BlobVerbRefused, HoldReach, PackRefusal, SaveFacts, SavePairing, TextRead, VerbInput,
+    VerbMerge,
 };
+use k2_mpc_base::store::TextQuery;
 use k2_mpc_base::view_index::{BlobView, ViewSchema};
 
 pub const VERBS: IndexVerbs =
@@ -81,6 +83,14 @@ pub struct IxPack {
     pub stale_guard: bool,
     /// [`BlobPack::keeps_verb_log`]: the pack keeps a verb log per version.
     pub verb_log: bool,
+    /// [`BlobPack::holds_text`]: the pack reads the whole file for a purge by text (else it isn't
+    /// searched).
+    pub reads_text: bool,
+    /// [`BlobPack::checks_changes`]: the pack refuses a new version that holds both
+    /// [`HALVES`] when the one before doesn't, and keeps every ask ([`take_checks`]).
+    pub checks: bool,
+    /// [`BlobPack::attr_defaults`].
+    pub defaults: &'static [AttrDefault],
 }
 
 impl Default for IxPack {
@@ -104,6 +114,9 @@ impl Default for IxPack {
             floor: false,
             stale_guard: false,
             verb_log: false,
+            reads_text: false,
+            checks: false,
+            defaults: &[],
         }
     }
 }
@@ -223,11 +236,70 @@ impl BlobPack for IxPack {
         }
     }
 
+    fn attr_defaults(&self) -> &'static [AttrDefault] {
+        self.defaults
+    }
     fn verbs(&self) -> &'static [BlobVerb] {
         self.verbs
     }
+    fn holds_text(&self, src: &mut dyn Read, _size: u64, text: &TextQuery) -> TextRead {
+        let mut all = String::new();
+        if !self.reads_text || src.read_to_string(&mut all).is_err() {
+            return TextRead::NotSearched;
+        }
+        let found = text.find_in(&all);
+        let pictures = all.contains("|picture|");
+        match pictures {
+            // (a line of numbers: a text with a digit in it can be how one of them looks)
+            _ if all.contains("|number|") && text.as_str().contains(|c: char| c.is_numeric()) => {
+                TextRead::AllButNumbers { found, pictures }
+            }
+            true => TextRead::AllButPictures(found),
+            false => TextRead::All(found),
+        }
+    }
+    /// `@n:` is the file's own number; any other address is a word of the file's.
+    fn address_holds_words(&self, key: &NodeKey) -> bool {
+        !key.is_minted() && !key.as_str().starts_with("@n:")
+    }
     fn keeps_verb_log(&self) -> bool {
         self.verb_log
+    }
+
+    fn checks_changes(&self) -> bool {
+        self.checks
+    }
+
+    fn check_change(
+        &self,
+        change: &BlobChange<'_>,
+        before: &mut dyn Read,
+        after: &mut dyn Read,
+    ) -> Result<(), PackRefusal> {
+        let whole = |src: &mut dyn Read, size: u64| {
+            let mut b = Vec::new();
+            src.read_to_end(&mut b).expect("the check reads a version");
+            assert_eq!(b.len() as u64, size, "the size the check is told");
+            String::from_utf8_lossy(&b).into_owned()
+        };
+        let was = whole(before, change.size_before);
+        let now = whole(after, change.size_after);
+        CHECKS.with(|c| {
+            c.borrow_mut().push(format!(
+                "{:?} on v{} by {}",
+                change.how,
+                change.from,
+                change.participant.map_or("the kit", |p| p.pid.as_str())
+            ))
+        });
+        let both = |t: &str| HALVES.iter().all(|h| t.contains(h));
+        if both(&now) && !both(&was) {
+            return Err(PackRefusal {
+                code: "both_halves",
+                message: "a file can't hold both halves".to_owned(),
+            });
+        }
+        Ok(())
     }
 
     fn hold_reach(&self, kind: &str) -> HoldReach {
@@ -411,6 +483,20 @@ pub static VERB_SET: &[BlobVerb] = &[
     .with_word("changed"),
 ];
 
+/// Two words a pack with [`IxPack::checks`] won't have together in one version.
+pub const HALVES: [&str; 2] = ["HALFA", "HALFB"];
+
+thread_local! {
+    /// Every ask of this pack's check on this thread ([`take_checks`]).
+    static CHECKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Every ask of the pack's check ([`BlobPack::check_change`]) on this thread since the last
+/// take: what makes the version, on which version, and who.
+pub fn take_checks() -> Vec<String> {
+    CHECKS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
 thread_local! {
     /// How many times this pack's index ran on this thread ([`index_runs`]).
     static INDEX_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -454,6 +540,16 @@ pub fn merges() -> u64 {
 /// Set `part set`'s hook on this thread (`None` clears it).
 pub fn set_hook(f: Option<Box<dyn FnMut()>>) {
     HOOK.with(|h| *h.borrow_mut() = f);
+}
+
+/// Run the hook [`set_hook`] set on this thread, if any: `part set` does before it reads, and a
+/// test's own verb may.
+pub fn run_hook() {
+    HOOK.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f();
+        }
+    });
 }
 
 /// One line of the file: where it starts, its bytes without the newline, and its fields.
@@ -501,11 +597,7 @@ fn part_set(
     src: &mut dyn Read,
     args: &[String],
 ) -> Result<BlobVerbOut, BlobVerbRefused> {
-    HOOK.with(|h| {
-        if let Some(f) = h.borrow_mut().as_mut() {
-            f();
-        }
-    });
+    run_hook();
     PLANS.with(|n| n.set(n.get() + 1));
     let (key, field, value) = (
         arg(args, 0, "KEY")?,
@@ -599,6 +691,32 @@ pub static BASE_SET: &[BlobVerb] = &[
     )
     .with_word("added"),
 ];
+
+/// The verb of a format that keys a node by its name: renaming it changes its address.
+pub static NAMED_SET: &[BlobVerb] = &[BlobVerb::edit(
+    "part rename",
+    "KEY NEWKEY",
+    EDIT,
+    VerbMerge::Pack,
+    VerbInput::Stream,
+    part_rename,
+)
+.with_word("renamed")];
+
+/// `KEY NEWKEY`: the line's own key.
+fn part_rename(
+    _ctx: &BlobVerbCtx<'_>,
+    src: &mut dyn Read,
+    args: &[String],
+) -> Result<BlobVerbOut, BlobVerbRefused> {
+    let (key, new) = (arg(args, 0, "KEY")?, arg(args, 1, "NEWKEY")?);
+    let ls = lines(src)?;
+    let l = line_of(&ls, key)?;
+    let plan = BlobPlan::new().span(l.at, key.len() as u64, new.as_bytes().to_vec());
+    Ok(BlobVerbOut::edit(plan, format!("renamed {key}\n"))
+        .touching(key)
+        .touching(new))
+}
 
 /// The verbs on a doc whose parents' records hold their children's ([`IxPack::containers`]):
 /// `part set` declares the line's parent too (its record changes with the line's).

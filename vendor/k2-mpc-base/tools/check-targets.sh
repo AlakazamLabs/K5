@@ -43,6 +43,9 @@
 # command with any other `$` is unreadable: a row its part's other commands don't satisfy is
 # reported as unreadable, not as unselected.
 #
+# That the part then ran a test of each target it is named for is judged from the run itself
+# (tools/each-target.sh), not here.
+#
 # Findings, each `check-targets: KIND: WHAT`:
 #   new         a target or feature with no row;
 #   stale       a row for no target, feature or #[ignore] (or a pending ignore that names its
@@ -57,6 +60,8 @@
 #               test, or `run by name: PATH`, a file that names it; and no pending row;
 #   pending     (landing mode only) a pending row;
 #   format      a row that can't be read, or a second row for the same target and features;
+#   reason      a target left out (built-only, excluded) because it is run "by hand": the reason says why
+#               no gate can run it;
 #   unreadable  a part named on a row whose commands can't be read.
 # Exit 0 clean, 1 findings, 2 usage.
 set -eu
@@ -69,7 +74,7 @@ ROOT=${1:-$(cd "$HERE/.." && pwd)}
 # PATH?PACKAGE for a crate a release cut leaves out: PATH missing, PACKAGE's rows are not
 # checked), and the package metadata key that makes a crate's bins fuzz targets (none in a public
 # cut)
-EXTRA_MANIFESTS="tools/mpc-tools/Cargo.toml"
+EXTRA_MANIFESTS="tools/mpc-tools/Cargo.toml tools/perf/Cargo.toml tools/timers-check/Cargo.toml"
 FUZZ_KEY=
 set --
 for m in $EXTRA_MANIFESTS; do set -- "$@" --extra "$m"; done

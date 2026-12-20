@@ -63,6 +63,7 @@ impl Drop for TmpDir {
 struct Fx {
     dir: TmpDir,
     host: Arc<TestHost>,
+    store: Arc<DocStore>,
     mgr: SessionManager,
     s: Arc<Session>,
 }
@@ -82,7 +83,7 @@ fn fx_with(tag: &str, config: Config) -> Fx {
         events: Mutex::new(Vec::new()),
     });
     let store = Arc::new(DocStore::open(dir.join("docs.redb")).unwrap());
-    let mgr = SessionManager::new(store, host.clone(), config);
+    let mgr = SessionManager::new(store.clone(), host.clone(), config);
     let s = mgr
         .open(
             Arc::new(TextFilePack::new("markdown", 4 << 20)),
@@ -96,6 +97,7 @@ fn fx_with(tag: &str, config: Config) -> Fx {
     Fx {
         dir: TmpDir(dir),
         host,
+        store,
         mgr,
         s,
     }
@@ -1066,6 +1068,7 @@ fn activity_is_a_bounded_ring_dropped_on_unload() {
     let Fx {
         dir: _dir,
         host,
+        store: _store,
         mgr,
         s,
     } = f;
@@ -1169,8 +1172,7 @@ fn presence_never_reaches_the_store() {
     let a = f.agent("a");
     let b = f.agent("b");
     let p = f.person("p");
-    let db = f.dir.0.join("docs.redb");
-    let before = std::fs::read(&db).unwrap();
+    let before = f.store.file_bytes_for_tests().unwrap();
     let id =
         f.s.claim(a, lines(2, 4), Some(60_000), Some("x".into()), true)
             .unwrap()
@@ -1203,7 +1205,7 @@ fn presence_never_reaches_the_store() {
     f.s.expire_idle().unwrap();
     assert!(!f.s.activity(p, 300).unwrap().is_empty());
     assert_eq!(
-        std::fs::read(&db).unwrap(),
+        f.store.file_bytes_for_tests().unwrap(),
         before,
         "the store file changed: presence must stay in memory"
     );

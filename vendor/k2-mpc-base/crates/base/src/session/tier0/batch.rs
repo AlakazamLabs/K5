@@ -21,8 +21,8 @@ use super::base::BaseSide;
 use super::node_claims::reach_of;
 use super::struct_index::Target;
 use super::verbs::{
-    check_plan, counts_of_diff, kit_flags, tool_output, units_of_diff, wants_dry_run, wants_json,
-    with_notes, Applied, Decision, KitFlags, Ran,
+    check_plan, counts_of_diff, kit_flags, one_line, tool_output, units_of_diff, wants_dry_run,
+    wants_json, with_notes, with_warnings, Applied, Caller, Decision, KitFlags, Ran,
 };
 use super::*;
 use crate::errors::Value;
@@ -450,7 +450,7 @@ impl BlobSession {
         let dry = f.dry_run;
         let now = self.now();
         // 1. admit, under the lock
-        let (pid, agent, auto, path, mut t, mut cheap) = {
+        let (who, agent, auto, path, mut t, mut cheap) = {
             let mut st = self.lock().map_err(whole)?;
             let st = &mut *st;
             let i = if dry {
@@ -470,10 +470,10 @@ impl BlobSession {
                     .map_err(whole)?
             };
             self.check_agent_verb(st, i).map_err(whole)?;
-            let pid = st.members[i].p.pid.clone();
-            self.check_lease(st, &pid, now).map_err(whole)?;
+            let who = Caller::new(st.members[i].p.clone(), now, &f);
+            self.check_lease(st, &who.p.pid, now).map_err(whole)?;
             for (j, p) in parsed.iter().enumerate() {
-                self.check_own_lease(st, &pid, p.verb)
+                self.check_own_lease(st, &who.p.pid, p.verb)
                     .map_err(|e| at_call(j + 1, e))?;
             }
             Self::check_verb_guards(st, &f).map_err(whole)?;
@@ -484,7 +484,7 @@ impl BlobSession {
                 self.grant(st, i, self.config.lease_auto_ms.max(1), now, true);
             }
             (
-                pid,
+                who,
                 st.members[i].p.kind == ParticipantKind::Agent,
                 auto,
                 st.key.path.clone(),
@@ -500,14 +500,19 @@ impl BlobSession {
             opts,
             as_data,
             spec: &spec,
-            pid: &pid,
+            who: &who,
+            pid: &who.p.pid,
             agent,
             path: &path,
         };
         let out = self.batch_planned(&go, &mut t, &mut cheap, &mut seed, info);
         if auto {
             if let Ok(mut st) = self.lock() {
-                if st.lease.as_ref().is_some_and(|l| l.auto && l.pid == pid) {
+                if st
+                    .lease
+                    .as_ref()
+                    .is_some_and(|l| l.auto && l.pid == who.p.pid)
+                {
                     self.end_lease(&mut st, LeaseEnd::Released);
                 }
             }
@@ -670,6 +675,7 @@ impl BlobSession {
                 LockWait::Try,
                 cheap,
                 &PackHints(&*self.pack),
+                t.wa,
             );
             let put = match put {
                 Ok(p) => p,
@@ -678,20 +684,32 @@ impl BlobSession {
                     return Err(whole(SessionError::from(e)));
                 }
             };
-            let digest = applied.digest_hex();
+            let stored = applied.digest_hex();
+            let digest = go.who.after_digest(&stored);
             let size_after = applied.written;
-            let checked = match &f.expect {
-                Some(x) if *x != digest => Err(whole(SessionError::NotAsPreviewed {
-                    expected: x.clone(),
-                    actual: digest.clone(),
-                })),
-                _ => Ok(()),
-            };
+            let checked = f.check_expect(&stored, &digest).map_err(whole);
             let checked = checked.and_then(|()| match &base {
                 Some((b, at_v)) => {
                     self.batch_check_base(b, t, go.spec, &before, &diff, &folded, at_v)
                 }
                 None => Ok(()),
+            });
+            // the file type's check of the new version, the batch as a whole (the same bytes as
+            // head make none)
+            let checked = checked.and_then(|()| {
+                if put.info().id == t.ver.blob {
+                    return Ok(());
+                }
+                let (blob, spans) = (&t.ver.blob, &folded.spans);
+                self.check_stored_change(
+                    t,
+                    BlobChangeHow::Batch,
+                    &go.who.p,
+                    blob,
+                    spans,
+                    size_after,
+                )
+                .map_err(whole)
             });
             if let Err(e) = checked {
                 self.blobs.finish(&t.space, put);
@@ -836,17 +854,15 @@ impl BlobSession {
                     p.verb,
                     &args,
                     json || p.json,
-                    go.pid,
+                    go.who,
                 )
                 .map_err(|e| at_call(k, e))?;
             let out = match ran {
                 Ran::Out(o) => o,
-                Ran::Refused { entry, why, next } => {
+                Ran::Refused(r) => {
                     return Err(stopped(
                         Some(k),
-                        Ok(Self::pack_refused(
-                            p.verb, entry, why, next, t.version, go.path,
-                        )),
+                        Ok(Self::pack_refused(p.verb, r, t.version, go.path)),
                     ))
                 }
             };
@@ -946,6 +962,7 @@ impl BlobSession {
             LockWait::Try,
             &cheap,
             &PackHints(&*self.pack),
+            t.wa,
         )?;
         let now = self.now();
         let mut guard = self.lock()?;
@@ -1112,6 +1129,19 @@ impl BlobSession {
             .collect()
     }
 
+    /// Each call's own warnings ([`BlobVerbOut::warning`]), in call order, naming the call.
+    fn batch_warnings(folded: &Folded) -> Vec<String> {
+        folded
+            .calls
+            .iter()
+            .enumerate()
+            .flat_map(|(j, d)| {
+                let lines = d.out.warnings.iter().filter_map(|w| one_line(w));
+                lines.map(move |w| format!("batch call {}: {w}", j + 1))
+            })
+            .collect()
+    }
+
     fn batch_names(go: &Go<'_>) -> String {
         go.parsed
             .iter()
@@ -1149,7 +1179,10 @@ impl BlobSession {
             blob: Some(Box::default()),
             ..Default::default()
         };
-        with_notes(o, rd, notes, go.as_data)
+        with_warnings(
+            with_notes(o, rd, notes, go.as_data),
+            Self::batch_warnings(folded),
+        )
     }
 
     /// A batch's output (a dry run's, `after` none): the calls' stdout, and the change from
@@ -1171,7 +1204,8 @@ impl BlobSession {
     ) -> ToolOutput {
         Self::batch_calls(folded, info);
         let last = folded.view.as_ref().unwrap_or(before);
-        let (units, more): (Vec<ChangedUnit>, usize) = units_of_diff(diff, before, last);
+        let (units, more): (Vec<ChangedUnit>, usize) =
+            units_of_diff(self.pack.attr_defaults(), diff, before, last);
         let removed: u64 = folded.spans.iter().map(|s| s.len).sum();
         let inserted: u64 = folded.spans.iter().map(|s| s.with.len() as u64).sum();
         let changed = Value::obj([
@@ -1239,7 +1273,10 @@ impl BlobSession {
             })),
             ..Default::default()
         };
-        with_notes(o, rd, notes, go.as_data)
+        with_warnings(
+            with_notes(o, rd, notes, go.as_data),
+            Self::batch_warnings(folded),
+        )
     }
 }
 
@@ -1258,6 +1295,8 @@ struct Go<'a> {
     opts: &'a crate::tools::ToolOptions,
     as_data: bool,
     spec: &'a IndexSpec,
+    /// The caller as admitted, and when.
+    who: &'a Caller,
     pid: &'a str,
     agent: bool,
     path: &'a str,

@@ -1,0 +1,15 @@
+[package]
+name = "n1-consumer-waiting"
+version = "0.0.0"
+license = "MIT OR Apache-2.0"
+edition = "2021"
+publish = false
+
+[features]
+# the previous release is v0.29.0 or later: it reads the waiting change's piece as this build does
+prev029 = []
+
+[workspace]
+
+[dependencies]
+k2-mpc-base = { path = "../old/crates/base" }

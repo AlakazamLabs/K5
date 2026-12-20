@@ -169,6 +169,17 @@ impl Session {
                 }
             }
         }
+        // the same for a keyed doc's field ([`Pack::composite`]) whose element the kit dropped
+        // (`live/deck_drop.rs`): a field written under it would be an orphan nothing shows
+        if !is_table && !crate::beta_plant::planted("undo-writes-orphan-field") {
+            if let Some((list, k)) =
+                crate::session::elem_of_map_key(self.pack.composite(), root, key)
+            {
+                if elem_state(cur, list, &k) == ElemState::Unknown {
+                    return Ok(conflict("dropped", None));
+                }
+            }
+        }
         Ok(match o.kind {
             ElemOpKind::Drop => conflict("dropped", None),
             ElemOpKind::MapSet | ElemOpKind::MapDelete => {
@@ -497,6 +508,7 @@ impl Session {
         taken: Option<&mut Vec<Option<Seq>>>,
         now: u64,
     ) -> Result<UndoOutcome> {
+        let client = self.engine_writer(st, i)?;
         let is_table = table::is_table(&self.schema);
         let live_keyed = st.doc.keyed_state()?;
         let mut world = World {
@@ -528,7 +540,7 @@ impl Session {
                     Some(d) => d,
                     None => Doc::load(self.schema, &world.live.encode_state()?)?,
                 };
-                let made = d.edit_applied(st.members[i].client, &p.edits)?;
+                let made = d.edit_applied(client, &p.edits)?;
                 for (key, x) in holder_updates(&made.applied, &p.restores) {
                     world.overlay.insert(key, x);
                 }
@@ -553,8 +565,10 @@ impl Session {
                 edits: p.edits,
                 kind,
                 of,
+                words: Vec::new(),
                 restores: None,
                 elem_restores: p.restores,
+                windows: Vec::new(),
             });
         }
         let skipped = self.elem_conflict_regions(st, &live_keyed, skipped)?;
@@ -569,7 +583,8 @@ impl Session {
             let pid = st.members[i].p.pid.clone();
             let mut overridden = self.overridden(st, &t, &overrides)?;
             grid::drop_own(&mut overridden, &pid);
-            let plan = self.plan_overrides(st, &overridden, "a revert", before, before + 1, now)?;
+            let change = st.next_change();
+            let plan = self.plan_overrides(st, &overridden, "a revert", before, change, now)?;
             if st.last_version_seq != st.version {
                 let snap = self.snapshot(st)?;
                 versions.push(Self::version_of(
@@ -582,11 +597,11 @@ impl Session {
                 ));
             }
             st.next_note_rows = plan.note_rows();
-            finish = Some((overridden, plan));
+            finish = Some((overridden, plan, change));
         }
         let (result, done) = self.commit(st, i, steps, now, versions)?;
-        if let Some((overridden, plan)) = finish {
-            self.finish_overrides(st, overridden, plan, before, before + 1)?;
+        if let Some((overridden, plan, change)) = finish {
+            self.finish_overrides(st, overridden, plan, before, change)?;
         }
         let steps = done.len();
         if let Some(t) = taken {
@@ -661,7 +676,10 @@ impl Session {
                 row.insert(c.clone(), Value::str(v));
             }
         }
-        for seq in (own..=st.version).rev() {
+        let mut next = st.version;
+        while next >= own {
+            let seq = next;
+            next = st.lost.before(seq);
             let Some(rec) = store.revert_record(self.doc_id, seq)? else {
                 return Ok(None);
             };
@@ -831,9 +849,11 @@ impl Session {
                     let batch = Batch {
                         seq,
                         on_behalf_of: b.on_behalf_of,
-                        regions: Vec::new(),
-                        run: None,
+                        regions: Default::default(),
                         touched: false,
+                        made: undo::Made::Held,
+                        run: undo::Run::Off,
+                        cached: true,
                     };
                     self.push_batch(st, &pid, batch, origin);
                 }

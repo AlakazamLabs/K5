@@ -57,11 +57,24 @@ impl Drop for TmpDir {
 struct Fx {
     _dir: TmpDir,
     _mgr: SessionManager,
+    store: Arc<DocStore>,
+    id: u64,
     s: Arc<Session>,
 }
 
 /// A doc on the default config (participants_max 32, agent client reuse on).
 fn fx(tag: &str) -> Fx {
+    fx_with(tag, Config::default())
+}
+
+/// [`fx`] at writers cap `cap` (0: no cap), set here: never the test build's environment.
+fn fx_at(tag: &str, cap: usize) -> Fx {
+    let mut cfg = Config::default();
+    cfg.writers_max = cap;
+    fx_with(tag, cfg)
+}
+
+fn fx_with(tag: &str, cfg: Config) -> Fx {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "k2mb-agents-cap-{tag}-{}-{}",
@@ -73,20 +86,22 @@ fn fx(tag: &str) -> Fx {
     let host = Arc::new(TestHost {
         now: AtomicU64::new(1_000_000),
     });
-    let cfg = Config::default();
     assert_eq!(cfg.participants_max, CAP, "the default cap");
     assert!(cfg.reuse_agent_clients, "agent reuse is on by default");
     let store = Arc::new(DocStore::open(dir.join("docs.redb")).unwrap());
-    let mgr = SessionManager::new(store, host, cfg);
+    let mgr = SessionManager::new(store.clone(), host, cfg);
     let key = DocKey {
         space: "ws".into(),
         path: "notes.md".into(),
     };
     let pack = Arc::new(TextFilePack::new("markdown", 4 << 20));
     let s = mgr.open(pack, &key, Some(DOC.as_bytes())).unwrap();
+    let id = store.find(&key).unwrap().unwrap();
     Fx {
         _dir: TmpDir(dir),
         _mgr: mgr,
+        store,
+        id,
         s,
     }
 }
@@ -148,6 +163,10 @@ impl Fx {
     }
     fn version(&self) -> u64 {
         self.s.status().unwrap().version
+    }
+    /// The doc's writers with an owner row.
+    fn owned(&self) -> usize {
+        self.store.clients_of(self.id).unwrap().len()
     }
 }
 
@@ -229,70 +248,125 @@ fn own_replica_and_assistant_agents_take_a_slot_each() {
 /// An agent joining again under its own pid takes no second slot: a second connection while
 /// its first is open, its shared (one-shot) connection twice, and, after it left, a join that
 /// gets its client ID back (`Config::reuse_agent_clients`) and its one slot. A reused client ID
-/// brings no slot: when the freed slot was taken meanwhile, the returning agent watches.
+/// brings no slot: when the freed slot was taken meanwhile, the returning agent watches. Where
+/// everybody shares (cap 1) the agent has no client ID to get back: the slots are as before, it
+/// returns under an id none of its connections had, each of its changes is its own and its
+/// connection's, and nobody's writer is added.
 #[test]
 fn an_agent_rejoining_under_its_own_pid_takes_no_second_slot() {
-    let f = fx("rejoin");
-    let first = f.join(person("p0"));
-    for n in 1..CAP / 2 {
-        f.join(person(&format!("p{n}")));
-    }
-    for n in 1..CAP / 2 {
-        f.join(agent(&format!("a{n}")));
-    }
-    let j0 = f.s.join(agent("bot"), Stay::Held).unwrap();
-    f.edit(j0.conn).unwrap();
-    assert_eq!(f.pids(first).len(), CAP, "the cap is full");
-    assert_eq!(f.watching(first), 0);
+    for cap in [0, 1] {
+        let f = fx_at("rejoin", cap);
+        let owned0 = f.owned();
+        let first = f.join(person("p0"));
+        for n in 1..CAP / 2 {
+            f.join(person(&format!("p{n}")));
+        }
+        for n in 1..CAP / 2 {
+            f.join(agent(&format!("a{n}")));
+        }
+        let from = f.version();
+        let j0 = f.s.join(agent("bot"), Stay::Held).unwrap();
+        assert_eq!(j0.shared_writer, cap == 1, "control: cap {cap}");
+        f.edit(j0.conn).unwrap();
+        assert_eq!(f.pids(first).len(), CAP, "cap {cap}: the cap is full");
+        assert_eq!(f.watching(first), 0, "cap {cap}");
 
-    // a second connection while the first is open
-    let j1 = f.s.join(agent("bot"), Stay::Held).unwrap();
-    f.edit(j1.conn).expect("a second connection edits");
-    // the shared one-shot connection, twice: one connection
-    let s1 = f.s.join_shared(agent("bot"), Stay::UntilIdle).unwrap();
-    let s2 = f.s.join_shared(agent("bot"), Stay::UntilIdle).unwrap();
-    assert_eq!(s1.conn, s2.conn, "the shared connection is reused");
-    f.edit(s1.conn).unwrap();
-    assert_eq!(f.pids(first).len(), CAP, "one pid, one slot");
-    assert_eq!(f.watching(first), 0, "a pid already here watches");
+        // a second connection while the first is open
+        let j1 = f.s.join(agent("bot"), Stay::Held).unwrap();
+        f.edit(j1.conn).expect("a second connection edits");
+        // the shared one-shot connection, twice: one connection
+        let s1 = f.s.join_shared(agent("bot"), Stay::UntilIdle).unwrap();
+        let s2 = f.s.join_shared(agent("bot"), Stay::UntilIdle).unwrap();
+        assert_eq!(
+            s1.conn, s2.conn,
+            "cap {cap}: the shared connection is reused"
+        );
+        f.edit(s1.conn).unwrap();
+        assert_eq!(f.pids(first).len(), CAP, "cap {cap}: one pid, one slot");
+        assert_eq!(
+            f.watching(first),
+            0,
+            "cap {cap}: a pid already here watches"
+        );
 
-    // it leaves altogether and comes back: a client ID of its own, and its one slot
-    let mine = [j0.client, j1.client, s1.client];
-    for c in [j0.conn, j1.conn, s1.conn] {
-        assert!(f.s.leave(c).unwrap());
+        // it leaves altogether and comes back: a client ID of its own, and its one slot
+        let mine = [j0.client, j1.client, s1.client];
+        let wires = [j0, j1, s1].map(|j| j.wire_id);
+        for c in [j0.conn, j1.conn, s1.conn] {
+            assert!(f.s.leave(c).unwrap());
+        }
+        assert_eq!(f.pids(first).len(), CAP - 1, "cap {cap}");
+        let back = f.s.join(agent("bot"), Stay::Held).unwrap();
+        if cap == 0 {
+            assert!(mine.contains(&back.client), "reuse is on: {mine:?}");
+        } else {
+            assert!(
+                back.shared_writer && !wires.contains(&back.wire_id),
+                "row: cap {cap}: it shares, under an id none of its connections had: {back:?}"
+            );
+        }
+        f.edit(back.conn).unwrap();
+        assert_eq!(f.pids(first).len(), CAP, "cap {cap}");
+        assert_eq!(f.watching(first), 0, "cap {cap}");
+        let again = f.s.join(agent("bot"), Stay::Held).unwrap();
+        f.edit(again.conn).unwrap();
+        assert_eq!(f.pids(first).len(), CAP, "cap {cap}: still one slot");
+
+        // the cap holds: a new agent watches
+        let late = f.join(agent("late-agent"));
+        assert_eq!(f.watching(first), 1, "cap {cap}");
+        assert_eq!(f.edit(late), Err(past_cap()), "cap {cap}");
+        // a watching agent joining again under its own pid stays one watcher
+        let late2 = f.join(agent("late-agent"));
+        assert_eq!(f.edit(late2), Err(past_cap()), "cap {cap}");
+        assert_eq!(f.watching(first), 1, "cap {cap}");
+
+        // a reused client ID brings no slot: the agent leaves, a new agent takes the slot, and
+        // the agent's return (its client ID back) watches
+        for c in [back.conn, again.conn] {
+            assert!(f.s.leave(c).unwrap());
+        }
+        let taker = f.join(agent("taker"));
+        f.edit(taker).expect("the freed slot is the new agent's");
+        assert_eq!(f.pids(first).len(), CAP, "cap {cap}");
+        let ret = f.s.join(agent("bot"), Stay::Held).unwrap();
+        if cap == 0 {
+            assert!(mine.contains(&ret.client), "its client ID back");
+        } else {
+            let had = [j0, j1, s1, back, again].map(|j| j.wire_id);
+            assert!(
+                !had.contains(&ret.wire_id),
+                "row: cap {cap}: it returns under an id none of its connections had: {ret:?}"
+            );
+        }
+        assert_eq!(
+            f.watching(first),
+            2,
+            "cap {cap}: the returning agent watches"
+        );
+        assert!(!f.has_row(first, "bot"), "cap {cap}");
+        assert_eq!(f.edit(ret.conn), Err(past_cap()), "cap {cap}");
+        if cap == 0 {
+            continue;
+        }
+        let bots: Vec<u64> =
+            f.s.events_since(first, from)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.pid == "bot")
+                .map(|e| e.client)
+                .collect();
+        assert_eq!(
+            bots,
+            [j0, j1, s1, back, again].map(|j| j.wire_id),
+            "row: cap {cap}: each of its changes is its own, its connection's"
+        );
+        assert_eq!(
+            f.owned(),
+            owned0,
+            "row: cap {cap}: nobody's writer is added"
+        );
     }
-    assert_eq!(f.pids(first).len(), CAP - 1);
-    let back = f.s.join(agent("bot"), Stay::Held).unwrap();
-    assert!(mine.contains(&back.client), "reuse is on: {mine:?}");
-    f.edit(back.conn).unwrap();
-    assert_eq!(f.pids(first).len(), CAP);
-    assert_eq!(f.watching(first), 0);
-    let again = f.s.join(agent("bot"), Stay::Held).unwrap();
-    f.edit(again.conn).unwrap();
-    assert_eq!(f.pids(first).len(), CAP, "still one slot");
-
-    // the cap holds: a new agent watches
-    let late = f.join(agent("late-agent"));
-    assert_eq!(f.watching(first), 1);
-    assert_eq!(f.edit(late), Err(past_cap()));
-    // a watching agent joining again under its own pid stays one watcher
-    let late2 = f.join(agent("late-agent"));
-    assert_eq!(f.edit(late2), Err(past_cap()));
-    assert_eq!(f.watching(first), 1);
-
-    // a reused client ID brings no slot: the agent leaves, a new agent takes the slot, and
-    // the agent's return (its client ID back) watches
-    for c in [back.conn, again.conn] {
-        assert!(f.s.leave(c).unwrap());
-    }
-    let taker = f.join(agent("taker"));
-    f.edit(taker).expect("the freed slot is the new agent's");
-    assert_eq!(f.pids(first).len(), CAP);
-    let ret = f.s.join(agent("bot"), Stay::Held).unwrap();
-    assert!(mine.contains(&ret.client), "its client ID back");
-    assert_eq!(f.watching(first), 2, "the returning agent watches");
-    assert!(!f.has_row(first, "bot"));
-    assert_eq!(f.edit(ret.conn), Err(past_cap()));
 }
 
 /// A tool connection on the CLI path (`join_shared` + `run_tool`) counts as an agent: it takes

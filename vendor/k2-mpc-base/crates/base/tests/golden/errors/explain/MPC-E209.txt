@@ -1,0 +1,27 @@
+MPC-E209 named_by_person (history and undo)
+exit:     3
+message:  version {version} has a name that isn't a program's to change; nothing changed
+next:     A person named this version, or it is the doc's original under the kit's own name, so an agent or an app can neither replace the name nor take it off. (A version named before the kit noted who did counts as a person's.) Don't retry: give another version the name (without --version, the doc as it is now), or ask a person.
+step:     log; why: That version's name isn't yours to change; give another one the name (log lists them, or name the doc as it is now), or ask a person to change it.
+rule:     K-HIST-9
+verbs:    version --name
+status:   live
+--- json
+{
+  "id": "MPC-E209",
+  "name": "named_by_person",
+  "area": "history and undo",
+  "exit": 3,
+  "message": "version {version} has a name that isn't a program's to change; nothing changed",
+  "next": "A person named this version, or it is the doc's original under the kit's own name, so an agent or an app can neither replace the name nor take it off. (A version named before the kit noted who did counts as a person's.) Don't retry: give another version the name (without --version, the doc as it is now), or ask a person.",
+  "next_step": {
+    "verb": "log",
+    "args": [],
+    "why": "That version's name isn't yours to change; give another one the name (log lists them, or name the doc as it is now), or ask a person to change it."
+  },
+  "rule": "K-HIST-9",
+  "verbs": ["version --name"],
+  "returned_by": ["version --name"],
+  "status": "live",
+  "since_or_until": null
+}

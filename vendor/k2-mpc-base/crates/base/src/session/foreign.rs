@@ -141,6 +141,111 @@ pub(crate) fn compose(hs: &mut Vec<Shape>, base_len: usize, s: usize, e: usize, 
     *hs = canonical(base_len, &out);
 }
 
+/// [`compose`] of several later hunks at once (window coordinates, sorted, not overlapping), all of
+/// one change: one pass over the window's pieces, however many hunks there are.
+fn compose_all(hs: &mut Vec<Shape>, base_len: usize, hunks: &[Shape]) {
+    let ps = pieces(base_len, hs);
+    let mut out = Vec::with_capacity(ps.len() + 2 * hunks.len());
+    // the next hunk, and whether its own run is out already (it deletes on into the next piece)
+    let (mut k, mut placed, mut at) = (0, false, 0);
+    for p in ps {
+        loop_work!("undo regions carried: pieces and hunks", 1);
+        let (lo, hi) = (at, at + p.len());
+        at = hi;
+        let mut from = lo;
+        while let Some(&(s, e, n)) = hunks.get(k).filter(|h| placed || h.0 < hi) {
+            loop_work!("undo regions carried: pieces and hunks", 1);
+            if !placed {
+                if s > from {
+                    out.push(p.slice(from - lo, s - lo));
+                    from = s;
+                }
+                if n > 0 {
+                    out.push(Piece::Foreign(n));
+                }
+                placed = true;
+            }
+            from = from.max(e.min(hi));
+            if e > hi {
+                break;
+            }
+            (k, placed) = (k + 1, false);
+        }
+        if from < hi {
+            out.push(p.slice(from - lo, hi - lo));
+        }
+    }
+    // what is put in at the window's end
+    for &(_, _, n) in hunks.iter().skip(k).filter(|h| h.2 > 0) {
+        out.push(Piece::Foreign(n));
+    }
+    *hs = canonical(base_len, &out);
+}
+
+/// One change's hunks on a root, laid out for carrying many positions through them: each reads the
+/// hunks near it, found by a search, and takes how far all the ones before moved it as one sum.
+pub(crate) struct Moves {
+    shapes: Vec<Shape>,
+    /// `[k]`: how far the first `k` hunks together move what is after them.
+    moved: Vec<isize>,
+}
+
+impl Moves {
+    /// `shapes`: canonical (sorted, not overlapping).
+    pub fn new(shapes: Vec<Shape>) -> Self {
+        let mut sum = 0;
+        let mut moved = Vec::with_capacity(shapes.len() + 1);
+        moved.push(0);
+        for &(s, e, n) in &shapes {
+            sum += n as isize - (e - s) as isize;
+            moved.push(sum);
+        }
+        Self { shapes, moved }
+    }
+
+    pub fn of(hunks: &[Hunk]) -> Self {
+        Self::new(shapes(hunks))
+    }
+
+    /// The hunks that overlap or touch `start..=end`, and how far the ones before them moved it.
+    fn near(&self, start: usize, end: usize) -> (&[Shape], isize) {
+        let lo = self.shapes.partition_point(|h| h.1 < start);
+        let n = self.shapes[lo..].partition_point(|h| h.0 <= end);
+        (&self.shapes[lo..lo + n], self.moved[lo])
+    }
+
+    /// Carry a region's window through the change: its bounds (the start [`Bias::Before`], the end
+    /// [`Bias::After`]) and, unless `keep` is false, theirs ([`carry_window`]). Returns what the
+    /// edges met and whether any hunk was inside or touching.
+    pub fn carry(
+        &self,
+        start: &mut usize,
+        end: &mut usize,
+        theirs: &mut Vec<Shape>,
+        base_len: usize,
+        keep: bool,
+    ) -> (Crossed, bool) {
+        // the old way: every hunk read for each region
+        old_way! {
+            let all = &self.shapes[..];
+            let touched = all.iter().any(|h| h.0 <= *end && h.1 >= *start);
+            let c = carry_window(*start, *end, all, theirs, base_len, keep);
+            *start = transform_shape(*start, all, Bias::Before);
+            *end = transform_shape(*end, all, Bias::After);
+            return (c, touched);
+        }
+        let (near, by) = self.near(*start, *end);
+        loop_work!(
+            "undo regions carried: hunks read per region",
+            near.len() + 1
+        );
+        let c = carry_window(*start, *end, near, theirs, base_len, keep);
+        let to = |p: usize, bias| (transform_shape(p, near, bias) as isize + by) as usize;
+        (*start, *end) = (to(*start, Bias::Before), to(*end, Bias::After));
+        (c, !near.is_empty())
+    }
+}
+
 /// Drop the first `n` bytes of the window: foreign elements an insertion at a shared edge
 /// put there, which belong to the left region (U8). `false` when the window doesn't start
 /// with `n` bytes of foreign elements (then the caller treats the region as tainted).
@@ -215,16 +320,25 @@ pub(crate) fn carry_window(
         theirs.clear();
         return c;
     }
-    // back to front: the earlier hunks keep their window offsets
-    for &(s, e, n) in hunks.iter().rev() {
-        let inside = if s == e {
-            start <= s && s <= end
-        } else {
-            start <= s && e <= end
-        };
-        if inside {
-            compose(theirs, base_len, s - start, e - start, n);
+    let inside = |&&(s, e, _): &&Shape| match s == e {
+        true => start <= s && s <= end,
+        false => start <= s && e <= end,
+    };
+    let inside: Vec<Shape> = hunks
+        .iter()
+        .filter(inside)
+        .map(|&(s, e, n)| (s - start, e - start, n))
+        .collect();
+    match inside[..] {
+        // the old way: back to front, each hunk composed alone
+        _ if old_loops!() => {
+            for &(s, e, n) in inside.iter().rev() {
+                compose(theirs, base_len, s, e, n);
+            }
         }
+        [] => {}
+        [(s, e, n)] => compose(theirs, base_len, s, e, n),
+        _ => compose_all(theirs, base_len, &inside),
     }
     debug_assert!(theirs
         .iter()
@@ -425,6 +539,52 @@ mod tests {
                 let got = materialize(&hs, &base, &window).expect("window matches");
                 prop_assert_eq!(&got, &want);
                 prop_assert_eq!(diff::apply(&base, &got), window.clone());
+            }
+        }
+
+        /// Many hunks at once leave what one after another do: composed in one pass, and carried
+        /// by reading only the hunks near.
+        #[test]
+        fn carrying_many_hunks_at_once_is_carrying_each(
+            base in "[ab]{0,12}",
+            changes in prop::collection::vec(
+                prop::collection::vec((0usize..5, 0usize..4, 0usize..3), 1..8), 1..4),
+            start in 0usize..20,
+        ) {
+            let (mut s1, mut e1, mut t1) = (start, start + base.len(), Vec::new());
+            let (mut s2, mut e2, mut t2) = (s1, e1, Vec::new());
+            let mut tainted = false;
+            for raw in changes {
+                // canonical: sorted, never touching
+                let mut hs: Vec<Shape> = Vec::new();
+                for (gap, d, n) in raw {
+                    let s = hs.last().map_or(gap, |h| h.1 + 1 + gap);
+                    if d > 0 || n > 0 {
+                        hs.push((s, s + d, n));
+                    }
+                }
+                // the reference: every hunk read for every position, composed back to front
+                let crosses = |p: usize| hs.iter().any(|&(s, e, _)| s < p && p < e);
+                let want = Crossed { start: crosses(s1), end: crosses(e1) };
+                if tainted || want.start || want.end {
+                    t1.clear();
+                } else {
+                    for &(s, e, n) in hs.iter().rev() {
+                        let inside = if s == e { s1 <= s && s <= e1 } else { s1 <= s && e <= e1 };
+                        if inside {
+                            compose(&mut t1, base.len(), s - s1, e - s1, n);
+                        }
+                    }
+                }
+                let touched = hs.iter().any(|h| h.0 <= e1 && h.1 >= s1);
+                s1 = transform_shape(s1, &hs, Bias::Before);
+                e1 = transform_shape(e1, &hs, Bias::After);
+                let (got, near) = Moves::new(hs).carry(&mut s2, &mut e2, &mut t2, base.len(), !tainted);
+                prop_assert_eq!((got, near), (want, touched));
+                prop_assert_eq!((s1, e1, &t1), (s2, e2, &t2));
+                tainted |= want.start || want.end;
+                e1 = e1.max(s1);
+                e2 = e2.max(s2);
             }
         }
     }

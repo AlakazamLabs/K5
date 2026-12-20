@@ -2,26 +2,22 @@
 
 use super::position::LineRange;
 use crate::text::diff::{self, Hunk};
+use crate::text::live::{LiveText, Seen};
 use crate::text::myers::{self, Budget};
 
-fn newlines(b: &[u8]) -> usize {
-    b.iter().filter(|&&c| c == b'\n').count()
-}
-
 /// Lines of `after` touched by `hunks` (in `before` coordinates), merged when they touch.
-/// A pure deletion marks the line where it happened.
-pub(crate) fn changed_lines(root: &str, after: &str, hunks: &[Hunk]) -> Vec<LineRange> {
-    let a = after.as_bytes();
+/// A pure deletion marks the line where it happened. The line numbers come from `after`'s index.
+pub(crate) fn changed_lines(root: &str, after: &LiveText, hunks: &[Hunk]) -> Vec<LineRange> {
+    let mut counts = after.counts();
     let mut out: Vec<LineRange> = Vec::new();
-    let (mut delta, mut counted, mut line) = (0isize, 0usize, 1usize);
+    let mut delta = 0isize;
     for h in hunks {
         let ns = (h.start as isize + delta) as usize;
         let ne = ns + h.insert.len();
         delta += h.insert.len() as isize - (h.end - h.start) as isize;
-        line += newlines(&a[counted..ns]);
-        counted = ns;
+        let line = counts.breaks(ns) + 1;
         let last = if ne > ns {
-            line + newlines(&a[ns..ne - 1])
+            counts.breaks(ne - 1) + 1
         } else {
             line
         };
@@ -37,44 +33,95 @@ pub(crate) fn changed_lines(root: &str, after: &str, hunks: &[Hunk]) -> Vec<Line
     out
 }
 
+/// The bytes of `after` from the start of the first line `hunks` (in the text before's
+/// coordinates) touched to the end of the last (its `\n` left out): the lines
+/// [`changed_lines`] names, found from the hunks by looking out to the nearest line breaks, so it
+/// costs those lines and never the text. `None` without a hunk.
+pub(crate) fn edited_span(after: &LiveText, hunks: &[Hunk]) -> Option<(usize, usize)> {
+    let (first, (last, before_last)) = (hunks.first()?, hunks.split_last()?);
+    let grown: isize = before_last
+        .iter()
+        .map(|h| h.insert.len() as isize - (h.end - h.start) as isize)
+        .sum();
+    let at = (last.start as isize + grown) as usize;
+    // a `\n` inserted last ends the last line it typed: the line after is not the edit's
+    let own_break = !crate::beta_plant::planted("edited-span-takes-next-line");
+    let in_last = at + last.insert.len().saturating_sub(usize::from(own_break));
+    Some((
+        after.start_of_line(first.start),
+        after.next_break(in_last).unwrap_or(after.len()),
+    ))
+}
+
 /// `(lines added, lines removed)` as a line diff (`diff -u`) would count them, computed only
-/// over the lines the hunks touch.
-pub(crate) fn line_counts(before: &str, after: &str, hunks: &[Hunk]) -> (usize, usize) {
-    let b = before.as_bytes();
-    let line_start = |p: usize| {
-        b[..p]
-            .iter()
-            .rposition(|&c| c == b'\n')
-            .map_or(0, |i| i + 1)
-    };
-    let line_end = |p: usize| {
-        b[p..]
-            .iter()
-            .position(|&c| c == b'\n')
-            .map_or(b.len(), |i| p + i + 1)
-    };
-    // groups of hunks over disjoint line spans: (old start, old end, shift before, own shift)
-    let mut groups: Vec<(usize, usize, isize, isize)> = Vec::new();
+/// over the lines the hunks touch. A change inside one line is that line, changed, whatever its
+/// length: only what the hunks span is compared.
+pub(crate) fn line_counts(before: &LiveText, after: &LiveText, hunks: &[Hunk]) -> (usize, usize) {
+    // the places asked for are in order: each search goes on from the last one
+    let (mut starts, mut ends) = (Seen::default(), Seen::default());
+    // groups of hunks over disjoint line spans, with the bytes of the old text each spans
+    struct Group {
+        lines: (usize, usize),
+        shift: isize,
+        grow: isize,
+        span: (usize, usize),
+    }
+    let mut groups: Vec<Group> = Vec::new();
     let mut delta = 0isize;
     for h in hunks {
-        let s = line_start(h.start);
-        let e = line_end(if h.end > h.start { h.end - 1 } else { h.start });
+        let last = if h.end > h.start { h.end - 1 } else { h.start };
         let grow = h.insert.len() as isize - (h.end - h.start) as isize;
+        // in the lines of the hunk before: no search (the old way searched for every hunk)
+        if let Some(g) = groups
+            .last_mut()
+            .filter(|g| last < g.lines.1 && !old_loops!())
+        {
+            g.grow += grow;
+            g.span.1 = h.end;
+            delta += grow;
+            continue;
+        }
+        let (s, e) = match old_loops!() {
+            // the old way: each search from the text's start
+            true => (before.start_of_line(h.start), before.next_break(last)),
+            false => (
+                before.start_of_line_from(h.start, &mut starts),
+                before.next_break_from(last, &mut ends),
+            ),
+        };
+        let e = e.map_or(before.len(), |k| k + 1);
         match groups.last_mut() {
-            Some(g) if s < g.1 => {
-                g.1 = g.1.max(e);
-                g.3 += grow;
+            Some(g) if s < g.lines.1 => {
+                g.lines.1 = g.lines.1.max(e);
+                g.grow += grow;
+                g.span.1 = h.end;
             }
-            _ => groups.push((s, e, delta, grow)),
+            _ => groups.push(Group {
+                lines: (s, e),
+                shift: delta,
+                grow,
+                span: (h.start, h.end),
+            }),
         }
         delta += grow;
     }
     let (mut added, mut removed) = (0, 0);
     // One work budget for the whole count, so it is deterministic and O(input) (see text/myers.rs).
     let mut budget = Budget::for_input(before.len() + after.len());
-    for (s, e, d0, d) in groups {
-        let old = &before[s..e];
-        let new = &after[(s as isize + d0) as usize..(e as isize + d0 + d) as usize];
+    for g in groups {
+        let ((s, e), (a, b), d0, d) = (g.lines, g.span, g.shift, g.grow);
+        let new_at = |p: usize, shift: isize| (p as isize + shift) as usize;
+        let (ns, ne) = (new_at(s, d0), new_at(e, d0 + d));
+        let (old, new) = (&before[a..b], &after[new_at(a, d0)..new_at(b, d0 + d)]);
+        text_work!(walked, (old.len() + new.len()) as u64);
+        if !old.contains('\n') && !new.contains('\n') {
+            if old != new {
+                added += usize::from(ne > ns);
+                removed += usize::from(e > s);
+            }
+            continue;
+        }
+        let (old, new) = (&before[s..e], &after[ns..ne]);
         for c in myers::diff(&diff::lines(old), &diff::lines(new), &mut budget) {
             added += c.new.len();
             removed += c.old.len();
@@ -90,11 +137,12 @@ mod tests {
 
     fn sum(before: &str, after: &str) -> (Vec<(usize, usize)>, (usize, usize)) {
         let hs = diff::hunks(before, after);
-        let ch = changed_lines("r", after, &hs)
+        let ch = changed_lines("r", &after.to_owned().into(), &hs)
             .into_iter()
             .map(|r| (r.first, r.last))
             .collect();
-        (ch, line_counts(before, after, &hs))
+        let text = |t: &str| LiveText::from(t.to_owned());
+        (ch, line_counts(&text(before), &text(after), &hs))
     }
 
     #[test]

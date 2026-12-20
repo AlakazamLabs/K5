@@ -1,7 +1,8 @@
 //! The kit's address grammar on the grid verbs, through
 //! `Session::run_tool` on a table doc (the grid test pack): the `@k:` key form, a bare number
 //! that is never a position, and an ambiguous name or `--where` refused with exit 2,
-//! `MPC-E170 ambiguous_address` and every candidate in `details.candidates` (the golden
+//! `MPC-E170 ambiguous_address` and its first 20 candidates in `details.candidates` with
+//! `details.candidates_total` (the golden
 //! below), never resolved to the first match. Public API only.
 
 #[path = "grid_pack/mod.rs"]
@@ -167,7 +168,7 @@ fn an_ambiguous_name_is_refused_with_its_candidates() {
         );
         assert_eq!(
             r.to_value().get("details").unwrap().to_json(),
-            r##"{"what":"column","given":"city","candidates":[{"address":"@k:c2","position":"#2"},{"address":"@k:c3","position":"#3"}]}"##,
+            r##"{"what":"column","given":"city","candidates":[{"address":"@k:c2","position":"#2"},{"address":"@k:c3","position":"#3"}],"candidates_total":2}"##,
             "{a}"
         );
     }
@@ -193,8 +194,89 @@ fn an_ambiguous_where_is_refused_with_its_candidates() {
         );
         assert_eq!(
             r.to_value().get("details").unwrap().to_json(),
-            r##"{"what":"row","given":"c1=k2","candidates":[{"address":"@k:r2","position":"#2"},{"address":"@k:r3","position":"#3"}]}"##,
+            r##"{"what":"row","given":"c1=k2","candidates":[{"address":"@k:r2","position":"#2"},{"address":"@k:r3","position":"#3"}],"candidates_total":2}"##,
             "{a}"
         );
     }
+}
+
+/// Past 20 matches the refusal lists the first 20 in row order, with their `@k:` and `#N`, says
+/// how many there are, and its line names the same 20, how many more, and what lists them all.
+/// Finding their `#N` is one walk of the live rows (the kit's timing-free count), not one per
+/// match: the old per-candidate walk is about 2,000,000 steps here.
+#[test]
+fn an_ambiguous_where_lists_twenty_found_in_one_walk() {
+    let mut seed = String::from("id,v\n");
+    for i in 0..2_000 {
+        seed.push_str(&format!("k{i},x\n"));
+    }
+    let f = fx(&seed);
+    let before = k2_mpc_base::differential::candidate_steps();
+    let r = ambiguous(&f, "cell get --where v=x --col id");
+    let steps = k2_mpc_base::differential::candidate_steps() - before;
+    println!("candidate steps: {steps} (one walk: at most 2000)");
+    assert!(
+        steps <= 2_000,
+        "{steps} steps: more than one walk of the rows"
+    );
+    let details = r.to_value().get("details").unwrap().to_json();
+    let want_candidates: Vec<String> = (1..=20)
+        .map(|n| format!(r##"{{"address":"@k:r{n}","position":"#{n}"}}"##))
+        .collect();
+    assert_eq!(
+        details,
+        format!(
+            r#"{{"what":"row","given":"c2=x","candidates":[{}],"candidates_total":2000}}"#,
+            want_candidates.join(",")
+        )
+    );
+    let keys: Vec<String> = (1..=20).map(|n| format!("r{n}")).collect();
+    assert_eq!(
+        r.message(),
+        format!(
+            "2000 rows where c2 is \"x\": {} and 1980 more (name one by key; row list --where \
+             c2=x lists every one)",
+            keys.join(", ")
+        )
+    );
+}
+
+/// The long case: every row of a grid at the row limit matches (`--where v=` on blank rows).
+/// The refusal stays 20 candidates whatever the count, and the walk stops at the twentieth.
+#[test]
+fn an_ambiguous_where_at_the_row_limit_stays_twenty() {
+    let mut seed = String::from("id,v\n");
+    seed.push_str(&"\n".repeat(99_000));
+    let f = fx(&seed);
+    let before = k2_mpc_base::differential::candidate_steps();
+    let r = ambiguous(&f, "cell get --where v= --col id");
+    let steps = k2_mpc_base::differential::candidate_steps() - before;
+    let v = r.to_value();
+    let d = v.get("details").unwrap();
+    println!(
+        "candidate steps: {steps}; report {} bytes",
+        v.to_json().len()
+    );
+    assert_eq!(steps, 20, "the walk stops at the twentieth match");
+    assert_eq!(
+        d.get("candidates_total").and_then(|t| t.as_u64()),
+        Some(99_000)
+    );
+    assert!(
+        d.to_json()
+            .contains(r##"{"address":"@k:r20","position":"#20"}]"##),
+        "{}",
+        d.to_json()
+    );
+    assert!(
+        r.message()
+            .ends_with("and 98980 more (name one by key; row list --where c2= lists every one)"),
+        "{}",
+        r.message()
+    );
+    assert!(
+        v.to_json().len() < 4_096,
+        "the report is bounded: {} bytes",
+        v.to_json().len()
+    );
 }

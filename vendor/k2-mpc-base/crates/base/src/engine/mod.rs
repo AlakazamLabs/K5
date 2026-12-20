@@ -28,8 +28,6 @@ pub(crate) use self::keys::native_gens_key;
 pub use self::keys::NativeKeys;
 #[cfg(all(feature = "conformance", feature = "native"))]
 pub(crate) use self::native::under_named as under_adapter_plant;
-#[cfg(feature = "native")]
-pub(crate) use self::native::CutError;
 #[cfg(all(test, feature = "native"))]
 pub(crate) use self::native::{
     cut_every, Lent, LentVia, StoredRecords, WriterConfig, WRITEBACK_SAMPLE_SOAK,
@@ -38,6 +36,8 @@ pub(crate) use self::native::{
 pub use self::native::{native_load_checks, NativeLoadChecks};
 #[cfg(feature = "native")]
 pub(crate) use self::native::{native_roots, NativeCopier, NativeCopy, NativeDoc};
+#[cfg(feature = "native")]
+pub(crate) use self::native::{reloads as native_reloads, CutError};
 #[cfg(feature = "native")]
 pub use self::native_id::NativeDocId;
 
@@ -96,6 +96,23 @@ pub(crate) mod adapter_plant {
     pub(crate) fn drop_next_s_record() {
         super::native::DROP_NEXT_S.with(|d| d.set(true));
     }
+
+    /// Changes on this thread that asked the engine for their hunks.
+    pub(crate) fn hunks_asked() -> u64 {
+        super::native::HUNKS_ASKED.with(std::cell::Cell::get)
+    }
+
+    pub(crate) use super::native::EngineCall;
+
+    /// The next engine call of kind `call` on this thread ends in `r` (`engine_call`).
+    pub(crate) fn fault_next(call: EngineCall, r: kessel_crdt::refusal::Refusal) {
+        super::native::NEXT_FAULT.with(|n| *n.borrow_mut() = Some((call, r)));
+    }
+
+    /// Whether a [`fault_next`] on this thread is still waiting for its call.
+    pub(crate) fn fault_waiting() -> bool {
+        super::native::NEXT_FAULT.with(|n| n.borrow().is_some())
+    }
 }
 
 #[cfg(test)]
@@ -106,7 +123,7 @@ pub(crate) use self::yrs::YrsDoc;
 
 use std::collections::BTreeMap;
 
-use crate::elem::{Edited, ElemState, Facet, Key, Value, WriteId};
+use crate::elem::{Edited, ElemState, Facet, Key, StreamOp, Value, WriteId};
 
 /// A relative position in a text root (the conformance suite's anchors only).
 #[cfg(feature = "conformance")]
@@ -117,6 +134,20 @@ use crate::schema::Schema;
 
 /// The doc's own client ID. It never authors content.
 pub(crate) const SESSION_CLIENT: ClientId = 1;
+
+/// A list element's place, as a check of a change reads it before the change
+/// ([`EngineDoc::places_of`], `crate::neighbours`): enough to order a few elements against
+/// each other and against the list's live order, without reading the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// Sorts places in place order: compared only with the other places of one
+    /// [`EngineDoc::places_of`] call (each engine has its own form).
+    pub order: (usize, usize),
+    /// The live elements before it: the live index it has, or would have if shown.
+    pub live_before: usize,
+    /// Shown now.
+    pub live: bool,
+}
 
 /// Engine identity and stored-state encoding, stamped on each doc in the store
 /// ([`crate::store::DocMeta`]) so a later release can re-encode on upgrade.
@@ -468,10 +499,29 @@ pub(crate) trait EngineDoc: Sized + Send {
         }
         Ok(out)
     }
+    /// The places of `keys` in list root `root` ([`Place`]), one per key, in order: `None` for a
+    /// key the list doesn't hold (never inserted, or dropped). Read without the list: O(log n)
+    /// a key, except that an engine may read the root whole at most once a call where its own
+    /// index can't answer (the call is one list's keys of one change, so never once a key).
+    /// `&mut`: an engine may build and keep its index here.
+    fn places_of(&mut self, root: &str, keys: &[Key]) -> Result<Vec<Option<Place>>, DocError>;
     fn map(&self, root: &str) -> Result<BTreeMap<String, Value>, DocError>;
     fn map_get(&self, root: &str, key: &str) -> Result<Option<Value>, DocError>;
     /// The write that holds a register now (E4's `winner`), from the state alone: O(1).
     fn winner(&self, root: &str, key: &str, facet: Facet) -> Result<Option<WriteId>, DocError>;
+    /// The write a merge's stream names for `op` on `key` ([`crate::Doc::applied_since`]): the
+    /// write that holds the op's register now, when a write of that kind made it; `None` where
+    /// the engine knows none. [`EngineDoc::winner`] answers another question (who holds the
+    /// register, as the kit reports it to everyone) and stays silent where the kit's contract
+    /// does; an engine that knows the holder there answers here. The default is the winner.
+    fn stream_write(
+        &self,
+        root: &str,
+        key: &str,
+        op: StreamOp,
+    ) -> Result<Option<WriteId>, DocError> {
+        self.winner(root, key, op.facet())
+    }
     /// How many clock units `client` has inserted into this doc (0 if none): a change by
     /// `client` occupies the clocks between this before it and this after it. In the
     /// engine's units ([`EngineDoc::units`]).
@@ -587,6 +637,10 @@ impl EngineDoc for Engine {
         on_engine!(self, d => d.left_chain(root, key, max))
     }
 
+    fn places_of(&mut self, root: &str, keys: &[Key]) -> Result<Vec<Option<Place>>, DocError> {
+        on_engine!(self, d => d.places_of(root, keys))
+    }
+
     fn map(&self, root: &str) -> Result<BTreeMap<String, Value>, DocError> {
         on_engine!(self, d => d.map(root))
     }
@@ -597,6 +651,15 @@ impl EngineDoc for Engine {
 
     fn winner(&self, root: &str, key: &str, facet: Facet) -> Result<Option<WriteId>, DocError> {
         on_engine!(self, d => d.winner(root, key, facet))
+    }
+
+    fn stream_write(
+        &self,
+        root: &str,
+        key: &str,
+        op: StreamOp,
+    ) -> Result<Option<WriteId>, DocError> {
+        on_engine!(self, d => d.stream_write(root, key, op))
     }
 
     fn clock_of(&self, client: ClientId) -> u64 {

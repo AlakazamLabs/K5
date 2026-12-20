@@ -9,6 +9,7 @@
 
 use super::blob::BLOB_SYNC;
 use super::enc::{R, W};
+use super::WriteAs;
 use super::{DocId, DocStore, StoreError, SYNC};
 use crate::blob::BlobId;
 
@@ -83,8 +84,9 @@ impl DocStore {
         id: DocId,
         blob_doc: bool,
         rec: Option<&OpenedRec>,
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         {
             let mut t = match blob_doc {
                 true => w.open_table(BLOB_SYNC)?,
@@ -100,6 +102,7 @@ impl DocStore {
             }
         }
         w.commit()?;
+        self.versions_moved(id);
         Ok(())
     }
 }

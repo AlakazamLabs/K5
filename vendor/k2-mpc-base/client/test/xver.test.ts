@@ -9,6 +9,8 @@
 // - kit v0.14.0 (wire 2): refused cleanly when the client asks for wire 3 (`MPC-E118`, nothing
 //   sent, no retry), and working as before with the default `minWire`.
 //
+// - this tree's kit where everybody shares one writer, and where each has their own: the same rows.
+//
 // Run only by `tools/xver/xver.sh node` (it builds the hosts and sets XVER_HOST_V020,
 // XVER_HOST_V014, XVER_HOST_MAIN and XVER=1); a missing host fails the row, never skips it.
 // XVER_PLANT names a plant for a plant run: `ungated-frame-to-old-host` (the client sends a frame
@@ -64,9 +66,9 @@ class HostProc {
     });
   }
 
-  static start(path: string | undefined): HostProc {
+  static start(path: string | undefined, env: Record<string, string> = {}): HostProc {
     expect(path, "the host binary (tools/xver/xver.sh node sets XVER_HOST_*)").toBeTruthy();
-    return new HostProc(spawn(path!, [], { stdio: ["pipe", "pipe", "inherit"] }));
+    return new HostProc(spawn(path!, [], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env } }));
   }
 
   get alive(): boolean {
@@ -90,6 +92,10 @@ class HostProc {
   }
   async stats(): Promise<Record<string, Record<string, number>>> {
     return (await this.ctl({ ctl: "stats" }, "stats")).received as Record<string, Record<string, number>>;
+  }
+  /** The connections that joined under the doc's shared writer. */
+  async shared(): Promise<number> {
+    return (await this.ctl({ ctl: "stats" }, "stats")).shared as number;
   }
   stop(): void {
     if (!this.exited) this.child.kill();
@@ -186,12 +192,12 @@ async function until(cond: () => boolean, what: string, ms = 10_000): Promise<vo
 /** An editor on the reference host: its transport, its `TestHost`, and what its replica saw. */
 function editor(proc: HostProc, pid: string, name: string, minWire?: number) {
   const t = new HostTransport(proc, pid, name);
-  const seen = { acks: 0, remote: 0, closed: [] as CloseEvent[] };
+  const seen = { acks: 0, remote: 0, rejected: 0, closed: [] as CloseEvent[] };
   const h = new TestHost(t, {
     timers,
     reconnect: { minMs: 20, maxMs: 40 },
     ...(minWire !== undefined ? { minWire } : {}),
-    on: { ack: () => void seen.acks++, closed: (e) => void seen.closed.push(e) },
+    on: { ack: () => void seen.acks++, rejected: () => void seen.rejected++, closed: (e) => void seen.closed.push(e) },
   });
   let watched: LiveText | null = null;
   const watch = () => {
@@ -237,8 +243,8 @@ afterEach(() => {
 });
 
 /** The cross-version scenario against the host at `path`, whose kit must be `kit`. */
-async function scenario(path: string | undefined, kit: string) {
-  const proc = HostProc.start(path);
+async function scenario(path: string | undefined, kit: string, env: Record<string, string> = {}) {
+  const proc = HostProc.start(path, env);
   procs.push(proc);
   const ready = await proc.ready;
   // 1. the handshake: the host names its kit, and each welcome its wire and features
@@ -324,6 +330,42 @@ describe("xver: this client against a reference host on an older kit", () => {
       expect(end.text.split("\n").filter((l) => /^(a|b)\d+$/.test(l)).length, "the 40 lines in the doc").toBe(40);
       expect(proc.alive, "the host still runs").toBe(true);
       console.log(`xver ${label}: kit ${kit}; connects A=${a.t.connects} B=${b.t.connects}; acks A=${a.seen.acks} B=${b.seen.acks}; remote A=${a.seen.remote} B=${b.seen.remote}; refused ${a.t.refused.length} (${badEdit}); errors ${a.t.errors.length + b.t.errors.length} (${a.t.errors.map((e) => e.id).join(",")}); version ${end.version}`);
+    });
+  }
+});
+
+// This client (as the kit's releases since v0.27.0 ship it) against this tree's kit where everybody
+// writes under one writer, and where each has their own: it can't tell the two apart.
+describe("xver: a host whose people share one writer", () => {
+  for (const [label, cap] of [
+    ["a writer each", "0"],
+    ["one writer for everybody", "1"],
+  ] as const) {
+    it(`${label}: edits, a reconnect, and edits nobody answered`, { timeout: 120_000 }, async () => {
+      const { proc, a, b } = await scenario(process.env.XVER_HOST_MAIN, MAIN_KIT, { XVER_WRITERS_MAX: cap });
+      expect([a.seen.acks, b.seen.acks, a.t.refused.length], "acks, and the one bad edit").toEqual([22, 20, 1]);
+      // fifteen edits whose answer never comes: the socket goes the moment each was sent, while the
+      // other person goes on typing. Each is in the text once, and the client says none was lost
+      const before = a.seen.rejected;
+      for (let i = 0; i < 15; i++) {
+        const at = new TextEncoder().encode(a.h.text).length;
+        const conn = a.t.conn!;
+        a.h.type([{ start: at, end: at, insert: `lost${i}\n` }]);
+        proc.send({ ctl: "close", conn });
+        await typeLine(b, `between${i}\n`);
+        await until(() => a.h.state === "live" && a.t.conn !== conn && a.h.pending === 0, `lost${i}: back and settled`);
+      }
+      const end = await proc.read();
+      await until(() => a.h.text === end.text && b.h.text === end.text, "every replica converged");
+      const lines = end.text.split("\n");
+      const once = (what: string) => Array.from({ length: 15 }, (_, i) => lines.filter((l) => l === `${what}${i}`).length);
+      expect(once("lost"), "each unanswered edit is in the text once").toEqual(Array(15).fill(1));
+      expect(once("between"), "and each of the other's").toEqual(Array(15).fill(1));
+      expect(a.seen.rejected - before, "no edit of hers is said to be lost").toBe(0);
+      expect(a.t.connects, "Ada's connects: the first, one reconnect, one for each lost answer").toBe(17);
+      const shared = await proc.shared();
+      expect(shared, "the connections that share").toBe(cap === "1" ? 18 : 0);
+      console.log(`xver ${label}: connects A=${a.t.connects} B=${b.t.connects}; shared ${shared}; version ${end.version}`);
     });
   }
 });

@@ -138,14 +138,8 @@ fn ms(d: Duration) -> String {
 #[test]
 #[ignore = "a measurement: run by tools/perf/measure.sh (release, on a node)"]
 fn a_history_only_chunk_against_a_brand_new_one_wall_time() {
-    let n: usize = std::env::var("MPC_TIMING_WRITES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2000);
-    let seed: u64 = std::env::var("MPC_TIMING_SEED")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0x5eed_c0de);
+    let n: usize = k2_mpc_base::differential::runs("MPC_TIMING_WRITES", 2000);
+    let seed: u64 = k2_mpc_base::differential::setting("MPC_TIMING_SEED", 0x5eed_c0de);
     let dir = std::env::temp_dir().join(format!("k2mb-chunk-timing-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();

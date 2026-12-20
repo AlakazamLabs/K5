@@ -318,6 +318,24 @@ fn p20_name_agent(a: &mut BlobAgent<'_>) -> R {
     })
 }
 
+fn p20_unname_person(p: &mut BlobPerson<'_>) -> R {
+    let c = p.conn()?;
+    let s = p.session();
+    s.name_version(c, 1, "final").map_err(|e| e.to_string())?;
+    person_step(s.remove_version_name(c, 1), |_| Output::value(1u64))
+}
+/// The agent takes off the name it gave: a person's it may not (`MPC-E209`).
+fn p20_unname_agent(a: &mut BlobAgent<'_>) -> R {
+    a.verb(&["version", "--name", "final", "--version", "1"], b"")?;
+    agent_step(
+        a.verb(&["version", "--unname", "--version", "1"], b"")?,
+        |v| match v {
+            VerbValue::Version(v) => Output::value(*v),
+            v => other(v),
+        },
+    )
+}
+
 // ---------- undo, redo, revert (`BlobSession::run_revert`) ----------
 
 /// A revert's observable result: its exit, the version after, and its stdout.
@@ -751,6 +769,13 @@ pub fn kit_blob_cases(action: PersonAction) -> Vec<BlobCase> {
                 "the current version",
                 p20_name_person,
                 p20_name_agent,
+            ),
+            c(
+                action,
+                "version --name",
+                "a name taken off",
+                p20_unname_person,
+                p20_unname_agent,
             ),
         ],
         P::Rename => vec![c(action, "mv", "file and key move", p21_person, p21_agent)],

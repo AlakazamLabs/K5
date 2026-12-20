@@ -3,6 +3,52 @@
 The client's own history. The kit's `CHANGELOG.md` has each release in full; the client ships
 with the kit's tags.
 
+## 0.27.2 (kit tag v0.29.1)
+
+Still wire 3; everything is additive, and nothing changes for a host that ignores it.
+
+- **The holds index's data** (`src/holds.ts`): the `HoldRow` and `HoldsEvent` types as the kit's
+  `HoldsEvent::to_json` encodes them, a pure fold `applyHolds(table, event)` from `emptyHolds()`,
+  `holdsRows(table)` in the kit's snapshot order, `holdsListed(row)` (held, or editing or claiming
+  through one-shot calls) and `hiddenCount(table, shown)`. The kit's fold and this one read one
+  recorded stream (`test/golden/holds-stream.json`) and reach the same table.
+- **The doing line** (`WIRE.md`, "The roster"): the roster kind `doing {who, doing, client?}` and
+  `doing` on entries and devices; `PresencePeer.doing` folds it per connection, as the other
+  presence values. `DOING_FEATURE` names it in `welcome.features`. There is no client frame: a
+  participant sets its line through its host.
+- **`left` with `reason: "ended"`**: the host ended the participant everywhere. It is a leave, as
+  any reason is; this client's types document it.
+
+## 0.27.1 (kit tag v0.29.0)
+
+Still wire 3. A change whose connection the kit can't name has client 0
+(`WIRE.md`, `welcome.client`). When the reply that settles a lost edit lists that very edit by
+nobody, or an edit by nobody comes later, `presence(id)` (and a mark's `presence`) says `unknown`,
+not `absent`: the host asks the person to compare instead of offering a plain Re-apply, which
+could put the text in twice. `present` stays `present` when the client's own edit is there, and
+nobody's change is ever read as it. `Rejection.asOf` gains `unnamed` (optional).
+
+Still wire 3; no API change. A deletion the server refuses because its text was written back since
+(`MPC-E111`, `details.conflicts[].why`: `deleted_text_back`; kit v0.29.0) is handled as any
+refusal: the text is on the screen again, what was typed after the deletion stays, and the deletion
+goes to `onRejected`. `placeRejection` answers `conflict` for it, where carried along it would have
+looked as if nothing were left to apply.
+The same holds for a deletion what is left of which would join two words (`deletion_joins_words`).
+
+**Typed behind a word that changed goes there**, where the host lists `behind_words` in
+`welcome.features` (kit v0.29.0; `WIRE.md`, Typed behind a changed word). Text typed right behind a word
+another change replaces at that moment, a blank, a stop or a comma first, goes behind the new
+word instead of being refused: " more" typed after "two", which became "TWO", is "TWO more" at once.
+`LiveOptions.features` and `reconnected({features})` take the host's list (absent: none, as today):
+the edit frame then carries `behind_words: true`, and the client foresees by the same rule
+(`behindWord`, `rebaseOurs(ours, since, base)`). Without it nothing changes.
+
+**"Insert my text here" goes right behind the changed word** (`insertHerePreview`, `insertHere`,
+`Rejection.region.start`). Text typed in a word that others changed at that moment, or at its end, was
+put before the new word: " more" typed after "two", which became "TWO", gave " moreTWO". It now goes
+behind it and before its blank, "TWO more", and several at one place keep the order they were typed in.
+No API change.
+
 ## 0.26.0 (kit tag v0.26.0)
 
 Still wire 3; every addition is optional, and the defaults change nothing.

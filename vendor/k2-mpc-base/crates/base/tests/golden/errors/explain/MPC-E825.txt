@@ -1,0 +1,27 @@
+MPC-E825 dropped_not_restorable (structured and CSV)
+exit:     2
+message:  {reason}
+next:     A version restore or an outside save holds an element the kit dropped for good (deleted, then dropped once nothing could bring it back), and this file type can't bring it back under a new key whole (details.code says why). Nothing was applied, and nothing is written with a part missing. Make the element again with the file type's own verbs, or take its content from a version cut before its deletion (show --version).
+step:     log; why: The element was dropped and can't come back whole here: find a version cut before its deletion, read the element there and make it again.
+rule:     keyed drop: a key is never reused
+verbs:    restore
+status:   live
+--- json
+{
+  "id": "MPC-E825",
+  "name": "dropped_not_restorable",
+  "area": "structured and CSV",
+  "exit": 2,
+  "message": "{reason}",
+  "next": "A version restore or an outside save holds an element the kit dropped for good (deleted, then dropped once nothing could bring it back), and this file type can't bring it back under a new key whole (details.code says why). Nothing was applied, and nothing is written with a part missing. Make the element again with the file type's own verbs, or take its content from a version cut before its deletion (show --version).",
+  "next_step": {
+    "verb": "log",
+    "args": [],
+    "why": "The element was dropped and can't come back whole here: find a version cut before its deletion, read the element there and make it again."
+  },
+  "rule": "keyed drop: a key is never reused",
+  "verbs": ["restore"],
+  "returned_by": ["restore"],
+  "status": "live",
+  "since_or_until": null
+}

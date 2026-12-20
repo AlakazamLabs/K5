@@ -33,8 +33,8 @@
 #                `P_x::`, `extern crate P_x`, or the name `P-x` / `P_x` in any form), none has a
 #                cfg on a NATIVE_FEATURES feature, and
 #                every cfg on a feature names one its crate's Cargo.toml declares.
-#   tooling      no shell, Python, TOML, JSON or YAML file outside vendor/ (nor tools/targets.txt,
-#                the targets list) names a crate in
+#   tooling      no shell, Python, TOML, JSON or YAML file outside vendor/ (nor tools/targets.txt
+#                and tools/gate-parts.txt, the two lists) names a crate in
 #                DROPPED_CRATES (its path or package) or requests a NATIVE_FEATURES feature
 #                (`--features F`, `features = [... "F" ...]`), and no `public-cut: drop-begin`
 #                marker is left.
@@ -155,12 +155,12 @@ DROPPED_CRATES="crates/conformance:k2-mpc-conformance"
 # records: docs/evidence/runs, about 16 MB, checked on main), and what names them in a kept
 # file: extended regexes, |-separated. DROPPED_REFS has no pattern for the run records: the
 # evidence notes the cut keeps name the folder their citations point to.
-DROPPED_TREES="fuzz tools/fuzz docs/evidence/runs crates/base/tests/fixtures/native-v0230 crates/base/tests/fixtures/native-v001 crates/base/tests/fixtures/native-v002 tools/n1/consumer-native-newer tools/n1/consumer-switch tools/n1/consumer-switch-table tools/n1/consumer-native-mixed tools/n1/consumer-native-rollback tools/n1/consumer-native-store"
+DROPPED_TREES="fuzz tools/fuzz docs/evidence/runs crates/base/tests/fixtures/native-v0230 crates/base/tests/fixtures/native-v001 crates/base/tests/fixtures/native-v002 tools/n1/consumer-native-newer tools/n1/consumer-native-mixed tools/n1/consumer-native-rollback tools/n1/consumer-native-store"
 DROPPED_REFS='(^|[^A-Za-z0-9_-])fuzz/|tools/fuzz([^A-Za-z0-9_-]|$)|(^[ \t]*|exclude.*)"fuzz"|cargo[- ]fuzz|k2[-_]mpc[-_]base[-_]fuzz|k2_mpc_base::fuzzing|(^|[^A-Z_])FUZZ_(CPUS|HOME|MAX_JOBS|MEM|NODES|SECS|SHIP|SUMMARY_DIR|TIMEOUT|TZ|USED|WINDOW|WITH|WS)'
 # Single files a public cut removes (a check of what the cut takes out), paths from the root. A
 # .rs file goes with its `mod` line in its parent module (the test modules that serve only what
 # the cut drops: N-1 producers for dropped consumers, a row for a dropped fixture).
-DROPPED_FILES="docs/CONFORMANCE.md tools/tests/engine-tree-guard.sh docs/design/person-writer-reuse-r0.md crates/base/src/session/live/engine_switch_n1_tests.rs crates/base/src/session/n1_retired_tests/n1_native_producers.rs crates/base/src/store/native_doc_tests/n1_producers.rs crates/base/src/store/native_tests/n1_producers.rs crates/base/src/store/native_mode_tests/n1_previous_kit.rs crates/base/src/store/native_mode_tests/n1_previous_engine.rs crates/base/src/store/native_mode_tests/n1_engine_v002.rs crates/base/src/store/engine_switch_tests/n1_rows.rs"
+DROPPED_FILES="docs/CONFORMANCE.md tools/test-n1.sh tools/tests/engine-tree-guard.sh docs/design/person-writer-reuse-r0.md crates/base/src/session/n1_retired_tests/n1_native_producers.rs crates/base/src/store/native_doc_tests/n1_producers.rs crates/base/src/store/native_tests/n1_producers.rs crates/base/src/store/native_mode_tests/n1_previous_kit.rs crates/base/src/store/native_mode_tests/n1_previous_engine.rs crates/base/src/store/native_mode_tests/n1_engine_v002.rs"
 # Files a public cut must carry at its root.
 LICENCE_FILES="LICENSE-MIT LICENSE-APACHE"
 # The pinned regression tests every cut must still have (relative to the root).
@@ -531,7 +531,7 @@ files '\.rs$' | grep -v '^vendor/' | awk -v cr="$CR" '
 rm -f "$CR"
 
 # ---- tooling --------------------------------------------------------------------------------
-for f in $(files '(\.(sh|py|toml|json|ya?ml)|^tools/targets\.txt)$' | grep -v '^vendor/'); do
+for f in $(files '(\.(sh|py|toml|json|ya?ml)|^tools/(targets|gate-parts)\.txt)$' | grep -v '^vendor/'); do
   [ "$f" = tools/check-public-cut.sh ] && continue
   [ "$f" = tools/public-cut.sh ] && continue
   # comment lines may name them (docs may); code may not

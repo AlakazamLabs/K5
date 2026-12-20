@@ -12,7 +12,7 @@ engine update itself. Nothing here decodes bytes from a client (`untrusted-wire`
 | Type | Who provides it | What it is |
 |---|---|---|
 | `Host` | host | `rights(who, key)`, `now_ms()`, `on_event(&AuditEvent)`; tier 0: `conflict_dir(file)` (default: beside the file), `conflict_copy_name(file_name, at_ms, who)` (default `None`: the pack's name) |
-| `Pack` | each file type | `schema()`, `decode(bytes)`, `encode(content, codec)`, `normalize_input(root, text)`, `verbs()` (its own edit verbs, default none), `writes_bom(root, codec)` (default: from `encode`; [Writing a BOM file](#writing-a-bom-file)), `check_merged(root, text)` (default: every text passes; see "A merge the pack refuses" under Outside edits), `checks_edits()` and `check_edit(view, edits)` (default: not asked; see [A pack's check of every live change](#a-packs-check-of-every-live-change)) |
+| `Pack` | each file type | `schema()`, `decode(bytes)`, `encode(content, codec)`, `normalize_input(root, text)`, `verbs()` (its own edit verbs, default none), `writes_bom(root, codec)` (default: from `encode`; [Writing a BOM file](#writing-a-bom-file)), `check_merged(root, text)` (default: every text passes; see "A merge the pack refuses" under Outside edits), `checks_edits()`, `check_edit(view, edits)` and `checks_edit_neighbours()` (default: not asked; see [A pack's check of every live change](#a-packs-check-of-every-live-change)) |
 | `TextFilePack` | kit | a plain-text pack in one line: `TextFilePack::new("markdown", 4 << 20)` (root `source`) |
 | `SessionManager` | kit | one per store: `open`, `open_file`, `get`, `loaded_keys`, `rekey`, `tick`, `poll_disk`, `expire_idle`, `unload_idle`, `recheck_rights`, `delete_doc`, `delete_space`, `stats`, `release`; tier 0: `with_blob_store`, `open_blob`, `open_blob_file`, `get_blob`, `promote_blob_file`, `promote_blob` ([Tier 0 → text](#tier-0--text-v092)), `demote_text_file`, `demote_text` ([Text → tier 0](#text--tier-0)) |
 | `Session` | kit | one per loaded doc (`Arc<Session>`, `Send + Sync`) |
@@ -34,9 +34,17 @@ keeps going cheaply. A waiting call passed over by 128 later agent calls is hand
 and a person's call or the manager's tick is handed it ahead of agents as soon as it waits: with
 the edit rate limit lifted and agents writing back to back, on the person's doc or on others in
 the same store, a person's edit waits behind at most the agent edit in progress. While a person
-waits for a doc's lock, the agent holding it writes to the store ahead of other agents. A person's (or
-the tick's) calls made back to back each go ahead of a waiting agent, so they can stretch an
-agent's wait past 128 calls by as many; the per-participant edit rate limit bounds that.
+waits for a doc's lock, the agent holding it writes to the store ahead of other agents. People's
+calls made back to back go ahead of a waiting agent, but not for ever: an agent that has waited
+through 32 of them (`fair::PEOPLE_FIRST_MAX`) is handed the lock ahead of the people who came after
+it, once every 32 people's calls. So an agent's call among people who write without a pause ends
+after at most 32 of their calls (plus the people already waiting when it asked), and a person's
+call waits, besides the call holding the lock and the people ahead of it, for at most one agent
+call. That agent call is one call, as long as its own work: its write to the store goes ahead of
+other agents' while a person waits for its doc. The agent handed the turn among people is the first
+one waiting: one whose write went ahead of other agents' for a while counts the people's calls of
+that while too, so no later agent takes the turn ahead of it, and no agent call is passed over by
+more later agent calls than the bound.
 
 ## Lifecycle
 
@@ -129,8 +137,9 @@ agent's wait past 128 calls by as many; the per-participant edit rate limit boun
    `DocStore::open_with_retry_with(path, wait, settings)`; `open` and `open_with_retry` use the
    default. A rewrite (a purge's) opens its fresh file with the store's own settings.
    `DocStore::settings()` says what the store runs with; the manager's `Config::store` is set
-   from it, and `capabilities` lists it as `store_cache_bytes`. Below 16 MiB the edit path
-   slows; above 64 MiB a cache helps only when it holds every page the host reads and the
+   from it, and `capabilities` lists it as `store_cache_bytes`. Below 16 MiB a long-lived
+   doc's pages can be evicted between two of its edits; above 64 MiB a cache helps only when
+   it holds every page the host reads and the
    system has dropped the file from its own page cache (a host with very many docs and a cold
    system cache may want more).
 8. Deleting: `delete_doc(&key)` / `delete_space(space)` close the loaded sessions of those
@@ -145,6 +154,12 @@ also runs the cut queue ([The native engine (a Beta)](#the-native-engine-a-beta)
 (`expire_idle()` and `unload_idle()` remain for hosts without files.) The kit starts no
 threads of its own. `recheck_rights()` per session, or `SessionManager::recheck_rights()` over
 every loaded doc, is the host's periodic rights re-check.
+`SessionManager::keys_under(space, path, after, limit)` (and `DocStore`'s) lists the docs the store
+has at a path or below it, by whole parts (`a/b`: `a/b` and `a/b/c`, not `a/bc`), loaded or not, as
+keys alone, in pages (`KeysPage { keys, next }`): for a folder that was renamed or deleted. It reads
+the rows under the path and nothing else, so it is quick in a store of any size, and lists a doc
+that can't be opened too. An empty path is the whole space.
+
 `SessionManager::loaded_keys()` lists the loaded docs (text and tier 0), sorted by space then
 path; it never loads anything.
 
@@ -336,7 +351,9 @@ standard one (Yrs). It is a Beta: off by default, text file types only.
 - `Participant { pid, name, colour, kind, via, home, on_behalf_of }` is **stamped by the host**
   from its own authentication: `Participant::new(pid, name, colour, kind, via)`, then
   `.home(..)` / `.on_behalf_of(..)`. `pid` is the host's stable id. It must not be empty or
-  start with `kit:` (the kit's own: `kit:import`, `kit:external`).
+  start with `kit:` (the kit's own: `kit:import`, `kit:external`, `kit:lost`).
+- `via` is a short fixed word of the host's for the surface ("cli", "tab"), never a caller's
+  text, and it stays in the log after a purge of the whole history, like who made each change.
 - **One pid, many connections.** A person may have two tabs, or run a CLI call while a
   `watch` runs. Each connection gets its own fresh, random 53-bit client ID. It is never 0
   or 1, and never one this doc has used before (the store's client table is checked).
@@ -449,44 +466,91 @@ Where the **connection** shows, and where the **writer** does. Never compare one
 | The connection (`Joined::wire_id`) | The writer (`Joined::client`) |
 |---|---|
 | `ChangeEvent::client`: subscriptions, `events_since`, what `edit_at_base` returns | `Joined::client`, `WriterLease::client` |
-| `Device::client` and the `client` of every roster event (carets, selections, ranges) | the log's entries (`LogEntry::client`) |
-| the watch's `WatchChange::client` and `WatchRefusal::client`; on the wire every `client` | blame and the document's owners (`DocStore::clients_of`, `client_owner`) |
+| `Device::client` and the `client` of every roster event (carets, selections, ranges) | the log's entries (`LogEntry::client`), but for a change under the shared writer, which names the connection |
+| the watch's `WatchChange::client` and `WatchRefusal::client`; on the wire every `client` | the document's owners (`DocStore::clients_of`, `client_owner`); blame, where the writer has one ([The writers cap](#the-writers-cap)) |
 | `prev`: `JoinOptions::replacing`, `Session::join_replacing` | `Session::writer_tag`, the tag of a minted key |
 | | `AuditEvent::Joined::client` and the other audit events |
 
 ### The writers cap
 
 Every writer stays in a doc's state for good, and each costs memory in every loaded copy of the
-doc. `Config::writers_max` (default 0: no cap) bounds them. The doc's writers are every client ID
-with an owner row, every person writer whose row is written, and every present connection that
-could write when it joined or since. A connection watching past `participants_max` can't write
-whatever its rights, so its writer counts only once the host lets it in (`promote_watcher`).
+doc. `Config::writers_max` (default 0: no cap) is **the point from which whoever comes after shares
+one writer. It is no limit on people: nobody is refused or read-only for it.** The doc's writers are
+every client ID with an owner row, every person writer whose row is written, and every present
+connection that could write when it joined or since. A connection watching past `participants_max`
+can't write whatever its rights, so its writer counts only once the host lets it in
+(`promote_watcher`).
 
-- **Only a new writer is checked:** a join with edit rights, or a connection gaining them (a
-  read-only join granted edit later, a promoted watcher). Reuse mints nothing and is never
-  refused.
 - **At the cap**, a person's join with a device key takes, in order: a free writer of that
   person and device; that person's free writer of another device (re-tagged to this one); that
   person's oldest parked writer, let go early exactly as the park expiry lets it go (its late
   reclaim keeps nothing and is told when its lease ended). An agent takes its own writer back as
-  always.
-- **Otherwise the connection reads only** (`Joined::writers_full`): it keeps presence, reads and
-  follows changes, and every edit is refused `MPC-E908` (`writers_doc_cap`, exit 2), not
-  `MPC-E102`, for as long as it stays: its writer can't change mid-connection. A reconnect from a
-  device that has edited the doc before may take its writer back.
-- **Never refused, always counted:** the outside participant (an outside save already happened
-  on disk), the import, and a tier-0 promotion's authors (the doc's history). A promotion whose
+  always. Reuse mints nothing.
+- **Otherwise the connection's edits go in under the doc's shared writer**
+  (`Joined::shared_writer`, for information): a person's, an agent's, an App guest's, one that gains
+  edit rights, a watcher let in. It edits, undoes, reverts and is named as anybody else. Its
+  `Joined::client` is its **handle**: its lease, its wire id and the tag of the keys it mints are
+  its own, and the doc never holds it as a writer. Back on a writer of its own (one of theirs is free
+  again), a person or an agent shares no more, and the text they typed while they did stays theirs.
+  A handle lasts one load: a reclaim of one from before a reload is told its lease ended at the
+  version the doc was loaded at (`Joined::prev_ended`), so no change made after the reload is ever
+  taken for the reclaimer's. A participant erasure keeps every lease of the load as it is, a
+  handle's too (but the erased person's): a tab that reclaims after one is told the version its
+  own lease ended at. One case is left, at the odds a client's random 53-bit ID already accepts:
+  two reloads, the ID drawn again for somebody else in between, an edit of the reclaimer's that
+  never landed, and the reclaimer still inside the live window.
+- **Nobody owns the shared writer.** It has no owner row (`DocStore::clients_of`,
+  `client_owner`) and isn't counted. Who wrote is read from the **change**: blame, the own-text rule
+  (D1), the note about text an outside save removed and an erasure tell two people under it apart
+  character by character. The log's entry of such a change names the connection that made it
+  (`LogEntry::client`: its `Joined::wire_id`) and the person (`author`). A host that reads
+  `LogEntry::client` or an owner row to find a person must
+  read the author instead.
+  **The change is then the only place that says who wrote.** Where a change's row is gone, the text it
+  made under the shared writer is nobody's (`kit:unknown` in blame), while text under a writer of
+  one's own still has its owner's name. Where the row can't be read, blame of that text is refused, as
+  for anybody's. Either way edits go on: the own-text rule takes such text for somebody else's. It is
+  that document's damage alone.
+- **Always a writer of their own, and counted:** the outside participant (an outside save already
+  happened on disk), an own replica (`Participant::own_replica`: its replica writes as its ID, so it
+  can't share), the import, and a tier-0 promotion's authors (the doc's history). A promotion whose
   history has more authors than the cap lands, and the doc starts over the cap. Docs already
   over it load as they are.
-- **The notice:** `AuditEvent::WritersNearCap { key, count, max }`, once per load, when the doc
-  holds 80% of `writers_max`, or of `WRITERS_NOTICE_MAX` (8,192) when there is no cap, so a
-  host sees the growth before any cap is set.
+- **What it costs.** A doc with room pays one small read at its load. Where people share, an edit
+  that touches a word of the shared writer's reads whose it is (one read of the store, two lookups for
+  each change in that word). Two people typing in turns leave nothing but their changes.
+- **A cap of 1:** everybody but the import shares from the start, however many people come and
+  however often, and the doc holds no writers but the import's, the shared one, the outside
+  participant's and own replicas'. Neither notice below is given: sharing is by design there.
+- **What still grows at 1, so nobody promises more:**
+  - Own replicas: one writer a join. K2 uses none.
+  - Native documents: one new shared writer after each stop that wasn't clean, or copy of the store.
+    Nothing gives it back. Standard documents don't have this.
+  - A document that has many writers today keeps them for good.
+  - An engine switch: each writer the document has gets a fresh one beside it, and the old one stays.
+- **Remembered in the store** with the first change under it (one small row, no format bump), so a
+  doc has one shared writer, and it is the doc's for good, as every writer is: people who leave don't
+  take it away, and nothing brings a doc at its cap back under it. A native document draws another when
+  the store's incarnation changed (a copy, a restore, a stop that wasn't clean), as each person's
+  writer does there.
+- **Going back to a kit before this one:** it opens the doc and never hands the shared writer to
+  anybody. It has no owner for it, so it too reads the author from the change: blame, the changes a
+  tab asks for and an erasure name the right people. It rewrites a little more of a word that holds
+  shared text, and is read-only at the cap as it was. Where a kit up to v0.28.1 compacts the log,
+  whose connection made a shared change is nobody's to say (client 0) once this one opens it again.
+- **The host hears of it:** `AuditEvent::WritersNearCap { key, count, max }`, once per load, when
+  the doc holds 80% of `writers_max`, or of `WRITERS_NOTICE_MAX` (8,192) when there is no cap; and
+  `AuditEvent::WriterShared { key, pid, first, writers, max }`, once per load, with the first change
+  under the shared writer. Nobody is shut out, so nobody will report it: a doc that fills up by its
+  visits alone has a leak, which is the host's to mend (the next point).
 - **The notice that visits leave writers:** `AuditEvent::WriterPerVisit { key, pid, writers, why }`,
   once per load, when a person on a join with no device key types on a new writer and owns
   `WRITERS_PER_PERSON_NOTICE` (8) or more in this document. Each visit then adds one for good, up to
-  the cap, where the document is closed to everybody new. `why` says what to do: pass
+  the cap, where everybody new shares. `why` says what to do: pass
   `JoinOptions::device`. Never for a host that sends a key, for people who only read, for agents, or
   on a native document (the store is the device there).
+- **`MPC-E908` `writers_doc_cap` is retired:** nothing returns it, and `Joined::writers_full` is
+  always false.
 
 ### On-behalf edits and approvals
 
@@ -782,6 +846,22 @@ It returns `EditResult { version, changed: Vec<LineRange>, lines_added, lines_re
 `(+a −r)` counts match a line diff. A call that changes nothing returns the same version and
 an empty `changed`.
 
+A text written whole (`replace_text`, `write`, `sed`, a restore) is compared line by line where a
+changed stretch is longer than 64 KiB, each changed line with its own (a stretch that is one line, to
+the word, with a work limit of its own), so its writer is the author of what it changed there and
+the rest keeps its author. Past that work limit (many places in one long line) the line is matched
+word by word in a window of 32 tokens, so in a line of repeated words what its writer owns can be a
+little wider than what it changed. A known limit: a line with no blank in it is one token, and a
+token a change both deletes from and inserts into is rewritten whole, so the writer of a minified
+file rewritten whole (one line, no blanks) is the author of all of it, however little it changed (a
+change that only inserts, or only deletes, keeps to its characters). On the native engine one
+change carries at most `events_per_update` events (the engine's limit: one for each place that
+inserts, one for each run of another writer's or another change's elements a place deletes). A
+change past it has its closest places joined, in one counted pass, until it fits; the text between
+them is written again as the change's, so its writer's, and `EditResult::joined` counts the gaps
+joined. A change whose deletions alone cross more runs than that is refused whole, `MPCE-E980`,
+nothing applied: make it in smaller changes.
+
 | Call | Use |
 |---|---|
 | `edit_with(conn, root, f)` | **Read live, compute, apply, atomically.** Runs `f(&live_text) -> Result<String, E>` under the session lock, diffs to minimal hunks, and applies them as one change. Returns `Ok(None)` when nothing changed. `f`'s error comes back as `EditWithError::Compute(e)`, and refusals as `EditWithError::Session(_)`; nothing is applied in either case. |
@@ -819,9 +899,32 @@ in effect, for `capabilities`.
   at a **barrier**: a commit something outside the store depends on. The barriers: the file
   write-back (the store is durable before the file is written, so the file is never ahead of
   it), a blob doc's write-back, a native cut, a delete, a purge, a demotion or promotion, a
-  rewrite, and a close, unload or release. `SessionManager::flush()` makes everything durable
-  now (what an agent that must know its change survived asks for), and
-  `SessionManager::durable_through()` gives the store's commits on disk.
+  rewrite, a space's key destroyed, a `BlobStore::gc` that removes a file, a rechunk, and a close,
+  unload or release.
+  `SessionManager::flush()` makes everything durable now (what an agent that must know its change
+  survived asks for).
+- **Asking whether one change is on disk.** `SessionManager::marked(change)` runs any call that
+  writes and gives its result with a `CommitMark`; `SessionManager::commit_state(mark)` then says,
+  at any time until the store closes, `OnDisk`, `Waiting` (its group isn't yet) or `Lost` (a commit
+  failed at the disk, below, before this one was on it). `OnDisk` and `Lost` are final:
+
+  ```rust
+  let (edited, mark) = manager.marked(|| session.edit(conn, edits, None))?;
+  edited?;
+  // later, from any thread
+  match manager.commit_state(mark)? {
+      CommitState::OnDisk => { /* an abrupt stop keeps it */ }
+      CommitState::Waiting => { /* ask again after a tick, or `manager.flush()` */ }
+      CommitState::Lost => { /* read the doc again before making the change again */ }
+      _ => {}
+  }
+  ```
+
+  The mark is of the call's own commit (the last, when it makes several), taken as it is made, so
+  other threads' changes and rollbacks don't disturb it. `DocStore` has the same two calls.
+  `SessionManager::durable_through()` gives how many of the store's commits (`DocStore::commits`)
+  don't wait for the disk. Don't compare a change's position with it: after a commit failed at the
+  disk and the store was reopened, the commits that failure lost are counted too.
 - **After an abrupt stop or a power loss** the store reopens as a **prefix** of its commits,
   across every doc: it loses at most the last group, never a change while keeping a later one,
   and never part of a change.
@@ -833,7 +936,13 @@ in effect, for `capabilities`.
   retired, so every writer after it there is fresh. The document's next version is past every lost
   one; a `write --base`, an `events_since` or the live window from a lost version is refused
   `MPC-E112` `base_expired`
-  (exit 8): read the doc again and redo the change at the version read. A blob doc's versions
+  (exit 8): read the doc again and redo the change at the version read. **From any version before
+  them the changes go on over them:** lost numbers are no changes, so the live window steps over
+  them and doesn't count them, for a tab that comes back, an edit or a caret made before the stop,
+  a revert and a note. `events_since` gives an empty event for each of them
+  ([The hunk channel](#the-hunk-channel-live-edits-at-a-base-v097)), at most `Config::live_window_events` in one
+  answer. One stop loses up to `max_changes` numbers more than it lost changes, so with groups
+  larger than `live_window_events` (1,000) a tab loads the whole text after it. A blob doc's versions
   keep a floor of their own, and a `--base` at a lost one is refused the same way. The floor
   covers the kit's versions. A later update of the native engine adds its part: after a
   rollback, the native engine refuses state from before the reload.
@@ -845,7 +954,25 @@ in effect, for `capabilities`.
   closes every connection with `LeaveReason::RolledBack` (wire `rolled_back`): each joins again
   and reads the doc again, on a native document under a fresh writer (its lost changes may have
   reached others; on the standard engine no peer holds any, so a person's or agent's writer is
-  theirs to take again). A blob doc's session is closed and reloads at its next open.
+  theirs to take again). A blob doc's session is closed and reloads at its next open. A live doc
+  that a call holds for longer than 250 ms (a slow or hung disk) isn't waited for: the manager
+  lets it go, it refuses once that call ends (`MPC-E528` `let_go`), its file left as it is, and it
+  loads afresh at its next open. A call that took a doc before the failure and writes after the
+  reopen is refused `MPC-E526` too, by the store itself: each doc writes as the store stood when it
+  was loaded, and the store takes no doc's write once a commit failed at the disk since, whichever
+  thread makes it.
+- **A commit that fails at the disk at `Immediate`** (a full disk, say) loses nothing
+  acknowledged, and is met the same way (v0.29.1; before it nothing reopened the store, and every
+  later write failed until the process restarted). The call whose write failed is refused with
+  the disk's error (`MPC-E501` `store_failed`), and its change is never kept as stored: every
+  later read and write is refused `MPC-E526` until the next `tick` or `flush` reopens the store at
+  its durable state and reloads every live doc (`StoreRolledBack`, then `RolledBack` and
+  `LeaveReason::RolledBack` for each, as above), each then holding every change acknowledged and
+  not the one that failed; on a native document every join then writes under a fresh writer, as
+  above (the reopen rotates the store's writer incarnation). At either durability a write that
+  fails at the disk in its body (a file that can't grow), not at its commit, is met the same way.
+  While the disk refuses the reopen too, each tick or flush tries it once and returns its error;
+  the first change after a reopen that works is stored.
 - **One document's damaged rows.** An open, a recovery among them, never fails for one document's
   row that doesn't decode, nor for a key in the store's own table it doesn't know (a later kit's):
   the others work, and that document answers for itself when it is loaded, `MPC-E503`, its file
@@ -893,7 +1020,12 @@ After an edit, the connection's caret sits at the end of its last hunk.
 
 Failure handling: if the store write fails, or the engine reports the in-memory doc
 **poisoned** (`DocError::Pending`: an apply left unresolved dependencies, failed or panicked
-after decoding), the session reloads from the store, so memory again matches what is durable.
+after decoding), or the native engine refuses a call with a code whose next step is a reload
+(an engine fault; `MPCE-E580`, `MPCE-E1018`, a store out of step with the doc;
+`MPCE-E584`, `MPCE-E585`, a store switch left open), the session reloads from the store, so
+memory again matches what is durable: the failed call returns its error, and the next one
+runs on the doc as it was before it. A read the engine fails in is followed by the reload at
+the session's next call. Any other refusal changes nothing and reloads nothing.
 A poisoned doc is never encoded, compacted or written back from. Carets, views and undo history are reset
 (`AuditEvent::Recovered`). If the reload also fails, the session closes (`Broken`).
 
@@ -943,11 +1075,14 @@ implemented once in `session/undo.rs` over the applied-hunk stream.
 - **Redo** (U17) reapplies exactly the regions the undo applied (skipped ones are not redone).
   A new batch by the pid clears their redo stack (U7). Undo and redo are themselves not new
   undoable batches.
-- **Bounds** (U6): `undo_depth` (100) batches per stack and `undo_max_bytes` (4 MiB) per pid
-  per doc, both stacks together; that pid's oldest batches go first. Stacks survive leave and
-  rejoin, and are lost on unload, recovery and restart. Since v0.24 the bytes are the ones
-  held: each batch's slot, its regions' slots, and what each region holds at its capacity (its
-  texts, hunks, shapes and roots). A kept batch is trimmed to what it holds.
+- **Bounds** (U6): `undo_depth` (100) steps per stack; when a person's stack has run out and
+  the bound took older steps, undo (or redo) says `HistoryLost`, not `Nothing`. Stacks survive
+  leave and rejoin, and are lost on unload, recovery and restart. **No step is dropped for
+  bytes** (v1.19): see [Undo steps held by their change](#undo-steps-held-by-their-change).
+  `undo_max_bytes` (4 MiB per pid per doc, both stacks together) bounds the regions the steps
+  hold as a cache, counted as held since v0.24 (each region's slot and what it holds at its
+  capacity: its texts, hunks, shapes and roots); over it that pid's oldest steps let their
+  regions go and stay on the stack. A kept step is trimmed to what it holds.
 - **Person grouping** (U3, v0.9.7): an edit through `edit_with_options` or
   `edit_at_base` with `EditOptions::group(token)` (the JS client sends one per edit) joins
   its connection's **open group**, the top of the person's undo stack, so a run of
@@ -957,10 +1092,11 @@ implemented once in `session/undo.rs` over the applied-hunk stream.
   after a word character, which starts the next step (c); a newline, a step of its own (d);
   another token, no token, or any other push by the person, from any connection (e); an
   undo or redo by them (f); anyone else's change inside the span or touching it, in apply
-  order (g, read off the group's batch as every change carries it). Joining composes the
-  two regions into one with exact roots (`undo::compose_group`), so undoing the group is
-  undoing its edits element for element; a group that undid itself (typed, then deleted)
-  leaves nothing on the stack. Agents never group. Only the stack push changes: the edit
+  order (g, read off the group's batch as every change carries it); its next edit passing the
+  byte bound (h, v1.19: [Undo steps held by their change](#undo-steps-held-by-their-change)).
+  Joining composes the two regions into one with exact roots (`undo::compose_group`), so undoing
+  the group is undoing its edits element for element; a group that undid itself (typed, then
+  deleted) leaves nothing on the stack. Agents never group. Only the stack push changes: the edit
   itself, its change record and its event are as without a token.
 - Applied hunks are validated and made canonical (touching hunks coalesced) before they reach
   the engine, so every carry (carets, stacks, revert records) sees the same hunks.
@@ -983,9 +1119,138 @@ same result on every machine and under any load.
 | `for_person: Some(p)` (`--for p`) | Only batches the assistant made on behalf of `p` (U2). | as above |
 
 Nothing to do: `Nothing`; `HistoryLost` when the pid had changes before the session (re)loaded
-(U18: "lost with the session; use revert"); `ClearedByPurge` once after
+(U18: "lost with the session; use revert"), when the step bound took the stack's older steps
+(U6), and when a step's history is gone from the store (below); `ClearedByPurge` once after
 `Session::clear_undo_history()` (the purge hook, U19). `UndoOutcome::exit()`: 1 when anything
 conflicted, was skipped or blocked, else 0.
+
+### Undo steps held by their change
+
+A text undo step (undo spec U6, v1.19) keeps its change's number; its regions are a **cache**.
+`undo_max_bytes` (4 MiB per person per doc, both stacks) bounds that cache: over it, the oldest
+steps let their regions go and **stay on the stack**. No step is dropped for bytes, so a person
+can undo every one of their last 100 steps, however large: an edit of 400,000 places holds its
+step's number, not its regions. `EditResult::undoable` says the maker can undo a change (redo,
+for an undo's); it is false only for a call that changed nothing and a change no stack takes.
+
+The bound counts **every step's fixed part** with the regions held: its slot, the person it was
+made for, and a typing group's change numbers, which grow 8 bytes a keystroke. A typing group
+therefore has one more ending, **U3 (h) the byte bound**: it closes when its next keystroke
+would pass the bound with every other step's regions let go, and that keystroke starts a step of
+its own. A person typing with no pause, no word boundary and no newline (a long run of CJK
+characters, which are all word characters) gets several steps, never an unbounded list. Past
+the bound with no region left, each step begun adds only its slot, at most the step bound's 100
+a stack; steps kept for good (`Status::undo_held_bytes`) are counted apart, as before.
+
+A step without its regions is **rebuilt from the store** when it is undone (or redone), exactly
+as it would stand had it been held:
+
+- a change's own step (an edit, a write, a tool's, a restore, a revert): its revert record's
+  hunks, as the engine made them (never the hunks the change was told as);
+- a typing group: its changes' records, composed again as they joined;
+- a step an undo or a redo made, with the [history details](#history-details) on: the windows
+  of its regions, kept beside its change's record (the store's `undo_step_windows`, positions
+  only), read back from the live text through the records of the changes since that touched
+  them;
+
+then carried through the shapes of every change since, as a held step is carried. A step of a
+request whose window another step of that request touched (either way) can't be read back from
+the request's one change: it keeps its regions for good (`Status::undo_held_bytes`), counted
+with the 100 steps. With the history details off (the default) the store keeps no windows, so
+every step an undo or a redo made keeps its regions for good the same way: never let go for
+bytes, counted in `Status::undo_held_bytes`, at most the 100 steps of the redo (or undo)
+stack. What a step holds is in memory either way and goes when the doc is loaded again.
+
+**History gone.** A step whose rebuild needs a record that left the revert window, a hunk a
+purge redacted (whole or in part, whatever text a pending record kept) or a record without
+roots says `HistoryLost`, puts nothing back, and leaves the stack. A purge clears every stack,
+steps and their regions, at its start and again with the memory it frees.
+
+**Off the lock.** A small step is rebuilt under the session's lock. One that costs more than
+`undo_rebuild_locked_max` (256 KiB of records, a change since counting 160: about 1 ms) is rebuilt off it;
+the undo then applies only if the step is still on its holder's stack, carried through the
+changes that landed meanwhile. A purge in between takes it off the stack: the undo puts nothing
+back and says `ClearedByPurge`, as any purge is said; a drop or another undo of theirs in between:
+`HistoryLost`.
+
+A large request is also **planned** off the lock: an undo or a redo whose steps hold more than
+`undo_plan_locked_max` regions (512, about 1 ms of planning) is planned against a copy of the
+texts and the provenance map as they stand (the map copied under the lock). Back under the lock
+it is applied if nothing landed meanwhile. If something did, it is carried through it when that
+gives the same plan exactly: the request applies as one change (or is one step) and skips
+nothing, and every change that landed has its record with roots, lies at least a character from
+every window the plan read, and inserts or deletes nothing whose root the plan asked about.
+Otherwise it is planned again from the steps as they then stand, and after three plans that
+could not stand, on the lock. A change made under the writer the undoer writes under (another's,
+past the writers cap: the doc's shared writer) moves that writer's next element; it is carried the
+same way, as anybody's change is: the plan names the roots of what it puts back, never the IDs
+the engine gives it. (A request whose earlier step puts back text of unknown roots names those
+IDs for its later steps; it is planned again, and `Status::undo_plans_minted_again` counts it,
+expected 0: every step this kit makes knows its roots.) A plan that found a conflict is planned
+again too when something landed: its places and lines would be another version's. A purge in
+between: `ClearedByPurge`. Test builds plan every carried request again on the lock and compare.
+
+**What a large undo puts back is written packed.** Each run of text an undo, a redo, a revert
+or a restore puts back has a provenance row (its client's clocks and the root it restores), in
+the change's own transaction, so an undo of 400,000 places wrote 400,000 rows under the lock.
+A change that puts back more than 512 runs of one client writes that client's runs packed
+instead, 256 to a row (`provenance_runs`), and every read reads both tables. The first packed
+row stamps the store with the required feature `FEATURE_PACKED_PROVENANCE`: a kit before it
+reads only the row a run and would take each packed run for its own root, so it refuses the
+store at open, by name (`MPC-E502`), its bytes unchanged. A store that never sees a change that
+large has neither. A purge leaves the packed rows as it leaves the others (element IDs only);
+a delete erases them, a rewrite copies them, an engine switch parks them and writes its own.
+
+**The revert window keeps what steps need.** Its 64 MiB size rule skips the record of every
+live step's change (as it skips pending records), and every record from the oldest step an undo
+or a redo made on (that step's way back reads them). Its age rule still takes them: past both
+30 days and the last 10,000 changes, a step's record goes and the step says `HistoryLost`.
+`Status::undo_records_kept_bytes` says how many bytes the last cleanup kept only for steps, and
+`Status::undo_records_kept_from` the oldest such step's change, so a store held past 64 MiB says
+why. Once the step leaves the stack the next cleanup is back to normal.
+
+**The push check.** One push in `undo_check_every x max(1, places / undo_check_scale_places)`
+(64, 1,000 places: one in 64 up to 1,000 places, one in 25,600 at 400,000) rebuilds the step at
+once and compares it with what it holds; a difference keeps the step's regions for good and is
+reported (`AuditEvent::UndoStepMismatch { key, change, step, regions }`, and counted in
+`Status::undo_step_mismatches`, so a host sees it without listening). The running count is
+placed from the doc, so steps of every size are checked at their rate.
+
+**A redo entry's run** (undo spec U17, v1.20). A redo entry keeps its regions as its undo left
+them while every change since is its holder's own run, and a redo of the top entries reads
+those. After an undo of one step they are a cache with the entry's own regions: the bound lets
+them go together, and they are rebuilt together, read back to right after the entry's change
+and carried through nothing (as its undo left the doc, whatever came since); the push check
+compares that rebuild with them too. After an undo of several steps (one change, whose windows
+place each step after the whole request) they can't be rebuilt that way: each entry keeps its
+copy while the run holds, counted in `Status::undo_held_bytes`, at most one an entry of a redo
+stack of at most 100. Any change that isn't the run (another person's, an external one, a
+dropped redo step, the person's own new edit) ends it, and the copies go with their bytes. A
+plan made off the lock that read a run applies only while that run holds and nothing landed
+meanwhile; otherwise it is planned again. **One owner:** while its run holds, an entry whose
+carried regions the store gives back lets them go at its push, so the run is the one copy (a
+step alone and a request's last step push one Vec, the run's); they are rebuilt when the run
+ends or a redo needs them. An entry that keeps its regions for good keeps both, each such copy
+counted (`undo.run.copied`, test builds).
+
+**What undoing a very large edit costs** (measured, `tools/perf` `manyplaces-rebuild`: an edit
+of 400,000 places in a 3.6 MB text, 10,000 later changes by someone else, on one 4-thread Linux
+machine). The undo takes about 4 s either way, 3.8 s with the step held and 4.1 s with it
+rebuilt, and its peak is 782 MiB held, 1,005 MiB rebuilt (the rebuilt step's regions and the
+rebuild's working set: the change's record read back, each window's pieces, a copy of the
+provenance map). Most of it runs off the session's lock: the rebuild (about 0.5 s) and the plan
+(about 1.8 s), each against what it shared or copied under the lock. Under the lock the undo
+holds it about as long as the step's own edit did: with someone typing a character every 3 ms,
+compaction off in both, the medians of five rounds were 1,969 ms against the edit's 1,673 with
+the step held and 1,961 against 1,799 with it rebuilt; at 40,000 places 229 against 221 (held)
+and 209 against 227 (rebuilt), and the typist's longest wait there 237 ms (the median of the
+rounds; the worst round 241). What the undo does there: its change (the engine, the store's
+transaction, its regions' bounds for the revert index, the redo step), the carry of its plan
+through what landed while it ran (about 30 ms at 400,000 places), and its steps' windows. A
+rebuild that streamed its windows into the plan would save the working set, not the regions:
+the plan needs every region at once. Holding the step instead costs the later changes: 10,000
+small changes took 260-370 s while the step was held (each carried its 400,000 regions) and
+17-22 s while it wasn't.
 
 ## Versions and history
 
@@ -995,17 +1260,146 @@ A **version** is an engine-neutral snapshot (each root's text) at a log position
 |---|---|---|
 | import | the doc is created | `Import` |
 | idle | `idle_version_ms` (2 min) after the last change, on `tick` | `Idle` |
-| before an agent edit | an Agent's edit changing more than `agent_version_lines` (20) lines or `agent_version_percent` (10 %) of the doc's lines (max of added, removed), in the edit's transaction | `BeforeAgent` |
+| before an agent edit | an Agent's edit changing more than `agent_version_lines` (20) lines or `agent_version_percent` (10 %) of both the doc's lines (max of added, removed) and its bytes (max of written, taken out), or more than half of its bytes whatever the lines say, in the edit's transaction | `BeforeAgent` |
 | outside edit | before (when the doc moved since the last version) and after it | `BeforeExternal`, `External` |
 | restore | before it, in its transaction | `BeforeRestore` |
-| named | `name_version(conn, name, None)` cuts one of the live doc; `Some(v)` names version `v` (needs edit) | `Named` |
+| named | `name_version(conn, name, None)` cuts one of the live doc; `Some(v)` names version `v` (needs edit); `remove_version_name(conn, v)` takes the name off | `Named` |
 
 Each cut is skipped when the newest version is already at the current log position.
-**Retention** (every `history_tick_ms` on `tick`): every version for
-`version_keep_all_ms` (30 days), then the newest per hour to `version_hourly_until_ms` (90 days),
-then the newest per day; then at most `version_max_count` (500) versions and
-`version_max_bytes` (64 MiB) per doc, oldest unnamed first. Named versions are never removed.
-Stored versions are always valid `write_base` bases.
+**Retention** (every `history_tick_ms` on `tick`): nearly every recent version stays, and fewer the
+older they get. Every version stays for `version_keep_all_ms` (30 days), then the newest per hour to
+`version_hourly_until_ms` (90 days), then the newest per day; and of those at most
+`version_max_count` (500) versions and `version_max_bytes` (64 MiB) per doc.
+
+- **Which goes first over a limit (a text doc):** the version that leaves the smallest hole for its
+  age: the time between the versions before and after it, over how long ago it was. Ten minutes are
+  a big hole in today's work and nothing in last month's, so a busy day thins itself out and leaves
+  the month before it. A version's time in the future (a clock that ran ahead) counts as now.
+- **Who saved:** where that version is the last before the author changed, a neighbour that isn't,
+  and whose hole is at most twice as big, goes instead. So who saves decides which of a burst stay,
+  never how many. The last version before another author is kept ahead of the others of its burst, as
+  far as there is room, not always: of 1,000 saves in a day with a turn every ten, all 99 such
+  versions stay at 50 KB, where 500 versions fit, and about one in four at 1 MB, where 67 do. (Two
+  programs that both write the file themselves are one author, `kit:external`.)
+- **Small versions go back:** when a big version has to go for the bytes' sake, smaller ones picked
+  before it that still fit stay after all.
+- **Never removed, and counted towards neither limit:** the original; the newest; the last outside
+  save's version and the one before it; the one an app has open (`note_opened`); the state before
+  each of the last 10 restores, whatever cut it; the version each waiting note about text an outside
+  save removed names ("When an outside save removes someone's text"), until the note is delivered,
+  its revert window passes or the doc unloads (past the note's 24 h hold that version is the only way
+  back to the text; the session holds the list in memory, nothing is stored); named versions
+  (below). (A change waiting for approval
+  needs no version: its record is kept.) So names never push out an automatic version, and after a
+  pass a doc holds at most the limit, up to 15 of these and one a waiting note (at most 64 notes a
+  person; one version may be several of them), and
+  its named versions.
+- **Names.** A name a person gave keeps its version until a person takes it off
+  (`remove_version_name(conn, version)`, needs edit; `Ok(false)`: it had none); the version then
+  competes like the rest. Nobody is ever refused a name for how many there are: from 100 in a doc
+  on, `name_version_counted` says how many (`Named::many`: the count and the bytes), for a host
+  to show.
+  - **Programs' names** (an agent's, an app's: every participant the host didn't join as a
+    person) protect the last 100 of the doc, all programs together. Past that the one named longest
+    ago competes with its name on it, so a script that names a version at every run doesn't fill
+    the store.
+  - **A program can't change a person's name**: neither take it off nor put its own in its place
+    (`MPC-E209 named_by_person`, exit 3, nothing changed). It can a program's; a person can any.
+    A person's name over a program's is a person's from then on.
+  - **What is stored** is only which versions a program named (slot 4 of the doc's sync rows, no
+    format bump), never who. A name without that note counts as a person's: one given before this
+    release, by an older kit, or before the doc changed between text and any file.
+  - **An any-file doc** has the same rule for who may change a name and the same two calls; its
+    versions are never thinned, so no number of names matters there.
+- **A minute with nothing to go reads nothing.** A version's head can't be read without its text
+  (one value in the store), so a pass reads every version of the doc. One that finds nothing to
+  go remembers it, in memory: the next pass reads again after a version was added, a name given
+  or taken off, the version an app has open moved, a restore, a load, or when a version comes
+  past 30 or 90 days.
+- **The original** is the version the import made: there is one a doc. A purge takes its text as any
+  version's. `versions` says which it is (`VersionInfo::original`); when no version does, the first
+  state is gone (an older kit's retention), and the oldest version left is the last to go. The kit
+  names it "Original" (`ORIGINAL_NAME`) when the doc is made, and at a tick when it has no name, so
+  that an older kit keeps it as it keeps any named version. `VersionInfo::kit_name` says the name is
+  the kit's. It is nobody's: it isn't counted among the names, a person's name takes its place, and
+  an agent or an app can't change it (`MPC-E209`). A person's own version called "Original" has
+  neither mark. Demoted to an any-file doc the original is the first version, without the kit's
+  name; promoted, it is the original again.
+- **At most 500 versions go per tick**; a doc far over its limit gets there over several.
+- **A structured doc** (a grid, a keyed doc) still loses its oldest first, with the same versions
+  never removed: its notes and labels speak of the version before one.
+- **Going back to an older kit costs the past, not the present.** Its retention counts every
+  version, the ones kept on top too, and removes the oldest nobody named first. Of a doc with a month
+  of five saves a day and then a day of 1,000 (524 versions), v0.28.1's first tick takes 24: 21 of the
+  111 left of the month and 3 of the 10 states before a restore. After 100 more edits by an agent all
+  111 and all 10 are gone. The original, the named versions, the newest and the one an app has open
+  stay, and what is left reads as before (`tools/n1/n1.sh node-kept`).
+
+Stored versions are valid `write_base` bases (not once a purge cut text from them,
+[Erasure](#erasure)); a base that retention removed is refused as expired.
+
+### History details
+
+`StoreSettings::with_history_details(true)` (off by default; `capabilities` lists
+`store_history_details`) has the store keep what the change records don't keep for long:
+
+- **who wrote each part of a version** and **who gave a version its name**, live and any-file
+  ([Who wrote a version](#who-wrote-a-version));
+- **where the windows of an undo step an undo or a redo made were**, so the undo byte bound can
+  let that step's regions go and rebuild it from the store
+  ([Undo steps held by their change](#undo-steps-held-by-their-change)).
+
+**Off (the default)** none of that is written, and none of it stands in an older kit's way.
+Versions keep no authors: blame of the live text is as before, a version's header still
+lists who changed the doc, and nobody is known to have written a part of an older version or to
+have named one. So a person's removal can't go by who wrote each version: a version's text is
+searched for theirs and told (`NotReached::VersionsNotCheckedByAuthor`), every version that keeps
+its exact file loses it (in doubt), and the names they gave versions stay and are told
+(`NotReached::VersionNames`). A step an undo or a redo made keeps its regions in memory for good
+(`Status::undo_held_bytes`).
+
+**On**, the first row the store keeps of any of them stamps it, in that row's own transaction,
+with the required feature `FEATURE_HISTORY_DETAILS` (store format 8, bit 4), never cleared. **It
+costs a rollback:** every kit before v0.29.0 refuses that store at open with `MPC-E502` ("store is
+format 8 and requires feature bit 4"), its bytes unchanged, and there is no way back for that
+store. A store opened with the setting off that already has the bit keeps the details all the
+same (`DocStore::keeps_history_details`, and the settings the store reports): its rollback cost
+is paid, and leaving them out would only lose authors. Turn it on once the release a host would
+roll back to is v0.29.0 or later.
+
+### Who wrote a version
+
+With the [history details](#history-details) on (off by default), a version cut by this kit keeps
+**who wrote each part of it** beside it, as [blame](#blame) has it
+for the live text at that moment: per root, in the version's order, runs of a length and a person.
+A text's length is in bytes, as the version was cut (a purge's spans, `VersionInfo::redacted`, are
+in the same coordinates); a table's or a deck's is in text values, and a value is the person's who
+set it. Text an undo, a redo or a revert put back is its first writer's. Where a writer is several
+people's, each change says who wrote its own characters. A part nobody is known to have written says
+so. The original needs nothing of this: all of it is its one author's.
+
+It also keeps **who gave a version its name** (`name_version`), for an any-file doc's versions too.
+A name from before, or one an older kit gave, is nobody's.
+
+- **Where it is:** three per-doc tables, the first row of which stamps the store with the history
+  details bit. `version_people` `(doc, n)` is the list of people,
+  a number for each in this doc, and the one place their id is. `version_authors` `(doc, version)`
+  and `blob_version_namers` `(doc, version)` hold numbers. Nothing there is a writer's id of the
+  engine's, so an engine switch changes none of it.
+- **A person's removal** gives their one row the pseudonym, and so every version, whatever its age.
+  The names they gave versions go with them ([Participant erasure](#participant-erasure-u20)).
+- **Size and time:** two to four bytes for each change of hand in the text, counted with the
+  version toward `version_max_bytes`; nothing is read of the history when a version is cut but the
+  changes of a writer that is several people's.
+- **It never stops a version:** where the store can't say, the version is cut without it.
+- **A doc that changes tier** keeps it: each version a promotion makes into text says who wrote
+  what, from its versions' authors, and who named a version goes both ways.
+
+**Older kits (N−1):** the tables, and the bit, come with the first version a session cuts after
+the original (or the first one somebody names) with the history details on. From then on every kit
+before v0.29.0 refuses the store at open, by the bit (`MPC-E502`), its bytes unchanged: that is
+what going back costs. Off, a store has neither, and an older kit purges and rewrites it as its
+own.
 
 **History reads** (need `history`):
 
@@ -1042,9 +1436,10 @@ position, the stable change id) days later and after restarts, independent of un
   "collapse + taint" tag. **O(log R) expected per hunk** for R records; reading a record walks its
   parent pointers (O(log R)); taint is resolved lazily on read. The tree is built from the store
   on the first revert (or window pass) of a session — replaying the stored hunk shapes from the
-  window's cut, O(L log R) — and then kept up to date by every change. Measured: about 160 node
-  visits per change at R = 10^4 (115 at 10^3); p95 ≈ 10 µs in a debug build. The spec's BM (≤ 20 µs
-  p95 at R = 10^5) is the ignored test `revert_carry_per_apply_r1e5` (release, compute node).
+  window's cut, O(L log R) — and then kept up to date by every change. The suite counts
+  the nodes each change visits: at R = 10^4 at most 60 × log2(2R), and on average under twice
+  R = 10^3's. The spec's time budget at R = 10^5 is the ignored test
+  `revert_carry_per_apply_r1e5` (release, run by hand on a compute node).
 - **Applying** uses undo's region rules (U8–U11): all or nothing, or `partial` for every clean
   region (a fully conflicting revert applies nothing: `Blocked`, exit 1). A region over redacted
   text is `ConflictKind::Erased` (after a purge). The revert is a new change by the caller
@@ -1069,6 +1464,18 @@ position, the stable change id) days later and after restarts, independent of un
   before store format 5, or of an outside edit (its hunks are a diff of the texts, not
   element positions), has no roots: it is reverted as in v1.7, and what it puts back is
   fresh text.
+- **A record that names other characters.** Kits from v0.9.7.1 on could store such a record for a
+  change made when a plain file became a live doc ([Tier 0 → text](#tier-0--text-v092)). The first
+  revert after a load checks the doc's records against what it knows of their characters: one the
+  record says went still stands, or went later; one it says came is another change's
+  (`session/record_check.rs`). The reverts of that change and of every change before it, which are
+  carried through it, then conflict whole, also with `partial`, and each region's
+  `ConflictRegion::why` (`details.conflicts[].why`) says so: `restore` a version instead. A record
+  with no roots can't be checked.
+  Only changes made before the doc's first undo, redo or revert are checked: a promotion's are, and
+  where text was put back nothing made since can be mistaken. That first one is read off the
+  doc's list of changes, which is kept for the doc's life, so it is seen also when its record has
+  left the window.
 - **Rights:** edit, and the caller is the change's author, its `on_behalf_of` person, or an
   owner. Otherwise `Forbidden { need: AuthorOrOwner }` (and `AuditEvent::Refused` with it).
 - **The window** (a `tick` duty): records of changes newer than `revert_keep_ms` (30
@@ -1146,8 +1553,8 @@ presence changes.
   kit only knows pids.
 - **Cost.** The provenance map's range (one full copy and walk of the doc to build it, once
   per load), then one store read for the runs of text in the range (runs are per client,
-  consecutive clocks and root, not per character). Budgeted on native
-  (50 ms for 1 MiB); a host computes it on demand (the gutter, the verb).
+  consecutive clocks and root, not per character). A host computes it
+  on demand (the gutter, the verb), not on the edit path.
 
 **Tier 0** (whole-blob grain): `BlobSession::blame(conn) -> BlobBlame { version, current:
 BlobVersion, versions, authors: Vec<BlobAuthor { pid, versions, last_ms }> }`: who set the
@@ -1386,15 +1793,26 @@ Carets and views (per connection):
 
 ## Events
 
-`subscribe(conn)` needs read. It returns a `Receiver<ChangeEvent { version, pid, client, via,
-root, hunks, at_ms, on_behalf_of, kind }>` with one event per root per change. The hunks are in the coordinates of
+`subscribe(conn)` needs read. It returns a `Receiver<Arc<ChangeEvent { version, pid, client, via,
+root, hunks, at_ms, on_behalf_of, kind }>>` with one event per root per change. The hunks are in the coordinates of
 the text before the change. `kind` (v0.10.1) is the change record's `ChangeKind` (`Edit`, `Undo`,
 `Redo`, `Revert`, `Restore`, `External`, `Import`; `ChangeKind::as_str` gives the wire's name),
 the same live and from `events_since`, after a restart too.
 - Each receiver queues `subscriber_queue` (1024) events. A receiver that falls that far behind
   is **cut off**: it drains what was queued, then sees the channel disconnected, and should
   re-read and subscribe again.
-- Versions are consecutive, so a gap is visible.
+- **One event, shared.** Every receiver is sent the same `Arc`: a change costs the doc's lock the same
+  however many subscribe. A host that takes a field out clones it, or takes the event whole with
+  `Arc::unwrap_or_clone` (a copy only when another receiver still holds it). An App viewer's event
+  is its own, through its handles.
+- **A text written whole is told by its words.** For `replace_text`, `edit_with`, `write`, `write --base`,
+  `sed` and a restore the hunks are the writer's change widened to the ends of the words it touches and
+  inside that the words that changed (undo spec, v1.18), so an edit on its way meets a word whole or not
+  at all. An edit made by hunks, and a verb that names its place, are told as made; so is a grouped
+  edit (`EditOptions::group`), which is typing. Claims, the writer's caret, the change's lines and undo
+  go by the writer's own change.
+- Versions are consecutive, so a gap is visible: a missed event, or the numbers a stop lost
+  (grouped commits), which `events_since` fills.
 - A subscription closes when its connection leaves, or when its pid is kicked or loses read.
 
 Audit events `Joined` and `Left` carry both `pid` and `conn`. Claims add `ClaimTaken` and
@@ -1434,6 +1852,100 @@ connection) needs read. It returns a `Receiver<RosterEvent>`:
 - A participant past `participants_max` (a watcher) has no row and no event of its own; the
   snapshot's `watching` and `RosterEvent::Watching { count }` are all the roster shows of them.
 
+### The doing line and the join time (v0.29.1)
+
+- **`set_doing(conn, Some(line))`** (`Session` and `BlobSession`) sets a connection's line on
+  what its participant is doing; `None`, or nothing left after cleaning, clears it. Control
+  characters are dropped and it is trimmed; then more than `DOING_MAX` (120) characters is
+  refused, never cut (`MPC-E119` `doing_too_long`, exit 2, `details.chars` and `details.max`),
+  and the line stays as it was. It ends with its connection. Needs read; any participant may set
+  one, a person as an agent.
+- A roster row's `doing` is the line set last among its connections; each `Device` has its own.
+  The push sends `RosterEvent::Doing { who, doing, client }`, coalesced per connection as
+  `Selection` is, after the time position in a flush.
+- **`RosterEntry::since_ms`**: when the participant joined: the earliest join among its
+  connections here. A second connection, a reconnect (`join_replacing`), a person-writer
+  hand-over and a rollback's rejoin (the connections a rollback closed, back within an idle wait)
+  keep it; it starts again only after the participant's last connection left.
+  `RosterEntry::last_active_ms` is its latest call. `Device::since_ms` and `Device::last_active_ms`
+  are the connection's own. Host clock, memory only.
+
+### The holds index (v0.29.1)
+
+One row a (doc, participant) across every doc a `SessionManager` has loaded: text, keyed and
+tier 0, watchers included (a watcher has no roster row, and must not be invisible). It is what a
+host's list of who works where reads ("Agents working").
+
+- **Read it**: `SessionManager::holds(&filter)` → `HoldsSnapshot { seq, rows }`, sorted by space,
+  path and pid. `HoldsFilter::all()`, `.space(s)` (one host space), `.kind(k)` (with others: any
+  of them; none: every kind). What is marked is read first, so it is the index now.
+- **The row** (`HoldRow`): the doc's `key`, `pack` (a tier-0 pack's `BlobPack::pack_name`) and
+  `tier` (`text`, `keyed`, `blob`); the participant as stamped (`pid`, `name`, `colour`, `kind`,
+  `part_of`, `on_behalf_of`); `held` (any connection `Stay::Held`), `watcher` (every connection
+  past `participants_max`), `connections`, `mode`, `claims` (live claims: text, element, cell and
+  node claims), `since_ms` (as the roster's), `last_active_ms`, `last_edit_ms` and `doing`. Never
+  doc text, carets, line numbers, claim spans or notes.
+- **The mode**, in this order: `editing` (the roster's editor: an edit or a caret move within
+  `editor_window_ms`, or a tier-0 doc's lease), `claiming` (a live claim), `viewing`. The roster's
+  own rule, so a list and a doc's roster never disagree.
+- **Subscribe**: `SessionManager::subscribe_holds(filter)` → a `HoldsEvent::Snapshot { seq, rows }`
+  first, then the deltas: `Opened { row }` (a participant's first connection in a doc),
+  `Changed { key, pid, patch }` (only the fields that changed: the mode, hold, watching,
+  connections, claims, doing line, name, colour, `part_of` or `on_behalf_of`; or the latest call
+  moved at least `activity_step_ms`, 60 s, since it was last sent), `Left { key, pid, reason }`,
+  `Ended { pid, reason, ended }` (below), `Moved { from, to }` (`rekey`) and `Closed { key, reason }`
+  (the doc's session closed: the host's close and its code, a core switched off, a deletion, a
+  rollback the doc couldn't reload from; every row of it goes).
+- **Numbered in one order**: every event but `Snapshot` takes the next number of the manager's
+  one counter. A filtered subscriber sees gaps, never a number again or a lower one. One row's
+  events never pass each other; within a flush a doc's `Opened` come first, then its `Changed`,
+  then its `Left` (a participant gone and back between two flushes: its `Left`, then its new
+  `Opened`). A rename across a filter's space sends that subscriber a fresh snapshot.
+- **A doc a call holds never stops the index.** A flush tries each marked doc and, when a call
+  holds it, leaves its marks for the next flush: that doc's rows lag by the hold, and are never
+  lost. `holds_counts` says so: `held_waiting` (docs the last flush found held) and `held_skips`
+  (every time a flush found one, since the start; a doc held for good shows as this growing).
+  An end (`end_participant`) is a call and may wait for a held doc, but never holds the index
+  while it waits: a flush, and other docs' changes, go on, the ending participants' rows
+  left for the end, which completes once the doc is free, as its one `Ended`.
+- **A rollback is not a leave**: the connections a rollback closes (`LeaveReason::RolledBack`)
+  keep their row, and its since, for an idle wait (`idle_leave_ms`); back in time, nothing was
+  sent. Not back: `Left { reason: idle }`.
+- **Delivered when the host drives it** (`flush_rosters`, `tick`), and coalesced: a flush reads
+  only the rows a call, a join or a leave touched since the last one, and the rows whose editor
+  window, claim or lease ran out (an expiry set, one entry a row at most), so it costs the rows
+  changed plus the expiries due, never every row, and a row changed many times between two
+  flushes is one `Changed` with its latest values.
+- **Bounded, never capped**: one entry a (doc, participant) that holds a connection, which
+  already exists; a receiver's queue holds `roster_queue` events, and one that falls that far
+  behind gets a fresh `Snapshot` once it has room (an end and a close are one event each, however
+  many rows they drop, so mass ends never fill it). The snapshot grows with the rows: nothing
+  is cut. `SessionManager::holds_counts(&filter)` counts the rows by mode, held and watching, the
+  docs with rows, and the docs a hold pins (a held doc never unloads).
+- **Memory only**: never in the store, the log or the engine. A restart empties it; each
+  participant's next call fills it again.
+- **JSON**: `HoldsEvent::to_json` (tagged by `kind`: `snapshot`, `opened`, `changed`, `left`,
+  `ended`, `moved`, `closed`; keys `{space, path}`; a row's every field present, `null` when
+  none; a patch's only the fields that changed) and `HoldRow::to_json`. The client's `HoldsEvent`
+  type and `applyHolds` fold read it (`client/src/holds.ts`).
+
+### Ending a participant everywhere (v0.29.1)
+
+`SessionManager::end_participant(pid, reason)` closes every connection of `pid`, and of every
+participant whose `part_of` is `pid` (its helpers), in every loaded doc, watchers included, with
+`reason`: `LeaveReason::Ended` for a session that ended, `LeaveReason::Kicked` for a removal.
+Each doc's roster gets its own `Left`. The holds index gets **one** `HoldsEvent::Ended { pid,
+reason, ended: [{pid, keys}] }`, after every earlier event about them, and no `Left` for any
+of them. A change they made before the end is sent first, never lost to it: on a doc a call held
+when the end began, once the end has the doc. When it returns the index holds no row for `pid`
+or any of its helpers, in any doc; it returns the same list (`HoldsEnded`; nothing held: no
+event). A call of theirs still in flight can join again afterwards: the host refuses that
+session's calls from the end on (`client/HOST.md`).
+
+`Participant::part_of(pid)` is the agent a helper works for: host-stamped, not empty, not
+reserved, not the participant itself (`MPC-E115` otherwise), carried on the roster's participant
+and on the holds row, and shown to an App viewer by handle only.
+
 ### App viewers: handles, never pids
 
 A connection whose participant kind is `ParticipantKind::App` never sees a pid, its own
@@ -1443,7 +1955,7 @@ while the doc is loaded, and independent between viewers. It covers the roster a
 change events, `read`'s contributors, `blame`, `log` (whose `by` / `on_behalf_of` filters take
 the viewer's handles; anything else matches nobody), `claims`, `reservations`, `activity`,
 heads-up notes, `write --base` conflict notes, and refusals naming someone (`Claimed.by`).
-The kit's markers (`kit:import`, `kit:external`, `kit:unknown`) are not pids and pass. Tier 0
+The kit's markers (`kit:import`, `kit:external`, `kit:lost`, `kit:unknown`) are not pids and pass. Tier 0
 (blob) docs use the same handles: the roster, `LeaseInfo`, reads, versions, the log, blame,
 approvals and `Leased.holder`. Approvals on text docs (`approval`, `approvals`,
 `set_approval`) name their author, approver and person by handle too.
@@ -1468,7 +1980,11 @@ The kit (server side) and the JS client (`client/`) apply the same rebase
 - **`Session::events_since(conn, version) -> Result<Vec<ChangeEvent>, ErrorReport>`**:
   every event since `version`, in order (one per text root a change touched), read from the
   store, so it works after a restart. A reconnecting client replays them onto its text at
-  `version`. Needs read.
+  `version`. Needs read. Every version after `version` is there: one a stop lost (grouped commits)
+  has an empty event, by `kit:lost` (`ChangeEvent::is_filler()`), with no hunks and client 0. Send
+  it on as it is, since a client counts the versions one by one; leave it out of anything that
+  lists changes to a person. It is in nothing else: not the log, blame, a note, the audit or a
+  live event.
 - **`Session::edit_at_base(conn, root, base, hunks, &EditOptions) -> Result<EditAtBase,
   ErrorReport>`**: `hunks` are in UTF-8 byte offsets of the root's text **at `base`**;
   they are carried through every change since, in server order, and applied as one change by
@@ -1482,7 +1998,31 @@ The kit (server side) and the JS client (`client/`) apply the same rebase
   - **Ties** (rule 3): two inserts at one point: the change applied first stays left; the
     client mirror (`rebase::rebase_incoming`) gives an incoming change the left.
   - **Never a bounce** for typing near someone, at the same point, or deleting what they
-    deleted (rule 4 (a): deletion vs deletion is a no-op).
+    deleted (rule 4 (a): deletion vs deletion is a no-op). **Except a deletion whose text is there
+    again:** when others took the text out and wrote in its place, a save by another program most
+    often, and a word of it stands in what they wrote there, the server refuses it (`MPC-E111`, why
+    `deleted_text_back`), since done would mean the word is back with nothing said. It isn't asked
+    where in that text the word stands: one really replaced while the same short word came in beside
+    it is asked about too. A deleted blank or line break goes with the word before it: it is refused
+    when that word stands there and what was written holds such a blank. A deletion **sent again**
+    because its answer was lost is done, whatever happened to that text since: it is found among the
+    changes, before any text is compared.
+    **The limit:** only the deletion's own place is looked at, up to the nearest text on either side that
+    stayed. In a paragraph that was **moved**, or where the same line stands twice and the other one
+    stayed, the deletion is done at its place while the word lives on past that text (2 deletions in
+    10,000 with one word in 12 changed, 5 with one in 4).
+    **And except a deletion what is left of which would join two words:** somebody deletes a word with
+    the blank before it while others wrote another word there, so only the blank is left to delete and
+    the new word would stand joined to the one before it. The server refuses it (`MPC-E111`, why
+    `deletion_joins_words`). Joining the two words that stood on either side is what was asked for
+    ("note book" to "notebook"), also while somebody types in one of them; they are known by a
+    character of theirs that still stands there. When one of them has become another word
+    meanwhile, it is asked.
+    It is asked only when a change since took some of the deleted text out, so a deletion nobody met
+    costs nothing more, however many changes there were (at most the live window's).
+    A client doesn't foresee these two. The text is on its screen as the others left it,
+    what was typed after the deletion stays, the deletion goes to `onRejected`, and Re-apply refuses it
+    (`conflict`), since carried along it would look done.
   - **`MPC-E111 write_conflict`** (exit 1, `details.conflicts` with the region, why, and the
     change met) only when ours **replaces** text a change since deleted or replaced, or
     **inserts strictly inside** a range a change since deleted (rule 4 (b)), under **both**
@@ -1491,9 +2031,17 @@ The kit (server side) and the JS client (`client/`) apply the same rebase
     at either edge of a deleted range, under either placement, never is. Overlap is judged stepwise,
     **each hunk as sent** (r2.2's rule (1) withdrawn): an insertion that comes to
     touch its own change's deletion stays an insertion, and a replacement split by rule 5
-    stays a replacement on every piece, so deleting text someone replaced never bounces and a
+    stays a replacement on every piece, so deleting text someone really replaced never bounces and a
     split replacement still competes. Only the result is made canonical
     (`rebase::Carried`).
+    **Typed behind a word that changed** (`EditOptions::behind_words`, set by the host for a client
+    whose edit carries `behind_words`; the client's `WIRE.md`, Typed behind a changed word): an
+    insertion strictly inside what another change replaced, at the end of a word it took, that
+    starts with a blank, a stop or a comma, goes behind that word's new text: behind the last word
+    when it was the last taken, else behind the word in the same place when the change has as many
+    words as it took, and never where it would be joined to the word after it
+    (`rebase::behind_word`, `rebase::rebase_ours_on`). Anything else is refused as above. Without
+    the option nothing changes, so a client that foresees the refusal never sees it go through.
   - **Fully absorbed** (S4): a change whose every deletion is already done and that inserts
     nothing applies nothing: `EditAtBase::hunks` empty, no new version.
   - **Others' insertions survive** (rule 5): a deletion over them is split around them; a
@@ -1832,8 +2380,8 @@ has been quiet `write_quiet_ms` (1 s), or `write_max_delay_ms` (5 s) after the f
 change, on `flush(conn)`, on unload, and on `release()`. Each write:
 1. checks the file first: an outside edit is merged in before anything is written, so the
    kit never overwrites content it hasn't seen (the window left is an edit made in the file
-   itself between that read and the rename; a delete in it is caught, and a rename-save too on
-   Unix: step 3);
+   itself between that read and the rename; a delete in it is caught, and a rename-save too
+   where the file system gives file ids: step 3);
 2. renders with `pack.encode` (BOM and line endings restored) and skips if the bytes equal
    what the file holds. A skipped write still brings the **disk replica** (the doc as the
    file holds it, below) up to the doc when the doc changed since the replica was synced: a
@@ -1853,28 +2401,39 @@ change, on `flush(conn)`, on unload, and on `release()`. Each write:
    in place within it). A link at the file's place, or on the way to it, is never written
    through: nothing is written and the state is `Missing`. Temp files an interrupted write left
    are removed on open;
-   - a write-back **never makes the file** (v0.28.4). The temp file is **swapped** with the
-     file in one step that fails when the file isn't there (Linux `renameat2` with
+   - a write-back **never makes the file** (v0.28.4 and v0.29.0). The temp file is **swapped**
+     with the file in one step that fails when the file isn't there (Linux `renameat2` with
      `RENAME_EXCHANGE`, macOS `renameatx_np` with `RENAME_SWAP`, both within the folder's
      handle; Windows `ReplaceFileW`, with the folder's id checked before and after it, as it
      takes paths). The file swapped out is then checked to be the one the write-back read in
-     step 1 (its device and inode; on Windows, where a stat has neither, the volume and file id
-     of the file the write-back's own look found just before it wrote the temp file). So a file
-     deleted at any moment of the write-back stays deleted (as one deleted before it: below),
-     and a file another program put in its place (a rename-save) is put back and left as it
-     is: nothing is written, the write in flight is cleared, and the next write-back takes
-     that file in as an outside save first;
+     step 1 (its device and inode; on Windows its volume and file id, where the file system
+     gives them). So a file deleted at any moment of the write-back stays deleted (as one
+     deleted before it: below), and a file another program put in its place (a rename-save) is
+     put back and left as it is: nothing is written, the write in flight is cleared, and the
+     next write-back takes that file in as an outside save first;
    - **the gap left:** a file system that can't swap (`EINVAL`, `ENOTSUP`, `ENOSYS`; on
      Windows one without `ReplaceFileW`), and every other Unix, gets the file looked at again
      just before a plain rename: a delete or a replacement **between that look and the
      rename** still goes unseen (the delete brings the file back, the replacement is written
-     over). The kit's rows run both ways on Linux and macOS (the swap, and the look again
-     forced); the Windows path is built, never run, by the kit's checks;
+     over). The kit's rows run both ways (the swap, and the look again forced) on Linux and
+     macOS, and the same rows are built for Windows, to run on K2's Windows box;
+   - **on Windows** (v0.29.1) the file is looked at again on its own handle just before
+     `ReplaceFileW`, never followed: a link put there is refused (`Missing`), another file is
+     left in place and the save gives up as above. A read-only file has its attribute cleared
+     there (`ReplaceFileW` fails on a read-only file) and put back on whichever file is in place
+     after, so a read-only file is saved and stays read-only; the temp file is never made
+     read-only, and one that can't be removed is reported (`AuditEvent::DiskError`), never left
+     unseen. After the call the new file must be at the place and the old one at its backup
+     name. `ReplaceFileW` takes paths and follows a link: one put at the place between that last
+     look and the call (which needs Developer Mode or an administrator) is the gap left there;
+     the check after it fails the write-back loudly and keeps what it found beside the file
+     (`.kept`), never removed;
    - a write meant to create a file (a conflict copy) renames as before, making the file when
      nothing is there. The two are told apart by the caller, never guessed;
 4. records the new synced hash (keyed), position and state. The record is written **before**
    the rename and promoted after it, so a crash in between is recognised on the next open
-   (the file matches the write in flight) instead of looking like an outside edit;
+   (the file matches the write in flight) instead of looking like an outside edit. When that open
+   can't read the file, or the file isn't there, the first look that does read it answers;
 5. remembers the last 8 written hashes for **echo suppression**: keyed, in memory only, each
    for `own_write_ttl_ms` (60 s), and forgotten by a purge and by every outside save taken
    in (v0.9.5).
@@ -1898,15 +2457,15 @@ stat'ed or written goes through the handle opened, so a folder swapped for a lin
 check of the path and its use can't redirect a read or a write. At open the refusal is
 `BadPath` (`MPC-E411`), with nothing read; an open session that finds a link on its path
 treats the file as gone (`Missing`). The hard-link refusal (`Declined` `hard_linked`,
-`MPC-E412`) is checked on the opened handle's own count of names, on Unix (on Windows the count
-isn't read, so a hard-linked file isn't refused there).
+`MPC-E412`) is checked on the opened handle's own count of names, on Windows too; when that
+count can't be read, the open fails with the disk's error.
 - Linux: a walk that opens each folder with `O_DIRECTORY | O_NOFOLLOW` from its parent's
   handle. The faster `openat2` is not used: the machines that run the kit's tests refuse it, and
   one tested path is kept over an untested faster one.
 - macOS: `O_NOFOLLOW_ANY` (macOS 11 on); before it, the same walk.
 - Windows: a walk that opens each component with `FILE_FLAG_OPEN_REPARSE_POINT`, refuses a
   reparse point, and holds each folder open without delete sharing for the whole call. The
-  kit's tests don't run this walk (its rows run on Unix).
+  kit's rows run on this walk too, but for those that need a symlink to a file or a pipe.
 - The root itself is the host's; a link above it is the host's business. A host may name the
   file through a link above the root (`/var/…` for a root resolved to `/private/var/…`); the
   kit never resolves a link below it. A path with `..` is refused.
@@ -1917,6 +2476,37 @@ isn't read, so a hard-linked file isn't refused there).
 - A conflict-copy folder the host keeps under the root is made and used beneath the root too;
   one it keeps outside the root is its own (made as given; only the copy's name is opened in
   it).
+
+**A file another program has.** On Windows a program can keep every other one from a file it has
+open: a virus scanner, a backup or a search index does so for a moment. An open and its first read
+that meet that wait and try again, four times and 200 ms in all for one call of the host's, and then
+refuse `FileInUse` (`MPC-E419`) with a sentence for people; nothing was made. What runs with a doc's
+session held (a look at the file, a write-back) never waits: it refuses at once, the write-back
+stays due, and the next tick makes it. No call of the kit's opens many files (the tick looks at
+those of the open docs, without a wait); a host's that does opens each with
+`OpenOptions::no_wait()`, so that it waits for none of them and can say which are in use. A save's
+rename that Windows refuses with "access denied" counts as a file in use only when Windows, asked
+about the file itself, says so. On Linux and macOS no program keeps another from a file it has open.
+
+**One file, one session.** A file open as one doc is refused under any other key, text, grid and
+any-file docs alike, whoever is in the first, watchers and nobody included: `AlreadyOpen`
+(`MPC-E416`) with the other doc's key for the host, or `FileBusy` (`MPC-E417`, try again) while the
+first is still opening or is closing. It is decided before anything is read or made, and never
+waits for the first doc. Two names are one file when both paths show the same one at that moment: a
+name in another case or Unicode form where the file system folds them, also once the file was
+renamed so, or a short name. The look costs an open a few tens of microseconds on a local disk, the
+same however many docs are open; in a network folder it is about ten more requests to its server.
+
+A file given another name or folder while its doc is open isn't found this way: the doc's path shows
+nothing (its state is `Missing`), and the new name opens as a new doc unless the host pairs the
+rename first (`rekey`, then `file_moved`). Not found either: an app replaces the file, and before
+the session looks again the file is opened under a name that isn't the same with its case folded,
+where the file system doesn't give its own spelling of it; and two docs opened while their file
+isn't there. Two sessions on one file then take each other's writes as outside saves.
+
+A session that has closed refuses nobody, and a close always ends: when its last write-back can't
+be written (a full disk, an outside save that couldn't be recorded) the host is told with a
+`DiskError`, the doc keeps the change for its next load, and the file is free.
 
 **Outside edits (file → doc).** On `file_changed()`, or when `check_disk()` / `tick()` finds
 the size, mtime or inode changed (a rename-save changes the inode):
@@ -1932,13 +2522,74 @@ the size, mtime or inode changed (a rename-save changes the inode):
   (`EXTERNAL_PID`, its own client ID per doc, `via: "disk"`, no `on_behalf_of`), and a
   version "external edit" is cut, all in one store transaction. Subscribers get a
   `ChangeEvent` from `kit:external`; the host gets `AuditEvent::ExternalEdit { seq }`.
+- **A merge that fails** (the store refuses it, an engine failure) reloads the doc and leaves the
+  file as it is (`DiskState::Unmerged`). Each failure resets carets, views and undo history, so the
+  kit stops by itself: the stat backup tries that file twice in all, and a write-back the tick
+  starts (the doc has changes of its own) twice more, then both leave it alone. It is tried again
+  when the file changes, on a file event (`file_changed`), at a `flush`, when the doc leaves memory
+  and when it is opened. Until a merge goes through, nothing is written to the file, and the
+  doc's changes stay in its store.
+  - **What a host sees.** `Status::unmerged_save` is
+    `Some(UnmergedSave { since_ms, left_alone })` while the file holds a save the doc doesn't,
+    whatever `DiskState` says: a doc with no changes of its own is `Unmerged`, one with changes to
+    write is `Dirty`. `since_ms` is the first failed try with no merge since; `left_alone` says the
+    kit has stopped trying by itself. At that moment the host gets
+    `AuditEvent::SaveLeftUnmerged { key, since_ms, tries }`, once for each state of the file while
+    the doc stays loaded: tell the person that the file was saved by another program and the doc
+    doesn't have it. Each try raises `AuditEvent::Recovered` and, in a tick, adds the error to
+    `TickReport::errors`. `flush` tries the merge and returns its error. No verb of the kit prints
+    the status: a host that does adds this to its own output.
+  - **An open** of such a doc gets in: the doc is as its store holds it, the status says so, and
+    nothing is written to the file until a merge goes through. (An open is still refused for a file
+    that can't be read, a doc that can't be loaded, and while a store waits to be reopened.)
+  - **Unload, close and release** of a doc with changes to write try the merge once more. If it
+    fails nothing is written: the file holds the save, the store the doc's changes. The error isn't
+    returned, but each of the three that leaves a version of the doc's out of its file raises
+    `AuditEvent::DiskError` with the doc's key, whatever was said before (so too when an app or the
+    host has the file in use). The next open tries again; once a merge goes through the next
+    write-back writes both.
+  - **A stored file (a blob doc)** whose save can't be recorded as a version (a full disk, say) is
+    never written over either, and differs in what a try costs: nobody in the doc loses anything,
+    but the whole file is read and copied. So the kit never stops: the tick tries again after twice
+    as long each time, up to a minute, and takes the save in by itself when it can. Meanwhile a
+    **write** of the doc is refused with the failure's own error (`MPC-E410` or `MPC-E501`, as it
+    failed), which says that the file holds a newer save, what failed and what to do; reads, the
+    lease and presence go on. `BlobStatus::unmerged_save` is `Some`, its `left_alone` always
+    `false`, with no `SaveLeftUnmerged`; `AuditEvent::DiskError` comes once for each save, and again
+    if the cause changes. An open gets in, as above.
 - **The merge (v0.9.5)** is three-way, onto the live doc: base = the **last synced text**
   (what the file held), ours = the file's new text, theirs = the **live text**, dirty or
   not (`text::merge::merge3_keep_both`). Both sides are diffed from the base with pure line
   insertions slid to line starts and pure line deletions to whole lines (`outside_sides`).
-  Its hunks are on the live text and are
-  applied to the live doc as they are, so edits typed since the last write-back are kept,
+  Its hunks are on the live text and, compared again by words inside the lines they change (below),
+  are applied to the live doc, so edits typed since the last write-back are kept,
   and the next write-back writes the merged result.
+  - **What the save takes from a line it changed:** the merge decides by whole lines, and the text it
+    decided is then put in place by words: inside each block of changed lines, up to 64 KiB, the words
+    the save left stay, with their author and whatever sits on them (a caret, a claim, a host's
+    comment, an edit still on its way). So a save that changes the first and the last word of a
+    paragraph takes those two words.
+    - **A change takes whole words, each with the blanks after it** (in Chinese and Japanese, whole
+      characters). An edit somebody made meanwhile on such a word meets all of it or none, so the two
+      don't leave half a word or join two. Text put after a line's last word doesn't take that word. A
+      program that only moves line breaks takes the word before each break it took out or put in, at
+      most two a line.
+      **Text without blanks** (minified JSON, base64): a word's end is looked for at most 128 characters
+      off, the limit typing has (undo spec, v1.16). In longer runs the punctuation parts the words, so a
+      changed value in minified JSON is that value; and a name with an end out of reach isn't taken
+      whole: the change is then the characters that changed.
+      **A deletion that would leave two words joined all the same is asked about** (live editing,
+      `deletion_joins_words`): the save took the word, or the blank on its other side, and only a blank is
+      left to delete.
+    - **A piece between two changes stays** when it holds a whole line, or a word of 4 or more letters
+      or digits and with it a second word or 12 letters or digits in all, or 4 characters of Chinese or
+      Japanese (there each is a word); a smaller one is written again with the change, so a rewritten
+      paragraph has one author and not a scatter of kept words.
+    - **The limits:** a block over 64 KiB is one change, less the words it starts and ends with in both
+      texts. So is each block after the save has used up its work: one limit for the whole save, its
+      blocks in order (`diff::SAVE_WORK`, about 30 ms), reached by changed paragraphs of some million
+      characters, or by one near 64 KiB with every third word new.
+    - None of this changes the text or what the merge decides.
   - **Clean** (no overlap): `write --base`'s merge and pair rules (O1–O5): the save lands
     exactly as the plain editor made it.
   - **Overlap** with a change not yet written back: **both are kept**, as the CRDT merge
@@ -2044,7 +2695,9 @@ same spot would then land inside it. So the edit paths that diff (`edit_with`,
 | `Session::file_path()` | the path as given |
 | `Session::audit_disk_sync()` | The sync check (v0.9.4): when the doc is `Clean`, the disk replica must hold the doc's text on the doc's elements; returns `SyncDrift::Text { root }` / `Elements { root }` for each root that doesn't (metadata only), empty otherwise. A structured doc's replica must hold the doc's keyed state (keys, values, places), root by root (`Elements { root }`); its outside edits align on the replica after the same re-sync. In any disk state (v0.9.5), `SyncDrift::Pending { replica }` when the doc or the replica holds an update it couldn't integrate (missing dependencies) or is poisoned. Read-only, O(doc) (a blame of each root on both): for a nightly audit or a test, not the edit path |
 
-`DiskState`: `Clean`, `Dirty { since_ms }`, `Missing`, `Declined(reason)`. `DiskCheck`:
+`DiskState`: `Clean`, `Dirty { since_ms }`, `Missing`, `Declined(reason)`, `Unmerged` (the file
+holds an outside save whose merge failed; a doc with changes of its own to write is `Dirty`).
+`DiskCheck`:
 `Unchanged`, `OwnWrite`, `Ingested { version }`, `Missing`, `Declined(Declined)`.
 
 Host duties: watch the file's folder (editors save by rename) and call `file_changed()`, with
@@ -2318,7 +2971,7 @@ order):
 | `page` | `{next: {verb, args}}`, the call that reads the next page (`StructOutput::next_page`; a tier-0 verb's `BlobVerbOut::next_page`), or null. A call in text has it too: `ToolOutput::next_call` |
 | `error` | the refusal as `explain --json` has it (`ErrorReport::to_value`), or null |
 | `conflicts` | a `--base` conflict's units: `{address, root, key, field, facet, by, change}` |
-| `notes`, `warnings` | each heads-up note as data (its line in `text`); the call's warnings |
+| `notes`, `warnings` | each heads-up note as data (its line in `text`); the call's warnings, a tier-0 verb's own (`BlobVerbOut::warning`) included, the lines `ToolOutput::warnings` has in text |
 | `view` | where an edit's change is, as of `version.after` (`session::ViewAt`, below); null when it made no change |
 | `dry_run` | whether the call was a dry run ([Dry run](#dry-run-one-contract-for-every-tier)); false on every other call |
 
@@ -2408,14 +3061,16 @@ run reports but never sets: nobody's view, focus or selection moves.
 5. **Equal to the real run.** For the same connection, the same head, and the same arguments
    and input, the real run with `--if-version <head>` gives exactly the dry run's result but for
    the differences listed above; on a tier-0 doc it stores the bytes whose digest the dry run
-   gave.
+   gave. A tier-0 verb that writes the time of the call (`BlobVerbCtx::now_ms`) stores other
+   bytes at another time, so its real run carries `--expect` with the dry run's digest, which
+   gives it the dry run's time.
 6. **The pack can't tell.** No flag reaches a pack's verb: it computes the same thing either
    way. A verb whose answer differs between two identical calls is a pack bug.
 
 **What it doesn't promise:** that the real run succeeds later. When the doc moves, the real
 run's guards decide, and the agent runs the dry run again. On a tier-0 doc, the real run may
-carry `--expect <digest>`: it then refuses, writing nothing, unless the bytes it would store
-are the ones the dry run showed.
+carry `--expect <digest>`, the dry run's `after_digest` whole: it then refuses, writing nothing,
+unless the bytes it would store are the ones the dry run showed.
 
 **Rows** (the kit's harness, over every pack's edit fixtures, each with a planted fault it must
 catch at the step it asserts):
@@ -2438,14 +3093,14 @@ takes a rate-limit token) until it is brought under the contract, a change of it
 
 - `status()` is metadata only and needs no connection. It returns
   `Status { key, version, participants (distinct pids), connections, log_entries,
-  estimated_bytes, declined, disk }`. When `declined` is set, edits are refused with
+  estimated_bytes, text_index_bytes, declined, disk }`. When `declined` is set, edits are refused with
   `Declined`. `disk` is `None` without a file, else a `DiskState` (see Disk sync).
 - `SessionManager::stats()` returns `PoolStats { loaded, estimated_bytes, budget_bytes,
   unloaded_total }`.
 - `SessionManager::expire_idle()` returns `(DocKey, ConnId, pid)` for each connection closed.
 - A session's estimate is its encoded state (snapshot plus log, plus the disk-sync state for
-  a file) × `memory_factor` (20). The host exposes `memory_budget_bytes` (256 MiB) as its
-  knob.
+  a file) × `memory_factor` (20), and its text indexes. The host exposes `memory_budget_bytes`
+  (256 MiB) as its knob.
 
 ## Timers (v0.10.1)
 
@@ -2489,7 +3144,7 @@ of paths. They are in **every build** (no feature, no test-only hook) and **off 
 | `commit.store` | `Session::commit_rows` | a change's store transaction: its rows and the commit, with the wait for the disk when the commit makes them durable (every commit at `Immediate`; with grouped commits, the one that closes a group) |
 | `store.txn_commit` | `DocStore::commit_changes` | the durable transaction commit alone (left out of the Yrs speed baseline's ratios) |
 | `blame` | `Session::blame` | blame of a line range or the whole doc |
-| `prov.lookup` | `undo::plan`, per region | undo's and revert's provenance lookups for one region: the window's roots and the region's revert, which asks which roots are live. One block, because a single lookup (about 160 ns, release) costs about what a running timer does |
+| `prov.lookup` | `undo::plan`, per region | undo's and revert's provenance lookups for one region: the window's roots and the region's revert, which asks which roots are live. One block, because a single lookup costs about what a running timer does |
 | `prov.rebuild` | `Session::prov` | the provenance map built from scratch (the first need after a load) |
 | `write_back` | `Session::write_back` | a write-back of a doc with a file (render, replica, file), whether or not it writes |
 | `write_back.file` | `Session::write_back` | its atomic file write alone |
@@ -2517,6 +3172,10 @@ of paths. They are in **every build** (no feature, no test-only hook) and **off 
 | `grid.write_base` | `Session::write_base_grid` | `write --base` on a grid |
 | `grid.ingest` | `Session::ingest_structured` | an outside save merged into a grid (reconcile) |
 | `grid.undo.plan` | `Session::plan_step` (grids) | undo planning on a grid, per step |
+| `undo.rebuild` | `live/steps.rs` | a text undo step rebuilt from the store ([Undo steps held by their change](#undo-steps-held-by-their-change)), on the session's lock or off it |
+| `undo.locked` | `Session::undo_with`, `redo_with` | one pass of a text undo or redo under the session's lock (a step rebuilt or a request planned off the lock makes two or more: the last applies) |
+| `undo.plan.off` | `live/plan_off.rs` | a text undo's or redo's plan off the session's lock (one per plan: a request planned again counts each) |
+| `undo.plan.carry` | `live/plan_off.rs` | a plan made off the lock carried, under the lock, through the changes that landed meanwhile |
 
 **Not timed here:**
 - `fork(V)` and `changed_since(V)`: no Yrs path; the native engine adds them at the seam.
@@ -2604,7 +3263,9 @@ store transactions: a crash between them leaves the deletion done and the purge 
 nothing (`removed: None`) and the purge runs; a purge repeated after a complete one changes
 no content (it is idempotent).
 `PurgeOutcome::live_matches` counts the spans of live text the purged content still matches
-(whole or by an 8-byte window): non-zero means it is still in the doc.
+(whole or by an 8-byte window; a short text where it is a word of its own): non-zero means it is
+still in the doc. `and_remove` deletes the copies on the same rule, each with the space asked around
+the text where the doc has it there (a text asked with its line break takes the line break).
 
 ### `Session::purge(conn, PurgeRequest) -> PurgeOutcome`
 
@@ -2612,28 +3273,98 @@ no content (it is idempotent).
 
 | Scope | Taken whole | Searched for elsewhere |
 |---|---|---|
-| `History` | every revert record and every version's content: the whole history before now | (nothing needed) |
-| `Changes { from, to }` | those changes' revert records | the text they inserted and deleted (pieces of 8+ bytes) |
+| `History` | every revert record and every version's content: the whole history before now; in a structured doc, the names of keys the live doc holds no more ("Words that are keys", below) | (nothing needed) |
+| `Changes { from, to }` | those changes' revert records | the text they wrote and deleted, by character |
 | `Versions { from, to }` | those versions' content (entries and names stay) | the text of the changes between them |
-| `Text(String)` | (none) | the text (`purge --text`, read from stdin), at least 8 bytes |
+| `Text(String)` | (none) | the text (`purge --text`, read from stdin); a short one as a word ("A purge by text") |
 | `Participant { pid, pseudonym }` | the revert records of every change `pid` authored | their text; plus the renaming below |
 | `Cell { row, col }` (tables) | every value the cell held, in every version and record | those values |
 | `Row { row }` (tables) | every value of every cell keyed by the row, under any column | those values |
 
-"Searched for" means: wherever any **8-byte window** of the text appears in a version's text or another change's revert record, that span or hunk is
-redacted too, so a copy made by a later change, a version cut while it was live, or the
-record of the change that deleted it are reached. `Debug` of a request never prints the
+"Searched for" means, in a text doc: the purge goes back through the history, change by change and
+character by character, and takes what the scope names wherever it stood, whatever pieces it was
+written in. A version that held it loses those characters; a change's record that wrote or deleted
+any of them is blanked. A record's piece goes whole: where it also held other text, that goes with
+it, and `PurgeCounts::whole_changes` counts those changes (`went_whole()`: "1 change's text went
+whole because a piece of it couldn't be told apart"). In doubt it blanks one change too many, never
+one too few. A purge by text then reads what is left back for the text as written, and takes what it
+still finds; when three rounds still find some, the whole history before now goes
+(`PurgeCounts::went_wider`). A place made only of characters that are still in the document (the
+text split there by later edits, a line break typed inside it, say) is no reason to: erasing the
+history can't change it. The answer tells it, `NotReached::SplitInDocument`, with where it stands
+(`PurgeOutcome::split`), and the preview lists it first (`PurgePreview::split`); `and_remove` takes
+only whole copies, so edit it out, then purge again. At a person's removal a version is cut by who
+wrote it (the row of its authors); one the store can't say who wrote is searched for what they
+wrote and listed (`NotReached::VersionsNotCheckedByAuthor`), never taken as clean. A version the
+history can't line up is searched for the text as written and listed (`NotReached::VersionsUnchecked`).
+In a structured
+doc, a value is taken where it holds any **8-byte window** of the text, and a short text where it is
+a word of its own. It needs no walk back: a value is always written whole, so a text that was in a
+value is in it as one piece, and the window or the word finds it. A value changed in steps ("Ann",
+then "Ann Lee", then "Ann Lee Smith") loses only "Ann Lee Smith" to a purge by that text, since the
+two before it never held it; a person's removal takes all three. `Debug` of a request never prints the
 text. Bad scopes: `NoSuchChange(n)` (4), `BadEdit` (exit 2: `and_remove` without a text
-scope; a `Text` shorter than 8 bytes, which would match innocent text across the whole
-history: "purge text of at least 8 bytes, or purge by change/version/participant"),
+scope), `TextTooShort` (`MPC-E178`, exit 2: a `Text` of one letter, or one character of a
+script that doesn't mark where a word ends, as "A purge by text" says),
 `BadParticipant` (an empty or `kit:` pseudonym, erasing yourself).
+
+**Changes waiting for a yes or no** (made by an agent on a person's behalf, not yet approved or
+declined) are a wish for the present, not history. A purge that reaches one keeps what the agent
+wrote and the question, and takes what the change replaced: the record's piece keeps its inserted
+side and loses its replaced side. A whole-history purge always keeps
+the inserted side. A purge by text or by person keeps it unless a character of it is one the purge
+takes (the agent wrote the text, and the live doc holds it no more); then the whole piece goes, as for any
+change. A replaced side that holds other text beside what the purge takes goes whole, counted in
+`whole_changes`. Afterwards `Approval::purged` (every answer that gives the approval, a "no"
+included) and the revert's `EditResult::waiting_purged` say it, with `WaitingPurged::sentence`:
+"The text this change replaced was deleted for good, so a no takes out only the agent's text.",
+or for a change that only deleted: "The text this change deleted was deleted for good: a no only
+closes the question." (its revert reports the piece erased). A "no" changes no text by itself; the
+revert that follows takes out only
+what the agent wrote.
+
+**The door.** Before anything is touched (the file, the stacks, `and_remove`'s change), two
+checks; a refusal there deletes nothing:
+- **Changes waiting.** If the purge would reach changes still waiting for a yes or no, it refuses
+  with `SessionError::PurgeWaiting { waiting }` (`MPC-E604`, exit 2, their ids oldest first):
+  "1 change is still waiting for a yes or no. Decide it first, or delete the history anyway." (or
+  "N changes are ... Decide them first, ..."), unless the request says to go ahead:
+  `PurgeRequest::even_if_waiting()`. **Hosts:** offer "Decide them first" (the list of waiting
+  changes) and, beside it, "Delete the history anyway", which sets it; a command line maps it to a
+  flag (`--even-if-waiting`) and refuses without it. A waiting change the purge would leave as it
+  is (its replaced side already gone) doesn't count. **Which purges reach the door:** every scope
+  (`History`, `Text`, `Changes`, `Versions`, `Cell`, `Row`) whose reach includes a waiting change's
+  replaced side, and none that doesn't, except a **person's removal**, which always goes ahead:
+  erasing a person is the host's duty. It closes the removed person's own waiting changes (made by
+  them as the agent, or made for them): settled `Declined` by the kit's `store::ERASURE_PID`
+  (`kit:erasure`, reserved: no participant can have it), `Approval::is_erased()`. Somebody else's
+  waiting change it reaches keeps its question, as above. Every purge counts the waiting changes
+  it reached in `PurgeCounts::waiting_changes`.
+- **The preview's token.** `Session::purge_preview(conn, &request) -> PurgePreview` runs the same
+  steps up to the door, under the same rights, and changes nothing: `waiting` (the ids above) with
+  its sentence (`waiting_line()`: "2 changes are still waiting for a yes or no. Decide them first
+  if you may want the old text back."), and a `token`. Pass the token back with
+  `PurgeRequest::with_token`: if the request or the **set** of waiting changes it would reach
+  differs (one came to wait, one was decided, or one decided while another came, the count the
+  same), the purge refuses with `SessionError::PurgeLookAgain { preview }` (`MPC-E605`, exit 1):
+  "Something changed since you looked. Look again before you delete.", with the new preview, whose
+  token then goes through. The token is keyed with the doc's own key, so it says nothing of the
+  request, and a purge replaces that key, so no token fits after one. Without a token a purge runs
+  as before.
+
+Past the door a purge never refuses: where it can't take a piece alone, it takes the whole piece,
+or the whole history before now, and says so. That rule is about what a purge does once it runs;
+the door is the owner's choice before it starts.
 
 In order, under the session's lock:
 1. **The file is written back** (after merging any outside edit), so it holds the live text
    and the sync replica is the live doc.
 2. **Every undo and redo stack of the doc is cleared** (spec U19): each holder's next undo or
    redo says `UndoOutcome::ClearedByPurge`. The read-base cache is dropped (a pending
-   `write --base` gets `BaseExpired`).
+   `write --base` gets `BaseExpired`). **Claims' notes** the scope takes go, and the claims stay:
+   every note with the whole history, a note that holds the text at a purge by text (its word
+   rule), the notes of a removed person's claims and of the agents acting for them. The claims
+   list, the roster and what subscribers are sent from then on hold none of them.
 3. **One store transaction** (`DocStore::purge_doc`):
    - the **log**: every entry up to now becomes `redacted {byte length}` (author, client,
      time, surface and `on_behalf_of` stay); a **snapshot** re-encoded from the live doc
@@ -2641,7 +3372,13 @@ In order, under the session's lock:
      not in that state: items keep their ids and lengths, not their content (a
      replica synced before the purge still merges);
    - **versions**: the targeted ones lose all content, the others the matched spans; the
-     entry, its name and its authors stay, with `VersionInfo::redacted` (root, start,
+     entry (number, time) and its authors stay. A purge of the whole history takes every name
+     given to a version, and those a doc promoted from an any-file doc kept for its versions; a
+     purge by `Text` takes a name that holds the text. The version stays without it, and without
+     the protection from retention it gave; counted in `PurgeCounts::version_names`. The kit's own
+     name for the original, `VersionInfo::kit_name`, stays. A version the purge leaves holding
+     nothing keeps no settings of its file type (`Version::codec` is `None`; a read of it takes the
+     doc's own). With `VersionInfo::redacted` (root, start,
      length, in the coordinates of the text before any purge). `show`, `diff` and `restore`
      see the text without the spans (a restore restores everything else); such a version is
      never a `write --base` (`BaseExpired`);
@@ -2673,11 +3410,28 @@ doc is gone from the re-encoded state (GC on). `Text` matches every value, live 
 whole or by 8-byte window (so a secret split across two cells is reached through each half of
 8+ bytes); `and_remove` sets each live or hidden value holding the text to that value without
 it (one owner's change), and `live_matches` counts the values the purged content still
-matches. Keys are identities, not content: they stay. `PurgeCounts::values` counts the values
-redacted.
+matches. `PurgeCounts::values` counts the values redacted.
+
+**Words that are keys.** A deck's or a table's field names are map keys, and people write them. A
+key the live doc still holds stays: it is what people see now. At a purge of the whole history, a
+key it holds no more goes from the versions (with its `VersionInfo::redacted` entry), the change
+records (the op stays, redacted, its key blank) and the element rows, counted in
+`PurgeCounts::keys`. The standard engine keeps a deleted key's name in its state for good, so when
+the state holds one the doc is **rebuilt** from its live content: a fresh state with new
+identities, every value and winner as it was (`PurgeCounts::rebuilt`). Only then: a doc whose state
+holds no deleted key is re-encoded as for any purge, with no rebuild. After a rebuild every open
+connection's subscriptions and keyed watches end (it reads the doc anew and subscribes again), a
+tab that comes back with an older version is told to read anew (`MPC-E112`), and the answer says
+`PurgeOutcome::reloads()`: "Everyone with this document open reloads it." A preview says before
+`PurgeOutcome::WILL_RELOAD`: "Everyone with it open will reload it." A rebuild gives the text
+roots new identities, and in the same transaction each keeps the root its character had, so blame
+names the same writers and changes; an undo after it answers `UndoOutcome::ClearedByPurge`, as
+after any purge. The rebuild is the standard
+engine's only: the native engine keeps a deleted key's name too, but it opens no structured doc
+(`MPC-E162`).
 
 `PurgeOutcome { counts, live_matches, removed, not_reached, rewrite }`. `PurgeCounts`:
-`log_entries`, `versions`, `revert_hunks`, `bytes`, `values` (structured), `attributions`, `undo_batches`,
+`log_entries`, `versions`, `revert_hunks`, `bytes`, `values`, `keys` and `rebuilt` (structured), `attributions`, `undo_batches`,
 `read_bases` (and the tier-0 counts below: `blob_versions`, `blobs_removed`,
 `conflict_copies`, `approvals`). `not_reached` lists `NotReached::ALWAYS` and what
 applied to this purge (below); the host prints it with `NotReached::describe` and tells the
@@ -2701,8 +3455,11 @@ client table, keeping every count, and purges the content of their changes as ab
 erased person's connections are removed (`Left { Kicked }`) and their undo history dropped
 (every other stack is cleared anyway, U19). The turns and verbs of their changes, and of every
 change an agent made on their behalf, are removed ([Turns](#turns),
-[Verbs](#verbs)). The pseudonym is the host's choice; the audit
-event carries only it.
+[Verbs](#verbs)). **The names they gave versions go** (they typed them; the versions stay, without
+the protection from retention the name gave, and are counted in `PurgeCounts::version_names`). A
+name somebody else gave stays. One nobody is known to have given stays too and is told, with how
+many: `NotReached::VersionNames(n)`, "3 version names stay; it isn't known who gave them." The
+pseudonym is the host's choice; the audit event carries only it.
 
 ### No bytes behind: the store file rewrite
 
@@ -2749,7 +3506,11 @@ referenced (the same bytes in another version or doc of the space, or a pack's `
 stays: `NotReached::SharedBlobs(n)`. The doc's recorded **conflict copies**
 (`BlobVersion::conflict_copy`, beside its file or in the host's `conflict_dir`) are compared by keyed id: a copy whose bytes
 are a purged blob is deleted (`counts.conflict_copies`); others (edited since, or the current
-content) are left (`NotReached::ConflictCopies(n)`). `BlobSession::conflict_copies(conn)`
+content, or a copy somebody opened as a document: it has a history of its own, and a document is
+at its path beneath the root, loaded or not; a live doc's purge leaves such a copy too; and one
+the store can't say of whether it is a document: the purge asks after its commit, so it keeps the
+copy and goes on) are left
+(`NotReached::ConflictCopies(n)`). `BlobSession::conflict_copies(conn)`
 lists the recorded copies that exist (needs history), for a byte scan. The store file is
 rewritten after. Blob ids stay keyed per space; `BlobStore::purge_space_key` still destroys a
 whole space. A purged on-behalf version's **approval record** is reached and kept, as its
@@ -2763,6 +3524,14 @@ purged blob versions purged and imports nothing of them. Its kept tier-0 version
 with `Session::purge_tier0` (owner) or by a `PurgeScope::History` purge; other scopes report
 `NotReached::Tier0History(n)`.
 
+Its **comments** (kept from when it was an any-file doc) are history nobody reaches on the live
+doc: a `PurgeScope::History` purge empties every one, a deleted one too. Each comment row keeps
+only its number and a removed mark (no body, mention, attachment, author or time; numbers and
+thread ids are never given again), each thread loses its anchor and who made it, and the
+comments' history rows lose who did what. Counted in `PurgeCounts::plain_file_comments`, with
+the owner's sentence `plain_file_comments_gone()`: "3 comments from when this was a plain file
+are gone."
+
 ### What purge does not reach
 
 | Copy | Reached? | How |
@@ -2770,7 +3539,7 @@ with `Session::purge_tier0` (owner) or by a `PurgeScope::History` purge; other s
 | Update log, snapshots, versions, revert records, read-base cache, undo/redo stacks, sync replica and its hash, in-memory doc and replica, own-write hashes | **Yes** | above; the byte scan checks the store file |
 | The doc's file | **Yes**, when it can be written back | otherwise `NotReached::File` |
 | A pack's carrier (the file's bytes as last read or written, a blob) | **Yes**, when the file can be written back: the purged doc becomes the carrier and the old one is removed at once | otherwise `NotReached::File` ([The carrier](#the-carrier)) |
-| A version's carrier (the file's bytes as of that version) | **Yes**: dropped for each version the purge erased or whose carrier holds a purged text, the blob removed at once | a blob still referenced elsewhere, or a put waiting for it: `NotReached::SharedBlobs` |
+| A version's carrier (the file's bytes as of that version) | **Yes**: dropped for each version the purge erased, with a part of a removed person's, or whose carrier holds a purged text (`PurgeCounts::version_files`), the blob removed at once | a blob still referenced elsewhere, or a put waiting for it: `NotReached::SharedBlobs` |
 | Tier-0 versions, blobs, kit conflict copies | **Yes** | `BlobSession::purge`; shared blobs and changed copies are reported |
 | Old store file pages | **Yes** | the rewrite; its released disk blocks are not (`FreedDiskBlocks`) |
 | Echo-suppression hashes | **Not kept** | in memory, keyed, expire after 60 s, forgotten by a purge |
@@ -2790,7 +3559,10 @@ with `Session::purge_tier0` (owner) or by a `PurgeScope::History` purge; other s
 | `idle_leave_ms` | 60 s | connections without a hold close |
 | `away_after_ms` | 60 s | not visible → away |
 | `read_bases_max` / `read_base_ttl_ms` / `read_bases_max_bytes` | 64 / 30 min / 16 MiB | `write_base` bases |
-| `undo_depth` / `undo_max_bytes` | 100 / 4 MiB | undo history, per pid per doc (spec U6) |
+| `undo_depth` / `undo_max_bytes` | 100 / 4 MiB | undo history, per pid per doc (spec U6): steps per stack; the bytes of regions the steps hold as a cache |
+| `undo_rebuild_locked_max` | 256 KiB | [Undo steps held by their change](#undo-steps-held-by-their-change): a rebuild costing more runs off the lock |
+| `undo_plan_locked_max` | 512 regions | [Undo steps held by their change](#undo-steps-held-by-their-change): an undo or redo of more regions is planned off the lock |
+| `undo_check_every` / `undo_check_scale_places` | 64 / 1,000 | the push check's rate (0: never), and the places from which its interval grows |
 | `undo_group_idle_ms` | 1 s | a person's undo group closes after this idle (spec U3 (a); 0: never merge) |
 | `idle_version_ms` | 2 min | idle version after the last change |
 | `agent_version_lines` / `agent_version_percent` | 20 / 10 | version before a large agent edit |
@@ -2803,8 +3575,9 @@ with `Session::purge_tier0` (owner) or by a `PurgeScope::History` purge; other s
 | `subscriber_queue` | 1024 | events per subscriber |
 | `roster_interval_ms` | 250 ms | the roster push's coalescing interval (at most one delivery per doc per interval) |
 | `roster_queue` | 256 | roster events per subscriber, and recorded between two deliveries; past it, a fresh `Snapshot` |
+| `activity_step_ms` | 60 s | the holds index sends a row's latest call only when it moved at least this far since last sent (v0.29.1; a resolution, not a cap) |
 | `participants_max` | 32 | distinct participants with presence per doc; a new pid past it watches (read-only, counted, `MPC-E305` on edit) until the host promotes it |
-| `writers_max` | 0 (no cap) | writers per doc ([The writers cap](#the-writers-cap)); a connection that would need a new writer past it reads only (`MPC-E908` on edit); the near-cap notice comes at 80% of it, or of 8,192 without a cap |
+| `writers_max` | 0 (no cap) | writers per doc ([The writers cap](#the-writers-cap)) before whoever comes after shares one; nobody is read-only for it, and 1 means everybody shares; the near-cap notice comes at 80% of it, or of 8,192 without a cap |
 | `compact_entries` / `compact_bytes` | 1,000 / 2 MiB | compact after an append: from `compact_entries` entries once the log's bytes are at least a quarter of the snapshot's (v0.9.8: its cost per change stays constant as the state grows), always at 8 × `compact_entries` entries or at `compact_bytes` bytes |
 | `unload_compact_entries` | 100 | compact on unload |
 | `memory_budget_bytes` / `memory_factor` / `idle_unload_ms` | 256 MiB / 20 / 10 min | the pool |
@@ -2838,6 +3611,7 @@ Every error below, and every refusal outcome, has a stable id (`MPC-Ennn`; amend
 | `Held { reason }` | `approvals_backlog`: too many pending on-behalf changes; nothing applied | 2 |
 | `RevertTooOld { seq }` | the change is outside the revert window; use `restore --version` | 8 (never retry) |
 | `NoSuchChange(n)` | no change (revert) or version (restore, show, diff, name) `n` | 4 |
+| `NamedByPerson { version }` | an agent or an app names a version a person named, or takes that name off; nothing changed. `MPC-E209` | 3 |
 | `NotJoined { conn }` | The connection isn't in this doc: join again | 2 (or rejoin silently) |
 | `Stale { expected, actual }` | `edit(.., if_version)`, `edit_with_options` with `if_version`, or an edit verb's `--if-version` (amendment 14), but the doc moved; nothing applied. Displays as one line, `doc changed since {expected} (now {actual})`, with no doc text | 1 (re-read and retry) |
 | `RateLimited { retry_after_ms }` | over the edit rate | 2 |
@@ -2854,6 +3628,7 @@ Every error below, and every refusal outcome, has a stable id (`MPC-Ennn`; amend
 | `BadApproval` | already settled the other way | 2 |
 | `BadPath` | `open_file` / `file_moved`: not a regular file inside the root | 2 |
 | `Disk(_)` | reading or writing the file failed; nothing lost, write-back retries | 1 |
+| `FileInUse` (`MPC-E419` `file_in_use`) | another program has the file and shares it with nobody (Windows); an open waited up to 200 ms first ("A file another program has"); nothing lost, write-back retries | 1 |
 | `SaveMismatch { size, file_size }` | tier 0, `record_saved`: the file doesn't hold the ticket's bytes (`file_size: None`: no file); nothing recorded, the file untouched. `MPC-E413` `save_mismatch` | 1 |
 | `SaveTicketInvalid` | tier 0, `record_saved`: a host bug, the ticket already recorded, another connection's, or not this doc's; nothing recorded. `MPC-E414` `save_ticket_invalid` | 2 |
 | `Store(_)` | store failure; nothing acked. A store error naming something that doesn't exist (`NoDoc`, `NoVersion`, `NoApproval`, `NoBlob`, `NoBlobSpace`, `PurgedVersion`) is **4**; `CurrentVersion` (purge) is 2 | 6 |
@@ -2964,6 +3739,9 @@ editor, an agent can do through a verb, with the same effect.
   owner: 3) and 4 for the approvals (approve, decline with a later write, approve a write
   made for someone else: 3, `log --pending`). `BlobStage::assistant(pid, person)` joins an
   assistant acting for a person.
+- A file that records what kind of participant wrote it differs between the two honest paths of a
+  blob case. Its case says how to read the file before the compare (`BlobCase::reading`), leaving
+  that one fact out and keeping the rest.
 - Hunk shapes may differ between the paths (a typed hunk against a verb's minimal diff);
   the observable result may not. Edits are compared as `edit_summary` (version, ± lines,
   the lines touched), undo outcomes as `undo_summary`.
@@ -2991,10 +3769,10 @@ editor, an agent can do through a verb, with the same effect.
 | P17 | `status`, `flush` | `status` (`disk`); `flush(conn) -> FlushOutcome { written, hash, disk }` |
 | P18 | `watch`, `tail -f` | `join(Stay::Held)` + `subscribe` |
 | P19 | `log`, `diff --version`, `show --version` | `log(LogQuery)`, `diff_version`, `show`, `versions` (need history) |
-| P20 | `restore`, `version --name` | `restore` (a forward change by the restorer, after a version), `name_version` |
+| P20 | `restore`, `version --name` (`--unname`) | `restore` (a forward change by the restorer, after a version), `name_version`, `remove_version_name` |
 | P21 | `mv` | `SessionManager::rekey` + `Session::file_moved` |
 | P22 | `blame [-L a,b]` | `blame(conn, root, lines)` (needs history); tier 0: `BlobSession::blame` |
-| P23 | `comment`, `suggest`... | later (the annotation layer) |
+| P23 | `comment`, `suggest`... | later (the annotation layer); tier 0: the annotation verbs, and a pack's own markup verbs ([Markups](#markups)) |
 | P27 | as the annotate row | later (the annotation layer) |
 | P24 | `export [--to as-is]`, `export --version V [--to as-is]` | `file_now` / `file_at` (tier 0: `BlobSession::file_now_to` / `file_at_to`), then `export::ExportRegistry::export` (the kit's target: `as-is`); the person's export and the agent's give the same bytes, doc version and codec flag; `--version` needs history |
 | P25 | why live editing is off | `open` → `Declined { code, message }`; `status().declined` |
@@ -3008,7 +3786,6 @@ editor, an agent can do through a verb, with the same effect.
 
 - **Disk, host side and later rows:** watching (the host's), the 24 h grace after a delete
   and the named version of unflushed edits (the host, from `FileMissing { unflushed }`),
-  one session per file identity (the host keys by device + inode), hardlinks,
   synced-folder conflict copies, the git branch-switch rule.
 - **Wire:** the socket, Yjs sync and awareness, each socket being a `join` connection.
   This needs the strict decoder.
@@ -3041,7 +3818,7 @@ versions are the pointer's history. Blobs are never CRDT values (`PRIMITIVES.md`
 | Type | Who provides it | What it is |
 |---|---|---|
 | `blob::BlobStore` | kit, opened by the host | content-addressed bytes: `BlobStore::open(Arc<DocStore>, dir, BlobConfig, clock)` |
-| `BlobPack` | file type (optional) | `can_merge`, `merge3_bytes(base, ours, theirs)`, `conflict_copy_name`; all defaulted |
+| `BlobPack` | file type (optional) | `can_merge`, `merge3_bytes(base, ours, theirs)`, `conflict_copy_name`, `checks_changes` and `check_change(change, before, after)` ([A pack's check of every new version](#a-packs-check-of-every-new-version)); all defaulted |
 | `AnyFile` | kit | tier 0 for any file: no merge, the default conflict-copy name |
 | `BlobSession` | kit | one per loaded blob doc (`Arc`, `Send + Sync`) |
 
@@ -3071,8 +3848,8 @@ doc never open as each other (`PackMismatch`; blob docs are stored with pack `ki
   and `read_to_vec` returns only verified bytes, so a damaged blob is never served or
   written.
 - **Streaming:** `put(space, &mut dyn Read)`, `id_of`, `reader`, `copy_to` use 64 KiB
-  buffers. A 50 MB file imports, reads, and is replaced and written back in under 100 KB of
-  heap (`tests/tier0_large.rs`).
+  buffers. A 50 MB file imports, reads, and is replaced and written back in under 1 MiB of
+  heap past its start (`tests/tier0_large.rs`).
 - **References and GC:** blob-doc versions hold references, a doc holds one on each blob its
   values name ([Blob references](#blob-references)), and `retain`/`release` are for a pack's
   other uses. `gc()` removes a blob only after it has been unreferenced for
@@ -3307,7 +4084,8 @@ version (`status().current`). Reasons: `Import`, `Write`, `External`, `Restore`,
 - `restore(conn, v)` needs edit and history: a **new** version pointing at v's blob,
   attributed to the caller (`Restore`, `restored_from: v`). History is never rewritten. The
   lease rule applies; no base (deliberate, like `--base live`).
-- `name_version(conn, v, name)` needs edit. Retention reuses the store's rule:
+- `name_version(conn, v, name)` and `remove_version_name(conn, v)` need edit; an agent or an app can't
+  change a name a person gave (`MPC-E209`). Retention reuses the store's rule:
   `DocStore::delete_blob_version` refuses a named version (`NamedVersion`) and the current one
   (`CurrentVersion`), and releases the blob's reference. Nothing deletes versions on its own.
 
@@ -3384,11 +4162,11 @@ holder has `holds_lease` and shows as an editor. Alone, the roster lists only yo
    on). The new version is durable before the call returns. Equal bytes record nothing
    (`changed: false`).
 4. Write-back to the file: atomic (disk sync's helper, streaming from the verified blob), the write
-   in flight recorded before the rename so a crash is recognised on the next open, the file's
-   stat recorded after. As a live doc's, it never makes the file and never writes over another
-   program's file put in its place ("Write-back", step 3: gone part-way, the state is `Missing`;
-   another file there, it is left and taken in by the next check). A failed write-back leaves
-   the version recorded and the disk `Dirty`;
+   in flight recorded before the rename, so one that was interrupted is recognised by the first look
+   that reads the file once the doc is open again, the file's stat recorded after. As a live doc's,
+   it never makes the file and never writes over another program's file put in its place
+   ("Write-back", step 3: gone part-way, the state is `Missing`; another file there, it is left and
+   taken in by the next check). A failed write-back leaves the version recorded and the disk `Dirty`;
    `tick` retries. Returns `BlobWriteResult { version, blob, size, changed, written }`.
 
 ### Recording a save the host made
@@ -3484,11 +4262,15 @@ when its size, mtime or inode changed (the synced stat is stored, so reopening a
   file), so a restart between the write and the save changes nothing. A save of exactly the
   file's content is still nothing, and a save over an outside save (or over the first version
   read from the file) is still a plain new version. Then:
-  - **tier 0.5:** (not over a kit write with no lease held: the base would be the kit's own
-    version, and a merge from it would take the save whole) if the pack `can_merge()` and base, ours and theirs are each at most
-    `blob_merge_max_bytes` (32 MiB), `merge3_bytes(base, ours, theirs)` is asked. `Merged(b)`
+  - **tier 0.5:** if the pack `can_merge()` and base, ours and theirs are each at most
+    `blob_merge_max_bytes` (32 MiB), `merge3_bytes(base, ours, theirs)` is asked, `base` being
+    what the file held; when that is the kit's write, from each image the file held since the
+    last outside save instead ([A save over the kit's write](#a-save-over-the-kits-write)).
+    `Merged(b)`
     records the save (`External`) and the merge (`Merged`, by `kit:merge`), writes the merge
     back, and returns `DiskCheck::Merged { version }` (`AuditEvent::BlobMerged`);
+    a merge the pack's own check refuses
+    ([below](#a-packs-check-of-every-new-version)) is a conflict;
   - **tier 0 (no merge, or `Conflict`/`Unsupported`):** **the save stays current**, and what
     it replaced stays a version **and** is written to a **conflict copy**:
     `name (conflict <who> YYYY-MM-DD HHMMSS).ext` (UTC, host clock; `who` is the replaced
@@ -3499,7 +4281,10 @@ when its size, mtime or inode changed (the synced stat is stored, so reopening a
     the folder `Host::conflict_dir(real file path)` returns (the kit creates it; a host keeps
     it out of version control), or beside the file when that is `None` (the default). The
     copy is recorded on the save's version (`conflict_copy`) as its **path relative to the
-    file's folder**: a plain file name when beside it (as every copy written by v0.3.x and
+    file's folder**, with `/` between its names on every platform (an absolute path when Windows
+    has the folder on another drive; the event and the wire give `<outside>/` and the copy's name
+    for a folder outside the root): a plain file name when beside it (as every copy written by
+    v0.3.x and
     earlier is), so old records still resolve. If the folder can't be made, no copy is
     written (`copy: None`, a `DiskError`); the content is a version either way. Returns
     `DiskCheck::Conflict { version, kept, copy }` and emits `AuditEvent::BlobConflict
@@ -3517,9 +4302,80 @@ when its size, mtime or inode changed (the synced stat is stored, so reopening a
 `file_moved`, `file_path`, `check_disk` work as for text docs. A blob doc can't be
 `rekey`ed to another space (its blobs are keyed by space).
 
+### A save over the kit's write
+
+When the file holds the kit's write and nothing says what the saving app opened (no pin, no
+stamp: [the version an app opened](#the-version-an-app-opened-note_opened)), the save was made on the last
+outside save or on one of the images the kit wrote to the file after it. That much is the
+assumption the kit makes when it merges any save from what the file held: **one outside writer at
+a time**. Which image it was is not known, so each is a candidate base:
+
+- **The candidates**, read from the doc's stored versions (nothing else is kept, so a restart
+  changes nothing): from the newest version that holds what the file holds (a version above it
+  never reached the file: a write-back waiting on a lease, a hold or a failed write) back to the
+  last that is the file's own (an outside save, or the first version read from the file), each
+  distinct content once, oldest first. A version the kit wrote that never reached the file is
+  one candidate more.
+- **The merge:** the pack's `merge3_bytes` from each candidate, one read at a time. The kit takes
+  it only when every candidate gives `Merged` with the same bytes: then it is the merge from the
+  save's real base, whichever that was. A save that read the kit's writes in merges; a stale save
+  disagrees on exactly what the kit wrote, and keeps both (above). A pack's merge must answer from
+  its three arguments alone.
+- **Not known, keep both:** no outside save among the doc's latest `LINEAGE_VERSIONS_READ` (32)
+  versions, a purged candidate, a version the store can't read, or more than 8 distinct images
+  of the kit's since the last outside save. That count is used up by the kit's writes to the file
+  while no outside save comes in (each is one read and one merge, at that save only) and given
+  back by the next outside save taken in, whatever became of it. At it, a person sees what every
+  save over the kit's write gave before: their save in the file, the kit's version a version and a
+  conflict copy.
+
+Before this, such a save kept both with no pin, and under a lease (or with a write-back waiting)
+it was merged from the kit's write alone, which took a stale save whole.
+
+### A pack's check of every new version
+
+The blob tier's counterpart of
+[a pack's check of every live change](#a-packs-check-of-every-live-change): a file type may
+refuse a new version before it is committed, whoever writes it and however (a page a signature
+covers, a file its own reader can't open, a size another program won't take).
+
+- **The hook.** `BlobPack::checks_changes() -> bool` (default `false`) opts in;
+  `BlobPack::check_change(change, before, after) -> Result<(), PackRefusal>` (default: every
+  version passes) judges a version. `before` is the doc's current version and `after` the new
+  one, each a forward reader the pack reads as far as it needs (the kit reads the rest of a
+  stored version, to prove the bytes the verdict was made on). `change` (`BlobChange`) says the
+  version it would replace (`from`), both sizes, what makes it (`how`: `Verb(name)`, `Batch`,
+  `Write`, `Save`, `Restore(v)`, `Revert(v)`, `Merge`) and who (`participant`; none for a
+  merge). Pure and bounded, no I/O of its own: a restore's and a merge's are asked with the
+  session locked, the others off the lock. A pack that doesn't opt in is never asked, and
+  nothing is read or spooled for it.
+- **Every writer is asked**, people included, on the version the commit then replaces: a verb
+  (asked again when it plans again on a moved head), a batch once as a whole, a whole-file
+  `write` (spooled first, so it is judged before anything is committed), a host's own save at
+  `expect_save`, before the host writes the file (`record_saved` then records the same bytes on
+  the same version, and isn't asked again), a `restore`, a revert, an undo and a redo.
+- **A refusal** is `SessionError::PackRefused(PackRefusal { code, message })`: **`MPC-E823`
+  `pack_refused`** (exit 2), the pack's own code in `details.code` and why in
+  `details.reason`, as a live doc's. Nothing is written: no version, no write to the file, no
+  event of a change; the stored bytes are released and the write's own lease ends. A dry run
+  refuses alike. For a verb it comes after the kit's own checks of the output (`MPC-E726`,
+  `MPC-E727`, `--expect`, `--base`) and before the claims'.
+- **An outside save can't be refused:** it is on disk already. It isn't asked, as a live doc's
+  outside save and import aren't (they are the file): it is taken in as ever, even one the pack
+  would have refused from a writer, and the next change is judged against it as it is. What the
+  kit can refuse is its **own merge** of such a save, a new version nobody saved: the merge is
+  asked (`Merge`), and one the pack refuses keeps both, exactly as a merge that answers
+  `Conflict` (the save current, what it replaced a version and a conflict copy, `BlobConflict`
+  to the host).
+- **Not asked** either: the import, a purge (erasure always goes through), a live doc's
+  demotion to this tier (it is the doc's content already), and a write of the current version's
+  own bytes (it makes no version).
+- Rows: `tests/tier0_verbs.rs` (`pack_check_refuses_every_writer`,
+  `pack_check_of_outside_saves`); plant `Tier0VerbMutant::ChangeCheckDropped`.
+
 ### Status, config and errors
 
-`status()` → `BlobStatus { key, version, current, participants, connections, lease, disk,
+`status()` → `BlobStatus { key, version, current, participants, connections, lease, disk, unmerged_save,
 conflict_copies }`: `conflict_copies` lists the recorded copies that exist now as regular
 files (`ConflictCopy { path, version, kept, at_ms }`: the save that made it, the version it
 holds), oldest first; `conflict_copies(conn)` (history) gives their paths.
@@ -3795,8 +4651,8 @@ hands them to `run_annotation`: one line a thread and a comment, or JSON with `-
 - **Delete** clears the body (and its mentions and attachments) at once, with no undo; who
   and when stay. Its old bytes stay in the store file's freed pages until the next rewrite (any
   purge rewrites it); `purge_annotations(AnnotPurge::Comment(..))` is the way to leave none now.
-- **Purge.** `AnnotPurge::Comment`, `Thread`, `Text` (whole or by any 8-byte window,
-  at least 8 bytes) and `All` clear bodies, and (but `Comment`) the anchors' copies of node names
+- **Purge.** `AnnotPurge::Comment`, `Thread`, `Text` (the whole text, a short one as a word: "A
+  purge by text") and `All` clear bodies, and (but `Comment`) the anchors' copies of node names
   and hints; a `Purged` history row per thread; the store file is rewritten. A version purge
   (`BlobSession::purge`) takes the hints and fingerprints of anchors made on that version and
   the `last_seen` of anchors last seen there, in the same transaction (a node's name is that
@@ -3804,6 +4660,26 @@ hands them to `run_annotation`: one line a thread and a comment, or JSON with `-
   anchor stays cleared: no index record puts a `last_seen` back until a re-anchor. A doc
   delete takes the five tables (`DOC_TABLES`). Annotation purges add
   `NotReached::SentNotifications`: the notifications the host sent are its own copies.
+- **A purged address.** A node's address can be a word of the file's: an object's name, a defined
+  name (`BlobPack::address_holds_words`; a pack that doesn't say counts as one whose addresses do).
+  Then it is content, and a purge takes it too: `@purged` (`index::PURGED_ADDRESS`,
+  `NodeKey::is_purged`) stands there instead, in the thread's anchor, in a proposed one, in the
+  comments' history and in the verb logs of the versions that stay. The comment stays, with who
+  and when; its anchor reads `orphaned`, with no candidate, until a person re-anchors it. `@purged`
+  is no address: no node has it and no query can name it. An older kit reads it as an address it
+  doesn't find, so `orphaned` too (`tools/n1/n1.sh node-addresses` checks it).
+  - A purge of one version takes the addresses that version had and the current one doesn't; a
+    purge of the whole history every one the current version doesn't have, also one an older kit's
+    purge left. **A comment may lose its place in an older version that is kept**, when that version
+    still has the node and the current one doesn't. The kept version holds the name in its own
+    content until it is purged.
+  - `AnnotPurge::Text` takes every address the text is in, as it is written or with its `%XX` read,
+    and the address of a node whose copied name, hint or weak ID the text is in, also when the
+    current version has it.
+  - Numbers and ids of the file's own, where the pack says so, and the kit's minted keys stay.
+  - A purge never waits for an index: one that isn't recorded yet for the current version is read
+    from its bytes there and then. Where the file can't be indexed no node counts as there, and
+    every address that can be a word goes.
 - **Erasure.** `erase_participant` replaces the pid by the pseudonym in every attribution of
   the doc (its versions and approvals, threads, comments, mentions and history), clears the
   bodies the erased participant wrote or an agent wrote on their behalf, removes their
@@ -3814,7 +4690,8 @@ hands them to `run_annotation`: one line a thread and a comment, or JSON with `-
   commit, so none admitted before the erasure commits after it.
 - **A promoted doc** (tier 0 → text, which keeps the doc id) keeps its threads, and the text
   doc's purges reach them in the purge's own transaction: a purge by text (or of changes)
-  clears the bodies and anchor copies its needles match, a participant erasure renames and
+  clears the bodies and anchor copies that hold the text (or a whole changed piece of 8 bytes or
+  more), a participant erasure renames and
   clears as above, and a purge of the whole history clears every anchor's copies of tier-0
   node content.
 - **Events.** `AuditEvent::Annotation { seq, thread, comment, op, pid, on_behalf_of, mentions,
@@ -3831,6 +4708,20 @@ hands them to `run_annotation`: one line a thread and a comment, or JSON with `-
   refused before any is read. A thread's history is read through its own index, and every
   history read is bounded by its limit. Unknown thread or comment: `MPC-E320`, exit 4.
   (`MPC-E906` belongs to other work.)
+- **What the threads cap counts**: the threads people can see and add to. A thread counts while
+  it holds a comment that is neither deleted nor purged, or while it is open and no purge (nor an
+  erasure) emptied it. A resolved thread whose comments were all deleted, and a thread a purge or
+  an erasure emptied, stop counting, so a doc that makes and deletes threads never reaches the cap
+  by what nobody sees. A reply to an open thread brings it back. **The cost left:** such a thread
+  keeps its rows, its thread row, its comments' who and when (no body, no mention, no attachment)
+  and its history rows, which a thread's own limit bounds (`annot_thread_log_max`, with one row for
+  each comment and one for each other op). A purge of the whole history clears every body and
+  every anchor's copy of node content; the who and when rows stay. Thread ids are never used
+  again. **The count is kept in memory, never in the store:** a doc's first thread write after
+  the store opens makes it from the doc's threads (one pass over its threads and their
+  comments), every writer of one thread keeps it, and a purge or an erasure makes it be made
+  again at the next write. A store holds no row of it, so the cap counts the same after a
+  restart and an older kit finds no table it doesn't know.
 - **Parity.** `parity::check_annotations(pack, bytes, node)` runs every annotation action both
   ways (the typed call as a person, the verb as an agent) and compares the threads, comments,
   history, exit and output; the one documented difference is the re-anchor proposal.
@@ -3875,6 +4766,22 @@ reports), `name:X` or a bare word the one node with that name. A number is never
 is a name). A name or native ID two nodes share refuses the read: `MPC-E170`, exit 2, every
 holder in `details.candidates` by key and place. Nothing resolves to "the nearest" or "the
 first".
+
+**Attributes left out.** A pack may leave an attribute out of a node when it has its usual value,
+so a large index stays small, and say what it left out: `BlobPack::attr_defaults` gives a list of
+`AttrDefault { name, value, when }`, `value` a fixed text (`AttrValue::Is`) or the node's own
+name (`AttrValue::NodeName`), `when` an attribute a node must have stored for it to apply. The
+kit fills them in where a node is read (`index_nodes`, the show verb) and in an edit's result,
+where a changed unit's `before` or `after` would be empty.
+
+- **Set or left out, a reader can tell.** A node read lists the names it filled in
+  (`NodeRead::defaults`, `attrs_default` in the JSON; absent when there are none). An attribute
+  the file itself gives with that same value is stored, so it isn't listed. An edit that sets an
+  attribute to its default keeps its `before` empty: the change is that it was set.
+- **Never stored, hashed or compared.** The row, a node's hashes, a diff and a blame are of what
+  the pack gave, so declaring a default changes no stored index and needs no new format. A host's
+  `index_view`, a view schema and a verb's context have the nodes as stored; `index::fill_attrs`
+  fills one node's attributes.
 
 **The verbs: `BlobSession::run_tool(conn, argv, &ToolOptions)`.** The pack names them
 (`IndexVerbs`: `part list`, `part show`, `part diff`, `part blame`), the kit adds `outline` and
@@ -4057,7 +4964,46 @@ about (`viewing`), and a read's next page (`next_page`: the arguments of the sam
 that reads it, which the host gets as `ToolOutput::next_call` in text and as the result's
 `page.next`); or `BlobVerbRefused`: a usage error (exit 2), or one of the pack's own
 refusals by id (`BlobPack::errors`, `<PACK>-Ennn` under the index's pack name), reported as a
-live pack's are.
+live pack's are. A refusal by id may carry typed details (`BlobVerbRefused::with_detail(key,
+value)`: the page it stopped at, the IDs there are), as a live pack's `StructOutput::detail`
+does: they follow the kit's own (`code`, `next`, `verb`) in the report's `details`, in
+`ToolOutput::refusal` and as the result's `error.details`. The kit's keys (`KIT_DETAIL_KEYS`:
+those three and `conflicts`) stay the kit's: a pack's detail under one is left out.
+
+**Who runs the verb, and when.** A verb that writes an author or a date into the file (an
+annotation, a tracked change) takes both from its context, never from its arguments, so a caller
+can't claim to be someone else:
+
+- `participant()`: the `Participant` the host stamped on the connection, with its kind, surface,
+  home and the person an assistant acts for (`on_behalf_of`). It is who the version the verb
+  makes is attributed to.
+- `now_ms()`: the host's clock (`Host::now_ms`, which the kit stamps versions with), read once
+  when the call was admitted. A plan on a moved head, a `--base` call's run at its base and every
+  call of a batch get the same time. A verb reads no clock itself. The version's own time is the
+  commit's.
+
+A verb stays pure in them: the same version and arguments, by the same participant at the same
+time, give the same output.
+
+**Previewing a verb that writes the time.** Run later, it would store another time, so other
+bytes than its dry run showed. So the kit carries the time over:
+
+- When a verb asked for the time (in a batch, any of its calls), the result's `after_digest`
+  has it after the digest: `sha256:<hex>@<ms>`, on the dry run and the real run alike. A caller
+  passes the whole value on as it is. A verb that never asks has `sha256:<hex>` alone, as ever.
+- The real run with `--expect` and that value gives the verb **the dry run's time** instead of
+  its own, then compares the digests as for any verb: it stores exactly the bytes that were
+  previewed, or refuses `MPC-E729`.
+- The time is taken for 10 minutes after the dry run (`EXPECT_TIME_MAX_MS`), and never one still
+  to come. Otherwise the verb gets the time of the call, its bytes are others, and the call
+  refuses `MPC-E729`: run the dry run again and use its new digest.
+- Only the time is carried. The author is always the caller (another participant's call with the
+  same value writes their own name, so it refuses), and the version's own time is the commit's.
+- A verb that doesn't ask for the time, and a revert, undo or redo, only have their digest
+  compared. A value with an `@` that isn't a digest and a time in milliseconds is a usage error
+  (exit 2).
+- Row: `tests/tier0_verbs.rs` (`expect_keeps_the_previewed_time`); plant
+  `Tier0VerbMutant::ExpectTimeIgnored`.
 
 Two more asks of `BlobVerbCtx`, looked up only when the verb asks, at most once per run (a verb
 that asks neither costs nothing; a plan on a moved head runs again and asks again):
@@ -4104,6 +5050,9 @@ word, or one not lowercase; refusals with another pack's prefix.
    `MPC-E727`. The output's index diff against head's must name only nodes the verb declared
    (`touched`, `created`), else `MPC-E726` (`details.keys`). `--expect DIGEST`: the output's
    digest must be `DIGEST`, else `MPC-E729`.
+   Last, a file type that checks every new version
+   ([A pack's check of every new version](#a-packs-check-of-every-new-version)) is asked of this
+   one: its refusal is `MPC-E823`.
 4. **Commit, under the lock:** the caller is admitted again and the leases checked again. When
    head moved meanwhile (an outside save), the verb plans once more on the new head (nothing was
    committed, so nothing applies twice); a plain call plans once more, then `MPC-E110`; a
@@ -4169,7 +5118,8 @@ index diff of head and the output, not from what the pack declared:
   content or text a `set` (`field` null), and each changed property a `set` of that field
   (`attrs.layer`, `bounds`...; `before` and `after` its values for an attribute);
 - `lines` null; `bytes` `{size_before, size_after, spans, removed, inserted, after_digest}`,
-  `after_digest` being `sha256:<hex>` of the bytes the call stores (or would store).
+  `after_digest` being `sha256:<hex>` of the bytes the call stores (or would store), followed by
+  `@<ms>` for a verb that asked for the time (above): what `--expect` takes.
 
 `view` (the shape every edit result has) says where the change is: its `units` are the changed
 index nodes in the diff's order (`live` false for a removed one), its `containers` their
@@ -4186,6 +5136,14 @@ every verb result (a read's too) on a doc whose pack can merge and whose current
 it, both are kept as copies". `status()`'s `merge` gives the same bound as `{max_bytes, size,
 fits}` (null for a pack that can't merge), and `BlobVerbCtx::merge()` hands it to a pack's own
 info verb. In text, the notes are `note: ` lines on stderr.
+
+`warnings` carry what the verb itself warns of (`BlobVerbOut::warning(text)`): the call went
+through, and the caller should know something (a font the file doesn't embed, a signature the
+change breaks). The host gets the same `note: ` lines in `ToolOutput::warnings`, for stderr, and
+in the result's `warnings`; on a read, an edit, one that changes nothing and a dry run alike, and
+for a batch naming the call (`note: batch call 2: ...`). Each is one line (a control character
+becomes a space; an empty one is left out). A warning never changes the exit, stdout or what is
+written; a verb that shouldn't go through refuses instead.
 
 **A dry run** (`--dry-run`) is the call up to its commit, by the contract in
 [Dry run](#dry-run-one-contract-for-every-tier): every check above in the same order (the
@@ -4365,6 +5323,97 @@ Whole-file writes and restores are never undo steps.
 **Older kits:** a revert's `blob_verbs` row is record version 2. A kit before this one reads
 it as a version with no verb, never as another verb.
 
+### Markups
+
+Some verbs change what a file says; others mark it up: a highlight, a cloud around a detail, a
+note pinned on a page. A file type says which of its blob verbs are which by the person action
+they serve: an edit verb that serves `PersonAction::Annotate`, and nothing else but
+`PersonAction::Mention`, makes **markups** (`BlobVerb::is_markup`). One that serves `Rewrite`
+too doesn't.
+
+- **The log** says so of each version: `BlobLogEntry::markup`. It is true for a version a markup
+  verb made, for a batch whose every call is one, and for a revert, an undo or a redo of a
+  markup. `kind` stays `write`, and `verb` the verb's name, as for any verb.
+- **Blame by node** says it of a node whose last change is a markup: `NodeBlame::markup`, and
+  `"markup":true` in the JSON (no field otherwise).
+- **Undo, redo and revert** of a markup say it in their text (`undone markup version 7`) and
+  in `data` (`{reverts: 7, markup: true}`); of any other change, what they always said.
+- **The parity check** runs a pack's own blob verbs like the kit's: `check_blob` takes a case for
+  each in `extra`, and the pack lists its markup verbs in the annotate row, beside the kit's
+  comment verbs.
+
+A markup is still a change to the file: it needs edit rights, respects claims and leases, and
+makes a version, as any verb. The kit's [comment threads](#annotations) are the other thing:
+they live beside the file and never change it.
+
+**Nothing new is stored.** A version's `blob_verbs` row has its verb's name, as ever, and the
+pack's verbs say what that name is when the log is read. So the versions made before a pack
+declared a verb a markup are named too, a store goes back and forth between this kit and an older
+one unchanged, and a verb the pack doesn't have (or a version whose verb an erasure removed) is
+no markup. The kept tier-0 history of a doc promoted to text names none.
+
+Rows: `tests/tier0_markup.rs`; plants `Tier0VerbMutant::MarkupNotNamed` and `MarkupAnyCall`.
+
+### A purge by text
+
+`BlobSession::purge_text(conn, &PurgeText)`, the owner's: a text goes from everything the kit keeps
+about an any-file doc, and the answer says which versions still hold it in their content.
+
+| Where | What happens |
+|---|---|
+| Comments: bodies and suggestions, hints and copied names, and node addresses | cleared, `@purged` for an address ("Annotations") |
+| Verb logs, in every version | an argument that holds it, and an address, become `@purged`; the rest of the call stays |
+| Versions' names | the name goes and the version stays: retention can take it from then on (`PurgeCounts::version_names`: tell the owner) |
+| A version's content | never cut: the version is searched, and listed |
+| Claims' notes | never stored |
+
+**What holds a text** (`store::TextQuery`, one rule for all of the above):
+
+- **The whole text.** A part of it is never enough: for "Ann Example" a comment that says "for
+  Example this" stays.
+- **A short one as a word.** Under 8 bytes it has to stand between anything that is neither a letter
+  nor a digit: "Ann" is in "Ann's" and "Ann-Marie", not in "Annex". In a script that doesn't show
+  where a word ends (Chinese, Japanese, Korean, Thai, Lao, Burmese, Khmer) two characters or more
+  are found anywhere. Refused (`TextTooShort`, `MPC-E178`, exit 2): one letter, and one
+  character of such a script. The message is a sentence for the owner, alone.
+- **In the same case.** A copy in other case (`ANN`) stays and is counted:
+  `PurgeTextOutcome::other` for comments, logs and names, `holding_other()` for versions.
+  `PurgeText::any_case(true)` takes those too.
+- **As it is stored.** An accent written as one character and as a letter with a mark are two
+  texts, and only the one given is looked for. The answer says so when the text has such a letter
+  (`PurgeTextOutcome::note`, the last line of `describe()`).
+
+The windows of 8 bytes of a live doc's purge are for its change records and versions, where an edit
+can have cut a text in pieces, and for the byte scan, which looks for pieces of 8 bytes and more.
+
+Comments, logs and names are one transaction. A version's content is searched once for each
+content, outside the session's lock: its structure index (names, texts, attributes, addresses),
+then its bytes (UTF-8 and UTF-16; under 8 bytes of text only in a plain text file, as so few bytes
+turn up by chance in any other), then `BlobPack::holds_text`, where the file type reads the whole
+file, its compressed parts included. `PurgeTextOutcome::versions` says of each:
+
+- `Found(FoundIn::Index | Bytes | FileType)`: it holds the text. `holding()` lists the ones still
+  there.
+- `Absent`: the file type read all of it, and it isn't there. With `VersionSearch::pictures` the
+  version holds pictures, and a text inside one isn't read: the answer says so.
+- `NotSearched`: nothing that could be read holds it, and not all could be read. `not_searched()`
+  lists these. **Never show them as "not found".** To be sure, the owner purges those versions
+  (`BlobSession::purge`) or the whole history. A type without `holds_text` has no `Absent`.
+  With `VersionSearch::numbers` all of it was read, and the text may be how a cell's number looks: a
+  spreadsheet keeps a date or a price as a number, so no string of the file shows what was typed.
+  The answer has a line for that.
+
+`PurgeText::whole_versions(true)` also purges each version found to hold it whole, as
+`BlobSession::purge` does. The current version is never changed; `live_matches` is 1 when it holds
+the text (edit it out first). `not_reached` counts what is left: `VersionsHoldingText(n)` and
+`VersionsNotSearched(n)`. A purge of the whole history reaches both. Audited as
+`PurgedScope::Text { bytes }`. `PurgeTextOutcome::describe()` gives the owner's lines, without the
+text.
+
+A doc promoted from tier 0 loses the text from its comments, and from its kept versions' names and
+verb logs, with the live doc's purge by `Text`; those versions' content isn't searched
+(`NotReached::Tier0History`).
+
 ### The verb log of a version
 
 A file type can keep a **verb log** per version: the calls its verbs made the version with,
@@ -4390,6 +5439,10 @@ can hold the doc's content (a layer's name, a value), the kit keeps it as it kee
   removes its log in the purge's own transaction, before the store file is rewritten: a purged
   version has no log, and the file holds none of its bytes. (`blob_verbs` stays with a purge;
   the log doesn't.)
+  The logs of the versions that stay lose the addresses the purge takes ("Annotations", "A purged
+  address"): the version that renamed a node names its old address. It is `@purged` among the nodes
+  read and written and inside an argument, and an argument that is the old name alone goes whole.
+  The rest of the call stays.
 - **Erasure:** a participant's erasure removes the logs of the versions they made or that were
   made on their behalf, in the erasure's own transaction, as it removes those versions' verbs
   and turns. A text doc promoted from tier 0 reaches its kept tier-0 history only with a tier-0
@@ -4603,34 +5656,31 @@ kit's next open removes. A text open there is `PackMismatch { stored: "kit:blob"
 
 ### Switching a doc's engine
 
-A stored text doc can move between **the standard engine** (Yrs) and **the native engine** (a
-Beta, feature `native`), keeping its id, its key, its hash key, its codec and its history. Four
-manager calls and one read, each with no participant, like `demote_text_file` and `delete_doc`.
-**The kit doesn't check who asks: the host checks the owner** first. The acting pid (`by`) is
-for attribution and audit only.
+A stored text doc on **the standard engine** (Yrs) can move to **the native engine** (a Beta,
+feature `native`), keeping its id, its key, its hash key, its codec and its history. **The
+switch goes one way** (since v0.29.0): there is no call back to the standard
+engine and no revert. Three manager calls and one read, each with no participant, like
+`demote_text_file` and `delete_doc`. **The kit doesn't check who asks: the host checks the
+owner** first. The acting pid (`by`) is for attribution and audit only.
 
-- `switch_to_standard(pack, &key, by, &SwitchOptions) -> Switched`: to the standard engine.
-  Never gated by the Beta, so turning the Beta off never strands a doc.
 - `switch_to_native(pack, &key, by, &SwitchOptions) -> Switched`: to the native engine.
   Refused `MPC-E196` while `Config::native_beta` is off (always, on a build without the native
-  engine), `MPC-E162` for a doc
-  with a structured root, `MPC-E909` when its live text is over the native engine's cap,
-  `MPCE-E566` without the doc's keys. Each refusal changes nothing.
+  engine), `MPC-E162` for a doc with a structured root, `MPC-E909` when its live text is over the
+  native engine's cap, `MPCE-E566` without the doc's keys. Each refusal changes nothing.
 - `confirm_switch(&key, by) -> Confirmed`: drops the old engine's copy. Needs no load and no
   keys, and works on a doc edited since the switch (a host may confirm on its own policy; the
   kit never confirms by itself).
-- `revert_switch(pack, &key, by) -> Reverted`: puts the doc back on its old engine.
 - `engine_info(&key) -> EngineInfo` (no load) and `pending_switches() -> Vec<DocKey>` (for
-  Settings, and for the rollback runbook: confirm or revert every pending switch before going
-  back to an older release).
+  Settings, and for the rollback runbook below).
 
-A doc on the engine asked for already is a no-op (`Switched::already`). A tier-0 doc, a
-structured doc or a pack with a carrier is declined `not_text`, as a demotion is.
+A doc on the native engine already is a no-op (`Switched::already`), whether its switch is
+pending or not. A tier-0 doc, a structured doc or a pack with a carrier is declined `not_text`,
+as a demotion is.
 
 **Locked, not live.** The switch runs under the doc's session lock, held from its first check
 until the switch is verified; it never holds the pool's lock while it works, so other docs are
 unaffected. A person's or an agent's call on the doc waits on the lock, as it waits for a purge.
-On success the doc's session closes, and everyone rejoins on the new engine: every roster
+On success the doc's session closes, and everyone rejoins on the native engine: every roster
 subscription gets `RosterEvent::Closed { reason: "engine_switched" }` last (`ENGINE_SWITCHED`),
 claims end `left`, the host gets `AuditEvent::SessionClosed` and `AuditEvent::EngineSwitched {
 key, from, to, by, connections }`, and later calls on the old handle fail with
@@ -4638,88 +5688,94 @@ key, from, to, by, connections }`, and later calls on the old handle fail with
 nothing closes: the only thing people saw was a pause. `Switched::lock_ms` reports how long the
 lock was held. `write --base V` with V the head at the switch still merges after the rejoin (the
 switch cuts a version at the head); an older base that isn't a version is `MPC-E112`, as after
-any reload. Busy (`MPC-E191`, exit 1: retry, nothing changed and nothing closed): another live
-instance holds the native doc (its cut or purge may be running there), or the file can't be
-written at the doc's head.
+any reload. Busy (`MPC-E191`, exit 1: retry, nothing changed and nothing closed): the file can't
+be written at the doc's head, or the store's native id salt was made meanwhile.
 
 **What a switch does, in order:**
 
-1. The checks above, and none pending (`MPC-E193`: confirm or revert the last switch first).
-   Every check that needs no keys comes first; the doc's keys are asked last.
+1. The checks above, and none pending (`MPC-E193`: a switch an older kit made to the standard
+   engine, not yet confirmed: confirm it first). Every check that needs no keys comes first; the
+   doc's keys are asked last.
 2. An outside save waiting is taken in (an ordinary change by `kit:external`).
-3. The doc is rebuilt on the other engine from its live text, run by run, each source writer's
+3. The doc is rebuilt on the native engine from its live text, run by run, each source writer's
    runs by a fresh writer of the same person, so blame still tells the authors apart. The text
    and the file are checked on a decode of exactly the state about to be written (`MPC-E192`
    on a difference, nothing written).
 4. The live text is written back so the file is synced at the head, and a barrier makes every
    change before the switch durable.
 5. One store transaction cuts a version at the head (named "Before the engine switch"; it stays
-   on a revert and after a confirm), keeps the old engine's rows byte for byte as the **old
-   copy**, writes the new engine's rows and stamp, and marks the switch pending, not yet
-   verified.
+   after a confirm), keeps the old engine's rows byte for byte as the **old copy**, writes the
+   new engine's rows and stamp, and marks the switch pending, not yet verified.
 6. The rows are read back by key, byte for byte, and the doc is loaded through the ordinary load
    and compared with the doc before: every root's text, the file, blame's porcelain, the log,
    the versions, the approvals and the next position (the head plus one). A difference restores
    the old copy byte for byte and refuses `MPC-E192` with the check's name in `details.check`;
-   the doc stays on its old engine, its session open. Otherwise the switch is marked verified
-   and the session closes.
+   the doc stays on the standard engine, its session open. Otherwise the switch is marked
+   verified and the session closes.
 
-A refused switch, confirm or revert writes nothing to the store file, except an outside save
-step 2 took in (an ordinary change, not the switch's). On a store with no native doc yet, a
-switch to the native engine makes the store's salt (the value a doc's native id, and so its
-keys, derive from) in memory, asks the host for the doc's keys under it, and writes it in the
-switch's own transaction; if another path wrote a salt meanwhile, the switch is refused busy
-(`MPC-E191`, "the store's native id salt was made meanwhile; retry"), nothing written, and the
-retry uses that salt. A revert back to the native engine asks for the doc's keys before anything
-else, and checks its carry before the write-back.
+A refused switch or confirm writes nothing to the store file, except an outside save step 2
+took in (an ordinary change, not the switch's). On a store with no native doc yet, a switch
+makes the store's salt (the value a doc's native id, and so its keys, derive from) in memory,
+asks the host for the doc's keys under it, and writes it in the switch's own transaction; if
+another path wrote a salt meanwhile, the switch is refused busy (`MPC-E191`, "the store's native
+id salt was made meanwhile; retry"), nothing written, and the retry uses that salt.
 
-An open that finds a switch not yet verified (a stop between steps 5 and 6) restores the old
-copy before it serves the doc, through the revert path below, so no edit made since is lost
-(`AuditEvent::EngineSwitchReverted` with `by` the kit's own `kit:switch-restore`).
+**An open's restore.** An open that finds a switch not yet verified (a stop between steps 5 and
+6) restores the old copy before it serves the doc, so no edit made since is lost: byte for byte
+when nothing changed since the switch, otherwise with the changes made since **carried** onto it
+by the same rebuild a switch uses (the text current, its blame kept, the changes' summaries
+kept). The carry is checked on a decode first, and after its one transaction (which keeps the
+rows it replaced beside the old copy) the rows are read back and the doc is loaded and checked
+against the doc as it was; a difference undoes it (`MPC-E192`). The host gets
+`AuditEvent::EngineSwitchReverted { key, by, carried_changes }` with `by` the kit's own
+`kit:switch-restore`. The old copy is on the standard engine for a switch this kit made; an
+older kit (v0.25.0 to v0.28.x) could also switch a doc to the standard engine, and the restore
+of such a switch puts an old copy on the native engine back: a build without the native engine
+refuses that doc alone (`MPC-E169`, its next step an open with a build that has the engine).
+
+A doc whose switch rows are there but whose marker is gone (damage to that doc's own record)
+is refused at every open, that doc alone: `MPC-E503`, `details.doc` the doc and
+`details.what` `"engine switch marker"`, nothing of it changed. The store and its other docs
+open and edit as before. **The host's way out is `set_aside`**, which takes exactly the docs
+that refuse with `MPC-E503` (`SessionManager::set_aside`, "Setting a damaged document aside").
 
 **What's kept, what's rebuilt, what's lost.**
 
 - Kept, byte for byte: the doc's id, key and hash key, its pack and codec, every version,
   change summary, approval, turn, verb and author-kind row, and its client rows (the switch adds
-  fresh ones beside them). The native doc id a host's keys are derived from is the store's salt and the
-  doc's id, so a doc switched back to the native engine runs under the same keys.
-- Rebuilt for the live text: the engine state (a snapshot at the head on the standard engine;
-  a checkpoint and one log row at the head on the native engine, copying the head change's
-  author, writer, surface and time), blame's index, the restore roots and the revert records'
-  roots, the disk sync's state at the head. **Revert roots are mapped, not cleared:** text
-  deleted before the switch gets a stand-in on a fresh writer of the same person, with the
-  same change, so a later revert by change id acts as it would have on the old engine. Only a
-  hunk a purge redacted keeps no roots.
+  fresh ones beside them). The native doc id a host's keys are derived from is the store's salt
+  and the doc's id.
+- Rebuilt for the live text: the engine state (a checkpoint and one log row at the head on the
+  native engine, copying the head change's author, writer, surface and time), blame's index,
+  the restore roots and the revert records' roots, the disk sync's state at the head. **Revert
+  roots are mapped, not cleared:** text deleted before the switch gets a stand-in on a fresh
+  writer of the same person, with the same change, so a later revert by change id acts as it
+  would have on the standard engine. Only a hunk a purge redacted keeps no roots.
 - Lost, as on any close of a session: undo and redo stacks, presence, carets, claims, the
-  read-base cache and the recent-authors tail. After a confirm, the old engine's own bytes per
-  change are gone too. Neither was ever a user-facing read.
+  read-base cache and the recent-authors tail. After a confirm, the standard engine's own bytes
+  per change are gone too. Neither was ever a user-facing read.
 
 **The old copy.** Kept in one additive per-doc table, `engine_switch`, created by the first
-switch and deleted with its last row, so a store with no pending switch has none. While a switch
-is pending, edits, verbs, reads, outside saves and cuts run as usual on the new engine.
+switch and deleted with its last row, so a store with no pending switch has none. It is kept
+until a confirm so that an open can restore a switch an abrupt stop left unverified; there is no
+revert. While a switch is pending, edits, verbs, reads, outside saves and cuts run as usual on
+the native engine.
 
 - `confirm_switch` drops the old copy in one transaction (a no-op, `already`, with none).
-- `revert_switch` puts it back: byte for byte when nothing changed since the switch; otherwise
-  with the changes made since **carried** onto it by the same rebuild a switch uses (the text
-  current, its blame kept, the changes' summaries kept). It keeps the switch's guarantee: the
-  carry is checked on a decode first, and after its one transaction (which keeps the rows it
-  replaced beside the old copy) the rows are read back and the doc is loaded and checked
-  against the doc as it was before the revert. A difference undoes the revert (`MPC-E192`; the
-  doc still switched, its old copy still parked). Then its session closes as a switch's does,
-  and `AuditEvent::EngineSwitchReverted { key, by, carried_changes }`. With nothing pending:
-  `MPC-E194`. An old copy on the native engine on a build without it: `MPC-E195` (confirm it
-  there instead).
-- A demotion or a second switch while one is pending is refused `MPC-E193`.
+- A second switch while one is pending is a no-op (the doc is on the native engine already). A
+  demotion of a native doc is refused as a native doc's (`MPC-E721`); a demotion or a switch
+  while an older kit's switch to the standard engine is pending is refused `MPC-E193`.
 - **Every erasure drops the old copy first**, in its own transaction, and reports it
   (`PurgeCounts::old_copy_dropped`): a purge, a participant's erasure, deleting the doc or its
   space. An erasure must reach every copy, and the old copy holds content and author names.
 
-**An older kit (N−1, v0.24.0, no native engine).** A doc switched to the standard engine and
-confirmed opens there as any doc. While a switch is pending, v0.24.0 opens, reads, edits and
-blames the doc, and refuses a purge or rewrite of the store before anything changes
-(`StoreError::NewerData { table: "engine_switch" }`, `MPC-E502`); back on this kit, a revert
-carries the edits it made. A doc switched to the native engine is refused there, that doc alone
-(`MPC-E169`).
+**Going back to an older release** (the rollback runbook): confirm every pending switch
+(`pending_switches`) first. An older release without the native engine refuses each native doc
+alone (`MPC-E169`), and touches nothing else: the store and its other docs work, and each native
+doc's file on disk holds its content. A release from before v0.25.0 also refuses a purge or a
+rewrite of a store that still holds a pending switch (`StoreError::NewerData { table:
+"engine_switch" }`, `MPC-E502`) before anything changes; a release from v0.25.0 knows the table,
+and the restore on open above still applies when this kit opens the doc again.
 
 ## Store: history tables
 
@@ -4762,7 +5818,10 @@ like a text pack. What differs (`session/live/grid.rs`, `store/structured.rs`):
   counters (`meta.next_row`, `next_col`) are no facet: they are bookkeeping, and minting never
   reuses a key whatever they say, so two inserts don't conflict on them. People need no
   base. Facets a verb wants checked beyond its ops (a sort's every row) are the verb's to
-  add.
+  add. A pack's verb reads its call's base with `VerbCtx::base()`: the `--base` (older than the
+  live version or not), else under `--if-version` the live version, else `None` (a person's call
+  with neither; a read verb). A verb that removes only what was written at or before it (a map
+  key's last write, `VerbCtx::last_write`) never trips the check.
 - **Size limits** (`Config::grid_max_cells` 25,000 present cells, live or
   hidden, `grid_max_cols` 1,024, and `grid_max_rows` 100,000 rows, live or deleted, blank
   ones included: a blank row holds no cell, so the cell limit doesn't bound the rows, and
@@ -4805,6 +5864,90 @@ like a text pack. What differs (`session/live/grid.rs`, `store/structured.rs`):
   and fields; the host's limit for this file type)"), and its details read it back. Nothing
   changes for a host that sets no per-type limit and a pack that recommends none: the
   host-wide limit applies, as before.
+- **Deleted elements of a keyed doc are dropped** (`live/deck_drop.rs`; opt-in per list root,
+  `Pack::droppable_roots`, default none). A doc whose parts are deleted and added again would
+  otherwise fill its limit with parts nobody sees. For a root its pack opts in, the kit drops
+  a deleted element at a tick once nothing in memory can bring it back:
+  - **Held, never dropped:** an element whose deletion is on someone's undo or redo stack (the
+    undo would restore it), named by a change waiting for approval, or deleted after a base
+    still held: the oldest read base a `write --base` may name (`Config::read_base_ttl_ms`),
+    and the version an app has the file open at (an outside save's merge base). It waits for a
+    later tick.
+  - **The batch rule:** a drop runs only when the droppable elements and the fields keyed by
+    them (`Pack::composite`) reach `DROP_SHARE_PERCENT` (10) of the doc's limit, checked at the
+    retention pass (`Config::history_tick_ms`). Each drop frees at least a tenth of the limit,
+    so a doc makes at most its churn over that tenth in drops, and as many versions.
+  - **The change:** one change by `kit:drop` (`DROP_PID`, a client of its own, no member, on
+    no stack): each element's `ListOp::Drop`, its fields deleted, and for a root with tagged
+    keys the dropper's retired marks (`mint::marks_for_drops`) of the tags that can still mint
+    (below). Audited as `AuditEvent::DroppedDeleted` (`rows`: the elements, `cells`: the
+    fields). A `BeforeDrop` version of the doc is cut first. Retention treats it as any version
+    the kit cut: it is never kept for good (only the original, named versions, the newest, the
+    last outside save and the one before it, the app's open version and the ten before
+    restores are).
+  - **After it:** the count is the live elements plus the deleted ones still held. An undo or
+    revert that would write under a dropped key (its list op, or a field of it) answers
+    `dropped`, its `theirs` naming the drop's change and the `BeforeDrop` version while the
+    records and the version last. A version restore, or an outside save holding a dropped
+    element, gives it a fresh key (`Pack::rekey_dropped`: the kit's default mints a tagged key
+    for the restorer or the outside save, its fields moved with it). One the file type can't
+    bring back whole is refused by name (`MPC-E825` `dropped_not_restorable`, pack code
+    `cannot_rekey`): a restore applies nothing, an outside save declines the file; nothing is
+    ever written with a part missing. An insert of the dropped
+    key is never made. An insert of a tagged key at or below its writer's retired mark is
+    refused (`MPC-E804`, `key_dropped`) on either engine.
+  - **How an outside save finds a dropped key.** By the doc, not the marks: an insert into an
+    opted-in root with tagged keys of a key the doc doesn't know (neither live nor deleted: a
+    drop forgot it) is re-keyed under the outside participant, whoever's tag it has, an
+    untagged key too. A new key costs nothing but its key. The one exception is the outside
+    participant's own tag, which a save's new elements get: a key of it the doc doesn't know is
+    re-keyed only at or below its retired mark. That one mark stays readable because the
+    outside participant's writer is owned, and an owned writer's mark never folds.
+  - **A pack that opts a root in** promises its minters never take a key the list ever held
+    (the kit's tagged keys with `Pack::mint_marks`, or its own marks raised in each minting
+    change) and gives `Pack::rekey_dropped` for keys of its own grammar.
+  - **Packs stay off native: a keyed doc runs on the standard engine.** The native engine takes
+    text roots only (`DocError::RootKindNotNative`), so a doc with a list or map root is never
+    made on it, and the drop, its holds and its re-keying run on the standard engine.
+  - **Which tags are marked.** A tag can mint again (`deck_drop::mints_again`) when any of
+    these holds:
+    - it is an owned writer's (an owner row: the import, the outside participant, an agent, a
+      person with a writer of their own, the kit's own);
+    - a present member holds it;
+    - it is a row of this load's person-device writers that isn't retired. A reclaim naming
+      its lease keeps it whatever the park says, and a released row, or a parked one past
+      `Config::person_writer_park_ms`, goes to its person's next tab on that device under the
+      same id (past the cap, a handle again).
+
+    Nothing else mints: `mint_key` and the writer-tag rule need a present member whose handle
+    is that tag (`MPC-E820` `key_not_own` for another's), a handle from an earlier load is
+    never kept (its reclaim gets another id), and a join with no device key gets a fresh handle
+    each time. A drop marks the dropped keys of a tag that can mint again, and drops any other
+    tag's with no mark. Each drop also deletes the mark of every tag that can't mint again
+    (the fold), in the same change: a retired mark can now be deleted, by the kit's own drop
+    alone. A mark an outside save or a restore brings back (`kit:counters` and the counter rule
+    keep marks from going down) is folded again at the next drop.
+  - **How many retired marks.** At most (owned writers + present members + this load's
+    person-device rows) × each pack's (root, prefix) pairs: a mark is one per prefix per tag
+    (the dropper is `kit:drop` alone), the drop writes one only for a tag that can mint again,
+    and the fold takes the others at every drop. So the marks grow as the writers do, never by
+    the connections that came and went. A reload ends the load's rows and members: at the first
+    drop after it the marks fall back to the owned writers' (owned × pairs).
+  - **What is left:** a dropped key with no mark (its tag couldn't mint again) is guarded by
+    the ID draw alone. A new connection drawn the same 53-bit ID as that tag could mint a key
+    equal to the dropped one, and an outside save still holding the old key would read as an
+    edit of the new element. That is one case at the odds a client's random 53-bit ID already
+    accepts.
+- **Key counters** (`Pack::counter_keys`, default none): Map entries holding the highest
+  number a minter took. As a table's `next_row`, a raise since a change's base never refuses
+  the change (two agents adding from the same read both land). In a participant's change, under
+  the session lock, a set that would lower one (to a lower or non-decimal value) sets the live
+  value instead and a delete of one is left out, so a counter only goes up on either engine. The
+  retired marks (`Pack::mint_marks`) are kept the same way. An outside save applies as it is
+  (the disk replica takes the save's own edits, write for write); a counter or retired mark it
+  takes lower than before (a file that carries a counter at an older value, a save on unwritten
+  changes that the replica hasn't the marks of) is put back right after it, in one change by
+  `kit:counters` (`COUNTERS_PID`, a client of its own, no member, on no stack).
 - **`Session::drop_deleted`** (`rows drop-deleted`, owner only; others `Forbidden {
   need: Owner }`, exit 3): removes deleted rows and columns with their cells, names and
   quote exceptions from the live sheet (`ListOp::Drop`, map deletes) as one attributed
@@ -4910,6 +6053,60 @@ and is rewritten (its word with it) as any store this build writes. Kits v0.14.0
 refuse a format-8 store at open with one line: `store is format 8; this build reads up to 7`;
 v0.19.0 and later read it.
 
+**Two generations of a native doc** (`store/native_sweep.rs`, with every state an open accepts
+and refuses). A native doc's records are one generation, the one its `native_gens` row names. A
+writer stopped between writing a doc's next generation and switching to it, or between the
+switch and dropping the old one, leaves rows of both; no kit writes that way yet (the calls that
+do are the store's own, `store/native_stage.rs`, and nothing makes them), and this one reads it.
+An open with the native engine serves the current generation and removes the others' rows (an
+older one's, or the next one's), in transactions of at most 1 MiB, before it returns and before
+any rewrite. A rewrite does the same first, and its copy refuses a store that still holds such
+rows, so `PurgeOutcome` never reports the store file rewritten while one is left. A cut removes
+any at its new generation's place before it writes there.
+**Damage is the doc's own**: records of a doc with no generation row, a generation past the next
+one, a current generation that isn't whole (or whose row doesn't decode) beside other rows, and a
+record 0 that isn't the engine's header.
+The store opens and its other docs work as usual; that doc is refused (`MPC-E503`), none of its
+rows is removed, and nothing new is started over them. While it is in the store, every rewrite
+and every purge is refused (`MPC-E503`) before anything changes: the new file could carry text
+the purge was to erase. `DocStore::rewrite_blockers()` names each such doc with what is wrong,
+and a refused purge tells the host which, `AuditEvent::PurgeBlocked { doc, key, what, newer }`. Show the
+person that doc: deleting it (`SessionManager::delete_doc`) clears the block. **Unless it is
+`newer`** (on the blocker and on the event): a newer version wrote that doc, with an engine format,
+a feature or a layout this build doesn't know, and nothing is wrong with it. It is refused
+`MPC-E502`, as a rewrite and a purge are then; the way out is to update, so offer nothing else. If
+the doc is still refused as newer on the newest version, the file is damaged (a changed format
+byte reads as a newer format), and what is left to the person is to delete the doc. A blocker with
+no `key` is engine records under an id no doc has; the next paragraph is the way out. A
+build without the native engine opens a store with rows of two generations and leaves them, and
+refuses to rewrite it (`MPC-E169`) until a build with the engine has opened it.
+
+**Rows under an id no doc has** (`store/ownerless.rs`). A doc's own row is written in one
+transaction with its first rows and goes in one with its last, so in a build without the native
+engine only damage to the file leaves rows without it, never a process stopped partway. They may be
+the last copy of that doc, and the kit never removes them on its own. `DocStore::ownerless_rows()`
+lists them when a host asks: each id, its key while the path index still has it, the tables it has
+rows in, and whether a newer version wrote its engine records. Only engine records are in the way of
+a rewrite, and only when `rewrite_blockers()` names them. Once a person gives the doc up, the host calls
+`SessionManager::remove_ownerless_rows(id)`: it removes everything under that id, as a doc's delete
+does (its blobs' references are released, so a blob another doc uses stays and one nothing uses
+goes after the grace), with its path entry and nonces, in one durable transaction, and raises
+`AuditEvent::OwnerlessRowsRemoved { id, key, rows, bytes }`. The bytes leave the file at the next
+rewrite. It is refused, nothing written, while a doc has that id and for an id the listing doesn't
+name (`MPC-E113`); in a build without the native engine, for an id with engine records
+(`MPC-E113`); and for one a newer version's records are under (`MPC-E502`). An id no doc has whose
+records only read as newer, their format byte damaged, has no way out: it stays, and every purge
+of the store stays refused.
+
+**Such a doc keeps its rows at an open.** Every open removes what an older kit's delete left: the
+rows of the per-doc tables that kit doesn't know. It takes an id for a deleted doc only when those
+tables alone have rows of it. Every kit that opens the store erases every other per-doc table when
+it deletes a doc, so a row in one of them means the doc was lost, and nothing of it is removed
+(its comments, the blobs its values name and a pending engine switch's old copy among them). Two
+things of it aren't covered: a recovery under grouped commits drops its version floor and lost
+ranges (numbers only), and `BlobStore::purge_space_key` passes over its chunked versions, so their
+chunk digests stay until the id is removed.
+
 ### The version an app opened (`note_opened`)
 
 An outside save is merged from what the file last held. After the kit has written the file (an
@@ -4944,7 +6141,8 @@ knows what the app opened says so, and the save then merges from that version.
   - a blob doc: a save is a conflict only when the doc moved past the pinned version, and the
     pack merges it from that version (`BlobPack::merge3_known`, `SaveBase::Opened`; its default
     is `merge3_bytes` on that base), even where the kit wrote the file since the last outside
-    save and keeps both with no pin;
+    save, where with no pin it merges only what every image the file held since gives
+    ([A save over the kit's write](#a-save-over-the-kits-write));
   - a text doc: the line merge's base is the pinned version's text;
   - a grid: `table::merge3_outside_text`'s base is the pinned version's table;
   - a keyed doc that isn't a table: the save is reconciled against the pinned version, and
@@ -4955,7 +6153,7 @@ knows what the app opened says so, and the save then merges from that version.
     drop). The kept changes apply by key once the pack accepts the merged doc
     (`Pack::check_merged_view`, whose **default refuses**: a keyed pack opts in by checking its
     own rules). A clash or a refusal keeps both, as with no pin.
-  - **With no pin, nothing changes**, on any kind of doc.
+  - **With no pin, nothing changes** from what the doc does without one, on any kind of doc.
 - **A save's own stamp comes first.** A blob pack whose format stamps its saves
   (`BlobPack::save_lineage` -> `Lineage { this, made_on }`, default none) lets the kit find the
   version a save was made on among the doc's latest `LINEAGE_VERSIONS_READ` (32): that version
@@ -4965,7 +6163,8 @@ knows what the app opened says so, and the save then merges from that version.
   (two machines, a sync client bringing back an older copy, two apps open on one file), a save
   from the other, made on another version, merges from the pinned one: as if that person undid
   the other's changes. That is what a plain folder does too (the older save wins). With no pin
-  the kit never merges on such an assumption.
+  the kit assumes it only where every image the file held since the last outside save gives one
+  merge, so a save from another writer that disagrees keeps both.
 
 ### Outside saves on a keyed doc that isn't a table: keep both over a kit write
 
@@ -5039,8 +6238,8 @@ Reviewed at the grid line's merge with v0.9.7:
 - **The same:** the save is merged three-way against the **live** doc (dirty or not), with
   the disk replica as the base (the doc itself whenever it renders the synced bytes: the one
   change-counter marker, `synced_seq == version`, shared with text), never against a stale
-  replica. Only what differs is applied: a text save's hunks are trimmed to the characters
-  they change (then widened by D1); a grid save writes only the elements it changes, by key,
+  replica. Only what differs is applied: a text save's hunks are compared again by words inside
+  the lines they change (then widened by D1); a grid save writes only the elements it changes, by key,
   so every cell it didn't touch keeps its author. A row one side deleted and the other left
   untouched stays deleted (never brought back); a row the live doc deleted and the file
   edited comes back (restored, with the file's change), as an edited line does. A row is a
@@ -5217,9 +6416,13 @@ bytes, the **carrier**, and hands them to the pack (`session/live/carrier.rs`,
   file renders from the stored carrier.
 - **Erasure.** A purge writes the doc back first, so the purged doc becomes the carrier and the
   one holding the erased content is removed at once. It drops the carriers of the versions it
-  erased (taken whole, or with content redacted) and of any version whose carrier holds a
+  erased (taken whole, or with content redacted), of every version with a part of a removed
+  person's (by the row of its authors; one whose authors the store can't tell counts as theirs)
+  and of any version whose carrier holds a
   purged text, and removes their blobs at once (`PurgeCounts::blobs_removed`; one still
-  referenced, or a waiting put's, is `NotReached::SharedBlobs`). After a history purge, a
+  referenced, or a waiting put's, is `NotReached::SharedBlobs`). It counts those versions in
+  `PurgeCounts::version_files`, and `files_gone()` says it: "The exact file of 1 version is
+  gone.", "The exact files of 3 versions are gone." After a history purge, a
   version purge or a participant erasure a byte scan of the store file and the blob folder
   finds none of the erased content. When the file can't be written back, the live carrier
   stays as the file's last-written copy, reported as `NotReached::File` with the file and its
@@ -5391,6 +6594,17 @@ doc can't be rendered anyway.
   applies it (normalized). Pure and bounded (O(edits)), no I/O, and in agreement with the
   write-back (the pack's write-back and its check share their rules). A pack that doesn't opt
   in is never asked and no view is built for it.
+- **Where a restore or a move puts its element.** The view holds each list's live order and
+  its deleted elements, not where a deleted element sits, so a check can't tell on its own
+  where a `ListOp::Restore` brings an element back, or where a `ListOp::Move` lands beside a
+  deleted one. A pack that asks (`Pack::checks_edit_neighbours() -> bool`, default `false`)
+  gets them: `View::neighbours(edit, op) -> Option<&Neighbours>`, for op `op` of
+  `edits[edit]` when it is a restore or a move on a list root, is the element's nearest live
+  neighbours (`before`, `after`; `None` at an end) just after that op, the change's ops before
+  it applied; for a move of a deleted element, where it would show if restored. Exact, worked
+  out before the change applies. `None` for every other op, on every other view, and from the
+  first op of a list the change can't apply on (it is refused when it applies). A pack that doesn't ask gets none and
+  nothing is read for it.
 - **Every writer is asked**, people included, at the one place every live change passes
   (`Session::commit`): an edit (`edit_ops`, `edit_ops_with`, `edit`, `replace_text`), a pack
   verb's change, a host's, `write --base`, the hunk channel (`edit_at_base`), undo, redo,
@@ -5405,7 +6619,13 @@ doc can't be rendered anyway.
   change event, no undo entry.
 - Rows: `tests/pack_check_edit.rs` (a person's edit, an agent's verb and computed edit, an
   undo, an accepted change, a pack that doesn't opt in, a text doc, a purge); plant
-  `KeyedMutant::EditCheckDropped`, caught by the person's row alone.
+  `KeyedMutant::EditCheckDropped`, caught by the person's row alone. The neighbours:
+  `tests/check_edit_neighbours.rs` (an undo of a delete, a redo of an insert, a person's
+  moves, a pack that doesn't ask) and the lib rows `store::neighbours_engine_tests` (every
+  restore and move of random changes held to the list as the change leaves it, on each
+  engine; a block restore of 1,000 rows reading the list's places once); plants
+  `KeyedMutant::NeighboursAfterIsBefore`, `NeighboursGapDropped`, `NeighboursLongRunAsFirst`,
+  `NeighboursReadPerOp` and `NeighboursOptInIgnored`, each caught by its row alone.
 
 ### When the file can't be rendered
 
@@ -5440,13 +6660,137 @@ readable:
   table and a text doc, no pairing and the doc dirty); the changed rows in
   `tests/live_carrier.rs` and `tests/live_paired.rs`.
 
+## Damaged records of one document
+
+A record that doesn't decode refuses as little as it can:
+
+- **What follows from other records, or from the file, is made again**, and the host hears of it
+  once, `AuditEvent::Rebuilt { key, what }`: the counts of the document's revert records
+  (`revert counts`), and what its file held when the two were last in step (`sync`), where the file
+  holds exactly what the document holds. Where it doesn't, somebody may have saved the file: the
+  document refuses and the file isn't touched.
+- **Which earlier text a restored one was** (`provenance`) is passed over: that text counts as
+  written by whoever put it back. The document remembers it, so a person's removal says
+  `NotReached::LostProvenance`: "Text of theirs that somebody else put back may still be there; this
+  document can't tell any more."
+- **One saved version** stays in the list with `VersionInfo::unreadable`. Whatever needs its content
+  refuses, `MPC-E503` with its number; the document and its other versions work. Its place, time,
+  name and authors are known only where its head decodes: else `seq` is 0 and `at_ms` the time of
+  the version before it. One whose content alone is damaged is marked once something wanted it. A
+  purge of it alone (`PurgeScope::Versions { from: v, to: v }`) takes it out whole; a range from or
+  to one whose place isn't known is refused. An offer to the owner after a purge that names
+  `PurgeOutcome::unreadable` is the host's. A document can't be demoted to an any-file one while it
+  has such a version: take it out first.
+- **Anything else** (what the document is, its content, its key) refuses the document, `MPC-E503`,
+  that document alone.
+- **A row read with every document's** is passed over, so it keeps no other document, nor the
+  store, shut, and never silently: the host hears of each once,
+  `AuditEvent::DamagedRowPassed { table, doc, key, blob, at, done, counts_kept }`. An open's (the
+  rows of a document an older kit deleted: removed with it, a count on a blob kept; the one sweep
+  of told text in a store no kit since v0.10.1 opened: a row whose change can't be read blanked, a
+  row that can't be read removed; a format-3 store's versions: one that can't be read gets no
+  approval) is told when the session manager starts; a removal's (a GC, a purge: a blob whose
+  row, a name of it, its document's row or its space's can't be read is kept) at its next tick.
+  `counts_kept`: counts on the blob that may each be one too high; it stays until they are mended.
+
+### Setting a damaged document aside
+
+For a document that refuses: `SessionManager::set_aside(pack, key)`, and `set_aside_blob(pack, key)`
+for an any-file one, with the pack its open is given. Offer it to a person; never call it unasked.
+
+- **What happens.** The document leaves its key with everything it has, and the next open of the file
+  makes a fresh one from what the file holds. The old one stays in the store under a key of the
+  kit's own, which nothing opens and `keys_under` doesn't list. On disk when the call returns, all or
+  nothing. `AuditEvent::SetAside { key, aside, what }`.
+- **Only a damaged one.** The call tries the load itself, and for a document that loads (it opened,
+  and refused a later call) looks through its records. A healthy one is refused, exit 2. One a newer
+  version wrote keeps its own refusal: its way out is an update.
+- **Nobody loses a word.** If it is open, what its text has beyond the file is written to the file
+  before its session closes (reason `set_aside`). What couldn't be is in the answer:
+  `SetAside::unwritten`, the whole file as it would have been written, or the number of an any-file
+  document's version. Show it. `SetAside::unsaved` says how many changes the file never got, and
+  since when, or `NotKnown`, never "none" when it can't tell.
+- **What it kept.** `docs_aside()` lists them (the old key, the time, what was damaged);
+  `aside_versions(&aside)`, `aside_version(pack, &aside, v)` and `aside_blob_version(&aside, v, out)`
+  read their versions, one by one, as far as each reads. The same file can be set aside again: each
+  has an entry of its own.
+  Its comments are kept too, and can't be read yet.
+- **Letting it go:** `delete_doc(&aside)`, or `delete_aside_of(&key)` for every copy of one file at
+  once. The kit never removes one by itself.
+- **Erasure doesn't reach it.** A purge, or a person's removal, searches the document there now. It
+  says `NotReached::SetAside(n)` when older copies of that file's document stand aside: deleting them
+  is what erases them. **A file may have copies and no document of its own any more**, which no purge
+  can say. So a host that erases for an owner asks `docs_aside_under(space, path)` at the end: for
+  one file, or with an empty path for a whole space, after a person's removal over it. It tells the
+  owner how many there are, with one button: `delete_aside_of` for a file. A file that is renamed
+  takes its copies along.
+- **An older version** of the kit opens the store and sees a document under a key it never asks for.
+  What is kept of each is a row of the store's own `meta` table, not a table of its own (no format
+  change), so that version copies it in a rewrite: its purges, its erasure and its rewrites go on as
+  before. Its delete of such a document, or of its space, works and leaves that row, which the next
+  open by this version erases.
+
+## Moving documents
+
+A document goes by its key; the file is the host's. `rekey(old, new)` renames one, and
+`file_moved` tells an open one where its file is. For a folder, and for a rename that has to survive a
+stop in the middle:
+
+- **`move_under(space, from, to, &MoveOptions)`** moves every document at `from` or below it, by
+  whole parts, to the same place under `to`: open ones and stored ones, in **one** transaction, all
+  or none, on disk when it returns. An open document goes on under its new key with everybody in
+  it; what is typed meanwhile waits a moment and lands there. However many people and agents write in
+  the folder without a pause, the move gets its turn: it asks at every open document at once, the
+  calls it finds there finish, and whoever comes later waits behind it. **`rekey_with(old, new, &options)`** is
+  the same for one document. `plan_move` says first what would happen, and reserves nothing.
+- **`MoveOptions::files(old, new)`**: the folder's path on disk before and after, so each open
+  document takes its file's new path in the same step.
+- **`MoveOptions::host_ops`**: the host's own writes, in the same transaction.
+- **The answer:** `Moved` (how many, and which ones' own record can't be read: those move too, and
+  refuse as before when opened); `Taken`, other documents are at those places, all named up to 100;
+  `Busy`, one call has had a document for 250 ms (a purge, a large outside save being merged), and
+  nobody else should wait for it. After the last two
+  nothing has moved and no host write is done. `MoveOptions::aside_first` names documents at the new
+  place to set aside in the same step; their unwritten words are in the answer.
+- **When the disk refuses it:** the store's error. Nothing has moved: each open document is back at
+  its old key and its file's old path, so the manager and the document never disagree on its
+  key. One that a call holds for longer than 250 ms isn't waited for: the manager lets it go, it
+  refuses once that call ends (`MPC-E528` `let_go`), its file left as it is, and it opens afresh at
+  its old key. The store goes back at the next `tick`, as after any commit the disk refused.
+- Copies set aside, and notes waiting for somebody, go along.
+- **What it costs the others:** with grouped commits the move adds no wait for the disk of its own.
+  It holds its open documents for a few milliseconds while its rows are written in the group, lets
+  them go, and then waits, alone, until a commit that waits for the disk covers it: the group's own
+  when it falls due, or one it makes after the group's `max_ms` when nobody else writes. So
+  `move_under` takes up to `max_ms` longer to answer than its work; the answer still means on disk.
+  A change made in a moved document after that comes after the move in the store's one order: a
+  stop keeps both or neither. At `CommitDurability::Immediate` its commit waits for the disk as
+  every commit does.
+
+**A stop between the folder and its documents.** The folder's rename on disk and this transaction
+can't be one step, so the host writes down what it is about to do:
+
+1. `plan_move`, then the intent "old -> new" with `host_batch_durable`: on disk before anything
+   moves.
+2. The folder is renamed on disk.
+3. `move_under` with the intent's delete in `host_ops`: from here on the keys are new and the intent
+   is gone, together.
+
+When it starts, before it opens a document, the host looks at each intent left over: the new folder
+is there and the old one isn't: step 3 now; the old one is still there: the intent is deleted; both
+or neither: nothing is touched and somebody is told. Between steps 2 and 3 it opens no document under
+the new path: one made there would stand in the way.
+
 ## Store: the host's table
 
 `DocStore` has a small key-value table for the host's own records next to the docs (same
 transactions, hand-off and backups): `host_put(ns, key, value)`, `host_get`, `host_delete`,
 `host_scan(ns, prefix) -> Vec<(key, value)>` (key order, one consistent read), and
-`host_batch(&[HostOp])` for several writes in one transaction. Each call is one durable
-transaction. Namespaces and keys are opaque strings: **the kit never reads, interprets or
+`host_batch(&[HostOp])` for several writes in one transaction. Each call is one transaction, all or
+none. With grouped commits it is on disk with its group, as a change is, after the call returned:
+for a record something outside the store goes by (an intent, before a folder is renamed) use
+`host_batch_durable(&[HostOp])`, which returns once the disk has it and everything before it.
+Namespaces and keys are opaque strings: **the kit never reads, interprets or
 erases these rows**, so erasing them (a person's data, a deleted workspace) is the host's job.
 
 ## Changelog
@@ -5711,7 +7055,8 @@ with its file (or purged) since the upgrade.**
 4. `DocStore` transactions hold a read guard on the database (for the file swap of
    `rewrite_file`); no API change.
 5. `session_exit`: `Store(CurrentVersion)` is 2, `Store(PurgedVersion)` is 4.
-6. A `PurgeScope::Text` shorter than 8 bytes is refused (`BadEdit`, exit 2).
+6. A `PurgeScope::Text` shorter than 8 bytes is refused (`BadEdit`, exit 2). Since then, only one
+   letter is (`TextTooShort`, "A purge by text").
 
 **Hosts:** map the `purge` verb (`--range`, `--version`, `--text` from stdin, `--and-remove`)
 to `Session::purge` and print `not_reached` with "rotate the secret"; give `Rights::owner` to

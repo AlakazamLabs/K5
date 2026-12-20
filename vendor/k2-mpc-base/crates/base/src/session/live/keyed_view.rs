@@ -14,7 +14,10 @@
 //!   a purge drops it.
 //! - **No places.** A list root of the live view carries no `places` (empty, as a version's
 //!   view): keeping every element's place in step would need the engine's order, rebuilt after
-//!   each change to the list. Its live order and its deleted elements are kept exactly.
+//!   each change to the list. Its live order and its deleted elements are kept exactly. A
+//!   pack's check that asks where a change's restores and moves leave their elements gets
+//!   those places from the engine for just the keys the change names (`crate::neighbours`,
+//!   `View::neighbours`), not from this view.
 //! - **Read bases without copies.** A read records its version as a base for `--base` without
 //!   copying the doc: the session keeps, while any read base lives, the reverse of every
 //!   change since the oldest one (the [`Undo`] journal: each map key's value before, each list

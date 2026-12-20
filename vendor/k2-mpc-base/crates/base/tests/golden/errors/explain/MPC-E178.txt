@@ -1,0 +1,21 @@
+MPC-E178 text_too_short (sessions and edits)
+exit:     2
+message:  {why}
+next:     The message is a whole sentence for the owner, with what to do instead. Nothing was deleted.
+rule:     K-PURGE-1 (a purge by text)
+verbs:    a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPC-E178",
+  "name": "text_too_short",
+  "area": "sessions and edits",
+  "exit": 2,
+  "message": "{why}",
+  "next": "The message is a whole sentence for the owner, with what to do instead. Nothing was deleted.",
+  "rule": "K-PURGE-1 (a purge by text)",
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "live",
+  "since_or_until": null
+}

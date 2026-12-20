@@ -1,17 +1,20 @@
-//! **Switching a stored doc's engine** (the standard engine, Yrs, and the native engine, a
-//! Beta): the session layer, driven by [`crate::session::SessionManager::switch_to_standard`],
-//! `switch_to_native`, `revert_switch` and `confirm_switch`; the contract is in
-//! `docs/SESSIONS.md`, "Switching a doc's engine". The kit doesn't check who asks: the host
-//! checks the owner.
+//! **Switching a stored doc's engine**, one way: from the standard engine (Yrs) to the native
+//! engine (a Beta). The session layer, driven by
+//! [`crate::session::SessionManager::switch_to_native`] and `confirm_switch`; the contract is
+//! in `docs/SESSIONS.md`, "Switching a doc's engine". The kit doesn't check who asks: the host
+//! checks the owner. There is no switch back and no revert (the switch went one way at
+//! v0.29.0); the old copy is kept until a confirm only so that an open can restore a switch an
+//! abrupt stop left unverified.
 //!
 //! **A switch** runs under the doc's session lock, held from its first check through its
 //! verification, never under the pool's lock:
 //!
-//! 1. checks, nothing read or written: the engine differs (else a no-op, `already`); to the
-//!    native engine, the Beta is on (`MPC-E196`), text roots only (`MPC-E162`), not a pack with
-//!    a carrier (the `not_text` decline), the live text within the native engine's cap
-//!    (`MPC-E909`); no switch pending (`MPC-E193`); the keys (`MPCE-E566`); and not busy
-//!    (`MPC-E191`: another live instance holds the native doc);
+//! 1. checks, nothing read or written: the engine differs (else a no-op, `already`, whether a
+//!    switch is pending or not); the Beta is on (`MPC-E196`), text roots only (`MPC-E162`),
+//!    not a pack with a carrier (the `not_text` decline), the live text within the native
+//!    engine's cap (`MPC-E909`); no switch pending (`MPC-E193`: an older kit's switch to the
+//!    standard engine); the keys (`MPCE-E566`); and, with `alone_only`, nobody joined
+//!    (`MPC-E191`);
 //! 2. the flush: an outside save waiting is taken in (an ordinary change), the live text is
 //!    written back so the file is synced at the head, and a barrier (`MPC-E191` when the file
 //!    can't be written there);
@@ -29,16 +32,17 @@
 //!    [`AuditEvent::SessionClosed`] and [`AuditEvent::EngineSwitched`], and later calls fail with
 //!    [`SessionError::Closed`]. The next open loads the new engine.
 //!
-//! **A revert** puts the old copy back: byte for byte when nothing changed since the switch,
-//! else with the edits since carried by the same re-mint (`remint::carry`). It keeps the
-//! switch's guarantee: the carry is checked on a decode before anything is written, and after
-//! its one transaction (which keeps the rows it replaced) the rows are read back and the doc is
-//! loaded and checked against the doc as it was before the revert; a difference undoes the
-//! revert (`MPC-E192`, the doc still switched, its old copy still parked).
-//!
-//! **An open** that finds a switch not yet verified (an abrupt stop between its commit and its check)
-//! restores the old copy before it serves the doc, through the revert path, so edits made
-//! since (by a release that doesn't know the switch) are carried, never lost.
+//! **An open** that finds a switch not yet verified (an abrupt stop between its commit and its
+//! check) restores the old copy before it serves the doc: byte for byte when nothing changed
+//! since the switch, else with the edits since (by a release that doesn't know the switch)
+//! carried by the same re-mint (`remint::carry`), never lost. The carry is checked on a decode
+//! before anything is written, and after its one transaction (which keeps the rows it
+//! replaced) the rows are read back and the doc is loaded and checked against the doc as it
+//! was; a difference undoes it (`MPC-E192`). The old copy is on the standard engine for a
+//! switch this kit made, and may be on the native engine for one an older kit (v0.25.0 to
+//! v0.28.x) made to the standard engine: a build without the native engine refuses that doc
+//! alone (`MPC-E169`). A marker gone under that restore is that doc's damage alone
+//! (`MPC-E503`).
 
 use std::time::Instant;
 
@@ -57,7 +61,7 @@ pub const ENGINE_SWITCHED: &str = "engine_switched";
 /// Who restores a doc whose switch wasn't verified, at its open: the kit itself.
 pub const SWITCH_RESTORE_PID: &str = "kit:switch-restore";
 
-/// How a switch runs ([`crate::session::SessionManager::switch_to_standard`]). Start from
+/// How a switch runs ([`crate::session::SessionManager::switch_to_native`]). Start from
 /// [`SwitchOptions::new`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -73,7 +77,7 @@ impl SwitchOptions {
     }
 }
 
-/// Returned by [`crate::session::SessionManager::switch_to_standard`] and `switch_to_native`.
+/// Returned by [`crate::session::SessionManager::switch_to_native`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Switched {
@@ -138,21 +142,6 @@ pub struct Confirmed {
     pub dropped_bytes: u64,
 }
 
-/// Returned by [`crate::session::SessionManager::revert_switch`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Reverted {
-    pub key: DocKey,
-    /// The engine the doc was switched to, and the one it is back on.
-    pub from: DocEngine,
-    pub to: DocEngine,
-    /// The changes made since the switch, carried onto the old copy (0: it was put back byte
-    /// for byte).
-    pub carried_changes: u64,
-    /// The connections that were in the doc's session (gone with it).
-    pub connections: Vec<(ConnId, String)>,
-}
-
 /// Returned by [`crate::session::SessionManager::engine_info`] (no load: the doc's meta and its
 /// switch's marker).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +149,7 @@ pub struct Reverted {
 pub struct EngineInfo {
     /// The doc's engine; `None` for the native engine on a build without it.
     pub engine: Option<DocEngine>,
-    /// Its switch, while one is pending (until confirmed or reverted).
+    /// Its switch, while one is pending (until confirmed).
     pub pending: Option<PendingSwitch>,
 }
 
@@ -309,6 +298,10 @@ pub(crate) enum Corrupt {
     DropLastChar,
     /// Two fresh clients' owners swapped: ids well formed, blame wrong.
     SwapOwners,
+    /// The fresh client of the doc's shared writer (the one with live text nobody owns) given an
+    /// owner: ids well formed, blame wrong (a doc at writers cap 1, where people have no writer
+    /// of their own to swap).
+    OwnShared,
 }
 
 #[cfg(test)]
@@ -324,9 +317,12 @@ thread_local! {
     pub(crate) static SWITCH_CORRUPT: std::cell::Cell<Option<Corrupt>> =
         const { std::cell::Cell::new(None) };
     /// Test builds only: this thread's opens act as a kit from before the switch, which
-    /// doesn't know its marker: no restore on open (a row's stand-in for the previous release;
-    /// tools/n1/n1.sh `node-switch-standard` runs the release itself).
+    /// doesn't know its marker: no restore on open (a row's stand-in for the previous release).
     pub(crate) static AS_OLDER_KIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test builds only: this thread's next open's restore finds the switch marker gone after
+    /// it undid a revert that waited (damage to that doc's own record: `MPC-E503`).
+    pub(crate) static MARKER_GONE_AFTER_UNDO: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// Whether this thread's test hook stops the switch at `at`.
@@ -364,6 +360,8 @@ struct Ctx<'a> {
     key: &'a DocKey,
     keys: &'a KeysSource,
     codec: &'a [u8],
+    /// The doc's writes ([`WriteAs`]): its session's, at the epoch it was loaded at.
+    wa: WriteAs,
 }
 
 impl Session {
@@ -423,7 +421,9 @@ impl Session {
         let stamp = native::stamp(to_native);
         let snap = self.snapshot(st)?;
         let version = Self::version_of(st, head, VersionReason::Named, None, snap, now);
+        let authors = self.authors_now(st, &version.content);
         let mut plan = SwitchPlan::switch(by, now, head, version.authors, version.content);
+        plan.set_version_authors(authors);
         plan.set_client_map(r.clients.encode());
         #[cfg(feature = "native")]
         if let Some(salt) = asked.salt {
@@ -445,13 +445,13 @@ impl Session {
             let connections = self.close_switched(st, now);
             return Ok(self.switched(st, from, to, 0, &r, connections, started, None));
         }
-        let committed = store.switch_commit(self.doc_id, &plan)?;
+        let committed = store.switch_commit(self.doc_id, &plan, st.wa())?;
         st.last_version_seq = head;
         let mut g = self.switch_pause(g, SwitchPoint::Committed)?;
         let st = &mut *g;
         // read back by key, byte for byte; then the doc through the ordinary load
         if store.switch_read_back(self.doc_id, &plan)?.is_err() {
-            store.switch_restore_raw(self.doc_id)?;
+            store.switch_restore_raw(self.doc_id, st.wa())?;
             return Err(mismatch(SwitchCheck::Commit, None));
         }
         let after = Self::load_raw(
@@ -469,15 +469,15 @@ impl Session {
         let after = match after {
             Ok(a) => a.without_version(committed.version),
             Err(e) => {
-                store.switch_restore_raw(self.doc_id)?;
+                store.switch_restore_raw(self.doc_id, st.wa())?;
                 return Err(e);
             }
         };
         if let Some((check, root)) = after.differs(&before) {
-            store.switch_restore_raw(self.doc_id)?;
+            store.switch_restore_raw(self.doc_id, st.wa())?;
             return Err(mismatch(check, root));
         }
-        store.switch_mark_verified(self.doc_id)?;
+        store.switch_mark_verified(self.doc_id, st.wa())?;
         let connections = self.close_switched(st, now);
         self.emit(AuditEvent::EngineSwitched {
             key: st.key.clone(),
@@ -578,7 +578,7 @@ impl Session {
         if st.doc.is_native() || to_native {
             let (keys, salt, made) =
                 self.keys
-                    .keys_for_switch(&self.schema, &store, &st.key, self.doc_id)?;
+                    .keys_for_switch(&self.schema, &store, &st.key, self.doc_id, st.wa())?;
             if to_native && gate && cap_after_keys {
                 let again = self
                     .keys
@@ -598,15 +598,8 @@ impl Session {
         Ok(asked)
     }
 
-    /// `MPC-E191` while another live instance holds the native doc (its cut or purge may be
-    /// running), or, with `alone_only`, while anyone is joined to it.
+    /// `MPC-E191` with `alone_only` while anyone is joined to the doc.
     fn switch_busy(&self, st: &State, opts: &SwitchOptions) -> Result<()> {
-        #[cfg(feature = "native")]
-        if st.doc.native_open_elsewhere()
-            && !crate::beta_plant::planted("switch-open-check-skipped")
-        {
-            return Err(busy("another live instance holds it"));
-        }
         if opts.alone_only && !st.members.is_empty() {
             return Err(busy("someone is joined to it"));
         }
@@ -712,7 +705,7 @@ impl Session {
         let mut texts = Vec::new();
         for (r, k) in self.schema.roots {
             if *k == Kind::Text {
-                texts.push((*r, self.text_of(st, r)?.1.to_owned()));
+                texts.push((*r, self.text_of(st, r)?.1.as_str().to_owned()));
             }
         }
         let file = self.render(st)?;
@@ -775,6 +768,9 @@ impl Session {
         st.closed = Some(SessionError::Closed {
             reason: ENGINE_SWITCHED,
         });
+        // the holds index: its rows go, with the reason (`holds.rs`)
+        self.holds.mark_closed(st.closed.as_ref());
+        self.let_go_file();
         st.store = None;
         st.subs.clear();
         st.watch.clear();
@@ -783,107 +779,11 @@ impl Session {
         connections
     }
 
-    /// Revert this doc's pending switch (module docs), by `by`. On success the session is
-    /// closed (the next open loads the old engine); on any refusal the doc is as it was
-    /// (still switched, its old copy parked), and the session open.
-    pub(crate) fn revert_engine_switch(&self, by: &str) -> Result<Reverted> {
-        let mut g = self.lock()?;
-        let now = self.now();
-        let st = &mut *g;
-        let store = self.store(st)?.clone();
-        let m = store
-            .switch_marker(self.doc_id)?
-            .ok_or(SessionError::EngineSwitchNonePending)?;
-        #[cfg(not(feature = "native"))]
-        if crate::engine::native_stamp(&m.from.engine) {
-            return Err(SessionError::EngineSwitchNeedsEngine {
-                stored: m.from.engine.clone(),
-                stored_format: m.from.format,
-            });
-        }
-        #[cfg(feature = "native")]
-        if st.doc.native_open_elsewhere()
-            && !crate::beta_plant::planted("switch-open-check-skipped")
-        {
-            return Err(busy("another live instance holds it"));
-        }
-        // back to the native engine needs the doc's keys (the old copy's load, and the check
-        // after): asked before the flush writes anything, so their refusal writes nothing, and
-        // never making the store's salt (an old copy on the native engine was written under the
-        // salt the store keeps: a native doc's create, or a switch's commit, wrote it, and
-        // nothing deletes it). The plant `revert-keys-after-flush` asks only where the old copy
-        // is read, after the flush.
-        #[cfg(feature = "native")]
-        if crate::engine::native_stamp(&m.from.engine)
-            && !crate::beta_plant::planted("revert-keys-after-flush")
-        {
-            let (_, _, made) =
-                self.keys
-                    .keys_for_switch(&self.schema, &store, &st.key, self.doc_id)?;
-            if made {
-                return Err(DocError::Malformed(
-                    "an old copy on the native engine in a store with no native id salt".into(),
-                )
-                .into());
-            }
-        }
-        self.switch_take_in(st, now)?;
-        let before = self.seen(st)?;
-        let from = engine_of_doc(&st.doc);
-        let drops = crate::beta_plant::planted("revert-drops-edits");
-        // the write-back after the carry is built and checked, so a refusal there follows no
-        // write; the plant `revert-check-after-write-back` writes back first, as it once did
-        let early = crate::beta_plant::planted("revert-check-after-write-back");
-        if early {
-            self.switch_write_back(st, &store, now)?;
-        }
-        let (carry, carried) = revert_carry(&self.switch_ctx(st, &store), &st.doc, &m, drops)?;
-        if !early {
-            self.switch_write_back(st, &store, now)?;
-        }
-        revert_commit(
-            &self.switch_ctx(st, &store),
-            &st.doc,
-            Some(&before),
-            carry,
-            by,
-            now,
-        )?;
-        let to = engine_of(&m.from.engine, m.from.format).unwrap_or(DocEngine::Standard);
-        let connections = self.close_switched(st, now);
-        self.emit(AuditEvent::EngineSwitchReverted {
-            key: st.key.clone(),
-            by: by.to_owned(),
-            carried_changes: carried,
-        });
-        Ok(Reverted {
-            key: st.key.clone(),
-            from,
-            to,
-            carried_changes: carried,
-            connections,
-        })
-    }
-
-    /// The context a revert's halves read the doc's store by.
-    fn switch_ctx<'a>(&'a self, st: &'a State, store: &'a Arc<DocStore>) -> Ctx<'a> {
-        Ctx {
-            host: &self.host,
-            config: &self.config,
-            pack: &self.pack,
-            store,
-            id: self.doc_id,
-            key: &st.key,
-            keys: &self.keys,
-            codec: &st.codec,
-        }
-    }
-
     /// Confirm this doc's pending switch under its lock (rows only: the old copy dropped).
     pub(crate) fn confirm_engine_switch(&self) -> Result<crate::store::SwitchConfirmed> {
         let g = self.lock()?;
         let store = self.store(&g)?.clone();
-        Ok(store.switch_confirm(self.doc_id)?)
+        Ok(store.switch_confirm(self.doc_id, g.wa())?)
     }
 
     /// Whether a switch of this doc is pending (a demotion is refused then, `MPC-E193`).
@@ -916,6 +816,13 @@ fn corrupt(r: &mut Reminted) -> Result<()> {
             let (a, b) = (fresh[0].clone(), fresh[1].clone());
             r.rows.owners.insert(a.0, b.1);
             r.rows.owners.insert(b.0, a.1);
+            Ok(())
+        }
+        Some(Corrupt::OwnShared) => {
+            let mut live = r.clients.live.values().copied();
+            let nobodys = live.find(|c| !r.rows.owners.contains_key(c));
+            let c = nobodys.expect("a fresh client with live text that nobody owns");
+            r.rows.owners.insert(c, "nobody".to_owned());
             Ok(())
         }
     }
@@ -1016,7 +923,7 @@ fn fill_plan(
                 .roots
                 .iter()
                 .filter(|(_, k)| *k == Kind::Text)
-                .map(|(n, _)| Ok((*n, SharedText::new(r.doc.text(n)?))))
+                .map(|(n, _)| Ok((*n, shared_text(r.doc.text(n)?))))
                 .collect::<std::result::Result<_, DocError>>()?;
             text_replica::encode_texts(&texts)
         }
@@ -1082,7 +989,7 @@ fn synced_on(target: &Doc, state: &[u8], r: &Reminted) -> Result<Vec<u8>> {
             .roots
             .iter()
             .filter(|(_, k)| *k == Kind::Text)
-            .map(|(n, _)| Ok((*n, SharedText::new(d.text(n)?))))
+            .map(|(n, _)| Ok((*n, shared_text(d.text(n)?))))
             .collect::<std::result::Result<_, DocError>>()?
     };
     if target.is_native() {
@@ -1126,7 +1033,7 @@ fn decode_old(cx: &Ctx<'_>, schema: Schema, parked: &[SwitchRow]) -> Result<Doc>
     if crate::engine::native_stamp(&meta.engine) {
         #[cfg(feature = "native")]
         {
-            let keys = cx.keys.keys_for(&schema, cx.store, cx.key, cx.id)?;
+            let keys = cx.keys.keys_for(&schema, cx.store, cx.key, cx.id, cx.wa)?;
             let (records, g) = crate::store::parked_native(parked, &keys.gens_key(), cx.id)?;
             let cut = usize::try_from(g.cut_count).unwrap_or(usize::MAX);
             return Ok(Doc::native_from_records(
@@ -1134,7 +1041,7 @@ fn decode_old(cx: &Ctx<'_>, schema: Schema, parked: &[SwitchRow]) -> Result<Doc>
             )?);
         }
         #[cfg(not(feature = "native"))]
-        return Err(SessionError::EngineSwitchNeedsEngine {
+        return Err(SessionError::NativeEngineMissing {
             stored: meta.engine,
             stored_format: meta.engine_format,
         });
@@ -1246,13 +1153,13 @@ fn revert_commit(
         }
         None => None,
     };
-    cx.store.switch_revert_kept(cx.id, plan.as_ref())?;
+    cx.store.switch_revert_kept(cx.id, plan.as_ref(), cx.wa)?;
     let wanted = match plan {
         Some(p) => p,
         None => SwitchPlan::carry_from(by, now, &parked)?,
     };
     if cx.store.switch_read_back(cx.id, &wanted)?.is_err() {
-        cx.store.switch_revert_undo(cx.id)?;
+        cx.store.switch_revert_undo(cx.id, cx.wa)?;
         return Err(mismatch(SwitchCheck::Commit, None));
     }
     if let Some(want) = want {
@@ -1271,16 +1178,16 @@ fn revert_commit(
         let differs = match after {
             Ok(a) => a.differs(want),
             Err(e) => {
-                cx.store.switch_revert_undo(cx.id)?;
+                cx.store.switch_revert_undo(cx.id, cx.wa)?;
                 return Err(e);
             }
         };
         if let Some((check, root)) = differs {
-            cx.store.switch_revert_undo(cx.id)?;
+            cx.store.switch_revert_undo(cx.id, cx.wa)?;
             return Err(mismatch(check, root));
         }
     }
-    cx.store.switch_revert_settle(cx.id)?;
+    cx.store.switch_revert_settle(cx.id, cx.wa)?;
     Ok(())
 }
 
@@ -1301,14 +1208,22 @@ pub(super) fn restore_on_open(
     if AS_OLDER_KIT.with(std::cell::Cell::get) {
         return Ok(());
     }
-    let Some(mut m) = store.switch_marker(id)? else {
+    // the open's writes, at the epoch before its first read (`store/group.rs`)
+    let wa = WriteAs::Doc(store.rollback_epoch());
+    let Some(mut m) = store.switch_marker_for_open(id)? else {
         return Ok(());
     };
     if m.reverting.is_some() {
-        store.switch_revert_undo(id)?;
-        m = store
-            .switch_marker(id)?
-            .ok_or(SessionError::EngineSwitchNonePending)?;
+        store.switch_revert_undo(id, wa)?;
+        #[cfg(test)]
+        if MARKER_GONE_AFTER_UNDO.with(std::cell::Cell::take) {
+            store.drop_switch_marker_for_tests(id)?;
+        }
+        // the marker the undo put back: gone only by damage to this doc's own record, which
+        // refuses this doc alone (`MPC-E503`, naming it)
+        m = store.switch_marker(id)?.ok_or(SessionError::Store(
+            crate::store::StoreError::SwitchMarkerLost { doc: id },
+        ))?;
     }
     if m.verified || crate::beta_plant::planted("switch-unverified-served") {
         return Ok(());
@@ -1319,13 +1234,13 @@ pub(super) fn restore_on_open(
     if store.switch_head(id)? == m.head {
         let key = store.meta(id)?.key;
         let parked = store.parked_rows(id)?;
-        store.switch_revert_kept(id, None)?;
+        store.switch_revert_kept(id, None, wa)?;
         let wanted = SwitchPlan::carry_from(SWITCH_RESTORE_PID, host.now_ms(), &parked)?;
         if store.switch_read_back(id, &wanted)?.is_err() {
-            store.switch_revert_undo(id)?;
+            store.switch_revert_undo(id, wa)?;
             return Err(mismatch(SwitchCheck::Commit, None));
         }
-        store.switch_revert_settle(id)?;
+        store.switch_revert_settle(id, wa)?;
         host.on_event(&AuditEvent::EngineSwitchReverted {
             key,
             by: SWITCH_RESTORE_PID.to_owned(),
@@ -1353,6 +1268,7 @@ pub(super) fn restore_on_open(
         key: &st.key,
         keys,
         codec: &st.codec,
+        wa: st.wa(),
     };
     let carried = revert_in(
         &cx,

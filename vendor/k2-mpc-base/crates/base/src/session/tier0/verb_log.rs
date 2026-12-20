@@ -23,10 +23,10 @@ impl BlobSession {
     ///   [`crate::store::VERB_LOG_CALLS_MAX`] calls: [`SessionError::VerbTooLarge`].
     pub fn record_verb_log(&self, conn: ConnId, version: VersionId, log: &VerbLog) -> Result<()> {
         let now = self.now();
-        let (store, pid) = {
+        let (store, pid, wa) = {
             let mut st = self.lock()?;
             let i = self.admit(&mut st, conn, Need::Edit, Action::Edit, now)?;
-            (Self::store(&st)?, st.members[i].p.pid.clone())
+            (Self::store(&st)?, st.members[i].p.pid.clone(), st.wa())
         };
         if !self.pack.keeps_verb_log() {
             return Err(SessionError::BadEdit(
@@ -34,7 +34,7 @@ impl BlobSession {
             ));
         }
         use crate::store::LogRefused as R;
-        match store.put_blob_verb_log(self.doc_id, version, &pid, log)? {
+        match store.put_blob_verb_log(self.doc_id, version, &pid, log, wa)? {
             Ok(()) => Ok(()),
             Err(R::Purged) => Err(StoreError::PurgedVersion(self.doc_id, version).into()),
             Err(R::NotByVerb) => Err(SessionError::BadEdit(format!(

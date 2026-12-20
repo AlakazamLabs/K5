@@ -292,6 +292,25 @@ pub enum LeaveReason {
     /// disk and the doc reloaded at the store's durable state ([`AuditEvent::RolledBack`]);
     /// every connection leaves, and joins again under a fresh writer, then reads the doc again.
     RolledBack,
+    /// The host ended the participant everywhere ([`crate::session::SessionManager::end_participant`],
+    /// v0.29.1): its session ended, so every connection of it and of its helpers left every
+    /// loaded doc. On the wire `ended`; a client that doesn't know it reads a leave.
+    Ended,
+}
+
+impl LeaveReason {
+    /// The reason's word, as the wire and the holds index's JSON carry it: `left`, `idle`,
+    /// `kicked`, `rights_lost`, `rolled_back`, `ended`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LeaveReason::Left => "left",
+            LeaveReason::Idle => "idle",
+            LeaveReason::Kicked => "kicked",
+            LeaveReason::RightsLost => "rights_lost",
+            LeaveReason::RolledBack => "rolled_back",
+            LeaveReason::Ended => "ended",
+        }
+    }
 }
 
 /// Something the host may want to audit or log. Never carries doc content.
@@ -403,7 +422,25 @@ pub enum AuditEvent {
     /// outside save (an editor saved a stale buffer, or a late echo): it was not taken as an
     /// edit, and the next write-back puts the doc back (v0.9.5; before, suppressed silently).
     EchoSuppressed { key: DocKey },
-    /// Reading or writing the file failed (write-back retries).
+    /// A live doc's file holds an outside save the kit couldn't take into the doc, and the kit has stopped
+    /// trying by itself after `tries` failed tries ([`crate::session::Status::unmerged_save`], and
+    /// when it tries again: [`crate::session::UnmergedSave`]). Nothing is written to the file
+    /// meanwhile; the doc and its changes are kept. Tell participants. Once for each state of the
+    /// file, while the doc stays loaded; a merge that goes through later is an
+    /// [`AuditEvent::ExternalEdit`], as any other.
+    SaveLeftUnmerged {
+        key: DocKey,
+        /// Since when the file has held a save the doc doesn't (the host's clock).
+        since_ms: u64,
+        tries: u32,
+    },
+    /// Reading or writing the file failed (write-back retries). An outside save a stored file can't
+    /// record raises it once, and again if the cause changes. And a close, a release or an unload that
+    /// leaves a version of the doc's out of its file always raises it, whatever was said before (a
+    /// missing or declined file aside, which has its own event): a host that hears none from such a
+    /// call can take the file as written. `error` names the file by its path in the root (with
+    /// `key` and the root a host has the whole path), and the host's conflict-copy folder
+    /// outside it as `<outside>/` and its name.
     DiskError { key: DocKey, error: String },
     /// The person `pid` settled the approval of on-behalf change `seq`. For a tier-0 blob
     /// doc, `seq` is the version.
@@ -439,8 +476,10 @@ pub enum AuditEvent {
     /// version `current` (by [`crate::session::EXTERNAL_PID`]), and the content that was
     /// current before is version `kept`, also written to the conflict copy `copy` (its path
     /// relative to the file's folder: a plain file name when beside it, or a path into
-    /// [`Host::conflict_dir`]'s folder; `None` if writing it failed). `lease_holder` is who
-    /// held the lease, if anyone. Tell both parties.
+    /// [`Host::conflict_dir`]'s folder, with `/` between the names on every platform;
+    /// `<outside>/` and its name when that folder is outside the doc's root;
+    /// `None` if writing it failed). `lease_holder` is who held the lease, if anyone. Tell both
+    /// parties.
     ///
     /// Also a live keyed doc that isn't a table: an outside save over a file the kit wrote
     /// since the last outside save. `current` is the version holding the save, `kept` the one
@@ -506,20 +545,64 @@ pub enum AuditEvent {
     /// The doc at `key` holds `count` writers, 80% or more of `max`: [`crate::session::Config::writers_max`],
     /// or [`crate::session::WRITERS_NOTICE_MAX`] when there is no cap. Said once per load, when
     /// a connection that could write joins or gains edit rights. Every writer stays in the doc
-    /// for good; at the cap, connections that would need a new writer join read-only.
+    /// for good; at the cap, connections that would need a new writer share one ([`Self::WriterShared`]).
     WritersNearCap { key: DocKey, count: u64, max: u64 },
     /// Each visit of `pid` to the doc at `key` leaves one more writer in it, for good: they own
     /// `writers` now, and this connection typed on a new one. `why` says the cause and what the
     /// host does about it. Said once per load, from [`crate::session::WRITERS_PER_PERSON_NOTICE`]
     /// writers on; never for a connection with a device key, nor for one that only reads. It is the
     /// host's to mend: a doc whose writers grow with visits ends at
-    /// [`crate::session::Config::writers_max`], closed to everybody new.
+    /// [`crate::session::Config::writers_max`], where everybody new shares one writer.
     #[non_exhaustive]
     WriterPerVisit {
         key: DocKey,
         pid: String,
         writers: u64,
         why: &'static str,
+    },
+    /// `docs` docs at `from` and below it in `space` are at the same place under `to` now
+    /// ([`crate::session::SessionManager::move_under`], `rekey_with`).
+    #[non_exhaustive]
+    DocsMoved {
+        space: String,
+        from: String,
+        to: String,
+        docs: u64,
+    },
+    /// The doc at `key` was damaged and the host had it set aside
+    /// ([`crate::session::SessionManager::set_aside`]): it is at `aside` now, and the next open of
+    /// its file makes a fresh one. `what`: what was damaged, for the log.
+    #[non_exhaustive]
+    SetAside {
+        key: DocKey,
+        aside: DocKey,
+        what: String,
+    },
+    /// Rows of the doc at `key` didn't decode (damage, or a later version's), and the doc goes on
+    /// without refusing a call over them. `what` says which:
+    /// - `revert counts`: how many revert records it has, their sizes and how many wait for an
+    ///   answer: counted again from the records.
+    /// - `sync`: what its file held when the two were last in step: the file holds exactly what the
+    ///   doc holds, so they are in step now, and that is written down.
+    /// - `provenance`: which earlier text a restored one was: passed over. That text counts as
+    ///   written by whoever put it back, in blame and for undo. Told once a load, while the row is
+    ///   there.
+    #[non_exhaustive]
+    Rebuilt { key: DocKey, what: &'static str },
+    /// The doc at `key` holds `writers` writers, at [`crate::session::Config::writers_max`] (`max`) or past
+    /// it, and somebody with no writer of their own there changed it (`pid`, the first in this load):
+    /// they, and everybody who comes after, write under the one writer they share. Nobody is shut out,
+    /// so nobody will report it: a doc that gets here by its visits alone has a leak, which is the
+    /// host's to mend ([`Self::WriterPerVisit`] says how). Said once per load, with the first such change.
+    /// `first`: the shared writer is new with this change (a full doc's first, or a native doc's in a
+    /// store that was copied or not closed cleanly).
+    #[non_exhaustive]
+    WriterShared {
+        key: DocKey,
+        pid: String,
+        first: bool,
+        writers: u64,
+        max: u64,
     },
     /// [`crate::session::SessionManager::recheck_rights`]: re-checking this loaded doc
     /// failed (it was skipped; the others were re-checked). `error` is the session error's
@@ -529,6 +612,58 @@ pub enum AuditEvent {
     /// `ms`, with `tail` changes since its last cut (also in
     /// [`crate::session::TickReport::native_cuts`]).
     NativeCutSlow { key: DocKey, ms: u64, tail: u64 },
+    /// A purge (of any doc of the store) was refused, nothing changed, because the store's file
+    /// can't be rewritten while doc `doc` is in it ([`crate::store::DocStore::rewrite_blockers`]):
+    /// its engine store is damaged, or (`newer`) a newer version than this build wrote it, as
+    /// `what` says. One event per such doc. Every other doc works as usual. The way out of damage
+    /// is to delete the doc at `key`, and ask for the purge again (with no `key` there is no doc:
+    /// [`crate::session::SessionManager::remove_ownerless_rows`]). A `newer` doc is whole: the way
+    /// out is an update, so offer the person nothing else.
+    #[non_exhaustive]
+    PurgeBlocked {
+        doc: crate::store::DocId,
+        key: Option<DocKey>,
+        what: &'static str,
+        newer: bool,
+    },
+    /// Every row under `id`, which no doc of the store has, was removed at the host's call
+    /// ([`crate::session::SessionManager::remove_ownerless_rows`]): `rows` of them, their values
+    /// `bytes` in all. `key`: the lost doc's, when the path index still had it. Metadata only.
+    #[non_exhaustive]
+    OwnerlessRowsRemoved {
+        id: crate::store::DocId,
+        key: Option<DocKey>,
+        rows: u64,
+        bytes: u64,
+    },
+    /// A row this kit can't read (damage, or a later kit's version of it) was passed over by a
+    /// path that reads the rows of every doc, so that it keeps no other doc, nor the store, shut:
+    /// an open (the rows of a doc an older kit deleted; the one sweep of told text in a store no
+    /// kit since v0.10.1 opened; the approvals a format-3 store's versions get), or a removal of
+    /// blobs (a GC, a purge). Told once, at the manager's start for an open, at its next tick for
+    /// a removal. Metadata only. So a repair can follow:
+    /// - `table`: the row's kind (its table: `doc_blob_refs`, `blobs`, `docs`, `blob_spaces`,
+    ///   `live_carriers`, `version_carriers`, `reverts`, `authored`, `blob_versions`);
+    /// - `doc`: the doc it is of, or names; `key` that doc's, when it is there and readable (none
+    ///   for a doc an older kit deleted);
+    /// - `blob`: the blob it names or is (its id, hex); `at`: the change or version it is of;
+    /// - `done`, what became of it: `removed with its doc` (a deleted doc's row), `count kept`
+    ///   (the deleted doc's count on the blob not given back), `blob kept` (a GC or a purge left
+    ///   the blob: whether something holds it isn't known), `passed over` (a name of no blob this
+    ///   kit knows), `inserts blanked` (a told row whose change can't be read: erasure wins),
+    ///   `removed` (a told row that can't be read), `no approval` (a version that can't be read);
+    /// - `counts_kept`: counts on `blob` that may each be one too high: it is kept, never
+    ///   collected, until they are mended.
+    #[non_exhaustive]
+    DamagedRowPassed {
+        table: &'static str,
+        doc: Option<crate::store::DocId>,
+        key: Option<DocKey>,
+        blob: Option<String>,
+        at: Option<u64>,
+        done: &'static str,
+        counts_kept: u64,
+    },
     /// [`crate::session::SessionManager::delete_doc`] / `delete_space`: the doc was deleted
     /// while loaded. Its session closed: `connections` (each with its pid) were in it and are
     /// gone, with their subscriptions and any lease; later calls on the session fail with
@@ -576,9 +711,9 @@ pub enum AuditEvent {
         changes: u64,
         kept_both: bool,
     },
-    /// A doc's engine was switched, by `by` (the acting pid; the host checked the owner)
-    /// ([`crate::session::SessionManager::switch_to_standard`], `switch_to_native`): the old
-    /// engine's copy is kept until the switch is confirmed or reverted. Its session closed:
+    /// A doc's engine was switched to the native engine, by `by` (the acting pid; the host
+    /// checked the owner) ([`crate::session::SessionManager::switch_to_native`]): the old
+    /// engine's copy is kept until the switch is confirmed. Its session closed:
     /// `connections` were in it and are gone (each roster subscription got
     /// [`crate::session::RosterEvent::Closed`] with reason `engine_switched`, each claim ended
     /// as `left`); tell those tabs to open the doc again.
@@ -596,10 +731,11 @@ pub enum AuditEvent {
         by: String,
         dropped_bytes: u64,
     },
-    /// A doc's pending engine switch was reverted by `by` (the kit's own
-    /// [`crate::session::SWITCH_RESTORE_PID`] when an open restored a switch that wasn't
-    /// verified): the doc is back on its old engine, `carried_changes` changes made since the
-    /// switch carried onto it ([`crate::session::SessionManager::revert_switch`]).
+    /// A doc's engine switch that was never verified (an abrupt stop between its commit and
+    /// its check) was restored by an open: `by` is the kit's own
+    /// [`crate::session::SWITCH_RESTORE_PID`] (the only one since the switch went one way; an
+    /// older kit also sent it for a host's revert). The doc is back on its old engine,
+    /// `carried_changes` changes made since the switch carried onto it.
     EngineSwitchReverted {
         key: DocKey,
         by: String,
@@ -644,6 +780,18 @@ pub enum AuditEvent {
         index: u32,
         marker: u32,
         change: Seq,
+    },
+    /// The sampled check of a text undo step as it went onto its holder's stack
+    /// ([`crate::session::Config::undo_check_every`]) found it rebuilt from the store other
+    /// than it is held: step `step` of change `change` (0 for a change's own step, or a typing
+    /// group's), with `regions` regions. The step keeps its regions for good, so its undo or
+    /// redo is the one it would have been. Positions and counts only. A bug in the kit: report
+    /// it.
+    UndoStepMismatch {
+        key: DocKey,
+        change: Seq,
+        step: u32,
+        regions: u64,
     },
     /// The runtime check found the engine's cached text of `root` different from a fresh
     /// read, at change `change` (checked before and after it). The fresh text was used, and

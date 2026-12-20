@@ -3,6 +3,11 @@
 //! was; a write-back moves it to the doc's version; a read verb and an edit verb see the same
 //! one; a doc with no file has none. What a pack's verb reads to tell written changes from
 //! unwritten ones (a spreadsheet pack refuses mixed row inserts and deletes between two syncs).
+//!
+//! It sees the call's base too (`VerbCtx::base`): an edit's `--base V` is `V`, older than the
+//! live version or not; `--if-version V` alone is the live version, `V`; a call with neither (a
+//! person's) and a read have none. What a pack's verb reads to change only what was written at
+//! or before its base, so its edit never trips the per-facet `--base` check.
 //! Public API only.
 
 use std::collections::BTreeMap;
@@ -84,7 +89,47 @@ const VERBS: &[PackVerb] = &[
     PackVerb::structured_read("sync show", "sync show", S, &[0], sync_show).positions(&[]),
     PackVerb::structured_edit("item bump", "item bump <item>", S, &[0, 2], item_bump)
         .positions(&[]),
+    PackVerb::structured_read("base show", "base show", S, &[0], base_show).positions(&[]),
+    PackVerb::structured_edit("item base", "item base <item>", S, &[0, 2], item_base)
+        .positions(&[]),
 ];
+
+fn base_word(ctx: &VerbCtx<'_>) -> String {
+    ctx.base().map_or("none".to_owned(), |s| s.to_string())
+}
+
+/// `base show`: `base B` (`none`: a read has no base).
+fn base_show(_: &[String]) -> Result<StructEdit, ToolError> {
+    Ok(Box::new(|ctx: &VerbCtx<'_>| {
+        let out = format!("base {}\n", base_word(ctx));
+        Ok(StructOutput::new(Vec::new(), out.into_bytes(), 0))
+    }))
+}
+
+/// `item base <item>`: its `n` goes one up; prints the base the verb saw (`none` without one).
+fn item_base(args: &[String]) -> Result<StructEdit, ToolError> {
+    let [k] = args else {
+        return Err(ToolError::usage("name one item"));
+    };
+    let at = format!("{k}\u{1f}n");
+    Ok(Box::new(move |ctx: &VerbCtx<'_>| {
+        let n = match ctx.view().map(FIELDS).and_then(|m| m.get(&at)) {
+            Some(Value::Str(s)) => s.parse::<u64>().unwrap_or(0),
+            _ => 0,
+        };
+        Ok(StructOutput::new(
+            vec![Edit::Map {
+                root: FIELDS.into(),
+                ops: vec![MapOp::Set {
+                    key: at.clone(),
+                    value: Value::Str((n + 1).to_string()),
+                }],
+            }],
+            format!("base {}\n", base_word(ctx)).into_bytes(),
+            0,
+        ))
+    }))
+}
 
 fn synced_word(ctx: &VerbCtx<'_>) -> String {
     ctx.synced().map_or("none".to_owned(), |s| s.to_string())
@@ -261,4 +306,104 @@ fn a_doc_with_no_file_has_no_sync_point() {
     assert_eq!(show(&s, c), format!("version {v0} synced none\n"));
     let (_, saw) = bump(&s, c, "a");
     assert_eq!(saw, "synced none\n");
+}
+
+fn person(s: &Session) -> ConnId {
+    s.join(
+        Participant::new("ada", "Ada", "#1f8a70", ParticipantKind::Person, "tab"),
+        Stay::Held,
+    )
+    .unwrap()
+    .conn
+}
+
+/// `item base <item>` with the guard words given: the version it made and what it printed.
+fn base_call(s: &Session, c: ConnId, item: &str, guard: &[String]) -> (u64, String) {
+    let mut a = argv(&["item", "base", item]);
+    a.extend(guard.iter().cloned());
+    let o = s.run_tool(c, ITEMS, &a, b"").unwrap();
+    assert_eq!(o.exit, 0, "control: {item}: {}", o.stderr_summary);
+    assert!(o.changed.is_some(), "control: {item} changed nothing");
+    (o.version, String::from_utf8(o.stdout).unwrap())
+}
+
+#[test]
+fn a_verb_knows_its_base() {
+    let f = fx("base");
+    let s = f
+        .mgr
+        .open(
+            Arc::new(Items),
+            &key("base.items"),
+            Some(b"a=0\nb=0\nc=0\n"),
+        )
+        .unwrap();
+    let (c, p) = (agent(&s), person(&s));
+    let v0 = s.status().unwrap().version;
+    let at = |flag: &str, v: u64| vec![flag.to_owned(), v.to_string()];
+    let (v1, saw) = base_call(&s, c, "a", &at("--base", v0));
+    assert_eq!(saw, format!("base {v0}\n"), "--base V is V");
+    let (v2, saw) = base_call(&s, c, "b", &at("--if-version", v1));
+    assert_eq!(
+        saw,
+        format!("base {v1}\n"),
+        "--if-version V alone is the live version, V"
+    );
+    let (v3, saw) = base_call(&s, p, "a", &[]);
+    assert_eq!(saw, "base none\n", "a person's call has no base");
+    assert!(
+        v3 > v2 && v2 > v1 && v1 > v0,
+        "control: each call made a version"
+    );
+    // c is untouched since v0: the older base passes the per-facet check
+    let (_, saw) = base_call(&s, c, "c", &at("--base", v0));
+    assert_eq!(
+        saw,
+        format!("base {v0}\n"),
+        "an older base is the call's, not the live version v{v3}"
+    );
+    let o = s.run_tool(c, ITEMS, &argv(&["base", "show"]), b"").unwrap();
+    assert_eq!(o.exit, 0, "control: base show: {}", o.stderr_summary);
+    assert_eq!(o.stdout, b"base none\n", "a read verb has no base");
+}
+
+/// The keys of the native leg's doc.
+#[cfg(feature = "native")]
+struct Keys;
+
+#[cfg(feature = "native")]
+impl k2_mpc_base::session::NativeKeysFor for Keys {
+    fn keys(&self, _: &DocKey, _: &k2_mpc_base::NativeDocId) -> Option<k2_mpc_base::NativeKeys> {
+        Some(k2_mpc_base::NativeKeys::new([7; 32], [9; 32]))
+    }
+}
+
+/// The native leg: the native engine holds text roots only, so a host's keyed doc is refused at
+/// its open (`MPC-E162`) and no structured verb runs there: `VerbCtx::base` is the session's,
+/// one for both engines. When the native engine opens keyed docs, this leg fails here, and must
+/// run `a_verb_knows_its_base`'s calls on it.
+#[cfg(feature = "native")]
+#[test]
+fn a_verb_knows_its_base_native() {
+    use k2_mpc_base::session::{DocEngine, OpenOptions};
+    let f = fx("base-native");
+    let store = Arc::new(DocStore::open(f.dir.join("native.redb")).unwrap());
+    let mut c = Config::default();
+    c.native_beta = true;
+    let host = Arc::new(TestHost {
+        now: AtomicU64::new(100_000),
+    });
+    let mgr = SessionManager::new(store, host, c);
+    let mgr = mgr.with_native_keys(Arc::new(Keys));
+    let o = OpenOptions::new().engine(DocEngine::Native);
+    let k = key("base.items");
+    let r = mgr.open_with(Arc::new(Items), &k, Some(b"a=0\n"), &o);
+    let Err(e) = r else {
+        panic!("a keyed doc opened on the native engine");
+    };
+    assert_eq!(
+        e.report().id(),
+        "MPC-E162",
+        "a keyed doc on the native engine: {e}"
+    );
 }

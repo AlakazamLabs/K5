@@ -95,10 +95,7 @@ proptest! {
 
 /// Cases per run; CI size. Set `TOOLS_FUZZ_CASES` for a long run on a compute node.
 fn fuzz_cases() -> usize {
-    std::env::var("TOOLS_FUZZ_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(12_000)
+    k2_mpc_base::differential::runs("TOOLS_FUZZ_CASES", 12_000)
 }
 
 struct Rng(u64);

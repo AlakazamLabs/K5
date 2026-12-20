@@ -73,6 +73,7 @@ pub fn decode(bytes: &[u8], limit: usize) -> Result<(String, FileFormat), Declin
             limit,
         });
     }
+    text_work!(walked, bytes.len() as u64);
     if bytes.contains(&0) {
         return Err(Decline::Binary);
     }
@@ -80,6 +81,7 @@ pub fn decode(bytes: &[u8], limit: usize) -> Result<(String, FileFormat), Declin
         Some(rest) => (true, rest),
         None => (false, bytes),
     };
+    text_work!(copied, body.len() as u64);
     let s = std::str::from_utf8(body).map_err(|_| Decline::NotUtf8)?;
     let eol = detect_eol(s)?;
     let text = match eol {
@@ -93,6 +95,7 @@ pub fn decode(bytes: &[u8], limit: usize) -> Result<(String, FileFormat), Declin
 ///
 /// The doc never holds `\r` (see [`normalize_input`]), so `\n` -> `\r\n` is exact.
 pub fn encode(text: &str, fmt: FileFormat) -> Vec<u8> {
+    text_work!(copied, text.len() as u64);
     let mut out = Vec::with_capacity(
         text.len()
             + 3
@@ -122,6 +125,7 @@ pub fn encode(text: &str, fmt: FileFormat) -> Vec<u8> {
 /// Normalise text coming in from an editor, agent or disk before it reaches the doc:
 /// `\r\n` and bare `\r` become `\n`. Keeps the doc free of `\r`, which [`encode`] relies on.
 pub fn normalize_input(s: &str) -> std::borrow::Cow<'_, str> {
+    text_work!(walked, s.len() as u64);
     if !s.contains('\r') {
         return std::borrow::Cow::Borrowed(s);
     }

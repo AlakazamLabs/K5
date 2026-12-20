@@ -55,6 +55,23 @@ const PREV_HEAD: &str = "# Previous\n\nmade by the previous release\nand edited 
 /// `s.md`'s first line (every prefix a recovery keeps starts with it).
 const STAMPED_START: &str = "# Stamped\n";
 
+/// How many docs this opened, and how many it read and held to what they must be: `n1.sh` wants
+/// both above zero, so a run that looked at nothing is red (`main` prints them).
+static OPENED: AtomicU64 = AtomicU64::new(0);
+static READ: AtomicU64 = AtomicU64::new(0);
+
+/// A doc's text is what it must be: counted.
+#[track_caller]
+fn reads(got: &str, want: &str, what: &str) {
+    assert_eq!(got, want, "{what}");
+    READ.fetch_add(1, Ordering::SeqCst);
+}
+
+fn say_checked() {
+    let (o, r) = (OPENED.load(Ordering::SeqCst), READ.load(Ordering::SeqCst));
+    println!("N1-CHECKED opened={o} read={r}");
+}
+
 struct H {
     now: AtomicU64,
 }
@@ -119,6 +136,7 @@ fn read_doc(p: &Path, settings: StoreSettings, path: &str) -> (String, DocId, u6
     let word = s.required_features().unwrap();
     let m = mgr(&s);
     let sess = m.open(Arc::new(MD), &key(path), None).unwrap();
+    OPENED.fetch_add(1, Ordering::SeqCst);
     let c = sess.join(who(), Stay::Held).unwrap().conn;
     let text = sess.read(c).unwrap().text_by_root[0].1.clone();
     drop(sess);
@@ -133,8 +151,9 @@ fn edit_doc(p: &Path, path: &str, want: &str, next: &str) -> DocId {
     let s = Arc::new(DocStore::open_with(p, grouped()).unwrap());
     let m = mgr(&s);
     let sess = m.open(Arc::new(MD), &key(path), None).unwrap();
+    OPENED.fetch_add(1, Ordering::SeqCst);
     let c = sess.join(who(), Stay::Held).unwrap().conn;
-    assert_eq!(sess.read(c).unwrap().text_by_root[0].1, want, "{path}: as read");
+    reads(&sess.read(c).unwrap().text_by_root[0].1, want, path);
     sess.replace_text(c, TextFilePack::ROOT, next).unwrap();
     drop(sess);
     m.release().unwrap();
@@ -165,7 +184,7 @@ fn produce(dir: &Path) {
     let floor = r.floor.expect("row: a.md's floor row kept after the clean close");
     assert_eq!(r.lost, 0, "row: no lost range");
     let (text, _, word) = read_doc(&p, StoreSettings::DEFAULT, "a.md");
-    assert_eq!(text, CLEAN_STEPS[3]);
+    reads(&text, CLEAN_STEPS[3], "a.md as produced");
     assert_eq!(word & FEATURE_SEQ_FLOOR, 0, "row: no bit on a clean store");
     println!(
         "N1-GROUPED clean produced: a.md made and edited grouped, closed cleanly: no open mark, \
@@ -208,6 +227,7 @@ fn recover(dir: &Path) {
         "row: the recovery stamped the seq floor bit (word {word:#x})"
     );
     assert!(text.starts_with(STAMPED_START), "s.md kept a prefix: {text:?}");
+    READ.fetch_add(1, Ordering::SeqCst);
     let r = rows(&p, id);
     assert_eq!(r.open_mark, None, "the clean close after the recovery removed the mark");
     assert!(r.lost > 0, "row: the recovery recorded a lost range");
@@ -223,7 +243,7 @@ fn after(dir: &Path) {
     let p = dir.join("clean.redb");
     let id = edit_doc(&p, "a.md", PREV_EDIT, HEAD_AGAIN);
     let (text, _, word) = read_doc(&p, StoreSettings::DEFAULT, "a.md");
-    assert_eq!(text, HEAD_AGAIN, "row: this build's edit reads back after a reopen");
+    reads(&text, HEAD_AGAIN, "row: this build's edit reads back after a reopen");
     assert_eq!(word & FEATURE_SEQ_FLOOR, 0);
     let r = rows(&p, id);
     assert!(r.floor.is_some(), "row: a.md's floor row kept through the previous release");
@@ -241,7 +261,7 @@ fn after(dir: &Path) {
     assert!(r.floor.is_some(), "row: b.md's floor row written");
     assert_eq!(r.lost, 0);
     let (text, _, word) = read_doc(&p, StoreSettings::DEFAULT, "b.md");
-    assert_eq!(text, PREV_HEAD, "row: this build's edit reads back after a reopen");
+    reads(&text, PREV_HEAD, "row: this build's edit reads back after a reopen");
     assert_eq!(word & FEATURE_SEQ_FLOOR, 0, "row: no bit on a clean store");
     println!(
         "N1-GROUPED prev-store ok: this build opened the previous release's store grouped, read \
@@ -254,8 +274,10 @@ fn after(dir: &Path) {
     assert!(text.starts_with(STAMPED_START));
     assert_eq!(word & FEATURE_SEQ_FLOOR, FEATURE_SEQ_FLOOR, "the bit kept");
     let prev = std::fs::read_to_string(dir.join("stamped-prev.txt")).ok();
+    let keeps = std::env::var("N1_PREV_KEEPS_FLOOR").expect("n1.sh sets it") == "1";
+    assert_eq!(prev.is_some(), keeps, "control: a release that keeps the floor left its text");
     if let Some(prev) = &prev {
-        assert_eq!(&text, prev, "row: s.md reads as the previous release left it");
+        reads(&text, prev, "row: s.md reads as the previous release left it");
     }
     println!(
         "N1-GROUPED stamped-after ok: this build opens the stamped store and reads s.md{}",
@@ -280,4 +302,5 @@ fn main() {
             std::process::exit(2);
         }
     }
+    say_checked();
 }

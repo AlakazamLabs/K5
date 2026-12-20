@@ -151,7 +151,7 @@ fn store_reads_see_no_uncommitted_rows() {
     let id = s.create(&meta).unwrap();
     let mut switched = meta.clone();
     switched.engine = "probe-1".into();
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     w.open_table(DOCS)
         .unwrap()
         .insert(id, enc_meta(&switched).as_slice())
@@ -490,7 +490,7 @@ fn yrs_doc(s: &DocStore, path: &str) -> (DocId, Vec<String>) {
         },
     )
     .unwrap();
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     {
         let sync = SyncState {
             hash: vec![1; 33],
@@ -537,7 +537,7 @@ fn head_content() -> Vec<(String, crate::doc::Neutral)> {
 /// A plan of the standard engine's rows for doc `id` of `s` at `head` (its stamp the standard
 /// engine's, a snapshot, a synced state, rebuilt clocks and provenance, a revert record), with
 /// fresh client `client`.
-fn yrs_plan(s: &DocStore, id: DocId, head: Seq, client: u64) -> SwitchPlan {
+pub(super) fn yrs_plan(s: &DocStore, id: DocId, head: Seq, client: u64) -> SwitchPlan {
     let mut meta = s.meta(id).unwrap();
     meta.engine = crate::engine::ENGINE_NAME.into();
     meta.engine_format = crate::engine::ENGINE_FORMAT;
@@ -642,7 +642,7 @@ pub(crate) fn put_native_marker(s: &DocStore, id: DocId, head: Seq) {
         map: Vec::new(),
         reverting: None,
     };
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     {
         let mut t = w.open_table(super::engine_switch::ENGINE_SWITCH).unwrap();
         t.insert((id, 0), enc_marker(&m).as_slice()).unwrap();
@@ -666,20 +666,46 @@ pub(crate) fn has_switch_table(s: &DocStore) -> bool {
     found
 }
 
+// The rows of the one-way switch (v0.29.0), a module of their own.
+mod one_way_rows;
+
 /// The store at `path`, opened again (a new handle: what an abrupt stop and a restart leave).
 fn reopen(s: DocStore, path: &std::path::Path) -> DocStore {
     drop(s);
     DocStore::open(path).unwrap()
 }
 
-/// The dump less the version row the switch cut (`vid`): a restore keeps it.
-pub(crate) fn less_version(
-    mut d: BTreeMap<(String, String), Vec<u8>>,
+/// Doc `id`'s rows `after` a switch that cut version `vid`, held to the rows `before` it: the same,
+/// but for that version and what is kept for it alone (who wrote it: its `version_authors` row, and
+/// the people it is the first to name). `Err` says which rows differ, by key: only after, only
+/// before, and both with other bytes.
+pub(crate) fn same_but_the_version(
+    mut after: BTreeMap<(String, String), Vec<u8>>,
+    before: &BTreeMap<(String, String), Vec<u8>>,
     id: DocId,
     vid: VersionId,
-) -> BTreeMap<(String, String), Vec<u8>> {
-    d.remove(&("versions".to_owned(), format!("{:?}", (id, vid))));
-    d
+) -> Result<(), String> {
+    let this = format!("{:?}", (id, vid));
+    after.remove(&("versions".to_owned(), this.clone()));
+    after.remove(&("version_authors".to_owned(), this));
+    after.retain(|k, _| k.0 != "version_people" || before.contains_key(k));
+    let only_after: Vec<_> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+    let only_before: Vec<_> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+    let other: Vec<_> = after
+        .iter()
+        .filter(|(k, v)| before.get(*k).is_some_and(|b| b != *v))
+        .map(|(k, _)| k)
+        .collect();
+    match (
+        only_after.is_empty(),
+        only_before.is_empty(),
+        other.is_empty(),
+    ) {
+        (true, true, true) => Ok(()),
+        _ => Err(format!(
+            "only after: {only_after:?}; only before: {only_before:?}; other bytes: {other:?}"
+        )),
+    }
 }
 
 /// With the native engine: a native doc in `s` (its engine store made by the engine, one edit
@@ -707,7 +733,7 @@ fn native_doc(s: &Arc<DocStore>, path: &str) -> (DocId, Seq) {
 /// a donor's engine store (made by the engine in a store of its own, so its nonce is new
 /// here), its generation row, one native log row at the head, and fresh client `client`.
 #[cfg(feature = "native")]
-fn native_plan(s: &DocStore, id: DocId, head: Seq, client: u64) -> SwitchPlan {
+pub(super) fn native_plan(s: &DocStore, id: DocId, head: Seq, client: u64) -> SwitchPlan {
     let donor_dir = Tmp::new(&format!("donor-{id}-{client}"));
     let donor = Arc::new(DocStore::open(donor_dir.0.join("donor.redb")).unwrap());
     let (did, _) = native_doc(&donor, "donor.txt");
@@ -904,7 +930,7 @@ fn switch_commit_is_one_transaction() {
             let before = dump(&s, id);
             let bits = s.required_features().unwrap();
             SWITCH_INTERRUPT.set(Some(step));
-            let r = s.switch_commit(id, &plan);
+            let r = s.switch_commit(id, &plan, crate::store::KIT);
             SWITCH_INTERRUPT.set(None);
             assert!(
                 r.is_err(),
@@ -961,7 +987,7 @@ fn switch_power_loss() {
         s.flush().unwrap();
         let old = dump(&s, id);
         let plan = yrs_plan(&s, id, HEAD, 901);
-        s.switch_commit(id, &plan).unwrap();
+        s.switch_commit(id, &plan, crate::store::KIT).unwrap();
         let new = dump(&s, id);
         assert_ne!(old, new, "row: the switch wrote the doc's rows");
         // seed 0: every write since the last sync lost; the others, a seeded part of them
@@ -997,7 +1023,7 @@ fn switch_read_back_catches_rebuilt_rows() {
     let mut shapes_run = 0;
     for (what, path, id, plan) in shapes(&t) {
         let s = DocStore::open(&path).unwrap();
-        s.switch_commit(id, &plan).unwrap();
+        s.switch_commit(id, &plan, crate::store::KIT).unwrap();
         assert_eq!(
             s.switch_read_back(id, &plan).unwrap(),
             Ok(()),
@@ -1009,7 +1035,7 @@ fn switch_read_back_catches_rebuilt_rows() {
     let s = DocStore::open(t.0.join("standard.redb")).unwrap();
     let id = s.find(&key("y.md")).unwrap().unwrap();
     let plan = yrs_plan(&s, id, HEAD, 901);
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     {
         let mut t = w.open_table(SNAPSHOTS).unwrap();
         let mut v = t.get(id).unwrap().unwrap().value().to_vec();
@@ -1026,7 +1052,7 @@ fn switch_read_back_catches_rebuilt_rows() {
         }),
         "row: a changed byte, by its table and key"
     );
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     w.open_table(SNAPSHOTS).unwrap().remove(id).unwrap();
     w.commit().unwrap();
     assert_eq!(
@@ -1038,7 +1064,7 @@ fn switch_read_back_catches_rebuilt_rows() {
     );
     let mut fixed = plan.clone();
     fixed.remove_row("snapshots", RowKey::One);
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     w.open_table(history::PROVENANCE)
         .unwrap()
         .insert((id, 77, 7), b"not the plan's".as_slice())
@@ -1069,24 +1095,22 @@ fn switch_restore_raw_is_byte_equal() {
         let s = DocStore::open(&path).unwrap();
         let before = dump(&s, id);
         let bits = s.required_features().unwrap();
-        let c = s.switch_commit(id, &plan).unwrap();
+        let c = s.switch_commit(id, &plan, crate::store::KIT).unwrap();
         assert!(
             c.parked_rows >= 4,
             "row: {what}: the switch parked the old rows: {c:?}"
         );
         let s = reopen(s, &path);
-        let r = s.switch_restore_raw(id).unwrap();
+        let r = s.switch_restore_raw(id, crate::store::KIT).unwrap();
         let s = reopen(s, &path);
         let after = dump(&s, id);
         assert!(
             after.contains_key(&("versions".to_owned(), format!("{:?}", (id, c.version)))),
             "row: {what}: the version the switch cut stays"
         );
-        assert_eq!(
-            less_version(after, id, c.version),
-            before,
-            "row: {what}: every row of the doc as before the switch, the cut version aside"
-        );
+        if let Err(d) = same_but_the_version(after, &before, id, c.version) {
+            panic!("row: {what}: every row of the doc as before the switch, the cut version aside: {d}");
+        }
         assert_eq!(
             s.required_features().unwrap(),
             bits,
@@ -1113,7 +1137,7 @@ fn switch_restore_raw_is_byte_equal() {
 /// A confirm drops the old copy: no parked row, no marker, the table deleted with its last
 /// row, on a doc edited since the switch, through a new store handle (no load, no keys). After a
 /// rewrite of the file, a scan of its bytes finds none of the parked rows' secrets. A second
-/// confirm is a no-op; a restore after it is E194. `MPC_BETA_PLANT=confirm-keeps-old-copy` fails
+/// confirm is a no-op; a restore after it is E503. `MPC_BETA_PLANT=confirm-keeps-old-copy` fails
 /// at the parked rows.
 #[test]
 fn switch_confirm_drops_the_old_copy() {
@@ -1122,7 +1146,7 @@ fn switch_confirm_drops_the_old_copy() {
     let s = DocStore::open(&path).unwrap();
     let (id, secrets) = yrs_doc(&s, "y.md");
     let plan = yrs_plan(&s, id, HEAD, 901);
-    s.switch_commit(id, &plan).unwrap();
+    s.switch_commit(id, &plan, crate::store::KIT).unwrap();
     let parked = s.parked_rows(id).unwrap();
     assert!(
         parked.len() >= 6,
@@ -1143,7 +1167,7 @@ fn switch_confirm_drops_the_old_copy() {
     )
     .unwrap();
     let s = reopen(s, &path);
-    let c = s.switch_confirm(id).unwrap();
+    let c = s.switch_confirm(id, crate::store::KIT).unwrap();
     assert_eq!(
         s.parked_rows(id).unwrap(),
         vec![],
@@ -1163,13 +1187,13 @@ fn switch_confirm_drops_the_old_copy() {
         "row: the confirm's counts: {c:?}"
     );
     assert!(
-        s.switch_confirm(id).unwrap().already,
+        s.switch_confirm(id, crate::store::KIT).unwrap().already,
         "row: nothing pending: a no-op"
     );
     assert_eq!(
-        s.switch_restore_raw(id).err(),
-        Some(StoreError::SwitchNonePending { doc: id }),
-        "row: a restore after the confirm is E194"
+        s.switch_restore_raw(id, crate::store::KIT).err(),
+        Some(StoreError::SwitchMarkerLost { doc: id }),
+        "row: a restore after the confirm is the store's damage (E503)"
     );
     s.rewrite_file().unwrap();
     let needles: Vec<&[u8]> = secrets.iter().map(|x| x.as_bytes()).collect();
@@ -1198,10 +1222,10 @@ fn switch_second_commit_refused_e193() {
     let mut refused = 0;
     for (what, path, id, plan) in shapes(&t) {
         let s = DocStore::open(&path).unwrap();
-        s.switch_commit(id, &plan).unwrap();
+        s.switch_commit(id, &plan, crate::store::KIT).unwrap();
         let before = dump(&s, id);
         let again = yrs_plan(&s, id, plan.at_head().unwrap(), 990);
-        let r = s.switch_commit(id, &again);
+        let r = s.switch_commit(id, &again, crate::store::KIT);
         assert_eq!(
             r.as_ref().err(),
             Some(&StoreError::SwitchPending { doc: id }),
@@ -1230,7 +1254,8 @@ fn delete_while_pending() {
     let path = t.0.join("docs.redb");
     let s = DocStore::open(&path).unwrap();
     let (a, _) = yrs_doc(&s, "a.md");
-    s.switch_commit(a, &yrs_plan(&s, a, HEAD, 901)).unwrap();
+    s.switch_commit(a, &yrs_plan(&s, a, HEAD, 901), crate::store::KIT)
+        .unwrap();
     s.delete_doc(a, 9_000).unwrap();
     assert_eq!(
         s.tables_holding(a).unwrap(),
@@ -1245,10 +1270,11 @@ fn delete_while_pending() {
     let (b, _) = yrs_doc(&s, "b.md");
     let (c, _) = yrs_doc(&s, "c.md");
     for id in [b, c] {
-        s.switch_commit(id, &yrs_plan(&s, id, HEAD, 901)).unwrap();
+        s.switch_commit(id, &yrs_plan(&s, id, HEAD, 901), crate::store::KIT)
+            .unwrap();
     }
     let c_rows = s.parked_rows(c).unwrap();
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     for (t, how) in DOC_TABLES {
         if *how == Erase::Range && t.name() != "engine_switch" {
             t.erase(&w, b).unwrap();
@@ -1276,7 +1302,7 @@ fn delete_while_pending() {
         "row: another doc's pending switch stays"
     );
     assert_eq!(s.pending_switches().unwrap(), vec![key("c.md")]);
-    s.switch_confirm(c).unwrap();
+    s.switch_confirm(c, crate::store::KIT).unwrap();
     let s = reopen(s, &path);
     assert!(
         !has_switch_table(&s),
@@ -1285,13 +1311,16 @@ fn delete_while_pending() {
     println!("SWITCH-ROWS delete: erased with the doc; an older kit's leftovers swept at the open");
 }
 
-/// The store's last native doc switched to the standard engine clears the native bit (the
-/// format stays 8), and its restore sets it again; a store of standard docs switched to the
-/// native engine gets the bit, and its restore clears it again. Every open between checks the
-/// bit against the engine stores. `MPC_FORMAT_PLANT=native-bit-kept` fails at the bit.
+/// The native bit follows the engine stores through a switch and an open's restore of it (the
+/// store's path, which is direction-agnostic): a store of standard docs, one switched to the
+/// native engine, gets the bit, and the restore of its old copy on the standard engine over the
+/// store's last native doc clears it again; and the store's last native doc switched to the
+/// standard engine (an earlier kit's switch, the state it could leave) clears the bit (the
+/// format stays 8), and its restore sets it again. Every open between checks the bit against
+/// the engine stores. `MPC_FORMAT_PLANT=native-bit-kept` fails at the bit.
 #[cfg(feature = "native")]
 #[test]
-fn switch_to_standard_clears_the_bit_when_last() {
+fn restore_over_the_last_native_doc_clears_the_bit() {
     use super::features::plant::{under, FormatPlant};
     under(FormatPlant::NativeBitKept, || {
         let t = Tmp::new("bit");
@@ -1304,7 +1333,9 @@ fn switch_to_standard_clears_the_bit_when_last() {
             0,
             "control: the bit"
         );
-        let c = s.switch_commit(n, &yrs_plan(&s, n, head, 901)).unwrap();
+        let c = s
+            .switch_commit(n, &yrs_plan(&s, n, head, 901), crate::store::KIT)
+            .unwrap();
         assert_eq!(
             s.required_features().unwrap() & FEATURE_NATIVE,
             0,
@@ -1322,7 +1353,7 @@ fn switch_to_standard_clears_the_bit_when_last() {
             STORE_FORMAT_CHUNKED,
             "row: the format stays 8"
         );
-        s.switch_restore_raw(n).unwrap();
+        s.switch_restore_raw(n, crate::store::KIT).unwrap();
         assert_ne!(
             s.required_features().unwrap() & FEATURE_NATIVE,
             0,
@@ -1336,14 +1367,16 @@ fn switch_to_standard_clears_the_bit_when_last() {
             0,
             "control: no engine store"
         );
-        let c = s.switch_commit(y, &native_plan(&s, y, HEAD, 902)).unwrap();
+        let c = s
+            .switch_commit(y, &native_plan(&s, y, HEAD, 902), crate::store::KIT)
+            .unwrap();
         assert!(
             c.bit_changed,
             "row: a switch to the native engine sets the bit"
         );
         assert_ne!(s.required_features().unwrap() & FEATURE_NATIVE, 0);
         let s = reopen(s, &path);
-        s.switch_restore_raw(y).unwrap();
+        s.switch_restore_raw(y, crate::store::KIT).unwrap();
         assert_eq!(
             s.required_features().unwrap() & FEATURE_NATIVE,
             0,
@@ -1366,7 +1399,7 @@ fn confirm_and_revert_interrupted() {
     let mut steps = 0;
     for (what, path, id, plan) in shapes(&t) {
         let s = DocStore::open(&path).unwrap();
-        s.switch_commit(id, &plan).unwrap();
+        s.switch_commit(id, &plan, crate::store::KIT).unwrap();
         let carry = {
             let parked = s.parked_rows(id).unwrap();
             let mut c = SwitchPlan::carry_from("ada", 9_000, &parked).unwrap();
@@ -1377,13 +1410,13 @@ fn confirm_and_revert_interrupted() {
         type Call = fn(&DocStore, DocId, &SwitchPlan) -> Result<(), StoreError>;
         let calls: [(&str, &[SwitchStep], Call); 3] = [
             ("confirm", &SwitchStep::CONFIRM, |s, id, _| {
-                s.switch_confirm(id).map(|_| ())
+                s.switch_confirm(id, crate::store::KIT).map(|_| ())
             }),
             ("restore", &SwitchStep::RESTORE, |s, id, _| {
-                s.switch_restore_raw(id).map(|_| ())
+                s.switch_restore_raw(id, crate::store::KIT).map(|_| ())
             }),
             ("revert", &SwitchStep::REVERT, |s, id, c| {
-                s.switch_revert(id, c).map(|_| ())
+                s.switch_revert(id, c, crate::store::KIT).map(|_| ())
             }),
         ];
         for (call, call_steps, f) in calls {
@@ -1426,7 +1459,7 @@ fn confirm_and_revert_interrupted() {
 /// A revert writes its carry: after it the doc's rows in the rebuilt tables are exactly the
 /// carry's (read back), on the old engine's stamp, its fresh clients there and the switch's
 /// gone, the version the switch cut kept, nothing pending. A carry on another engine than the
-/// old copy is refused, nothing written; a revert with nothing pending is E194.
+/// old copy is refused, nothing written; a revert with nothing pending is E503.
 #[test]
 fn switch_revert_writes_the_carry() {
     let t = Tmp::new("revert");
@@ -1434,7 +1467,7 @@ fn switch_revert_writes_the_carry() {
     for (what, path, id, plan) in shapes(&t) {
         let s = DocStore::open(&path).unwrap();
         let old_meta = s.meta(id).unwrap();
-        let c = s.switch_commit(id, &plan).unwrap();
+        let c = s.switch_commit(id, &plan, crate::store::KIT).unwrap();
         let head = plan.at_head().unwrap();
         let parked = s.parked_rows(id).unwrap();
         let mut carry = SwitchPlan::carry_from("ada", 9_000, &parked).unwrap();
@@ -1444,7 +1477,7 @@ fn switch_revert_writes_the_carry() {
             wrong.put_meta(&s.meta(id).unwrap());
             let before = dump(&s, id);
             assert_eq!(
-                s.switch_revert(id, &wrong).err(),
+                s.switch_revert(id, &wrong, crate::store::KIT).err(),
                 Some(StoreError::Corrupt(
                     "a revert's carry isn't on the old copy's engine"
                 )),
@@ -1465,7 +1498,7 @@ fn switch_revert_writes_the_carry() {
             )
             .unwrap();
         carry.add_client(950, "ada");
-        let r = s.switch_revert(id, &carry);
+        let r = s.switch_revert(id, &carry, crate::store::KIT);
         assert!(r.is_ok(), "row: {what}: the revert applied: {r:?}");
         let r = r.unwrap();
         assert_eq!(
@@ -1508,9 +1541,9 @@ fn switch_revert_writes_the_carry() {
             "row: {what}: every carried row written"
         );
         assert_eq!(
-            s.switch_revert(id, &carry).err(),
-            Some(StoreError::SwitchNonePending { doc: id }),
-            "row: {what}: a revert with nothing pending is E194"
+            s.switch_revert(id, &carry, crate::store::KIT).err(),
+            Some(StoreError::SwitchMarkerLost { doc: id }),
+            "row: {what}: a revert with nothing pending is the store's damage (E503)"
         );
         let _ = reopen(s, &path);
         reverted += 1;
@@ -1529,9 +1562,10 @@ fn erasure_while_pending_confirms_first() {
     let path = t.0.join("docs.redb");
     let s = DocStore::open(&path).unwrap();
     let (id, secrets) = yrs_doc(&s, "y.md");
-    s.switch_commit(id, &yrs_plan(&s, id, HEAD, 901)).unwrap();
+    s.switch_commit(id, &yrs_plan(&s, id, HEAD, 901), crate::store::KIT)
+        .unwrap();
     let parked = s.parked_rows(id).unwrap().len() as u64;
-    let dropped = s.switch_drop_for_erasure(id).unwrap();
+    let dropped = s.switch_drop_for_erasure(id, crate::store::KIT).unwrap();
     assert!(
         !dropped.already && dropped.dropped_rows == parked,
         "row: the erasure dropped the old copy first: {dropped:?}"
@@ -1549,7 +1583,9 @@ fn erasure_while_pending_confirms_first() {
         "row: no byte of the old copy after the rewrite: {found:?}"
     );
     assert!(
-        s.switch_drop_for_erasure(id).unwrap().already,
+        s.switch_drop_for_erasure(id, crate::store::KIT)
+            .unwrap()
+            .already,
         "row: nothing left to drop"
     );
     println!(
@@ -1560,7 +1596,7 @@ fn erasure_while_pending_confirms_first() {
 
 /// The marker records the switch (both stamps, when, by whom, the head, the version it cut, its
 /// fresh clients, what it parked) unverified; marking it verified sets that alone, and the
-/// pending list names the doc; a mark with nothing pending is E194.
+/// pending list names the doc; a mark with nothing pending is E503.
 #[test]
 fn switch_marker_records_the_switch() {
     let t = Tmp::new("marker");
@@ -1568,7 +1604,7 @@ fn switch_marker_records_the_switch() {
     for (what, path, id, plan) in shapes(&t) {
         let s = DocStore::open(&path).unwrap();
         let old = s.meta(id).unwrap();
-        let c = s.switch_commit(id, &plan).unwrap();
+        let c = s.switch_commit(id, &plan, crate::store::KIT).unwrap();
         let new = s.meta(id).unwrap();
         let m = s.switch_marker(id).unwrap();
         assert!(m.is_some(), "row: {what}: the switch left its marker");
@@ -1603,7 +1639,7 @@ fn switch_marker_records_the_switch() {
             vec![old.key.clone()],
             "row: {what}: the pending list"
         );
-        s.switch_mark_verified(id).unwrap();
+        s.switch_mark_verified(id, crate::store::KIT).unwrap();
         let v = s.switch_marker(id).unwrap().unwrap();
         assert!(v.verified, "row: {what}: verified");
         assert_eq!(
@@ -1614,85 +1650,14 @@ fn switch_marker_records_the_switch() {
             m,
             "row: {what}: the mark sets verified alone"
         );
-        s.switch_confirm(id).unwrap();
+        s.switch_confirm(id, crate::store::KIT).unwrap();
         assert_eq!(
-            s.switch_mark_verified(id),
-            Err(StoreError::SwitchNonePending { doc: id })
+            s.switch_mark_verified(id, crate::store::KIT),
+            Err(StoreError::SwitchMarkerLost { doc: id })
         );
         seen += 1;
     }
     println!("SWITCH-ROWS marker: {seen} switch(es) recorded and verified");
-}
-
-/// Without the native engine, a pending switch whose old copy is on it (as a build with it
-/// leaves one) can't be restored or reverted here (E195), nothing written, and can be confirmed.
-#[cfg(not(feature = "native"))]
-#[test]
-fn switch_restore_needs_the_engine_e195() {
-    let t = Tmp::new("needs-engine");
-    let s = DocStore::open(t.0.join("docs.redb")).unwrap();
-    let (id, _) = yrs_doc(&s, "y.md");
-    // what a build with the native engine leaves: a marker from the native engine, one parked row
-    let m = Marker {
-        from: Stamp {
-            engine: crate::engine::NATIVE_ENGINE_NAME.into(),
-            format: 1,
-        },
-        to: Stamp {
-            engine: crate::engine::ENGINE_NAME.into(),
-            format: crate::engine::ENGINE_FORMAT,
-        },
-        at_ms: 5,
-        by: "ada".into(),
-        head: HEAD,
-        bit_changed: true,
-        version: 1,
-        clients: vec![],
-        parked_rows: 1,
-        parked_bytes: 3,
-        verified: true,
-        map: Vec::new(),
-        reverting: None,
-    };
-    let w = s.begin_write().unwrap();
-    {
-        let mut t = w.open_table(super::engine_switch::ENGINE_SWITCH).unwrap();
-        t.insert((id, 0), enc_marker(&m).as_slice()).unwrap();
-        let row = SwitchRow {
-            table: "native_gens",
-            key: RowKey::One,
-            value: b"gen".to_vec(),
-        };
-        t.insert((id, 1), enc_parked(&row).as_slice()).unwrap();
-    }
-    w.commit().unwrap();
-    let before = dump(&s, id);
-    let want = StoreError::SwitchNeedsEngine {
-        doc: id,
-        stored: crate::engine::NATIVE_ENGINE_NAME.into(),
-        stored_format: 1,
-    };
-    assert_eq!(
-        s.switch_restore_raw(id).err(),
-        Some(want.clone()),
-        "row: a restore is E195"
-    );
-    let carry = SwitchPlan::carry_from("ada", 9, &s.parked_rows(id).unwrap()).unwrap();
-    assert_eq!(
-        s.switch_revert(id, &carry).err(),
-        Some(want.clone()),
-        "row: a revert is E195"
-    );
-    assert_eq!(dump(&s, id), before, "row: nothing written");
-    let e = crate::session::SessionError::from(want);
-    assert_eq!(crate::errors::Refusal::report(&e).id(), "MPC-E195");
-    assert_eq!(crate::tools::session_exit(&e), 6);
-    assert!(
-        !s.switch_confirm(id).unwrap().already,
-        "row: the confirm works here"
-    );
-    assert!(!has_switch_table(&s), "row: nothing pending, no table");
-    println!("SWITCH-ROWS E195: restore and revert refused without the engine; the confirm works");
 }
 
 /// A plan is refused, nothing written, when it isn't a whole doc of its stamp's engine at the
@@ -1776,21 +1741,21 @@ fn switch_plan_checks_its_rows() {
     let n = cases.len();
     for (what, plan, want) in cases {
         assert_eq!(
-            s.switch_commit(id, &plan).err(),
+            s.switch_commit(id, &plan, crate::store::KIT).err(),
             Some(want),
             "row: {what}: refused"
         );
         assert_eq!(dump(&s, id), before, "row: {what}: nothing written");
     }
     // a doc holding a row no text doc holds (a structured doc's element write)
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     w.open_table(structured::ROW_MARKS)
         .unwrap()
         .insert((id, "r1"), b"a row mark".as_slice())
         .unwrap();
     w.commit().unwrap();
     assert_eq!(
-        s.switch_commit(id, &good).err(),
+        s.switch_commit(id, &good, crate::store::KIT).err(),
         Some(StoreError::Corrupt(
             "an engine switch of a doc holding rows no text doc holds"
         )),

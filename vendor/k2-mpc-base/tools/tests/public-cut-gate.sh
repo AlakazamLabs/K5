@@ -4,7 +4,7 @@
 # per job, chosen by PART (tools/README.md, "The public cut"):
 #   k2 compute run <node> --repo <repo> --sha <cut> --needs rust@stable+clippy+rustfmt,cargo-nextest \
 #     --cpus 4 --mem 16G --env PART=checker -- sh tools/job.sh tools/tests/public-cut-gate.sh
-# A part that copies or names the pre-cut commit (checker-precut, the tree-identity part below,
+# A part that copies or names the pre-cut commit (checker-precut, tree-identity,
 # tag-line) takes PRECUT, which the job's checkout must hold: a job holds the history of the
 # commit it is given, and the pre-cut commit is not in the cut's. Give such a part a gate
 # carrier: a commit made only to ship both (never tagged, pushed or merged), with the cut's tree,
@@ -15,6 +15,7 @@
 # second parent (a PRECUT given must be that commit).
 # Parts:
 #   lint base-a1 base-a2 base-b base-c base-d errors spec-undo wire-guard evidence native native-tests plants
+#                (and plants:K, a shard of plants: tools/gate-parts.txt)
 #                tools/tests/full.sh's parts, on the cut (evidence includes oss; native and native-tests
 #                with the native engine, its replica side left out; plants, the plants the cut keeps)
 #   licence      scripts/check-licences.sh, and no engine crate in the kit's or the workspace's tree
@@ -34,13 +35,19 @@
 #                CHECKER_GROUPS_PLANT=drop-first leaves the list's first plant out of every group
 #   checker-precut  the pre-cut commit (PRECUT) is blocked, naming what the cut removes; public-cut.sh on
 #                planted copies of it drops derived engine-only features and stops on a mixed one
-#   reproduce    public-cut.sh run here on the pre-cut commit makes exactly the cut's tree (the
+#   tree-identity  public-cut.sh run here on the pre-cut commit makes exactly the cut's tree (the
 #                same git tree hash) with the node's awk, which gates; every other awk the node
 #                has is run too, informational only (never fails the part)
 #   tag-line     tools/check-tag-line.sh at the cut: from the line's root (TAG_LINE_ROOT, required:
 #                never a tag alone; unset, the part fails with rc 2) to the cut, every commit a public cut with one parent, the
 #                cut before it; PRECUT, and main's release commit when RELEASE names it, not in the
 #                cut's history; and the check's self-test (tools/test-check-tag-line.sh)
+#   cut-builds   every lock of the cut resolves as committed; k2-mpc-base checks with every target, by
+#                default, with the native engine and with every feature the cut keeps; the engine's
+#                crate is in its tree only with that feature
+#   cut-docs     rustdoc, -D warnings: the workspace, k2-mpc-base with every feature, tools/mpc-tools
+#   advisories   tools/check-advisories.sh and tools/check-yanked.sh on the cut's locks, and the
+#                self-test of each (needs the advisory database and the registry's index)
 # Every part also reruns check-public-cut.sh on the cut (but checker-precut, whose subject must
 # fail it), and checks Cargo.lock unchanged and the tree clean after. Every cargo step inside the
 # repo gets --locked (a PATH shim; a caller passing --locked or --frozen itself gets nothing
@@ -120,6 +127,9 @@ exec "$REAL" "\$@"
 EOS
 chmod +x "$SHIM/cargo"
 export PATH="$SHIM:$PATH"
+# the real cargo, for the one call that may change a lock: tools/tests/harness-lock.sh's resolve of the
+# perf harness's copy of the kit's lock, which it then holds to the kit's before any --locked step uses it
+MPC_CARGO_REAL=$REAL; export MPC_CARGO_REAL
 # The target dir stays the runner's, as for tools/tests/full.sh: never K2_JOB_CACHE, whatever the
 # job's --cache. Parts running side by side in one shared target reuse each other's test binaries,
 # which hold the building job's checkout path (env!("CARGO_MANIFEST_DIR")), gone when it ends.
@@ -603,6 +613,10 @@ case ${PART:-none} in
   base-a1|base-a2|base-b|base-c|base-d|errors|spec-undo|wire-guard|evidence|lint|native|native-tests|plants)
     timed lock_locked_metadata sh -c 'cargo metadata --format-version 1 > /dev/null && echo "cargo metadata --locked: the lock resolves as is"'
     . tools/tests/full.sh ;;
+  # a shard of plants, PART=plants:K (tools/gate-parts.txt; tools/tests/full.sh picks its plants)
+  plants:[1-9]*)
+    timed lock_locked_metadata sh -c 'cargo metadata --format-version 1 > /dev/null && echo "cargo metadata --locked: the lock resolves as is"'
+    . tools/tests/full.sh ;;
   licence)
     timed licences_metadata sh -c 'if cargo metadata --format-version 1 --locked > /dev/null; then echo "cargo metadata --locked: ok"; else echo "cargo metadata --locked FAILED: the licence check cannot run"; exit 1; fi'
     timed licences sh scripts/check-licences.sh
@@ -764,7 +778,7 @@ case ${PART:-none} in
       RC=1
     fi
     rm -rf "$P"* ;;
-  reproduce)
+  tree-identity)
     need_precut || RC=1
     WANT=$(git rev-parse "$GATE_CUT^{tree}")
     # reproduce_with LABEL AWK-PATH|default: public-cut.sh on a copy of the pre-cut commit with
@@ -843,6 +857,32 @@ case ${PART:-none} in
       RC=1
     fi
     timed tag_line_selftest sh tools/test-check-tag-line.sh ;;
+  cut-builds)
+    # every lock of the cut resolves as committed; the kit builds with every target three ways; the
+    # native engine is in the tree only with its feature
+    LOCKS=$(git ls-files '*Cargo.lock')
+    [ -n "$LOCKS" ] || { echo "SETUP FAILED: no tracked Cargo.lock"; RC=1; }
+    for l in $LOCKS; do
+      timed "lock_current $l" sh -c 'cargo metadata --format-version 1 --locked --manifest-path "$1" > /dev/null && echo "metadata --locked: ok"' sh "$(dirname "$l")/Cargo.toml"
+    done
+    timed check_default cargo check --locked -p k2-mpc-base --all-targets
+    timed check_native cargo check --locked -p k2-mpc-base --all-targets --features native
+    timed check_every_feature cargo check --locked -p k2-mpc-base --all-targets --all-features
+    timed native_only_with_its_feature sh -c 'a=$(cargo tree --locked -p k2-mpc-base -e normal) && b=$(cargo tree --locked -p k2-mpc-base -e normal --features native) || exit 1
+      if printf "%s\n" "$a" | grep kessel-crdt; then echo "the native engine is in the default tree"; exit 1; fi
+      printf "%s\n" "$b" | grep kessel-crdt || { echo "the native engine is not in the tree with its feature: this check would pass on anything"; exit 1; }' ;;
+  cut-docs)
+    timed doc_workspace env RUSTDOCFLAGS="-D warnings --cfg k2_mpc_untrusted_wire_ack" cargo doc -q --no-deps --locked --workspace
+    timed doc_every_feature env RUSTDOCFLAGS="-D warnings --cfg k2_mpc_untrusted_wire_ack" cargo doc -q --no-deps --locked -p k2-mpc-base --all-features
+    timed doc_mpc_tools env RUSTDOCFLAGS="-D warnings" cargo doc -q --no-deps --locked --manifest-path tools/mpc-tools/Cargo.toml ;;
+  advisories)
+    # cargo-deny beside the runner's cache when the node has none, as tools/tests/gate-rest.sh
+    CD=${K2_JOB_CACHE:-$HOME/.cargo}/cargo-deny; PATH="$CD/bin:$PATH"; export PATH
+    timed cargo_deny sh -c 'cargo deny --version > /dev/null 2>&1 || cargo install -q --locked --root "$1" cargo-deny' sh "$CD"
+    timed advisories sh tools/check-advisories.sh
+    timed advisories_selftest sh tools/test-check-advisories.sh
+    timed yanked sh tools/check-yanked.sh
+    timed yanked_selftest sh tools/test-check-yanked.sh ;;
   *) echo "unknown PART ${PART:-none} (tools/tests/public-cut-gate.sh's header lists the parts)"; RC=2 ;;
 esac
 

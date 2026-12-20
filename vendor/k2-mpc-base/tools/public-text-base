@@ -1,3 +1,3 @@
 # The previous host release's pre-cut commit (its tag's parent): tools/check-public-cut.sh's text
 # rule scans the lines added since it. tools/README.md, "The public cut", says when to update it.
-a0b6967f81500bdd96bb7636205d8ac6a1e784f2
+220e6570cbcdbe2182589d6201277639e67ec50d

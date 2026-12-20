@@ -29,7 +29,7 @@ use std::io::Write as _;
 use super::*;
 use crate::blob::{BlobError, BlobId, BlobInfo, BlobStore};
 use crate::session::beneath::Beneath;
-use crate::session::tier0::{place_conflict_copy, resolve_copy, BlobPack};
+use crate::session::tier0::{place_conflict_copy, resolve_copy, shown_record, BlobPack};
 use crate::store::{
     BlobReason, BlobSync, BlobVersion, DemoteRows, DemotedChange, VersionId, BLOB_DOC_PACK,
 };
@@ -131,7 +131,8 @@ impl Session {
         if st.doc.is_native() && !crate::beta_plant::planted("native-demotes") {
             return Err(SessionError::NativeNoTier0 { verb: "demote" });
         }
-        // a demotion would drop a pending engine switch's old copy: confirm or revert it first
+        // a demotion would drop a pending engine switch's old copy: confirm it first (a doc on
+        // the standard engine with a switch pending: an older kit's switch to it)
         if self.switch_pending(st)? {
             return Err(SessionError::EngineSwitchPending);
         }
@@ -174,7 +175,7 @@ impl Session {
         let space = st.key.space.clone();
         let max = self.config.disk_read_max_bytes;
         let put = |bytes: &[u8], puts: &mut Vec<BlobId>| -> Result<BlobInfo> {
-            let i = blobs.put_bytes(&space, bytes)?;
+            let i = blobs.put_bytes_as(&space, bytes, st.wa())?;
             puts.push(i.id);
             Ok(i)
         };
@@ -192,7 +193,12 @@ impl Session {
             match file.and_then(|f| f.file.as_ref()) {
                 None => None,
                 Some(opened) => {
-                    let info = blobs.put(&space, &mut &opened.file).map_err(too_large)?;
+                    let info = blobs.put_as(&space, &mut &*opened, st.wa()).map_err(|e| {
+                        if opened.is_held() {
+                            return SessionError::FileInUse;
+                        }
+                        too_large(e)
+                    })?;
                     puts.push(info.id);
                     Some((info, opened.stat, opened.real.clone()))
                 }
@@ -212,7 +218,7 @@ impl Session {
             (Some(_), None) => true,
             (Some(_), Some(f)) if *f == live => false,
             (Some(_), Some(f)) => {
-                let key = store.doc_key(self.doc_id)?;
+                let key = store.doc_key(self.doc_id, st.wa())?;
                 let h = file_hash(&key, f);
                 let (synced, pending) = store.sync_states(self.doc_id)?;
                 let known = |s: &Option<SyncState>| {
@@ -228,8 +234,12 @@ impl Session {
         let mut versions: Vec<BlobVersion> = Vec::with_capacity(texts.len() + 2);
         let mut text_ids: Vec<VersionId> = Vec::with_capacity(texts.len());
         let mut last_bytes: Option<Vec<u8>> = None;
+        let mut namers: Vec<(usize, String)> = Vec::new();
         for info in &texts {
             let vid = &info.id;
+            // an any-file doc's versions are never thinned, and nothing there tells the kit's name
+            // from a person's: the original goes without it, and gets it again as a text doc
+            let kits_name = info.kit_name;
             let v = store.version(self.doc_id, *vid)?;
             let bytes = self
                 .pack
@@ -254,7 +264,11 @@ impl Session {
                 "live",
                 reason,
             );
-            b.name = v.name.clone();
+            b.name = v.name.clone().filter(|_| !kits_name);
+            if b.name.is_some() {
+                let by = store.version_namer(self.doc_id, *vid)?;
+                namers.extend(by.map(|by| (versions.len(), by)));
+            }
             versions.push(b);
             text_ids.push(*vid);
             last_bytes = Some(bytes);
@@ -375,10 +389,12 @@ impl Session {
                 pack: self.schema.name,
                 meta: &meta,
                 versions: &versions,
+                namers: &namers,
                 sync: sync.as_ref(),
                 changes: &changes,
                 now,
             },
+            st.wa(),
         )?;
 
         // the session closes: nothing more reaches the text doc
@@ -397,12 +413,17 @@ impl Session {
             reason: DEMOTED,
         });
         let current = *vids.last().expect("at least one version");
+        let base = theirs.as_ref().and_then(|(_, _, real)| real.parent());
+        let copy_path = copy.as_deref().zip(base);
+        let copy_path = copy_path.map(|(c, b)| resolve_copy(b, c));
+        let shown = copy.as_deref().zip(copy_path.as_deref());
+        let under = root.as_deref().unwrap_or(Path::new(""));
         if outside {
             self.emit(AuditEvent::BlobConflict {
                 key: key.clone(),
                 current,
                 kept: vids[live_at],
-                copy: copy.clone(),
+                copy: shown.map(|(c, at)| shown_record(c, at, under)),
                 lease_holder: None,
             });
         }
@@ -415,15 +436,15 @@ impl Session {
         });
         st.aware = Aware::default();
         st.closed = Some(SessionError::Closed { reason: DEMOTED });
+        // the holds index: its rows go, with the reason (`holds.rs`)
+        self.holds.mark_closed(st.closed.as_ref());
+        self.let_go_file();
         st.store = None;
         st.subs.clear();
         st.watch.clear();
         st.roster.close();
         st.members.clear();
 
-        let base = theirs
-            .as_ref()
-            .and_then(|(_, _, real)| real.parent().map(Path::to_owned));
         Ok(Demotion {
             key,
             already: false,
@@ -432,7 +453,7 @@ impl Session {
             current,
             changes: changes.len() as u64,
             kept_both: outside,
-            conflict_copy: copy.and_then(|c| base.map(|b| resolve_copy(&b, &c))),
+            conflict_copy: copy_path,
             written: false,
             connections,
         })

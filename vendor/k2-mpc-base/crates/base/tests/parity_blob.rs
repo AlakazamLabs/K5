@@ -8,7 +8,7 @@ use k2_mpc_base::parity::{
     self, BlobAgent, BlobCase, BlobPerson, Failure, ParityRow, PersonAction, Registry, RowStatus,
     Step, Tier,
 };
-use k2_mpc_base::session::{AnyFile, BlobPack};
+use k2_mpc_base::session::{AnyFile, BlobPack, BlobSession, ConnId};
 
 fn pack() -> Arc<dyn BlobPack> {
     Arc::new(AnyFile)
@@ -119,7 +119,8 @@ fn agent_parity_any_file() {
         .count();
     // the pending row four times: `log --pending` and its alias `approvals`, each also with `--all`
     assert_eq!(approvals, 7, "the approval rows' cases (approve, pending)");
-    assert_eq!(report.matched.len(), 38, "{:?}", report.matched);
+    // restoring, naming a version and taking the name off are three
+    assert_eq!(report.matched.len(), 39, "{:?}", report.matched);
 }
 
 /// A tier-0 list must have every blob action's row, not the text-only ones.
@@ -265,5 +266,56 @@ fn an_approval_verb_missing_or_different_fails_loudly() {
         matches!(&f[..], [Failure::Mismatch { diffs, .. }] if diffs.iter().any(|d| d.starts_with("approvals:"))),
         "{}",
         parity::render(&f)
+    );
+}
+
+/// A file that records what kind of participant wrote it differs between the two honest paths:
+/// a case says how to read it ([`BlobCase::reading`]), and any other difference still fails.
+#[test]
+fn a_case_may_leave_out_who_wrote_the_file() {
+    fn write(s: &BlobSession, c: ConnId, text: &[u8]) -> Result<(), String> {
+        let v = s.status().map_err(|e| e.to_string())?.version;
+        s.write_bytes(c, text, v).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    fn person(p: &mut BlobPerson<'_>) -> Result<Step, String> {
+        let c = p.conn()?;
+        write(&p.session(), c, b"by person: one")?;
+        Ok(Step::done())
+    }
+    fn agent(a: &mut BlobAgent<'_>) -> Result<Step, String> {
+        let v = a.stage().version()?.to_string();
+        a.verb(&["write", "--base", &v], b"by agent: one")?;
+        Ok(Step::done())
+    }
+    fn agent_two(a: &mut BlobAgent<'_>) -> Result<Step, String> {
+        let v = a.stage().version()?.to_string();
+        a.verb(&["write", "--base", &v], b"by agent: two")?;
+        Ok(Step::done())
+    }
+    fn unsigned(b: &[u8]) -> Vec<u8> {
+        let at = b.iter().position(|c| *c == b':').unwrap_or(0);
+        b[at..].to_vec()
+    }
+    let case = BlobCase::new(PersonAction::Rewrite, "write", "signed", person, agent);
+    let run = |c: BlobCase| parity::run_blob_case(&pack(), &blob(), &c);
+    fn file_differs(f: &[Failure]) -> bool {
+        let [Failure::Mismatch { diffs, .. }] = f else {
+            return false;
+        };
+        diffs.iter().any(|d| d.starts_with("file:"))
+    }
+    let (plain, read) = (run(case), run(case.reading(unsigned)));
+    let two = BlobCase {
+        agent: agent_two,
+        ..case
+    };
+    let other = run(two.reading(unsigned));
+    assert!(
+        file_differs(&plain) && read.is_empty() && file_differs(&other),
+        "a_case_may_leave_out_who_wrote_the_file: {} / {} / {}",
+        parity::render(&plain),
+        parity::render(&read),
+        parity::render(&other)
     );
 }

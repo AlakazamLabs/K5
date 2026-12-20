@@ -62,7 +62,8 @@
 //! Planned here (see `docs/ARCHITECTURE.md`): sync transport.
 
 // No unsafe code, but for the allowed OS calls: glibc's malloc_trim (`memory.rs`); on Windows,
-// the OS random generator, RtlGenRandom (`hash.rs`); and on Unix, the file calls that open
+// the OS random generator, RtlGenRandom (`hash.rs`), and an open file's number of names and id,
+// GetFileInformationByHandle and its Ex form (`session/beneath.rs`); and on Unix, the calls that open
 // files under a doc root without following links (`session/beneath.rs`: openat,
 // fstatat, renameat, unlinkat, mkdirat, the folder listing), each with its SAFETY note.
 #![deny(unsafe_code)]
@@ -107,6 +108,38 @@ macro_rules! chunk_work {
     };
 }
 
+/// A text work count (test-only): with the `differential` feature (or in the kit's tests) it adds
+/// `$n` (a `u64`) to `$field` of this thread's `differential::TextWork`
+/// (`differential::take_text_work`); otherwise it is nothing, and `$n` isn't evaluated. Every walk
+/// of a text that an edit can reach counts itself, so a whole-text one shows.
+macro_rules! text_work {
+    ($field:ident, $n:expr) => {
+        #[cfg(any(test, feature = "differential"))]
+        $crate::differential::count_text_work(|w| w.$field += $n);
+    };
+}
+
+/// A loop's steps (test-only): with the `differential` feature (or in the kit's tests) it adds `$n`
+/// to this thread's count under `$name` (`differential::take_loop_work`); otherwise it is nothing, and
+/// `$n` isn't evaluated. For the loops a text edit of many places runs over something besides its
+/// own place: a count that grows with the square of the places shows here, whatever the machine.
+macro_rules! loop_work {
+    ($name:literal, $n:expr) => {
+        #[cfg(any(test, feature = "differential"))]
+        $crate::differential::count_loop_work($name, ($n) as u64);
+    };
+}
+
+/// Mark the rest of the enclosing block as the store's part of the work (test-only): with the
+/// `differential` feature (or in the kit's tests) `differential::in_store` says so on this thread,
+/// for a test that counts what each part asks for; otherwise it is nothing.
+macro_rules! store_part {
+    () => {
+        #[cfg(any(test, feature = "differential"))]
+        let _store_part = $crate::differential::StorePart::new();
+    };
+}
+
 /// An engine visit count (test-only): as [`entry_visits`], for the engine adapter's bulk reads
 /// (`differential::take_engine_visits`).
 macro_rules! engine_visits {
@@ -137,6 +170,29 @@ macro_rules! plant_on {
         let on: bool = false;
         on
     }};
+}
+
+/// Whether this thread takes a change's hunks the old ways (test-only): each loop over them as it
+/// went before it became one pass, the reference `tests/many_places_same.rs` holds the one-pass
+/// ways to (`differential::with_old_loops`). With the `differential` feature (or in the kit's
+/// tests) the thread's switch; in every other build `false`, as [`plant_on!`] is.
+macro_rules! old_loops {
+    () => {
+        plant_on!($crate::differential::old_loops())
+    };
+}
+
+/// An old way of a loop over a change's hunks (test-only): the block runs when [`old_loops!`]
+/// is on, and leaves the enclosing loop or function itself. With the `differential` feature (or
+/// in the kit's tests) only: in every other build the block isn't compiled, nor the old ways it
+/// alone calls.
+macro_rules! old_way {
+    ($($body:tt)*) => {
+        #[cfg(any(test, feature = "differential"))]
+        if $crate::differential::old_loops() {
+            $($body)*
+        }
+    };
 }
 
 /// A production timer scope (v0.10.1, [`timers`]): times the rest of the enclosing block
@@ -187,6 +243,7 @@ pub mod ids;
 pub mod index;
 mod memory;
 pub mod mint;
+mod neighbours;
 pub mod parity;
 pub mod placement;
 pub mod refs;
@@ -223,8 +280,14 @@ pub use turn::Turn;
 
 /// A text doc's text, shared by its holders (the session's live text, the disk replica's, the
 /// read bases') until the live text changes (v0.24): copying it copies a pointer. An edit
-/// installs a new one for the live text and never writes through a shared one.
-pub(crate) type SharedText = std::sync::Arc<String>;
+/// installs a new one for the live text and never writes through a shared one. It carries the index
+/// of its own line breaks and UTF-16 units ([`text::live`]).
+pub(crate) type SharedText = std::sync::Arc<text::live::LiveText>;
+
+/// `s` as a [`SharedText`], its index not built yet.
+pub(crate) fn shared_text(s: String) -> SharedText {
+    SharedText::new(s.into())
+}
 
 /// Each text root's [`SharedText`], in schema order.
 pub(crate) type SharedTexts = Vec<(&'static str, SharedText)>;

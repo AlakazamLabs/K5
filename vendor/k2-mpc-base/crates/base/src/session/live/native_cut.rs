@@ -37,6 +37,14 @@ pub(crate) enum CutRun {
     Failed { error: SessionError },
 }
 
+#[cfg(all(test, feature = "native"))]
+thread_local! {
+    /// Test builds only: this thread's next `Session::native_committed` fails as a store out of
+    /// step with the doc would, after the store took the commit.
+    pub(crate) static FAIL_NEXT_COMMITTED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 impl Session {
     /// The manager's cut inbox (module docs), set once at open.
     pub(crate) fn set_cut_inbox(&self, inbox: Arc<NativeCutInbox>) {
@@ -56,6 +64,11 @@ impl Session {
         st: &mut State,
         gen: crate::store::NativeGen,
     ) -> Result<()> {
+        #[cfg(test)]
+        if FAIL_NEXT_COMMITTED.with(|c| c.replace(false)) {
+            let e = crate::doc::DocError::Malformed("a test's commit, out of step".into());
+            return Err(e.into());
+        }
         st.doc.native_committed(gen)?;
         let Some(inbox) = self.cut_inbox.get() else {
             return Ok(());
@@ -91,6 +104,7 @@ impl Session {
         }
         let tail = st.doc.native_changes_since_cut();
         let r = st.doc.native_cut();
+        self.reload_after_cut(&mut st, &r);
         Self::cut_run(tail, r)
     }
 
@@ -106,7 +120,24 @@ impl Session {
         }
         let tail = st.doc.native_changes_since_cut();
         let r = st.doc.native_unload_cut();
+        self.reload_after_cut(&mut st, &r);
         Self::cut_run(tail, r)
+    }
+
+    /// A cut that failed in the engine (a fault, or a refusal whose next step is a reload): the doc
+    /// loaded again at the generation its store holds, here, as after a change that met one.
+    /// Nothing for any other end: the adapter itself reopens a cut its store refused.
+    #[cfg(feature = "native")]
+    fn reload_after_cut(
+        &self,
+        st: &mut State,
+        r: &std::result::Result<Option<crate::store::NativeGen>, crate::engine::CutError>,
+    ) {
+        if let Err(crate::engine::CutError::Doc(e)) = r {
+            if e.needs_reload() {
+                self.recover(st, &e.to_string());
+            }
+        }
     }
 
     #[cfg(feature = "native")]

@@ -3,6 +3,7 @@
 //! change seq (so the base stays readable), checked at every use, and the write-back hold after
 //! a `FileNow` pin.
 
+use super::heads::Order;
 use super::*;
 use crate::doc::Edit;
 use crate::elem::{Key, ListOp, MapOp, Value as ElemValue};
@@ -132,20 +133,20 @@ impl Session {
     /// Whether a stored version is at change seq `seq`; at the doc's current seq one is cut
     /// (`Idle`: a checkpoint) when none is.
     fn version_held_at(&self, st: &mut State, seq: Seq, now: u64) -> Result<bool> {
-        let store = self.store(st)?.clone();
-        if store
-            .version_infos(self.doc_id)?
-            .iter()
-            .any(|v| v.seq == seq)
+        if self
+            .version_where(st, Order::Newest, |v| v.seq == seq)?
+            .is_some()
         {
             return Ok(true);
         }
+        let store = self.store(st)?.clone();
         if seq != st.version {
             return Ok(false);
         }
         let snap = self.snapshot(st)?;
         let v = Self::version_of(st, st.version, VersionReason::Idle, None, snap, now);
-        store.put_version(self.doc_id, &v)?;
+        let v = self.cut_with_authors(st, v);
+        store.put_cut(self.doc_id, v, st.wa())?;
         st.last_version_seq = st.version;
         Ok(true)
     }
@@ -163,7 +164,9 @@ impl Session {
             st.opened_mem = rec.cloned();
             return Ok(());
         }
-        Ok(self.store(st)?.set_opened_rec(self.doc_id, false, rec)?)
+        Ok(self
+            .store(st)?
+            .set_opened_rec(self.doc_id, false, rec, st.wa())?)
     }
 
     /// [`Session::pin_raw`], checked at use: a stored version is at its change seq; else the
@@ -176,10 +179,8 @@ impl Session {
             return Ok(Some(rec));
         }
         let held = self
-            .store(st)?
-            .version_infos(self.doc_id)?
-            .iter()
-            .any(|v| v.seq == rec.version);
+            .version_where(st, Order::Newest, |v| v.seq == rec.version)?
+            .is_some();
         if held {
             return Ok(Some(rec));
         }
@@ -228,16 +229,18 @@ impl Session {
         let Some(rec) = self.pin_checked(st)? else {
             return Ok(None);
         };
-        let store = self.store(st)?;
-        let Some(vid) = store
-            .version_infos(self.doc_id)?
-            .into_iter()
-            .find(|v| v.seq == rec.version && v.redacted.is_empty())
+        let Some(vid) = self
+            .version_where(st, Order::Oldest, |v| v.seq == rec.version && !v.redacted)?
             .map(|v| v.id)
         else {
             return Ok(None);
         };
-        let v = store.version(self.doc_id, vid)?;
+        let store = self.store(st)?;
+        // one that can't be read is no base: the save merges as with no pin
+        let v = match store.version(self.doc_id, vid) {
+            Err(crate::store::StoreError::VersionUnreadable(..)) => return Ok(None),
+            v => v?,
+        };
         Ok(Some(Arc::new(View::of_content(&v.content))))
     }
 

@@ -159,6 +159,114 @@ fn taint_and_shared_edge() {
     assert_eq!((r[0].start, r[0].end, r[1].start, r[1].end), (2, 4, 4, 5));
 }
 
+/// R9: a record region that took 3 letters of a copy of the secret goes whole (erased); the
+/// region beside it, which took none of them, stays as it was (tainted by a later deletion).
+/// Under the 8-byte rule alone the first one was never erased. The kit side of the same steps:
+/// traces.rs `r9_a_piece_holding_a_character_of_a_copy_goes_whole_and_its_neighbour_stays`.
+#[test]
+fn purge_takes_a_piece_holding_any_character_of_a_copy() {
+    let mut m = one("aa bb cc\n");
+    let secret = "QWERTYUPSDFGHJKL";
+    m.edit("a", None, vec![(0, vec![e(3, 3, "QWERTYUPSDFGHJKL ")])]); // 2
+    m.edit("b", None, vec![(0, vec![e(8, 11, "")])]); // 3: takes "YUP"
+    m.edit("b", None, vec![(0, vec![e(17, 19, "")])]); // 4: takes "bb"
+    m.edit("a", None, vec![(0, vec![e(16, 18, "")])]); // 5: across 4's place
+    assert_eq!(m.texts[0], "aa QWERTSDFGHJKLcc\n");
+    m.purge_text("o", None, secret);
+    let (o, _) = m.revert("b", None, 4, false);
+    assert!(
+        matches!(o, Outcome::Conflicts { ref regions, .. } | Outcome::Blocked { ref regions }
+            if !regions.is_empty() && regions.iter().all(|r| r.kind == Kind::Taint)),
+        "the neighbour holds no character of the secret: tainted, not erased: {o:?}"
+    );
+    let (o, _) = m.revert("b", None, 3, false);
+    assert!(
+        matches!(o, Outcome::Conflicts { ref regions, .. } | Outcome::Blocked { ref regions }
+            if !regions.is_empty() && regions.iter().all(|r| r.kind == Kind::Erased)),
+        "3 letters of the secret: the piece went whole: {o:?}"
+    );
+    assert_eq!(m.texts[0], "aa QWERTSDFGHJKLcc\n", "nothing applied");
+}
+
+/// r10 (a): the secret still stands in the document, split by a later line break inside it, so
+/// `--and-remove` takes nothing, and the walk finds it whole in a state made only of live
+/// characters. Erasing history can't change that, so the read-back doesn't go wider: the region
+/// that wrote it goes (it holds characters of a copy), and change 3, which never touched it,
+/// keeps its record and reverts.
+#[test]
+fn purge_takes_no_history_for_a_copy_split_in_the_document() {
+    let mut m = one("aa bb cc\n");
+    let secret = "QWERTYUPSDFGHJKL";
+    m.edit("a", None, vec![(0, vec![e(3, 3, "QWERTYUPSDFGHJKL ")])]); // 2
+    m.edit("b", None, vec![(0, vec![e(23, 25, "dd")])]); // 3: "cc" to "dd"
+    m.edit("b", None, vec![(0, vec![e(11, 11, " \n")])]); // 4: inside the secret
+    assert_eq!(m.texts[0], "aa QWERTYUP \nSDFGHJKL bb dd\n");
+    m.purge_text("o", None, secret);
+    assert_eq!(
+        m.texts[0], "aa QWERTYUP \nSDFGHJKL bb dd\n",
+        "no whole live copy"
+    );
+    let erased = |id: ChangeId| m.records[&id].regions.iter().all(|g| g.erased);
+    assert!(erased(2), "the region that wrote it goes");
+    assert!(!erased(3) && !erased(4), "no wider than that");
+    let (o, _) = m.revert("b", None, 3, false);
+    assert!(
+        matches!(o, Outcome::Applied { .. }),
+        "change 3 reverts: {o:?}"
+    );
+    assert_eq!(m.texts[0], "aa QWERTYUP \nSDFGHJKL bb cc\n");
+}
+
+/// U19 (v1.21): a change waiting for a yes or no (an agent's on a person's behalf) that a purge
+/// reaches keeps what it inserted and loses what it replaced, unless a character it inserted is
+/// one of a copy: then it goes whole. (a) The agent replaced 3 letters of a copy with "xy": its
+/// region loses them, keeps "xy", and its revert takes "xy" out and puts nothing back. (b) The
+/// agent typed the copy's second half: its region goes whole, and its revert is erased.
+#[test]
+fn purge_keeps_what_a_waiting_change_inserted_unless_it_wrote_a_character_of_a_copy() {
+    let secret = "QWERTYUPSDFGHJKL";
+    // (a)
+    let mut m = one("aa bb cc\n");
+    m.edit("a", None, vec![(0, vec![e(3, 3, "QWERTYUPSDFGHJKL ")])]); // 2
+    m.edit("bot", Some("p"), vec![(0, vec![e(8, 11, "xy")])]); // 3: waiting, takes "YUP"
+    assert_eq!(m.texts[0], "aa QWERTxySDFGHJKL bb cc\n");
+    m.purge_text("o", None, secret);
+    let r = &m.records[&3].regions[0];
+    assert!(
+        !r.erased && r.before.is_empty() && r.after == "xy",
+        "(a) the replaced side goes, what it inserted stays: {r:?}"
+    );
+    assert!(
+        m.records[&2].regions.iter().all(|g| g.erased),
+        "(a) the copy's writer goes"
+    );
+    let (o, _) = m.revert("p", None, 3, false);
+    assert!(
+        matches!(o, Outcome::Applied { .. }),
+        "(a) the no applies: {o:?}"
+    );
+    assert_eq!(
+        m.texts[0], "aa QWERTSDFGHJKL bb cc\n",
+        "(a) nothing put back"
+    );
+    // (b)
+    let mut m = one("aa bb cc\n");
+    m.edit("a", None, vec![(0, vec![e(3, 3, "QWERTYUP")])]); // 2
+    m.edit("bot", Some("p"), vec![(0, vec![e(11, 11, "SDFGHJKL ")])]); // 3: waiting
+    assert_eq!(m.texts[0], "aa QWERTYUPSDFGHJKL bb cc\n");
+    m.purge_text("o", None, secret);
+    assert!(
+        m.records[&3].regions.iter().all(|g| g.erased),
+        "(b) it wrote characters of a copy: it goes whole"
+    );
+    let (o, _) = m.revert("p", None, 3, false);
+    assert!(
+        matches!(o, Outcome::Conflicts { ref regions, .. } | Outcome::Blocked { ref regions }
+            if !regions.is_empty() && regions.iter().all(|r| r.kind == Kind::Erased)),
+        "(b) its revert is erased: {o:?}"
+    );
+}
+
 #[test]
 fn revert_purge_restart_window() {
     let mut m = one("hello\n");
@@ -188,6 +296,153 @@ fn revert_purge_restart_window() {
     m.tick();
     assert_eq!(m.revert("a", None, 2, false).0, Outcome::TooOld);
     assert!(m.records.contains_key(&3));
+}
+
+/// Two batches a stack (U6's step bound, 100 in the spec), on letters.
+fn two_deep(text: &str) -> Model {
+    Model::new(
+        vec![text.into()],
+        1,
+        Bounds {
+            depth: 2,
+            ..chars()
+        },
+    )
+}
+
+/// U6 (v1.19): the step bound dropped an older batch, and the stack ran out: the history is
+/// gone. Undo's mark stays through a redo and an undo of what is left.
+#[test]
+fn the_bound_dropped_a_batch_and_the_stack_ran_out_the_history_is_gone() {
+    let mut m = two_deep("abcdef\n");
+    for i in 0..3 {
+        m.edit("a", None, vec![(0, vec![e(i, i + 1, "X")])]);
+    }
+    assert_eq!(m.depths("a"), (2, 0), "control: the bound kept two");
+    let (o, _) = m.undo("a", None, &all(10));
+    assert!(
+        matches!(o, Outcome::Applied { steps: 2, .. }),
+        "control: {o:?}"
+    );
+    assert_eq!(m.texts[0], "Xbcdef\n", "control: the dropped batch stays");
+    assert_eq!(
+        m.undo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::HistoryLost),
+        "row: the bound's answer"
+    );
+    // redo's stack lost nothing to the bound
+    let (o, _) = m.redo("a", None, &all(10));
+    assert!(
+        matches!(o, Outcome::Applied { steps: 2, .. }),
+        "control: {o:?}"
+    );
+    assert_eq!(
+        m.redo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::Plain),
+        "row: redo ran out, nothing of it dropped"
+    );
+    m.undo("a", None, &all(10));
+    assert_eq!(
+        m.undo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::HistoryLost),
+        "row: undo's mark stays"
+    );
+    // b, whose stack the bound never took
+    assert_eq!(
+        m.undo("b", None, &all(1)).0,
+        Outcome::Nothing(Notice::Plain),
+        "control: b"
+    );
+}
+
+/// U6's control: a stack that ran out with nothing dropped says plain "nothing to undo", and
+/// so does redo.
+#[test]
+fn a_stack_run_out_with_nothing_dropped_says_nothing_to_undo() {
+    let mut m = two_deep("abcdef\n");
+    for i in 0..2 {
+        m.edit("a", None, vec![(0, vec![e(i, i + 1, "X")])]);
+    }
+    assert_eq!(m.depths("a"), (2, 0), "control: both kept");
+    let (o, _) = m.undo("a", None, &all(10));
+    assert!(
+        matches!(o, Outcome::Applied { steps: 2, .. }),
+        "control: {o:?}"
+    );
+    assert_eq!(
+        m.undo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::Plain),
+        "row: undo, nothing dropped"
+    );
+    let (o, _) = m.redo("a", None, &all(10));
+    assert!(
+        matches!(o, Outcome::Applied { steps: 2, .. }),
+        "control: {o:?}"
+    );
+    assert_eq!(
+        m.redo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::Plain),
+        "row: redo, nothing dropped"
+    );
+}
+
+/// U6 with U7 and U19: a new batch empties redo and takes redo's mark; a purge takes both
+/// with the stacks (it answers once, then plain "nothing to undo").
+#[test]
+fn a_new_batch_takes_redos_mark_and_a_purge_takes_both() {
+    let mut m = two_deep("abcdef\n");
+    m.edit("a", None, vec![(0, vec![e(0, 1, "X")])]);
+    m.undo("a", None, &all(1));
+    m.redo("a", None, &all(1));
+    assert_eq!(m.depths("a"), (1, 0), "control");
+    // the verbs never drop a redo batch (R5: redo is empty whenever the count grows), so the
+    // mark is set here by hand
+    m.stacks
+        .get_mut("a")
+        .expect("a's stacks")
+        .redo_lost_to_the_bound = true;
+    let (o, h) = m.redo("a", None, &all(1));
+    assert_eq!(
+        o,
+        Outcome::Nothing(Notice::HistoryLost),
+        "control: redo's mark answers"
+    );
+    assert!(h.history_lost_to_the_bound, "control: and is counted");
+    m.edit("a", None, vec![(0, vec![e(1, 2, "Y")])]);
+    assert!(
+        !m.stacks["a"].redo_lost_to_the_bound,
+        "row: the new batch took redo's mark"
+    );
+    assert_eq!(
+        m.redo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::Plain),
+        "row: redo after the new batch"
+    );
+    for i in 2..5 {
+        m.edit("a", None, vec![(0, vec![e(i, i + 1, "Z")])]);
+    }
+    assert!(
+        m.stacks["a"].undo_lost_to_the_bound,
+        "control: the bound dropped older batches"
+    );
+    let secret = "QWERTYUIOPASDFGHJKLZXCVBNMQWERTY";
+    m.edit("o", None, vec![(0, vec![e(0, 0, secret)])]);
+    m.purge_text("o", None, secret);
+    assert_eq!(
+        m.depths("a"),
+        (0, 0),
+        "control: the purge cleared a's stacks"
+    );
+    assert_eq!(
+        m.undo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::ClearedByPurge),
+        "control: the purge answers once"
+    );
+    assert_eq!(
+        m.undo("a", None, &all(1)).0,
+        Outcome::Nothing(Notice::Plain),
+        "row: the purge took undo's mark"
+    );
 }
 
 #[test]

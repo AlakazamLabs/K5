@@ -228,16 +228,24 @@ impl PosEdit {
         }
     }
 
-    /// The new text.
-    pub(crate) fn apply(&self, text: &str, stdin: &str) -> Result<String, ToolError> {
+    /// The new text, where the lines this verb completes end in `eol`: the line end an
+    /// insert adds to a text that doesn't end in one, the break before what it adds at the end
+    /// of a text that doesn't end in one (and `append --ensure-newline`'s). `\n` but on a table
+    /// whose records end otherwise ([`crate::session::Pack::end_records`]).
+    pub(crate) fn apply_ending(
+        &self,
+        text: &str,
+        stdin: &str,
+        eol: &str,
+    ) -> Result<String, ToolError> {
         let ls = lines(text);
         let count = ls.len();
         let start_of = |n: usize| ls.get(n - 1).map_or(text.len(), |l| l.start);
         let as_lines = |s: &str| -> String {
-            if s.is_empty() || s.ends_with('\n') {
+            if s.is_empty() || s.ends_with(eol) || s.ends_with('\n') {
                 s.to_owned()
             } else {
-                format!("{s}\n")
+                format!("{s}{eol}")
             }
         };
         // Insert whole lines at byte `at` (a line start, or the end of the text).
@@ -248,8 +256,9 @@ impl PosEdit {
             }
             let mut out = String::with_capacity(text.len() + block.len() + 1);
             out.push_str(&text[..at]);
-            if at == text.len() && !text.is_empty() && !text.ends_with('\n') {
-                out.push('\n');
+            if at == text.len() && !text.is_empty() && !text.ends_with(eol) && !text.ends_with('\n')
+            {
+                out.push_str(eol);
             }
             out.push_str(&block);
             out.push_str(&text[at..]);
@@ -283,8 +292,12 @@ impl PosEdit {
             PosEdit::Append { ensure_newline } => {
                 let mut out = String::with_capacity(text.len() + stdin.len() + 1);
                 out.push_str(text);
-                if *ensure_newline && !text.is_empty() && !text.ends_with('\n') {
-                    out.push('\n');
+                if *ensure_newline
+                    && !text.is_empty()
+                    && !text.ends_with(eol)
+                    && !text.ends_with('\n')
+                {
+                    out.push_str(eol);
                 }
                 out.push_str(stdin);
                 out
@@ -345,7 +358,7 @@ mod tests {
         } else {
             PosEdit::parse(verb, &a)?.0
         };
-        e.apply(text, stdin)
+        e.apply_ending(text, stdin, "\n")
     }
 
     #[test]

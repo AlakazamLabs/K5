@@ -5,18 +5,23 @@
 //!   participants come and go (each a new thread, in a random lane, for a random number of
 //!   calls), on 1 or 4 session locks over one store turn, with the tick in the prompt lane;
 //!   random hold times, zero included; calls nested as an edit's are (a session lock, then the
-//!   store turn inside it), or on one lock alone. A watchdog fails the run (it stops the process)
+//!   store turn inside it), on one lock alone, or on every session lock at once, asked for ahead and
+//!   got or given up. A watchdog fails the run (it stops the process)
 //!   when no call completes for 30,000 polls of 1 ms; every call completes, each lock is held by
 //!   one call at a time, prompt calls are overtaken by at most one agent call and agent calls by
 //!   at most the bound (1, 4 or 128 by seed). Seeds: `MPC_FAIR_STRESS_SEEDS` (default 6),
 //!   from `MPC_FAIR_STRESS_FROM` (default 0).
+//! - `a_due_agent_is_not_passed_by_a_later_agent_after_its_lane_was_passed_down`: forced, no
+//!   clock: an agent call at the store turn whose wait was in a prompt lane passed down to it
+//!   while people's calls went in, then back in the agents' lane, is overtaken by at most one
+//!   later agent call (bound 1), whoever gets the agents' turn among people.
 //! - `a_holder_unwinding_poisons_the_lock_as_std_does_and_leaves_the_queue_clear`: callers
 //!   after a holder that unwinds are told the lock is poisoned, as with std's mutex, and none is
 //!   left waiting, due or in the lane.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Mutex};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::fair::probe::{self, Lock};
 use crate::fair::{held_for_tests, in_prompt_lane, FairMutex, Lane, Which};
@@ -87,6 +92,8 @@ struct Locks {
     store: FairMutex<u64>,
     inside: Vec<AtomicBool>,
     bound: u32,
+    /// One call at a time asks for every session lock.
+    all: Mutex<()>,
     /// Lock-free reports of what went wrong (asserted after the run).
     bad: Mutex<Vec<String>>,
 }
@@ -117,7 +124,7 @@ impl Locks {
         probe::take(Lock::Session);
         probe::take(Lock::Store);
         let d = r.below(self.sessions.len() as u64) as usize;
-        match r.below(10) {
+        match r.below(11) {
             0..=6 => {
                 let mut g = self.sessions[d].lock_in(lane).ok().expect("not poisoned");
                 self.enter(d);
@@ -139,6 +146,26 @@ impl Locks {
                 *g += 1;
                 hold(r);
                 self.leave(d);
+            }
+            // every session lock at once, asked for ahead (one such call at a time, as the pool's
+            // lock has it), with time to get them or with none: then it leaves the queues
+            10 => {
+                let _one = self.all.lock().unwrap();
+                let wait = Duration::from_secs(60) * u32::from(r.below(2) == 0);
+                let end = Instant::now() + wait;
+                let asked: Vec<_> = self.sessions.iter().map(FairMutex::announce).collect();
+                in_prompt_lane(|| {
+                    let mut held = Vec::new();
+                    for (i, a) in asked.into_iter().enumerate() {
+                        let Some(g) = a.until(end) else { break };
+                        let mut g = g.ok().expect("not poisoned");
+                        self.enter(i);
+                        *g += 1;
+                        held.push(g);
+                    }
+                    hold(r);
+                    (0..held.len()).for_each(|i| self.leave(i));
+                });
             }
             _ => {
                 let mut s = self.store.lock_in(lane).ok().expect("not poisoned");
@@ -176,6 +203,7 @@ fn stress(seed: u64) -> String {
         store: FairMutex::with_bound(0, Which::Store, bound),
         inside: (0..=docs).map(|_| AtomicBool::new(false)).collect(),
         bound,
+        all: Mutex::new(()),
         bad: Mutex::new(Vec::new()),
     };
     let claimed = AtomicU64::new(0);
@@ -281,15 +309,10 @@ fn stress(seed: u64) -> String {
 /// and the bounds hold; the locks end clear.
 #[test]
 fn the_locks_stay_live_and_bounded_under_random_load() {
-    let var = |k: &str, d: u64| {
-        std::env::var(k)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
-    };
+    let var = |k: &str, d: u64| crate::differential::setting(k, d);
     let (from, seeds) = (
         var("MPC_FAIR_STRESS_FROM", 0),
-        var("MPC_FAIR_STRESS_SEEDS", 6),
+        crate::differential::runs("MPC_FAIR_STRESS_SEEDS", 6),
     );
     for seed in from..from + seeds {
         eprintln!("STRESS {}", stress(seed));
@@ -365,4 +388,153 @@ fn a_holder_unwinding_poisons_the_lock_as_std_does_and_leaves_the_queue_clear() 
         );
         assert_eq!(m.snapshot(), clear, "row: and the queue stays clear");
     }
+}
+
+/// A thread of the row's own: `ats` armed at the store's writer turn first, then `f`.
+fn on_thread<'scope, T: Send + 'scope>(
+    sc: &'scope std::thread::Scope<'scope, '_>,
+    ats: &[probe::At],
+    f: impl FnOnce() -> T + Send + 'scope,
+) -> (
+    Vec<Arc<probe::Stop>>,
+    std::thread::ScopedJoinHandle<'scope, T>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let ats = ats.to_vec();
+    let h = sc.spawn(move || {
+        let stops: Vec<_> = ats
+            .into_iter()
+            .map(|at| probe::stop_at(Lock::Store, at))
+            .collect();
+        tx.send(stops).expect("the row waits for the stops");
+        f()
+    });
+    (rx.recv().expect("the thread armed its stops"), h)
+}
+
+/// One call at the store's writer turn in `lane`: the most times it was overtaken by agent calls.
+fn store_call(store: &FairMutex<u64>, lane: Lane) -> u64 {
+    probe::take(Lock::Store);
+    *store.lock_in(lane).ok().expect("not poisoned") += 1;
+    probe::take(Lock::Store).0
+}
+
+/// Forced, timing-free (`fair::probe`'s stops and the queue's own state, never a clock), at a
+/// store turn of bound 1, with k the people's bound in effect: an agent holds the turn; k
+/// people's calls queue; agent A, holding a doc's session lock, queues behind them; a prompt
+/// call asks ahead for that doc, so A's wait at the store is in the prompt lane passed down to it
+/// while the k people's calls go in; agent X queues after the first of them went in (it waits
+/// through the other k - 1). The prompt call gives up: A is in the agents' lane again, having
+/// waited through all k people's calls. If the lock is free then, a later agent Y takes it (A's
+/// one overtake: A is due), a person's call Q goes in, and X has waited through k people's
+/// calls: a lock that counts A's people's calls only while A was in the agents' lane gives the
+/// agents' turn among people to X, a second later agent call let in ahead of A. A is overtaken
+/// by agent calls at most once.
+#[test]
+fn a_due_agent_is_not_passed_by_a_later_agent_after_its_lane_was_passed_down() {
+    use probe::{At, Seen};
+    let k = crate::fair::people_max_for_tests();
+    assert!(
+        (2..=256).contains(&k),
+        "control: the people's bound in effect is {k}"
+    );
+    let store = FairMutex::with_bound(0u64, Which::Store, 1);
+    let doc = FairMutex::with_bound(0u64, Which::Session, 1);
+    let (store, doc) = (&store, &doc);
+    let (worst, waited, free) = std::thread::scope(|sc| {
+        let (h, h_t) = on_thread(sc, &[At::Holding], move || store_call(store, Lane::Agent));
+        assert_eq!(
+            h[0].seen(),
+            Seen::Stopped,
+            "control: an agent holds the turn"
+        );
+        // k people's calls queue; the first and the last stop holding the turn
+        let (mut people, mut people_t) = (Vec::new(), Vec::new());
+        for i in 0..k {
+            let ats: &[At] = if i == 0 || i + 1 == k {
+                &[At::Queued, At::Holding]
+            } else {
+                &[At::Queued]
+            };
+            let (s, t) = on_thread(sc, ats, move || store_call(store, Lane::Prompt));
+            assert_eq!(s[0].seen(), Seen::Stopped, "control: person {i} queued");
+            people.push(s);
+            people_t.push(t);
+        }
+        let (a, a_t) = on_thread(sc, &[At::Waiting], move || {
+            let g = doc.lock_in(Lane::Agent).ok().expect("not poisoned");
+            let n = store_call(store, Lane::Agent);
+            let waited = crate::fair::last_wait_for_tests();
+            drop(g);
+            (n, waited)
+        });
+        assert_eq!(
+            a[0].seen(),
+            Seen::Stopped,
+            "control: A waits at the turn, holding the doc's session lock"
+        );
+        let asked = doc.announce();
+        assert_eq!(
+            doc.snapshot().4,
+            1,
+            "control: a prompt call waits for the doc A holds"
+        );
+        h[0].release();
+        h_t.join().expect("the holder");
+        assert_eq!(
+            people[0][1].seen(),
+            Seen::Stopped,
+            "control: the first person's call holds the turn"
+        );
+        let (x, x_t) = on_thread(sc, &[At::Waiting], move || store_call(store, Lane::Agent));
+        assert_eq!(x[0].seen(), Seen::Stopped, "control: X waits at the turn");
+        people[0][1].release();
+        let last = people.last().expect("k >= 2");
+        assert_eq!(
+            last[1].seen(),
+            Seen::Stopped,
+            "control: the last person's call holds the turn"
+        );
+        drop(asked);
+        assert_eq!(doc.snapshot().4, 0, "control: the prompt call gave up");
+        last[1].release();
+        people_t
+            .pop()
+            .expect("k >= 2")
+            .join()
+            .expect("the last person's call");
+        // decided by the lock alone: every other call is stopped or done
+        let free = !store.snapshot().0;
+        if free {
+            let (y, y_t) = on_thread(sc, &[At::Holding], move || store_call(store, Lane::Agent));
+            assert_eq!(y[0].seen(), Seen::Stopped, "control: Y holds the turn");
+            let (q, q_t) = on_thread(sc, &[At::Queued], move || store_call(store, Lane::Prompt));
+            assert_eq!(q[0].seen(), Seen::Stopped, "control: Q queued");
+            y[0].release();
+            y_t.join().expect("Y");
+            q_t.join().expect("Q");
+        }
+        x[0].release();
+        a[0].release();
+        x_t.join().expect("X");
+        for t in people_t {
+            t.join().expect("a person's call");
+        }
+        let (worst, waited) = a_t.join().expect("A");
+        (worst, waited, free)
+    });
+    eprintln!(
+        "PASSED-DOWN: after the {k} people's calls the turn was {}; A waited through {waited} \
+         calls and was overtaken by {worst} agent calls (bound 1)",
+        if free { "free" } else { "handed on" }
+    );
+    assert!(
+        waited >= u64::from(k),
+        "control: A waited through the {k} people's calls ({waited} calls)"
+    );
+    assert!(
+        worst <= 1,
+        "row: an agent call whose wait was in a passed-down prompt lane for a while was \
+         overtaken {worst} times by later agent calls (bound 1)"
+    );
 }

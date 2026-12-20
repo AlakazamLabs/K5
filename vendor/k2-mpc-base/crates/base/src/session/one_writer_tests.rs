@@ -15,8 +15,9 @@
 //! replica at the next write-back). The checks, after
 //! every call of a random workload ([`one_writer_per_client_under_a_random_workload`]):
 //!
-//! 1. every client with content in the live doc is recorded with an owner (so a fresh ID is
-//!    never one of them: `fresh_client` skips recorded IDs);
+//! 1. every client with content in the live doc is recorded with an owner, but for the doc's shared
+//!    writer, which is nobody's and is the one the session writes as past the cap (so a fresh ID is
+//!    never one of them: `fresh_client` skips recorded IDs, and any with clocks in the doc);
 //! 2. no two present connections share a client ID;
 //! 3. the outside-edit client is the one recorded for it, and the disk replica, the one other
 //!    doc edits are made on, is ahead of the live doc only for its own clients: ones the
@@ -50,13 +51,15 @@ pub(crate) struct Writers {
     /// The outside-edit client the session holds, and the one the store records.
     pub external: Option<ClientId>,
     pub external_owned: Option<ClientId>,
+    /// The doc's shared writer (`live/shared.rs`), when it has one.
+    pub shared: Option<ClientId>,
     /// Present connections: (pid, client).
     pub members: Vec<(String, ClientId)>,
 }
 
 fn check(w: &Writers) -> Result<(), String> {
     for (c, k, owner) in &w.live {
-        if *k > 0 && owner.is_none() {
+        if *k > 0 && owner.is_none() && w.shared != Some(*c) {
             return Err(format!(
                 "client {c} wrote {k} units but no owner is recorded"
             ));
@@ -180,11 +183,17 @@ fn the_checks_catch_a_second_writer() {
         replica: Some(vec![(7, 4), (8, 3)]),
         external: Some(8),
         external_owned: Some(8),
+        shared: None,
         members: vec![("ann".into(), 7)],
     };
     check(&ok).unwrap();
     let mut w = ok.clone();
     w.live[0].2 = None;
+    assert!(check(&w).unwrap_err().contains("no owner"));
+    // nobody owns the shared writer, and it alone
+    w.shared = Some(7);
+    check(&w).unwrap();
+    w.shared = Some(9);
     assert!(check(&w).unwrap_err().contains("no owner"));
     let mut w = ok.clone();
     w.members.push(("bob".into(), 7));
@@ -244,6 +253,8 @@ struct World {
     conns: Vec<(usize, ConnId)>,
     /// Whether the workload undoes, redoes and reverts (see [`undo_cross_check_repro`]).
     history: bool,
+    /// `Config::writers_max`.
+    cap: usize,
 }
 
 impl Drop for World {
@@ -257,12 +268,13 @@ fn file(dir: &std::path::Path) -> PathBuf {
     dir.join("ws").join("a.md")
 }
 
-fn open(dir: &std::path::Path, host: &Arc<H>) -> (SessionManager, Arc<Session>) {
+fn open(dir: &std::path::Path, host: &Arc<H>, cap: usize) -> (SessionManager, Arc<Session>) {
     let store = Arc::new(DocStore::open(dir.join("docs.redb")).unwrap());
     let c = Config {
         edit_rate_per_s: 1_000_000,
         edit_burst: 1_000_000,
         compact_entries: 8,
+        writers_max: cap,
         ..Config::default()
     };
     let mgr = SessionManager::new(store, host.clone(), c);
@@ -285,15 +297,16 @@ const PIDS: [(&str, ParticipantKind); 5] = [
 ];
 
 impl World {
-    fn new(seed: u64, history: bool) -> Self {
-        let dir = std::env::temp_dir().join(format!("k2mb-1writer-{}-{seed}", std::process::id()));
+    fn new(seed: u64, history: bool, cap: usize) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("k2mb-1writer-{}-{seed}-{cap}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("ws")).unwrap();
         std::fs::write(file(&dir), "one\ntwo\nthree\n").unwrap();
         let host = Arc::new(H {
             now: AtomicU64::new(1_000_000),
         });
-        let (mgr, s) = open(&dir, &host);
+        let (mgr, s) = open(&dir, &host, cap);
         Self {
             dir,
             host,
@@ -301,6 +314,7 @@ impl World {
             s,
             conns: Vec::new(),
             history,
+            cap,
         }
     }
 
@@ -391,7 +405,7 @@ impl World {
             _ => {
                 // a restart: everything reloads from the store; everyone rejoins
                 self.mgr.release().unwrap();
-                let (mgr, s) = open(&self.dir, &self.host);
+                let (mgr, s) = open(&self.dir, &self.host, self.cap);
                 self.mgr = mgr;
                 self.s = s;
                 let who: Vec<usize> = self.conns.drain(..).map(|c| c.0).collect();
@@ -404,23 +418,20 @@ impl World {
 }
 
 /// The workload, `seeds` seeds of `calls` calls, with the checks after every call.
-fn workload(seeds: std::ops::Range<u64>, calls: usize, history: bool) {
+fn workload(seeds: std::ops::Range<u64>, calls: usize, history: bool, cap: usize) {
     let mut edits = 0;
     let mut outside = 0;
+    let mut shared = 0;
     for seed in seeds.clone() {
         let mut rng = SmallRng::seed_from_u64(seed);
         let mut side = Side::new(Path::MainDoc).with_client_seed(seed).recording();
-        let mut w = with_side(&mut side, || World::new(seed, history));
+        let mut w = with_side(&mut side, || World::new(seed, history, cap));
         let mut externals = std::collections::HashSet::new();
         for n in 0..calls {
             if std::env::var_os("ONE_WRITER_TRACE").is_some() {
                 eprintln!("[one writer] seed {seed}, call {n}");
             }
-            if std::env::var("ONE_WRITER_DUMP")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                == Some(n)
-            {
+            if crate::differential::given("ONE_WRITER_DUMP") == Some(n) {
                 let c = w.conns[0].1;
                 let t = w.text();
                 eprintln!("[dump] text {t:?}");
@@ -440,6 +451,8 @@ fn workload(seeds: std::ops::Range<u64>, calls: usize, history: bool) {
                 panic!("seed {seed}, call {n}: {e}\n{writers:?}");
             }
             externals.extend(writers.external_owned);
+            let shares = |c: &ClientId| writers.live.iter().any(|x| x.0 == *c && x.1 > 0);
+            shared += usize::from(writers.shared.as_ref().is_some_and(shares));
         }
         assert!(
             externals.len() <= 1,
@@ -452,6 +465,11 @@ fn workload(seeds: std::ops::Range<u64>, calls: usize, history: bool) {
         "too few edits: {edits}"
     );
     assert!(outside > 0, "no outside edit was merged");
+    assert_eq!(
+        shared > 0,
+        cap > 0,
+        "calls with text under a shared writer: {shared}"
+    );
 }
 
 /// Edits (people and agents), undo, redo and revert, outside edits merged in, flushes,
@@ -463,11 +481,15 @@ fn workload(seeds: std::ops::Range<u64>, calls: usize, history: bool) {
 /// before it (the undo merge's debug cross-check caught it; `tests/outside_edit_undo.rs`).
 #[test]
 fn one_writer_per_client_under_a_random_workload() {
-    let seeds: u64 = std::env::var("ONE_WRITER_SEEDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(4);
-    workload(0..seeds, 250, true);
+    let seeds: u64 = crate::differential::runs("ONE_WRITER_SEEDS", 4);
+    workload(0..seeds, 250, true, 0);
+}
+
+/// The same workload in a doc of three writers: whoever comes after shares one, and each of its edits
+/// still goes on at its clock, whoever made the one before (check 4).
+#[test]
+fn one_writer_per_client_where_everybody_new_shares() {
+    workload(0..4, 250, true, 3);
 }
 
 /// Agent client IDs are reused (v0.9.7, `Config::reuse_agent_clients`), one writer at a time:
@@ -479,7 +501,7 @@ fn one_writer_per_client_under_a_random_workload() {
 #[test]
 fn agent_client_ids_are_reused_one_writer_at_a_time() {
     let mut side = Side::new(Path::MainDoc).with_client_seed(9).recording();
-    let mut w = with_side(&mut side, || World::new(90, false));
+    let mut w = with_side(&mut side, || World::new(90, false, 0));
     let agent = |pid: &str| Participant::new(pid, pid, "#123456", ParticipantKind::Agent, "cli");
     let person = |pid: &str| Participant::new(pid, pid, "#123456", ParticipantKind::Person, "tab");
     let checked = |w: &World, side: &mut Side| {
@@ -533,7 +555,7 @@ fn agent_client_ids_are_reused_one_writer_at_a_time() {
     s.leave(r2.conn).unwrap();
     // after a restart the store still names the agent's IDs: the lowest free one is taken
     w.mgr.release().unwrap();
-    let (mgr, s2) = with_side(&mut side, || open(&w.dir, &w.host));
+    let (mgr, s2) = with_side(&mut side, || open(&w.dir, &w.host, w.cap));
     w.mgr = mgr;
     w.s = s2.clone();
     let j4 = join(&mut side, &s2, agent("a0"));

@@ -47,14 +47,6 @@ const SYNC: &[&str] = &["(sync)"];
 const HOST: &[&str] = &["(host)"];
 /// Switching a doc's engine (190-199): host calls on the owner's word, each also an agent's
 /// verb.
-const SWITCHES: &[&str] = &["switch_to_native", "switch_to_standard", "(host)"];
-const SWITCH_OR_REVERT: &[&str] = &[
-    "switch_to_native",
-    "switch_to_standard",
-    "revert_switch",
-    "(host)",
-];
-const REVERT: &[&str] = &["revert_switch", "(host)"];
 const TO_NATIVE: &[&str] = &["switch_to_native", "(host)"];
 /// The annotation verbs that change a thread (and need the comment right).
 const ANNOT_CHANGE: &[&str] = &[
@@ -360,7 +352,7 @@ PACK_MISMATCH = e("MPC-E109", "pack_mismatch", Session, 4, "K-FMT-2", ANY,
      changed, or the host routed it to the wrong pack). Open it as its stored type, or ask \
      the host's operator; nothing changed.");
 
-// 110–119: edit guards and conflicts
+// 110–119: edit guards and conflicts (114, 115 and 119: what a host passes for presence)
 
 STALE = e("MPC-E110", "stale", Session, 1, "the version guard (--if-version), K-T0-5",
     &["@change", "write"],
@@ -451,6 +443,15 @@ SERVER_TOO_OLD = e("MPC-E118", "server_too_old", Session, 4, "client/WIRE.md (Se
      the server (one built on kit v0.15.0 or later speaks wire 3). Don't retry: the same server \
      refuses the same way.")
     .indirect("the JS client: a welcome whose wire is below its minWire (LiveOptions.minWire)");
+
+// 119: a doing line too long (presence, v0.29.1)
+
+DOING_TOO_LONG = e("MPC-E119", "doing_too_long", Session, 2,
+    "presence: the doing line (v0.29.1)", HOST,
+    "a doing line is at most {max} characters; this one has {chars}",
+    "The line on what you are doing is longer than the kit keeps. Nothing changed: your line \
+     is as it was. Say it in at most that many characters (details.max) and set it again.")
+    .indirect("a host's set_doing call (session/doing_bounds_tests.rs)");
 
 // 120–129: the text tools
 
@@ -694,7 +695,7 @@ NATIVE_ONE_REPLICA = e("MPC-E166", "native_one_replica", Session, 2,
     "this doc is on the native engine (a Beta), which keeps one copy, on the host; it can't be \
      synced to another copy",
     "Nothing was sent or applied. People and agents edit this doc through the host's verbs, \
-     on the host's one copy. To sync copies of it, switch the doc back to the standard engine.")
+     on the host's one copy, and a doc on the native engine is never synced to other copies.")
     .indirect("sync bytes for a native doc: a second replica (feature native)");
 
 NATIVE_BETA_OFF = e("MPC-E167", "native_beta_off", Session, 2,
@@ -708,7 +709,7 @@ NATIVE_NO_YJS = e("MPC-E168", "native_no_yjs", Session, 2,
     "the native engine (a Beta): no Yjs sync", SYNC,
     "this doc is on the native engine; Yjs sync bytes can't reach it",
     "Nothing was applied. A doc on the native engine takes no Yjs sync: edit it through the \
-     host's verbs, or switch the doc back to the standard engine to sync it with Yjs.")
+     host's verbs.")
     .indirect("Yjs sync bytes for a native doc (feature native)");
 
 NATIVE_ENGINE_MISSING = e("MPC-E169", "native_engine_missing", Session, 6,
@@ -718,7 +719,10 @@ NATIVE_ENGINE_MISSING = e("MPC-E169", "native_engine_missing", Session, 6,
     "The doc was made on the native engine, and this build doesn't include that engine, so the \
      doc was not opened. Nothing in it changed. The store and its other docs work as usual. \
      Open this doc with a build that has the native engine; don't retry here.")
-    .indirect("a native doc in a store opened by a build without the native engine");
+    .step("open", &[], "with a build that has the native engine: this build refuses the doc \
+     each time.")
+    .indirect("a native doc in a store opened by a build without the native engine, or a doc \
+     whose switch must be restored to an old copy on the native engine");
 
 // 170–179: addresses and cursors (src/addr.rs)
 
@@ -727,7 +731,8 @@ AMBIGUOUS_ADDRESS = e("MPC-E170", "ambiguous_address", Session, 2, "K-ADDR-2, K-
     "{given} names more than one {what}",
     "The address you gave names more than one thing (a name or a value two of them share), \
      so nothing was read or applied; the kit never picks the first one. details.candidates \
-     lists each one's own address (its key or ID) and where it is now: run the verb again \
+     lists each one's own address (its key or ID) and where it is now, the first 20 in the \
+     doc's order, and details.candidates_total how many there are: run the verb again \
      with the address of the one you mean.");
 
 POSITIONAL_NEEDS_VERSION = e("MPC-E171", "positional_needs_version", Session, 2, "K-ADDR-3",
@@ -789,7 +794,14 @@ LINE_ADDRESS_UNKNOWN = e("MPC-E177", "line_address_unknown", Session, 2, "K-ADDR
         "Line numbers can't be checked while the file can't be rendered, so list the rows to get \
          each one's key and position, then address the row by one of those.");
 
-// 180–189: the version a person's app opened (`note_opened`, a host call)
+TEXT_TOO_SHORT = e("MPC-E178", "text_too_short", Session, 2, "K-PURGE-1 (a purge by text)", HOST,
+    "{why}",
+    "The message is a whole sentence for the owner, with what to do instead. Nothing was deleted.")
+    .indirect("an owner's purge by text (tests/tier0_verbs.rs)");
+
+// 180–189: the version a person's app opened (`note_opened`, a host call). 184–188 are kept for a
+// replica that joins again: don't give them out. 189 is reserved (a replica's access lost after
+// it uploaded, `replica_access_lost_uploaded`, in the explicit-join design): don't give it out.
 
 OPENED_UNKNOWN = e("MPC-E180", "opened_version_unknown", Session, 4,
     "outside saves: the version the app opened", HOST,
@@ -821,24 +833,23 @@ NATIVE_EQUIVOCATION = e("MPC-E183", "native_equivocation", Session, 2,
      the sender from the host's store; don't retry the same bytes.")
     .indirect("a native update re-emitting a known change with other content (feature native)");
 
-// 190–199: switching a doc's engine (host calls: the standard engine and the native engine,
-// a Beta; docs/SESSIONS.md, "Switching a doc's engine"). 190 is left free: a switch never
-// refuses for being in progress, as callers wait on the doc's lock. Host calls on the owner's
-// word, each also an agent's verb (`switch_to_native`, `switch_to_standard`, `confirm_switch`,
-// `revert_switch`, `engine_info`), so each entry names its next step.
+// 190–199: switching a doc's engine, one way: to the native engine (a Beta; docs/SESSIONS.md,
+// "Switching a doc's engine"). 190 is left free: a switch never refuses for being in progress,
+// as callers wait on the doc's lock. Host calls on the owner's word, each also an agent's verb
+// (`switch_to_native`, `confirm_switch`, `engine_info`), so each entry names its next step.
+// 194 and 195 were a revert's, retired with it (never given out again).
 
 ENGINE_SWITCH_BUSY = e("MPC-E191", "engine_switch_busy", Session, 1,
-    "switching a doc's engine: under the doc's lock, alone", SWITCH_OR_REVERT,
+    "switching a doc's engine: under the doc's lock, alone", TO_NATIVE,
     "this doc's engine can't be switched now: {why}; nothing changed",
-    "Nothing changed, and the doc carries on on its engine: another live instance holds the \
-     doc, its cut or purge is running, or its file couldn't be written. Retry the switch \
-     shortly.")
+    "Nothing changed, and the doc carries on on its engine: its file couldn't be written at its \
+     head, or the store's native id salt was made meanwhile. Retry the switch shortly.")
     .step("engine_info", &[], "the doc's engine and any pending switch; then the same call again.")
-    .indirect("a switch of a doc another live instance holds, or whose file can't be written \
-     (the session's rows)");
+    .indirect("a switch of a doc whose file can't be written, or whose store's salt was made \
+     meanwhile (the session's rows)");
 
 ENGINE_SWITCH_MISMATCH = e("MPC-E192", "engine_switch_mismatch", Session, 2,
-    "switching a doc's engine: checked before it counts", SWITCH_OR_REVERT,
+    "switching a doc's engine: checked before it counts", TO_NATIVE,
     "the engine switch was checked and found a difference ({check}); nothing changed",
     "The doc stays on its engine, whole and usable: the switch was checked against the doc \
      before it counted, and the check named in details.check (with details.root when one root \
@@ -848,36 +859,34 @@ ENGINE_SWITCH_MISMATCH = e("MPC-E192", "engine_switch_mismatch", Session, 2,
     .indirect("a switch whose check finds a difference (a test's corrupted target)");
 
 ENGINE_SWITCH_PENDING = e("MPC-E193", "engine_switch_pending", Session, 2,
-    "switching a doc's engine: the old copy stays until confirmed", SWITCHES,
-    "this doc's last engine switch isn't confirmed yet: confirm it or revert it first",
+    "switching a doc's engine: the old copy stays until confirmed", TO_NATIVE,
+    "this doc's last engine switch isn't confirmed yet: confirm it first",
     "Nothing changed. The doc's last engine switch keeps the old engine's copy until its owner \
-     confirms the switch (which drops that copy) or reverts it (which puts the doc back on its \
-     old engine, with the edits made since). Do one of those, then switch again.")
-    .step("confirm_switch", &[], "confirm the last switch (or revert it), then switch again.")
-    .indirect("a second switch while one is pending (the session's rows)");
+     confirms the switch, which drops that copy. Confirm it, then try again.")
+    .step("confirm_switch", &[], "confirm the last switch, then try again.")
+    .indirect("a demotion, or a switch, while an older kit's switch to the standard engine is \
+     pending (the session's rows)");
 
 ENGINE_SWITCH_NONE_PENDING = e("MPC-E194", "engine_switch_none_pending", Session, 2,
-    "switching a doc's engine: a revert needs a pending switch", REVERT,
+    "switching a doc's engine: a revert needs a pending switch", HOST,
     "this doc has no engine switch to revert",
-    "Nothing changed. The doc has no pending engine switch: it was confirmed, reverted, or \
-     never made. The doc's engine info shows the engine it is on.")
-    .step("engine_info", &[], "the engine the doc is on.");
+    "Nothing returns this any more: the switch goes one way, to the native engine, and there is \
+     no revert. An older kit said it to a revert with no switch pending.")
+    .retired("0.29.0");
 
 ENGINE_SWITCH_NEEDS_ENGINE = e("MPC-E195", "engine_switch_needs_engine", Session, 6,
-    "switching a doc's engine: a build without the native engine can't restore its copy", REVERT,
+    "switching a doc's engine: a build without the native engine can't restore its copy", HOST,
     "this doc's old copy is on the native engine (format {stored_format}), which this build \
      doesn't have: it can't be reverted here",
-    "Nothing changed. Revert the switch with a build that has the native engine, or confirm it \
-     here, which drops the old copy and keeps the doc on the standard engine.")
-    .step("confirm_switch", &[], "keep the doc on the standard engine, the old copy dropped.")
-    .indirect("a revert to the native engine on a build without it (the store's rows)");
+    "Nothing returns this any more: there is no revert. An open that must restore an old copy \
+     on the native engine, on a build without it, is refused MPC-E169, that doc alone.")
+    .retired("0.29.0");
 
 ENGINE_SWITCH_BETA_OFF = e("MPC-E196", "engine_switch_beta_off", Session, 2,
     "switching a doc's engine: to the native engine (a Beta) only with the Beta on", TO_NATIVE,
     "the native engine (a Beta) is off on this host: a doc can't be switched to it",
     "Nothing changed: the doc stays on the standard engine. Ask the host's owner to turn the \
-     native engine Beta on, then switch again. Switching a doc back to the standard engine is \
-     never refused for this.")
+     native engine Beta on, then switch again.")
     .step("engine_info", &[], "the doc stays on the standard engine.");
 
 // ---------------------------------------------------------------- 2xx history and undo
@@ -959,6 +968,17 @@ VERSION_NO_CARRIER = e("MPC-E208", "version_no_carrier", History, 4, "the carrie
     .step("log", &[],
         "This version's file can't be rebuilt exactly; its content is still readable, and a \
          later version or the file now may serve instead.");
+
+NAMED_BY_PERSON = e("MPC-E209", "named_by_person", History, 3, "K-HIST-9",
+    &["version --name"],
+    "version {version} has a name that isn't a program's to change; nothing changed",
+    "A person named this version, or it is the doc's original under the kit's own name, so an \
+     agent or an app can neither replace the name nor take it off. (A version named before the \
+     kit noted who did counts as a person's.) Don't retry: give another version the name \
+     (without --version, the doc as it is now), or ask a person.")
+    .step("log", &[],
+        "That version's name isn't yours to change; give another one the name (log lists them, or \
+         name the doc as it is now), or ask a person to change it.");
 
 // ---------------------------------------------------------------- 3xx presence and claims
 
@@ -1145,6 +1165,30 @@ DECLINED_LIVE_TOO_LARGE = e("MPC-E415", "declined_live_too_large", Disk, 4,
         "The file is over the live size limit, so it stays at tier 0 (or 0.5) and opens the \
          ordinary way; read it there, and change it with its file verbs or ordinary file tools.");
 
+// one file, one session (`session/open_files.rs`)
+ALREADY_OPEN = e("MPC-E416", "already_open", Disk, 4, "K-DISK-14 (one file, one doc)", HOST,
+    "this file is already open under another name (already_open)",
+    "One file opens as one doc, and this one is open already under another name: the same name \
+     spelled another way (another case, a short name), or the name it had before only its case \
+     was changed. Nothing was read or made. Ask for the doc by the file's own name; if the file \
+     was just renamed, try again once the host has renamed its doc.");
+
+ONE_FILE_BUSY = e("MPC-E417", "file_busy", Disk, 1, "K-DISK-14 (one file, one doc)", HOST,
+    "this file is being opened or closed right now, under another name; try again (file_busy)",
+    "The same file's doc, under another name, is still opening and may fail, or is closing and \
+     writes the file a last time: there is no doc to go to. Nothing was read or made: try again \
+     in a moment.")
+    .indirect("two opens of one file at once, under two names (the session's rows)");
+
+// a file another program has (`session/disk.rs`, `in_use`). MPC-E418 is kept for another change.
+FILE_IN_USE = e("MPC-E419", "file_in_use", Disk, 1, "K-DISK-2, K-DISK-10",
+    &["flush", "mv", "(host)"],
+    "Another program is using this file right now. Try again in a moment.",
+    "Another program (a virus scanner, a backup, an app saving it) has the file and shares it with \
+     nobody for now. Nothing is lost: the doc keeps its changes, and they are written once the \
+     file is free. Try again in a moment.")
+    .indirect("another program's hold on the file, on Windows (the session's rows)");
+
 // ---------------------------------------------------------------- 5xx store
 
 STORE_FAILED = e("MPC-E501", "store_failed", Store, 6, "K-OFF-7", ANY,
@@ -1319,15 +1363,17 @@ CUT_DOC_OPEN = e("MPC-E525", "cut_doc_open", Store, 6, "no cut of an open doc", 
      idle tick or unload cuts it.")
     .indirect("a cut of a native doc another live instance holds open");
 
-STORE_RECOVERING = e("MPC-E526", "store_recovering", Store, 1, "grouped commits", ANY,
+STORE_RECOVERING = e("MPC-E526", "store_recovering", Store, 1, "a commit failed at the disk", ANY,
     "the store is recovering after a commit failed at the disk; retry",
-    "The store groups its commits, and one failed at the disk, so the changes not yet on disk \
-     are gone from it. Until the host reopens the store at its durable state and reloads every \
-     live doc from it, nothing of the store is read or written, so no one acts on changes that \
-     are about to be dropped. Nothing was applied. Retry: the doc is then at its durable state, \
-     and a change after it may be missing; read the doc again before writing at a base.")
-    .indirect("a read or a write of a grouped store between a commit failing at the disk and \
-     the host's next tick or flush");
+    "A commit failed at the disk (a full disk, say), and the store can't be written again until \
+     it is reopened. Until the host reopens the store at its durable state and reloads every \
+     live doc from it (its next tick or flush), nothing of the store is read or written, so no \
+     one acts on a change the store doesn't hold; with grouped commits, the changes not yet on \
+     disk are gone too. Nothing was applied. Retry: the doc is then at its durable state, and a \
+     change after it may be missing; read the doc again before writing at a base. While the \
+     disk stays full, each tick tries the reopen again: free space on it.")
+    .indirect("a read or a write of a store between a commit failing at the disk and the \
+     host's next tick or flush, which reopens it");
 
 ENTRY_ENGINE_REFUSED = e("MPC-E527", "entry_engine_refused", Store, 6, "a log of one engine", HOST,
     "a log entry of {entry} can't go in doc {doc}'s log: the doc is on engine {stored} (format \
@@ -1336,6 +1382,19 @@ ENTRY_ENGINE_REFUSED = e("MPC-E527", "entry_engine_refused", Store, 6, "a log of
      entries made by the doc's own engine.")
     .indirect("a store write of a log entry another engine made, or of an engine stamp the \
      doc's log doesn't fit (a kit bug)");
+
+LET_GO = e("MPC-E528", "let_go", Store, 1, "a doc let go", ANY,
+    "the manager let this doc go after a failed commit or move, while a call held it; open it \
+     again",
+    "A commit or a move failed at the disk while a call held this doc for longer than the \
+     manager waits for one, so the manager let the doc go instead of reloading it or moving it \
+     back. Letting it go loses nothing: its file is as it was, and when it is opened again it \
+     loads afresh from the store at what the disk holds, as every doc does after a failed commit.")
+    .step("open", &[],
+        "The manager let this doc go after a failed commit or move; open it again, then run \
+         your verb. Letting it go lost nothing.")
+    .indirect("a doc a call held past the manager's wait when a commit or a move failed at the \
+     disk (the grouped rows)");
 
 // ---------------------------------------------------------------- 6xx erasure
 
@@ -1363,6 +1422,24 @@ CACHE_KEY_DESTROYED = e("MPC-E603", "cache_key_destroyed", Erasure, 4, "K-PURGE-
      derived from it can be read again, and no key of that generation is given again. Drop \
      the cache: delete every entry sealed under that generation (details.generation), then \
      seal new entries under the space's current key.");
+
+PURGE_WAITING = e("MPC-E604", "purge_waiting", Erasure, 2,
+    "K-PURGE-1 (the door: changes waiting)", HOST,
+    "{why}",
+    "The message is a whole sentence for the owner. Nothing was deleted. The changes still \
+     waiting for a yes or no are in details.waiting: decide them first, or purge again with \
+     the flag that says to go ahead anyway (what they replaced then goes, and the question \
+     stays).")
+    .indirect("an owner's purge that would reach changes waiting for a yes or no \
+     (src/session/purge_waiting_tests.rs)");
+
+PURGE_LOOK_AGAIN = e("MPC-E605", "purge_look_again", Erasure, 1,
+    "K-PURGE-1 (the preview's token)", HOST,
+    "{why}",
+    "The message is a whole sentence for the owner. Nothing was deleted: what the purge would \
+     meet changed since its preview (the changes waiting for a yes or no, or the request). Show \
+     the new preview (details.waiting) and confirm with its token (details.token).")
+    .indirect("an owner's purge with a preview's token (src/session/purge_waiting_tests.rs)");
 
 // ---------------------------------------------------------------- 7xx tier 0 and blobs
 
@@ -1715,11 +1792,12 @@ KEYED_AT_LIMIT = e("MPC-E822", "keyed_at_limit", Structured, 2, "K-CSV-7 (keyed 
 // 823: a pack's refusal by its own code: a verb's in the text form (`refused: <code>: <why>`,
 // exit 2) whose code the pack registers no entry for (Pack::errors), the stop-gap until each
 // pack registers its codes; and a live change the pack's check refuses (Pack::check_edit,
-// whoever makes it: a person's edit, a host's, an agent's verb, undo, restore).
+// whoever makes it: a person's edit, a host's, an agent's verb, undo, restore), or a blob doc's
+// new version (BlobPack::check_change, the same).
 
 PACK_REFUSED = e("MPC-E823", "pack_refused", Structured, 2,
     "a pack's refusal by code (its own ids: Pack::errors; its check of a change: \
-     Pack::check_edit)", &["@pack", "@change", "(sync)", "(host)"],
+     Pack::check_edit, BlobPack::check_change)", &["@pack", "@change", "(sync)", "(host)"],
     "{code}: the pack refused the call",
     "The file type refused the call or the change: details.code is its own code for why \
      (details.reason, for a change its check refused), details.next its own way forward when \
@@ -1727,7 +1805,7 @@ PACK_REFUSED = e("MPC-E823", "pack_refused", Structured, 2,
      says; for a change the file type can't write to its file, make it through the file \
      type's own verbs, or leave that part of the doc as it is.")
     .indirect("a keyed pack's verb printing its refusal as text (tests/agent_results.rs), or \
-               its check of a live change (tests/pack_check_edit.rs)");
+               its check of a change (tests/pack_check_edit.rs, tests/tier0_verbs.rs)");
 
 // 824: a whole-file write from a read given while the file couldn't be rendered
 // (`ReadResult::render_failed`: the bytes it gave are the file as last synced)
@@ -1741,7 +1819,20 @@ BASE_UNRENDERED = e("MPC-E824", "base_unrendered", Structured, 2, "render net",
      which never need the file's bytes; once the file renders again, read it and write from \
      that read.");
 
-// 825–829: free, for structured docs.
+DROPPED_NOT_RESTORABLE = e("MPC-E825", "dropped_not_restorable", Structured, 2,
+    "keyed drop: a key is never reused", &["restore"],
+    "{reason}",
+    "A version restore or an outside save holds an element the kit dropped for good (deleted, \
+     then dropped once nothing could bring it back), and this file type can't bring it back \
+     under a new key whole (details.code says why). Nothing was applied, and nothing is written \
+     with a part missing. Make the element again with the file type's own verbs, or take its \
+     content from a version cut before its deletion (show --version).")
+    .step("log", &[],
+        "The element was dropped and can't come back whole here: find a version cut before its \
+         deletion, read the element there and make it again.")
+    .indirect("a restore or an outside save, by the pack's re-keying of a dropped element");
+
+// 826–829: free, for structured docs.
 
 // 830–869: the board file type's own agent verbs (k2-mpc-board), run by its host on the file
 // itself and listed with Registry::for_file. Each row names `@file`, then the board verbs
@@ -2095,19 +2186,17 @@ ANNOTATION_CAP = e("MPC-E907", "annotation_cap", Limits, 2, "K-ANN-1 (annot_* li
 
 WRITERS_DOC_CAP = e("MPC-E908", "writers_doc_cap", Limits, 2, "writers (writers_max)", CHANGE,
     "read-only: this doc has {count} writers (the most is {max})",
-    "This doc already holds as many writers as it allows, and writers stay in the doc for \
-     good, so this connection can read but not edit. Nothing changed. Don't retry in a loop: \
-     a reconnect from a device that has edited this doc before may edit again.")
-    .step("cat", &[],
-        "The doc holds all the writers it allows, so this connection is read-only; read it, and \
-         don't retry in a loop.");
+    "Nothing returns this any more: a doc at its writers cap (writers_max) is read-only for nobody. \
+     Whoever comes after edits under one writer they share, and blame and undo tell them apart. \
+     An older kit said it to a connection that could read but not edit.")
+    .retired("0.29.0");
 
 NATIVE_TEXT_CAP = e("MPC-E909", "native_text_cap", Limits, 2,
     "the native engine (a Beta): a doc's live text", CHANGE,
     "this doc's live text would be {would_be} bytes, past the native engine's {limit}-byte cap",
     "Nothing was applied, and nothing in the doc was dropped. A doc on the native engine (a \
      Beta) holds at most details.limit bytes of live text, all its text together. Make the \
-     change smaller or remove text first; or switch the doc back to the standard engine.")
+     change smaller or remove text first.")
     .indirect("an edit past a native doc's live-text cap (feature native)");
 
 LIVE_FILE_CAP = e("MPC-E910", "live_file_cap", Limits, 2,
@@ -2311,5 +2400,12 @@ SWITCH_TOKEN_MISMATCH = e("MPCE-E585", "switch_token_mismatch", Store, 6,
     "Nothing was changed: the kit released a store switch with a token that isn't this doc's \
      open one, a kit bug. Close the doc and open it again (its store is as the last commit left \
      it), and report it.")
+    .indirect("the native engine's store (feature native)");
+
+STORE_MOVED = e("MPCE-E1018", "store_moved", Store, 1,
+    "the native engine's seam (stable codes)", &["(host)"],
+    "the engine refused the write: another writer changed this document's store",
+    "Nothing was written and the document is unchanged. Reload the document from the store, \
+     then make the change again.")
     .indirect("the native engine's store (feature native)");
 }

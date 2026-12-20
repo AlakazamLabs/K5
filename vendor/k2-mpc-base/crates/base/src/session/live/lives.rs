@@ -3,7 +3,7 @@
 //! What a client reads its own changes by, so a tab that slept past its writer's park never takes
 //! the next holder's changes for its own lost one. The marks behind it: `store/lives.rs`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::*;
 use crate::store::NewLife;
@@ -15,14 +15,35 @@ pub(super) struct Lives {
     marks: BTreeMap<(ClientId, Seq), ClientId>,
     /// Each writer's last connection in this load: its lease's token and its id.
     told: HashMap<ClientId, (u64, ClientId)>,
+    /// Every id the doc's changes in the live window were logged under, and those of the changes made
+    /// under the shared writer since the load: the ids of connections a tab may still take a change
+    /// for (`shared.rs`).
+    logged: HashSet<ClientId>,
 }
 
 impl Lives {
-    pub(super) fn load(store: &DocStore, id: DocId) -> Result<Self> {
+    /// The doc's marks, and the ids its log names in the live window (`window` changes) before
+    /// `version`: a tab asks for no change older than that (`since` refuses it, `MPC-E112`, and the
+    /// client reads the whole text), so an id named only before it can be no tab's mistake, as a
+    /// mark past the window can't. The window is counted as `since` counts it, in numbers, the doc's
+    /// `lost` ones among them (`Lost::reach`): they are no changes.
+    pub(super) fn load(
+        store: &DocStore,
+        id: DocId,
+        version: Seq,
+        lost: &crate::store::Lost,
+        window: u64,
+    ) -> Result<Self> {
         let marks = store.life_marks(id)?.into_iter();
+        // the plant: the window counted in changes, as if no number was lost
+        let reach = match crate::beta_plant::planted("logged-ids-by-changes") {
+            true => window,
+            false => lost.reach(version, window),
+        };
         Ok(Self {
             marks: marks.map(|(c, v, told)| ((c, v), told)).collect(),
             told: HashMap::new(),
+            logged: store.logged_ids(id, version.saturating_sub(reach))?,
         })
     }
 
@@ -37,7 +58,9 @@ impl Lives {
 
     /// Whether `c` is an id a connection of this doc has gone by.
     pub(super) fn names(&self, c: ClientId) -> bool {
-        self.marks.values().any(|t| *t == c) || self.told.values().any(|(_, t)| *t == c)
+        // the plant: the ids only the log names are free again after a reload
+        let logged = self.logged.contains(&c) && !planted_logged_ids_ignored();
+        self.marks.values().any(|t| *t == c) || self.told.values().any(|(_, t)| *t == c) || logged
     }
 
     /// The mark a change after `version` by a connection that goes by `told` writes: `None` when
@@ -54,6 +77,11 @@ impl Lives {
             told,
             past: self.past(version + 1, window),
         })
+    }
+
+    /// A change under the shared writer landed, logged under the id of connection `c`.
+    pub(super) fn logged(&mut self, c: ClientId) {
+        self.logged.insert(c);
     }
 
     /// `new`'s mark landed at version `first`.
@@ -105,6 +133,9 @@ impl Session {
         st.members.iter().any(|m| m.client == c || m.wire == c)
             || st.writers.contains(c)
             || st.lives.names(c)
+            || st.shared.is(c)
+            // one nobody owns: a shared writer the doc had before
+            || st.doc.clock_of(c) > 0
     }
 
     /// The id of the connection joining now on writer `pick.client` under `token`, whose client
@@ -148,6 +179,15 @@ impl Session {
     }
 }
 
+/// The planted fault [`crate::differential::MintMutant::LoggedIdsIgnored`]. Without the `differential`
+/// feature there is no hook: `false`.
+fn planted_logged_ids_ignored() -> bool {
+    plant_on!(
+        crate::differential::mint_mutant()
+            == Some(crate::differential::MintMutant::LoggedIdsIgnored)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +196,7 @@ mod tests {
         Lives {
             marks: marks.iter().map(|&(c, v, t)| ((c, v), t)).collect(),
             told: HashMap::new(),
+            logged: HashSet::new(),
         }
     }
 

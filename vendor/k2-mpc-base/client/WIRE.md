@@ -59,6 +59,11 @@ says which it speaks in `welcome.wire`; a welcome without it is wire 2.
   change. **A client with it on an older host** (no `cells` or `cell_claims` in
   `welcome.features`, no `grid` in the view schema) sends neither, shows no cells, and its grid
   helpers have no grid to read.
+- **The doing line and `ended`** (after v0.29.0) are additive within wire 3 too. **A client before
+  them** ignores the roster kind `doing` and the `doing` field (a kind and a field it doesn't
+  know), and reads `left` with `reason: "ended"` as the leave it is (it never typed the reason);
+  the earlier goldens hold neither, byte for byte as before. **A client with them on an older host**
+  (no `doing` in `welcome.features`) shows no doing line.
 - **A wire-3 client on a wire-2 host** (no `welcome.wire`, no `focus` or `range` in
   `welcome.features`): it sends no `focus` or `range` frame (the setters record the value, and
   send it on a later connection whose host lists the feature, as for `presence`); a change event
@@ -141,6 +146,11 @@ interface Welcome {
   replace bytes `start..end` with `insert`. The shared test vectors write hunks as
   `[start, end, insert]` arrays to keep the files small; that's the vectors' format only. A frame's hunks are canonical: sorted, non-overlapping, touching hunks
   joined; an insertion may be followed by a deletion starting at the same point.
+- **An empty change** (kit after v0.28.2): a version number the server lost in a stop and gives to
+  no change is in an `events` reply as a change by `kit:lost`, `client: 0`, with no hunks, so the
+  versions there stay consecutive. The client counts it and shows nothing. No `change` frame is
+  ever one: after a stop the first live change comes after the lost numbers, the client sees a gap
+  and asks `since` once.
 - **Versions** are the doc's `Seq`: consecutive; a change touching several roots gives one event
   per root, all with the same version, in any order. The client applies each (root, version)
   once: a root's event at a version it has already seen for another root is applied, a second
@@ -186,7 +196,7 @@ The connection's own `edit` is answered by `ack` and must not also arrive as a `
 | `type` | Fields | Session call | Reply |
 |---|---|---|---|
 | `hello` | `root`, `resume?` | (optional; for a host that can't take them in its connect request) | `welcome` |
-| `edit` | `op`, `root`, `base`, `hunks`, `group?` | `edit_at_base(conn, root, base, hunks, EditOptions::group(group))` | `ack` or `refused` |
+| `edit` | `op`, `root`, `base`, `hunks`, `group?`, `behind_words?` | `edit_at_base(conn, root, base, hunks, EditOptions::group(group))`, with `.behind_words()` when `behind_words` is `true` ([Typed behind a changed word](#typed-behind-a-changed-word)) | `ack` or `refused` |
 | `since` | `op`, `version` | `events_since(conn, version)` | `events` or `refused` |
 | `snapshot` | `op` | `read(conn)`: the root's text and the version | `snapshot`, or `closed` (too large) |
 | `cursor` | `root`, `version`, `anchor`, `head` | `set_cursor(conn, root, At::Byte(anchor), At::Byte(head))`, mapped to now first ([Carets](#carets)) | none |
@@ -336,6 +346,30 @@ They sit outside the doc's numbering: none of them takes or moves a version.
 | `cell_claims` (wire 3, after v0.15.1) | `claim` with `cells` ([Claim frames](#claim-frames)) |
 | `view_address` (wire 3, after v0.18.0) | `view_address` |
 | `time_position` (wire 3, after v0.18.0) | `time_position` |
+| `behind_words` (wire 3, after v0.28.2) | `edit` with `behind_words: true` ([Typed behind a changed word](#typed-behind-a-changed-word)) |
+| `doing` (wire 3, after v0.29.0) | none: the host sends the roster kind `doing` and `doing` on entries and devices ([The roster](#the-roster)); a participant sets its line through its host (`Session::set_doing`) |
+
+### Typed behind a changed word
+
+Text a person types right behind a word that another change replaces at that moment is inserted
+inside what that change replaced, and the server refuses it (`MPC-E111`, `insert_inside_deleted`).
+With this feature it goes behind the word's new text instead, where that place is clear:
+
+- **What goes:** an insertion that starts with a blank, a stop or a comma (a word of its own), at
+  the end of a word the other change took, and that word has a clear place in its new text: behind
+  its last word when it was the last word taken, else behind the word in the same place when the
+  change has as many words as it took. "two" became "TWO", " more" typed after it: "TWO more".
+- **What stays refused:** anything else, a letter typed at the word's end among them; a word the
+  change took out with nothing in its place; a change with another number of words; and a place
+  where what was typed would be joined to the word after it.
+- **The same rule on both sides.** The kit's `session::rebase::behind_word` (with `rebase_ours_on`)
+  and the client's `behindWord` (with `rebaseOurs(ours, since, base)`) are one rule; the shared
+  vectors `crates/base/tests/vectors/live_behind_words.json` pin it.
+- **Asked per edit.** A client sends `behind_words: true` on an `edit` only on a connection whose
+  `welcome.features` lists `"behind_words"`, and foresees by the rule then only. The host passes it
+  as `EditOptions::behind_words`. An edit without it is refused as before, so a client that doesn't
+  know the rule never sees a refusal it foresaw go through; a host that doesn't list the name never
+  gets the field.
 
 ## Claim frames
 
@@ -420,7 +454,11 @@ this spec, no socket.
   absent when there is nothing to run, and from an older host. The ids the client acts on:
   - `MPC-E111` (`write_conflict`): the edit met competing text. The client takes the change out
     of its text and hands it to `onRejected` (the typed text, the hunks, the base, the region);
-    `details.conflicts` is passed along.
+    `details.conflicts` is passed along. Two kinds the client doesn't foresee, both of a deletion
+    (`why`): its text was written back since, by a save of the file by another program most often
+    (`deleted_text_back`), or others changed its place and what is left of it would join two words the
+    person didn't join (`deletion_joins_words`). The text is there as the others left it, what was
+    typed after the deletion stays, and `placeRejection` answers `conflict`.
   - `MPC-E112` (`base_expired`): `base` (or `since`'s version) is past the live window
     (1,000 changes, 4 MiB of events by default), or the changes since don't fit one frame. The
     client hands everything pending to `onRejected` and emits `onReload`; the host (its editor) calls `LiveText.reload()`, which sends `snapshot` and resets to the reply.
@@ -712,6 +750,8 @@ a frame over it, and the host refuses one cleanly:
   viewport, client?}`, `focus {who, focus, client?}` and `range {who, range, client?}` (wire 3)
   ([below](#selection-pointer-and-viewport-in-the-roster)),
   `cells {who, cells, client?}` (a live grid, [below](#the-live-grid)),
+  `doing {who, doing, client?}` (after v0.29.0: a participant's doing line, by the rule for
+  `selection`; `null` when cleared or its connection left),
   `claim_started {who, claim, lines, bytes?, note, hold, for_edit, expires_ms, version, actor,
   started_ms}`, `claim_started_elems {who, claim, root, keys, note, hold, expires_ms, version,
   actor, started_ms}`, `claim_started_cells {who, claim, container, ranges, note, hold,
@@ -815,7 +855,7 @@ the kit's own final roster.
 | `rights` | `"edit"` when the kit's `Rights` has `read` and `edit`; `"read"` with `read` only; `"none"` otherwise. `history` and `owner` aren't sent |
 | `role` | `"editor"` / `"viewer"` (`Role`) |
 | `kind` | `ParticipantKind` in lower case: `person`, `agent`, `app`, `external`, `restore`, `import` |
-| `reason` (`left`) | `LeaveReason`: `left`, `idle`, `kicked`, `rights_lost`, `rolled_back` (after v0.22.0) |
+| `reason` (`left`) | `LeaveReason::as_str`: `left`, `idle`, `kicked`, `rights_lost`, `rolled_back` (after v0.22.0), `ended` (after v0.29.0: the host ended the participant everywhere, `SessionManager::end_participant`). Any reason is a leave: a client reads one it doesn't know as `left` |
 | `how` (`claim_ended`) | `ClaimEnd::as_str`: `released`, `edited`, `expired`, `left`, `reset`, `deleted`, `gone_outside_save` (after v0.18.0; a client reads a reason it doesn't know as `deleted`) |
 | `keys` (`claim_ended`) | `RosterEvent::ClaimEnded::addresses`, only when not empty: a claim on elements (or a blob doc's nodes), its elements by address as they were when it was taken, in key order |
 | `note` (`note`) | `NoteKind::as_str` |
@@ -834,6 +874,7 @@ the kit's own final roster.
 | `RosterEvent::Focus`, `Range` (wire 3) | `{kind: "focus" \| "range", who, <kind>: value or null}`, then `client` only when the event's `client` is `Some` |
 | `TimePosition` (after v0.18.0) | `{at, state, at_ms}`, then `in` and `rate` only when it has them: `at` and `rate` strings exactly as set, `state` `PlayState::as_str` (`playing`, `paused`), `at_ms` a JSON number (host clock) |
 | `RosterEvent::ViewAddress`, `TimePosition` (after v0.18.0) | `{kind: "view_address" \| "time_position", who, <kind>: value or null}` (the address a string), then `client` only when the event's `client` is `Some`. A roster entry and a device carry `view_address` and `time_position` only when they have one |
+| `RosterEvent::Doing` (after v0.29.0) | `{kind: "doing", who, doing}`, `doing` a string (at most 120 characters, the participant's own words) or `null` (cleared, or its connection left), then `client` only when the event's `client` is `Some`. A roster entry and a device carry `doing` (`RosterEntry::doing`, `Device::doing`) only when they have one |
 | `ErrorReport` | exactly `ErrorReport::to_json()`: `{id, exit, message, next, next_step, rule, details}`, `next_step` = `{verb, args, why}`, absent when there is nothing to run (and before kit v0.10.1). Clients key on `id`; `message`, `next` and `next_step` are for people (a host renders `next_step` in its own syntax) |
 | `RosterEvent::Overwritten {to, overwrite}` → `overwritten` | `{kind: "overwritten", to, change, version, restore_from, source, rule, row, line, cells, more, not_shown, withheld, no_history, message}`, every field always present: `to` = `to` (`Who`'s `Display`, the subscriber's own, since the kit sends it only to its author's subscriptions); `change`, `source`, `rule`, `more`, `not_shown`, `withheld`, `no_history` = the `Overwrite`'s fields of those names; `version`, `restore_from`, `row`, `line` = the `Overwrite`'s `Option`s, `null` when `None`; `cells` (below); `message` = the `Overwrite`'s `Display` (`to_string()`), which holds the person's text |
 | `cells` | in order: first `{region, col, yours, file, cut}` from the `Overwrite`'s own top-level `region`, `col`, `yours`, `file`, `cut` (its first place), then one `{region, col, yours, file, cut}` per entry of `also` (an `OverwriteCell`, same fields), in `also`'s order. `col` is `null` when `None`. A roll-up (`rule: "rollup"`, `Overwrite::is_rollup`) has no place: `cells: []` (its `region` is empty; don't send it) |
@@ -1096,7 +1137,8 @@ forwards it as it is. The save's change, when it made one, comes first as its ow
   - `ingested`: taken in by key; `rev` the doc's version after it (`DiskCheck::Ingested`).
   - `kept_both`: the save is the doc at `rev`; what was live before is kept as the stored version
     `kept` and as the conflict copy `copy {name, path, doc?}` (`DiskCheck::Conflict`): `name` its
-    file name, `path` relative to the doc's file's folder as the kit records it, `doc` its doc
+    file name, `path` relative to the doc's file's folder as the kit records it, `/` between the
+    names (`<outside>/` and the name when the copies' folder is outside the doc's root), `doc` its doc
     address when the copy is itself a kit document (the host's `Host::document_at`); `copy` is
     `null` when it couldn't be written.
   - `declined`: the file can't be a live doc any more (`DiskCheck::Declined`): `code` the pack's

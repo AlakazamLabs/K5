@@ -14,8 +14,9 @@
 //!
 //! **Exits** (§3.3): an unknown or deleted element, `#N` past the end, a `--where` with no
 //! match, a sort column that doesn't exist: **4** (nothing applies). An ambiguous name or
-//! `--where`: **2**, `MPC-E170 ambiguous_address`, the line listing the keys and
-//! `details.candidates` each one's `@k:` address and `#N` (never the first match).
+//! `--where`: **2**, `MPC-E170 ambiguous_address`, the line naming the first 20 keys (and how many
+//! more), `details.candidates` the same 20 with their `@k:` and `#N`, `details.candidates_total`
+//! how many match (never the first match).
 //! More values than columns, a bad value (NUL, over 64 KiB), renaming with the header off, a
 //! bad flag: **2**. `--if-version`, `--base` and the claim
 //! policy are the kit's (taken out of the arguments before these see them).
@@ -215,26 +216,57 @@ fn refusal(exit: u8, message: impl Into<String>) -> Refusal {
     }
 }
 
-/// An ambiguous name or `--where`: exit 2 with the keys listed, and each match's
-/// `@k:` address and `#N` among the live elements in `details.candidates`.
-fn ambiguous(what: &str, given: &str, axis: &Axis, many: &[Key], message: String) -> Refusal {
-    let candidates: Vec<addr::Candidate> = many
-        .iter()
-        .map(|k| {
-            let c = addr::Candidate::new(Addr::Key(k.to_string()).to_string());
-            match axis.live().position(|x| x == k) {
-                Some(i) => c.at(format!("#{}", i + 1)),
-                None => c,
+/// At most this many candidates an ambiguous name or `--where` lists, first in the axis's live
+/// order (`details.candidates`, and the keys its line names); `details.candidates_total` says
+/// how many there are. The index reads' number ([`crate::index::CANDIDATES_MAX`]).
+const CANDIDATES_MAX: usize = crate::index::CANDIDATES_MAX;
+
+/// An ambiguous name or `--where`: exit 2, `MPC-E170`, its first [`CANDIDATES_MAX`] matches in
+/// the axis's live order, each with its `@k:` address and `#N` (all found in one walk of the
+/// live elements, which stops at the last one listed), `candidates_total`, and the line
+/// `{head}: r2, r3 (name one by key)`; past the cap it names how many more, and `all`, which
+/// lists every one.
+fn ambiguous(
+    what: &str,
+    given: &str,
+    axis: &Axis,
+    many: &[Key],
+    head: String,
+    all: &str,
+) -> Refusal {
+    let wanted: HashSet<&Key> = many.iter().collect();
+    let mut shown: Vec<(&Key, usize)> = Vec::new();
+    for (i, k) in axis.live().enumerate() {
+        #[cfg(any(test, feature = "differential"))]
+        crate::differential::count_candidate_step();
+        if wanted.contains(k) {
+            shown.push((k, i + 1));
+            if shown.len() == CANDIDATES_MAX {
+                break;
             }
+        }
+    }
+    let candidates: Vec<addr::Candidate> = shown
+        .iter()
+        .map(|(k, n)| {
+            addr::Candidate::new(Addr::Key(k.to_string()).to_string()).at(format!("#{n}"))
         })
         .collect();
+    let keys = shown
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = many.len() - shown.len();
+    let message = if more == 0 {
+        format!("{head}: {keys} (name one by key)")
+    } else {
+        format!("{head}: {keys} and {more} more (name one by key; {all} lists every one)")
+    };
+    let report = addr::ambiguous(message.clone(), what, given, &candidates)
+        .with("candidates_total", many.len());
     Refusal {
-        report: Some(Box::new(addr::ambiguous(
-            message.clone(),
-            what,
-            given,
-            &candidates,
-        ))),
+        report: Some(Box::new(report)),
         ..refusal(2, message)
     }
 }
@@ -361,10 +393,6 @@ enum Want {
     AnyKnown,
 }
 
-fn keys_text(keys: &[Key]) -> String {
-    keys.iter().map(Key::as_str).collect::<Vec<_>>().join(", ")
-}
-
 fn by_key(t: &Table, root: &'static str, k: &Key, want: Want) -> Result<Key, Refusal> {
     let (axis, what, restore) = if root == ROWS {
         (&t.rows, "row", "row restore --row")
@@ -423,11 +451,8 @@ fn by_name(t: &Table, name: &str) -> Result<Key, Refusal> {
             name,
             &t.cols,
             &many,
-            format!(
-                "{} columns are named {name:?}: {} (name one by key)",
-                many.len(),
-                keys_text(&many)
-            ),
+            format!("{} columns are named {name:?}", many.len()),
+            "col list",
         )),
     }
 }
@@ -482,11 +507,8 @@ fn resolve_row(t: &Table, row: &RowAt, want: Want, pos: &Pos<'_, '_>) -> Result<
                     &format!("{c}={value}"),
                     &t.rows,
                     &many,
-                    format!(
-                        "{} rows where {c} is {value:?}: {} (name one by key)",
-                        many.len(),
-                        keys_text(&many)
-                    ),
+                    format!("{} rows where {c} is {value:?}", many.len()),
+                    &format!("row list --where {c}={value}"),
                 )),
             }
         }

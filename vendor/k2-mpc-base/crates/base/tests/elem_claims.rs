@@ -886,11 +886,22 @@ fn a_held_claim_ends_with_its_connection() {
 /// A claim is usually taken before a first edit, when a person's client ID has no owner row yet.
 /// It names its holder from the live connection, not the store: the refusal, the roster's start
 /// and a later subscriber's snapshot all say who. A person's edit is never refused, so the one
-/// refused here is an agent's.
+/// refused here is an agent's. Where everybody shares (cap 1) the person's handle never gets
+/// an owner row, before or after: the first change still ends the claim, and it is the
+/// person's, under their connection's id.
 #[test]
 fn a_person_who_has_not_written_yet_is_named_by_their_claim() {
+    for cap in [0, 1] {
+        named_by_their_claim(cap);
+    }
+}
+
+fn named_by_their_claim(cap: usize) {
     under_struct_mutant(|| {
-        let f = fx("unwritten");
+        println!("a_person_who_has_not_written_yet_is_named_by_their_claim: cap {cap}");
+        let mut config = Config::default();
+        config.writers_max = cap;
+        let f = fx_with(&format!("unwritten-{cap}"), config);
         let key = DocKey {
             space: "ws".into(),
             path: "a.items".into(),
@@ -945,7 +956,19 @@ fn a_person_who_has_not_written_yet_is_named_by_their_claim() {
         // the first change lands the row, and ends the claim
         f.edit(ada.conn, ClaimPolicy::Ignore, set_prop("i1", "x"))
             .unwrap();
-        assert_eq!(owner().as_deref(), Some("ada"));
+        if cap == 0 {
+            assert_eq!(owner().as_deref(), Some("ada"));
+        } else {
+            assert!(ada.shared_writer, "control: cap {cap}");
+            assert_eq!(owner(), None, "row: cap {cap}: a handle is nobody's writer");
+            let log = f.store.load(id).unwrap().updates;
+            let (_, last) = log.last().expect("the change");
+            assert_eq!(
+                (last.author.as_str(), last.client),
+                ("ada", ada.wire_id),
+                "row: cap {cap}: the first change is ada's, under her connection's id"
+            );
+        }
         assert_eq!(f.ended(c.id), Some(ClaimEnd::Edited));
     });
 }

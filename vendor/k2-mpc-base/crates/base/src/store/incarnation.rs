@@ -13,7 +13,7 @@
 //! - the last opener didn't close the store cleanly ([`OPEN`] still set): a process killed or stopped, or a backup
 //!   or copy taken while the store was open, or a rewrite stopped between its swap and its
 //!   re-record of the file;
-//! - the store file isn't the one recorded (its `(dev, ino)` on Unix, or a hash of its
+//! - the store file isn't the one recorded (its `(dev, ino)`: `file_identity`; or a hash of its
 //!   canonical path on every platform): a copy, a move, a restore written as a new file;
 //! - the incarnation isn't there (a new store, or one whose rows were removed).
 //!
@@ -25,7 +25,8 @@
 //!
 //! A host sees nothing of a rotation but a fresh writer for each person and agent of a native doc once (their
 //! owner rows stay: authorship names the same participant). **Not detected:** a cleanly
-//! closed backup restored in place over the same file (same path, same inode). A host that
+//! closed backup restored in place over the same file (same path, same inode), and, where the file
+//! system has no file ids (a Windows one, not NTFS or ReFS), one put in its place. A host that
 //! restores a native store restores it as a new file, or removes these rows
 //! (`docs/SESSIONS.md`). Six `meta` rows (u64 values, as the native salt's), which a kit
 //! without the native engine copies through and never reads.
@@ -38,7 +39,8 @@ use super::{StoreError, META};
 
 /// The incarnation's epoch, as two little-endian halves.
 const EPOCH: [&str; 2] = ["writer_epoch_lo", "writer_epoch_hi"];
-/// The store file's `(dev, ino)` when the epoch was recorded (Unix; 0 elsewhere).
+/// The store file's `(dev, ino)` when the epoch was recorded (0, 0 where the file system has none,
+/// and from a kit that read no file ids on Windows: that store rotates once, at its first open).
 const FILE: [&str; 2] = ["writer_file_dev", "writer_file_ino"];
 /// The first 8 bytes of a hash of the store file's canonical path, little-endian.
 const PATH: &str = "writer_path_hash";
@@ -67,13 +69,19 @@ pub(crate) struct Incarnation {
     pub(crate) rotation: Rotation,
 }
 
-/// The store file's identity as recorded: `(dev, ino)` (0, 0 where the platform has none) and
+/// The store file's identity as recorded: `(dev, ino)` (0, 0 where the file system has none) and
 /// its path hash.
 fn file_of(path: &Path) -> ([u64; 2], u64) {
-    let id = crate::session::file_identity(path)
-        .ok()
-        .flatten()
-        .map_or([0, 0], |i| [i.dev, i.ino]);
+    // the plant: the file has no identity, as on Windows before the kit read file ids there, so
+    // another file put at the store's path is taken for the store
+    let id = if crate::beta_plant::planted("store-file-no-identity") {
+        [0, 0]
+    } else {
+        crate::session::file_identity(path)
+            .ok()
+            .flatten()
+            .map_or([0, 0], |i| [i.dev, i.ino])
+    };
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let h = crate::hash::sha256(canon.to_string_lossy().as_bytes());
     let hash = u64::from_le_bytes(h[..8].try_into().expect("8 bytes"));

@@ -7,7 +7,7 @@
 //
 // `M2_BENCH_QUICK=1` runs the small sizes only. Every line it prints starts with `BENCH`.
 //
-// `M2_BENCH_GATE=1` runs only the M2 targets and exits 1 if one is missed (the gate runs it,
+// `M2_BENCH_GATE=1` runs only the M2 targets and exits 1 if one is missed (run it by hand,
 // pinned to one core): p95 per acknowledged keystroke under 1 ms at 1 MB and under 2 ms at 4 MB
 // (ASCII and CJK/emoji, typing at the end, the middle and the start), and a `since` reply of 500
 // events under 100 ms at 1 MB. (The editor binding's byte-index lines left with the editor.)

@@ -694,6 +694,7 @@ fn remint_carry_turns_the_restored_copy_into_the_current_text() {
                         insert: ins.into(),
                         deleted: String::new(),
                         redacted: false,
+                        replaced_gone: false,
                         roots: Some(crate::store::HunkRoots {
                             inserted: vec![(ins.len() as u32, su.of(ins), x1, c0)],
                             deleted: Vec::new(),

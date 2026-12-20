@@ -68,9 +68,24 @@ impl From<ParticipantKind> for crate::store::AuthorKind {
     }
 }
 
+/// Who a participant names a version as: a person, or a program, which is anyone the host joined as
+/// anything else (an agent, an app). A script the host joins as a person is one.
+impl From<ParticipantKind> for crate::store::Namer {
+    fn from(k: ParticipantKind) -> Self {
+        match k {
+            ParticipantKind::Person => Self::Person,
+            _ => Self::Program,
+        }
+    }
+}
+
 /// The participant that applies changes made to the file outside the kit (another program
 /// saving it). It has its own client ID per doc, and its changes are logged `via: "disk"`.
 pub const EXTERNAL_PID: &str = "kit:external";
+
+/// The author of a version number a stop lost, at which nothing happened
+/// ([`crate::session::ChangeEvent::is_filler`]).
+pub const LOST_PID: &str = "kit:lost";
 
 /// Blame's author for text whose client the store has no owner for (never a guess).
 pub const UNKNOWN_PID: &str = "kit:unknown";
@@ -106,6 +121,13 @@ pub struct Participant {
     /// an old clock, and the engine would drop that content without an error. Set by the
     /// host ([`Participant::own_replica`]); default false.
     pub own_replica: bool,
+    /// The agent (pid) this participant is a helper of: a sidecar or a subagent working for it
+    /// (v0.29.1). Set by the host ([`Participant::part_of`]), only for such helpers. Metadata,
+    /// as `on_behalf_of` is: the helper's changes, rights and presence are its own. It groups
+    /// the helper under its agent in the holds index ([`super::HoldRow::part_of`]), and
+    /// [`super::SessionManager::end_participant`] on the agent ends its helpers too. Must not
+    /// be empty, reserved, or the participant's own pid.
+    pub part_of: Option<String>,
 }
 
 impl Participant {
@@ -126,7 +148,15 @@ impl Participant {
             home: None,
             on_behalf_of: None,
             own_replica: false,
+            part_of: None,
         }
+    }
+
+    /// Mark this participant as a helper of the agent `pid` (see
+    /// [`Participant::part_of`](field@Participant::part_of)).
+    pub fn part_of(mut self, pid: impl Into<String>) -> Self {
+        self.part_of = Some(pid.into());
+        self
     }
 
     /// Mark this participant as editing through a replica of its own (see
@@ -653,6 +683,16 @@ pub struct RosterEntry {
     /// The most active connection's time position that has one: their playhead
     /// ([`super::Session::set_time_position`]).
     pub time: Option<TimePosition>,
+    /// When they joined (host clock, ms): the earliest join among their connections now in
+    /// this doc (v0.29.1). A second connection doesn't change it; it starts again only after
+    /// their last connection left.
+    pub since_ms: u64,
+    /// Their latest call on any of their connections (host clock, ms; v0.29.1).
+    pub last_active_ms: u64,
+    /// Their own line on what they are doing ([`super::Session::set_doing`]): the most recently
+    /// set among their connections, at most [`DOING_MAX`] characters (v0.29.1). Never doc text
+    /// the kit put there.
+    pub doing: Option<String>,
 }
 
 /// One connection of a participant, on a text doc's roster ([`RosterEntry::devices`]): the
@@ -687,6 +727,43 @@ pub struct Device {
     pub view_address: Option<String>,
     /// This connection's time position, if it has one.
     pub time: Option<TimePosition>,
+    /// When this connection joined (host clock, ms; v0.29.1).
+    pub since_ms: u64,
+    /// This connection's latest call (host clock, ms; v0.29.1).
+    pub last_active_ms: u64,
+    /// This connection's doing line, if it set one ([`super::Session::set_doing`], v0.29.1).
+    pub doing: Option<String>,
+}
+
+/// At most this many characters in a doing line ([`super::Session::set_doing`]); a longer one
+/// is refused (`MPC-E119` `doing_too_long`), never cut.
+pub const DOING_MAX: usize = 120;
+
+/// A doing line as the kit keeps it: control characters dropped, whitespace trimmed; `None`
+/// (cleared) when nothing is left. Longer than [`DOING_MAX`] characters after that is refused,
+/// with its length ([`super::SessionError::DoingTooLong`]).
+pub(crate) fn doing_line(text: Option<&str>) -> super::error::Result<Option<String>> {
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    // the plant: the line is kept as given
+    let clean: String = if crate::beta_plant::planted("doing-not-trimmed") {
+        text.to_owned()
+    } else {
+        text.chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let chars = clean.chars().count();
+    if chars > DOING_MAX {
+        return Err(super::error::SessionError::DoingTooLong {
+            chars,
+            max: DOING_MAX,
+        });
+    }
+    Ok((!clean.is_empty()).then_some(clean))
 }
 
 /// At most this many characters of a connection's label

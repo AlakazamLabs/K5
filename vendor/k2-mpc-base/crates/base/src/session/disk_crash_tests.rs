@@ -67,11 +67,12 @@ fn crash_during_write_back(
                     hash: if legacy {
                         sha256(&bytes).to_vec()
                     } else {
-                        file_hash(&store.doc_key(id).unwrap(), &bytes)
+                        file_hash(&store.doc_key(id, crate::store::KIT).unwrap(), &bytes)
                     },
                     seq: s.status().unwrap().version,
                     state: live.encode_state().unwrap(),
                 },
+                crate::store::KIT,
             )
             .unwrap();
         if landed {
@@ -139,7 +140,9 @@ fn a_format_2_synced_hash_is_read_once_then_rekeyed() {
         let mut synced = store.sync_states(id).unwrap().0.unwrap();
         synced.hash = sha256(b"ab\n").to_vec();
         meta.synced_hash = Some(synced.hash.clone());
-        store.rekey_sync(id, &meta, &synced).unwrap();
+        store
+            .rekey_sync(id, &meta, &synced, crate::store::KIT)
+            .unwrap();
         drop(s);
         mgr.release().unwrap();
         id
@@ -346,7 +349,9 @@ fn a_damaged_sync_state_fails_the_first_write_back_as_the_open_did() {
     let mut synced = store.sync_states(id).unwrap().0.unwrap();
     synced.state = vec![0xff; 16];
     let meta = store.meta(id).unwrap();
-    store.rekey_sync(id, &meta, &synced).unwrap();
+    store
+        .rekey_sync(id, &meta, &synced, crate::store::KIT)
+        .unwrap();
     // what the open gave before v0.9.8: the kit's guarded decoder refusing these bytes
     let want = SessionError::from(
         Doc::load(MD.schema(), &synced.state)

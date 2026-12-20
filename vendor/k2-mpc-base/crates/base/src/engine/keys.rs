@@ -152,7 +152,9 @@ mod tests {
                 ] {
                     if code.contains(needle) {
                         let rel = path.strip_prefix(root).unwrap_or(&path);
-                        found.push(format!("{}: {needle}", rel.display()));
+                        // `/` between the names, as the row names the file, on Windows too
+                        let names: Vec<_> = rel.iter().map(|n| n.to_string_lossy()).collect();
+                        found.push(format!("{}: {needle}", names.join("/")));
                     }
                 }
             }

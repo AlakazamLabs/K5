@@ -73,9 +73,14 @@ impl Session {
     /// content the kit can't vouch for: it is left and counted as
     /// [`NotReached::ConflictCopies`]. One the purge didn't touch holds nothing it erased and
     /// stays. Without the file's folder (no file), recorded copies are [`NotReached::File`].
+    /// After the commit, nothing here is an error (but under the copy lookup's test plant): a copy
+    /// removed whose record can't be deleted
+    /// leaves only the record (a path, two version numbers and a time), which the cleanup forgets
+    /// once it finds the copy gone.
     pub(super) fn purge_live_copies(
         &self,
         st: &State,
+        store: &Arc<DocStore>,
         before: Vec<CopyBefore>,
         counts: &mut crate::store::PurgeCounts,
         not_reached: &mut Vec<NotReached>,
@@ -87,7 +92,6 @@ impl Session {
             not_reached.push(NotReached::File);
             return Ok(());
         };
-        let store = self.store(st)?.clone();
         let root = st.disk.as_ref().map(|d| d.root.clone()).unwrap_or_default();
         let (mut removed, mut left) = (0, 0);
         for (vid, r, was) in before {
@@ -101,6 +105,12 @@ impl Session {
                 }
                 disk::CopyLook::File(at, seen) => (at, seen),
             };
+            // a copy somebody opened as a document has a history of its own: its file stays
+            // (an error only under its test plant: a store that can't say answers yes)
+            if copy_is_a_doc(store, &st.key.space, &root, &path)? {
+                left += 1;
+                continue;
+            }
             let held = read_copy(&at, &seen);
             let untouched = was.is_some() && held == was;
             if !untouched {
@@ -113,7 +123,8 @@ impl Session {
                 continue;
             }
             if disk::remove_copy(&at, &seen) {
-                store.delete_live_copy(self.doc_id, vid)?;
+                // (the copy is gone: a record left behind holds no content)
+                let _ = store.delete_live_copy(self.doc_id, vid, st.wa());
                 removed += 1;
             } else {
                 left += 1;
@@ -144,7 +155,7 @@ impl Session {
         };
         let put = self
             .store(st)
-            .and_then(|s| Ok(s.put_live_copy(self.doc_id, version, &row)?));
+            .and_then(|s| Ok(s.put_live_copy(self.doc_id, version, &row, st.wa())?));
         if let Err(e) = put {
             self.disk_error(st, "recording the conflict copy", e);
         }
@@ -197,7 +208,7 @@ impl Session {
             let (at, seen) = match disk::look_copy(&path, &root) {
                 disk::CopyLook::Gone => {
                     // gone (moved or deleted by someone): nothing left to remove
-                    store.delete_live_copy(self.doc_id, version)?;
+                    store.delete_live_copy(self.doc_id, version, st.wa())?;
                     st.copies_edited.remove(&path);
                     continue;
                 }
@@ -222,7 +233,7 @@ impl Session {
                 // unchanged while it was read (the removal checks its stat again): delete it
                 Some(b) if b == want => {
                     if disk::remove_copy(&at, &seen) {
-                        store.delete_live_copy(self.doc_id, version)?;
+                        store.delete_live_copy(self.doc_id, version, st.wa())?;
                         st.copies_edited.remove(&path);
                         removed.push(path);
                     }
@@ -234,5 +245,58 @@ impl Session {
             }
         }
         Ok(removed)
+    }
+}
+
+/// Whether a document is at the conflict copy `at` (beneath `root`, in the space `space`): somebody
+/// opened the copy, loaded now or not. Its key is the copy's path beneath the root, as the doc's
+/// own is. A copy outside the root is no document of the space. A store that can't say counts as
+/// yes: the copy stays (a purge asks after its commit, so this never stops it). The plant
+/// (`purge-deletes-copy-documents`): never one.
+pub(crate) fn copy_is_a_doc(
+    store: &crate::store::DocStore,
+    space: &str,
+    root: &std::path::Path,
+    at: &std::path::Path,
+) -> Result<bool> {
+    if plant_on!(std::env::var("MPC_BETA_PLANT").as_deref() == Ok("purge-deletes-copy-documents")) {
+        return Ok(false);
+    }
+    // as the folder names them, or as they are on disk (a root named through a link)
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let (at_real, root_real) = (real(at), real(root));
+    let Ok(rel) = at
+        .strip_prefix(root)
+        .or_else(|_| at_real.strip_prefix(&root_real))
+    else {
+        return Ok(false);
+    };
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let key = crate::store::DocKey {
+        space: space.to_owned(),
+        path: parts.join("/"),
+    };
+    let looked = match plant_on!(crate::differential::copy_lookup_fails()) {
+        true => Err(crate::store::StoreError::Db(
+            "the store couldn't be read (test fault)".into(),
+        )),
+        false => store.find(&key),
+    };
+    match looked {
+        Ok(found) => Ok(found.is_some()),
+        // a purge asks after its commit, and nothing stops it there: a store that can't say keeps
+        // the copy (never deleted under doubt; counted with the copies left). The plant
+        // (`copy-lookup-stops-the-purge`): the error is the purge's again
+        Err(e)
+            if plant_on!(
+                std::env::var("MPC_BETA_PLANT").as_deref() == Ok("copy-lookup-stops-the-purge")
+            ) =>
+        {
+            Err(e.into())
+        }
+        Err(_) => Ok(true),
     }
 }

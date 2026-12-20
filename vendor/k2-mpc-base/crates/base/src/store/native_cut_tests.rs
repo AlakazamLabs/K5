@@ -9,6 +9,7 @@
 //! sizing at 100k changes (not of record, run by name).
 //!
 //! Plants, each caught by its row at a `row:` assert: `MPC_NATIVE_PLANT` `cut-keeps-old-rows`,
+//! `cut-keeps-stray-rows`,
 //! `cut-split-after-new-records`, `cut-drops-kit-rows`, `trim-drops-newest`, `cut-drops-writer`,
 //! `cut-open-check-skipped`; `MPC_ADAPTER_PLANT` (the adapter's) `cut-drops-s-record`,
 //! `cut-ignores-pending`, `new-store-uncut`, `cadence-off`, `threshold-without-floor`,
@@ -190,6 +191,48 @@ fn cut_switches_to_one_new_generation() {
             ),
             "row: a position at or below the cut is folded into the checkpoint: {r:?}"
         );
+    });
+}
+
+/// Rows a stopped writer left at the cut's next generation number, one inside the cut's records
+/// and some past them: the cut clears them before it writes, so its generation is its own records
+/// alone, the old one is gone, and the doc loads, here and from the file opened again.
+/// `MPC_NATIVE_PLANT=cut-keeps-stray-rows` fails at the new generation's rows.
+#[test]
+fn a_cut_clears_rows_left_at_its_new_generations_place() {
+    under(NativePlant::CutKeepsStrayRows, || {
+        let t = TmpDir::new("cut-stray");
+        let (s, id, mut d) = three_edits(&t);
+        let before = gen_of(&s, id);
+        let stray = [1u64, 40, 41, u64::MAX];
+        let w = s.begin_write(crate::store::KIT).unwrap();
+        for i in stray {
+            super::native::put_record(&w, id, before.gen + 1, i, b"left by a stopped writer")
+                .unwrap();
+        }
+        w.commit().unwrap();
+        assert_eq!(
+            s.native_rows(id, before.gen + 1).unwrap().len(),
+            stray.len(),
+            "control: the rows left"
+        );
+        let gen = d.cut().expect("row: the cut runs beside them");
+        let rows = s.native_rows(id, gen.gen).unwrap();
+        assert!(
+            rows.len() as u64 == gen.count
+                && rows.iter().map(|r| r.1.len() as u64).sum::<u64>() == gen.bytes,
+            "row: the new generation is the cut's records alone: {} rows of {}",
+            rows.len(),
+            gen.count
+        );
+        assert!(s.native_rows(id, before.gen).unwrap().is_empty());
+        d.edit_as(2, &text(0, 0, ">")).unwrap();
+        commit_pending(&s, id, &mut d);
+        drop(d);
+        drop(s);
+        let s = Arc::new(DocStore::open(t.db()).expect("row: the store opens"));
+        let back = NativeDoc::from_store(&S, KEY, secret(), s, id).expect("row: the doc loads");
+        assert_eq!(back.text("t").unwrap(), ">one two three");
     });
 }
 
@@ -491,8 +534,7 @@ fn open_after_a_cut_is_checkpoint_and_tail() {
 ///   (`store.change_shapes`), the kit's rows, then `:682` (`undo::revert_regions`) and `:691`
 ///   (`undo::plan`);
 /// - the adapter's one reader of the engine's history, `NativeDoc::change_ids_at`
-///   (`crates/base/src/engine/native.rs`, `History::change_at`), is called by nothing in
-///   `crates/base/src/session/`.
+///   (`crates/base/src/engine/native.rs`, `History::change_at`), is in test builds alone.
 ///
 /// Across a cut and a reload the kit's log and change rows stay and
 /// the blame runs (each live element's ID, what undo's provenance map is built from) are as
@@ -946,13 +988,17 @@ fn cut_asserts_the_host_owns_s() {
 /// --run-ignored only first_cut_sizing --no-capture` (or `cargo test ... --release --lib
 /// first_cut_sizing -- --ignored --nocapture`).
 #[test]
-#[ignore = "sizing, not of record: run by name: crates/base/src/store/native_cut_tests.rs (its doc)"]
+#[ignore = "a measurement: tools/perf/measure.sh runs it (release, on a node); the measures part once, small: tools/tests/full.sh"]
 fn first_cut_sizing() {
-    const CHANGES: u64 = 100_000;
+    let changes = if crate::differential::small() {
+        2_000
+    } else {
+        100_000u64
+    };
     let t = TmpDir::new("first-cut-sizing");
     let (s, id, mut d) = stored(&t);
     let made = std::time::Instant::now();
-    for k in 0..CHANGES {
+    for k in 0..changes {
         let at = (k % 4_000) as usize;
         d.edit_as(2 + k % 5, &text(at, at, "x")).unwrap();
         if k % 1_000 == 999 {
@@ -980,7 +1026,7 @@ fn first_cut_sizing() {
     let peak = rss("VmHWM:");
     let after = rss("VmRSS:");
     println!(
-        "FIRST-CUT changes={CHANGES} records={records} new_records={} write_s={:.1} open_ms={} cut_ms={} rss_before_kb={before:?} peak_kb={peak:?} rss_after_kb={after:?}",
+        "FIRST-CUT changes={changes} records={records} new_records={} write_s={:.1} open_ms={} cut_ms={} rss_before_kb={before:?} peak_kb={peak:?} rss_after_kb={after:?}",
         g.count,
         made.as_secs_f64(),
         opened.as_millis(),
@@ -1056,6 +1102,10 @@ fn flipped_generation_rows() {
     let mut fields: std::collections::BTreeMap<&'static str, u64> = Default::default();
     let mut breaks: Vec<String> = Vec::new();
     for (i, mask) in &flips {
+        // the rule is broken (a planted build): enough read as another row to say so
+        if diff_refused + diff_equal + diff_other >= 40 {
+            break;
+        }
         let mut row = orig.clone();
         row[*i] ^= mask;
         put(&row);
@@ -1441,7 +1491,7 @@ fn edited_store(t: &TmpDir, n: usize) -> DocId {
 /// A copy of the closed store at `from`, in a directory of its own.
 fn copy_of(from: &TmpDir, tag: &str) -> TmpDir {
     let t = TmpDir::new(tag);
-    std::fs::copy(from.db(), t.db()).unwrap();
+    crate::store::closed_file::copy_closed(&from.db(), &t.db()).unwrap();
     t
 }
 

@@ -38,6 +38,8 @@ pub type BlobSetupFn = fn(&mut BlobStage) -> Result<(), String>;
 pub type BlobPersonFn = fn(&mut BlobPerson<'_>) -> Result<Step, String>;
 /// The agent path: registered verbs only ([`BlobAgent::verb`]).
 pub type BlobAgentFn = fn(&mut BlobAgent<'_>) -> Result<Step, String>;
+/// What a case compares of the file instead of its bytes ([`BlobCase::reading`]).
+pub type BlobFileFn = fn(&[u8]) -> Vec<u8>;
 
 /// One tier-0 parity check: an action, the verb under test, the file, others' setup, and
 /// both paths.
@@ -55,6 +57,8 @@ pub struct BlobCase {
     pub setup: BlobSetupFn,
     pub person: BlobPersonFn,
     pub agent: BlobAgentFn,
+    /// How the file is read before it is compared ([`BlobCase::reading`]); `None`: its bytes.
+    pub read: Option<BlobFileFn>,
 }
 
 fn no_setup(_: &mut BlobStage) -> Result<(), String> {
@@ -79,6 +83,7 @@ impl BlobCase {
             setup: no_setup,
             person,
             agent,
+            read: None,
         }
     }
     pub const fn initial(self, initial: &'static [u8]) -> Self {
@@ -86,6 +91,16 @@ impl BlobCase {
     }
     pub const fn setup(self, setup: BlobSetupFn) -> Self {
         BlobCase { setup, ..self }
+    }
+    /// Compare what `read` makes of each file, not its bytes: for a file that records what kind
+    /// of participant wrote it (a person here, an agent there), so the two honest files
+    /// differ. `read` leaves out that one fact and keeps the rest. The current version's size
+    /// is then not compared (it is the file's).
+    pub const fn reading(self, read: BlobFileFn) -> Self {
+        BlobCase {
+            read: Some(read),
+            ..self
+        }
     }
     /// The bytes [`BlobStage::write_next_as`] writes.
     pub const fn then(self, next: &'static [u8]) -> Self {
@@ -588,11 +603,12 @@ impl BlobAgent<'_> {
             Some(t) => Some(num(&t)?),
             None => None,
         };
-        // a structure index's verbs and node claims: what a host does, `run_tool`
+        // a structure index's verbs, node claims and the pack's own verbs: what a host does,
+        // `run_tool`
         if self
             .registry
             .get(form)
-            .is_some_and(|v| v.is_index() && v.runs_through_run_tool())
+            .is_some_and(|v| v.is_blob_verb() || (v.is_index() && v.runs_through_run_tool()))
         {
             let c = self.join(Stay::UntilIdle, used)?;
             used.push(Api::RunTool);
@@ -730,6 +746,16 @@ impl BlobAgent<'_> {
                 v(VerbValue::BlobWrite(s.restore(c, vid)?))
             }
             "version --name" => {
+                if args.iter().any(|a| a == "--unname") {
+                    let Some(vid) = arg_after(args, "--version") else {
+                        return Ok(usage("version --unname --version V"));
+                    };
+                    let vid = num(&vid)?;
+                    let c = self.join(Stay::UntilIdle, used)?;
+                    used.push(Api::NameVersion);
+                    s.remove_version_name(c, vid)?;
+                    return v(VerbValue::Version(vid));
+                }
                 let Some(name) = arg_after(args, "--name") else {
                     return Ok(usage("version --name NAME [--version V]"));
                 };
@@ -1041,6 +1067,16 @@ pub fn run_blob_case(
             }
         }
     };
+    let (mut person, mut agent) = (person, agent);
+    if let Some(read) = case.read {
+        for o in [&mut person, &mut agent] {
+            o.file = o.file.as_deref().map(read);
+            let current = o.version;
+            if let Some(v) = o.versions.iter_mut().find(|v| v.id == current) {
+                v.size = 0;
+            }
+        }
+    }
     let diffs = differences(&person, &agent);
     if !diffs.is_empty() {
         problems.push(Failure::Mismatch { case: label, diffs });
@@ -1074,6 +1110,8 @@ fn covered(cases: &[BlobCase], registry: &Registry) -> Vec<(PersonAction, &'stat
 /// registry ([`Registry::for_tier`]`(Tier::Blob)`) agree both ways; every listed verb has a
 /// case ([`super::kit_blob_cases`], or `extra`), and in every case the agent's verb has the
 /// same effect as the person path: file, versions, lease, presence, exit and output.
+/// A pack's own verbs run through [`BlobSession::run_tool`], whatever action they serve: the
+/// pack gives a case for each, in `extra`.
 /// Returns every failure.
 pub fn check_blob(
     pack: Arc<dyn BlobPack>,

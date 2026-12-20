@@ -637,7 +637,7 @@ impl Session {
 
     pub(super) fn cell_claim_info(&self, st: &State, c: &Claim, now: u64) -> ClaimInfo {
         let span = c.cells.as_ref().expect("a cells claim");
-        let mut info = c.info("", now);
+        let mut info = c.info(&Default::default(), now);
         info.lines = self.cell_lines(st, span);
         let mut s = span.clone();
         if let Some((vs, g)) = self.grid_slot() {

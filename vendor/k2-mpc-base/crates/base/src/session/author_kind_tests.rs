@@ -421,8 +421,11 @@ fn every_change_has_its_author_kind() {
         // the native engine's purge is a change of its own, by the owner
         #[cfg(feature = "native")]
         if col == Col::Native {
-            s.purge(own, PurgeRequest::new(PurgeScope::History))
-                .unwrap();
+            s.purge(
+                own,
+                PurgeRequest::new(PurgeScope::History).even_if_waiting(),
+            )
+            .unwrap();
         }
         let log = changes(&s, own);
         for c in &log {

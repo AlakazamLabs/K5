@@ -70,11 +70,15 @@
 //!   foreign). A tainted region keeps no theirs (it conflicts whatever they are).
 //! - **R5** (U6): the bound counts both stacks together (an undo or redo moves a batch, so
 //!   the count only grows by a new batch, after U7 has emptied redo); the oldest undo batch
-//!   goes first. The byte bound counts region text (before + after).
+//!   goes first. The byte bound counts region text (before + after). U6 bounds each stack;
+//!   counting both is the same bound, since redo is empty whenever the count grows. A batch the
+//!   step bound drops marks its stack (U6, v1.19; the byte bound's drops mark nothing).
 //! - **R6** (U18, U19; settled in v1.5): "cleared by purge" is said once, on the holder's
 //!   next undo or redo that finds nothing, and is withdrawn when the holder records a new
 //!   batch (then plain "nothing to undo"); "history lost" is said on an undo that finds an
-//!   empty stack, by a pid that made a change before the last restart.
+//!   empty stack, by a pid that made a change before the last restart, and (v1.19, U6) on an
+//!   undo or redo that finds its stack run out where the step bound dropped older batches of
+//!   it. A purge or a restart takes the marks with the stacks; a new batch takes redo's (U7).
 //! - **R7** (U13): `--steps N` with fewer than N batches undoes what there is.
 //! - **U22a** (v1.5, v1.6), exactly: a record's region edges are carried each on its own (no
 //!   shared-edge clamp while carrying), each with its own taint; at revert time a region
@@ -88,9 +92,32 @@
 //! - **R8** (U22): a revert is planned as one step of undo (U13/U14 with N = 1); a fully
 //!   conflicting `revert --partial` is reported like a blocked step and applies nothing;
 //!   an erased region conflicts before a tainted one (`erased` wins).
-//! - **R9** (U19, U22): a purge by text redacts a record region whose before or after
-//!   text holds any 8-byte window of the text; `--and-remove` deletes every live copy, left
-//!   to right without overlaps, as one batch by the owner, before the stacks are cleared.
+//! - **R9** (U19, U22): a purge by text redacts, whole, a record region that wrote or took
+//!   any character of a copy of the text: the trimmed text standing in the live text or in
+//!   any state on the walk back (`Model::purge_walk`: each change undone, newest first,
+//!   by its record, or by its shape once the record has left the window, what it took then
+//!   unknown; a character by its root). In that first pass an unknown character fits any of
+//!   the text (one too many, never one too few). Then the read-back walks again over what
+//!   would remain, for the text as written: while it still stands somewhere, the regions
+//!   holding it go too, and after three rounds every record region goes (the purge went
+//!   wider). A place made only of characters that are live now is no reason to go on (r10:
+//!   erasing history can't change it; the kit tells it as split in the document; `--and-remove`
+//!   takes only whole copies). As before, a region whose before or after text holds any 8-byte
+//!   window of the text goes too. A text under 8 bytes is a word to the kit (or refused): no
+//!   trace purges one, and the bounded world's one-letter purge marks no copy, as before.
+//!   `--and-remove` deletes every live copy, left to right without overlaps, as one batch by
+//!   the owner, before the stacks are cleared.
+//!   v1.22: a version the kit keeps that lines up with a state on the walk tells the bytes of
+//!   characters there the history has lost, in every state they stand in (the walk runs
+//!   again with them until they tell nothing new; `Model::purge_text_with` takes the kit's
+//!   versions). Besides each place of the whole text, each 8-byte piece of it standing with a
+//!   character of history in it marks those characters of history only, and a record region that
+//!   took a character of such a piece made only of live characters goes. A region the walk leaves
+//!   whose taken text, put back where a revert puts it (its edges), makes a piece of the text with
+//!   the bytes beside it that the live text doesn't hold goes too. These are the kit's own
+//!   rules, so model and kit agree on them by construction: the byte-level purge check every
+//!   trace runs (no 8-byte window of the text in a record, a kept version, a told hunk or what a
+//!   revert of a waiting change puts back), not the model, referees these rules.
 //! - **R12** (U3, person grouping): a joined group is one region read off the text, and the
 //!   word and boundary characters are the kit's table ([`group`]).
 //! - **R10** (U22 window): a record is outside the window when it is not pending on-behalf
@@ -215,6 +242,12 @@ pub struct Stacks {
     /// A purge cleared them; said once, on the next undo or redo that finds nothing, unless a
     /// new batch came first (U19).
     pub cleared: bool,
+    /// The step bound dropped older batches of `undo` (U6, v1.19): an undo that finds it run
+    /// out says the history is gone. Gone with the stacks (a purge, a restart).
+    pub undo_lost_to_the_bound: bool,
+    /// The same of `redo`: a redo that finds it run out says the history is gone. A new batch
+    /// empties redo (U7), and with it this.
+    pub redo_lost_to_the_bound: bool,
     /// The person's open undo group (U3; [`Model::edit_grouped`]): the top of `undo` while it
     /// is set. Any other batch of the pid, an undo or redo, a purge or a restart closes it.
     pub open: Option<OpenGroup>,
@@ -436,6 +469,9 @@ pub struct Hits {
     pub cleared_by_purge: bool,
     /// Nothing, with "history lost" (U18).
     pub history_lost: bool,
+    /// Nothing, with "history lost": the stack ran out and the step bound had dropped its
+    /// older batches (U6, v1.19).
+    pub history_lost_to_the_bound: bool,
     /// Two `write --base` insertions at one point of an empty doc conflicted (O5).
     pub empty_base_double_write: bool,
     /// O5 landed for a region whose own base is empty (U12's worked case).
@@ -517,6 +553,10 @@ pub struct Model {
     /// The pid whose run (U17, v1.20) the change being committed is: their redo entries keep
     /// their run's regions through it (always `None` between operations).
     run_of: Option<Pid>,
+    /// The hunks of changes whose records left the window ([`Model::tick`]): where they wrote and
+    /// how much, for R9's walk back (the kit keeps a change's shape for the doc's life). Only a
+    /// tick fills it.
+    pub shapes_gone: BTreeMap<ChangeId, Vec<(usize, Vec<Edit>)>>,
 }
 
 /// A merged clean region: (index in the batch, merged window text, its edits in window
@@ -562,6 +602,7 @@ impl Model {
             change_owner: BTreeMap::new(),
             authored_next: None,
             run_of: None,
+            shapes_gone: BTreeMap::new(),
         }
     }
 
@@ -736,6 +777,7 @@ impl Model {
             Some((id, regions, deleted)) => {
                 let st = self.stacks.entry(pid.to_owned()).or_default();
                 st.redo.clear();
+                st.redo_lost_to_the_bound = false;
                 st.cleared = false;
                 // any other batch of the person closes their open group (U3 (e))
                 st.open = None;
@@ -773,10 +815,14 @@ impl Model {
                 .sum()
         };
         while st.undo.len() + st.redo.len() > b.depth || bytes(st) > b.max_bytes {
+            // the step bound's drop loses history (U6, v1.19: said when the stack runs out)
+            let stepped = st.undo.len() + st.redo.len() > b.depth;
             if !st.undo.is_empty() {
                 st.undo.remove(0);
+                st.undo_lost_to_the_bound |= stepped;
             } else if !st.redo.is_empty() {
                 st.redo.remove(0);
+                st.redo_lost_to_the_bound |= stepped;
             } else {
                 break;
             }
@@ -999,6 +1045,11 @@ impl Model {
         // an undo or redo closes the person's open group (U3 (f)), whatever it finds
         st.open = None;
         let cleared = st.cleared;
+        let lost_to_the_bound = if redo {
+            st.redo_lost_to_the_bound
+        } else {
+            st.undo_lost_to_the_bound
+        };
         let src = if redo { &st.redo } else { &st.undo };
         let want = if req.mode == Mode::Drop {
             1
@@ -1018,6 +1069,10 @@ impl Model {
                 hits.cleared_by_purge = true;
                 self.stacks.get_mut(pid).expect("entry made above").cleared = false;
                 Notice::ClearedByPurge
+            } else if src.is_empty() && lost_to_the_bound {
+                // U6 (v1.19): the stack ran out, and the bound had dropped older batches
+                hits.history_lost_to_the_bound = true;
+                Notice::HistoryLost
             } else if !redo && src.is_empty() && self.authors_before_restart.contains(pid) {
                 hits.history_lost = true;
                 Notice::HistoryLost
@@ -1757,6 +1812,18 @@ impl Model {
     /// `owner`; then every stack of the doc cleared (holders get the notice once) and every
     /// record region holding the text redacted.
     pub fn purge_text(&mut self, owner: &str, obo: Option<&str>, secret: &str) -> Outcome {
+        self.purge_text_with(owner, obo, secret, &[])
+    }
+
+    /// [`Model::purge_text`], with the versions the kit keeps (R9, v1.22: a version that lines up
+    /// tells the walk what the history has lost).
+    pub fn purge_text_with(
+        &mut self,
+        owner: &str,
+        obo: Option<&str>,
+        secret: &str,
+        versions: &[ModelVersion],
+    ) -> Outcome {
         let edits: Vec<(usize, Vec<Edit>)> = self
             .texts
             .iter()
@@ -1783,6 +1850,9 @@ impl Model {
                 }
                 st.undo.clear();
                 st.redo.clear();
+                // the batches the bound dropped went with the stacks (U19 says the rest)
+                st.undo_lost_to_the_bound = false;
+                st.redo_lost_to_the_bound = false;
                 st.open = None;
             }
         }
@@ -1792,14 +1862,297 @@ impl Model {
                 .iter()
                 .any(|w| t.as_bytes().windows(8).any(|x| x == *w))
         };
+        // R9: the walk back marks every character of each copy and takes, whole, each region
+        // that wrote or took one; the read-back goes wider while a state still shows the text
+        let text = secret.trim();
+        if text.len() >= 8 {
+            let first = self.purge_walk(text, true, versions);
+            self.take(&first.taken, &first.inserted);
+            // the read-back walks the versions as the first pass leaves them
+            let mut vs = first.versions;
+            let mut rounds = 0;
+            loop {
+                let again = self.purge_walk(text, false, &vs);
+                if again.places == 0 {
+                    break;
+                }
+                rounds += 1;
+                if rounds >= READ_BACK_ROUNDS {
+                    // the whole history goes: a waiting change keeps what it inserted, always
+                    for rec in self.records.values_mut() {
+                        let waiting = rec.on_behalf_of.is_some();
+                        for r in &mut rec.regions {
+                            take_region(r, waiting);
+                        }
+                    }
+                    break;
+                }
+                self.take(&again.taken, &again.inserted);
+                vs = again.versions;
+            }
+            // v1.22: what a revert would put back. A record region the walk left whose taken text,
+            // put back where a revert puts it (its edges' place in the live text), makes a piece
+            // of the text with the bytes beside it that the live text doesn't hold goes too. The
+            // kit's own rule: the byte-level purge check, not the model, referees it
+            if rounds < READ_BACK_ROUNDS {
+                let pieces: BTreeSet<&[u8]> = text.as_bytes().windows(8).collect();
+                let held: Vec<BTreeSet<&[u8]>> = self
+                    .texts
+                    .iter()
+                    .map(|t| {
+                        t.as_bytes()
+                            .windows(8)
+                            .filter(|w| pieces.contains(w))
+                            .collect()
+                    })
+                    .collect();
+                let mut goes: Vec<(ChangeId, usize)> = Vec::new();
+                for (id, rec) in &self.records {
+                    for (k, (r, ed)) in rec.regions.iter().zip(&rec.edges).enumerate() {
+                        if r.erased || r.before.is_empty() {
+                            continue;
+                        }
+                        let live = &self.texts[r.root];
+                        if puts_back_a_piece(
+                            live,
+                            &held[r.root],
+                            ed.start,
+                            ed.end,
+                            &r.before,
+                            &pieces,
+                        ) {
+                            goes.push((*id, k));
+                        }
+                    }
+                }
+                for (id, k) in goes {
+                    if let Some(rec) = self.records.get_mut(&id) {
+                        let waiting = rec.on_behalf_of.is_some();
+                        take_region(&mut rec.regions[k], waiting);
+                    }
+                }
+            }
+        }
+        // and, as before, a region holding an 8-byte window of the text (a waiting change's keeps
+        // what it inserted unless that holds one)
         for rec in self.records.values_mut() {
+            let waiting = rec.on_behalf_of.is_some();
             for r in &mut rec.regions {
                 if holds(&r.before) || holds(&r.after) {
-                    r.erased = true;
+                    take_region(r, waiting && !holds(&r.after));
                 }
             }
         }
         out
+    }
+
+    /// Take these record regions (change, index) of a purge (R9): erased, but a region of a change
+    /// waiting for a yes or no (an on-behalf change: every one is pending in a trace) none of whose
+    /// inserted characters the walk marked (`inserted`) keeps what it inserted and loses what it
+    /// replaced (U19, v1.21).
+    fn take(&mut self, regions: &Taken, inserted: &Taken) {
+        for &(id, i) in regions {
+            let Some(rec) = self.records.get_mut(&id) else {
+                continue;
+            };
+            let waiting = rec.on_behalf_of.is_some();
+            if let Some(r) = rec.regions.get_mut(i) {
+                take_region(r, waiting && !inserted.contains(&(id, i)));
+            }
+        }
+    }
+
+    /// R9's walk back, by character: from the live text, each change undone, newest first (its
+    /// record's text while it is held and not erased; else its shape, with the bytes it took
+    /// unknown), until a change with neither. Each character is known by its root; an unknown
+    /// byte is a character of its own. `fits`: an unknown character fits any of the text (the
+    /// first pass; the read-back looks for the text as written). Returns the held record
+    /// regions (change, index) that wrote or took a character of a place where the text
+    /// stands, in any state on the way, and the number of such places, but those made only of
+    /// characters that are live now (r10 (a): no erase can change them), and of the regions those
+    /// that wrote a character of such a place (what a waiting change keeps unless it wrote one).
+    fn purge_walk(&self, text: &str, fits: bool, versions: &[ModelVersion]) -> Walked {
+        // what versions tell (R9, v1.22): the walk runs again with each character's byte a version
+        // told, until they tell nothing new (the numbers of unknown characters are the same in
+        // every run)
+        let mut learned: BTreeMap<WalkId, u8> = BTreeMap::new();
+        loop {
+            let known = learned.len();
+            let out = self.purge_walk_once(text, fits, versions, &mut learned);
+            if learned.len() == known {
+                return out;
+            }
+        }
+    }
+
+    /// One run of [`Model::purge_walk`] with the bytes versions told (`learned`), and what this
+    /// run's versions tell added to them.
+    ///
+    /// The model's three rules here are the kit's own (R9, v1.22: versions teach, pieces of the
+    /// text, a record that took a live piece's character): model and kit agree on them by
+    /// construction, so the model can't catch a fault in them. Their referee is the byte-level
+    /// purge check every trace runs (`tests/trace/kit.rs`, `purge_leaks` and `put_back_leaks`): it
+    /// stays in every large run and in the purge check of named traces.
+    fn purge_walk_once(
+        &self,
+        text: &str,
+        fits: bool,
+        versions: &[ModelVersion],
+        learned: &mut BTreeMap<WalkId, u8>,
+    ) -> Walked {
+        let want: Vec<char> = text.chars().collect();
+        let pieces: BTreeSet<&[u8]> = text.as_bytes().windows(8).collect();
+        let mut fresh = 0usize;
+        let mut marked: BTreeSet<WalkId> = BTreeSet::new();
+        let mut took_live: BTreeSet<WalkId> = BTreeSet::new();
+        let mut places = 0;
+        // r10 (a): a place made only of characters that are live now is no place for the
+        // read-back: erasing history can't change it
+        let live: BTreeSet<Prov> = self.elems.iter().flatten().map(|e| e.prov).collect();
+        let is_live = |x: &WalkId| matches!(x, WalkId::Root(p) if live.contains(p));
+        let mut look = |states: &[(Vec<u8>, Vec<WalkId>)],
+                        marked: &mut BTreeSet<WalkId>,
+                        took_live: &mut BTreeSet<WalkId>| {
+            for (bytes, ids) in states {
+                for r in walk_places(bytes, &want, fits) {
+                    let ids = &ids[r];
+                    if !ids.iter().all(is_live) {
+                        places += 1;
+                    }
+                    marked.extend(ids.iter().copied());
+                }
+                // each piece of the text (8 bytes, the search's) standing with a character of
+                // history in it marks those characters of history; one made only of live
+                // characters makes a record that took one of them lose it
+                for (a, w) in bytes.windows(8).enumerate() {
+                    if !pieces.contains(w) {
+                        continue;
+                    }
+                    let ids = &ids[a..a + 8];
+                    if ids.iter().all(is_live) {
+                        took_live.extend(ids.iter().copied());
+                        continue;
+                    }
+                    places += 1;
+                    marked.extend(ids.iter().copied().filter(|x| !is_live(x)));
+                }
+            }
+        };
+        let mut states: Vec<(Vec<u8>, Vec<WalkId>)> = self
+            .texts
+            .iter()
+            .zip(&self.elems)
+            .map(|(t, els)| {
+                let mut ids = Vec::with_capacity(t.len());
+                for (c, e) in t.chars().zip(els) {
+                    ids.extend(std::iter::repeat(WalkId::Root(e.prov)).take(c.len_utf8()));
+                }
+                (t.as_bytes().to_vec(), ids)
+            })
+            .collect();
+        // each version lined up: its index, and its states' characters there
+        let mut lined: Vec<(usize, Vec<Vec<WalkId>>)> = Vec::new();
+        look(&states, &mut marked, &mut took_live);
+        if teach(versions, self.head, &mut states, learned, &mut lined) {
+            look(&states, &mut marked, &mut took_live);
+        }
+        let mut regions: Vec<((ChangeId, usize), usize, Vec<WalkId>)> = Vec::new();
+        let mut id = self.head;
+        loop {
+            let rec = self.records.get(&id);
+            let Some(hunks) = rec.map(|r| &r.hunks).or_else(|| self.shapes_gone.get(&id)) else {
+                break;
+            };
+            let mut k = 0;
+            for (root, es) in hunks {
+                let (bytes, ids) = &mut states[*root];
+                let mut at = Vec::with_capacity(es.len());
+                let mut delta: isize = 0;
+                for e in es {
+                    at.push((e.start as isize + delta) as usize);
+                    delta += e.growth();
+                }
+                for (j, e) in es.iter().enumerate().rev() {
+                    let (a, b) = (at[j], at[j] + e.insert.len());
+                    let wrote: Vec<WalkId> = ids[a..b].to_vec();
+                    // a region whose replaced side a purge took (U19, v1.21): what it took is unknown
+                    let known = rec
+                        .map(|r| &r.regions[k + j])
+                        .filter(|r| !r.erased && r.before.len() == e.end - e.start);
+                    let (back, back_ids): (Vec<u8>, Vec<WalkId>) = match known {
+                        Some(r) => (
+                            r.before.as_bytes().to_vec(),
+                            r.before
+                                .chars()
+                                .zip(&r.before_roots)
+                                .flat_map(|(c, p)| {
+                                    std::iter::repeat(WalkId::Root(*p)).take(c.len_utf8())
+                                })
+                                .collect(),
+                        ),
+                        None => {
+                            let ids: Vec<WalkId> = (0..e.end - e.start)
+                                .map(|_| {
+                                    fresh += 1;
+                                    WalkId::Fresh(fresh)
+                                })
+                                .collect();
+                            // unknown, but a version may have told what they are
+                            let bytes = ids
+                                .iter()
+                                .map(|x| learned.get(x).copied().unwrap_or(WALK_UNKNOWN))
+                                .collect();
+                            (bytes, ids)
+                        }
+                    };
+                    bytes.splice(a..b, back);
+                    ids.splice(a..b, back_ids.iter().copied());
+                    if rec.is_some() {
+                        let n = wrote.len();
+                        regions.push(((id, k + j), n, [wrote, back_ids].concat()));
+                    }
+                }
+                k += es.len();
+            }
+            look(&states, &mut marked, &mut took_live);
+            let Some(older) = id.checked_sub(1) else {
+                break;
+            };
+            if teach(versions, older, &mut states, learned, &mut lined) {
+                look(&states, &mut marked, &mut took_live);
+            }
+            id = older;
+        }
+        let goes = |x: &WalkId, took: bool| marked.contains(x) || (took && took_live.contains(x));
+        let taken = regions
+            .iter()
+            .filter(|(_, n, ids)| {
+                ids[..*n].iter().any(|x| goes(x, false)) || ids[*n..].iter().any(|x| goes(x, true))
+            })
+            .map(|(key, _, _)| *key)
+            .collect();
+        let inserted = regions
+            .iter()
+            .filter(|(_, n, ids)| ids[..*n].iter().any(|x| goes(x, false)))
+            .map(|(key, _, _)| *key)
+            .collect();
+        // each version lined up loses its marked characters (as the kit cuts it); the others stay
+        let mut cut: Vec<ModelVersion> = versions.to_vec();
+        for (i, roots) in lined {
+            for ((_, bytes), ids) in cut[i].roots.iter_mut().zip(roots) {
+                for (b, x) in bytes.iter_mut().zip(ids) {
+                    if marked.contains(&x) {
+                        *b = WALK_UNKNOWN;
+                    }
+                }
+            }
+        }
+        Walked {
+            taken,
+            places,
+            inserted,
+            versions: cut,
+        }
     }
 
     /// A host restart (U6, U18): every stack is lost; records stay (U22), each edge's
@@ -1834,7 +2187,9 @@ impl Model {
             .map(|(id, _)| *id)
             .collect();
         for id in dropped {
-            self.records.remove(&id);
+            if let Some(rec) = self.records.remove(&id) {
+                self.shapes_gone.insert(id, rec.hunks);
+            }
         }
     }
 }
@@ -1907,6 +2262,72 @@ fn clamp(regions: &mut [Region]) {
 /// A record's regions as revert sees them (U22a): its own carried edges and taints; a
 /// region whose start is at or before the previous region's end (same root) takes that
 /// end's taint; then the shared-edge clamp.
+/// Record regions a purge takes, by (change, index).
+type Taken = BTreeSet<(ChangeId, usize)>;
+
+/// Whether `deleted`, put back in place of `live[start..end]`, makes a piece of the text (`pieces`,
+/// 8 bytes each) with the bytes beside it that `live` doesn't hold (`held`) (R9, v1.22). A place
+/// that isn't on characters of `live` is taken as making one.
+fn puts_back_a_piece(
+    live: &str,
+    held: &BTreeSet<&[u8]>,
+    start: usize,
+    end: usize,
+    deleted: &str,
+    pieces: &BTreeSet<&[u8]>,
+) -> bool {
+    if pieces.is_empty() || deleted.is_empty() {
+        return false;
+    }
+    if start > end
+        || end > live.len()
+        || !live.is_char_boundary(start)
+        || !live.is_char_boundary(end)
+    {
+        return true;
+    }
+    let mut lo = start.saturating_sub(7);
+    while !live.is_char_boundary(lo) {
+        lo -= 1;
+    }
+    let mut hi = (end + 7).min(live.len());
+    while !live.is_char_boundary(hi) {
+        hi += 1;
+    }
+    let around = [
+        &live.as_bytes()[lo..start],
+        deleted.as_bytes(),
+        &live.as_bytes()[end..hi],
+    ]
+    .concat();
+    let (a, b) = (start - lo, start - lo + deleted.len());
+    around
+        .windows(8)
+        .enumerate()
+        .any(|(p, w)| p < b && p + 8 > a && pieces.contains(w) && !held.contains(w))
+}
+
+/// A purge takes record region `r` (U19, v1.21): erased; but when it `keeps` what it inserted (a
+/// change waiting for a yes or no whose inserted side holds nothing the purge takes), only what it
+/// replaced goes: undoing it then takes out what it inserted and puts nothing back, and one that
+/// inserted nothing is erased.
+fn take_region(r: &mut Region, keeps: bool) {
+    if r.erased {
+        return;
+    }
+    if !keeps || r.after.is_empty() {
+        r.erased = true;
+        return;
+    }
+    r.before.clear();
+    r.before_roots.clear();
+    r.ours = vec![Edit {
+        start: 0,
+        end: r.after.len(),
+        insert: String::new(),
+    }];
+}
+
 fn revert_regions(rec: &Record) -> Vec<Region> {
     let mut out: Vec<Region> = Vec::with_capacity(rec.regions.len());
     let mut prev: Option<(usize, usize, bool)> = None;
@@ -2026,3 +2447,151 @@ fn sorted(mut v: Vec<Report>) -> Vec<Report> {
 
 #[cfg(test)]
 mod tests;
+
+/// R9: the read-back's rounds before a purge goes wider, to every record (the kit's).
+const READ_BACK_ROUNDS: usize = 3;
+
+/// A byte R9's walk doesn't know (a record erased, or one that left the window).
+const WALK_UNKNOWN: u8 = 0xff;
+
+/// A version's text root as stored: its index, its text, and the spans a purge cut from it as
+/// `(start, len)` in the text before any purge ([`ModelVersion::from_stored`]).
+pub type StoredRoot = (usize, String, Vec<(u64, u64)>);
+
+/// A version the kit keeps, as R9's walk reads it (v1.22): its log position, and each of its text
+/// roots (by index) as it was before any purge, what a purge cut from it as unknown bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelVersion {
+    pub seq: ChangeId,
+    pub roots: Vec<(usize, Vec<u8>)>,
+}
+
+impl ModelVersion {
+    /// From a version's text roots as stored: (root index, text, the spans a purge cut from it as
+    /// `(start, len)` in the text before any purge).
+    pub fn from_stored(seq: ChangeId, roots: Vec<StoredRoot>) -> Self {
+        let roots = roots
+            .into_iter()
+            .map(|(r, text, mut cuts)| {
+                cuts.sort_unstable();
+                let (mut full, mut i, mut o) = (Vec::new(), 0usize, 0u64);
+                for (s, l) in cuts {
+                    while o < s && i < text.len() {
+                        full.push(text.as_bytes()[i]);
+                        i += 1;
+                        o += 1;
+                    }
+                    full.extend(std::iter::repeat(WALK_UNKNOWN).take(l as usize));
+                    o += l;
+                }
+                full.extend_from_slice(&text.as_bytes()[i..]);
+                (r, full)
+            })
+            .collect();
+        ModelVersion { seq, roots }
+    }
+}
+
+/// What R9's walk found ([`Model::purge_walk`]): the record regions it takes, how many places
+/// with a character of history it found, the regions with a marked character on the side they
+/// inserted, and the versions as it leaves them (each lined up loses its marked characters).
+struct Walked {
+    taken: Taken,
+    places: usize,
+    inserted: Taken,
+    versions: Vec<ModelVersion>,
+}
+
+/// The versions at log position `seq` that line up with `states` (R9, v1.22): each one whose every
+/// root is its state's (the same length, the same byte wherever both know it) tells the bytes of
+/// the characters there the states don't know, and is noted in `lined` with its states'
+/// characters. Returns whether one told anything.
+fn teach(
+    versions: &[ModelVersion],
+    seq: ChangeId,
+    states: &mut [(Vec<u8>, Vec<WalkId>)],
+    learned: &mut BTreeMap<WalkId, u8>,
+    lined: &mut Vec<(usize, Vec<Vec<WalkId>>)>,
+) -> bool {
+    let mut told = false;
+    for (i, v) in versions.iter().enumerate().filter(|(_, v)| v.seq == seq) {
+        let fits = v.roots.len() == states.len()
+            && v.roots.iter().all(|(r, full)| {
+                states.get(*r).is_some_and(|(bytes, _)| {
+                    full.len() == bytes.len()
+                        && full
+                            .iter()
+                            .zip(bytes)
+                            .all(|(a, b)| *a == WALK_UNKNOWN || *b == WALK_UNKNOWN || a == b)
+                })
+            });
+        if !fits {
+            continue;
+        }
+        for (r, full) in &v.roots {
+            let (bytes, ids) = &mut states[*r];
+            for (k, b) in full.iter().enumerate() {
+                if *b != WALK_UNKNOWN && bytes[k] == WALK_UNKNOWN {
+                    bytes[k] = *b;
+                    learned.insert(ids[k], *b);
+                    told = true;
+                }
+            }
+        }
+        lined.push((
+            i,
+            v.roots.iter().map(|(r, _)| states[*r].1.clone()).collect(),
+        ));
+    }
+    told
+}
+
+/// A character on R9's walk: its root, or, for an unknown byte, a number of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WalkId {
+    Root(Prov),
+    Fresh(usize),
+}
+
+/// Where `want` stands in `bytes` (byte ranges): character after character, each the text's or,
+/// with `fits`, an unknown byte (a character of its own), never all of them unknown. An
+/// unknown byte, or bytes that aren't a character, are one unknown character.
+fn walk_places(bytes: &[u8], want: &[char], fits: bool) -> Vec<std::ops::Range<usize>> {
+    let mut cs: Vec<(Option<char>, usize)> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let w = match bytes[i] {
+            0x00..=0x7f => 1,
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            _ => 4,
+        };
+        let c = (bytes[i] != WALK_UNKNOWN)
+            .then(|| bytes.get(i..i + w))
+            .flatten()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| s.chars().next());
+        cs.push((c, i));
+        i += if c.is_some() { w } else { 1 };
+    }
+    let n = want.len();
+    let mut out = Vec::new();
+    if n == 0 || cs.len() < n {
+        return out;
+    }
+    for a in 0..=cs.len() - n {
+        let w = &cs[a..a + n];
+        if w.iter().all(|(c, _)| c.is_none()) {
+            continue;
+        }
+        let fit = w.iter().zip(want).all(|((c, _), x)| match c {
+            Some(c) => c == x,
+            None => fits,
+        });
+        if fit {
+            let end = cs.get(a + n).map_or(bytes.len(), |(_, at)| *at);
+            out.push(w[0].1..end);
+        }
+    }
+    out
+}

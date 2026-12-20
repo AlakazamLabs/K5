@@ -24,7 +24,7 @@ with `utf8Len`, `byteToIndex` and `indexToByte`.
 | `marks()` / `onMarks(cb)` | The person's rejected changes, placed in the current text in UTF-16 (`PRESENCE.md`, Marks): underline or ghost them. |
 | `rejected` / `onRejected(cb)` | Changes the server refused (or that met competing text): out of the text, their typed text kept. Show each with Re-apply and Dismiss. |
 | `reapply(id)` | Re-apply a rejection where the server would put it (`placeRejection`: rebased by the server's rule from its base), as a new edit, its own undo step. **Presence first** for a lost reply (below). Returns the op id, or `null` (refused, kept; or nothing left, dismissed). |
-| `presence(id)` | For a rejection with `error.id === "MPC-E000"` and `asOf` set (its reply was lost): `present` (it landed: dismiss, say so), `absent` (Re-apply may place it), `unknown` (can't tell: don't re-apply; ask the person to check). |
+| `presence(id)` | For a rejection with `error.id === "MPC-E000"` and `asOf` set (its reply was lost): `present` (it landed: dismiss, say so), `absent` (Re-apply may place it), `unknown` (can't tell, as when an edit since names nobody, client 0: don't re-apply; ask the person to compare). |
 | `noteReapplied(id)` | After re-applying a lost-reply rejection: if it lands late after all, `onDuplicateRisk` fires. |
 | `dismiss(id)` | The person dismissed it. |
 | `insertHerePreview(id)` / `insertHere(id)` | "Insert my text here" for a single-hunk rejection: show where its typed text would go, then insert it as its own edit (`PRESENCE.md`). Not the server's rule; never deletes. |
@@ -106,6 +106,26 @@ For a doc made of keyed elements. `PRESENCE.md` has the calls, `WIRE.md` the fra
 
 `test/live-host.ts` is a DOM-free host that keeps exactly these rules (no drawing): a reference
 for the connect and retry loop and Re-apply.
+
+## Agents working: the holds index and ending a session (kit v0.29.1)
+
+The kit keeps, in memory, who holds which doc across every loaded doc (`SessionManager::holds`,
+`subscribe_holds`; `docs/SESSIONS.md`, "The holds index"). What a host keeps when it shows it:
+
+- **Subscribe once**, for the kinds it lists (`HoldsFilter::all().kind(ParticipantKind::Agent)`),
+  and keep its own table per space from the events: read the snapshot, apply the deltas in their
+  numbers' order, and start again on a `Snapshot` (it replaces everything) or a restart (the
+  index is empty then).
+- **A row goes only to someone who may read its doc.** The kit doesn't know the host's viewers:
+  the host filters each row and event per viewer with its own rights check before it sends it.
+  An App viewer gets no rows.
+- **When an agent's session ends, call `end_participant(pid, LeaveReason::Ended)`**, once: it
+  ends the agent and its helpers (`Participant::part_of`) in every loaded doc, in one `Ended`.
+  From then on refuse that session's calls: one already in flight could otherwise join a doc
+  again after the end. A held connection never times out by itself, so without this call an
+  agent's holds stay until the process restarts.
+- **The doing line** is the participant's own words (`set_doing`): show it to readers of the doc
+  only, as the rest of its presence.
 
 ## The tests that cover them
 

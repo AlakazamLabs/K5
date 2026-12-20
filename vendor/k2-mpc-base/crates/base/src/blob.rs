@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::hash::{hex, HmacSha256};
-use crate::store::{DocStore, SpaceKey, StoreError};
+use crate::store::{DocStore, SpaceKey, StoreError, WriteAs};
 
 mod cdc;
 mod chunked;
@@ -262,6 +262,12 @@ fn planted_ignores_waiting() -> bool {
     )
 }
 
+/// Tells a test's hook that files were removed on the word of a commit, none made since.
+pub(super) fn files_removed() {
+    #[cfg(any(test, feature = "differential"))]
+    crate::differential::chunk_hook(crate::differential::ChunkStep::FilesRemoved);
+}
+
 /// Returned by [`BlobStore::purge_space_key`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -395,10 +401,16 @@ impl BlobStore {
     }
 
     fn key(&self, space: &str) -> Result<SpaceKey, BlobError> {
+        self.key_as(space, WriteAs::Kit)
+    }
+
+    /// [`BlobStore::key`] for `wa`: a space made for a live doc's write is that doc's write
+    /// ([`WriteAs`]).
+    fn key_as(&self, space: &str, wa: WriteAs) -> Result<SpaceKey, BlobError> {
         if let Some(k) = self.docs.blob_space(space)? {
             return Ok(k);
         }
-        Ok(self.docs.blob_space_or_create(space, random_key()?)?)
+        Ok(self.docs.blob_space_or_create(space, random_key()?, wa)?)
     }
 
     fn existing_key(&self, space: &str, id: &BlobId) -> Result<SpaceKey, BlobError> {
@@ -418,8 +430,19 @@ impl BlobStore {
     /// [`BlobStore::retain`]) within [`BlobConfig::gc_grace_ms`]. Until then the put is
     /// **waiting**: neither GC nor a removal at once (a purge's) takes the blob.
     pub fn put(&self, space: &str, src: &mut dyn Read) -> Result<BlobInfo, BlobError> {
+        self.put_as(space, src, WriteAs::Kit)
+    }
+
+    /// [`BlobStore::put`] for `wa`: a live doc's put is that doc's write ([`WriteAs`]), refused
+    /// once a commit failed at the disk since the doc was loaded.
+    pub(crate) fn put_as(
+        &self,
+        space: &str,
+        src: &mut dyn Read,
+        wa: WriteAs,
+    ) -> Result<BlobInfo, BlobError> {
         static N: AtomicU64 = AtomicU64::new(0);
-        let k = self.key(space)?;
+        let k = self.key_as(space, wa)?;
         let tmp = self.dir.join(TMP).join(format!(
             "{}-{}.part",
             std::process::id(),
@@ -451,7 +474,7 @@ impl BlobStore {
                 // test builds: a full disk
                 #[cfg(test)]
                 if DISK_FULL.with(std::cell::Cell::get) {
-                    let full = io::Error::from_raw_os_error(28);
+                    let full = io::Error::from_raw_os_error(crate::store::FULL_CODE);
                     return Err(io_err("writing the blob", full));
                 }
                 f.write_all(&buf[..n])
@@ -485,7 +508,7 @@ impl BlobStore {
         }
         // a crash here leaves a file without a row: gc sweeps it
         let now = (self.clock)();
-        let new = self.docs.blob_index(k.no, &id, size, now)?;
+        let new = self.docs.blob_index(k.no, &id, size, now, wa)?;
         // waiting for its reference: a removal at once leaves it (under the lock it takes)
         let mut waiting = self.waiting();
         let e = waiting.entry((k.no, id)).or_insert((0, now));
@@ -496,7 +519,17 @@ impl BlobStore {
 
     /// [`BlobStore::put`] from memory.
     pub fn put_bytes(&self, space: &str, bytes: &[u8]) -> Result<BlobInfo, BlobError> {
-        self.put(space, &mut &bytes[..])
+        self.put_as(space, &mut &bytes[..], WriteAs::Kit)
+    }
+
+    /// [`BlobStore::put_bytes`] for `wa` (as [`BlobStore::put_as`]).
+    pub(crate) fn put_bytes_as(
+        &self,
+        space: &str,
+        bytes: &[u8],
+        wa: WriteAs,
+    ) -> Result<BlobInfo, BlobError> {
+        self.put_as(space, &mut &bytes[..], wa)
     }
 
     /// The id `src`'s bytes would have in `space`, without storing them (streaming).
@@ -601,12 +634,16 @@ impl BlobStore {
     /// a pack declares ([`crate::session::Pack::blob_ref_roots`]), so GC keeps it. One durable
     /// transaction.
     pub fn retain(&self, space: &str, id: &BlobId) -> Result<(), BlobError> {
-        Ok(self.docs.blob_adjust_ref(space, id, 1, (self.clock)())?)
+        Ok(self
+            .docs
+            .blob_adjust_ref(space, id, 1, (self.clock)(), WriteAs::Kit)?)
     }
 
     /// Drop a reference taken with [`BlobStore::retain`].
     pub fn release(&self, space: &str, id: &BlobId) -> Result<(), BlobError> {
-        Ok(self.docs.blob_adjust_ref(space, id, -1, (self.clock)())?)
+        Ok(self
+            .docs
+            .blob_adjust_ref(space, id, -1, (self.clock)(), WriteAs::Kit)?)
     }
 
     /// Remove blobs unreferenced for [`BlobConfig::gc_grace_ms`] (index row first, then the
@@ -629,6 +666,11 @@ impl BlobStore {
         let now = (self.clock)();
         let due = self.docs.blob_collectable(now, self.config.gc_grace_ms)?;
         let gone = self.docs.blob_remove_unreferenced(&due)?;
+        // the commit that let a blob go is on disk before its file goes (grouped commits: with a
+        // grace shorter than a group may wait it may not be yet)
+        if !gone.is_empty() {
+            self.docs.flush_barrier("blob-gc")?;
+        }
         self.docs.blob_struct_sweep_orphans()?;
         let mut rep = GcReport::default();
         for (no, id, size) in &gone {
@@ -640,6 +682,7 @@ impl BlobStore {
             rep.removed += 1;
             rep.bytes += size;
         }
+        files_removed();
         // chunk rows retention kept at no references for a write that waited on them, once
         // nothing waits; then chunked versions' segments: files without rows (unless a write
         // waits on one), and purged spaces' folders
@@ -688,6 +731,11 @@ impl BlobStore {
     /// is rewritten, so the key's bytes leave it. Audit it as metadata only.
     pub fn purge_space_key(&self, space: &str) -> Result<PurgeReport, BlobError> {
         let _g = self.guard();
+        // the key's bytes leave the file only with its rewrite: refused before the key goes when
+        // a damaged native doc is in the way ([`crate::store::DocStore::rewrite_blockers`])
+        if let Some(e) = self.docs.rewrite_blocked()? {
+            return Err(e.into());
+        }
         let Some((no, rows, index_rows_removed)) = self.docs.blob_purge_space(space)? else {
             return Ok(PurgeReport::default());
         };
@@ -702,6 +750,7 @@ impl BlobStore {
                 Err(e) => return Err(io_err("removing the space's blobs", e)),
             }
         }
+        files_removed();
         // the key's own bytes must leave the file (a key read back from a freed page would
         // re-derive every host cache key of the space), and so must index rows' names and text
         let store_rewritten = self.docs.rewrite_file().is_ok();
@@ -720,6 +769,7 @@ impl BlobStore {
     pub(crate) fn remove_unreferenced_now(
         &self,
         rows: &[(u64, BlobId, u64)],
+        wa: WriteAs,
     ) -> Result<(u64, u64), BlobError> {
         let _g = self.guard();
         // a put waiting for its reference keeps its blob (it lapses after the grace)
@@ -732,7 +782,7 @@ impl BlobStore {
         };
         let keep =
             |no: u64, id: &BlobId| !planted_ignores_waiting() && waiting.contains_key(&(no, *id));
-        let gone = self.docs.blob_remove_unreferenced_but(rows, &keep)?;
+        let gone = self.docs.blob_remove_unreferenced_but(rows, &keep, wa)?;
         let (mut n, mut bytes) = (0, 0);
         for (no, id, size) in &gone {
             match fs::remove_file(self.path_of(*no, id)) {
@@ -743,6 +793,7 @@ impl BlobStore {
             n += 1;
             bytes += size;
         }
+        files_removed();
         Ok((n, bytes))
     }
 

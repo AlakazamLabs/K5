@@ -37,19 +37,16 @@ const VALUES: &[&str] = &["", "a", "b", "x,y", "q\"q", "l1\nl2", "10", "9"];
 /// output names it and `PROPTEST_RNG_SEED=<seed>` replays the run exactly; failing cases persist
 /// next to this file (`*.proptest-regressions`, proptest's own format) and run first next time.
 fn seeded(cases: u32, name: &str) -> proptest::test_runner::Config {
-    let seed = std::env::var("PROPTEST_RNG_SEED")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| {
-            use std::hash::{BuildHasher, Hasher};
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            );
-            h.finish()
-        });
+    let seed = k2_mpc_base::differential::given("PROPTEST_RNG_SEED").unwrap_or_else(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.finish()
+    });
     println!("PROPTEST_RNG_SEED={seed} replays {name}");
     let mut c = proptest::test_runner::Config::with_cases(cases);
     c.rng_seed = proptest::test_runner::RngSeed::Fixed(seed);

@@ -3,6 +3,7 @@
 
 pub mod diff;
 pub mod lines;
+pub(crate) mod live;
 pub mod merge;
 pub(crate) mod myers;
 

@@ -1,6 +1,9 @@
 //! Switching a stored doc's engine (the standard engine and the native engine, a Beta): what
 //! each per-doc table holds for the switch, the switch's own table, and the store's half of the
-//! switch, confirm and revert (`docs/SESSIONS.md`, "Switching a doc's engine").
+//! switch, its confirm, and the revert an open runs to restore a switch that was never verified
+//! (`docs/SESSIONS.md`, "Switching a doc's engine"). The store is direction-agnostic: the
+//! session switches only to the native engine, and an older kit (v0.25.0 to v0.28.x) could also
+//! leave a switch to the standard engine pending, which the open's restore still puts back.
 //!
 //! Every table in [`super::DOC_TABLES`] is listed in [`SWITCH_TABLES`] with what a switch does
 //! with a doc's rows in it, so a table added later is classified or a row fails
@@ -38,7 +41,7 @@
 //! stamps to differ (a switch to the engine a doc is on is the session's no-op).
 //!
 //! This is the session layer's API: outside test builds only the erasures call it until the
-//! session layer's switch, confirm and revert do.
+//! session layer's switch, confirm and an open's restore do.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::BTreeMap;
@@ -46,11 +49,12 @@ use std::collections::BTreeMap;
 use redb::{ReadableTable, TableDefinition, TableHandle};
 
 use super::enc::{R, W};
+use super::WriteAs;
 use super::{
     dec_entry_full, dec_meta, dec_snapshot_ref, enc_entry, enc_meta, enc_snapshot, enc_sync,
-    history, DocId, DocKey, DocMeta, DocRows, DocStore, EntryEngine, LogEntry, Seq, StoreError,
-    SyncState, Version, VersionId, VersionReason, Wtx, CLIENTS, DOCS, DOC_TABLES, SNAPSHOTS,
-    UPDATES,
+    history, Cut, DocId, DocKey, DocMeta, DocRows, DocStore, EntryEngine, LogEntry, Seq,
+    StoreError, SyncState, Version, VersionId, VersionReason, Wtx, CLIENTS, DOCS, DOC_TABLES,
+    SNAPSHOTS, UPDATES,
 };
 use crate::doc::ClientId;
 
@@ -79,6 +83,10 @@ pub(super) const SWITCH_TABLES: &[(&str, SwitchRows)] = {
         ("client_kinds", Kept),
         // the switch adds its version at the head beside the rows it keeps
         ("versions", Kept),
+        // who wrote each version and who named it, by a person's number: no engine's id
+        ("version_people", Kept),
+        ("version_authors", Kept),
+        ("blob_version_namers", NeverOnText),
         ("approvals", Kept),
         // the synced state is the engine's (texts on the native engine)
         ("sync", Rebuilt),
@@ -89,9 +97,14 @@ pub(super) const SWITCH_TABLES: &[(&str, SwitchRows)] = {
         ("revert_carry", Rebuilt),
         ("revert_stats", Rebuilt),
         ("authored", Kept),
+        // the windows of undo steps an undo or a redo made: positions in the text, which a switch
+        // keeps as it is
+        ("undo_step_windows", Kept),
         // the engine's clocks and element IDs: blame's index, rebuilt for the live text
         ("change_clocks", Rebuilt),
         ("provenance", Rebuilt),
+        // a large change's runs, packed: the same IDs (the switch writes the target's as rows)
+        ("provenance_runs", Rebuilt),
         // structured docs only (the native engine takes text roots only)
         ("elem_writes", NeverOnText),
         ("row_marks", NeverOnText),
@@ -292,7 +305,7 @@ pub(crate) struct SwitchPlan {
     /// The client rows to add (`clients`): fresh clients for re-minted runs.
     clients: BTreeMap<ClientId, String>,
     /// A switch's version at the head (a carry cuts none).
-    version: Option<Version>,
+    version: Option<Cut>,
     by: String,
     at_ms: u64,
     /// The client map its marker keeps ([`Marker::map`]).
@@ -317,7 +330,7 @@ impl SwitchPlan {
         content: Vec<(String, crate::doc::Neutral)>,
     ) -> Self {
         SwitchPlan {
-            version: Some(Version {
+            version: Some(Cut::from(Version {
                 seq: head,
                 at_ms,
                 reason: VersionReason::Named,
@@ -325,7 +338,7 @@ impl SwitchPlan {
                 authors,
                 content,
                 codec: None,
-            }),
+            })),
             by: by.into(),
             at_ms,
             ..Default::default()
@@ -427,6 +440,13 @@ impl SwitchPlan {
         self.map = map;
     }
 
+    /// Who wrote the version at the head.
+    pub(crate) fn set_version_authors(&mut self, authors: Option<super::Authors>) {
+        if let Some(v) = &mut self.version {
+            v.authors = authors;
+        }
+    }
+
     /// The store's native id salt to write with the switch (it had none when the doc's keys
     /// were asked: [`DocStore::native_salt_or_new`]).
     #[cfg(feature = "native")]
@@ -446,7 +466,7 @@ impl SwitchPlan {
 
     /// The head its version is cut at (a switch's plan; a carry has none).
     pub(crate) fn at_head(&self) -> Option<Seq> {
-        self.version.as_ref().map(|v| v.seq)
+        self.version.as_ref().map(|v| v.version.seq)
     }
 
     /// The client rows it adds.
@@ -515,6 +535,8 @@ const PLAN_VERSION: &str = "an engine switch cuts its version at the head, and a
 const BAD_ROW: &str = "engine switch row";
 /// A restore or revert while a revert waits for its check.
 const REVERT_WAITING: &str = "an engine switch's revert while one waits for its check";
+/// A revert's settle or undo with no revert waiting for its check.
+const NO_REVERT_WAITING: &str = "an engine switch's revert settled or undone while none waits";
 
 /// The rebuilt table named `table`: its name (static) and its rows.
 fn rebuilt(table: &str) -> Option<(&'static str, DocRows)> {
@@ -1167,9 +1189,10 @@ fn list_nonce(
 }
 
 /// Refused unless this build may restore an old copy on stamp `from` over a doc stamped `to`:
-/// without the native engine, a doc on it is that doc's own refusal, and an old copy on it
-/// can't be restored ([`StoreError::SwitchNeedsEngine`]).
-fn check_restorable(id: DocId, m: &Marker) -> Result<(), StoreError> {
+/// without the native engine, a doc on it and an old copy on it are both that doc's own
+/// refusal ([`StoreError::NativeEngineMissing`], `MPC-E169`): the store and its other docs
+/// work as before.
+fn check_restorable(m: &Marker) -> Result<(), StoreError> {
     if crate::engine::NATIVE_BUILD {
         return Ok(());
     }
@@ -1180,8 +1203,7 @@ fn check_restorable(id: DocId, m: &Marker) -> Result<(), StoreError> {
         });
     }
     if m.from.native() {
-        return Err(StoreError::SwitchNeedsEngine {
-            doc: id,
+        return Err(StoreError::NativeEngineMissing {
             stored: m.from.engine.clone(),
             stored_format: m.from.format,
         });
@@ -1204,7 +1226,12 @@ impl DocStore {
     /// ([`SWITCH_INTERRUPT`]), and the planted split commits (`switch-split-commit`: a switch
     /// commits once its rows are parked and goes on in a new transaction; `revert-split-commit`:
     /// a restore or revert commits once the switch's rows are gone).
-    fn switch_step<'s>(&'s self, w: Wtx<'s>, step: SwitchStep) -> Result<Wtx<'s>, StoreError> {
+    fn switch_step<'s>(
+        &'s self,
+        w: Wtx<'s>,
+        step: SwitchStep,
+        wa: WriteAs,
+    ) -> Result<Wtx<'s>, StoreError> {
         let split = match step {
             SwitchStep::Park => crate::beta_plant::planted("switch-split-commit"),
             SwitchStep::Drop => crate::beta_plant::planted("revert-split-commit"),
@@ -1213,7 +1240,7 @@ impl DocStore {
         let w = if split {
             // the rest in a new transaction, still a barrier: only the split is planted
             w.commit()?;
-            self.begin_barrier("switch")?
+            self.begin_barrier("switch", wa)?
         } else {
             w
         };
@@ -1244,14 +1271,22 @@ impl DocStore {
         &self,
         id: DocId,
         plan: &SwitchPlan,
+        wa: WriteAs,
     ) -> Result<SwitchCommitted, StoreError> {
         let version = plan
             .version
             .as_ref()
             .ok_or(StoreError::Corrupt(PLAN_VERSION))?;
-        let w = self.begin_barrier("switch")?;
+        let w = self.begin_barrier("switch", wa)?;
         let old = meta_in(&w, id)?;
         DocStore::check_owned(&old)?;
+        // a doc of the other engine with engine records under its id is damaged: nothing is
+        // parked, and no generation 0 started, over them (`native_sweep.rs`)
+        #[cfg(feature = "native")]
+        if !crate::engine::native_stamp(&old.engine) && super::native_sweep::holds_records(&w, id)?
+        {
+            return Err(StoreError::Corrupt(super::native_sweep::NO_GENERATION));
+        }
         if marker_in(&w, id)?.is_some() && !crate::beta_plant::planted("pending-unchecked") {
             return Err(StoreError::SwitchPending { doc: id });
         }
@@ -1269,8 +1304,8 @@ impl DocStore {
         }
         check_plan_rows(id, plan, &new)?;
         let head = head_in(&w, id)?;
-        if version.seq != head {
-            return Err(StoreError::LogMoved(id, head, version.seq));
+        if version.version.seq != head {
+            return Err(StoreError::LogMoved(id, head, version.version.seq));
         }
         if plan.head()? != head {
             return Err(StoreError::Corrupt(HEAD_MOVED));
@@ -1288,14 +1323,18 @@ impl DocStore {
                 }
             }
         }
+        #[cfg(feature = "native")]
+        self.end_native_stage(id, super::native_stage::StageEnd::EngineSwitched);
         // 2: the version at the head, as every version is cut
-        super::put_versions(&w, id, std::slice::from_ref(version))?;
+        let keep = self.keeps_history_details();
+        super::put_versions(&w, id, std::slice::from_ref(version), keep)?;
+        self.versions_moved(id);
         let vid = {
             let t = w.open_table(super::VERSIONS)?;
             let last = t.range((id, 0)..=(id, u64::MAX))?.next_back().transpose()?;
             last.map_or(0, |(k, _)| k.value().1)
         };
-        let w = self.switch_step(w, SwitchStep::CutVersion)?;
+        let w = self.switch_step(w, SwitchStep::CutVersion, wa)?;
         // 3: the old engine's rows, parked byte for byte, then removed
         let mut parked = Vec::new();
         for (table, rows) in rebuilt_tables() {
@@ -1310,11 +1349,11 @@ impl DocStore {
                 t.insert((id, n), enc_parked(r).as_slice())?;
             }
         }
-        let w = self.switch_step(w, SwitchStep::Park)?;
+        let w = self.switch_step(w, SwitchStep::Park, wa)?;
         for (_, rows) in rebuilt_tables() {
             rows.erase(&w, id)?;
         }
-        let w = self.switch_step(w, SwitchStep::Unwrite)?;
+        let w = self.switch_step(w, SwitchStep::Unwrite, wa)?;
         // 4: the plan's rows from its buffer; the meta last
         let mut changed = planted_row_changed().then_some(());
         let mut written = 0u64;
@@ -1348,23 +1387,23 @@ impl DocStore {
         if plan.holds("native_gens") {
             list_nonce(&w, id, plan, false)?;
         }
-        let w = self.switch_step(w, SwitchStep::Rows)?;
+        let w = self.switch_step(w, SwitchStep::Rows, wa)?;
         {
             let mut clients = w.open_table(CLIENTS)?;
             for (c, owner) in plan.clients() {
                 clients.insert((id, c), owner)?;
             }
         }
-        let w = self.switch_step(w, SwitchStep::Clients)?;
+        let w = self.switch_step(w, SwitchStep::Clients, wa)?;
         let meta = plan
             .rows
             .get(&("docs", RowKey::One))
             .ok_or(StoreError::Corrupt(NO_META))?;
         w.open_table(DOCS)?.insert(id, meta.as_slice())?;
         written += 1;
-        let w = self.switch_step(w, SwitchStep::Meta)?;
+        let w = self.switch_step(w, SwitchStep::Meta, wa)?;
         let bit_changed = settle_bit(&w, id)?;
-        let w = self.switch_step(w, SwitchStep::Bit)?;
+        let w = self.switch_step(w, SwitchStep::Bit, wa)?;
         // 5: the marker, unverified
         let marker = Marker {
             from: Stamp::of(&old),
@@ -1383,7 +1422,7 @@ impl DocStore {
         };
         w.open_table(ENGINE_SWITCH)?
             .insert((id, 0), enc_marker(&marker).as_slice())?;
-        let w = self.switch_step(w, SwitchStep::Mark)?;
+        let w = self.switch_step(w, SwitchStep::Mark, wa)?;
         w.commit()?;
         Ok(SwitchCommitted {
             version: vid,
@@ -1444,11 +1483,11 @@ impl DocStore {
     }
 
     /// Mark doc `id`'s pending switch verified (the session layer's checks after the commit
-    /// passed), in one transaction, a barrier. [`StoreError::SwitchNonePending`] when none is
-    /// pending.
-    pub(crate) fn switch_mark_verified(&self, id: DocId) -> Result<(), StoreError> {
-        let w = self.begin_barrier("switch-verified")?;
-        let mut m = marker_in(&w, id)?.ok_or(StoreError::SwitchNonePending { doc: id })?;
+    /// passed), in one transaction, a barrier. [`StoreError::SwitchMarkerLost`] (`MPC-E503`)
+    /// when its marker is gone.
+    pub(crate) fn switch_mark_verified(&self, id: DocId, wa: WriteAs) -> Result<(), StoreError> {
+        let w = self.begin_barrier("switch-verified", wa)?;
+        let mut m = marker_in(&w, id)?.ok_or(StoreError::SwitchMarkerLost { doc: id })?;
         m.verified = true;
         w.open_table(ENGINE_SWITCH)?
             .insert((id, 0), enc_marker(&m).as_slice())?;
@@ -1462,10 +1501,14 @@ impl DocStore {
     /// say (as before the switch), the marker and the parked rows dropped (the table with its
     /// last row). The version the switch cut stays. For a doc unchanged since the switch's
     /// head; with changes since, [`DocStore::switch_revert`] carries them.
-    /// [`StoreError::SwitchNonePending`] when none is pending; without the native engine,
-    /// [`StoreError::SwitchNeedsEngine`] for an old copy on it.
-    pub(crate) fn switch_restore_raw(&self, id: DocId) -> Result<SwitchRestored, StoreError> {
-        self.switch_back(id, None, false)
+    /// [`StoreError::SwitchMarkerLost`] (`MPC-E503`) when the marker is gone; without the native
+    /// engine, [`StoreError::NativeEngineMissing`] (`MPC-E169`) for an old copy on it.
+    pub(crate) fn switch_restore_raw(
+        &self,
+        id: DocId,
+        wa: WriteAs,
+    ) -> Result<SwitchRestored, StoreError> {
+        self.switch_back(id, None, false, wa)
     }
 
     /// **Revert** doc `id`'s switch, carrying the edits made since: the restore of
@@ -1479,8 +1522,9 @@ impl DocStore {
         &self,
         id: DocId,
         carry: &SwitchPlan,
+        wa: WriteAs,
     ) -> Result<SwitchRestored, StoreError> {
-        self.switch_back(id, Some(carry), false)
+        self.switch_back(id, Some(carry), false, wa)
     }
 
     /// A **revert that waits for its check**, in one transaction, a barrier: the restore of
@@ -1497,19 +1541,20 @@ impl DocStore {
         &self,
         id: DocId,
         carry: Option<&SwitchPlan>,
+        wa: WriteAs,
     ) -> Result<SwitchRestored, StoreError> {
-        self.switch_back(id, carry, true)
+        self.switch_back(id, carry, true, wa)
     }
 
     /// End doc `id`'s revert that waited for its check, its check passed, in one transaction,
     /// a barrier: the switch's fresh client rows removed, the old copy, the rows the revert
     /// replaced and the marker dropped (the table with its last row).
-    /// [`StoreError::SwitchNonePending`] when no revert waits.
-    pub(crate) fn switch_revert_settle(&self, id: DocId) -> Result<(), StoreError> {
-        let w = self.begin_barrier("switch-revert-settle")?;
-        let m = marker_in(&w, id)?.ok_or(StoreError::SwitchNonePending { doc: id })?;
+    /// [`StoreError::SwitchMarkerLost`] when the marker is gone, damage when no revert waits.
+    pub(crate) fn switch_revert_settle(&self, id: DocId, wa: WriteAs) -> Result<(), StoreError> {
+        let w = self.begin_barrier("switch-revert-settle", wa)?;
+        let m = marker_in(&w, id)?.ok_or(StoreError::SwitchMarkerLost { doc: id })?;
         if m.reverting.is_none() {
-            return Err(StoreError::SwitchNonePending { doc: id });
+            return Err(StoreError::Corrupt(NO_REVERT_WAITING));
         }
         {
             let mut clients = w.open_table(CLIENTS)?;
@@ -1528,13 +1573,15 @@ impl DocStore {
     /// rows it replaced put back byte for byte, the client rows it added removed, the native
     /// bit as the rows then say, and the marker as before the revert. The doc is then as it
     /// was before the revert: still switched, its old copy parked.
-    /// [`StoreError::SwitchNonePending`] when no revert waits.
-    pub(crate) fn switch_revert_undo(&self, id: DocId) -> Result<(), StoreError> {
-        let w = self.begin_barrier("switch-revert-undo")?;
-        let m = marker_in(&w, id)?.ok_or(StoreError::SwitchNonePending { doc: id })?;
+    /// [`StoreError::SwitchMarkerLost`] when the marker is gone, damage when no revert waits.
+    pub(crate) fn switch_revert_undo(&self, id: DocId, wa: WriteAs) -> Result<(), StoreError> {
+        let w = self.begin_barrier("switch-revert-undo", wa)?;
+        let m = marker_in(&w, id)?.ok_or(StoreError::SwitchMarkerLost { doc: id })?;
         if m.reverting.is_none() {
-            return Err(StoreError::SwitchNonePending { doc: id });
+            return Err(StoreError::Corrupt(NO_REVERT_WAITING));
         }
+        #[cfg(feature = "native")]
+        self.end_native_stage(id, super::native_stage::StageEnd::EngineSwitched);
         undo_revert_in(&w, id, m)?;
         w.commit()?;
         Ok(())
@@ -1547,13 +1594,14 @@ impl DocStore {
         id: DocId,
         carry: Option<&SwitchPlan>,
         keep: bool,
+        wa: WriteAs,
     ) -> Result<SwitchRestored, StoreError> {
-        let w = self.begin_barrier("switch-revert")?;
-        let mut m = marker_in(&w, id)?.ok_or(StoreError::SwitchNonePending { doc: id })?;
+        let w = self.begin_barrier("switch-revert", wa)?;
+        let mut m = marker_in(&w, id)?.ok_or(StoreError::SwitchMarkerLost { doc: id })?;
         if m.reverting.is_some() {
             return Err(StoreError::Corrupt(REVERT_WAITING));
         }
-        check_restorable(id, &m)?;
+        check_restorable(&m)?;
         let head = head_in(&w, id)?;
         if let Some(c) = carry {
             if c.version.is_some() {
@@ -1577,6 +1625,8 @@ impl DocStore {
                 }
             }
         }
+        #[cfg(feature = "native")]
+        self.end_native_stage(id, super::native_stage::StageEnd::EngineSwitched);
         let parked = parked_in(&w, id)?;
         // the switch's rows (kept beside the old copy by a revert that waits for its check)
         // and fresh clients (removed when it settles)
@@ -1602,7 +1652,7 @@ impl DocStore {
                 clients.remove((id, *c))?;
             }
         }
-        let w = self.switch_step(w, SwitchStep::Drop)?;
+        let w = self.switch_step(w, SwitchStep::Drop, wa)?;
         let (mut carried, mut added) = (0u64, 0u64);
         let w = match carry {
             // the old copy, byte for byte
@@ -1611,7 +1661,7 @@ impl DocStore {
                     let of = parked.iter().filter(|r| r.table == table);
                     put_rows(&w, rows, id, of.map(|r| (r.key, r.value.as_slice())))?;
                 }
-                self.switch_step(w, SwitchStep::Restore)?
+                self.switch_step(w, SwitchStep::Restore, wa)?
             }
             // the carry: the old copy and the edits since, as the session layer built it
             Some(c) => {
@@ -1627,11 +1677,11 @@ impl DocStore {
                     added += 1;
                 }
                 drop(clients);
-                self.switch_step(w, SwitchStep::Carry)?
+                self.switch_step(w, SwitchStep::Carry, wa)?
             }
         };
         let bit_changed = settle_bit(&w, id)?;
-        let w = self.switch_step(w, SwitchStep::RestoreBit)?;
+        let w = self.switch_step(w, SwitchStep::RestoreBit, wa)?;
         if keep {
             m.reverting =
                 Some(carry.map_or_else(Vec::new, |c| c.clients().map(|(c, _)| c).collect()));
@@ -1642,7 +1692,7 @@ impl DocStore {
                 .retain_in((id, 0)..=(id, u64::MAX), |_, _| false)?;
             drop_table_if_empty(&w)?;
         }
-        let w = self.switch_step(w, SwitchStep::Unmark)?;
+        let w = self.switch_step(w, SwitchStep::Unmark, wa)?;
         w.commit()?;
         Ok(SwitchRestored {
             restored_rows: parked.len() as u64,
@@ -1659,8 +1709,12 @@ impl DocStore {
     /// and works on a doc edited since the switch. Nothing pending: nothing written
     /// (`already`). There is no rewrite of the file: the bytes dropped are the doc's own
     /// history, not erased content (an erasure rewrites the file anyway).
-    pub(crate) fn switch_confirm(&self, id: DocId) -> Result<SwitchConfirmed, StoreError> {
-        let w = self.begin_barrier("switch-confirm")?;
+    pub(crate) fn switch_confirm(
+        &self,
+        id: DocId,
+        wa: WriteAs,
+    ) -> Result<SwitchConfirmed, StoreError> {
+        let w = self.begin_barrier("switch-confirm", wa)?;
         let Some(m) = marker_in(&w, id)? else {
             return Ok(SwitchConfirmed {
                 already: true,
@@ -1671,6 +1725,8 @@ impl DocStore {
         // a revert that waited for its check (an abrupt stop before it ended): undone first, so the
         // switch confirmed is the one made
         if m.reverting.is_some() {
+            #[cfg(feature = "native")]
+            self.end_native_stage(id, super::native_stage::StageEnd::EngineSwitched);
             undo_revert_in(&w, id, m)?;
         }
         let parked = parked_in(&w, id)?;
@@ -1678,10 +1734,10 @@ impl DocStore {
             w.open_table(ENGINE_SWITCH)?
                 .retain_in((id, 1)..=(id, u64::MAX), |_, _| false)?;
         }
-        let w = self.switch_step(w, SwitchStep::DropParked)?;
+        let w = self.switch_step(w, SwitchStep::DropParked, wa)?;
         w.open_table(ENGINE_SWITCH)?.remove((id, 0))?;
         drop_table_if_empty(&w)?;
-        let w = self.switch_step(w, SwitchStep::DropMarker)?;
+        let w = self.switch_step(w, SwitchStep::DropMarker, wa)?;
         w.commit()?;
         Ok(SwitchConfirmed {
             already: false,
@@ -1694,7 +1750,11 @@ impl DocStore {
     /// pending switch confirmed, in its own transaction, so no parked row keeps what the
     /// erasure takes ([`DocStore::switch_confirm`]). The plant `erasure-keeps-old-copy` (test
     /// builds only) skips it.
-    pub(crate) fn switch_drop_for_erasure(&self, id: DocId) -> Result<SwitchConfirmed, StoreError> {
+    pub(crate) fn switch_drop_for_erasure(
+        &self,
+        id: DocId,
+        wa: WriteAs,
+    ) -> Result<SwitchConfirmed, StoreError> {
         if crate::beta_plant::planted("erasure-keeps-old-copy") {
             return Ok(SwitchConfirmed {
                 already: true,
@@ -1702,7 +1762,7 @@ impl DocStore {
                 dropped_bytes: 0,
             });
         }
-        self.switch_confirm(id)
+        self.switch_confirm(id, wa)
     }
 
     /// Doc `id`'s pending switch, if any (no load: one row).
@@ -1715,6 +1775,37 @@ impl DocStore {
         };
         let m = t.get((id, 0))?;
         m.map(|v| dec_marker(v.value())).transpose()
+    }
+
+    /// Doc `id`'s pending switch, for an open's restore: [`DocStore::switch_marker`], and
+    /// [`StoreError::SwitchMarkerLost`] (`MPC-E503`) when the doc holds switch rows (an old copy
+    /// parked) with no marker. That is damage to the doc's own record: its open is refused, each
+    /// time, and nothing else is read or changed. One read, as the marker's alone.
+    pub(crate) fn switch_marker_for_open(&self, id: DocId) -> Result<Option<Marker>, StoreError> {
+        let r = self.begin_read()?;
+        let t = match r.open_table(ENGINE_SWITCH) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let Some(first) = t.range((id, 0)..=(id, u64::MAX))?.next() else {
+            return Ok(None);
+        };
+        let (k, v) = first?;
+        if k.value().1 != 0 {
+            return Err(StoreError::SwitchMarkerLost { doc: id });
+        }
+        dec_marker(v.value()).map(Some)
+    }
+
+    /// Test builds only: doc `id`'s switch marker row removed, its parked rows left (damage to
+    /// that doc's own record, for the rows of `MPC-E503`).
+    #[cfg(test)]
+    pub(crate) fn drop_switch_marker_for_tests(&self, id: DocId) -> Result<(), StoreError> {
+        let w = self.begin_write(crate::store::KIT)?;
+        w.open_table(ENGINE_SWITCH)?.remove((id, 0))?;
+        w.commit()?;
+        Ok(())
     }
 
     /// The keys of every doc with a pending switch, in doc-id order (one seek per doc).

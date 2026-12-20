@@ -3472,22 +3472,22 @@ for_edit None
 refusal None
 file "k1,Oslo\r\nk2,\"two\r\nlines\"\r\nk3,\"a,b\"\r\n"
 === crlf | patch | "--- a\n+++ b\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n"
-exit 1
-stdout "patching file t.csv\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- nothing applied (all or nothing; --partial applies the rest)\n--- hunk #1 (expected at line 2):\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n--- live text, lines 1-5:\n1\tid,note\r\n2\tk1,Oslo\r\n3\tk2,\"two\r\n4\tlines\"\r\n5\tk3,\"a,b\"\r\n"
-summary "nothing applied to t.csv · v1 (MPC-E123)"
+exit 0
+stdout "patching file t.csv\n"
+summary "edited t.csv (cells set 1) · v2"
 notes []
 warnings []
 for_edit None
-refusal Some("MPC-E123")
-file "id,note\r\nk1,Oslo\r\nk2,\"two\r\nlines\"\r\nk3,\"a,b\"\r\n"
+refusal None
+file "id,note\r\nk1,Bergen\r\nk2,\"two\r\nlines\"\r\nk3,\"a,b\"\r\n"
 === crlf | patch --dry-run | "--- a\n+++ b\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n"
-exit 1
-stdout "checking file t.csv\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED\n--- hunk #1 (expected at line 2):\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n--- live text, lines 1-5:\n1\tid,note\r\n2\tk1,Oslo\r\n3\tk2,\"two\r\n4\tlines\"\r\n5\tk3,\"a,b\"\r\n"
-summary "nothing applied to t.csv · v1 (MPC-E123)"
+exit 0
+stdout "checking file t.csv\n"
+summary "nothing applied to t.csv · v1"
 notes []
 warnings []
 for_edit None
-refusal Some("MPC-E123")
+refusal None
 file "id,note\r\nk1,Oslo\r\nk2,\"two\r\nlines\"\r\nk3,\"a,b\"\r\n"
 === crlf | append | "x,y\n"
 error 2 "the result is not a valid table in the doc's format: the records' line endings differ (mixed_line_endings); nothing applied; row insert --end works, or append with text ending in the file's own line ending"
@@ -4433,22 +4433,22 @@ for_edit None
 refusal None
 file "k1,Oslo\r\nk2,\"two\nlines\"\r\n"
 === crlf-bare-lf | patch | "--- a\n+++ b\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n"
-exit 1
-stdout "patching file t.csv\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- nothing applied (all or nothing; --partial applies the rest)\n--- hunk #1 (expected at line 2):\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n--- live text, lines 1-4:\n1\tid,note\r\n2\tk1,Oslo\r\n3\tk2,\"two\n4\tlines\"\r\n"
-summary "nothing applied to t.csv · v1 (MPC-E123)"
+exit 0
+stdout "patching file t.csv\n"
+summary "edited t.csv (cells set 1) · v2"
 notes []
 warnings []
 for_edit None
-refusal Some("MPC-E123")
-file "id,note\r\nk1,Oslo\r\nk2,\"two\nlines\"\r\n"
+refusal None
+file "id,note\r\nk1,Bergen\r\nk2,\"two\nlines\"\r\n"
 === crlf-bare-lf | patch --dry-run | "--- a\n+++ b\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n"
-exit 1
-stdout "checking file t.csv\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED\n--- hunk #1 (expected at line 2):\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n--- live text, lines 1-4:\n1\tid,note\r\n2\tk1,Oslo\r\n3\tk2,\"two\n4\tlines\"\r\n"
-summary "nothing applied to t.csv · v1 (MPC-E123)"
+exit 0
+stdout "checking file t.csv\n"
+summary "nothing applied to t.csv · v1"
 notes []
 warnings []
 for_edit None
-refusal Some("MPC-E123")
+refusal None
 file "id,note\r\nk1,Oslo\r\nk2,\"two\nlines\"\r\n"
 === crlf-bare-lf | append | "x,y\n"
 error 2 "the result is not a valid table in the doc's format: the records' line endings differ (mixed_line_endings); nothing applied; row insert --end works, or append with text ending in the file's own line ending"
@@ -8783,22 +8783,22 @@ for_edit None
 refusal None
 file "k1,Oslo\r\nk2,\"a\rb\"\r\nk3,Lima\r\n"
 === crlf-quoted-cr | patch | "--- a\n+++ b\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n"
-exit 1
-stdout "patching file t.csv\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- nothing applied (all or nothing; --partial applies the rest)\n--- hunk #1 (expected at line 2):\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n--- live text, lines 1-4:\n1\tid,note\r\n2\tk1,Oslo\r\n3\tk2,\"a\rb\"\r\n4\tk3,Lima\r\n"
-summary "nothing applied to t.csv · v1 (MPC-E123)"
+exit 0
+stdout "patching file t.csv\n"
+summary "edited t.csv (cells set 1) · v2"
 notes []
 warnings []
 for_edit None
-refusal Some("MPC-E123")
-file "id,note\r\nk1,Oslo\r\nk2,\"a\rb\"\r\nk3,Lima\r\n"
+refusal None
+file "id,note\r\nk1,Bergen\r\nk2,\"a\rb\"\r\nk3,Lima\r\n"
 === crlf-quoted-cr | patch --dry-run | "--- a\n+++ b\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n"
-exit 1
-stdout "checking file t.csv\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED\n--- hunk #1 (expected at line 2):\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n--- live text, lines 1-4:\n1\tid,note\r\n2\tk1,Oslo\r\n3\tk2,\"a\rb\"\r\n4\tk3,Lima\r\n"
-summary "nothing applied to t.csv · v1 (MPC-E123)"
+exit 0
+stdout "checking file t.csv\n"
+summary "nothing applied to t.csv · v1"
 notes []
 warnings []
 for_edit None
-refusal Some("MPC-E123")
+refusal None
 file "id,note\r\nk1,Oslo\r\nk2,\"a\rb\"\r\nk3,Lima\r\n"
 === crlf-quoted-cr | append | "x,y\n"
 error 2 "the result is not a valid table in the doc's format: the records' line endings differ (mixed_line_endings); nothing applied; row insert --end works, or append with text ending in the file's own line ending"

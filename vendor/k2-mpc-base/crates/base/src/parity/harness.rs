@@ -614,21 +614,13 @@ impl Stage {
         Ok(d)
     }
 
-    /// The host switches the doc's engine (`to_native`: to the native engine), on the actor's
-    /// word: `SessionManager::switch_to_native` or `switch_to_standard`. A switch closes the
-    /// doc's session: [`Stage::rejoin`] opens it again.
-    pub fn host_switch(
-        &mut self,
-        to_native: bool,
-    ) -> Result<crate::session::Switched, SessionError> {
+    /// The host switches the doc to the native engine, on the actor's word:
+    /// `SessionManager::switch_to_native` (one way). A switch closes the doc's session:
+    /// [`Stage::rejoin`] opens it again.
+    pub fn host_switch(&mut self) -> Result<crate::session::Switched, SessionError> {
         let opts = crate::session::SwitchOptions::new();
-        if to_native {
-            self.mgr
-                .switch_to_native(self.pack.clone(), &self.key, ACTOR, &opts)
-        } else {
-            self.mgr
-                .switch_to_standard(self.pack.clone(), &self.key, ACTOR, &opts)
-        }
+        self.mgr
+            .switch_to_native(self.pack.clone(), &self.key, ACTOR, &opts)
     }
 
     /// The host confirms the doc's pending engine switch, on the actor's word.
@@ -636,18 +628,12 @@ impl Stage {
         self.mgr.confirm_switch(&self.key, ACTOR)
     }
 
-    /// The host reverts the doc's pending engine switch, on the actor's word (the session
-    /// closes, as on a switch).
-    pub fn host_revert(&mut self) -> Result<crate::session::Reverted, SessionError> {
-        self.mgr.revert_switch(self.pack.clone(), &self.key, ACTOR)
-    }
-
     /// The doc's engine and its pending switch (no load).
     pub fn engine_info(&self) -> Result<crate::session::EngineInfo, SessionError> {
         self.mgr.engine_info(&self.key)
     }
 
-    /// After the doc's session closed (an engine switch or its revert: every connection is
+    /// After the doc's session closed (an engine switch: every connection is
     /// gone with it), its tabs rejoin as a host's do: the doc opened again, on the engine it
     /// is on now, its file attached, and the observer and the others joined again. Nothing to
     /// do while the session is open.
@@ -707,7 +693,7 @@ impl Stage {
 pub struct Person<'a> {
     stage: &'a mut Stage,
     conn: Option<ConnId>,
-    rx: Option<Receiver<ChangeEvent>>,
+    rx: Option<Receiver<std::sync::Arc<ChangeEvent>>>,
 }
 
 impl<'a> Person<'a> {
@@ -887,7 +873,12 @@ impl Person<'_> {
     pub fn events(&mut self) -> Vec<EventObs> {
         self.rx
             .as_ref()
-            .map(|rx| rx.try_iter().map(EventObs::from).collect())
+            .map(|rx| {
+                rx.try_iter()
+                    .map(std::sync::Arc::unwrap_or_clone)
+                    .map(EventObs::from)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -959,12 +950,10 @@ pub enum VerbValue {
         version: u64,
         codec: crate::session::FileCodec,
     },
-    /// `switch_to_native`, `switch_to_standard`.
+    /// `switch_to_native`.
     Switched(crate::session::Switched),
     /// `confirm_switch`.
     Confirmed(crate::session::Confirmed),
-    /// `revert_switch`.
-    Reverted(crate::session::Reverted),
     /// `engine_info`.
     EngineInfo(crate::session::EngineInfo),
 }
@@ -1042,7 +1031,7 @@ pub struct Agent<'a> {
     stage: &'a mut Stage,
     registry: &'a Registry,
     conn: Option<ConnId>,
-    rx: Option<Receiver<ChangeEvent>>,
+    rx: Option<Receiver<std::sync::Arc<ChangeEvent>>>,
     problems: Vec<Failure>,
     action: PersonAction,
 }
@@ -1109,7 +1098,12 @@ impl Agent<'_> {
     pub fn events(&mut self) -> Vec<EventObs> {
         self.rx
             .as_ref()
-            .map(|rx| rx.try_iter().map(EventObs::from).collect())
+            .map(|rx| {
+                rx.try_iter()
+                    .map(std::sync::Arc::unwrap_or_clone)
+                    .map(EventObs::from)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1401,6 +1395,13 @@ impl Agent<'_> {
                 v(VerbValue::Edit(s.restore(c, vid)?))
             }
             "version --name" => {
+                if args.iter().any(|a| a == "--unname") {
+                    let vid = num(&arg_after(args, "--version")?)?;
+                    let c = self.join(Stay::UntilIdle, used)?;
+                    used.push(Api::NameVersion);
+                    s.remove_version_name(c, vid)?;
+                    return v(VerbValue::Version(vid));
+                }
                 let name = arg_after(args, "--name")?;
                 let vid = match arg_after(args, "--version") {
                     Ok(x) => Some(num(&x)?),
@@ -1410,12 +1411,12 @@ impl Agent<'_> {
                 used.push(Api::NameVersion);
                 v(VerbValue::Version(s.name_version(c, &name, vid)?))
             }
-            // a text doc's engine (host calls): a switch or a revert closes the doc's session,
-            // the agent's connection with it
-            "switch_to_native" | "switch_to_standard" => {
+            // a text doc's engine (host calls): a switch closes the doc's session, the
+            // agent's connection with it
+            "switch_to_native" => {
                 self.join(Stay::UntilIdle, used)?;
                 used.push(Api::SwitchEngine);
-                let sw = self.stage.host_switch(form == "switch_to_native")?;
+                let sw = self.stage.host_switch()?;
                 self.conn = None;
                 v(VerbValue::Switched(sw))
             }
@@ -1423,13 +1424,6 @@ impl Agent<'_> {
                 self.join(Stay::UntilIdle, used)?;
                 used.push(Api::ConfirmSwitch);
                 v(VerbValue::Confirmed(self.stage.host_confirm()?))
-            }
-            "revert_switch" => {
-                self.join(Stay::UntilIdle, used)?;
-                used.push(Api::RevertSwitch);
-                let r = self.stage.host_revert()?;
-                self.conn = None;
-                v(VerbValue::Reverted(r))
             }
             "engine_info" => {
                 self.join(Stay::UntilIdle, used)?;

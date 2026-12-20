@@ -13,6 +13,8 @@ use crate::doc::Doc;
 use crate::schema::{Kind, Schema};
 use crate::session::config::Config;
 use crate::session::error::Result;
+#[cfg(feature = "native")]
+use crate::store::WriteAs;
 use crate::store::{DocId, DocMeta, DocStore, Seq};
 
 /// Where a session gets its native docs' keys (feature `native`): the manager's
@@ -44,11 +46,12 @@ impl KeysSource {
         store: &DocStore,
         key: &crate::store::DocKey,
         doc: DocId,
+        wa: WriteAs,
     ) -> Result<crate::NativeKeys> {
         let Some(k) = self.keys.as_ref() else {
             return Err(crate::engine::NativeDoc::keys_missing(schema).into());
         };
-        let id = crate::NativeDocId::new(store.native_salt()?, doc);
+        let id = crate::NativeDocId::new(store.native_salt(wa)?, doc);
         k.keys(key, &id)
             .ok_or_else(|| crate::engine::NativeDoc::keys_missing(schema).into())
     }
@@ -63,12 +66,13 @@ impl KeysSource {
         store: &DocStore,
         key: &crate::store::DocKey,
         doc: DocId,
+        wa: WriteAs,
     ) -> Result<(crate::NativeKeys, [u8; 16], bool)> {
         if self.keys.is_none() {
             return Err(crate::engine::NativeDoc::keys_missing(schema).into());
         }
         let (salt, new) = match crate::beta_plant::planted("switch-salt-before-commit") {
-            true => (store.native_salt()?, false),
+            true => (store.native_salt(wa)?, false),
             false => store.native_salt_or_new()?,
         };
         Ok((self.keys_under(schema, key, doc, salt)?, salt, new))
@@ -110,6 +114,7 @@ pub(super) fn load_doc(
     schema: Schema,
     config: &Config,
     keys: &KeysSource,
+    epoch: u64,
 ) -> Result<LoadedDoc> {
     let engine = check_engine(meta)?;
     let loaded = {
@@ -120,13 +125,13 @@ pub(super) fn load_doc(
     let mut doc = match engine {
         StoredEngine::Yrs => Doc::from_store(schema, &loaded)?,
         StoredEngine::Native => {
-            let k = keys.keys_for(&schema, store, &meta.key, doc_id)?;
+            let k = keys.keys_for(&schema, store, &meta.key, doc_id, WriteAs::Doc(epoch))?;
             Doc::from_native_store(schema, k.into(), store.clone(), doc_id)?
         }
     };
     #[cfg(not(feature = "native"))]
     let mut doc = {
-        let (StoredEngine::Yrs, _) = (engine, keys);
+        let (StoredEngine::Yrs, _, _) = (engine, keys, epoch);
         Doc::from_store(schema, &loaded)?
     };
     doc.set_edit_check_every(config.edit_check_every);

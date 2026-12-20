@@ -21,6 +21,7 @@
 pub struct StoreSettings {
     cache_bytes: u64,
     commit: CommitDurability,
+    history_details: bool,
 }
 
 /// When a store's commits reach the disk ([`StoreSettings::with_commit_durability`]).
@@ -36,6 +37,10 @@ pub enum CommitDurability {
     /// at the next commit or tick) later, and at once before anything outside the store
     /// depends on it. An abrupt stop or a power loss keeps a prefix of the commits, never a torn one.
     /// Made by [`CommitDurability::grouped`] (checked).
+    ///
+    /// Such a stop also passes over up to `max_changes` version numbers of each doc, which a tab
+    /// that was open steps over ([`crate::session::ChangeEvent::is_filler`]) while they are no more
+    /// than [`crate::session::Config::live_window_events`] (1,000): past it, it loads the text anew.
     Grouped {
         /// The most changes a group holds.
         max_changes: u32,
@@ -91,8 +96,8 @@ pub enum StoreSettingsError {
 }
 
 impl StoreSettings {
-    /// The smallest cache: 16 MiB. Below it the edit path slows (a long-lived doc's pages are
-    /// evicted between two of its edits). The cache fills only with what is
+    /// The smallest cache: 16 MiB. Below it a long-lived doc's pages can be
+    /// evicted between two of its edits. The cache fills only with what is
     /// read, so a small store costs no more at this size than at any other.
     pub const CACHE_LEAST: u64 = 16 << 20;
     /// The largest cache: 1 GiB, the store library's own default.
@@ -103,6 +108,7 @@ impl StoreSettings {
     pub const DEFAULT: StoreSettings = StoreSettings {
         cache_bytes: 64 << 20,
         commit: CommitDurability::Immediate,
+        history_details: false,
     };
 
     /// A store's settings, checked: a cache of `cache_bytes`, from [`Self::CACHE_LEAST`] to
@@ -118,6 +124,7 @@ impl StoreSettings {
         Ok(StoreSettings {
             cache_bytes,
             commit: CommitDurability::Immediate,
+            history_details: false,
         })
     }
 
@@ -134,6 +141,30 @@ impl StoreSettings {
     /// When the store's commits reach the disk ([`CommitDurability`]).
     pub const fn commit_durability(&self) -> CommitDurability {
         self.commit
+    }
+
+    /// These settings with the history details on or off (off by default; `docs/SESSIONS.md`,
+    /// "History details"). On, the store keeps who wrote each part of a live doc's version
+    /// and who named a version (live and any-file), and where each window of an undo step
+    /// that an undo or a redo made was, so the byte bound can let that step's regions go and
+    /// rebuild it from the store. Its first such row stamps the required feature
+    /// [`super::FEATURE_HISTORY_DETAILS`] in its transaction, and every kit that doesn't know
+    /// it (v0.28.3 and before) then refuses the store at open (`MPC-E502`): there is no way
+    /// back for that store. Off, none of that is written: versions keep no authors (blame of
+    /// an older version falls back to its header's list), no namer is kept, and a step an
+    /// undo or a redo made keeps its regions in memory for good (`undo_held_bytes`, bounded
+    /// by the step bound), never rebuilt. A store that already has the bit keeps writing them
+    /// whatever this says ([`super::DocStore::keeps_history_details`]).
+    pub const fn with_history_details(self, on: bool) -> Self {
+        StoreSettings {
+            history_details: on,
+            ..self
+        }
+    }
+
+    /// Whether the host turned the history details on ([`Self::with_history_details`]).
+    pub const fn history_details(&self) -> bool {
+        self.history_details
     }
 }
 

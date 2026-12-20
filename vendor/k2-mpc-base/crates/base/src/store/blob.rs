@@ -10,9 +10,11 @@ use redb::{ReadableTable, TableDefinition, WriteTransaction};
 use super::chunks::{self, ChunkCommit, ChunkId};
 use super::enc::{R, W};
 use super::turns;
+use super::version_authors;
+use super::WriteAs;
 use super::{
-    dec_approval, enc_approval, Approval, DocId, DocMeta, DocStore, StoreError, VersionId, DOCS,
-    META, PATHS,
+    dec_approval, enc_approval, Approval, DocId, DocMeta, DocStore, PassedRow, StoreError,
+    VersionId, DOCS, META, PATHS,
 };
 use crate::blob::BlobId;
 
@@ -79,14 +81,39 @@ pub(super) fn put_version(
 /// Format 3 → 4: every on-behalf blob version a format-3 store holds gets the `Pending`
 /// approval it would have had (nobody could settle it before), in `w`, the open's own
 /// transaction. Versions that already have one are left alone. Returns how many it added.
-pub(super) fn backfill_approvals(w: &WriteTransaction) -> Result<u64, StoreError> {
+///
+/// A version that doesn't decode gets none: it is one doc's, and that doc answers for it as for
+/// any unreadable version, while the open goes on for every other doc. (A format-3 store holds no
+/// later kit's rows.)
+pub(super) fn backfill_approvals(
+    w: &WriteTransaction,
+    passed: &mut Vec<PassedRow>,
+) -> Result<u64, StoreError> {
     let mut missing = Vec::new();
     {
         let versions = w.open_table(BLOB_VERSIONS)?;
         let approvals = w.open_table(BLOB_APPROVALS)?;
         for kv in versions.iter()? {
             let (k, v) = kv?;
-            let v = dec_version(v.value())?;
+            let v = match dec_version(v.value()) {
+                Ok(v) => v,
+                Err(e) if crate::beta_plant::planted("damaged-version-shuts-the-backfill") => {
+                    return Err(e)
+                }
+                Err(StoreError::Corrupt(_)) => {
+                    let (doc, vid) = k.value();
+                    passed.push(PassedRow {
+                        table: "blob_versions",
+                        doc: Some(doc),
+                        blob: None,
+                        at: Some(vid),
+                        done: PassedRow::NO_APPROVAL,
+                        counts_kept: 0,
+                    });
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if let Some(p) = v.on_behalf_of {
                 if approvals.get(k.value())?.is_none() {
                     missing.push((k.value(), Approval::pending(v.author, p)));
@@ -150,7 +177,7 @@ pub(crate) struct BlobRow {
     pub since_ms: u64,
 }
 
-fn enc_row(r: &BlobRow) -> Vec<u8> {
+pub(super) fn enc_row(r: &BlobRow) -> Vec<u8> {
     let mut w = W::default();
     w.u8(1).u64(r.size).u64(r.refs).u64(r.since_ms);
     w.0
@@ -432,7 +459,7 @@ fn dec_sync(b: &[u8]) -> Result<BlobSync, StoreError> {
     if r.u8()? != 1 {
         return Err(StoreError::Corrupt("blob sync version"));
     }
-    let blob = BlobId::from_slice(&r.bytes()?).ok_or(StoreError::Corrupt("blob id"))?;
+    let blob = BlobId::from_slice(&r.bytes()?).ok_or(StoreError::Corrupt("blob sync id"))?;
     let s = BlobSync {
         blob,
         stat: r.opt_bytes()?,
@@ -447,11 +474,61 @@ pub(super) fn space_in(w: &WriteTransaction, space: &str) -> Result<SpaceKey, St
     dec_space(v.value())
 }
 
+/// Every live space's number, in `w`.
+fn spaces_in(w: &WriteTransaction) -> Result<Vec<u64>, StoreError> {
+    let t = w.open_table(BLOB_SPACES)?;
+    let mut out = Vec::new();
+    for kv in t.iter()? {
+        out.push(dec_space(kv?.1.value())?.no);
+    }
+    Ok(out)
+}
+
 /// The number of `space`'s key, if it has one.
 pub(super) fn space_no(r: &redb::ReadTransaction, space: &str) -> Result<Option<u64>, StoreError> {
     let t = r.open_table(BLOB_SPACES)?;
     let v = t.get(space)?;
     Ok(v.map(|v| dec_space(v.value())).transpose()?.map(|k| k.no))
+}
+
+/// The orphan sweep's release of one count on blob `(no, id)` (a doc an older kit deleted left
+/// it), keeping the blob's time: an open has no host clock. Nothing to give back for a blob with
+/// no index row, none left, or a row this kit can't read (damage, or a later kit's): the count
+/// then stays one too high and the blob is kept, never one taken that a doc still uses. The
+/// blob's row is every doc's that names it, so it never keeps the store shut.
+pub(super) fn release_kept_time(
+    w: &WriteTransaction,
+    no: u64,
+    id: &BlobId,
+    doc: DocId,
+    passed: &mut Vec<PassedRow>,
+) -> Result<(), StoreError> {
+    let row = {
+        let t = w.open_table(BLOBS)?;
+        let v = t.get((no, id.as_bytes().as_slice()))?;
+        match v.map(|v| dec_row(v.value())) {
+            Some(Err(e)) if crate::beta_plant::planted("orphan-blob-row-shuts-the-store") => {
+                return Err(e)
+            }
+            Some(Err(StoreError::Corrupt(_))) => {
+                passed.push(PassedRow {
+                    table: "blobs",
+                    doc: Some(doc),
+                    blob: Some(*id),
+                    at: None,
+                    done: PassedRow::COUNT_KEPT,
+                    counts_kept: 1,
+                });
+                None
+            }
+            None => None,
+            Some(r) => Some(r?),
+        }
+    };
+    match row {
+        Some(r) if r.refs > 0 => adjust_ref(w, no, id, -1, r.since_ms),
+        _ => Ok(()),
+    }
 }
 
 /// Add `delta` references to a blob; the row must exist.
@@ -486,10 +563,14 @@ pub(super) fn adjust_ref(
 /// reference each of its versions, and each blob its values name, held at `now`. A space whose
 /// key was purged has no blob rows left to release, and a missing row has nothing to release
 /// either: neither stops the delete.
+///
+/// `space`: the doc's; `None` for an id no doc has (`ownerless.rs`), whose versions don't say
+/// which space they are of. Their blobs are then looked for in every space: a blob's id is a
+/// digest under its space's key, so one space at most has it.
 pub(super) fn delete_rows(
     w: &WriteTransaction,
     id: DocId,
-    space: &str,
+    space: Option<&str>,
     now: u64,
 ) -> Result<(), StoreError> {
     let mut blobs = Vec::new();
@@ -497,29 +578,32 @@ pub(super) fn delete_rows(
         .open_table(BLOB_VERSIONS)?
         .range((id, 0)..=(id, u64::MAX))?
     {
-        blobs.push(dec_version(kv?.1.value())?.blob);
-    }
-    // a chunked version holds its manifest, not a whole-file blob: its rows go with the doc's
-    // chunk tables below
-    let mut whole = Vec::with_capacity(blobs.len());
-    for b in blobs {
-        if !chunks::is_chunked(w, id, &b)? {
-            whole.push(b);
+        // one that doesn't decode: its blob is kept too long, never one deleted that another uses
+        if let Ok(v) = dec_version(kv?.1.value()) {
+            blobs.push(v.blob);
         }
     }
-    let blobs = whole;
-    if !blobs.is_empty() {
-        match space_in(w, space) {
-            Ok(k) => {
-                for b in &blobs {
-                    match adjust_ref(w, k.no, b, -1, now) {
-                        Ok(()) | Err(StoreError::NoBlob(_)) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            Err(StoreError::NoBlobSpace) => {}
+    let spaces = match space {
+        Some(s) => match space_in(w, s) {
+            Ok(k) => vec![k.no],
+            Err(StoreError::NoBlobSpace) => Vec::new(),
             Err(e) => return Err(e),
+        },
+        None if crate::beta_plant::planted("ownerless-spaces-unsearched") => Vec::new(),
+        None => spaces_in(w)?,
+    };
+    for b in &blobs {
+        // a chunked version holds its manifest, not a whole-file blob: its rows go with the doc's
+        // chunk tables below
+        if chunks::is_chunked(w, id, b)? {
+            continue;
+        }
+        for no in &spaces {
+            match adjust_ref(w, *no, b, -1, now) {
+                Ok(()) => break,
+                Err(StoreError::NoBlob(_)) => {}
+                Err(e) => return Err(e),
+            }
         }
     }
     w.open_table(BLOB_VERSIONS)?
@@ -528,12 +612,7 @@ pub(super) fn delete_rows(
         .retain_in((id, 0)..=(id, u8::MAX), |_, _| false)?;
     w.open_table(BLOB_APPROVALS)?
         .retain_in((id, 0)..=(id, u64::MAX), |_, _| false)?;
-    let no = match space_in(w, space) {
-        Ok(k) => Some(k.no),
-        Err(StoreError::NoBlobSpace) => None,
-        Err(e) => return Err(e),
-    };
-    chunks::erase_doc(w, id, no)?;
+    chunks::erase_doc(w, id, &spaces)?;
     super::live_carrier::delete_rows(w, id, now)?;
     super::blob_refs::delete_rows(w, id, now)
 }
@@ -601,8 +680,9 @@ impl DocStore {
         &self,
         space: &str,
         fresh: [u8; 32],
+        wa: WriteAs,
     ) -> Result<SpaceKey, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let k = {
             let mut t = w.open_table(BLOB_SPACES)?;
             let found = t.get(space)?.map(|v| dec_space(v.value())).transpose()?;
@@ -647,8 +727,9 @@ impl DocStore {
         id: &BlobId,
         size: u64,
         now: u64,
+        wa: WriteAs,
     ) -> Result<bool, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let new = {
             let mut t = w.open_table(BLOBS)?;
             let k = (no, id.as_bytes().as_slice());
@@ -686,15 +767,18 @@ impl DocStore {
         id: &BlobId,
         delta: i64,
         now: u64,
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let k = space_in(&w, space)?;
         adjust_ref(&w, k.no, id, delta, now)?;
         w.commit()?;
         Ok(())
     }
 
-    /// Unreferenced blobs whose grace has run out, as `(space number, id, size)`.
+    /// Unreferenced blobs whose grace has run out, as `(space number, id, size)`. A row this kit
+    /// can't read (damage, or a later kit's) is no blob's to collect: that blob is kept, and every
+    /// other one is collected as before.
     pub(crate) fn blob_collectable(
         &self,
         now: u64,
@@ -702,25 +786,43 @@ impl DocStore {
     ) -> Result<Vec<(u64, BlobId, u64)>, StoreError> {
         let r = self.begin_read()?;
         let mut out = Vec::new();
+        let mut passed = Vec::new();
         for kv in r.open_table(BLOBS)?.iter()? {
             let (k, v) = kv?;
-            let row = dec_row(v.value())?;
+            let (no, id) = k.value();
+            let id = BlobId::from_slice(id);
+            let row = match dec_row(v.value()) {
+                Ok(row) => row,
+                Err(e) if crate::beta_plant::planted("damaged-blob-row-stops-every-gc") => {
+                    return Err(e)
+                }
+                Err(StoreError::Corrupt(_)) => {
+                    passed.push(PassedRow::blob_kept("blobs", None, id));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if row.refs == 0 && now.saturating_sub(row.since_ms) >= grace_ms {
-                let (no, id) = k.value();
-                let id = BlobId::from_slice(id).ok_or(StoreError::Corrupt("blob id"))?;
+                let Some(id) = id else {
+                    passed.push(PassedRow::blob_kept("blobs", None, None));
+                    continue;
+                };
                 out.push((no, id, row.size));
             }
         }
+        self.note_passed(passed);
         Ok(out)
     }
 
     /// Remove index rows that are still unreferenced (one transaction); returns those removed.
-    /// A blob a doc names with no count yet takes that count here instead, and stays.
+    /// A blob a doc names with no count yet takes that count here instead, and stays. So does
+    /// one whose own row, or a row naming it, this kit can't read
+    /// ([`super::blob_refs::claim_named`]): one row never stops the removal of the others.
     pub(crate) fn blob_remove_unreferenced(
         &self,
         rows: &[(u64, BlobId, u64)],
     ) -> Result<Vec<(u64, BlobId, u64)>, StoreError> {
-        self.blob_remove_unreferenced_but(rows, &|_, _| false)
+        self.blob_remove_unreferenced_but(rows, &|_, _| false, WriteAs::Kit)
     }
 
     /// [`DocStore::blob_remove_unreferenced`], leaving the blobs `keep` names (a put still
@@ -729,16 +831,27 @@ impl DocStore {
         &self,
         rows: &[(u64, BlobId, u64)],
         keep: &dyn Fn(u64, &BlobId) -> bool,
+        wa: WriteAs,
     ) -> Result<Vec<(u64, BlobId, u64)>, StoreError> {
-        let w = self.begin_write()?;
-        super::blob_refs::claim_named(&w, rows)?;
+        let w = self.begin_write(wa)?;
+        let mut passed = Vec::new();
+        let held = super::blob_refs::claim_named(&w, rows, &mut passed)?;
         let mut gone = Vec::new();
         {
             let mut t = w.open_table(BLOBS)?;
-            for (no, id, size) in rows.iter().filter(|(no, id, _)| !keep(*no, id)) {
+            let kept = |no: u64, id: &BlobId| keep(no, id) || held.contains(id);
+            for (no, id, size) in rows.iter().filter(|(no, id, _)| !kept(*no, id)) {
                 let k = (*no, id.as_bytes().as_slice());
-                let row = t.get(k)?.map(|v| dec_row(v.value())).transpose()?;
-                if row.is_some_and(|r| r.refs == 0) {
+                // a row it can't read stays, and so does its blob
+                let row = match t.get(k)?.map(|v| dec_row(v.value())) {
+                    Some(Ok(r)) => r,
+                    Some(Err(_)) => {
+                        passed.push(PassedRow::blob_kept("blobs", None, Some(*id)));
+                        continue;
+                    }
+                    None => continue,
+                };
+                if row.refs == 0 {
                     t.remove(k)?;
                     gone.push((*no, *id, *size));
                 }
@@ -755,6 +868,7 @@ impl DocStore {
             }
         }
         w.commit()?;
+        self.note_passed(passed);
         Ok(gone)
     }
 
@@ -764,9 +878,10 @@ impl DocStore {
     }
 
     /// Destroy a space's key and every index row of its blobs, in one transaction. Returns
-    /// the key's number and the rows removed (`None`: the space had no key).
+    /// the key's number and the rows removed (`None`: the space had no key). A barrier: the
+    /// space's files go on its word (grouped commits, `group.rs`).
     pub(crate) fn blob_purge_space(&self, space: &str) -> Result<Option<PurgedSpace>, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_barrier("space-erase", WriteAs::Kit)?;
         let out = {
             let mut spaces = w.open_table(BLOB_SPACES)?;
             let found = spaces
@@ -794,7 +909,7 @@ impl DocStore {
                     // the space's chunked versions go with its key: their chunk keys, chunk
                     // ids and manifests are digests of the content
                     for doc in docs_in_space(&w, space)? {
-                        chunks::erase_doc(&w, doc, None)?;
+                        chunks::erase_doc(&w, doc, &[])?;
                     }
                     Some((k.no, rows, struct_rows))
                 }
@@ -829,7 +944,7 @@ impl DocStore {
         first: &BlobVersion,
         sync: Option<&BlobSync>,
     ) -> Result<(DocId, VersionId), StoreError> {
-        self.create_blob_doc_with(meta, first, sync, None)
+        self.create_blob_doc_with(meta, first, sync, None, WriteAs::Kit)
     }
 
     /// Create a blob doc with its first version (taking a reference on its manifest when the
@@ -842,9 +957,10 @@ impl DocStore {
         first: &BlobVersion,
         sync: Option<&BlobSync>,
         chunked: Option<&ChunkCommit>,
+        wa: WriteAs,
     ) -> Result<(DocId, VersionId), StoreError> {
         chunk_hook_before(chunked.is_some());
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let id = {
             let mut paths = w.open_table(PATHS)?;
             let k = meta.key.index();
@@ -892,8 +1008,8 @@ impl DocStore {
     /// A doc id for a doc about to be created ([`DocStore::create_blob_doc_with`]), taken now
     /// so a chunked first version can be written under it before the doc exists. Doc ids are
     /// never reused: an id taken and never used is skipped.
-    pub(crate) fn reserve_doc_id(&self) -> Result<DocId, StoreError> {
-        let w = self.begin_write()?;
+    pub(crate) fn reserve_doc_id(&self, wa: WriteAs) -> Result<DocId, StoreError> {
+        let w = self.begin_write(wa)?;
         let id = {
             let mut m = w.open_table(META)?;
             let id = m.get("next_doc_id")?.map(|v| v.value()).unwrap_or(1);
@@ -914,7 +1030,7 @@ impl DocStore {
         versions: &[BlobVersion],
         sync: Option<&BlobSync>,
     ) -> Result<Vec<VersionId>, StoreError> {
-        self.commit_blob_versions_with(id, space, expect_last, versions, sync, &[])
+        self.commit_blob_versions_with(id, space, expect_last, versions, sync, &[], WriteAs::Kit)
     }
 
     /// Append versions to a blob doc (one written on someone's behalf gets a `Pending`
@@ -924,6 +1040,7 @@ impl DocStore {
     /// ([`StoreError::ChunkGone`]). Each version takes its reference: on its manifest when the
     /// doc holds one for its bytes, on its whole-file blob otherwise. Fails with
     /// [`StoreError::LogMoved`] unless the doc's latest version is `expect_last`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_blob_versions_with(
         &self,
         id: DocId,
@@ -932,6 +1049,7 @@ impl DocStore {
         versions: &[BlobVersion],
         sync: Option<&BlobSync>,
         chunked: &[&ChunkCommit],
+        wa: WriteAs,
     ) -> Result<Vec<VersionId>, StoreError> {
         // test builds: an outside save refused, any other version taken
         #[cfg(test)]
@@ -939,10 +1057,10 @@ impl DocStore {
             == Some(super::CommitInterrupt::Before)
             && versions.iter().any(|v| v.reason == BlobReason::External)
         {
-            return Err(StoreError::Db(super::FULL.into()));
+            return Err(StoreError::Db(super::full()));
         }
         chunk_hook_before(!chunked.is_empty());
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let last = last_vid(&w, id)?;
         if last != expect_last {
             return Err(StoreError::LogMoved(id, expect_last, last));
@@ -996,7 +1114,7 @@ impl DocStore {
         c: &ChunkCommit,
     ) -> Result<u64, StoreError> {
         chunk_hook_before(true);
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         let id = c.doc;
         if chunks::is_chunked(&w, id, &c.file)? {
             return Ok(0);
@@ -1045,6 +1163,47 @@ impl DocStore {
         Ok(out)
     }
 
+    /// [`DocStore::blob_versions`] for a step that must go on past a row it can't read (a purge
+    /// after its store part committed): the versions that read, oldest first, and the ids of
+    /// those that don't, their record or their turn's.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn blob_versions_readable(
+        &self,
+        id: DocId,
+    ) -> Result<(Vec<(VersionId, BlobVersion)>, Vec<VersionId>), StoreError> {
+        let r = self.begin_read()?;
+        let tt = turns::open_read(&r, turns::BLOB_TURNS)?;
+        let vt = turns::open_read(&r, super::verbs::BLOB_VERBS)?;
+        let (mut out, mut unread) = (Vec::new(), Vec::new());
+        for kv in r
+            .open_table(BLOB_VERSIONS)?
+            .range((id, 0)..=(id, u64::MAX))?
+        {
+            let (k, v) = kv?;
+            let vid = k.value().1;
+            match dec_version(v.value()).and_then(|x| with_turn(&tt, &vt, id, vid, x)) {
+                Ok(x) => out.push((vid, x)),
+                Err(_) => unread.push(vid),
+            }
+        }
+        Ok((out, unread))
+    }
+
+    /// Test builds only: blob version `vid`'s record replaced by bytes no kit wrote (a damaged
+    /// row, as `damage.rs` makes one in a closed store's file), with the store open.
+    #[cfg(test)]
+    pub(crate) fn damage_blob_version_for_tests(&self, id: DocId, vid: VersionId) {
+        let w = self.begin_write(crate::store::KIT).unwrap();
+        let bad: &[u8] = &[0xff; 3];
+        let mut t = w.open_table(BLOB_VERSIONS).unwrap();
+        assert!(
+            t.insert((id, vid), bad).unwrap().is_some(),
+            "control: a row"
+        );
+        drop(t);
+        w.commit().unwrap();
+    }
+
     /// A blob doc's versions from `from` back, newest first: at most `max` (a blame's walk,
     /// which never looks further back than its bound).
     pub(crate) fn blob_versions_back(
@@ -1091,28 +1250,6 @@ impl DocStore {
         Ok((vid, with_turn(&tt, &vt, id, vid, dec_version(v.value())?)?))
     }
 
-    /// Name (or rename) a blob doc's version.
-    pub fn name_blob_version(
-        &self,
-        id: DocId,
-        vid: VersionId,
-        name: &str,
-    ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
-        {
-            let mut t = w.open_table(BLOB_VERSIONS)?;
-            let mut v = dec_version(
-                t.get((id, vid))?
-                    .ok_or(StoreError::NoVersion(id, vid))?
-                    .value(),
-            )?;
-            v.name = Some(name.to_owned());
-            t.insert((id, vid), enc_version(&v).as_slice())?;
-        }
-        w.commit()?;
-        Ok(())
-    }
-
     /// Delete a blob doc's version (retention), releasing its reference on the blob. The
     /// store's version rule applies: a named version is refused ([`StoreError::NamedVersion`]),
     /// and so is the latest (it is the current content). A chunked version's chunks a write
@@ -1129,7 +1266,7 @@ impl DocStore {
             .as_ref()
             .map(|l| l.lock.lock().unwrap_or_else(|p| p.into_inner()));
         let waiting = |c: &super::ChunkId| link.as_ref().is_some_and(|l| (l.waiting)(id, c));
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         {
             let key = {
                 let docs = w.open_table(DOCS)?;
@@ -1151,6 +1288,7 @@ impl DocStore {
             t.remove((id, vid))?;
             turns::remove_in(&w, turns::BLOB_TURNS, id, &[vid])?;
             turns::remove_in(&w, super::verbs::BLOB_VERBS, id, &[vid])?;
+            version_authors::drop_blob_in(&w, id, &[vid])?;
             // its verb log holds content: it goes with the version (`verb_logs.rs`)
             if !super::verb_logs::planted_kept_on_delete() {
                 turns::remove_in(&w, super::verb_logs::BLOB_VERB_LOGS, id, &[vid])?;
@@ -1191,8 +1329,10 @@ impl DocStore {
         id: DocId,
         vids: &[VersionId],
         now: u64,
+        wa: WriteAs,
     ) -> Result<(Vec<PurgedBlob>, u64, u64), StoreError> {
-        let out = self.blob_purge_versions_with(id, vids, now, None)?;
+        let goes = super::annot::named_in(vids);
+        let out = self.blob_purge_versions_with(id, vids, &goes, now, None, wa)?;
         Ok(out.expect("a purge with no compaction step commits"))
     }
 
@@ -1207,18 +1347,24 @@ impl DocStore {
     /// ([`StoreError::ChunkedPurge`]). With it, the transaction asks for the store file's
     /// rewrite at the next open (cleared by the caller's own rewrite), so a stop between this
     /// commit and the rewrite leaves no purged byte in a freed page past that open.
+    ///
+    /// `goes`: the node addresses the purge takes, from the comments and from the logs of the
+    /// versions that stay ([`super::annot::Goes`]).
     #[allow(clippy::type_complexity)]
     pub(crate) fn blob_purge_versions_with(
         &self,
         id: DocId,
         vids: &[VersionId],
+        goes: super::annot::Goes<'_>,
         now: u64,
         compact: Option<&mut dyn FnMut(&WriteTransaction, &[ChunkId]) -> Result<bool, StoreError>>,
+        wa: WriteAs,
     ) -> Result<Option<(Vec<PurgedBlob>, u64, u64)>, StoreError> {
         let link = self.blob_link();
         let blob_dir = link.as_ref().map(|l| l.dir.clone());
         let mut erased: Vec<ChunkId> = Vec::new();
-        let w = self.begin_write()?;
+        // a barrier: the versions' files go on this commit's word (grouped commits, `group.rs`)
+        let w = self.begin_barrier("version-purge", wa)?;
         let out = {
             let meta = {
                 let docs = w.open_table(DOCS)?;
@@ -1326,7 +1472,8 @@ impl DocStore {
                 }
             }
             // the anchors' copies of these versions' node names and hints go too
-            let anchors = super::annot::forget_versions(&w, id, vids)?;
+            let anchors = super::annot::forget_versions(&w, id, vids, goes)?;
+            super::verb_logs::forget_addresses(&w, id, goes)?;
             (out, approvals, anchors)
         };
         if let Some(compact) = compact {
@@ -1342,7 +1489,7 @@ impl DocStore {
     /// The store file's rewrite a purge asked for at its commit is done (the purge rewrote the
     /// file itself): the mark goes.
     pub(crate) fn clear_rewrite_pending(&self) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         w.open_table(META)?.remove(super::REWRITE_PENDING)?;
         w.commit()?;
         Ok(())
@@ -1381,7 +1528,19 @@ impl DocStore {
         vid: VersionId,
         a: &Approval,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        self.set_blob_approval_as(id, vid, a, WriteAs::Kit)
+    }
+
+    /// [`DocStore::set_blob_approval`] for `wa` ([`WriteAs`]): a live doc's call passes its
+    /// rollback epoch.
+    pub(crate) fn set_blob_approval_as(
+        &self,
+        id: DocId,
+        vid: VersionId,
+        a: &Approval,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         {
             let mut t = w.open_table(BLOB_APPROVALS)?;
             if t.get((id, vid))?.is_none() {
@@ -1408,8 +1567,13 @@ impl DocStore {
     }
 
     /// Set the synced state (clearing a write-back in flight).
-    pub(crate) fn set_blob_synced(&self, id: DocId, s: &BlobSync) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+    pub(crate) fn set_blob_synced(
+        &self,
+        id: DocId,
+        s: &BlobSync,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         {
             let mut t = w.open_table(BLOB_SYNC)?;
             t.insert((id, SYNCED), enc_sync(s).as_slice())?;
@@ -1421,17 +1585,22 @@ impl DocStore {
 
     /// Record a write-back about to happen (before the rename), so a crash right after it
     /// is recognised on the next open as the kit's own write, not an outside edit.
-    pub(crate) fn set_blob_pending(&self, id: DocId, s: &BlobSync) -> Result<(), StoreError> {
+    pub(crate) fn set_blob_pending(
+        &self,
+        id: DocId,
+        s: &BlobSync,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
         // a barrier, as a text doc's write-back (grouped commits, `group.rs`)
-        let w = self.begin_barrier("blob-write-back")?;
+        let w = self.begin_barrier("blob-write-back", wa)?;
         w.open_table(BLOB_SYNC)?
             .insert((id, PENDING), enc_sync(s).as_slice())?;
         w.commit()?;
         Ok(())
     }
 
-    pub(crate) fn clear_blob_pending(&self, id: DocId) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+    pub(crate) fn clear_blob_pending(&self, id: DocId, wa: WriteAs) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         w.open_table(BLOB_SYNC)?.remove((id, PENDING))?;
         w.commit()?;
         Ok(())
@@ -1449,11 +1618,15 @@ fn docs_in_space(w: &WriteTransaction, space: &str) -> Result<Vec<DocId>, StoreE
         if !k.value().starts_with(&prefix) {
             break;
         }
-        // the index joins space and path with NUL: check the doc's own key
-        if let Some(m) = docs.get(v.value())? {
-            if super::dec_meta(m.value())?.key.space == space {
-                ids.push(v.value());
-            }
+        // the index joins space and path with NUL: check the doc's own key, or, where its row
+        // doesn't decode, that the rest holds no other NUL
+        let here = match docs.get(v.value())?.map(|m| super::dec_meta(m.value())) {
+            Some(Ok(meta)) => meta.key.space == space,
+            Some(Err(_)) => !k.value()[prefix.len()..].contains('\u{0}'),
+            None => false,
+        };
+        if here {
+            ids.push(v.value());
         }
     }
     Ok(ids)

@@ -509,7 +509,7 @@ impl Session {
 
     pub(super) fn grid_claim_info(g: &GridNow, c: &Claim, now: u64) -> ClaimInfo {
         let span = c.grid.as_ref().expect("a grid claim");
-        let mut info = c.info("", now);
+        let mut info = c.info(&Default::default(), now);
         info.lines = Self::span_lines_now(g, span);
         info.span = span.span();
         info.start = 0;
@@ -544,7 +544,7 @@ impl Session {
     /// A grid reservation's info.
     fn grid_reservation_info(g: &GridNow, r: &Reservation, now: u64) -> ReservationInfo {
         let span = r.grid.as_ref().expect("a grid reservation");
-        let mut info = r.info("", now);
+        let mut info = r.info(&Default::default(), now);
         info.lines = Self::span_lines_now(g, span);
         info.span = span.span();
         info.start = 0;

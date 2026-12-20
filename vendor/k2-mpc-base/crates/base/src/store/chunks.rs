@@ -40,6 +40,7 @@ use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 use super::enc::{R, W};
 use super::features::{FEATURE_CHUNKED, REQUIRED_FEATURES};
+use super::WriteAs;
 use super::{history, DocId, DocStore, StoreError, META, STORE_FORMAT_CHUNKED};
 use crate::blob::BlobId;
 
@@ -916,13 +917,13 @@ pub(crate) struct BlobLink {
 pub(crate) type Waiting = Arc<dyn Fn(DocId, &ChunkId) -> bool + Send + Sync>;
 
 /// Erase doc `doc`'s rows in the chunk tables, in `w` (its segment files are the blob store's to
-/// remove), and, in space `no` (`None`: the caller removes the space's index rows itself), the
-/// structure index rows of its manifests' bytes that no blob row and no other manifest holds. A
-/// table the store doesn't have stays uncreated.
+/// remove), and, in each of `spaces` (the doc's; none: the caller removes the space's index rows
+/// itself), the structure index rows of its manifests' bytes that no blob row and no other
+/// manifest holds. A table the store doesn't have stays uncreated.
 pub(super) fn erase_doc(
     w: &WriteTransaction,
     doc: DocId,
-    no: Option<u64>,
+    spaces: &[u64],
 ) -> Result<(), StoreError> {
     let mut files = Vec::new();
     if history::has_table(w, DOC_MANIFESTS.name())? {
@@ -937,9 +938,9 @@ pub(super) fn erase_doc(
             t.erase(w, doc)?;
         }
     }
-    if let Some(no) = no {
+    for no in spaces {
         for f in &files {
-            drop_index_rows(w, no, f)?;
+            drop_index_rows(w, *no, f)?;
         }
     }
     Ok(())
@@ -1104,7 +1105,7 @@ impl DocStore {
         &self,
         waiting: &dyn Fn(DocId, &ChunkId) -> bool,
     ) -> Result<u64, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         let n = remove_unreferenced_rows(&w, waiting)?;
         w.commit()?;
         Ok(n)
@@ -1145,7 +1146,7 @@ impl DocStore {
 
     /// Clear the removal list's entries `done` (their files are deleted), in one transaction.
     pub(crate) fn chunk_clear_removals(&self, done: &[(DocId, u64)]) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         {
             let mut t = w.open_table(DOC_REMOVALS)?;
             for k in done {
@@ -1159,18 +1160,20 @@ impl DocStore {
     /// The compaction retention deferred for doc `doc` ([`Select::Sparse`]), planned in a
     /// transaction that is dropped (the caller holds the doc's lock).
     pub(crate) fn chunk_plan_sparse(&self, doc: DocId) -> Result<Option<Compaction>, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         plan_in(&w, doc, Select::Sparse, &[])
     }
 
     /// Commit `plan` ([`DocStore::chunk_plan_sparse`]) in space `no`, in one transaction:
-    /// `false` when the doc changed since the plan (nothing committed).
+    /// `false` when the doc changed since the plan (nothing committed). A barrier: the segments it
+    /// replaces are deleted on its word, and they hold versions that are kept (grouped commits,
+    /// `group.rs`).
     pub(crate) fn chunk_compact_sparse(
         &self,
         no: u64,
         plan: &Compaction,
     ) -> Result<bool, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_barrier("compaction", WriteAs::Kit)?;
         if !apply_in(&w, no, Some(plan), Select::Sparse, &[])? {
             return Ok(false);
         }
@@ -1203,7 +1206,7 @@ impl DocStore {
     #[cfg(any(test, feature = "differential"))]
     #[doc(hidden)]
     pub fn remove_chunk_row_for_tests(&self, doc: DocId, id: &[u8; 32]) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         w.open_table(DOC_CHUNKS)?.remove((doc, id.as_slice()))?;
         w.commit()?;
         Ok(())

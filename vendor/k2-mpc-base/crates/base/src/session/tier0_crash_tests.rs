@@ -78,6 +78,7 @@ fn crash_during_write_back(tag: &str, landed: bool) -> (Vec<BlobReason>, Vec<u8>
                     blob: info.id,
                     stat: None,
                 },
+                crate::store::KIT,
             )
             .unwrap();
         if landed {

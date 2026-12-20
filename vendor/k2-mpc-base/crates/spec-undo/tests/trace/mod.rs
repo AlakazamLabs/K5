@@ -127,10 +127,59 @@ const TYPED: &[char] = &['a', 'b', 'é', '日', 'a', 'b', ' ', ' ', '.', ',', '\
 /// Low entropy on purpose (repeated text is where a wrong position hides), with multi-byte
 /// characters and newlines.
 const ALPHA: &[char] = &['a', 'a', 'b', '\n', 'é', '日', ' '];
+
+thread_local! {
+    /// The grouping traces' second alphabet is on ([`run_group_latin`]).
+    static LATIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The purge check's revert pass ([`purge_check`]): at the trace's purge number `n` (1, 2, ...),
+    /// every change waiting for a yes or no is reverted on the kit and the trace stops there. Its
+    /// count of purges met, and what it found.
+    static PURGE_CHECK_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static PURGE_CHECK_MET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PURGE_CHECK_FOUND: std::cell::RefCell<Option<PurgeCheck>> =
+        const { std::cell::RefCell::new(None) };
+    /// [`with_a_foreign_removal_seen`]: U10a's check of a step that reverses a [`Made::NetEmpty`]
+    /// entry sees one element the step left as removed, one whose root no applied region inserted.
+    static FOREIGN_REMOVAL_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A plant of the trace's own (`MPC_BETA_PLANT`, the kit's switch, read here in the test alone).
+fn planted(name: &str) -> bool {
+    std::env::var("MPC_BETA_PLANT").as_deref() == Ok(name)
+}
+
+/// Run `f` with U10a's check of a step that reverses a [`Made::NetEmpty`] entry seeing one more
+/// element removed than the kit removed: one the step left, whose root no applied region of
+/// the step inserted (as a kit that removed text its undo never put back). Only the check by
+/// the applied regions can catch it there, so a row shows it still runs for those steps.
+pub fn with_a_foreign_removal_seen<R>(f: impl FnOnce() -> R) -> R {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            FOREIGN_REMOVAL_SEEN.set(false);
+        }
+    }
+    let _back = Back;
+    FOREIGN_REMOVAL_SEEN.set(true);
+    f()
+}
+
+/// The letter drawn, in the alphabet that is on: the second has a Latin letter in place of `日`, which
+/// is a word by itself. So runs of letters by several authors are as common there as they were before
+/// every such character was one.
+fn letter(c: char) -> char {
+    match c {
+        '日' if LATIN.get() => 'k',
+        c => c,
+    }
+}
 /// The repeated-text class (spec §8 Positions, generated on purpose): `{a, b, \n}`, runs
 /// like `aaaa` and identical lines, where only element identity (U10) says which
 /// characters an undo changes.
 const REPEATED: &[char] = &['a', 'a', 'a', 'b', '\n'];
+/// How many of a trace's last versions a tab comes back from at its end.
+const TABS: usize = 24;
+
 /// Secrets use letters nothing else types, so a purge finds only them.
 const SECRET_ALPHA: &[u8] = b"QWERTYUPSDFGHJKLZXCVNM";
 
@@ -182,6 +231,14 @@ pub struct TraceResult {
     /// their regions.
     pub write_multi: u64,
     pub write_multi_regions: u64,
+    /// Tabs that came back after the purge at the trace's end and had something to catch up with.
+    pub tabs_back: u64,
+    /// Undos and redos that said the history is gone because the step bound had dropped older
+    /// batches of the stack they found run out (U6, v1.19): a diagnostic, not a floored class.
+    pub history_lost_to_the_bound: u64,
+    /// Undos and redos checked by U10a's applied regions alone: a step they reverse was one of a
+    /// request whose one change changed nothing ([`Made::NetEmpty`]). A diagnostic, not floored.
+    pub own_only_net_empty: u64,
 }
 
 /// The kit's pid for the import's text (blame's author of the seed text).
@@ -195,6 +252,11 @@ enum Made {
     Id(ChangeId),
     /// An undo or redo step that changed nothing (its inverse removes nothing).
     Nothing,
+    /// A step of an undo or redo of several steps whose one change (v1.15) changed nothing:
+    /// the step may have put back what a later step of the request took out again, so the
+    /// change ids don't say what it made. U10a's check by the reversed changes can't read it;
+    /// the check by the applied regions (v1.9, the oracle's own roots) still does.
+    NetEmpty,
     /// A multi-step undo or redo in which some step changed nothing: which one the runner
     /// can't tell (counted, `own_only_unresolved`).
     Unknown,
@@ -561,6 +623,8 @@ pub struct Runner {
     revert_taints_more: bool,
     /// The mismatch: the restarted kit differs from the twin that never restarted.
     restart_differs: bool,
+    /// The last versions and their texts: what tabs that went away then show ([`Runner::tabs_come_back`]).
+    tabs: Vec<(u64, Vec<String>)>,
     res: TraceResult,
     /// The restart twin: the same steps on a kit that never restarts ([`run_twin`]).
     twin: Option<Kit>,
@@ -631,6 +695,14 @@ pub fn run_twin(seed: u64) -> TraceResult {
 /// anyone. `verbose` as [`run_with`].
 pub fn run_group(seed: u64, verbose: bool) -> TraceResult {
     run_mode(seed, verbose, false, true)
+}
+
+/// [`run_group`] in the second alphabet ([`letter`]): the same seeds and draws, one letter other.
+pub fn run_group_latin(seed: u64) -> TraceResult {
+    let was = LATIN.replace(true);
+    let r = run_group(seed, false);
+    LATIN.set(was);
+    r
 }
 
 /// Run `f` with every client ID the kit mints on this thread drawn from `seed` (the
@@ -736,6 +808,7 @@ fn run_seeded(seed: u64, verbose: bool, twin: bool, group: bool) -> TraceResult 
         repeated,
         revert_taints_more: false,
         restart_differs: false,
+        tabs: Vec::new(),
         res: TraceResult::default(),
         twin: twin_kit,
         stackless: twin,
@@ -760,7 +833,16 @@ fn run_seeded(seed: u64, verbose: bool, twin: bool, group: bool) -> TraceResult 
     }
     for i in 0..steps {
         r.res.steps = i + 1;
-        if let Err(what) = r.step(i) {
+        let mut done = r.step(i);
+        if done.is_ok() {
+            r.tabs.push((r.model.head, r.model.texts.clone()));
+            let old = r.tabs.len().saturating_sub(TABS);
+            r.tabs.drain(..old);
+            if i + 1 == steps {
+                done = r.tabs_come_back();
+            }
+        }
+        if let Err(what) = done {
             let label = if r.restart_differs {
                 LABEL_RESTART
             } else if r.prov_differs {
@@ -830,6 +912,7 @@ fn script_seeded(seeds: [&str; 2], pids: usize, steps: Vec<Step>) -> Option<Stri
         repeated: false,
         revert_taints_more: false,
         restart_differs: false,
+        tabs: Vec::new(),
         res: TraceResult::default(),
         twin: None,
         stackless: false,
@@ -915,7 +998,7 @@ fn repeated_text(rng: &mut SmallRng) -> String {
 fn rand_text(rng: &mut SmallRng, alpha: &[char], min: usize, max: usize) -> String {
     let n = rng.gen_range(min..=max);
     let mut s: String = (0..n)
-        .map(|_| alpha[rng.gen_range(0..alpha.len())])
+        .map(|_| letter(alpha[rng.gen_range(0..alpha.len())]))
         .collect();
     if !s.is_empty() && rng.gen_bool(0.7) && !s.ends_with('\n') {
         s.push('\n');
@@ -1185,7 +1268,7 @@ impl Runner {
         }
         let n = self.rng.gen_range(1..=4);
         (0..n)
-            .map(|_| ALPHA[self.rng.gen_range(0..ALPHA.len())])
+            .map(|_| letter(ALPHA[self.rng.gen_range(0..ALPHA.len())]))
             .collect()
     }
 
@@ -2766,6 +2849,180 @@ impl Runner {
     }
 }
 
+/// What others are told of a change made from a whole text, where its author changed `authored` on
+/// `before`: that change widened to the ends of the words it touches, what shares a word or comes to
+/// touch joined, and inside that as few words told as any pairing of them allows. Worked out from the
+/// text both sides keep: a change reaches to the nearest place where a word starts in both texts. A
+/// word runs to the next one's start, its blanks with it; a line
+/// break stands alone, and so does `日`.
+///
+/// `Err`: what of `told` isn't that. Two pairings may keep as many words; which one isn't asked.
+fn told_by_words(before: &str, authored: &[Hunk], told: &[Hunk]) -> Result<(), String> {
+    let starts = |t: &[char]| -> Vec<bool> {
+        let one = |k: usize| {
+            let (Some(a), Some(b)) = (k.checked_sub(1).map(|k| t[k]), t.get(k)) else {
+                return true;
+            };
+            match (a, *b) {
+                ('\n', _) | (_, '\n') => true,
+                (_, b) if b.is_whitespace() => false,
+                (a, b) => a.is_whitespace() || a == '日' || b == '日',
+            }
+        };
+        (0..=t.len()).map(one).collect()
+    };
+    let after = k2_mpc_base::text::diff::apply(before, authored);
+    let (old, new): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+    let (mut cut_old, mut cut_new) = (starts(&old), starts(&new));
+    let nth = |byte: usize| before[..byte].chars().count();
+    // what is kept around each change: from where in both texts, how many characters
+    let mut kept = Vec::new();
+    let (mut o, mut n) = (0, 0);
+    for h in authored {
+        kept.push((o, n, nth(h.start) - o));
+        n += nth(h.start) - o + h.insert.chars().count();
+        o = nth(h.end);
+    }
+    kept.push((o, n, old.len() - o));
+    // where text without blanks may be cut, in a word whose ends are out of reach: not inside a name
+    // or a number, nor before blanks (minified JSON's punctuation, v1.16)
+    let parts = |t: &[char]| -> Vec<bool> {
+        let name = |c: char| c.is_alphanumeric() || c == '_';
+        let one = |k: usize| match (k.checked_sub(1).map(|k| t[k]), t.get(k)) {
+            (Some(a), Some(&b)) => !(b.is_whitespace() || name(a) && name(b)),
+            _ => true,
+        };
+        (0..=t.len()).map(one).collect()
+    };
+    let (parts_old, parts_new) = (parts(&old), parts(&new));
+    // each change, from and to in both texts: widened on either side to the nearest place where a word
+    // starts in both, or to the change beside it. No word's end is looked for more than 128 characters
+    // off (v1.16): a side without one is looked at again for a place text without blanks may be cut,
+    // and a side without either stays; inside a single word, a side found alone isn't taken
+    let mut spans: Vec<[usize; 4]> = Vec::new();
+    for w in kept.windows(2) {
+        let ((lo, ln, llen), (ro, rn, rlen)) = (w[0], w[1]);
+        let [a, b, c, d] = [lo + llen, ro, ln + llen, rn];
+        // the change before, as widened, or the text's start
+        let edge = spans.last().map_or(0, |s| s[1]);
+        let (back, on) = ((a - edge).min(128), rlen.min(128));
+        let (mut left, mut right) = (None, None);
+        for (co, cn) in [(&cut_old, &cut_new), (&parts_old, &parts_new)] {
+            let l = (0..=back).find(|x| a - x == edge || co[a - x] && cn[c - x]);
+            let r = (0..=on).find(|x| *x == rlen || co[b + x] && cn[d + x]);
+            let one = |cut: &[bool], from: usize, to: usize| !(from + 1..to).any(|k| cut[k]);
+            if l.is_some() != r.is_some() && one(co, a, b) && one(cn, c, d) {
+                continue;
+            }
+            (left, right) = (left.or(l), right.or(r));
+            if left.is_some() && right.is_some() {
+                break;
+            }
+        }
+        let (left, right) = (left.unwrap_or(0), right.unwrap_or(0));
+        let mut at = [a - left, b + right, c - left, d + right];
+        while spans.last().is_some_and(|s| at[0] <= s[1]) {
+            let s = spans.pop().expect("the one before");
+            at = [s[0], at[1], s[2], at[3]];
+        }
+        spans.push(at);
+    }
+    // a span's ends are where its words end, and inside it a piece (a word and its blanks) of more
+    // than 128 characters is cut where text without blanks may be
+    let long = |cut: &mut [bool], parts: &[bool], a: usize, b: usize| {
+        cut[a] = true;
+        cut[b] = true;
+        let mut from = a;
+        for k in a + 1..=b {
+            if cut[k] {
+                if k - from > 128 {
+                    (from + 1..k)
+                        .filter(|x| parts[*x])
+                        .for_each(|x| cut[x] = true);
+                }
+                from = k;
+            }
+        }
+    };
+    for &[a, b, c, d] in &spans {
+        long(&mut cut_old, &parts_old, a, b);
+        long(&mut cut_new, &parts_new, c, d);
+    }
+    let words = |t: &[char], cut: &[bool], a: usize, b: usize| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for k in a..b {
+            if k == a || cut[k] {
+                out.push(String::new());
+            }
+            out.last_mut().expect("a word").push(t[k]);
+        }
+        out
+    };
+    if k2_mpc_base::text::diff::apply(before, told) != after {
+        return Err("another text".into());
+    }
+    // `told` in characters: from and to in the old text, from and to in the new
+    let mut grown = 0isize;
+    let told: Vec<[usize; 4]> = told
+        .iter()
+        .map(|h| {
+            let (s, e, n) = (nth(h.start), nth(h.end), h.insert.chars().count());
+            let from = (s as isize + grown) as usize;
+            grown += n as isize - (e - s) as isize;
+            [s, e, from, from + n]
+        })
+        .collect();
+    let mut seen = 0;
+    for &[a, b, c, d] in &spans {
+        let inside: Vec<&[usize; 4]> = told.iter().filter(|t| a <= t[0] && t[1] <= b).collect();
+        seen += inside.len();
+        let (was, now) = (words(&old, &cut_old, a, b), words(&new, &cut_new, c, d));
+        // the words told, old and new. A hunk begins and ends where a word starts in both texts; only
+        // text put after a word that had no blank after it, or taken so that none is left, begins at
+        // that word's end, and the word counts, since its blanks changed
+        let count = |cut: &[bool], from: usize, to: usize| (from..to).filter(|k| cut[*k]).count();
+        let (mut out, mut put) = (0, 0);
+        for &&[s, e, from, to] in &inside {
+            if !cut_old[e] || !cut_new[to] {
+                return Err(format!("ends inside a word, at {e}"));
+            }
+            let (mut s, mut from) = (s, from);
+            if !cut_old[s] || !cut_new[from] {
+                let ends = |t: &[char], cut: &[bool], at: usize| cut[at] || t[at].is_whitespace();
+                if !ends(&old, &cut_old, s) || !ends(&new, &cut_new, from) || s < e && from < to {
+                    return Err(format!("begins inside a word, at {s}"));
+                }
+                s = (0..s).rev().find(|k| cut_old[*k]).expect("the word");
+                from = (0..from).rev().find(|k| cut_new[*k]).expect("the word");
+            }
+            out += count(&cut_old, s, e);
+            put += count(&cut_new, from, to);
+        }
+        // the most words of the two that can be kept, in order
+        let mut most = vec![vec![0usize; now.len() + 1]; was.len() + 1];
+        for (i, x) in was.iter().enumerate() {
+            for (j, y) in now.iter().enumerate() {
+                most[i + 1][j + 1] = match x == y {
+                    true => most[i][j] + 1,
+                    false => most[i][j + 1].max(most[i + 1][j]),
+                };
+            }
+        }
+        let keep = most[was.len()][now.len()];
+        if (was.len() - keep, now.len() - keep) != (out, put) {
+            return Err(format!(
+                "{out} and {put} words told in {a}..{b}, where {} and {} changed",
+                was.len() - keep,
+                now.len() - keep
+            ));
+        }
+    }
+    if seen != told.len() {
+        return Err("told beside the words its author changed".into());
+    }
+    Ok(())
+}
+
 /// A change's hunks as it reports them (per root): its authored hunks, which the kit's
 /// hunk channel carries (D1 widens a fresh change's hunks at element identity only, E-LIVE
 /// r2.1); the elements are compared by root and I1 below.
@@ -2787,6 +3044,42 @@ impl Runner {
         self.kit.conn(&name, s, obo.as_deref())
     }
 
+    /// The trace's end: a purge of a text nobody typed, then every tab that went away at one of the
+    /// last versions comes back. What the kit tells it of the changes since gives it the doc's texts,
+    /// or it is told to load the doc again (a purge took text of one of them).
+    fn tabs_come_back(&mut self) -> Result<(), String> {
+        let c = self.conn(0, 0);
+        let _ = self.kit.purge(c, "NOBODY TYPED ANY OF THIS");
+        for (version, texts) in std::mem::take(&mut self.tabs) {
+            let Some(since) = self.kit.since(c, version) else {
+                continue;
+            };
+            let mut shown = texts;
+            for (root, hunks) in &since {
+                let t = &shown[*root];
+                let mut at = 0;
+                for h in hunks {
+                    let fits = at <= h.start && h.start <= h.end && h.end <= t.len();
+                    if !fits || !t.is_char_boundary(h.start) || !t.is_char_boundary(h.end) {
+                        return Err(format!(
+                            "a tab back from version {version}: {h:?} doesn't fit {t:?}: {since:?}"
+                        ));
+                    }
+                    at = h.end;
+                }
+                shown[*root] = k2_mpc_base::text::diff::apply(&shown[*root], hunks);
+            }
+            if shown != self.model.texts {
+                return Err(format!(
+                    "a tab back from version {version} shows {shown:?}, the doc is {:?}: {since:?}",
+                    self.model.texts
+                ));
+            }
+            self.res.tabs_back += u64::from(!since.is_empty());
+        }
+        Ok(())
+    }
+
     /// One step: draw it, run it on both sides, compare.
     fn step(&mut self, i: usize) -> Result<(), String> {
         self.kit.advance();
@@ -2802,6 +3095,7 @@ impl Runner {
         self.log.push(format!("{i}: {step:?}"));
         let head_before = self.model.head;
         let log_before = self.kit.log_entries();
+        let texts_before = self.model.texts.clone();
         // hist.undo_own_only (U10a by root, v1.8): the kit's characters before a step that
         // may remove only roots the change it reverses inserted
         let chars_before =
@@ -2914,11 +3208,47 @@ impl Runner {
             Step::Purge { p, s, secret } => {
                 let c = self.conn(p, s);
                 let (name, obo) = (self.pids[p].name.clone(), self.pids[p].obo[s].clone());
-                let mo = self.model.purge_text(&name, obo.as_deref(), &secret);
+                // the versions the kit keeps, as the oracle's walk reads them (R9, v1.22)
+                let vs = self.kit.model_versions();
+                let mo = self
+                    .model
+                    .purge_text_with(&name, obo.as_deref(), &secret, &vs);
                 self.secrets.retain(|x| *x != secret);
                 self.reads.clear();
                 self.versions.clear();
-                (mo, Some(self.kit.purge(c, &secret)))
+                let ko = self.kit.purge(c, &secret);
+                // nothing of the text survives in history: the records (a waiting change's kept
+                // inserted side too) and the store's file hold no window of it the live text doesn't
+                if matches!(ko, KitOut::Edit(Ok(_))) {
+                    let (leaks, looked, file_found) = self.kit.purge_leaks(&secret);
+                    if !leaks.is_empty() {
+                        return Err(format!("PURGE LEAK of {secret:?}: {leaks:?}"));
+                    }
+                    // and no revert of a change waiting for a yes or no puts a window of it back
+                    // (on a copy of the store, so the trace goes on as it was)
+                    let (put_back, _, _) = self.kit.put_back_leaks(&secret);
+                    if !put_back.is_empty() {
+                        return Err(format!("PURGE LEAK of {secret:?}: {put_back:?}"));
+                    }
+                    let n = PURGE_CHECK_MET.with(|m| {
+                        m.set(m.get() + 1);
+                        m.get()
+                    });
+                    if PURGE_CHECK_AT.with(std::cell::Cell::get) == Some(n) {
+                        let (put_back, applied, waiting) = self.kit.revert_waiting_leaks(&secret);
+                        PURGE_CHECK_FOUND.with(|f| {
+                            *f.borrow_mut() = Some(PurgeCheck {
+                                put_back,
+                                looked,
+                                file_found,
+                                applied,
+                                waiting,
+                            })
+                        });
+                        return Err(PURGE_CHECK_STOP.to_owned());
+                    }
+                }
+                (mo, Some(ko))
             }
             Step::Type {
                 p,
@@ -3109,8 +3439,26 @@ impl Runner {
             let Some(model_h) = record_hunks(&self.model, id) else {
                 continue;
             };
-            if model_h != kit_h {
-                let d = format!("applied hunks of {id} differ: oracle {model_h:?}, kit {kit_h:?}");
+            // a whole text written is told by the words its author changed; whose each character
+            // is stays as the author changed it, compared by root below
+            let whole = matches!(
+                step,
+                Step::Replace { .. } | Step::WriteBase { .. } | Step::Restore { .. }
+            );
+            let wrong = match whole && model_h.len() == kit_h.len() {
+                true => model_h
+                    .iter()
+                    .zip(&kit_h)
+                    .find_map(|((r, m), (q, k))| match r == q {
+                        true => told_by_words(&texts_before[*r], m, k).err(),
+                        false => Some("another root".into()),
+                    }),
+                false => (model_h != kit_h).then(|| "not the same".to_owned()),
+            };
+            if let Some(why) = wrong {
+                let d = format!(
+                    "applied hunks of {id} differ ({why}): oracle {model_h:?}, kit {kit_h:?}"
+                );
                 self.log.push(format!("    {d}"));
                 self.res.hunk_diff = Some(format!("seed {} step {i} {step:?}: {d}", self.seed));
                 // v1.7: undo, redo and revert apply exact hunks, so the elements must agree
@@ -3221,6 +3569,9 @@ impl Runner {
                 EndBreak::C => "end_break_c",
                 EndBreak::D => "end_break_d",
             });
+        }
+        if hits.history_lost_to_the_bound {
+            self.res.history_lost_to_the_bound += 1;
         }
         // v1.8: two restorations of one root met (O4 or O4a decided), or a window character
         // was the base's by root only
@@ -3532,8 +3883,14 @@ impl Runner {
                     Outcome::Applied { steps: done, .. } => {
                         let made: Vec<Made> = if new_ids.len() == *done {
                             new_ids.iter().map(|&i| Made::Id(i)).collect()
-                        } else if new_ids.is_empty() {
+                        } else if new_ids.is_empty()
+                            && (*done == 1 || planted("trace-net-empty-as-nothing"))
+                        {
                             vec![Made::Nothing; *done]
+                        } else if new_ids.is_empty() {
+                            // several steps, one change that changed nothing (v1.15): a step
+                            // may have put back what a later one took out
+                            vec![Made::NetEmpty; *done]
                         } else {
                             vec![Made::Unknown; *done]
                         };
@@ -3620,6 +3977,9 @@ impl Runner {
             *self.res.own_only.entry("own_only_unresolved").or_default() += 1;
             return Ok(());
         }
+        // a step of a request that changed nothing as a whole: checked by the applied regions
+        // alone (its change ids don't say what it put back)
+        let net_empty = changes.contains(&Made::NetEmpty);
         let mut own: BTreeSet<KitId> = BTreeSet::new();
         // a person's group (U3): every change joined into it
         for c in reversed.iter().flat_map(|e| &e.joined) {
@@ -3628,7 +3988,7 @@ impl Runner {
         for m in &changes {
             match m {
                 Made::Id(c) => own.extend(self.pt.inserted.get(c).into_iter().flatten()),
-                Made::Nothing => {}
+                Made::Nothing | Made::NetEmpty => {}
                 Made::Unknown => {
                     *self.res.own_only.entry("own_only_unresolved").or_default() += 1;
                     return Ok(());
@@ -3648,7 +4008,16 @@ impl Runner {
             };
             own_applied.insert(*k);
         }
-        let live: BTreeSet<KitId> = after.iter().flatten().map(|k| k.id).collect();
+        let mut live: BTreeSet<KitId> = after.iter().flatten().map(|k| k.id).collect();
+        if net_empty && FOREIGN_REMOVAL_SEEN.get() {
+            let left = before
+                .iter()
+                .flatten()
+                .find(|k| live.contains(&k.id) && !own_applied.contains(&k.root));
+            if let Some(k) = left {
+                live.remove(&k.id);
+            }
+        }
         let mut removed = 0;
         let mut foreign_author = 0;
         let actor = match step {
@@ -3660,7 +4029,7 @@ impl Runner {
             if k.root_pid.as_deref() != Some(actor) {
                 foreign_author += 1;
             }
-            if !own.contains(&k.root) {
+            if !net_empty && !own.contains(&k.root) {
                 return Err(format!(
                     "own_only (U10a by root) on the kit: {step:?} removed {:?} (element {:?}, \
                      root {:?} by {:?}), not a root the reversed change(s) {changes:?} inserted",
@@ -3677,6 +4046,9 @@ impl Runner {
             }
         }
         *self.res.own_only.entry("own_only_checked").or_default() += 1;
+        if net_empty {
+            self.res.own_only_net_empty += 1;
+        }
         *self.res.own_only.entry("own_only_removed").or_default() += removed;
         // removals whose root author isn't the actor: where the root rule, not an author
         // rule, decides (a redo or a revert of another's change, regressions (a) and (b))
@@ -3693,7 +4065,7 @@ impl Runner {
 impl Runner {
     fn typed(&mut self) -> String {
         (0..self.rng.gen_range(1..=2))
-            .map(|_| TYPED[self.rng.gen_range(0..TYPED.len())])
+            .map(|_| letter(TYPED[self.rng.gen_range(0..TYPED.len())]))
             .collect()
     }
 
@@ -4003,4 +4375,42 @@ fn carry_caret(pos: usize, es: &[Edit]) -> usize {
         }
     }
     (pos as isize + delta) as usize
+}
+
+/// What [`purge_check`] found at one purge.
+#[derive(Debug, Default)]
+pub struct PurgeCheck {
+    /// Windows of the purged text a revert of a waiting change put back.
+    pub put_back: Vec<String>,
+    /// How many windows of it the store's file was searched for (those the live text doesn't hold).
+    pub looked: usize,
+    /// Places of the store's file holding one of those windows: a count, not a verdict.
+    pub file_found: usize,
+    /// Reverts that applied, and waiting changes reverted.
+    pub applied: usize,
+    pub waiting: usize,
+}
+
+/// The trace stopped at the purge the check was asked for (not a mismatch).
+const PURGE_CHECK_STOP: &str = "purge check: stopped at the purge asked for";
+
+/// Trace `seed` run to its purge number `n` (1, 2, ...): every earlier purge checked as every trace
+/// checks it (no window of the text in the records or the file but the live text's), and at purge
+/// `n` every change waiting for a yes or no reverted on the kit (what a "no" does), each checked to
+/// put back nothing of the text. `None`: the trace has no purge `n` (it ran to its end, or stopped
+/// at a mismatch, given in the result). The leak the ordinary check finds is the result's mismatch.
+pub fn purge_check(seed: u64, n: usize) -> (TraceResult, Option<PurgeCheck>) {
+    PURGE_CHECK_AT.with(|a| a.set(Some(n)));
+    PURGE_CHECK_MET.with(|m| m.set(0));
+    PURGE_CHECK_FOUND.with(|f| *f.borrow_mut() = None);
+    let mut r = run_with(seed, false);
+    PURGE_CHECK_AT.with(|a| a.set(None));
+    let found = PURGE_CHECK_FOUND.with(|f| f.borrow_mut().take());
+    if r.mismatch
+        .as_ref()
+        .is_some_and(|m| m.what == PURGE_CHECK_STOP)
+    {
+        r.mismatch = None;
+    }
+    (r, found)
 }

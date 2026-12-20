@@ -32,6 +32,8 @@ impl Host for H {
 }
 
 fn main() {
+    // docs opened, and what was read of them and held to what it must be (`n1.sh` wants both)
+    let (mut opened, mut read) = (0, 0);
     let key = DocKey {
         space: "ws".into(),
         path: "a.md".into(),
@@ -53,6 +55,7 @@ fn main() {
             .conn;
         let t = s.read(c).unwrap().text_by_root.remove(0).1;
         assert_eq!(t, "one\n", "the text as the new build left it");
+        (opened, read) = (opened + 1, read + 1);
         let log = s.log(c, &Default::default()).unwrap();
         println!("text.redb: read ok, log {} items", log.len());
         s.replace_text(c, TextFilePack::ROOT, "one\nthree\n").unwrap();
@@ -76,10 +79,11 @@ fn main() {
         }
         Ok(store) if reads_6 => {
             store.find(&key).unwrap().expect("the grid store's doc");
+            opened += 1;
             println!("grid.redb: opened (this release reads format 6)");
         }
         Err(e) => panic!("grid.redb (reads format 6: {reads_6}): refused: {e}"),
         Ok(_) => panic!("grid.redb: a format-6 store opened on a release before v0.10.0"),
     }
-    println!("N-1 OK");
+    println!("N1-CHECKED opened={opened} read={read}");
 }

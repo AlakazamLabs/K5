@@ -5,6 +5,7 @@
 //! [`IndexJob::commit_wire`]), and hears about it through [`AuditEvent::IndexWanted`].
 
 use std::collections::HashSet;
+use std::sync::{Mutex, MutexGuard};
 
 use super::*;
 use crate::index::{
@@ -57,6 +58,8 @@ pub(super) struct Target {
     /// versions, `store/seq_floor.rs`); on an older version, its own plus one (a call planned
     /// there, never committed there).
     pub(super) next: VersionId,
+    /// The doc's writes a call on it makes (its rows and keys: [`WriteAs`]).
+    pub(super) wa: WriteAs,
 }
 
 pub(super) fn limits_of(c: &Config) -> IndexLimits {
@@ -105,6 +108,8 @@ impl std::io::Read for IndexInput {
 pub struct IndexJob {
     host: Arc<dyn Host>,
     store: Arc<DocStore>,
+    /// The doc's writes, at the epoch of the session that made the job ([`WriteAs`]).
+    wa: WriteAs,
     blobs: Arc<BlobStore>,
     pack: Arc<dyn BlobPack>,
     spec: IndexSpec,
@@ -205,6 +210,9 @@ impl IndexJob {
         };
         let (row, keys, status) = self.to_row(outcome, &sp.key, sp.no)?;
         let mut encoded = enc_struct_row(&row);
+        // the row is its bytes from here: not held while the store writes them
+        let ready = matches!(row, StructRow::Ready(_));
+        drop(row);
         let mut keys = keys;
         let mut status = status;
         #[cfg(any(test, feature = "differential"))]
@@ -212,10 +220,7 @@ impl IndexJob {
             == Some(crate::differential::IndexMutant::NoStoredCap);
         #[cfg(not(any(test, feature = "differential")))]
         let no_stored_cap = false;
-        if !no_stored_cap
-            && matches!(row, StructRow::Ready(_))
-            && encoded.len() as u64 > self.limits.max_stored_bytes
-        {
+        if !no_stored_cap && ready && encoded.len() as u64 > self.limits.max_stored_bytes {
             let why = NotIndexedWhy::IndexTooBig {
                 bytes: encoded.len() as u64,
                 limit: self.limits.max_stored_bytes,
@@ -228,17 +233,20 @@ impl IndexJob {
             };
         }
         let keys_enc = keys.as_ref().map(enc_keys_row);
-        let done = self.store.blob_struct_commit(&StructPut {
-            doc: self.doc,
-            version: self.version,
-            no: sp.no,
-            blob: &self.blob,
-            pack: self.spec.pack,
-            format: self.spec.stored_format(),
-            row: &encoded,
-            keys: keys_enc.as_deref(),
-            floor,
-        })?;
+        let done = self.store.blob_struct_commit(
+            &StructPut {
+                doc: self.doc,
+                version: self.version,
+                no: sp.no,
+                blob: &self.blob,
+                pack: self.spec.pack,
+                format: self.spec.stored_format(),
+                row: &encoded,
+                keys: keys_enc.as_deref(),
+                floor,
+            },
+            self.wa,
+        )?;
         match done {
             StructCommitted::Done => {}
             StructCommitted::Stale(reason) => {
@@ -296,6 +304,7 @@ impl IndexJob {
                 &key,
                 || self.recorded_view(sp.no),
                 |v, ver| self.stored_view(sp.no, v, &ver.blob),
+                self.wa,
             );
         }
         Ok(status)
@@ -336,7 +345,17 @@ impl IndexJob {
                 k
             } else {
                 let spec = self.spec.at(format);
-                ensure_keys_in(&self.store, self.doc, version, no, blob, &spec, &ready).ok()?
+                ensure_keys_in(
+                    &self.store,
+                    self.doc,
+                    version,
+                    no,
+                    blob,
+                    &spec,
+                    &ready,
+                    self.wa,
+                )
+                .ok()?
             };
             view_of(version, ready, &keys).ok()
         })
@@ -391,7 +410,14 @@ impl IndexJob {
             }
             Ok(shape) => shape,
         };
-        let ready = build_row(&d, &shape, space_key);
+        // the planted fault: the draft is copied, not taken
+        let copied = plant_on!(
+            crate::differential::index_mutant()
+                == Some(crate::differential::IndexMutant::DraftCopied)
+        )
+        .then(|| d.clone());
+        let ready = build_row(d, &shape, space_key);
+        drop(copied);
         // the planted fault: a seeded row's keys minted afresh, not carried
         let carry = !(self.seeded
             && plant_on!(
@@ -456,6 +482,7 @@ fn later_items_refused(d: &crate::index::IndexDraft, spec: &IndexSpec) -> Option
 /// format, else minted (carried from a neighbour, [`minted`]) and stored. The one rule for a
 /// read of the version and for an index job's anchors ([`IndexJob`]'s recorded indexes), so
 /// both see the same keys.
+#[allow(clippy::too_many_arguments)]
 fn ensure_keys_in(
     store: &DocStore,
     doc: DocId,
@@ -464,6 +491,7 @@ fn ensure_keys_in(
     blob: &BlobId,
     spec: &IndexSpec,
     ready: &crate::index::ReadyRow,
+    wa: WriteAs,
 ) -> Result<KeysRow> {
     if let Some(b) = store.blob_struct_keys(doc, version)? {
         let keys = dec_keys_row(&b)?;
@@ -479,6 +507,7 @@ fn ensure_keys_in(
         spec.pack,
         spec.format,
         &enc_keys_row(&keys),
+        wa,
     )?;
     // purged while this read was minting
     let Some(stored) = stored else {
@@ -550,6 +579,7 @@ impl BlobSession {
             version,
             ver,
             next,
+            wa: st.wa(),
         })
     }
 
@@ -648,6 +678,7 @@ impl BlobSession {
         Ok(Some(IndexJob {
             host: self.host.clone(),
             store: t.store,
+            wa: t.wa,
             blobs: self.blobs.clone(),
             pack: self.pack.clone(),
             spec,
@@ -698,6 +729,7 @@ impl BlobSession {
         let job = IndexJob {
             host: self.host.clone(),
             store: t.store.clone(),
+            wa: t.wa,
             blobs: self.blobs.clone(),
             pack: self.pack.clone(),
             spec,
@@ -775,7 +807,8 @@ impl BlobSession {
                 version: t.version,
                 why: NotIndexedWhy::Purged,
             })?;
-        let ready = build_row(draft, &shape, &sp.key);
+        // the caller keeps its draft: it becomes the version's index once the edit lands
+        let ready = build_row(draft.clone(), &shape, &sp.key);
         let row = StructRow::Ready(ready);
         let bytes = enc_struct_row(&row).len() as u64;
         if bytes > limits.max_stored_bytes {
@@ -812,10 +845,7 @@ impl BlobSession {
         spec: &IndexSpec,
     ) -> Result<(crate::index::ReadyRow, KeysRow)> {
         #[cfg(any(test, feature = "differential"))]
-        crate::differential::count_index_load(matches!(
-            self.state.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ));
+        crate::differential::count_index_load(self.state.try_lock().is_none());
         let (status, format) = self.status_at(t, spec)?;
         // the row read: the stored format's, or a fallback's (its items absent, its keys its own)
         let spec = spec.at(format);
@@ -869,6 +899,7 @@ impl BlobSession {
             &t.ver.blob,
             spec,
             ready,
+            t.wa,
         )
     }
 

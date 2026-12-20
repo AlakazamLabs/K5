@@ -1,0 +1,15 @@
+[package]
+name = "n1-consumer-verb-log"
+version = "0.0.0"
+license = "MIT OR Apache-2.0"
+edition = "2021"
+publish = false
+
+[features]
+# the previous release knows the table (v0.28.0 and later): its kit has the verb log's calls
+knows = []
+
+[workspace]
+
+[dependencies]
+k2-mpc-base = { path = "../old/crates/base" }

@@ -28,7 +28,13 @@ const MAX_SLIDE: usize = 4096;
 /// them for a line they never wrote; v0.9.7.1, v0.9.8). These hunks name the elements the
 /// change removes and the engine keeps.
 pub fn edit_hunks(old: &str, new: &str) -> Vec<Hunk> {
-    align_insertions(old, super::diff::line_hunks(old, new))
+    align_insertions(old, super::diff::write_hunks(old, new))
+}
+
+/// [`edit_hunks`] of two texts known to share their first `same.0` bytes and their last `same.1`:
+/// the same hunks, with only the rest compared ([`super::diff::write_hunks_past`]).
+pub(crate) fn edit_hunks_past(old: &str, new: &str, same: (usize, usize)) -> Vec<Hunk> {
+    align_insertions(old, super::diff::write_hunks_past(old, new, same))
 }
 
 /// `hunks` (sorted, non-overlapping, against `old`) with pure insertions slid to line
@@ -264,7 +270,8 @@ fn slide(old: &str, h: &Hunk, lo: usize, hi: usize) -> Option<Hunk> {
 /// token never spans a line break.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Tokens {
-    /// Whitespace-delimited words (prose, Markdown, plain text). The default.
+    /// Whitespace-delimited words (prose, Markdown, plain text); in Chinese and Japanese, which
+    /// put no blanks between words, every character. The default.
     #[default]
     Words,
     /// Identifier runs (`[A-Za-z0-9_]`, and any non-ASCII letter or digit); every other
@@ -287,13 +294,46 @@ impl Tokens {
         }
         let ident = |c: char| c == '_' || c.is_alphanumeric();
         match self {
-            Tokens::Words => !a.is_whitespace() && !b.is_whitespace(),
+            Tokens::Words if is_mark(b) => !a.is_whitespace(),
+            Tokens::Words => {
+                let alone = |c| stands_alone(c) && !crate::beta_plant::planted("script-by-blanks");
+                let part = |c: char| !c.is_whitespace() && !alone(c);
+                part(a) && part(b)
+            }
             Tokens::Code => ident(a) && ident(b),
             Tokens::Cells => !matches!(a, ',' | '\t') && !matches!(b, ',' | '\t'),
             Tokens::Chars => false,
             Tokens::Lines => true,
         }
     }
+}
+
+/// A character of a script written without blanks between words, so each is a word of its own:
+/// Chinese characters and Japanese kana. (Korean has blanks; Thai, Lao, Khmer and Burmese have them
+/// between phrases, and a phrase counts as one word.)
+pub(crate) fn stands_alone(c: char) -> bool {
+    c >= '\u{2E80}' // most text ends here
+        && matches!(c, '\u{2E80}'..='\u{2FDF}' | '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{30FF}'
+        | '\u{3100}'..='\u{312F}' | '\u{31A0}'..='\u{31BF}' | '\u{31F0}'..='\u{31FF}'
+        | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+        | '\u{FF66}'..='\u{FF9F}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// A mark that belongs to the character before it: an accent, a voicing mark, a variation selector.
+pub(crate) fn is_mark(c: char) -> bool {
+    c >= '\u{300}' // most text ends here
+        && matches!(c, '\u{300}'..='\u{36F}' | '\u{200D}' | '\u{3099}'..='\u{309A}'
+        | '\u{FE00}'..='\u{FE0F}' | '\u{FF9E}'..='\u{FF9F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// A sign that stands around words and is none itself: ASCII punctuation, and the quotes, dashes,
+/// stops and brackets of other writing. Not an accent, and not an emoji, which people use as words.
+pub(crate) fn is_punctuation(c: char) -> bool {
+    c.is_ascii_punctuation()
+        || matches!(c, '\u{A1}' | '\u{A7}' | '\u{AB}' | '\u{B6}' | '\u{B7}' | '\u{BB}' | '\u{BF}'
+        | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}' | '\u{3001}'..='\u{3003}'
+        | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301F}' | '\u{30FB}' | '\u{FF01}'..='\u{FF0F}'
+        | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF65}')
 }
 
 /// Whether byte offset `at` of `s` is strictly inside a token: the characters on both
@@ -305,15 +345,48 @@ fn inside(s: &str, at: usize, tokens: Tokens) -> bool {
     }
 }
 
-/// Widen `[lo, hi)` of `s` to the tokens it is inside of at either end.
-fn widen(s: &str, mut lo: usize, mut hi: usize, tokens: Tokens) -> (usize, usize) {
-    while inside(s, lo, tokens) {
-        lo -= s[..lo].chars().next_back().map_or(1, char::len_utf8);
+/// How far, in characters, a change looks on each side for the border of the word it lies in. A
+/// word is rewritten so that undo and "who wrote this" never split one between two people; with no
+/// limit, a file without spaces (minified JSON, base64) is one word, and one typed character made
+/// the typist the author of all of it. No word, path or identifier people read runs this long.
+pub const WORD_REACH: usize = 128;
+
+/// [`WORD_REACH`], or no limit under the plant `word-reach-unbounded`.
+fn word_reach() -> usize {
+    match crate::beta_plant::planted("word-reach-unbounded") {
+        true => usize::MAX,
+        false => WORD_REACH,
     }
-    while inside(s, hi, tokens) {
-        hi += s[hi..].chars().next().map_or(1, char::len_utf8);
+}
+
+/// Widen `[lo, hi)` of `s` to the tokens it is inside of at either end, a token's border looked
+/// for at most `reach` characters out. A side whose border isn't found isn't widened, and when
+/// `[lo, hi)` and both sides are one token, neither is: a token is rewritten whole or not at all.
+fn widen(s: &str, lo: usize, hi: usize, tokens: Tokens, reach: usize) -> (usize, usize) {
+    let (mut left, mut right) = (lo, hi);
+    let mut steps = 0;
+    while inside(s, left, tokens) && steps <= reach {
+        left -= s[..left].chars().next_back().map_or(1, char::len_utf8);
+        steps += 1;
     }
-    (lo, hi)
+    let left = (steps <= reach).then_some(left);
+    steps = 0;
+    while inside(s, right, tokens) && steps <= reach {
+        right += s[right..].chars().next().map_or(1, char::len_utf8);
+        steps += 1;
+    }
+    let right = (steps <= reach).then_some(right);
+    let one_token = || {
+        let mut c = s[lo..hi].chars();
+        let mut a = c.next();
+        c.all(|b| a.replace(b).map_or(true, |a| tokens.joins(a, b)))
+    };
+    match (left, right) {
+        (Some(l), Some(r)) => (l, r),
+        (None, None) => (lo, hi),
+        _ if one_token() => (lo, hi),
+        (l, r) => (l.unwrap_or(lo), r.unwrap_or(hi)),
+    }
 }
 
 /// D1 (undo spec v1.10, the authored-ranges amendment): a change is never built from
@@ -322,10 +395,11 @@ fn widen(s: &str, mut lo: usize, mut hi: usize, tokens: Tokens) -> (usize, usize
 ///
 /// Each hunk's range is widened to the tokens of the **new** text it lies inside of: the
 /// tokens that hold what it inserted, or that it joined by deleting what separated them.
-/// Never past a line break. Inside a widened range, an old character the diff kept stays
-/// only if `owned(at)` says the changer owns it (its provenance root's author is the
-/// changer); every other kept character is deleted and inserted afresh, as part of the
-/// change. So no token of the result holds both the changer's new text and someone else's
+/// Never past a line break, and never over a token whose border is more than [`WORD_REACH`]
+/// characters out: there the change is its hunk alone. Inside a widened range, an old character
+/// the diff kept stays only if `owned(at)` says the changer owns it (its provenance root's author
+/// is the changer); every other kept character is deleted and inserted afresh, as part of the
+/// change. So no such token of the result holds both the changer's new text and someone else's
 /// old text. A token the change only shortened, or split with a separator, is left to its
 /// authors. Characters the changer owns are reused as before, so an edit of one's own text
 /// is unchanged.
@@ -338,6 +412,17 @@ pub fn authored_hunks(
     tokens: Tokens,
     owned: &dyn Fn(usize) -> bool,
 ) -> Vec<Hunk> {
+    authored_hunks_reach(old, hunks, tokens, owned, word_reach())
+}
+
+/// [`authored_hunks`] looking `reach` characters out for a token's border.
+pub(crate) fn authored_hunks_reach(
+    old: &str,
+    hunks: &[Hunk],
+    tokens: Tokens,
+    owned: &dyn Fn(usize) -> bool,
+    reach: usize,
+) -> Vec<Hunk> {
     if hunks.is_empty() {
         return Vec::new();
     }
@@ -349,7 +434,7 @@ pub fn authored_hunks(
         let (mut lo, mut hi) = (h.start, h.end);
         let ns = (h.start as isize + delta) as usize;
         let ne = ns + h.insert.len();
-        let (nlo, nhi) = widen(&new, ns, ne, tokens);
+        let (nlo, nhi) = widen(&new, ns, ne, tokens, reach);
         // new text before the hunk (back to the previous one) is old text shifted by delta;
         // after it (up to the next one), shifted by the delta past this hunk
         let prev_end = if k == 0 { 0 } else { hunks[k - 1].end };
@@ -371,11 +456,23 @@ pub fn authored_hunks(
             _ => merged.push((lo, hi)),
         }
     }
-    // inside every window: the kept characters the changer doesn't own are rewritten
+    // inside every window: the kept characters the changer doesn't own are rewritten (each hunk is
+    // in one window, and both are in order: every hunk is read once)
     let mut out: Vec<Hunk> = hunks.to_vec();
+    let mut inside = hunks.iter().peekable();
     for (lo, hi) in merged {
         let mut at = lo;
-        for h in hunks.iter().filter(|h| h.start >= lo && h.end <= hi) {
+        // the old way: every hunk read for each window
+        old_way! {
+            for h in hunks.iter().filter(|h| h.start >= lo && h.end <= hi) {
+                rewrite_foreign(old, at, h.start, owned, &mut out);
+                at = h.end;
+            }
+            rewrite_foreign(old, at, hi, owned, &mut out);
+            continue;
+        }
+        while let Some(h) = inside.next_if(|h| h.end <= hi) {
+            loop_work!("widen: hunks read", 1);
             rewrite_foreign(old, at, h.start, owned, &mut out);
             at = h.end;
         }
@@ -385,6 +482,60 @@ pub fn authored_hunks(
     let out = super::diff::coalesce(out);
     debug_assert_eq!(super::diff::apply(old, &out), new, "D1 keeps the text");
     out
+}
+
+/// Where [`authored_hunks`] can look from `[lo, hi)` of `text`: one character past
+/// [`WORD_REACH`] on each side, so a border found at the window's edge is the text's own.
+pub(crate) fn word_window(text: &str, lo: usize, hi: usize) -> (usize, usize) {
+    let reach = word_reach();
+    let from = text[..lo].char_indices().rev().nth(reach);
+    let to = text[hi..].char_indices().nth(reach);
+    let from = from.map_or(0, |(k, _)| k);
+    let to = to.map_or(text.len(), |(k, c)| hi + k + c.len_utf8());
+    text_work!(walked, (lo - from + to - hi) as u64);
+    (from, to)
+}
+
+/// [`authored_hunks`] reading only the characters a hunk can widen over ([`word_window`]), however
+/// long the line or the text: the same hunks. `hunks` are canonical; `owned` is asked in `old`'s
+/// offsets.
+pub(crate) fn authored_near(
+    old: &str,
+    hunks: &[Hunk],
+    tokens: Tokens,
+    owned: &dyn Fn(usize) -> bool,
+) -> Vec<Hunk> {
+    let mut out = Vec::with_capacity(hunks.len());
+    let mut rest = hunks;
+    while let Some(first) = rest.first() {
+        let (near, mut hi) = word_window(old, first.start, first.end);
+        let lo = match crate::beta_plant::planted("widening-window-starts-at-hunk") {
+            true => first.start,
+            false => near,
+        };
+        // the hunks within reach of one another, read as one
+        let mut n = 1;
+        while let Some(h) = rest.get(n).filter(|h| h.start <= hi) {
+            hi = word_window(old, h.end, h.end).1.max(hi);
+            n += 1;
+        }
+        let here: Vec<Hunk> = rest[..n]
+            .iter()
+            .map(|h| Hunk {
+                start: h.start - lo,
+                end: h.end - lo,
+                insert: h.insert.clone(),
+            })
+            .collect();
+        let wide = authored_hunks(&old[lo..hi], &here, tokens, &|at| owned(at + lo));
+        out.extend(wide.into_iter().map(|h| Hunk {
+            start: h.start + lo,
+            end: h.end + lo,
+            ..h
+        }));
+        rest = &rest[n..];
+    }
+    super::diff::coalesce(out)
 }
 
 /// Every character of `old[lo..hi)` (kept by the diff) that the changer doesn't own,
@@ -558,6 +709,12 @@ mod tests {
         assert!(Tokens::Words.joins('a', ':'));
         assert!(!Tokens::Words.joins('a', ' '));
         assert!(!Tokens::Words.joins('a', '\n'));
+        assert!(!Tokens::Words.joins('日', '本') && !Tokens::Words.joins('本', '。'));
+        assert!(!Tokens::Words.joins('a', '日') && Tokens::Words.joins('한', '국'));
+        assert!(
+            Tokens::Words.joins('か', '\u{3099}'),
+            "a mark stays with its character"
+        );
         assert!(Tokens::Code.joins('a', '_'));
         assert!(!Tokens::Code.joins('a', '.'));
         assert!(Tokens::Cells.joins('a', ' '));
@@ -698,6 +855,32 @@ mod tests {
             for w in a.windows(2) {
                 prop_assert!(w[0].end < w[1].start, "touching: {:?}", a);
             }
+        }
+    }
+
+    /// A long text written whole is changed line by line also where a merge gives it (an outside
+    /// save, `write --base`): [`edit_hunks_past`] is [`edit_hunks`] with the ends both texts share
+    /// not compared again. 2,000 lines, 98 KB, a word changed on each: a hunk on each line, not
+    /// one over them all. `line_hunks_past` in its place (the comparison a merge's sides take)
+    /// fails here.
+    #[test]
+    fn a_long_write_a_merge_gives_is_changed_line_by_line_too() {
+        let line = |k: usize| format!("line {k:05} was written by ann and it stays here.\n");
+        let was: String = (0..2_000).map(line).collect();
+        let now = was.replace("ann", "bea");
+        let whole = edit_hunks(&was, &now);
+        let each = whole
+            .iter()
+            .all(|x| x.end - x.start == 3 && x.insert == "bea");
+        assert!(
+            whole.len() == 2_000 && each,
+            "control: {} hunks",
+            whole.len()
+        );
+        for same in [(0, 0), (26, 20)] {
+            let past = edit_hunks_past(&was, &now, same);
+            assert_eq!(past.len(), whole.len(), "row: same={same:?}: hunks");
+            assert_eq!(past, whole, "row: same={same:?}");
         }
     }
 }

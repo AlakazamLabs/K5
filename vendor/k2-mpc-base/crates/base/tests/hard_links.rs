@@ -1,9 +1,8 @@
 //! Hard links (v0.9.8): a file with more than one name (a hard link) isn't opened live,
 //! as a text doc or a tier-0 blob doc: `Declined` `hard_linked`, `MPC-E412` (exit 4), the
-//! message naming no path. A host keys sessions by `FileIdentity` (device and inode) as well
-//! as the path: two names of one file have one identity, and an open session reports its
-//! file's. Public API only; Unix (where files have device and inode numbers).
-#![cfg(unix)]
+//! message naming no path. A host keys sessions by `FileIdentity` (device and inode; on Windows
+//! the volume's serial number and the file's id) as well as the path: two names of one file
+//! have one identity, and an open session reports its file's. Public API only.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -62,6 +61,8 @@ fn hard_linked_files_are_declined_and_identities_name_files() {
     );
     let mgr = SessionManager::new(store, host, Config::default()).with_blob_store(blobs);
 
+    // a part of every path here, spelled the same in a message on any platform
+    let folder = format!("k2mb-hardlinks-{}", std::process::id());
     // two names of one file
     let one = ws.join("a.md");
     let two = ws.join("b.md");
@@ -75,11 +76,7 @@ fn hard_linked_files_are_declined_and_identities_name_files() {
             "{}",
             r.to_json()
         );
-        assert!(
-            !r.to_json().contains(&*dir.to_string_lossy()),
-            "{}",
-            r.to_json()
-        );
+        assert!(!r.to_json().contains(&folder), "{}", r.to_json());
     };
     let text = mgr.open_file(
         Arc::new(TextFilePack::new("markdown", 1 << 20)),
@@ -91,10 +88,8 @@ fn hard_linked_files_are_declined_and_identities_name_files() {
     let blob = mgr.open_blob_file(Arc::new(AnyFile), &key("b.md"), &two, &ws);
     declined(blob.err().expect("nor as a blob doc"));
     // one file, one identity
-    let (i1, i2) = (
-        file_identity(&one).unwrap().unwrap(),
-        file_identity(&two).unwrap().unwrap(),
-    );
+    let (i1, i2) = (file_identity(&one).unwrap(), file_identity(&two).unwrap());
+    assert!(i1.is_some(), "a temp folder's file system gives one");
     assert_eq!(i1, i2);
 
     // with the extra name gone, it opens; the session reports its file's identity, and a
@@ -108,10 +103,10 @@ fn hard_linked_files_are_declined_and_identities_name_files() {
             &ws,
         )
         .unwrap();
-    assert_eq!(s.file_identity().unwrap(), Some(i1));
+    assert_eq!(s.file_identity().unwrap(), i1);
     let copy = ws.join("c.md");
     std::fs::copy(&one, &copy).unwrap();
-    assert_ne!(file_identity(&copy).unwrap().unwrap(), i1);
+    assert_ne!(file_identity(&copy).unwrap(), i1);
     let b = mgr
         .open_blob_file(Arc::new(AnyFile), &key("c.md"), &copy, &ws)
         .unwrap();

@@ -134,11 +134,13 @@ pub fn session_exit(e: &SessionError) -> u8 {
     match e {
         SessionError::Forbidden { .. }
         | SessionError::NotCommentAuthor { .. }
+        | SessionError::NamedByPerson { .. }
         | SessionError::Watching { .. }
         | SessionError::Doc(crate::doc::DocError::Unaccepted | crate::doc::DocError::Quarantined) => {
             exit::REFUSED
         }
         SessionError::NotFound(_)
+        | SessionError::AlreadyOpen { .. }
         | SessionError::Declined(_)
         | SessionError::PackMismatch { .. }
         | SessionError::NoSuchChange(_)
@@ -160,9 +162,12 @@ pub fn session_exit(e: &SessionError) -> u8 {
         SessionError::NotJoined { .. }
         | SessionError::RateLimited { .. }
         | SessionError::BadParticipant(_)
+        | SessionError::DoingTooLong { .. }
         | SessionError::BadPosition(_)
         | SessionError::LinesUnknown { .. }
         | SessionError::BadEdit(_)
+        | SessionError::TextTooShort(_)
+        | SessionError::PurgeWaiting { .. }
         | SessionError::BadApproval(_)
         | SessionError::BadPath(_)
         | SessionError::SaveTicketInvalid
@@ -185,14 +190,12 @@ pub fn session_exit(e: &SessionError) -> u8 {
         | SessionError::RevertUnsupported { .. }
         | SessionError::BadAnnotation(_)
         | SessionError::AnnotationCap { .. }
-        | SessionError::WritersFull { .. }
         | SessionError::KeyNotOwn { .. }
         | SessionError::KeySpaceFull { .. }
         | SessionError::OpenedNoFile
         | SessionError::NativeBetaOff
         | SessionError::EngineSwitchMismatch { .. }
         | SessionError::EngineSwitchPending
-        | SessionError::EngineSwitchNonePending
         | SessionError::EngineSwitchBetaOff
         | SessionError::NativeTextCap { .. }
         | SessionError::LiveFileCap { .. }
@@ -205,14 +208,15 @@ pub fn session_exit(e: &SessionError) -> u8 {
         | SessionError::HoldUnindexable { .. } => exit::LEASED,
         SessionError::IndexRead(r) => r.exit(),
         SessionError::Store(e) | SessionError::Blob(BlobError::Store(e)) => store_exit(e),
-        SessionError::EngineMismatch { .. }
-        | SessionError::NativeEngineMissing { .. }
-        | SessionError::EngineSwitchNeedsEngine { .. } => exit::STORE,
+        SessionError::EngineMismatch { .. } | SessionError::NativeEngineMissing { .. } => {
+            exit::STORE
+        }
         SessionError::RevertTooOld { .. }
         | SessionError::BaseExpired { .. }
         | SessionError::OpenedGone { .. } => exit::TOO_OLD,
         SessionError::Stale { .. }
         | SessionError::NotAsPreviewed { .. }
+        | SessionError::PurgeLookAgain { .. }
         | SessionError::KeysReissued { .. }
         | SessionError::BaseAcrossUnprovenSave { .. }
         | SessionError::BaseMoved { .. }
@@ -228,7 +232,10 @@ pub fn session_exit(e: &SessionError) -> u8 {
         | SessionError::Released
         | SessionError::Closed { .. }
         | SessionError::EngineSwitchBusy { .. }
-        | SessionError::Broken(_) => exit::NO,
+        | SessionError::FileBusy { .. }
+        | SessionError::FileInUse
+        | SessionError::Broken(_)
+        | SessionError::LetGo => exit::NO,
     }
 }
 
@@ -247,9 +254,7 @@ fn store_exit(e: &crate::store::StoreError) -> u8 {
         | S::BlobRefUnknown(_)
         | S::PurgedVersion(..) => exit::NOT_FOUND,
         // an engine switch's refusals at the store: the session's own exits
-        S::CurrentVersion(..) | S::SwitchPending { .. } | S::SwitchNonePending { .. } => {
-            exit::USAGE
-        }
+        S::CurrentVersion(..) | S::SwitchPending { .. } => exit::USAGE,
         S::MarksLost(_) => exit::TOO_OLD,
         // grouped commits: the store is reopened at the next tick or flush; retry (and a
         // switch whose store's salt was made meanwhile)
@@ -262,7 +267,6 @@ fn store_exit(e: &crate::store::StoreError) -> u8 {
         | S::RewriteNewer { .. }
         | S::ForeignEngine { .. }
         | S::NativeEngineMissing { .. }
-        | S::SwitchNeedsEngine { .. }
         | S::NativeFormatUnread { .. }
         | S::NativeSnapshotRefused { .. }
         | S::EntryEngineRefused { .. }
@@ -273,6 +277,8 @@ fn store_exit(e: &crate::store::StoreError) -> u8 {
         | S::CutDocOpen { .. }
         | S::NewerData { .. }
         | S::Corrupt(_)
+        | S::SwitchMarkerLost { .. }
+        | S::VersionUnreadable(..)
         | S::ClockOverflow(_)
         | S::KeyTaken(_)
         | S::Locked
@@ -347,6 +353,7 @@ mod tests {
                 1,
             ),
             (SessionError::Unloaded, 1),
+            (SessionError::LetGo, 1),
             (SessionError::Closed { reason: "core_off" }, 1),
             (SessionError::BadApproval("x".into()), 2),
             (
@@ -390,7 +397,7 @@ mod tests {
             ),
             (SessionError::BadClaim("x".into()), 2),
             // switching a doc's engine (MPC-E191 to E196): busy is a retry; a refusal of the
-            // call as asked is usage; an old copy this build can't restore is the store's
+            // call as asked is usage; a switch marker gone is the store's damage
             (
                 SessionError::EngineSwitchBusy {
                     why: "another live instance holds the doc".into(),
@@ -405,26 +412,10 @@ mod tests {
                 2,
             ),
             (SessionError::EngineSwitchPending, 2),
-            (SessionError::EngineSwitchNonePending, 2),
-            (
-                SessionError::EngineSwitchNeedsEngine {
-                    stored: "native".into(),
-                    stored_format: 1,
-                },
-                6,
-            ),
             (SessionError::EngineSwitchBetaOff, 2),
             (SessionError::Store(S::SwitchPending { doc: 3 }), 2),
-            (SessionError::Store(S::SwitchNonePending { doc: 3 }), 2),
+            (SessionError::Store(S::SwitchMarkerLost { doc: 3 }), 6),
             (SessionError::Store(S::SwitchSaltMade { doc: 3 }), 1),
-            (
-                SessionError::Store(S::SwitchNeedsEngine {
-                    doc: 3,
-                    stored: "native".into(),
-                    stored_format: 1,
-                }),
-                6,
-            ),
         ];
         for (e, code) in cases {
             assert_eq!(session_exit(&e), code, "{e:?}");
@@ -504,6 +495,7 @@ mod tests {
                 asked_format: 1,
             },
             S::Corrupt("log entry"),
+            S::VersionUnreadable(1, 2),
             S::ClockOverflow(1 << 32),
             S::KeyTaken(DocKey {
                 space: "s".into(),

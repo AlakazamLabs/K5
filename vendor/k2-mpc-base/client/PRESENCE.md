@@ -81,7 +81,10 @@ A change whose reply was lost and that lands after all leaves the marks (`onLand
 
 "Insert my text here" is the person's own choice, not the server's rule: it inserts the typed
 text at the change's place as the replica tracked it (`Rejection.region.start`) and never
-deletes. The checks, in order: a rejection with typed text (else `unavailable`), one hunk
+deletes. Where others changed the word the text was typed in, or at the end of, that place is right
+behind the word as it is now, before the blank after it: " more" typed after "two", which became
+"TWO", gives "TWO more". Several at one place go in the order they were typed, whichever is inserted
+first. The checks, in order: a rejection with typed text (else `unavailable`), one hunk
 (else `multi-hunk`: no one place), then for a lost reply the record (`present`:
 `already-present`, and `insertHere` dismisses it; not `absent`: `cant-tell`). The host checks
 its own conditions first (edit rights, no composition in progress).

@@ -285,7 +285,6 @@ mixed_refusals! {
     mixed_crlf_replace_old: CRLF, "replace --old Oslo --new a\nb", "", ROW_WAY;
     mixed_crlf_delete_range: CRLF, "delete --range 1:9-2:1", "", ROW_WAY;
     mixed_crlf_sed_insert: CRLF, "sed -i 1ix,y", "", ROW_WAY;
-    mixed_crlf_patch: CRLF, "patch", PURE_INSERT, ROW_WAY;
     mixed_all_cr_insert_line_1: ALL_CR, "insert --line 1", "x,y\n", INSERT_WAY;
     mixed_all_cr_insert_line_2: ALL_CR, "insert --line 2", "x,y\n", INSERT_WAY;
     mixed_all_cr_insert_after_1: ALL_CR, "insert --after 1", "x,y\n", INSERT_WAY;
@@ -332,6 +331,14 @@ fn the_verbs_a_mixed_refusal_names_apply() {
             ok(&f, "append", &format!("x,y{eol}"));
             assert_eq!(f.file(), format!("{seed}x,y{eol}"), "append");
 
+            // a patch's added lines take the text's own ending (a CRLF file's; an all-CR file
+            // has no `\n` line, so its added lines keep theirs and the result is refused)
+            if eol == "\r\n" {
+                let f = fx(seed);
+                ok(&f, "patch", PURE_INSERT);
+                assert_eq!(f.file(), format!("x,y{eol}{seed}"), "patch");
+            }
+
             let f = fx(seed);
             ok(&f, "cell set --row r1 --col c2 --value Bergen", "");
             assert_eq!(f.file(), seed.replacen("Oslo", "Bergen", 1), "cell set");
@@ -372,7 +379,8 @@ fn other_results_of_those_verbs_are_unchanged() {
         let f = fx(ALL_CR);
         ok(&f, "delete --range 1:1-1:2", "");
         assert_eq!(f.file(), "d,note\rk1,Oslo\rk2,Rome\rk3,Lima\r");
-        // a patch whose context has no CR doesn't match, so it never reaches the pack
+        // a patch whose lines have no CR matches the CRLF lines (lines compare without their
+        // endings), and its added line takes the file's ending
         let f = fx(CRLF);
         let o =
             f.s.run_tool(
@@ -382,13 +390,8 @@ fn other_results_of_those_verbs_are_unchanged() {
                 b"--- a\n+++ b\n@@ -2 +2 @@\n-k1,Oslo\n+k1,Bergen\n",
             )
             .unwrap();
-        assert_eq!(o.exit, 1, "{:?}", o.stderr_summary);
-        assert!(
-            o.stderr_summary.contains("MPC-E123"),
-            "{:?}",
-            o.stderr_summary
-        );
-        assert_eq!(f.file(), CRLF);
+        assert_eq!(o.exit, 0, "{:?}", o.stderr_summary);
+        assert_eq!(f.file(), "id,note\r\nk1,Bergen\r\nk2,Rome\r\n");
         // a sed substitution keeps every terminator
         let f = fx(CRLF);
         ok(&f, "sed -i s/Oslo/Bergen/", "");
@@ -1025,7 +1028,7 @@ fn a_refused_edit_leaves_nothing_for_the_next_change() {
             (ALL_CR, "append", "x,y\n"),
             (CRLF, "insert --after 1", "x,y\n"),
             (CRLF, "replace --lines 2,2", "x,y\n"),
-            (CRLF, "patch", PURE_INSERT),
+            (ALL_CR, "patch", PURE_INSERT),
         ];
         let check = |f: &quote_lite::Fx, seed: &str, what: &str, bot: ConnId, old: u64| {
             assert_eq!(f.s.status().unwrap().version, old, "{what}: no change");
@@ -1082,7 +1085,7 @@ fn a_refused_ln_read_keeps_who_changed_the_doc() {
         let read = |a: &str| f.s.run_tool(bot, ROWS, &argv(a), b"");
         read("cat").unwrap();
         ok(&f, "cell set --row r1 --col c2 --value P", "");
-        read("cell get --row L2 --col c1").unwrap_err();
+        read("cell get --row L2 --col c1").expect_err("the LN read is refused");
         let fence = read("cat").unwrap().fence.unwrap();
         assert_eq!(
             fence.contributors,
@@ -1100,7 +1103,7 @@ fn a_refused_ln_read_is_no_activity() {
         let bot = f.agent();
         let before = f.s.activity(bot, 50).unwrap().len();
         f.s.run_tool(bot, ROWS, &argv("cell get --row L2 --col c1"), b"")
-            .unwrap_err();
+            .expect_err("the LN read is refused");
         assert_eq!(f.s.activity(bot, 50).unwrap().len(), before);
     })
 }
@@ -1143,7 +1146,7 @@ fn a_refused_read_after_a_reload_moves_nothing() {
             assert_eq!(f.s.claims(f.p).unwrap(), Vec::new(), "{refused}: reloaded");
 
             let before = f.s.activity(reader, 50).unwrap().len();
-            read(refused).unwrap_err();
+            read(refused).expect_err("the read is refused");
             assert_eq!(
                 f.s.activity(reader, 50).unwrap().len(),
                 before,
@@ -1163,14 +1166,11 @@ fn a_refused_read_after_a_reload_moves_nothing() {
     })
 }
 
-/// **This pins a known limit, not a wanted result.** Under `--base`, whether a file holds a lone CR
-/// is asked of the base's content rendered with the live codec, because a read base keeps no
-/// codec. So a file that was all-CR at the base and whose terminators a later save changed reads
-/// as holding none, and `LN` runs: though `cat -n` at that base printed one line, `L2` here names
-/// r1. `docs/POSITIONS.md` states it. If this starts refusing, the limit is gone: delete this test
-/// and say so there.
+/// Under `--base`, whether a file holds a lone CR is asked of the file at that version: the base's
+/// content rendered with the codec it had then. A file that was all-CR at the base refuses `LN`
+/// there (`cat -n` at that base printed one line), though a later save changed its terminators.
 #[test]
-fn known_limit_ln_under_base_asks_with_the_live_codec() {
+fn ln_under_base_asks_the_file_at_that_version() {
     under_line_mutant(|| {
         let (f, path) = quote_lite::fx_file(ALL_CR);
         let a = f.agent();
@@ -1178,19 +1178,57 @@ fn known_limit_ln_under_base_asks_with_the_live_codec() {
         std::fs::write(&path, "id,note\nk1,Oslo\nk2,Rome\nk3,Quito\n").unwrap();
         f.s.file_changed().unwrap();
         assert!(f.s.status().unwrap().version > base, "a later version");
+        let r = f.s.run_tool(
+            a,
+            ROWS,
+            &argv(&format!(
+                "cell set --row L2 --col c2 --value v --base {base}"
+            )),
+            b"",
+        );
+        let got = match &r {
+            Ok(o) => format!("exit {} {:?}", o.exit, o.stderr_summary),
+            Err(e) => e.report().id().to_owned(),
+        };
+        assert_eq!(got, "MPC-E176", "LN at an all-CR base: {r:?}");
         assert_eq!(f.file(), "id,note\nk1,Oslo\nk2,Rome\nk3,Quito\n");
-        let o =
-            f.s.run_tool(
-                a,
-                ROWS,
-                &argv(&format!(
-                    "cell set --row L2 --col c2 --value v --base {base}"
-                )),
-                b"",
-            )
-            .unwrap();
-        assert_eq!(o.exit, 0, "the limit: LN runs: {o:?}");
-        assert_eq!(f.file(), "id,note\nk1,v\nk2,Rome\nk3,Quito\n");
+    })
+}
+
+/// What an outside save landing just before a verb takes the doc's lock: the verb renders, counts
+/// and reconciles with the codec under that lock, the one the save left, not the one it saw while
+/// it parsed its arguments. Here the save turns an all-CR file into LF; `--lines 2` and `L2` are
+/// the file the caller reads now.
+#[test]
+fn a_verb_reads_the_codec_under_its_own_lock() {
+    under_line_mutant(|| {
+        const LF: &str = "id,note\nk1,Oslo\nk2,Rome\nk3,Lima\n";
+        for (a, want) in [
+            ("delete --lines 2", "id,note\nk2,Rome\nk3,Lima\n"),
+            (
+                "cell set --row L2 --col c2 --value v",
+                "id,note\nk1,v\nk2,Rome\nk3,Lima\n",
+            ),
+        ] {
+            let (f, path) = quote_lite::fx_file(ALL_CR);
+            let s = f.s.clone();
+            let r = k2_mpc_base::differential::with_before_verb_lock(
+                move || {
+                    std::fs::write(&path, LF).unwrap();
+                    s.file_changed().unwrap();
+                },
+                || f.s.run_tool(f.p, ROWS, &argv(a), b""),
+            );
+            let got = match &r {
+                Ok(o) => format!("exit {}", o.exit),
+                Err(e) => format!("{}: {e}", e.report().id()),
+            };
+            assert_eq!(
+                (got.as_str(), f.file()),
+                ("exit 0", want.to_owned()),
+                "{a}, after the save"
+            );
+        }
     })
 }
 

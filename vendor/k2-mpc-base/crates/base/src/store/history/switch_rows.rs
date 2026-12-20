@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use redb::{TableHandle, Value};
 
+use super::super::prov_runs::{self, PROVENANCE_RUNS};
 use super::super::{
     dec_approval, ApprovalState, DocId, DocStore, Seq, StoreError, APPROVALS, CLIENTS,
 };
@@ -123,6 +124,13 @@ impl BlameRows {
                 if k.0 == id {
                     out.put_prov(k, value, max_clock)?;
                 }
+            } else if table == PROVENANCE_RUNS.name() {
+                let k = key_of::<(u64, u64, u64)>(key, "packed provenance")?;
+                if k.0 == id {
+                    for p in prov_runs::dec_runs(k.1, k.2, value, max_clock)? {
+                        out.put_run(p);
+                    }
+                }
             } else if table == CLIENTS.name() {
                 let k = key_of::<(u64, u64)>(key, "client owner")?;
                 if k.0 == id {
@@ -205,6 +213,11 @@ impl BlameRows {
         }
         self.spans.insert((k.1, k.2), (end, seq));
         Ok(())
+    }
+
+    /// A packed run (`prov_runs.rs`), checked against the engine's clocks as it was decoded.
+    fn put_run(&mut self, p: ProvRow) {
+        self.prov.insert((p.client, p.start), (p.end, p.root));
     }
 
     fn put_prov(
@@ -340,6 +353,16 @@ impl DocStore {
         {
             let (k, v) = kv?;
             out.put_prov(k.value(), v.value(), max_clock)?;
+        }
+        // a large change's runs, packed (`prov_runs.rs`)
+        match r.open_table(PROVENANCE_RUNS) {
+            Ok(t) => {
+                for p in prov_runs::all_of(&t, id, max_clock)? {
+                    out.put_run(p);
+                }
+            }
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(e) => return Err(e.into()),
         }
         for kv in r.open_table(CLIENTS)?.range((id, 0)..=(id, u64::MAX))? {
             let (k, v) = kv?;

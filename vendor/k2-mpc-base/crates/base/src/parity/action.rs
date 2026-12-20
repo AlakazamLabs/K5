@@ -111,6 +111,8 @@ person_actions! {
     /// Blame.
     Blame = 22, ALL3, "Blame";
     /// Comment, reply, resolve; suggest; accept / reject per hunk.
+    /// On a blob doc it is no row every file type owes; one with the comment threads or with
+    /// **markup verbs** of its own ([`crate::session::BlobVerb::is_markup`]) lists them under it.
     Annotate = 23, TG, "Comment, reply, resolve; suggest; accept / reject";
     /// Export.
     Export = 24, ALL3, "Export";
@@ -156,9 +158,9 @@ person_actions! {
     /// `rows drop-deleted`, owner only (frees the size limit; not erasure,
     /// history keeps the rows; anyone else gets exit 3).
     DropDeleted = 44, GRID, "Remove deleted rows to free space (owner only)";
-    /// Switch a text doc's engine (the standard engine, the native engine), see its engine and
-    /// its pending switch, confirm or revert the switch: owner only (the host checks).
-    SwitchEngine = 45, TEXT, "Switch the doc's engine, then confirm or revert it (owner only)";
+    /// Switch a text doc to the native engine (one way), see its engine and its pending switch,
+    /// confirm the switch: owner only (the host checks).
+    SwitchEngine = 45, TEXT, "Switch the doc to the native engine, then confirm it (owner only)";
 }
 
 impl PersonAction {

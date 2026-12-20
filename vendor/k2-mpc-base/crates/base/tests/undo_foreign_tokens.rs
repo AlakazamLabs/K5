@@ -24,6 +24,9 @@ use k2_mpc_base::session::{
     SessionManager, Stay, TextFilePack, UndoOutcome, UndoRequest, WriteOutcome,
 };
 use k2_mpc_base::store::{DocKey, DocStore};
+use k2_mpc_base::text::diff::Hunk;
+use k2_mpc_base::text::lines::Tokens;
+use k2_mpc_base::Edit;
 
 const ROOT: &str = TextFilePack::ROOT;
 
@@ -193,6 +196,21 @@ fn class_c_a_one_word_edit_in_prose_keeps_the_co_authors() {
     class_c();
 }
 
+/// `who` changes the text in the places `hunks` name, as a verb that names its place does.
+fn changes(s: &Session, who: ConnId, hunks: Vec<Hunk>) {
+    let root = ROOT.to_owned();
+    s.edit(who, vec![Edit::Text { root, hunks }], None).unwrap();
+}
+
+/// `p16:3029` in the text `seed\np16:3029\n` made `p14:3169`, the characters that differ.
+fn p14s_change() -> Hunk {
+    Hunk {
+        start: 7,
+        end: 12,
+        insert: "4:316".into(),
+    }
+}
+
 /// The hunk channel reports what the participant authored (E-LIVE r2.1): p14's change is
 /// the replacement the diff found, not the widened rewrite of the token.
 #[test]
@@ -201,12 +219,12 @@ fn the_channel_reports_the_authored_hunks() {
     let (p16, p14) = (f.join("p16"), f.join("p14"));
     f.s.replace_text(p16, ROOT, "seed\np16:3029\n").unwrap();
     let rx = f.s.subscribe(p14).unwrap();
-    f.s.replace_text(p14, ROOT, "seed\np14:3169\n").unwrap();
-    let ev: ChangeEvent = rx.try_recv().unwrap();
     let authored = k2_mpc_base::text::lines::align_insertions(
         "seed\np16:3029\n",
         k2_mpc_base::text::diff::hunks("seed\np16:3029\n", "seed\np14:3169\n"),
     );
+    changes(&f.s, p14, authored.clone());
+    let ev: ChangeEvent = std::sync::Arc::unwrap_or_clone(rx.try_recv().unwrap());
     assert_eq!(ev.hunks, authored, "the authored hunks, not the token");
     assert!(
         ev.hunks.len() == 1 && ev.hunks[0].start > 5,
@@ -264,9 +282,9 @@ fn the_store_keeps_the_authored_hunks_across_a_restart() {
     let p14 = s.join(agent("p14"), Stay::Held).unwrap().conn;
     let rx = s.subscribe(p14).unwrap();
     s.replace_text(p16, ROOT, "seed\np16:3029\n").unwrap();
-    s.replace_text(p14, ROOT, "seed\np14:3169\n").unwrap();
-    let own: ChangeEvent = rx.try_recv().unwrap();
-    let wide: ChangeEvent = rx.try_recv().unwrap();
+    changes(&s, p14, vec![p14s_change()]);
+    let own: ChangeEvent = std::sync::Arc::unwrap_or_clone(rx.try_recv().unwrap());
+    let wide: ChangeEvent = std::sync::Arc::unwrap_or_clone(rx.try_recv().unwrap());
     assert_eq!((own.pid.as_str(), wide.pid.as_str()), ("p16", "p14"));
     let id = store.find(&key).unwrap().unwrap();
     let told = |ev: &ChangeEvent| vec![(ev.root.clone(), ev.hunks.clone())];
@@ -388,9 +406,9 @@ fn blame_log_and_the_window_read_the_authored_hunks_after_a_reopen_and_a_purge()
     let rx = s.subscribe(p14).unwrap();
     s.replace_text(p16, ROOT, "seed\np16:3029\n").unwrap();
     let base = s.read(p14).unwrap().version;
-    s.replace_text(p14, ROOT, "seed\np14:3169\n").unwrap();
-    let _own: ChangeEvent = rx.try_recv().unwrap();
-    let wide: ChangeEvent = rx.try_recv().unwrap();
+    changes(&s, p14, vec![p14s_change()]);
+    let _own: ChangeEvent = std::sync::Arc::unwrap_or_clone(rx.try_recv().unwrap());
+    let wide: ChangeEvent = std::sync::Arc::unwrap_or_clone(rx.try_recv().unwrap());
     let id = store.find(&key).unwrap().unwrap();
     assert!(
         store.authored_hunks(id, wide.version).unwrap().is_some(),
@@ -423,7 +441,7 @@ fn blame_log_and_the_window_read_the_authored_hunks_after_a_reopen_and_a_purge()
     let p14 = s.join(agent("p14"), Stay::Held).unwrap().conn;
     assert_eq!(seen(&s, p14, wide.version, base), live, "after a reopen");
 
-    // purge p14's change: its authored inserts blanked, positions kept
+    // purge p14's change: the told row goes, the record's inserts are blanked, positions kept
     s.purge(
         p14,
         PurgeRequest::new(PurgeScope::Changes {
@@ -433,22 +451,11 @@ fn blame_log_and_the_window_read_the_authored_hunks_after_a_reopen_and_a_purge()
     )
     .unwrap();
     let check_purged = |s: &Session, store: &DocStore, c: ConnId| {
-        let row = store.authored_hunks(id, wide.version).unwrap().unwrap();
-        assert_eq!(row.len(), 1);
-        assert_eq!(
-            row[0]
-                .1
-                .iter()
-                .map(|h| (h.start, h.end))
-                .collect::<Vec<_>>(),
-            wide.hunks
-                .iter()
-                .map(|h| (h.start, h.end))
-                .collect::<Vec<_>>(),
-            "positions stay"
-        );
-        assert!(row[0].1.iter().all(|h| h.insert.is_empty()), "{row:?}");
-        assert_eq!(store.change_hunks(id, wide.version).unwrap(), Some(row));
+        assert_eq!(store.authored_hunks(id, wide.version).unwrap(), None);
+        let left = store.change_hunks(id, wide.version).unwrap().unwrap();
+        assert_eq!(left.len(), 1);
+        assert!(!left[0].1.is_empty(), "its record's positions stay");
+        assert!(left[0].1.iter().all(|h| h.insert.is_empty()), "{left:?}");
         let blame = s.blame(c, ROOT, None).unwrap();
         let l = &blame.lines[1];
         assert_eq!(
@@ -487,20 +494,27 @@ fn blame_log_and_the_window_read_the_authored_hunks_after_a_reopen_and_a_purge()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An outside save is a diff-based change too (the amendment's list): D1 widens it like any
-/// other. p1 changes the imported `beta` to `BETA` (its token); the file is then saved
-/// outside the kit with `BETA2`. The save rewrites the token as the external participant's,
-/// so p1's undo conflicts and leaves the save's word as it is; the channel and the live
-/// window report the authored hunk (the `2`), and the store keeps it beside the widened
-/// record. Without D1 (the reuse mutant) p1's undo turns `BETA2` into `beta2`.
-fn outside_save_case(tag: &str) -> (UndoOutcome, String) {
+/// An outside save of a text p1 changed: the imported `was` became p1's `mine`, and the file is
+/// then saved outside the kit as `saved`. The channel and the live window report the words the
+/// save changed (`start..end` became `insert`), taken whole so an edit on its way meets all of a
+/// word or none. Where the pack's tokens are longer (a cell of several words) D1 widens the
+/// change to the token, as it does any other: the store then keeps those words beside the
+/// widened record, and the token is the external participant's. Gives p1's undo, and the text
+/// after it.
+fn outside_save_case(
+    tag: &str,
+    tokens: Tokens,
+    [was, mine, saved]: [&str; 3],
+    (start, end, insert): (usize, usize, &str),
+    widened: bool,
+) -> (UndoOutcome, String) {
     use k2_mpc_base::session::EXTERNAL_PID;
 
     let dir = std::env::temp_dir().join(format!("k2mb-d1-outside-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("ws")).unwrap();
     let file = dir.join("ws").join("a.md");
-    std::fs::write(&file, "alpha beta\n").unwrap();
+    std::fs::write(&file, was).unwrap();
     let store = Arc::new(DocStore::open(dir.join("d.redb")).unwrap());
     let mut c = Config::default();
     c.edit_rate_per_s = 1_000_000;
@@ -512,7 +526,7 @@ fn outside_save_case(tag: &str) -> (UndoOutcome, String) {
     };
     let s = mgr
         .open_file(
-            Arc::new(TextFilePack::new("markdown", 1 << 20)),
+            Arc::new(TextFilePack::new("markdown", 1 << 20).with_tokens(tokens)),
             &key,
             &file,
             &dir.join("ws"),
@@ -525,34 +539,44 @@ fn outside_save_case(tag: &str) -> (UndoOutcome, String) {
         )
         .unwrap()
         .conn;
-    s.replace_text(p1, ROOT, "alpha BETA\n").unwrap();
+    s.replace_text(p1, ROOT, mine).unwrap();
     s.flush(p1).unwrap();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "alpha BETA\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
     let base = s.read(p1).unwrap().version;
     let rx = s.subscribe(p1).unwrap();
-    std::fs::write(&file, "alpha BETA2\n").unwrap();
+    std::fs::write(&file, saved).unwrap();
     s.file_changed().unwrap();
     let text = |s: &Session| s.read(p1).unwrap().text_by_root[0].1.clone();
-    assert_eq!(text(&s), "alpha BETA2\n");
-    let ev: ChangeEvent = rx.try_recv().unwrap();
+    assert_eq!(text(&s), saved);
+    let ev: ChangeEvent = std::sync::Arc::unwrap_or_clone(rx.try_recv().unwrap());
     assert_eq!(ev.pid, EXTERNAL_PID);
-    let authored = vec![k2_mpc_base::text::diff::Hunk {
-        start: 10,
-        end: 10,
-        insert: "2".into(),
+    let word = vec![k2_mpc_base::text::diff::Hunk {
+        start,
+        end,
+        insert: insert.into(),
     }];
-    assert_eq!(ev.hunks, authored, "the channel reports the authored hunk");
+    assert_eq!(
+        ev.hunks, word,
+        "the channel reports the word the save changed"
+    );
     let window = s.events_since(p1, base).unwrap();
     assert_eq!(window.len(), 1);
-    assert_eq!(window[0].hunks, authored, "so does the live window");
+    assert_eq!(window[0].hunks, word, "so does the live window");
     let id = store.find(&key).unwrap().unwrap();
     let row = store.authored_hunks(id, ev.version).unwrap();
     let undo = s.undo_with(p1, &UndoRequest::steps(1)).unwrap();
     let after = text(&s);
-    if row.is_some() {
-        assert_eq!(row, Some(vec![(ROOT.to_owned(), authored)]));
+    if widened {
+        let kept = row.map(|r| r.into_iter().map(|(_, hs)| hs).collect::<Vec<_>>());
+        assert_eq!(
+            kept,
+            Some(vec![word]),
+            "what the save changed, beside the record"
+        );
         let blame = s.blame(p1, ROOT, None).unwrap();
         assert_eq!(blame.lines[0].author, EXTERNAL_PID, "{blame:?}");
+    } else {
+        assert_eq!(row, None, "the word is the change: nothing was widened");
     }
     drop(rx);
     drop(s);
@@ -561,19 +585,47 @@ fn outside_save_case(tag: &str) -> (UndoOutcome, String) {
     (undo, after)
 }
 
+/// Under the default tokens the words a save takes are D1's own, so nothing is left to widen,
+/// and p1's undo finds nothing of p1's in the save's word, with D1 or without.
+#[test]
+fn an_outside_save_takes_the_word_it_changes() {
+    let _g = ORDER.lock().unwrap_or_else(|p| p.into_inner());
+    let texts = ["alpha beta\n", "alpha BETA\n", "alpha BETA2\n"];
+    let case = |tag| outside_save_case(tag, Tokens::Words, texts, (6, 10, "BETA2"), false);
+    let with = case("word");
+    let without = with_d1_mutant(D1Mutant::ReuseForeign, || case("word-reuse"));
+    for (undo, after) in [with, without] {
+        assert!(
+            matches!(undo, UndoOutcome::Conflicts { step: 1, .. }),
+            "p1's undo conflicts: {undo:?}"
+        );
+        assert_eq!(after, texts[2], "the save's word is untouched");
+    }
+}
+
+/// D1 widens an outside save like any change made from a text, here to the cell p1 wrote: the
+/// save changed one word of three. Without D1 (the reuse mutant) the two words left are p1's,
+/// and p1's undo changes the cell the save wrote.
 #[test]
 fn an_outside_save_is_widened_like_any_diff_based_change() {
     let _g = ORDER.lock().unwrap_or_else(|p| p.into_inner());
-    let (undo, after) = outside_save_case("d1");
+    let texts = [
+        "a,new york city\n",
+        "a,NEW york city\n",
+        "a,NEW yorks city\n",
+    ];
+    let case =
+        |tag, widened| outside_save_case(tag, Tokens::Cells, texts, (6, 11, "yorks "), widened);
+    let (undo, after) = case("d1", true);
     assert!(
         matches!(undo, UndoOutcome::Conflicts { step: 1, .. }),
         "p1's undo conflicts: {undo:?}"
     );
-    assert_eq!(after, "alpha BETA2\n", "the save's word is untouched");
-    // the negative control: without D1 the undo changes the save's word
-    let (undo, after) = with_d1_mutant(D1Mutant::ReuseForeign, || outside_save_case("reuse"));
+    assert_eq!(after, texts[2], "the save's cell is untouched");
+    // the negative control: without D1 the undo changes the save's cell
+    let (undo, after) = with_d1_mutant(D1Mutant::ReuseForeign, || case("reuse", false));
     assert!(
-        !matches!(undo, UndoOutcome::Conflicts { .. }) && after != "alpha BETA2\n",
+        !matches!(undo, UndoOutcome::Conflicts { .. }) && after != texts[2],
         "without D1: {undo:?}, {after:?}"
     );
 }

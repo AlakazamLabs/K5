@@ -27,9 +27,10 @@ use redb::WriteTransaction;
 
 use super::chunked::ensure_dir;
 use super::{io_err, BlobError, BlobId, BlobStore, TMP};
+use crate::store::WriteAs;
 use crate::store::{
     apply_in, chunk_id, plan_in, read_at_file, segment_dir, segment_path, ChunkId, Compaction,
-    DocId, Select, StoreError, VersionId,
+    DocId, Goes, Select, StoreError, VersionId,
 };
 
 /// What a purge released ([`crate::store::DocStore::blob_purge_versions`]): each blob or
@@ -74,6 +75,7 @@ fn planted(p: Plant) -> bool {
 enum Step {
     Renamed,
     Committed,
+    Removals,
 }
 
 #[cfg(any(test, feature = "differential"))]
@@ -82,6 +84,7 @@ fn hook(step: Step) -> bool {
     chunk_hook(match step {
         Step::Renamed => ChunkStep::CompactionRenamed,
         Step::Committed => ChunkStep::PurgeCommitted,
+        Step::Removals => ChunkStep::Removals,
     })
 }
 
@@ -91,7 +94,7 @@ fn hook(_: Step) -> bool {
 }
 
 /// A compaction's output segments between their rename and their commit: their names are
-/// marked waiting until it is dropped, and, unless [`Outputs::committed`] said so, the files are
+/// marked waiting until it is dropped, and, unless [`Outputs::stay`] said so, the files are
 /// removed then (no row will name them).
 pub(super) struct Outputs<'a> {
     store: &'a BlobStore,
@@ -99,20 +102,22 @@ pub(super) struct Outputs<'a> {
     doc: DocId,
     marked: Vec<u64>,
     files: Vec<PathBuf>,
-    committed: bool,
+    stay: bool,
 }
 
 impl Outputs<'_> {
-    /// The commit naming them landed: the files stay; their marks go when this is dropped.
-    pub(super) fn committed(mut self) {
-        self.committed = true;
+    /// The commit naming them landed, or failed at the disk (`landed` false), when the store
+    /// opened again may hold it or not: the files stay, and a sweep removes those no row names.
+    /// Their marks go when this is dropped.
+    pub(super) fn stay(mut self, landed: bool) {
+        self.stay = landed || !crate::beta_plant::planted("failed-compaction-removes-its-files");
     }
 }
 
 impl Drop for Outputs<'_> {
     fn drop(&mut self) {
         let _g = self.store.guard();
-        if !self.committed {
+        if !self.stay {
             for f in &self.files {
                 let _ = fs::remove_file(f);
             }
@@ -137,15 +142,20 @@ impl BlobStore {
 
     /// Purge versions `vids` of doc `doc` in `space` at `now` (module docs): the store's purge
     /// with the compaction that leaves no byte of a purged chunk, and no other dead range, in
-    /// any segment of the doc; then the removal list and the closing sweep. The caller holds
+    /// any segment of the doc; then the removal list and the closing sweep. Returns what it
+    /// released, and how many of the doc's files its removals still owe
+    /// ([`BlobStore::removals_owed`]): nothing fails the purge after its commit. The caller holds
     /// the doc's lock ([`BlobStore::lock_doc`]).
+    /// `goes`: the node addresses it takes ([`Goes`]).
     pub(crate) fn purge_versions(
         &self,
         space: &str,
         doc: DocId,
         vids: &[VersionId],
+        goes: Goes<'_>,
         now: u64,
-    ) -> Result<Purged, BlobError> {
+        wa: WriteAs,
+    ) -> Result<(Purged, u64), BlobError> {
         let no = self.docs.blob_space(space)?.map(|k| k.no);
         let skip = planted(Plant::PurgeSkipsCompaction);
         let select = Select::Purge {
@@ -162,7 +172,7 @@ impl BlobStore {
                     Ok(false)
                 };
             self.docs
-                .blob_purge_versions_with(doc, vids, now, Some(&mut planning))?;
+                .blob_purge_versions_with(doc, vids, goes, now, Some(&mut planning), wa)?;
             let outs = match (&plan, no) {
                 (Some(p), Some(no)) => Some(self.write_outputs(no, p)?),
                 (Some(p), None) if !p.moves.is_empty() => {
@@ -177,25 +187,37 @@ impl BlobStore {
                     }
                     apply_in(w, no.unwrap_or(0), plan.as_ref(), select, erased)
                 };
-            let done = self
-                .docs
-                .blob_purge_versions_with(doc, vids, now, Some(&mut committing))?;
-            let Some(done) = done else {
+            let done =
+                self.docs
+                    .blob_purge_versions_with(doc, vids, goes, now, Some(&mut committing), wa);
+            if let (Ok(Some(_)) | Err(_), Some(o)) = (&done, outs) {
+                o.stay(done.is_ok());
+            }
+            let Some(done) = done? else {
                 continue; // the doc changed since the plan: its outputs go, and it plans again
             };
-            if let Some(o) = outs {
-                o.committed();
-            }
             if hook(Step::Committed) {
                 return Err(BlobError::Io(
                     "stopped after the purge's commit (test hook)".into(),
                 ));
             }
+            // after the commit nothing stops the purge: removals that fail stay on the list
+            // (the next open and `gc` perform it), the sweep takes what no row names, and the
+            // caller is told the doc's files still owed (the plant: the removals' error is the
+            // purge's, as before)
+            let mut owed = 0;
             if let Some(no) = no {
-                self.finish_removals(Some(doc))?;
+                match self.finish_removals(Some(doc)) {
+                    Ok(_) => {}
+                    Err(e) if crate::beta_plant::planted("purge-fails-on-its-removals") => {
+                        return Err(e);
+                    }
+                    Err(_) => {}
+                }
                 self.sweep_doc(no, doc);
+                owed = self.removals_owed(doc);
             }
-            return Ok(done);
+            return Ok((done, owed));
         }
         Err(
             StoreError::Db("the doc kept changing under its purge; nothing was purged".into())
@@ -212,7 +234,7 @@ impl BlobStore {
             doc: plan.doc,
             marked: Vec::new(),
             files: Vec::new(),
-            committed: false,
+            stay: false,
         };
         let dir = segment_dir(&self.dir, no, plan.doc);
         let unmarked = planted(Plant::CompactionOutputNotWaiting);
@@ -275,6 +297,9 @@ impl BlobStore {
     /// try, and so does one that doesn't decode, whose file the sweep of segments no row names
     /// deletes. Returns the entries left, both kinds.
     pub(super) fn finish_removals(&self, doc: Option<DocId>) -> Result<usize, BlobError> {
+        if hook(Step::Removals) {
+            return Err(BlobError::Io("the removal list failed (test hook)".into()));
+        }
         let (list, unread) = self.docs.chunk_removals(doc)?;
         let mut done = Vec::with_capacity(list.len());
         for (d, seg, no) in &list {
@@ -284,10 +309,27 @@ impl BlobStore {
                 Err(_) => {}
             }
         }
+        super::files_removed();
         if !done.is_empty() {
             self.docs.chunk_clear_removals(&done)?;
         }
         Ok(list.len() - done.len() + unread)
+    }
+
+    /// How many of doc `doc`'s files its removal list still owes: an entry whose segment file is
+    /// still there, and one that doesn't decode (what it names can't be told); 1 when the list
+    /// can't be read. The next open and [`BlobStore::gc`] perform the list.
+    pub(crate) fn removals_owed(&self, doc: DocId) -> u64 {
+        match self.docs.chunk_removals(Some(doc)) {
+            Ok((list, unread)) => {
+                let there = list
+                    .iter()
+                    .filter(|(d, seg, no)| segment_path(&self.dir, *no, *d, *seg).exists())
+                    .count();
+                (there + unread) as u64
+            }
+            Err(_) => 1,
+        }
     }
 
     /// The removal list finished at an open (before any session), unless planted off.
@@ -359,9 +401,17 @@ impl BlobStore {
                 continue;
             }
             let outs = self.write_outputs(k.no, &plan)?;
-            if self.docs.chunk_compact_sparse(k.no, &plan)? {
-                outs.committed();
-                self.finish_removals(Some(doc))?;
+            match self.docs.chunk_compact_sparse(k.no, &plan) {
+                Ok(true) => {
+                    outs.stay(true);
+                    self.finish_removals(Some(doc))?;
+                }
+                // the doc changed since the plan: its outputs go
+                Ok(false) => {}
+                Err(e) => {
+                    outs.stay(false);
+                    return Err(e.into());
+                }
             }
         }
         Ok(())
@@ -377,7 +427,14 @@ impl BlobStore {
     ) -> Result<(), BlobError> {
         let _doc = self.lock_doc(doc);
         let now = (self.clock)();
-        self.purge_versions(space, doc, vids, now)?;
+        self.purge_versions(
+            space,
+            doc,
+            vids,
+            &crate::store::named_in(vids),
+            now,
+            WriteAs::Kit,
+        )?;
         self.docs.rewrite_file()?;
         self.docs.clear_rewrite_pending()?;
         Ok(())

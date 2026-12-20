@@ -52,6 +52,9 @@ pub const ENGINE_PREFIX: &str = "MPCE-E";
 /// The `why` of an engine switch refused busy because its store's native id salt was made
 /// meanwhile (`MPC-E191`; the store's and the session's refusal say the same).
 pub(crate) const SALT_MADE_WHY: &str = "the store's native id salt was made meanwhile; retry";
+/// `details.what` of a doc whose engine switch marker is gone (`MPC-E503`; the store's
+/// [`crate::store::StoreError::SwitchMarkerLost`]).
+pub(crate) const SWITCH_MARKER_WHAT: &str = "engine switch marker";
 
 /// The area an id belongs to: its hundreds digit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -294,6 +297,15 @@ impl ErrorEntry {
     pub(crate) const fn indirect(self, why: &'static str) -> Self {
         ErrorEntry {
             reach: Reach::Indirect(why),
+            ..self
+        }
+    }
+
+    /// Returned up to the release before `by`, by nothing since.
+    pub(crate) const fn retired(self, by: &'static str) -> Self {
+        ErrorEntry {
+            status: Status::Retired(by),
+            reach: Reach::Indirect("retired"),
             ..self
         }
     }

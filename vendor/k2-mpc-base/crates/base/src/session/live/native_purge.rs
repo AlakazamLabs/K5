@@ -46,10 +46,12 @@ impl Session {
         purge: &DocPurge<'_>,
         now: u64,
     ) -> Result<(PurgeCounts, Vec<crate::store::PurgedBlob>)> {
-        let (client, by, via, author_kind) = {
+        let client = self.engine_writer(st, i)?;
+        let (shares, wire, by, via, author_kind) = {
             let m = &st.members[i];
             (
-                m.client,
+                m.shares,
+                m.wire,
                 m.p.pid.clone(),
                 m.p.via.clone(),
                 self.author_kind(m.p.kind.into()),
@@ -67,11 +69,15 @@ impl Session {
         };
         if !staged {
             // nothing deleted: the kit's tables alone, in one transaction
-            return Ok(store.purge_doc(self.doc_id, purge)?);
+            return Ok(store.purge_doc(self.doc_id, purge, st.wa())?);
         }
         // every deleted byte erased: the doc holds its live text and nothing else
         let live: u64 = st.texts.iter().map(|(_, t)| t.len() as u64).sum();
-        let held = st.doc.native_doc_bytes()?;
+        // (the purge is staged by now: an error before its commit drops it with the doc)
+        let held = match st.doc.native_doc_bytes() {
+            Ok(h) => h,
+            Err(e) => return Err(self.recovered(st, e.into())),
+        };
         if held != live {
             let e = DocError::Malformed(format!(
                 "a native purge left {} deleted bytes the doc's records hold",
@@ -80,13 +86,16 @@ impl Session {
             self.recover(st, &e.to_string());
             return Err(e.into());
         }
-        let (records, positions) = st.doc.native_pending()?;
+        let (records, positions) = match st.doc.native_pending() {
+            Ok(p) => p,
+            Err(e) => return Err(self.recovered(st, e.into())),
+        };
         let mut entries = Vec::new();
         let mut changes = Vec::new();
         for at in positions.iter().flatten() {
             entries.push(LogEntry {
                 author: by.clone(),
-                client,
+                client: shared::logged(shares, client, wire),
                 at_ms: now,
                 via: via.clone(),
                 body: crate::store::EntryBody::Native(crate::store::NativeRef { at: *at }),
@@ -110,42 +119,55 @@ impl Session {
                 row_marks: Vec::new(),
                 col_remap: false,
                 note_rows: Vec::new(),
+                step_windows: Vec::new(),
                 blob_refs: Default::default(),
             });
         }
         let refs: Vec<&[u8]> = records.iter().map(Vec::as_slice).collect();
         let gens = st.doc.native_gens_key()?;
-        let written = {
-            let engine = st.doc.native_engine()?;
-            let Some(p) = engine.pending_purge() else {
-                return Err(DocError::Malformed("a native purge staged no records".into()).into());
-            };
-            store.commit_native_purge(
-                self.doc_id,
-                &crate::store::NativePurgeWrite {
-                    entries: &entries,
-                    changes: &changes,
-                    records: &refs,
-                    split: p.split,
-                    rewrites: &p.rewrites,
-                    purge,
-                    hold: p.hold,
-                    key: &gens,
-                    expected: p.from,
-                },
-            )
+        let draws = self.shared_draws(st, shares, client);
+        let engine = st.doc.native_engine()?;
+        let written = match engine.pending_purge() {
+            Some(p) => store
+                .commit_native_purge(
+                    self.doc_id,
+                    &crate::store::NativePurgeWrite {
+                        by: crate::store::By {
+                            life: None,
+                            shared: shares,
+                            draws,
+                        },
+                        entries: &entries,
+                        changes: &changes,
+                        records: &refs,
+                        split: p.split,
+                        rewrites: &p.rewrites,
+                        purge,
+                        hold: p.hold,
+                        key: &gens,
+                        expected: p.from,
+                    },
+                    st.wa(),
+                )
+                .map_err(SessionError::from),
+            None => Err(DocError::Malformed("a native purge staged no records".into()).into()),
         };
         let done = match written {
             Ok(d) => d,
-            Err(e) => {
-                self.recover(st, &e.to_string());
-                return Err(e.into());
-            }
+            Err(e) => return Err(self.recovered(st, e)),
         };
-        // a store out of step with the doc (`NativeDoc::committed`): loaded again from it
+        // what landed under the shared writer, recorded before anything else can fail: a reload
+        // after a failure below keeps the session's record of it (the plant: only after the check)
+        let landed_first = !crate::beta_plant::planted("purge-shared-told-after-the-check");
+        if shares && landed_first {
+            self.shared_landed(st, &by);
+            st.lives.logged(wire);
+        }
+        // a store out of step with the doc (`NativeDoc::committed`): loaded again from it, which
+        // holds the purge, and the purge goes on (its commit is done: nothing after it stops it)
         if let Err(e) = self.native_committed(st, done.gen) {
             self.recover(st, &e.to_string());
-            return Err(e);
+            return Ok((done.counts, done.released));
         }
         if let Some(&last) = done.seqs.last() {
             st.version = last;
@@ -155,6 +177,10 @@ impl Session {
             while st.authors.len() > AUTHORS_KEPT {
                 st.authors.pop_front();
             }
+        }
+        if shares && !landed_first {
+            self.shared_landed(st, &by);
+            st.lives.logged(wire);
         }
         Ok((done.counts, done.released))
     }

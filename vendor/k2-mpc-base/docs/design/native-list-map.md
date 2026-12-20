@@ -3,7 +3,9 @@
 **Status:** ruled, and built behind `MPC-E162`. `MPC-E162` stays on for every doc a host opens;
 everything here is reached through the adapter's test-only structured constructors
 (`NativeDoc::new_stored_structured_for_tests`, `NativeDoc::from_store_structured_for_tests`),
-which skip `native_roots`, and a `Doc` on such a doc (`Doc::on_engine_for_tests`). `MPC-E162`
+which skip `native_roots`, and a `Doc` on such a doc (`Doc::on_engine_for_tests`), or, for the
+conformance suite's structured rules, its replicas in memory
+(`conformance::replica::native_structured`, never in a host's build). `MPC-E162`
 lifts for real opens only after the native engine documents its list and map surface, by a
 later ruling (§9).
 
@@ -37,7 +39,7 @@ promise). Its refusal codes are under its stable-code promise.
   and map edits or applied entries (by the adapter's names for them or their paths), or its
   list and map root kinds; it also checks that the module names them (not vacuous). A Breaking
   change to that surface costs one file.
-- **One version.** The kit keeps its exact pin of the native engine (`=0.0.5` today); the
+- **One version.** The kit keeps its exact pin of the native engine (`=0.0.6` today); the
   module's doc names the version it was written against.
 - **Refusals by code.** The module maps the engine's op refusals by their codes, never their
   text (§4).
@@ -133,6 +135,11 @@ its hunks), whatever the doc's hunks setting: the kit's report of its ops needs 
 
 Row `winner_keeps_the_kits_contract` holds these on both engines; the parity row compares every
 register's holder after every change (§8).
+
+`winner` is the kit's public answer to "who holds this register now"; a merge's stream
+(`Doc::applied_since`) asks "which write made this op", and reads the engine's holder unmasked
+(`stream_write`), naming none where that holder is an element's insert (its event is the element's
+ID) and the op isn't an insert. Row `winner_and_the_streams_write_answer_different_questions`.
 
 ## 4. Applied reports and IDs
 
@@ -265,6 +272,11 @@ plant caught by its own rows alone (`tools/tests/full.sh`, the plants part):
 Not built yet: keyed undo, redo and revert on a native doc (they run in a live session, whose
 native paths are text-only: §9), and the history after the kit's cut through the kit's own
 edits (the transport row's shape with `Doc` edits).
+
+The kit's list, map and table rules run on this adapter too, on replicas that merge each
+other's changes: the conformance suite's native column (its generated report has each rule's
+state, and what it doesn't show yet). Plants `noop-refused`, `dropped-reads-live`,
+`move-lands-before`, `stream-reads-masked`, `stream-names-insert`.
 
 ### Rows asserting `MPC-E162` or `Unsupported` today (an untruncated search), old → new
 

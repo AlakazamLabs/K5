@@ -122,7 +122,7 @@ pub const KNOWN_DEVIATIONS: &[(&str, &str)] = &[
          the facet's winner; on yrs a restore removes the delete flag and a map delete \
          removes the entry, and yrs keeps no identity for a removal, so those two ops carry \
          no write (`None`), as `winner(Existence)` of a live element is `None`. The native \
-         engine reports every merged op's event ID.",
+         engine keeps an event for every write, and a native doc's stream names both.",
     ),
 ];
 
@@ -294,6 +294,13 @@ pub mod replica {
         doc.reloaded()
     }
 
+    /// `doc` loaded from a checkpoint of itself (a structured replica's stored state): on Yrs its
+    /// encoded state; on the native engine the kit's cut of a copy of its records, loaded. `doc`
+    /// is left as it was.
+    pub fn checkpointed(doc: &Doc) -> Result<Doc, DocError> {
+        doc.checkpointed()
+    }
+
     /// Hardening (test-only): on a doc on the native engine, the next apply after a passed
     /// check (a delivery, a client's update) errs after the engine applied it, as an engine
     /// error would: the doc must drop its replica and reopen it from its records, with
@@ -434,6 +441,7 @@ pub mod native_store {
                 row_marks: Vec::new(),
                 col_remap: false,
                 note_rows: Vec::new(),
+                step_windows: Vec::new(),
                 blob_refs: Default::default(),
             });
         }

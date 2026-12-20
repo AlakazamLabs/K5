@@ -296,19 +296,16 @@ fn under_merge_mutant<R>(f: impl FnOnce() -> R) -> R {
 /// output names it and `PROPTEST_RNG_SEED=<seed>` replays the run exactly; failing cases persist
 /// next to this file (`*.proptest-regressions`, proptest's own format) and run first next time.
 fn seeded(cases: u32, name: &str) -> proptest::test_runner::Config {
-    let seed = std::env::var("PROPTEST_RNG_SEED")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| {
-            use std::hash::{BuildHasher, Hasher};
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            );
-            h.finish()
-        });
+    let seed = k2_mpc_base::differential::given("PROPTEST_RNG_SEED").unwrap_or_else(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.finish()
+    });
     println!("PROPTEST_RNG_SEED={seed} replays {name}");
     let mut c = proptest::test_runner::Config::with_cases(cases);
     c.rng_seed = proptest::test_runner::RngSeed::Fixed(seed);
@@ -1472,6 +1469,19 @@ fn n1_kinds_after_delete() {
             gone.len(),
             live.len()
         );
+        // keep.md's own replica, agent and two person-device writers, and the agents of turns.md
+        // and verbs.md, by the first release that writes each: two reads of a store that lost
+        // them all would agree
+        let want = [(2, (0, 11, 0)), (2, (0, 14, 0)), (2, (0, 15, 0))]
+            .into_iter()
+            .filter(|(_, since)| n1_writer_knows(*since))
+            .map(|(rows, _)| rows)
+            .sum::<usize>();
+        assert_eq!(
+            live.len(),
+            want,
+            "{name}: the live docs' rows its writer left"
+        );
         drop(DocStore::open(&path).unwrap());
         let (gone_after, live_after) = raw_kinds(&path);
         println!(
@@ -1491,14 +1501,18 @@ fn n1_kinds_after_delete() {
 /// tools/n1 `node-both` (v0.14.0), after the other build's consumer opened, wrote, rewrote and
 /// deleted a.md in the stores of `K2MB_N1_OUT`: keep.md's person-device writers (the producer's
 /// `persons-<store>`) are still this person's on that device: the parked one goes back to its
-/// lease, the free one to the device's next join. Nothing to check when the producer predates
-/// person writers (no `persons-<store>`).
+/// lease, the free one to the device's next join. Nothing is checked only for a producer of a
+/// version before person writers (`K2MB_N1_WRITER`); for a later one, no `persons-<store>` is red.
 #[test]
 #[ignore = "tools/n1/n1.sh: reads the stores another build's consumer left"]
 fn n1_persons_after() {
     let out = std::path::PathBuf::from(std::env::var("K2MB_N1_OUT").expect("K2MB_N1_OUT"));
     for name in ["text.redb", "grid.redb"] {
         let Ok(list) = std::fs::read_to_string(out.join(format!("persons-{name}"))) else {
+            assert!(
+                !n1_writer_knows((0, 14, 0)),
+                "{name}: no persons-{name}, and its writer lists its person-device writers"
+            );
             println!("{name}: no person-device writers (the producer predates them)");
             continue;
         };
@@ -1625,7 +1639,8 @@ fn raw_verbs(store: &std::path::Path) -> (KindRows, KindRows) {
 /// tools/n1 `node-both` (after v0.14.0), after the other build's consumer opened, wrote and
 /// tried to rewrite the stores of `K2MB_N1_OUT` (and after `n1_turns_after`'s open): verbs.md's
 /// pack verb outlived the other build, its row is the store's only one, and the log reads it
-/// back. A producer before verbs wrote none: then nothing is checked.
+/// back. Nothing is checked only for a producer of a version before verbs (`K2MB_N1_WRITER`); for
+/// a later one, no row at all is red.
 #[test]
 #[ignore = "tools/n1/n1.sh: reads the stores another build's consumer left"]
 fn n1_verbs_after() {
@@ -1634,6 +1649,10 @@ fn n1_verbs_after() {
         let path = out.join(name);
         let (gone, live) = raw_verbs(&path);
         if gone.is_empty() && live.is_empty() {
+            assert!(
+                !n1_writer_knows((0, 15, 0)),
+                "{name}: no change_verbs row left, and its writer records verbs"
+            );
             println!("{name}: no verbs (the producer predates them)");
             continue;
         }
@@ -1693,14 +1712,25 @@ fn n1_version_at_least(var: &str, min: (u64, u64, u64)) -> bool {
     (n[0], n[1], n[2]) >= min
 }
 
+/// tools/n1 `node-both`: whether the build that wrote the stores (`K2MB_N1_WRITER`, its crate
+/// version) is `min` or later, so its rows have to be there. Unset is a failure, never "older":
+/// a store whose rows are lost looks like one that never had any.
+fn n1_writer_knows(min: (u64, u64, u64)) -> bool {
+    assert!(
+        std::env::var("K2MB_N1_WRITER").is_ok(),
+        "K2MB_N1_WRITER: the version that wrote the stores (n1.sh sets it)"
+    );
+    n1_version_at_least("K2MB_N1_WRITER", min)
+}
+
 /// tools/n1 `node-both` (after v0.14.0), after the other build's consumer opened, wrote, tried
 /// to rewrite, and deleted a.md in the stores of `K2MB_N1_OUT`: this build reads the file as the
 /// other build left it, opens it, and requires that a.md's turn rows are gone after the open,
 /// and that turns.md's turn outlived the other build, read back through the log. Which build
 /// deleted a.md is `K2MB_N1_READER`: one before v0.15.0 doesn't know `change_turns`, so its
 /// delete leaves a.md's rows for this build's open to sweep; v0.15.0 and later delete them with
-/// the doc (a plain round trip: none left as it left the file). A producer before turns wrote
-/// none: then nothing is checked.
+/// the doc (a plain round trip: none left as it left the file). Nothing is checked only for a
+/// producer of a version before turns (`K2MB_N1_WRITER`); for a later one, no row at all is red.
 #[test]
 #[ignore = "tools/n1/n1.sh: reads the stores another build's consumer left"]
 fn n1_turns_after() {
@@ -1709,6 +1739,10 @@ fn n1_turns_after() {
         let path = out.join(name);
         let (gone, live) = raw_turns(&path);
         if gone.is_empty() && live.is_empty() {
+            assert!(
+                !n1_writer_knows((0, 15, 0)),
+                "{name}: no change_turns row left, and its writer records turns"
+            );
             println!("{name}: no turns (the producer predates them)");
             continue;
         }
@@ -2585,10 +2619,7 @@ mod no_byte {
     }
 
     fn cases() -> u32 {
-        std::env::var("NO_BYTE_CASES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(256)
+        k2_mpc_base::differential::runs("NO_BYTE_CASES", 256)
     }
 
     fn grid() -> impl Strategy<Value = Vec<Vec<&'static str>>> {
@@ -2943,6 +2974,39 @@ mod outside_merge {
         assert!(s.audit().unwrap().is_clean(), "{:?}", s.audit());
     }
 
+    /// A note whose version is gone (retention) names none: an older one doesn't hold the live
+    /// value. With it there, the note names it.
+    #[test]
+    fn a_note_names_the_version_that_holds_the_value_or_none() {
+        for gone in [false, true] {
+            let f = Fix::new();
+            std::fs::write(f.file(), "a,b\nc,d\n").unwrap();
+            let s = f.open();
+            let p1 = f.join(&s, "p1");
+            set(&s, p1, "r2", "c2", "LIVE");
+            let check = f.save(&s, "a,b\nc,FILE\n");
+            assert!(matches!(check, DiskCheck::Ingested { .. }), "{check:?}");
+            let vs = s.versions(p1).unwrap();
+            let held = vs
+                .iter()
+                .find(|v| v.reason == VersionReason::BeforeExternal)
+                .expect("control: the version before the save")
+                .id;
+            assert!(vs[0].id < held, "control: an older one is there");
+            if gone {
+                let id = f.store.find(&s.key().unwrap()).unwrap().unwrap();
+                f.store.delete_version(id, held).unwrap();
+            }
+            let ow = overwritten(&s.take_notes(p1).unwrap());
+            assert_eq!(ow.len(), 1, "control: the note");
+            assert_eq!(
+                (ow[0].yours.as_str(), ow[0].version),
+                ("\"LIVE\"", (!gone).then_some(held)),
+                "row: the version gone: {gone}"
+            );
+        }
+    }
+
     /// The overwritten live value is **recoverable**, not only stored: after the same save
     /// (LIVE set in the write delay, then FILE saved in the cell), (1) a version restore to
     /// the BeforeExternal version the note names brings `r2/c2 = LIVE` back, the other cells
@@ -3278,10 +3342,7 @@ mod outside_merge {
     }
 
     fn soak_rounds() -> u64 {
-        std::env::var("GRID_SOAK_ROUNDS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(150)
+        k2_mpc_base::differential::runs("GRID_SOAK_ROUNDS", 150)
     }
 
     /// A soak-like long run with outside saves (there is no grid soak yet): a person and an
@@ -3293,10 +3354,8 @@ mod outside_merge {
     #[test]
     fn grid_soak_with_outside_saves() {
         let rounds = soak_rounds();
-        let mut rng: u64 = std::env::var("GRID_SOAK_SEED")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        let mut rng: u64 =
+            k2_mpc_base::differential::setting("GRID_SOAK_SEED", 0x9e37_79b9_7f4a_7c15);
         let mut next = move |n: u64| {
             rng ^= rng << 13;
             rng ^= rng >> 7;
@@ -3514,10 +3573,7 @@ mod outside_merge {
     }
 
     fn cases() -> u32 {
-        std::env::var("GRID_OUTSIDE_CASES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(128)
+        k2_mpc_base::differential::runs("GRID_OUTSIDE_CASES", 128)
     }
 
     /// One case: a byte-neutral change (or none), then a write-back or a restart (or
@@ -4317,10 +4373,7 @@ mod outside_merge {
     }
 
     fn ident_cases() -> u32 {
-        std::env::var("GRID_IDENT_CASES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(128)
+        k2_mpc_base::differential::runs("GRID_IDENT_CASES", 128)
     }
 
     /// The identity gap closed: byte-neutral sequences that re-key rows or columns, with
@@ -4486,10 +4539,7 @@ mod outside_merge {
         }
 
         fn cases() -> u32 {
-            std::env::var("ROW_PAIRING_CASES")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(256)
+            k2_mpc_base::differential::runs("ROW_PAIRING_CASES", 256)
         }
 
         fn spec() -> impl Strategy<Value = Spec> {

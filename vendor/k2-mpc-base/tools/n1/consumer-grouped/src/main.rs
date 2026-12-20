@@ -49,6 +49,23 @@ const PREV_EDITED: &str = "# Previous\n\nmade by the previous release\nand edite
 const STAMPED_LINE: &str = "store is format 8 and requires feature bit 2, which this build \
                             doesn't know: use the newer build";
 
+/// How many docs this opened, and how many it read and held to what they must be: `n1.sh` wants
+/// both above zero, so a run that looked at nothing is red (`main` prints them).
+static OPENED: AtomicU64 = AtomicU64::new(0);
+static READ: AtomicU64 = AtomicU64::new(0);
+
+/// A doc's text is what it must be: counted.
+#[track_caller]
+fn reads(got: &str, want: &str, what: &str) {
+    assert_eq!(got, want, "{what}");
+    READ.fetch_add(1, Ordering::SeqCst);
+}
+
+fn say_checked() {
+    let (o, r) = (OPENED.load(Ordering::SeqCst), READ.load(Ordering::SeqCst));
+    println!("N1-CHECKED opened={o} read={r}");
+}
+
 struct H {
     now: AtomicU64,
 }
@@ -86,6 +103,7 @@ fn read_doc(p: &Path, path: &str) -> (String, u64) {
     let s = Arc::new(DocStore::open(p).unwrap());
     let m = mgr(&s);
     let sess = m.open(Arc::new(MD), &key(path), None).unwrap();
+    OPENED.fetch_add(1, Ordering::SeqCst);
     let c = sess.join(who(), Stay::Held).unwrap().conn;
     let r = sess.read(c).unwrap();
     let out = (r.text_by_root[0].1.clone(), r.version);
@@ -104,9 +122,10 @@ fn read(dir: &Path) {
         assert_eq!(word & SEQ_FLOOR_BIT, 0, "clean.redb: no lost version, no bit");
         let m = mgr(&s);
         let sess = m.open(Arc::new(MD), &key("a.md"), None).unwrap();
+        OPENED.fetch_add(1, Ordering::SeqCst);
         let c = sess.join(who(), Stay::Held).unwrap().conn;
         let r = sess.read(c).unwrap();
-        assert_eq!(r.text_by_root[0].1, CLEAN_TEXT, "row: a.md as this build wrote it");
+        reads(&r.text_by_root[0].1, CLEAN_TEXT, "row: a.md as this build wrote it");
         let e = sess
             .replace_text(c, TextFilePack::ROOT, PREV_EDIT)
             .expect("row: the previous release's edit");
@@ -118,7 +137,7 @@ fn read(dir: &Path) {
         (r.version, e.version)
     };
     let (text, kept) = read_doc(&p, "a.md");
-    assert_eq!(text, PREV_EDIT, "row: the edit reads back after a reopen");
+    reads(&text, PREV_EDIT, "row: the edit reads back after a reopen");
     assert_eq!(kept, after, "row: the edit's version kept");
     println!(
         "N1-GROUPED clean-open ok: the previous release opened a grouped store this build \
@@ -223,6 +242,7 @@ fn stamped_opens(dir: &Path) {
         let s = Arc::new(DocStore::open(&p).unwrap());
         let m = mgr(&s);
         let sess = m.open(Arc::new(MD), &key("s.md"), None).unwrap();
+        OPENED.fetch_add(1, Ordering::SeqCst);
         let c = sess.join(who(), Stay::Held).unwrap().conn;
         let next = format!("{now}{line}");
         let e = sess
@@ -246,7 +266,7 @@ fn stamped_opens(dir: &Path) {
         now = next;
     }
     let (back, kept) = read_doc(&p, "s.md");
-    assert_eq!(back, now, "row: the edits read back after a reopen");
+    reads(&back, &now, "row: the edits read back after a reopen");
     assert_eq!(kept, *got.last().unwrap(), "row: the last edit's version kept");
     assert_eq!(lost_ranges(&p, id), lost, "row: the lost ranges kept");
     fs::write(dir.join("stamped-prev.txt"), &now).unwrap();
@@ -269,7 +289,7 @@ fn produce(dir: &Path) {
     drop(m);
     drop(s);
     let (text, version) = read_doc(&p, "b.md");
-    assert_eq!(text, PREV_EDITED);
+    reads(&text, PREV_EDITED, "row: b.md reads back as edited");
     assert_eq!(version, e.version);
     println!("N1-GROUPED prev produced prev.redb: b.md made and edited (version {version})");
 }
@@ -289,4 +309,5 @@ fn main() {
             std::process::exit(2);
         }
     }
+    say_checked();
 }

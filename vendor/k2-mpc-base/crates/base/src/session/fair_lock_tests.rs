@@ -14,6 +14,11 @@
 //! decides) fails `overtakes_a_person_behind_31_agents_on_31_other_docs` at its own. The floods
 //! after them check the same bounds under real scheduling.
 //!
+//! `an_agent_gets_its_turn_between_two_people_typing_without_a_pause`: an agent's call among people
+//! who write without a pause waits through at most `fair::PEOPLE_FIRST_MAX` of their calls; the
+//! plant `agents-wait-for-people` (people first for as long as they write, as before) fails it at
+//! its assert.
+//!
 //! The typist rows print what each order costs (`COST` lines: the agents' edits a second, the
 //! typist's and the tick's waits), flat out and at the kit's default rate limit, on one doc and
 //! on 31; `MPC_FAIR_MODE` (`barging`, `fifo`) and `MPC_FAIR_OVERTAKES` choose the order to
@@ -799,15 +804,10 @@ fn session_stress(seed: u64) -> String {
 /// `MPC_FAIR_SESSION_SEEDS` (default 2), from `MPC_FAIR_STRESS_FROM` (default 0).
 #[test]
 fn sessions_stay_live_and_bounded_as_people_and_agents_come_and_go() {
-    let var = |k: &str, d: u64| {
-        std::env::var(k)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
-    };
+    let var = |k: &str, d: u64| crate::differential::setting(k, d);
     let (from, seeds) = (
         var("MPC_FAIR_STRESS_FROM", 0),
-        var("MPC_FAIR_SESSION_SEEDS", 2),
+        crate::differential::runs("MPC_FAIR_SESSION_SEEDS", 2),
     );
     for seed in from..from + seeds {
         eprintln!("SESSION-STRESS {}", session_stress(seed));
@@ -878,6 +878,98 @@ fn an_edit_that_unwinds_leaves_the_session_usable_and_its_lock_clear() {
         "row: the doc's lock is clear after the unwind"
     );
     keystroke(s, person, 1);
+    r.mgr.release().unwrap();
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+/// Two people typing without a pause in one doc, and an agent's edits in it: the agent waits
+/// through at most [`crate::fair::PEOPLE_FIRST_MAX`] people's calls for each edit, and a person's
+/// call waits, besides the call holding the lock, for at most one agent call (both counted in
+/// the doc's lock queue, no clock). Under the plant `agents-wait-for-people` the agent waits for
+/// as long as they type: the people pause once it has waited through twice the bound of their calls
+/// (`PAUSE_AFTER`, which a wait within the bound never reaches), and the row fails at its assert
+/// on that first wait.
+#[test]
+fn an_agent_gets_its_turn_between_two_people_typing_without_a_pause() {
+    use crate::fair::{last_turns_for_tests, Which, PEOPLE_FIRST_MAX};
+    const EDITS: u64 = 40;
+    const PAUSE_AFTER: u64 = 2 * PEOPLE_FIRST_MAX as u64;
+    let r = room("agent-turn", Docs::Same, Pace::Flat);
+    let ben =
+        r.s.join(
+            Participant::new("ben", "ben", "#654321", ParticipantKind::Person, "tab"),
+            Stay::Held,
+        )
+        .unwrap()
+        .conn;
+    let (s, agent) = r.agents[0].clone();
+    // the people's calls so far, and how many there were when the agent's waiting call asked
+    let typed = AtomicU64::new(0);
+    let asked = AtomicU64::new(u64::MAX);
+    let stop = AtomicBool::new(false);
+    let mut waits = Vec::new();
+    let people_waits: Vec<u32> = std::thread::scope(|t| {
+        let people: Vec<_> = [r.person, ben]
+            .into_iter()
+            .map(|c| {
+                let (s, typed, asked, stop) = (&r.s, &typed, &asked, &stop);
+                t.spawn(move || {
+                    let (mut k, mut worst) = (0, 0);
+                    while !stop.load(Ordering::SeqCst) {
+                        let a = asked.load(Ordering::SeqCst);
+                        if a != u64::MAX && typed.load(Ordering::SeqCst) - a > PAUSE_AFTER {
+                            std::thread::yield_now();
+                            continue;
+                        }
+                        keystroke(s, c, k);
+                        worst = worst.max(last_turns_for_tests(Which::Session).1);
+                        typed.fetch_add(1, Ordering::SeqCst);
+                        k += 1;
+                    }
+                    worst
+                })
+            })
+            .collect();
+        for round in 0..EDITS {
+            // both people are writing
+            let from = typed.load(Ordering::SeqCst);
+            while typed.load(Ordering::SeqCst) < from + 4 {
+                std::thread::yield_now();
+            }
+            asked.store(typed.load(Ordering::SeqCst), Ordering::SeqCst);
+            agent_edit(&s, agent, 0, round);
+            let waited = last_turns_for_tests(Which::Session).0;
+            waits.push(waited);
+            asked.store(u64::MAX, Ordering::SeqCst);
+            if waited > PEOPLE_FIRST_MAX {
+                break;
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        people.into_iter().map(|p| p.join().unwrap()).collect()
+    });
+    // the bound as the kit states it (a plant may change the one in effect)
+    let k = PEOPLE_FIRST_MAX;
+    let longest = waits.iter().copied().max().unwrap_or(0);
+    let person = people_waits.iter().copied().max().unwrap_or(0);
+    println!(
+        "AGENT-TURN: {EDITS} agent edits between two people typing without a pause ({} people's \
+         calls): an agent edit waited through at most {longest} people's calls (bound {k}); a \
+         person's call waited for at most {person} agent calls; all {waits:?}",
+        typed.load(Ordering::SeqCst)
+    );
+    assert!(
+        typed.load(Ordering::SeqCst) >= 4 * waits.len() as u64,
+        "control: the people typed"
+    );
+    assert!(
+        longest <= k,
+        "row: an agent edit waited through {longest} people's calls (bound {k})"
+    );
+    assert!(
+        person <= 1,
+        "row: a person's call waited for {person} agent calls (bound 1)"
+    );
     r.mgr.release().unwrap();
     let _ = std::fs::remove_dir_all(&r.dir);
 }

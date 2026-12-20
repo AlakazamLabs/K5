@@ -1,0 +1,21 @@
+MPC-E416 already_open (disk and outside edits)
+exit:     4
+message:  this file is already open under another name (already_open)
+next:     One file opens as one doc, and this one is open already under another name: the same name spelled another way (another case, a short name), or the name it had before only its case was changed. Nothing was read or made. Ask for the doc by the file's own name; if the file was just renamed, try again once the host has renamed its doc.
+rule:     K-DISK-14 (one file, one doc)
+verbs:    a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPC-E416",
+  "name": "already_open",
+  "area": "disk and outside edits",
+  "exit": 4,
+  "message": "this file is already open under another name (already_open)",
+  "next": "One file opens as one doc, and this one is open already under another name: the same name spelled another way (another case, a short name), or the name it had before only its case was changed. Nothing was read or made. Ask for the doc by the file's own name; if the file was just renamed, try again once the host has renamed its doc.",
+  "rule": "K-DISK-14 (one file, one doc)",
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "live",
+  "since_or_until": null
+}

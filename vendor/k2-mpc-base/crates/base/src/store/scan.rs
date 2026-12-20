@@ -40,6 +40,8 @@ pub(crate) struct Needles {
     first: Vec<u64>,
     /// Needles shorter than a window, matched whole.
     whole: Vec<(usize, Vec<u8>)>,
+    /// The long needles whole, by their first window ([`Needles::holds_whole`]).
+    starts: HashMap<[u8; MIN_MATCH], Vec<Box<[u8]>>>,
 }
 
 impl Needles {
@@ -50,9 +52,12 @@ impl Needles {
             windows: HashMap::new(),
             first: vec![0; 1024],
             whole: Vec::new(),
+            starts: HashMap::new(),
         };
         for (i, b) in needles.into_iter().enumerate() {
             if b.len() >= MIN_MATCH {
+                let start: [u8; MIN_MATCH] = b[..MIN_MATCH].try_into().expect("window size");
+                n.starts.entry(start).or_default().push(b.into());
                 for w in b.windows(MIN_MATCH) {
                     let k: [u8; MIN_MATCH] = w.try_into().expect("window size");
                     n.windows.entry(k).or_insert(i);
@@ -137,6 +142,20 @@ impl Needles {
         out
     }
 
+    /// Whether `hay` holds a long needle **whole**: the rule for a string of its own (a comment, a
+    /// name), where a part shared with a needle says nothing.
+    pub(crate) fn holds_whole(&self, hay: &[u8]) -> bool {
+        hay.windows(MIN_MATCH).enumerate().any(|(i, w)| {
+            let p = u16::from_le_bytes([w[0], w[1]]) as usize;
+            let k: [u8; MIN_MATCH] = w.try_into().expect("window size");
+            self.first[p / 64] & (1 << (p % 64)) != 0
+                && self
+                    .starts
+                    .get(&k)
+                    .is_some_and(|all| all.iter().any(|n| hay[i..].starts_with(n)))
+        })
+    }
+
     /// Whether any needle matches in `hay`.
     pub(crate) fn hits(&self, hay: &[u8]) -> bool {
         !self.spans(hay).is_empty()
@@ -172,11 +191,15 @@ pub fn scan_bytes(hay: &[u8], needles: &[&[u8]]) -> Vec<Finding> {
 /// [`scan_bytes`] over a file, streamed in 1 MiB chunks (constant memory; matches that
 /// cross a chunk boundary are found).
 pub fn scan_file(path: &Path, needles: &[&[u8]]) -> io::Result<Vec<Finding>> {
+    scan_read(File::open(path)?, needles)
+}
+
+/// [`scan_file`] over what `f` reads, from where it is to its end.
+pub(super) fn scan_read(mut f: impl Read, needles: &[&[u8]]) -> io::Result<Vec<Finding>> {
     const CHUNK: usize = 1 << 20;
     let n = Needles::new(needles.iter().copied(), true);
     // the longest match is a window or a short needle: never more than MIN_MATCH bytes
     let keep = MIN_MATCH - 1;
-    let mut f = File::open(path)?;
     let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + keep);
     let mut base: u64 = 0; // file offset of buf[0]
     let mut raw = Vec::new();

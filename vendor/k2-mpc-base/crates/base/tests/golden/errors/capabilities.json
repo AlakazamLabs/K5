@@ -1,6 +1,6 @@
 {
   "kit": "k2-mpc-base",
-  "version": "0.28.4",
+  "version": "0.29.1",
   "error_ids": {
     "kit": "MPC-E",
     "engine": "MPCE-E",
@@ -274,7 +274,7 @@
       "source": "kit",
       "run_tool": true,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "replace",
@@ -287,7 +287,7 @@
       "source": "kit",
       "run_tool": true,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E125", "MPC-E126", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E125", "MPC-E126", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "delete",
@@ -300,7 +300,7 @@
       "source": "kit",
       "run_tool": true,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "sed -i",
@@ -313,7 +313,7 @@
       "source": "kit",
       "run_tool": true,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "patch",
@@ -326,7 +326,7 @@
       "source": "kit",
       "run_tool": true,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E123", "MPC-E124", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E123", "MPC-E124", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "apply",
@@ -339,7 +339,7 @@
       "source": "kit",
       "run_tool": true,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E123", "MPC-E124", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E123", "MPC-E124", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "append",
@@ -352,7 +352,7 @@
       "source": "kit",
       "run_tool": true,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E120", "MPC-E121", "MPC-E122", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E902", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "write",
@@ -365,7 +365,7 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E111", "MPC-E112", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E306", "MPC-E405", "MPC-E701", "MPC-E703", "MPC-E715", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E824", "MPC-E901", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E111", "MPC-E112", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E301", "MPC-E305", "MPC-E306", "MPC-E405", "MPC-E701", "MPC-E703", "MPC-E715", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E824", "MPC-E901", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "undo",
@@ -378,7 +378,7 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E201", "MPC-E206", "MPC-E207", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E201", "MPC-E206", "MPC-E207", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "redo",
@@ -391,7 +391,7 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E201", "MPC-E206", "MPC-E207", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E201", "MPC-E206", "MPC-E207", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "undo --drop",
@@ -417,7 +417,7 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E202", "MPC-E203", "MPC-E206", "MPC-E207", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E202", "MPC-E203", "MPC-E206", "MPC-E207", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "status",
@@ -443,7 +443,7 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E410"]
+      "errors": ["MPC-E410", "MPC-E419"]
     },
     {
       "name": "watch",
@@ -573,20 +573,20 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E205", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E511", "MPC-E602", "MPC-E701", "MPC-E704", "MPC-E705", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E205", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E511", "MPC-E602", "MPC-E701", "MPC-E704", "MPC-E705", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E825", "MPC-E901", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "version --name",
       "kind": "edit",
       "tiers": ["text", "blob", "grid", "keyed"],
       "needs": ["read", "edit"],
-      "usage": "version --name NAME [--version V]",
+      "usage": "version --name NAME [--version V], or version --unname --version V",
       "exits": [0],
       "serves": ["P20"],
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E205", "MPC-E511"]
+      "errors": ["MPC-E205", "MPC-E209", "MPC-E511"]
     },
     {
       "name": "mv",
@@ -599,7 +599,7 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E410", "MPC-E411", "MPC-E504"]
+      "errors": ["MPC-E410", "MPC-E411", "MPC-E419", "MPC-E504"]
     },
     {
       "name": "approve",
@@ -664,7 +664,7 @@
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
-      "errors": ["MPC-E102", "MPC-E105", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E201", "MPC-E202", "MPC-E203", "MPC-E204", "MPC-E205", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E908", "MPC-E909", "MPC-E910"]
+      "errors": ["MPC-E102", "MPC-E105", "MPC-E110", "MPC-E113", "MPC-E130", "MPC-E171", "MPC-E201", "MPC-E202", "MPC-E203", "MPC-E204", "MPC-E205", "MPC-E301", "MPC-E305", "MPC-E405", "MPC-E801", "MPC-E802", "MPC-E803", "MPC-E804", "MPC-E820", "MPC-E822", "MPC-E823", "MPC-E901", "MPC-E909", "MPC-E910"]
     },
     {
       "name": "engine_info",
@@ -684,26 +684,13 @@
       "kind": "edit",
       "tiers": ["text"],
       "needs": ["read", "owner"],
-      "usage": "switch_to_native (the native engine, a Beta: only while it is on; the old copy kept until confirm_switch or revert_switch)",
+      "usage": "switch_to_native (the native engine, a Beta: only while it is on; one way; the old copy kept until confirm_switch)",
       "exits": [0],
       "serves": ["P45"],
       "source": "kit",
       "run_tool": false,
       "alias_of": null,
       "errors": ["MPC-E191", "MPC-E192", "MPC-E193", "MPC-E196"]
-    },
-    {
-      "name": "switch_to_standard",
-      "kind": "edit",
-      "tiers": ["text"],
-      "needs": ["read", "owner"],
-      "usage": "switch_to_standard (the standard engine; the old copy kept until confirm_switch or revert_switch)",
-      "exits": [0],
-      "serves": ["P45"],
-      "source": "kit",
-      "run_tool": false,
-      "alias_of": null,
-      "errors": ["MPC-E191", "MPC-E192", "MPC-E193"]
     },
     {
       "name": "confirm_switch",
@@ -717,19 +704,6 @@
       "run_tool": false,
       "alias_of": null,
       "errors": []
-    },
-    {
-      "name": "revert_switch",
-      "kind": "edit",
-      "tiers": ["text"],
-      "needs": ["read", "owner"],
-      "usage": "revert_switch (back to the old engine, the edits since carried)",
-      "exits": [0],
-      "serves": ["P45"],
-      "source": "kit",
-      "run_tool": false,
-      "alias_of": null,
-      "errors": ["MPC-E191", "MPC-E192", "MPC-E194", "MPC-E195"]
     },
     {
       "name": "lease",
@@ -784,7 +758,7 @@
       "errors": ["MPC-E106"]
     }
   ],
-  "errors_any_verb": ["MPC-E101", "MPC-E107", "MPC-E108", "MPC-E109", "MPC-E146", "MPC-E154", "MPC-E169", "MPC-E401", "MPC-E402", "MPC-E403", "MPC-E404", "MPC-E407", "MPC-E415", "MPC-E501", "MPC-E502", "MPC-E503", "MPC-E505", "MPC-E508", "MPC-E509", "MPC-E510", "MPC-E513", "MPC-E514", "MPC-E515", "MPC-E516", "MPC-E517", "MPC-E518", "MPC-E519", "MPC-E520", "MPC-E521", "MPC-E522", "MPC-E526", "MPC-E706", "MPC-E707", "MPC-E709", "MPC-E710"],
+  "errors_any_verb": ["MPC-E101", "MPC-E107", "MPC-E108", "MPC-E109", "MPC-E146", "MPC-E154", "MPC-E169", "MPC-E401", "MPC-E402", "MPC-E403", "MPC-E404", "MPC-E407", "MPC-E415", "MPC-E501", "MPC-E502", "MPC-E503", "MPC-E505", "MPC-E508", "MPC-E509", "MPC-E510", "MPC-E513", "MPC-E514", "MPC-E515", "MPC-E516", "MPC-E517", "MPC-E518", "MPC-E519", "MPC-E520", "MPC-E521", "MPC-E522", "MPC-E526", "MPC-E528", "MPC-E706", "MPC-E707", "MPC-E709", "MPC-E710"],
   "meta_verbs": [
     {
       "name": "explain",
@@ -1062,9 +1036,9 @@
     },
     {
       "row": "P45",
-      "action": "Switch the doc's engine, then confirm or revert it (owner only)",
+      "action": "Switch the doc to the native engine, then confirm it (owner only)",
       "tiers": ["text"],
-      "verbs": ["engine_info", "switch_to_native", "switch_to_standard", "confirm_switch", "revert_switch"]
+      "verbs": ["engine_info", "switch_to_native", "confirm_switch"]
     }
   ],
   "result_schema": {
@@ -1094,6 +1068,10 @@
     "read_bases_max_bytes": 16777216,
     "undo_depth": 100,
     "undo_max_bytes": 4194304,
+    "undo_rebuild_locked_max": 262144,
+    "undo_plan_locked_max": 512,
+    "undo_check_every": 64,
+    "undo_check_scale_places": 1000,
     "undo_group_idle_ms": 1000,
     "idle_version_ms": 120000,
     "agent_version_lines": 20,
@@ -1114,6 +1092,7 @@
     "subscriber_queue": 1024,
     "roster_interval_ms": 250,
     "roster_queue": 256,
+    "activity_step_ms": 60000,
     "participants_max": 32,
     "compact_entries": 1000,
     "compact_bytes": 2097152,
@@ -1177,6 +1156,7 @@
     "store_commit_grouped": 0,
     "store_commit_max_changes": 0,
     "store_commit_max_ms": 0,
+    "store_history_details": 0,
     "host_release": 0,
     "release_after_write_ms": 30000,
     "tool_output_max_bytes": 33554432
@@ -1765,6 +1745,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E119",
+      "name": "doing_too_long",
+      "exit": 2,
+      "status": "live"
+    },
+    {
       "id": "MPC-E120",
       "name": "tool_unsupported",
       "exit": 2,
@@ -2029,6 +2015,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E178",
+      "name": "text_too_short",
+      "exit": 2,
+      "status": "live"
+    },
+    {
       "id": "MPC-E180",
       "name": "opened_version_unknown",
       "exit": 4,
@@ -2074,13 +2066,13 @@
       "id": "MPC-E194",
       "name": "engine_switch_none_pending",
       "exit": 2,
-      "status": "live"
+      "status": "retired"
     },
     {
       "id": "MPC-E195",
       "name": "engine_switch_needs_engine",
       "exit": 6,
-      "status": "live"
+      "status": "retired"
     },
     {
       "id": "MPC-E196",
@@ -2134,6 +2126,12 @@
       "id": "MPC-E208",
       "name": "version_no_carrier",
       "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E209",
+      "name": "named_by_person",
+      "exit": 3,
       "status": "live"
     },
     {
@@ -2266,6 +2264,24 @@
       "id": "MPC-E415",
       "name": "declined_live_too_large",
       "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E416",
+      "name": "already_open",
+      "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E417",
+      "name": "file_busy",
+      "exit": 1,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E419",
+      "name": "file_in_use",
+      "exit": 1,
       "status": "live"
     },
     {
@@ -2431,6 +2447,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E528",
+      "name": "let_go",
+      "exit": 1,
+      "status": "live"
+    },
+    {
       "id": "MPC-E601",
       "name": "purge_current_version",
       "exit": 2,
@@ -2446,6 +2468,18 @@
       "id": "MPC-E603",
       "name": "cache_key_destroyed",
       "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E604",
+      "name": "purge_waiting",
+      "exit": 2,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E605",
+      "name": "purge_look_again",
+      "exit": 1,
       "status": "live"
     },
     {
@@ -2707,6 +2741,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E825",
+      "name": "dropped_not_restorable",
+      "exit": 2,
+      "status": "live"
+    },
+    {
       "id": "MPC-E830",
       "name": "conflict",
       "exit": 1,
@@ -2926,7 +2966,7 @@
       "id": "MPC-E908",
       "name": "writers_doc_cap",
       "exit": 2,
-      "status": "live"
+      "status": "retired"
     },
     {
       "id": "MPC-E909",
@@ -3082,6 +3122,12 @@
       "id": "MPCE-E585",
       "name": "switch_token_mismatch",
       "exit": 6,
+      "status": "live"
+    },
+    {
+      "id": "MPCE-E1018",
+      "name": "store_moved",
+      "exit": 1,
       "status": "live"
     }
   ]

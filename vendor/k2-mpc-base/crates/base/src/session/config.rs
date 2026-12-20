@@ -80,9 +80,38 @@ pub struct Config {
     // --- undo ---
     /// Undo (and redo) batches kept per participant per doc. Default 100 (spec U6).
     pub undo_depth: usize,
-    /// Bytes of retained region text per participant per doc, undo and redo stacks
-    /// together; that participant's oldest batches go first. Default 4 MiB (spec U6).
+    /// Bytes of the regions text undo steps hold per participant per doc, undo and redo stacks
+    /// together (spec U6, v1.19): a cache. Over it, that participant's oldest steps let their
+    /// regions go and stay on the stack, keeping their change's number; one is rebuilt from the
+    /// store when it is used. No step is dropped for bytes. A redo entry's run (spec U17, v1.20)
+    /// counts with its regions when it is rebuilt with them (an undo of one step), and beside
+    /// this bound while it holds otherwise (`Status::undo_held_bytes`). Default 4 MiB.
     pub undo_max_bytes: usize,
+    /// A text undo step rebuilt from the store costs about its change's record bytes plus 160
+    /// per change since (measured: a change since about as much as 160 bytes of record, 3.5 ns a
+    /// byte); one that costs more than this is rebuilt off the session's lock (then applied only
+    /// if it is still on its holder's stack, carried through the changes that landed meanwhile).
+    /// 0: every rebuild runs off the lock. Default 256 KiB, about 1 ms
+    /// ([`DEFAULT_UNDO_REBUILD_LOCKED_MAX`]).
+    pub undo_rebuild_locked_max: u64,
+    /// A text undo or redo whose steps hold more regions than this is planned off the session's
+    /// lock, against a copy of the texts and the provenance map as they stand; back under the lock
+    /// it is applied if nothing landed meanwhile, carried through what landed when that gives the
+    /// same plan (what landed is clear of every window the plan read and of every root whose
+    /// liveness it read), and planned again otherwise (on the lock after three plans that could
+    /// not stand). 0: every plan runs off the lock. Default 512 regions, about 1 ms
+    /// ([`DEFAULT_UNDO_PLAN_LOCKED_MAX`]).
+    pub undo_plan_locked_max: u64,
+    /// The check of a text undo step as it goes onto its holder's stack: it is rebuilt from the
+    /// store at once and compared with the step it holds; a difference keeps the step's regions
+    /// for good and is reported ([`super::AuditEvent::UndoStepMismatch`]). One push in
+    /// `every x max(1, places / undo_check_scale_places)` is checked (a step's places: its
+    /// regions), so the check's cost stays about a fixed share of the pushes' own. 0: never.
+    /// Default 64 ([`DEFAULT_UNDO_CHECK_EVERY`]); test builds check every push.
+    pub undo_check_every: u32,
+    /// The places from which the check's interval grows with a step's size. Default 1,000
+    /// ([`DEFAULT_UNDO_CHECK_SCALE_PLACES`]).
+    pub undo_check_scale_places: u64,
     /// Person undo grouping (spec U3 (a)): an edit with an
     /// [`super::EditOptions::group`] token joins its connection's open group only if the
     /// group's last edit is less than this old on the host clock. 0: groups never merge.
@@ -94,7 +123,10 @@ pub struct Config {
     pub idle_version_ms: u64,
     /// Cut a version before an agent edit changing more than this many lines... Default 20.
     pub agent_version_lines: usize,
-    /// ...or more than this percent of the doc's lines. Default 10.
+    /// ...or more than this percent of the doc's lines and of its bytes both: one line of a few is
+    /// a large share of the lines, and may be a small one of the text. Default 10. Whatever the
+    /// lines say, an edit of more than half the bytes cuts one too, unless this is over 100
+    /// (no share asked).
     pub agent_version_percent: usize,
     /// For a structured doc: cut a version before an agent change touching more than this
     /// many list elements (rows; a sort counts the rows it moved)... Default 20.
@@ -103,9 +135,11 @@ pub struct Config {
     pub version_keep_all_ms: u64,
     /// ...then one per hour up to this age, then one per day. Default 90 days.
     pub version_hourly_until_ms: u64,
-    /// At most this many versions per doc (the oldest unnamed go first). Default 500.
+    /// At most this many versions per doc, beside those retention never removes (a text doc loses
+    /// first what leaves the smallest hole for its age, a structured doc its oldest:
+    /// `docs/SESSIONS.md`, "Versions and history"). Default 500.
     pub version_max_count: usize,
-    /// At most this many bytes of version content per doc. Default 64 MiB.
+    /// At most this many bytes of version content per doc, counted alike. Default 64 MiB.
     pub version_max_bytes: u64,
     /// The revert window: records of changes newer than this... Default 30 days.
     pub revert_keep_ms: u64,
@@ -141,6 +175,10 @@ pub struct Config {
     /// subscriber that falls this far behind gets a fresh snapshot instead of the deltas it
     /// missed. Default 256.
     pub roster_queue: usize,
+    /// The holds index ([`super::SessionManager::subscribe_holds`], v0.29.1) sends a row's
+    /// latest call only when it moved at least this far since it last sent one (a mode, hold or
+    /// doing change goes at once): a resolution, not a cap. Default 60 s.
+    pub activity_step_ms: u64,
     /// Participants (distinct pids) a doc admits with presence. A join past it is a
     /// **watcher**: read-only whatever its rights, no caret, view or claims, shown in the
     /// roster only as a `watching` count. A slot that frees is not filled by itself: the host
@@ -256,17 +294,19 @@ pub struct Config {
     /// let-go costs one more writer, and a writer never let go stays in the doc for good.
     pub person_writer_park_ms: u64,
 
-    /// The most writers a doc holds (`docs/SESSIONS.md`, "The writers cap"). 0: no cap. A
-    /// writer is a client ID the doc's state holds or may come to hold: every ID with an owner
-    /// row, every person writer a connection that could write has held, and every present
-    /// connection that could write. Every writer stays in the doc for good. At the cap, a
-    /// connection that could write takes a writer it may reuse (an agent's own, a person's
-    /// free writer of that device, then that person's free writer of another device, then
-    /// that person's oldest parked writer, let go early), or else joins read-only
-    /// ([`super::Joined::writers_full`]): its edits are refused `MPC-E908`. The outside
-    /// participant, the import and a tier-0 promotion's authors are never refused, and count.
-    /// [`super::AuditEvent::WritersNearCap`] tells the host once per load when the doc holds
-    /// 80% of the cap, or of [`WRITERS_NOTICE_MAX`] when there is none. Default 0.
+    /// How many writers a doc holds before whoever comes after shares one (`docs/SESSIONS.md`, "The
+    /// writers cap"). **Not a limit on people: nobody is refused or read-only for it.** 0: no cap, so
+    /// everybody gets a writer of their own, and each stays in the doc for good. 1: everybody but the
+    /// import shares from the start. A writer is a client ID the doc's state holds or may come to hold:
+    /// every ID with an owner row, every person writer a connection that could write has held, and
+    /// every present connection that could write. At the cap, a connection that could write takes a
+    /// writer it may reuse (an agent's own, a person's free writer of that device, then that person's
+    /// free writer of another device, then that person's oldest parked writer, let go early), or else
+    /// edits under the doc's one shared writer ([`super::Joined::shared_writer`]), which isn't counted.
+    /// The outside participant, an own replica, the import and a tier-0 promotion's authors always
+    /// have a writer of their own, and count. [`super::AuditEvent::WritersNearCap`] tells the host once
+    /// per load when the doc holds 80% of the cap, or of [`WRITERS_NOTICE_MAX`] when there is none, and
+    /// [`super::AuditEvent::WriterShared`] when somebody writes under the shared one. Default 0.
     pub writers_max: usize,
 
     /// The file write-back's sampled check (v0.9.7): the disk replica is kept in step by
@@ -290,8 +330,8 @@ pub struct Config {
     /// Memory budget for loaded sessions; idle sessions unload, least recently used first,
     /// while the estimate is over it. Default 256 MiB.
     pub memory_budget_bytes: u64,
-    /// A session's memory estimate is its encoded state size times this. Default 20
-    /// (measured heap is 3-20x the v1 state).
+    /// A session's memory estimate is its encoded state size times this. Default 20: an
+    /// estimate, never compared with the memory the process holds.
     pub memory_factor: u64,
     /// A session with no participants unloads after this long unused. Default 10 min.
     pub idle_unload_ms: u64,
@@ -366,7 +406,10 @@ pub struct Config {
     pub blob_batch_max_calls: u64,
     /// Annotations: the longest comment body, in bytes (`MPC-E907` past it). Default 16 KiB.
     pub annot_body_max_bytes: u64,
-    /// Annotations: the most comment threads in one doc. Default 10,000.
+    /// Annotations: the most comment threads in one doc that people can see and add to (one
+    /// with a comment neither deleted nor purged, or open and not emptied by a purge; a resolved
+    /// thread whose comments were all deleted, or one a purge emptied, doesn't count). Default
+    /// 10,000.
     pub annot_threads_max: u64,
     /// Annotations: the most comments in one thread. Default 1,000.
     pub annot_comments_max: u64,
@@ -403,7 +446,11 @@ pub struct Config {
     /// roots. A file with more doesn't open live: it is declined `live_too_large`
     /// (`MPC-E415`) and stays at tier 0 (or 0.5), opened the ordinary way. A change that would
     /// grow the doc past it is refused ([`super::SessionError::AtLimit`], `elements and
-    /// fields`, `MPC-E822`, exit 2); nothing in the doc is ever dropped. Default 25,000: the
+    /// fields`, `MPC-E822`, exit 2). Deleted elements count until dropped: for the list roots
+    /// its pack opts in ([`super::Pack::droppable_roots`]), the kit drops the deleted ones
+    /// nothing can bring back once they and their fields reach a tenth of this limit
+    /// ([`super::DROP_SHARE_PERCENT`]), after cutting a `BeforeDrop` version; other roots keep
+    /// theirs, and the count with them. Default 25,000: the
     /// CSV grid's measured cap ([`Config::grid_max_cells`]), borrowed until a deck-shaped
     /// measurement sets it.
     ///
@@ -459,7 +506,9 @@ pub struct Config {
     /// [`crate::store::DocStore::settings`]), and [`super::SessionManager::config_now`] what it
     /// runs with now, so `capabilities` from that config lists the store as it runs. Listed as `store_cache_bytes`, and its commit durability as
     /// `store_commit_grouped` (1 when grouped), `store_commit_max_changes` and
-    /// `store_commit_max_ms` (0 at [`crate::store::CommitDurability::Immediate`]).
+    /// `store_commit_max_ms` (0 at [`crate::store::CommitDurability::Immediate`]), and whether it
+    /// keeps the history details as `store_history_details` (1 when it does:
+    /// [`crate::store::DocStore::keeps_history_details`]).
     pub store: crate::store::StoreSettings,
 
     // --- memory ---
@@ -1001,6 +1050,10 @@ impl Config {
             read_bases_max_bytes,
             undo_depth,
             undo_max_bytes,
+            undo_rebuild_locked_max,
+            undo_plan_locked_max,
+            undo_check_every,
+            undo_check_scale_places,
             undo_group_idle_ms,
             idle_version_ms,
             agent_version_lines,
@@ -1021,6 +1074,7 @@ impl Config {
             subscriber_queue,
             roster_interval_ms,
             roster_queue,
+            activity_step_ms,
             participants_max,
             compact_entries,
             compact_bytes,
@@ -1111,6 +1165,10 @@ impl Config {
             ("read_bases_max_bytes", *read_bases_max_bytes as u64),
             ("undo_depth", *undo_depth as u64),
             ("undo_max_bytes", *undo_max_bytes as u64),
+            ("undo_rebuild_locked_max", *undo_rebuild_locked_max),
+            ("undo_plan_locked_max", *undo_plan_locked_max),
+            ("undo_check_every", u64::from(*undo_check_every)),
+            ("undo_check_scale_places", *undo_check_scale_places),
             ("undo_group_idle_ms", *undo_group_idle_ms),
             ("idle_version_ms", *idle_version_ms),
             ("agent_version_lines", *agent_version_lines as u64),
@@ -1131,6 +1189,7 @@ impl Config {
             ("subscriber_queue", *subscriber_queue as u64),
             ("roster_interval_ms", *roster_interval_ms),
             ("roster_queue", *roster_queue as u64),
+            ("activity_step_ms", *activity_step_ms),
             ("participants_max", *participants_max as u64),
             ("compact_entries", *compact_entries),
             ("compact_bytes", *compact_bytes),
@@ -1206,6 +1265,7 @@ impl Config {
                 grouped.map_or(0, |g| u64::from(g.0)),
             ),
             ("store_commit_max_ms", grouped.map_or(0, |g| g.1)),
+            ("store_history_details", u64::from(store.history_details())),
             ("host_release", u64::from(release.is_some())),
             ("release_after_write_ms", *release_after_write_ms),
         ]
@@ -1226,11 +1286,76 @@ pub const WRITERS_PER_PERSON_NOTICE: usize = 8;
 /// rebuild of the provenance map.
 pub const DEFAULT_BLAME_CHECK_EVERY: u32 = 100;
 
+/// The default of [`Config::undo_rebuild_locked_max`]: a rebuild costing more than 256 KiB of
+/// record (or as much in changes since, 160 a change; about 1 ms) runs off the session's lock.
+pub const DEFAULT_UNDO_REBUILD_LOCKED_MAX: u64 = 256 << 10;
+
+/// The default of [`Config::undo_plan_locked_max`]: an undo or redo of more than 512 regions
+/// (a region plans in about 2 µs: about 1 ms) is planned off the session's lock.
+pub const DEFAULT_UNDO_PLAN_LOCKED_MAX: u64 = 512;
+
+/// The default of [`Config::undo_check_every`]: one push in 64 of steps up to
+/// [`DEFAULT_UNDO_CHECK_SCALE_PLACES`] places is checked against its rebuild.
+pub const DEFAULT_UNDO_CHECK_EVERY: u32 = 64;
+
+/// The default of [`Config::undo_check_scale_places`]: past 1,000 places a step's check
+/// interval grows with its places.
+pub const DEFAULT_UNDO_CHECK_SCALE_PLACES: u64 = 1_000;
+
 /// The default of [`Config::blame_check_large_at`]: a doc counts as long from 20,000 changes.
 pub const DEFAULT_BLAME_CHECK_LARGE_AT: u64 = 20_000;
 
 /// The default of [`Config::blame_check_every_large`]: one blame in 1,000 on a long doc.
 pub const DEFAULT_BLAME_CHECK_EVERY_LARGE: u32 = 1_000;
+
+/// [`Config::writers_max`] unless a host sets it. Test builds read `MPC_TEST_WRITERS_MAX` (the kit's own,
+/// feature `differential`, and the conformance suite's, feature `conformance`), so the whole
+/// suite runs at another cap: with everybody sharing from the start (1), or with a writer each (0).
+fn default_writers_max() -> usize {
+    #[cfg(any(test, feature = "differential", feature = "conformance"))]
+    if let Ok(v) = std::env::var("MPC_TEST_WRITERS_MAX") {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("writers_max of every default Config: {v}"));
+        let cap: usize = v.parse().expect("MPC_TEST_WRITERS_MAX is a number");
+        note_for_tests("read", cap);
+        return cap;
+    }
+    0
+}
+
+/// Test builds: when `MPC_CAP_READS` names a file, one line in it per program and per distinct
+/// `what` and cap: `read` when the program reads `MPC_TEST_WRITERS_MAX`, `session` when it builds
+/// a session (with that session's cap). A job compares the two to show that every program that
+/// makes sessions read the setting; the test runner keeps a passing test's output, so a printed
+/// line can't show it.
+#[cfg(any(test, feature = "differential", feature = "conformance"))]
+pub(crate) fn note_for_tests(what: &str, cap: usize) {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    let Ok(path) = std::env::var("MPC_CAP_READS") else {
+        return;
+    };
+    static SAID: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let line = format!("{what} {cap}");
+    let mut said = SAID
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !said.insert(line.clone()) {
+        return;
+    }
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{exe} {line}");
+    }
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -1255,6 +1380,10 @@ impl Default for Config {
             read_bases_max_bytes: 16 << 20,
             undo_depth: 100,
             undo_max_bytes: 4 << 20,
+            undo_rebuild_locked_max: DEFAULT_UNDO_REBUILD_LOCKED_MAX,
+            undo_plan_locked_max: DEFAULT_UNDO_PLAN_LOCKED_MAX,
+            undo_check_every: DEFAULT_UNDO_CHECK_EVERY,
+            undo_check_scale_places: DEFAULT_UNDO_CHECK_SCALE_PLACES,
             undo_group_idle_ms: 1_000,
             idle_version_ms: 2 * 60_000,
             agent_version_lines: 20,
@@ -1275,6 +1404,7 @@ impl Default for Config {
             subscriber_queue: 1024,
             roster_interval_ms: 250,
             roster_queue: 256,
+            activity_step_ms: 60_000,
             participants_max: 32,
             compact_entries: 1_000,
             compact_bytes: 2 << 20,
@@ -1285,7 +1415,7 @@ impl Default for Config {
             reuse_agent_clients: true,
             reuse_person_writers: true,
             person_writer_park_ms: 86_400_000,
-            writers_max: 0,
+            writers_max: default_writers_max(),
             writeback_check_every: 100,
             blame_check_every: DEFAULT_BLAME_CHECK_EVERY,
             blame_check_large_at: DEFAULT_BLAME_CHECK_LARGE_AT,

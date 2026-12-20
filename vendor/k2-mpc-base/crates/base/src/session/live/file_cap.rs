@@ -47,7 +47,7 @@ pub(in crate::session) struct FileCap {
     /// The line breaks in the live text this names. A weak handle keeps the text's allocation
     /// from being reused, so the count is only ever read for that same text, which is never
     /// written through (a change installs a new one).
-    breaks: Option<(Weak<String>, usize)>,
+    breaks: Option<(Weak<crate::text::live::LiveText>, usize)>,
 }
 
 impl FileCap {
@@ -110,6 +110,7 @@ fn text_root<'a>(schema: &Schema, texts: &'a SharedTexts) -> Option<&'a SharedTe
 }
 
 fn count_breaks(b: &[u8]) -> usize {
+    text_work!(walked, b.len() as u64);
     b.iter().filter(|&&c| c == b'\n').count()
 }
 

@@ -49,6 +49,18 @@ pub(crate) fn damage(path: &Path, table: &str, id: DocId, how: How) -> usize {
     n
 }
 
+/// Saved version `vid` of doc `id` in the store file at `path`, damaged.
+pub(crate) fn damage_version(path: &Path, id: DocId, vid: u64, how: How) {
+    let db = Database::open(path).unwrap();
+    let w = db.begin_write().unwrap();
+    {
+        let mut t = w.open_table(super::VERSIONS).unwrap();
+        let was = t.get((id, vid)).unwrap().unwrap().value().to_vec();
+        t.insert((id, vid), how.bytes(&was).as_slice()).unwrap();
+    }
+    w.commit().unwrap();
+}
+
 /// One row at a key the table could have for doc `id`, its bytes no kit's.
 fn put(w: &redb::WriteTransaction, rows: DocRows, id: DocId) {
     let v: &[u8] = &[0xff; 3];
@@ -205,10 +217,22 @@ pub(crate) fn clear(path: &Path, table: &str, id: DocId) -> usize {
     let db = Database::open(path).unwrap();
     let w = db.begin_write().unwrap();
     let rows = DOC_TABLES.iter().find(|(t, _)| t.name() == table);
+    let mut n = 0;
+    if let Some((DocRows::Clock(t), _)) = rows {
+        let all = (id, 0, 0)..=(id, u64::MAX, u64::MAX);
+        let mut t = w.open_table(*t).unwrap();
+        t.retain_in(all, |_, _| {
+            n += 1;
+            false
+        })
+        .unwrap();
+        drop(t);
+        w.commit().unwrap();
+        return n;
+    }
     let Some((DocRows::Pair(t), _)) = rows else {
         unreachable!("{table}: not keyed by the doc and a number");
     };
-    let mut n = 0;
     w.open_table(*t)
         .unwrap()
         .retain_in((id, 0)..=(id, u64::MAX), |_, _| {
@@ -231,4 +255,10 @@ pub(crate) fn clear_meta(path: &Path, prefix: &str) -> usize {
     }
     w.commit().unwrap();
     rows.len()
+}
+
+thread_local! {
+    /// [`super::DocStore::find_unread_versions`] fails, as a store whose read fails would.
+    pub(crate) static FAIL_FIND_UNREAD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }

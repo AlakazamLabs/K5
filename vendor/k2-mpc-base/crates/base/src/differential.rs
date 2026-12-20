@@ -104,6 +104,17 @@ pub enum IndexMutant {
     MissingUncapped,
     /// The claims' check against a new version's index decodes it under the session lock.
     ClaimsLoadUnderLock,
+    /// A node read leaves out the attributes its pack leaves out, as if it declared none
+    /// (`BlobPack::attr_defaults`).
+    DefaultsNotFilled,
+    /// A node read doesn't say which attributes it filled in: a default reads as stored.
+    DefaultsNotNamed,
+    /// An index job holds a second copy of the pack's draft while it builds the row, as it did
+    /// before the row took the draft's fields.
+    DraftCopied,
+    /// A node's attributes (`Attrs`) are held packed however many there are: each insert copies
+    /// them all.
+    AttrsAlwaysPacked,
 }
 
 impl IndexMutant {
@@ -146,6 +157,10 @@ impl IndexMutant {
             "candidates-uncapped" => Self::CandidatesUncapped,
             "missing-uncapped" => Self::MissingUncapped,
             "claims-load-under-lock" => Self::ClaimsLoadUnderLock,
+            "defaults-not-filled" => Self::DefaultsNotFilled,
+            "defaults-not-named" => Self::DefaultsNotNamed,
+            "draft-copied" => Self::DraftCopied,
+            "attrs-always-packed" => Self::AttrsAlwaysPacked,
             _ => return None,
         })
     }
@@ -232,6 +247,8 @@ pub enum AnnotMutant {
     ErasureKeepsBodies,
     /// A version purge leaves the anchors' copies of that version's names.
     VersionPurgeKeepsHints,
+    /// A purge leaves the addresses it names in anchors, proposals and the comments' history.
+    PurgeKeepsAddresses,
     /// Commenting needs only read.
     CommentNeedsRead,
     /// Edit doesn't imply comment.
@@ -255,6 +272,8 @@ pub enum AnnotMutant {
     NoAnnotGate,
     /// A reader without history sees an older version's node copies.
     HistoryLeak,
+    /// The threads cap counts every thread ever made (the last id), deleted and purged ones too.
+    CapCountsEveryThread,
     /// An index record puts back a `last_seen` a purge cleared.
     LastSeenReturns,
 }
@@ -273,6 +292,8 @@ impl AnnotMutant {
             "purge-keeps-bodies" => Self::PurgeKeepsBodies,
             "erasure-keeps-bodies" => Self::ErasureKeepsBodies,
             "version-purge-keeps-hints" => Self::VersionPurgeKeepsHints,
+            "purge-keeps-addresses" => Self::PurgeKeepsAddresses,
+            "cap-counts-every-thread" => Self::CapCountsEveryThread,
             "comment-needs-read" => Self::CommentNeedsRead,
             "edit-without-comment" => Self::EditWithoutComment,
             "anyone-deletes" => Self::AnyoneDeletes,
@@ -492,6 +513,44 @@ pub fn with_tier0_mutant<R>(mutant: Tier0Mutant, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// A fault planted in the base of an outside save over the kit's write, taken from what the file
+/// held since the last outside save (`session/tier0/lineage.rs`), so the rows of `tests/tier0.rs`
+/// show they catch each one, at their own assertions. Installed per thread by
+/// [`with_lineage_mutant`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineageMutant {
+    /// Only what the file held is a base: the kit's own write, as on the lease path before.
+    NewestOnly,
+    /// Only the last outside save is a base.
+    OldestOnly,
+    /// No cap on the kit's images since the last outside save.
+    CapIgnored,
+    /// The walk goes on past the last outside save, as if the kit had written it.
+    BoundaryIgnored,
+}
+
+thread_local! {
+    static LINEAGE_MUTANT: std::cell::Cell<Option<LineageMutant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The lineage's fault planted on this thread, if any.
+pub fn lineage_mutant() -> Option<LineageMutant> {
+    LINEAGE_MUTANT.with(|m| m.get())
+}
+
+/// Run `f` with `mutant` planted on this thread; removed afterwards, whatever `f` does.
+pub fn with_lineage_mutant<R>(mutant: LineageMutant, f: impl FnOnce() -> R) -> R {
+    struct Back(Option<LineageMutant>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            LINEAGE_MUTANT.with(|m| m.set(self.0));
+        }
+    }
+    let _back = Back(LINEAGE_MUTANT.with(|m| m.replace(Some(mutant))));
+    f()
+}
+
 /// A fault planted in the tier-0 verb path (`session/tier0/verbs.rs`: a pack's verb the kit
 /// runs on a blob doc, its plan, the applier, the checks, the dry run and the record), so the
 /// rows of `tests/tier0_verbs.rs` show they catch each one, at their own assertions. Installed
@@ -663,11 +722,34 @@ pub enum Tier0VerbMutant {
     /// A read verb's next page is dropped (`BlobVerbOut::next_page`): the call gives no next
     /// call, in text or as data, as before the kit carried it.
     NextPageDropped,
+    /// A verb's context doesn't say who runs it or when (`BlobVerbCtx::participant`,
+    /// `BlobVerbCtx::now_ms`): nobody, at time 0.
+    CallerNotGiven,
+    /// The time a dry run's digest carries isn't given to the real run's verb (`--expect`): a
+    /// verb that writes the time is refused however soon the real run comes.
+    ExpectTimeIgnored,
+    /// A pack refusal's typed details (`BlobVerbRefused::with_detail`) don't reach its report,
+    /// as before the kit carried them.
+    RefusalDetailsDropped,
+    /// What a verb warned of (`BlobVerbOut::warning`) doesn't reach the call's output, as before
+    /// the kit carried it.
+    VerbWarningsDropped,
+    /// A blob doc's new versions commit without the pack's check (`BlobPack::check_change`), as
+    /// before the hook.
+    ChangeCheckDropped,
     /// A pack's verb log is taken and not stored (`blob_verb_logs`): the call answers as if it
     /// were, and nothing reads back.
     VerbLogNotStored,
     /// A purge leaves the purged version's verb log (its calls' arguments) in the store.
     VerbLogKeptOnPurge,
+    /// A purge leaves the addresses it names in the logs of the versions that stay.
+    VerbLogKeepsAddresses,
+    /// A purge by text leaves the names of versions that hold the text.
+    PurgeTextKeepsNames,
+    /// A text that may be how a number in a cell looks is said to be absent.
+    NumbersSaidAbsent,
+    /// The purge's word rule reads a phonetic sign of Chinese as a letter of a longer word.
+    PhoneticSignsLeftOut,
     /// An erasure leaves the verb logs of the erased participant's versions.
     VerbLogKeptOnErase,
     /// Retention (`delete_blob_version`) leaves the deleted version's verb log, as an older
@@ -675,6 +757,10 @@ pub enum Tier0VerbMutant {
     VerbLogKeptOnDelete,
     /// The open leaves a verb log whose version is gone or purged.
     VerbLogStaleKept,
+    /// A markup verb's version is named as any other write in the log, blame and undo.
+    MarkupNotNamed,
+    /// A batch with one markup call among others is named a markup.
+    MarkupAnyCall,
 }
 
 impl Tier0VerbMutant {
@@ -748,11 +834,22 @@ impl Tier0VerbMutant {
             "floor-not-persisted" => Self::FloorNotPersisted,
             "mine-counts-unsettled" => Self::MineCountsUnsettled,
             "next-page-dropped" => Self::NextPageDropped,
+            "caller-not-given" => Self::CallerNotGiven,
+            "expect-time-ignored" => Self::ExpectTimeIgnored,
+            "refusal-details-dropped" => Self::RefusalDetailsDropped,
+            "verb-warnings-dropped" => Self::VerbWarningsDropped,
+            "change-check-dropped" => Self::ChangeCheckDropped,
             "verb-log-not-stored" => Self::VerbLogNotStored,
             "verb-log-kept-on-purge" => Self::VerbLogKeptOnPurge,
+            "verb-log-keeps-addresses" => Self::VerbLogKeepsAddresses,
+            "purge-text-keeps-names" => Self::PurgeTextKeepsNames,
+            "numbers-said-absent" => Self::NumbersSaidAbsent,
+            "phonetic-signs-left-out" => Self::PhoneticSignsLeftOut,
             "verb-log-kept-on-erase" => Self::VerbLogKeptOnErase,
             "verb-log-kept-on-delete" => Self::VerbLogKeptOnDelete,
             "verb-log-stale-kept" => Self::VerbLogStaleKept,
+            "markup-not-named" => Self::MarkupNotNamed,
+            "markup-any-call" => Self::MarkupAnyCall,
             _ => return None,
         })
     }
@@ -794,6 +891,28 @@ pub(crate) fn seed_gap_hook() {
 /// Whether a seed-gap hook is running ([`with_seed_gap_hook`]).
 pub(crate) fn in_seed_gap() -> bool {
     IN_SEED_GAP.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+thread_local! {
+    static UNDO_PLAN_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with `hook` called once on this thread while a text undo's or redo's plan is made off
+/// the session's lock: after its plan job is taken under the lock, before the plan runs. A test
+/// makes another participant's change there, which the plan is then carried through.
+pub fn with_undo_plan_hook<R>(hook: impl FnOnce() + 'static, f: impl FnOnce() -> R) -> R {
+    UNDO_PLAN_HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    let r = f();
+    UNDO_PLAN_HOOK.with(|h| *h.borrow_mut() = None);
+    r
+}
+
+/// The plan's hook, if one is set: taken, so a call made from it doesn't run it again.
+pub(crate) fn undo_plan_hook() {
+    let hook = UNDO_PLAN_HOOK.with(|h| h.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 /// The verb path's fault planted on this thread, else the one `MPC_T0V_MUTANT` names, if any.
@@ -929,6 +1048,21 @@ pub enum KeyedMutant {
     /// rendering found at the doc's version as its error, as before, instead of its result
     /// with a warning.
     ReadReplaysRenderFailure,
+    /// "neighbours after is before": a check's neighbours (`View::neighbours`) put an element
+    /// anchored `After` a key right before it.
+    NeighboursAfterIsBefore,
+    /// "neighbours gap dropped": a check's neighbours leave out the live elements the change
+    /// doesn't name between two it does.
+    NeighboursGapDropped,
+    /// "neighbours long run as first": on the native engine, a deleted element behind a long
+    /// run of deleted elements is taken as first in the list.
+    NeighboursLongRunAsFirst,
+    /// "neighbours read per op": a check's neighbours read the engine's places once an op, not
+    /// once a list a change step.
+    NeighboursReadPerOp,
+    /// "neighbours opt-in ignored": a check's view carries neighbours for a pack that didn't
+    /// ask for them (`Pack::checks_edit_neighbours`), and they are read for it.
+    NeighboursOptInIgnored,
 }
 
 thread_local! {
@@ -1547,6 +1681,9 @@ pub enum ErgoMutant {
     /// A structured read's next call is dropped from its output in text
     /// (`ToolOutput::next_call`), as before the kit kept it there.
     NextCallDroppedInText,
+    /// A structured verb's base (`VerbCtx::base`) is the live version, not the call's `--base`:
+    /// an older base reads as the live one.
+    VerbBaseLive,
 }
 
 impl ErgoMutant {
@@ -1565,6 +1702,7 @@ impl ErgoMutant {
             "view-section-outer" => Self::ViewSectionOuter,
             "view-address-unchecked" => Self::ViewAddressUnchecked,
             "next-call-dropped-in-text" => Self::NextCallDroppedInText,
+            "verb-base-live" => Self::VerbBaseLive,
             _ => return None,
         })
     }
@@ -1735,6 +1873,9 @@ pub enum ApplyFault {
     StoreCommitFails,
     /// The bookkeeping of the structured change this many changes on fails, after the doc took it.
     BookkeepingFailsAfter(u32),
+    /// The apply of a text change refuses it, and the doc stays trusted (`apply_local`): an undo
+    /// whose change fails without a reload (`session/undo_rebuild_tests.rs`).
+    TextRefused,
 }
 
 thread_local! {
@@ -1938,6 +2079,30 @@ pub enum ClientMutant {
     ///   the history passes the reuse bound;
     /// - `soak_reconnects_one_person_ids_bounded`: its reclaim arms take a new writer each round.
     ReclaimNeverKeeps,
+    /// The reclaim of a handle from an earlier load (one who shared, nobody owns or holds it) is
+    /// told the doc's current version, not the version this load began at, so a later
+    /// connection's change under the same id counts as the reclaimer's. Caught by
+    /// `tests/person_writers.rs`, at cap 1:
+    /// `a_handle_from_an_earlier_load_is_told_the_version_the_doc_was_loaded_at`.
+    HandleReclaimCurrentVersion,
+    /// A participant erasure reads the person-writer rows again from the store alone, so the
+    /// handles of the load (those of the connections that share) go, and a tab that shares and
+    /// reclaims after it is told the version the load began at, before its own landed change.
+    /// Caught by `tests/person_writers.rs`, at cap 1:
+    /// `a_sharing_tab_reclaiming_after_an_erasure_is_told_its_own_lease_end`.
+    PurgeDropsHandles,
+    /// A participant erasure keeps from memory only the rows never written, and reads the rest
+    /// from the store, so a lease the store's row doesn't name yet (a tab that took a parked
+    /// writer at the cap) goes on unrecorded: its end is never written and its reclaim is told
+    /// nothing. Caught by `tests/person_writers.rs`, at its last row assert:
+    /// `a_tab_on_a_parked_writer_keeps_its_lease_through_an_erasure`.
+    PurgeKeepsOnlyUnstored,
+    /// A participant erasure keeps from memory only the rows that differ from the store's, so
+    /// the store's row of a present tab, unchanged since it was written, is read as a lease a
+    /// process end left, ended at the erasure's version, before the tab's later changes. Caught
+    /// by `tests/person_writers.rs`, at cap 0:
+    /// `a_tab_that_wrote_before_an_erasure_is_told_an_end_after_its_last_change`.
+    PurgeKeepsOnlyDirty,
 }
 
 thread_local! {
@@ -1986,6 +2151,12 @@ pub enum MintMutant {
     /// Agent-ID reuse ignores the IDs present connections hold, so two live connections share
     /// one (caught by the join-and-leave churn test).
     ReuseHeldClient,
+    /// After a reload, the ids only the log names (a connection's under the shared writer) are free
+    /// again (caught by `a_fresh_id_after_a_reload_is_never_an_owned_one`, at the cap of one).
+    LoggedIdsIgnored,
+    /// People who share a doc's writer all get one writer tag (caught by "people who share a writer
+    /// mint apart").
+    SharedWriterTag,
 }
 
 thread_local! {
@@ -2010,6 +2181,30 @@ pub fn with_client_draws<R>(draws: impl IntoIterator<Item = ClientId>, f: impl F
     });
     let _back = Back;
     f()
+}
+
+thread_local! {
+    static WRITERS_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with the person-writer rows unreadable to a session's read-back after a purge's commit
+/// (`Session::reload_writers`), as a store whose read fails: the purge finishes on what memory
+/// holds. Only that read fails; the rest of the store reads as ever.
+pub fn with_writers_unread<R>(f: impl FnOnce() -> R) -> R {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            WRITERS_UNREAD.with(|u| u.set(false));
+        }
+    }
+    WRITERS_UNREAD.with(|u| u.set(true));
+    let _back = Back;
+    f()
+}
+
+/// Whether the person-writer rows' read-back fails on this thread ([`with_writers_unread`]).
+pub(crate) fn writers_unread() -> bool {
+    WRITERS_UNREAD.with(std::cell::Cell::get)
 }
 
 /// The next forced raw client-ID draw on this thread ([`with_client_draws`]), if any.
@@ -2542,6 +2737,76 @@ pub(crate) fn make(
     })
 }
 
+/// What `name` is set to in the environment, for a test that takes a size or a seed from it;
+/// `None` unset. Set to anything else than a `T`, the test fails: a mistyped value would run
+/// the default, and read as the run that was asked for.
+pub fn given<T: std::str::FromStr>(name: &str) -> Option<T> {
+    read_setting(name, std::env::var(name))
+}
+
+/// [`given`], or `default` when `name` isn't set.
+pub fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
+    given(name).unwrap_or(default)
+}
+
+/// How many runs (cases, seeds, steps, threads) a test makes: [`setting`], and never none, which
+/// would pass having checked nothing.
+pub fn runs<T: std::str::FromStr + Default + PartialEq>(name: &str, default: T) -> T {
+    let n = setting(name, default);
+    assert!(n != T::default(), "{name}=0: the test would check nothing");
+    n
+}
+
+/// A measurement made small: `MEASURE_SMALL=1`, as the gate runs each once (its smallest point, no
+/// figure judged), where at full size it takes minutes and a quiet machine.
+pub fn small() -> bool {
+    match setting("MEASURE_SMALL", 0u8) {
+        0 => false,
+        1 => true,
+        n => panic!("MEASURE_SMALL={n}: 0 or 1"),
+    }
+}
+
+fn read_setting<T: std::str::FromStr>(
+    name: &str,
+    value: Result<String, std::env::VarError>,
+) -> Option<T> {
+    match value {
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => panic!("{name}: {e}"),
+        Ok(v) => match v.trim().parse() {
+            Ok(t) => Some(t),
+            Err(_) => panic!("{name}={v:?}: not a {}", std::any::type_name::<T>()),
+        },
+    }
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+
+    /// A test's setting from the environment: unset, the default; a number, that number; anything
+    /// else (empty, a word, a number with more after it) fails; and a count of runs is never 0.
+    #[test]
+    fn a_setting_is_what_was_set_or_the_test_fails() {
+        let read = |v: &str| read_setting::<u64>("SIZE", Ok(v.to_owned()));
+        assert_eq!(
+            read_setting::<u64>("SIZE", Err(std::env::VarError::NotPresent)),
+            None
+        );
+        assert_eq!((read("12"), read("0")), (Some(12), Some(0)));
+        for bad in ["", "all", "12k", "-1", "1_000"] {
+            let failed = std::panic::catch_unwind(|| read(bad)).is_err();
+            assert!(failed, "{bad:?} reads as {:?}", read(bad));
+        }
+        assert_eq!(runs("K2MB_NO_SUCH_SETTING", 3u32), 3);
+        assert!(
+            std::panic::catch_unwind(|| runs("K2MB_NO_SUCH_SETTING", 0u32)).is_err(),
+            "none to run passes"
+        );
+    }
+}
+
 /// The run record's `job` field (`tools/evidence/`): the job id K2 Compute's nodes set in
 /// `K2_COMPUTE_JOB`, as a JSON string, or `null` off a node (then the evidence collector fills it in).
 /// Only `[A-Za-z0-9_-]` is taken, so the record stays valid JSON.
@@ -2596,6 +2861,38 @@ thread_local! {
     /// order rebuilt from its slots, a list plan's read of every slot and register. Counted
     /// apart from the kit's own ([`take_entry_visits`]): the engine's work is its side's.
     static ENGINE_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
+    /// The place reads for a check of a change on this thread (`Doc::places_of`, one a list a
+    /// change step).
+    static PLACE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The engine's reads of a whole list root on this thread, made for a place read (an index
+    /// built from a full read, a full read where the index couldn't answer).
+    static PLACE_FULL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count a place read on this thread (`Doc::places_of`).
+#[doc(hidden)]
+pub fn count_place_reads() {
+    PLACE_READS.with(|v| v.set(v.get() + 1));
+}
+
+/// This thread's place reads for a check of a change, so far (`Doc::places_of`).
+pub fn place_reads() -> u64 {
+    PLACE_READS.with(std::cell::Cell::get)
+}
+
+/// Count a whole list root read for a place read on this thread.
+#[doc(hidden)]
+pub fn count_place_full_read() {
+    PLACE_FULL_READS.with(|v| v.set(v.get() + 1));
+}
+
+/// This thread's whole list root reads made for place reads, so far: at most one a list a
+/// change step.
+pub fn place_full_reads() -> u64 {
+    PLACE_FULL_READS.with(std::cell::Cell::get)
 }
 
 /// Add `n` to this thread's engine visit count (`engine_visits!`).
@@ -2709,6 +3006,39 @@ impl std::ops::AddAssign for PositionIndexStats {
     }
 }
 
+/// A fault planted in what others are told of a change made from a whole text (the words its author
+/// changed, `text/diff.rs`), caught by the reference of `crates/spec-undo` alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ToldMutant {
+    /// Told to the character, as it is recorded: what is told can begin inside a word.
+    Characters,
+    /// Told as the whole lines it changed, one change a paragraph: every caret in it moves and every
+    /// edit on its way to it is refused.
+    WholeLines,
+}
+
+thread_local! {
+    static TOLD_MUTANT: std::cell::Cell<Option<ToldMutant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The fault planted on this thread in what others are told, if any.
+pub(crate) fn told_mutant() -> Option<ToldMutant> {
+    TOLD_MUTANT.with(|m| m.get())
+}
+
+/// Run `f` with `mutant` planted on this thread; removed afterwards, however `f` ends.
+pub fn with_told_mutant<R>(mutant: ToldMutant, f: impl FnOnce() -> R) -> R {
+    struct Back(Option<ToldMutant>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            TOLD_MUTANT.with(|m| m.set(self.0));
+        }
+    }
+    let _back = Back(TOLD_MUTANT.with(|m| m.replace(Some(mutant))));
+    f()
+}
+
 /// A fault planted in the blame provenance map's incremental update (v0.9.5), so that the
 /// blame differential test and the sampled runtime check
 /// ([`crate::session::Config::blame_check_every`]) can show they catch one. Installed per
@@ -2820,6 +3150,10 @@ pub enum LiveMutant {
     /// both placements (r2.3 S3): an insertion tied with another at its point bounces when a
     /// later deletion takes the other's text and one neighbour.
     InsideByTieBreak,
+    /// Beside the rules: a deletion whose text others wrote again is called done.
+    TextBackUnsaid,
+    /// Beside the rules: what is left of a deletion joins two words, with nothing said.
+    JoinedWordsUnsaid,
 }
 
 thread_local! {
@@ -2890,6 +3224,36 @@ pub(crate) fn set_d1_extra(v: Vec<(usize, usize)>) {
 /// Take them (the change consumes them).
 pub(crate) fn take_d1_extra() -> Vec<(usize, usize)> {
     D1_EXTRA.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+/// One try at fitting a native change to the engine's limit on one update's events
+/// (`session/live.rs`, `fit_native` and its backstop `halve_native`).
+#[cfg(feature = "native")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct FitTry {
+    /// How long it took.
+    pub took: std::time::Duration,
+    /// The counted pass's events, the change as it came and as joined (`None`: a halving after
+    /// the engine refused, which counts nothing).
+    pub counted: Option<(usize, usize)>,
+}
+
+#[cfg(feature = "native")]
+thread_local! {
+    static FIT_TRIES: std::cell::RefCell<Vec<FitTry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Note a fit try on this thread.
+#[cfg(feature = "native")]
+pub(crate) fn note_fit_try(t: FitTry) {
+    FIT_TRIES.with(|c| c.borrow_mut().push(t));
+}
+
+/// This thread's fit tries since the last call (a row prints and checks them).
+#[cfg(all(test, feature = "native"))]
+pub(crate) fn take_fit_tries() -> Vec<FitTry> {
+    FIT_TRIES.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
 /// A live grid's planted fault (`grid.rs`, the session's cells presence and claims), installed
@@ -3064,11 +3428,18 @@ pub enum ChunkStep {
     /// A purge's transaction committed, before its removal list is performed (a stop there
     /// reports the purge as failed, as a process stop after the commit would leave it).
     PurgeCommitted,
+    /// The removal list is about to be performed (after a purge's commit, a compaction's, at an
+    /// open, in `gc`): a stop there fails the removals, as a store that can't read or clear the
+    /// list would, and leaves the list as it is.
+    Removals,
     /// A chunked read has read its rows, before it opens its segments (first attempt only).
     ReaderRowsRead,
     /// A rechunk removed the whole-file blob of the version it converted (a stop there reports
     /// the rechunk as failed).
     OldBlobRemoved,
+    /// Files of the blob store were removed on a commit's word (a purge's, a compaction's, a
+    /// `gc`'s, a rechunk's, a space's), and the call has made no commit since.
+    FilesRemoved,
 }
 
 /// A chunked write's test hook: called at each [`ChunkStep`]; `true` stops the write there, as
@@ -3156,4 +3527,269 @@ pub(crate) fn count_chunk_work(f: impl FnOnce(&mut ChunkWork)) {
 /// This thread's [`ChunkWork`] since the last take, reset to nothing.
 pub fn take_chunk_work() -> ChunkWork {
     CHUNK_WORK.with(|c| c.replace(ChunkWork::default()))
+}
+
+thread_local! {
+    static LOOP_WORK: std::cell::RefCell<std::collections::BTreeMap<&'static str, u64>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Add `n` steps to this thread's loop `name` (the kit's `loop_work!` counts).
+pub(crate) fn count_loop_work(name: &'static str, n: u64) {
+    LOOP_WORK.with(|w| *w.borrow_mut().entry(name).or_default() += n);
+}
+
+/// This thread's steps by loop since the last take, reset to nothing.
+pub fn take_loop_work() -> std::collections::BTreeMap<&'static str, u64> {
+    LOOP_WORK.with(|w| std::mem::take(&mut *w.borrow_mut()))
+}
+
+thread_local! {
+    static IN_STORE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The store's part of a change on this thread, until dropped (the kit's `store_part!`).
+pub(crate) struct StorePart(());
+
+impl StorePart {
+    pub fn new() -> Self {
+        IN_STORE.with(|d| d.set(d.get() + 1));
+        Self(())
+    }
+}
+
+impl Drop for StorePart {
+    fn drop(&mut self) {
+        IN_STORE.with(|d| d.set(d.get() - 1));
+    }
+}
+
+/// Whether this thread is in the store's part of a change: its one transaction, or a compaction's.
+pub fn in_store() -> bool {
+    IN_STORE.try_with(|d| d.get() > 0).unwrap_or(false)
+}
+
+thread_local! {
+    static OLD_LOOPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread takes a change's hunks the old ways (the kit's `old_loops!`).
+pub(crate) fn old_loops() -> bool {
+    OLD_LOOPS.with(std::cell::Cell::get)
+}
+
+/// Run `f` with a change's hunks taken the old ways on this thread: every loop over them that is
+/// one pass goes as it went before, place by place, with the results the one pass must equal
+/// (the engine's places made one after another, the provenance map's roots and splices, the undo
+/// regions carried and their roots, the undo plan's merged steps, the lines a change touched, and
+/// a late edit carried through the changes since). Back afterwards, even if `f` unwinds.
+pub fn with_old_loops<R>(f: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            OLD_LOOPS.with(|o| o.set(self.0));
+        }
+    }
+    let _back = Back(OLD_LOOPS.with(|o| o.replace(true)));
+    f()
+}
+
+thread_local! {
+    static COPY_LOOKUP_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread's store can't say whether a conflict copy is a document (the kit's
+/// `copy_is_a_doc`), as a store whose read fails couldn't.
+pub(crate) fn copy_lookup_fails() -> bool {
+    COPY_LOOKUP_FAILS.with(std::cell::Cell::get)
+}
+
+/// Run `f` with the store's answer to "is this conflict copy a document?" failing on this thread,
+/// as a store whose read fails would: what a purge does with a copy it can't tell about after its
+/// commit. Back afterwards, even if `f` unwinds.
+pub fn with_copy_lookup_failing<R>(f: impl FnOnce() -> R) -> R {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            COPY_LOOKUP_FAILS.with(|o| o.set(self.0));
+        }
+    }
+    let _back = Back(COPY_LOOKUP_FAILS.with(|o| o.replace(true)));
+    f()
+}
+
+/// The plants on the one-pass ways of a change of many places, named by `MPC_MANY_PLANT`.
+const MANY_PLANTS: [&str; 1] = [
+    // the first conflict an undo step numbers is a line off
+    "conflict-line-off",
+];
+
+/// Whether the plant `name` is on (`MPC_MANY_PLANT=name` for the whole run; unset: none; an
+/// unknown name stops the run, naming it), so `tests/many_places_same.rs` shows it catches a
+/// one-pass way that differs from the old one. A plant sits on a one-pass way only, never on an
+/// old way. One that is reached says so on stderr once.
+pub(crate) fn many_planted(name: &str) -> bool {
+    let Ok(v) = std::env::var("MPC_MANY_PLANT") else {
+        return false;
+    };
+    assert!(
+        MANY_PLANTS.contains(&v.as_str()),
+        "MPC_MANY_PLANT={v}: not a plant of a change of many places"
+    );
+    let on = v == name;
+    if on {
+        static NOTED: std::sync::Once = std::sync::Once::new();
+        NOTED.call_once(|| eprintln!("mpc-many-plant: plant installed and reached: {name}"));
+    }
+    on
+}
+
+/// What a thread read and copied of texts (the kit's `text_work!` counts), in bytes: a typed
+/// character's is the same whatever the doc's size, but for one copy of the text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextWork {
+    /// Read by a search, a count or a comparison.
+    pub walked: u64,
+    /// Copied to make a changed text.
+    pub copied: u64,
+}
+
+thread_local! {
+    static TEXT_WORK: std::cell::Cell<TextWork> =
+        const { std::cell::Cell::new(TextWork { walked: 0, copied: 0 }) };
+}
+
+/// Add to this thread's [`TextWork`] (the kit's `text_work!` counts).
+pub(crate) fn count_text_work(f: impl FnOnce(&mut TextWork)) {
+    TEXT_WORK.with(|c| {
+        let mut w = c.get();
+        f(&mut w);
+        c.set(w);
+    });
+}
+
+/// This thread's [`TextWork`] since the last take, reset to nothing.
+pub fn take_text_work() -> TextWork {
+    TEXT_WORK.with(std::cell::Cell::take)
+}
+
+/// `f`, with what it reads and copies of texts left out of this thread's [`TextWork`]: a test
+/// build's own check beside the work it checks.
+pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
+    let was = take_text_work();
+    let out = f();
+    take_text_work();
+    count_text_work(|w| *w = was);
+    out
+}
+
+/// What this thread read of the stored versions' rows: calls of `DocStore::version_infos`, each
+/// with its caller and the bytes of the rows it read, since the last take.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VersionReads {
+    pub calls: Vec<(&'static std::panic::Location<'static>, u64)>,
+}
+
+impl VersionReads {
+    /// The bytes read in all.
+    pub fn bytes(&self) -> u64 {
+        self.calls.iter().map(|c| c.1).sum()
+    }
+}
+
+thread_local! {
+    static VERSION_READS: std::cell::RefCell<VersionReads> =
+        const { std::cell::RefCell::new(VersionReads { calls: Vec::new() }) };
+}
+
+/// Note a read of the versions' rows ([`VersionReads`]).
+pub(crate) fn note_version_read(at: &'static std::panic::Location<'static>, bytes: u64) {
+    VERSION_READS.with(|r| r.borrow_mut().calls.push((at, bytes)));
+}
+
+/// This thread's [`VersionReads`] since the last take, reset to nothing.
+pub fn take_version_reads() -> VersionReads {
+    VERSION_READS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
+/// `f`'s reads of the versions' rows left out of [`VersionReads`] (a check's own reads).
+pub(crate) fn versions_uncounted<R>(f: impl FnOnce() -> R) -> R {
+    let kept = take_version_reads();
+    let r = f();
+    VERSION_READS.with(|v| *v.borrow_mut() = kept);
+    r
+}
+
+thread_local! {
+    static HEADS_READ_WHOLE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static HEADS_ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static BEHIND_THE_INDEX: std::cell::RefCell<std::collections::BTreeSet<u64>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// A session's version headers read a doc's versions whole, in one pass of `rows` version rows
+/// (`session/live/heads.rs`): its index wasn't held yet (the doc's first lookup), was behind the
+/// store, or a lookup's row didn't fit it.
+pub(crate) fn note_heads_read_whole(rows: u64) {
+    HEADS_READ_WHOLE.with(|c| c.set(c.get() + 1));
+    HEADS_ROWS_READ.with(|c| c.set(c.get() + rows));
+}
+
+/// How often this thread's headers read versions whole since the last take.
+pub fn take_heads_read_whole() -> u64 {
+    HEADS_READ_WHOLE.with(|c| c.replace(0))
+}
+
+/// The version rows this thread's headers read in their passes over the versions since the last
+/// take: a timing-free count of a full read's cost.
+pub fn take_heads_rows_read() -> u64 {
+    HEADS_ROWS_READ.with(|c| c.replace(0))
+}
+
+/// A row wrote doc `id`'s versions behind its index (no edit of the index, uncounted): the index
+/// can't follow, and the test-build check that it is in step skips the doc on this thread.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn wrote_behind_the_index(id: u64) {
+    BEHIND_THE_INDEX.with(|s| s.borrow_mut().insert(id));
+}
+
+/// Whether a row wrote doc `id`'s versions behind its index, on this thread.
+pub(crate) fn wrote_behind_the_index_of(id: u64) -> bool {
+    BEHIND_THE_INDEX.with(|s| s.borrow().contains(&id))
+}
+
+thread_local! {
+    static CANDIDATE_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The live rows or columns the grid verbs' ambiguous-address refusals (`MPC-E170`) walked on
+/// this thread so far, finding their candidates' `#N`: a timing-free count of that work
+/// (`tests/addresses.rs`).
+pub fn candidate_steps() -> u64 {
+    CANDIDATE_STEPS.with(|c| c.get())
+}
+
+pub(crate) fn count_candidate_step() {
+    CANDIDATE_STEPS.with(|c| c.set(c.get() + 1));
+}
+
+thread_local! {
+    static BEFORE_VERB_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body` with `between` set to run once on this thread, when the next pack verb or table
+/// text edit is about to take the doc's lock (after it parsed its arguments): an outside save
+/// landing just then, for the tests of what a verb reads under that lock (`tests/grid_lines.rs`).
+pub fn with_before_verb_lock<R>(between: impl FnOnce() + 'static, body: impl FnOnce() -> R) -> R {
+    BEFORE_VERB_LOCK.with(|b| *b.borrow_mut() = Some(Box::new(between)));
+    let r = body();
+    BEFORE_VERB_LOCK.with(|b| b.borrow_mut().take());
+    r
+}
+
+/// The hook [`with_before_verb_lock`] set, run once, if any.
+pub(crate) fn before_verb_lock() {
+    if let Some(f) = BEFORE_VERB_LOCK.with(|b| b.borrow_mut().take()) {
+        f();
+    }
 }

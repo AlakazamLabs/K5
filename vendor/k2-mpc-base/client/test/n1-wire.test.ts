@@ -48,10 +48,12 @@ function wire() {
 }
 
 const load = <T>(dir: string, name: string): T => JSON.parse(readFileSync(join(dir, name), "utf8")) as T;
-/** The `{events, final}` roster goldens. `roster_events_cells.json` is left out here: it is a
- * stream in flushes (`{self, client, flushes}`) with no final snapshot, and its own row below
- * folds it on the previous client. */
-const rosterFiles = (dir: string) => readdirSync(dir).filter((n) => n.startsWith("roster_events") && n.endsWith(".json") && !/rollup|closed|grid|cells/.test(n));
+/** The `{events, final}` roster goldens, chosen by their shape: a file with a `final` snapshot. A stream of
+ * another shape is left out here and folded by its own row below: `roster_events_cells.json` (`{self,
+ * client, flushes}`, no final snapshot) and `roster_events_doing.json` (`{events, members}`: the doing
+ * line's stream and entries carrying `doing`). */
+const rosterFiles = (dir: string) =>
+  readdirSync(dir).filter((n) => n.startsWith("roster_events") && n.endsWith(".json") && !/rollup|closed|grid/.test(n) && "final" in load<object>(dir, n));
 /** The streams a `PresenceChannel` folds (element presence and claims), where both have them. */
 const PRESENCE_FILES = ["roster_events_elem_presence.json", "roster_events_claims_elems.json", "roster_events_focus_range.json", "roster_events_view_time.json"];
 const handlesOf = (e: RosterEvent) => (e.kind === "snapshot" ? (e.members as RosterEntry[]).map((m) => m.handle).sort() : []);
@@ -267,6 +269,53 @@ describe.skipIf(!has)("wire N−1 both ways (tools/n1/n1.sh node-wire)", () => {
     for (const f of g.flushes) for (const event of f.events) w.deliver({ type: "roster_event", event });
     expect(l.roster.some((m) => m.handle === "agent:atlas")).toBe(true);
     expect(p.peers().some((x) => x.handle === "agent:atlas")).toBe(true);
+    expect(w.sent).toEqual([]);
+  });
+
+  it("the previous client folds the doing line's roster stream (`doing`; `left` with `reason: \"ended\"`) and entries carrying `doing` without error, to the same handles, and sends nothing", async () => {
+    const prev = await previous();
+    const name = "roster_events_doing.json";
+    if (!existsSync(join(OURS, name))) throw new Error(`test/golden/${name} is missing: the kit writes it; this row needs it`);
+    const g = load<{ events: RosterEvent[]; members: RosterEntry[] }>(OURS, name);
+    const last = g.events[g.events.length - 1] as { kind: string; who?: string; reason?: string };
+    expect(g.events.some((e) => e.kind === "doing")).toBe(true);
+    expect([last.kind, last.who, last.reason]).toEqual(["left", "quill", "ended"]);
+    expect(g.members.some((m) => (m as { doing?: string }).doing)).toBe(true);
+    const w = wire();
+    const l = new prev.LiveText({ text: "", version: 0 }, w.t, {});
+    const welcome: Welcome = { root: "source", version: 0, client: 1003, self: "ada", rights: "edit" };
+    const p = new prev.PresenceChannel(w.t, welcome, now);
+    // its joined, then its doing lines (kinds the previous client doesn't know): quill only
+    for (const event of g.events.slice(0, -1)) w.deliver({ type: "roster_event", event });
+    expect(l.roster.map((m) => m.handle)).toEqual(["quill"]);
+    // the ended leave is a leave
+    w.deliver({ type: "roster_event", event: g.events[g.events.length - 1] });
+    expect(l.roster.map((m) => m.handle)).toEqual([]);
+    // a snapshot whose entries and devices carry `doing`. The golden's members pin who and the doing
+    // lines only (crates/base/src/session/doing_wire_tests.rs:94), not whole entries, so each entry here
+    // is a whole one: the shape of an existing golden's final snapshot entry (WIRE.md, "The roster"),
+    // with the golden's handle, name and devices, its kind from its `joined` (else a person), and the
+    // doing fields the golden pins
+    type Entry = Record<string, unknown> & { handle: string; devices?: Record<string, unknown>[] };
+    const tplFinal = load<Roster>(OURS, "roster_events_app.json").final as unknown as { members: Entry[] };
+    const tpl = tplFinal.members[0];
+    const tplDevice = (tpl.devices ?? [])[0] ?? {};
+    const joinedKind = (who: string) =>
+      (g.events.find((e) => e.kind === "joined" && (e as { who?: string }).who === who) as { participant?: { kind?: string } } | undefined)?.participant?.kind;
+    const entries = (g.members as unknown as Entry[]).map((m) => ({
+      ...tpl,
+      ...m,
+      kind: joinedKind(m.handle) ?? "person",
+      devices: (m.devices ?? []).map((d) => ({ ...tplDevice, ...d })),
+    }));
+    expect(entries.some((m) => "doing" in m)).toBe(true);
+    const snapshot = { kind: "snapshot", members: entries } as unknown as RosterEvent;
+    w.deliver({ type: "roster_event", event: snapshot });
+    expect(l.roster.map((m) => m.handle).sort()).toEqual(handlesOf(snapshot));
+    // the previous client reads the peers of entries carrying `doing` without error, by their handles
+    const peers = p.peers();
+    expect(peers.some((x) => x.handle === "quill" && x.kind === "agent")).toBe(true);
+    expect(peers.every((x) => entries.some((m) => m.handle === x.handle))).toBe(true);
     expect(w.sent).toEqual([]);
   });
 

@@ -343,10 +343,10 @@ fn argv(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
-fn drain(rx: &Receiver<ChangeEvent>) -> Vec<ChangeEvent> {
+fn drain(rx: &Receiver<std::sync::Arc<ChangeEvent>>) -> Vec<ChangeEvent> {
     let mut v = Vec::new();
     while let Ok(e) = rx.try_recv() {
-        v.push(e);
+        v.push(std::sync::Arc::unwrap_or_clone(e));
     }
     v
 }

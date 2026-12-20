@@ -56,11 +56,25 @@ impl Drop for Fx {
 }
 
 fn fx(tag: &str) -> Fx {
+    fx_capped(tag, None)
+}
+
+/// [`fx`] at writers cap `cap`, set in its config (0: no cap; 1: everybody but the import writes
+/// under the doc's shared writer, `live/shared.rs`).
+fn fx_at(tag: &str, cap: usize) -> Fx {
+    fx_capped(tag, Some(cap))
+}
+
+/// [`fx`], its writers cap the default config's (`None`) or `cap`.
+fn fx_capped(tag: &str, cap: Option<usize>) -> Fx {
     let dir = std::env::temp_dir().join(format!("k2mb-mgr-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("ws")).unwrap();
     let dir = fs::canonicalize(dir).unwrap();
-    let store = Arc::new(DocStore::open(dir.join("docs.redb")).unwrap());
+    // the history details on: the fixture fills every per-doc text table (`TEXT_TABLES`), who
+    // wrote and who named a version among them
+    let on = crate::store::StoreSettings::DEFAULT.with_history_details(true);
+    let store = Arc::new(DocStore::open_with(dir.join("docs.redb"), on).unwrap());
     let host = Arc::new(H {
         now: AtomicU64::new(1_000_000),
         rights: Mutex::new(HashMap::new()),
@@ -79,7 +93,7 @@ fn fx(tag: &str) -> Fx {
         Arc::new(move || h.now.load(Ordering::SeqCst)),
     )
     .unwrap();
-    let c = Config {
+    let mut c = Config {
         edit_burst: 10_000,
         edit_rate_per_s: 10_000,
         compact_entries: 3, // a snapshot early
@@ -89,6 +103,9 @@ fn fx(tag: &str) -> Fx {
         history_tick_ms: 0,
         ..Config::default()
     };
+    if let Some(cap) = cap {
+        c.writers_max = cap;
+    }
     let mgr = SessionManager::new(store.clone(), host.clone(), c).with_blob_store(Arc::new(blobs));
     Fx {
         dir,
@@ -158,7 +175,7 @@ impl Fx {
     }
 }
 
-const TEXT_TABLES: [&str; 16] = [
+const TEXT_TABLES: [&str; 18] = [
     "approvals",
     "change_clocks",
     "changes",
@@ -174,6 +191,8 @@ const TEXT_TABLES: [&str; 16] = [
     "snapshots",
     "sync",
     "updates",
+    "version_authors",
+    "version_people",
     "versions",
 ];
 
@@ -296,9 +315,19 @@ fn recheck_rights_over_every_loaded_doc_and_reports_failures() {
         .any(|e| matches!(e, AuditEvent::RecheckFailed { key, .. } if *key == kc)));
 }
 
+/// Deleting a doc erases every row it has and closes its session, its neighbours untouched; at
+/// both writer caps. At cap 1 its people and its agent write under the doc's shared writer, so
+/// no agent's writer is left to reuse (here or in the neighbour), and the delete also takes the
+/// store's row of its shared writer while the neighbour keeps its own.
 #[test]
 fn delete_doc_erases_every_table_and_closes_its_session() {
-    let f = fx("deldoc");
+    for cap in [0, 1] {
+        delete_doc(cap);
+    }
+}
+
+fn delete_doc(cap: usize) {
+    let f = fx_at(&format!("deldoc-{cap}"), cap);
     let (s, ka, p) = f.full_text_doc();
     let rx = s.subscribe(p).unwrap();
     let ida = f.id(&ka);
@@ -308,7 +337,13 @@ fn delete_doc_erases_every_table_and_closes_its_session() {
     };
     let r = s.join(own("rep"), Stay::Held).unwrap();
     assert!(s.leave(r.conn).unwrap());
-    assert_eq!(f.store.reusable_clients(ida).unwrap().len(), 1, "asst's");
+    // at cap 1 the agent shares the doc's writer: none of its own to reuse
+    let reusable = f.store.reusable_clients(ida).unwrap().len();
+    assert_eq!(reusable, 1 - cap, "cap {cap}: asst's");
+    let shared = |id| f.store.shared_writers_for_tests(id).unwrap().len();
+    if cap == 1 {
+        assert_eq!(shared(ida), 1, "control: cap 1: the shared writer's row");
+    }
     // the fixture really fills every per-doc text table (or the check below means nothing)
     assert_eq!(f.store.tables_holding(ida).unwrap(), TEXT_TABLES.to_vec());
     // neighbours: another doc of the space, loaded, and one of another space, not loaded
@@ -345,6 +380,10 @@ fn delete_doc_erases_every_table_and_closes_its_session() {
     // nothing of it is left, anywhere
     assert_eq!(f.store.tables_holding(ida).unwrap(), Vec::<&str>::new());
     assert!(f.store.reusable_clients(ida).unwrap().is_empty());
+    if cap == 1 {
+        assert_eq!(shared(ida), 0, "row: cap 1: the shared writer's row goes");
+        assert_eq!(shared(idc), 1, "row: cap 1: the neighbour keeps its own");
+    }
     assert_eq!(f.store.find(&ka).unwrap(), None);
     assert!(f.store.meta(ida).is_err());
     // its session closed, typed: participants are told, handles fail, subscriptions end
@@ -382,10 +421,15 @@ fn delete_doc_erases_every_table_and_closes_its_session() {
         before
     );
     assert_eq!(c.read(cc).unwrap().text_by_root[0].1, "c2\n");
+    // at cap 1 c's agent shares the doc's writer: no ID of its own to reuse
+    let kept: std::collections::HashSet<_> = match cap {
+        0 => [ca].into_iter().collect(),
+        _ => Default::default(),
+    };
     assert_eq!(
         f.store.reusable_clients(idc).unwrap(),
-        [ca].into_iter().collect::<std::collections::HashSet<_>>(),
-        "c's kinds kept: its agent's ID still reusable, its own replica's still not"
+        kept,
+        "cap {cap}: c's kinds kept: its agent's ID still reusable, its own replica's still not"
     );
     // a new doc can take the key; deleting nothing is NotFound
     f.mgr.delete_doc(&ka).unwrap_err();
@@ -463,6 +507,60 @@ fn delete_blob_doc_releases_its_blobs_for_gc() {
     assert_eq!(
         blobs.read_to_vec("ws", &cur.info.blob, 100).unwrap(),
         b"blob one"
+    );
+}
+
+/// A blob doc whose own row is lost (its path entry too, so nothing says which space it was of):
+/// removing what is under its id releases its blobs as a delete does. One another doc uses stays,
+/// one nothing uses goes after the grace, and its chunked versions' segment folder goes at once.
+#[test]
+fn a_lost_blob_docs_own_blobs_go_after_the_grace_and_a_shared_one_stays() {
+    let f = fx("lostblob");
+    let (kb, kk) = (key("ws", "b.bin"), key("ws", "keep.bin"));
+    // (a space whose blobs aren't its)
+    f.mgr
+        .open_blob(
+            Arc::new(AnyFile),
+            &key("a-space", "x.bin"),
+            Some(&mut &b"blob one"[..]),
+        )
+        .unwrap();
+    let s = f
+        .mgr
+        .open_blob(Arc::new(AnyFile), &kb, Some(&mut &b"blob one"[..]))
+        .unwrap();
+    let w = s.join(person("w"), Stay::Held).unwrap().conn;
+    s.write_bytes(w, b"blob two!", 1).unwrap();
+    f.mgr
+        .open_blob(Arc::new(AnyFile), &kk, Some(&mut &b"blob one"[..]))
+        .unwrap();
+    let id = f.id(&kb);
+    drop(s);
+    f.mgr.close(&kb, "row").unwrap();
+    let blobs = f.mgr.blob_store().unwrap().clone();
+    let segments = blobs.segment_dir("ws", id).unwrap();
+    fs::create_dir_all(&segments).unwrap();
+    fs::write(segments.join("1.seg"), b"segment").unwrap();
+    f.store.lose_doc_for_tests(id, true);
+
+    let gone = f.mgr.remove_ownerless_rows(id).unwrap();
+
+    assert_eq!((gone.id, gone.key), (id, None));
+    assert_eq!(f.store.tables_holding(id).unwrap(), Vec::<&str>::new());
+    assert!(!segments.exists(), "row: its segments went");
+    let st = blobs.stats().unwrap();
+    assert_eq!((st.blobs, st.unreferenced_bytes), (3, 9));
+    assert_eq!(blobs.gc().unwrap().removed, 0, "row: within the grace");
+    f.advance(GRACE);
+    let gc = blobs.gc().unwrap();
+    assert_eq!((gc.removed, gc.bytes), (1, 9), "row: its own blob goes");
+    let k = f.mgr.get_blob(&kk).unwrap();
+    let r = k.join(person("r"), Stay::Held).unwrap().conn;
+    let cur = k.read(r).unwrap();
+    assert_eq!(
+        blobs.read_to_vec("ws", &cur.info.blob, 100).unwrap(),
+        b"blob one",
+        "row: the other doc's stays"
     );
 }
 

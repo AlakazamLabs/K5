@@ -30,7 +30,7 @@
 //! memory: one 40-byte node per position (two per region). The per-apply work is counted
 //! ([`OffsetTree::work`]) so a test can hold the bound without timing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::position::Bias;
 use crate::store::{DocId, DocStore, RootShape, Seq, StoreError};
@@ -380,6 +380,9 @@ pub(crate) struct RevertIndex {
     /// their log position is).
     staged: Vec<Nodes>,
     dead: usize,
+    /// The changes whose stored record names other characters than they changed
+    /// ([`super::record_check`]), once asked: what this kit records since is right.
+    pub wrong: Option<BTreeSet<Seq>>,
 }
 
 impl RevertIndex {
@@ -389,6 +392,7 @@ impl RevertIndex {
             records: BTreeMap::new(),
             staged: Vec::new(),
             dead: 0,
+            wrong: None,
         }
     }
 
@@ -524,6 +528,7 @@ impl RevertIndex {
             now.push((s, self.edges(s).expect("live record")));
         }
         let mut fresh = Self::new();
+        fresh.wrong = self.wrong.take();
         for (s, regions) in now {
             let nodes = fresh.add(&regions);
             fresh.records.insert(s, nodes);
@@ -840,7 +845,9 @@ mod tests {
                         )
                     })
                     .collect();
-                store.prune_reverts(id, &[], &carries).unwrap();
+                store
+                    .prune_reverts(id, &[], &carries, crate::store::KIT)
+                    .unwrap();
             }
             let hs = ch.next();
             live.carry("source", &hs);
@@ -869,6 +876,7 @@ mod tests {
                             insert: h.insert.clone(),
                             deleted: "?".repeat(h.end - h.start),
                             redacted: false,
+                            replaced_gone: false,
                             roots: None,
                         })
                         .collect(),
@@ -892,6 +900,7 @@ mod tests {
                 row_marks: Vec::new(),
                 col_remap: false,
                 note_rows: Vec::new(),
+                step_windows: Vec::new(),
                 blob_refs: Default::default(),
             };
             let seqs = store.commit_changes(id, &[entry], &[change], &[]).unwrap();

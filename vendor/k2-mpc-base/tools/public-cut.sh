@@ -69,9 +69,9 @@
 #     with its continuation lines, `${PART:?...}`'s), `-p <dropped crate>` arguments, and
 #     everything between `# public-cut: drop-begin` and `# public-cut: drop-end` lines
 #     (markers included; unbalanced markers stop the script);
-#   - in every .md and Cargo.toml outside vendor/, and in tools/targets.txt: everything between
-#     `public-cut: drop-begin` and `public-cut: drop-end` lines (`# ...` in TOML and the targets
-#     list, `<!-- ... -->` in Markdown; the same);
+#   - in every .md and Cargo.toml outside vendor/, in tools/targets.txt and tools/gate-parts.txt: everything between
+#     `public-cut: drop-begin` and `public-cut: drop-end` lines (`# ...` in TOML and the two
+#     lists, `<!-- ... -->` in Markdown; the same);
 #   - from Cargo.lock: see below.
 # Docs, CHANGELOGs and vendor/README.md may still NAME the engine and its tags: only source
 # goes. The root README.md gets one fixed paragraph saying what the cut leaves out.
@@ -630,8 +630,9 @@ for f in $(git ls-files 'tools/*.sh' 'scripts/*.sh' 'tools/**/*.sh' 'scripts/**/
   replace "$f" "$WORK/t"
 done
 
-# the marker blocks of Markdown files, manifests and the targets list (tools/check-targets.sh's)
-for f in $(git ls-files '*.md' '*Cargo.toml' tools/targets.txt | grep -v '^vendor/'); do
+# the marker blocks of Markdown files, manifests, the targets list (tools/check-targets.sh's) and the
+# gate's list of parts (tools/add-up.sh's)
+for f in $(git ls-files '*.md' '*Cargo.toml' tools/targets.txt tools/gate-parts.txt | grep -v '^vendor/'); do
   [ -f "$f" ] || continue
   grep -qE '^[[:space:]]*(#|<!--) public-cut: drop-' "$f" || continue
   awk -v f="$f" '

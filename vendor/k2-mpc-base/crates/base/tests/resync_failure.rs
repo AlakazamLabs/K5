@@ -837,8 +837,10 @@ fn an_ln_edit_refuses_when_the_file_cannot_be_rendered() {
 }
 
 /// A read verb renders the file first: with the render failing, `row list` and `cell get --row
-/// LN` fail there, and nothing moves. If only the check's render fails, `row list` lists its rows
-/// with no line numbers, and `cell get --row LN` refuses.
+/// LN` fail there, and nothing moves. A read that rendered takes its line numbers from that one
+/// rendering and asks for no other (the next render would fail here): `row list` lists them and
+/// `cell get --row LN` answers. An edit by `LN` counts with a render of its own: when that one
+/// fails, it offers no line number and refuses (`MPC-E177`), and nothing moves.
 #[test]
 fn row_list_and_a_read_by_ln_when_the_file_cannot_be_rendered() {
     under_line_mutant(|| {
@@ -861,25 +863,39 @@ fn row_list_and_a_read_by_ln_when_the_file_cannot_be_rendered() {
         }
         assert_eq!(s.activity(p, 50).unwrap().len(), before, "nothing moved");
 
-        // the read's own render passes, and the next fails
+        // the read's own render passes, and the next would fail: there is no next
         f.failing_after(1);
         let o = s.run_tool(p, ROWS, &argv("row list"), b"").unwrap();
         let listing = String::from_utf8_lossy(&o.stdout).into_owned();
-        println!("row list, the check's render failing: {listing:?}");
+        println!("row list, a second render failing: {listing:?}");
         assert_eq!(
-            listing, "r1\t#1\t-\tk1\tOslo\nr2\t#2\t-\tk2\tRome\n",
-            "no line numbers"
+            listing, "r1\t#1\tL2\tk1\tOslo\nr2\t#2\tL3\tk2\tRome\n",
+            "the read's own render's line numbers"
         );
         f.failing_after(1);
-        let e = s
+        let o = s
             .run_tool(p, ROWS, &argv("cell get --row L3 --col city"), b"")
+            .unwrap();
+        assert_eq!(o.stdout, b"Rome\n", "LN from the read's own render");
+
+        // an edit by LN, its render failing: no line number
+        f.failing(true);
+        let e = s
+            .run_tool(
+                p,
+                ROWS,
+                &argv("cell set --row L3 --col city --value Lima"),
+                b"",
+            )
             .map(|o| format!("{:?}", o.exit))
             .expect_err("LN refuses");
         println!(
-            "cell get --row L3, the check's render failing: {e} ({})",
+            "cell set --row L3, its render failing: {e} ({})",
             e.report().id()
         );
         assert_eq!(e.report().id(), "MPC-E177", "{e}");
+        f.failing(false);
+        assert_eq!(text_of(&s, p), GRID, "nothing moved");
     });
 }
 

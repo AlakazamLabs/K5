@@ -169,6 +169,8 @@ export interface PresencePeer {
   viewAddress: string | null;
   /** Its playhead, or `null`. */
   timePosition: TimePositionJson | null;
+  /** Its doing line (kit v0.29.1, the host lists `doing`): its own words on what it is doing, or `null`. */
+  doing: string | null;
   away: boolean;
 }
 
@@ -218,6 +220,11 @@ export const VIEW_ADDRESS_FEATURE = "view_address";
 
 /** The name a host lists in `welcome.features` when it takes the `time_position` frame. */
 export const TIME_POSITION_FEATURE = "time_position";
+
+/** The name a host lists in `welcome.features` when it sends doing lines (kit v0.29.1): the roster
+ * kind `doing` and `doing` on entries and devices. A client takes them either way; there is no
+ * client frame (a participant sets its line through its host, `Session::set_doing`). */
+export const DOING_FEATURE = "doing";
 
 /** The longest view address or `in` the host takes, in UTF-8 bytes (`PRESENCE_ADDRESS_MAX`). */
 export const PRESENCE_ADDRESS_MAX = 512;
@@ -401,11 +408,12 @@ interface Values {
   cells: Cells | null;
   viewAddress: string | null;
   timePosition: TimePositionJson | null;
+  doing: string | null;
 }
 
-const noValues = (): Values => ({ selection: null, pointer: null, viewport: null, focus: null, range: null, cells: null, viewAddress: null, timePosition: null });
+const noValues = (): Values => ({ selection: null, pointer: null, viewport: null, focus: null, range: null, cells: null, viewAddress: null, timePosition: null, doing: null });
 const hasValue = (v: Values) =>
-  v.selection !== null || v.pointer !== null || v.viewport !== null || v.focus !== null || v.range !== null || v.cells !== null || v.viewAddress !== null || v.timePosition !== null;
+  v.selection !== null || v.pointer !== null || v.viewport !== null || v.focus !== null || v.range !== null || v.cells !== null || v.viewAddress !== null || v.timePosition !== null || v.doing !== null;
 
 const copyCorner = (c: Corner): Corner => ({ row: c.row, row_off: c.row_off, col: c.col, col_off: c.col_off });
 const copyRange = (r: CellRange): CellRange => ({ start: copyCorner(r.start), end: copyCorner(r.end) });
@@ -772,6 +780,7 @@ export class PresenceChannel {
           cells: v.cells,
           viewAddress: v.viewAddress,
           timePosition: v.timePosition,
+          doing: v.doing,
           away: f.away,
         };
       };
@@ -1060,6 +1069,8 @@ export class PresenceChannel {
         return set(e.who, e.client, { viewAddress: e.view_address });
       case "time_position":
         return set(e.who, e.client, { timePosition: e.time_position && { ...e.time_position } });
+      case "doing":
+        return set(e.who, e.client, { doing: e.doing });
       default:
         return false;
     }
@@ -1186,6 +1197,7 @@ function foldEntry(m: RosterEntry): Folded {
       cells: d.cells ?? null,
       viewAddress: d.view_address ?? null,
       timePosition: d.time_position ?? null,
+      doing: d.doing ?? null,
     });
   }
   return {
@@ -1203,6 +1215,7 @@ function foldEntry(m: RosterEntry): Folded {
       cells: m.cells ?? null,
       viewAddress: m.view_address ?? null,
       timePosition: m.time_position ?? null,
+      doing: m.doing ?? null,
     },
     conns,
     perConn: conns.size > 0,

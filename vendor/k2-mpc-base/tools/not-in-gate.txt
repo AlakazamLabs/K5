@@ -1,0 +1,49 @@
+# The tests of ours that no gate runs, each with what runs it. tools/every-test.sh reads it: a test
+# in no job's log and not here is red. A row is PACKAGE::TARGET|TEST|BY|WHY (`*` matches anything):
+#   PACKAGE::TARGET  as cargo-nextest names it: `k2-mpc-base` is the lib, `k2-mpc-base::soak` a file of
+#                    tests/; or `source`, for a test compiled only on another system (TEST is then its
+#                    plain name)
+#   BY     the file that runs it. A run of it must be on record (docs/evidence/runs/elsewhere.tsv, kept
+#          by `tools/every-test.sh record`), one since the last release, or the next one is red; or
+#          `elsewhere`, a run on a machine no job of ours reaches, on record the same; or
+#          `waits`: it can't pass yet, and WHY says what it waits for; or
+#          `input`: a tool, not a check: it replays the one case it is given
+#   WHY    what keeps it out of a gate. Never that a person runs it.
+
+# ---- against an earlier release --------------------------------------------------------------------
+k2-mpc-base|*::n1_native_store_producer|tools/n1/n1.sh|its mode, node-native-store, can't reach its refusal from any release: from v0.20.0 it doesn't apply, and an earlier one refuses the store as newer at open (format 8)
+k2-mpc-base*|*n1_*|tools/tests/n1.sh|it needs a store written or read by a program built on an earlier release's kit
+
+# ---- long, or judged only at full size on a quiet machine ------------------------------------------
+k2-mpc-base::soak|soak_32|tools/tests/soak.sh|ten minutes of steady load, its bars read over time
+k2-mpc-base::soak|soak_replay_seed_3_no_d1|tools/tests/soak.sh|a replay of 27,000 calls, in release
+k2-mpc-base|*::a_long_native_doc_is_cut_through_its_session|tools/tests/soak.sh|31,000 changes through a session, in release
+k2-mpc-spec-undo::traces|*_large|tools/undo/traces-large.sh|hours in all: the gate runs the same classes at a few hundred traces
+k2-mpc-base::structured_mem|measure_*|tools/tests/grid.sh|figures of a table at the cell limit, in release
+k2-mpc-base::index_mem|measure_index_memory|tools/tests/grid.sh|figures of a large index in every shape, in release
+k2-mpc-base|*::revert_carry_per_apply_r1e5|tools/perf/measure.sh|its bound is a time, judged in release
+k2-mpc-base::outside_removal_notes|removal_cost_on_a_whole_document_delete|tools/perf/measure.sh|figures of a whole document's delete, in release
+k2-mpc-base::version_storage|measure_version_dir|input|it reads a folder of one file's versions that no repo holds and prints counts and sizes; its read-back check runs in the gate through measure_zip_shape
+k2-mpc-base::version_storage|measure_edited_samples|input|it reads sample files that no repo holds and prints counts and sizes; its read-back check runs in the gate through measure_zip_shape
+
+# ---- for another system ----------------------------------------------------------------------------
+source|sync_dir_is_a_no_op_on_windows|elsewhere|compiled on Windows only
+source|release_is_a_no_op_elsewhere|elsewhere|compiled off Linux only
+source|a_held_file_opens_once_it_is_let_go|elsewhere|compiled on Windows only: a real Windows machine runs it (our Windows part only builds it)
+source|a_save_over_a_held_file_is_made_once_it_is_let_go|elsewhere|compiled on Windows only: a real Windows machine runs it (our Windows part only builds it)
+source|a_save_without_permission_keeps_the_systems_error|elsewhere|compiled on Windows only: a real Windows machine runs it (our Windows part only builds it)
+source|a_copy_on_another_drive_is_recorded_whole|elsewhere|compiled on Windows only
+source|a_short_name|elsewhere|compiled on Windows only
+source|a_read_only_file_is_saved_and_stays_read_only|elsewhere|compiled on Windows only: K2's Windows box runs it (our Windows part only builds it)
+source|a_read_only_file_deleted_in_the_save_gap_leaves_nothing_beside_it|elsewhere|compiled on Windows only: K2's Windows box runs it (our Windows part only builds it)
+source|a_read_only_file_replaced_in_the_save_gap_keeps_theirs|elsewhere|compiled on Windows only: K2's Windows box runs it (our Windows part only builds it)
+source|a_link_put_at_the_file_in_the_save_gap_is_never_followed|elsewhere|compiled on Windows only: K2's Windows box runs it, with Developer Mode or as an administrator (it makes a file link)
+
+# ---- not checks of their own -----------------------------------------------------------------------
+k2-mpc-base|*::hold_the_store_for_the_parent|input|the second process of the store-lock tests, which start it
+k2-mpc-spec-undo::traces|replay_one|input|it replays the one trace it is given
+k2-mpc-spec-undo::traces|purge_leaves_nothing_of_the_text|input|it runs the traces it is given (SPEC_UNDO_SEED_LIST)
+k2-mpc-spec-undo::grid_traces|*grid_trace_one|input|it replays the one trace it is given
+# public-cut: drop-begin (the conformance suite is not in a public cut)
+k2-mpc-conformance::capabilities|*core_steady_plain_stored|waits|the native engine's steady state within the budget between cuts
+# public-cut: drop-end

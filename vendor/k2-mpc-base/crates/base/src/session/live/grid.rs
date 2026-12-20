@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
+use super::heads::Order;
 use super::*;
 use crate::elem::{
     Anchor, Applied as ElemApplied, Effect, ElemState, Facet, Key, KeyedRoot, KeyedState, ListOp,
@@ -34,7 +35,7 @@ use crate::elem::{
 };
 use crate::session::awareness::{ClaimSpan, GridSpan, Overwrite};
 use crate::session::config::KeyedLimit;
-use crate::store::{ElemFacet, ElemOpKind, ElemOpRecord, ElemWrite, StoredEffect};
+use crate::store::{Cut, ElemFacet, ElemOpKind, ElemOpRecord, ElemWrite, StoredEffect};
 use crate::table::{self, Table};
 use crate::tools::VerbHistory;
 
@@ -160,10 +161,10 @@ impl HiddenCellWrite {
 
 /// A structured change the doc has just made: by whom (its author's pid, or the external
 /// participant), its update, and its applied stream.
-struct Made<'a> {
-    writer: &'a str,
-    update: Vec<u8>,
-    stream: Vec<ElemApplied>,
+pub(super) struct Made<'a> {
+    pub(super) writer: &'a str,
+    pub(super) update: Vec<u8>,
+    pub(super) stream: Vec<ElemApplied>,
 }
 
 /// [`HiddenCellWrite::message`]: `writer` set `row`/`col`, hidden by a row and/or a column
@@ -256,6 +257,10 @@ struct LockedHistory<'s> {
     st: &'s State,
     allowed: bool,
     app: Option<(String, std::cell::RefCell<super::super::handles::Handles>)>,
+    /// The read's rendering's two line counts, when the read rendered the file.
+    line_counts: Option<table::LineCounts>,
+    /// The edit call's base ([`VerbHistory::base`]); `None` for a read.
+    base: Option<Seq>,
 }
 
 impl<'s> LockedHistory<'s> {
@@ -266,7 +271,21 @@ impl<'s> LockedHistory<'s> {
             allowed: st.members[i].rights.history,
             app: Session::app_viewer(st, i)
                 .map(|v| (v, std::cell::RefCell::new(st.handles.clone()))),
+            line_counts: None,
+            base: None,
         }
+    }
+
+    /// The edit call's base, for the verb ([`VerbHistory::base`]).
+    fn with_base(mut self, base: Option<Seq>) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// The read's rendering's line counts, for the verb ([`VerbHistory::line_counts`]).
+    fn with_line_counts(mut self, counts: Option<table::LineCounts>) -> Self {
+        self.line_counts = counts;
+        self
     }
 
     /// The handles after the verb (an App viewer's lens may have added some), to put back.
@@ -282,6 +301,13 @@ impl VerbHistory for LockedHistory<'_> {
 
     fn synced(&self) -> Option<Seq> {
         self.st.disk.as_ref().map(|d| d.synced_seq)
+    }
+
+    fn base(&self) -> Option<Seq> {
+        if planted_verb_base_live() {
+            return self.base.map(|_| self.st.version);
+        }
+        self.base
     }
 
     fn last_write(&self, root: &str, key: &str, facet: Facet) -> Option<ElemBlame> {
@@ -302,9 +328,20 @@ impl VerbHistory for LockedHistory<'_> {
         })
     }
 
+    fn line_counts(&self) -> Option<table::LineCounts> {
+        self.line_counts
+    }
+
     fn verb_state(&self) -> Option<&(dyn crate::session::VerbState + 'static)> {
         Session::verb_state_now(self.st)
     }
+}
+
+/// Whether a verb's base is planted as the live version, not the call's `--base` (test-only).
+fn planted_verb_base_live() -> bool {
+    plant_on!(
+        crate::differential::ergo_mutant() == Some(crate::differential::ErgoMutant::VerbBaseLive)
+    )
 }
 
 /// A rendered file's lines, without their terminators: LF, CRLF or a lone CR ends a line (as
@@ -1283,7 +1320,13 @@ impl Session {
                 _ => {}
             }
         }
-        let client = st.members[i].client;
+        // a pack's key counters never go down: a set below the live value sets the live value,
+        // a delete is left out, here, under the lock, whatever the change was computed on
+        let edits = self.counters_up(&st.doc, edits)?;
+        if edits.is_empty() {
+            return Ok(None);
+        }
+        let client = self.engine_writer(st, i)?;
         // the axes as they were, for what it touches; its owner's own change ends a grid claim,
         // marked below, only once it has landed
         let axes = {
@@ -1356,7 +1399,7 @@ impl Session {
     }
 
     /// The bookkeeping of a structured change the doc has applied.
-    fn structured_applied(
+    pub(super) fn structured_applied(
         &self,
         st: &State,
         made: Made<'_>,
@@ -1392,6 +1435,7 @@ impl Session {
             update,
             span: None,
             widened: false,
+            bytes: (0, 0),
             roots: Vec::new(),
             regions: Vec::new(),
             record: Vec::new(),
@@ -1402,6 +1446,7 @@ impl Session {
             added: 0,
             removed: 0,
             last_end: None,
+            edited: None,
             elems,
             counts,
             stream,
@@ -1721,7 +1766,7 @@ impl Session {
     /// The live size limit of this keyed doc's type and where it came from
     /// ([`Config::keyed_limit`]): read at every check, so a host's change to its settings applies
     /// to the next change.
-    fn keyed_limit(&self) -> KeyedLimit {
+    pub(super) fn keyed_limit(&self) -> KeyedLimit {
         self.config.keyed_limit(&*self.pack)
     }
 
@@ -1730,6 +1775,12 @@ impl Session {
     /// identity (a merged restore or delete on this engine) counts as someone else's.
     fn check_base(&self, st: &State, i: usize, edits: &[Edit], base: Seq) -> Result<()> {
         let mut facets = facets_of(edits, table::is_table(&self.schema));
+        // a pack's key counters are bookkeeping, as a table's `next_row`: a raise since the base
+        // never refuses the change (the raise can't lower one: `counters_up`)
+        let counters = self.pack.counter_keys();
+        if !counters.is_empty() && !crate::beta_plant::planted("counter-checked-at-base") {
+            facets.retain(|(r, k, _)| !crate::session::pack::is_counter(counters, r, k));
+        }
         // a row's (column's) delete also touches the values of the cells it hides: a row's
         // cells from the index by key prefix (O(its cells)); a column's from the doc
         let store = self.store(st)?;
@@ -2093,7 +2144,10 @@ impl Session {
         };
         // the pack's verb state, built on the first verb, kept by every change since
         self.ensure_verb_state(st, &view);
-        let hist = LockedHistory::new(self, st, i);
+        // the call's base for the verb: its `--base`, else its `--if-version`, which the check
+        // above held equal to the live version
+        let base = opts.base.or(opts.if_version);
+        let hist = LockedHistory::new(self, st, i).with_base(base);
         let edits = match catch_unwind(AssertUnwindSafe(|| {
             prof!("edit.verb");
             f(&view, at.as_deref(), &hist)
@@ -2183,9 +2237,14 @@ impl Session {
         // is the keyed state only: no content copy, no rendering, no "does the file hold the
         // doc" check; a failure the last rendering found at this version comes back with the
         // result (`ReadHead::render_failed`), a warning, never in its place
-        if self.is_grid() || planted_read_encodes() {
-            self.read_unmarked(st, i)?;
-        }
+        let rendered = if self.is_grid() || planted_read_encodes() {
+            // its two line counts, from this one rendering: a verb's `LN` and `row list` ask
+            // them of the live doc, and needn't render it again ([`VerbHistory::line_counts`])
+            let r = self.read_unmarked(st, i)?;
+            Some(table::LineCounts::of(&Ok::<_, ()>(r.bytes)))
+        } else {
+            None
+        };
         let read = {
             prof!("read.head");
             Self::read_head(st, i)
@@ -2207,7 +2266,7 @@ impl Session {
             }
         };
         self.ensure_verb_state(st, &view);
-        let hist = LockedHistory::new(self, st, i);
+        let hist = LockedHistory::new(self, st, i).with_line_counts(rendered);
         let (r, shown, refused) = match catch_unwind(AssertUnwindSafe(|| {
             prof!("read.verb");
             f(&view, &hist)
@@ -2375,13 +2434,13 @@ impl Session {
             };
             o.by.retain(|b| *b != pid);
         }
-        let before_seq = st.version;
+        let (before_seq, change) = (st.version, st.next_change());
         let plan = self.plan_overrides(
             st,
             &overridden,
             "rows drop-deleted",
             before_seq,
-            before_seq + 1,
+            change,
             now,
         )?;
         // the version before the drop holds the dropped elements' cells in its cell map (their
@@ -2401,7 +2460,7 @@ impl Session {
         st.next_note_rows = plan.note_rows();
         let res = self.commit_edit(st, i, edits, ChangeKind::Edit, None, now, versions)?;
         // (its audit event is DroppedDeleted, below: not an override per row)
-        self.finish_overrides(st, Vec::new(), plan, before_seq, before_seq + 1)?;
+        self.finish_overrides(st, Vec::new(), plan, before_seq, change)?;
         self.emit(AuditEvent::DroppedDeleted {
             key: st.key.clone(),
             by: st.members[i].p.pid.clone(),
@@ -2418,11 +2477,17 @@ impl Session {
     /// A structured doc's content at `base`: live, a cached read, or a stored version (no
     /// deleted rows: a version holds the live ones). `None`: expired.
     fn base_view(&self, st: &mut State, base: Seq, now: u64) -> Result<Option<Arc<View>>> {
+        // each base carries the codec the file had at that version, so `LN` there asks the file
+        // as it was (a later save may have changed its line endings): a read base keeps the one
+        // it read with, a stored version its own; one stored without (older stores) the live one
         if base == st.version {
-            return Ok(Some(Arc::new(match self.keeps_view() {
-                true => View::shared(self.live_state(st)?),
-                false => View::new(st.doc.keyed_state()?),
-            })));
+            return Ok(Some(Arc::new(
+                match self.keeps_view() {
+                    true => View::shared(self.live_state(st)?),
+                    false => View::new(st.doc.keyed_state()?),
+                }
+                .with_codec(&st.codec),
+            )));
         }
         self.prune_read_bases(st, now);
         if let Some(b) = st.read_bases.iter().find(|b| b.version == base) {
@@ -2432,17 +2497,17 @@ impl Session {
             }
             return Ok(b.view.clone());
         }
-        let store = self.store(st)?;
-        let Some(vid) = store
-            .version_infos(self.doc_id)?
-            .into_iter()
-            .find(|v| v.seq == base && v.redacted.is_empty())
+        let Some(vid) = self
+            .version_where(st, Order::Oldest, |v| v.seq == base && !v.redacted)?
             .map(|v| v.id)
         else {
             return Ok(None);
         };
-        let v = store.version(self.doc_id, vid)?;
-        Ok(Some(Arc::new(View::of_content(&v.content))))
+        let v = self.store(st)?.version(self.doc_id, vid)?;
+        let codec = v.codec.as_deref().unwrap_or(&st.codec);
+        Ok(Some(Arc::new(
+            View::of_content(&v.content).with_codec(codec),
+        )))
     }
 
     /// `write --base V` for a table (contract §3.4): `body` (the file's bytes as
@@ -2688,8 +2753,8 @@ impl Session {
         let pid = st.members[i].p.pid.clone();
         let mut overridden = self.overridden(st, &live_t, &m.conflicts)?;
         drop_own(&mut overridden, &pid);
-        let before = st.version;
-        let plan = self.plan_overrides(st, &overridden, "a write", before, before + 1, now)?;
+        let (before, change) = (st.version, st.next_change());
+        let plan = self.plan_overrides(st, &overridden, "a write", before, change, now)?;
         let mut versions = Vec::new();
         if !overridden.is_empty() && st.last_version_seq != st.version {
             let snap = self.snapshot(st)?;
@@ -2708,7 +2773,7 @@ impl Session {
         st.next_col_remap = !rec.cols_exact;
         st.next_turn = opts.turn;
         let res = self.commit_edit(st, i, edits, ChangeKind::Edit, None, now, versions)?;
-        self.finish_overrides(st, overridden, plan, before, before + 1)?;
+        self.finish_overrides(st, overridden, plan, before, change)?;
         Ok(GridWriteReport {
             outcome: GridWrite::Applied(res),
             skipped: Vec::new(),
@@ -2951,6 +3016,11 @@ impl Session {
         if table::is_table(&self.schema) {
             // S12: a key `drop-deleted` removed is never reused
             rekey_dropped(&live, &mut content)?;
+        } else {
+            // the same for a keyed doc's element the kit dropped: the pack gives it a fresh key,
+            // minted by the restorer (`live/deck_drop.rs`)
+            let client = st.members[i].client;
+            self.rekey_content(&live, &mut content, client)?;
         }
         let edits = restore_edits(&live, &content, table::is_table(&self.schema));
         if edits.is_empty() {
@@ -2983,15 +3053,14 @@ impl Session {
             let pid = st.members[i].p.pid.clone();
             let mut overridden = self.overridden(st, &live_t, &taken)?;
             drop_own(&mut overridden, &pid);
-            let before = st.version;
-            let plan =
-                self.plan_overrides(st, &overridden, "a restore", before, before + 1, now)?;
+            let (before, change) = (st.version, st.next_change());
+            let plan = self.plan_overrides(st, &overridden, "a restore", before, change, now)?;
             st.next_note_rows = plan.note_rows();
-            finish = Some((overridden, plan, before));
+            finish = Some((overridden, plan, before, change));
         }
         let res = self.commit_edit(st, i, edits, ChangeKind::Restore, Some(vid), now, versions)?;
-        if let Some((overridden, plan, before)) = finish {
-            self.finish_overrides(st, overridden, plan, before, before + 1)?;
+        if let Some((overridden, plan, before, change)) = finish {
+            self.finish_overrides(st, overridden, plan, before, change)?;
         }
         Ok(res)
     }
@@ -3024,9 +3093,11 @@ impl Session {
             let batch = Batch {
                 seq: *seq,
                 on_behalf_of: st.members[i].p.on_behalf_of.clone(),
-                regions: Vec::new(),
-                run: None,
+                regions: Default::default(),
                 touched: false,
+                made: undo::Made::Held,
+                run: undo::Run::Off,
+                cached: true,
             };
             self.push_batch(st, &pid, batch, Origin::Edit);
         }
@@ -3074,6 +3145,11 @@ impl Session {
                 (Some(b), Some(w)) => format!("{b} in change {}", w.seq),
                 _ => String::new(),
             };
+            // a keyed doc's element the kit dropped: which change dropped it, and the version
+            // cut just before it (`live/deck_drop.rs`), while the records and the version last
+            if c.why.as_deref() == Some("dropped") && !table::is_table(&self.schema) {
+                c.theirs = self.dropped_in(st, &c.root, c.key.as_deref().unwrap_or(""))?;
+            }
             out.push(c);
         }
         Ok(out)
@@ -3831,6 +3907,19 @@ impl Session {
             }
             _ => (file_edits.clone(), Vec::new()),
         };
+        // a keyed doc's element a drop removed comes back under a fresh key (a key is never
+        // reused: `live/deck_drop.rs`). Its key counters are left as the save has them (the disk
+        // replica takes its own edits, write for write): `ingest` puts back any it lowered after
+        let edits = match is_table {
+            true => edits,
+            false => match self.rekey_save(st, edits) {
+                Ok(e) => e,
+                // a dropped element this file type can't bring back whole: the file is declined
+                // (it opens the ordinary way), never taken in with a part missing
+                Err(SessionError::Declined(why)) => return self.decline(st, why),
+                Err(e) => return Err(e),
+            },
+        };
         if edits.is_empty() {
             // the same content in other bytes, or a save the doc already holds: adopt the
             // file's format; the doc doesn't change
@@ -3863,7 +3952,7 @@ impl Session {
             let versions = match &settings {
                 Some(_) => {
                     let (content, codec) = self.snapshot(st)?;
-                    vec![Version {
+                    let version = Version {
                         seq: st.version,
                         at_ms: now,
                         reason: VersionReason::External,
@@ -3871,7 +3960,8 @@ impl Session {
                         authors: vec![EXTERNAL_PID.to_owned()],
                         content,
                         codec,
-                    }]
+                    };
+                    vec![self.cut_with_authors(st, version)]
                 }
                 None => Vec::new(),
             };
@@ -3883,6 +3973,7 @@ impl Session {
                 &versions,
                 &meta,
                 &sync,
+                st.wa(),
             ) {
                 st.codec = old_codec;
                 return Err(e.into());
@@ -3902,13 +3993,11 @@ impl Session {
             }
             if let Some(description) = settings {
                 st.last_version_seq = st.version;
-                let version = store
-                    .version_infos(self.doc_id)?
-                    .into_iter()
-                    .filter(|v| v.seq == st.version && v.reason == VersionReason::External)
-                    .map(|v| v.id)
-                    .max()
-                    .unwrap_or_default();
+                let version = self
+                    .version_where(st, Order::Newest, |v| {
+                        v.seq == st.version && v.reason == VersionReason::External
+                    })?
+                    .map_or(0, |v| v.id);
                 self.emit(AuditEvent::OutsideSettings {
                     key: st.key.clone(),
                     version,
@@ -3927,7 +4016,7 @@ impl Session {
                     },
                 );
             }
-            self.settle_saved(st, bytes, now)?;
+            self.settle_saved(st, bytes, None, now)?;
             return Ok(DiskCheck::Unchanged);
         }
         if self.check_limits(st, &edits).is_err() {
@@ -4029,14 +4118,21 @@ impl Session {
         }
         let mut versions = Vec::new();
         if let Some(snap) = before_snap {
-            versions.push(Self::version_of(
+            let version = Self::version_of(
                 st,
                 st.version,
                 VersionReason::BeforeExternal,
                 None,
                 snap,
                 now,
-            ));
+            );
+            // the store has no write of the save yet
+            let authors = self.value_authors(st, &version.content, &[]);
+            versions.push(Cut {
+                version,
+                authors,
+                named_by: None,
+            });
         }
         let mut info = ChangeInfo::new(ChangeKind::External, EXTERNAL_PID, "disk", now);
         info.author_kind = self.author_kind(crate::store::AuthorKind::External);
@@ -4059,6 +4155,7 @@ impl Session {
             row_marks,
             col_remap,
             note_rows: note_plan.rows.clone(),
+            step_windows: Vec::new(),
             blob_refs: BlobRefScan::of(self.pack.blob_ref_roots()),
         };
         st.codec = rec.codec;
@@ -4073,7 +4170,9 @@ impl Session {
         if !is_table && !held {
             authors.push(crate::session::MERGE_PID.to_owned());
         }
-        versions.push(Version {
+        // each value the save set is the outside participant's: the store hasn't its writes yet
+        let writers = self.value_authors(st, &content, &a.elems);
+        let version = Version {
             seq,
             at_ms: now,
             reason: VersionReason::External,
@@ -4081,6 +4180,11 @@ impl Session {
             authors,
             content,
             codec: Some(st.codec.clone()),
+        };
+        versions.push(Cut {
+            version,
+            authors: writers,
+            named_by: None,
         });
         meta.synced_seq = seq;
         let sync = SyncState {
@@ -4104,6 +4208,7 @@ impl Session {
             &versions,
             &meta,
             &sync,
+            st.wa(),
         ) {
             self.recover(st, &e.to_string());
             return Err(e.into());
@@ -4111,7 +4216,7 @@ impl Session {
         for x in &a.stream {
             Self::broadcast(
                 st,
-                &ChangeEvent {
+                ChangeEvent {
                     version: seq,
                     pid: EXTERNAL_PID.to_owned(),
                     client,
@@ -4203,16 +4308,18 @@ impl Session {
         let mut frame_copy = None;
         let out = match kept_copy {
             Some((copy, copy_path)) => {
-                frame_copy = self.outside_save_copy(copy.as_deref(), copy_path.as_deref());
-                let store = self.store(st)?.clone();
-                let kept = self.version_before(&store, before_seq).unwrap_or_default();
-                let current = store
-                    .version_infos(self.doc_id)?
-                    .into_iter()
-                    .filter(|v| v.seq == seq && v.reason == VersionReason::External)
-                    .map(|v| v.id)
-                    .max()
-                    .unwrap_or_default();
+                // its record as it leaves the kit (`tier0::shown_record`)
+                let root = st.disk.as_ref().map(|d| d.root.clone());
+                let root = root.unwrap_or_default();
+                let shown = copy.as_deref().zip(copy_path.as_deref());
+                let shown = shown.map(|(c, at)| super::super::tier0::shown_record(c, at, &root));
+                frame_copy = self.outside_save_copy(shown.clone(), copy_path.as_deref());
+                let kept = self.version_at(st, before_seq).unwrap_or_default();
+                let current = self
+                    .version_where(st, Order::Newest, |v| {
+                        v.seq == seq && v.reason == VersionReason::External
+                    })?
+                    .map_or(0, |v| v.id);
                 // recorded, so `tick` removes it after its keep (`live/copies.rs`)
                 if let Some(rec) = &copy {
                     self.record_live_copy(st, current, kept, rec.clone(), now);
@@ -4221,7 +4328,7 @@ impl Session {
                     key: st.key.clone(),
                     current,
                     kept,
-                    copy,
+                    copy: shown,
                     lease_holder: None,
                 });
                 DiskCheck::Conflict {
@@ -4232,7 +4339,7 @@ impl Session {
             }
             None => DiskCheck::Ingested { version: seq },
         };
-        let settled = self.settle_saved(st, bytes, now);
+        let settled = self.settle_saved(st, bytes, None, now);
         // the frame, built on the save's carrier and its pairing
         self.flush_watch(st);
         // then what came of the save
@@ -4287,11 +4394,10 @@ impl Session {
         let store = self.store(st)?;
         Ok(match store.change(self.doc_id, d.synced_seq)? {
             Some(c) if matches!(c.kind, ChangeKind::Import) => false,
-            Some(c) if matches!(c.kind, ChangeKind::External) => store
-                .version_infos(self.doc_id)?
-                .into_iter()
-                .filter(|v| v.seq == d.synced_seq && v.reason == VersionReason::External)
-                .max_by_key(|v| v.id)
+            Some(c) if matches!(c.kind, ChangeKind::External) => self
+                .version_where(st, Order::Newest, |v| {
+                    v.seq == d.synced_seq && v.reason == VersionReason::External
+                })?
                 .map_or(true, |v| {
                     v.authors.iter().any(|a| a == crate::session::MERGE_PID)
                 }),
@@ -4302,10 +4408,8 @@ impl Session {
     /// Whether a stored version holds the doc at its current version.
     fn has_version_at(&self, st: &State) -> Result<bool> {
         Ok(self
-            .store(st)?
-            .version_infos(self.doc_id)?
-            .iter()
-            .any(|v| v.seq == st.version))
+            .version_where(st, Order::Oldest, |v| v.seq == st.version)?
+            .is_some())
     }
 
     /// The display name of who last wrote the kit's version the file holds (the last author up
@@ -4694,7 +4798,7 @@ impl Session {
                 authors: plan.rows.len(),
             });
         }
-        let version = self.version_before(self.store(st)?, before);
+        let version = self.version_at(st, before);
         for (pid, q) in &plan.queues {
             for o in q.iter().filter_map(|n| n.overwrite.as_ref()) {
                 if o.change == change {

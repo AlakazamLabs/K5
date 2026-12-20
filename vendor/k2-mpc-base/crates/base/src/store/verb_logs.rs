@@ -38,9 +38,12 @@
 
 use redb::{ReadableTable, TableDefinition, WriteTransaction};
 
+use super::annot::Goes;
 use super::enc::{R, W};
 use super::turns::ReadTurns;
+use super::WriteAs;
 use super::{DocId, StoreError, VersionId};
+use crate::index::{NodeKey, PURGED_ADDRESS};
 
 /// `(doc, version)` → a tier-0 version's verb log (record version 1).
 pub(super) const BLOB_VERB_LOGS: TableDefinition<(u64, u64), &[u8]> =
@@ -204,6 +207,14 @@ fn planted_not_stored() -> bool {
     )
 }
 
+/// The planted fault [`crate::differential::Tier0VerbMutant::VerbLogKeepsAddresses`].
+fn planted_addresses_kept() -> bool {
+    plant_on!(
+        crate::differential::tier0_verb_mutant()
+            == Some(crate::differential::Tier0VerbMutant::VerbLogKeepsAddresses)
+    )
+}
+
 /// A purge's removal of version `vid`'s log, in the purge's transaction `w`.
 pub(super) fn purge_in(w: &WriteTransaction, id: DocId, vid: VersionId) -> Result<(), StoreError> {
     if planted_kept_on_purge() {
@@ -211,6 +222,162 @@ pub(super) fn purge_in(w: &WriteTransaction, id: DocId, vid: VersionId) -> Resul
     }
     super::turns::remove_in(w, BLOB_VERB_LOGS, id, &[vid])?;
     Ok(())
+}
+
+/// `log` without the addresses `goes` takes: each is [`PURGED_ADDRESS`] among the nodes read and
+/// written, and wherever it stands in an argument; an argument that is the address's words alone
+/// (a verb that takes the node by its name) goes whole. The verb's first word stays. Whether
+/// anything went.
+fn clear_addresses(log: &mut VerbLog, goes: Goes<'_>) -> bool {
+    let mut gone: Vec<NodeKey> = addresses_of(log).filter(|k| goes(k, None)).collect();
+    // the longest first: one address can be the start of another's
+    gone.sort_by_key(|k| (std::cmp::Reverse(k.as_str().len()), k.clone()));
+    gone.dedup();
+    let words: Vec<String> = gone.iter().flat_map(NodeKey::words).collect();
+    let mut hit = false;
+    for c in &mut log.calls {
+        for s in c.read.iter_mut().chain(&mut c.wrote) {
+            if gone.iter().any(|k| k.as_str() == s) {
+                PURGED_ADDRESS.clone_into(s);
+                hit = true;
+            }
+        }
+        for s in c.argv.iter_mut().skip(1) {
+            let was = s.clone();
+            if words.contains(s) {
+                PURGED_ADDRESS.clone_into(s);
+            }
+            for k in &gone {
+                if s.contains(k.as_str()) {
+                    *s = s.replace(k.as_str(), PURGED_ADDRESS);
+                }
+            }
+            hit |= *s != was;
+        }
+    }
+    hit
+}
+
+/// The node addresses a log names: among the nodes read and written, and as an argument.
+fn addresses_of(log: &VerbLog) -> impl Iterator<Item = NodeKey> + '_ {
+    let all = log.calls.iter().flat_map(|c| {
+        let args = c.argv.iter().skip(1);
+        c.read.iter().chain(&c.wrote).chain(args)
+    });
+    all.filter_map(|s| NodeKey::parse(s))
+}
+
+/// Every node address doc `id`'s logs name, into `out`.
+pub(super) fn addresses_in(
+    r: &redb::ReadTransaction,
+    id: DocId,
+    out: &mut std::collections::BTreeSet<NodeKey>,
+) -> Result<(), StoreError> {
+    let Some(t) = super::turns::open_read(r, BLOB_VERB_LOGS)? else {
+        return Ok(());
+    };
+    for kv in t.range((id, 0)..=(id, u64::MAX))? {
+        if let Some(log) = dec(kv?.1.value()) {
+            out.extend(addresses_of(&log));
+        }
+    }
+    Ok(())
+}
+
+/// How many of doc `id`'s logs hold a text `hits` finds, in an argument or an address.
+pub(super) fn count_logs(
+    r: &redb::ReadTransaction,
+    id: DocId,
+    hits: &dyn Fn(&str) -> bool,
+) -> Result<u64, StoreError> {
+    let Some(t) = super::turns::open_read(r, BLOB_VERB_LOGS)? else {
+        return Ok(0);
+    };
+    let mut n = 0;
+    for kv in t.range((id, 0)..=(id, u64::MAX))? {
+        let Some(log) = dec(kv?.1.value()) else {
+            continue;
+        };
+        let argued = log
+            .calls
+            .iter()
+            .any(|c| c.argv.iter().skip(1).any(|s| hits(s)));
+        let named = argued || addresses_of(&log).any(|k| super::annot::address_hits(&k, hits));
+        n += u64::from(named);
+    }
+    Ok(n)
+}
+
+/// Change each of doc `id`'s logs with `f`, in `w`; a log `f` says it changed is written back.
+/// One this kit can't read goes: what it holds can't be looked at. Returns how many changed.
+fn rewrite_in(
+    w: &WriteTransaction,
+    id: DocId,
+    f: &mut dyn FnMut(&mut VerbLog) -> bool,
+) -> Result<u64, StoreError> {
+    use redb::TableHandle;
+    if !super::history::has_table(w, BLOB_VERB_LOGS.name())? {
+        return Ok(0);
+    }
+    let mut t = w.open_table(BLOB_VERB_LOGS)?;
+    let mut rows: Vec<(VersionId, Option<Vec<u8>>)> = Vec::new();
+    for kv in t.range((id, 0)..=(id, u64::MAX))? {
+        let (k, v) = kv?;
+        let vid = k.value().1;
+        match dec(v.value()) {
+            Some(mut log) => {
+                if f(&mut log) {
+                    rows.push((vid, Some(enc(&log))));
+                }
+            }
+            None => rows.push((vid, None)),
+        }
+    }
+    for (vid, b) in &rows {
+        match b {
+            Some(b) => t.insert((id, *vid), b.as_slice())?,
+            None => t.remove((id, *vid))?,
+        };
+    }
+    Ok(rows.len() as u64)
+}
+
+/// A purge's, in its transaction `w`, once the purged versions' own logs are gone: the addresses
+/// `goes` takes go from the logs of the versions that stay (the version that renamed a node names
+/// its old address). Returns the logs changed.
+pub(super) fn forget_addresses(
+    w: &WriteTransaction,
+    id: DocId,
+    goes: Goes<'_>,
+) -> Result<u64, StoreError> {
+    if planted_addresses_kept() {
+        return Ok(0);
+    }
+    rewrite_in(w, id, &mut |log| clear_addresses(log, goes))
+}
+
+/// A purge by text's, in its transaction `w`: every argument that holds the text goes whole from
+/// every log of doc `id`, and every address `goes` takes. The verb's first word and the rest of the
+/// call stay. Returns the logs changed.
+pub(super) fn forget_text(
+    w: &WriteTransaction,
+    id: DocId,
+    text: &super::TextQuery,
+    goes: Goes<'_>,
+) -> Result<u64, StoreError> {
+    if planted_addresses_kept() {
+        return Ok(0);
+    }
+    rewrite_in(w, id, &mut |log| {
+        let mut hit = clear_addresses(log, goes);
+        for s in log.calls.iter_mut().flat_map(|c| c.argv.iter_mut().skip(1)) {
+            if text.takes(s) {
+                PURGED_ADDRESS.clone_into(s);
+                hit = true;
+            }
+        }
+        hit
+    })
 }
 
 /// The log of `(id, vid)` in a table [`super::turns::open_read`] gave for [`BLOB_VERB_LOGS`].
@@ -275,6 +442,7 @@ impl super::DocStore {
         vid: VersionId,
         by: &str,
         log: &VerbLog,
+        wa: WriteAs,
     ) -> Result<Result<(), LogRefused>, StoreError> {
         let bytes = enc(log);
         if bytes.len() > VERB_LOG_MAX_BYTES || log.calls.len() > VERB_LOG_CALLS_MAX {
@@ -285,7 +453,7 @@ impl super::DocStore {
             };
             return Ok(Err(LogRefused::TooLarge { size, limit }));
         }
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         {
             let v = {
                 let t = w.open_table(super::blob::BLOB_VERSIONS)?;
@@ -384,14 +552,61 @@ mod tests {
         assert_eq!(dec(&long), None, "row: trailing bytes are no log");
     }
 
+    /// An address goes from every place of a log it can stand in: whole, inside an argument (also
+    /// where another address starts with it), and as the words it is made of. The verb's first
+    /// word and every other address stay.
+    #[test]
+    fn an_address_goes_from_every_place_of_a_log() {
+        let call = |argv: &[&str], read: &[&str], wrote: &[&str]| {
+            let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            LoggedCall::new(v(argv), v(read), v(wrote))
+        };
+        let (old, longer) = ("@ob:Ann%20Ex", "@ob:Ann%20Example");
+        let mut log = VerbLog::new(
+            None,
+            1,
+            vec![
+                call(
+                    &["object", "rename", old, "@ob:Crate"],
+                    &[old],
+                    &[old, "@ob:Crate"],
+                ),
+                call(&["object", "rename", "Ann Ex", "Crate"], &[], &[old]),
+                call(
+                    &["set", "{\"at\":\"@ob:Ann%20Ex\"}", longer],
+                    &[longer],
+                    &[old],
+                ),
+                call(&["Ann Ex", "x"], &[], &[old]),
+            ],
+        );
+        let goes = |k: &NodeKey, _: Option<VersionId>| k.as_str() == old || k.as_str() == longer;
+        assert!(clear_addresses(&mut log, &goes));
+        let p = PURGED_ADDRESS;
+        let want = [
+            call(
+                &["object", "rename", p, "@ob:Crate"],
+                &[p],
+                &[p, "@ob:Crate"],
+            ),
+            call(&["object", "rename", p, "Crate"], &[], &[p]),
+            call(&["set", "{\"at\":\"@purged\"}", p], &[p], &[p]),
+            call(&["Ann Ex", "x"], &[], &[p]),
+        ];
+        assert_eq!(log.calls, want, "row: each place");
+        assert!(!clear_addresses(&mut log, &goes), "row: nothing left");
+    }
+
     /// A blob doc in space `ws`: version 1 (the import), version 2 (current).
     fn blob_doc(s: &super::super::DocStore) -> DocId {
         use crate::blob::BlobId;
         use crate::store::{BlobReason, BlobVersion, DocKey, DocMeta};
-        let k = s.blob_space_or_create("ws", [7; 32]).unwrap();
+        let k = s
+            .blob_space_or_create("ws", [7; 32], crate::store::KIT)
+            .unwrap();
         let id = |b: u8| BlobId::from_slice(&[b; 32]).unwrap();
-        s.blob_index(k.no, &id(1), 3, 1).unwrap();
-        s.blob_index(k.no, &id(2), 3, 1).unwrap();
+        s.blob_index(k.no, &id(1), 3, 1, crate::store::KIT).unwrap();
+        s.blob_index(k.no, &id(2), 3, 1, crate::store::KIT).unwrap();
         let meta = DocMeta {
             key: DocKey {
                 space: "ws".into(),
@@ -439,7 +654,7 @@ mod tests {
         let path = dir.join("docs.redb");
         let s = super::super::DocStore::open(&path).unwrap();
         let doc = blob_doc(&s);
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         {
             let mut t = w.open_table(BLOB_VERB_LOGS).unwrap();
             for vid in [1u64, 2, 99] {

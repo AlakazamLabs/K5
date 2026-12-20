@@ -49,7 +49,7 @@ impl TmpDir {
         self.0.join("docs.redb")
     }
     fn bytes(&self) -> Vec<u8> {
-        std::fs::read(self.db()).unwrap()
+        crate::store::closed_file::read_closed(&self.db()).unwrap()
     }
 }
 impl Drop for TmpDir {
@@ -310,4 +310,108 @@ fn a_rewrite_and_a_purge_copy_the_native_tables_through() {
             before.len()
         );
     });
+}
+
+/// Rows of a second generation beside a native doc's current one (a build with the native engine
+/// stopped between two generations, `native_sweep.rs`): this build opens the store and serves
+/// its other docs, and never removes the rows. A rewrite would copy them, so a purge of the Yrs
+/// doc and a whole-store rewrite are refused, typed as the native doc's (`MPC-E169`), before
+/// anything changes; a build with the engine removes them at its next open. The same store with
+/// one generation is rewritten (the row above).
+#[test]
+fn a_rewrite_never_carries_a_second_generation() {
+    let t = TmpDir::new("second-gen");
+    let n = mixed_store(&t);
+    {
+        let db = Database::open(t.db()).unwrap();
+        let w = db.begin_write().unwrap();
+        w.open_table(RECORDS)
+            .unwrap()
+            .insert((n, 1, 0), b"a later generation's record".as_slice())
+            .unwrap();
+        w.commit().unwrap();
+    }
+    let before = native_rows(&t, n);
+    assert_eq!(before.len(), 5, "control: the native doc's rows");
+    let s = Arc::new(DocStore::open(t.db()).expect("row: the store opens"));
+    let m = mgr(&s);
+    let sess = m.open(Arc::new(MD), &key("y.md"), None).unwrap();
+    let who = Participant::new("a", "A", "#123456", ParticipantKind::Person, "cli");
+    let c = sess.join(who, Stay::Held).unwrap().conn;
+    sess.replace_text(c, ROOT, "yrs, edited\n").unwrap();
+    let version = sess.read(c).unwrap().version;
+    let purged = sess.purge(c, PurgeRequest::new(PurgeScope::History));
+    assert!(purged.is_err(), "row: a purge is refused: {purged:?}");
+    assert_native_missing(&purged.err().unwrap(), "purge of another doc");
+    let now = sess.read(c).unwrap();
+    assert_eq!(
+        (now.version, now.text_by_root[0].1.as_str()),
+        (version, "yrs, edited\n"),
+        "row: the refused purge changed nothing"
+    );
+    let missing = StoreError::NativeEngineMissing {
+        stored: NATIVE.0.into(),
+        stored_format: NATIVE.1,
+    };
+    assert_eq!(s.check_rewritable(), Err(missing.clone()), "row: the check");
+    let blockers = s.rewrite_blockers().unwrap();
+    assert_eq!(
+        blockers
+            .iter()
+            .map(|b| (b.doc, b.key.clone()))
+            .collect::<Vec<_>>(),
+        [(n, Some(key("n.md")))],
+        "row: the doc in the way is named"
+    );
+    assert_eq!(
+        s.rewrite_file().err(),
+        Some(missing),
+        "row: a rewrite is refused"
+    );
+    sess.replace_text(c, ROOT, "yrs, edited again\n").unwrap();
+    drop(sess);
+    m.release().unwrap();
+    drop(m);
+    drop(s);
+    assert!(
+        native_rows(&t, n) == before,
+        "row: the native doc's rows are unchanged"
+    );
+    println!(
+        "second generation: purge and rewrite refused, {} rows kept",
+        before.len()
+    );
+}
+
+/// What stands in the way of a rewrite doesn't keep the store shut: with a rewrite owed, or with
+/// the native doc's generation row gone (its records alone are still an engine store), this build
+/// opens it, every row of the doc as it was.
+#[test]
+fn a_store_in_the_way_of_its_rewrite_still_opens() {
+    let t = TmpDir::new("owed");
+    let n = mixed_store(&t);
+    let raw = |f: &dyn Fn(&redb::WriteTransaction)| {
+        let db = Database::open(t.db()).unwrap();
+        let w = db.begin_write().unwrap();
+        f(&w);
+        w.commit().unwrap();
+    };
+    raw(&|w| {
+        let mut r = w.open_table(RECORDS).unwrap();
+        r.insert((n, 1, 0), b"a later generation's record".as_slice())
+            .unwrap();
+        let mut m = w.open_table(META).unwrap();
+        m.insert(REWRITE_PENDING, 1).unwrap();
+    });
+    let before = native_rows(&t, n);
+    drop(DocStore::open(t.db()).expect("row: it opens with the rewrite owed"));
+    assert!(native_rows(&t, n) == before, "row: the rows are unchanged");
+    raw(&|w| {
+        w.open_table(GENS).unwrap().remove(n).unwrap();
+    });
+    let before = native_rows(&t, n);
+    let s = DocStore::open(t.db()).expect("row: it opens with no generation row");
+    assert_eq!(s.rewrite_blockers().unwrap().len(), 1);
+    drop(s);
+    assert!(native_rows(&t, n) == before, "row: the rows are unchanged");
 }

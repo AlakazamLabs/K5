@@ -153,6 +153,13 @@ fn cannot_edit() -> SessionError {
     SessionError::Forbidden { need: Need::Edit }
 }
 
+/// The config at writers cap `cap` (0: no cap), set here: never the test build's environment.
+fn capped(cap: usize) -> Config {
+    let mut c = Config::default();
+    c.writers_max = cap;
+    c
+}
+
 #[test]
 fn read_only_person_joins_and_leaves_add_no_client_rows() {
     let f = fx("reader", Config::default());
@@ -210,30 +217,73 @@ fn watcher_joins_past_the_limit_add_no_client_rows() {
     );
 }
 
-/// The count moves: each join that edits leaves one row, naming its owner.
+/// The count moves: each join that edits leaves one row, naming its owner. Where everybody
+/// shares (cap 1) the same three edits leave no row: they go in under the doc's one shared
+/// writer, which nobody owns, and each change names its person and the connection that made it.
 #[test]
 fn control_a_writer_who_edits_adds_a_client_row() {
-    let f = fx("writer", Config::default());
-    f.grant("writer", Rights::editor());
-    let before = f.rows();
-    let mut clients = HashSet::new();
-    for k in 0..3 {
-        let j = f.s.join(person("writer"), Stay::Held).unwrap();
-        clients.insert(j.client);
-        let t = f.s.read(j.conn).unwrap().text_by_root.remove(0).1;
-        f.s.replace_text(j.conn, ROOT, &format!("{t}w{k}\n"))
-            .unwrap();
+    for cap in [0, 1] {
+        let f = fx("writer", capped(cap));
+        f.grant("writer", Rights::editor());
+        let before = f.rows();
+        let mut clients = HashSet::new();
+        let mut wires = Vec::new();
+        for k in 0..3 {
+            let j = f.s.join(person("writer"), Stay::Held).unwrap();
+            assert_eq!(j.shared_writer, cap == 1, "control: cap {cap}: shares");
+            clients.insert(j.client);
+            wires.push(j.wire_id);
+            let t = f.s.read(j.conn).unwrap().text_by_root.remove(0).1;
+            f.s.replace_text(j.conn, ROOT, &format!("{t}w{k}\n"))
+                .unwrap();
+            let owner = f.store.client_owner(f.id, j.client).unwrap();
+            if cap == 0 {
+                assert_eq!(
+                    owner.as_deref(),
+                    Some("writer"),
+                    "cap {cap}: the edit's client ID names its owner once it has edited"
+                );
+            } else {
+                assert_eq!(owner, None, "row: cap {cap}: a handle is nobody's writer");
+            }
+            f.s.leave(j.conn).unwrap();
+        }
+        let after = f.rows();
+        println!("control writer, cap {cap}: 3 edits, clients_of rows {before} -> {after}");
         assert_eq!(
-            f.store.client_owner(f.id, j.client).unwrap().as_deref(),
-            Some("writer"),
-            "the edit's client ID names its owner once it has edited"
+            clients.len(),
+            3,
+            "cap {cap}: a person's join mints a new client ID"
         );
-        f.s.leave(j.conn).unwrap();
+        if cap == 0 {
+            assert_eq!(
+                after,
+                before + 3,
+                "cap {cap}: one row per client ID that edited"
+            );
+            continue;
+        }
+        assert_eq!(
+            after, before,
+            "row: cap {cap}: the shared writer has no owner row"
+        );
+        let shared = f.store.shared_writers_for_tests(f.id).unwrap();
+        assert_eq!(
+            shared.len(),
+            1,
+            "row: cap {cap}: one shared writer: {shared:?}"
+        );
+        let log = f.store.load(f.id).unwrap().updates;
+        let last: Vec<(String, u64)> = log[log.len() - 3..]
+            .iter()
+            .map(|(_, e)| (e.author.clone(), e.client))
+            .collect();
+        let want: Vec<(String, u64)> = wires.iter().map(|w| ("writer".to_owned(), *w)).collect();
+        assert_eq!(
+            last, want,
+            "row: cap {cap}: each change names its person and its connection"
+        );
     }
-    let after = f.rows();
-    println!("control writer: 3 edits, clients_of rows {before} -> {after}");
-    assert_eq!(clients.len(), 3, "a person's join mints a new client ID");
-    assert_eq!(after, before + 3, "one row per client ID that edited");
 }
 
 /// Edit rights alone add nothing: the row waits for a change.
@@ -357,38 +407,77 @@ fn own_replica_rising_on_a_recheck_has_its_rows_at_once() {
 
 /// D1 reads owners from a map built once per load: a change through a client ID the map doesn't
 /// know yet still counts as its writer's own afterwards, so the writer's next edit inside that
-/// text keeps the characters around it.
+/// text keeps the characters around it. Where everybody shares (cap 1), a and b write under the
+/// one shared writer, whose first change is a's: b's word is told from a's by its change, and b's
+/// next edit inside it keeps b's characters just the same.
 #[test]
 fn a_first_change_counts_as_its_writers_own() {
-    let f = fx("own-text", Config::default());
-    f.grant("a", Rights::editor());
-    f.grant("b", Rights::editor());
-    // a's edit builds the session's owner map, before b has a client ID
-    let a = f.s.join(person("a"), Stay::Held).unwrap();
-    let t = f.s.read(a.conn).unwrap().text_by_root.remove(0).1;
-    f.s.replace_text(a.conn, ROOT, &format!("{t}from a\n"))
-        .unwrap();
-    let b = f.s.join(person("b"), Stay::Held).unwrap();
-    let t = f.s.read(b.conn).unwrap().text_by_root.remove(0).1;
-    f.s.replace_text(b.conn, ROOT, &format!("{t}quip\n"))
-        .unwrap();
-    let id_of_q = |f: &Fx| {
-        let c = f.s.char_blame(ROOT).unwrap();
-        c.iter()
-            .find(|x| x.ch == 'q')
-            .map(|x| (x.client, x.clock))
-            .unwrap()
-    };
-    let before = id_of_q(&f);
-    assert_eq!(before.0, b.client, "b wrote the word");
-    let t = f.s.read(b.conn).unwrap().text_by_root.remove(0).1;
-    f.s.replace_text(b.conn, ROOT, &t.replace("quip", "qUip"))
-        .unwrap();
-    assert_eq!(
-        id_of_q(&f),
-        before,
-        "b's own character stays in place when b edits next to it"
-    );
+    for cap in [0, 1] {
+        let f = fx("own-text", capped(cap));
+        f.grant("a", Rights::editor());
+        f.grant("b", Rights::editor());
+        // a's edit builds the session's owner map, before b has a client ID
+        let a = f.s.join(person("a"), Stay::Held).unwrap();
+        assert_eq!(a.shared_writer, cap == 1, "control: cap {cap}: a shares");
+        let t = f.s.read(a.conn).unwrap().text_by_root.remove(0).1;
+        f.s.replace_text(a.conn, ROOT, &format!("{t}from a\n"))
+            .unwrap();
+        let b = f.s.join(person("b"), Stay::Held).unwrap();
+        assert_eq!(b.shared_writer, cap == 1, "control: cap {cap}: b shares");
+        let t = f.s.read(b.conn).unwrap().text_by_root.remove(0).1;
+        f.s.replace_text(b.conn, ROOT, &format!("{t}quip\n"))
+            .unwrap();
+        let blame_of = |f: &Fx, ch: char| {
+            let c = f.s.char_blame(ROOT).unwrap();
+            c.into_iter().find(|x| x.ch == ch).unwrap()
+        };
+        let id_of_q = |f: &Fx| {
+            let q = blame_of(f, 'q');
+            (q.client, q.clock)
+        };
+        let before = id_of_q(&f);
+        if cap == 0 {
+            assert_eq!(before.0, b.client, "cap {cap}: b wrote the word");
+        } else {
+            // b's client is its handle, never a writer: who wrote is read from the change
+            let (q, fr) = (blame_of(&f, 'q'), blame_of(&f, 'f'));
+            assert_eq!(
+                q.client, fr.client,
+                "control: cap {cap}: a and b write under one writer"
+            );
+            assert_ne!(
+                q.client, b.client,
+                "control: cap {cap}: b's handle is no writer of the doc"
+            );
+            assert_eq!(
+                q.pid.as_deref(),
+                Some("b"),
+                "row: cap {cap}: b wrote the word"
+            );
+            assert_eq!(
+                fr.pid.as_deref(),
+                Some("a"),
+                "row: cap {cap}: a wrote its line"
+            );
+            assert!(
+                q.change.is_some() && q.change != fr.change,
+                "row: cap {cap}: b's word is b's own change: {q:?}, {fr:?}"
+            );
+        }
+        let t = f.s.read(b.conn).unwrap().text_by_root.remove(0).1;
+        f.s.replace_text(b.conn, ROOT, &t.replace("quip", "qUip"))
+            .unwrap();
+        assert_eq!(
+            id_of_q(&f),
+            before,
+            "row: cap {cap}: b's own character stays in place when b edits next to it"
+        );
+        assert_eq!(
+            blame_of(&f, 'q').pid.as_deref(),
+            Some("b"),
+            "row: cap {cap}: the word is still b's"
+        );
+    }
 }
 
 /// the `joins_1m`, **for read-only joins only**: 10^6 joins and leaves by a read-only

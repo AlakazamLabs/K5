@@ -32,7 +32,10 @@ use super::blob::{adjust_ref, dec_row, space_in, PurgedBlob, BLOBS};
 use super::enc::{R, W};
 use super::history::{dec_record, has_table, NewChange, REVERTS};
 use super::structured::{ElemOpKind, ElemRoot};
-use super::{dec_meta, dec_version_full, DocId, DocStore, StoreError, VersionId, DOCS, VERSIONS};
+use super::WriteAs;
+use super::{
+    dec_meta, dec_version_full, DocId, DocStore, PassedRow, StoreError, VersionId, DOCS, VERSIONS,
+};
 use crate::blob::{BlobId, BlobRef, BlobRefState, BlobRefs};
 use crate::doc::Neutral;
 use crate::elem::Value;
@@ -179,47 +182,99 @@ fn take_in(
 /// transaction `w`: any of them a row names with no count, in that row's doc's own space, takes
 /// the count now, so the removal leaves it. One read of the table per removal with something to
 /// remove, and a doc lookup per match.
+///
+/// Returns the blobs of `rows` the removal must leave though no count was taken: a row naming one
+/// that this kit can't read (damage, or a later kit's, whose count isn't known), or one whose doc's
+/// own row or space row it can't read (its space isn't known), or whose own index row it can't. The
+/// table holds every doc's rows, so one of them never stops the removal of any other blob, a GC's
+/// or a purge's; and none of them is written over.
 pub(super) fn claim_named(
     w: &WriteTransaction,
     rows: &[(u64, BlobId, u64)],
-) -> Result<(), StoreError> {
+    passed: &mut Vec<PassedRow>,
+) -> Result<HashSet<BlobId>, StoreError> {
+    let mut held = HashSet::new();
     if rows.is_empty() || planted_gc_ignores_names() || !has_table(w, DOC_BLOB_REFS.name())? {
-        return Ok(());
+        return Ok(held);
     }
     let due: HashSet<(u64, BlobId)> = rows.iter().map(|(no, id, _)| (*no, *id)).collect();
     let ids: HashSet<BlobId> = rows.iter().map(|r| r.1).collect();
     let mut waiting = Vec::new();
     for kv in w.open_table(DOC_BLOB_REFS)?.iter()? {
         let (k, v) = kv?;
-        if dec_ref(v.value())? != 0 {
+        let (doc, hex) = k.value();
+        // a name this kit can't read names no blob it knows: told, and passed over
+        let Some(b) = BlobId::from_hex(hex) else {
+            passed.push(PassedRow {
+                table: "doc_blob_refs",
+                doc: Some(doc),
+                blob: None,
+                at: None,
+                done: PassedRow::PASSED_OVER,
+                counts_kept: 0,
+            });
+            continue;
+        };
+        if !ids.contains(&b) {
             continue;
         }
-        let (doc, hex) = k.value();
-        let b = BlobId::from_hex(hex).ok_or(StoreError::Corrupt("doc blob ref id"))?;
-        if ids.contains(&b) {
-            waiting.push((doc, b));
+        match dec_ref(v.value()) {
+            Ok(0) => waiting.push((doc, b)),
+            Ok(_) => {}
+            Err(e) if crate::beta_plant::planted("damaged-ref-stops-every-removal") => {
+                return Err(e)
+            }
+            // whether it holds a count isn't known
+            Err(StoreError::Corrupt(_)) => {
+                held.insert(b);
+                passed.push(PassedRow::blob_kept("doc_blob_refs", Some(doc), Some(b)));
+            }
+            Err(e) => return Err(e),
         }
     }
     for (doc, b) in waiting {
-        let space = {
+        let meta = {
             let docs = w.open_table(DOCS)?;
             let m = docs.get(doc)?;
-            // a doc an older kit deleted: its rows wait for the next open's sweep
-            m.map(|m| dec_meta(m.value())).transpose()?
+            m.map(|m| dec_meta(m.value()))
         };
-        let Some(meta) = space else { continue };
+        let meta = match meta {
+            Some(Ok(m)) => m,
+            // a doc an older kit deleted: its rows wait for the next open's sweep
+            None => continue,
+            // which space it is in isn't known
+            Some(Err(StoreError::Corrupt(_))) => {
+                held.insert(b);
+                passed.push(PassedRow::blob_kept("docs", Some(doc), Some(b)));
+                continue;
+            }
+            Some(Err(e)) => return Err(e),
+        };
         let no = match space_in(w, &meta.key.space) {
             Ok(k) => k.no,
             Err(StoreError::NoBlobSpace) => continue,
+            Err(StoreError::Corrupt(_)) => {
+                held.insert(b);
+                passed.push(PassedRow::blob_kept("blob_spaces", Some(doc), Some(b)));
+                continue;
+            }
             Err(e) => return Err(e),
         };
         if due.contains(&(no, b)) {
-            adjust_ref(w, no, &b, 1, 0)?;
+            match adjust_ref(w, no, &b, 1, 0) {
+                Ok(()) => {}
+                Err(StoreError::Corrupt(_)) => {
+                    held.insert(b);
+                    passed.push(PassedRow::blob_kept("blobs", Some(doc), Some(b)));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             w.open_table(DOC_BLOB_REFS)?
                 .insert((doc, b.to_hex().as_str()), enc_ref(no).as_slice())?;
         }
     }
-    Ok(())
+    Ok(held)
 }
 
 /// The planted fault [`crate::differential::BlobRefMutant::GcIgnoresNames`].
@@ -266,6 +321,19 @@ fn release(w: &WriteTransaction, no: u64, id: &BlobId, now: Option<u64>) -> Resu
     }
 }
 
+/// [`rows_of`], without those that don't decode.
+fn readable_rows_of(w: &WriteTransaction, id: DocId) -> Result<Vec<(BlobId, u64)>, StoreError> {
+    let t = w.open_table(DOC_BLOB_REFS)?;
+    let mut out = Vec::new();
+    for kv in t.range((id, "")..(id + 1, ""))? {
+        let (k, v) = kv?;
+        if let (Some(b), Ok(n)) = (BlobId::from_hex(k.value().1), dec_ref(v.value())) {
+            out.push((b, n));
+        }
+    }
+    Ok(out)
+}
+
 /// Every row of doc `id`, as `(blob, space number)`.
 fn rows_of(w: &WriteTransaction, id: DocId) -> Result<Vec<(BlobId, u64)>, StoreError> {
     let t = w.open_table(DOC_BLOB_REFS)?;
@@ -283,7 +351,8 @@ pub(super) fn delete_rows(w: &WriteTransaction, id: DocId, now: u64) -> Result<(
     if !has_table(w, DOC_BLOB_REFS.name())? {
         return Ok(());
     }
-    for (b, no) in rows_of(w, id)? {
+    // (a name that doesn't decode: its blob is kept too long, never one deleted that another uses)
+    for (b, no) in readable_rows_of(w, id)? {
         release(w, no, &b, Some(now))?;
     }
     w.open_table(DOC_BLOB_REFS)?
@@ -293,9 +362,45 @@ pub(super) fn delete_rows(w: &WriteTransaction, id: DocId, now: u64) -> Result<(
 
 /// The orphan sweep's hook: a doc an older kit deleted left its rows and their counts. They go
 /// back keeping each blob's time: nothing names it, and an open has no host clock.
-pub(super) fn release_orphan(w: &WriteTransaction, id: DocId) -> Result<(), StoreError> {
-    for (b, no) in rows_of(w, id)? {
-        release(w, no, &b, None)?;
+///
+/// Every open runs it, and the doc is gone, so nobody could mend a row of it from the doc: a row
+/// this kit can't read (damage, or a later kit's) gives nothing back and goes with the rest, and
+/// so does one naming a blob whose own row it can't read ([`super::blob::release_kept_time`]).
+/// Each such blob is kept, its count one too high; never one taken that a doc still uses. Each
+/// such row is told to the host once ([`PassedRow`]).
+pub(super) fn release_orphan(
+    w: &WriteTransaction,
+    id: DocId,
+    passed: &mut Vec<PassedRow>,
+) -> Result<(), StoreError> {
+    let rows = if crate::beta_plant::planted("orphan-ref-shuts-the-store") {
+        rows_of(w, id)?
+    } else {
+        // each one it can't read is told: the blob it names, if that can be read, may hold one
+        // count too many
+        let t = w.open_table(DOC_BLOB_REFS)?;
+        let mut out = Vec::new();
+        for kv in t.range((id, "")..(id + 1, ""))? {
+            let (k, v) = kv?;
+            let b = BlobId::from_hex(k.value().1);
+            match (b, dec_ref(v.value())) {
+                (Some(b), Ok(n)) => out.push((b, n)),
+                (b, _) => passed.push(PassedRow {
+                    table: "doc_blob_refs",
+                    doc: Some(id),
+                    blob: b,
+                    at: None,
+                    done: PassedRow::REMOVED_WITH_ITS_DOC,
+                    counts_kept: u64::from(b.is_some()),
+                }),
+            }
+        }
+        out
+    };
+    for (b, no) in rows {
+        if no != 0 {
+            super::blob::release_kept_time(w, no, &b, id, passed)?;
+        }
     }
     Ok(())
 }
@@ -315,16 +420,20 @@ pub(super) fn recompute_in(
         return Ok(Vec::new());
     }
     let mut named = live.clone();
+    // what an unreadable version names isn't known: then no blob is released
+    let mut unread = false;
     for kv in w.open_table(VERSIONS)?.range((id, 0)..=(id, u64::MAX))? {
-        let (v, _) = dec_version_full(kv?.1.value())?;
-        names_in_content(&v.content, roots, &mut named);
+        match dec_version_full(kv?.1.value()) {
+            Ok((v, _)) => names_in_content(&v.content, roots, &mut named),
+            Err(_) => unread = true,
+        }
     }
     for kv in w.open_table(REVERTS)?.range((id, 0)..=(id, u64::MAX))? {
         let rec = dec_record(kv?.1.value())?;
         named.extend(names_in_elems(&rec.elems, roots).0);
     }
     take_in(w, id, &named, &BTreeSet::new(), now)?;
-    if !has_table(w, DOC_BLOB_REFS.name())? {
+    if unread || !has_table(w, DOC_BLOB_REFS.name())? {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -461,6 +570,7 @@ impl DocStore {
         id: DocId,
         live: &BTreeSet<BlobId>,
         now: u64,
+        wa: WriteAs,
     ) -> Result<u64, StoreError> {
         if live.is_empty() {
             return Ok(0);
@@ -495,7 +605,7 @@ impl DocStore {
         if need.is_empty() {
             return Ok(0);
         }
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         take_in(&w, id, &need, &BTreeSet::new(), now)?;
         w.commit()?;
         Ok(need.len() as u64)

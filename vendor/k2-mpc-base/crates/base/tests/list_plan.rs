@@ -10,9 +10,7 @@
 //!   ops at once, a reload), a doc planning by the index and a doc planning by the full read
 //!   give the same applied stream, the same update bytes and the same state;
 //! - the planted fault "a fast insert after an anchor lands one slot late"
-//!   (`ListPlanMutant`) is caught by that row, by name;
-//! - the measurement (ignored; run on a build node): the plan's time per single insert and
-//!   delete at 1,000 and 10,000 elements, from the kit's profile scopes, and the ratio.
+//!   (`ListPlanMutant`) is caught by that row, by name.
 //!
 //! Each row is a function returning `Err("<row name>: ...")`. Public API only.
 

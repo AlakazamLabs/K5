@@ -18,12 +18,13 @@ dependencies (`../kessel-crdt-order`, `../kessel-crdt-reg`) resolve: `kessel-crd
 slot order: FugueMax over opaque slot IDs) and `kessel-crdt-reg` (per-element registers). The two
 never depend on each other.
 
-- From: the public source of `kessel-crdt` 0.0.5 (https://github.com/AlakazamLabs/kessel, tag
-  `kessel-crdt-v0.0.5`; the crates.io release's `.crate` doesn't carry these three); the three
-  crates' trees are unchanged from it: its workspace's `crates/kessel-crdt-model`,
+- From: the public source of `kessel-crdt` 0.0.6 (https://github.com/AlakazamLabs/kessel, tag
+  `kessel-crdt-v0.0.6`, commit `0af7c4104149666179252ee5599e926b75feb411`; the crates.io
+  release's `.crate` doesn't carry these three): its workspace's `crates/kessel-crdt-model`,
   `crates/kessel-crdt-order` and `crates/kessel-crdt-reg` (`kessel-crdt-model` 0.4.1,
   `kessel-crdt-order` 0.1.0, `kessel-crdt-reg` 0.1.0; none is published). Each directory here is
-  byte for byte that crate's directory in the release.
+  byte for byte that crate's directory in the release. Since 0.0.5 only `kessel-crdt-model`'s doc
+  comments changed (four, in four files); its code and the other two crates are as they were.
 - Licence: MIT OR Apache-2.0 (each manifest's `license`). The texts are the release workspace's
   root `LICENSE-MIT` and `LICENSE-APACHE`, byte for byte this repo's own root `LICENSE-MIT` and
   `LICENSE-APACHE`.

@@ -1,9 +1,13 @@
 //! N−1 of a multi-step undo's one change (tools/n1/n1.sh `layout-undo`), built against the
 //! previous release. The store comes from this repo's `n1_undo_producer`: a person's
-//! `undo --steps 2` over two changes, committed as one change (its seq in `undo.seq`). The
-//! previous release must open the store, read the text the undo left, see the undo's change as
-//! one change of kind undo, and revert it (both steps come back, all or nothing); it then writes
-//! and rewrites the store, which this repo's `n1_undo_after` reads back.
+//! `undo --steps 2` over two changes, committed as one change (its seq in `undo.seq`), in a store
+//! written with the history details off (the default). The previous release must open the store,
+//! read the text the undo left, see the undo's change as one change of kind undo, and revert it
+//! (both steps come back, all or nothing); it then writes and rewrites the store, which this
+//! repo's `n1_undo_after` reads back. Two more stores hold what a release before v0.29.0 refuses
+//! at open, naming the feature bit, their bytes unchanged: the same undo written with the history
+//! details on (its steps' windows, `undo_step_windows`: bit 4), and a large undo, its runs packed
+//! (`provenance_runs`: bit 3).
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -87,8 +91,38 @@ fn main() {
     println!("the undo's change read and reverted; an edit written");
     mgr.release().unwrap();
     drop((s, mgr));
-    store.check_rewritable().expect("the previous release knows every table");
+    drop(store);
+    // the store was written with the history details off (the default): no table this release
+    // lacks, no bit; it rewrites the store as one of its own
+    let file = dir.join("docs.redb");
+    let store = DocStore::open(&file).unwrap();
+    store
+        .check_rewritable()
+        .expect("the previous release can rewrite a store written without the history details");
     store.rewrite_file().expect("the previous release rewrites the store");
+    drop(store);
     println!("store rewritten");
+    // the stores written with a feature bit after v0.28.3: the history details (bit 4: the undo
+    // steps' windows) and a large undo's packed runs (bit 3). A release before them refuses each at
+    // open, naming the bit, its bytes unchanged; one after opens it
+    let knows = |var: &str| std::env::var(var).as_deref() == Ok("1");
+    for (name, bit, knows) in [
+        ("details.redb", "bit 4", knows("N1_PREV_KNOWS_HISTORY_DETAILS")),
+        ("packed.redb", "bit 3", knows("N1_PREV_KNOWS_PACKED")),
+    ] {
+        let path = dir.join(name);
+        let bytes = std::fs::read(&path).unwrap();
+        match (knows, DocStore::open(&path)) {
+            (true, Ok(_)) => println!("{name} opened"),
+            (false, Err(e @ k2_mpc_base::store::StoreError::UnknownFeatures { .. })) => {
+                let said = e.to_string();
+                assert!(said.contains(bit), "{name}: the refusal names {bit}: {said}");
+                let after = std::fs::read(&path).unwrap();
+                assert_eq!(after, bytes, "{name}: the refused store's bytes");
+                println!("{name} refused at open: {e}");
+            }
+            (k, r) => panic!("{name}: knows {bit}: {k}; the open: {:?}", r.err()),
+        }
+    }
     println!("N-1 UNDO (older side) OK");
 }

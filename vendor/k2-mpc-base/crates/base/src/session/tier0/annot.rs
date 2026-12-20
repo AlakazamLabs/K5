@@ -29,7 +29,7 @@ use crate::annot::{
     ANNOT_RESOLVE_LOOKBACK,
 };
 use crate::index::{IndexView, NodeKey};
-use crate::store::{AnnotFail, Committed, Needles, Observed, MIN_MATCH};
+use crate::store::{AnnotFail, Committed, Observed, TextQuery};
 
 /// Who is calling, admitted.
 struct Caller {
@@ -42,6 +42,9 @@ struct Caller {
     store: Arc<DocStore>,
     /// The doc's current version.
     vid: VersionId,
+    /// The doc's writes, at the epoch it was loaded at ([`WriteAs`]): the call commits after
+    /// it let the lock go.
+    wa: WriteAs,
 }
 
 /// One version's index and its key map.
@@ -172,6 +175,22 @@ fn ev(op: AnnotOp, by: &Attribution) -> AnnotEvent {
 
 // ----- what an App viewer sees: pids become its handles -----
 
+/// `p` as the author of a row written `now`.
+fn unbound_attribution(p: &Participant, now: u64) -> Attribution {
+    Attribution {
+        pid: p.pid.clone(),
+        name: p.name.clone(),
+        via: p.via.clone(),
+        on_behalf_of: p.on_behalf_of.clone(),
+        at_ms: now,
+    }
+}
+
+/// [`unbound_attribution`], within the bounds a row keeps.
+pub(super) fn attribution_of(p: &Participant, now: u64) -> Result<Attribution> {
+    bound_attribution(unbound_attribution(p, now))
+}
+
 fn lens_attr(l: &mut super::super::handles::Lens<'_>, mut a: Attribution) -> Attribution {
     a.pid = l.pid(&a.pid);
     a.on_behalf_of = a.on_behalf_of.map(|p| l.pid(&p));
@@ -232,13 +251,7 @@ impl BlobSession {
                     .map_err(|retry_after_ms| SessionError::RateLimited { retry_after_ms })?;
             }
             let m = &st.members[i];
-            let attr = Attribution {
-                pid: m.p.pid.clone(),
-                name: m.p.name.clone(),
-                via: m.p.via.clone(),
-                on_behalf_of: m.p.on_behalf_of.clone(),
-                at_ms: now,
-            };
+            let attr = unbound_attribution(&m.p, now);
             Caller {
                 attr,
                 kind: m.p.kind,
@@ -247,6 +260,7 @@ impl BlobSession {
                 key: st.key.clone(),
                 store: Self::store(st)?,
                 vid: st.vid,
+                wa: st.wa(),
             }
         };
         let who = match need {
@@ -611,6 +625,7 @@ impl BlobSession {
             &first,
             &ev(AnnotOp::Created, &who.attr),
             self.config.annot_threads_max,
+            who.wa,
         ))?;
         self.annot_emit_done(&who, &done, AnnotOp::Created, mentions);
         Ok(self.thread_from(&who, done))
@@ -658,6 +673,7 @@ impl BlobSession {
             &c,
             &ev(AnnotOp::Replied, &who.attr),
             self.config.annot_comments_max,
+            who.wa,
         ))?;
         self.annot_emit_done(&who, &done, AnnotOp::Replied, mentions);
         Ok(self.thread_from(&who, done))
@@ -700,6 +716,7 @@ impl BlobSession {
                 };
                 Ok(Some(ev(op, &who.attr)))
             },
+            who.wa,
         ))?;
         self.annot_emit_done(&who, &done, op, Vec::new());
         Ok(self.thread_from(&who, done))
@@ -726,7 +743,10 @@ impl BlobSession {
                 || c.by.pid == me
                 || c.by.on_behalf_of.as_deref() == Some(me.as_str())
         };
-        let done = match fail(who.store.annot_delete(self.doc_id, t, n, &who.attr, &may)) {
+        let done = match fail(
+            who.store
+                .annot_delete(self.doc_id, t, n, &who.attr, &may, who.wa),
+        ) {
             Err(e @ SessionError::NotCommentAuthor { .. }) => {
                 self.emit(AuditEvent::Refused {
                     key: who.key.clone(),
@@ -790,6 +810,7 @@ impl BlobSession {
                 e.version = Some(at);
                 Ok(Some(e))
             },
+            who.wa,
         ))?;
         if let Some(seq) = done.seq {
             let key = match &target {
@@ -951,24 +972,25 @@ impl BlobSession {
     /// [`AnnotPurge::Text`] and [`AnnotPurge::All`] the anchors' copies of node names and
     /// hints (those anchors then read `Suspect(HintsPurged)` while their key is found, and get
     /// no new copy until a re-anchor). The threads, who and when stay; the history gets a
-    /// `Purged` row per thread. Audited as [`AuditEvent::Purged`]. A text is at least
-    /// [`MIN_MATCH`] bytes.
+    /// `Purged` row per thread. Audited as [`AuditEvent::Purged`]. A text is held whole, and a
+    /// short one as a word of its own ([`TextQuery`]); one too short to say what it means is
+    /// refused.
     pub fn purge_annotations(&self, conn: ConnId, what: AnnotPurge) -> Result<PurgeOutcome> {
         let who = self.annot_caller(conn, Need::Owner)?;
-        let needles = match &what {
-            AnnotPurge::Text(t) if t.len() < MIN_MATCH => {
-                return Err(bad(format!(
-                    "a purge by text needs at least {MIN_MATCH} bytes"
-                )))
-            }
-            AnnotPurge::Text(t) => Some(Needles::new([t.as_bytes()], false)),
+        let text = match &what {
+            AnnotPurge::Text(t) => Some(TextQuery::new(t).map_err(SessionError::TextTooShort)?),
             _ => None,
         };
-        who.store.check_rewritable()?;
-        let c = fail(
-            who.store
-                .annot_purge(self.doc_id, &what, needles.as_ref(), &who.attr),
-        )?;
+        crate::session::purge_check::may_purge(&who.store, &*self.host)?;
+        let words = |k: &NodeKey| self.pack.address_holds_words(k);
+        let c = fail(who.store.annot_purge(
+            self.doc_id,
+            &what,
+            text.as_ref(),
+            &words,
+            &who.attr,
+            who.wa,
+        ))?;
         let counts = PurgeCounts {
             comments: c.comments,
             anchors: c.anchors,
@@ -989,12 +1011,18 @@ impl BlobSession {
                 comment: None,
             },
         };
-        Ok(self.annot_purged(&who, scope, counts))
+        Ok(self.annot_purged(&who, scope, counts, Vec::new()))
     }
 
     /// The store rewrite, the audit event and the outcome of an annotation purge or erasure.
-    fn annot_purged(&self, who: &Caller, scope: PurgedScope, counts: PurgeCounts) -> PurgeOutcome {
-        let mut not_reached = Vec::new();
+    /// `not_reached`: what this purge has to tell beside the standing list.
+    fn annot_purged(
+        &self,
+        who: &Caller,
+        scope: PurgedScope,
+        counts: PurgeCounts,
+        mut not_reached: Vec<NotReached>,
+    ) -> PurgeOutcome {
         let rewrite = match who.store.rewrite_file() {
             Ok(r) => Some(r),
             Err(_) => {
@@ -1003,7 +1031,7 @@ impl BlobSession {
             }
         };
         not_reached.push(NotReached::SentNotifications);
-        not_reached.extend(NotReached::ALWAYS);
+        crate::session::live::always(&who.store, &who.key, &mut not_reached);
         self.emit(AuditEvent::Purged {
             key: who.key.clone(),
             by: who.attr.pid.clone(),
@@ -1055,10 +1083,10 @@ impl BlobSession {
                 return refuse("the pseudonym is a participant's id");
             }
         }
-        who.store.check_rewritable()?;
+        crate::session::purge_check::may_purge(&who.store, &*self.host)?;
         let c = fail(
             who.store
-                .blob_erase_participant(self.doc_id, pid, pseudonym),
+                .blob_erase_participant(self.doc_id, pid, pseudonym, who.wa),
         )?;
         {
             let mut st = self.lock()?;
@@ -1074,14 +1102,17 @@ impl BlobSession {
         let counts = PurgeCounts {
             attributions: c.attributions,
             comments: c.comments,
+            version_names: c.names,
             ..PurgeCounts::default()
         };
+        let left = NotReached::names_left(&who.store, self.doc_id)?;
         Ok(self.annot_purged(
             &who,
             PurgedScope::Participant {
                 pseudonym: pseudonym.to_owned(),
             },
             counts,
+            left.into_iter().collect(),
         ))
     }
 
@@ -1131,6 +1162,7 @@ impl BlobSession {
     /// `view` is read only when the doc has a node anchor. An anchor found and the same by its
     /// fingerprint is judged across the outside saves after it was made as a read judges it
     /// ([`doubt_across`]), `stored` giving each earlier version's own recorded index.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn observe_anchors(
         store: &DocStore,
         host: &dyn Host,
@@ -1139,6 +1171,7 @@ impl BlobSession {
         key: &DocKey,
         view: impl FnOnce() -> Option<IndexView>,
         mut stored: impl FnMut(VersionId, &BlobVersion) -> Option<IndexView>,
+        wa: WriteAs,
     ) {
         let Ok(threads) = store.annot_node_threads(doc) else {
             return;
@@ -1219,7 +1252,7 @@ impl BlobSession {
                 });
             }
         }
-        let Ok(done) = store.annot_observe_apply(doc, v, &updates) else {
+        let Ok(done) = store.annot_observe_apply(doc, v, &updates, wa) else {
             return;
         };
         for (thread, was, now) in changes {

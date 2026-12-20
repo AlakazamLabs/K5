@@ -90,13 +90,19 @@ fn main() {
             )
             .unwrap();
         let c = pj.conn;
-        // the producer's person-device writers of a.md (v0.14.0), if it wrote any
+        // the producer's person-device writers of a.md: a writer from v0.14.0 on lists them, and
+        // a missing or empty list is red then, never "it had none"
         let persons: Vec<u64> = std::fs::read_to_string(format!("persons-{file}"))
             .unwrap_or_default()
             .lines()
             .filter(|l| l.starts_with("a.md "))
             .map(|l| l.split(' ').nth(2).unwrap().parse().unwrap())
             .collect();
+        assert_eq!(
+            persons.len(),
+            if version("K2MB_N1_WRITER") >= (0, 14, 0) { 2 } else { 0 },
+            "{file}: the person-device writers of a.md its producer lists"
+        );
         // the producer (job-patched): wrote "two", reverted it, then reverted that revert,
         // which put "two" back with provenance rows and a record with roots
         let r = s.read(c).unwrap();

@@ -60,7 +60,7 @@ fn staged(d: &NativeDoc) -> (Vec<(u64, Vec<u8>)>, usize) {
 }
 
 /// The position of doc `id`'s last log row (0 for none).
-fn log_head(s: &DocStore, id: DocId) -> u64 {
+pub(super) fn log_head(s: &DocStore, id: DocId) -> u64 {
     s.load(id)
         .unwrap()
         .updates
@@ -70,12 +70,13 @@ fn log_head(s: &DocStore, id: DocId) -> u64 {
 
 /// The kit's part of a native purge: no change or version taken whole, no needle that matches,
 /// a new hash key, nothing else.
-fn kit_purge<'a>(s: &DocStore, id: DocId, needles: &'a Needles) -> DocPurge<'a> {
+pub(super) fn kit_purge<'a>(s: &DocStore, id: DocId, needles: &'a Needles) -> DocPurge<'a> {
     DocPurge {
         head: log_head(s, id),
         state: &[],
         changes: Pick::None,
         versions: Pick::None,
+        text: None,
         needles,
         sync: None,
         key: [7; 32],
@@ -84,6 +85,9 @@ fn kit_purge<'a>(s: &DocStore, id: DocId, needles: &'a Needles) -> DocPurge<'a> 
         ref_roots: &[],
         live_refs: Default::default(),
         now: 0,
+        walked: None,
+        keys_gone: &[],
+        prov_rows: None,
     }
 }
 
@@ -118,10 +122,12 @@ pub(super) fn commit_purge(
                 split: p.split,
                 rewrites: &p.rewrites,
                 purge: &purge,
+                by: Default::default(),
                 hold: p.hold,
                 key: &gk(),
                 expected: p.from,
             },
+            crate::store::KIT,
         )
     };
     if let Ok(done) = &r {
@@ -479,7 +485,9 @@ fn purge_doc_counts_native_log_rows_and_writes_no_snapshot() {
             assert_eq!(before.log.len(), 3, "control: three native log rows");
             let needles = Needles::new([&b"nothing-here"[..]], false);
             let p = kit_purge(&s, id, &needles);
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.purge_doc(id, &p)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                s.purge_doc(id, &p, crate::store::KIT)
+            }));
             let c = match r {
                 Ok(Ok((c, _))) => c,
                 Ok(Err(e)) => panic!("row: purge_doc on a native doc: {e:?}"),
@@ -608,6 +616,7 @@ fn a_native_commit_on_a_stale_generation_is_refused() {
                         &gk(),
                         expected,
                         &refs,
+                        crate::store::KIT,
                     )
                     .map(|(_, g)| g.expect("control: the disk commit wrote records"))
                 }
@@ -624,10 +633,12 @@ fn a_native_commit_on_a_stale_generation_is_refused() {
                             split: p.split,
                             rewrites: &p.rewrites,
                             purge: &purge,
+                            by: Default::default(),
                             hold: p.hold,
                             key: &gk(),
                             expected,
                         },
+                        crate::store::KIT,
                     )
                     .map(|done| done.gen)
                 }

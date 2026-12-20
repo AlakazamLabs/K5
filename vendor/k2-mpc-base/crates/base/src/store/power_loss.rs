@@ -20,6 +20,8 @@ struct Image {
     unsynced: Vec<Unsynced>,
     /// The next sync fails ([`PowerLoss::fail_next_sync`]).
     fail_sync: bool,
+    /// The writes of the sync that fails stay readable ([`PowerLoss::fail_next_sync_kept`]).
+    keep_failed: bool,
     /// The syncs that succeeded ([`PowerLoss::syncs`]).
     syncs: u64,
 }
@@ -67,6 +69,7 @@ impl PowerLoss {
                 durable,
                 unsynced: Vec::new(),
                 fail_sync: false,
+                keep_failed: false,
                 syncs: 0,
             })),
         }
@@ -79,9 +82,23 @@ impl PowerLoss {
         self.image.lock().unwrap().fail_sync = true;
     }
 
+    /// [`PowerLoss::fail_next_sync`], the writes still read back by this process and the next
+    /// (the disk didn't confirm them, and the system's cache holds them): what the process reads
+    /// again is everything it wrote.
+    pub(crate) fn fail_next_sync_kept(&self) {
+        let mut im = self.image.lock().unwrap();
+        im.fail_sync = true;
+        im.keep_failed = true;
+    }
+
     /// How many syncs have succeeded: a change is durable only once one has, after its writes.
     pub(crate) fn syncs(&self) -> u64 {
         self.image.lock().unwrap().syncs
+    }
+
+    /// The image a stopped process leaves, the power on: every write it made, synced or not.
+    pub(crate) fn stopped(&self) -> Vec<u8> {
+        self.image.lock().unwrap().seen.clone()
     }
 
     /// The image a power loss now leaves (module docs), from `seed`: the durable image and a
@@ -163,8 +180,10 @@ impl redb::StorageBackend for PowerLoss {
     fn sync_data(&self, _eventual: bool) -> Result<(), io::Error> {
         let mut im = self.image.lock().unwrap();
         if std::mem::take(&mut im.fail_sync) {
-            im.seen = im.durable.clone();
-            im.unsynced.clear();
+            if !std::mem::take(&mut im.keep_failed) {
+                im.seen = im.durable.clone();
+                im.unsynced.clear();
+            }
             return Err(io::Error::other("a planted sync failure"));
         }
         im.durable = im.seen.clone();

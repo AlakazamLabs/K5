@@ -11,10 +11,18 @@
 //! window has no gaps. It is bounded by [`Config::live_window_events`] and
 //! [`Config::live_window_bytes`]; past them, a change out of the revert window, or one whose
 //! text a purge took, the base is `MPC-E112 base_expired` and the client reloads.
+//!
+//! **The numbers a stop lost** (grouped commits, `store/seq_floor.rs`) are no changes: the
+//! window steps over them and doesn't count them. A client does count, one by one, and takes a
+//! missing number for a change it missed, so [`Session::events_since`] gives an empty one for
+//! each ([`ChangeEvent::is_filler`]). A version that was lost itself stays refused as a base:
+//! somebody may have been given it for a change that is gone.
+
+use std::borrow::Cow;
 
 use super::*;
 use crate::errors::{ids, ErrorReport, Value};
-use crate::session::rebase::{rebase_ours, LiveConflict};
+use crate::session::rebase::{joins_words, rebase_ours_on, text_back, Carried, LiveConflict};
 
 /// Returned by [`Session::edit_at_base`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +80,18 @@ fn expired(base: Seq, why: &str) -> ErrorReport {
     )
     .with("base", base)
     .with("why", why)
+}
+
+/// Who made a change, where no name is known.
+const SOMEONE: &str = "someone else";
+
+/// Who wrote the text back, in words: the change by `pid`, its author `name`d as the reader may see
+/// them.
+fn written_back_by<'a>(pid: Option<&str>, name: Option<&'a str>) -> &'a str {
+    match pid {
+        Some(EXTERNAL_PID) => "a save of the file by another program",
+        _ => name.unwrap_or(SOMEONE),
+    }
 }
 
 /// `text` before `events` (applied in order, each in its own pre-change coordinates), from
@@ -160,7 +180,7 @@ impl Session {
                 "a structured doc's changes aren't in the live window: read again",
             ));
         }
-        if st.version - base > self.config.live_window_events {
+        if st.version - base > st.lost.reach(st.version, self.config.live_window_events) {
             return Err(expired(
                 base,
                 "more changes since than the live window holds",
@@ -168,7 +188,7 @@ impl Session {
         }
         let store = self.store(st).map_err(rep)?;
         let rows = store
-            .window_rows(self.doc_id, base, st.version)
+            .window_rows(self.doc_id, base, st.version, &st.lost)
             .map_err(|e| SessionError::from(e).report())?;
         let mut out = Vec::new();
         let mut bytes: u64 = 0;
@@ -200,7 +220,7 @@ impl Session {
             };
             let mut authored = row.authored;
             for r in rec.roots {
-                if r.hunks.iter().any(|h| h.redacted) {
+                if r.hunks.iter().any(|h| h.redacted || h.replaced_gone) {
                     return Err(expired(base, "a purge took the text of a change since"));
                 }
                 let mut elems = Vec::with_capacity(r.hunks.len());
@@ -213,11 +233,19 @@ impl Session {
                     });
                     deleted.push(h.deleted);
                 }
-                // D1 (v0.9.7): the hunks the author wrote, as the channel broadcast them
+                // the hunks others were told, as the channel broadcast them (v0.9.7), and the
+                // record's where there are none. They give the same text; a row that doesn't was
+                // blanked by a kit whose purge did that in place, and isn't told
+                let grows = |h: &[Hunk]| -> isize {
+                    h.iter()
+                        .map(|h| h.insert.len() as isize - (h.end - h.start) as isize)
+                        .sum()
+                };
                 let hunks = authored
                     .as_mut()
                     .and_then(|a| a.iter_mut().find(|(root, _)| *root == r.root))
                     .map(|(_, h)| std::mem::take(h))
+                    .filter(|h| grows(h) == grows(&elems))
                     .unwrap_or_else(|| elems.clone());
                 bytes += hunks.iter().map(|h| h.insert.len() as u64).sum::<u64>();
                 bytes += 64;
@@ -252,10 +280,56 @@ impl Session {
         Ok(out)
     }
 
+    /// `events` (the window after `base`) with an empty one for each number between them that no
+    /// change has, so every number from `base` to the doc's version is there, as a client counts
+    /// them. `MPC-E112` when that takes more empty ones than the live window holds changes.
+    fn filled(
+        &self,
+        st: &State,
+        base: Seq,
+        events: Vec<ChangeEvent>,
+    ) -> std::result::Result<Vec<ChangeEvent>, ErrorReport> {
+        // the plant: a jump, which a client asks about again without end
+        if crate::beta_plant::planted("lost-numbers-not-filled") {
+            return Ok(events);
+        }
+        let (mut next, mut empty) = (base + 1, 0u64);
+        for e in &events {
+            empty += e.version.saturating_sub(next);
+            next = e.version + 1;
+        }
+        empty += (st.version + 1).saturating_sub(next);
+        if empty == 0 {
+            return Ok(events);
+        }
+        if empty > self.config.live_window_events {
+            return Err(expired(
+                base,
+                "more version numbers lost since than the live window holds changes",
+            ));
+        }
+        let mut roots = self.schema.roots.iter();
+        let root = roots.find(|(_, k)| *k == Kind::Text).map_or("", |(r, _)| r);
+        let mut out = Vec::with_capacity(events.len() + empty as usize);
+        let mut next = base + 1;
+        for e in events {
+            out.extend((next..e.version).map(|v| ChangeEvent::filler(v, root, e.at_ms)));
+            next = e.version + 1;
+            out.push(e);
+        }
+        let at = st.last_change_ms;
+        out.extend((next..=st.version).map(|v| ChangeEvent::filler(v, root, at)));
+        Ok(out)
+    }
+
     /// **The changes after `version`**: every [`ChangeEvent`] the doc broadcast since,
     /// in order, one per text root a change touched (hunks in the coordinates of the root's
     /// text before that change). Needs read. A client that missed events (a reconnect)
     /// replays these onto its text at `version`; `version` = the doc's version gives none.
+    ///
+    /// **No number is left out.** One a stop lost (grouped commits) has an empty event, nobody's
+    /// and with no hunks ([`ChangeEvent::is_filler`]): send it on as it is, and leave it out of
+    /// anything that lists changes to a person. At most [`Config::live_window_events`] of them.
     ///
     /// Bounded by [`Config::live_window_events`] changes and [`Config::live_window_bytes`]:
     /// past them, or when a change since is out of the revert window or was purged,
@@ -276,14 +350,15 @@ impl Session {
             timed!(EventsSinceWindow);
             self.window(&st, version)?
         };
-        let events = window.into_iter().map(|w| w.event);
+        let events = window.into_iter().map(|w| w.event).collect();
+        let events = self.filled(&st, version, events)?;
         // an App viewer sees handles, never pids
         Ok(match Self::app_viewer(&st, i) {
             Some(v) => {
                 let mut l = st.handles.lens(&v);
-                events.map(|e| l.change(e)).collect()
+                events.into_iter().map(|e| l.change(e)).collect()
             }
-            None => events.collect(),
+            None => events,
         })
     }
 
@@ -354,7 +429,9 @@ impl Session {
     /// they deleted too, never bounces:
     ///
     /// - two inserts at one point: the change applied first stays left (ours goes after);
-    /// - deletion vs deletion: no conflict (what's already gone is a no-op);
+    /// - deletion vs deletion: no conflict (what's already gone is a no-op); but a deletion of text
+    ///   others took out and that stands there again is a conflict (it would be back, unsaid; the
+    ///   limits: `docs/SESSIONS.md`), and one sent again after a lost answer is done;
     /// - others' inserted text is never deleted: a deletion over it is split around it, and
     ///   a replacement's text goes at the left end of its range.
     ///
@@ -385,19 +462,20 @@ impl Session {
         Self::check_version(st, opts.if_version).map_err(|e| self.viewer_rep(st, i, e))?;
         self.check_backlog(st, i)
             .map_err(|e| self.viewer_rep(st, i, e))?;
-        let live = self.text_of(st, root).map_err(rep)?.1.to_owned();
+        let live = self.text_of(st, root).map_err(rep)?.0;
+        let live = SharedText::clone(&st.texts[live].1);
         // rule 1: the window; rule 2: the changes since, on this root, in server order
         let window = self.window(st, base)?;
         let on_root: Vec<&Windowed> = window.iter().filter(|w| w.event.root == root).collect();
         // rule 7: the hunks, checked against the base's text
         let base_text = if on_root.is_empty() {
-            live.clone()
+            Cow::Borrowed(live.as_str())
         } else {
             let evs: Vec<(&[Hunk], &[String])> = on_root
                 .iter()
                 .map(|w| (w.elems.as_slice(), w.deleted.as_slice()))
                 .collect();
-            unapply(&live, &evs)
+            Cow::Owned(unapply(&live, &evs))
         };
         diff::validate(&base_text, &hunks)
             .map_err(|e| SessionError::Doc(DocError::from(e)).report())?;
@@ -412,23 +490,35 @@ impl Session {
         {
             since = expanded(&base_text, &since);
         }
-        let rebased = match rebase_ours(&ours, &since) {
+        let nothing = |st: &State| EditAtBase {
+            result: EditResult {
+                version: st.version,
+                durable: self.durable_now(st),
+                ..EditResult::default()
+            },
+            hunks: Vec::new(),
+        };
+        // a deletion sent again (its answer was lost): it is in the changes since, so it is done,
+        // whatever happened to that text after it; decided before any text is compared
+        if self.deleted_already(st, i, &ours, &on_root, &since) {
+            return Ok(nothing(st));
+        }
+        let placing = opts.behind_words.then_some(&*base_text);
+        let rebased = match rebase_ours_on(&ours, &since, placing) {
             Ok(r) => r,
             Err(c) => return Err(self.live_conflict(st, i, &base_text, base, &c, &on_root)),
         };
+        let lost = text_back(&base_text, &ours, &rebased, &since)
+            .or_else(|| joins_words(&base_text, &ours, &rebased, &since, &live));
+        if let Some(c) = lost {
+            return Err(self.live_conflict(st, i, &base_text, base, &c, &on_root));
+        }
         debug_assert!(
             diff::validate(&live, &rebased).is_ok(),
             "a rebase fits the text"
         );
         if rebased.is_empty() {
-            return Ok(EditAtBase {
-                result: EditResult {
-                    version: st.version,
-                    durable: self.durable_now(st),
-                    ..EditResult::default()
-                },
-                hunks: Vec::new(),
-            });
+            return Ok(nothing(st));
         }
         // rule 6: one change by `conn`
         self.check_claims(st, i, root, &rebased, opts.policy, now)
@@ -459,6 +549,40 @@ impl Session {
         })
     }
 
+    /// Whether `ours`, deletions only, is among the changes since its base: one by the same person,
+    /// an edit, deleting exactly what is left of ours there.
+    fn deleted_already(
+        &self,
+        st: &State,
+        i: usize,
+        ours: &[Hunk],
+        on_root: &[&Windowed],
+        since: &[Vec<Hunk>],
+    ) -> bool {
+        if on_root.is_empty()
+            || ours.iter().any(|h| !h.insert.is_empty())
+            || crate::beta_plant::planted("resent-deletion-compared")
+        {
+            return false;
+        }
+        let pid = &st.members[i].p.pid;
+        let mut c = Carried::new(ours);
+        for (w, theirs) in on_root.iter().zip(since) {
+            let left = c.hunks();
+            if left.is_empty() {
+                return false;
+            }
+            if w.event.pid == *pid && w.event.kind == ChangeKind::Edit && *theirs == left {
+                return true;
+            }
+            match c.through(theirs, 0) {
+                Ok(next) => c = next,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
     /// `MPC-E111` for a live edit (rule 4 (b)): the region, in the text just before the
     /// change it met (the base's text, at the first change since), and that change.
     #[allow(clippy::too_many_arguments)]
@@ -485,6 +609,7 @@ impl Session {
             Some(v) => st.handles.lens(&v).pid(&e.pid),
             None => e.pid.clone(),
         });
+        let author = author.filter(|a| !a.is_empty());
         let region = Value::obj([
             ("root", Value::from(theirs.map_or("", |e| e.root.as_str()))),
             ("lines", Value::from(lines)),
@@ -494,7 +619,7 @@ impl Session {
             ("end", Value::from(c.end as u64)),
             (
                 "at_version",
-                Value::from(theirs.map_or(base, |e| e.version - 1)),
+                Value::from(theirs.map_or(base, |e| st.lost.before(e.version))),
             ),
             (
                 "base",
@@ -506,21 +631,54 @@ impl Session {
                 Value::from(theirs.map_or_else(String::new, |e| {
                     format!(
                         "{} in change {}",
-                        author.as_deref().unwrap_or_default(),
+                        author.as_deref().unwrap_or(SOMEONE),
                         e.version
                     )
                 })),
             ),
         ]);
-        ErrorReport::new(
-            &ids::WRITE_CONFLICT,
+        let by = || written_back_by(theirs.map(|e| &*e.pid), author.as_deref());
+        let change = theirs.map_or(base, |e| e.version);
+        let message = if c.why == "deleted_text_back" {
+            format!(
+                "the text you deleted was written back by {}, in change {change} (at {}): it is in the \
+                 text now, and nothing was applied. If you still want it gone, delete it again in \
+                 the text as it is now",
+                by(),
+                awareness::pair_text(lines)
+            )
+        } else if c.why == "deletion_joins_words" {
+            format!(
+                "the place of the text you deleted was changed by {}, in change {change} (at {}): what \
+                 is left to delete would join two words you didn't join, so nothing was applied. If \
+                 you still want it gone, delete it again in the text as it is now",
+                by(),
+                awareness::pair_text(lines)
+            )
+        } else {
             format!(
                 "your write overlaps changes made since version {base}: 1 region(s) at {}; \
                  nothing applied",
                 awareness::pair_text(lines)
-            ),
-        )
-        .with("base", base)
-        .with("conflicts", Value::List(vec![region]))
+            )
+        };
+        ErrorReport::new(&ids::WRITE_CONFLICT, message)
+            .with("base", base)
+            .with("conflicts", Value::List(vec![region]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The refusal of a deletion names who wrote the text back, and never an empty name.
+    #[test]
+    fn a_text_written_back_has_somebody_behind_it() {
+        let save = "a save of the file by another program";
+        assert_eq!(written_back_by(Some(EXTERNAL_PID), Some("p1")), save);
+        assert_eq!(written_back_by(Some("bea"), Some("bea")), "bea");
+        assert_eq!(written_back_by(Some(""), None), "someone else");
+        assert_eq!(written_back_by(None, None), "someone else");
     }
 }

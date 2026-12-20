@@ -2,8 +2,9 @@
 //! the disk) and with grouped commits (`CommitDurability::grouped(32, 100)`), and what the
 //! rest of each call costs beside it. Printed, not a gate.
 //!
-//! `commit_cost_grouped_against_immediate` is ignored: run it by name, in release, on a Linux
-//! node (`--features native` adds the native engine's arms):
+//! `commit_cost_grouped_against_immediate` is ignored: tools/perf/measure.sh runs it, in release, on
+//! a Linux node (CELL=commit-cost, both engines' arms), and the measures part once, small, its
+//! figures not judged (tools/tests/full.sh):
 //!
 //! ```text
 //! cargo test --release -p k2-mpc-base --features native --test commit_cost \
@@ -55,8 +56,14 @@ const ROOT: &str = TextFilePack::ROOT;
 /// The doc at the start: the person types on its last, empty line.
 const SEED: &str = "# Notes\n\n\n";
 /// Each kind of call, per arm.
-const CALLS: usize = 2_000;
-const ROUNDS: usize = 2;
+/// Calls of each kind an arm makes, and rounds over the arms: `COMMIT_COST_CALLS` and
+/// `COMMIT_COST_ROUNDS`, the measurement's own by default.
+fn calls() -> usize {
+    k2_mpc_base::differential::runs("COMMIT_COST_CALLS", 2_000)
+}
+fn rounds() -> usize {
+    k2_mpc_base::differential::runs("COMMIT_COST_ROUNDS", 2)
+}
 
 /// The host: full rights, the wall clock (ms).
 struct H;
@@ -219,12 +226,13 @@ fn run_arm(round: usize, engine: &str, opts: &OpenOptions, name: &str, d: Commit
     let person = join(&a.session, "pat", ParticipantKind::Person);
     let agent = join(&a.session, "agent", ParticipantKind::Agent);
     let append = ["append".to_owned()];
+    let calls = calls();
     let (mut by_person, mut by_agent) = (Calls::default(), Calls::default());
     let mut not_durable = 0usize;
     timers::reset();
     timers::set_enabled(true);
     let start = Instant::now();
-    for k in 0..CALLS {
+    for k in 0..calls {
         // the person types at the end of their own line, the seed's last
         let at = SEED.len() - 1 + k;
         let r = by_person.time("the person's edit", || {
@@ -259,7 +267,7 @@ fn run_arm(round: usize, engine: &str, opts: &OpenOptions, name: &str, d: Commit
     timers::set_enabled(false);
     let snap = timers::snapshot();
     let timer = snap.get(Path::CommitStore).expect("listed");
-    assert_eq!(timer.count, 2 * CALLS as u64, "commit.store calls");
+    assert_eq!(timer.count, 2 * calls as u64, "commit.store calls");
     let (commits, durable_through) = (a.store.commits(), a.store.durable_through());
     let t = Instant::now();
     a.store.flush().unwrap();
@@ -269,16 +277,16 @@ fn run_arm(round: usize, engine: &str, opts: &OpenOptions, name: &str, d: Commit
     // the shape formed: every call landed, and the results said what the setting promises
     let r = a.session.read(person).unwrap();
     let text = &r.text_by_root[0].1;
-    let want_len = SEED.len() + CALLS + CALLS * "agent line\n".len();
+    let want_len = SEED.len() + calls + calls * "agent line\n".len();
     assert_eq!(text.len(), want_len, "the text holds every call's change");
-    let typed = format!("{}{}\n", &SEED[..SEED.len() - 1], "a".repeat(CALLS));
+    let typed = format!("{}{}\n", &SEED[..SEED.len() - 1], "a".repeat(calls));
     assert!(text.starts_with(&typed), "the person's line comes first");
     match d {
         CommitDurability::Immediate => assert_eq!(not_durable, 0, "Immediate: all durable"),
         _ => assert!(not_durable > 0, "grouped: some results not yet durable"),
     }
 
-    let n = 2 * CALLS;
+    let n = 2 * calls;
     let mut commit: Vec<u64> = by_person
         .commit
         .iter()
@@ -334,14 +342,15 @@ fn run_arm(round: usize, engine: &str, opts: &OpenOptions, name: &str, d: Commit
 }
 
 #[test]
-#[ignore = "printed, not of record: run by name: crates/base/tests/commit_cost.rs"]
+#[ignore = "a measurement: tools/perf/measure.sh runs it (release, on a node); the measures part once, small: tools/tests/full.sh"]
 fn commit_cost_grouped_against_immediate() {
+    let (calls, rounds) = (calls(), rounds());
     println!(
-        "MEASURE commit_cost_build release={} hooks={} calls_per_kind={CALLS} rounds={ROUNDS}",
+        "MEASURE commit_cost_build release={} hooks={} calls_per_kind={calls} rounds={rounds}",
         !cfg!(debug_assertions),
         timers::HOOKS
     );
-    for round in 1..=ROUNDS {
+    for round in 1..=rounds {
         for (engine, opts) in engines() {
             let mut ds = durabilities();
             // alternate which arm runs first, so a warm cache favours neither

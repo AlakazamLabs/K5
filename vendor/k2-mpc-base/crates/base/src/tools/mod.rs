@@ -672,6 +672,11 @@ pub(crate) trait VerbHistory {
     /// The doc's sync point: the version its file last held (the kit's last read of the file
     /// or write to it); `None` for a doc with no file.
     fn synced(&self) -> Option<Seq>;
+    /// The version the call computes on ([`VerbCtx::base`]): an edit's `--base`, else under
+    /// `--if-version` the live version; `None` for a call that names neither and for a read.
+    fn base(&self) -> Option<Seq> {
+        None
+    }
     /// The last write to one element facet, attributed; `None` without the history right
     /// or with no write recorded.
     fn last_write(
@@ -680,6 +685,12 @@ pub(crate) trait VerbHistory {
         key: &str,
         facet: crate::elem::Facet,
     ) -> Option<crate::session::ElemBlame>;
+    /// The two line counts of the rendering a read made of the live doc under this lock
+    /// ([`crate::table::LineCounts`]), so a verb's `LN` and `row list` don't render it again;
+    /// `None` when the call made none (an edit, a doc that isn't a table).
+    fn line_counts(&self) -> Option<crate::table::LineCounts> {
+        None
+    }
     /// The pack's verb state at [`VerbHistory::version`], when the pack keeps one for this doc
     /// ([`crate::session::Pack::verb_state_build`]).
     fn verb_state(&self) -> Option<&(dyn crate::session::VerbState + 'static)> {
@@ -727,17 +738,33 @@ impl<'a> VerbCtx<'a> {
     }
     /// What the file [`VerbCtx::positions_view`] renders says about its line counts: `LN`
     /// refuses unless they agree (`MPC-E176` on a lone CR, in a value or ending the records;
-    /// `MPC-E177` when it can't be rendered). One encode and one scan of the file.
+    /// `MPC-E177` when it can't be rendered). At the live doc, the counts of the rendering the
+    /// read already made ([`VerbHistory::line_counts`]); at an edit's `--base`, or with none
+    /// made, one encode and one scan of the file.
     pub(crate) fn positions_line_counts(&self) -> crate::table::LineCounts {
+        if self.at.is_none() {
+            if let Some(c) = self.hist.and_then(|h| h.line_counts()) {
+                return c;
+            }
+        }
         crate::table::LineCounts::of(
             &self
                 .pack
-                .encode(&self.positions_view().content(), self.codec),
+                .encode(&self.positions_view().content(), self.positions_codec()),
         )
+    }
+    /// The codec [`VerbCtx::positions_view`] renders with: at an edit's `--base`, the one the
+    /// file had at that version (the session's base views carry it); else the doc's.
+    fn positions_codec(&self) -> &'a [u8] {
+        match self.at {
+            Some(at) if !at.codec().is_empty() => at.codec(),
+            _ => self.codec,
+        }
     }
     /// [`VerbCtx::line_map`] of [`VerbCtx::positions_view`]: the rendered lines `LN` counts.
     pub fn positions_line_map(&self) -> Option<crate::table::LineMap> {
-        self.pack.line_map(self.positions_view(), self.codec)
+        self.pack
+            .line_map(self.positions_view(), self.positions_codec())
     }
     pub(crate) fn with_history(mut self, hist: &'a dyn VerbHistory) -> Self {
         self.hist = Some(hist);
@@ -754,6 +781,17 @@ impl<'a> VerbCtx<'a> {
     /// row inserts and deletes between two syncs) reads it.
     pub fn synced(&self) -> Option<Seq> {
         self.hist.and_then(|h| h.synced())
+    }
+    /// The call's **base**: the version the caller computed the edit on. An edit verb's
+    /// `--base V` gives `V` (an older version than the live one stays that version); under
+    /// `--if-version V` alone it is the live version, which the guard holds equal to `V`.
+    /// `None` for an edit that names neither (a person's call needs no base), for a read verb
+    /// (a read takes neither), and outside a session call. Read-only. A pack's verb that
+    /// changes only what was written at or before its base (a map key's last write, through
+    /// [`VerbCtx::last_write`]) reads it, so its edit never trips the kit's per-facet `--base`
+    /// check (`FacetConflict`).
+    pub fn base(&self) -> Option<Seq> {
+        self.hist.and_then(|h| h.base())
     }
     /// The last write to one element facet (who, in which change), as `blame` reports it;
     /// `None` if the caller lacks the history right, outside a session call, or with no write
@@ -1258,6 +1296,17 @@ impl Tool {
         }
     }
 
+    /// This edit verb adds its stdin to the text as typed, whole lines or not (`insert --line`,
+    /// `--after`, `--at`, `append`): on a table its records' ends take the file's own line
+    /// ending ([`crate::session::Pack::end_records`]).
+    pub(crate) fn adds_stdin(&self) -> bool {
+        use edit::PosEdit::{Append, InsertAfter, InsertAt, InsertLine};
+        matches!(
+            &self.inner,
+            Inner::Pos(InsertLine(_) | InsertAfter(_) | InsertAt(_) | Append { .. })
+        )
+    }
+
     /// What works instead when this edit verb's result on a table mixes line endings: its text
     /// ended lines in `\n` on a file whose records end otherwise. Each verb a refusal names here
     /// is tested to apply on such a file (`tests/grid_lines.rs`).
@@ -1303,6 +1352,18 @@ impl Tool {
 
     /// Run an edit verb on `text`: a pure function of the text, the arguments and stdin.
     pub fn edit(&self, name: &str, text: &str, stdin: &[u8]) -> Result<EditOutput, ToolError> {
+        self.edit_ending(name, text, stdin, "\n")
+    }
+
+    /// [`Tool::edit`], where the line ends an adding verb completes are `eol` (`insert`'s and
+    /// `append --ensure-newline`'s; a table whose records end otherwise than in `\n`).
+    pub(crate) fn edit_ending(
+        &self,
+        name: &str,
+        text: &str,
+        stdin: &[u8],
+        eol: &str,
+    ) -> Result<EditOutput, ToolError> {
         let done = |t: String| EditOutput {
             text: Some(t),
             stdout: Vec::new(),
@@ -1322,7 +1383,7 @@ impl Tool {
                     refusal,
                 }
             }
-            Inner::Pos(e) => done(e.apply(text, utf8(stdin, "stdin")?)?),
+            Inner::Pos(e) => done(e.apply_ending(text, utf8(stdin, "stdin")?, eol)?),
             Inner::Exact(x) => x.run(name, text, stdin)?,
             _ => return Err(ToolError::usage(format!("{} is a read verb", self.verb))),
         };

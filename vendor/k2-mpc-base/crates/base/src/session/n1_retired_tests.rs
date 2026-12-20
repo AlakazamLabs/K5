@@ -126,7 +126,7 @@ fn n1_retired_prev_rows() {
         "prev-{}.redb",
         if native { "native" } else { "default" }
     ));
-    std::fs::copy(dir.join("prev.redb"), &copy).unwrap();
+    crate::store::closed_file::copy_closed(&dir.join("prev.redb"), &copy).unwrap();
     let store = Arc::new(DocStore::open(&copy).expect("row: this build opens it"));
     let mut got: Vec<(ClientId, bool, String, u64, u64, u64, u64)> = Vec::new();
     for (c, owner, r) in rows(&store) {

@@ -39,3 +39,19 @@ export function transform(pos: number, hunks: readonly Hunk[], bias: Bias): numb
   }
   return pos + delta;
 }
+
+/**
+ * Where text typed at `pos` goes once others changed the word it stood in or at the end of:
+ * strictly inside a replaced range, right behind the text that replaced it and before the blanks
+ * that end it ("two| three" with "two " replaced by "TWO " gives "TWO| three"). Elsewhere as
+ * `transform` with `Bias.Before`.
+ */
+export function transformTyped(pos: number, hunks: readonly Hunk[]): number {
+  let delta = 0;
+  for (const h of hunks) {
+    if (pos <= h.start) break;
+    if (pos < h.end) return h.start + delta + utf8Len(h.insert.trimEnd());
+    delta += utf8Len(h.insert) - (h.end - h.start);
+  }
+  return transform(pos, hunks, Bias.Before);
+}

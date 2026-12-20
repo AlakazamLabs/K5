@@ -19,6 +19,7 @@
 use redb::{ReadTransaction, ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 
 use super::blob::{dec_version, BLOBS, BLOB_VERSIONS};
+use super::WriteAs;
 use super::{history, DocId, DocStore, StoreError, VersionId};
 use crate::blob::BlobId;
 use crate::index::{keys_row_is_for, peek_row, RowStatus};
@@ -347,8 +348,9 @@ impl DocStore {
     pub(crate) fn blob_struct_commit(
         &self,
         p: &StructPut<'_>,
+        wa: WriteAs,
     ) -> Result<StructCommitted, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         #[cfg(any(test, feature = "differential"))]
         let skip_check = crate::differential::index_mutant()
             == Some(crate::differential::IndexMutant::StaleCommitAccepted);
@@ -494,6 +496,7 @@ impl DocStore {
     /// row: a restore or equal bytes, read for the first time here), in one transaction that
     /// re-checks the version (it still exists, holds `blob`, and isn't purged). Returns what
     /// is stored, the first writer's if there is one; `None` when the version moved.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn blob_struct_put_keys(
         &self,
         doc: DocId,
@@ -502,8 +505,9 @@ impl DocStore {
         pack: &str,
         format: u32,
         keys: &[u8],
+        wa: WriteAs,
     ) -> Result<Option<Vec<u8>>, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         #[cfg(any(test, feature = "differential"))]
         let skip_check = crate::differential::index_mutant()
             == Some(crate::differential::IndexMutant::PutKeysNoCheck);
@@ -579,7 +583,7 @@ impl DocStore {
         let _writer = if crate::differential::index_mutant()
             == Some(crate::differential::IndexMutant::SweepHoldsWriter)
         {
-            Some(self.begin_write()?)
+            Some(self.begin_write(WriteAs::Kit)?)
         } else {
             None
         };
@@ -610,7 +614,7 @@ impl DocStore {
             == Some(crate::differential::IndexMutant::SweepSkipsRecheck);
         #[cfg(not(any(test, feature = "differential")))]
         let skip_check = false;
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         let manifests = super::chunks::manifest_files_in(&w)?;
         let mut n = 0;
         {
@@ -655,7 +659,7 @@ mod tests {
 
     /// A row in the table, with or without a blob row beside it.
     fn put_row(s: &DocStore, blob: u8, row: &[u8], with_blob: bool) {
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         {
             let mut t = w.open_table(BLOB_STRUCT).unwrap();
             let idb = id(blob);
@@ -664,7 +668,7 @@ mod tests {
         }
         w.commit().unwrap();
         if with_blob {
-            s.blob_index(1, &id(blob), 1, 0).unwrap();
+            s.blob_index(1, &id(blob), 1, 0, crate::store::KIT).unwrap();
         }
     }
 
@@ -675,10 +679,12 @@ mod tests {
     /// A blob doc in space `ws`: version 1 holds blob 1, version 2 (current) blob 2.
     fn blob_doc(s: &DocStore) -> (DocId, u64, BlobId, BlobId) {
         use crate::store::{BlobReason, BlobVersion, DocKey, DocMeta};
-        let k = s.blob_space_or_create("ws", [7; 32]).unwrap();
+        let k = s
+            .blob_space_or_create("ws", [7; 32], crate::store::KIT)
+            .unwrap();
         let (a, b) = (id(1), id(2));
-        s.blob_index(k.no, &a, 3, 1).unwrap();
-        s.blob_index(k.no, &b, 3, 1).unwrap();
+        s.blob_index(k.no, &a, 3, 1, crate::store::KIT).unwrap();
+        s.blob_index(k.no, &b, 3, 1, crate::store::KIT).unwrap();
         let meta = DocMeta {
             key: DocKey {
                 space: "ws".into(),
@@ -702,7 +708,7 @@ mod tests {
 
     /// An overlay row, written directly.
     fn put_keys_row(s: &DocStore, doc: DocId, vid: VersionId, bytes: &[u8]) {
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(BLOB_STRUCT_KEYS)
             .unwrap()
             .insert((doc, vid), bytes)
@@ -717,9 +723,10 @@ mod tests {
         under_mutant(|| {
             let (s, dir) = store("putkeys");
             let (doc, _, a, b) = blob_doc(&s);
-            s.blob_purge_versions(doc, &[1], 3).unwrap();
+            s.blob_purge_versions(doc, &[1], 3, crate::store::KIT)
+                .unwrap();
             let got = s
-                .blob_struct_put_keys(doc, 1, &a, "idx", 1, b"late")
+                .blob_struct_put_keys(doc, 1, &a, "idx", 1, b"late", crate::store::KIT)
                 .unwrap();
             assert_eq!(got, None, "a purged version takes no overlay");
             assert!(s.blob_struct_keys(doc, 1).unwrap().is_none());
@@ -727,11 +734,11 @@ mod tests {
             let first = enc_keys_row_fixture("idx", 1, "first");
             let second = enc_keys_row_fixture("idx", 1, "second");
             let got = s
-                .blob_struct_put_keys(doc, 2, &b, "idx", 1, &first)
+                .blob_struct_put_keys(doc, 2, &b, "idx", 1, &first, crate::store::KIT)
                 .unwrap();
             assert_eq!(got.as_deref(), Some(first.as_slice()));
             let got = s
-                .blob_struct_put_keys(doc, 2, &b, "idx", 1, &second)
+                .blob_struct_put_keys(doc, 2, &b, "idx", 1, &second, crate::store::KIT)
                 .unwrap();
             assert_eq!(
                 got.as_deref(),
@@ -740,7 +747,7 @@ mod tests {
             );
             let newer = enc_keys_row_fixture("idx", 2, "newer-format");
             let got = s
-                .blob_struct_put_keys(doc, 2, &b, "idx", 2, &newer)
+                .blob_struct_put_keys(doc, 2, &b, "idx", 2, &newer, crate::store::KIT)
                 .unwrap();
             assert_eq!(
                 got.as_deref(),
@@ -765,7 +772,7 @@ mod tests {
             put_row(&s, 1, b"row", false);
             let found = s.blob_struct_orphans().unwrap();
             assert_eq!(found.len(), 1);
-            s.blob_index(1, &id(1), 1, 0).unwrap();
+            s.blob_index(1, &id(1), 1, 0, crate::store::KIT).unwrap();
             assert_eq!(
                 s.blob_struct_remove_orphans(&found).unwrap(),
                 0,
@@ -807,7 +814,7 @@ mod tests {
             let (s, dir) = store("nowriter");
             let s = std::sync::Arc::new(s);
             put_row(&s, 2, b"live", true);
-            let w = s.begin_write().unwrap();
+            let w = s.begin_write(crate::store::KIT).unwrap();
             let (tx, rx) = std::sync::mpsc::channel();
             let (s2, planted) = (s.clone(), crate::differential::index_mutant());
             std::thread::spawn(move || {

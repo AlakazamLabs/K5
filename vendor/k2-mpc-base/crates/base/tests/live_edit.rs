@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 
 use k2_mpc_base::differential::{with_live_mutant, LiveMutant};
 use k2_mpc_base::errors::ErrorReport;
-use k2_mpc_base::session::rebase::{rebase_incoming, rebase_ours, Carried};
+use k2_mpc_base::session::rebase::{rebase_incoming, rebase_ours, rebase_ours_on, Carried};
 use k2_mpc_base::session::{
     AuditEvent, ChangeEvent, Config, ConnId, EditOptions, Host, Participant, ParticipantKind,
     Rights, Session, SessionManager, Stay, TextFilePack, UndoOutcome,
@@ -415,13 +415,43 @@ fn parity_live_edit_and_agent_verbs() {
 /// Pieces of random text: plain bits, line breaks, multi-byte characters.
 const BITS: &[&str] = &["a", "b", "c", " ", "\n", "é", "日"];
 
+/// The same where a sign is several characters or stands beside others without a blank: an accent
+/// and a voicing mark by themselves, emoji of two, Chinese and Japanese, punctuation around words,
+/// and every blank. The histories of seeds from [`EVERY_WRITING`] on.
+const SIGNS: &[&str] = &[
+    "a",
+    "b",
+    " ",
+    "\t",
+    "\n",
+    "\u{3000}",
+    "日",
+    "本",
+    "か\u{3099}",
+    "か",
+    "e\u{301}",
+    "e",
+    "👍",
+    "👍🏽",
+    "!",
+    "。",
+];
+const EVERY_WRITING: u64 = 1 << 32;
+
+fn bits(seed: u64) -> &'static [&'static str] {
+    match seed < EVERY_WRITING {
+        true => BITS,
+        false => SIGNS,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stream {
     /// Every kind of hunk, and the other channels in the window.
     Mixed,
     /// Pure insertions only: never refused.
     InsertsOnly,
-    /// Pure deletions only: never refused.
+    /// Pure deletions only: refused only where what is left of one would join two words.
     DeletesOnly,
     /// r2.3's classes: insertions, deletions and replacements of one or two characters on a
     /// short text, so ranges overlap (an insertion coming to touch its own change's deletion,
@@ -439,7 +469,13 @@ fn boundary(rng: &mut SmallRng, t: &str) -> usize {
 }
 
 /// Random canonical hunks on `t`; inserted text sometimes a unique token `<n>` (kept text).
-fn random_hunks(rng: &mut SmallRng, t: &str, stream: Stream, tokens: &AtomicU64) -> Vec<Hunk> {
+fn random_hunks(
+    rng: &mut SmallRng,
+    t: &str,
+    stream: Stream,
+    tokens: &AtomicU64,
+    bits: &[&str],
+) -> Vec<Hunk> {
     let n = rng.gen_range(1..=3);
     let mut cuts: Vec<usize> = (0..2 * n).map(|_| boundary(rng, t)).collect();
     cuts.sort_unstable();
@@ -453,7 +489,7 @@ fn random_hunks(rng: &mut SmallRng, t: &str, stream: Stream, tokens: &AtomicU64)
             Stream::DeletesOnly => String::new(),
             _ if rng.gen_bool(0.3) => format!("<{}>", tokens.fetch_add(1, Ordering::SeqCst)),
             _ => (0..rng.gen_range(0..3))
-                .map(|_| BITS[rng.gen_range(0..BITS.len())])
+                .map(|_| bits[rng.gen_range(0..bits.len())])
                 .collect(),
         };
         let (s, e) = match stream {
@@ -479,10 +515,36 @@ fn random_hunks(rng: &mut SmallRng, t: &str, stream: Stream, tokens: &AtomicU64)
     out
 }
 
+/// The marks of the two alphabets, and the signs that are a word each.
+const MARKS: &str = "\u{301}\u{3099}";
+const SINGLE: &str = "日本か\u{3099}";
+
+/// Whether `a` and `b` side by side are of one word: a word runs between blanks, a sign of Chinese or
+/// Japanese is one by itself, and a mark belongs to what is before it.
+fn one_word(a: char, b: char) -> bool {
+    let single = |c: char| SINGLE.contains(c);
+    !a.is_whitespace() && !b.is_whitespace() && (MARKS.contains(b) || !single(a) && !single(b))
+}
+
+/// The hunks that turn `hs` applied to `t` back into `t`.
+fn inverse(t: &str, hs: &[Hunk]) -> Vec<Hunk> {
+    let mut grown = 0isize;
+    let mut back = |x: &Hunk| {
+        let start = (x.start as isize + grown) as usize;
+        grown += x.insert.len() as isize - (x.end - x.start) as isize;
+        h(start, start + x.insert.len(), &t[x.start..x.end])
+    };
+    hs.iter().map(&mut back).collect()
+}
+
+/// The server's answer to an edit: the version and the hunks applied, or the version at the refusal
+/// and whether it was of a deletion whose text is back.
+type Answer = Result<(u64, Vec<Hunk>), (u64, bool)>;
+
 /// One client: the JS client's model.
 struct Client {
     conn: ConnId,
-    rx: Receiver<ChangeEvent>,
+    rx: Receiver<std::sync::Arc<ChangeEvent>>,
     inbox: VecDeque<ChangeEvent>,
     /// Every event received, as broadcast, and the version it joined at.
     seen: Vec<ChangeEvent>,
@@ -497,9 +559,8 @@ struct Client {
     buffer: Option<Carried>,
     /// The editor's text.
     display: String,
-    /// The server's answer to the request in flight, when it has one: `Ok(version, applied
-    /// hunks)` or `Err(version at the refusal)`.
-    answer: Option<Result<(u64, Vec<Hunk>), u64>>,
+    /// The server's answer to the request in flight, when it has one.
+    answer: Option<Answer>,
     /// The client predicted the server will refuse its request in flight (rolled back).
     doomed: bool,
     /// Ready to send (`(base, hunks)`), not yet delivered.
@@ -509,8 +570,8 @@ struct Client {
 impl Client {
     fn drain(&mut self) {
         while let Ok(e) = self.rx.try_recv() {
-            self.seen.push(e.clone());
-            self.inbox.push_back(e);
+            self.seen.push(ChangeEvent::clone(&e));
+            self.inbox.push_back(std::sync::Arc::unwrap_or_clone(e));
         }
     }
 
@@ -558,9 +619,23 @@ impl Client {
         // the answer to our request, when the stream has reached it
         if let Some(ans) = self.answer.clone() {
             let ready = match &ans {
-                Ok((v, _)) | Err(v) => self.version >= *v,
+                Ok((v, _)) | Err((v, _)) => self.version >= *v,
             };
             match ans {
+                Err((_, true)) if ready && !self.doomed => {
+                    // not foreseen, the text is there again: the edit is taken out, what was
+                    // typed after it carried on (dropped where it was typed in that place)
+                    self.answer = None;
+                    let (_, p) = self.inflight.take().expect("in flight");
+                    let out = inverse(&self.confirmed, &p.hunks());
+                    let typed = self.buffer.take();
+                    self.buffer = typed.and_then(|b| b.through(&out, 0).ok());
+                    let typed = self.buffer.as_ref().map(|b| b.hunks());
+                    self.display = apply(&self.confirmed, &typed.unwrap_or_default());
+                    self.send_buffer(own_bug);
+                    self.check("after a deletion whose text is back")?;
+                    return Ok(true);
+                }
                 Err(_) if ready => {
                     if !self.doomed {
                         return Err("refused, though the client predicted no conflict".into());
@@ -699,6 +774,9 @@ struct Counts {
     /// conflict by intent.
     p2_judged: u64,
     id_conflicts: u64,
+    /// Of those, deletions whose text somebody wrote again.
+    text_back: u64,
+    joined_words: u64,
     /// r2.3's shapes: a deletion of text someone else deleted or replaced since (S5); a
     /// replacement with others' text inserted inside it since (rule 5's split); an insertion
     /// that came to touch its own change's deletion (r2.2's rule (1) merged them).
@@ -720,6 +798,8 @@ impl Counts {
         self.tokens_checked += o.tokens_checked;
         self.p2_judged += o.p2_judged;
         self.id_conflicts += o.id_conflicts;
+        self.text_back += o.text_back;
+        self.joined_words += o.joined_words;
         self.del_over_deleted += o.del_over_deleted;
         self.split_replacement += o.split_replacement;
         self.touch_joined += o.touch_joined;
@@ -775,16 +855,165 @@ impl Shadow {
         self.at.insert(version, now);
     }
 
+    /// (iii) of [`Shadow::conflict`] (a save or an agent writing a deleted word again): others took
+    /// out some of the deletion `cs..ce` of the base (characters), and what they wrote in its place
+    /// holds a word of it that they took. By ids: the place is everything between the nearest base
+    /// characters still alive on either side, and what they wrote is every element alive there that
+    /// the base hadn't. A word runs between blanks, a sign of Chinese or Japanese is one by itself,
+    /// with any mark on it, and punctuation around a word doesn't count, nor a piece of it beside a
+    /// deleted word; of several such signs two side by side do, punctuation and blanks aside. A
+    /// deleted blank goes with the word before it.
+    fn text_back(&self, vb: &[u64], base_text: &str, (cs, ce): (usize, usize), live: &str) -> bool {
+        let chars: Vec<char> = base_text.chars().collect();
+        let visible = self.els.iter().filter(|e| e.1).map(|e| e.0);
+        let alive: HashMap<u64, char> = visible.zip(live.chars()).collect();
+        let pos: HashMap<u64, usize> = self.els.iter().enumerate().map(|(i, e)| (e.0, i)).collect();
+        let old: std::collections::HashSet<u64> = vb.iter().copied().collect();
+        let gone = |k: usize| !alive.contains_key(&vb[k]);
+        let written = |a: usize, b: usize| -> Vec<char> {
+            let left = (0..a).rev().find(|&k| !gone(k));
+            let right = (b..vb.len()).find(|&k| !gone(k));
+            let from = left.map_or(0, |k| pos[&vb[k]] + 1);
+            let to = right.map_or(self.els.len(), |k| pos[&vb[k]]);
+            let here = self.els[from..to].iter().filter(|e| !old.contains(&e.0));
+            here.filter_map(|e| alive.get(&e.0).copied()).collect()
+        };
+        let blank = |c: char| c.is_whitespace();
+        let single = |c: char| SINGLE.contains(c);
+        let sign = |c: char| "<>!。".contains(c);
+        let joins = one_word;
+        let words = |t: &[char], from: usize| -> Vec<(usize, usize, String)> {
+            let mut out: Vec<(usize, usize, String)> = Vec::new();
+            for (k, &c) in t.iter().enumerate().filter(|(_, &c)| !blank(c)) {
+                match out.last_mut() {
+                    Some(w) if w.1 == from + k && joins(t[k - 1], c) => {
+                        w.1 += 1;
+                        w.2.push(c);
+                    }
+                    _ => out.push((from + k, from + k + 1, c.to_string())),
+                }
+            }
+            for w in &mut out {
+                let bare = w.2.trim_matches(sign);
+                if !bare.is_empty() {
+                    w.2 = bare.to_owned();
+                }
+            }
+            out
+        };
+        let here = written(cs, ce);
+        if !(cs..ce).any(gone) || here.is_empty() {
+            return false;
+        }
+        let (mut a, mut b) = (cs, ce);
+        let blanks = chars[cs..ce].iter().all(|&c| blank(c));
+        if blanks {
+            if !chars[cs..ce].iter().any(|c| here.contains(c)) {
+                return false;
+            }
+            if cs == 0 || blank(chars[cs - 1]) {
+                return true;
+            }
+            (a, b) = (cs - 1, cs);
+        }
+        while blank(chars[b - 1]) {
+            b -= 1;
+        }
+        // blanks it begins in go with the word before them, as one alone does (a line break goes
+        // with none)
+        while a > 0 && blank(chars[a]) && chars[a] != '\n' && chars[a - 1] != '\n' {
+            a -= 1;
+        }
+        while a > 0 && joins(chars[a - 1], chars[a]) {
+            a -= 1;
+        }
+        while b < chars.len() && joins(chars[b - 1], chars[b]) {
+            b += 1;
+        }
+        if blanks && !(a..b).any(gone) {
+            return true;
+        }
+        let of = |t: Vec<(usize, usize, String)>| t.into_iter().map(|w| w.2).collect::<Vec<_>>();
+        let mut taken = words(&chars[a..b], a);
+        taken.retain(|w| (w.0..w.1).any(gone));
+        let (mut taken, new) = (of(taken), of(words(&written(a, b), 0)));
+        let signs = |w: &String| w.chars().all(sign);
+        if !taken.iter().all(signs) {
+            taken.retain(|w| !signs(w));
+        }
+        let side: Vec<&String> = new.iter().filter(|w| !signs(w)).collect();
+        let one = |w: &String| w.starts_with(single);
+        taken
+            .iter()
+            .any(|w| (taken.len() == 1 || !one(w)) && new.contains(w))
+            || taken.windows(2).any(|w| {
+                w.iter().all(one) && side.windows(2).any(|n| *n[0] == w[0] && *n[1] == w[1])
+            })
+    }
+
+    /// (iv) of [`Shadow::conflict`]: what is left of a deletion takes out a blank, and the characters
+    /// then side by side are of one word ([`one_word`]), without both belonging to the words that
+    /// stood on either side of it when it was made: a character of that word still stands, and no
+    /// blank between. By ids; where the rest lands is the rebase's, checked elsewhere.
+    fn joins_words(
+        &self,
+        vb: &[u64],
+        base_text: &str,
+        ours: &[Hunk],
+        left: &[Hunk],
+        live: &str,
+    ) -> bool {
+        let ids = self.els.iter().filter(|e| e.1).map(|e| e.0);
+        let now: Vec<(u64, char)> = ids.zip(live.chars()).collect();
+        let nth = |t: &str, at: usize| t[..at].chars().count();
+        let chars: Vec<char> = base_text.chars().collect();
+        let blank = |c: char| c.is_whitespace();
+        let of: Vec<(usize, usize)> = ours
+            .iter()
+            .map(|h| (nth(base_text, h.start), nth(base_text, h.end)))
+            .collect();
+        left.iter().filter(|h| h.insert.is_empty()).any(|h| {
+            let (a, b) = (nth(live, h.start), nth(live, h.end));
+            if a == 0 || b == now.len() || !one_word(now[a - 1].1, now[b].1) {
+                return false;
+            }
+            if !now[a..b].iter().any(|x| x.1.is_whitespace()) {
+                return false;
+            }
+            let was = |id: u64| {
+                vb.iter()
+                    .position(|x| *x == id)
+                    .expect("ours deletes the base's")
+            };
+            let hunk = |at: usize| {
+                of.iter()
+                    .find(|o| o.0 <= at && at < o.1)
+                    .expect("one of ours")
+            };
+            let (cs, ce) = (hunk(was(now[a].0)).0, hunk(was(now[b - 1].0)).1);
+            let at = |k: usize| now.iter().position(|x| x.0 == vb[k]);
+            let open = |from: usize, to: usize| now[from..to].iter().all(|x| !blank(x.1));
+            let left = (0..cs).rev().take_while(|&k| !blank(chars[k])).find_map(at);
+            let right = (ce..vb.len())
+                .take_while(|&k| !blank(chars[k]))
+                .find_map(at);
+            !(left.is_some_and(|k| open(k, a)) && right.is_some_and(|k| open(b, k)))
+        })
+    }
+
     /// Does `ours` (as sent at `base`, whose text is `base_text`) conflict by intent with the
     /// changes since? (i) a replacement some of whose deleted ids are gone now;
     /// (ii) an insertion, and some change since deletes the visible neighbours of both of its
-    /// tie-break placements just before it ([`inside_both`]; r2.3 S3).
+    /// tie-break placements just before it ([`inside_both`]; r2.3 S3); (iii) a deletion whose text others
+    /// wrote again in its place ([`Shadow::text_back`]), in the text now, `live`; (iv) a deletion what
+    /// is left of would join two words ([`Shadow::joins_words`]).
     fn conflict(
         &self,
         base: u64,
         base_text: &str,
         ours: &[Hunk],
         since: &[ChangeEvent],
+        live: &str,
     ) -> Option<&'static str> {
         let vb = &self.at[&base];
         let now = self.at.values().next_back().expect("a version");
@@ -794,6 +1023,9 @@ impl Shadow {
             let cs = base_text[..h.start].chars().count();
             let ce = cs + base_text[h.start..h.end].chars().count();
             if h.insert.is_empty() {
+                if self.text_back(vb, base_text, (cs, ce), live) {
+                    return Some("deleted_text_back");
+                }
                 continue;
             }
             if cs < ce {
@@ -806,7 +1038,10 @@ impl Shadow {
                 return Some("insert_inside_deleted");
             }
         }
-        None
+        let since: Vec<Vec<Hunk>> = since.iter().map(|e| e.hunks.clone()).collect();
+        let left = rebase_ours(ours, &since).unwrap_or_default();
+        self.joins_words(vb, base_text, ours, &left, live)
+            .then_some("deletion_joins_words")
     }
 
     /// r2.3's shapes in `ours` at `base`, judged now: a deletion (or replacement) of ids
@@ -920,9 +1155,10 @@ fn one(
     p2_oracle: bool,
 ) -> Result<Counts, String> {
     let mut rng = SmallRng::seed_from_u64(seed);
+    let bits = bits(seed);
     let len = if stream == Stream::Overlapping { 6 } else { 12 };
     let start: String = (0..rng.gen_range(0..len))
-        .map(|_| BITS[rng.gen_range(0..BITS.len())])
+        .map(|_| bits[rng.gen_range(0..bits.len())])
         .collect();
     let f = fx("prop", &start);
     let tokens_n = AtomicU64::new(0);
@@ -1001,10 +1237,12 @@ fn one(
             let (del_over, split) = g.2.shapes(base, &bt, &hs);
             n.del_over_deleted += u64::from(del_over);
             n.split_replacement += u64::from(split);
-            g.2.conflict(base, &bt, &hs, &since)
+            g.2.conflict(base, &bt, &hs, &since, &before.0)
         };
         n.p2_judged += 1;
         n.id_conflicts += u64::from(verdict.is_some());
+        n.text_back += u64::from(verdict == Some("deleted_text_back"));
+        n.joined_words += u64::from(verdict == Some("deletion_joins_words"));
         // an insertion that came to touch its own change's deletion (r2.2's rule (1) merged
         // them): the pieces as carried join only in the hunks applied
         let since_h: Vec<Vec<Hunk>> = since.iter().map(|e| e.hunks.clone()).collect();
@@ -1034,14 +1272,17 @@ fn one(
             match (&res, verdict) {
                 (Ok(_), Some(why)) => {
                     return Err(format!(
-                        "P2c: accepted {hs:?} at base {base} ({:?}), which conflicts by intent \
-                         ({why})",
-                        texts.lock().unwrap().1.get(&base)
+                        "P2c: accepted {hs:?} at base {base} ({:?}), now {:?}, which conflicts by \
+                         intent ({why})",
+                        texts.lock().unwrap().1.get(&base),
+                        before.0,
                     ))
                 }
                 (Err(e), None) if e.id() == "MPC-E111" => {
                     return Err(format!(
-                        "refused {hs:?} at base {base}, with no conflict by intent: {}",
+                        "refused {hs:?} at base {base} ({:?}), now {:?}, with no conflict by intent: {}",
+                        texts.lock().unwrap().1.get(&base),
+                        before.0,
                         e.plain()
                     ))
                 }
@@ -1101,14 +1342,19 @@ fn one(
             }
             Err(e) if e.id() == "MPC-E111" => {
                 n.refused += 1;
-                if matches!(stream, Stream::InsertsOnly | Stream::DeletesOnly) {
+                let joins = verdict == Some("deletion_joins_words");
+                if stream == Stream::InsertsOnly || stream == Stream::DeletesOnly && !joins {
                     return Err(format!("refused in a {stream:?} stream: {}", e.plain()));
                 }
                 // a refusal changes nothing
                 if (text(&f.s, agent), version(&f.s, agent)) != before {
                     return Err("a refusal changed the doc".into());
                 }
-                c.answer = Some(Err(before.1));
+                let said = e.to_json();
+                // the two a client doesn't foresee
+                let back = ["deleted_text_back", "deletion_joins_words"];
+                let back = back.iter().any(|why| said.contains(why));
+                c.answer = Some(Err((before.1, back)));
             }
             Err(e) => return Err(format!("unexpected refusal {}", e.to_json())),
         }
@@ -1120,7 +1366,7 @@ fn one(
             0..=39 => {
                 let c = &mut cs[k];
                 if c.buffer.is_none() && !c.doomed {
-                    let hs = random_hunks(&mut rng, &c.display.clone(), stream, &tokens_n);
+                    let hs = random_hunks(&mut rng, &c.display.clone(), stream, &tokens_n, bits);
                     if !hs.is_empty() {
                         c.type_(hs, own_bug);
                     }
@@ -1135,7 +1381,7 @@ fn one(
             90..=95 if matches!(stream, Stream::Mixed | Stream::Overlapping) => {
                 // an agent's edit at the current version
                 let t = text(&f.s, agent);
-                let hs = random_hunks(&mut rng, &t, stream, &tokens_n);
+                let hs = random_hunks(&mut rng, &t, stream, &tokens_n, bits);
                 if !hs.is_empty() {
                     f.s.edit(
                         agent,
@@ -1249,7 +1495,7 @@ fn word_case(seed: u64) -> Result<u64, String> {
 
 #[test]
 fn same_multi_author_word_never_bounces() {
-    let cases = env("LIVE_WORD_CASES", 128);
+    let cases = k2_mpc_base::differential::runs("LIVE_WORD_CASES", 128);
     let mut edits = 0;
     for i in 0..cases {
         edits += word_case(7_000_000 + i).unwrap_or_else(|e| panic!("seed {}: {e}", 7_000_000 + i));
@@ -1260,16 +1506,13 @@ fn same_multi_author_word_never_bounces() {
 }
 
 fn env(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    k2_mpc_base::differential::setting(name, default)
 }
 
 fn run(cases: u64, seed: u64, stream: Stream, threads: u64) -> Counts {
     let next = Arc::new(AtomicU64::new(0));
     let total = Arc::new(Mutex::new(Counts::default()));
-    let steps = env("LIVE_STEPS", 60);
+    let steps = k2_mpc_base::differential::runs("LIVE_STEPS", 60);
     let ws: Vec<_> = (0..threads.max(1))
         .map(|_| {
             let (next, total) = (next.clone(), total.clone());
@@ -1295,9 +1538,9 @@ fn run(cases: u64, seed: u64, stream: Stream, threads: u64) -> Counts {
 /// The properties over random histories of 3 clients and the other channels (module docs).
 #[test]
 fn live_clients_converge() {
-    let cases = env("LIVE_CASES", 128);
+    let cases = k2_mpc_base::differential::runs("LIVE_CASES", 128);
     let seed = env("LIVE_SEED", 0);
-    let threads = env("LIVE_THREADS", 1);
+    let threads = k2_mpc_base::differential::runs("LIVE_THREADS", 1);
     let t0 = std::time::Instant::now();
     let n = run(cases, seed, Stream::Mixed, threads);
     eprintln!("[live] mixed: {n:?}");
@@ -1308,7 +1551,10 @@ fn live_clients_converge() {
             n.refused > 0 && n.accepted > n.refused && n.rebased_through > 0,
             "{n:?}"
         );
-        assert!(n.tokens_checked > 0 && n.others > 0, "{n:?}");
+        assert!(
+            n.tokens_checked > 0 && n.others > 0 && n.text_back > 0,
+            "{n:?}"
+        );
     }
     let ins = run(
         cases / 4 + 1,
@@ -1327,10 +1573,12 @@ fn live_clients_converge() {
     eprintln!(
         "[live] inserts only: {ins:?}\n[live] deletes only: {del:?}\n[live] overlapping: {ovl:?}"
     );
-    assert_eq!(ins.refused + del.refused, 0);
+    assert_eq!((ins.refused, del.refused), (0, del.joined_words));
     if cases >= 32 {
         assert!(
             ovl.id_conflicts > 0
+                && ovl.text_back > 0
+                && ovl.joined_words > 0
                 && ovl.refused > 0
                 && ovl.del_over_deleted > 0
                 && ovl.split_replacement > 0
@@ -1364,13 +1612,31 @@ fn live_clients_converge() {
     );
 }
 
+/// The same over every kind of blank, accents, emoji and signs that stand without blanks ([`SIGNS`]):
+/// what is one word, and what stands side by side, is read alike by the server and the model.
+#[test]
+fn live_clients_converge_in_every_writing() {
+    let cases = env("LIVE_CASES", 128);
+    let seed = EVERY_WRITING + env("LIVE_SEED", 0);
+    let threads = env("LIVE_THREADS", 1);
+    for stream in [Stream::Mixed, Stream::Overlapping] {
+        let n = run(cases, seed, stream, threads);
+        eprintln!("[live] every writing, {stream:?}: {n:?}");
+        assert_eq!(n.cases, cases);
+        assert!(
+            cases < 32 || n.text_back > 0 && n.accepted > n.refused,
+            "{n:?}"
+        );
+    }
+}
+
 /// The six mutants of amendment E-LIVE r2, r2.1's window-holds-expanded-hunks and r2.3's
 /// two rule-(1) variants, each caught by the property within
 /// `LIVE_MUTANT_CASES` histories (default 64).
 #[test]
 fn live_mutants_are_caught() {
-    let cases = env("LIVE_MUTANT_CASES", 64);
-    let steps = env("LIVE_STEPS", 60);
+    let cases = k2_mpc_base::differential::runs("LIVE_MUTANT_CASES", 64);
+    let steps = k2_mpc_base::differential::runs("LIVE_STEPS", 60);
     let all = [
         (
             LiveMutant::TieLeftForOurs,
@@ -1413,6 +1679,17 @@ fn live_mutants_are_caught() {
         (
             LiveMutant::RecanonBothSides,
             "recanon_both_sides",
+            Stream::Overlapping,
+        ),
+        // a deletion whose text somebody wrote again, called done (by the ID oracle's third intent)
+        (
+            LiveMutant::TextBackUnsaid,
+            "text_back_unsaid",
+            Stream::Overlapping,
+        ),
+        (
+            LiveMutant::JoinedWordsUnsaid,
+            "joined_words_unsaid",
             Stream::Overlapping,
         ),
         // r2.3 S3: the right placement alone (a false refusal, by the ID oracle's both
@@ -1526,11 +1803,11 @@ fn vectors() -> String {
         let base: String = (0..rng.gen_range(0..10))
             .map(|_| BITS[rng.gen_range(0..BITS.len())])
             .collect();
-        let ours = random_hunks(&mut rng, &base, Stream::Mixed, &tok);
+        let ours = random_hunks(&mut rng, &base, Stream::Mixed, &tok, BITS);
         let mut since = Vec::new();
         let mut t = base.clone();
         for _ in 0..rng.gen_range(1..3) {
-            let c = random_hunks(&mut rng, &t, Stream::Mixed, &tok);
+            let c = random_hunks(&mut rng, &t, Stream::Mixed, &tok, BITS);
             t = apply(&t, &c);
             since.push(c);
         }
@@ -1589,6 +1866,184 @@ fn vectors() -> String {
     out
 }
 
+/// The vectors of typed behind a word that changed (`behind_words`): each case as in
+/// [`vectors`], with the server's result when the edit asks for it (`rebase_ours_on` on the base's
+/// text) beside the one when it doesn't. Hand-picked cases for each part of the rule, then seeded
+/// random ones: words of letters, accents, Chinese and Japanese, commas and blanks, a change since
+/// that rewrites whole words, and typing at every kind of place.
+fn behind_vectors() -> String {
+    let hand: Vec<Case> = vec![
+        // behind the last word taken, a blank first; a comma first; a letter first (refused)
+        (
+            "one two three\n",
+            vec![h(7, 7, " more")],
+            vec![vec![h(4, 8, "TWO ")]],
+        ),
+        (
+            "one two three\n",
+            vec![h(7, 7, ",")],
+            vec![vec![h(4, 8, "TWO ")]],
+        ),
+        (
+            "one two three\n",
+            vec![h(7, 7, "s")],
+            vec![vec![h(4, 8, "TWO ")]],
+        ),
+        // the word taken out: no place (refused)
+        (
+            "one two three\n",
+            vec![h(7, 7, " more")],
+            vec![vec![h(4, 8, "")]],
+        ),
+        // as many words: behind the one in the same place; another number: refused
+        (
+            "one two three four\n",
+            vec![h(7, 7, " more")],
+            vec![vec![h(4, 14, "TWO THREE ")]],
+        ),
+        (
+            "one two three four\n",
+            vec![h(7, 7, " more")],
+            vec![vec![h(4, 14, "TWO ")]],
+        ),
+        // joined to what follows: refused
+        (
+            "one two three\n",
+            vec![h(7, 7, " more")],
+            vec![vec![h(4, 8, "TWO")]],
+        ),
+        // Japanese: each character a word
+        (
+            "日本語です\n",
+            vec![h(3, 3, "、")],
+            vec![vec![h(0, 6, "月本")]],
+        ),
+        (
+            "日本語です\n",
+            vec![h(6, 6, " x")],
+            vec![vec![h(0, 9, "月")]],
+        ),
+        // a line's last word, then a second change after it
+        (
+            "a bb\ncc\n",
+            vec![h(4, 4, " x")],
+            vec![vec![h(2, 5, "BB\n")], vec![h(0, 0, "z ")]],
+        ),
+    ];
+    let mut cases: Vec<(String, Vec<Hunk>, Vec<Vec<Hunk>>)> = hand
+        .into_iter()
+        .map(|(b, o, s)| (b.to_owned(), o, s))
+        .collect();
+    const WORDS: &[&str] = &["ab", "cd", "é", "日", "x,", "ef"];
+    const BLANKS: &[&str] = &[" ", " ", "\n", "  "];
+    const TYPED: &[&str] = &[" m", ",", " 日", "n", ". p ", "\n"];
+    let mut rng = SmallRng::seed_from_u64(7);
+    let words = |rng: &mut SmallRng, n: usize| -> String {
+        (0..n)
+            .map(|_| {
+                let w = WORDS[rng.gen_range(0..WORDS.len())];
+                format!("{w}{}", BLANKS[rng.gen_range(0..BLANKS.len())])
+            })
+            .collect()
+    };
+    for _ in 0..1200 {
+        let n = rng.gen_range(1..8);
+        let base = words(&mut rng, n);
+        // a change since: whole pieces (a word and its blanks) rewritten
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(base.char_indices().filter_map(|(k, c)| {
+                let next = base[k + c.len_utf8()..].chars().next();
+                (c.is_whitespace() && next.is_some_and(|n| !n.is_whitespace()))
+                    .then_some(k + c.len_utf8())
+            }))
+            .chain(std::iter::once(base.len()))
+            .collect();
+        let a = rng.gen_range(0..starts.len() - 1);
+        let b = rng.gen_range(a + 1..starts.len());
+        let n = rng.gen_range(0..3);
+        let new = words(&mut rng, n);
+        let since = vec![vec![h(starts[a], starts[b], &new)]];
+        // ours: typed at a character boundary
+        let bounds: Vec<usize> = base.char_indices().map(|(k, _)| k).collect();
+        let at = bounds[rng.gen_range(0..bounds.len())];
+        let ours = vec![h(at, at, TYPED[rng.gen_range(0..TYPED.len())])];
+        cases.push((base, ours, since));
+    }
+    let result = |r: Result<Vec<Hunk>, k2_mpc_base::session::rebase::LiveConflict>| match r {
+        Ok(r) => format!("{{\"ok\":{}}}", hunks_json(&r)),
+        Err(c) => format!(
+            "{{\"conflict\":{{\"ours\":{},\"step\":{},\"why\":{}}}}}",
+            c.ours,
+            c.step,
+            js(c.why)
+        ),
+    };
+    let mut placed = 0;
+    let mut out = String::from(
+        "{\"about\":\"k2-mpc-base vectors of typed behind a word that changed (behind_words): server = rebase_ours(ours, since); behind = rebase_ours_on(ours, since, base). Hunks are [start, end, insert] in UTF-8 bytes.\",\"cases\":[\n",
+    );
+    for (k, (base, ours, since)) in cases.iter().enumerate() {
+        let (plain, on) = (
+            rebase_ours(ours, since),
+            rebase_ours_on(ours, since, Some(base)),
+        );
+        placed += usize::from(plain.is_err() && on.is_ok());
+        let since_j: Vec<String> = since.iter().map(|s| hunks_json(s)).collect();
+        out.push_str(&format!(
+            "{{\"base\":{},\"ours\":{},\"since\":[{}],\"server\":{},\"behind\":{}}}{}\n",
+            js(base),
+            hunks_json(ours),
+            since_j.join(","),
+            result(plain),
+            result(on),
+            if k + 1 < cases.len() { "," } else { "" }
+        ));
+    }
+    out.push_str("]}\n");
+    assert!(
+        placed >= 30,
+        "control: placed only where refused before: {placed}"
+    );
+    out
+}
+
+/// The vectors of typed behind a changed word are what the rule says now, and the hand-picked
+/// cases say what they were picked for: `LIVE_VECTORS_WRITE=1` writes them; a stale file fails.
+#[test]
+fn behind_vectors_are_current() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/live_behind_words.json");
+    let now = behind_vectors();
+    let got: Vec<&str> = now.lines().filter(|l| l.starts_with("{\"base\"")).collect();
+    let want = [
+        "{\"ok\":[[7,7,\" more\"]]}",
+        "{\"ok\":[[7,7,\",\"]]}",
+        "\"conflict\"",
+        "\"conflict\"",
+        "{\"ok\":[[7,7,\" more\"]]}",
+        "\"conflict\"",
+        "\"conflict\"",
+        "{\"ok\":[[3,3,\"、\"]]}",
+        "\"conflict\"",
+        "{\"ok\":[[6,6,\" x\"]]}",
+    ];
+    for (k, w) in want.iter().enumerate() {
+        let behind = got[k].split("\"behind\":").nth(1).expect("behind");
+        assert!(
+            behind.contains(w),
+            "row: hand case {k}: {behind}, wanted {w}"
+        );
+    }
+    if std::env::var("LIVE_VECTORS_WRITE").is_ok() {
+        std::fs::write(&path, &now).unwrap();
+    }
+    let kept = std::fs::read_to_string(&path)
+        .expect("tests/vectors/live_behind_words.json: write it with LIVE_VECTORS_WRITE=1");
+    assert!(
+        kept == now,
+        "the behind_words vectors are stale: regenerate with LIVE_VECTORS_WRITE=1"
+    );
+}
 /// The shared vectors are what the rules say now: `LIVE_VECTORS_WRITE=1` writes them; a
 /// stale file fails here.
 #[test]

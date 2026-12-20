@@ -6,6 +6,24 @@
 #   PATH IDENT   the word IDENT in the file PATH
 # A line's `#` starts a comment.
 
+# v0.28.1: a stored file is never written over a save the kit couldn't record; a live doc's purge
+# names only the synced bytes; a merge over the size limit keeps both sides
+# (crates/base/src/session/native_beta_tests/unrecorded_saves.rs)
+no_write_goes_over_a_save_a_stored_file_couldnt_record
+nothing_the_kit_does_goes_over_a_save_a_stored_file_couldnt_record
+a_save_that_couldnt_be_recorded_refuses_only_writes
+the_tick_tries_a_save_it_cant_record_ever_less_often
+ten_failed_tries_leave_nothing_behind
+a_hosts_recorded_save_ends_the_wait_for_the_one_it_replaced
+a_full_disk_then_space_again_keeps_the_save
+a_save_made_while_the_doc_was_closed_is_kept_too
+a_refused_write_says_why_and_what_to_do
+a_merge_over_the_limit_never_loses_the_save
+a_merge_over_the_limit_keeps_both
+a_purge_never_takes_an_unmerged_save_for_the_synced_bytes
+a_purge_never_takes_a_declined_file_for_the_synced_bytes
+a_live_docs_write_back_never_goes_over_an_unmerged_save
+
 # v0.21.0: the cut's own trap: a drop marker in a Cargo.toml [features] table
 # goes with the feature the cut removes and stops the cut (tools/mpc-tools/tests/cut_markers.rs)
 a_cut_marker_in_a_features_table_is_found

@@ -85,11 +85,11 @@ Where the two meet:
 - **`LN` refuses on a file holding a lone CR** (`MPC-E176 line_address_unreliable`, exit 2),
   every verb that takes one, since a reader of `cat -n` and the line map would mean different
   rows. Use the row's key or `#N`; `row list` shows both. Under `--base` it asks the file at
-  that version, where `LN` counts. **A known limit:** that file is the base's content rendered
-  with the doc's codec now, since a read base keeps no codec. So a file that was all-CR at the base
-  and whose terminators a later save changed reads as holding none, and `LN` runs at that base, on
-  the line map, though `cat -n` at that base printed one line. `tests/grid_lines.rs` pins it
-  (`known_limit_ln_under_base_asks_with_the_live_codec`) as a limit, not as wanted.
+  that version, where `LN` counts: the base's content rendered with the codec the file had then
+  (a read base keeps the one it read with, a stored version its own; a version stored without
+  one, by an older kit, renders with the doc's codec now). So a file that was all-CR at the base
+  refuses `LN` there, though a later save changed its terminators
+  (`tests/grid_lines.rs`, `ln_under_base_asks_the_file_at_that_version`).
 - **When the file can't be rendered now, it offers no number,** since it can't tell whether the
   file holds a lone CR. `LN` and `claim --lines` refuse (`MPC-E177 line_address_unknown`, exit 2),
   and `LN` doesn't go on to the line map. Keys and `#N` don't ask; `blame --structure` lists both.

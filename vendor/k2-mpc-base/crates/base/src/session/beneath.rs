@@ -27,8 +27,8 @@
 //!   reparse point, and holds every folder from the root down open without delete sharing for
 //!   the whole call, so none of them can be renamed or replaced under it (Windows has no
 //!   `openat`: the last component is then opened, created, renamed or removed by its path, whose
-//!   every folder is held). std, and two kernel32 calls for a write-back (`ReplaceFileW`, which
-//!   fails when the file isn't there, and `GetFileInformationByHandle` for a file's id).
+//!   every folder is held). std only, but for the handle's number of names and file id, and
+//!   `ReplaceFileW` for a write-back (it fails when the file isn't there).
 //!
 //! Every error a swap or a link can cause on the way is a [`Refusal`], whatever is there by
 //! the time the call looks again (`sys::refusal` and `sys::changed_since`; on Windows `said`
@@ -88,10 +88,11 @@ pub(crate) struct Stat {
     pub len: u64,
     /// The modification time, ns since the Unix epoch (`None` before it).
     pub mtime_ns: Option<u128>,
-    /// The device and inode (0 where the platform has none: Windows).
+    /// The device and inode; on Windows the volume's serial number and the file's id in it
+    /// (0, 0 where the file system gives none).
     pub dev: u64,
     pub ino: u64,
-    /// Its number of names (hard links; 1 where the platform doesn't say).
+    /// Its number of names (hard links).
     pub nlink: u64,
     /// The permission bits (Unix), or the attributes (Windows).
     pub mode: u32,
@@ -172,6 +173,12 @@ impl Beneath {
         p
     }
 
+    /// The names below the root, `/` between them (empty for the root itself).
+    pub(crate) fn relative(&self) -> String {
+        let names: Vec<_> = self.names.iter().map(|n| n.to_string_lossy()).collect();
+        names.join("/")
+    }
+
     /// Its folder (the root for the root itself).
     pub(crate) fn parent(&self) -> Beneath {
         let mut names = self.names.clone();
@@ -234,9 +241,9 @@ pub(crate) enum Write {
     /// looked at; **never make it**. Missing at the write's look or at its rename:
     /// [`Refusal::Missing`], nothing made, the temp file removed. Another file at its place
     /// (an app's rename-save in between): [`Wrote::Replaced`], that file left as it is.
-    /// `seen`: the device and inode of the file the caller looked at (Unix), compared at the
-    /// write's own look; `None` where the platform has none (the write's own look is then the
-    /// file it must replace).
+    /// `seen`: the identity of the file the caller looked at ([`Stat::dev`] and [`Stat::ino`]),
+    /// compared at the write's own look; `None` where the file system has none (the write's
+    /// own look is then the file it must replace).
     Replace { seen: Option<(u64, u64)> },
 }
 
@@ -250,6 +257,44 @@ pub(crate) enum Wrote {
     /// looked at (another program put its own file there in between). That file is left as it
     /// is (put back, when the swap had taken it), nothing is written, the temp file is removed.
     Replaced,
+}
+
+/// What a write did (`found`), and what it couldn't clean up after itself (`left`): a temp file
+/// it couldn't remove, or (Windows) a read-only attribute it couldn't put back, named in the
+/// error. Reported, never failing the write, and never dropped unseen.
+#[derive(Debug)]
+pub(crate) struct Put {
+    pub found: Found<Wrote>,
+    pub left: Option<io::Error>,
+}
+
+impl Put {
+    /// `found`, nothing left behind.
+    fn found(found: Found<Wrote>) -> Put {
+        Put { found, left: None }
+    }
+}
+
+/// A temp file named `name` the write couldn't remove (`e`): kept in `left` ([`leave`]).
+fn left_behind(left: &mut Option<io::Error>, name: &dyn std::fmt::Display, e: io::Error) {
+    let what = format!("the write's temp file {name} beside the file could not be removed");
+    leave(left, what, e);
+}
+
+/// What the write couldn't clean up or put back (`what`, for `e`): kept in `left`, the first
+/// one (a write makes one temp file, at most one backup, and puts back one attribute).
+fn leave(left: &mut Option<io::Error>, what: String, e: io::Error) {
+    if left.is_none() {
+        *left = Some(io::Error::new(e.kind(), format!("{what}: {e}")));
+    }
+}
+
+/// `e`, with what the write left behind (`left`) added to its message.
+fn with_left(e: io::Error, left: Option<io::Error>) -> io::Error {
+    match left {
+        None => e,
+        Some(l) => io::Error::new(e.kind(), format!("{e}; and {l}")),
+    }
 }
 
 /// Write the file at `at` atomically: a temp file in its folder (named by `temp(n)` for
@@ -272,6 +317,17 @@ pub(crate) enum Wrote {
 ///   every other Unix), the file is looked at again just before a plain rename: a delete or a
 ///   replacement **between that look and the rename** is the gap left there
 ///   (`docs/SESSIONS.md`, "Write-back").
+/// - On Windows (v0.29.1), just before `ReplaceFileW` the file is looked at again on its own
+///   handle, never followed (a link put there is [`Refusal::Link`], another file
+///   [`Wrote::Replaced`]); a read-only file has its attribute cleared there and put back on
+///   whichever file is in place after (the temp file is never made read-only); after the call
+///   the new file must be at the place and the old one at its backup name. `ReplaceFileW` takes
+///   paths and follows a link: one put at the place between that last look and the call (which
+///   needs Developer Mode or an administrator) is the gap left there; the check after it fails
+///   loudly and keeps what it found beside the file (`.kept`).
+///
+/// What the write couldn't clean up after itself (a temp file it couldn't remove; on Windows a
+/// read-only attribute it couldn't put back) comes back in [`Put::left`], with any outcome.
 ///
 /// The plants (test builds, `MPC_BETA_PLANT`): `writeback-creates-missing` lets a write-back
 /// make a missing file again (the rename over nothing, as before v0.28.4), and
@@ -282,7 +338,7 @@ pub(crate) fn write_atomic(
     how: Write,
     temp: &dyn Fn(u64) -> OsString,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<Found<Wrote>> {
+) -> io::Result<Put> {
     sys::write_atomic(at, how, temp, fill)
 }
 
@@ -293,7 +349,6 @@ fn planted_creates_missing() -> bool {
 
 /// Whether `(dev, ino)` names the file `s` describes (the plant `writeback-skips-identity`:
 /// always).
-#[cfg_attr(windows, allow(dead_code))]
 fn same_file(s: &Stat, id: (u64, u64)) -> bool {
     crate::beta_plant::planted("writeback-skips-identity") || (s.dev, s.ino) == id
 }
@@ -318,6 +373,24 @@ pub(crate) fn remove_matching(
 /// Make the folder `dir` and any missing folder above it (below the root), none through a link.
 pub(crate) fn create_dirs(dir: &Beneath) -> io::Result<Found<()>> {
     sys::create_dirs(dir)
+}
+
+/// A 128-bit file id (Windows, little-endian) in 64: itself when it fits, as every NTFS id does,
+/// else the first half of its hash. Equal ids stay equal, and two different ones meet no more
+/// often than two random numbers would.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn fold_id(id: &[u8; 16]) -> u64 {
+    let half = |b: &[u8]| u64::from_le_bytes(b[..8].try_into().expect("8 bytes"));
+    match half(&id[8..]) {
+        0 => half(&id[..8]),
+        _ => half(&crate::hash::sha256(id)),
+    }
+}
+
+/// The identity of the file at `path` on its file system (symlinks followed), as
+/// [`Stat::dev`] and [`Stat::ino`] give it; `None` where the file system has none.
+pub(crate) fn identity_at(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    sys::identity_at(path)
 }
 
 /// Whether the walk is used even where the faster call exists (test builds: the walk's rows on
@@ -494,7 +567,7 @@ fn planted_follows_links() -> bool {
 #[cfg(unix)]
 #[allow(unsafe_code)] // the FFI calls below, each with its SAFETY note
 mod sys {
-    use super::{planted_follows_links, Beneath, Found, Kind, Refusal, Stat, Write, Wrote};
+    use super::{planted_follows_links, Beneath, Found, Kind, Put, Refusal, Stat, Write, Wrote};
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs::File;
     use std::io;
@@ -571,6 +644,12 @@ mod sys {
         }
         // SAFETY: fstat returned 0, so it filled `st`.
         Ok(stat_of(&unsafe { st.assume_init() }))
+    }
+
+    pub(super) fn identity_at(path: &std::path::Path) -> io::Result<Option<(u64, u64)>> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path)?;
+        Ok(Some((m.dev(), m.ino())))
     }
 
     // the stat fields' types differ by platform (dev_t is i32 on macOS, u64 on Linux, …)
@@ -958,12 +1037,27 @@ mod sys {
         None
     }
 
+    /// Remove the write's temp file `tmp` from `dir`. A failure is kept in `left` (the file
+    /// named), never dropped; one already gone is nothing to report.
+    fn drop_temp(dir: &Dir, tmp: &CStr, left: &mut Option<io::Error>) {
+        if let Err(e) = unlinkat(dir.fd(), tmp) {
+            if errno(&e) != libc::ENOENT {
+                super::left_behind(left, &tmp.to_string_lossy(), e);
+            }
+        }
+    }
+
     /// The temp file `tmp` renamed over `name` (made when nothing is there): `None` when it is
     /// in place, else the refusal a change at the file's place explains (the temp file
-    /// removed).
-    fn rename_over(dir: &Dir, tmp: &CStr, name: &CStr) -> io::Result<Option<Found<Wrote>>> {
+    /// removed; a failure to remove it kept in `left`).
+    fn rename_over(
+        dir: &Dir,
+        tmp: &CStr,
+        name: &CStr,
+        left: &mut Option<io::Error>,
+    ) -> io::Result<Option<Found<Wrote>>> {
         if let Err(e) = renameat(dir.fd(), tmp, name) {
-            let _ = unlinkat(dir.fd(), tmp);
+            drop_temp(dir, tmp, left);
             // a folder (EISDIR, ENOTEMPTY, EEXIST) or anything else put at the file's place
             // since the look: the typed refusal; a regular file still there: the disk's error
             return match changed_since(dir, name) {
@@ -979,7 +1073,8 @@ mod sys {
     /// file system can, then the file swapped out checked; else looked at again just before a
     /// plain rename (the gap left: between that look and the rename). `None` when the new file
     /// is in place; else what the write found (the temp file removed, the file at the place as
-    /// it was). `may_create`: the plant `writeback-creates-missing` (a missing file made).
+    /// it was). A temp file that can't be removed is kept in `left`. `may_create`: the plant
+    /// `writeback-creates-missing` (a missing file made).
     fn swap_in(
         dir: &Dir,
         tmp: &CStr,
@@ -987,6 +1082,7 @@ mod sys {
         old: &Stat,
         new: &Stat,
         may_create: bool,
+        left: &mut Option<io::Error>,
     ) -> io::Result<Option<Found<Wrote>>> {
         #[cfg(test)]
         let swap = !super::force_recheck::on();
@@ -1005,7 +1101,8 @@ mod sys {
                 let found = match fstatat(dir.fd(), tmp) {
                     Ok(s) if s.kind == Kind::File => {
                         if super::same_file(&s, (old.dev, old.ino)) {
-                            let _ = unlinkat(dir.fd(), tmp);
+                            // the old file, now under the temp name
+                            drop_temp(dir, tmp, left);
                             return Ok(None);
                         }
                         Ok(Wrote::Replaced)
@@ -1016,7 +1113,7 @@ mod sys {
                     // can't be told, and the new file is in place
                     Err(e) => return Err(e),
                 };
-                put_back(dir, tmp, name, new, found)
+                put_back(dir, tmp, name, new, found, left)
             }
             Ok(false) => {
                 #[cfg(test)]
@@ -1031,25 +1128,25 @@ mod sys {
                     Ok(_) => None,
                 };
                 if let Some(out) = gave_up {
-                    let _ = unlinkat(dir.fd(), tmp);
+                    drop_temp(dir, tmp, left);
                     return Ok(Some(out));
                 }
-                rename_over(dir, tmp, name)
+                rename_over(dir, tmp, name, left)
             }
             Err(e) => {
                 #[cfg(test)]
                 super::swapped::note(true);
                 match changed_since(dir, name) {
                     // the file is gone (ENOENT): a write-back never makes it (the plant does)
-                    Some(Refusal::Missing) if may_create => rename_over(dir, tmp, name),
+                    Some(Refusal::Missing) if may_create => rename_over(dir, tmp, name, left),
                     // gone, or a link or a folder there now: the typed refusal
                     Some(r) => {
-                        let _ = unlinkat(dir.fd(), tmp);
+                        drop_temp(dir, tmp, left);
                         Ok(Some(Err(r)))
                     }
                     // a regular file still there: the disk's error
                     None => {
-                        let _ = unlinkat(dir.fd(), tmp);
+                        drop_temp(dir, tmp, left);
                         Err(e)
                     }
                 }
@@ -1059,21 +1156,22 @@ mod sys {
 
     /// After a swap took a file that isn't the one the write looked at: put it back (swapped
     /// again), remove the new file (now at `tmp`, `new` its stat; only when it is still that
-    /// file), and answer `found`. When it can't go back, it is renamed from the temp name to one
-    /// no cleanup removes (`.tmp` becomes `.kept`), and the error says where it is: never
-    /// removed.
+    /// file; a failure kept in `left`), and answer `found`. When it can't go back, it is renamed
+    /// from the temp name to one no cleanup removes (`.tmp` becomes `.kept`), and the error says
+    /// where it is: never removed.
     fn put_back(
         dir: &Dir,
         tmp: &CStr,
         name: &CStr,
         new: &Stat,
         found: Found<Wrote>,
+        left: &mut Option<io::Error>,
     ) -> io::Result<Option<Found<Wrote>>> {
         match exchange(dir.fd(), tmp, name) {
             Ok(true) => {
-                let left = fstatat(dir.fd(), tmp);
-                if left.is_ok_and(|s| (s.dev, s.ino) == (new.dev, new.ino)) {
-                    let _ = unlinkat(dir.fd(), tmp);
+                let ours = fstatat(dir.fd(), tmp);
+                if ours.is_ok_and(|s| (s.dev, s.ino) == (new.dev, new.ino)) {
+                    drop_temp(dir, tmp, left);
                 }
                 Ok(Some(found))
             }
@@ -1102,10 +1200,10 @@ mod sys {
         how: Write,
         temp: &dyn Fn(u64) -> OsString,
         fill: impl FnOnce(&mut File) -> io::Result<()>,
-    ) -> io::Result<Found<Wrote>> {
+    ) -> io::Result<Put> {
         let (dir, name) = match parent_of(at)? {
-            Err(r) => return Ok(Err(r)),
-            Ok(None) => return Ok(Err(Refusal::NotFile)),
+            Err(r) => return Ok(Put::found(Err(r))),
+            Ok(None) => return Ok(Put::found(Err(Refusal::NotFile))),
             Ok(Some(x)) => x,
         };
         let replace = matches!(how, Write::Replace { .. });
@@ -1115,15 +1213,15 @@ mod sys {
         // there is never written through, a folder never replaced
         let old = match look(&dir, &name)? {
             Err(Refusal::Missing) if may_create => None,
-            Err(r) => return Ok(Err(r)),
-            Ok(s) if s.kind == Kind::Link => return Ok(Err(Refusal::Link)),
-            Ok(s) if s.kind != Kind::File => return Ok(Err(Refusal::NotFile)),
+            Err(r) => return Ok(Put::found(Err(r))),
+            Ok(s) if s.kind == Kind::Link => return Ok(Put::found(Err(Refusal::Link))),
+            Ok(s) if s.kind != Kind::File => return Ok(Put::found(Err(Refusal::NotFile))),
             Ok(s) => Some(s),
         };
         // a write-back: still the file its caller looked at, or another file took its place
         if let (Write::Replace { seen: Some(id) }, Some(s)) = (how, &old) {
             if !super::same_file(s, id) {
-                return Ok(Ok(Wrote::Replaced));
+                return Ok(Put::found(Ok(Wrote::Replaced)));
             }
         }
         let mode = old.map(|s| s.mode);
@@ -1147,24 +1245,32 @@ mod sys {
             fstat(f.as_raw_fd())
         })();
         drop(f);
+        let mut left = None;
         let st = match filled {
             Ok(st) => st,
             Err(e) => {
-                let _ = unlinkat(dir.fd(), &tmp);
-                return Err(e);
+                drop_temp(&dir, &tmp, &mut left);
+                return Err(super::with_left(e, left));
             }
         };
         #[cfg(test)]
         super::hook::fire(super::hook::Step::Rename);
         let gave_up = match old {
-            Some(old) if replace => swap_in(&dir, &tmp, &name, &old, &st, may_create)?,
-            _ => rename_over(&dir, &tmp, &name)?,
+            Some(old) if replace => swap_in(&dir, &tmp, &name, &old, &st, may_create, &mut left),
+            _ => rename_over(&dir, &tmp, &name, &mut left),
         };
-        if let Some(out) = gave_up {
-            return Ok(out);
+        let gave_up = match gave_up {
+            Ok(g) => g,
+            Err(e) => return Err(super::with_left(e, left)),
+        };
+        if let Some(found) = gave_up {
+            return Ok(Put { found, left });
         }
         let dir_sync = File::from(dir.0).sync_all().err();
-        Ok(Ok(Wrote::Landed(st, dir_sync)))
+        Ok(Put {
+            found: Ok(Wrote::Landed(st, dir_sync)),
+            left,
+        })
     }
 
     pub(super) fn remove_file(at: &Beneath, same: Option<&Stat>) -> io::Result<Found<bool>> {
@@ -1250,7 +1356,7 @@ mod sys {
 
 #[cfg(windows)]
 mod sys {
-    use super::{planted_follows_links, Beneath, Found, Kind, Refusal, Stat, Write, Wrote};
+    use super::{planted_follows_links, Beneath, Found, Kind, Put, Refusal, Stat, Write, Wrote};
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, Metadata, OpenOptions};
     use std::io;
@@ -1261,6 +1367,9 @@ mod sys {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const DELETE: u32 = 0x0001_0000;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const FILE_SHARE_READ: u32 = 0x1;
     const FILE_SHARE_WRITE: u32 = 0x2;
@@ -1280,20 +1389,100 @@ mod sys {
         }
     }
 
-    fn stat_of(m: &Metadata) -> Stat {
-        Stat {
-            kind: kind(m),
+    /// How many names the open file `f` has: its handle's `nNumberOfLinks`, which the standard
+    /// library reads too and keeps to itself. An error is the caller's, never "one name": a file
+    /// whose other names aren't known isn't opened live.
+    #[allow(unsafe_code)] // the one FFI call below; see its SAFETY note
+    fn names_of(f: &File) -> io::Result<u64> {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        /// `BY_HANDLE_FILE_INFORMATION`: 13 32-bit words, the number of links the eleventh.
+        #[repr(C)]
+        #[derive(Default)]
+        struct Info {
+            _attributes_times_volume_size: [u32; 10],
+            links: u32,
+            _file_index: [u32; 2],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            #[link_name = "GetFileInformationByHandle"]
+            fn get_file_information_by_handle(file: RawHandle, info: *mut Info) -> i32;
+        }
+        let mut info = Info::default();
+        // SAFETY: `f` is open for the whole call, so its handle is valid, and `info` is a
+        // writable value of the structure's exact layout (52 bytes, aligned to 4).
+        if unsafe { get_file_information_by_handle(f.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(u64::from(info.links))
+    }
+
+    /// The identity of the open file `f`: its volume's serial number and its id there
+    /// (`FILE_ID_INFO`). NTFS has 64-bit ids, a new one for every file made and kept until it is
+    /// deleted; ReFS has 128-bit ones, for which the older call's 64-bit index isn't unique, so
+    /// this asks for the whole id. One wider than 64 bits is folded into them by its hash. `None`
+    /// where the file system gives none (the call fails, or the id is all zeros or all ones).
+    #[allow(unsafe_code)] // the one FFI call below; see its SAFETY note
+    fn id_of(f: &File) -> Option<(u64, u64)> {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        /// `FILE_ID_INFO`.
+        #[repr(C)]
+        #[derive(Default)]
+        struct Info {
+            volume: u64,
+            id: [u8; 16],
+        }
+        /// `FileIdInfo`, of `FILE_INFO_BY_HANDLE_CLASS`.
+        const FILE_ID_INFO: i32 = 18;
+        #[link(name = "kernel32")]
+        extern "system" {
+            #[link_name = "GetFileInformationByHandleEx"]
+            fn get_file_information_by_handle_ex(
+                file: RawHandle,
+                class: i32,
+                info: *mut Info,
+                size: u32,
+            ) -> i32;
+        }
+        let mut info = Info::default();
+        let size = std::mem::size_of::<Info>() as u32;
+        // SAFETY: `f` is open for the whole call, so its handle is valid, and `info` is a
+        // writable value of the structure this class fills, its size given.
+        let ok = unsafe {
+            get_file_information_by_handle_ex(f.as_raw_handle(), FILE_ID_INFO, &mut info, size)
+        };
+        if ok == 0 || info.id == [0; 16] || info.id == [0xff; 16] {
+            return None;
+        }
+        Some((info.volume, super::fold_id(&info.id)))
+    }
+
+    pub(super) fn identity_at(path: &Path) -> io::Result<Option<(u64, u64)>> {
+        let f = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        Ok(id_of(&f))
+    }
+
+    /// The open file or folder's stat, all of it from its handle.
+    fn stat_of(f: &File) -> io::Result<Stat> {
+        let m = f.metadata()?;
+        let (dev, ino) = id_of(f).unwrap_or((0, 0));
+        Ok(Stat {
+            kind: kind(&m),
             len: m.len(),
             mtime_ns: m
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos()),
-            dev: 0,
-            ino: 0,
-            nlink: 1,
+            dev,
+            ino,
+            nlink: names_of(f)?,
             mode: m.file_attributes(),
-        }
+        })
     }
 
     /// The folders from the root down to `names`' last, each held open without delete
@@ -1356,7 +1545,28 @@ mod sys {
         }
     }
 
+    /// What a rename over the file at `p` failed for. Windows says ERROR_ACCESS_DENIED for a
+    /// permission and for a file another program has open without delete sharing, so the file is
+    /// asked: opened for the right the rename needs, it says ERROR_SHARING_VIOLATION when somebody
+    /// has it. Any other answer, or none, leaves the rename's own error `e`.
+    fn held_open(p: &Path, e: io::Error) -> io::Error {
+        if e.raw_os_error() != Some(ERROR_ACCESS_DENIED) {
+            return e;
+        }
+        let asked = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(p);
+        match asked {
+            Err(held) if held.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => held,
+            _ => e,
+        }
+    }
+
     fn hold(root: &Path, names: &[OsString]) -> io::Result<Found<Held>> {
+        #[cfg(test)]
+        super::taken::note(false);
         // the root is the host's: resolved, then held
         let mut held = vec![open_dir(root, true)?];
         let follow = planted_follows_links();
@@ -1400,7 +1610,7 @@ mod sys {
             .custom_flags(flags)
             .open(p);
         match opened {
-            Ok(f) => Ok(Ok(stat_of(&f.metadata()?))),
+            Ok(f) => Ok(Ok(stat_of(&f)?)),
             Err(e) => match said(&e) {
                 Some(r) => Ok(Err(r)),
                 None => Err(e),
@@ -1441,7 +1651,7 @@ mod sys {
             Ok(f) => f,
             Err(e) => return typed(&p, e, Kind::File).map(Err),
         };
-        let st = stat_of(&f.metadata()?);
+        let st = stat_of(&f)?;
         match st.kind {
             Kind::File => Ok(Ok((f, st))),
             Kind::Link => Ok(Err(Refusal::Link)),
@@ -1449,48 +1659,18 @@ mod sys {
         }
     }
 
-    /// The two Win32 calls a write-back needs that std doesn't wrap, from kernel32 (which every
-    /// Windows build links already): a file's volume and file id, and the replace that fails
-    /// when the file to replace isn't there.
-    #[allow(unsafe_code)] // the FFI calls below, each with its SAFETY note
+    /// `ReplaceFileW` (kernel32, which every Windows build links already): the replace that
+    /// fails when the file to replace isn't there (and when either is read-only), which std
+    /// doesn't wrap.
+    #[allow(unsafe_code)] // the one FFI call below; see its SAFETY note
     mod ffi {
         use std::ffi::c_void;
-        use std::fs::File;
         use std::io;
         use std::os::windows::ffi::OsStrExt;
-        use std::os::windows::io::AsRawHandle;
         use std::path::Path;
-
-        /// FILETIME.
-        #[repr(C)]
-        #[allow(dead_code)] // filled by the call
-        struct FileTime {
-            low: u32,
-            high: u32,
-        }
-
-        /// BY_HANDLE_FILE_INFORMATION.
-        #[repr(C)]
-        #[allow(dead_code)] // filled by the call; the volume and the index are read
-        struct ByHandleFileInformation {
-            attributes: u32,
-            creation: FileTime,
-            last_access: FileTime,
-            last_write: FileTime,
-            volume_serial: u32,
-            size_high: u32,
-            size_low: u32,
-            links: u32,
-            index_high: u32,
-            index_low: u32,
-        }
 
         #[link(name = "kernel32")]
         extern "system" {
-            fn GetFileInformationByHandle(
-                file: *mut c_void,
-                info: *mut ByHandleFileInformation,
-            ) -> i32;
             fn ReplaceFileW(
                 replaced: *const u16,
                 replacement: *const u16,
@@ -1505,23 +1685,6 @@ mod sys {
         /// attributes and security are carried over where they can be, and a failure to carry
         /// them never fails the write (a plain rename carried none).
         const REPLACE_FLAGS: u32 = 0x2 | 0x4;
-
-        /// The volume serial number and file index of the open file `f`: the same file,
-        /// whatever name it has now.
-        pub(super) fn id(f: &File) -> io::Result<(u32, u64)> {
-            let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::uninit();
-            let (h, out) = (f.as_raw_handle(), info.as_mut_ptr());
-            // SAFETY: the handle is open for the call (borrowed from `f`); `info` is a writable
-            // BY_HANDLE_FILE_INFORMATION the call fills.
-            let ok = unsafe { GetFileInformationByHandle(h, out) };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: the call returned nonzero, so it filled `info`.
-            let info = unsafe { info.assume_init() };
-            let index = (u64::from(info.index_high) << 32) | u64::from(info.index_low);
-            Ok((info.volume_serial, index))
-        }
 
         fn wide(p: &Path) -> Vec<u16> {
             p.as_os_str().encode_wide().chain(Some(0)).collect()
@@ -1555,51 +1718,124 @@ mod sys {
     /// ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER: the file system
     /// can't replace this way.
     const NO_REPLACE: [i32; 3] = [1, 50, 87];
+    /// FILE_WRITE_ATTRIBUTES: the right to change a file's read-only attribute.
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 
-    /// [`look`], with the file's volume and file id when it is a regular file.
-    fn look_id(p: &Path) -> io::Result<Found<(Stat, Option<(u32, u64)>)>> {
-        let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
-        if !planted_follows_links() {
-            flags |= FILE_FLAG_OPEN_REPARSE_POINT;
-        }
+    /// Whether the file `s` describes is the one with the identity `id` ([`Stat::dev`] and
+    /// [`Stat::ino`]: its volume and file id). A file system that gives no ids (0, 0) can't
+    /// tell: taken as the same.
+    fn same_as(s: &Stat, id: (u64, u64)) -> bool {
+        (s.dev, s.ino) == (0, 0) || id == (0, 0) || super::same_file(s, id)
+    }
+
+    /// Whether the file `s` describes is read-only.
+    fn readonly(s: &Stat) -> bool {
+        s.mode & FILE_ATTRIBUTE_READONLY != 0
+    }
+
+    /// The regular file at `p` opened on its own handle (never a link's target) to change its
+    /// attributes, while it is the file `id` names (any regular file where the file system gives
+    /// no ids); `None` when another file, a link or nothing is there now.
+    fn open_attributes(p: &Path, id: (u64, u64)) -> io::Result<Option<(File, Metadata)>> {
         let opened = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(flags)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(p);
-        match opened {
-            Ok(f) => {
-                let s = stat_of(&f.metadata()?);
-                let id = match s.kind {
-                    Kind::File => Some(ffi::id(&f)?),
-                    _ => None,
-                };
-                Ok(Ok((s, id)))
-            }
-            Err(e) => match said(&e) {
-                Some(r) => Ok(Err(r)),
-                None => Err(e),
-            },
+        let f = match opened {
+            Ok(f) => f,
+            Err(e) if said(&e).is_some() => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let m = f.metadata()?;
+        if kind(&m) != Kind::File {
+            return Ok(None);
+        }
+        if id != (0, 0) && id_of(&f).is_some_and(|now| now != id) {
+            return Ok(None);
+        }
+        Ok(Some((f, m)))
+    }
+
+    /// Set or clear the read-only attribute of the file at `p` while it is the file `id` names
+    /// ([`open_attributes`]): `false` when another file (or none, or a link) is there now, and
+    /// nothing is changed.
+    fn set_readonly_at(p: &Path, id: (u64, u64), readonly: bool) -> io::Result<bool> {
+        let Some((f, m)) = open_attributes(p, id)? else {
+            return Ok(false);
+        };
+        let mut perms = m.permissions();
+        perms.set_readonly(readonly);
+        f.set_permissions(perms)?;
+        Ok(true)
+    }
+
+    /// Put the read-only attribute back on the file at `p` (its identity `id`) when the write
+    /// cleared it (`cleared`); a failure, or another file there now, is kept in `left`.
+    fn restore_readonly(p: &Path, id: (u64, u64), cleared: bool, left: &mut Option<io::Error>) {
+        if !cleared {
+            return;
+        }
+        let what = || {
+            format!(
+                "the read-only attribute of {} could not be put back",
+                p.display()
+            )
+        };
+        match set_readonly_at(p, id, true) {
+            Ok(true) => {}
+            Ok(false) => super::leave(
+                left,
+                what(),
+                io::Error::other("another file is at its place now"),
+            ),
+            Err(e) => super::leave(left, what(), e),
         }
     }
 
-    /// Whether the volume and file ids name one file (the plant `writeback-skips-identity`:
-    /// always).
-    fn same_id(a: (u32, u64), b: (u32, u64)) -> bool {
-        crate::beta_plant::planted("writeback-skips-identity") || a == b
+    /// Remove the regular file at `p`; a read-only one has its attribute cleared first (on its
+    /// own handle, never a link's target), as Windows won't remove a read-only file.
+    fn remove_clearing_readonly(p: &Path) -> io::Result<()> {
+        match std::fs::remove_file(p) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                let Some((f, m)) = open_attributes(p, (0, 0))? else {
+                    return Err(e);
+                };
+                if !m.permissions().readonly() {
+                    return Err(e);
+                }
+                let mut perms = m.permissions();
+                perms.set_readonly(false);
+                f.set_permissions(perms)?;
+                drop(f);
+                std::fs::remove_file(p)
+            }
+            other => other,
+        }
+    }
+
+    /// Remove the write's temp file (or the old file kept under a temp name) at `p`
+    /// ([`remove_clearing_readonly`]). A failure is kept in `left` (the file named), never
+    /// dropped; one already gone is nothing to report.
+    fn remove_temp(p: &Path, left: &mut Option<io::Error>) {
+        match remove_clearing_readonly(p) {
+            Ok(()) => {}
+            Err(e) if not_found(&e) => {}
+            Err(e) => super::left_behind(left, &p.display(), e),
+        }
     }
 
     /// Whether the folder at `held.path` is still the folder held open (`ReplaceFileW` takes
-    /// paths, so the folder it acts in is checked by its id around the call).
-    fn still_held(held: &Held) -> io::Result<bool> {
+    /// paths, so the folder it acts in is checked by its id around the call; a file system with
+    /// no ids can't tell, and its folders are held without delete sharing anyway).
+    fn still_held(held: &Held) -> bool {
         let Some(h) = held._held.last() else {
-            return Ok(false);
+            return false;
         };
-        let now = match open_dir(&held.path, false) {
-            Ok(d) => d,
-            Err(_) => return Ok(false),
-        };
-        Ok(ffi::id(h)? == ffi::id(&now)?)
+        match open_dir(&held.path, false) {
+            Ok(now) => id_of(h) == id_of(&now),
+            Err(_) => false,
+        }
     }
 
     /// After a call on the file's place `p` failed: what is there now, when that is why (a
@@ -1615,133 +1851,207 @@ mod sys {
     }
 
     /// The temp file `tmp` renamed over `p` (made when nothing is there): `None` when it is in
-    /// place, else the refusal a change at the file's place explains (the temp file removed).
-    fn rename_over(tmp: &Path, p: &Path) -> io::Result<Option<Found<Wrote>>> {
+    /// place, else the refusal a change at the file's place explains (the temp file removed; a
+    /// failure to remove it kept in `left`).
+    fn rename_over(
+        tmp: &Path,
+        p: &Path,
+        left: &mut Option<io::Error>,
+    ) -> io::Result<Option<Found<Wrote>>> {
         if let Err(e) = std::fs::rename(tmp, p) {
-            let _ = std::fs::remove_file(tmp);
+            remove_temp(tmp, left);
             // a folder or a link put at the file's place since the look: the typed refusal
-            return typed(p, e, Kind::File).map(|r| Some(Err(r)));
+            return typed(p, held_open(p, e), Kind::File).map(|r| Some(Err(r)));
         }
         Ok(None)
     }
 
-    /// A write-back's rename: the temp file `tmp` takes the place of `p`, which must still be
-    /// the file `old` (its volume and file id) the write looked at. `ReplaceFileW`, the old file
-    /// kept under a free temp name and checked; else (a file system that can't replace this
-    /// way) looked at again just before a plain rename (the gap left: between that look and the
-    /// rename). `None` when the new file is in place; else what the write found (the temp file
-    /// removed, the file at the place as it was). `may_create`: the plant
-    /// `writeback-creates-missing`.
+    /// A write-back's rename: the temp file `tmp` (its stat `new`) takes the place of `p`,
+    /// which must still be the file `old` the write looked at.
+    ///
+    /// Just before the swap the file is looked at again on its own handle, never followed: a
+    /// link put there since the write's look is the typed refusal, another file
+    /// [`Wrote::Replaced`] (left as it is). A read-only file has its attribute cleared
+    /// (`ReplaceFileW` fails on one) and put back after, on whichever file is then in place.
+    /// Then `ReplaceFileW`, the old file kept under a free temp name, and both checked after it:
+    /// the new file at the place (never a link), the old one at the temp name. Else (a file
+    /// system that can't replace this way) a plain rename right after that look.
+    ///
+    /// `ReplaceFileW` takes paths and follows a link: one put at the place between that look
+    /// and the call (which needs the right to make links: Developer Mode or an administrator) is
+    /// the gap left. The check after it says so as an error, and keeps what it found beside the
+    /// file (`.kept`), never removed.
+    ///
+    /// `None` when the new file is in place; else what the write found (the temp file removed,
+    /// the file at the place as it was, its attribute put back). What couldn't be removed or
+    /// put back is kept in `left`. `may_create`: the plant `writeback-creates-missing`.
+    #[allow(clippy::too_many_arguments)]
     fn swap_in(
         held: &Held,
         p: &Path,
         tmp: &Path,
-        old: (u32, u64),
+        old: &Stat,
+        new: &Stat,
         temp: &dyn Fn(u64) -> OsString,
         may_create: bool,
+        left: &mut Option<io::Error>,
     ) -> io::Result<Option<Found<Wrote>>> {
         #[cfg(test)]
         let swap = !super::force_recheck::on();
         #[cfg(not(test))]
         let swap = true;
-        if !still_held(held)? {
-            let _ = std::fs::remove_file(tmp);
+        #[cfg(test)]
+        super::swapped::note(swap);
+        if !still_held(held) {
+            remove_temp(tmp, left);
             return Ok(Some(Err(Refusal::NotFile)));
         }
-        let mut n = 0u64;
-        let bak = loop {
-            let b = held.path.join(temp(n));
-            n += 1;
-            if let Err(Refusal::Missing) = look(&b)? {
-                break b;
-            }
+        let (old_id, new_id) = ((old.dev, old.ino), (new.dev, new.ino));
+        // the file looked at again, on its own handle: still the one the write looked at
+        let gave_up = match look(p)? {
+            Err(Refusal::Missing) if may_create => return rename_over(tmp, p, left),
+            Err(r) => Some(Err(r)),
+            Ok(s) if s.kind == Kind::Link => Some(Err(Refusal::Link)),
+            Ok(s) if s.kind != Kind::File => Some(Err(Refusal::NotFile)),
+            Ok(s) if !same_as(&s, old_id) => Some(Ok(Wrote::Replaced)),
+            Ok(_) => None,
         };
-        let replaced = if swap {
-            ffi::replace(p, tmp, Some(&bak))
+        if let Some(out) = gave_up {
+            remove_temp(tmp, left);
+            return Ok(Some(out));
+        }
+        // a read-only file can't be replaced: its attribute cleared, put back after
+        let cleared = readonly(old)
+            && match set_readonly_at(p, old_id, false) {
+                Ok(cleared) => cleared,
+                Err(e) => {
+                    remove_temp(tmp, left);
+                    return Err(e);
+                }
+            };
+        if readonly(old) && !cleared {
+            // another file there since the look just above: left as it is
+            remove_temp(tmp, left);
+            return Ok(Some(Ok(Wrote::Replaced)));
+        }
+        let attempt = if swap {
+            let mut n = 0u64;
+            let bak = loop {
+                let b = held.path.join(temp(n));
+                n += 1;
+                if let Err(Refusal::Missing) = look(&b)? {
+                    break b;
+                }
+            };
+            Some((ffi::replace(p, tmp, Some(&bak)), bak))
         } else {
-            Err(io::Error::from_raw_os_error(NO_REPLACE[1]))
+            None
+        };
+        // no replace here (or turned off in test builds): a plain rename right after the look
+        // above (the gap left)
+        let no_replace = match &attempt {
+            None => true,
+            Some((Err(e), _)) => e.raw_os_error().is_some_and(|c| NO_REPLACE.contains(&c)),
+            Some((Ok(()), _)) => false,
+        };
+        let Some((replaced, bak)) = attempt.filter(|_| !no_replace) else {
+            let out = rename_over(tmp, p, left)?;
+            let now = if out.is_none() { new_id } else { old_id };
+            restore_readonly(p, now, cleared, left);
+            return Ok(out);
         };
         match replaced {
             Ok(()) => {
-                if !still_held(held)? {
-                    return Err(io::Error::other(
-                        "the file's folder changed during a write-back's replace",
-                    ));
+                if !still_held(held) {
+                    return Err(keep(&bak, "the file's folder changed during a write-back"));
+                }
+                // the new file at the place, never a link: else the place changed during the
+                // call (a link it followed), and what was there is kept as it was found
+                let placed = look(p)?;
+                if !matches!(&placed, Ok(s) if s.kind == Kind::File && same_as(s, new_id)) {
+                    return Err(keep(&bak, "the file's place changed during a write-back"));
                 }
                 // `bak` is what was at the file's place: the file looked at, or another
-                let found = match look_id(&bak)? {
-                    Ok((s, Some(id))) if s.kind == Kind::File => {
-                        if same_id(id, old) {
-                            let _ = std::fs::remove_file(&bak);
+                let found = match look(&bak)? {
+                    Ok(s) if s.kind == Kind::File => {
+                        if same_as(&s, old_id) {
+                            remove_temp(&bak, left);
+                            restore_readonly(p, new_id, cleared, left);
                             return Ok(None);
                         }
                         Ok(Wrote::Replaced)
                     }
-                    Ok((s, _)) if s.kind == Kind::Link => Err(Refusal::Link),
+                    Ok(s) if s.kind == Kind::Link => Err(Refusal::Link),
                     Ok(_) => Err(Refusal::NotFile),
                     // gone from under its backup name the moment it was replaced: what it was
                     // can't be told, and the new file is in place
                     Err(r) => return Err(io::Error::other(r.describe())),
                 };
-                put_back(p, &bak, found)
+                put_back(p, &bak, found, left)
             }
             Err(e) if e.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) => {
                 // the old file is at `bak` and the new one couldn't take its place: back it goes
-                let _ = std::fs::remove_file(tmp);
+                remove_temp(tmp, left);
                 match std::fs::rename(&bak, p) {
-                    Ok(()) => Err(e),
-                    Err(_) => Err(keep(&bak)),
-                }
-            }
-            Err(e) if e.raw_os_error().is_some_and(|c| NO_REPLACE.contains(&c)) => {
-                // no replace here: looked at again just before the rename (the gap left)
-                let gave_up = match look_id(p)? {
-                    Err(Refusal::Missing) if may_create => None,
-                    Err(r) => Some(Err(r)),
-                    Ok((s, _)) if s.kind == Kind::Link => Some(Err(Refusal::Link)),
-                    Ok((s, _)) if s.kind != Kind::File => Some(Err(Refusal::NotFile)),
-                    Ok((_, id)) if !id.is_some_and(|id| same_id(id, old)) => {
-                        Some(Ok(Wrote::Replaced))
+                    Ok(()) => {
+                        restore_readonly(p, old_id, cleared, left);
+                        Err(e)
                     }
-                    Ok(_) => None,
-                };
-                if let Some(out) = gave_up {
-                    let _ = std::fs::remove_file(tmp);
-                    return Ok(Some(out));
+                    Err(_) => Err(keep(&bak, "a write-back's replace failed half-way")),
                 }
-                rename_over(tmp, p)
             }
-            Err(e) => match changed_since(p)? {
-                // the file is gone: a write-back never makes it (the plant does)
-                Some(Refusal::Missing) if may_create => rename_over(tmp, p),
-                // gone, or a link or a folder there now: the typed refusal
-                Some(r) => {
-                    let _ = std::fs::remove_file(tmp);
-                    Ok(Some(Err(r)))
+            Err(e) => {
+                restore_readonly(p, old_id, cleared, left);
+                match changed_since(p)? {
+                    // the file is gone: a write-back never makes it (the plant does)
+                    Some(Refusal::Missing) if may_create => rename_over(tmp, p, left),
+                    // gone, or a link or a folder there now: the typed refusal
+                    Some(r) => {
+                        remove_temp(tmp, left);
+                        Ok(Some(Err(r)))
+                    }
+                    // a regular file still there: the disk's error
+                    None => {
+                        remove_temp(tmp, left);
+                        Err(held_open(p, e))
+                    }
                 }
-                // a regular file still there: the disk's error
-                None => {
-                    let _ = std::fs::remove_file(tmp);
-                    Err(e)
-                }
-            },
+            }
         }
     }
 
     /// After a replace took a file that isn't the one the write looked at: put it back (the
-    /// new file removed by the same call) and answer `found`. When it can't go back, it is
-    /// renamed from its temp name to one no cleanup removes (`.tmp` becomes `.kept`), and the
-    /// error says where it is: never removed.
-    fn put_back(p: &Path, bak: &Path, found: Found<Wrote>) -> io::Result<Option<Found<Wrote>>> {
+    /// new file removed by the same call) and answer `found`. That file, read-only, has its
+    /// attribute cleared to go back (`ReplaceFileW` fails on a read-only file) and set again
+    /// once in place. When it can't go back, it is renamed from its temp name to one no cleanup
+    /// removes ([`keep`]): never removed, and the error says where it is.
+    fn put_back(
+        p: &Path,
+        bak: &Path,
+        found: Found<Wrote>,
+        left: &mut Option<io::Error>,
+    ) -> io::Result<Option<Found<Wrote>>> {
+        let theirs = match look(bak)? {
+            Ok(s) if s.kind == Kind::File => Some(s),
+            _ => None,
+        };
+        let id = theirs.map_or((0, 0), |s| (s.dev, s.ino));
+        let cleared = theirs.is_some_and(|s| readonly(&s))
+            && set_readonly_at(bak, id, false).unwrap_or(false);
         if ffi::replace(p, bak, None).is_ok() {
+            restore_readonly(p, id, cleared, left);
             return Ok(Some(found));
         }
-        Err(keep(bak))
+        restore_readonly(bak, id, cleared, left);
+        Err(keep(
+            bak,
+            "another file put at the file's place during a write-back could not be put back",
+        ))
     }
 
-    /// The file at the temp name `bak` that couldn't go back to its place: renamed to a name no
-    /// cleanup removes (`.tmp` becomes `.kept`), and the error that says where it is.
-    fn keep(bak: &Path) -> io::Error {
+    /// The file at the temp name `bak` that can't go back to its place (`why`): renamed to a
+    /// name no cleanup removes (`.tmp` becomes `.kept`), and the error that says where it is.
+    fn keep(bak: &Path, why: &str) -> io::Error {
         let mut kept = bak.as_os_str().to_owned();
         if let Some(s) = bak.to_str().and_then(|s| s.strip_suffix(".tmp")) {
             kept = OsString::from(s);
@@ -1753,8 +2063,7 @@ mod sys {
             Err(_) => bak.to_owned(),
         };
         io::Error::other(format!(
-            "another file was put at the file's place during a write-back and could not be put \
-             back: it is kept beside it as {}",
+            "{why}: the file that was there is kept beside it as {}",
             at.display()
         ))
     }
@@ -1764,28 +2073,29 @@ mod sys {
         how: Write,
         temp: &dyn Fn(u64) -> OsString,
         fill: impl FnOnce(&mut File) -> io::Result<()>,
-    ) -> io::Result<Found<Wrote>> {
+    ) -> io::Result<Put> {
         let (held, p) = match parent_of(at)? {
-            Err(r) => return Ok(Err(r)),
-            Ok(None) => return Ok(Err(Refusal::NotFile)),
+            Err(r) => return Ok(Put::found(Err(r))),
+            Ok(None) => return Ok(Put::found(Err(Refusal::NotFile))),
             Ok(Some(x)) => x,
         };
-        // a write-back never makes the file (the plant lets it); the device and inode a caller
-        // passes are Unix's (`Stat` has none here): the write's own look is the file to replace
         let replace = matches!(how, Write::Replace { .. });
+        // a write-back never makes the file (the plant lets it)
         let may_create = !replace || super::planted_creates_missing();
-        let looked = if replace {
-            look_id(&p)?
-        } else {
-            look(&p)?.map(|s| (s, None))
+        let old = match look(&p)? {
+            Err(Refusal::Missing) if may_create => None,
+            Err(r) => return Ok(Put::found(Err(r))),
+            Ok(s) if s.kind == Kind::Link => return Ok(Put::found(Err(Refusal::Link))),
+            Ok(s) if s.kind != Kind::File => return Ok(Put::found(Err(Refusal::NotFile))),
+            Ok(s) => Some(s),
         };
-        let (readonly, old) = match looked {
-            Err(Refusal::Missing) if may_create => (None, None),
-            Err(r) => return Ok(Err(r)),
-            Ok((s, _)) if s.kind == Kind::Link => return Ok(Err(Refusal::Link)),
-            Ok((s, _)) if s.kind != Kind::File => return Ok(Err(Refusal::NotFile)),
-            Ok((s, id)) => (Some(s.mode & FILE_ATTRIBUTE_READONLY != 0), id),
-        };
+        // a write-back: still the file its caller read (its volume and file id), or another
+        // file took its place
+        if let (Write::Replace { seen: Some(id) }, Some(s)) = (how, &old) {
+            if !same_as(s, id) {
+                return Ok(Put::found(Ok(Wrote::Replaced)));
+            }
+        }
         let mut n = 0u64;
         let (tmp, mut f) = loop {
             let tmp = held.path.join(temp(n));
@@ -1801,40 +2111,46 @@ mod sys {
                 Err(e) => return Err(e),
             }
         };
+        // the old file's read-only attribute never goes on the temp file (`ReplaceFileW` and a
+        // removal both fail on a read-only file): a write-back puts it on the new file after
         let filled = (|| {
             fill(&mut f)?;
-            if let Some(ro) = readonly {
-                let mut perms = f.metadata()?.permissions();
-                perms.set_readonly(ro);
-                f.set_permissions(perms)?;
-            }
             f.sync_all()?;
-            Ok(stat_of(&f.metadata()?))
+            stat_of(&f)
         })();
         drop(f);
+        let mut left = None;
         let st = match filled {
             Ok(st) => st,
             Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(e);
+                remove_temp(&tmp, &mut left);
+                return Err(super::with_left(e, left));
             }
         };
         #[cfg(test)]
         super::hook::fire(super::hook::Step::Rename);
-        let gave_up = match old {
-            Some(old) if replace => swap_in(&held, &p, &tmp, old, temp, may_create)?,
-            _ => rename_over(&tmp, &p)?,
+        let gave_up = match &old {
+            Some(old) if replace => swap_in(&held, &p, &tmp, old, &st, temp, may_create, &mut left),
+            _ => rename_over(&tmp, &p, &mut left),
         };
-        if let Some(out) = gave_up {
-            return Ok(out);
+        let gave_up = match gave_up {
+            Ok(g) => g,
+            Err(e) => return Err(super::with_left(e, left)),
+        };
+        if let Some(found) = gave_up {
+            return Ok(Put { found, left });
         }
-        // a replace gives the new file the old one's attributes: its stat as it is now
-        let st = match look(&p)? {
-            Ok(s) if replace && s.kind == Kind::File => s,
+        // the new file's stat as it is now (a replace gives it the old one's attributes); the
+        // temp file's when it can't be looked at (the write landed either way)
+        let st = match look(&p) {
+            Ok(Ok(s)) if replace && s.kind == Kind::File => s,
             _ => st,
         };
         // NTFS journals a folder's entries: no folder fsync (`hash::sync_dir`)
-        Ok(Ok(Wrote::Landed(st, None)))
+        Ok(Put {
+            found: Ok(Wrote::Landed(st, None)),
+            left,
+        })
     }
 
     pub(super) fn remove_file(at: &Beneath, same: Option<&Stat>) -> io::Result<Found<bool>> {
@@ -1881,7 +2197,7 @@ mod sys {
             }
             let p = held.path.join(&n);
             if matches!(look(&p), Ok(Ok(s)) if s.kind == Kind::File)
-                && std::fs::remove_file(&p).is_ok()
+                && remove_clearing_readonly(&p).is_ok()
             {
                 removed += 1;
             }
@@ -1919,5 +2235,30 @@ mod sys {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+mod id_tests {
+    use super::fold_id;
+
+    /// An id that fits 64 bits is itself (every NTFS one); a wider one (ReFS) is told from each
+    /// that shares a half with it, and is the same each time.
+    #[test]
+    fn a_file_id_folds_to_64_bits() {
+        let id = |low: u64, high: u64| {
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&low.to_le_bytes());
+            b[8..].copy_from_slice(&high.to_le_bytes());
+            fold_id(&b)
+        };
+        assert_eq!(id(0x0003_0000_0000_2a51, 0), 0x0003_0000_0000_2a51);
+        let wide = [id(7, 1), id(7, 2), id(8, 1), id(7, 0), id(1, 7)];
+        for (i, a) in wide.iter().enumerate() {
+            assert!(!wide[i + 1..].contains(a), "{wide:?}");
+        }
+        assert_eq!(id(7, 1), wide[0]);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod folder_link;
+#[cfg(test)]
 mod tests;

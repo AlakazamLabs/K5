@@ -16,7 +16,8 @@
 #     host's build compiles, and it has no way to reach the conformance feature's test hooks
 #     (hardening's forced apply error) or the store's unsynced switch; and the engine's
 #     multi-writer feature (`unstable-multi-writer`) is off with `native`, in the repo and as a
-#     host builds it.
+#     host builds it; and no host build can turn off who wrote each version (the switch is the
+#     `test-support` feature's).
 #   - no feature of the repo turns on the engine's testing-only `unstable-verify-shortcuts`
 #     (slow shortcut checks, no API or format promise): with every feature of every workspace
 #     member on at once, the engine is in the tree (with `unstable-multi-writer` on where

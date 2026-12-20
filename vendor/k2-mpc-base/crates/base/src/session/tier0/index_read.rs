@@ -123,6 +123,9 @@ impl BlobSession {
     /// one that doesn't parse is [`SessionError::BadPosition`]. More than
     /// [`INDEX_ADDRS_MAX`] addresses: [`SessionError::BadPosition`]. Rights as
     /// [`BlobSession::index_list`].
+    ///
+    /// A node's attributes have what its file type leaves out filled in
+    /// ([`BlobPack::attr_defaults`]), [`crate::index::NodeRead::defaults`] naming those.
     pub fn index_nodes(
         &self,
         conn: ConnId,
@@ -143,7 +146,27 @@ impl BlobSession {
     ) -> Result<NodesRead> {
         let view = self.read_view(conn, version)?;
         check_addrs(addrs)?;
-        nodes_of(&Walk::new(&view), addrs, depth)
+        let mut out = nodes_of(&Walk::new(&view), addrs, depth)?;
+        // the planted fault: what the pack leaves out stays left out
+        if plant_on!(
+            crate::differential::index_mutant()
+                == Some(crate::differential::IndexMutant::DefaultsNotFilled)
+        ) {
+            return Ok(out);
+        }
+        let defaults = self.pack.attr_defaults();
+        // the planted fault: the names filled in aren't given
+        let unnamed = plant_on!(
+            crate::differential::index_mutant()
+                == Some(crate::differential::IndexMutant::DefaultsNotNamed)
+        );
+        if !defaults.is_empty() {
+            for r in out.nodes.iter_mut().flatten() {
+                let filled = crate::index::fill_attrs(defaults, &r.node.name, &mut r.node.attrs);
+                r.defaults = if unnamed { Vec::new() } else { filled };
+            }
+        }
+        Ok(out)
     }
 
     /// **What changed** from version `from` to version `to`, node by node: added, removed,
@@ -161,7 +184,15 @@ impl BlobSession {
         let b = self.load_view(&t[1], &spec)?;
         let mut changes = read::diff(&a, &b);
         let versions = t[1].store.blob_versions(self.doc_id)?;
-        let crossings = self.crossings(&spec, &t[1].store, &t[1].space, &versions, from, to)?;
+        let crossings = self.crossings(
+            &spec,
+            &t[1].store,
+            &t[1].space,
+            &versions,
+            from,
+            to,
+            t[1].wa,
+        )?;
         // a save whose writer reissues keys: nothing pairs across it
         let reissued = crossings
             .iter()
@@ -237,6 +268,7 @@ impl BlobSession {
     /// the indexes of the version before it and of the save, read from the stored rows, and
     /// what the pack says of its writer ([`BlobPack::save_pairing`]). An index that isn't
     /// there leaves the save unchecked.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn crossings(
         &self,
         spec: &IndexSpec,
@@ -245,6 +277,7 @@ impl BlobSession {
         versions: &[(VersionId, BlobVersion)],
         from: VersionId,
         to: VersionId,
+        wa: WriteAs,
     ) -> Result<Vec<Crossing>> {
         let load = |v: VersionId, ver: &BlobVersion| -> Result<Option<IndexView>> {
             let t = Target {
@@ -253,6 +286,7 @@ impl BlobSession {
                 version: v,
                 ver: ver.clone(),
                 next: v + 1,
+                wa,
             };
             match self.load_view(&t, spec) {
                 Ok(view) => Ok(Some(view)),
@@ -328,6 +362,12 @@ impl BlobSession {
         let walk = Walk::new(&view);
         let mut back = BlameWalk::new(self, spec, &t, Cow::Borrowed(&view))?;
         back.run()?;
+        // which versions are markups: asked of the store only for a pack that has markup verbs
+        let marked = if self.pack.verbs().iter().any(BlobVerb::is_markup) {
+            super::markup::markups(&*self.pack, &t.store.blob_versions(self.doc_id)?)
+        } else {
+            Default::default()
+        };
         // each version's record, looked up once
         let by_id = back.records();
         let mut rows = Vec::with_capacity(view.nodes.len());
@@ -355,6 +395,7 @@ impl BlobSession {
                 on_behalf_of: b.on_behalf_of,
                 settled,
                 verb: b.verb,
+                markup: marked.contains(&v),
                 outside_save,
             });
         }
@@ -488,6 +529,8 @@ pub(super) struct BlameWalk<'a> {
     session: &'a BlobSession,
     spec: IndexSpec,
     store: Arc<DocStore>,
+    /// The doc's writes a read of an index row may make (its keys, [`WriteAs`]).
+    wa: WriteAs,
     space: String,
     /// The index of the version read.
     view: Cow<'a, IndexView>,
@@ -529,6 +572,7 @@ impl<'a> BlameWalk<'a> {
             session,
             spec,
             store: t.store.clone(),
+            wa: t.wa,
             space: t.space.clone(),
             view,
             own,
@@ -585,6 +629,7 @@ impl<'a> BlameWalk<'a> {
             version: vid,
             ver,
             next: vid + 1,
+            wa: self.wa,
         };
         let prev = match self.session.load_view(&older, &self.spec) {
             Ok(p) => p,

@@ -40,6 +40,7 @@ use redb::{ReadableTable, TableDefinition, WriteTransaction};
 
 use super::blob::{self, BlobSync, BLOB_SYNC};
 use super::enc::{R, W};
+use super::WriteAs;
 use super::{
     dec_approval, dec_meta, enc_approval, enc_meta, Approval, ChangeInfo, ChangeKind, DocId,
     DocMeta, DocStore, StoreError, VersionId, DOCS,
@@ -72,6 +73,9 @@ pub(super) const KEPT: &[&str] = &[
     "annot_changed",
     "demoted_changes",
     "demoted_author_kinds",
+    // who named the versions, which keep their names
+    "version_people",
+    "blob_version_namers",
     // the chunked versions a doc kept from an earlier life at tier 0
     "doc_chunk_keys",
     "doc_chunks",
@@ -89,6 +93,7 @@ pub(super) const ERASED: &[&str] = &[
     "clients",
     "client_kinds",
     "versions",
+    "version_authors",
     "approvals",
     "sync",
     "changes",
@@ -97,8 +102,10 @@ pub(super) const ERASED: &[&str] = &[
     "revert_carry",
     "revert_stats",
     "authored",
+    "undo_step_windows",
     "change_clocks",
     "provenance",
+    "provenance_runs",
     "elem_writes",
     "row_marks",
     "overwrite_notes",
@@ -192,6 +199,8 @@ pub(crate) struct DemoteRows<'a> {
     /// The blob versions, oldest first: they take the ids after the doc's last blob version
     /// (past its lost ones, `seq_floor.rs`).
     pub versions: &'a [BlobVersion],
+    /// Who named which of them, by its place in `versions`.
+    pub namers: &'a [(usize, String)],
     /// What the file holds, when the doc has one.
     pub sync: Option<&'a BlobSync>,
     /// The live log, oldest first.
@@ -229,12 +238,13 @@ impl DocStore {
         &self,
         id: DocId,
         p: &DemoteRows<'_>,
+        wa: WriteAs,
     ) -> Result<Vec<VersionId>, StoreError> {
         if p.versions.is_empty() {
             return Err(StoreError::Corrupt("demotion: no version"));
         }
         // a barrier: the doc changes tier (grouped commits, `group.rs`)
-        let w = self.begin_barrier("demote")?;
+        let w = self.begin_barrier("demote", wa)?;
         let vids = {
             let old = {
                 let docs = w.open_table(DOCS)?;
@@ -247,6 +257,8 @@ impl DocStore {
             if old.key != p.meta.key {
                 return Err(StoreError::KeyChange);
             }
+            #[cfg(feature = "native")]
+            self.end_native_stage(id, super::native_stage::StageEnd::Demoted);
             // the text doc's rows: references released first, then every erased table
             super::live_carrier::delete_rows(&w, id, p.now)?;
             super::blob_refs::delete_rows(&w, id, p.now)?;
@@ -261,6 +273,7 @@ impl DocStore {
             super::engine_switch::drop_table_if_empty(&w)?;
             // which connection made the text doc's changes: its log is gone
             super::lives::erase_in(&w, id)?;
+            super::history::forget_prov_lost_in(&w, id)?;
             // the blob doc
             w.open_table(DOCS)?
                 .insert(id, enc_meta(p.meta).as_slice())?;
@@ -277,7 +290,13 @@ impl DocStore {
                 blob::put_version(&w, id, last, v)?;
                 vids.push(last);
             }
-            // the demotion's commit is a barrier (`begin_barrier("demote")` above): durable
+            for (at, by) in p.namers {
+                if let Some(name) = &p.versions[*at].name {
+                    let keep = self.keeps_history_details();
+                    super::version_authors::name_blob_in(&w, id, vids[*at], name, Some(by), keep)?;
+                }
+            }
+            // the demotion's commit is a barrier (`begin_barrier("demote", wa)` above): durable
             self.raise_blob_floor_in(&w, id, last, true)?;
             {
                 let mut t = w.open_table(BLOB_SYNC)?;

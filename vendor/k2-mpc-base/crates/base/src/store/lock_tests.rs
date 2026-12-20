@@ -119,13 +119,9 @@ fn holder(db: &Path, hold_ms: u64) -> Holder {
 #[test]
 #[ignore = "the second process of the store-lock rows: run by name: crates/base/src/store/lock_tests.rs"]
 fn hold_the_store_for_the_parent() {
-    let Ok(path) = std::env::var("MPC_STORE_HOLD") else {
-        return;
-    };
-    let ms: u64 = std::env::var("MPC_STORE_HOLD_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let path = std::env::var("MPC_STORE_HOLD")
+        .expect("MPC_STORE_HOLD: the store to hold (the parent sets it)");
+    let ms: u64 = crate::differential::setting("MPC_STORE_HOLD_MS", 0);
     let store = DocStore::open(&path).unwrap();
     println!("{HELD}");
     std::thread::sleep(Duration::from_millis(if ms == 0 { 60_000 } else { ms }));

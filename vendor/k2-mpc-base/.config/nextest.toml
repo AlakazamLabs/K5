@@ -1,5 +1,5 @@
-# cargo-nextest settings for the kit's own test runs (tools/tests/full.sh uses nextest when the
-# node has it; tools/README.md, "Build settings"). nextest runs every test in its own process
+# cargo-nextest settings for the kit's own test runs (tools/tests/full.sh runs the suite under
+# nextest; tools/README.md, "Build settings"). nextest runs every test in its own process
 # and several test binaries at once; cargo test runs the binaries one after another.
 
 [profile.default]

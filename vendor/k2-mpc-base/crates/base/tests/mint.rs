@@ -13,7 +13,11 @@
 //! - `shift-not-resample` is `MintMutant::ShiftNotResample`, caught by
 //!   `a_draw_of_zero_then_seven_gives_seven`;
 //! - `reuse-held-client` is `MintMutant::ReuseHeldClient`, caught by
-//!   `join_and_leave_churn_never_shares_a_client_id`.
+//!   `join_and_leave_churn_never_shares_a_client_id`;
+//! - `logged-ids-ignored` is `MintMutant::LoggedIdsIgnored`, caught by
+//!   `a_fresh_id_after_a_reload_is_never_an_owned_one` at the cap of one;
+//! - `shared-writer-tag` is `MintMutant::SharedWriterTag`, caught by
+//!   `people_who_share_a_writer_mint_apart`.
 //!
 //! Unset, the tests run as is. Any other value is refused.
 
@@ -42,6 +46,8 @@ fn under_struct_mutant<R>(f: impl FnOnce() -> R) -> R {
         Ok("client-id-zero") => with_mint_mutant(MintMutant::ClientIdZero, f),
         Ok("shift-not-resample") => with_mint_mutant(MintMutant::ShiftNotResample, f),
         Ok("reuse-held-client") => with_mint_mutant(MintMutant::ReuseHeldClient, f),
+        Ok("logged-ids-ignored") => with_mint_mutant(MintMutant::LoggedIdsIgnored, f),
+        Ok("shared-writer-tag") => with_mint_mutant(MintMutant::SharedWriterTag, f),
         Ok(other) => panic!("MPC_STRUCT_MUTANT={other}: not a mutant this suite plants"),
         Err(_) => f(),
     }
@@ -210,15 +216,17 @@ impl Drop for Fx {
 }
 
 fn fx(name: &str, file: &[u8]) -> Fx {
-    fx_with(name, file, false)
+    fx_with(name, file, false, 0)
 }
 
-fn fx_with(name: &str, file: &[u8], marks: bool) -> Fx {
+fn fx_with(name: &str, file: &[u8], marks: bool, cap: usize) -> Fx {
     let dir = std::env::temp_dir().join(format!("k2mpc-mint-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let store = Arc::new(DocStore::open(dir.join("d.redb")).unwrap());
-    let mgr = SessionManager::new(store, Arc::new(H(AtomicU64::new(1))), Config::default());
+    let mut c = Config::default();
+    c.writers_max = cap;
+    let mgr = SessionManager::new(store, Arc::new(H(AtomicU64::new(1))), c);
     let key = DocKey {
         space: "ws".into(),
         path: "a.items".into(),
@@ -336,6 +344,35 @@ fn an_insert_with_another_writers_tag_is_refused() {
         f.s.edit_ops(a, insert("items", &theirs), &EditOptions::new())
             .unwrap();
         assert_eq!(live(&f.s, "items"), [theirs.to_string()]);
+    });
+}
+
+/// People who share a doc's writer (its writers cap reached) mint keys apart, at the same time too:
+/// the tag is the connection's own, never the writer's they share.
+#[test]
+fn people_who_share_a_writer_mint_apart() {
+    under_struct_mutant(|| {
+        // the import is the cap's one writer
+        let f = fx_with("shared", b"items i7\n", false, 1);
+        let (a, b) = (person(&f.s, "ana"), person(&f.s, "bo"));
+        let (ta, tb) = (f.s.writer_tag(a).unwrap(), f.s.writer_tag(b).unwrap());
+        assert_ne!(ta, tb, "row: a tag each");
+        // both mint before either inserts
+        let keys = [a, b].map(|c| f.s.mint_key(c, "items", "i").unwrap());
+        for (c, k) in [a, b].into_iter().zip(&keys) {
+            let r = f.s.edit_ops(c, insert("items", k), &EditOptions::new());
+            assert!(r.is_ok(), "row: {k} lands: {:?}", r.err());
+        }
+        let want = ["i7".to_owned(), keys[0].to_string(), keys[1].to_string()];
+        assert_eq!(live(&f.s, "items"), want, "row: both are there");
+        // and not with the other's
+        let theirs = TaggedKey::new("i", 2, ta).unwrap().to_key().unwrap();
+        let r =
+            f.s.edit_ops(b, insert("items", &theirs), &EditOptions::new());
+        assert!(
+            matches!(r, Err(SessionError::KeyNotOwn { .. })),
+            "row: another's tag is refused as ever"
+        );
     });
 }
 
@@ -502,7 +539,7 @@ fn concurrent_drops_keep_the_highest_mark() {
 #[test]
 fn mint_key_reads_the_max_of_every_droppers_mark() {
     under_struct_mutant(|| {
-        let f = fx_with("marks", b"", true);
+        let f = fx_with("marks", b"", true, 0);
         let a = person(&f.s, "ana");
         let t = f.s.writer_tag(a).unwrap();
         let other = WriterTag::of(4242).unwrap();
@@ -529,7 +566,7 @@ fn mint_key_reads_the_max_of_every_droppers_mark() {
             format!("i10.{t}")
         );
         // without a marks root declared, no mark is read
-        let g = fx_with("nomarks", b"", false);
+        let g = fx_with("nomarks", b"", false, 0);
         let b = person(&g.s, "bo");
         let tb = g.s.writer_tag(b).unwrap();
         g.s.edit_ops(
@@ -668,10 +705,7 @@ fn check_client_refuses_zero_one_and_the_import_agent() {
 #[test]
 fn join_and_leave_churn_never_shares_a_client_id() {
     under_struct_mutant(|| {
-        let steps: u64 = std::env::var("MPC_JOIN_CHURN")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(10_000);
+        let steps: u64 = k2_mpc_base::differential::runs("MPC_JOIN_CHURN", 10_000);
         println!("MPC_JOIN_CHURN={steps}");
         let f = fx("churn", b"");
         let mut rng = 0x6368_7572_6e5f_3031u64;
@@ -729,40 +763,50 @@ fn a_fresh_id_after_a_reload_is_never_an_owned_one() {
             space: "ws".into(),
             path: "a.items".into(),
         };
-        let open = |bytes: Option<&[u8]>| {
-            let store = Arc::new(DocStore::open(dir.join("d.redb")).unwrap());
-            let mgr = SessionManager::new(store, Arc::new(H(AtomicU64::new(1))), Config::default());
-            let s = mgr
-                .open(Arc::new(ItemsPack { marks: false }), &key, bytes)
-                .unwrap();
-            (mgr, s)
-        };
-        let person = |s: &Session, pid: &str| {
-            let p = Participant::new(pid, pid, "#000000", ParticipantKind::Person, "app");
-            s.join(p, Stay::UntilIdle).unwrap()
-        };
-        let mut owned = Vec::new();
-        {
-            let (_mgr, s) = open(Some(b""));
-            for (i, d) in [101u64, 102, 103].into_iter().enumerate() {
-                let j = with_client_draws([d], || person(&s, &format!("p{i}")));
-                // a client ID's owner row lands with its first change
-                let key = s.mint_key(j.conn, "items", "i").unwrap();
-                s.edit_ops(j.conn, insert("items", &key), &EditOptions::new())
+        // with a writer each, and where everybody shares: the ids the first three went by are
+        // owned writers in one, and named only by their changes' log entries in the other
+        for cap in [0, 1] {
+            let dir = dir.join(format!("cap{cap}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let open = |bytes: Option<&[u8]>| {
+                let store = Arc::new(DocStore::open(dir.join("d.redb")).unwrap());
+                let mut c = Config::default();
+                c.writers_max = cap;
+                let mgr = SessionManager::new(store, Arc::new(H(AtomicU64::new(1))), c);
+                let s = mgr
+                    .open(Arc::new(ItemsPack { marks: false }), &key, bytes)
                     .unwrap();
-                owned.push(j.client);
+                (mgr, s)
+            };
+            let person = |s: &Session, pid: &str| {
+                let p = Participant::new(pid, pid, "#000000", ParticipantKind::Person, "app");
+                s.join(p, Stay::UntilIdle).unwrap()
+            };
+            let mut owned = Vec::new();
+            {
+                let (_mgr, s) = open(Some(b""));
+                for (i, d) in [101u64, 102, 103].into_iter().enumerate() {
+                    let j = with_client_draws([d], || person(&s, &format!("p{i}")));
+                    assert_eq!(j.shared_writer, cap == 1, "control: cap {cap}");
+                    // a client ID's owner row lands with its first change
+                    let key = s.mint_key(j.conn, "items", "i").unwrap();
+                    s.edit_ops(j.conn, insert("items", &key), &EditOptions::new())
+                        .unwrap();
+                    owned.push(j.wire_id);
+                }
             }
+            assert_eq!(owned, [101, 102, 103], "control: cap {cap}");
+            let (_mgr, s) = open(None);
+            let got = with_client_draws(owned.iter().copied().chain([104]), || {
+                person(&s, "q").client
+            });
+            assert_eq!(
+                got, 104,
+                "row: cap {cap}: an id a writer or a connection of the doc went by is drawn \
+                 again after a reload"
+            );
+            drop(s);
         }
-        assert_eq!(owned, [101, 102, 103]);
-        let (_mgr, s) = open(None);
-        let got = with_client_draws(owned.iter().copied().chain([104]), || {
-            person(&s, "q").client
-        });
-        assert_eq!(
-            got, 104,
-            "an ID the store has an owner for is drawn again after a reload"
-        );
-        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     });
 }

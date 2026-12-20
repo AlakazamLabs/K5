@@ -26,10 +26,11 @@
 //!     page's own buffer): 2;
 //!   - the write-back: the doc's text read out (1), the file bytes the pack renders (1) and
 //!     the synced bytes the disk replica keeps for the three-way ingest (1): 3.
-//!   So a paste: 7.25 + 1 + 2 + 3 = **13.25 B/char**.
-//!   An outside save adds the three-way merge's own: each side's line slices (16 B per line,
-//!   about 64 chars a line here, so 0.25 a side, 0.5 for two) and the merged hunk's insert
-//!   (1): 13.25 + 0.5 + 1 = **14.75 B/char**.
+//!
+//! So a paste: 7.25 + 1 + 2 + 3 = **13.25 B/char**.
+//! An outside save adds the three-way merge's own: each side's line slices (16 B per line,
+//! about 64 chars a line here, so 0.25 a side, 0.5 for two) and the merged hunk's insert
+//! (1): 13.25 + 0.5 + 1 = **14.75 B/char**.
 //! The Yrs arms print beside it and assert nothing (the ceiling is the native text path's).
 //! `--plant ceiling` lowers the ceiling to 6.90, under the engine's own 7.00: the arm must
 //! red, alone, at the ceiling's assert.
@@ -44,8 +45,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use k2_mpc_base::session::{
-    Config, OpenOptions, Participant, ParticipantKind, Session, SessionManager, Stay,
-    TextFilePack, WriteOutcome,
+    Config, OpenOptions, Participant, ParticipantKind, Session, SessionManager, Stay, TextFilePack,
+    WriteOutcome,
 };
 use k2_mpc_base::store::{DocKey, DocStore};
 use k2_mpc_base::text::diff::Hunk;
@@ -63,7 +64,7 @@ const BASE_LINES: usize = 64;
 const CLOCK0: u64 = 1_000_000;
 
 /// glibc's trim of the allocator's free pages (the kit's own release on Linux); none elsewhere.
-fn release_free() -> &'static str {
+pub fn release_free() -> &'static str {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         extern "C" {
@@ -79,13 +80,13 @@ fn release_free() -> &'static str {
 
 /// An idle wait (50 ms; the allocator settles), then a small
 /// allocation as the kick.
-fn settle() {
+pub fn settle() {
     std::thread::sleep(Duration::from_millis(50));
     drop(std::hint::black_box(vec![7u8; 64]));
 }
 
 /// `VmRSS` and `VmHWM` in KiB (Linux).
-fn rss() -> (u64, u64) {
+pub fn rss() -> (u64, u64) {
     let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let get = |k: &str| {
         s.lines()
@@ -97,12 +98,12 @@ fn rss() -> (u64, u64) {
 }
 
 /// Reset the peak RSS to the RSS now (`clear_refs` 5; Linux 4.0 on).
-fn reset_hwm() -> bool {
+pub fn reset_hwm() -> bool {
     std::fs::write("/proc/self/clear_refs", b"5").is_ok()
 }
 
 #[cfg(feature = "native")]
-struct Keys;
+pub struct Keys;
 
 #[cfg(feature = "native")]
 impl k2_mpc_base::session::NativeKeysFor for Keys {
@@ -221,7 +222,9 @@ pub fn run(a: &Args) {
     let advance = |ms: u64| host.now.fetch_add(ms, Ordering::SeqCst);
     advance(quiet + 1);
     mgr.tick().unwrap_or_else(|e| die(&format!("tick: {e:?}")));
-    let read = s.read(conn).unwrap_or_else(|e| die(&format!("read: {e:?}")));
+    let read = s
+        .read(conn)
+        .unwrap_or_else(|e| die(&format!("read: {e:?}")));
     let version = read.version;
     let live_len = read
         .text_by_root
@@ -291,7 +294,9 @@ pub fn run(a: &Args) {
         die("the peak RSS couldn't be reset (/proc/self/clear_refs)");
     }
     if written == 0 || file_len < chars as u64 {
-        die(&format!("the write-back didn't happen (written {written}, file {file_len} bytes)"));
+        die(&format!(
+            "the write-back didn't happen (written {written}, file {file_len} bytes)"
+        ));
     }
     if native {
         let ceiling = match (plant.as_str(), case.as_str()) {

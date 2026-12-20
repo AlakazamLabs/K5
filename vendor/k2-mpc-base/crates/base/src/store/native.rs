@@ -13,6 +13,9 @@
 //! - A doc's first generation is generation 0, written whole with its first records
 //!   ([`super::DocStore::put_native_store`]); a cut writes the next one and drops the old one's
 //!   rows in one transaction (`native_cut.rs`).
+//! - A store may also hold rows of a doc's next generation, or of one it left, from a writer
+//!   stopped between the two: an open removes them, and refuses every other mix
+//!   (`native_sweep.rs`). This kit's own cut never leaves them.
 //! - The first native doc's transaction stamps the store format 8 with
 //!   [`super::FEATURE_NATIVE`] (`features.rs`), never lowered. A store with the bit and one
 //!   with engine records must be the same store: the open checks both ways
@@ -21,7 +24,8 @@
 //! Both tables are in [`super::DOC_TABLES`], so a doc's delete and a store rewrite reach them as
 //! every other per-doc table. Only a build with the native engine writes them. A build without
 //! it opens a store holding them (its open checks the bit against their rows, `check_held`),
-//! copies them byte for byte on a rewrite, and refuses each native doc on its own
+//! copies them byte for byte on a rewrite (refused for a doc of two generations,
+//! `native_sweep.rs`), and refuses each native doc on its own
 //! ([`super::StoreError::NativeEngineMissing`]): it never reads, changes or deletes them. The
 //! delete that removes the store's last engine store clears the bit (`features.rs`).
 
@@ -31,7 +35,7 @@ use redb::TableDefinition;
 use redb::ReadableTable;
 
 #[cfg(feature = "native")]
-use super::{DocId, StoreError};
+use super::{DocId, StoreError, WriteAs};
 
 /// `(doc, generation, index)` → a record of the doc's engine store.
 pub(super) const NATIVE_RECORDS: TableDefinition<(u64, u64, u64), &[u8]> =
@@ -195,6 +199,22 @@ pub(super) fn dec_gen(key: &GensKey, id: DocId, b: &[u8]) -> Result<NativeGen, S
     {
         return Err(StoreError::Corrupt(GEN_MAC));
     }
+    fields(body)
+}
+
+/// A generation row's fields **without its MAC checked**: what an open can read, since it has no
+/// doc's key. Only `native_sweep.rs` reads a row this way, to find which generation of several
+/// is the doc's, and it checks every figure against that generation's rows before it acts on
+/// it; the doc's load then checks the MAC ([`dec_gen`]).
+#[cfg(feature = "native")]
+pub(super) fn gen_fields(b: &[u8]) -> Result<NativeGen, StoreError> {
+    let body = b.len().checked_sub(GEN_MAC_BYTES);
+    fields(&b[..body.ok_or(StoreError::Corrupt(GEN_MAC))?])
+}
+
+/// The version and fields of a generation row's `body` (every byte before its MAC).
+#[cfg(feature = "native")]
+fn fields(body: &[u8]) -> Result<NativeGen, StoreError> {
     let mut r = super::enc::R::new(body, "native generation");
     if r.u8()? != GEN_ROW {
         return Err(StoreError::Corrupt("native generation version"));
@@ -256,52 +276,54 @@ impl NativeSnapshot<'_> {
 
 /// The open's check of a store's native bit against its engine stores, from a read
 /// transaction: a store with the bit holds at least one engine store, a store holding one has
-/// the bit, and every engine store's record 0 is the engine's header record (it decodes, by the
-/// engine's own decoder, as one header record; the decoder takes only the format it writes, so
-/// this also checks the records' format). Refused as damage, before anything reads or writes
-/// the store.
+/// the bit, and the nonce of every engine store (its record 0's, the engine's header record) is
+/// its doc's in the store's nonce table. Refused before anything reads or writes the store. Each
+/// doc's rows are judged by `native_sweep.rs`: a damaged doc is passed over here (its own load is
+/// refused), and the docs with leftovers are returned, for the open to sweep.
 #[cfg(feature = "native")]
-pub(super) fn check_native(r: &redb::ReadTransaction, bit: bool) -> Result<(), StoreError> {
-    let gens = match r.open_table(NATIVE_GENS) {
+pub(super) fn check_native(
+    r: &redb::ReadTransaction,
+    bit: bool,
+) -> Result<Vec<super::native_sweep::Leftover>, StoreError> {
+    let nonces = match r.open_table(NATIVE_NONCES) {
         Ok(t) => Some(t),
         Err(redb::TableError::TableDoesNotExist(_)) => None,
         Err(e) => return Err(e.into()),
     };
     let mut held = false;
-    if let Some(gens) = gens {
-        let records = r.open_table(NATIVE_RECORDS)?;
-        let nonces = match r.open_table(NATIVE_NONCES) {
-            Ok(t) => Some(t),
-            Err(redb::TableError::TableDoesNotExist(_)) => None,
-            Err(e) => return Err(e.into()),
+    let mut left = Vec::new();
+    use super::native_sweep::Judged;
+    super::native_sweep::each_doc(r, |records, d| {
+        held = true;
+        let doc = d.doc;
+        // a generation row is sealed with the doc's key, which the open doesn't have: with one
+        // generation it reads no field of the row (the load checks it), and the doc's
+        // generation is the one its records are
+        let nonce = match super::native_sweep::judge(records, &d)? {
+            // damage in one doc is that doc's: its load is refused (`check_load`), nothing
+            // of it is swept, and the store's other docs are served
+            // (or the newer version's that wrote it: refused as that)
+            Judged::Damaged(_) | Judged::Newer => return Ok(()),
+            Judged::Leftover(l, nonce) => {
+                left.push(l);
+                nonce
+            }
+            Judged::One(nonce) => nonce,
         };
-        for kv in gens.iter()? {
-            // the row is sealed with the doc's key, which the open doesn't have: it reads no
-            // field of it (the load checks it), and finds the doc's generation by its records
-            let (doc, _row) = kv?;
-            let doc = doc.value();
-            held = true;
-            let Some(first) = only_generation(&records, doc)? else {
-                return Err(StoreError::Corrupt(NO_HEADER));
-            };
-            let Some(nonce) = header_nonce(&first) else {
-                return Err(StoreError::Corrupt(NO_HEADER));
-            };
-            if planted(NativePlant::NonceCheckSkipped) {
-                continue;
-            }
-            // the nonce is this doc's in the store's nonce table: another doc's is a reuse
-            let owner = match &nonces {
-                Some(t) => t.get(nonce.as_slice())?.map(|v| v.value()),
-                None => None,
-            };
-            match owner {
-                Some(o) if o == doc => {}
-                Some(o) => return Err(StoreError::NonceReused { doc: o }),
-                None => return Err(StoreError::Corrupt(NONCE_NOT_LISTED)),
-            }
+        if planted(NativePlant::NonceCheckSkipped) {
+            return Ok(());
         }
-    }
+        // the nonce is this doc's in the store's nonce table: another doc's is a reuse
+        let owner = match &nonces {
+            Some(t) => t.get(nonce.as_slice())?.map(|v| v.value()),
+            None => None,
+        };
+        match owner {
+            Some(o) if o == doc => Ok(()),
+            Some(o) => Err(StoreError::NonceReused { doc: o }),
+            None => Err(StoreError::Corrupt(NONCE_NOT_LISTED)),
+        }
+    })?;
     match (bit, held) {
         (true, false) if !super::features::native_bit_unchecked() => {
             Err(StoreError::NativeWithoutEngine)
@@ -309,40 +331,13 @@ pub(super) fn check_native(r: &redb::ReadTransaction, bit: bool) -> Result<(), S
         (false, true) if !super::features::native_bit_unchecked() => {
             Err(StoreError::Corrupt(RECORDS_WITHOUT_BIT))
         }
-        _ => Ok(()),
+        _ => Ok(left),
     }
 }
 
-/// Doc `doc`'s record 0 when its records are one generation's starting at index 0 (a cut
-/// drops the old generation in the transaction that writes the new one); `None` otherwise.
-/// Two reads, whatever the store holds.
-#[cfg(feature = "native")]
-fn only_generation(
-    records: &impl ReadableTable<(u64, u64, u64), &'static [u8]>,
-    doc: DocId,
-) -> Result<Option<Vec<u8>>, StoreError> {
-    let Some(first) = records
-        .range((doc, 0, 0)..=(doc, u64::MAX, u64::MAX))?
-        .next()
-    else {
-        return Ok(None);
-    };
-    let (k, v) = first?;
-    let (_, gen, index) = k.value();
-    if index != 0 {
-        return Ok(None);
-    }
-    let bytes = v.value().to_vec();
-    if gen < u64::MAX {
-        let later = (doc, gen + 1, 0)..=(doc, u64::MAX, u64::MAX);
-        if records.range(later)?.next().is_some() {
-            return Ok(None);
-        }
-    }
-    Ok(Some(bytes))
-}
-
-/// [`check_native`]'s refusal of an engine store whose record 0 isn't the engine's header.
+/// The refusal of an engine store whose record 0 isn't the engine's header, by the engine's own
+/// decoder, which takes one header record of the format it writes: that doc's damage
+/// (`native_sweep.rs`).
 #[cfg(feature = "native")]
 pub(crate) const NO_HEADER: &str = "an engine store's first record isn't its header";
 
@@ -365,15 +360,11 @@ pub(crate) const RECORDS_WITHOUT_BIT: &str = "engine records in a store without 
 #[cfg(not(feature = "native"))]
 pub(super) fn check_held(r: &redb::ReadTransaction, bit: bool) -> Result<(), super::StoreError> {
     use super::StoreError;
-    use redb::ReadableTable;
-    let held = match r.open_table(NATIVE_GENS) {
-        Ok(t) => {
-            let first = t.first()?;
-            first.is_some()
-        }
-        Err(redb::TableError::TableDoesNotExist(_)) => false,
-        Err(e) => return Err(e.into()),
-    };
+    let mut held = false;
+    super::native_sweep::each_doc(r, |_, _| {
+        held = true;
+        Ok(())
+    })?;
     if bit && super::features::native_store_refused_whole() {
         return Err(StoreError::NativeWithoutEngine);
     }
@@ -388,23 +379,61 @@ pub(super) fn check_held(r: &redb::ReadTransaction, bit: bool) -> Result<(), sup
     }
 }
 
-/// The store nonce of `bytes` when it is one record, the engine's header record, by the
-/// engine's own decoder; `None` for anything else.
+/// What an engine store's record 0 is, by the engine's own decoder ([`header_of`]).
+#[cfg(feature = "native")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Header {
+    /// The engine's header record, of the format and features this build's engine knows, with the
+    /// store's nonce.
+    Known([u8; 16]),
+    /// Written by a newer engine: another format number, a required feature bit this build's
+    /// engine doesn't know, or a whole record (its own checksum is right) whose layout it can't
+    /// read. Not damage. The kit's own format and feature bits don't say this for it: record 0
+    /// is the only place an engine says what its store needs.
+    Newer,
+    /// Not a header: damage.
+    None,
+}
+
+/// What `bytes`, an engine store's record 0, is.
+#[cfg(feature = "native")]
+pub(super) fn header_of(bytes: &[u8]) -> Header {
+    use kessel_crdt::codec::{Codec, DecodeRefusal, Door as _, Record, RecordBody, Untrusted};
+    let newer = match Codec::decode_records(Untrusted(bytes), &kessel_crdt::DEFAULT_LIMITS) {
+        Ok(rs) => match rs.as_slice() {
+            [one] => match &one.body {
+                RecordBody::Header(h) if h.unknown_required() == 0 => {
+                    return Header::Known(h.nonce)
+                }
+                RecordBody::Header(_) => true,
+                _ => false,
+            },
+            _ => false,
+        },
+        // the format number, at byte 4 after the magic: the decoder refuses any but its own
+        Err(DecodeRefusal::UnknownField { at: 4 }) => true,
+        Err(_) => Record::checksum_ok(bytes),
+    };
+    match newer && !planted(NativePlant::NewerJudgedDamaged) {
+        true => Header::Newer,
+        false => Header::None,
+    }
+}
+
+/// The store nonce of `bytes` when it is one record, the engine's header record, of a format and
+/// features this build's engine knows; `None` for anything else.
 #[cfg(feature = "native")]
 pub(super) fn header_nonce(bytes: &[u8]) -> Option<[u8; 16]> {
-    use kessel_crdt::codec::Door as _;
-    let rs = kessel_crdt::codec::Codec::decode_records(
-        kessel_crdt::codec::Untrusted(bytes),
-        &kessel_crdt::DEFAULT_LIMITS,
-    )
-    .ok()?;
-    match rs.as_slice() {
-        [one] => match &one.body {
-            kessel_crdt::codec::RecordBody::Header(h) => Some(h.nonce),
-            _ => None,
-        },
-        _ => None,
+    match header_of(bytes) {
+        Header::Known(nonce) => Some(nonce),
+        Header::Newer | Header::None => None,
     }
+}
+
+/// Whether generation row `row` is of a version after this build's: a newer kit's.
+#[cfg(feature = "native")]
+pub(super) fn gens_row_newer(row: &[u8]) -> bool {
+    row.first().is_some_and(|v| *v > GEN_ROW) && !planted(NativePlant::NewerJudgedDamaged)
 }
 
 /// The `meta` keys of the store's salt for its native docs' keys ([`super::DocStore::native_salt`]):
@@ -467,7 +496,7 @@ impl super::DocStore {
     /// ([`crate::NativeDocId`]), so two stores never share keys, even with ids alike. Not
     /// secret: it is in the store, as the doc ids are. Two `meta` rows, which kits without the
     /// native engine copy through and never read.
-    pub(crate) fn native_salt(&self) -> Result<[u8; 16], StoreError> {
+    pub(crate) fn native_salt(&self, wa: WriteAs) -> Result<[u8; 16], StoreError> {
         // the plant: a new salt on every call, as if none were kept
         let fresh = crate::beta_plant::planted("salt-per-call");
         if !fresh {
@@ -475,7 +504,7 @@ impl super::DocStore {
                 return Ok(s);
             }
         }
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let salt = {
             let mut t = w.open_table(super::META)?;
             let kept = if fresh { None } else { salt_from(&t)? };
@@ -530,8 +559,9 @@ impl super::DocStore {
         records: &[&[u8]],
         writer: &[u8],
         base: u64,
+        wa: WriteAs,
     ) -> Result<NativeGen, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let g = put_native_in(&w, key, id, records, records.len(), writer, base)?;
         w.commit()?;
         #[cfg(all(test, feature = "native"))]
@@ -569,8 +599,9 @@ impl super::DocStore {
         key: &GensKey,
         id: DocId,
         records: &[&[u8]],
+        wa: WriteAs,
     ) -> Result<NativeGen, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let g = append_native_in(&w, key, id, None, records)?;
         w.commit()?;
         Ok(g)
@@ -590,8 +621,9 @@ impl super::DocStore {
         id: DocId,
         expected: Option<&NativeGen>,
         record: &[u8],
+        wa: WriteAs,
     ) -> Result<NativeGen, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let now = match w.open_table(NATIVE_GENS)?.get(id)? {
             Some(v) => dec_gen(key, id, v.value())?,
             None => {
@@ -647,6 +679,8 @@ impl super::DocStore {
         #[cfg(test)]
         read_txn();
         let r = self.begin_read()?;
+        // the store opens with a damaged doc in it: what is the doc's is judged here too
+        super::native_sweep::check_load(&r, id)?;
         let gens = match r.open_table(NATIVE_GENS) {
             Ok(t) => t,
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -698,7 +732,7 @@ impl super::DocStore {
     /// limits would have stored it.
     #[cfg(test)]
     pub(crate) fn set_native_writer_for_tests(&self, key: &GensKey, id: DocId, writer: &[u8]) {
-        let w = self.begin_write().unwrap();
+        let w = self.begin_write(WriteAs::Kit).unwrap();
         {
             let mut gens = w.open_table(NATIVE_GENS).unwrap();
             let mut g = dec_gen(key, id, gens.get(id).unwrap().unwrap().value()).unwrap();
@@ -718,7 +752,7 @@ impl super::DocStore {
         header: &[u8],
         writer: &[u8],
     ) {
-        let w = self.begin_write().unwrap();
+        let w = self.begin_write(WriteAs::Kit).unwrap();
         put_record(&w, id, 0, 0, header).unwrap();
         let g = NativeGen {
             gen: 0,
@@ -817,6 +851,10 @@ pub(super) fn put_native_in(
     if gens.get(id)?.is_some() {
         return Err(StoreError::Corrupt("the doc already holds engine records"));
     }
+    // rows with no generation row are damage, never an empty place to start a doc on
+    if super::native_sweep::holds_records(w, id)? {
+        return Err(StoreError::Corrupt(super::native_sweep::NO_GENERATION));
+    }
     let header = records.first().ok_or(StoreError::Corrupt(NO_HEADER))?;
     let nonce = header_nonce(header).ok_or(StoreError::Corrupt(NO_HEADER))?;
     if !planted(NativePlant::NonceTableSkipped) {
@@ -902,7 +940,11 @@ pub(super) fn append_native_in(
 /// row's total, and those below `cut_count` to its cut bytes. One pass over the generation's
 /// rows, which the load reads anyway.
 #[cfg(feature = "native")]
-fn cross_check(records: Option<&RecordsTable>, id: DocId, g: &NativeGen) -> Result<(), StoreError> {
+pub(super) fn cross_check(
+    records: Option<&RecordsTable>,
+    id: DocId,
+    g: &NativeGen,
+) -> Result<(), StoreError> {
     let (mut count, mut bytes, mut cut_bytes) = (0u64, 0u64, 0u64);
     if let Some(t) = records {
         for kv in t.range((id, g.gen, 0)..=(id, g.gen, u64::MAX))? {
@@ -953,8 +995,9 @@ pub(super) fn put_record(
 }
 
 /// Planted faults of the engine store (test builds only), each caught by its row(s) in
-/// `native_tests.rs`, `native_purge_tests.rs` or `native_cut_tests.rs`: installed per thread by
-/// the row from `MPC_NATIVE_PLANT`.
+/// `native_tests.rs`, `native_purge_tests.rs`, `native_cut_tests.rs`, `native_sweep_tests.rs` or
+/// `native_stage_tests.rs`:
+/// installed per thread by the row from `MPC_NATIVE_PLANT`.
 #[cfg(feature = "native")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
@@ -999,6 +1042,9 @@ pub(crate) enum NativePlant {
     /// A native cut writes its new generation and leaves the old one's rows
     /// (`cut-keeps-old-rows`).
     CutKeepsOldRows,
+    /// A native cut writes over rows already at its new generation's place without clearing them
+    /// (`cut-keeps-stray-rows`).
+    CutKeepsStrayRows,
     /// A native cut's write commits after the new generation's records, and goes on in a new
     /// transaction (`cut-split-after-new-records`).
     CutSplitAfterNewRecords,
@@ -1021,6 +1067,49 @@ pub(crate) enum NativePlant {
     /// A native doc's stamp isn't this build's to change, as before native docs could be
     /// deleted: its delete is refused as another engine's (`native-stamp-not-owned`).
     NativeStampNotOwned,
+    /// The open sweeps the records of a doc with no generation row, but its first generation's
+    /// (`records-without-a-generation-swept`).
+    UnnamedRecordsSwept,
+    /// The open's sweep doesn't refuse a generation past the next one
+    /// (`any-generation-swept`).
+    AnyGenerationSwept,
+    /// The open's sweep doesn't check that the generation the row names is whole
+    /// (`swept-unchecked`).
+    SweptUnchecked,
+    /// The sweep removes the current generation's rows with the others'
+    /// (`current-generation-swept`).
+    CurrentGenerationSwept,
+    /// An open leaves the leftovers it found (`open-sweep-skipped`).
+    OpenSweepSkipped,
+    /// A rewrite doesn't sweep before it copies (`rewrite-sweep-skipped`): the copy's own check
+    /// refuses it.
+    RewriteSweepSkipped,
+    /// A rewrite neither sweeps nor checks for leftovers (`rewrite-carries-leftovers`).
+    RewriteCarriesLeftovers,
+    /// A load doesn't check its doc for the states the open calls damaged (`damaged-doc-served`).
+    DamagedServed,
+    /// A doc's delete leaves its engine records (`delete-keeps-engine-records`).
+    DeleteKeepsRecords,
+    /// The sweep's pieces don't wait for the disk (`sweep-not-durable`).
+    SweepNotDurable,
+    /// A put in a stage checks neither that the stage is live nor the doc's generation
+    /// (`stage-put-unchecked`).
+    StagePutUnchecked,
+    /// A stage's first put leaves the rows already at the next generation's place
+    /// (`stage-keeps-stray-rows`).
+    StageKeepsStrayRows,
+    /// A stage's switch doesn't check the rollback epoch (`stage-switch-ignores-epoch`).
+    StageSwitchIgnoresEpoch,
+    /// A stage's switch doesn't check that the doc's generation row is the one its caller knows
+    /// (`stage-switch-ignores-edits`).
+    StageSwitchIgnoresEdits,
+    /// A rewrite of the file doesn't tell the stages whose rows it removes
+    /// (`rewrite-keeps-stages`).
+    RewriteKeepsStages,
+    /// A purge of a doc doesn't end its stage (`purge-keeps-stage`).
+    PurgeKeepsStage,
+    /// An engine store a newer version wrote is judged as damage (`newer-judged-damaged`).
+    NewerJudgedDamaged,
 }
 
 #[cfg(all(test, feature = "native"))]
@@ -1070,6 +1159,7 @@ mod plant_on {
                 "native-snapshot-written" => NativePlant::NativeSnapshotWritten,
                 "open-check-skipped" => NativePlant::OpenCheckSkipped,
                 "cut-keeps-old-rows" => NativePlant::CutKeepsOldRows,
+                "cut-keeps-stray-rows" => NativePlant::CutKeepsStrayRows,
                 "cut-split-after-new-records" => NativePlant::CutSplitAfterNewRecords,
                 "cut-drops-kit-rows" => NativePlant::CutDropsKitRows,
                 "trim-drops-newest" => NativePlant::TrimDropsNewest,
@@ -1078,6 +1168,23 @@ mod plant_on {
                 "gens-mac-unchecked" => NativePlant::GensMacUnchecked,
                 "gens-cross-check-skipped" => NativePlant::GensCrossCheckSkipped,
                 "native-stamp-not-owned" => NativePlant::NativeStampNotOwned,
+                "records-without-a-generation-swept" => NativePlant::UnnamedRecordsSwept,
+                "any-generation-swept" => NativePlant::AnyGenerationSwept,
+                "swept-unchecked" => NativePlant::SweptUnchecked,
+                "current-generation-swept" => NativePlant::CurrentGenerationSwept,
+                "open-sweep-skipped" => NativePlant::OpenSweepSkipped,
+                "rewrite-sweep-skipped" => NativePlant::RewriteSweepSkipped,
+                "rewrite-carries-leftovers" => NativePlant::RewriteCarriesLeftovers,
+                "damaged-doc-served" => NativePlant::DamagedServed,
+                "delete-keeps-engine-records" => NativePlant::DeleteKeepsRecords,
+                "sweep-not-durable" => NativePlant::SweepNotDurable,
+                "stage-put-unchecked" => NativePlant::StagePutUnchecked,
+                "stage-keeps-stray-rows" => NativePlant::StageKeepsStrayRows,
+                "stage-switch-ignores-epoch" => NativePlant::StageSwitchIgnoresEpoch,
+                "stage-switch-ignores-edits" => NativePlant::StageSwitchIgnoresEdits,
+                "rewrite-keeps-stages" => NativePlant::RewriteKeepsStages,
+                "purge-keeps-stage" => NativePlant::PurgeKeepsStage,
+                "newer-judged-damaged" => NativePlant::NewerJudgedDamaged,
                 _ => return None,
             })
         }

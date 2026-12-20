@@ -1,0 +1,95 @@
+# Every part a gate must have, one row a part; tools/add-up.sh reads this file and a gate's saved
+# logs. A row is SETS|PART|COUNT|READS:
+#   SETS   the gates it is in, comma-separated: landing (a change going to main), release (the
+#          release's own commit), cut (the public cut made from it). A part may have a row a set.
+#   PART   its name on its begin and end lines (tools/part-line.sh): PART for an arm of
+#          tools/tests/full.sh or public-cut-gate.sh, else its commands file's name, with the
+#          variant that picks a share of it (kit-doc:cut, checker:2).
+#   COUNT  what its line counts and must not be 0: `tests` (tests passed), `steps` (a part of
+#          checks, with no test runner in it), `ran` (measurements: run once, no figure judged),
+#          `compiled` (built for a machine that didn't run it), or `not run: WHY`, which is printed
+#          as NOT RUN and counted. WHY says what keeps it out of a gate, never that a person runs it.
+#   READS  the paths it reads, space-separated: a run at another commit counts when they are the
+#          same at both. Empty: every file, so a run at another commit counts only on the same tree.
+#          `!NAME`: every file but the ones the row `name|!NAME||PATHS` lists, so a word changed in
+#          one of those doesn't cost hours of tests again. Put a file there only when nothing in the part
+#          opens it; a new file is read until it is listed.
+# A part too long for one job runs as shards: `shards|PART` names it, and its rows are PART:1 to
+# PART:N (the variant is the shard: PART=plants:2 runs shard 2 of N, N the number of those rows).
+# tools/add-up.sh adds them up as one part: every shard green, their tests summed, a shard in no log
+# red by name, and the part's targets judged over all its shards' together.
+# The first row is the first part to run: it only reads files, and a red there ends the gate before
+# anything is built (sh tools/cut-check.sh is the same check, for before a job is sent).
+# An arm that isn't here, or a part in a log that isn't, is red. The landing gate runs its parts
+# from this file, so a new row is in the next gate.
+
+name|!gate-text||CHANGELOG.md README.md tools/README.md tools/gate-parts.txt tools/add-up.sh tools/test-add-up.sh tools/cut-check.sh tools/public-cut.sh tools/check-public-cut.sh tools/public-text-base tools/public-text-exceptions.txt tools/tests/public-cut-gate.sh tools/tests/public-cut-dryrun.sh tools/tests/public-cut-lint.sh tools/every-test.sh tools/test-every-test.sh tools/not-in-gate.txt docs/evidence/runs/elsewhere.tsv tools/tests/every-test.sh tools/tests/client.sh
+# the plants shards read this file (their number: tools/tests/full.sh), so not it
+name|!plants-text||CHANGELOG.md README.md tools/README.md tools/add-up.sh tools/test-add-up.sh tools/cut-check.sh tools/public-cut.sh tools/check-public-cut.sh tools/public-text-base tools/public-text-exceptions.txt tools/tests/public-cut-gate.sh tools/tests/public-cut-dryrun.sh tools/tests/public-cut-lint.sh tools/every-test.sh tools/test-every-test.sh tools/not-in-gate.txt docs/evidence/runs/elsewhere.tsv tools/tests/every-test.sh tools/tests/client.sh
+# the parts run as shards, a job each: the rows PART:1 to PART:N are one part (tools/add-up.sh)
+shards|plants
+
+# ---- the tree as it is -------------------------------------------------------------------------
+landing,release|public-cut-dryrun|steps|
+landing,release,cut|lint|steps|
+landing,release|tools|tests|
+landing,release,cut|evidence|steps|
+# the plants part, as two jobs (each near an hour): tools/tests/plants.sh shards its plants, the
+# shards are one part for tools/add-up.sh (the `shards|plants` row above), and a third shard is one
+# more row here
+landing,release,cut|plants:1|tests|!plants-text
+landing,release,cut|plants:2|tests|!plants-text
+landing,release,cut|native-tests|tests|!gate-text
+landing,release,cut|wire-guard|steps|!gate-text
+landing,release,cut|base-a1|tests|!gate-text
+landing,release,cut|base-a2|tests|!gate-text
+landing,release,cut|base-d|tests|!gate-text
+landing,release,cut|spec-undo|tests|!gate-text
+landing,release|conformance|tests|!gate-text
+landing,release|measures|ran|!gate-text
+landing,release|gate-rest|steps|
+landing,release|public-cut-lint:fmt|steps|
+landing,release|public-cut-lint:clippy|steps|
+landing,release|kit-doc:main|steps|
+landing,release|kit-doc:cut|steps|
+# a job of its own, for its length: every test there is, built and listed for each feature list. add-up.sh
+# then holds the list against what the other jobs ran (tools/every-test.sh)
+landing,release|every-test|steps|!gate-text
+
+# ---- against other releases and other machines ---------------------------------------------------
+# a row for each earlier release a host may still run (tools/tests/n1.sh, N1_PREV): a release
+# changes these rows to its own list, and a release left out of it is a line gone here
+release|n1:v0.29.0|tests|crates client vendor tools/n1 Cargo.toml Cargo.lock .cargo tools/job.sh tools/tests/n1.sh
+release|n1:v0.28.4|tests|crates client vendor tools/n1 Cargo.toml Cargo.lock .cargo tools/job.sh tools/tests/n1.sh
+release|n1:v0.28.3|tests|crates client vendor tools/n1 Cargo.toml Cargo.lock .cargo tools/job.sh tools/tests/n1.sh
+landing|n1|not run: it runs programs built on each earlier release's kit, laid out and built in the job: a release runs it (tools/tests/n1.sh)|
+landing,release,cut|windows-check|compiled|crates vendor Cargo.toml Cargo.lock .cargo
+landing,release,cut|windows-tests|not run: no Windows machine takes our jobs yet|
+landing,release|client|tests|client crates/base/tests/vectors crates/base/Cargo.toml tools/tests/client.sh tools/job.sh tools/part-line.sh
+landing,release|xver|not run: it builds hosts on two earlier releases' kits and isn't a part yet: tools/xver/xver.sh|
+
+# ---- only the public cut -------------------------------------------------------------------------
+cut|base-b|tests|!gate-text
+cut|base-c|tests|!gate-text
+cut|errors|tests|!gate-text
+cut|native|tests|!gate-text
+cut|licence|steps|
+cut|lockproof|steps|
+cut|checker:1|steps|
+cut|checker:2|steps|
+cut|checker:3|steps|
+cut|checker:4|steps|
+cut|checker-groups|steps|
+cut|checker-precut|steps|
+cut|tree-identity|steps|
+cut|tag-line|steps|
+cut|cut-builds|steps|
+cut|cut-docs|steps|
+cut|advisories|steps|Cargo.lock tools/mpc-tools/Cargo.lock tools/advisories-ignore.txt tools/check-advisories.sh tools/check-yanked.sh
+cut|packs|tests|crates vendor Cargo.toml Cargo.lock
+
+# ---- too long or too sensitive to load for a gate -------------------------------------------------
+landing,release|soak|not run: half an hour of steady load in release, its bars read over time: tools/tests/soak.sh|
+landing,release|grid|not run: ten thousand random traces a class, hours in all: tools/tests/grid.sh|
+landing,release|traces-large|not run: hours in all; a gate runs the same classes at a few hundred traces: tools/undo/traces-large.sh|
+landing,release|measure|not run: figures at full size need a quiet machine and a release build: tools/perf/measure.sh, tools/perf/engines.sh|

@@ -42,6 +42,7 @@ use super::native::{
     NATIVE_RECORDS,
 };
 use super::purge::{purge_in, PurgeCounts};
+use super::WriteAs;
 use super::{DocId, DocPurge, DocStore, LogEntry, Seq, StoreError, Wtx};
 
 /// What a native doc's purge writes ([`DocStore::commit_native_purge`]).
@@ -58,6 +59,8 @@ pub(crate) struct NativePurgeWrite<'a> {
     pub split: usize,
     /// The earlier records the store holds, with their new bytes, by index, in index order.
     pub rewrites: &'a [(u64, &'a [u8])],
+    /// The connection that purges, as its entries' writer.
+    pub by: super::By<'a>,
     /// The purge of the kit's tables.
     pub purge: &'a DocPurge<'a>,
     /// The purging instance's hold on the doc: the purge is refused while another holds it.
@@ -142,6 +145,7 @@ impl DocStore {
         &self,
         id: DocId,
         p: &NativePurgeWrite<'_>,
+        wa: WriteAs,
     ) -> Result<NativePurged, StoreError> {
         // held until the commit: an instance that opens the doc meanwhile waits for its mark,
         // then reads the purged store
@@ -166,7 +170,7 @@ impl DocStore {
             ));
         }
         // a full barrier (grouped commits, `group.rs`)
-        let mut w = self.begin_barrier("purge")?;
+        let mut w = self.begin_barrier("purge", wa)?;
         let mut g = match w.open_table(NATIVE_GENS)?.get(id)? {
             Some(v) => dec_gen(p.key, id, v.value())?,
             None => {
@@ -178,10 +182,13 @@ impl DocStore {
         if *p.expected != g && !crate::beta_plant::planted("native-append-ignores-gen") {
             return Err(StoreError::LogMoved(id, p.expected.count, g.count));
         }
+        // a next generation written ahead holds what this erases (its rows go with the rewrite
+        // of the file, which the purge waits for)
+        self.end_native_stage(id, super::native_stage::StageEnd::Purged);
         let held_count = g.count;
         let (upto, after) = p.records.split_at(p.split);
         put_records(&w, id, &mut g, upto, false)?;
-        w = self.purge_step(w, PurgeStep::Records)?;
+        w = self.purge_step(w, PurgeStep::Records, wa)?;
         let order = if planted(NativePlant::MarkerBeforeRewrites) {
             [PurgeStep::Markers, PurgeStep::Rewrites]
         } else {
@@ -192,12 +199,12 @@ impl DocStore {
                 PurgeStep::Rewrites => put_rewrites(&w, id, &mut g, held_count, p.rewrites)?,
                 _ => put_records(&w, id, &mut g, after, true)?,
             }
-            w = self.purge_step(w, step)?;
+            w = self.purge_step(w, step, wa)?;
         }
         w.open_table(NATIVE_GENS)?
             .insert(id, enc_gen(p.key, id, &g).as_slice())?;
-        let seqs = self.kit_rows_in(&w, id, p.entries, p.changes, &[], &[], None)?;
-        let counts = purge_in(&w, id, p.purge)?;
+        let seqs = self.kit_rows_in(&w, id, p.entries, p.changes, &[], &[], p.by)?;
+        let counts = purge_in(&w, &self.threads_live, id, p.purge)?;
         let released = super::blob_refs::recompute_in(
             &w,
             id,
@@ -207,7 +214,7 @@ impl DocStore {
         )?;
         #[cfg(test)]
         wrote(Written::KitRows);
-        w = self.purge_step(w, PurgeStep::KitRows)?;
+        w = self.purge_step(w, PurgeStep::KitRows, wa)?;
         w.commit()?;
         #[cfg(test)]
         wrote(Written::Commit);
@@ -222,7 +229,12 @@ impl DocStore {
 
     /// The end of a native purge's `step`: a test build's interruption there, and the planted
     /// split commits.
-    fn purge_step<'s>(&'s self, w: Wtx<'s>, step: PurgeStep) -> Result<Wtx<'s>, StoreError> {
+    fn purge_step<'s>(
+        &'s self,
+        w: Wtx<'s>,
+        step: PurgeStep,
+        wa: WriteAs,
+    ) -> Result<Wtx<'s>, StoreError> {
         let split = match step {
             PurgeStep::Records => NativePlant::PurgeSplitAfterRecord,
             PurgeStep::Rewrites => NativePlant::PurgeSplitAfterRewrites,
@@ -232,7 +244,7 @@ impl DocStore {
         let w = if planted(split) {
             // the plant: what is written so far commits on its own
             w.commit()?;
-            self.begin_write()?
+            self.begin_write(wa)?
         } else {
             w
         };

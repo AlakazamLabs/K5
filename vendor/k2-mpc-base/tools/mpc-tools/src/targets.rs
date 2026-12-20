@@ -1409,6 +1409,17 @@ impl Check {
             if k == "ignore" || !self.by_name.contains_key(&r.pkg) {
                 continue;
             }
+            let left_out = r.parts.starts_with("built-only:") || r.parts.starts_with("excluded:");
+            if left_out && r.parts.contains("by hand") && !planted("by-hand-is-a-reason") {
+                let tp = self.targets_path.clone();
+                self.finding(
+                    "reason",
+                    format!(
+                        "{tp}:{}: {} (`by hand` doesn't say why no gate can run it)",
+                        r.line, r.text
+                    ),
+                );
+            }
             if k == "feature" {
                 let skip = r.parts.starts_with("product:")
                     || r.parts.starts_with("excluded:")
@@ -2601,6 +2612,31 @@ mod tests {
         assert!(
             out.contains("check-targets: clean ") && code == 0,
             "a bench target (bench = false, test off by default) named by --bench is run (exit {code}):\n{out}"
+        );
+    }
+
+    /// A row that leaves a target out says why no gate can run it; that a person runs it is no
+    /// reason. Plant: `by-hand-is-a-reason` (`MPC_TOOLS_PLANT`).
+    #[test]
+    fn a_target_left_out_because_it_is_run_by_hand_is_refused() {
+        let judged = |tag: &str, why: &str| {
+            pack(
+                tag,
+                TEST_FALSE,
+                "cargo test -q --locked -p pk-a\n",
+                &format!("pk-a|test|m||built-only:check: {why}\n"),
+            )
+        };
+        let (code, out) = judged("by-hand", "a measurement, run by hand");
+        assert!(
+            out.contains("reason: scripts/targets.txt:3: pk-a|test|m||built-only:check: ")
+                && code == 1,
+            "run by hand is no reason (exit {code}):\n{out}"
+        );
+        let (code, out) = judged("a-reason", "it reads files this repo doesn't hold");
+        assert!(
+            out.contains("check-targets: clean ") && code == 0,
+            "control: a reason that says why (exit {code}):\n{out}"
         );
     }
 }

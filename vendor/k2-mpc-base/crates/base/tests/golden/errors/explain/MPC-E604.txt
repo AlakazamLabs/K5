@@ -1,0 +1,21 @@
+MPC-E604 purge_waiting (erasure)
+exit:     2
+message:  {why}
+next:     The message is a whole sentence for the owner. Nothing was deleted. The changes still waiting for a yes or no are in details.waiting: decide them first, or purge again with the flag that says to go ahead anyway (what they replaced then goes, and the question stays).
+rule:     K-PURGE-1 (the door: changes waiting)
+verbs:    a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPC-E604",
+  "name": "purge_waiting",
+  "area": "erasure",
+  "exit": 2,
+  "message": "{why}",
+  "next": "The message is a whole sentence for the owner. Nothing was deleted. The changes still waiting for a yes or no are in details.waiting: decide them first, or purge again with the flag that says to go ahead anyway (what they replaced then goes, and the question stays).",
+  "rule": "K-PURGE-1 (the door: changes waiting)",
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "live",
+  "since_or_until": null
+}

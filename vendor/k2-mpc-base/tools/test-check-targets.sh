@@ -24,7 +24,7 @@ mkdir -p "$C"
   --exclude ./docs/evidence/runs --exclude ./client --exclude '*/target' . ) | (cd "$C" && tar -xf -)
 [ -f "$C/tools/targets.txt" ] && [ -f "$C/crates/base/Cargo.toml" ] \
   || { echo "test-check-targets: the tree wasn't copied from $ROOT" >&2; exit 2; }
-KINDS='new|stale|unselected|feature|ignore|pending|format|unreadable'
+KINDS='new|stale|unselected|feature|ignore|pending|format|reason|unreadable'
 
 # run [VAR=VALUE]: the check on the copy, in the normal mode unless VAR=VALUE sets the landing
 # mode (the caller's own CHECK_TARGETS_LANDING never leaks in); sets RC and OUTPUT

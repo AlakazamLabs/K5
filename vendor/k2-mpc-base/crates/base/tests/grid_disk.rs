@@ -538,6 +538,33 @@ fn a_re_save_that_changes_only_the_dialect_is_an_attributed_outside_change() {
     }
 }
 
+/// Two saves that change only the dialect, and the version of the first one gone (retention): the
+/// second is compared with no version, so it has no label, where it was given the change since
+/// the import's. With both there, each has its own.
+#[test]
+fn a_settings_label_compares_with_the_version_just_before() {
+    let f = fx("settings-gap");
+    f.write("a,b\nc,d\n");
+    let s = f
+        .mgr
+        .open_file(Arc::new(Dialect), &key("t.csv"), &f.path(), &f.ws)
+        .unwrap();
+    let p = f.person(&s);
+    for bytes in ["\u{feff}a,b\nc,d\n", "\u{feff}a;b\nc;d\n"] {
+        f.advance(1_000);
+        f.write(bytes);
+        assert_eq!(s.file_changed().unwrap(), DiskCheck::Unchanged);
+    }
+    let vs: Vec<_> = s.versions(p).unwrap().iter().map(|v| v.id).collect();
+    assert_eq!(vs.len(), 3, "control: the import and the two saves");
+    let label = |v| s.settings_change(p, v).unwrap();
+    assert_eq!(label(vs[1]).as_deref(), Some("0,0,, -> 1,0,,"), "control");
+    assert_eq!(label(vs[2]).as_deref(), Some("1,0,, -> 1,0,;"), "control");
+    let id = f.store.find(&key("t.csv")).unwrap().unwrap();
+    f.store.delete_version(id, vs[1]).unwrap();
+    assert_eq!(label(vs[2]), None, "row: nothing to compare with");
+}
+
 // ---------- the property ----------// ---------- the property ----------
 
 /// `GRID_NO_BYTE_CASES` (default 256; 10^4 on a node, in shards: each run draws its own
@@ -547,31 +574,26 @@ fn a_re_save_that_changes_only_the_dialect_is_an_attributed_outside_change() {
 /// output names it and `PROPTEST_RNG_SEED=<seed>` replays the run exactly; failing cases persist
 /// next to this file (`*.proptest-regressions`, proptest's own format) and run first next time.
 fn seeded(cases: u32, name: &str) -> proptest::test_runner::Config {
-    let seed = std::env::var("PROPTEST_RNG_SEED")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| {
-            use std::hash::{BuildHasher, Hasher};
-            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-            h.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            );
-            h.finish()
-        });
+    let seed = k2_mpc_base::differential::given("PROPTEST_RNG_SEED").unwrap_or_else(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.finish()
+    });
     println!("PROPTEST_RNG_SEED={seed} replays {name}");
     let mut c = proptest::test_runner::Config::with_cases(cases);
     c.rng_seed = proptest::test_runner::RngSeed::Fixed(seed);
     c.source_file = Some(file!());
+    c.max_global_rejects = cases.max(1024);
     c
 }
 
 fn cases() -> u32 {
-    std::env::var("GRID_NO_BYTE_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(256)
+    k2_mpc_base::differential::runs("GRID_NO_BYTE_CASES", 256)
 }
 
 /// A change that moves no byte, by every route a grid doc offers.
@@ -710,8 +732,8 @@ fn outside_edit(file: &str, width: usize, e: Outside) -> Option<String> {
     (out != file).then_some(out)
 }
 
-fn no_byte_case(grid: &[Vec<&str>], change: NoByte, pick: u16, between: Between, out: Outside) {
-    let why = format!("{change:?} then {between:?}, outside {out:?}");
+/// The file a grid makes, and how many columns it has.
+fn file_of(grid: &[Vec<&str>]) -> (String, usize) {
     let width = grid.iter().map(Vec::len).max().unwrap_or(1).max(1);
     let seed = render(
         &grid
@@ -719,6 +741,20 @@ fn no_byte_case(grid: &[Vec<&str>], change: NoByte, pick: u16, between: Between,
             .map(|r| r.iter().map(|v| (*v).to_owned()).collect())
             .collect::<Vec<_>>(),
     );
+    (seed, width)
+}
+
+/// `edited`: the file as `out` leaves it.
+fn no_byte_case(
+    grid: &[Vec<&str>],
+    change: NoByte,
+    pick: u16,
+    between: Between,
+    out: Outside,
+    edited: &str,
+) {
+    let why = format!("{change:?} then {between:?}, outside {out:?}");
+    let (seed, _) = file_of(grid);
     let mut f = fx("nobyte-prop");
     f.write(&seed);
     let mut s = f.open();
@@ -806,11 +842,8 @@ fn no_byte_case(grid: &[Vec<&str>], change: NoByte, pick: u16, between: Between,
         audits_clean(&s, &format!("{why}: reopened"));
     }
     assert_eq!(f.bytes(), seed, "{why}: the file untouched");
-    let Some(edited) = outside_edit(&seed, width, out) else {
-        return;
-    };
     f.advance(1_000);
-    f.write(&edited);
+    f.write(edited);
     let check = s.file_changed().unwrap();
     assert!(
         matches!(check, DiskCheck::Ingested { .. }),
@@ -835,7 +868,12 @@ proptest! {
         between in between(),
         out in outside(),
     ) {
-        no_byte_case(&grid, change, pick, between, out);
+        // an outside edit that changes nothing, or one this test's pack can't hold, is drawn again:
+        // every case counted is one that was checked
+        let (seed, width) = file_of(&grid);
+        let edited = outside_edit(&seed, width, out);
+        prop_assume!(edited.is_some(), "no outside edit");
+        no_byte_case(&grid, change, pick, between, out, &edited.unwrap_or_default());
     }
 }
 
@@ -978,4 +1016,89 @@ fn an_outside_rename_after_a_header_switch_and_an_unwritten_edit_is_kept() {
         DiskCheck::Ingested { .. }
     ));
     assert_eq!(text(&s, p), "name,town\nAna,Oslo\nBen,ROME\n");
+}
+
+// ---------- the versions an outside save reads ----------
+
+/// A grid's outside save reads few of the stored versions, whatever their number (the grid twin of
+/// the text row `an_outside_save_reads_few_versions_whatever_their_number`): a table of about
+/// 100 KB with 500 named versions, a person's cell that each of two outside saves overwrites (its
+/// note names the version from just before). The first save after the doc loads makes the doc's
+/// first lookup: at most one pass over its versions (each row read once), and at most three
+/// versions besides. The next save reads the versions' index (in memory), the newest version and
+/// the versions its lookups answer: at most three versions, against a read of every version whole
+/// at each lookup before. The bytes of version rows read by each save and its notes are printed.
+#[test]
+fn a_grid_outside_save_reads_few_versions_whatever_their_number() {
+    let versions = 500;
+    let f = fx("version-reads");
+    let body: String = (1..=7_000).map(|k| format!("a{k:05},b{k:05}\n")).collect();
+    f.write(&body);
+    let s = f.open();
+    let p = f.person(&s);
+    for v in 0..versions {
+        op(&s, p, |t| t.set_cell(&k("r1"), &k("c2"), &format!("x{v}"))).unwrap();
+        s.name_version(p, &format!("v{v}"), None).unwrap();
+    }
+    let mut seen = Vec::new();
+    for save in 0..2 {
+        // the file as last written, then p's value, not written yet, and the same cell saved
+        // by another program: the file's wins, and p's note names the version from before
+        let was = f.bytes();
+        op(&s, p, |t| {
+            t.set_cell(&k("r2"), &k("c1"), &format!("mine{save}"))
+        })
+        .unwrap();
+        assert_eq!(f.bytes(), was, "control: within the write delay");
+        let second = was.lines().nth(1).expect("a second row");
+        let (_, rest) = second.split_once(',').expect("two cells");
+        let theirs = was.replacen(second, &format!("theirs{save},{rest}"), 1);
+        f.advance(500);
+        f.write(&theirs);
+        k2_mpc_base::differential::take_version_reads();
+        k2_mpc_base::differential::take_heads_read_whole();
+        let c = s.file_changed().unwrap();
+        assert!(
+            matches!(c, DiskCheck::Ingested { .. }),
+            "control: taken: {c:?}"
+        );
+        let notes = s.take_notes(p).unwrap();
+        let r = k2_mpc_base::differential::take_version_reads();
+        let passes = k2_mpc_base::differential::take_heads_read_whole();
+        assert!(!notes.notes.is_empty(), "control: save {save}: p is told");
+        let calls: Vec<String> = r
+            .calls
+            .iter()
+            .map(|(at, b)| format!("{}:{} {b}", at.file(), at.line()))
+            .collect();
+        println!(
+            "VREADS grid, {versions} versions, save {}: {} bytes in {} reads, {passes} passes {calls:?}",
+            save + 1,
+            r.bytes(),
+            calls.len()
+        );
+        assert!(
+            !r.calls.is_empty(),
+            "control: save {save}: it read its versions"
+        );
+        seen.push((r.bytes(), passes));
+    }
+    // the first save: at most one pass over the versions and three versions' rows besides; the
+    // next: at most three versions' rows, none whole
+    let doc = f.store.find(&key("t.csv")).unwrap().expect("the doc");
+    let heads = f.store.version_infos(doc).unwrap();
+    let all: u64 = heads.iter().map(|v| v.bytes).sum();
+    let each = heads.iter().map(|v| v.bytes).max().unwrap_or(0);
+    for (save, &(read, passes)) in seen.iter().enumerate() {
+        let (most, whole) = match save {
+            0 => (all + 3 * each, 1),
+            _ => (3 * each, 0),
+        };
+        assert!(
+            read <= most && passes <= whole,
+            "row: save {} read {read} bytes in {passes} passes; a version is at most {each}, \
+             all of them {all}",
+            save + 1
+        );
+    }
 }

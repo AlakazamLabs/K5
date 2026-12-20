@@ -38,8 +38,8 @@ end of this note are in it: Q1 (b), Q2 `already-present`, Q3 our own rope, Q4 it
     from;
   - planted faults in a chunk's cached UTF-8 length and in a block's total, which it must catch;
   - a test of the held document and index against `live.text` through a composition.
-- **The bench gate** (`client/test/bench/live-text-bench.ts`, `M2_BENCH_GATE=1`): the three
-  targets, pinned to one core. Every line carries the node's load. A miss is re-run once and
+- **The bench gate** (`client/test/bench/live-text-bench.ts`, `M2_BENCH_GATE=1`, run by hand):
+  the three targets, pinned to one core. Every line carries the node's load. A miss is re-run once and
   fails only if the re-run misses too (a pass on the re-run prints `BENCH RETRY`); limits never
   change with load.
 

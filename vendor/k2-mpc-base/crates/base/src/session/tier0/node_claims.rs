@@ -112,6 +112,7 @@ impl BlobSession {
 
     fn end_node_claim(&self, st: &mut BState, k: usize, how: ClaimEnd) {
         let c = st.node_claims.remove(k);
+        self.holds.mark(&c.pid, None);
         self.emit(AuditEvent::ClaimEnded {
             key: st.key.clone(),
             claim: c.id,
@@ -344,6 +345,21 @@ impl BlobSession {
     }
 
     /// The live node claims, as `conn` may see them (for the roster).
+    /// `pid`'s live node claims, for the holds index (`holds.rs`): how many, and the earliest
+    /// end among them.
+    pub(super) fn node_claims_counted(st: &BState, pid: &str, now: u64) -> (u32, Option<u64>) {
+        let live = st
+            .node_claims
+            .iter()
+            .filter(|c| c.pid == pid && c.expires_ms > now);
+        live.fold((0, None), |(n, end), c| {
+            (
+                n + 1,
+                Some(end.map_or(c.expires_ms, |e: u64| e.min(c.expires_ms))),
+            )
+        })
+    }
+
     pub(super) fn node_claims_of(st: &BState, pid: &str, now: u64) -> Vec<ClaimInfo> {
         st.node_claims
             .iter()

@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use k2_mpc_base::session::{
-    is_write_temp, AuditEvent, Config, ConnId, DiskCheck, DiskState, Host, Pack, Participant,
-    ParticipantKind, Rights, Session, SessionError, SessionManager, Stay, SyncDrift, TextFilePack,
-    UndoOutcome, EXTERNAL_PID,
+    file_identity, is_write_temp, AuditEvent, Config, ConnId, DiskCheck, DiskState, Host, Pack,
+    Participant, ParticipantKind, Rights, Session, SessionError, SessionManager, Stay, SyncDrift,
+    TextFilePack, UndoOutcome, EXTERNAL_PID,
 };
 use k2_mpc_base::store::{DocKey, DocStore, VersionReason};
 use k2_mpc_base::text::merge::{
@@ -198,10 +198,8 @@ fn rename_save(path: &Path, bytes: &[u8]) {
     fs::rename(&tmp, path).unwrap();
 }
 
-#[cfg(unix)]
 fn ino(p: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(p).unwrap().ino()
+    file_identity(p).unwrap().expect("a file id").ino
 }
 
 // ---------- tests ----------
@@ -519,7 +517,6 @@ fn an_outside_edit_merges_with_unwritten_agent_edits_between_versions() {
     )));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_rename_save_is_seen_by_its_inode_alone() {
     let f = fx("vim");
@@ -1022,10 +1019,7 @@ fn spliced(t: &str, (lo, hi): (usize, usize), ins: &str) -> String {
 /// Its twin for grid docs (a header turned off and on, a cell set back to its value) lands
 /// with the grid docs.
 fn no_byte_cases() -> u32 {
-    std::env::var("NO_BYTE_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(256)
+    k2_mpc_base::differential::runs("NO_BYTE_CASES", 256)
 }
 
 fn no_byte_doc() -> impl Strategy<Value = String> {
@@ -1830,10 +1824,12 @@ fn write_back_after_restart(by_version: bool) -> (Vec<AuditEvent>, Vec<SyncDrift
     f.write("a.md", seed.as_bytes());
     let s = f.open("a.md");
     let b = f.join(&s, "other");
-    // the steps of the pinned case: Edit((14564, 19419), "\n"), Outside((0, 2428), "", false)
+    // the edit of the pinned case: Edit((14564, 19419), "\n")
     let live = spliced(seed, span(seed, 14564, 19419), "\n");
     set(&s, b, &live);
-    let saved = spliced(seed, span(seed, 0, 2428), "");
+    // a whole line, so the merge takes text out and puts none in: the replica then lacks nothing the
+    // doc holds, and only the comparison of the texts can tell that it is stale
+    let saved = seed.strip_suffix("a\n").expect("its last line");
     f.advance(10);
     f.write("a.md", saved.as_bytes());
     assert!(matches!(
@@ -1935,11 +1931,8 @@ fn a_stale_replica_after_a_restart_is_reported_and_repaired() {
 /// session.
 #[test]
 fn plain_editor_and_three_agents_lose_nothing() {
-    let seeds: u64 = std::env::var("SIM_SEEDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(8);
-    if let Some(one) = std::env::var("SIM_SEED").ok().and_then(|v| v.parse().ok()) {
+    let seeds: u64 = k2_mpc_base::differential::runs("SIM_SEEDS", 8);
+    if let Some(one) = k2_mpc_base::differential::given("SIM_SEED") {
         return simulate(one, 120);
     }
     // seeds run in parallel: the run is bound by fsync (each change is a durable commit,

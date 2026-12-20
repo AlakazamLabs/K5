@@ -254,6 +254,9 @@ export type RosterEvent =
       [k: string]: unknown;
     }
   | { kind: "joined"; who: Handle; participant: ParticipantInfo; rights?: string }
+  /** `reason`: `left`, `idle`, `kicked`, `rights_lost`, `rolled_back`, and (kit v0.29.1) `ended`, the host
+   * ended the participant everywhere (`SessionManager::end_participant`). Any reason is a leave: a
+   * reason this client doesn't know is read as `left`. */
   | { kind: "left"; who: Handle; reason?: string }
   | { kind: "rights"; who: Handle; rights: string }
   | { kind: "role"; who: Handle; role: string }
@@ -280,6 +283,10 @@ export type RosterEvent =
    * `selection` (kit after v0.18.0; an older host sends none). */
   | { kind: "view_address"; who: Handle; view_address: string | null; client?: number }
   | { kind: "time_position"; who: Handle; time_position: TimePositionJson | null; client?: number }
+  /** A connection's doing line (kit v0.29.1, the host lists `doing` in `welcome.features`): the
+   * participant's own words on what it is doing, at most 120 characters, or `null` (cleared, or its
+   * connection left); as `selection`. An older host sends none. */
+  | { kind: "doing"; who: Handle; doing: string | null; client?: number }
   /** `actor` and `started_ms`: wire 3, absent from an older host. */
   /** `bytes` (kit after v0.20.0): the claim's span when it was taken, in UTF-8 bytes of its
    * root's text at `version` (the doc text as hunks count it: `\n` line breaks, no BOM, a CRLF
@@ -380,6 +387,8 @@ export interface Device {
   /** This connection's view address and time position; absent when it has none. */
   view_address?: string | null;
   time_position?: TimePositionJson | null;
+  /** This connection's doing line (kit v0.29.1); absent when it has none (and from an older host). */
+  doing?: string | null;
 }
 
 /** A playhead (WIRE.md, Presence frames, `time_position`): `at` a decimal integer string in the
@@ -430,6 +439,9 @@ export interface RosterEntry {
    * none has (and from an older host). */
   view_address?: string | null;
   time_position?: TimePositionJson | null;
+  /** The participant's doing line, the one set last among its connections (kit v0.29.1); absent
+   * when none has one (and from an older host). */
+  doing?: string | null;
   /** The participant's live claims on elements, so a late subscriber sees who holds what.
    * Present only when they hold some. */
   elem_claims?: ElemClaim[];
@@ -516,7 +528,7 @@ export type ClientFrame =
   /** Optional first frame, when the host doesn't take these in its connect request. */
   | { type: "hello"; root: string; resume?: number }
   /** A text change made at `base` (`Session::edit_at_base`); at most one in flight. */
-  | { type: "edit"; op: number; root: string; base: number; hunks: Hunk[]; group?: string }
+  | { type: "edit"; op: number; root: string; base: number; hunks: Hunk[]; group?: string; behind_words?: true }
   /** The changes after `version` (`Session::events_since`), to fill a gap. */
   | { type: "since"; op: number; version: number }
   /** The root's whole text now (`Session::read`), after `onReload`. */

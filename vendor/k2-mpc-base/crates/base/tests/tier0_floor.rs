@@ -511,10 +511,7 @@ fn mine_asked_again_on_a_moved_head() {
 #[test]
 #[ignore = "a measurement: run by tools/perf/measure.sh (release, on a node)"]
 fn floor_and_mine_cost() {
-    let versions: u64 = std::env::var("FLOOR_COST_VERSIONS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1_000);
+    let versions: u64 = k2_mpc_base::differential::runs("FLOOR_COST_VERSIONS", 1_000);
     let f = fx("cost");
     let s = f.open("c.idx", &nodes(60, "-"), pack(true));
     let bot = f.join(&s, "bot", ParticipantKind::Agent);

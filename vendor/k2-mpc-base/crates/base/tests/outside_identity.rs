@@ -153,7 +153,7 @@ fn run(seed_lines: &[u8], steps: &[Step]) -> (usize, Vec<String>) {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(
-        std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(192)
+        k2_mpc_base::differential::runs("PROPTEST_CASES", 192)
     ))]
 
     /// Every outside save's change at identity from the merge's hunks equals the full

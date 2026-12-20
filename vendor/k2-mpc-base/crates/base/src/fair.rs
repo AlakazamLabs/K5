@@ -23,11 +23,31 @@
 //!   ahead of it, never behind an agent arriving after it. The lane is the calling thread's
 //!   while it holds a prompt lock, so the store's writer turn taken inside a person's edit (or
 //!   the tick) is in the lane too.
+//! - **An agent's turn among people.** People who write without a pause would keep an agent out
+//!   for as long as they write, and its call would never end. So an agent that has waited while
+//!   [`PEOPLE_FIRST_MAX`] people's calls went in is due ahead of the people who came after it,
+//!   once per that many people's calls: people get at least that many turns for each one so
+//!   given, and a person waits, besides the call holding the lock and the people ahead, for at
+//!   most one such agent call. Counted in turns, as the rest, and of every people's call it
+//!   waited through, in whichever lane: the turn goes to the first agent waiting, never to a
+//!   later one ahead of it.
 //! - **Passed down to the holder.** A prompt call waiting for a doc's session lock waits for
 //!   the agent holding it, and that agent may itself be waiting for the store's writer turn
 //!   behind other docs' agents. While a prompt call waits for a session lock, the holder's
 //!   store write goes in the prompt lane, so the prompt call waits for one agent edit, not for
-//!   that edit and a queue at the store.
+//!   that edit and a queue at the store. A call's lane is read once for each choice of who
+//!   goes next (a lane passed down moves on its own), and the call chosen goes in in that lane.
+//!
+//! - **Asked for ahead.** A call that needs several locks at once (a folder's docs moved) asks for
+//!   all of them first ([`FairMutex::announce`]): it is in each queue's prompt lane from then on, so
+//!   who comes later waits behind it, and the calls already let in finish side by side.
+//!   [`Announced::until`] then gives up at a time of the caller's, and one given up, or dropped,
+//!   leaves the queue as if it had never asked. A call that asked ahead counts as a person's when it
+//!   goes in (it is in the prompt lane). No call of the kit holds two documents' locks at
+//!   once: a demote, a promote, a purge or a write each hold one document's (the any-file purge the
+//!   blob store's lock of that document first, then the session's, then the store's turn), and the
+//!   move, the one call that holds several, takes the pool's lock first, so two of them never wait
+//!   for each other.
 //!
 //! No clock: the bound is in calls let in, so the order is the same on every machine and in
 //! every test. A time bound shorter than one round of agent calls would make every waiter due
@@ -43,7 +63,10 @@
 //! order, and see who goes in while she can't, by construction rather than by the scheduler.
 //! Plants (`MPC_BETA_PLANT`): `session-lock-barging` and `store-gate-barging` (that lock's
 //! order skipped: whoever is first, as before), `fair-lane-skipped` (every call in the agents'
-//! lane). Measurement modes (test builds, `MPC_FAIR_MODE`): `barging` (both locks as before),
+//! lane), `move-not-announced` (a call that asks ahead looks again and again whether the lock is
+//! free instead), `people-uncounted-passed-down` (an agent's wait counts people's calls only
+//! while it is in the agents' lane, so the agents' turn among people may go to a later agent).
+//! Measurement modes (test builds, `MPC_FAIR_MODE`): `barging` (both locks as before),
 //! `fifo` (a strict queue); `MPC_FAIR_OVERTAKES` sets the bound.
 
 use std::cell::{Cell, RefCell};
@@ -51,12 +74,33 @@ use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 /// How many later arrivals may be let in ahead of a waiting call before it is due. At
 /// saturation every waiter's count rises together, so after this many free-for-all calls the
 /// waiters go in turn, one hand-off each: about one call in `(waiters / (128 + waiters))` is a
 /// hand-off (one in five with 31 agents), and an agent waits at most about 128 + 31 calls.
 pub(crate) const OVERTAKES_MAX: u32 = 128;
+
+/// How many people's calls an agent waits through at most before its turn comes (module docs, "An
+/// agent's turn among people"), and how many people's calls go in between two such turns.
+pub(crate) const PEOPLE_FIRST_MAX: u32 = 32;
+
+/// [`PEOPLE_FIRST_MAX`] in effect. Test builds: `MPC_FAIR_PEOPLE`, and the plant
+/// `agents-wait-for-people` (no bound: people first for as long as they write, as before).
+fn people_max() -> u32 {
+    #[cfg(test)]
+    {
+        if crate::beta_plant::planted("agents-wait-for-people") {
+            return u32::MAX;
+        }
+        let set = std::env::var("MPC_FAIR_PEOPLE").ok();
+        if let Some(n) = set.and_then(|v| v.parse().ok()) {
+            return n;
+        }
+    }
+    PEOPLE_FIRST_MAX
+}
 
 /// Which lane a call waits in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,6 +125,16 @@ thread_local! {
     /// Test builds: how many calls a lock let in between this thread's last call asking for it
     /// and that call going in (its own not counted).
     static LAST_WAIT: Cell<u64> = const { Cell::new(0) };
+    /// Test builds, per lock kind ([`Which`]): this thread's last call to it, the people's calls
+    /// let in while it waited (an agent's) and the agents' (a person's).
+    static LAST_TURNS: [Cell<(u32, u32)>; 2] = const { [Cell::new((0, 0)), Cell::new((0, 0))] };
+}
+
+/// Test builds: this thread's last call to a lock of kind `which`: how many people's calls went
+/// in while it waited, and how many agents' calls. Counted in the queue, no clock.
+#[cfg(test)]
+pub(crate) fn last_turns_for_tests(which: Which) -> (u32, u32) {
+    LAST_TURNS.with(|t| t[which as usize].get())
 }
 
 /// Test builds: how many calls the lock this thread took last let in between its asking and its
@@ -89,6 +143,12 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn last_wait_for_tests() -> u64 {
     LAST_WAIT.with(Cell::get)
+}
+
+/// Test builds: the people's bound in effect ([`PEOPLE_FIRST_MAX`], or a test's or a plant's).
+#[cfg(test)]
+pub(crate) fn people_max_for_tests() -> u32 {
+    people_max()
 }
 
 /// The calling thread's lane now.
@@ -153,9 +213,7 @@ fn mode(which: Which) -> Mode {
     let (m, n) = MEASURE.get_or_init(|| {
         (
             std::env::var("MPC_FAIR_MODE").ok(),
-            std::env::var("MPC_FAIR_OVERTAKES")
-                .ok()
-                .and_then(|v| v.parse().ok()),
+            crate::differential::given("MPC_FAIR_OVERTAKES"),
         )
     });
     let plant = match which {
@@ -224,12 +282,29 @@ struct Queue {
     woken: Option<u64>,
     /// How many calls were let in so far (each a turn: a store commit for the store's lock).
     admitted: u64,
+    /// [`people_max`], read when the lock is made.
+    people_max: u32,
+    /// People's calls let in since an agent last went in ahead of people (`u32::MAX`: never).
+    people_since: u32,
+    /// The turns the handed waiter saw while it waited ([`Waiter::people`], [`Waiter::agents`]).
+    handed_turns: (u32, u32),
+    /// Test builds: the plant `people-uncounted-passed-down` (an agent's wait counts people's
+    /// calls only while it is in the agents' lane, as before), read when the lock is made.
+    #[cfg(test)]
+    people_uncounted_passed_down: bool,
 }
 
 struct Waiter {
     arrival: u64,
     lane: Lane,
     overtaken: u32,
+    /// People's calls let in since it started waiting (counted for a call in the agents' lane of
+    /// its own, also while the prompt lane is passed down to it: it waited through them all, so
+    /// a call that came after it never has more).
+    people: u32,
+    /// Agents' calls let in since it started waiting (counted for a call in the prompt lane of
+    /// its own).
+    agents: u32,
     wake: Arc<Condvar>,
     /// A store write's: the prompt-waiter counts of the session locks its thread holds.
     boost: Vec<Arc<AtomicUsize>>,
@@ -244,36 +319,81 @@ impl Waiter {
 }
 
 impl Queue {
-    /// The waiter a release hands the lock to: the first prompt waiter, else the first waiter
-    /// overtaken `max` times.
-    fn due(&self, max: u32, lanes: bool) -> Option<usize> {
+    /// The waiter a release hands the lock to, and whether it goes in in the prompt lane: the
+    /// first prompt waiter, else the first waiter overtaken `max` times. Ahead of the first
+    /// prompt waiter: the first agent that has waited through [`Queue::people_max`] people's
+    /// calls and arrived before it, when that many people's calls went in since the last agent
+    /// so given. Each waiter's lane is read once here (a lane passed down moves on its own): the
+    /// call chosen is let in in the lane it was chosen in.
+    fn due(&self, max: u32, lanes: bool) -> Option<(usize, bool)> {
         if lanes {
-            if let Some(i) = self.waiting.iter().position(Waiter::prompt) {
-                return Some(i);
+            let turn = self.people_since >= self.people_max;
+            let mut agent = None;
+            // (the queue is in arrival order)
+            for (i, w) in self.waiting.iter().enumerate() {
+                if w.prompt() {
+                    return Some(agent.map_or((i, true), |a| (a, false)));
+                }
+                if turn && agent.is_none() && w.people >= self.people_max {
+                    agent = Some(i);
+                }
+            }
+            if let Some(a) = agent {
+                return Some((a, false));
             }
         }
-        self.waiting.iter().position(|w| w.overtaken >= max)
+        // (with the lanes on, none of them was in the prompt lane above)
+        self.waiting
+            .iter()
+            .position(|w| w.overtaken >= max)
+            .map(|i| (i, false))
     }
 
     /// Whether the call that arrived as `me` (a waiter, or `None` for a newcomer) may take the
-    /// lock now: it is free, not handed, and no other waiter is due.
-    fn may_take(&self, me: Option<u64>, max: u32, lanes: bool) -> bool {
+    /// lock now: it is free, not handed, and no other waiter is due. If so, whether it goes in
+    /// in the prompt lane as [`Queue::due`] chose it (a newcomer, or a waiter in a free for all:
+    /// `false`, its own lane).
+    fn may_take(&self, me: Option<u64>, max: u32, lanes: bool) -> Option<bool> {
         if self.held || self.handed.is_some() {
-            return false;
+            return None;
         }
         match self.due(max, lanes) {
-            None => true,
-            Some(i) => Some(self.waiting[i].arrival) == me,
+            None => Some(false),
+            Some((i, prompt)) => (Some(self.waiting[i].arrival) == me).then_some(prompt),
         }
     }
 
     /// The call that arrived as `a` takes the lock: every waiter that arrived before it is
-    /// overtaken once more.
-    fn take(&mut self, a: u64) {
+    /// overtaken once more. `person`: a prompt call's (each waiter in the agents' lane of its
+    /// own counts it, also while the prompt lane is passed down to it); else an agent's that
+    /// waited through `people` people's calls (each waiter in the prompt lane of its own counts
+    /// it).
+    fn take(&mut self, a: u64, person: bool, people: u32) {
         self.held = true;
         self.admitted += 1;
+        #[cfg(test)]
+        let uncounted = self.people_uncounted_passed_down;
         for w in self.waiting.iter_mut().filter(|w| w.arrival < a) {
             w.overtaken = w.overtaken.saturating_add(1);
+        }
+        for w in self.waiting.iter_mut() {
+            #[cfg(test)]
+            let agent = match uncounted {
+                true => !w.prompt(),
+                false => w.lane == Lane::Agent,
+            };
+            #[cfg(not(test))]
+            let agent = w.lane == Lane::Agent;
+            match (person, agent) {
+                (true, true) => w.people = w.people.saturating_add(1),
+                (false, false) => w.agents = w.agents.saturating_add(1),
+                _ => {}
+            }
+        }
+        if person {
+            self.people_since = self.people_since.saturating_add(1);
+        } else if people >= self.people_max {
+            self.people_since = 0;
         }
     }
 
@@ -291,11 +411,12 @@ impl Queue {
         if self.held || self.handed.is_some() {
             return;
         }
-        if let Some(i) = self.due(max, lanes) {
+        if let Some((i, prompt)) = self.due(max, lanes) {
             if let Some(w) = self.waiting.remove(i) {
-                self.take(w.arrival);
+                self.take(w.arrival, prompt, w.people);
                 self.handed = Some(w.arrival);
-                self.handed_prompt = lanes && w.prompt();
+                self.handed_prompt = prompt;
+                self.handed_turns = (w.people, w.agents);
                 w.wake.notify_one();
             }
             return;
@@ -364,6 +485,13 @@ impl<T> FairMutex<T> {
                 handed_prompt: false,
                 woken: None,
                 admitted: 0,
+                people_max: people_max(),
+                people_since: u32::MAX,
+                handed_turns: (0, 0),
+                #[cfg(test)]
+                people_uncounted_passed_down: crate::beta_plant::planted(
+                    "people-uncounted-passed-down",
+                ),
             }),
             data: Mutex::new(data),
             #[cfg(test)]
@@ -438,8 +566,10 @@ impl<T> FairMutex<T> {
         // after the lock is held, in the lane it was let in by
         #[cfg(test)]
         let mut arrival = self.probe.arrive(lane);
-        if q.may_take(None, max, lanes) {
-            q.take(me);
+        // test builds: the turns it saw while it waited (`last_turns_for_tests`)
+        let mut turns = (0, 0);
+        if q.may_take(None, max, lanes).is_some() {
+            q.take(me, lane == Lane::Prompt, 0);
         } else {
             let wake = Arc::new(Condvar::new());
             let boost = match (self.which, lanes) {
@@ -454,6 +584,8 @@ impl<T> FairMutex<T> {
                 arrival: me,
                 lane,
                 overtaken: 0,
+                people: 0,
+                agents: 0,
                 wake: wake.clone(),
                 boost,
             });
@@ -477,6 +609,7 @@ impl<T> FairMutex<T> {
                 if q.handed == Some(me) {
                     // handed on: already out of the queue, its overtakes counted
                     q.handed = None;
+                    turns = q.handed_turns;
                     #[cfg(test)]
                     arrival.let_in_as(if q.handed_prompt { Lane::Prompt } else { lane });
                     if q.woken == Some(me) {
@@ -487,15 +620,14 @@ impl<T> FairMutex<T> {
                 if q.woken == Some(me) {
                     q.woken = None;
                 }
-                if q.may_take(Some(me), max, lanes) {
+                // (in the lane it was chosen in: a lane passed down is read once)
+                if let Some(person) = q.may_take(Some(me), max, lanes) {
                     let left = q.remove(me);
                     #[cfg(test)]
-                    arrival.let_in_as(match lanes && left.as_ref().is_some_and(Waiter::prompt) {
-                        true => Lane::Prompt,
-                        false => lane,
-                    });
+                    arrival.let_in_as(if person { Lane::Prompt } else { lane });
+                    turns = left.as_ref().map_or((0, 0), |w| (w.people, w.agents));
+                    q.take(me, person, turns.0);
                     drop(left);
-                    q.take(me);
                     break;
                 }
                 // not taking it now: a free lock goes on to whoever is due (or a waiter wakes).
@@ -511,11 +643,83 @@ impl<T> FairMutex<T> {
         }
         #[cfg(test)]
         LAST_WAIT.with(|w| w.set(q.admitted - seen - 1));
+        #[cfg(test)]
+        LAST_TURNS.with(|t| t[self.which as usize].set(turns));
+        #[cfg(not(test))]
+        let _ = turns;
         drop(q);
         let g = self.guard(true, lane);
         #[cfg(test)]
         drop(arrival);
         g
+    }
+
+    /// Ask for the lock now, in the prompt lane, and take it later ([`Announced::until`]): the call
+    /// holding it and the prompt calls already waiting go first, nobody who comes after this does.
+    /// Handed it before it is taken, the lock is held meanwhile.
+    pub(crate) fn announce(&self) -> Announced<'_, T> {
+        let wake = Arc::new(Condvar::new());
+        let order = self
+            .order()
+            .filter(|_| !crate::beta_plant::planted("move-not-announced"));
+        let Some((max, lanes)) = order else {
+            return Announced {
+                lock: self,
+                me: 0,
+                wake,
+                at: Stand::Unasked,
+                #[cfg(test)]
+                seen: 0,
+            };
+        };
+        let mut q = self.queue();
+        let me = q.next;
+        q.next += 1;
+        #[cfg(test)]
+        let seen = q.admitted;
+        let at = if q.may_take(None, max, lanes).is_some() {
+            q.take(me, lanes, 0);
+            Stand::In
+        } else {
+            self.prompt_waiting.fetch_add(1, Ordering::Relaxed);
+            q.waiting.push_back(Waiter {
+                arrival: me,
+                lane: if lanes { Lane::Prompt } else { Lane::Agent },
+                overtaken: 0,
+                people: 0,
+                agents: 0,
+                wake: wake.clone(),
+                boost: Vec::new(),
+            });
+            // (a free lock that somebody else is due goes to them)
+            q.settle(None, max, lanes);
+            Stand::Waiting
+        };
+        drop(q);
+        Announced {
+            lock: self,
+            me,
+            wake,
+            at,
+            #[cfg(test)]
+            seen,
+        }
+    }
+
+    /// Take the lock if it is free now and no waiter is due it first; `None` at once otherwise.
+    pub(crate) fn try_lock(&self) -> Option<Result<FairGuard<'_, T>, Poisoned<'_, T>>> {
+        let lane = current_lane();
+        let Some((max, lanes)) = self.order() else {
+            return Some(self.guard(false, lane));
+        };
+        let mut q = self.queue();
+        // (a newcomer goes in in its own lane)
+        q.may_take(None, max, lanes)?;
+        let me = q.next;
+        q.next += 1;
+        q.take(me, lanes && current_lane() == Lane::Prompt, 0);
+        drop(q);
+        Some(self.guard(true, if lanes { lane } else { Lane::Agent }))
     }
 
     fn guard(&self, queued: bool, lane: Lane) -> Result<FairGuard<'_, T>, Poisoned<'_, T>> {
@@ -550,6 +754,120 @@ impl<T> FairMutex<T> {
         let mut q = self.queue();
         q.held = false;
         q.settle(None, max, lanes);
+    }
+}
+
+/// A call that asked for a lock ahead of taking it ([`FairMutex::announce`]).
+pub(crate) struct Announced<'a, T> {
+    lock: &'a FairMutex<T>,
+    me: u64,
+    wake: Arc<Condvar>,
+    at: Stand,
+    /// Test builds: the calls let in before this one asked (`last_wait_for_tests`).
+    #[cfg(test)]
+    seen: u64,
+}
+
+/// Where an [`Announced`] call stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stand {
+    /// In no queue: the order is skipped (a plant, the `barging` measurement).
+    Unasked,
+    /// In the queue, or handed the lock and not yet looking.
+    Waiting,
+    /// The lock is its own.
+    In,
+    /// Its guard is made.
+    Done,
+}
+
+impl<'a, T> Announced<'a, T> {
+    /// The lock, once the calls ahead are done with it; `None` at `end`, and it is as if it had
+    /// never been asked for.
+    pub(crate) fn until(
+        mut self,
+        end: Instant,
+    ) -> Option<Result<FairGuard<'a, T>, Poisoned<'a, T>>> {
+        let lock = self.lock;
+        if self.at == Stand::Unasked {
+            loop {
+                if let Some(g) = lock.try_lock() {
+                    return Some(g);
+                }
+                if Instant::now() >= end {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        let (max, lanes) = lock.order()?;
+        let mut q = lock.queue();
+        while self.at == Stand::Waiting {
+            if q.woken == Some(self.me) {
+                q.woken = None;
+            }
+            if q.handed == Some(self.me) {
+                // out of the queue already
+                q.handed = None;
+                self.entered();
+                break;
+            }
+            if q.may_take(Some(self.me), max, lanes).is_some() {
+                q.remove(self.me);
+                q.take(self.me, lanes, 0);
+                self.entered();
+                break;
+            }
+            q.settle(Some(self.me), max, lanes);
+            if q.handed == Some(self.me) {
+                continue;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                drop(q);
+                return None;
+            }
+            q = self
+                .wake
+                .wait_timeout(q, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        #[cfg(test)]
+        LAST_WAIT.with(|w| w.set(q.admitted - self.seen - 1));
+        drop(q);
+        self.at = Stand::Done;
+        Some(lock.guard(true, if lanes { Lane::Prompt } else { Lane::Agent }))
+    }
+
+    fn entered(&mut self) {
+        self.lock.prompt_waiting.fetch_sub(1, Ordering::Relaxed);
+        self.at = Stand::In;
+    }
+}
+
+impl<T> Drop for Announced<'_, T> {
+    fn drop(&mut self) {
+        match self.at {
+            Stand::Unasked | Stand::Done => {}
+            Stand::In => self.lock.release(),
+            Stand::Waiting => {
+                let mut q = self.lock.queue();
+                self.lock.prompt_waiting.fetch_sub(1, Ordering::Relaxed);
+                if q.woken == Some(self.me) {
+                    q.woken = None;
+                }
+                if q.handed == Some(self.me) {
+                    q.handed = None;
+                    q.held = false;
+                } else {
+                    q.remove(self.me);
+                }
+                if let Some((max, lanes)) = self.lock.order() {
+                    q.settle(None, max, lanes);
+                }
+            }
+        }
     }
 }
 

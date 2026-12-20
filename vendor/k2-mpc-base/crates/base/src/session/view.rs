@@ -2,7 +2,7 @@
 //! from ([`super::Session::edit_ops_with`]), what [`super::Pack::reconcile`] aligns a file
 //! against, and what [`super::Pack::line_map`] maps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::doc::{Edit, Neutral};
@@ -22,6 +22,29 @@ pub struct View {
     codec: Vec<u8>,
     /// The value limit [`View::table`]'s table carries (`None`: the default).
     max_value: Option<usize>,
+    /// For the view [`super::Pack::check_edit`] is handed: each restore's and move's
+    /// neighbours in the change, by (edit, op) ([`View::neighbours`]).
+    neighbours: Option<Arc<HashMap<(usize, usize), Neighbours>>>,
+}
+
+/// Where a [`ListOp::Restore`] or a [`ListOp::Move`] of the change a pack checks leaves its
+/// element ([`View::neighbours`]): its nearest live neighbours in the list just after the op,
+/// the ops before it in the change applied. For a move of a deleted element: the live
+/// neighbours of the place it would show at if restored. The element is never its own
+/// neighbour. Exact: the list as the change leaves it after that op.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neighbours {
+    /// The nearest live element before it (`None`: it is first).
+    pub before: Option<Key>,
+    /// The nearest live element after it (`None`: it is last).
+    pub after: Option<Key>,
+}
+
+impl Neighbours {
+    pub(crate) fn new(before: Option<Key>, after: Option<Key>) -> Self {
+        Self { before, after }
+    }
 }
 
 impl View {
@@ -35,7 +58,26 @@ impl View {
             state,
             codec: Vec::new(),
             max_value: None,
+            neighbours: None,
         }
+    }
+
+    /// The same view, carrying a change's neighbours (the session sets them on the view it
+    /// hands [`super::Pack::check_edit`] of a pack that asks for them).
+    pub(crate) fn with_neighbours(mut self, found: HashMap<(usize, usize), Neighbours>) -> Self {
+        self.neighbours = Some(Arc::new(found));
+        self
+    }
+
+    /// For the view [`super::Pack::check_edit`] is handed, when the pack asks for them
+    /// ([`super::Pack::checks_edit_neighbours`]): where op `op` of `edits[edit]` (the edits
+    /// the check is given) leaves its element, when that op is a [`ListOp::Restore`] or a
+    /// [`ListOp::Move`] on a list root ([`Neighbours`]). `None` for every other op, for every
+    /// view handed anywhere else, and from the first op of a list the change can't apply (an
+    /// unknown or dropped key, an element anchored to itself, an insert of a key the list
+    /// holds) on: such a change is refused when it applies, as before.
+    pub fn neighbours(&self, edit: usize, op: usize) -> Option<&Neighbours> {
+        self.neighbours.as_ref()?.get(&(edit, op))
     }
 
     /// The same view, carrying the doc's codec settings (the session sets them on the views

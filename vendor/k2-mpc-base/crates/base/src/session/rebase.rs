@@ -36,7 +36,10 @@
 //! part. Only the result is made canonical, to be applied. The server and the client mirror
 //! must both carry this way: re-canonicalizing on one side only makes them disagree.
 
+use std::collections::HashSet;
+
 use crate::text::diff::{self, Hunk};
+use crate::text::lines;
 
 /// Where a rebase found competing text (rule 4 (b)): our hunk's range (in the coordinates
 /// of the text before the change it met), and the other change's hunk it met.
@@ -54,7 +57,9 @@ pub struct LiveConflict {
     pub step: usize,
     pub theirs_start: usize,
     pub theirs_end: usize,
-    /// `replacement` (4 (b) i) or `insert_inside_deleted` (4 (b) ii).
+    /// `replacement` (4 (b) i), `insert_inside_deleted` (4 (b) ii), or `deleted_text_back` or
+    /// `deletion_joins_words` (the
+    /// server's check of deletions).
     pub why: &'static str,
 }
 
@@ -85,6 +90,8 @@ enum Mutant {
     RecanonServerOnly,
     RecanonBothSides,
     InsideByTieBreak,
+    TextBackUnsaid,
+    JoinedWordsUnsaid,
 }
 
 #[cfg(any(test, feature = "differential"))]
@@ -99,6 +106,8 @@ fn mutant() -> Option<Mutant> {
         L::RecanonServerOnly => Some(Mutant::RecanonServerOnly),
         L::RecanonBothSides => Some(Mutant::RecanonBothSides),
         L::InsideByTieBreak => Some(Mutant::InsideByTieBreak),
+        L::TextBackUnsaid => Some(Mutant::TextBackUnsaid),
+        L::JoinedWordsUnsaid => Some(Mutant::JoinedWordsUnsaid),
         // the client model's and the window's, not the rebase's
         L::OwnChangeInWindow | L::WindowHoldsExpandedHunks => None,
     })
@@ -259,18 +268,99 @@ fn inside_deleted(x: usize, theirs: &[Hunk]) -> bool {
     theirs.iter().any(|t| t.start < x && x < t.end)
 }
 
+/// The other change's hunks, laid out so each piece of ours reads only the ones near it, found by a
+/// search, and takes how far all the ones before moved it as one sum.
+struct Theirs<'a> {
+    hunks: &'a [Hunk],
+    /// `[k]`: how far the first `k` move what is after them.
+    moved: Vec<isize>,
+    /// Every hunk starts and ends at or past the one before (else the whole list is read).
+    in_order: bool,
+}
+
+impl<'a> Theirs<'a> {
+    fn new(hunks: &'a [Hunk]) -> Self {
+        let mut moved = Vec::with_capacity(hunks.len() + 1);
+        let mut sum = 0;
+        moved.push(0);
+        for h in hunks {
+            sum += h.insert.len() as isize - (h.end - h.start) as isize;
+            moved.push(sum);
+        }
+        let pairs = hunks.windows(2);
+        // the old way reads them all, as when they are not in order
+        let in_order = !old_loops!()
+            && pairs.clone().all(|w| w[0].start <= w[1].start)
+            && pairs.clone().all(|w| w[0].end <= w[1].end);
+        Self {
+            hunks,
+            moved,
+            in_order,
+        }
+    }
+
+    /// The ones that overlap or touch `a..=b`, and how far the ones before them moved it.
+    fn near(&self, a: usize, b: usize) -> (&'a [Hunk], isize) {
+        if !self.in_order {
+            return (self.hunks, 0);
+        }
+        let lo = self.hunks.partition_point(|h| h.end < a);
+        let n = self.hunks[lo..].partition_point(|h| h.start <= b);
+        loop_work!("rebase: hunks read per hunk", n + 1);
+        (&self.hunks[lo..lo + n], self.moved[lo])
+    }
+
+    /// The first of them that overlaps or touches `a..=b`. Right only with the hunks in order:
+    /// out of order, [`Theirs::near`] gives them all and the first need not touch. A change's
+    /// hunks come in order; test builds assert it here, where it is relied on.
+    fn first_near(&self, a: usize, b: usize) -> Option<&'a Hunk> {
+        #[cfg(any(test, feature = "differential"))]
+        assert!(
+            self.in_order,
+            "a change's hunks are in order where the first near one is read"
+        );
+        self.near(a, b).0.first()
+    }
+
+    /// [`map_point`] through them all.
+    fn point(&self, at: usize, after: bool) -> usize {
+        let (near, by) = self.near(at, at);
+        (map_point(at, near, after) as isize + by) as usize
+    }
+
+    /// [`map_range`] through them all, onto `out`.
+    fn range(&self, a: usize, b: usize, out: &mut Vec<(usize, usize)>) {
+        let (near, by) = self.near(a, b);
+        let to = |p: usize| (p as isize + by) as usize;
+        out.extend(
+            map_range(a, b, near)
+                .into_iter()
+                .map(|(s, e)| (to(s), to(e))),
+        );
+    }
+}
+
 /// One step: carry `ps` (in the coordinates before `theirs`) through `theirs`. `after`: the
-/// server's role (ours later); `check`: refuse per rule 4 (b).
+/// server's role (ours later); `check`: refuse per rule 4 (b). `before`: the text before `theirs`, when
+/// the edit asks for what is typed behind a changed word to be placed ([`behind_word`]).
 fn carry(
     ps: Vec<Piece>,
     theirs: &[Hunk],
     after: bool,
     check: Option<usize>,
+    before: Option<&str>,
 ) -> Result<Vec<Piece>, LiveConflict> {
     let m = mutant();
+    let all = Theirs::new(theirs);
     let mut out = Vec::with_capacity(ps.len());
     for p in ps {
+        let mut placed = None;
         if let Some(step) = check {
+            // the ones near any part of it
+            let (first, last) = (p.dels.first(), p.dels.last());
+            let from = first.map_or(usize::MAX, |d| d.0).min(p.at).min(p.lo);
+            let to = last.map_or(0, |d| d.1).max(p.at).max(p.lo);
+            let (theirs, _) = all.near(from, to);
             for t in theirs {
                 let (ts, te) = (t.start, t.end);
                 let conflict = |start, end, why| LiveConflict {
@@ -283,7 +373,13 @@ fn carry(
                     theirs_end: te,
                     why,
                 };
-                let deleting = p.dels.iter().find(|(s, e)| s.max(&ts) < e.min(&te));
+                // the first part it deletes that theirs meets (the parts are in order)
+                let k = p.dels.partition_point(|d| d.1 <= ts);
+                let deleting = match old_loops!() {
+                    // the old way: every part read
+                    true => p.dels.iter().find(|(s, e)| s.max(&ts) < e.min(&te)),
+                    false => p.dels.get(k).filter(|(s, e)| s.max(&ts) < e.min(&te)),
+                };
                 if ts < te {
                     if p.replacement {
                         if let Some(&(s, e)) = deleting {
@@ -296,8 +392,12 @@ fn carry(
                         && (inside_deleted(p.lo, theirs)
                             || mutant() == Some(Mutant::InsideByTieBreak))
                     {
-                        // r2.3 S3: strictly inside under both tie-break placements
-                        return Err(conflict(p.at, p.at, "insert_inside_deleted"));
+                        // r2.3 S3: strictly inside under both tie-break placements; placed behind a
+                        // changed word where the edit asks for it and it has a clear place
+                        match before.and_then(|b| behind_word(b, t, p.at, &p.insert)) {
+                            Some(off) => placed = Some(all.point(ts, false) + off),
+                            None => return Err(conflict(p.at, p.at, "insert_inside_deleted")),
+                        }
                     }
                     if m == Some(Mutant::DeleteDeleteConflicts) && t.insert.is_empty() {
                         if let Some(&(s, e)) = deleting {
@@ -320,11 +420,14 @@ fn carry(
         } else {
             after
         };
-        let mut at = map_point(p.at, theirs, at_after);
-        let lo = map_point(p.lo, theirs, false).min(at);
+        let mut at = all.point(p.at, at_after);
+        if let Some(x) = placed {
+            at = x;
+        }
+        let lo = all.point(p.lo, false).min(at);
         let mut dels: Vec<(usize, usize)> = Vec::new();
         for &(s, e) in &p.dels {
-            dels.extend(map_range(s, e, theirs));
+            all.range(s, e, &mut dels);
         }
         if m == Some(Mutant::ReplacementTextPlacedRight)
             && p.replacement
@@ -398,7 +501,18 @@ impl Carried {
     /// change applied first, in the coordinates of the text before it), at a tie after it;
     /// competing text refuses (rule 4 (b)), reported at `step`.
     pub fn through(&self, theirs: &[Hunk], step: usize) -> Result<Carried, LiveConflict> {
-        let ps = carry(self.ps.clone(), theirs, true, Some(step))?;
+        self.through_on(theirs, step, None)
+    }
+
+    /// [`Carried::through`], with what is typed behind a changed word placed where it has a clear
+    /// place ([`behind_word`]): `before` is the text before `theirs`.
+    pub fn through_on(
+        &self,
+        theirs: &[Hunk],
+        step: usize,
+        before: Option<&str>,
+    ) -> Result<Carried, LiveConflict> {
+        let ps = carry(self.ps.clone(), theirs, true, Some(step), before)?;
         if mutant() == Some(Mutant::RecanonBothSides) {
             // planted: r2.2's rule (1), on every side
             return Ok(Carried::new(&hunks_of(ps)));
@@ -411,7 +525,8 @@ impl Carried {
     /// before it. Never refuses.
     pub fn mirrored(&self, pending: &[Hunk]) -> Carried {
         Carried {
-            ps: carry(self.ps.clone(), pending, false, None).expect("the mirror never refuses"),
+            ps: carry(self.ps.clone(), pending, false, None, None)
+                .expect("the mirror never refuses"),
         }
     }
 
@@ -444,16 +559,494 @@ impl Carried {
 /// text after the last change. A client carrying its pending change one step at a time
 /// ([`Carried::through`]) computes the same.
 pub fn rebase_ours(ours: &[Hunk], since: &[Vec<Hunk>]) -> Result<Vec<Hunk>, LiveConflict> {
+    rebase_ours_on(ours, since, None)
+}
+
+/// [`rebase_ours`] for an edit that asks for what is typed behind a changed word to be placed
+/// there ([`behind_word`]), where `base` is the text of its base version: what it otherwise refuses
+/// as inserted inside what another change replaced, it puts behind that word's new text.
+pub fn rebase_ours_on(
+    ours: &[Hunk],
+    since: &[Vec<Hunk>],
+    base: Option<&str>,
+) -> Result<Vec<Hunk>, LiveConflict> {
+    let mut text = base.map(str::to_owned);
     let server_only = mutant() == Some(Mutant::RecanonServerOnly);
     let mut c = Carried::new(ours);
     for (step, theirs) in since.iter().enumerate() {
-        c = c.through(theirs, step)?;
+        c = c.through_on(theirs, step, text.as_deref())?;
+        text = text.map(|t| diff::apply(&t, theirs));
         if server_only {
             // planted: r2.2's rule (1) on the server only
             c = Carried::new(&c.hunks());
         }
     }
     Ok(c.hunks())
+}
+
+/// **Typed behind a word that changed** (an edit that asks for it: [`rebase_ours_on`]). `typed`, at
+/// `at` of `before`, is strictly inside what `t` (one hunk of a change applied first) replaced:
+/// where in `t`'s new text it goes, as an offset into `t.insert`, or `None` (it stays refused).
+///
+/// It goes when it starts a word of its own (a blank, a stop or a comma first), `at` is the end of
+/// a word of what `t` took (a run between blanks, a Chinese or Japanese character
+/// alone), and that word has a clear place in `t`'s new text: behind its last word when it was the
+/// last word taken, else behind the word in the same place when `t` has as many words as it took.
+/// And never where it would be joined to what follows it.
+pub fn behind_word(before: &str, t: &Hunk, at: usize, typed: &str) -> Option<usize> {
+    let first = typed.chars().next()?;
+    if !(first.is_whitespace() || lines::is_punctuation(first)) || t.start >= at || at >= t.end {
+        return None;
+    }
+    // the ends of a text's words, as offsets into it
+    let ends = |s: &str| -> Vec<usize> {
+        let mut at = 0;
+        diff::units(s)
+            .into_iter()
+            .filter_map(|u| {
+                let w = diff::word_of(u);
+                let end = at + w.len();
+                at += u.len();
+                (!w.trim().is_empty()).then_some(end)
+            })
+            .collect()
+    };
+    let took = ends(&before[t.start..t.end]);
+    let k = took.iter().position(|e| t.start + e == at)?;
+    let put = ends(&t.insert);
+    let off = if k + 1 == took.len() {
+        *put.last()?
+    } else if put.len() == took.len() {
+        put[k]
+    } else {
+        return None;
+    };
+    // never joined to what follows: a word starts there (or the text ends)
+    let last = typed.chars().next_back()?;
+    let next = t.insert[off..]
+        .chars()
+        .next()
+        .or_else(|| before[t.end..].chars().next());
+    let apart =
+        |n: char| n.is_whitespace() || lines::is_punctuation(n) || diff::starts_word(last, n);
+    let joins = next.is_some_and(|n| !apart(n));
+    (!joins || crate::beta_plant::planted("typed-behind-joins")).then_some(off)
+}
+
+/// [`brought_back`], asked only when some of what `ours` deletes was taken out by the changes since:
+/// `rebased`, the same edit carried through them ([`rebase_ours`]), deletes less then. Where nobody
+/// touched what it deletes, a deletion costs nothing more here, however many changes there were.
+pub(crate) fn text_back(
+    base: &str,
+    ours: &[Hunk],
+    rebased: &[Hunk],
+    since: &[Vec<Hunk>],
+) -> Option<LiveConflict> {
+    let deleted = |hs: &[Hunk]| hs.iter().map(|h| h.end - h.start).sum::<usize>();
+    let always = crate::beta_plant::planted("text-back-asked-always");
+    if deleted(rebased) == deleted(ours) && !always {
+        return None;
+    }
+    brought_back(base, ours, since)
+}
+
+/// **A deletion whose text stands there still** (the server's check, after [`rebase_ours`] accepted
+/// `ours`): others took the text out and wrote in its place, a save of the file by another program most
+/// often. Rule 4 (a) would call the deletion done, and the person would see the text back with nothing
+/// said, so it is a conflict (`why`: `deleted_text_back`), at the change that wrote there last, unless
+/// the deleted text is clearly gone ([`clearly_gone`]).
+///
+/// **The limit:** only the deletion's own place is looked at, up to the nearest text on either side that
+/// stayed. In a paragraph that was moved, or where the same line stands twice and the other one stayed,
+/// the deletion is done while the word lives on past that text.
+pub(crate) fn brought_back(base: &str, ours: &[Hunk], since: &[Vec<Hunk>]) -> Option<LiveConflict> {
+    let deletes = |p: &&Piece| p.insert.is_empty() && !p.dels.is_empty();
+    let mut c = Carried::new(ours);
+    let ours: Vec<Piece> = c.ps.iter().filter(deletes).cloned().collect();
+    let unsaid =
+        crate::beta_plant::planted("text-back-unsaid") || mutant() == Some(Mutant::TextBackUnsaid);
+    if since.is_empty() || ours.is_empty() || unsaid {
+        return None;
+    }
+    let mut now = Now::new(base.len(), since);
+    let (p, step) = ours.iter().find_map(|p| {
+        let step = now.written_at(p.dels[0])?.step;
+        (!clearly_gone(base, &mut now, p.dels[0])).then_some((p.index, step))
+    })?;
+    // where it met that change
+    for theirs in &since[..step] {
+        c = c.through(theirs, 0).ok()?;
+    }
+    let met = c.ps.iter().find(|x| x.index == p)?;
+    let start = met.dels.first().map_or(met.at, |d| d.0);
+    let end = met.dels.last().map_or(met.at, |d| d.1);
+    let by = since[step].iter().find(|t| t.end >= start);
+    Some(LiveConflict {
+        ours: p,
+        start,
+        end,
+        insert: String::new(),
+        step,
+        theirs_start: by.map_or(start, |t| t.start),
+        theirs_end: by.map_or(end, |t| t.end),
+        why: "deleted_text_back",
+    })
+}
+
+/// **What is left of a deletion would join two words its author didn't join** (the server's check,
+/// after [`rebase_ours`] accepted `ours`, `live` the text now): somebody deleted a word with the blank
+/// before it, and a save wrote another word there. The old word is gone, so only the blank is left to
+/// delete, and the new word would stand joined to the one before. It is a conflict (`why`:
+/// `deletion_joins_words`), at the last change that touched the place.
+///
+/// It is asked of what is left when that takes out a blank or a line break and the characters on
+/// either side would be one word. Joining the two words that stood on either side of the deletion is
+/// what its author asked for ("note book" to "notebook"), also when somebody typed in one of them
+/// or took a part of it; they are known by a character of theirs that still stands there.
+pub(crate) fn joins_words(
+    base: &str,
+    ours: &[Hunk],
+    rebased: &[Hunk],
+    since: &[Vec<Hunk>],
+    live: &str,
+) -> Option<LiveConflict> {
+    let before = |t: &str, at: usize| t[..at].chars().next_back();
+    let after = |t: &str, at: usize| t[at..].chars().next();
+    let joins = |h: &&Hunk| {
+        let (l, r) = (before(live, h.start), after(live, h.end));
+        h.insert.is_empty()
+            && l.zip(r).is_some_and(|(l, r)| diff::one_word(l, r))
+            && live[h.start..h.end].contains(char::is_whitespace)
+    };
+    let left: Vec<&Hunk> = rebased.iter().filter(joins).collect();
+    let unsaid = crate::beta_plant::planted("joined-words-unsaid")
+        || mutant() == Some(Mutant::JoinedWordsUnsaid);
+    if left.is_empty() || unsaid {
+        return None;
+    }
+    let mut c = Carried::new(ours);
+    for theirs in since {
+        c = c.through(theirs, 0).ok()?;
+    }
+    // each change since, laid out for searches; the pieces in order, for one (else all are read)
+    let laid: Vec<Theirs> = since.iter().map(|t| Theirs::new(t)).collect();
+    let key = |p: &Piece| {
+        (
+            p.dels.first().map_or(p.at, |d| d.0),
+            p.dels.last().map_or(p.at, |d| d.1),
+        )
+    };
+    // the old way reads them all, as when they are not in order
+    let sorted = !old_loops!() && c.ps.windows(2).all(|w| key(&w[0]).1 <= key(&w[1]).0);
+    for h in left {
+        // the deletions it is left of, the first and the last
+        let inside = |p: &&Piece| p.dels.iter().any(|d| h.start <= d.0 && d.1 <= h.end);
+        let from = match sorted {
+            true => c.ps.partition_point(|p| key(p).1 < h.start),
+            false => 0,
+        };
+        let near = c.ps[from..]
+            .iter()
+            .take_while(|p| !sorted || key(p).0 < h.end);
+        let near = near.inspect(|_| {
+            loop_work!("late edit: pieces read per joined place", 1);
+        });
+        let of: Vec<&Hunk> = near.filter(inside).map(|p| &ours[p.index]).collect();
+        let (Some(first), Some(last)) = (of.first(), of.last()) else {
+            continue;
+        };
+        let (s, e) = (first.start, last.end);
+        // the words of the base on either side, and what of them stands now
+        let reach = lines::WORD_REACH;
+        let word = |t: char| !t.is_whitespace();
+        let back = base[..s].chars().rev().take(reach).take_while(|c| word(*c));
+        let on = base[e..].chars().take(reach).take_while(|c| word(*c));
+        let l = s - back.map(char::len_utf8).sum::<usize>();
+        let r = e + on.map(char::len_utf8).sum::<usize>();
+        let now = |from: usize, to: usize| {
+            laid.iter().fold(vec![(from, to)], |at, t| {
+                let mut out = Vec::new();
+                at.iter().for_each(|x| t.range(x.0, x.1, &mut out));
+                out
+            })
+        };
+        let same = |a: usize, b: usize| !live[a..b].contains(char::is_whitespace);
+        let left = now(l, s).last().is_some_and(|x| same(x.1, h.start));
+        let right = now(e, r).first().is_some_and(|x| same(h.end, x.0));
+        if left && right {
+            continue;
+        }
+        // where it met the last change that touched the place
+        let (mut lo, mut hi) = (l, r);
+        let mut met = None;
+        for (step, theirs) in laid.iter().enumerate() {
+            let touched = match old_loops!() {
+                // the old way: every one of theirs read
+                true => theirs.hunks.iter().find(|t| t.start <= hi && lo <= t.end),
+                false => theirs.first_near(lo, hi),
+            };
+            if let Some(t) = touched {
+                met = Some((step, lo, hi, t));
+            }
+            (lo, hi) = (theirs.point(lo, false), theirs.point(hi, true));
+        }
+        let (step, start, end, t) = met?;
+        return Some(LiveConflict {
+            ours: ours.iter().position(|o| o.start == s).unwrap_or(0),
+            start,
+            end,
+            insert: String::new(),
+            step,
+            theirs_start: t.start,
+            theirs_end: t.end,
+            why: "deletion_joins_words",
+        });
+    }
+    None
+}
+
+/// A part of the text as it stands after the changes since a base: a range of the base's text, or
+/// text written by change `step`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part<'a> {
+    Base(usize, usize),
+    New(&'a str, usize),
+}
+
+impl<'a> Part<'a> {
+    fn len(&self) -> usize {
+        match self {
+            Part::Base(s, e) => e - s,
+            Part::New(t, _) => t.len(),
+        }
+    }
+    fn cut(&self, from: usize, to: usize) -> Self {
+        match *self {
+            Part::Base(s, _) => Part::Base(s + from, s + to),
+            Part::New(t, k) => Part::New(&t[from..to], k),
+        }
+    }
+}
+
+/// `p` at the end of `parts`; two ranges of the base that meet are one.
+fn push<'a>(parts: &mut Vec<Part<'a>>, p: Part<'a>) {
+    match (parts.last_mut(), p) {
+        (_, p) if p.len() == 0 => {}
+        (Some(Part::Base(_, end)), Part::Base(s, e)) if *end == s => *end = e,
+        _ => parts.push(p),
+    }
+}
+
+/// The text after `since`, in order, as parts of a base of `len` bytes and of what was written. The
+/// changes are joined two by two, and those again, so each is read once a round: a window of many
+/// changes costs little more than all their hunks (and not their number times the parts).
+fn compose(mut len: usize, since: &[Vec<Hunk>]) -> Vec<Part<'_>> {
+    let mut all: Vec<Vec<Part>> = Vec::with_capacity(since.len());
+    for (step, theirs) in since.iter().enumerate() {
+        let mut parts = Vec::with_capacity(2 * theirs.len() + 1);
+        let mut at = 0;
+        for t in theirs {
+            push(&mut parts, Part::Base(at, t.start));
+            push(&mut parts, Part::New(&t.insert, step));
+            at = t.end;
+        }
+        push(&mut parts, Part::Base(at, len));
+        len = parts.iter().map(Part::len).sum();
+        all.push(parts);
+    }
+    while all.len() > 1 {
+        let mut rest = all.into_iter();
+        let mut round = Vec::new();
+        while let Some(first) = rest.next() {
+            round.push(match rest.next() {
+                Some(next) => join(&first, &next),
+                None => first,
+            });
+        }
+        all = round;
+    }
+    all.pop().unwrap_or_default()
+}
+
+/// `next`, whose base is the text `first` makes, as parts of `first`'s base.
+fn join<'a>(first: &[Part<'a>], next: &[Part<'a>]) -> Vec<Part<'a>> {
+    text_work!(walked, (first.len() + next.len()) as u64);
+    let mut out = Vec::with_capacity(first.len() + next.len());
+    // the part of `first` that `from`, a place in its text, is the start of
+    let (mut k, mut from) = (0, 0);
+    for p in next {
+        let Part::Base(s, e) = *p else {
+            push(&mut out, *p);
+            continue;
+        };
+        let mut at = s;
+        while at < e {
+            let part = first[k];
+            let end = from + part.len();
+            if at < end {
+                push(&mut out, part.cut(at - from, e.min(end) - from));
+                at = e.min(end);
+            }
+            if at >= end {
+                (k, from) = (k + 1, end);
+            }
+        }
+    }
+    out
+}
+
+/// The text as it stands after the changes since a base, to ask about places of the base.
+struct Now<'a> {
+    parts: Vec<Part<'a>>,
+    /// The base's ranges still there, in order, each with its part.
+    still: Vec<(usize, usize, usize)>,
+    /// What stands in the place last asked about (a deletion of many words asks about one again).
+    last: Option<Written>,
+}
+
+/// What others wrote in one place of the base.
+struct Written {
+    /// The parts it is between.
+    at: (usize, usize),
+    text: String,
+    /// The last change that wrote there.
+    step: usize,
+    words: HashSet<String>,
+    /// Its words that stand side by side, punctuation aside.
+    pairs: HashSet<(String, String)>,
+}
+
+impl<'a> Now<'a> {
+    fn new(len: usize, since: &'a [Vec<Hunk>]) -> Self {
+        let parts = compose(len, since);
+        let still = parts.iter().enumerate().filter_map(|(k, p)| match *p {
+            Part::Base(s, e) => Some((s, e, k)),
+            Part::New(..) => None,
+        });
+        Now {
+            still: still.collect(),
+            parts,
+            last: None,
+        }
+    }
+
+    /// Whether all of the base's `s..e` is still there (others may have written inside it).
+    fn holds(&self, (s, e): (usize, usize)) -> bool {
+        let first = self.still.partition_point(|x| x.1 <= s);
+        let here = self.still[first..].iter().take_while(|x| x.0 < e);
+        here.map(|x| x.1.min(e) - x.0.max(s)).sum::<usize>() == e - s
+    }
+
+    /// What others wrote in the place of the base's `s..e` when they took out any of it, between the
+    /// nearest characters on either side that are still there, whatever the number and order of the
+    /// changes between. `None` when they took nothing of it, or wrote nothing.
+    fn written_at(&mut self, (s, e): (usize, usize)) -> Option<&Written> {
+        if self.holds((s, e)) {
+            return None;
+        }
+        let before = self.still.partition_point(|x| x.0 < s).checked_sub(1);
+        let after = self.still.partition_point(|x| x.1 <= e);
+        let at = (
+            before.map_or(0, |k| self.still[k].2),
+            self.still.get(after).map_or(self.parts.len(), |x| x.2),
+        );
+        if !self.last.as_ref().is_some_and(|w| w.at == at) {
+            let (mut text, mut step) = (String::new(), 0);
+            for p in &self.parts[at.0..at.1] {
+                if let Part::New(t, k) = p {
+                    text.push_str(t);
+                    step = step.max(*k);
+                }
+            }
+            text_work!(walked, (at.1 - at.0 + text.len()) as u64);
+            let words = bare_words(&text).into_iter().filter(|w| !w.is_empty());
+            let words: Vec<String> = words.collect();
+            // side by side whatever blanks, line breaks or punctuation part them, as in the deletion
+            let signs: Vec<&String> = words.iter().filter(|w| !is_sign(w)).collect();
+            let pairs = signs.windows(2).map(|w| (w[0].clone(), w[1].clone()));
+            self.last = Some(Written {
+                at,
+                pairs: pairs.collect(),
+                words: words.into_iter().collect(),
+                text,
+                step,
+            });
+        }
+        self.last.as_ref().filter(|w| !w.text.is_empty())
+    }
+}
+
+/// The words of `t` ([`diff::units`]), punctuation around each aside: a piece of punctuation alone is
+/// itself, blanks alone are empty. An accent or an emoji is part of its word.
+fn bare_words(t: &str) -> Vec<String> {
+    let bare = |u: &str| {
+        let w = u.trim().trim_matches(lines::is_punctuation);
+        if w.is_empty() { u.trim() } else { w }.to_owned()
+    };
+    diff::units(t).iter().map(|u| bare(u)).collect()
+}
+
+/// Whether the word `w` is punctuation alone.
+fn is_sign(w: &str) -> bool {
+    w.chars().all(lines::is_punctuation)
+}
+
+/// Whether the text ours deletes, `base[s..e]`, is clearly gone from a place others wrote in: none of
+/// the words it touches that they took out is in what they wrote there ([`Now::written_at`]),
+/// punctuation around a word aside. Nothing is asked about where in that text the word stands, so one
+/// that was really replaced while the same word came in beside it counts as standing: one more look
+/// for the person, where the other mistake is a deletion lost unseen. In Chinese and Japanese, where a
+/// word is one character, two that stand side by side as before count, or the one that was deleted. In
+/// a word past the limit ([`diff::to_words`]) the deleted characters themselves are looked for.
+///
+/// **A deleted blank goes with the word before it:** it is asked about when that word stands there and
+/// what was written holds such a blank, and gone with a word that was replaced.
+fn clearly_gone(base: &str, now: &mut Now, (s, e): (usize, usize)) -> bool {
+    let text = &base[s..e];
+    let blank = text.trim().is_empty();
+    let (mut a, mut b) = (s, s + text.trim_end().len());
+    if blank {
+        let new = now.written_at((s, e)).map_or("", |w| &w.text);
+        if !text.chars().any(|c| new.contains(c)) {
+            return true;
+        }
+        let before = base[..s].chars().next_back();
+        let Some(c) = before.filter(|c| !c.is_whitespace()) else {
+            return false;
+        };
+        (a, b) = (s - c.len_utf8(), s);
+    }
+    // the words it touches, whole
+    let ((back, on), whole) = diff::to_words(&[(base, a, b)]);
+    (a, b) = (a - back, b + on);
+    b = a + base[a..b].trim_end().len();
+    if blank && now.holds((a, b)) {
+        return false;
+    }
+    let mut at = a;
+    let mut taken = Vec::new();
+    for (u, w) in diff::units(&base[a..b]).iter().zip(bare_words(&base[a..b])) {
+        if !w.is_empty() && !now.holds((at, at + u.trim_end().len())) {
+            taken.push(w);
+        }
+        at += u.len();
+    }
+    // punctuation counts where nothing else was taken: a full stop stands in nearly every text
+    if !taken.iter().all(|w| is_sign(w)) {
+        taken.retain(|w| !is_sign(w));
+    }
+    let Some(new) = now.written_at((a, b)) else {
+        return true;
+    };
+    if !whole {
+        return !new.text.contains(&base[a..b]);
+    }
+    let one = |w: &String| w.chars().next().is_some_and(lines::stands_alone);
+    let alone = taken.len() == 1;
+    let word = |w: &String| (alone || !one(w)) && new.words.contains(w);
+    let side = |w: &[String]| new.pairs.contains(&(w[0].clone(), w[1].clone()));
+    let pair = |w: &[String]| one(&w[0]) && one(&w[1]) && side(w);
+    !(taken.iter().any(word) || taken.windows(2).any(pair))
 }
 
 /// **The client mirror** (rule 3): carry an `incoming` change (canonical, in the coordinates
@@ -793,6 +1386,283 @@ mod tests {
         assert!(
             accepted > 10_000 && refused > 100,
             "{accepted} accepted, {refused} refused"
+        );
+    }
+
+    /// The changes since, one after another: what [`compose`] is checked against.
+    fn in_turn(len: usize, since: &[Vec<Hunk>]) -> Vec<Part<'_>> {
+        let mut parts = vec![Part::Base(0, len)];
+        for (step, theirs) in since.iter().enumerate() {
+            let mut rest = std::mem::take(&mut parts).into_iter();
+            let (mut head, mut at) = (rest.next(), 0);
+            // the parts up to `to`, the last one cut there
+            let mut upto = |to: usize| {
+                let mut out = Vec::new();
+                while let Some(p) = head.filter(|_| at < to) {
+                    let n = p.len().min(to - at);
+                    at += n;
+                    if n == p.len() {
+                        out.push(p);
+                        head = rest.next();
+                    } else {
+                        let (a, b) = (p.cut(0, n), p.cut(n, p.len()));
+                        out.push(a);
+                        head = Some(b);
+                    }
+                }
+                out
+            };
+            for t in theirs {
+                parts.extend(upto(t.start));
+                if !t.insert.is_empty() {
+                    parts.push(Part::New(&t.insert, step));
+                }
+                upto(t.end);
+            }
+            parts.extend(upto(usize::MAX));
+        }
+        parts
+    }
+
+    /// The changes since joined two by two are the changes since: the same parts as one after
+    /// another, and the text the last one left.
+    #[test]
+    fn changes_joined_two_by_two_are_the_changes_in_turn() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(29);
+        let mut most = 0;
+        for _ in 0..4_000 {
+            let base = ["ab\né日 cd"; 3][..rng.gen_range(0..=3)].concat();
+            let mut t = base.clone();
+            let mut since = Vec::new();
+            for _ in 0..rng.gen_range(1..12) {
+                let theirs = random_hunks(&mut rng, &t, 4);
+                t = apply(&t, &theirs);
+                since.push(theirs);
+            }
+            // origin by origin of each byte: the parts may be cut elsewhere
+            let origins = |parts: Vec<Part>| -> Vec<(Option<usize>, usize)> {
+                let one = |p: &Part| match *p {
+                    Part::Base(s, e) => (s..e).map(|b| (None, b)).collect::<Vec<_>>(),
+                    Part::New(t, k) => t.bytes().map(|b| (Some(k), b as usize)).collect(),
+                };
+                parts.iter().flat_map(one).collect()
+            };
+            let want = origins(in_turn(base.len(), &since));
+            let got = compose(base.len(), &since);
+            let same = origins(got.clone());
+            assert_eq!(same, want, "row: the parts: {base:?} {since:?}");
+            let text = got.iter().map(|p| match *p {
+                Part::Base(s, e) => &base[s..e],
+                Part::New(t, _) => t,
+            });
+            assert_eq!(text.collect::<String>(), t, "row: the text: {base:?}");
+            most = most.max(got.len());
+        }
+        assert!(most > 12, "control: {most}");
+    }
+
+    /// What "the deleted text is back" means in every writing: what parts two signs, and which signs
+    /// are one. A deletion whose text others took out and wrote again is refused, whatever blank, line
+    /// break or punctuation it runs over, and one whose words were replaced is done.
+    #[test]
+    fn deleted_text_is_back_in_every_writing() {
+        let back = |was: &str, now: &str, del: &str| {
+            let at = was.find(del).expect("control: it is there");
+            let ours = [h(at, at + del.len(), "")];
+            brought_back(was, &ours, &[vec![h(0, was.len(), now)]]).is_some()
+        };
+        // two signs that are each a word, parted by each kind of blank, break or punctuation
+        for gap in [
+            "", " ", "\t", "\n", "\r\n", "\u{3000}", "、", "。\n", "」「",
+        ] {
+            let (was, del) = (format!("月曜{gap}全文。"), format!("曜{gap}全"));
+            let again = back(&was, &format!("火曜{gap}全部。"), &del);
+            assert!(again, "row: written again, {gap:?}");
+            for now in [format!("火曜{gap}前部。"), format!("全{gap}の曜。")] {
+                assert!(!back(&was, &now, &del), "row: replaced, {gap:?}: {now}");
+            }
+        }
+        // one sign of several characters, and what differs from it by one of them
+        for (sign, other) in [
+            ("👍🏽", "👍🏿"),
+            ("👍", "👍🏿"),
+            ("👩\u{200D}👧", "👩"),
+            ("e\u{301}", "e"),
+            ("cafe\u{301}", "cafe"),
+            ("か\u{3099}", "か"),
+        ] {
+            let was = format!("one {sign}! two");
+            for now in [
+                format!("1 {sign}! 2"),
+                format!("1 {sign} 2"),
+                format!("1 ({sign}), 2"),
+            ] {
+                assert!(back(&was, &now, sign), "row: {sign}: written again: {now}");
+                let with = format!("{sign}! ");
+                assert!(back(&was, &now, &with), "row: {sign}: with its sign: {now}");
+            }
+            let now = format!("1 {other}! 2");
+            assert!(!back(&was, &now, sign), "row: {sign}: replaced by {other}");
+        }
+        // punctuation asks only where nothing else was deleted
+        assert!(
+            !back("月 全。", "火 本。", "全。"),
+            "row: a full stop beside a word"
+        );
+        assert!(back("月 全。", "火 本。", "。"), "row: a full stop alone");
+    }
+
+    /// A deletion in a place nobody else changed is never refused, whatever it takes out: blanks, line
+    /// breaks, a part of a word, two words joined on purpose. Others changed the text elsewhere, up to
+    /// the words on either side of the two it stands between. It lands as its author sees it.
+    #[test]
+    fn a_deletion_where_nobody_else_changed_is_never_refused() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(29);
+        let words = ["one", "two", "a", "日本", "café", "👍🏽", "x1.", "a"];
+        let gaps = [" ", " ", "\n", "\t", "  ", "\u{3000}"];
+        let (mut joined, mut met) = (0, 0);
+        for _ in 0..20_000 {
+            let mut text = |n: usize| {
+                let one = |_| [words[rng.gen_range(0..8)], gaps[rng.gen_range(0..6)]].concat();
+                (0..n).map(one).collect::<String>()
+            };
+            // theirs may change `left` and `right`; the deletion is in `mine`, a word kept at each end
+            let (left, mine, right) = (text(3), text(5), text(3));
+            let ends: Vec<usize> = mine.char_indices().map(|(k, _)| k).skip(1).collect();
+            let (a, b) = (
+                ends[rng.gen_range(0..ends.len())],
+                ends[rng.gen_range(0..ends.len())],
+            );
+            let lo = left.len();
+            let ours = [h(lo + a.min(b), lo + a.max(b), "")];
+            if a == b {
+                continue;
+            }
+            let base = [left.as_str(), &mine, &right].concat();
+            let (mut now, mut since) = (base.clone(), Vec::new());
+            let (mut l, mut r) = (left.clone(), right.clone());
+            for _ in 0..rng.gen_range(1..4) {
+                // whole words of one side, written again, put in or taken out
+                let on_left = rng.gen_bool(0.5);
+                let l_len = l.len();
+                let side = if on_left { &mut l } else { &mut r };
+                let at: Vec<usize> = std::iter::once(0)
+                    .chain(diff::units(side).iter().scan(0, |at, u| {
+                        *at += u.len();
+                        Some(*at)
+                    }))
+                    .collect();
+                let (x, y) = (
+                    at[rng.gen_range(0..at.len())],
+                    at[rng.gen_range(0..at.len())],
+                );
+                let insert = ["", "new ", "two "][rng.gen_range(0..3)];
+                let (x, y) = (x.min(y), x.max(y));
+                if x == y && insert.is_empty() {
+                    continue;
+                }
+                let from = if on_left { 0 } else { l_len + mine.len() };
+                let theirs = vec![h(from + x, from + y, insert)];
+                now = apply(&now, &theirs);
+                since.push(theirs);
+                side.replace_range(x..y, insert);
+            }
+            let want = [l.as_str(), &apply(&mine, &[h(a.min(b), a.max(b), "")]), &r].concat();
+            let landed = rebase_ours(&ours, &since).expect("row: nobody met it");
+            assert_eq!(
+                text_back(&base, &ours, &landed, &since),
+                None,
+                "row: {base:?} {ours:?}"
+            );
+            let said = joins_words(&base, &ours, &landed, &since, &now);
+            assert_eq!(said, None, "row: {base:?} {ours:?} {since:?}");
+            assert_eq!(apply(&now, &landed), want, "row: where it lands");
+            let cut = &base[ours[0].start..ours[0].end];
+            joined += usize::from(cut.contains(char::is_whitespace));
+            met += usize::from(!since.is_empty());
+        }
+        assert!(joined > 5_000 && met > 10_000, "control: {joined}, {met}");
+    }
+
+    /// What one deletion costs after many changes by others, in parts of the text and bytes looked
+    /// at, up to the most changes a live window holds. Where nobody touched what it deletes:
+    /// nothing (`MPC_BETA_PLANT=text-back-asked-always` asks every time). Where somebody wrote the
+    /// word again: in step with the changes, where one after another it grows with their square.
+    #[test]
+    fn a_deletion_costs_nothing_until_its_text_was_taken() {
+        use crate::differential::take_text_work;
+        let most = crate::session::Config::default().live_window_events as usize;
+        assert_eq!(most, 1_000, "control: the largest window");
+        let base = "word ".repeat(4_000);
+        let ours = [h(10_000, 10_005, "")];
+        let mut cost = Vec::new();
+        for n in [1usize, 100, most] {
+            // a letter typed in another word each time, none near the one deleted
+            let at = |k: usize| (k * 7 % 1_900) * 5 + if k % 2 == 0 { 0 } else { 10_500 };
+            let elsewhere: Vec<Vec<Hunk>> = (0..n).map(|k| vec![h(at(k), at(k), "x")]).collect();
+            let ask = |since: &[Vec<Hunk>]| {
+                let rebased = rebase_ours(&ours, since).unwrap();
+                take_text_work();
+                let said = text_back(&base, &ours, &rebased, since).map(|c| c.step);
+                (said, take_text_work().walked)
+            };
+            let (said, free) = ask(&elsewhere);
+            let mut since = elsewhere;
+            let place = map_range(10_000, 10_005, &since[0])[0].0;
+            since.insert(1, vec![h(place, place + 5, "word ")]);
+            since.truncate(n.max(2));
+            let (again, work) = ask(&since);
+            println!("DELETION after {n} changes: untouched {free}, written again {work}");
+            assert_eq!((said, again), (None, Some(1)), "row: {n}: the answers");
+            assert_eq!(free, 0, "row: {n}: an untouched deletion asks nothing");
+            cost.push(work);
+        }
+        assert!(cost[2] <= 60_000, "row: {most} changes cost {cost:?}");
+    }
+
+    /// What is typed behind a changed word is never joined to what follows it: "two " became "TWO"
+    /// (its blank gone), so " more" behind it would end in "morethree", and stays refused.
+    /// `MPC_BETA_PLANT=typed-behind-joins` fails here.
+    #[test]
+    fn typed_behind_a_word_is_never_joined_to_the_next() {
+        let was = "one two three\n";
+        assert_eq!(
+            behind_word(was, &h(4, 8, "TWO "), 7, " more"),
+            Some(3),
+            "control"
+        );
+        assert_eq!(
+            behind_word(was, &h(4, 8, "TWO"), 7, " more"),
+            None,
+            "row: joined"
+        );
+        assert_eq!(
+            behind_word(was, &h(4, 8, "TWO"), 7, " more "),
+            Some(3),
+            "row: apart"
+        );
+    }
+
+    /// What is typed behind a changed word goes behind it also when a part of the same change
+    /// before it moved the text: "one" became "ONE!!" (two longer), so " more" goes behind "TWO"
+    /// at 9, never at 7, inside it.
+    #[test]
+    fn typed_behind_a_word_counts_what_came_before_it() {
+        let was = "one two three\n";
+        let theirs = vec![vec![h(0, 3, "ONE!!"), h(4, 8, "TWO ")]];
+        let control = rebase_ours_on(&[h(7, 7, " more")], &[vec![h(4, 8, "TWO ")]], Some(was));
+        assert_eq!(
+            control.expect("control").as_slice(),
+            &[h(7, 7, " more")],
+            "control"
+        );
+        let got = rebase_ours_on(&[h(7, 7, " more")], &theirs, Some(was)).expect("placed");
+        assert_eq!(
+            apply(&apply(was, &theirs[0]), &got),
+            "ONE!! TWO more three\n",
+            "row: behind the word"
         );
     }
 }

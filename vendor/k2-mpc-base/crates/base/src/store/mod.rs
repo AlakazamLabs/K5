@@ -21,11 +21,16 @@
 //! process hand-offs (redb holds an exclusive lock while open).
 
 mod annot;
+mod aside;
 mod author_kinds;
 mod blob;
 mod blob_refs;
 mod blob_struct;
+mod by_path;
 mod chunks;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod closed_file;
 #[cfg(test)]
 pub(crate) mod damage;
 mod delete;
@@ -33,38 +38,60 @@ mod demoted;
 pub(crate) mod enc;
 mod engine_switch;
 mod features;
+mod file;
 mod group;
 mod history;
+pub(crate) use history::version_marks;
+pub(crate) use version_index::{IndexHold, Indexed};
 #[cfg(feature = "native")]
 mod incarnation;
 mod live_carrier;
 mod live_copies;
 mod lives;
+mod names;
 mod native;
 #[cfg(feature = "native")]
 mod native_cut;
 #[cfg(feature = "native")]
 mod native_purge;
+#[cfg(feature = "native")]
+mod native_stage;
+mod native_sweep;
 mod opened;
+mod ownerless;
 #[cfg(test)]
 pub(crate) mod power_loss;
 mod promote;
+mod prov_runs;
 mod purge;
+mod purge_keys;
+mod purge_text;
 mod rewrite;
 mod scan;
 mod seq_floor;
 mod settings;
+mod step_windows;
 mod structured;
+mod text_query;
+mod thin;
 mod turns;
 mod verb_logs;
 mod verbs;
+mod version_authors;
+mod version_index;
 
-pub(crate) use annot::{AnnotFail, Committed, Observed};
+pub(crate) use annot::{named_in, AnnotFail, Committed, Goes, Observed};
+pub(crate) use aside::{is_aside, Row as AsideRow};
+pub use aside::{SetAside, UnsavedChanges, Unwritten};
 pub use author_kinds::AuthorKind;
 pub use blob::{BlobReason, BlobVersion, Revert, RevertStep, BLOB_DOC_PACK};
 pub(crate) use blob::{BlobSync, PurgedBlob, SpaceKey};
 pub(crate) use blob_refs::BlobRefScan;
 pub(crate) use blob_struct::{StructCommitted, StructPut};
+pub use by_path::KeysPage;
+#[cfg(test)]
+pub(crate) use by_path::AFTER_MOVE;
+pub(crate) use by_path::{MoveLook, MovedDocs, Scope as MoveScope};
 pub(crate) use chunks::{
     apply_in, chunk_id, enc_entries, plan_in, read_at_file, read_entries, segment_dir,
     segment_path, BlobLink, ChunkCommit, ChunkId, ChunkKey, ChunkRead, Compaction, EntriesError,
@@ -89,35 +116,67 @@ pub(crate) use engine_switch::{
 };
 pub(crate) use features::feature_names;
 pub use features::{
-    FEATURE_CHUNKED, FEATURE_NATIVE, FEATURE_SEQ_FLOOR, STORE_FORMAT_FEATURES,
-    STORE_FORMAT_NEVER_WRITTEN,
+    FEATURE_CHUNKED, FEATURE_HISTORY_DETAILS, FEATURE_NATIVE, FEATURE_PACKED_PROVENANCE,
+    FEATURE_SEQ_FLOOR, STORE_FORMAT_FEATURES, STORE_FORMAT_NEVER_WRITTEN,
 };
+#[cfg(test)]
+pub(crate) use group::{steps, Step};
+pub use group::{CommitMark, CommitState};
 pub(crate) use history::switch_rows::BlameRows;
+pub(crate) use history::ProvRowAt;
+#[cfg(test)]
+pub(crate) use prov_runs::NEVER_PACK;
+
+/// Test builds and the `differential` feature: while `on`, every change this thread commits
+/// writes its restored runs a row each, never packed (`prov_runs.rs`): a twin store as before
+/// packing.
+#[cfg(any(test, feature = "differential"))]
+#[doc(hidden)]
+pub fn set_provenance_unpacked(on: bool) {
+    prov_runs::NEVER_PACK.with(|n| n.set(on));
+}
+
 pub use history::Redaction;
-pub(crate) use history::RevertStats;
 pub(crate) use history::{
-    window_plan, Carry, ClockSpan, HunkRoots, NewChange, ProvRow, RecordHunk, RecordRoot,
-    Retention, RevertRecord, RevertWindow, RootRuns, RootShape, SpanOf,
+    revert_counts_damaged, window_plan_keeping, Carry, ClockSpan, HunkRoots, NewChange, ProvRow,
+    RecordHunk, RecordRoot, RevertRecord, RevertWindow, RootRuns, RootShape, SpanOf,
 };
+pub(crate) use history::{AuthorsAt, RevertStats};
 pub use history::{ChangeInfo, ChangeKind, RootHunks, VersionInfo};
 #[cfg(test)]
-pub(crate) use history::{CommitInterrupt, INTERRUPT_COMMIT};
-/// Test builds: what a commit refused by a full disk says.
+pub(crate) use history::{CommitInterrupt, AUTHORS_READ, BLAME_READ, INTERRUPT_COMMIT};
+pub(crate) use names::Namer;
+pub(crate) use step_windows::StepWindow;
 #[cfg(test)]
-pub(crate) const FULL: &str = "I/O error: No space left on device (os error 28)";
+pub(crate) use thin::WORK as THIN_WORK;
+pub(crate) use thin::{Kept, Order, Retention};
+/// Test builds: the system's number for a full disk, `ENOSPC` or Windows' `ERROR_DISK_FULL`.
+#[cfg(test)]
+pub(crate) const FULL_CODE: i32 = if cfg!(windows) { 112 } else { 28 };
+/// Test builds: what a commit refused by a full disk says, in the system's own words.
+#[cfg(test)]
+pub(crate) fn full() -> String {
+    format!(
+        "I/O error: {}",
+        std::io::Error::from_raw_os_error(FULL_CODE)
+    )
+}
 #[cfg(all(test, feature = "native"))]
 pub(crate) use incarnation::Rotation;
 #[cfg(feature = "native")]
 pub(crate) use incarnation::{store_device_key, Incarnation};
 pub(crate) use live_carrier::{Released, LIVE_SLOT};
 pub use live_copies::LiveCopyRow;
-pub(crate) use lives::NewLife;
+#[cfg(all(test, feature = "native"))]
+pub(crate) use lives::SHARED_PUTS;
+pub(crate) use lives::{By, NewLife, SharedPlace};
 #[cfg(all(test, feature = "native"))]
 pub(crate) use native::{under as under_native_plant, NativePlant};
 #[cfg(feature = "native")]
 pub(crate) use native::{GensKey, NativeGen, NativeSnapshot, OpenMark, NATIVE_LOG_KEPT};
 #[cfg(all(test, feature = "native"))]
 pub(crate) use rewrite::REWRITE_INTERRUPT;
+pub(crate) use seq_floor::Lost;
 
 /// A native doc's first engine records, as the native import writes them with the doc
 /// ([`DocStore::create_imported_native`]): its records in order (record 0 its header), the
@@ -146,12 +205,21 @@ pub(crate) use native_cut::{CutWritten, CUT_TRACE};
 pub(crate) use native_purge::NativePurgeWrite;
 #[cfg(all(test, feature = "native"))]
 pub(crate) use native_purge::{Written as PurgeWritten, PURGE_TRACE};
+pub use native_sweep::RewriteBlocker;
+#[cfg(all(test, feature = "native"))]
+pub(crate) use native_sweep::{Damage, NOT_A_LEFTOVER, NO_GENERATION};
 pub(crate) use opened::OpenedRec;
+pub(crate) use ownerless::OwnerlessRemoval;
+pub use ownerless::{OwnerlessRows, OwnerlessRowsRemoved};
 pub(crate) use promote::PromoteRows;
 #[cfg(test)]
 pub(crate) use promote::FAIL_BEFORE_COMMIT as FAIL_PROMOTE_BEFORE_COMMIT;
 pub use purge::PurgeCounts;
-pub(crate) use purge::{DocPurge, ElemPick, Pick};
+pub(crate) use purge::{cut as cut_version_text, DocPurge, ElemPick, Pick, Reach};
+pub use purge_text::OtherSpellings;
+#[cfg(any(test, feature = "differential"))]
+#[doc(hidden)]
+pub use rewrite::table_rows_for_tests;
 pub use rewrite::RewriteReport;
 pub(crate) use scan::Needles;
 pub use scan::{scan_bytes, scan_file, Finding, MIN_MATCH};
@@ -160,12 +228,16 @@ pub use structured::ElemCounts;
 pub(crate) use structured::{
     ElemFacet, ElemOpKind, ElemOpRecord, ElemRoot, ElemWrite, StoredEffect,
 };
+pub use text_query::{ShortText, Spelling, TextQuery, TextRead};
+pub(crate) use version_authors::{Authors, Cut};
 
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
-use redb::{Database, ReadableTable, TableDefinition};
+#[cfg(test)]
+use redb::Database;
+use redb::{ReadableTable, TableDefinition};
 
 use crate::doc::{ClientId, Neutral};
 use enc::{R, W};
@@ -274,6 +346,15 @@ use enc::{R, W};
 ///   them only with its internal switch on (off by default), so a store this build writes by
 ///   default has neither. A store without them reads as "kind unknown".
 ///
+///   Four more, written only with the history details on ([`StoreSettings::with_history_details`],
+///   off by default, or in a store that has their bit: [`DocStore::keeps_history_details`]):
+///   `version_people`, `version_authors` and `blob_version_namers` (who wrote each part of a live
+///   doc's version, and who gave a version its name; `version_authors.rs`), and
+///   `undo_step_windows` (where each window of an undo step an undo or a redo made was, positions
+///   only; `step_windows.rs`). Created lazily by their first row, whose transaction stamps format 8
+///   with [`FEATURE_HISTORY_DETAILS`] (below): unlike the tables above, an older kit refuses such a
+///   store at open, where it would otherwise refuse every rewrite of it.
+///
 ///   One more on the same terms, `doc_blob_refs` (the blobs a doc's values name; `blob_refs.rs`),
 ///   created lazily by the first name. Its counts are in `blobs`, so an older kit's blob GC
 ///   honours them. An older kit's own writes take none (`docs/SESSIONS.md`, "Blob references").
@@ -294,6 +375,13 @@ use enc::{R, W};
 ///   Kits v0.14.0 to v0.18.0 refuse a format-8 store at open ([`StoreError::Newer`]: "store is
 ///   format 8; this build reads up to 7"), its bytes unchanged, so a host turns chunked
 ///   versions on only once the release it would roll back to reads format 8 (v0.19.0 on).
+///   The transaction that writes a store's first packed provenance row (`prov_runs.rs`: a change
+///   that puts back over 512 runs of one client, as a large undo or redo does) stamps 8 with
+///   [`FEATURE_PACKED_PROVENANCE`]: every kit before this one refuses that store at open, by the
+///   bit (`MPC-E502`), where it would otherwise read each packed run as its own root.
+///   The transaction that writes a store's first row of the history details (above) stamps 8 with
+///   [`FEATURE_HISTORY_DETAILS`]: every kit before this one refuses that store at open, by the bit
+///   (`MPC-E502`, "bit 4"). A store written with the history details off is stamped with nothing.
 ///
 /// The format a store with no opt-in feature is stamped: 6, the highest a store reaches with
 /// text and structured docs ([`STORE_FORMAT_STRUCTURED`]; a store of text docs only stays at
@@ -481,8 +569,79 @@ fn put_person_writers_in(
     Ok(())
 }
 
+/// A row this kit can't read (damage, or a later kit's) that a path reading every doc's rows passed
+/// over, so that it keeps no other doc, nor the store, shut: what an open reads of a doc an older
+/// kit deleted, the blob removal of a GC or a purge, the once-per-store sweep of told text, the
+/// approvals backfill of a format-3 store. Never silent: each is told to the host once
+/// (`AuditEvent::DamagedRowPassed`, [`DocStore::take_passed_rows`]), so a repair can follow.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PassedRow {
+    /// The row's kind: its table.
+    pub table: &'static str,
+    /// The doc it is of, or names.
+    pub doc: Option<DocId>,
+    /// The blob it names, or is.
+    pub blob: Option<crate::blob::BlobId>,
+    /// The change or version it is of.
+    pub at: Option<u64>,
+    /// What became of it ([`PassedRow::REMOVED`] and the others).
+    pub done: &'static str,
+    /// Counts left on `blob` that may be one too high each: the blob is kept until a repair.
+    pub counts_kept: u64,
+}
+
+/// [`PassedRow::done`]'s words.
+impl PassedRow {
+    /// A row of a doc an older kit deleted: removed with the doc's other rows.
+    pub(crate) const REMOVED_WITH_ITS_DOC: &str = "removed with its doc";
+    /// A blob's own row: the count the deleted doc held on it isn't given back.
+    pub(crate) const COUNT_KEPT: &str = "count kept";
+    /// A GC or a purge didn't remove the blob: whether something holds it isn't known.
+    pub(crate) const BLOB_KEPT: &str = "blob kept";
+    /// A told row's inserts, its record unreadable: blanked.
+    pub(crate) const INSERTS_BLANKED: &str = "inserts blanked";
+    /// A told row that can't be read: removed.
+    pub(crate) const REMOVED: &str = "removed";
+    /// A stored version that can't be read: given no approval.
+    pub(crate) const NO_APPROVAL: &str = "no approval";
+    /// A name that names no blob this kit knows: passed over (a GC or a purge).
+    pub(crate) const PASSED_OVER: &str = "passed over";
+
+    /// A blob a GC or a purge kept over a row of `table` it can't read: of `doc`, naming `blob`.
+    pub(crate) fn blob_kept(
+        table: &'static str,
+        doc: Option<DocId>,
+        blob: Option<crate::blob::BlobId>,
+    ) -> Self {
+        Self {
+            table,
+            doc,
+            blob,
+            at: None,
+            done: Self::BLOB_KEPT,
+            counts_kept: 0,
+        }
+    }
+
+    /// The row, whatever its counts: told once.
+    fn which(&self) -> Self {
+        Self {
+            counts_kept: 0,
+            ..self.clone()
+        }
+    }
+}
+
+/// The rows passed over and not told yet, and every one told since the open (each is told once).
+#[derive(Debug, Default)]
+pub(crate) struct PassedRows {
+    waiting: Vec<PassedRow>,
+    seen: std::collections::HashSet<PassedRow>,
+}
+
 /// [`Additive::on_orphan`].
-pub(super) type OnOrphan = fn(&redb::WriteTransaction, DocId) -> Result<(), StoreError>;
+pub(super) type OnOrphan =
+    fn(&redb::WriteTransaction, DocId, &mut Vec<PassedRow>) -> Result<(), StoreError>;
 
 /// One additive per-doc table (added without a format bump): an older kit's doc delete erases
 /// the tables it knows, so it leaves this one's rows, and every open removes them
@@ -494,8 +653,11 @@ pub(super) struct Additive {
     pub on_orphan: Option<OnOrphan>,
 }
 
-/// The tables [`sweep_orphans`] walks at every open. A new additive per-doc table registers
-/// here, with no sweep of its own.
+/// The tables [`sweep_orphans`] walks at every open: every per-doc table some older kit doesn't know
+/// though it opens a store holding it. A new additive per-doc table registers here, with no sweep
+/// of its own; one left out would also keep the rest of a deleted doc's rows (the sweep takes the
+/// doc for a lost one). `orphan_sweep_tests.rs` lists every other per-doc table with the release
+/// that added it.
 pub(super) const ADDITIVE_TABLES: &[Additive] = &[
     Additive {
         rows: DocRows::Pair(CLIENT_KINDS),
@@ -581,10 +743,38 @@ pub(super) const ADDITIVE_TABLES: &[Additive] = &[
         rows: DocRows::Pair(demoted::DEMOTED_CHANGES),
         on_orphan: None,
     },
+    // (its stale rows in a doc that is there: `history::sweep_authored`, once per store)
+    Additive {
+        rows: DocRows::Pair(history::AUTHORED),
+        on_orphan: None,
+    },
+    // a large change's restored runs, packed (`prov_runs.rs`; with a feature bit, so no older kit
+    // deletes a doc in a store holding it: swept all the same)
+    Additive {
+        rows: DocRows::Clock(prov_runs::PROVENANCE_RUNS),
+        on_orphan: None,
+    },
+    // the windows of the undo steps an undo or a redo made (`step_windows.rs`)
+    Additive {
+        rows: DocRows::Clock(step_windows::STEP_WINDOWS),
+        on_orphan: None,
+    },
     // a pending engine switch's marker and parked rows (`engine_switch.rs`); the table goes with
     // its last row
     Additive {
         rows: DocRows::Pair(engine_switch::ENGINE_SWITCH),
+        on_orphan: None,
+    },
+    Additive {
+        rows: DocRows::Pair(version_authors::VERSION_PEOPLE),
+        on_orphan: None,
+    },
+    Additive {
+        rows: DocRows::Pair(version_authors::VERSION_AUTHORS),
+        on_orphan: None,
+    },
+    Additive {
+        rows: DocRows::Pair(version_authors::BLOB_VERSION_NAMERS),
         on_orphan: None,
     },
 ];
@@ -596,9 +786,16 @@ pub(super) const ADDITIVE_TABLES: &[Additive] = &[
 /// rows, never a row of the docs' other tables or a read of every row. Leaves a missing table
 /// missing. As a delete does, it leaves the rows' old bytes in freed pages until they are
 /// reused.
+///
+/// **A deleted doc and a lost one.** An id no doc has, with rows here, is a doc an older kit deleted
+/// (it leaves the rows of the tables it doesn't know) or one whose own row was lost to damage. The
+/// delete of every kit that opens the store erases every per-doc table that isn't in `tables`, so a
+/// row of the id in one of those says it was lost: nothing of it goes ([`DocStore::ownerless_rows`]
+/// lists it). An id with rows in `tables` alone is swept, lost or not: erasure wins.
 pub(super) fn sweep_orphans(
     w: &redb::WriteTransaction,
     tables: &[Additive],
+    passed: &mut Vec<PassedRow>,
 ) -> Result<(), StoreError> {
     use redb::TableHandle;
     #[cfg(any(test, feature = "differential"))]
@@ -624,9 +821,9 @@ pub(super) fn sweep_orphans(
         }
         let mut from: u64 = 0;
         while let Some(id) = table.rows.first_doc_from(w, from)? {
-            if w.open_table(DOCS)?.get(id)?.is_none() {
+            if w.open_table(DOCS)?.get(id)?.is_none() && !was_lost(w, id, tables)? {
                 if let Some(f) = table.on_orphan {
-                    f(w, id)?;
+                    f(w, id, passed)?;
                 }
                 table.rows.erase(w, id)?;
             }
@@ -639,6 +836,27 @@ pub(super) fn sweep_orphans(
     // a store with no pending engine switch holds no such table (`engine_switch.rs`)
     engine_switch::drop_table_if_empty(w)?;
     Ok(())
+}
+
+/// Whether `id`, which no doc has, is a lost doc and not a deleted one ([`sweep_orphans`]): it has a
+/// row in a per-doc table that isn't in `tables`. One seek in each of those.
+fn was_lost(
+    w: &redb::WriteTransaction,
+    id: DocId,
+    tables: &[Additive],
+) -> Result<bool, StoreError> {
+    if crate::beta_plant::planted("sweep-takes-lost-docs") {
+        return Ok(false);
+    }
+    for (t, _) in DOC_TABLES {
+        if !tables.iter().any(|s| s.rows.name() == t.name())
+            && history::has_table(w, t.name())?
+            && t.first_doc_from(w, id)? == Some(id)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The planted fault [`crate::differential::BlobRefMutant::SweepSkipsTable`]: the sweep leaves
@@ -716,8 +934,10 @@ pub(super) const DOC_TABLES: &[(DocRows, Erase)] = &[
     (DocRows::Pair(history::REVERT_CARRY), Erase::Range),
     (DocRows::One(history::REVERT_STATS), Erase::Range),
     (DocRows::Pair(history::AUTHORED), Erase::Range),
+    (DocRows::Clock(step_windows::STEP_WINDOWS), Erase::Range),
     (DocRows::Clock(history::CHANGE_CLOCKS), Erase::Range),
     (DocRows::Clock(history::PROVENANCE), Erase::Range),
+    (DocRows::Clock(prov_runs::PROVENANCE_RUNS), Erase::Range),
     (DocRows::Elem(structured::ELEM_WRITES), Erase::Range),
     (DocRows::Named(structured::ROW_MARKS), Erase::Range),
     (DocRows::Named(structured::OVERWRITE_NOTES), Erase::Range),
@@ -763,6 +983,16 @@ pub(super) const DOC_TABLES: &[(DocRows, Erase)] = &[
     // a pending engine switch's marker and the old engine's rows (`engine_switch.rs`): erased
     // with the doc, the table with its last row
     (DocRows::Pair(engine_switch::ENGINE_SWITCH), Erase::Range),
+    // who wrote each version, and who named it: the people, and their numbers
+    (DocRows::Pair(version_authors::VERSION_PEOPLE), Erase::Range),
+    (
+        DocRows::Pair(version_authors::VERSION_AUTHORS),
+        Erase::Range,
+    ),
+    (
+        DocRows::Pair(version_authors::BLOB_VERSION_NAMERS),
+        Erase::Range,
+    ),
 ];
 
 /// The tables not keyed by doc id: `meta` (the store's own), `paths` (key → doc: a delete
@@ -778,6 +1008,80 @@ pub(super) const SHARED_TABLES: &[&str] = &[
     "blobs",
     "blob_struct",
 ];
+
+/// Doc `$id`'s rows in `$rows`' table, whatever its key shape: `$body` with the table's
+/// definition as `$t` and the doc's key range as `$range`.
+macro_rules! each_shape {
+    ($rows:expr, $id:expr, |$t:ident, $range:ident| $body:expr) => {{
+        let id: DocId = $id;
+        match $rows {
+            DocRows::One($t) => {
+                let $range = id..=id;
+                $body
+            }
+            DocRows::Pair($t) => {
+                let $range = (id, 0u64)..=(id, u64::MAX);
+                $body
+            }
+            DocRows::Owner($t) => {
+                let $range = (id, 0u64)..=(id, u64::MAX);
+                $body
+            }
+            DocRows::Slot($t) => {
+                let $range = (id, 0u8)..=(id, u8::MAX);
+                $body
+            }
+            DocRows::Clock($t) => {
+                let $range = (id, 0u64, 0u64)..=(id, u64::MAX, u64::MAX);
+                $body
+            }
+            DocRows::Elem($t) => {
+                let $range = (id, "", "", 0u8)..(id + 1, "", "", 0u8);
+                $body
+            }
+            DocRows::Named($t) => {
+                let $range = (id, "")..(id + 1, "");
+                $body
+            }
+            DocRows::Bytes($t) => {
+                let $range = (id, [].as_slice())..(id + 1, [].as_slice());
+                $body
+            }
+        }
+    }};
+}
+
+/// The doc id of the first key at or after `$at` in table `$t`, as transaction `$tx` (a read or a
+/// write one) opens it: one seek.
+macro_rules! first_key {
+    ($tx:expr, $t:expr, $at:expr, |$k:ident| $id:expr) => {
+        $tx.open_table($t)?
+            .range($at..)?
+            .next()
+            .transpose()?
+            .map(|(key, _)| {
+                let $k = key.value();
+                $id
+            })
+    };
+}
+
+/// The first doc at or after `$from` with a row in `$rows`' table ([`first_key`]).
+macro_rules! first_doc {
+    ($rows:expr, $tx:expr, $from:expr) => {{
+        let from: DocId = $from;
+        match $rows {
+            DocRows::One(t) => first_key!($tx, t, from, |k| k),
+            DocRows::Pair(t) => first_key!($tx, t, (from, 0u64), |k| k.0),
+            DocRows::Owner(t) => first_key!($tx, t, (from, 0u64), |k| k.0),
+            DocRows::Slot(t) => first_key!($tx, t, (from, 0u8), |k| k.0),
+            DocRows::Clock(t) => first_key!($tx, t, (from, 0u64, 0u64), |k| k.0),
+            DocRows::Elem(t) => first_key!($tx, t, (from, "", "", 0u8), |k| k.0),
+            DocRows::Named(t) => first_key!($tx, t, (from, ""), |k| k.0),
+            DocRows::Bytes(t) => first_key!($tx, t, (from, [].as_slice()), |k| k.0),
+        }
+    }};
+}
 
 impl DocRows {
     pub(super) fn name(&self) -> &str {
@@ -797,36 +1101,35 @@ impl DocRows {
     /// Erase doc `id`'s rows in `w`. A table the store doesn't have (a lazily created one,
     /// [`history::AUTHORED`], [`CLIENT_KINDS`]) has none, and stays absent.
     pub(super) fn erase(self, w: &redb::WriteTransaction, id: DocId) -> Result<(), StoreError> {
+        if self.name() == "versions" {
+            history::versions_written(id, false);
+        }
         if !history::has_table(w, self.name())? {
             return Ok(());
         }
-        match self {
-            Self::One(t) => {
-                w.open_table(t)?.remove(id)?;
-            }
-            Self::Pair(t) => w
-                .open_table(t)?
-                .retain_in((id, 0)..=(id, u64::MAX), |_, _| false)?,
-            Self::Owner(t) => w
-                .open_table(t)?
-                .retain_in((id, 0)..=(id, u64::MAX), |_, _| false)?,
-            Self::Slot(t) => w
-                .open_table(t)?
-                .retain_in((id, 0)..=(id, u8::MAX), |_, _| false)?,
-            Self::Clock(t) => w
-                .open_table(t)?
-                .retain_in((id, 0, 0)..=(id, u64::MAX, u64::MAX), |_, _| false)?,
-            Self::Elem(t) => w
-                .open_table(t)?
-                .retain_in((id, "", "", 0u8)..(id + 1, "", "", 0u8), |_, _| false)?,
-            Self::Named(t) => w
-                .open_table(t)?
-                .retain_in((id, "")..(id + 1, ""), |_, _| false)?,
-            Self::Bytes(t) => w
-                .open_table(t)?
-                .retain_in((id, [].as_slice())..(id + 1, [].as_slice()), |_, _| false)?,
-        }
+        each_shape!(self, id, |t, range| w
+            .open_table(t)?
+            .retain_in(range, |_, _| false)?);
         Ok(())
+    }
+
+    /// How many rows of doc `id` `w`'s table holds, and their values' bytes, summed. A table the
+    /// store doesn't have has none, and stays absent.
+    pub(super) fn tally(
+        self,
+        w: &redb::WriteTransaction,
+        id: DocId,
+    ) -> Result<(u64, u64), StoreError> {
+        let mut n = (0, 0);
+        if !history::has_table(w, self.name())? {
+            return Ok(n);
+        }
+        each_shape!(self, id, |t, range| {
+            for kv in w.open_table(t)?.range(range)? {
+                n = (n.0 + 1, n.1 + kv?.1.value().len() as u64);
+            }
+        });
+        Ok(n)
     }
 
     /// The first doc at or after `from` holding a row here (one seek).
@@ -835,99 +1138,22 @@ impl DocRows {
         w: &redb::WriteTransaction,
         from: DocId,
     ) -> Result<Option<DocId>, StoreError> {
-        Ok(match self {
-            Self::One(t) => w
-                .open_table(t)?
-                .range(from..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value()),
-            Self::Pair(t) => w
-                .open_table(t)?
-                .range((from, 0u64)..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value().0),
-            Self::Owner(t) => w
-                .open_table(t)?
-                .range((from, 0u64)..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value().0),
-            Self::Slot(t) => w
-                .open_table(t)?
-                .range((from, 0u8)..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value().0),
-            Self::Clock(t) => w
-                .open_table(t)?
-                .range((from, 0u64, 0u64)..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value().0),
-            Self::Elem(t) => w
-                .open_table(t)?
-                .range((from, "", "", 0u8)..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value().0),
-            Self::Named(t) => w
-                .open_table(t)?
-                .range((from, "")..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value().0),
-            Self::Bytes(t) => w
-                .open_table(t)?
-                .range((from, [].as_slice())..)?
-                .next()
-                .transpose()?
-                .map(|(k, _)| k.value().0),
-        })
+        Ok(first_doc!(self, w, from))
+    }
+
+    /// [`DocRows::first_doc_from`] in a read transaction, of a table the store has.
+    pub(super) fn first_doc_at(
+        self,
+        r: &redb::ReadTransaction,
+        from: DocId,
+    ) -> Result<Option<DocId>, StoreError> {
+        Ok(first_doc!(self, r, from))
     }
 
     /// Whether the table holds a row of doc `id` (the delete tests).
     #[cfg(test)]
     pub(super) fn holds(self, r: &redb::ReadTransaction, id: DocId) -> Result<bool, StoreError> {
-        Ok(match self {
-            Self::One(t) => r.open_table(t)?.get(id)?.is_some(),
-            Self::Pair(t) => r
-                .open_table(t)?
-                .range((id, 0)..=(id, u64::MAX))?
-                .next()
-                .is_some(),
-            Self::Owner(t) => r
-                .open_table(t)?
-                .range((id, 0)..=(id, u64::MAX))?
-                .next()
-                .is_some(),
-            Self::Slot(t) => r
-                .open_table(t)?
-                .range((id, 0)..=(id, u8::MAX))?
-                .next()
-                .is_some(),
-            Self::Clock(t) => r
-                .open_table(t)?
-                .range((id, 0, 0)..=(id, u64::MAX, u64::MAX))?
-                .next()
-                .is_some(),
-            Self::Elem(t) => r
-                .open_table(t)?
-                .range((id, "", "", 0u8)..(id + 1, "", "", 0u8))?
-                .next()
-                .is_some(),
-            Self::Named(t) => r
-                .open_table(t)?
-                .range((id, "")..(id + 1, ""))?
-                .next()
-                .is_some(),
-            Self::Bytes(t) => r
-                .open_table(t)?
-                .range((id, [].as_slice())..(id + 1, [].as_slice()))?
-                .next()
-                .is_some(),
-        })
+        Ok(self.first_doc_at(r, id)? == Some(id))
     }
 }
 
@@ -943,6 +1169,11 @@ pub enum StoreError {
     /// its bytes are left as they are. `MPC-E503` `store_corrupt`. Exit 6.
     #[error("store is format {found}, which no kit writes")]
     NeverWritten { found: u64 },
+    /// One saved version of a doc doesn't decode (damage, or a later version's record). Only what
+    /// needs that version is refused: the doc, and its other versions, work. `MPC-E503`
+    /// `store_corrupt`, with its number. Exit 6.
+    #[error("saved version {1} of doc {0} can't be read: its record is damaged")]
+    VersionUnreadable(DocId, VersionId),
     /// A format-8 store whose required-features word names a feature this build doesn't know
     /// (`features.rs`): refused at open, before anything reads it, each unknown bit by name.
     /// `MPC-E502` `store_newer`. Exit 6.
@@ -1112,10 +1343,12 @@ pub enum StoreError {
     /// waits for it instead, up to a deadline.
     #[error("Another process has this document open: its store is held by another opener")]
     Locked,
-    /// Grouped commits ([`CommitDurability::Grouped`]): a commit failed at the disk, and the
-    /// store is being reopened at its durable state, with every live doc reloaded from it
-    /// (`group.rs`). Until then nothing of the store is read or written, so no one acts on
-    /// changes the reopen drops. `MPC-E526` `store_recovering`, exit 1: retry.
+    /// A commit failed at the disk (a full disk, say), whatever the store's durability: the
+    /// store library refuses the store from then on, so it is being reopened at its durable
+    /// state, with every live doc reloaded from it (`group.rs`); with grouped commits the changes
+    /// not yet durable are gone with it. Until then nothing of the store is read or written, so
+    /// no one acts on a change the store doesn't hold. `MPC-E526` `store_recovering`, exit 1:
+    /// retry.
     #[error(
         "the store is recovering after a commit failed at the disk; retry: the doc is reloaded at \
          its durable state"
@@ -1163,30 +1396,18 @@ pub enum StoreError {
     /// [`crate::session::SessionError::EngineSwitchPending`]. `MPC-E193`
     /// `engine_switch_pending`. Exit 2.
     #[error(
-        "doc {doc}'s last engine switch isn't confirmed yet: confirm it or revert it first; \
+        "doc {doc}'s last engine switch isn't confirmed yet: confirm it first; \
          nothing was written"
     )]
     SwitchPending { doc: u64 },
-    /// A restore or revert of doc `doc`'s engine switch with none pending (no marker row):
-    /// nothing is written. A session gives it as
-    /// [`crate::session::SessionError::EngineSwitchNonePending`]. `MPC-E194`
-    /// `engine_switch_none_pending`. Exit 2.
-    #[error("doc {doc} has no engine switch to revert; nothing was written")]
-    SwitchNonePending { doc: u64 },
-    /// A restore or revert of doc `doc`'s engine switch whose old copy is on the native
-    /// engine (`stored`, format `stored_format`), on a build without it: nothing is read or
-    /// written (a confirm works here). A session gives it as
-    /// [`crate::session::SessionError::EngineSwitchNeedsEngine`]. `MPC-E195`
-    /// `engine_switch_needs_engine`. Exit 6.
-    #[error(
-        "doc {doc}'s old copy is on the native engine (format {stored_format}), which this \
-         build doesn't have: it can't be reverted here; nothing was written"
-    )]
-    SwitchNeedsEngine {
-        doc: u64,
-        stored: String,
-        stored_format: u32,
-    },
+    /// Doc `doc`'s engine switch marker is gone where the kit's own step needs it (an open's
+    /// restore of a switch that wasn't verified, after it undid a revert that waited; a step
+    /// after a switch's commit): a damaged record of that doc alone. Nothing more is written,
+    /// that doc's open is refused, and the store and its other docs work as before. The host's
+    /// way out is to set the doc aside (`SessionManager::set_aside`). `MPC-E503`
+    /// `store_corrupt`. Exit 6.
+    #[error("doc {doc}'s engine switch marker is gone; nothing more was written")]
+    SwitchMarkerLost { doc: u64 },
     /// An engine switch of doc `doc` to the native engine on a store that had no native id
     /// salt when the switch made one for the doc's keys, and has one at its commit (another
     /// doc's first native open, or a parallel switch, made it meanwhile): the switch's
@@ -1206,6 +1427,12 @@ const FUTURE_TABLES: &[(&str, &str)] = &[];
 
 /// [`StoreError::NewerData`]'s message: what holds the store, and what to upgrade to.
 fn newer_data_guidance(table: &str) -> String {
+    // one native doc a newer version wrote: the store's other docs work
+    if table == native_sweep::NEWER_DOC {
+        return "This doc was written by a newer version than this build. Nothing was opened or \
+                changed. Update to the newer version to open it; the store's other docs work as usual."
+            .to_owned();
+    }
     let kit = FUTURE_TABLES
         .iter()
         .find(|(t, _)| *t == table)
@@ -1366,6 +1593,12 @@ fn enc_sync(s: &SyncState) -> Vec<u8> {
     w.0
 }
 
+/// Whether `e` is a row of what a doc's file held when the two were last in step, and it doesn't
+/// decode (a text doc's or a blob doc's).
+pub(crate) fn sync_damaged(e: &StoreError) -> bool {
+    matches!(e, StoreError::Corrupt(w) if w.starts_with("sync state") || w.starts_with("blob sync"))
+}
+
 fn dec_sync(b: &[u8]) -> Result<SyncState, StoreError> {
     let mut r = R::new(b, "sync state");
     if r.u8()? != 1 {
@@ -1380,8 +1613,22 @@ fn dec_sync(b: &[u8]) -> Result<SyncState, StoreError> {
     Ok(s)
 }
 
+/// The store library's error as text. Two of its messages say where in the source of the build
+/// something happened (a table opened twice, a lock a failed thread held): the file's name and line
+/// stay, its folders on the build machine go.
+fn db_text(text: String) -> String {
+    for before in ["already opened at: ", "internal lock: "] {
+        if let Some(i) = text.find(before) {
+            let (said, place) = text.split_at(i + before.len());
+            let file = place.rsplit(['/', '\\']).next().unwrap_or(place);
+            return format!("{said}{file}");
+        }
+    }
+    text
+}
+
 macro_rules! db_err {
-    ($($t:ty),*) => {$(impl From<$t> for StoreError { fn from(e: $t) -> Self { StoreError::Db(e.to_string()) } })*};
+    ($($t:ty),*) => {$(impl From<$t> for StoreError { fn from(e: $t) -> Self { StoreError::Db(db_text(e.to_string())) } })*};
 }
 db_err!(
     redb::Error,
@@ -1435,6 +1682,10 @@ pub struct DocMeta {
 pub struct LogEntry {
     /// Participant reference (opaque to the kit; the host's stable id for who it was).
     pub author: String,
+    /// The writer it was made under. For a change under the doc's shared writer (past
+    /// [`crate::session::Config::writers_max`]) the id of the connection that made it
+    /// ([`crate::session::Joined::wire_id`]): that writer is nobody's. **Never look a person up by it:
+    /// `author` is the person.**
     pub client: ClientId,
     pub at_ms: u64,
     /// Surface it came through, e.g. "cli", "tab", "app", "disk", "restore".
@@ -1533,7 +1784,7 @@ pub enum EntryBody {
     /// A doc on Yrs: the change's update (kit-made bytes). Empty for an entry a purge
     /// redacted (its byte length is kept beside it).
     Yrs(Vec<u8>),
-    /// A doc on the native engine: the change, by its apply position. No bytes: the
+    /// A doc on the native engine: the position the change had when it was logged. No bytes: the
     /// content is the engine's record.
     Native(NativeRef),
 }
@@ -1549,12 +1800,14 @@ impl EntryBody {
     }
 }
 
-/// A native engine change, named by its apply position: strictly increasing per doc, one per
-/// change, and the same in every generation of the doc's records (a cut moves records, never
-/// positions). It gives no bytes.
+/// A native engine change, by the apply position it had when the row was written: one per change,
+/// and no bytes. It is a note of where the change stood then, never a way to find it: a cut of the
+/// doc leaves every position as it was, but a later merge (a late writer's edits taken in among the
+/// others) can move it, so the same number may by then be another change's. Never look a change up
+/// by it: ask the engine by the change's writer and sequence, which never change meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NativeRef {
-    /// The change's apply position.
+    /// The change's apply position when the row was written.
     pub at: u64,
 }
 
@@ -1584,6 +1837,10 @@ impl ApprovalState {
     }
 }
 
+/// Who settles a waiting change that a person's removal closes ([`Approval::is_erased`]): the
+/// kit's own, reserved, so no host can hand it to a person.
+pub const ERASURE_PID: &str = "kit:erasure";
+
 /// The approval record of one on-behalf change, keyed `(doc, seq)`. It survives compaction
 /// (the log entry may not).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1598,6 +1855,10 @@ pub struct Approval {
     pub author: String,
     /// The person it was made for: the only one who may settle it.
     pub on_behalf_of: String,
+    /// What a purge took of the text this change replaced while it waited for a yes or no
+    /// ([`WaitingPurged::sentence`] says it to the person who decides): read from its record
+    /// with the approval, never stored with it. `None`: nothing was taken.
+    pub purged: Option<WaitingPurged>,
 }
 
 impl Approval {
@@ -1609,7 +1870,14 @@ impl Approval {
             at_ms: None,
             author: author.into(),
             on_behalf_of: on_behalf_of.into(),
+            purged: None,
         }
+    }
+
+    /// Whether a person's removal closed it ([`ERASURE_PID`] settled it): the change was theirs
+    /// (they made it as the agent, or it was made for them), and nobody is left to answer it.
+    pub fn is_erased(&self) -> bool {
+        self.state == ApprovalState::Declined && self.by.as_deref() == Some(ERASURE_PID)
     }
 
     /// This approval settled as `state` by `by` at `at_ms`.
@@ -1619,6 +1887,32 @@ impl Approval {
             by: Some(by.into()),
             at_ms: Some(at_ms),
             ..self.clone()
+        }
+    }
+}
+
+/// What a purge took of a change that waited for a yes or no ([`Approval::purged`]): the question
+/// and what the agent wrote stay; the text the change replaced went for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WaitingPurged {
+    /// It replaced text: a no takes out only what the agent wrote.
+    Replaced,
+    /// It only deleted: a no has nothing to put back.
+    OnlyDeleted,
+}
+
+impl WaitingPurged {
+    /// The sentence for the person who decides, word for word.
+    pub fn sentence(&self) -> &'static str {
+        match self {
+            Self::Replaced => {
+                "The text this change replaced was deleted for good, so a no takes out only the \
+                 agent's text."
+            }
+            Self::OnlyDeleted => {
+                "The text this change deleted was deleted for good: a no only closes the question."
+            }
         }
     }
 }
@@ -1818,12 +2112,15 @@ pub struct DocStore {
     /// Every transaction holds a read guard for its whole life; [`DocStore::rewrite_file`]
     /// takes the write guard to swap in the rewritten file, so no transaction ever spans
     /// the swap.
-    db: RwLock<Database>,
+    db: RwLock<file::StoreDb>,
     path: PathBuf,
     /// What the store was opened with ([`DocStore::open_with`]); a rewrite's fresh file is
     /// opened with it too. Its commit durability is the open's: the one in effect is
     /// `commit_now`.
     settings: StoreSettings,
+    /// Whether the store keeps the history details ([`DocStore::keeps_history_details`]): the
+    /// open's setting, or the store's [`FEATURE_HISTORY_DETAILS`] at the open.
+    history_details: bool,
     /// When the store's commits reach the disk now ([`DocStore::set_commit_durability`]).
     /// Changed only by a commit holding `commit_gate`, so every write transaction runs under one
     /// setting from its begin to its commit.
@@ -1836,6 +2133,20 @@ pub struct DocStore {
     /// first, so a flood of writers on other docs could pass over one doc's writer without
     /// bound; under the turn it is only ever asked by one.
     commit_gate: crate::fair::FairMutex<()>,
+    /// The docs retention has nothing to do in for now (`thin.rs`).
+    quiet: thin::Quiet,
+    /// The versions' indexes the sessions hold, in memory only (`version_index.rs`).
+    version_indexes: std::sync::Arc<version_index::Mem>,
+    /// How many of each doc's threads count toward the cap on threads, in memory only
+    /// (`annot.rs`): counted from a doc's threads at its first thread write.
+    threads_live: annot::LiveThreads,
+    /// The saved versions found unreadable since the open: a listing reads their heads alone, so
+    /// one whose content doesn't decode is known once something wanted it
+    /// ([`VersionInfo::unreadable`]).
+    unread_versions: std::sync::Mutex<std::collections::BTreeSet<(DocId, VersionId)>>,
+    /// The rows passed over that this kit can't read: those waiting to be told, and those told
+    /// ([`PassedRow`]).
+    passed: std::sync::Mutex<PassedRows>,
     /// What the store keeps of the [`crate::blob::BlobStore`] over it, if one is open: its
     /// folder (where a chunked version's manifest is read when the store drops it), its lock
     /// and its writes' waiting marks (`chunks.rs`).
@@ -1844,6 +2155,10 @@ pub struct DocStore {
     /// every record source over the doc's engine store (`native_purge.rs`).
     #[cfg(feature = "native")]
     native_open: native::OpenDocs,
+    /// The next generations of native docs being written ahead of their switch, one per doc, for
+    /// whatever ends one to tell its writer (`native_stage.rs`).
+    #[cfg(feature = "native")]
+    native_stages: native_stage::Stages,
     /// The store's writer incarnation, taken at the open (`incarnation.rs`): `None` for a
     /// store opened read-only (a newer format), which records nothing.
     #[cfg(feature = "native")]
@@ -1889,7 +2204,7 @@ impl Drop for DocStore {
             let _ = self.flush();
             return;
         }
-        if let Ok(mut w) = self.begin_write_durable() {
+        if let Ok(mut w) = self.begin_write_durable(WriteAs::Kit) {
             // The close commit saves the store library's allocator state (redb's quick repair),
             // so redb's own drop finds it current and commits nothing. Without it, redb 2.6.4's
             // `Database::drop` makes one more commit to save that state
@@ -1925,21 +2240,108 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Who a write transaction is for ([`DocStore::begin_write`]): a commit that failed at the disk
+/// moves the store's rollback epoch on (`group.rs`), and a live doc loaded before it may hold
+/// what the store doesn't (the change that failed; with grouped commits, the group it lost). Its
+/// write is refused from then on ([`StoreError::Recovering`]) until the doc is loaded again,
+/// whenever the call that makes it took the doc: the store checks it in the writer's turn, as
+/// the transaction begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteAs {
+    /// A live doc's write: the rollback epoch the doc was loaded at
+    /// ([`DocStore::rollback_epoch`] read before the load's reads).
+    Doc(u64),
+    /// The kit's own work, with no live doc behind it (a manager's move or delete, a blob
+    /// sweep, a store's open or close): at the store's epoch, whatever it is now.
+    Kit,
+}
+
+/// Test builds: [`WriteAs::Kit`], for the rows that write to a store with no doc behind them.
+#[cfg(test)]
+pub(crate) const KIT: WriteAs = WriteAs::Kit;
+
 /// A write transaction with the store's read guard held until it commits or drops.
 pub(crate) struct Wtx<'a> {
-    tx: redb::WriteTransaction,
-    _g: RwLockReadGuard<'a, Database>,
+    /// The store library's transaction and the store's read guard ([`Tx`]). Declared before
+    /// `gate`, so the store library's writer is let go (and a failure at the disk in it
+    /// recorded) before the turn passes on.
+    tx: Tx<'a>,
     count: &'a group::Commits,
     /// This commit waits for the disk (every one at `Immediate`; grouped, the group's last).
     durable: bool,
     /// The host's clock when it began (grouped commits).
     now: Option<u64>,
-    /// The store groups its commits (a failure at the disk then loses the group: `group.rs`).
-    grouped: bool,
     /// The store's writer turn; the store's durability can't change while this transaction
-    /// lives (`commit_gate`). Declared after `tx`, so the store library's writer is let go
-    /// before the turn passes on.
+    /// lives (`commit_gate`).
     gate: crate::fair::FairGuard<'a, ()>,
+    /// Its edits of the versions' indexes, made to them when it commits (`version_index.rs`).
+    index: version_index::Pending<'a>,
+}
+
+/// The store library's write transaction, with the store's read guard. Dropped without a commit
+/// (a write refused, or one that failed at the disk part way: a file that can't grow fails in
+/// the transaction's body, before any commit), it is rolled back, and the store library is asked
+/// whether it now refuses every write; if it does, the failure at the disk is recorded
+/// (`group.rs`), still in the writer's turn, before the call that failed reloads anything from a
+/// store the library refuses.
+struct Tx<'a> {
+    /// `None` once committed.
+    tx: Option<redb::WriteTransaction>,
+    g: RwLockReadGuard<'a, file::StoreDb>,
+    count: &'a group::Commits,
+    /// The store groups its commits (for the plant `immediate-failure-not-recorded` alone).
+    grouped: bool,
+}
+
+impl Tx<'_> {
+    /// The commit, and a failure at the disk in it recorded.
+    fn commit(&mut self) -> Result<(), redb::CommitError> {
+        let Some(tx) = self.tx.take() else {
+            return Ok(());
+        };
+        let out = tx.commit();
+        if matches!(&out, Err(redb::CommitError::Storage(s)) if io_failed(s)) {
+            disk_failed(self.count, self.grouped, "commit");
+        }
+        out
+    }
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        let Some(tx) = self.tx.take() else {
+            return;
+        };
+        // rolled back first: the store library has one writer, and this is it
+        drop(tx);
+        // a new transaction is refused at once, with no read or write, when the store library
+        // met a failure at the disk (redb's `begin_write`); one it gives is rolled back as it drops
+        let refused = match self.g.begin_write() {
+            Ok(_) => false,
+            Err(redb::TransactionError::Storage(s)) => io_failed(&s),
+            Err(_) => false,
+        };
+        if refused {
+            disk_failed(self.count, self.grouped, "body");
+        }
+    }
+}
+
+impl std::ops::Deref for Tx<'_> {
+    type Target = redb::WriteTransaction;
+    fn deref(&self) -> &redb::WriteTransaction {
+        self.tx
+            .as_ref()
+            .expect("a write transaction is held until it commits or drops")
+    }
+}
+
+impl std::ops::DerefMut for Tx<'_> {
+    fn deref_mut(&mut self) -> &mut redb::WriteTransaction {
+        self.tx
+            .as_mut()
+            .expect("a write transaction is held until it commits or drops")
+    }
 }
 
 /// Test builds: a test storage layer's database opened again ([`DocStore::reopen_in_place`]).
@@ -1948,12 +2350,41 @@ type ReopenBackend =
     Box<dyn Fn(&StoreSettings) -> Result<Database, redb::DatabaseError> + Send + Sync>;
 
 /// A failure at the disk, now or at an earlier call (the store library then refuses every
-/// call): what makes a grouped store wait to be reopened (`group.rs`).
+/// call): what makes a store wait to be reopened (`group.rs`).
 fn io_failed(e: &redb::StorageError) -> bool {
     matches!(
         e,
         redb::StorageError::Io(_) | redb::StorageError::PreviousIo
     )
+}
+
+/// A failure at the disk met by a write `at` its begin, in its body or at its commit, recorded
+/// whatever the store's durability (`group.rs`): the store library refuses every call from now
+/// on, so the store waits to be reopened. The plant `immediate-failure-not-recorded` records it
+/// for a grouped store alone, as kits before v0.29.1 did. Test builds: where it was met is noted
+/// for the rows to say ([`disk_failed_at_for_tests`]).
+fn disk_failed(count: &group::Commits, grouped: bool, at: &'static str) {
+    #[cfg(test)]
+    DISK_FAILED_AT.with(|v| v.borrow_mut().push(at));
+    let _ = at;
+    if grouped || !crate::beta_plant::planted("immediate-failure-not-recorded") {
+        count.fail();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds: where the writes on this thread met a failure at the disk, in order: `begin`,
+    /// `body` or `commit` ([`disk_failed`]).
+    static DISK_FAILED_AT: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Test builds: where the writes on this thread met a failure at the disk since the last call
+/// (`begin`, `body` or `commit`, in order), taken.
+#[cfg(test)]
+pub(crate) fn disk_failed_at_for_tests() -> Vec<&'static str> {
+    DISK_FAILED_AT.with(|v| std::mem::take(&mut *v.borrow_mut()))
 }
 
 impl Wtx<'_> {
@@ -1966,12 +2397,11 @@ impl Wtx<'_> {
     fn commit_then(self, then: impl FnOnce()) -> Result<(), redb::CommitError> {
         let Wtx {
             mut tx,
-            _g,
             count,
             mut durable,
             now,
-            grouped,
             gate,
+            index,
         } = self;
         // a doc's seq floor raised in this commit: on disk before a version past it is issued
         // (`seq_floor.rs`)
@@ -1979,20 +2409,20 @@ impl Wtx<'_> {
             tx.set_durability(redb::Durability::Immediate);
             durable = true;
         }
-        let out = match tx.commit() {
-            Ok(()) => {
-                count.committed(durable, now);
-                then();
-                Ok(())
-            }
-            Err(e) => {
-                if grouped && matches!(&e, redb::CommitError::Storage(s) if io_failed(s)) {
-                    count.fail();
-                }
-                Err(e)
-            }
-        };
+        // a failure at the disk is recorded in it, in the turn
+        let out = tx.commit();
+        if out.is_ok() {
+            group::steps::reached(group::Step::Applied);
+            count.committed(durable, now);
+            // before any other transaction begins: the turn is still held
+            index.apply();
+            then();
+        }
         drop(gate);
+        drop(tx);
+        if out.is_ok() {
+            group::steps::reached(group::Step::Counted);
+        }
         out
     }
 }
@@ -2007,7 +2437,7 @@ impl std::ops::Deref for Wtx<'_> {
 /// A read transaction with the store's read guard held.
 pub(crate) struct Rtx<'a> {
     tx: redb::ReadTransaction,
-    _g: RwLockReadGuard<'a, Database>,
+    _g: RwLockReadGuard<'a, file::StoreDb>,
 }
 
 impl std::ops::Deref for Rtx<'_> {
@@ -2062,8 +2492,9 @@ fn dec_meta(b: &[u8]) -> Result<DocMeta, StoreError> {
 /// store with no native doc is unchanged.
 ///
 /// Log record version 4 (a native entry): `u8 4 | str author | u64 client | u64 at_ms |
-/// str via | u8 2 | u64 at | opt_str on_behalf_of`. Body tag 2 is the change's apply
-/// position ([`NativeRef`]); version 4 carries no other tag and versions 1-3 never carry it.
+/// str via | u8 2 | u64 at | opt_str on_behalf_of`. Body tag 2 is the apply position the change
+/// had when it was logged ([`NativeRef`]); version 4 carries no other tag and versions 1-3 never
+/// carry it.
 fn enc_entry(e: &LogEntry) -> Vec<u8> {
     enc_entry_as(e, None)
 }
@@ -2100,6 +2531,16 @@ fn enc_entry_as(e: &LogEntry, redacted: Option<u64>) -> Vec<u8> {
     };
     w.opt_str(e.on_behalf_of.as_deref());
     w.0
+}
+
+/// The id a stored log entry names ([`LogEntry::client`]), read from its head alone.
+pub(super) fn dec_entry_client(b: &[u8]) -> Result<ClientId, StoreError> {
+    let mut r = R::new(b, "log entry");
+    if !(1..=4).contains(&r.u8()?) {
+        return Err(StoreError::Corrupt("log entry version"));
+    }
+    r.str()?;
+    r.u64()
 }
 
 /// Decodes log records version 1 to 4. A purged entry decodes with an empty update.
@@ -2166,6 +2607,7 @@ fn dec_approval(b: &[u8]) -> Result<Approval, StoreError> {
         },
         author: r.str()?,
         on_behalf_of: r.str()?,
+        purged: None,
     };
     r.end()?;
     Ok(a)
@@ -2381,15 +2823,23 @@ fn dec_version_full(b: &[u8]) -> Result<(Version, Vec<Redaction>), StoreError> {
     ))
 }
 
-/// Store `versions` (in order) after the doc's last version, in `w`.
+/// The name the kit gives a doc's original ([`VersionInfo::original`]) when the doc is made, and at
+/// a tick when it has none. Nobody gave it ([`VersionInfo::kit_name`]); a name somebody gives the
+/// original takes its place.
+pub const ORIGINAL_NAME: &str = "Original";
+
+/// Store `versions` (in order) after the doc's last version, in `w`, with who wrote and who named
+/// each when the store keeps the history details (`keep`). Returns the last one's id.
 fn put_versions(
-    w: &redb::WriteTransaction,
+    w: &Wtx<'_>,
     id: DocId,
-    versions: &[Version],
-) -> Result<(), StoreError> {
+    versions: &[Cut],
+    keep: bool,
+) -> Result<VersionId, StoreError> {
     if versions.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
+    history::versions_written(id, true);
     let mut t = w.open_table(VERSIONS)?;
     let mut last = t
         .range((id, 0)..=(id, u64::MAX))?
@@ -2397,18 +2847,34 @@ fn put_versions(
         .transpose()?
         .map(|(k, _)| k.value().1)
         .unwrap_or(0);
-    if versions.iter().any(is_typed) {
+    if versions.iter().any(|c| is_typed(&c.version)) {
         structured::upgrade(w)?;
     }
     let mut new = Vec::with_capacity(versions.len());
-    for v in versions {
+    for c in versions {
         last += 1;
-        t.insert((id, last), enc_version(v).as_slice())?;
-        new.push((last, v.seq));
+        t.insert((id, last), enc_version(&c.version).as_slice())?;
+        new.push((last, c.version.seq));
     }
     drop(t);
+    // their entries, made to the index when the transaction commits (`version_index.rs`)
+    let entries: Vec<version_index::Indexed> = new
+        .iter()
+        .zip(versions)
+        .map(|(&(vid, seq), c)| version_index::Indexed {
+            id: vid,
+            seq,
+            reason: c.version.reason,
+            redacted: false,
+        })
+        .collect();
+    version_index::put_in(w, id, &entries);
+    for ((vid, seq), c) in new.iter().zip(versions) {
+        version_authors::put_in(w, id, *vid, *seq, c, keep)?;
+    }
     // each takes the live carrier, if the doc has one
-    live_carrier::carry_new_versions(w, id, &new)
+    live_carrier::carry_new_versions(w, id, &new)?;
+    Ok(last)
 }
 
 fn enc_snapshot(seq: Seq, state: &[u8]) -> Vec<u8> {
@@ -2436,6 +2902,10 @@ fn dec_snapshot_ref(b: &[u8]) -> Result<(Seq, &[u8]), StoreError> {
 }
 
 /// Test builds: whether the barrier `name`'s plant is installed (`DocStore::begin_barrier`).
+/// Test builds: the calls of [`DocStore::on_disk`] that made a commit wait for the disk.
+#[cfg(test)]
+static FORCED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn barrier_skipped(name: &str) -> bool {
     #[cfg(test)]
     {
@@ -2459,32 +2929,32 @@ fn barrier_skipped(name: &str) -> bool {
 }
 
 impl DocStore {
-    fn guard(&self) -> RwLockReadGuard<'_, Database> {
+    fn guard(&self) -> RwLockReadGuard<'_, file::StoreDb> {
         self.db.read().unwrap_or_else(|p| p.into_inner())
     }
 
     /// A write transaction: committed means on disk at [`CommitDurability::Immediate`] (the
     /// store library's default durability); grouped, committed means applied and ordered, and
     /// on disk with its group (`group.rs`).
-    pub(crate) fn begin_write(&self) -> Result<Wtx<'_>, StoreError> {
-        self.begin_write_as(false)
+    pub(crate) fn begin_write(&self, wa: WriteAs) -> Result<Wtx<'_>, StoreError> {
+        self.begin_write_as(false, wa)
     }
 
     /// A write transaction whose commit waits for the disk however the store groups its
     /// commits, making every commit before it durable too: a barrier, for a commit something
     /// outside the store depends on (`group.rs`).
-    pub(crate) fn begin_write_durable(&self) -> Result<Wtx<'_>, StoreError> {
-        self.begin_write_as(true)
+    pub(crate) fn begin_write_durable(&self, wa: WriteAs) -> Result<Wtx<'_>, StoreError> {
+        self.begin_write_as(true, wa)
     }
 
     /// [`DocStore::begin_write_durable`] for the barrier `name` (`group.rs`). Test builds: the
     /// plant `barrier-skipped-{name}` (`write-back-skips-barrier` for the write-back) makes it
     /// an ordinary commit.
-    pub(crate) fn begin_barrier(&self, name: &str) -> Result<Wtx<'_>, StoreError> {
+    pub(crate) fn begin_barrier(&self, name: &str, wa: WriteAs) -> Result<Wtx<'_>, StoreError> {
         if barrier_skipped(name) {
-            return self.begin_write();
+            return self.begin_write(wa);
         }
-        self.begin_write_durable()
+        self.begin_write_durable(wa)
     }
 
     /// [`DocStore::flush`] for the barrier `name` (as [`DocStore::begin_barrier`]).
@@ -2495,29 +2965,42 @@ impl DocStore {
         self.flush()
     }
 
-    fn begin_write_as(&self, barrier: bool) -> Result<Wtx<'_>, StoreError> {
-        self.check_not_failed()?;
-        let g = self.guard();
-        // the store's writer turn, in the calling thread's lane (`fair.rs`); from here to its
-        // commit the durability stays as it is now (`commit_gate`). A poisoned turn still holds
-        // the turn: the data is `()`, so nothing is left half-changed
-        let gate = match self.commit_gate.lock() {
+    /// The store's writer turn, in the calling thread's lane (`fair.rs`): held, no commit is made
+    /// or counted, and the durability stays as it is (`commit_gate`). A poisoned turn still holds
+    /// the turn: the data is `()`, so nothing is left half-changed.
+    fn writer_turn(&self) -> crate::fair::FairGuard<'_, ()> {
+        match self.commit_gate.lock() {
             Ok(g) => g,
             Err(p) => p.into_guard(),
-        };
+        }
+    }
+
+    /// A write transaction for `wa` ([`WriteAs`]): a doc's is refused with
+    /// [`StoreError::Recovering`] when a commit failed at the disk since the doc was loaded
+    /// (its rollback epoch is behind the store's, `group.rs`), the store reopened or not. A
+    /// failure at the disk the store library meets in it is recorded, whatever the store's
+    /// durability: at its begin here, in its body as it drops ([`Tx`]), at its commit.
+    fn begin_write_as(&self, barrier: bool, wa: WriteAs) -> Result<Wtx<'_>, StoreError> {
+        self.check_not_failed()?;
+        group::steps::reached(group::Step::Checked);
+        let g = self.guard();
+        // the store's writer turn: from here to its commit the durability stays as it is now
+        let gate = self.writer_turn();
+        // checked in the turn: the epoch moves on only in a writer's turn (a commit that failed
+        // at the disk, `group.rs`), so no failure comes between this check and the commit
+        self.check_write_as(wa)?;
+        let commit = self.commit_durability();
+        let grouped = matches!(commit, CommitDurability::Grouped { .. });
         #[allow(unused_mut)]
         let mut tx = match g.begin_write() {
             Ok(tx) => tx,
             Err(e) => {
-                let grouped = matches!(self.commit_durability(), CommitDurability::Grouped { .. });
-                if grouped && matches!(&e, redb::TransactionError::Storage(s) if io_failed(s)) {
-                    self.commit_count.fail();
+                if matches!(&e, redb::TransactionError::Storage(s) if io_failed(s)) {
+                    disk_failed(&self.commit_count, grouped, "begin");
                 }
                 return Err(e.into());
             }
         };
-        let commit = self.commit_durability();
-        let grouped = matches!(commit, CommitDurability::Grouped { .. });
         // a mark an earlier transaction left without committing is not this one's
         self.commit_count.take_floor_raised();
         // decided once the store library's one writer is this one: no other commit between
@@ -2530,18 +3013,22 @@ impl DocStore {
             tx.set_durability(redb::Durability::None);
         }
         Ok(Wtx {
-            tx,
-            _g: g,
+            tx: Tx {
+                tx: Some(tx),
+                g,
+                count: &self.commit_count,
+                grouped,
+            },
             count: &self.commit_count,
             durable,
             now,
-            grouped,
             gate,
+            index: version_index::Pending::new(&self.version_indexes),
         })
     }
 
-    /// Grouped commits: refused while the store waits to be reopened after a commit failed
-    /// at the disk (`group.rs`).
+    /// Refused while the store waits to be reopened after a commit failed at the disk
+    /// (`group.rs`), whatever its durability.
     fn check_not_failed(&self) -> Result<(), StoreError> {
         if self.commit_count.failed() {
             return Err(StoreError::Recovering);
@@ -2549,17 +3036,66 @@ impl DocStore {
         Ok(())
     }
 
-    /// Whether a grouped commit failed at the disk and the store waits to be reopened
-    /// (`group.rs`): every transaction is refused until [`DocStore::reopen_in_place`].
+    /// A doc's write refused when its rollback epoch is behind the store's ([`WriteAs`]); the
+    /// kit's goes through. Called in the writer's turn ([`DocStore::begin_write_as`]). The plant
+    /// `commit-skips-epoch` lets every doc's write through.
+    fn check_write_as(&self, wa: WriteAs) -> Result<(), StoreError> {
+        let WriteAs::Doc(epoch) = wa else {
+            return Ok(());
+        };
+        if epoch != self.rollback_epoch() && !crate::beta_plant::planted("commit-skips-epoch") {
+            return Err(StoreError::Recovering);
+        }
+        Ok(())
+    }
+
+    /// Whether a commit failed at the disk and the store waits to be reopened, whatever its
+    /// durability (`group.rs`): every transaction is refused until [`DocStore::reopen_in_place`].
     pub(crate) fn rollback_pending(&self) -> bool {
         self.commit_count.failed()
     }
 
-    /// The rollback epoch (`group.rs`): how many times a grouped commit failed at the disk
+    /// The rollback epoch (`group.rs`): how many times a commit failed at the disk
     /// since the store was opened. A live doc loaded at an earlier one is refused until it is
     /// loaded again, the store reopened or not.
     pub(crate) fn rollback_epoch(&self) -> u64 {
         self.commit_count.epoch()
+    }
+
+    /// Rows passed over ([`PassedRow`]), to be told: each the first time it is passed over since
+    /// the open (a GC passes over the same one at every run). The same row met more than once
+    /// in `rows` is told once, with its counts added up (one blob row under a deleted doc's
+    /// carriers and its name).
+    pub(crate) fn note_passed(&self, rows: Vec<PassedRow>) {
+        if rows.is_empty() || crate::beta_plant::planted("passed-row-not-noted") {
+            return;
+        }
+        let mut merged: Vec<PassedRow> = Vec::new();
+        for r in rows {
+            match merged.iter_mut().find(|m| m.which() == r.which()) {
+                Some(m) => m.counts_kept += r.counts_kept,
+                None => merged.push(r),
+            }
+        }
+        let mut p = self
+            .passed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for r in merged {
+            if p.seen.insert(r.which()) {
+                p.waiting.push(r);
+            }
+        }
+    }
+
+    /// The rows passed over since the last call, each once (the session manager tells the host:
+    /// `AuditEvent::DamagedRowPassed`).
+    pub(crate) fn take_passed_rows(&self) -> Vec<PassedRow> {
+        let mut p = self
+            .passed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut p.waiting)
     }
 
     /// The last recovery after a lost group of grouped commits, at the open or after a commit
@@ -2597,6 +3133,16 @@ impl DocStore {
         Ok(lost)
     }
 
+    /// The versions of doc `id` a stop lost and no change has, at a load of the doc; `through` is
+    /// its [`Self::lost_through`]: nothing is read for a doc that lost none.
+    pub(crate) fn lost(&self, id: DocId, through: Seq) -> Result<Lost, StoreError> {
+        if through == 0 {
+            return Ok(Lost::default());
+        }
+        let r = self.begin_read()?;
+        seq_floor::lost_of(&r, id)
+    }
+
     /// Whether tier-0 version `vid` of doc `id` is one a lost group of grouped commits may have
     /// had (`seq_floor.rs`, the blob space): never issued again, and refused as a base
     /// (`base_expired`). False in a store that never lost one.
@@ -2632,15 +3178,20 @@ impl DocStore {
         Ok(lost)
     }
 
-    /// The commits this store made since it was opened, in their one order: a change is the
-    /// commit at its position (read right after its call returns).
+    /// The commits this store made since it was opened, in their one order: those a commit that
+    /// failed at the disk lost later ([`CommitDurability::Grouped`]) too. A change's own
+    /// position is its [`CommitMark`]'s ([`DocStore::marked`]): read after the call, this may
+    /// count another thread's commits as well.
     pub fn commits(&self) -> u64 {
         self.commit_count.made()
     }
 
-    /// The commits, of [`DocStore::commits`], on disk: an abrupt stop or a power loss keeps at
-    /// least these. Every commit at [`CommitDurability::Immediate`]; with grouped commits,
-    /// those up to the last group made durable.
+    /// The commits, of [`DocStore::commits`], none of which waits for the disk: an abrupt stop
+    /// or a power loss keeps each of them that wasn't lost already. Every commit at
+    /// [`CommitDurability::Immediate`]; with grouped commits, those up to the last group made
+    /// durable. Once a commit has failed at the disk and the store was reopened, the commits that
+    /// failure lost are counted too, so a number here never says that one change is on disk: ask
+    /// [`DocStore::commit_state`].
     pub fn durable_through(&self) -> u64 {
         // the plant: every commit claimed durable, made durable or not
         if crate::beta_plant::planted("durable-claimed-early") {
@@ -2649,25 +3200,121 @@ impl DocStore {
         self.commit_count.durable()
     }
 
-    /// Make every commit durable now ([`DocStore::durable_through`] then equals
+    /// `change` run, its result, and the mark of the commit it made in this store: what a host
+    /// keeps to ask later whether the change is on disk ([`DocStore::commit_state`]). `change`
+    /// is any call that writes: an edit, a verb, a write to a blob doc, an undo.
+    ///
+    /// The mark is the calling thread's own last commit in `change`, noted as it is made:
+    /// nothing another thread does, a commit or a rollback, changes it. A call that makes more than
+    /// one (an edit that compacts the log after it, say) is on disk when the last is, and lost when
+    /// one of them was. A `change` that made no commit (it found nothing to change, say) gets the
+    /// mark of the last commit it could have read. Good only for this open of the store. With
+    /// grouped commits it may wait for a write in flight; never call it from a host callback.
+    pub fn marked<T>(&self, change: impl FnOnce() -> T) -> (T, CommitMark) {
+        let marking = self.commit_count.marking();
+        let out = change();
+        // the plant: the counts read once the call returned, as a host would by hand
+        if crate::beta_plant::planted("mark-read-after-the-change") {
+            return (out, self.commit_count.mark());
+        }
+        let mark = marking.last().unwrap_or_else(|| {
+            // no write: the turn only orders this read of the counts after any commit in flight,
+            // so it takes no [`WriteAs`] (nothing is committed under it)
+            let _turn = self.writer_turn();
+            // a rollback since it began: what it read may be lost
+            CommitMark {
+                epoch: marking.epoch(),
+                ..self.commit_count.mark()
+            }
+        });
+        (out, mark)
+    }
+
+    /// The commit at `mark` on disk when this returns ([`DocStore::marked`]): with grouped commits
+    /// it waits for a commit that waits for the disk and covers it (the group's own, when it falls
+    /// due), and makes one itself ([`DocStore::flush`]) only if none came within the group's
+    /// `max_ms`, on the wall clock. So a call that must be on disk before it answers adds no wait
+    /// for the disk of its own where others write. Refused with [`StoreError::Recovering`] when
+    /// a commit failed at the disk before it was on it. At [`CommitDurability::Immediate`] the
+    /// commit was on disk when it returned. Test builds: the plant `barrier-skipped-{name}`
+    /// returns without waiting.
+    pub(crate) fn on_disk(&self, mark: CommitMark, name: &str) -> Result<(), StoreError> {
+        if barrier_skipped(name) {
+            return Ok(());
+        }
+        let within = match self.commit_durability() {
+            CommitDurability::Grouped { max_ms, .. } => std::time::Duration::from_millis(max_ms),
+            CommitDurability::Immediate => std::time::Duration::ZERO,
+        };
+        // the plant: its own wait for the disk at once, as a barrier made it
+        let within = match crate::beta_plant::planted("move-waits-alone") {
+            true => std::time::Duration::ZERO,
+            false => within,
+        };
+        let state = match self.commit_count.wait(mark, within) {
+            CommitState::Waiting => {
+                #[cfg(test)]
+                {
+                    FORCED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.commit_count.note_forced();
+                }
+                self.flush()?;
+                self.commit_count.state(mark)
+            }
+            state => state,
+        };
+        match state {
+            CommitState::OnDisk => Ok(()),
+            _ => Err(StoreError::Recovering),
+        }
+    }
+
+    /// Test builds: the commits of this store that waited for the disk, and the calls of
+    /// [`DocStore::on_disk`] on this store that had to make one (a row counts its own store's:
+    /// rows beside it in the same process make theirs, [`DocStore::forced_in_process_for_tests`]).
+    #[cfg(test)]
+    pub(crate) fn syncs_for_tests(&self) -> (u64, u64) {
+        (self.commit_count.syncs(), self.commit_count.forced())
+    }
+
+    /// Test builds: the calls of [`DocStore::on_disk`] that had to make a commit wait for the disk,
+    /// in this process, every store (printed beside a row's own count).
+    #[cfg(test)]
+    pub(crate) fn forced_in_process_for_tests() -> u64 {
+        FORCED.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Where the change at `mark` stands ([`DocStore::marked`]): on disk, waiting for it, or
+    /// lost with a commit that failed at the disk. At [`CommitDurability::Immediate`] a change
+    /// is [`CommitState::OnDisk`] when its call returns.
+    pub fn commit_state(&self, mark: CommitMark) -> CommitState {
+        self.commit_count.state(mark)
+    }
+
+    /// Make every commit durable now (none then waits: [`DocStore::durable_through`] equals
     /// [`DocStore::commits`]): one commit that waits for the disk, when a group is waiting
     /// (nothing at [`CommitDurability::Immediate`]).
     pub fn flush(&self) -> Result<(), StoreError> {
         if self.commit_count.pending() == 0 {
             return Ok(());
         }
-        let w = self.begin_write_durable()?;
+        let w = self.begin_write_durable(WriteAs::Kit)?;
         w.commit()?;
         Ok(())
     }
 
-    /// Whether every commit so far is on disk: always at [`CommitDurability::Immediate`]
+    /// Whether no commit so far waits for the disk and none was lost since rollback epoch
+    /// `epoch`, the one the asking doc was loaded at: always at [`CommitDurability::Immediate`]
     /// (where a reader between a commit and its count must not see it otherwise).
-    pub(crate) fn all_durable(&self) -> bool {
-        match self.commit_durability() {
+    pub(crate) fn all_durable_at(&self, epoch: u64) -> bool {
+        // the counts first: a reopened store counts what it lost as on disk (`group.rs`)
+        let none_waits = match self.commit_durability() {
             CommitDurability::Grouped { .. } => self.durable_through() >= self.commits(),
             _ => true,
-        }
+        };
+        // (the plant: the counts alone)
+        let plant = crate::beta_plant::planted("durable-ignores-the-epoch");
+        none_waits && (self.rollback_epoch() == epoch || plant)
     }
 
     /// The host's clock, which bounds a group's wait (grouped commits, `group.rs`): the
@@ -2695,15 +3342,15 @@ impl DocStore {
         settings: StoreSettings,
     ) -> Result<Self, StoreError> {
         let db = settings::redb_builder(&settings).create_with_backend(backend.clone())?;
-        let mut s = Self::open_db(db, path, settings)?;
+        let mut s = Self::open_db(db.into(), path, settings)?;
         s.reopen_backend = Some(Box::new(move |settings: &StoreSettings| {
             settings::redb_builder(settings).create_with_backend(backend.clone())
         }));
         Ok(s)
     }
 
-    /// Grouped commits, after a commit failed at the disk (`group.rs`): the store's database
-    /// opened again on its file, which holds the durable prefix, in place (no transaction
+    /// After a commit failed at the disk, whatever the durability (`group.rs`): the store's
+    /// database opened again on its file, which holds the durable prefix, in place (no transaction
     /// spans it: the write guard is held), with the writer incarnation taken again (an open
     /// whose last opener didn't close cleanly: it rotates). Everything the store then holds is
     /// durable, and it takes transactions again. The caller (the session manager) reloads every
@@ -2712,24 +3359,40 @@ impl DocStore {
         if !self.rollback_pending() {
             return Ok(());
         }
+        // the rows of the lost commits are gone, their version ids to be given again
+        history::all_versions_written();
         let mut g = self.db.write().unwrap_or_else(|p| p.into_inner());
+        // every index of the versions held goes: made again by a full read after the reopen
+        self.version_indexes.forget_all();
         // the old database first (the file's lock is this process's: one opener at a time), in
         // the meantime an empty one in memory that no transaction reaches (refused: failed)
         let empty =
             redb::Builder::new().create_with_backend(redb::backends::InMemoryBackend::new())?;
-        drop(std::mem::replace(&mut *g, empty));
+        drop(std::mem::replace(&mut *g, empty.into()));
         #[cfg(test)]
         let again = match &self.reopen_backend {
-            Some(f) => f(&self.settings),
-            None => settings::redb_builder(&self.settings).create(&self.path),
+            Some(f) => f(&self.settings).map(file::StoreDb::from),
+            None => file::open(&self.settings, &self.path),
         };
         #[cfg(not(test))]
-        let again = settings::redb_builder(&self.settings).create(&self.path);
+        let again = file::open(&self.settings, &self.path);
         let db = again?;
+        // an open like any other: the leftovers of a generation under way when the commit
+        // failed go first (`native_sweep.rs`)
+        #[cfg(feature = "native")]
+        native_sweep::sweep_at_open(&db, &features::check_stamp(&db)?.leftovers)?;
         // the grouped mark is still set (no clean close): a recovery (`seq_floor.rs`); and the
-        // incarnation's open mark too: taken again, it rotates
+        // incarnation's open mark too: taken again, it rotates, at either durability, and every
+        // reusable writer of every native doc is retired with it (`seq_floor.rs`'s
+        // `retire_reusable_writers`): a writer the failed commit's change went under may have
+        // been seen with it, so no later change goes under it again
         let w = db.begin_write()?;
         let recovered = seq_floor::at_open(&w, &self.settings())?;
+        // the plant: the open mark cleared first, as a clean close would, so nothing rotates
+        #[cfg(feature = "native")]
+        if crate::beta_plant::planted("reopen-keeps-writers") {
+            incarnation::close(&w)?;
+        }
         #[cfg(feature = "native")]
         let inc = incarnation::take(&w, &self.path)?;
         w.commit()?;
@@ -2747,9 +3410,20 @@ impl DocStore {
         if recovered.lost_known {
             self.commit_count.set_lost_known();
         }
+        // the threads that count toward the cap, counted again from what the store holds now
+        self.threads_live.clear();
         *g = db;
+        // counted before another thread can begin a write on it: a commit made there is not one
+        // the reopen found on disk (the plant: counted after)
+        let late = crate::beta_plant::planted("reopen-counts-late");
+        if !late {
+            self.commit_count.reopened();
+        }
         drop(g);
-        self.commit_count.reopened();
+        group::steps::reached(group::Step::Reopened);
+        if late {
+            self.commit_count.reopened();
+        }
         Ok(())
     }
 
@@ -2762,16 +3436,57 @@ impl DocStore {
         })
     }
 
+    /// Test builds only: how many writes wait for the writer's turn.
+    #[cfg(test)]
+    pub(crate) fn turn_waiters_for_tests(&self) -> usize {
+        self.commit_gate.snapshot().1
+    }
+
+    /// A read of the store, and the mark that covers everything it sees: the last commit made
+    /// before it, in its epoch. It is begun in the writer turn, since a commit is readable just
+    /// before it is counted (`group.rs`); the turn is given back at once. Never from a thread
+    /// that holds a write transaction. For a reader that tells another store how far it has read.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn begin_read_marked(&self) -> Result<(Rtx<'_>, CommitMark), StoreError> {
+        // the plant: the read, then the mark, with no turn held
+        if crate::beta_plant::planted("read-and-mark-apart") {
+            let r = self.begin_read()?;
+            return Ok((r, self.commit_count.mark()));
+        }
+        self.check_not_failed()?;
+        let g = self.guard();
+        // a read: the turn only orders it after any commit in flight, and nothing is committed
+        // under it, so it takes no [`WriteAs`] (a doc's read is refused at its own lock)
+        let turn = self.writer_turn();
+        // the write before this turn may have failed at the disk
+        self.check_not_failed()?;
+        let tx = g.begin_read()?;
+        let mark = self.commit_count.mark();
+        drop(turn);
+        Ok((Rtx { tx, _g: g }, mark))
+    }
+
     /// The store file's path.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// The store's settings: those it was opened with ([`DocStore::open_with`]), with its
-    /// commit durability as it is now ([`DocStore::set_commit_durability`]).
+    /// commit durability as it is now ([`DocStore::set_commit_durability`]) and its history details
+    /// as it keeps them ([`DocStore::keeps_history_details`]: on for a store with the bit).
     pub fn settings(&self) -> StoreSettings {
         self.settings
             .with_commit_durability(self.commit_durability())
+            .with_history_details(self.history_details)
+    }
+
+    /// Whether the store keeps the history details (`docs/SESSIONS.md`, "History details"): who
+    /// wrote and who named each version, and the windows of the undo steps an undo or a redo
+    /// made. On when the store was opened with [`StoreSettings::with_history_details`], or when it
+    /// already has [`FEATURE_HISTORY_DETAILS`]: no kit that doesn't know the bit opens it any
+    /// more, so nothing is gained by leaving them out.
+    pub fn keeps_history_details(&self) -> bool {
+        self.history_details
     }
 
     /// When the store's commits reach the disk now: the open's setting, or the last
@@ -2819,9 +3534,9 @@ impl DocStore {
         let switch = || -> Result<(), StoreError> {
             // the plant: an ordinary commit, the group left waiting
             let w = if crate::beta_plant::planted("durability-switch-skips-flush") {
-                self.begin_write()?
+                self.begin_write(WriteAs::Kit)?
             } else {
-                self.begin_write_durable()?
+                self.begin_write_durable(WriteAs::Kit)?
             };
             seq_floor::switched(&w, self.commit_durability(), commit)?;
             w.commit_then(|| {
@@ -2852,7 +3567,7 @@ impl DocStore {
     /// [`DocStore::open_with_retry_with`] waits instead.
     pub fn open_with(path: impl AsRef<Path>, settings: StoreSettings) -> Result<Self, StoreError> {
         let path = path.as_ref().to_owned();
-        let db = match settings::redb_builder(&settings).create(&path) {
+        let db = match file::open(&settings, &path) {
             Ok(db) => db,
             Err(redb::DatabaseError::DatabaseAlreadyOpen) if !lock_untyped() => {
                 return Err(StoreError::Locked)
@@ -2863,7 +3578,11 @@ impl DocStore {
     }
 
     /// The rest of an open, on the database the caller opened (and holds) at `path`.
-    fn open_db(db: Database, path: PathBuf, settings: StoreSettings) -> Result<Self, StoreError> {
+    fn open_db(
+        db: file::StoreDb,
+        path: PathBuf,
+        settings: StoreSettings,
+    ) -> Result<Self, StoreError> {
         // an interrupted rewrite left its temp file: the store itself is whole (removed
         // only once this opener holds the store, so another's rewrite in flight is left alone)
         let _ = std::fs::remove_file(rewrite::temp_path(&path));
@@ -2872,11 +3591,18 @@ impl DocStore {
         // this build reads, and format 8's features word. A format this build reads but
         // doesn't write (none now: this build writes 8): read as it is, never upgraded, swept
         // or rewritten here; opening it writes nothing
-        if let Some(f) = features::check_stamp(&db)? {
+        let stamp = features::check_stamp(&db)?;
+        if let Some(f) = stamp.format {
             if f > STORE_FORMAT_WRITTEN {
                 return Self::open_newer(db, path, settings, f);
             }
         }
+        // what a writer stopped between two generations of a native doc left: removed before
+        // anything reads the doc, and before a rewrite could copy it (`native_sweep.rs`)
+        #[cfg(feature = "native")]
+        native_sweep::sweep_at_open(&db, &stamp.leftovers)?;
+        // the rows of more than one doc this open passes over, each told to the host once
+        let mut passed = Vec::new();
         let w = db.begin_write()?;
         {
             let mut meta = w.open_table(META)?;
@@ -2911,19 +3637,22 @@ impl DocStore {
             blob::create_tables(&w)?;
             history::create_tables(&w)?;
             if found.is_some_and(|f| f < 4) {
-                blob::backfill_approvals(&w)?;
+                blob::backfill_approvals(&w, &mut passed)?;
             }
             // what a kit <= v0.9.6 left in the authored table (v0.9.7, no format bump): the
             // file is rewritten below, here or at the next open if this one fails there. Once
             // per store (v0.10.1): it reads every row, and no shipped release ran a kit
             // <= v0.9.6, so the marker is set in this transaction whatever the sweep found
             if meta.get(AUTHORED_SWEPT)?.is_none() {
-                if history::sweep_authored(&w)? {
+                if history::sweep_authored(&w, &mut passed)? {
                     meta.insert(REWRITE_PENDING, 1)?;
                 }
                 meta.insert(AUTHORED_SWEPT, 1)?;
             }
-            sweep_orphans(&w, ADDITIVE_TABLES)?;
+            sweep_orphans(&w, ADDITIVE_TABLES, &mut passed)?;
+            // the versions' index is held in memory only: the table builds between two releases
+            // kept it in goes (`version_index.rs`), so this kit never refuses such a store
+            version_index::drop_retired_in(&w)?;
             // a verb log whose version is gone (an older kit's retention) or purged: it holds
             // content, so the file is rewritten once one went (`verb_logs.rs`)
             if verb_logs::sweep_stale(&w)? > 0 {
@@ -2931,6 +3660,17 @@ impl DocStore {
             }
         }
         lives::sweep_in(&w)?;
+        // docs set aside: `meta` rows, whose doc an older kit may have deleted (`aside.rs`)
+        aside::sweep_in(&w)?;
+        // the history details: the host's setting, or the store's bit (its rollback cost is paid)
+        let word = w
+            .open_table(META)?
+            .get(features::REQUIRED_FEATURES)?
+            .map_or(0, |v| v.value());
+        let history_details = settings.history_details() || word & FEATURE_HISTORY_DETAILS != 0;
+        // the table a main-line build kept the threads' counts in, now kept in memory
+        // (`annot.rs`): dropped, so a rewrite never meets it
+        annot::drop_old_tables(&w)?;
         // grouped commits: an open after a grouped opener's unclean close is a recovery, and
         // a grouped open sets the mark its clean close removes (`seq_floor.rs`)
         let recovered = seq_floor::at_open(&w, &settings)?;
@@ -2942,9 +3682,14 @@ impl DocStore {
             db: RwLock::new(db),
             path,
             settings,
+            history_details,
             blob_link: std::sync::Mutex::new(None),
+            quiet: Default::default(),
+            version_indexes: Default::default(),
             #[cfg(feature = "native")]
             native_open: Default::default(),
+            #[cfg(feature = "native")]
+            native_stages: Default::default(),
             #[cfg(feature = "native")]
             incarnation: std::sync::Mutex::new(Some(inc)),
             #[cfg(all(test, feature = "native"))]
@@ -2955,7 +3700,10 @@ impl DocStore {
             reopen_backend: None,
             commit_now: RwLock::new(settings.commit_durability()),
             commit_gate: crate::fair::FairMutex::store(()),
+            threads_live: Default::default(),
             commit_count: Default::default(),
+            unread_versions: Default::default(),
+            passed: Default::default(),
             recovered: std::sync::Mutex::new(recovered.done),
             #[cfg(any(test, feature = "differential"))]
             floor_mem: Default::default(),
@@ -2963,6 +3711,7 @@ impl DocStore {
         if recovered.lost_known {
             s.commit_count.set_lost_known();
         }
+        s.note_passed(passed);
         s.finish_pending_rewrite()?;
         Ok(s)
     }
@@ -2998,7 +3747,7 @@ impl DocStore {
     /// rewrite a newer build left pending isn't finished here: the open is refused
     /// ([`StoreError::RewriteNewer`]) and the file is left as it is.
     fn open_newer(
-        db: Database,
+        db: file::StoreDb,
         path: PathBuf,
         settings: StoreSettings,
         found: u64,
@@ -3014,9 +3763,14 @@ impl DocStore {
             db: RwLock::new(db),
             path,
             settings,
+            history_details: settings.history_details(),
             blob_link: std::sync::Mutex::new(None),
+            quiet: Default::default(),
+            version_indexes: Default::default(),
             #[cfg(feature = "native")]
             native_open: Default::default(),
+            #[cfg(feature = "native")]
+            native_stages: Default::default(),
             #[cfg(feature = "native")]
             incarnation: std::sync::Mutex::new(None),
             #[cfg(all(test, feature = "native"))]
@@ -3027,7 +3781,10 @@ impl DocStore {
             reopen_backend: None,
             commit_now: RwLock::new(settings.commit_durability()),
             commit_gate: crate::fair::FairMutex::store(()),
+            threads_live: Default::default(),
             commit_count: Default::default(),
+            unread_versions: Default::default(),
+            passed: Default::default(),
             recovered: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "differential"))]
             floor_mem: Default::default(),
@@ -3056,7 +3813,8 @@ impl DocStore {
 
     /// The rewrite an open's sweep asked for ([`REWRITE_PENDING`]), so no freed page keeps
     /// a byte the sweep removed; the mark is cleared once it is done. A failed rewrite fails
-    /// the open (loudly) and stays pending.
+    /// the open (loudly) and stays pending; with a damaged native doc in the way
+    /// ([`DocStore::rewrite_blockers`]) it isn't tried, and stays pending.
     fn finish_pending_rewrite(&self) -> Result<(), StoreError> {
         let pending = {
             let r = self.begin_read()?;
@@ -3067,8 +3825,13 @@ impl DocStore {
         if pending.is_none() {
             return Ok(());
         }
+        // a damaged native doc keeps the file from being rewritten, not the store from opening:
+        // the mark stays, for the first open after the doc is gone (`native_sweep.rs`)
+        if self.rewrite_blocked()?.is_some() {
+            return Ok(());
+        }
         self.rewrite_file()?;
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         w.open_table(META)?.remove(REWRITE_PENDING)?;
         w.commit()?;
         Ok(())
@@ -3084,13 +3847,30 @@ impl DocStore {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Test-only (features `conformance`, `differential`; the undo spec's purge check): every
+    /// commit made durable (one commit that waits for the disk, [`DocStore::unsynced_for_tests`]
+    /// or not), then the store's file copied to `to`: a store opened there holds all of them.
+    #[cfg(any(feature = "conformance", feature = "differential"))]
+    #[doc(hidden)]
+    pub fn durable_copy_for_tests(&self, to: &Path) -> Result<(), StoreError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let unsynced = self.unsynced.swap(false, Relaxed);
+        let done = self
+            .begin_write_durable(WriteAs::Kit)
+            .and_then(|w| w.commit().map_err(|e| StoreError::Db(e.to_string())));
+        self.unsynced.store(unsynced, Relaxed);
+        done?;
+        std::fs::copy(&self.path, to).map_err(|e| StoreError::Db(e.to_string()))?;
+        Ok(())
+    }
+
     /// Test-only (feature `differential`; `tests/perf_kit.rs`, the store's cost as a doc's
     /// history grows): redb's statistics of this file, read in a write transaction that is
     /// dropped uncommitted (nothing is written).
     #[cfg(any(feature = "conformance", feature = "differential"))]
     #[doc(hidden)]
     pub fn redb_stats_for_tests(&self) -> Result<Vec<(&'static str, u64)>, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         let s = w.stats()?;
         Ok(vec![
             ("redb_tree_height", u64::from(s.tree_height())),
@@ -3121,7 +3901,7 @@ impl DocStore {
         let path = path.as_ref().to_owned();
         let deadline = Instant::now() + wait;
         loop {
-            match settings::redb_builder(&settings).create(&path) {
+            match file::open(&settings, &path) {
                 Ok(db) if probe_then_open() => {
                     drop(db);
                     open_gap();
@@ -3150,7 +3930,7 @@ impl DocStore {
 
     /// Create a doc. Fails if its key already has one.
     pub fn create(&self, meta: &DocMeta) -> Result<DocId, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         let id = {
             let mut paths = w.open_table(PATHS)?;
             let k = meta.key.index();
@@ -3183,7 +3963,16 @@ impl DocStore {
         entry: Option<&LogEntry>,
         version: &Version,
     ) -> Result<(DocId, Option<Seq>, VersionId), StoreError> {
-        self.create_imported_synced(meta, client, owner, entry, version, None, None)
+        self.create_imported_synced(
+            meta,
+            client,
+            owner,
+            entry,
+            version,
+            None,
+            None,
+            WriteAs::Kit,
+        )
     }
 
     /// [`DocStore::create_imported`], also recording the disk-sync state (its `seq` is set
@@ -3199,8 +3988,9 @@ impl DocStore {
         version: &Version,
         sync: Option<(&SyncState, &[u8; 32])>,
         change: Option<&NewChange>,
+        wa: WriteAs,
     ) -> Result<(DocId, Option<Seq>, VersionId), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let out =
             Self::create_imported_in(&w, meta, client, owner, entry, version, sync, change, None)?;
         w.commit()?;
@@ -3225,8 +4015,9 @@ impl DocStore {
         sync: Option<(&SyncState, &[u8; 32])>,
         change: Option<&NewChange>,
         first: &NativeFirst<'_>,
+        wa: WriteAs,
     ) -> Result<(DocId, Option<Seq>, VersionId, NativeGen), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let (id, seq, vid) = Self::create_imported_in(
             &w,
             meta,
@@ -3254,7 +4045,7 @@ impl DocStore {
     /// The rows of [`DocStore::create_imported_synced`] in `w`.
     #[allow(clippy::too_many_arguments)]
     fn create_imported_in(
-        w: &redb::WriteTransaction,
+        w: &Wtx<'_>,
         meta: &DocMeta,
         client: ClientId,
         owner: &str,
@@ -3295,7 +4086,8 @@ impl DocStore {
                 Some(e) => {
                     put_entry(w, meta, id, 1, e)?;
                     if let Some(c) = change {
-                        history::put_changes(w, id, &[1], std::slice::from_ref(c))?;
+                        // an import's change makes no undo step: it has no windows
+                        history::put_changes(w, id, &[1], std::slice::from_ref(c), false)?;
                     }
                     Some(1)
                 }
@@ -3306,8 +4098,20 @@ impl DocStore {
             if is_typed(&v) {
                 structured::upgrade(w)?;
             }
+            history::versions_written(id, true);
             w.open_table(VERSIONS)?
                 .insert((id, 1), enc_version(&v).as_slice())?;
+            // a new doc's first version, and its first index entry (`version_index.rs`)
+            version_index::put_in(
+                w,
+                id,
+                &[version_index::Indexed {
+                    id: 1,
+                    seq: v.seq,
+                    reason: v.reason,
+                    redacted: false,
+                }],
+            );
             if let Some((sy, key)) = sync {
                 let sy = SyncState {
                     seq: v.seq,
@@ -3334,7 +4138,17 @@ impl DocStore {
     /// the engine stamp move to the other entry engine (a native doc's, or every other doc's)
     /// while the doc holds rows of its own: [`StoreError::EngineStampRefused`], nothing written.
     pub fn put_meta(&self, id: DocId, meta: &DocMeta) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        self.put_meta_as(id, meta, WriteAs::Kit)
+    }
+
+    /// [`DocStore::put_meta`] for `wa` ([`WriteAs`]): a live doc's call passes its rollback epoch.
+    pub(crate) fn put_meta_as(
+        &self,
+        id: DocId,
+        meta: &DocMeta,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         {
             let mut t = w.open_table(DOCS)?;
             let old = dec_meta(t.get(id)?.ok_or(StoreError::NoDoc(id))?.value())?;
@@ -3354,7 +4168,7 @@ impl DocStore {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn put_meta_unchecked(&self, id: DocId, meta: &DocMeta) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         {
             let mut t = w.open_table(DOCS)?;
             if t.get(id)?.is_none() {
@@ -3368,7 +4182,12 @@ impl DocStore {
 
     /// Move a doc to a new key (a rename). Fails if the new key already has a doc.
     pub fn rekey(&self, id: DocId, new: DocKey) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        self.rekey_as(id, new, WriteAs::Kit)
+    }
+
+    /// [`DocStore::rekey`] for `wa` ([`WriteAs`]): a live doc's call passes its rollback epoch.
+    pub(crate) fn rekey_as(&self, id: DocId, new: DocKey, wa: WriteAs) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         {
             let mut docs = w.open_table(DOCS)?;
             let mut meta = dec_meta(docs.get(id)?.ok_or(StoreError::NoDoc(id))?.value())?;
@@ -3378,6 +4197,7 @@ impl DocStore {
             }
             paths.remove(meta.key.index().as_str())?;
             paths.insert(new.index().as_str(), id)?;
+            Self::follow_rename_in(&w, &meta.key, &new)?;
             meta.key = new;
             docs.insert(id, enc_meta(&meta).as_slice())?;
         }
@@ -3391,7 +4211,7 @@ impl DocStore {
     /// ([`StoreError::EntryEngineRefused`]) and nothing is written. Without the native engine,
     /// a native doc is refused whole ([`StoreError::NativeEngineMissing`]).
     pub fn append(&self, id: DocId, entries: &[LogEntry]) -> Result<Vec<Seq>, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         let seqs = self.append_in(&w, id, entries)?;
         w.commit()?;
         Ok(seqs)
@@ -3492,6 +4312,11 @@ impl DocStore {
             None => return Err(StoreError::NoDoc(id)),
         };
         let engine = EntryEngine::of(&meta)?;
+        // a damaged engine store is refused here, as the store's own error, before any key is
+        // asked (`native_sweep.rs`)
+        if engine == EntryEngine::Native {
+            native_sweep::check_load(&r, id)?;
+        }
         let snapshot = r
             .open_table(SNAPSHOTS)?
             .get(id)?
@@ -3529,7 +4354,7 @@ impl DocStore {
     /// Refused before anything is written: [`StoreError::NativeSnapshotRefused`] with the
     /// native engine, [`StoreError::NativeEngineMissing`] without it (that doc alone).
     pub fn compact(&self, id: DocId, upto: Seq, state: &[u8]) -> Result<(), StoreError> {
-        self.compact_keeping(id, upto, state, 0)
+        self.compact_keeping(id, upto, state, 0, WriteAs::Kit)
     }
 
     /// [`Self::compact`] by a session whose live window is `window` changes: who made those still in
@@ -3540,8 +4365,9 @@ impl DocStore {
         upto: Seq,
         state: &[u8],
         window: u64,
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         {
             let meta = match w.open_table(DOCS)?.get(id)? {
                 Some(m) => dec_meta(m.value())?,
@@ -3582,7 +4408,18 @@ impl DocStore {
 
     /// Record which participant owns a CRDT client ID in this doc (attribution, blame).
     pub fn set_client(&self, id: DocId, client: ClientId, owner: &str) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        self.set_client_as(id, client, owner, WriteAs::Kit)
+    }
+
+    /// [`DocStore::set_client`] for `wa` ([`WriteAs`]): a live doc's call passes its rollback epoch.
+    pub(crate) fn set_client_as(
+        &self,
+        id: DocId,
+        client: ClientId,
+        owner: &str,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         w.open_table(CLIENTS)?.insert((id, client), owner)?;
         w.commit()?;
         Ok(())
@@ -3599,12 +4436,25 @@ impl DocStore {
         owner: &str,
         own_replica: bool,
     ) -> Result<(), StoreError> {
+        self.set_client_kind_as(id, client, owner, own_replica, WriteAs::Kit)
+    }
+
+    /// [`DocStore::set_client_kind`] for `wa` ([`WriteAs`]): a live doc's call passes its rollback
+    /// epoch.
+    pub(crate) fn set_client_kind_as(
+        &self,
+        id: DocId,
+        client: ClientId,
+        owner: &str,
+        own_replica: bool,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
         let kind = if own_replica {
             KIND_OWN_REPLICA
         } else {
             KIND_AGENT
         };
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         w.open_table(CLIENTS)?.insert((id, client), owner)?;
         w.open_table(CLIENT_KINDS)?
             .insert((id, client), [kind].as_slice())?;
@@ -3670,11 +4520,12 @@ impl DocStore {
         &self,
         id: DocId,
         rows: &[(ClientId, String, PersonWriterRow)],
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
         if rows.is_empty() {
             return Ok(());
         }
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         put_person_writers_in(&w, id, rows)?;
         w.commit()?;
         Ok(())
@@ -3699,38 +4550,49 @@ impl DocStore {
             .map(|v| v.value().to_owned()))
     }
 
-    /// Store a version; returns its id (increasing per doc).
+    /// Store a version; returns its id (increasing per doc). A name it has counts as a person's.
     pub fn put_version(&self, id: DocId, v: &Version) -> Result<VersionId, StoreError> {
-        let w = self.begin_write()?;
-        let vid = {
-            if w.open_table(DOCS)?.get(id)?.is_none() {
-                return Err(StoreError::NoDoc(id));
-            }
-            if is_typed(v) {
-                structured::upgrade(&w)?;
-            }
-            let mut t = w.open_table(VERSIONS)?;
-            let last = t
-                .range((id, 0)..=(id, u64::MAX))?
-                .next_back()
-                .transpose()?
-                .map(|(k, _)| k.value().1)
-                .unwrap_or(0);
-            t.insert((id, last + 1), enc_version(v).as_slice())?;
-            last + 1
-        };
-        live_carrier::carry_new_versions(&w, id, &[(vid, v.seq)])?;
+        self.put_cut_by(id, v.clone().into(), Namer::Person, WriteAs::Kit)
+    }
+    /// [`DocStore::put_cut_by`] for a version nobody named, or a person did.
+    pub(crate) fn put_cut(&self, id: DocId, c: Cut, wa: WriteAs) -> Result<VersionId, StoreError> {
+        self.put_cut_by(id, c, Namer::Person, wa)
+    }
+
+    /// [`DocStore::put_version`], with who wrote the version, who named it (`c.named_by`) and
+    /// whether that was a person or a program (`by`).
+    pub(crate) fn put_cut_by(
+        &self,
+        id: DocId,
+        c: Cut,
+        by: Namer,
+        wa: WriteAs,
+    ) -> Result<VersionId, StoreError> {
+        let w = self.begin_write(wa)?;
+        if w.open_table(DOCS)?.get(id)?.is_none() {
+            return Err(StoreError::NoDoc(id));
+        }
+        let named = c.version.name.is_some();
+        let vid = put_versions(&w, id, &[c], self.keeps_history_details())?;
+        if named {
+            names::note_in(&w, names::LIVE, id, vid, by, true)?;
+        }
         w.commit()?;
+        self.versions_moved(id);
         Ok(vid)
     }
 
-    /// All versions of a doc, oldest first.
+    /// All versions of a doc, oldest first, but those that can't be read
+    /// ([`DocStore::version_infos`] lists them).
     pub fn versions(&self, id: DocId) -> Result<Vec<(VersionId, Version)>, StoreError> {
         let r = self.begin_read()?;
         let mut out = Vec::new();
         for kv in r.open_table(VERSIONS)?.range((id, 0)..=(id, u64::MAX))? {
             let (k, v) = kv?;
-            out.push((k.value().1, dec_version(v.value())?));
+            match dec_version(v.value()) {
+                Ok(x) => out.push((k.value().1, x)),
+                Err(_) => drop(self.version_unread(id, k.value().1)),
+            }
         }
         Ok(out)
     }
@@ -3739,43 +4601,65 @@ impl DocStore {
         let r = self.begin_read()?;
         let t = r.open_table(VERSIONS)?;
         let v = t.get((id, vid))?.ok_or(StoreError::NoVersion(id, vid))?;
-        dec_version(v.value())
+        dec_version(v.value()).map_err(|_| self.version_unread(id, vid))
     }
 
-    /// Name (or rename) a version.
-    pub fn name_version(&self, id: DocId, vid: VersionId, name: &str) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
-        {
-            let mut t = w.open_table(VERSIONS)?;
-            let mut v = dec_version(
-                t.get((id, vid))?
-                    .ok_or(StoreError::NoVersion(id, vid))?
-                    .value(),
-            )?;
-            v.name = Some(name.to_owned());
-            t.insert((id, vid), enc_version(&v).as_slice())?;
+    /// Saved version `vid` of doc `id` doesn't decode: noted for the listings, as the refusal.
+    pub(crate) fn version_unread(&self, id: DocId, vid: VersionId) -> StoreError {
+        let mut seen = self.unread_versions.lock();
+        if let Ok(seen) = seen.as_mut() {
+            seen.insert((id, vid));
         }
-        w.commit()?;
-        Ok(())
+        StoreError::VersionUnreadable(id, vid)
     }
 
-    /// Delete a version (retention thinning). Named versions are refused: retention never drops them.
+    /// Whether version `vid` of doc `id` was found unreadable since the open.
+    fn known_unread(&self, id: DocId, vid: VersionId) -> bool {
+        let seen = self.unread_versions.lock();
+        seen.is_ok_and(|s| s.contains(&(id, vid)))
+    }
+
+    /// Versions `vids` of doc `id` are gone, or new: their numbers say nothing of an old one.
+    fn forget_unread(&self, id: DocId, vids: &[VersionId]) {
+        if let Ok(mut seen) = self.unread_versions.lock() {
+            for vid in vids {
+                seen.remove(&(id, *vid));
+            }
+        }
+    }
+
+    /// Delete a version. One somebody named is refused; the original goes, unless somebody named it
+    /// (the kit's own name, [`ORIGINAL_NAME`], doesn't hold it).
     pub fn delete_version(&self, id: DocId, vid: VersionId) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         {
             let mut t = w.open_table(VERSIONS)?;
-            let v = dec_version(
+            // its head is enough; one whose head doesn't decode goes unread
+            let v = history::dec_version_head(
+                vid,
                 t.get((id, vid))?
                     .ok_or(StoreError::NoVersion(id, vid))?
                     .value(),
-            )?;
-            if v.name.is_some() {
+            )
+            .ok();
+            let first = t.range((id, 0)..=(id, u64::MAX))?.next().transpose()?;
+            let first = first.is_some_and(|(k, _)| k.value().1 == vid);
+            let named = v.is_some_and(|v| {
+                let kits = first && v.reason == VersionReason::Import;
+                v.name.is_some_and(|n| !kits || n.as_str() != ORIGINAL_NAME)
+            });
+            if named {
                 return Err(StoreError::NamedVersion(id, vid));
             }
+            history::versions_written(id, false);
             t.remove((id, vid))?;
+            version_index::remove_in(&w, id, vid);
         }
         live_carrier::drop_versions_in(&w, id, &[vid], None)?;
+        version_authors::drop_in(&w, id, &[vid])?;
         w.commit()?;
+        self.versions_moved(id);
+        self.forget_unread(id, &[vid]);
         Ok(())
     }
 }
@@ -3808,9 +4692,10 @@ impl DocStore {
         expect_first: Seq,
         entries: &[LogEntry],
         changes: &[NewChange],
-        versions: &[Version],
+        versions: &[Cut],
         meta: &DocMeta,
         synced: &SyncState,
+        wa: WriteAs,
     ) -> Result<Vec<Seq>, StoreError> {
         self.commit_disk_in(
             id,
@@ -3821,6 +4706,7 @@ impl DocStore {
             meta,
             synced,
             None,
+            wa,
         )
         .map(|(seqs, _)| seqs)
     }
@@ -3839,12 +4725,13 @@ impl DocStore {
         expect_first: Seq,
         entries: &[LogEntry],
         changes: &[NewChange],
-        versions: &[Version],
+        versions: &[Cut],
         meta: &DocMeta,
         synced: &SyncState,
         key: &GensKey,
         expected: &NativeGen,
         records: &[&[u8]],
+        wa: WriteAs,
     ) -> Result<(Vec<Seq>, Option<NativeGen>), StoreError> {
         self.commit_disk_in(
             id,
@@ -3855,6 +4742,7 @@ impl DocStore {
             meta,
             synced,
             Some((key, expected, records)),
+            wa,
         )
     }
 
@@ -3866,19 +4754,20 @@ impl DocStore {
         expect_first: Seq,
         entries: &[LogEntry],
         changes: &[NewChange],
-        versions: &[Version],
+        versions: &[Cut],
         meta: &DocMeta,
         synced: &SyncState,
         native: Option<(&history::GensKeyOf, &history::NativeGenOf, &[&[u8]])>,
+        wa: WriteAs,
     ) -> Result<(Vec<Seq>, Option<history::NativeGenOf>), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let seqs = self.append_in(&w, id, entries)?;
         if let Some(&first) = seqs.first() {
             if first != expect_first {
                 return Err(StoreError::LogMoved(id, expect_first, first));
             }
         }
-        history::put_changes(&w, id, &seqs, changes)?;
+        history::put_changes(&w, id, &seqs, changes, self.keeps_history_details())?;
         {
             let mut docs = w.open_table(DOCS)?;
             let old = dec_meta(docs.get(id)?.ok_or(StoreError::NoDoc(id))?.value())?;
@@ -3888,7 +4777,10 @@ impl DocStore {
             check_restamp(&w, id, &old, meta)?;
             docs.insert(id, enc_meta(meta).as_slice())?;
         }
-        put_versions(&w, id, versions)?;
+        if !versions.is_empty() {
+            self.versions_moved(id);
+        }
+        put_versions(&w, id, versions, self.keeps_history_details())?;
         {
             let mut t = w.open_table(SYNC)?;
             t.insert((id, SYNCED), enc_sync(synced).as_slice())?;
@@ -3909,7 +4801,7 @@ impl DocStore {
         // test builds: refused as a full disk refuses it, the store whole
         #[cfg(test)]
         if INTERRUPT_COMMIT.with(std::cell::Cell::get) == Some(CommitInterrupt::Before) {
-            return Err(StoreError::Db(FULL.into()));
+            return Err(StoreError::Db(full()));
         }
         w.commit()?;
         Ok((seqs, gen))
@@ -3922,11 +4814,12 @@ impl DocStore {
         &self,
         id: DocId,
         s: &SyncState,
+        wa: WriteAs,
     ) -> Result<PendingSync, StoreError> {
         let b = enc_sync(s);
         // a barrier: the store is durable before the file is written, so the file is never
         // ahead of it (grouped commits, `group.rs`)
-        let w = self.begin_barrier("write-back")?;
+        let w = self.begin_barrier("write-back", wa)?;
         w.open_table(SYNC)?.insert((id, PENDING), b.as_slice())?;
         w.commit()?;
         Ok(PendingSync(b))
@@ -3941,8 +4834,9 @@ impl DocStore {
         id: DocId,
         meta: &DocMeta,
         p: &PendingSync,
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         {
             let mut t = w.open_table(SYNC)?;
             if t.remove((id, PENDING))?.is_none() {
@@ -3974,8 +4868,13 @@ impl DocStore {
     }
 
     /// Record what the doc is known to render as ([`Rendered`]).
-    pub(crate) fn set_rendered(&self, id: DocId, x: &Rendered) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+    pub(crate) fn set_rendered(
+        &self,
+        id: DocId,
+        x: &Rendered,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         if w.open_table(DOCS)?.get(id)?.is_none() {
             return Err(StoreError::NoDoc(id));
         }
@@ -3988,8 +4887,13 @@ impl DocStore {
     /// The write-back in flight landed: it becomes the synced state, and `meta` (with the
     /// new synced hash and position) is stored, in one transaction, with the fact that the
     /// doc at that position renders as those bytes ([`Rendered`]: the kit wrote them).
-    pub(crate) fn promote_pending_sync(&self, id: DocId, meta: &DocMeta) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+    pub(crate) fn promote_pending_sync(
+        &self,
+        id: DocId,
+        meta: &DocMeta,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         {
             let mut t = w.open_table(SYNC)?;
             let p = t
@@ -4014,8 +4918,8 @@ impl DocStore {
     }
 
     /// Forget a write-back in flight that didn't land.
-    pub(crate) fn clear_pending_sync(&self, id: DocId) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+    pub(crate) fn clear_pending_sync(&self, id: DocId, wa: WriteAs) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         w.open_table(SYNC)?.remove((id, PENDING))?;
         w.commit()?;
         Ok(())
@@ -4023,7 +4927,7 @@ impl DocStore {
 
     /// The doc's hash key (format 3), created at random if it has none yet (a doc from a
     /// format-2 store, or one created without a file). A purge replaces it.
-    pub(crate) fn doc_key(&self, id: DocId) -> Result<[u8; 32], StoreError> {
+    pub(crate) fn doc_key(&self, id: DocId, wa: WriteAs) -> Result<[u8; 32], StoreError> {
         {
             let r = self.begin_read()?;
             if let Some(v) = r.open_table(DOC_KEYS)?.get(id)? {
@@ -4031,7 +4935,7 @@ impl DocStore {
             }
         }
         let fresh = fresh_key()?;
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let k = {
             if w.open_table(DOCS)?.get(id)?.is_none() {
                 return Err(StoreError::NoDoc(id));
@@ -4058,8 +4962,9 @@ impl DocStore {
         id: DocId,
         meta: &DocMeta,
         synced: &SyncState,
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        self.commit_disk(id, Seq::MAX, &[], &[], &[], meta, synced)
+        self.commit_disk(id, Seq::MAX, &[], &[], &[], meta, synced, wa)
             .map(|_| ())
     }
 
@@ -4080,8 +4985,31 @@ impl DocStore {
         let r = self.begin_read()?;
         let t = r.open_table(VERSIONS)?;
         let last = t.range((id, 0)..=(id, u64::MAX))?.next_back().transpose()?;
-        last.map(|(k, v)| Ok((k.value().1, dec_version(v.value())?)))
-            .transpose()
+        last.map(|(k, v)| {
+            let vid = k.value().1;
+            let v = dec_version(v.value()).map_err(|_| self.version_unread(id, vid))?;
+            Ok((vid, v))
+        })
+        .transpose()
+    }
+
+    /// The log position of the newest version whose head decodes (0: none).
+    pub(crate) fn last_version_seq(&self, id: DocId) -> Result<Seq, StoreError> {
+        let r = self.begin_read()?;
+        let t = r.open_table(VERSIONS)?;
+        for kv in t.range((id, 0)..=(id, u64::MAX))?.rev() {
+            let (k, v) = kv?;
+            let vid = k.value().1;
+            match history::dec_version_head(vid, v.value()) {
+                Ok(v) => return Ok(v.seq),
+                // the plant: the load is refused
+                Err(_) if crate::beta_plant::planted("unread-version-shuts-the-doc") => {
+                    return Err(self.version_unread(id, vid));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(0)
     }
 
     // ----- approvals (on-behalf changes) -----
@@ -4091,7 +5019,11 @@ impl DocStore {
         let r = self.begin_read()?;
         let t = r.open_table(APPROVALS)?;
         let v = t.get((id, seq))?;
-        v.map(|v| dec_approval(v.value())).transpose()
+        let Some(mut a) = v.map(|v| dec_approval(v.value())).transpose()? else {
+            return Ok(None);
+        };
+        a.purged = history::waiting_purged(&r, id, seq)?;
+        Ok(Some(a))
     }
 
     /// The approval states of those of changes `seqs` made on someone's behalf, in one read
@@ -4118,7 +5050,9 @@ impl DocStore {
         let mut out = Vec::new();
         for kv in r.open_table(APPROVALS)?.range((id, 0)..=(id, u64::MAX))? {
             let (k, v) = kv?;
-            out.push((k.value().1, dec_approval(v.value())?));
+            let mut a = dec_approval(v.value())?;
+            a.purged = history::waiting_purged(&r, id, k.value().1)?;
+            out.push((k.value().1, a));
         }
         Ok(out)
     }
@@ -4126,7 +5060,18 @@ impl DocStore {
     /// Replace an existing approval record. The store doesn't check who may do it: sessions
     /// do ([`crate::session::Session::set_approval`]).
     pub fn set_approval(&self, id: DocId, seq: Seq, a: &Approval) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        self.set_approval_as(id, seq, a, WriteAs::Kit)
+    }
+
+    /// [`DocStore::set_approval`] for `wa` ([`WriteAs`]): a live doc's call passes its rollback epoch.
+    pub(crate) fn set_approval_as(
+        &self,
+        id: DocId,
+        seq: Seq,
+        a: &Approval,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         let settles = {
             let mut t = w.open_table(APPROVALS)?;
             let Some(old) = t
@@ -4153,7 +5098,8 @@ impl DocStore {
     // kit never reads, interprets or erases these rows. Erasing them (a person's data, a
     // deleted workspace) is the host's job.
 
-    /// Set `ns`/`key` to `value`, in one durable transaction.
+    /// Set `ns`/`key` to `value`, in one transaction, on disk with its group
+    /// ([`Self::host_batch`]).
     pub fn host_put(&self, ns: &str, key: &str, value: &[u8]) -> Result<(), StoreError> {
         self.host_batch(&[HostOp::Put { ns, key, value }])
     }
@@ -4166,9 +5112,10 @@ impl DocStore {
         Ok(v.map(|v| v.value().to_vec()))
     }
 
-    /// Delete `ns`/`key`; returns whether it existed. One durable transaction.
+    /// Delete `ns`/`key`; returns whether it existed. One transaction, on disk with its group
+    /// ([`Self::host_batch`]).
     pub fn host_delete(&self, ns: &str, key: &str) -> Result<bool, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(WriteAs::Kit)?;
         let existed = w.open_table(HOST)?.remove((ns, key))?.is_some();
         w.commit()?;
         Ok(existed)
@@ -4191,9 +5138,21 @@ impl DocStore {
         Ok(out)
     }
 
-    /// Apply several puts and deletes in **one** durable transaction: all or none.
+    /// Apply several puts and deletes in **one** transaction: all or none. With grouped commits it
+    /// returns before the disk has them, as any commit does ([`CommitDurability::Grouped`]): a stop
+    /// within the group's time may lose them, with everything after them. What something outside
+    /// the store goes by (a folder about to be renamed) goes in [`Self::host_batch_durable`].
     pub fn host_batch(&self, ops: &[HostOp<'_>]) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        self.host_ops(self.begin_write(WriteAs::Kit)?, ops)
+    }
+
+    /// [`Self::host_batch`], on disk when it returns, and every commit before it too. It waits for
+    /// the disk, so keep it for what needs that.
+    pub fn host_batch_durable(&self, ops: &[HostOp<'_>]) -> Result<(), StoreError> {
+        self.host_ops(self.begin_barrier("host-batch", WriteAs::Kit)?, ops)
+    }
+
+    fn host_ops(&self, w: Wtx<'_>, ops: &[HostOp<'_>]) -> Result<(), StoreError> {
         {
             let mut t = w.open_table(HOST)?;
             for op in ops {
@@ -4280,11 +5239,21 @@ pub(crate) mod plant {
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]
+mod closed_file_tests;
+#[cfg(test)]
+mod damaged_rows_tests;
+#[cfg(test)]
 pub(crate) mod engine_switch_tests;
 #[cfg(test)]
 mod features_tests;
 #[cfg(test)]
 mod lock_tests;
+#[cfg(test)]
+mod orphan_sweep_tests;
+#[cfg(test)]
+mod ownerless_tests;
+#[cfg(test)]
+mod thin_tests;
 
 /// A log row as a load reads it: decoded, refused when a purge left it redacted past the
 /// snapshot, and of the doc's engine (`engine`).
@@ -4328,10 +5297,20 @@ mod native_purge_tests;
 #[cfg(all(test, feature = "native"))]
 mod native_root_kind_tests;
 #[cfg(all(test, feature = "native"))]
+mod native_stage_tests;
+#[cfg(all(test, feature = "native"))]
 mod native_structured_tests;
+#[cfg(all(test, feature = "native"))]
+mod native_sweep_tests;
 #[cfg(all(test, feature = "native"))]
 mod native_switch_tests;
 #[cfg(all(test, feature = "native"))]
 mod native_tests;
+#[cfg(test)]
+mod neighbours_engine_tests;
+#[cfg(test)]
+mod prov_runs_tests;
+#[cfg(test)]
+mod purge_keys_engine_tests;
 #[cfg(test)]
 mod tests;

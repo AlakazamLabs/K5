@@ -58,13 +58,6 @@ use yrs::{GetString, OffsetKind, Options, ReadTxn, Text, Transact, Update};
 /// replica ([`Path::Throwaway`], every edit's path before v0.9.3).
 const CANDIDATE: Path = Path::MainDoc;
 
-fn env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
-
 // ---------- random edits ----------
 
 const PIECES: &[&str] = &[
@@ -393,8 +386,8 @@ fn doc_sequence(seed: u64, steps: usize, candidate: Path) -> Result<usize, Diver
 #[test]
 fn doc_paths_agree() {
     let (seeds, steps) = (
-        env_u64("EDIT_PATHS_SEEDS", 24),
-        env_u64("EDIT_PATHS_STEPS", 150) as usize,
+        k2_mpc_base::differential::runs("EDIT_PATHS_SEEDS", 24),
+        k2_mpc_base::differential::runs("EDIT_PATHS_STEPS", 150) as usize,
     );
     let mut edits = 0;
     take_states();
@@ -881,8 +874,8 @@ fn session_sequence(
 #[test]
 fn session_paths_agree() {
     let (seeds, steps) = (
-        env_u64("EDIT_PATHS_SESSION_SEEDS", 4),
-        env_u64("EDIT_PATHS_SESSION_STEPS", 150) as usize,
+        k2_mpc_base::differential::runs("EDIT_PATHS_SESSION_SEEDS", 4),
+        k2_mpc_base::differential::runs("EDIT_PATHS_SESSION_STEPS", 150) as usize,
     );
     let mut tally = Tally::default();
     take_states();

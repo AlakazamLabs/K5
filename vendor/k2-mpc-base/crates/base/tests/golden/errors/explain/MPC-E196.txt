@@ -1,7 +1,7 @@
 MPC-E196 engine_switch_beta_off (sessions and edits)
 exit:     2
 message:  the native engine (a Beta) is off on this host: a doc can't be switched to it
-next:     Nothing changed: the doc stays on the standard engine. Ask the host's owner to turn the native engine Beta on, then switch again. Switching a doc back to the standard engine is never refused for this.
+next:     Nothing changed: the doc stays on the standard engine. Ask the host's owner to turn the native engine Beta on, then switch again.
 step:     engine_info; why: the doc stays on the standard engine.
 rule:     switching a doc's engine: to the native engine (a Beta) only with the Beta on
 verbs:    switch_to_native; a host call (no verb)
@@ -13,7 +13,7 @@ status:   live
   "area": "sessions and edits",
   "exit": 2,
   "message": "the native engine (a Beta) is off on this host: a doc can't be switched to it",
-  "next": "Nothing changed: the doc stays on the standard engine. Ask the host's owner to turn the native engine Beta on, then switch again. Switching a doc back to the standard engine is never refused for this.",
+  "next": "Nothing changed: the doc stays on the standard engine. Ask the host's owner to turn the native engine Beta on, then switch again.",
   "next_step": {
     "verb": "engine_info",
     "args": [],

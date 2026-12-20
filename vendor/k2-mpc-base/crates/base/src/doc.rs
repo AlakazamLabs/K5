@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 
 use crate::elem::{
-    keyed_diff, Applied, Edited, ElemState, Facet, Key, KeyedRoot, KeyedState, ListOp, MapOp,
+    keyed_diff_by, Applied, Edited, ElemState, Facet, Key, KeyedRoot, KeyedState, ListOp, MapOp,
     OpRefusal, Value, WriteId,
 };
 use crate::engine::{BlameRun, Engine, EngineDoc};
@@ -205,6 +205,24 @@ pub enum DocError {
     /// its stable point); nothing applied.
     #[error("this update reuses writer {agent}'s change {seq} with other content")]
     NativeEquivocation { agent: u64, seq: u64 },
+}
+
+impl DocError {
+    /// Whether the doc in memory can't be used after this error, so its owner loads it again from
+    /// its store: a Yrs doc left pending or part-applied, or a refusal of the native engine whose
+    /// documented next step is that (`engine/native/fault.rs`: an engine fault, a store out of
+    /// step with the doc, a store switch left open). Any other error leaves the doc as it was.
+    pub(crate) fn needs_reload(&self) -> bool {
+        match self {
+            DocError::Pending | DocError::Panic | DocError::Apply(_) => true,
+            #[cfg(feature = "native")]
+            DocError::Engine { code, .. } => {
+                crate::engine::native_reloads(code)
+                    && !crate::beta_plant::planted("engine-fault-not-reloaded")
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A root's content as plain data, independent of the engine (versions, export, restore).
@@ -520,6 +538,20 @@ impl Doc {
         })
     }
 
+    /// A stored native doc on its own, as [`Doc::from_native_store`] loads a session's, with the
+    /// host's `keys` (feature `conformance`: the performance harness times its edits apart from a
+    /// session and its store). Its changes stay pending in memory; nothing commits them.
+    #[cfg(all(feature = "native", feature = "conformance"))]
+    #[doc(hidden)]
+    pub fn native_from_store_for_tests(
+        schema: Schema,
+        keys: crate::NativeKeys,
+        store: std::sync::Arc<crate::store::DocStore>,
+        id: crate::store::DocId,
+    ) -> Result<Self, DocError> {
+        Self::from_native_store(schema, EngineChoice::from(keys), store, id)
+    }
+
     /// Every root's content as plain data, in schema order. Fails only on a malformed doc.
     pub fn export_neutral(&self) -> Result<Vec<(String, Neutral)>, DocError> {
         self.schema
@@ -589,8 +621,13 @@ impl Doc {
     /// What changed since `before` (this doc's [`Doc::keyed_state`], taken earlier), as an
     /// applied stream: how a **merged update** (another replica's changes, applied as
     /// bytes) reports what it did, derived by a keyed diff ([`crate::elem::keyed_diff`],
-    /// CSV seam design §4.2). Each op's write is the facet's winner now, `None` where this
-    /// engine keeps no identity (a restore, a map delete). A change made here reports its
+    /// CSV seam design §4.2). Each op's write is the one that holds the op's register now, the
+    /// same on every replica that holds the same changes. `None` where the engine knows no write of
+    /// the op's: on Yrs a restore and a map delete, which leave no identity; on the native engine
+    /// an op the comparison reports whose register an element's insert holds (an insert is the
+    /// write of an insert only: not of a restore, a move or a set), and an element removed for
+    /// good. This is not [`Doc::winner`], which names no holder for a live element's existence or
+    /// an absent map key on any engine. A change made here reports its
     /// own ops exactly ([`Doc::edit_applied`]); for the same change the two agree, up to the
     /// writes this engine can't name. O(doc).
     pub fn applied_since(
@@ -599,8 +636,8 @@ impl Doc {
     ) -> Result<Vec<Applied<Option<WriteId>>>, DocError> {
         let after = self.keyed_state()?;
         let mut err = None;
-        let out = keyed_diff(before, &after, |root, key, facet| {
-            match self.inner.winner(root, key, facet) {
+        let out = keyed_diff_by(before, &after, |root, key, op| {
+            match self.inner.stream_write(root, key, op) {
                 Ok(w) => w,
                 Err(e) => {
                     err.get_or_insert(e);
@@ -632,7 +669,9 @@ impl Doc {
     /// The current text of a text root.
     pub fn text(&self, root: &str) -> Result<String, DocError> {
         self.root(root, Kind::Text)?;
-        self.inner.text(root)
+        let t = self.inner.text(root)?;
+        text_work!(copied, t.len() as u64);
+        Ok(t)
     }
 
     /// List root `root`'s elements in place order, live and deleted (a deleted element keeps
@@ -655,6 +694,86 @@ impl Doc {
     ) -> Result<Vec<String>, DocError> {
         self.root(root, Kind::MovableList)?;
         self.inner.left_chain(root, key.as_str(), max)
+    }
+
+    /// The places of `keys` in list root `root`, one per key (`None`: the list doesn't hold
+    /// it), from the engine's order without reading the list: what a check of a change orders
+    /// the elements it names by (`crate::neighbours`). O(log n) a key; an engine reads the root
+    /// whole at most once a call where its index can't answer. In test builds (unless a thread
+    /// switched the view checks off) each answer is held to a full read of the root.
+    pub(crate) fn places_of(
+        &mut self,
+        root: &str,
+        keys: &[Key],
+    ) -> Result<Vec<Option<crate::engine::Place>>, DocError> {
+        self.root(root, Kind::MovableList)?;
+        #[cfg(any(test, feature = "differential"))]
+        crate::differential::count_place_reads();
+        let got = self.inner.places_of(root, keys)?;
+        if got.len() != keys.len() {
+            return Err(DocError::Malformed(format!(
+                "{} places for {} keys of {root:?}",
+                got.len(),
+                keys.len()
+            )));
+        }
+        #[cfg(any(test, feature = "differential"))]
+        if crate::differential::view_checks() {
+            self.check_places_of(root, keys, &got)?;
+        }
+        Ok(got)
+    }
+
+    /// Test builds: [`Doc::places_of`]'s answers held to a full read of the root (its places
+    /// and its live order): the same keys held, each live as it is, with its live index, and
+    /// the answers' order the place order. A difference stops the test build loudly.
+    #[cfg(any(test, feature = "differential"))]
+    fn check_places_of(
+        &self,
+        root: &str,
+        keys: &[Key],
+        got: &[Option<crate::engine::Place>],
+    ) -> Result<(), DocError> {
+        let places = self.inner.places(root)?;
+        let live: std::collections::HashSet<Key> =
+            self.inner.list(root)?.into_iter().map(|(k, _)| k).collect();
+        let mut at: std::collections::HashMap<&Key, (usize, usize, bool)> =
+            std::collections::HashMap::new();
+        let mut shown = 0usize;
+        for (i, p) in places.iter().enumerate() {
+            let l = live.contains(p);
+            at.insert(p, (i, shown, l));
+            shown += usize::from(l);
+        }
+        let mut seen: Vec<(crate::engine::Place, usize, &Key)> = Vec::new();
+        for (k, g) in keys.iter().zip(got) {
+            match (at.get(k), g) {
+                (None, None) => {}
+                (Some(&(i, before, l)), Some(p)) => {
+                    assert!(
+                        p.live == l && p.live_before == before,
+                        "the place read for a check is the engine's: {root}/{k}: read {p:?}, \
+                         the list says live {l}, {before} live before it"
+                    );
+                    seen.push((*p, i, k));
+                }
+                (a, b) => panic!(
+                    "the place read for a check is the engine's: {root}/{k}: read {b:?}, the \
+                     list holds it: {}",
+                    a.is_some()
+                ),
+            }
+        }
+        seen.sort_by_key(|(p, _, _)| p.order);
+        for w in seen.windows(2) {
+            assert!(
+                w[0].1 < w[1].1 || w[0].2 == w[1].2,
+                "the places read for a check are in place order: {root}: {} then {}",
+                w[0].2,
+                w[1].2
+            );
+        }
+        Ok(())
     }
 
     /// A MovableList root's live elements, in order, with their values. O(elements).
@@ -774,7 +893,33 @@ impl Doc {
     /// poisoned doc (see [`DocError::Pending`]) and with [`DocError::Panic`] if the engine
     /// panics; it never unwinds.
     pub fn encode_state(&self) -> Result<Vec<u8>, DocError> {
-        self.inner.encode_state()
+        let s = self.inner.encode_state()?;
+        text_work!(copied, s.len() as u64);
+        Ok(s)
+    }
+
+    /// This doc's live content alone, in a fresh state with new identities (a purge of the whole
+    /// history whose doc holds a deleted key's name: `engine/structured/rebuild.rs`). The standard
+    /// engine only: a structured doc runs on no other.
+    pub(crate) fn rebuilt(&self) -> Result<Doc, DocError> {
+        match self.inner.yrs() {
+            Some(y) => Ok(Self {
+                inner: Engine::Yrs(y.rebuilt(&self.schema)?),
+                schema: self.schema,
+            }),
+            None => Err(DocError::Malformed(
+                "only a doc on the standard engine is rebuilt".into(),
+            )),
+        }
+    }
+
+    /// Whether this doc's engine state holds any of `names` as a map key, live or deleted. A doc
+    /// on the native engine holds no map (text roots only): never.
+    pub(crate) fn holds_key(&self, names: &[&str]) -> Result<bool, DocError> {
+        match self.inner.yrs() {
+            Some(y) => y.holds_key(names),
+            None => Ok(false),
+        }
     }
 
     /// What a peer with state vector `remote_sv` lacks, in the wire format (sync step 2). A
@@ -1113,6 +1258,19 @@ impl Doc {
         self.inner.units()
     }
 
+    /// Whether a native doc in memory is done with: its engine faulted, or its replica couldn't be
+    /// reopened. Nothing reads or changes it; its owner loads it again from its store. Never on
+    /// Yrs (a poisoned Yrs doc says so by the error of the call that met it).
+    pub(crate) fn native_needs_reload(&self) -> bool {
+        #[cfg(feature = "native")]
+        return self
+            .inner
+            .native()
+            .is_some_and(crate::engine::NativeDoc::needs_reload);
+        #[cfg(not(feature = "native"))]
+        false
+    }
+
     /// Whether the doc runs on the native engine (always false without feature `native`).
     #[cfg(feature = "native")]
     pub(crate) fn is_native(&self) -> bool {
@@ -1174,13 +1332,6 @@ impl Doc {
             },
             base,
         ))
-    }
-
-    /// Whether a live instance other than this doc's holds it open in its store (a native doc
-    /// a store holds; `false` otherwise): an engine switch waits for it.
-    #[cfg(feature = "native")]
-    pub(crate) fn native_open_elsewhere(&self) -> bool {
-        self.inner.native().is_some_and(|d| d.open_elsewhere())
     }
 
     /// The native adapter's own view of this doc (`None` on Yrs).
@@ -1309,19 +1460,23 @@ impl Doc {
     /// The doc's changes in total: the apply position of the last change it took.
     #[cfg(feature = "native")]
     pub(crate) fn native_changes(&self) -> Result<u64, DocError> {
-        Ok(self.native_doc()?.changes())
+        let d = self.native_doc()?;
+        d.usable()?;
+        Ok(d.changes())
     }
 
     /// The host wrote the doc's first records as doc `id`'s generation `gen`: the doc reads
-    /// them from the store from now on.
+    /// them from the store from now on, its writes made at the rollback epoch `epoch`
+    /// ([`crate::engine::NativeDoc::bind_store`]).
     #[cfg(feature = "native")]
     pub(crate) fn bind_native_store(
         &mut self,
         store: std::sync::Arc<crate::store::DocStore>,
         id: crate::store::DocId,
         gen: crate::store::NativeGen,
+        epoch: u64,
     ) -> Result<(), DocError> {
-        self.native_doc_mut()?.bind_store(store, id, gen);
+        self.native_doc_mut()?.bind_store(store, id, gen, epoch);
         Ok(())
     }
 
@@ -1330,6 +1485,7 @@ impl Doc {
     #[cfg(feature = "native")]
     pub(crate) fn native_pending(&self) -> Result<NativePending, DocError> {
         let d = self.native_doc()?;
+        d.usable()?;
         Ok((d.pending_records(), d.pending_positions()))
     }
 
@@ -1416,7 +1572,9 @@ impl Doc {
     /// The content bytes a native doc holds, live and deleted (the engine's `doc_bytes`).
     #[cfg(feature = "native")]
     pub(crate) fn native_doc_bytes(&self) -> Result<u64, DocError> {
-        Ok(self.native_doc()?.doc_bytes())
+        let d = self.native_doc()?;
+        d.usable()?;
+        Ok(d.doc_bytes())
     }
 
     /// A native doc's engine adapter (its pending purge, for the host's commit).
@@ -1578,6 +1736,24 @@ impl Doc {
         Doc::load(self.schema, &self.encode_state()?)
     }
 
+    /// This doc loaded from a checkpoint of itself, with nothing after it: on Yrs its encoded
+    /// state ([`Doc::reloaded`]); on the native engine the kit's cut of a copy of its records
+    /// (what a stored doc's generation starts with), loaded by the engine's own load. This doc
+    /// is left as it was. Test-only.
+    #[cfg(feature = "conformance")]
+    pub(crate) fn checkpointed(&self) -> Result<Doc, DocError> {
+        #[cfg(feature = "native")]
+        if let Some(n) = self.inner.native() {
+            let mut copy = n.reload()?;
+            copy.recut_detached()?;
+            return Ok(Doc {
+                schema: self.schema,
+                inner: crate::engine::Engine::Native(copy.reload()?),
+            });
+        }
+        self.reloaded()
+    }
+
     /// Hardening (test-only): the next apply after a passed check on a native doc errs after
     /// the engine applied it. `false` on a doc on Yrs (no such hook there).
     #[cfg(feature = "conformance")]
@@ -1606,6 +1782,10 @@ impl Doc {
     #[cfg(feature = "conformance")]
     pub(crate) fn slot_runs(&self, root: &str, keys: &[Key]) -> Result<Option<usize>, DocError> {
         self.root(root, Kind::MovableList)?;
+        #[cfg(feature = "native")]
+        if let Some(n) = self.inner.native() {
+            return n.slot_runs(root, keys);
+        }
         self.yrs_only().slot_runs(root, keys)
     }
 

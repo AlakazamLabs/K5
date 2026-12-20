@@ -9,9 +9,9 @@ const S: Schema = Schema {
     roots: &[("source", Kind::Text)],
 };
 
-struct TmpDir(std::path::PathBuf);
+pub(super) struct TmpDir(std::path::PathBuf);
 impl TmpDir {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let p = std::env::temp_dir().join(format!(
             "k2mb-store-{tag}-{}-{:?}",
             std::process::id(),
@@ -21,7 +21,7 @@ impl TmpDir {
         std::fs::create_dir_all(&p).unwrap();
         TmpDir(p)
     }
-    fn db(&self) -> std::path::PathBuf {
+    pub(super) fn db(&self) -> std::path::PathBuf {
         self.0.join("docs.redb")
     }
 }
@@ -31,14 +31,14 @@ impl Drop for TmpDir {
     }
 }
 
-fn key(p: &str) -> DocKey {
+pub(super) fn key(p: &str) -> DocKey {
     DocKey {
         space: "ws-1".into(),
         path: p.into(),
     }
 }
 
-fn meta(p: &str) -> DocMeta {
+pub(super) fn meta(p: &str) -> DocMeta {
     DocMeta {
         key: key(p),
         pack: "test".into(),
@@ -232,7 +232,7 @@ fn client_kinds_mark_only_agent_ids_reusable() {
     );
     // a byte this kit doesn't know: never reusable
     {
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(CLIENT_KINDS)
             .unwrap()
             .insert((a, 14), [9u8].as_slice())
@@ -324,8 +324,12 @@ fn person_writer_rows() {
         device: [1; 16],
         ..PersonWriterRow::default()
     };
-    s.put_person_writers(a, &[(21, "ada".into(), row), (22, "ada".into(), free)])
-        .unwrap();
+    s.put_person_writers(
+        a,
+        &[(21, "ada".into(), row), (22, "ada".into(), free)],
+        crate::store::KIT,
+    )
+    .unwrap();
     assert_eq!(
         s.person_writers(a).unwrap(),
         vec![(21, "ada".into(), row), (22, "ada".into(), free)]
@@ -337,12 +341,12 @@ fn person_writer_rows() {
     );
     // a close's write keeps an owner row already there (a purge may have renamed it)
     s.set_client(a, 23, "erased-1").unwrap();
-    s.put_person_writers(a, &[(23, "ada".into(), free)])
+    s.put_person_writers(a, &[(23, "ada".into(), free)], crate::store::KIT)
         .unwrap();
     assert_eq!(s.client_owner(a, 23).unwrap().as_deref(), Some("erased-1"));
     // a row without an owner row is not listed
     {
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(CLIENT_KINDS)
             .unwrap()
             .insert((a, 24), enc.as_slice())
@@ -351,7 +355,7 @@ fn person_writer_rows() {
     }
     let listed: Vec<u64> = s.person_writers(a).unwrap().iter().map(|r| r.0).collect();
     assert_eq!(listed, vec![21, 22, 23]);
-    s.put_person_writers(b, &[(31, "bea".into(), free)])
+    s.put_person_writers(b, &[(31, "bea".into(), free)], crate::store::KIT)
         .unwrap();
     // a rewrite keeps them; a delete erases the doc's, not another doc's
     s.rewrite_file().unwrap();
@@ -362,7 +366,7 @@ fn person_writer_rows() {
 }
 
 /// One row of doc `id` in table `t`, whatever its key shape.
-fn plant_row(w: &redb::WriteTransaction, t: DocRows, id: DocId) {
+pub(super) fn plant_row(w: &redb::WriteTransaction, t: DocRows, id: DocId) {
     let v: &[u8] = b"row";
     match t {
         DocRows::One(d) => {
@@ -458,14 +462,14 @@ fn the_orphan_sweep_covers_every_table_on_its_list() {
         );
         // the deleted doc sits between the two live ones
         let gone = s.create(&meta("b.md")).unwrap();
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(DOCS).unwrap().remove(gone).unwrap();
         for t in SHAPES {
             for id in [a, gone, c] {
                 plant_row(&w, t.rows, id);
             }
         }
-        sweep_orphans(&w, SHAPES).unwrap();
+        sweep_orphans(&w, SHAPES, &mut Vec::new()).unwrap();
         w.commit().unwrap();
         let r = s.begin_read().unwrap();
         for t in SHAPES {
@@ -499,7 +503,7 @@ fn the_orphan_sweep_covers_every_table_on_its_list() {
         let d = TmpDir::new("sweep-list");
         let s = DocStore::open(d.db()).unwrap();
         let live = s.create(&meta("live.md")).unwrap();
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         for t in ADDITIVE_TABLES {
             for id in [live, live + 100] {
                 if t.rows.name() == blob_refs::DOC_BLOB_REFS.name() {
@@ -560,7 +564,7 @@ fn an_open_removes_the_client_kinds_of_docs_an_older_kit_deleted() {
     let run = || {
         // what an older kit's delete does: every table it knows, so not this one
         let older_delete = |s: &DocStore, id: DocId, path: &str| {
-            let w = s.begin_write().unwrap();
+            let w = s.begin_write(crate::store::KIT).unwrap();
             for (t, how) in DOC_TABLES {
                 if *how == Erase::Range && t.name() != CLIENT_KINDS.name() {
                     t.erase(&w, id).unwrap();
@@ -1045,7 +1049,7 @@ fn v1_log_records_load_from_a_store() {
     let mut doc = Doc::new(S).unwrap();
     let u = doc.replace_text_as(5, "source", "old\n").unwrap().unwrap();
     // write a v1 record directly, as a format-1 store holds it
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     w.open_table(UPDATES)
         .unwrap()
         .insert((id, 1), enc_entry_v1(&entry("a", 5, u)).as_slice())
@@ -1066,7 +1070,7 @@ fn older_formats_are_stamped_current_and_newer_refused() {
     let d = TmpDir::new("format");
     {
         let s = DocStore::open(d.db()).unwrap();
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(META)
             .unwrap()
             .insert("store_format", 1u64)
@@ -1095,7 +1099,7 @@ fn older_formats_are_stamped_current_and_newer_refused() {
             (5, 6, 8, 8)
         );
         drop(r);
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(META)
             .unwrap()
             .insert("store_format", 6u64)
@@ -1106,7 +1110,7 @@ fn older_formats_are_stamped_current_and_newer_refused() {
     assert_eq!(DocStore::open(d.db()).unwrap().format().unwrap(), 6);
     {
         let s = DocStore::open(d.db()).unwrap();
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(META)
             .unwrap()
             .insert("store_format", 7u64)
@@ -1132,9 +1136,11 @@ fn older_formats_are_stamped_current_and_newer_refused() {
 
 /// A blob doc in `s` (space `ws-1`) with its import by `kit:import`.
 fn blob_doc(s: &DocStore, p: &str) -> DocId {
-    let k = s.blob_space_or_create("ws-1", [7; 32]).unwrap();
+    let k = s
+        .blob_space_or_create("ws-1", [7; 32], crate::store::KIT)
+        .unwrap();
     let b = crate::blob::BlobId::from_slice(&[1; 32]).unwrap();
-    s.blob_index(k.no, &b, 3, 1).unwrap();
+    s.blob_index(k.no, &b, 3, 1, crate::store::KIT).unwrap();
     let mut m = meta(p);
     m.pack = BLOB_DOC_PACK.into();
     let v = BlobVersion::new(b, 3, 1, "kit:import", "import", "disk", BlobReason::Import);
@@ -1142,10 +1148,10 @@ fn blob_doc(s: &DocStore, p: &str) -> DocId {
 }
 
 /// Version `n`'s blob (indexed in space `ws-1`).
-fn blob_v(s: &DocStore, n: u8, author: &str, obo: Option<&str>) -> BlobVersion {
+pub(super) fn blob_v(s: &DocStore, n: u8, author: &str, obo: Option<&str>) -> BlobVersion {
     let k = s.blob_space("ws-1").unwrap().unwrap();
     let b = crate::blob::BlobId::from_slice(&[n; 32]).unwrap();
-    s.blob_index(k.no, &b, 3, 1).unwrap();
+    s.blob_index(k.no, &b, 3, 1, crate::store::KIT).unwrap();
     let mut v = BlobVersion::new(
         b,
         3,
@@ -1225,7 +1231,7 @@ fn a_format_3_store_is_upgraded_in_place_with_its_approvals() {
         ];
         s.commit_blob_versions(id, "ws-1", 1, &vs, None).unwrap();
         // what a format-3 store holds: no blob_approvals table, stamped 3
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         assert!(w.delete_table(blob::BLOB_APPROVALS).unwrap());
         w.open_table(META)
             .unwrap()
@@ -1286,6 +1292,7 @@ fn a_format_4_store_is_upgraded_in_place_with_provenance() {
                 insert: "xy".into(),
                 deleted: "q".into(),
                 redacted: false,
+                replaced_gone: false,
                 roots,
             }],
         }],
@@ -1309,7 +1316,7 @@ fn a_format_4_store_is_upgraded_in_place_with_provenance() {
         let s = DocStore::open(d.db()).unwrap();
         let id = s.create(&meta("p.md")).unwrap();
         // what a format-4 store holds: no provenance table, stamped 4
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         assert!(w.delete_table(PROVENANCE).unwrap());
         w.open_table(META)
             .unwrap()
@@ -1349,6 +1356,7 @@ fn a_format_4_store_is_upgraded_in_place_with_provenance() {
         row_marks: Vec::new(),
         col_remap: false,
         note_rows: Vec::new(),
+        step_windows: Vec::new(),
         blob_refs: Default::default(),
     };
     s.commit_changes(id, &[entry], &[change], &[]).unwrap();
@@ -1455,6 +1463,40 @@ fn host_table_is_opaque_and_transactional() {
     );
 }
 
+/// The store library's two errors that name a source file of the build keep its name and line,
+/// never its folders, also inside another message; any other error is as it says.
+#[test]
+fn a_store_error_names_no_folder_of_the_build() {
+    let d = TmpDir::new("build-folder");
+    let db = Database::create(d.db()).unwrap();
+    let w = db.begin_write().unwrap();
+    let _first = w.open_table(META).unwrap();
+    let e = w.open_table(META).expect_err("control: opened twice");
+    let said = StoreError::from(e).to_string();
+    let place = said.split("already opened at: ").nth(1);
+    let place = place.expect("control: it says where");
+    assert!(
+        place.contains(".rs:") && !place.contains(['/', '\\']),
+        "row: the file and the line alone: {said}"
+    );
+    for (text, want) in [
+        (
+            "Poisoned internal lock: /home/ann/.cargo/registry/src/x/redb/src/db.rs:12:9",
+            "Poisoned internal lock: db.rs:12:9",
+        ),
+        (
+            "DB corrupted: t: Table 'a' already opened at: C:\\Users\\ann b\\src\\tx.rs:1:2",
+            "DB corrupted: t: Table 'a' already opened at: tx.rs:1:2",
+        ),
+        (
+            "I/O error: disk full (os error 28)",
+            "I/O error: disk full (os error 28)",
+        ),
+    ] {
+        assert_eq!(db_text(text.to_owned()), want);
+    }
+}
+
 /// v0.9.5 (rollback): a store holding a table this kit doesn't know (one a newer kit added
 /// without a format bump) is refused for a rewrite with `StoreError::NewerData` (the
 /// registry's `MPC-E502 store_newer`), its message naming the table and the kit to upgrade
@@ -1468,7 +1510,7 @@ fn a_newer_kits_table_refuses_the_rewrite_and_changes_nothing() {
         let s = DocStore::open(d.db()).unwrap();
         s.create(&meta("a.md")).unwrap();
         s.add_table_for_tests(name, multimap).unwrap();
-        let before = std::fs::read(d.db()).unwrap();
+        let before = s.file_bytes_for_tests().unwrap();
         let want = StoreError::NewerData {
             table: name.to_owned(),
         };
@@ -1483,7 +1525,7 @@ fn a_newer_kits_table_refuses_the_rewrite_and_changes_nothing() {
             )
         );
         assert_eq!(
-            std::fs::read(d.db()).unwrap(),
+            s.file_bytes_for_tests().unwrap(),
             before,
             "{name}: the store unchanged"
         );
@@ -1531,6 +1573,10 @@ fn every_table_is_listed_once() {
     // mints an agent's or an own replica's client ID; `doc_blob_refs` with the first name
     let lazy = [
         "authored".to_owned(),
+        // the windows of undo steps, with the first undo or redo whose step is held by its change
+        "undo_step_windows".to_owned(),
+        // packed runs, with the first change putting back over 512 runs of one client
+        "provenance_runs".to_owned(),
         "elem_writes".to_owned(),
         "row_marks".to_owned(),
         "overwrite_notes".to_owned(),
@@ -1557,6 +1603,10 @@ fn every_table_is_listed_once() {
         "blob_verbs".to_owned(),
         // a file type's verb log of a tier-0 version, with the first log a pack records
         "blob_verb_logs".to_owned(),
+        // who wrote a version and who named it, with the first version a session cuts or names
+        "version_people".to_owned(),
+        "version_authors".to_owned(),
+        "blob_version_namers".to_owned(),
         // a live doc's carrier and its versions', with the first
         "live_carriers".to_owned(),
         "version_carriers".to_owned(),
@@ -1595,7 +1645,7 @@ fn every_table_is_listed_once() {
     // nothing but a widened change creates it: not a delete, a window prune, a purge, a
     // rewrite or a reopen
     let id = s.create(&meta("a.md")).unwrap();
-    s.prune_reverts(id, &[1], &[]).unwrap();
+    s.prune_reverts(id, &[1], &[], crate::store::KIT).unwrap();
     let needles = Needles::new([&b"nothing-here"[..]], false);
     s.purge_doc(
         id,
@@ -1604,6 +1654,7 @@ fn every_table_is_listed_once() {
             state: &[],
             changes: Pick::None,
             versions: Pick::None,
+            text: None,
             needles: &needles,
             sync: None,
             key: [7; 32],
@@ -1612,7 +1663,11 @@ fn every_table_is_listed_once() {
             ref_roots: &[],
             live_refs: Default::default(),
             now: 0,
+            walked: None,
+            keys_gone: &[],
+            prov_rows: None,
         },
+        crate::store::KIT,
     )
     .unwrap();
     s.delete_doc(id, 1).unwrap();
@@ -1657,6 +1712,7 @@ fn an_open_sweeps_what_an_older_kit_left_in_the_authored_table() {
                         insert: format!("wo{secret}"),
                         deleted: "wordX".into(),
                         redacted: false,
+                        replaced_gone: false,
                         roots: None,
                     },
                     RecordHunk {
@@ -1665,6 +1721,7 @@ fn an_open_sweeps_what_an_older_kit_left_in_the_authored_table() {
                         insert: "SEED".into(),
                         deleted: "seed".into(),
                         redacted: false,
+                        replaced_gone: false,
                         roots: None,
                     },
                 ],
@@ -1680,6 +1737,7 @@ fn an_open_sweeps_what_an_older_kit_left_in_the_authored_table() {
         row_marks: Vec::new(),
         col_remap: false,
         note_rows: Vec::new(),
+        step_windows: Vec::new(),
         blob_refs: Default::default(),
     };
     let (sa, sb) = ("ALPHA-SECRET-QXJZ", "BRAVO-SECRET-VKWP");
@@ -1691,7 +1749,7 @@ fn an_open_sweeps_what_an_older_kit_left_in_the_authored_table() {
     // the older kit: deletes doc `a` (every table it knows, so not `authored`) and purges
     // doc `b` by its secret (the record's hunk redacted, its rewrite refused: the
     // authored row and the freed pages keep the text)
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     for (t, how) in DOC_TABLES {
         if *how == Erase::Range && t.name() != "authored" {
             t.erase(&w, a).unwrap();
@@ -1774,7 +1832,7 @@ fn store_with_leftover(tag: &str, format: u64) -> (TmpDir, DocId) {
     let d = TmpDir::new(tag);
     let s = DocStore::open(d.db()).unwrap();
     let id = s.create(&meta("a.md")).unwrap();
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     {
         let mut m = w.open_table(META).unwrap();
         m.remove(AUTHORED_SWEPT_KEY).unwrap();
@@ -1796,7 +1854,7 @@ fn plant_leftover(s: &DocStore, id: DocId) {
             insert: "LEFT-BY-AN-OLDER-KIT".into(),
         }],
     )]);
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     w.open_table(AUTHORED)
         .unwrap()
         .insert((id, 1), row.as_slice())
@@ -1906,6 +1964,7 @@ fn authored_hunks_side_table() {
                     insert: insert.into(),
                     deleted: deleted.into(),
                     redacted: false,
+                    replaced_gone: false,
                     roots: None,
                 })
                 .collect(),
@@ -1921,6 +1980,7 @@ fn authored_hunks_side_table() {
         row_marks: Vec::new(),
         col_remap: false,
         note_rows: Vec::new(),
+        step_windows: Vec::new(),
         blob_refs: Default::default(),
     };
     let widened = record(&[(0, 5, "woRD-SECRET1", "wordX"), (6, 10, "SEED", "seed")]);
@@ -1968,27 +2028,29 @@ fn authored_hunks_side_table() {
     // a rewrite copies the row; leaving the window drops it with its record
     s.rewrite_file().unwrap();
     assert_eq!(s.authored_hunks(id, 1).unwrap(), Some(authored.clone()));
-    let w2 = s.begin_write().unwrap();
+    let w2 = s.begin_write(crate::store::KIT).unwrap();
     history::put_changes(
         &w2,
         id,
         &[4],
         &[change(widened.clone(), Some(authored.clone()))],
+        false,
     )
     .unwrap();
     w2.commit().unwrap();
-    s.prune_reverts(id, &[4], &[]).unwrap();
+    s.prune_reverts(id, &[4], &[], crate::store::KIT).unwrap();
     assert_eq!(s.authored_hunks(id, 4).unwrap(), None);
     assert_eq!(s.change_hunks(id, 4).unwrap(), None);
 
-    // a purge by needle: the record's first hunk is redacted, so the authored hunk inside it
-    // is blanked; the second (not matched) keeps its insert and every position stays
+    // a purge by needle: the record's first hunk is redacted, so the told row goes and the record tells
+    // the change: the second hunk (not matched) keeps its insert, and every position stays
     let needles = Needles::new([&b"SECRET1"[..], &b"woRD-SECRET1"[..]], false);
     let purge = |changes: Pick| DocPurge {
         head: 3,
         state: &[],
         changes,
         versions: Pick::None,
+        text: None,
         needles: &needles,
         sync: None,
         key: [7; 32],
@@ -1997,27 +2059,32 @@ fn authored_hunks_side_table() {
         ref_roots: &[],
         live_refs: Default::default(),
         now: 0,
+        walked: None,
+        keys_gone: &[],
+        prov_rows: None,
     };
-    s.purge_doc(id, &purge(Pick::None)).unwrap();
+    s.purge_doc(id, &purge(Pick::None), crate::store::KIT)
+        .unwrap();
     let rec = s.revert_record(id, 1).unwrap().unwrap();
     assert!(rec.roots[0].hunks[0].redacted && !rec.roots[0].hunks[1].redacted);
-    let blanked: RootHunks = vec![("source".into(), vec![hunk(2, 5, ""), hunk(6, 10, "SEED")])];
-    assert_eq!(s.authored_hunks(id, 1).unwrap(), Some(blanked.clone()));
-    assert_eq!(s.change_hunks(id, 1).unwrap(), Some(blanked));
+    let left: RootHunks = vec![("source".into(), vec![hunk(0, 5, ""), hunk(6, 10, "SEED")])];
+    assert_eq!(s.authored_hunks(id, 1).unwrap(), None);
+    assert_eq!(s.change_hunks(id, 1).unwrap(), Some(left));
     // taken whole: every insert goes
-    s.purge_doc(id, &purge(Pick::Set([1].into()))).unwrap();
-    assert_eq!(
-        s.authored_hunks(id, 1).unwrap(),
-        Some(vec![(
-            "source".into(),
-            vec![hunk(2, 5, ""), hunk(6, 10, "")]
-        )])
-    );
+    s.purge_doc(id, &purge(Pick::Set([1].into())), crate::store::KIT)
+        .unwrap();
+    let left: RootHunks = vec![("source".into(), vec![hunk(0, 5, ""), hunk(6, 10, "")])];
+    assert_eq!(s.change_hunks(id, 1).unwrap(), Some(left));
     // an authored row whose record is gone is deleted by a purge
-    let w3 = s.begin_write().unwrap();
+    let w3 = s.begin_write(crate::store::KIT).unwrap();
+    let row = history::enc_authored(&authored);
+    let mut t = w3.open_table(AUTHORED).unwrap();
+    t.insert((id, 1), row.as_slice()).unwrap();
+    drop(t);
     w3.open_table(REVERTS).unwrap().remove((id, 1)).unwrap();
     w3.commit().unwrap();
-    s.purge_doc(id, &purge(Pick::None)).unwrap();
+    s.purge_doc(id, &purge(Pick::None), crate::store::KIT)
+        .unwrap();
     assert!(s
         .begin_read()
         .unwrap()
@@ -2028,8 +2095,8 @@ fn authored_hunks_side_table() {
         .is_none());
 
     // a delete erases the table's rows (tables_holding lists every per-doc table)
-    let w4 = s.begin_write().unwrap();
-    history::put_changes(&w4, id, &[5], &[change(widened, Some(authored))]).unwrap();
+    let w4 = s.begin_write(crate::store::KIT).unwrap();
+    history::put_changes(&w4, id, &[5], &[change(widened, Some(authored))], false).unwrap();
     w4.commit().unwrap();
     assert!(s.tables_holding(id).unwrap().contains(&"authored"));
     s.delete_doc(id, 100).unwrap();
@@ -2054,13 +2121,14 @@ fn promote_written_sync_equals_promote_pending_sync() {
     m.synced_hash = Some(sync.hash.clone());
     m.synced_seq = sync.seq;
     // a: the read-back way; b: from the recorded bytes
-    s.set_pending_sync(a, &sync).unwrap();
-    s.promote_pending_sync(a, &m).unwrap();
+    s.set_pending_sync(a, &sync, crate::store::KIT).unwrap();
+    s.promote_pending_sync(a, &m, crate::store::KIT).unwrap();
     let mut mb = s.meta(b).unwrap();
     mb.synced_hash = m.synced_hash.clone();
     mb.synced_seq = m.synced_seq;
-    let p = s.set_pending_sync(b, &sync).unwrap();
-    s.promote_written_sync(b, &mb, &p).unwrap();
+    let p = s.set_pending_sync(b, &sync, crate::store::KIT).unwrap();
+    s.promote_written_sync(b, &mb, &p, crate::store::KIT)
+        .unwrap();
     assert_eq!(s.sync_states(a).unwrap(), (Some(sync.clone()), None));
     assert_eq!(s.sync_states(b).unwrap(), s.sync_states(a).unwrap());
     assert_eq!(
@@ -2070,11 +2138,11 @@ fn promote_written_sync_equals_promote_pending_sync() {
     assert_eq!(s.meta(b).unwrap().synced_seq, s.meta(a).unwrap().synced_seq);
     // nothing in flight any more: both refuse
     assert!(matches!(
-        s.promote_pending_sync(a, &m),
+        s.promote_pending_sync(a, &m, crate::store::KIT),
         Err(StoreError::Corrupt(_))
     ));
     assert!(matches!(
-        s.promote_written_sync(b, &mb, &p),
+        s.promote_written_sync(b, &mb, &p, crate::store::KIT),
         Err(StoreError::Corrupt(_))
     ));
 }
@@ -2116,6 +2184,7 @@ fn ref_change(names: &[crate::blob::BlobId], strict: bool) -> NewChange {
         row_marks: Vec::new(),
         col_remap: false,
         note_rows: Vec::new(),
+        step_windows: Vec::new(),
         blob_refs: BlobRefScan {
             roots: &["props"],
             strict,
@@ -2125,12 +2194,15 @@ fn ref_change(names: &[crate::blob::BlobId], strict: bool) -> NewChange {
 
 /// The space of [`key`], with one indexed blob per byte in `seeds`.
 fn blobs_in(s: &DocStore, seeds: &[u8]) -> (u64, Vec<crate::blob::BlobId>) {
-    let k = s.blob_space_or_create(&key("a.md").space, [7; 32]).unwrap();
+    let k = s
+        .blob_space_or_create(&key("a.md").space, [7; 32], crate::store::KIT)
+        .unwrap();
     let ids = seeds
         .iter()
         .map(|b| {
             let id = crate::blob::BlobId::from_slice(&[*b; 32]).unwrap();
-            s.blob_index(k.no, &id, 10, 1_000).unwrap();
+            s.blob_index(k.no, &id, 10, 1_000, crate::store::KIT)
+                .unwrap();
             id
         })
         .collect();
@@ -2191,7 +2263,7 @@ fn an_open_gives_back_the_references_of_a_doc_an_older_kit_deleted() {
     assert_eq!(s.blob_row(no, &ids[0]).unwrap().unwrap().refs, 2);
     assert_eq!(s.blob_row(no, &ids[1]).unwrap().unwrap().refs, 1);
     // what an older kit's delete does: every table it knows, so not this one
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     for (t, how) in DOC_TABLES {
         if *how == Erase::Range && t.name() != CLIENT_KINDS.name() {
             t.erase(&w, a).unwrap();
@@ -2252,6 +2324,7 @@ fn an_edit_and_its_row_land_together() {
         row_marks: Vec::new(),
         col_remap: false,
         note_rows: Vec::new(),
+        step_windows: Vec::new(),
         blob_refs: Default::default(),
     };
     let e = entry("ann", 7, vec![1]);
@@ -2313,7 +2386,7 @@ fn raw_rows(s: &DocStore, id: DocId) -> Vec<(Seq, Vec<u8>)> {
 /// Log `entries` in doc `id`'s log after its last row, past every check a store write makes:
 /// a log of mixed engines, as only damage leaves one, for the checks of what reads it.
 fn put_raw(s: &DocStore, id: DocId, entries: &[LogEntry]) {
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     {
         let mut t = w.open_table(UPDATES).unwrap();
         let last = t
@@ -2698,7 +2771,7 @@ fn an_entry_of_another_engine_is_refused_at_every_log_write() {
 
     // a promotion of a blob doc to a Yrs text doc
     let b = blob_doc(&s, "b.md");
-    let last = blob::last_vid(&s.begin_write().unwrap(), b).unwrap();
+    let last = blob::last_vid(&s.begin_write(crate::store::KIT).unwrap(), b).unwrap();
     let bm = meta("b.md");
     let change = NewChange {
         info: ChangeInfo::new(ChangeKind::Edit, "a", "cli", 5),
@@ -2715,6 +2788,7 @@ fn an_entry_of_another_engine_is_refused_at_every_log_write() {
         row_marks: Vec::new(),
         col_remap: false,
         note_rows: Vec::new(),
+        step_windows: Vec::new(),
         blob_refs: BlobRefScan::default(),
     };
     let sync = SyncState {
@@ -2736,7 +2810,7 @@ fn an_entry_of_another_engine_is_refused_at_every_log_write() {
         now: 0,
     };
     assert_eq!(
-        s.promote_blob_doc(b, &rows).err(),
+        s.promote_blob_doc(b, &rows, crate::store::KIT).err(),
         Some(refused(b, "the native engine", &bm)),
         "row: a promotion logging a native entry in a Yrs doc is refused"
     );
@@ -2864,6 +2938,7 @@ fn an_engine_restamp_under_a_log_is_refused() {
         row_marks: Vec::new(),
         col_remap: false,
         note_rows: Vec::new(),
+        step_windows: Vec::new(),
         blob_refs: BlobRefScan::default(),
     };
     let e = s
@@ -2875,6 +2950,7 @@ fn an_engine_restamp_under_a_log_is_refused() {
             &[],
             &native(before.clone()),
             &synced,
+            crate::store::KIT,
         )
         .err();
     assert_eq!(
@@ -2890,15 +2966,17 @@ fn an_engine_restamp_under_a_log_is_refused() {
     );
 
     // a write-back's synced state
-    s.set_pending_sync(y, &synced).unwrap();
+    s.set_pending_sync(y, &synced, crate::store::KIT).unwrap();
     assert_eq!(
-        s.promote_pending_sync(y, &native(before.clone())).err(),
+        s.promote_pending_sync(y, &native(before.clone()), crate::store::KIT)
+            .err(),
         Some(refused(y, "Yrs")),
         "row: a write-back's sync restamping a Yrs doc native is refused"
     );
-    let p = s.set_pending_sync(y, &synced).unwrap();
+    let p = s.set_pending_sync(y, &synced, crate::store::KIT).unwrap();
     assert_eq!(
-        s.promote_written_sync(y, &native(before.clone()), &p).err(),
+        s.promote_written_sync(y, &native(before.clone()), &p, crate::store::KIT)
+            .err(),
         Some(refused(y, "Yrs")),
         "row: a written sync restamping a Yrs doc native is refused"
     );
@@ -2916,7 +2994,7 @@ fn a_doc_of_another_engine_is_refused_whole_at_load() {
     let id = s.create(&meta("a.md")).unwrap();
     put_raw(&s, id, &[native_entry("a", 5, 1)]);
     {
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         w.open_table(UPDATES)
             .unwrap()
             .insert((id, 2), [9u8, 9, 9].as_slice())
@@ -3086,6 +3164,69 @@ fn a_native_doc_never_reaches_the_yrs_replay() {
     assert_eq!(d.text("source").unwrap(), "one\ntwo\n");
 }
 
+/// A doc made before its original had a name gets it at the next retention, whether anything is
+/// thinned or not, and only its original: a name somebody gave stays, and a doc whose first version
+/// left is the import's no more gets none. `MPC_BETA_PLANT=original-unnamed` fails at the first.
+#[test]
+fn retention_names_an_original_that_has_no_name() {
+    let t = TmpDir::new("original-name");
+    let s = DocStore::open(t.db()).unwrap();
+    let v = |seq, reason, name: Option<&str>| Version {
+        seq,
+        at_ms: 1_000 + seq,
+        reason,
+        name: name.map(str::to_owned),
+        authors: vec!["person:sam".into()],
+        content: vec![("source".into(), Neutral::Text(format!("text {seq}\n")))],
+        codec: None,
+    };
+    let keep = Retention {
+        keep_all_ms: u64::MAX,
+        hourly_until_ms: u64::MAX,
+        max_count: 2,
+        max_bytes: u64::MAX,
+        order: Order::OldestFirst,
+    };
+    // the first version's reason and name, how many follow it, then what each doc's first one is
+    // called after
+    let kits = Some(ORIGINAL_NAME);
+    let rows = [
+        ("unnamed.md", VersionReason::Import, None, 1, kits),
+        ("thinned.md", VersionReason::Import, None, 5, kits),
+        (
+            "named.md",
+            VersionReason::Import,
+            Some("mine"),
+            5,
+            Some("mine"),
+        ),
+        ("gone.md", VersionReason::Idle, None, 1, None),
+    ];
+    for (path, reason, name, after, want) in rows {
+        let id = s.create(&meta(path)).unwrap();
+        s.put_version(id, &v(1, reason, name)).unwrap();
+        for k in 0..after {
+            s.put_version(id, &v(2 + k, VersionReason::Idle, None))
+                .unwrap();
+        }
+        s.thin_versions(id, 10_000, &keep, &Default::default(), crate::store::KIT)
+            .unwrap();
+        let heads = s.version_infos(id).unwrap();
+        let first = &heads[0];
+        let got = (first.name.as_deref(), first.original, first.kit_name);
+        let original = reason == VersionReason::Import;
+        assert_eq!(got, (want, original, want == kits), "row: {path}");
+        let rest = heads.iter().skip(1);
+        assert!(
+            rest.clone()
+                .all(|v| !v.original && !v.kit_name && v.name.is_none()),
+            "row: {path}: no other is named: {heads:?}"
+        );
+        let text = s.version(id, first.id).unwrap().content;
+        assert_eq!(text, v(1, reason, None).content, "row: {path}: its text");
+    }
+}
+
 /// One doc whose own row doesn't decode never keeps the store shut after a stop: the open that
 /// retires writers (`seq_floor.rs`) takes such a doc for one this build can't read, and retires
 /// its. Grouped commits, the store's file copied while it was open, as a killed process leaves it.
@@ -3101,7 +3242,7 @@ fn a_damaged_doc_never_shuts_the_store_after_a_stop() {
     for id in [bad, good] {
         s.set_client_kind(id, 11, "bot", false).unwrap();
     }
-    let w = s.begin_write().unwrap();
+    let w = s.begin_write(crate::store::KIT).unwrap();
     w.open_table(DOCS)
         .unwrap()
         .insert(bad, [0xff_u8; 3].as_slice())
@@ -3110,7 +3251,7 @@ fn a_damaged_doc_never_shuts_the_store_after_a_stop() {
     s.flush().unwrap();
     assert!(s.meta(bad).is_err(), "control: its row doesn't decode");
     let left = t.0.join("left.redb");
-    std::fs::copy(t.db(), &left).unwrap();
+    std::fs::write(&left, s.file_bytes_for_tests().unwrap()).unwrap();
     let s = DocStore::open_with(&left, grouped);
     assert!(s.is_ok(), "row: the store opens: {:?}", s.err());
     let s = s.unwrap();
@@ -3155,7 +3296,7 @@ fn a_doc_a_recovery_skipped_is_given_no_version_again() {
         ("seq", true),
         ("blob", true),
     ] {
-        std::fs::copy(t.db(), &left).unwrap();
+        crate::store::closed_file::copy_closed(&t.db(), &left).unwrap();
         damage::put_meta(&left, "grouped_open", 1);
         if alone {
             assert_eq!(damage::clear_meta(&left, "seq_floor/"), 2, "control");
@@ -3167,7 +3308,7 @@ fn a_doc_a_recovery_skipped_is_given_no_version_again() {
             assert_eq!(s.recovered().is_some(), recovery, "control: {space}");
             let given = match space {
                 "seq" => s.append(bad, &more).map(|v| v[0]),
-                _ => s.blob_before_next_in(&s.begin_write().unwrap(), bad, 1),
+                _ => s.blob_before_next_in(&s.begin_write(crate::store::KIT).unwrap(), bad, 1),
             };
             let refused = Err(StoreError::Corrupt("a version floor"));
             assert_eq!(
@@ -3180,4 +3321,94 @@ fn a_doc_a_recovery_skipped_is_given_no_version_again() {
             }
         }
     }
+}
+
+/// A doc whose snapshot row doesn't decode takes no new change on top of it, though log rows follow
+/// the snapshot: neither an open doc's commit (it knows its last version), nor an outside save's (it
+/// knows the version it comes after), nor one that knows nothing. Each is refused as the doc's
+/// damage, and nothing is written. (A guard for the log's end read without the whole snapshot,
+/// which is to come with a design of its own.)
+#[test]
+fn a_damaged_snapshot_takes_no_new_change() {
+    let t = TmpDir::new("damaged-snapshot");
+    let s = DocStore::open(t.db()).unwrap();
+    let id = s.create(&meta("a.md")).unwrap();
+    let some = |n: usize| vec![entry("p", 7, vec![1, 2, 3]); n];
+    s.append(id, &some(4)).unwrap();
+    s.compact(id, 4, &[9; 50]).unwrap();
+    assert_eq!(
+        s.append(id, &some(2)).unwrap(),
+        [5, 6],
+        "control: rows after it"
+    );
+    let w = s.begin_write(crate::store::KIT).unwrap();
+    w.open_table(SNAPSHOTS)
+        .unwrap()
+        .insert(id, [0xff_u8; 3].as_slice())
+        .unwrap();
+    w.commit().unwrap();
+    let rows = |s: &DocStore| {
+        let r = s.begin_read().unwrap();
+        let t = r.open_table(UPDATES).unwrap();
+        t.range((id, 0)..=(id, u64::MAX)).unwrap().count()
+    };
+    assert_eq!(rows(&s), 2, "control: the two rows");
+    let change = NewChange {
+        info: ChangeInfo::new(ChangeKind::Edit, "p", "cli", 5),
+        record: RevertRecord {
+            author: "p".into(),
+            on_behalf_of: None,
+            at_ms: 5,
+            roots: Vec::new(),
+            elems: Vec::new(),
+        },
+        span: None,
+        provenance: Vec::new(),
+        authored: None,
+        row_marks: Vec::new(),
+        col_remap: false,
+        note_rows: Vec::new(),
+        step_windows: Vec::new(),
+        blob_refs: BlobRefScan::default(),
+    };
+    let synced = SyncState {
+        hash: vec![1; 32],
+        seq: 7,
+        state: Vec::new(),
+    };
+    let m = s.meta(id).unwrap();
+    let changes = std::slice::from_ref(&change);
+    let tries = [
+        (
+            "an open doc's commit",
+            s.commit_changes_with(
+                id,
+                &some(1),
+                changes,
+                &[],
+                &[],
+                By::default(),
+                crate::store::KIT,
+            ),
+        ),
+        (
+            "an outside save's",
+            s.commit_disk(
+                id,
+                7,
+                &some(1),
+                changes,
+                &[],
+                &m,
+                &synced,
+                crate::store::KIT,
+            ),
+        ),
+        ("one that knows nothing", s.append(id, &some(1))),
+    ];
+    for (how, got) in tries {
+        let damage = matches!(got, Err(StoreError::Corrupt(_)));
+        assert!(damage, "row: {how}: refused as damage: {got:?}");
+    }
+    assert_eq!(rows(&s), 2, "row: nothing written");
 }

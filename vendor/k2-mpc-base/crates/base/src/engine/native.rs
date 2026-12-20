@@ -30,7 +30,9 @@
 //!   structured root is refused (`MPC-E162`). Test builds also make stored docs whose list and
 //!   map roots are the engine's own kinds ([`RootRule::Structured`]); the adapter edits and
 //!   reads them through the one module that uses the engine's list and map surface
-//!   (`structured.rs`), which the rows reach only through those docs.
+//!   (`structured.rs`), which the rows reach only through those docs. The conformance suite
+//!   makes such docs in memory for its structured rules
+//!   (`conformance::replica::native_structured`), never through a session.
 //! - **Hardening: a refused apply leaves no trace; the replica is reopened on an apply error.**
 //!   A refused check changes nothing (the engine checks before it applies). An apply that
 //!   errs after its check passed drops the replica: it is reopened from its records (the
@@ -79,9 +81,9 @@ use kessel_crdt::schema::{Root, RootKind, Schema as NSchema};
 use kessel_crdt::text::Hunk as NHunk;
 use kessel_crdt::{AgentId, Untrusted};
 
-use super::{missing_deps, BlameRun, EngineDoc, IdOrder, Made, Units};
+use super::{missing_deps, BlameRun, EngineDoc, IdOrder, Made, Place, Units};
 use crate::doc::{ClientId, DocError, Edit, UpdateInfo};
-use crate::elem::{Applied, Edited, ElemState, Facet, Key, Value, WriteId};
+use crate::elem::{Applied, Edited, ElemState, Facet, Key, StreamOp, Value, WriteId};
 use crate::schema::{Kind, Schema};
 use crate::text::diff::HunkError;
 
@@ -91,12 +93,17 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod copy_test_hooks;
 mod cut;
+mod fault;
 mod structured;
 #[cfg(test)]
 pub(crate) use copy_test_hooks::{CopyKeys, COPY_KEYS, COPY_LOADS};
 #[cfg(test)]
 pub(crate) use cut::cut_every;
 pub(crate) use cut::CutError;
+#[cfg(test)]
+pub(crate) use fault::NEXT_FAULT;
+use fault::{engine_call, Live};
+pub(crate) use fault::{reloads, EngineCall};
 
 /// The largest seq the engine makes (2^53 − 1).
 const MAX_SEQ: u64 = (1 << 53) - 1;
@@ -167,6 +174,10 @@ pub(crate) struct StoredRecords {
     /// This instance's hold on the doc in the store: a purge is refused while another live
     /// instance holds it (a copy of these records shares it).
     hold: Arc<crate::store::OpenMark>,
+    /// The store's rollback epoch when this instance read the doc (grouped commits,
+    /// `store/group.rs`): every write of its records is the doc's at it
+    /// ([`crate::store::WriteAs::Doc`]), refused once a commit failed at the disk since.
+    epoch: u64,
 }
 
 impl StoredRecords {
@@ -178,11 +189,12 @@ impl StoredRecords {
         id: crate::store::DocId,
         gens: &crate::store::GensKey,
     ) -> Result<Option<Self>, crate::store::StoreError> {
+        let epoch = store.rollback_epoch();
         // the hold first: a purge that commits after it counts this instance
         let hold = store.hold_native(id);
         Ok(store
             .native_gen(gens, id)?
-            .map(|gen| StoredRecords::held(store, id, gen, hold, gens.clone())))
+            .map(|gen| StoredRecords::held(store, id, gen, hold, gens.clone(), epoch)))
     }
 
     /// Doc `id`'s generation `gen` in `store`, read under `hold` (taken before `gen` was
@@ -193,6 +205,7 @@ impl StoredRecords {
         gen: crate::store::NativeGen,
         hold: Arc<crate::store::OpenMark>,
         gens: crate::store::GensKey,
+        epoch: u64,
     ) -> Self {
         StoredRecords {
             store,
@@ -205,6 +218,7 @@ impl StoredRecords {
             overlay_delta: 0,
             split: None,
             hold,
+            epoch,
         }
     }
 
@@ -618,6 +632,9 @@ pub(crate) enum AdapterPlant {
     /// The hunk check takes every offset within the text as a character boundary
     /// (`hunk-boundary-unchecked`).
     HunkBoundaryUnchecked,
+    /// A text edit asks the engine for its hunks in a build that doesn't read them
+    /// (`hunks-left-on`).
+    HunksLeftOn,
     /// The kit's hunk check is skipped on the native path (`hunk-check-skipped`): the hunks
     /// reach the engine unchecked, so only the engine's own check (and the adapter's backstop
     /// naming its refusals) is left.
@@ -661,6 +678,20 @@ pub(crate) enum AdapterPlant {
     /// A cut's store switch is released at its adoption, before the store's commit of the new
     /// generation (`cut-switch-released-before-commit`).
     CutSwitchReleasedBeforeCommit,
+    /// A list or map op that writes nothing (a restore of a live element, a delete of a deleted one
+    /// or of an absent map key) is refused, nothing of its change applied (`noop-refused`).
+    NoopRefused,
+    /// An element the engine keeps as dropped reads as live (`dropped-reads-live`).
+    DroppedReadsLive,
+    /// A move to right after an element is sent to the engine as one to right before it
+    /// (`move-lands-before`).
+    MoveLandsBefore,
+    /// A merge's stream reads the kit's masked holder ([`EngineDoc::winner`]) as an op's write, so
+    /// a merged restore and a merged map delete name none (`stream-reads-masked`).
+    StreamReadsMasked,
+    /// A merge's stream names an element's insert as the write of any op it holds the register of,
+    /// a restore's or a move's included (`stream-names-insert`).
+    StreamNamesInsert,
 }
 
 #[cfg(any(test, feature = "conformance"))]
@@ -727,6 +758,7 @@ mod adapter_plant {
                 "firsts-read-whole-text" => AdapterPlant::FirstsReadWholeText,
                 "check-hunks-read-whole-text" => AdapterPlant::CheckHunksReadWholeText,
                 "hunk-boundary-unchecked" => AdapterPlant::HunkBoundaryUnchecked,
+                "hunks-left-on" => AdapterPlant::HunksLeftOn,
                 "hunk-check-skipped" => AdapterPlant::HunkCheckSkipped,
                 "read-cow-default-on-records" => AdapterPlant::ReadCowDefaultOnRecords,
                 "read-cow-default-on-stored-records" => AdapterPlant::ReadCowDefaultOnStoredRecords,
@@ -742,6 +774,11 @@ mod adapter_plant {
                 "purge-switch-released-at-stage" => AdapterPlant::PurgeSwitchReleasedAtStage,
                 "cut-switch-never-released" => AdapterPlant::CutSwitchNeverReleased,
                 "cut-switch-released-before-commit" => AdapterPlant::CutSwitchReleasedBeforeCommit,
+                "noop-refused" => AdapterPlant::NoopRefused,
+                "dropped-reads-live" => AdapterPlant::DroppedReadsLive,
+                "move-lands-before" => AdapterPlant::MoveLandsBefore,
+                "stream-reads-masked" => AdapterPlant::StreamReadsMasked,
+                "stream-names-insert" => AdapterPlant::StreamNamesInsert,
                 _ => return None,
             })
         }
@@ -1016,9 +1053,29 @@ thread_local! {
     /// Test builds only: reads of a root's whole text by this adapter on this thread (each
     /// walks every leaf of the engine's rope: O(the text)).
     pub(crate) static WHOLE_TEXT_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Test builds only: changes on this thread that asked the engine for their hunks.
+    pub(crate) static HUNKS_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Test builds only: the next change's first list or map entry is made wrong before the
     /// adapter's check reads it (the row of that check).
     pub(crate) static WRONG_NEXT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test builds only: the roots the next change's first text hunk is stamped with in the engine
+    /// ([`stamp_next_edit`]).
+    static STAMP_NEXT: std::cell::Cell<Option<kessel_crdt::codec::id::IdRun>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// What the engine is told beside a kit change's edits: nothing (test builds: [`stamp_next_edit`]'s
+/// stamp, once).
+fn edit_options() -> EditOptions {
+    #[cfg(test)]
+    if let Some(run) = STAMP_NEXT.with(std::cell::Cell::take) {
+        return EditOptions::default().with_restore(kessel_crdt::change::Restores::TextRoots {
+            edit: 0,
+            hunk: 0,
+            roots: vec![run],
+        });
+    }
+    EditOptions::default()
 }
 
 /// Test builds only: make the first list or map entry of `applied` wrong (a live index after it
@@ -1196,9 +1253,15 @@ fn blame_runs_of(doc: &NDoc, root: &str) -> Result<Vec<BlameRun>, Refusal> {
         .collect())
 }
 
+/// Whether this build reads the hunks of an edit's change: a debug build checks them against the
+/// IDs the adapter predicted ([`NativeDoc::check_runs`]); nothing else does. The kit's applied
+/// report is built from the edits themselves, so a release build never asks the engine for them.
+const HUNKS_READ: bool = cfg!(debug_assertions);
+
 /// A native doc (module docs).
 pub(crate) struct NativeDoc {
-    doc: NDoc,
+    /// The engine's doc, with its fault mark (`fault.rs`).
+    doc: Live,
     records: Backing,
     /// The writer config of a stored doc's generation (its load runs under it); `None` for a
     /// doc no store holds made under the defaults ([`config`]'s).
@@ -1215,9 +1278,11 @@ pub(crate) struct NativeDoc {
     /// wiring calls [`NativeDoc::take_s_from_sync_layer`]; the kit's cut, which sets S itself, then
     /// doesn't run (`cut.rs`).
     s_by_sync_layer: bool,
-    /// Whether the doc's own edits ask the engine for their hunks (`Change::applied`). On by
-    /// default; off, edits go through `Engine::edit_without_hunks` and the change carries none
-    /// (the kit's applied report is built from the edits themselves either way).
+    /// Whether the doc's own text edits ask the engine for their hunks (`Change::applied`):
+    /// [`HUNKS_READ`], where the build reads them. Off, edits go through
+    /// `Engine::edit_without_hunks` and the change carries none (the kit's applied report is built
+    /// from the edits themselves either way); the records, text and IDs are the same. A change with
+    /// a list or map edit always asks.
     hunks: bool,
     /// When the doc is due a cut (`cut.rs`): the host's `Config::native_cut_cadence`.
     cadence: crate::session::CutCadence,
@@ -1278,7 +1343,7 @@ pub(crate) fn native_roots(schema: &Schema) -> Result<(), DocError> {
 }
 
 /// Test builds only: a change's identities as `(client, first seq, seqs)`, one per author's run
-/// ([`NativeDoc::change_ids_at`]'s form).
+/// (`NativeDoc::change_ids_at`'s form).
 #[cfg(test)]
 pub(crate) type ChangeIds = Vec<(ClientId, u64, u64)>;
 
@@ -1290,7 +1355,8 @@ pub(crate) enum RootRule {
     /// Text roots only ([`native_roots`]): a list or map root is refused.
     TextOnly,
     /// Text, movable-list and map roots, each as the engine's own kind ([`native_kind`]).
-    /// Test builds only make such a doc (the rows of list and map roots on a native store).
+    /// Only test builds make such a doc (the rows of list and map roots on a native store), and
+    /// the conformance suite (its structured rules' replicas, in memory).
     #[cfg_attr(not(test), allow(dead_code))]
     Structured,
 }
@@ -1502,13 +1568,13 @@ impl NativeDoc {
         // no live native doc keeps its history in memory: the encoders read the records
         doc.evict_history();
         Ok(NativeDoc {
-            doc,
+            doc: Live::new(doc),
             records: Backing::Memory(records),
             writer,
             writeback_sample: WRITEBACK_SAMPLE_SOAK,
             base: 0,
             s_by_sync_layer: false,
-            hunks: true,
+            hunks: HUNKS_READ,
             cadence: crate::session::CutCadence::BETA,
             first_cut: 0,
             key,
@@ -1528,9 +1594,12 @@ impl NativeDoc {
     /// rest), sharing them.
     #[cfg(any(test, feature = "conformance"))]
     pub(crate) fn reload(&self) -> Result<Self, DocError> {
-        self.usable()?;
+        // (a faulted doc too: its records alone are read)
+        if self.poisoned {
+            return Err(DocError::Pending);
+        }
         Ok(NativeDoc {
-            doc: self.load_records()?,
+            doc: Live::new(self.load_records()?),
             records: self.records.clone(),
             writer: self.writer.clone(),
             writeback_sample: self.writeback_sample,
@@ -1557,9 +1626,15 @@ impl NativeDoc {
         self.load_records_reported().map(|(doc, _)| doc)
     }
 
-    /// Refused once the replica couldn't be reopened ([`NativeDoc::reopen`]).
-    fn usable(&self) -> Result<(), DocError> {
-        if self.poisoned {
+    /// Whether the doc in memory is done with: its engine faulted (`fault.rs`), or its replica
+    /// couldn't be reopened ([`NativeDoc::reopen`]). Its owner loads it again from its store.
+    pub(crate) fn needs_reload(&self) -> bool {
+        self.poisoned || self.doc.faulted()
+    }
+
+    /// Refused once the doc [needs a reload](NativeDoc::needs_reload), the engine's doc unread.
+    pub(crate) fn usable(&self) -> Result<(), DocError> {
+        if self.needs_reload() {
             Err(DocError::Pending)
         } else {
             Ok(())
@@ -1587,7 +1662,7 @@ impl NativeDoc {
         // a switch the dropped engine opened goes with it: the reopened one owes none
         self.switch = None;
         match self.load_records() {
-            Ok(doc) => self.doc = doc,
+            Ok(doc) => self.doc = Live::new(doc),
             Err(_) => {
                 self.poisoned = true;
                 // a new, empty store: its own nonce
@@ -1597,7 +1672,7 @@ impl NativeDoc {
                     .and_then(|s| NDoc::new(s, config).map_err(|r| err(&self.schema, None, r)))
                 {
                     empty.evict_history();
-                    self.doc = empty;
+                    self.doc = Live::new(empty);
                     self.store_nonce = store_nonce;
                 }
             }
@@ -1653,6 +1728,14 @@ impl NativeDoc {
         self.doc.resolve(root, pos).map_err(|r| self.err(None, r))
     }
 
+    /// The conformance suite only: how many runs of the engine's event IDs the places of `keys`
+    /// take in list root `root` ([`structured::slot_runs`]).
+    #[cfg(feature = "conformance")]
+    pub(crate) fn slot_runs(&self, root: &str, keys: &[Key]) -> Result<Option<usize>, DocError> {
+        self.usable()?;
+        structured::slot_runs(&self.doc, root, keys, &|r| self.err(None, r))
+    }
+
     /// The conformance suite only: everything this doc keeps at rest, for a byte scan: every
     /// record (its in-memory records, or a stored doc's records with its pending tail and
     /// purge rewrites), then its encoded state.
@@ -1671,13 +1754,20 @@ impl NativeDoc {
         Ok(out)
     }
 
+    /// A refusal of the live doc's as the kit's error ([`err`]). An engine fault (`codes::INVARIANT`, both
+    /// its refusals) marks the doc: nothing reads it after this.
     fn err(&self, client: Option<ClientId>, r: Refusal) -> DocError {
         match r {
             Refusal::MissingDeps { missing } => {
                 let have = self.doc.next_seq(missing.agent).get();
                 missing_deps(missing.agent.get(), missing.seq.get(), have)
             }
-            r => err(&self.schema, client, r),
+            r => {
+                if r.code() == kessel_crdt::refusal::codes::INVARIANT {
+                    self.doc.fault();
+                }
+                err(&self.schema, client, r)
+            }
         }
     }
 
@@ -1888,13 +1978,13 @@ impl NativeDoc {
             ));
         }
         let mut d = NativeDoc {
-            doc,
+            doc: Live::new(doc),
             records,
             writer: Some(writer),
             writeback_sample: WRITEBACK_SAMPLE_SOAK,
             base,
             s_by_sync_layer: false,
-            hunks: true,
+            hunks: HUNKS_READ,
             cadence: crate::session::CutCadence::BETA,
             first_cut: cut,
             key,
@@ -1931,17 +2021,19 @@ impl NativeDoc {
     }
 
     /// The host wrote this doc's records ([`NativeDoc::first_records`]) as doc `id`'s generation
-    /// `gen` in `store`: the doc reads them from there from now on, its pending tail empty, under
-    /// the hold every live instance takes.
+    /// the hold every live instance takes. `epoch` is the store's rollback epoch the host read
+    /// before the create (`store/group.rs`): the doc's later writes are made at it.
+    /// before the create's reads, the doc's writes' from now on (`store/group.rs`).
     pub(crate) fn bind_store(
         &mut self,
         store: Arc<crate::store::DocStore>,
         id: crate::store::DocId,
         gen: crate::store::NativeGen,
+        epoch: u64,
     ) {
         let hold = store.hold_native(id);
         let gens = self.gens_key();
-        self.records = Backing::Stored(StoredRecords::held(store, id, gen, hold, gens));
+        self.records = Backing::Stored(StoredRecords::held(store, id, gen, hold, gens, epoch));
     }
 
     /// The engine's refusal of a native doc whose keys the host doesn't have (`MPCE-E566`
@@ -2037,6 +2129,8 @@ impl NativeDoc {
         id: crate::store::DocId,
         limits: Option<kessel_crdt::codec::Limits>,
     ) -> Result<Self, DocError> {
+        // before the doc's writes: the epoch they are made at (`store/group.rs`)
+        let epoch = store.rollback_epoch();
         let mut d = Self::new_keyed_under(schema, rule, key, store_secret, limits, stored_mode())?;
         let writer = WriterConfig::decode(&d.writer_config()).expect("its own encoding");
         let (records, base, switch) = if planted(AdapterPlant::NewStoreUncut) {
@@ -2049,9 +2143,16 @@ impl NativeDoc {
         let gens = super::native_gens_key(&key);
         let refs: Vec<&[u8]> = records.iter().map(Vec::as_slice).collect();
         let gen = store
-            .put_native_store(&gens, id, &refs, &writer.encode(), base)
+            .put_native_store(
+                &gens,
+                id,
+                &refs,
+                &writer.encode(),
+                base,
+                crate::store::WriteAs::Doc(epoch),
+            )
             .map_err(|e| DocError::Load(e.to_string()))?;
-        d.records = Backing::Stored(StoredRecords::held(store, id, gen, hold, gens));
+        d.records = Backing::Stored(StoredRecords::held(store, id, gen, hold, gens, epoch));
         d.writer = Some(writer);
         d.base = base;
         // its first generation is written (a new doc: no earlier generation to leave torn): the
@@ -2111,6 +2212,9 @@ impl NativeDoc {
         sample: u32,
     ) -> Result<Self, DocError> {
         let single = stored_mode();
+        // before any read: a commit that fails at the disk during the load leaves the doc behind
+        // (`store/group.rs`), and its writes are refused
+        let epoch = store.rollback_epoch();
         // the hold first: a purge or a cut that commits after it counts this instance
         let hold = store.hold_native(id);
         let gens = super::native_gens_key(&key);
@@ -2124,7 +2228,14 @@ impl NativeDoc {
         let writer = WriterConfig::decode(&gen.writer)
             .ok_or_else(|| DocError::Load("the stored writer config is unreadable".into()))?;
         let base = gen.base;
-        let records = Backing::Stored(StoredRecords::held(store.clone(), id, gen, hold, gens));
+        let records = Backing::Stored(StoredRecords::held(
+            store.clone(),
+            id,
+            gen,
+            hold,
+            gens,
+            epoch,
+        ));
         let (doc, report, store_nonce) = {
             let source = Pinned {
                 records: &records,
@@ -2150,13 +2261,13 @@ impl NativeDoc {
             ));
         }
         let mut d = NativeDoc {
-            doc,
+            doc: Live::new(doc),
             records,
             writer: Some(writer),
             writeback_sample: sample,
             base,
             s_by_sync_layer: false,
-            hunks: true,
+            hunks: HUNKS_READ,
             cadence: crate::session::CutCadence::BETA,
             first_cut: 0,
             key,
@@ -2192,6 +2303,10 @@ impl NativeDoc {
     /// Whether this doc runs in the engine's single-writer mode: one a store holds or a session
     /// opens; never one built in memory by a relay.
     pub(crate) fn single_writer(&self) -> bool {
+        // (a faulted doc isn't read: the mode it was made in)
+        if self.doc.faulted() {
+            return self.single;
+        }
         self.doc.is_single_replica()
     }
 
@@ -2229,7 +2344,13 @@ impl NativeDoc {
         let gen = match s.tail.last() {
             Some(r) if held == 1 => s
                 .store
-                .commit_native_lift(&s.gens, s.id, expected, &r[..])
+                .commit_native_lift(
+                    &s.gens,
+                    s.id,
+                    expected,
+                    &r[..],
+                    crate::store::WriteAs::Doc(s.epoch),
+                )
                 .map_err(|e| DocError::Load(e.to_string()))?,
             // the S record dropped (a plant): nothing to write
             _ => return Ok(()),
@@ -2273,8 +2394,7 @@ impl NativeDoc {
     /// For each pending record ([`NativeDoc::pending_records`], in the same order), the apply
     /// position of the change it records, from the engine's own `Change::at`: what the host's
     /// log row for that change keeps ([`crate::store::NativeRef`]); `None` for an S record,
-    /// which has no log row. A stored position is resolved only by the engine
-    /// ([`NativeDoc::change_ids_at`]), never as a record index.
+    /// which has no log row. It says where the change stands now; nothing looks a change up by it.
     // called by the rows today; the session's native wiring (with the sync daemon) calls it
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn pending_positions(&self) -> Vec<Option<u64>> {
@@ -2296,13 +2416,13 @@ impl NativeDoc {
         }
     }
 
-    /// The change at stored apply position `at` (a native log row's [`crate::store::NativeRef`]),
-    /// by the engine's lookup (`History::change_at`, reading the records after the kept
-    /// history's base): its identities as `(client, first seq, seqs)`, one per author's change
-    /// in a merged update. A position at or below what is kept is refused, as is one past the
-    /// last change applied. Never resolved by a record index.
-    // called by the rows today; the session's history readers (with the sync daemon) call it
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Test builds only: the change at apply position `at` in the records as they stand (which a
+    /// later merge can move: nothing shipped looks a change up by position,
+    /// [`crate::store::NativeRef`]), by the engine's lookup (`History::change_at`, reading the
+    /// records after the kept history's base): its identities as `(client, first seq, seqs)`, one
+    /// per author's change in a merged update. A position at or below what is kept is refused, as
+    /// is one past the last change applied. Never resolved by a record index.
+    #[cfg(test)]
     pub(crate) fn change_ids_at(&self, at: u64) -> Result<Vec<(ClientId, u64, u64)>, DocError> {
         use kessel_crdt::api::History as _;
         self.usable()?;
@@ -2478,9 +2598,7 @@ impl NativeDoc {
         };
         #[cfg(not(test))]
         let source: &dyn RecordSource = &self.records;
-        let purged = self
-            .doc
-            .purge(agent, spans, source)
+        let purged = engine_call(EngineCall::Purge, || self.doc.purge(agent, spans, source))
             .map_err(|r| self.err(Some(by), r))?;
         self.took_record(&purged.change);
         // the plant: the S record kept before the rewrites and markers
@@ -2562,15 +2680,6 @@ impl NativeDoc {
         Ok(true)
     }
 
-    /// Whether a live instance other than this one holds this doc open in its store (its cut or
-    /// purge may be running there); `false` for a doc no store holds.
-    pub(crate) fn open_elsewhere(&self) -> bool {
-        match &self.records {
-            Backing::Stored(s) => s.store.native_open_elsewhere(s.id, &s.hold),
-            Backing::Memory(_) => false,
-        }
-    }
-
     /// A pending purge's part of the host's commit ([`NativeDoc::purge`]), beside the pending
     /// records: `None` when no purge is pending (and for a doc no store holds).
     pub(crate) fn pending_purge(&self) -> Option<PendingPurge<'_>> {
@@ -2585,7 +2694,7 @@ impl NativeDoc {
         }
     }
 
-    /// Whether this doc's edits ask the engine for their hunks (on by default). The sync
+    /// Whether this doc's edits ask the engine for their hunks ([`HUNKS_READ`] by default). The sync
     /// daemon's parity rows run with them off.
     // called by the replica side's rows today; the session's native wiring (with the sync
     // daemon) calls it
@@ -2801,7 +2910,7 @@ impl NativeDoc {
     /// is, in the caller's order, straight on the engine's doc (none of the adapter's order,
     /// applied report or checks), its record and its S record kept as [`EngineDoc::edit_as`]
     /// keeps them. Returns the change's apply position and its identities as
-    /// `(client, first seq, seqs)`, the form [`NativeDoc::change_ids_at`] gives.
+    /// `(client, first seq, seqs)`, the form `NativeDoc::change_ids_at` gives.
     #[cfg(test)]
     pub(crate) fn edit_engine_for_tests(
         &mut self,
@@ -2977,8 +3086,9 @@ impl NativeDoc {
     // shadow check (all Yrs's) have nothing to check here; its own audit is off
     // until the kit reports it.
 
+    /// Whether the doc [needs a reload](NativeDoc::needs_reload).
     pub(crate) fn unresolved(&self) -> bool {
-        false
+        self.needs_reload()
     }
 
     pub(crate) fn take_checks(&mut self) -> Vec<super::EngineCheck> {
@@ -3051,7 +3161,7 @@ impl NativeDoc {
     fn whole_text(&self, root: &str) -> Result<String, DocError> {
         #[cfg(test)]
         WHOLE_TEXT_READS.with(|c| c.set(c.get() + 1));
-        self.doc.text(root).map_err(|r| self.err(None, r))
+        engine_call(EngineCall::Text, || self.doc.text(root)).map_err(|r| self.err(None, r))
     }
 
     /// Each text hunk's first inserted seq for `edits` by `agent` from its next seq `clock`
@@ -3357,15 +3467,22 @@ impl EngineDoc for NativeDoc {
         }
         // the list and map edits, in the order the engine takes them (the caller's)
         let keyed: Vec<&Edit> = edits.iter().filter(|e| !is_text(e)).collect();
+        if let Some(e) = structured::planted_noop_refusal(&self.doc, &keyed) {
+            return Err(e);
+        }
         let clock = self.doc.next_seq(agent).get();
         let (firsts, next) = self.firsts(clock, edits)?;
-        let change = if self.hunks || !keyed.is_empty() {
-            self.doc
-                .edit_as(agent, &native, &EditOptions::default(), &self.records)
-        } else {
-            self.doc
-                .edit_without_hunks(agent, &native, &EditOptions::default(), &self.records)
-        };
+        // the plant: a text edit asks for hunks nothing reads
+        let hunks = self.hunks || !keyed.is_empty() || planted(AdapterPlant::HunksLeftOn);
+        #[cfg(test)]
+        HUNKS_ASKED.with(|n| n.set(n.get() + u64::from(hunks)));
+        let options = edit_options();
+        let change = engine_call(EngineCall::Edit, || match hunks {
+            true => self.doc.edit_as(agent, &native, &options, &self.records),
+            false => self
+                .doc
+                .edit_without_hunks(agent, &native, &options, &self.records),
+        });
         let change = match change {
             Ok(c) => c,
             Err(r) => {
@@ -3390,6 +3507,8 @@ impl EngineDoc for NativeDoc {
              then the writes {writes:?}"
         );
         if !in_order {
+            // the change is in memory, and not the one the order says: the doc is done with
+            self.doc.fault();
             return Err(DocError::Engine {
                 code: "MPCE-E990",
                 message: format!(
@@ -3408,7 +3527,9 @@ impl EngineDoc for NativeDoc {
         }
         let err = |r: Refusal| self.err(Some(client), r);
         #[cfg_attr(not(test), allow(unused_mut))]
-        let mut rebuilt = structured::applied(&self.doc, &err, &change, &keyed, client, clock)?;
+        // (the change is taken by now: an error past here leaves a record no log row would name)
+        let mut rebuilt = structured::applied(&self.doc, &err, &change, &keyed, client, clock)
+            .inspect_err(|_| self.doc.fault())?;
         #[cfg(test)]
         if WRONG_NEXT_ENTRY.with(|w| w.replace(false)) {
             wrong_entry(&mut rebuilt);
@@ -3470,6 +3591,11 @@ impl EngineDoc for NativeDoc {
         structured::left_chain(&self.doc, root, key, max, &|r| self.err(None, r))
     }
 
+    fn places_of(&mut self, root: &str, keys: &[Key]) -> Result<Vec<Option<Place>>, DocError> {
+        self.usable()?;
+        structured::places_of(&self.doc, root, keys, &|r| self.err(None, r))
+    }
+
     fn map(&self, root: &str) -> Result<BTreeMap<String, Value>, DocError> {
         self.usable()?;
         structured::map(&self.doc, root, &|r| self.err(None, r))
@@ -3491,7 +3617,25 @@ impl EngineDoc for NativeDoc {
         structured::winner(&self.doc, kind, root, key, facet, &|r| self.err(None, r))
     }
 
+    fn stream_write(
+        &self,
+        root: &str,
+        key: &str,
+        op: StreamOp,
+    ) -> Result<Option<WriteId>, DocError> {
+        if planted(AdapterPlant::StreamReadsMasked) {
+            return self.winner(root, key, op.facet());
+        }
+        self.usable()?;
+        structured::stream_write(&self.doc, root, key, op, &|r| self.err(None, r))
+    }
+
+    /// 0 for a doc that [needs a reload](NativeDoc::needs_reload): it takes no change under any
+    /// client (every edit and commit of it is refused), and its engine isn't read.
     fn clock_of(&self, client: ClientId) -> u64 {
+        if self.needs_reload() {
+            return 0;
+        }
         AgentId::new(client).map_or(0, |a| self.doc.next_seq(a).get())
     }
 
@@ -3509,7 +3653,9 @@ impl EngineDoc for NativeDoc {
 
     /// O(runs), from steady state (no replica).
     fn blame_runs(&self, root: &str) -> Result<Vec<BlameRun>, DocError> {
-        blame_runs_of(&self.doc, root).map_err(|r| self.err(None, r))
+        self.usable()?;
+        engine_call(EngineCall::Blame, || blame_runs_of(&self.doc, root))
+            .map_err(|r| self.err(None, r))
     }
 }
 
@@ -3621,7 +3767,8 @@ mod tests {
     /// The engine codes a host handles differently have their own entries in the kit's table
     /// (by code and name), each with its next step: the store's (corrupt, the keys, the nonce
     /// and the records' checks), a peer's, the single-writer mode's sync refusal, a checkpoint
-    /// over a limit, a cut with S behind the head and a single-replica store asked for multiple
+    /// over a limit, a cut with S behind the head, a store another writer changed and a
+    /// single-replica store asked for multiple
     /// writers, a store switch left unreleased or released with another token (each only a kit
     /// bug leaves). The engine's retired or retracted codes are never in it.
     #[test]
@@ -3644,6 +3791,7 @@ mod tests {
             ("MPCE-E1008", "single_replica_mode"),
             ("MPCE-E1010", "checkpoint_over_limit"),
             ("MPCE-E1013", "stable_not_at_head"),
+            ("MPCE-E1018", "store_moved"),
             ("MPCE-E1040", "single_replica_store"),
         ] {
             let r = ErrorReport::engine(code, "m");

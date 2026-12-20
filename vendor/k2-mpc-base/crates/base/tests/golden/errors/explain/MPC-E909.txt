@@ -1,7 +1,7 @@
 MPC-E909 native_text_cap (limits)
 exit:     2
 message:  this doc's live text would be {would_be} bytes, past the native engine's {limit}-byte cap
-next:     Nothing was applied, and nothing in the doc was dropped. A doc on the native engine (a Beta) holds at most details.limit bytes of live text, all its text together. Make the change smaller or remove text first; or switch the doc back to the standard engine.
+next:     Nothing was applied, and nothing in the doc was dropped. A doc on the native engine (a Beta) holds at most details.limit bytes of live text, all its text together. Make the change smaller or remove text first.
 rule:     the native engine (a Beta): a doc's live text
 verbs:    insert, replace, delete, sed -i, patch, apply, append, write, undo, redo, undo --partial, revert, restore (and a pack's own verbs)
 status:   live
@@ -12,7 +12,7 @@ status:   live
   "area": "limits",
   "exit": 2,
   "message": "this doc's live text would be {would_be} bytes, past the native engine's {limit}-byte cap",
-  "next": "Nothing was applied, and nothing in the doc was dropped. A doc on the native engine (a Beta) holds at most details.limit bytes of live text, all its text together. Make the change smaller or remove text first; or switch the doc back to the standard engine.",
+  "next": "Nothing was applied, and nothing in the doc was dropped. A doc on the native engine (a Beta) holds at most details.limit bytes of live text, all its text together. Make the change smaller or remove text first.",
   "rule": "the native engine (a Beta): a doc's live text",
   "verbs": ["@change"],
   "returned_by": ["insert", "replace", "delete", "sed -i", "patch", "apply", "append", "write", "undo", "redo", "undo --partial", "restore", "revert"],

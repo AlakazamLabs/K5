@@ -15,7 +15,7 @@ impl Session {
     pub fn writer_tag(&self, conn: ConnId) -> Result<WriterTag> {
         let st = self.lock_for(conn)?;
         let i = Self::member(&st, conn)?;
-        writer_tag_of(st.members[i].client)
+        writer_tag_of(&st.members[i])
     }
 
     /// A key `<prefix><n>.<tag>` for `conn` to insert into `root`, a MovableList root its pack
@@ -29,7 +29,7 @@ impl Session {
     pub fn mint_key(&self, conn: ConnId, root: &str, prefix: &str) -> Result<Key> {
         let st = self.lock_for(conn)?;
         let i = Self::member(&st, conn)?;
-        let tag = writer_tag_of(st.members[i].client)?;
+        let tag = writer_tag_of(&st.members[i])?;
         let declared = self
             .pack
             .tagged_keys()
@@ -92,7 +92,9 @@ impl Session {
         if decl.is_empty() {
             return Ok(());
         }
-        let tag = writer_tag_of(st.members[i].client)?;
+        let tag = writer_tag_of(&st.members[i])?;
+        // the retired marks, read once: a key at or below its writer's mark was dropped
+        let mut marks: Option<std::collections::BTreeMap<String, crate::elem::Value>> = None;
         for e in edits {
             let Edit::List { root, ops } = e else {
                 continue;
@@ -100,7 +102,7 @@ impl Session {
             let Some((_, prefixes)) = decl.iter().find(|(r, _)| *r == root.as_str()) else {
                 continue;
             };
-            for o in ops {
+            for (index, o) in ops.iter().enumerate() {
                 let ListOp::Insert { key, .. } = o else {
                     continue;
                 };
@@ -117,17 +119,58 @@ impl Session {
                         tag: tag.to_string(),
                     });
                 }
+                // a key the list forgot because a drop removed it is never inserted again: the
+                // standard engine would take it as new (`mlist.drop_key_retired`), so the
+                // retired mark refuses it here, on either engine alike
+                let (Some(m), Some(t)) = (self.pack.mint_marks(), TaggedKey::parse(key)) else {
+                    continue;
+                };
+                if crate::beta_plant::planted("retired-key-reinserted") {
+                    continue;
+                }
+                if marks.is_none() {
+                    marks = Some(st.doc.map(m)?);
+                }
+                let held = marks.as_ref().expect("just read");
+                let mark = retired_mark(
+                    held.iter().map(|(k, v)| (k.as_str(), v)),
+                    root,
+                    t.prefix(),
+                    t.tag(),
+                );
+                if t.n() <= mark {
+                    return Err(crate::doc::DocError::Op {
+                        root: root.clone(),
+                        index,
+                        refusal: crate::elem::OpRefusal::KeyDropped(key.to_string()),
+                    }
+                    .into());
+                }
             }
         }
         Ok(())
     }
 }
 
-/// A member's tag. Its client is one the session minted (never 0, 1 or past 53 bits), so this
+/// A member's tag: its own ID's, never the writer's it may share (`shared.rs`), so two connections never
+/// mint one key. Its client is one the session minted (never 0, 1 or past 53 bits), so this
 /// refuses nothing in practice.
-fn writer_tag_of(client: crate::doc::ClientId) -> Result<WriterTag> {
+fn writer_tag_of(m: &Member) -> Result<WriterTag> {
+    let client = match m.shares && planted_shared_tag() {
+        true => 4_242,
+        false => m.client,
+    };
     WriterTag::of(client)
         .ok_or_else(|| SessionError::BadEdit(format!("client {client} has no writer tag")))
+}
+
+/// The planted fault [`crate::differential::MintMutant::SharedWriterTag`]: one tag for everybody who
+/// shares the doc's writer.
+fn planted_shared_tag() -> bool {
+    plant_on!(
+        crate::differential::mint_mutant()
+            == Some(crate::differential::MintMutant::SharedWriterTag)
+    )
 }
 
 /// The planted fault [`crate::differential::MintMutant::AnyWriterTag`]: the writer-tag rule

@@ -135,14 +135,37 @@ section of `k2 doc --help`; the kit's part is generated, so K2 shouldn't copy it
   session's disk errors, `open_file` and `open_blob_file`) shows paths relative to the
   workspace root the session was opened with, or `<outside>`. For anything else, pass the
   workspace root: `report.redacted(root)` (or `errors::redact(text, root)` for the host's
-  own strings, or `SessionError::redacted(root)`). The id and exit code don't change. The
-  audit events (`AuditEvent::DiskError`) keep the real paths for the operator: never
-  forward them to a guest.
+  own strings, or `SessionError::redacted(root)`). The id and exit code don't change. A
+  path in a message the kit builds is made safe where it is built, so one with a space in
+  it is too: the file's path in its root, or `<outside>/` and its name. The audit events
+  say it the same way (`AuditEvent::DiskError`; with the doc's `key` and the root a host
+  has the whole path). `redact` is the net for text the kit doesn't build, and reads a
+  path only up to its first space.
 - **Hard links.** `open_file` and `open_blob_file` decline a file with more than one
   name: `Declined` `hard_linked`, `MPC-E412` (exit 4). Key sessions by the file's identity
-  as well as its path: `session::file_identity(path)` (device and inode, before
+  as well as its path: `session::file_identity(path)` (device and inode, on Windows the
+  volume's serial number and the file's id, `None` where the file system has none; before
   opening) and `Session::file_identity()` / `BlobSession::file_identity()` (the open
   session's file), so one file reached by two paths never gets two live docs.
+- **One file, one session.** A file open as one doc is refused under any other key, by
+  whatever spelling of its name: `SessionError::AlreadyOpen { doc }` (`MPC-E416`, exit 4), or
+  `SessionError::FileBusy { doc }` (`MPC-E417`, exit 1) while that doc is still opening or is
+  closing. Nothing was read or made. `doc` is for the host: the message and the report never
+  name it, as whoever asked may have no right to it (a right can differ by file). On
+  `AlreadyOpen`, open `doc` instead when the caller may; when only the case of the file's name
+  was changed, rename the doc: `SessionManager::rekey`, then the session's `file_moved`, and open
+  it under its new key. On `FileBusy`, try again shortly: there is no doc to go to. It always
+  ends, also when the closing doc's last write-back can't be written. A file renamed to another
+  name while its doc is open gives neither: pair the rename before opening it, or it opens as a
+  new doc.
+
+- **A file another program has** (Windows). `SessionError::FileInUse` (`MPC-E419`, exit 1): show its
+  sentence as it is. An open waited up to 200 ms before it said so, so a host needs no wait of its
+  own; trying again is for the person, or the agent's next call. A call that opens many files (a
+  listing, a search) opens each with `OpenOptions::no_wait()` (`open_file_with`,
+  `open_blob_file_with`): none is waited for, and the ones in use come back as this refusal for the
+  answer to name. In `TickReport::errors` and `AuditEvent::DiskError` it is a save still to be
+  written, tried again at each tick.
 
 ## Routing summary for `k2 doc <path> <verb>`
 

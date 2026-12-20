@@ -430,22 +430,46 @@ fn native_docs_open_with_the_engines_default_limits() {
 // ---------------------------------------------------------------------------------------------
 // One replica, several participants
 
+/// [`config`] with the Beta on, at writers cap `cap`, set here and never read from the environment
+/// (0: no cap; 1: everybody but the import writes under the doc's shared writer, `live/shared.rs`).
+fn config_at(cap: usize) -> Config {
+    Config {
+        writers_max: cap,
+        ..config(true)
+    }
+}
+
 /// A person and an agent on one doc: each its own writer (distinct client IDs, each recorded as
 /// its own pid's), each change logged with its author (a native doc's rows name the engine's
-/// change by position), and blame names each line's writer, before and after a restart.
+/// change by position), and blame names each line's writer, before and after a restart. At cap 1
+/// both write under the doc's one shared writer, which nobody owns, and no writer is recorded for
+/// either; each change's log entry names its author and the connection that made it, and blame
+/// names each line's writer as at cap 0.
 #[test]
 fn a_person_and_an_agent_write_one_replica() {
+    for cap in [0, 1] {
+        one_replica(cap);
+    }
+}
+
+fn one_replica(cap: usize) {
     let mut exercised = 0;
     for col in cols() {
-        let mut f = fx("two", config(true));
+        let what = format!("cap {cap}: {col:?}");
+        let mut f = fx("two", config_at(cap));
         let k = key("a.md");
         let s = f.make(&k, b"one\n", col);
+        let id = f.id(&k);
+        let owned = f.store.clients_of(id).unwrap();
         let p = s.join(person("ann"), Stay::Held).unwrap();
         let a = s.join(agent("bot"), Stay::Held).unwrap();
-        assert_ne!(
-            p.client, a.client,
-            "row {col:?}: one writer per participant"
-        );
+        match cap {
+            0 => assert_ne!(p.client, a.client, "row {what}: one writer per participant"),
+            _ => assert!(
+                p.shared_writer && a.shared_writer,
+                "control {what}: both share"
+            ),
+        }
         let base = s.read(p.conn).unwrap().version;
         edit(&s, a.conn, vec![ins(4, "bot line\n")]);
         // the person types at the version they saw: rebased past the agent's change
@@ -461,26 +485,43 @@ fn a_person_and_an_agent_write_one_replica() {
         assert!(r.result.version > base);
         edit(&s, a.conn, vec![ins(0, "x")]);
         let want = "xann line\none\nbot line\n";
-        assert_eq!(text(&s, p.conn), want, "row {col:?}");
-        let id = f.id(&k);
+        assert_eq!(text(&s, p.conn), want, "row {what}");
         let owners = f.store.clients_of(id).unwrap();
-        for (c, pid) in [(p.client, "ann"), (a.client, "bot")] {
+        if cap == 0 {
+            for (c, pid) in [(p.client, "ann"), (a.client, "bot")] {
+                assert!(
+                    owners.iter().any(|(x, o)| *x == c && o == pid),
+                    "row {what}: client {c} recorded as {pid}: {owners:?}"
+                );
+            }
+        } else {
+            let sh = s.shared_writer_for_tests().unwrap();
+            let sh = sh.expect("control: cap 1: the doc's shared writer");
+            assert_eq!(owners, owned, "row {what}: no writer recorded for either");
             assert!(
-                owners.iter().any(|(x, o)| *x == c && o == pid),
-                "row {col:?}: client {c} recorded as {pid}: {owners:?}"
+                ![p.client, a.client, p.wire_id, a.wire_id].contains(&sh),
+                "row {what}: the shared writer {sh} is neither's handle nor id"
             );
         }
         let log = f.store.load(id).unwrap().updates;
-        assert_eq!(log.len(), 4, "row {col:?}: the import and three changes");
+        assert_eq!(log.len(), 4, "row {what}: the import and three changes");
         for (seq, e) in &log {
             assert_eq!(
                 matches!(e.body, EntryBody::Native(_)),
                 col.native(),
-                "row {col:?}: entry {seq}'s body is its engine's"
+                "row {what}: entry {seq}'s body is its engine's"
             );
         }
         let authors: Vec<&str> = log[1..].iter().map(|(_, e)| e.author.as_str()).collect();
-        assert_eq!(authors, ["bot", "ann", "bot"], "row {col:?}");
+        assert_eq!(authors, ["bot", "ann", "bot"], "row {what}");
+        if cap == 1 {
+            let by: Vec<u64> = log[1..].iter().map(|(_, e)| e.client).collect();
+            assert_eq!(
+                by,
+                [a.wire_id, p.wire_id, a.wire_id],
+                "row {what}: each entry names the connection that made it"
+            );
+        }
         let blamed = |s: &Session, c| -> Vec<String> {
             s.blame(c, ROOT, None)
                 .unwrap()
@@ -491,31 +532,42 @@ fn a_person_and_an_agent_write_one_replica() {
         };
         // line 1 holds the agent's "x" and the person's line: blame names its last writer
         let before = blamed(&s, p.conn);
-        assert_eq!(before.len(), 3, "row {col:?}");
-        assert_eq!(&before[1..], [IMPORT_PID, "bot"], "row {col:?}: {before:?}");
+        assert_eq!(before.len(), 3, "row {what}");
+        assert_eq!(&before[1..], [IMPORT_PID, "bot"], "row {what}: {before:?}");
         drop(s);
-        f.restart(config(true));
+        f.restart(config_at(cap));
         let s = f.mgr.open(Arc::new(MD), &k, None).unwrap();
         let c = s.join(person("ann"), Stay::Held).unwrap().conn;
-        assert_eq!(text(&s, c), want, "row {col:?}: after a restart");
-        assert_eq!(blamed(&s, c), before, "row {col:?}: blame after a restart");
+        assert_eq!(text(&s, c), want, "row {what}: after a restart");
+        assert_eq!(blamed(&s, c), before, "row {what}: blame after a restart");
         exercised += log.len();
     }
     assert!(
         exercised >= 4 * cols().len(),
-        "row: every column logged its changes"
+        "row: cap {cap}: every column logged its changes"
     );
 }
 
 /// Person-writer reuse: a person's device writer row rides the change's commit on both engines
-/// (a native commit too) and is there after a restart.
+/// (a native commit too) and is there after a restart. At cap 1 the person shares the doc's
+/// writer: the device join still holds a lease (its handle's), the change lands under the shared
+/// writer and names its author, and the row that rides the commit is the store's row of the shared
+/// writer, there after a restart; no person-writer row is written for a handle, which is nobody's
+/// writer.
 #[test]
 fn person_writer_rows_ride_the_commit() {
+    for cap in [0, 1] {
+        person_rows(cap);
+    }
+}
+
+fn person_rows(cap: usize) {
     let mut exercised = 0;
     for col in cols() {
+        let what = format!("cap {cap}: {col:?}");
         let c = Config {
             reuse_person_writers: true,
-            ..config(true)
+            ..config_at(cap)
         };
         let mut f = fx("writers", c.clone());
         let k = key("a.md");
@@ -527,24 +579,56 @@ fn person_writer_rows_ride_the_commit() {
                 &JoinOptions::new().device("dev-1"),
             )
             .unwrap();
-        assert!(
-            j.lease.is_some(),
-            "row {col:?}: a device join holds a lease"
-        );
+        assert!(j.lease.is_some(), "row {what}: a device join holds a lease");
         edit(&s, j.conn, vec![ins(0, "a")]);
-        let rows = f.store.person_writers(f.id(&k)).unwrap();
-        assert!(
-            rows.iter()
-                .any(|(c, pid, _)| *c == j.client && pid == "ann"),
-            "row {col:?}: the writer's row landed with its first change: {rows:?}"
-        );
+        let id = f.id(&k);
+        let rows = f.store.person_writers(id).unwrap();
+        if cap == 0 {
+            assert!(
+                rows.iter()
+                    .any(|(c, pid, _)| *c == j.client && pid == "ann"),
+                "row {what}: the writer's row landed with its first change: {rows:?}"
+            );
+        } else {
+            let sh = s.shared_writer_for_tests().unwrap();
+            assert!(
+                j.shared_writer && sh.is_some(),
+                "control {what}: it shares the doc's writer"
+            );
+            let stored = f.store.shared_writers_for_tests(id).unwrap();
+            assert_eq!(
+                stored,
+                [sh.unwrap()],
+                "row {what}: the shared writer's row landed with the first change under it"
+            );
+            assert!(
+                rows.is_empty(),
+                "row {what}: no person-writer row for a handle: {rows:?}"
+            );
+            let log = f.store.load(id).unwrap().updates;
+            let last = &log.last().expect("control: the change is logged").1;
+            assert_eq!(
+                last.author, "ann",
+                "row {what}: the change names its author"
+            );
+        }
         drop(s);
         f.restart(c);
-        let rows = f.store.person_writers(f.id(&k)).unwrap();
-        assert!(rows.iter().any(|(c, _, _)| *c == j.client), "row {col:?}");
+        let rows = f.store.person_writers(id).unwrap();
+        if cap == 0 {
+            assert!(rows.iter().any(|(c, _, _)| *c == j.client), "row {what}");
+        } else {
+            assert!(rows.is_empty(), "row {what}: after a restart, none");
+            let stored = f.store.shared_writers_for_tests(id).unwrap();
+            assert_eq!(
+                stored.len(),
+                1,
+                "row {what}: after a restart, the shared writer's"
+            );
+        }
         exercised += 1;
     }
-    assert_eq!(exercised, cols().len());
+    assert_eq!(exercised, cols().len(), "control: cap {cap}");
 }
 
 /// The verbs a host uses, with a person and an agent on one doc, end at the same text on both
@@ -763,7 +847,10 @@ fn the_blame_check_catches_a_planted_divergence() {
 /// The check's copy of a native doc is independent of the live doc's memory: the live replica
 /// takes a change its records never get (the text rewritten by the agent, the record dropped),
 /// and the kept map is rebuilt from that memory. The sampled check, whose copy is the records
-/// loaded again, finds the two apart and serves the blame the store holds.
+/// loaded again, finds the two apart and serves the blame the store holds. At no cap and at a
+/// cap of one: where everybody shares, the rewrite goes in under the doc's shared writer with no
+/// change recorded, and an author is read from the change alone, so the live memory names nobody
+/// (`kit:unknown`, no change) where the store names ann and bot.
 /// `MPC_ADAPTER_PLANT=copy-as-twin` (the copy the live doc's twin, sharing its memory) misses it
 /// and fails at "the copy found".
 #[cfg(feature = "native")]
@@ -771,35 +858,49 @@ fn the_blame_check_catches_a_planted_divergence() {
 fn the_blame_checks_copy_is_independent_of_the_live_doc() {
     use crate::engine::adapter_plant::{under, AdapterPlant};
     under(AdapterPlant::CopyAsTwin, || {
-        let f = fx("blame-indep", every_blame_checked());
-        let k = key("a.md");
-        let s = f.make(&k, b"one\ntwo\n", Col::Native);
-        let p = s.join(person("ann"), Stay::Held).unwrap();
-        let a = s.join(agent("bot"), Stay::Held).unwrap();
-        edit(&s, a.conn, vec![ins(4, "bot\n")]);
-        edit(&s, p.conn, vec![ins(0, "ann ")]);
-        let before = s.blame(p.conn, ROOT, None).unwrap();
-        assert_eq!(before.lines[0].author, "ann");
-        s.rewrite_unrecorded_for_tests(a.conn, ROOT).unwrap();
-        // the kept map, rebuilt (cold, not sampled) from the live memory: every line the agent's
-        let live = s.blame(p.conn, ROOT, None).unwrap();
-        assert!(
-            live.lines.iter().all(|l| l.author == "bot"),
-            "the live memory holds the rewrite: {live:?}"
-        );
-        // sampled: the copy from the records
-        let checked = s.blame(p.conn, ROOT, None).unwrap();
-        let m = f.audit(|e| matches!(e, AuditEvent::ProvenanceMismatch { .. }));
-        assert_eq!(
-            m.len(),
-            1,
-            "the copy found the live memory apart from the store: {m:?}"
-        );
-        assert_eq!(
-            checked.lines[0].author, "ann",
-            "the blame served is the store's"
-        );
-        assert_eq!(checked.lines[1].author, "bot");
+        for cap in [0, 1] {
+            let f = fx(
+                &format!("blame-indep-{cap}"),
+                Config {
+                    writers_max: cap,
+                    ..every_blame_checked()
+                },
+            );
+            let k = key("a.md");
+            let s = f.make(&k, b"one\ntwo\n", Col::Native);
+            let p = s.join(person("ann"), Stay::Held).unwrap();
+            let a = s.join(agent("bot"), Stay::Held).unwrap();
+            assert_eq!(a.shared_writer, cap == 1, "control: cap {cap}: bot shares");
+            edit(&s, a.conn, vec![ins(4, "bot\n")]);
+            edit(&s, p.conn, vec![ins(0, "ann ")]);
+            let before = s.blame(p.conn, ROOT, None).unwrap();
+            assert_eq!(before.lines[0].author, "ann", "cap {cap}");
+            s.rewrite_unrecorded_for_tests(a.conn, ROOT).unwrap();
+            // the kept map, rebuilt (cold, not sampled) from the live memory: every line the
+            // rewrite's: the agent's own writer's owner, or, under the shared writer with no
+            // change, nobody
+            let live = s.blame(p.conn, ROOT, None).unwrap();
+            let rewrite = if cap == 0 { "bot" } else { "kit:unknown" };
+            assert!(
+                live.lines
+                    .iter()
+                    .all(|l| l.author == rewrite && (cap == 0 || l.change.is_none())),
+                "cap {cap}: the live memory holds the rewrite: {live:?}"
+            );
+            // sampled: the copy from the records
+            let checked = s.blame(p.conn, ROOT, None).unwrap();
+            let m = f.audit(|e| matches!(e, AuditEvent::ProvenanceMismatch { .. }));
+            assert_eq!(
+                m.len(),
+                1,
+                "cap {cap}: the copy found the live memory apart from the store: {m:?}"
+            );
+            assert_eq!(
+                checked.lines[0].author, "ann",
+                "cap {cap}: the blame served is the store's"
+            );
+            assert_eq!(checked.lines[1].author, "bot", "cap {cap}");
+        }
     });
 }
 
@@ -877,7 +978,7 @@ fn a_copy_the_engine_refuses_is_reported_not_a_mismatch() {
 /// under the lock, then relayed) is timed beside it. One `BLAME-CHECK-COST` line per check.
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "a measurement, never a gate; run by name: crates/base/src/session/native_beta_tests.rs"]
+#[ignore = "a measurement: tools/perf/measure.sh runs it (release, on a node); the measures part once, small: tools/tests/full.sh"]
 fn blame_check_cost() {
     use std::fmt::Write as _;
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
@@ -885,6 +986,11 @@ fn blame_check_cost() {
         "BLAME-CHECK-RATE every={} every_large={} large_at={}",
         DEFAULT_BLAME_CHECK_EVERY, DEFAULT_BLAME_CHECK_EVERY_LARGE, DEFAULT_BLAME_CHECK_LARGE_AT
     );
+    let many = if crate::differential::small() {
+        200
+    } else {
+        20_000
+    };
     for shape in ["100k-chars", "20k-changes"] {
         let f = fx("blame-cost", config(true));
         let k = key("a.md");
@@ -897,7 +1003,7 @@ fn blame_check_cost() {
         let s = f.make(&k, body.as_bytes(), Col::Native);
         let p = s.join(person("ann"), Stay::Held).unwrap();
         let a = s.join(agent("bot"), Stay::Held).unwrap();
-        let changes = if shape == "100k-chars" { 10 } else { 20_000 };
+        let changes = if shape == "100k-chars" { 10 } else { many };
         let started = std::time::Instant::now();
         for i in 0..changes {
             // every byte of this text is ASCII: any offset is a boundary
@@ -2400,7 +2506,7 @@ fn a_native_doc_is_cut_through_its_session_at_its_cadence() {
 /// a_long_native_doc_is_cut_through_its_session --no-capture`).
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "heavy (31,000 session changes), in release; run by name: crates/base/src/session/native_beta_tests.rs"]
+#[ignore = "heavy (31,000 session changes), in release: run by tools/tests/soak.sh"]
 fn a_long_native_doc_is_cut_through_its_session() {
     const N: u64 = 31_000;
     let f = fx("cutwire-31k", config(true));
@@ -2646,9 +2752,13 @@ fn a_hosts_close_cuts_a_native_doc() {
 /// native --lib --release --run-ignored only native_open_cut_against_uncut --no-capture`).
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "sizing, not of record (200,000 session changes), in release; run by name: crates/base/src/session/native_beta_tests.rs"]
+#[ignore = "a measurement: tools/perf/measure.sh runs it (release, on a node); the measures part once, small: tools/tests/full.sh"]
 fn native_open_cut_against_uncut() {
-    const N: u64 = 100_000;
+    let n = if crate::differential::small() {
+        2_000
+    } else {
+        100_000u64
+    };
     const OPENS: usize = 5;
     for (arm, ticks) in [("cut", true), ("uncut", false)] {
         let mut f = fx(&format!("cutwire-open-{arm}"), config(true));
@@ -2656,7 +2766,7 @@ fn native_open_cut_against_uncut() {
         let s = f.make(&k, b"start\n", Col::Native);
         let a = s.join(person("ann"), Stay::Held).unwrap();
         let made = std::time::Instant::now();
-        for i in 0..N {
+        for i in 0..n {
             edit(&s, a.conn, vec![ins(0, &format!("{i}\n"))]);
             if ticks {
                 f.advance(2_000);
@@ -2829,16 +2939,11 @@ fn a_cut_native_docs_log_keeps_its_newest_rows_and_its_next_change_follows() {
 /// one node (`K2MB_PARITY_N` changes, default 100,000; `K2MB_PARITY_OPENS`, default 25).
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "of record, timed: in release on one node; run by name: crates/base/src/session/native_beta_tests.rs"]
+#[ignore = "a measurement: tools/perf/measure.sh runs it (release, on a node); the measures part once, small: tools/tests/full.sh"]
 fn native_open_parity_against_yrs() {
-    let env = |k: &str, d: u64| {
-        std::env::var(k)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
-    };
-    let n = env("K2MB_PARITY_N", 100_000);
-    let opens = env("K2MB_PARITY_OPENS", 25) as usize;
+    let small = crate::differential::small();
+    let n = crate::differential::runs("K2MB_PARITY_N", if small { 2_000 } else { 100_000 });
+    let opens = crate::differential::runs("K2MB_PARITY_OPENS", 25) as usize;
     assert!(opens >= 20, "control: at least 20 opens per arm");
     crate::timers::set_enabled(true);
     let mut p95 = Vec::new();
@@ -2902,6 +3007,10 @@ fn native_open_parity_against_yrs() {
         "PARITY r95={r95:.3} yrs_p95_ms={:.1} native_p95_ms={:.1} (rule: r95 >= 0.90)",
         p95[0], p95[1]
     );
+    if small {
+        println!("PARITY NOT JUDGED: too short a doc for the rule");
+        return;
+    }
     assert!(
         r95 >= 0.90,
         "row: the native open's p95 ({:.1} ms) within the parity rule of Yrs's ({:.1} ms): \
@@ -2922,16 +3031,15 @@ fn native_open_parity_against_yrs() {
 /// name, in release.
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "sizing, not of record, timed: in release on one node; run by name: crates/base/src/session/native_beta_tests.rs"]
+#[ignore = "a measurement: tools/perf/measure.sh runs it (release, on a node); the measures part once, small: tools/tests/full.sh"]
 fn native_open_phases() {
-    let env = |k: &str, d: u64| {
-        std::env::var(k)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
+    let full = if crate::differential::small() {
+        2_000
+    } else {
+        100_000
     };
-    let n = env("K2MB_PARITY_N", 100_000);
-    let opens = env("K2MB_PARITY_OPENS", 25) as usize;
+    let n = crate::differential::runs("K2MB_PARITY_N", full);
+    let opens = crate::differential::runs("K2MB_PARITY_OPENS", 25) as usize;
     assert!(opens >= 20, "control: at least 20 opens per arm");
     for col in [Col::Yrs, Col::Native] {
         let mut f = fx("phases", config(true));
@@ -2962,7 +3070,8 @@ fn native_open_phases() {
             read.push(t.elapsed().as_secs_f64() * 1e3);
             let t = std::time::Instant::now();
             let doc = if col.native() {
-                let nid = crate::NativeDocId::new(f.store.native_salt().unwrap(), id);
+                let nid =
+                    crate::NativeDocId::new(f.store.native_salt(crate::store::KIT).unwrap(), id);
                 let k = keys.keys(&k, &nid).unwrap();
                 crate::doc::Doc::from_native_store(schema, k.into(), f.store.clone(), id)
             } else {
@@ -2994,7 +3103,7 @@ fn native_open_phases() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The engine's single-replica mode: S, cuts, and two rows not written
+// The engine's single-replica mode: S, cuts, and a cut refused
 
 /// S follows the head after each commit (its record stored in the commit's transaction: the
 /// store's last record after each change is an S record), and a clean unload cuts the doc, which
@@ -3054,22 +3163,93 @@ fn native_s_follows_the_head_and_the_doc_is_cut() {
     );
 }
 
-/// A Beta doc whose checkpoint would pass the record limit: the cut is refused typed, the doc
-/// keeps working from its log, and the host is told (the history limit).
+/// A native doc whose due cut is refused (another live instance holds it, `MPC-E525`) keeps
+/// working from its log: each change after the refusal lands and the store's generation is as it
+/// was; the host is told (`TickReport::native_cuts`, refused, no memory returned and no error);
+/// the doc stays queued, so a tick with no change since tries again. The instance gone, the next
+/// tick cuts it.
+/// `MPC_BETA_PLANT=refused-dropped` fails at the tick that tries again.
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "not written: its body is a placeholder that fails; run by name: crates/base/src/session/native_beta_tests.rs"]
-fn a_checkpoint_over_the_record_limit_is_refused_typed() {
-    panic!("not written: the record-limit row of a Beta doc's cut");
-}
-
-/// A native doc's history is bounded by the cut: a long history reloads in time bounded by
-/// the changes since the last cut, not the doc's whole history.
-#[cfg(feature = "native")]
-#[test]
-#[ignore = "not written: its body is a placeholder that fails; run by name: crates/base/src/session/native_beta_tests.rs"]
-fn a_native_docs_history_is_bounded_by_its_cut() {
-    panic!("not written: the history-bound row of a native doc's cut");
+fn a_refused_native_cut_is_reported_and_the_doc_keeps_working() {
+    let f = fx("cut-refused", config(true));
+    let k = key("a.md");
+    let s = f.make(&k, b"start\n", Col::Native);
+    let a = s.join(person("ann"), Stay::Held).unwrap();
+    let id = f
+        .store
+        .find(&k)
+        .unwrap()
+        .expect("control: the doc is stored");
+    let tick = || {
+        f.advance(2_000);
+        let rep = f.mgr.tick().unwrap();
+        assert!(rep.errors.is_empty(), "row: no error: {:?}", rep.errors);
+        rep
+    };
+    let refused = |rep: &TickReport, what: &str| {
+        let [c] = &rep.native_cuts[..] else {
+            panic!("row: {what}: one cut reported: {:?}", rep.native_cuts);
+        };
+        assert_eq!(
+            (&c.key, c.outcome, c.released.is_none()),
+            (&k, NativeCutOutcome::Refused, true),
+            "row: {what}: reported refused: {c:?}"
+        );
+    };
+    let other = f.store.hold_native(id);
+    let (before, _, _) = cut_state(&s);
+    let mut i = 0;
+    let first = loop {
+        assert!(
+            i < 2 * CutCadence::BETA.floor(),
+            "row: a cut was due by twice the cadence's floor"
+        );
+        one_change(&s, a.conn, i);
+        i += 1;
+        let rep = tick();
+        if !rep.native_cuts.is_empty() {
+            break rep;
+        }
+    };
+    refused(&first, "the due cut");
+    let again = tick();
+    refused(&again, "the next tick, nothing changed since, tries again");
+    assert_eq!(
+        (first.native_cuts_deferred, again.native_cuts_deferred),
+        (1, 1),
+        "row: the doc stays queued"
+    );
+    for _ in 0..3 {
+        one_change(&s, a.conn, i);
+        i += 1;
+    }
+    let held = text(&s, a.conn);
+    assert!(
+        held.starts_with(&format!("{}\n", i - 1)),
+        "row: the changes after the refusal are in the doc"
+    );
+    let (g, _, since) = cut_state(&s);
+    assert_eq!(
+        (g.gen, g.base, g.cut_count),
+        (before.gen, before.base, before.cut_count),
+        "row: the store's generation is the one before the refusals"
+    );
+    assert!(since >= i, "row: nothing was cut: {since} changes since");
+    drop(other);
+    let rep = tick();
+    assert_eq!(
+        rep.native_cuts
+            .iter()
+            .map(|c| c.outcome)
+            .collect::<Vec<_>>(),
+        [NativeCutOutcome::Done],
+        "row: the other instance gone, the tick cuts the doc: {:?}",
+        rep.native_cuts
+    );
+    let (g, _, since) = cut_state(&s);
+    assert_eq!((g.gen, since), (before.gen + 1, 0), "row: cut");
+    assert_eq!(text(&s, a.conn), held, "row: the same text after the cut");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3303,11 +3483,18 @@ fn unload_cut_of(f: &Fx, host: bool) -> NativeCut {
     c
 }
 
+/// The doc reloaded after an engine fault.
+#[cfg(feature = "native")]
+mod engine_faults;
+
 /// An outside save a store refuses.
 mod unrecorded_saves;
 
 /// The id a connection goes by, on a writer several connections have had.
 mod connection_ids;
+
+/// A doc at its writers cap: the one writer everybody who comes after shares.
+mod shared_writer;
 
 /// `capabilities` lists whether a host release is set.
 #[test]

@@ -196,6 +196,87 @@ pub(super) fn is_lost(
     Ok(lost_range_at(meta, s, id, seq)?.is_some())
 }
 
+/// The text versions of a doc that a stop lost and no change has: the numbers its history steps
+/// over. Nothing happened at them, so whatever walks the changes since a version passes over them,
+/// and whatever keeps "the last so many changes" doesn't count them. They only come with a
+/// recovery, which loads every doc again, so a loaded doc keeps them ([`DocStore::lost`]) and
+/// nothing reads them per call.
+///
+/// [`DocStore::lost`]: super::DocStore::lost
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Lost(Vec<(Seq, Seq)>);
+
+impl Lost {
+    /// `ranges` (first and last), in order, none touching another's numbers.
+    #[cfg(test)]
+    pub(crate) fn of(ranges: &[(Seq, Seq)]) -> Self {
+        Self(ranges.to_vec())
+    }
+
+    /// The range version `v` is in.
+    pub(crate) fn at(&self, v: Seq) -> Option<(Seq, Seq)> {
+        let n = self.0.partition_point(|(from, _)| *from <= v);
+        let range = self.0.get(n.checked_sub(1)?)?;
+        (v <= range.1).then_some(*range)
+    }
+
+    /// The last version before `v` that isn't lost (0: none).
+    pub(crate) fn before(&self, v: Seq) -> Seq {
+        let mut at = v.saturating_sub(1);
+        while let Some((from, _)) = self.at(at) {
+            at = from.saturating_sub(1);
+        }
+        at
+    }
+
+    /// How many numbers back from version `to`, itself included, the last `changes` changes are:
+    /// `changes`, and the lost numbers among them and right before them.
+    pub(crate) fn reach(&self, to: Seq, changes: u64) -> u64 {
+        // `left` changes are still to come at `at` and before
+        let (mut at, mut left) = (to, changes);
+        for &(from, last) in self.0.iter().rev().filter(|(from, _)| *from <= to) {
+            let after = at.saturating_sub(last.min(at));
+            if after > left {
+                break;
+            }
+            left -= after;
+            at = from.saturating_sub(1);
+        }
+        to - at.saturating_sub(left)
+    }
+}
+
+/// The doc's [`Lost`]: its ranges in space text, without any number that has a change after all (a
+/// recovery that couldn't read the doc's newest version calls too much lost, not too little). A key
+/// this kit can't read says nothing.
+pub(super) fn lost_of(r: &redb::ReadTransaction, id: DocId) -> Result<Lost, StoreError> {
+    // the plant: the doc doesn't know of any, as it was
+    if crate::beta_plant::planted("lost-numbers-taken-for-changes") {
+        return Ok(Lost::default());
+    }
+    let meta = r.open_table(META)?;
+    let changes = r.open_table(super::history::CHANGES)?;
+    let p = lost_prefix(Space::Text, id);
+    let mut out = Vec::new();
+    for kv in meta.range(p.as_str()..format!("{p}~").as_str())? {
+        let (k, to) = kv?;
+        let (Ok(mut from), to) = (k.value()[p.len()..].parse::<Seq>(), to.value()) else {
+            continue;
+        };
+        for kv in changes.range((id, from)..=(id, to.max(from)))? {
+            let seq = kv?.0.value().1;
+            if from < seq {
+                out.push((from, seq - 1));
+            }
+            from = seq + 1;
+        }
+        if from <= to {
+            out.push((from, to));
+        }
+    }
+    Ok(Lost(out))
+}
+
 /// The doc's floors and lost ranges, in both spaces, erased in `w` (its delete).
 pub(super) fn erase_in(w: &WriteTransaction, id: DocId) -> Result<(), StoreError> {
     erase_space_in(w, Space::Text, id)?;
@@ -475,4 +556,35 @@ pub(super) fn switched(
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod lost_tests {
+    use super::Lost;
+
+    /// Stepping back over lost numbers, and how far back so many changes reach, against the plain
+    /// count over every number.
+    #[test]
+    fn lost_numbers_are_stepped_over_and_not_counted() {
+        for ranges in [
+            vec![],
+            vec![(4, 33)],
+            vec![(1, 2), (5, 5), (6, 9), (12, 20)],
+            vec![(3, 4), (7, 30), (31, 31)],
+        ] {
+            let l = Lost::of(&ranges);
+            let lost = |v: u64| ranges.iter().any(|&(a, b)| a <= v && v <= b);
+            for v in 0..=40u64 {
+                assert_eq!(l.at(v).is_some(), lost(v), "{v} in {ranges:?}");
+                let before = (0..v).rev().find(|x| !lost(*x)).unwrap_or(0);
+                assert_eq!(l.before(v), before, "before {v} in {ranges:?}");
+                for n in 0..=12u64 {
+                    // the lowest base after which there are at most `n` changes up to `v`
+                    let changes = |base: u64| (base + 1..=v).filter(|x| !lost(*x)).count() as u64;
+                    let base = (0..=v).find(|b| changes(*b) <= n).unwrap();
+                    assert_eq!(l.reach(v, n), v - base, "{n} back from {v} in {ranges:?}");
+                }
+            }
+        }
+    }
 }

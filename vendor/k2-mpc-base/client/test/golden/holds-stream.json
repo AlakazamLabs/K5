@@ -1,0 +1,255 @@
+{
+  "events": [
+    {
+      "kind": "snapshot",
+      "seq": 0,
+      "rows": []
+    },
+    {
+      "kind": "opened",
+      "seq": 1,
+      "row": {
+        "key": {
+          "space": "ws",
+          "path": "plan.md"
+        },
+        "pack": "markdown",
+        "tier": "text",
+        "pid": "quill",
+        "name": "QUILL",
+        "colour": "#7c3aed",
+        "kind": "agent",
+        "part_of": null,
+        "on_behalf_of": null,
+        "held": true,
+        "watcher": false,
+        "connections": 1,
+        "mode": "viewing",
+        "claims": 0,
+        "since_ms": 1000000,
+        "last_active_ms": 1000000,
+        "last_edit_ms": null,
+        "doing": null
+      }
+    },
+    {
+      "kind": "opened",
+      "seq": 3,
+      "row": {
+        "key": {
+          "space": "ws",
+          "path": "list.csv"
+        },
+        "pack": "grid-lite",
+        "tier": "keyed",
+        "pid": "quill-side",
+        "name": "QUILL-SIDE",
+        "colour": "#7c3aed",
+        "kind": "agent",
+        "part_of": "quill",
+        "on_behalf_of": null,
+        "held": true,
+        "watcher": false,
+        "connections": 1,
+        "mode": "viewing",
+        "claims": 0,
+        "since_ms": 1000000,
+        "last_active_ms": 1000000,
+        "last_edit_ms": null,
+        "doing": "checking the totals"
+      }
+    },
+    {
+      "kind": "changed",
+      "seq": 4,
+      "key": {
+        "space": "ws",
+        "path": "plan.md"
+      },
+      "pid": "quill",
+      "patch": {
+        "mode": "editing",
+        "last_active_ms": 1001000,
+        "last_edit_ms": 1001000
+      }
+    },
+    {
+      "kind": "changed",
+      "seq": 5,
+      "key": {
+        "space": "ws",
+        "path": "plan.md"
+      },
+      "pid": "quill",
+      "patch": {
+        "mode": "viewing"
+      }
+    },
+    {
+      "kind": "opened",
+      "seq": 6,
+      "row": {
+        "key": {
+          "space": "ws",
+          "path": "deck.pdf"
+        },
+        "pack": "kit:blob",
+        "tier": "blob",
+        "pid": "quill",
+        "name": "QUILL",
+        "colour": "#7c3aed",
+        "kind": "agent",
+        "part_of": null,
+        "on_behalf_of": null,
+        "held": true,
+        "watcher": false,
+        "connections": 1,
+        "mode": "editing",
+        "claims": 0,
+        "since_ms": 1012000,
+        "last_active_ms": 1012000,
+        "last_edit_ms": null,
+        "doing": null
+      }
+    },
+    {
+      "kind": "moved",
+      "seq": 7,
+      "from": {
+        "space": "ws",
+        "path": "plan.md"
+      },
+      "to": {
+        "space": "ws",
+        "path": "plan-2.md"
+      }
+    },
+    {
+      "kind": "opened",
+      "seq": 8,
+      "row": {
+        "key": {
+          "space": "ws",
+          "path": "list.csv"
+        },
+        "pack": "grid-lite",
+        "tier": "keyed",
+        "pid": "harbor",
+        "name": "HARBOR",
+        "colour": "#7c3aed",
+        "kind": "agent",
+        "part_of": null,
+        "on_behalf_of": null,
+        "held": true,
+        "watcher": false,
+        "connections": 1,
+        "mode": "viewing",
+        "claims": 0,
+        "since_ms": 1014000,
+        "last_active_ms": 1014000,
+        "last_edit_ms": null,
+        "doing": null
+      }
+    },
+    {
+      "kind": "left",
+      "seq": 9,
+      "key": {
+        "space": "ws",
+        "path": "list.csv"
+      },
+      "pid": "harbor",
+      "reason": "left"
+    },
+    {
+      "kind": "closed",
+      "seq": 10,
+      "key": {
+        "space": "ws",
+        "path": "deck.pdf"
+      },
+      "reason": "core_off"
+    },
+    {
+      "kind": "opened",
+      "seq": 11,
+      "row": {
+        "key": {
+          "space": "atlas",
+          "path": "x.md"
+        },
+        "pack": "markdown",
+        "tier": "text",
+        "pid": "atlas",
+        "name": "ATLAS",
+        "colour": "#7c3aed",
+        "kind": "agent",
+        "part_of": null,
+        "on_behalf_of": null,
+        "held": true,
+        "watcher": false,
+        "connections": 1,
+        "mode": "viewing",
+        "claims": 0,
+        "since_ms": 1017000,
+        "last_active_ms": 1017000,
+        "last_edit_ms": null,
+        "doing": "reading"
+      }
+    },
+    {
+      "kind": "ended",
+      "seq": 12,
+      "pid": "quill",
+      "reason": "ended",
+      "ended": [
+        {
+          "pid": "quill",
+          "keys": [
+            {
+              "space": "ws",
+              "path": "plan-2.md"
+            }
+          ]
+        },
+        {
+          "pid": "quill-side",
+          "keys": [
+            {
+              "space": "ws",
+              "path": "list.csv"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "table": {
+    "seq": 12,
+    "rows": [
+      {
+        "key": {
+          "space": "atlas",
+          "path": "x.md"
+        },
+        "pack": "markdown",
+        "tier": "text",
+        "pid": "atlas",
+        "name": "ATLAS",
+        "colour": "#7c3aed",
+        "kind": "agent",
+        "part_of": null,
+        "on_behalf_of": null,
+        "held": true,
+        "watcher": false,
+        "connections": 1,
+        "mode": "viewing",
+        "claims": 0,
+        "since_ms": 1017000,
+        "last_active_ms": 1017000,
+        "last_edit_ms": null,
+        "doing": "reading"
+      }
+    ]
+  }
+}

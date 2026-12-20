@@ -48,10 +48,17 @@ use crate::hash::{hex, sha256, HmacSha256, Sha256};
 use crate::store::VersionId;
 
 mod align;
+mod attrs;
+mod defaults;
 mod draft;
+#[cfg(test)]
+mod golden_tests;
 pub(crate) mod read;
 mod row;
 
+pub use attrs::{Attrs, AttrsIter};
+pub(crate) use defaults::fill_change;
+pub use defaults::{fill_attrs, AttrDefault, AttrValue};
 pub use draft::{cut_text, index_to_wire, DraftNode, IndexDraft, IndexOutcome, IndexRefused};
 pub use read::{
     Identity, IndexBlame, IndexDiff, ListQuery, MissingAddress, NodeBlame, NodeChange,
@@ -284,6 +291,11 @@ impl IndexLimits {
     }
 }
 
+/// What stands where a purge took a node's address: in a comment's anchor, a proposed one, the
+/// comments' history and a verb log (`docs/SESSIONS.md`, "Annotations"). Not an address: it has no
+/// `<kind>:<id>`, so no index holds it and [`NodeKey::parse`] refuses it.
+pub const PURGED_ADDRESS: &str = "@purged";
+
 /// A node's address: its native ID (`@n:42`) or a minted key (`@k:r4.1`). See
 /// [`crate::addr`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -307,10 +319,51 @@ impl NodeKey {
         }
     }
 
+    /// Whether this is what stands where a purge took an address ([`PURGED_ADDRESS`]): no node has
+    /// it, in any version, and no query can name it.
+    pub fn is_purged(&self) -> bool {
+        self.0 == PURGED_ADDRESS
+    }
+
+    /// Whether the kit minted it (`@k:…`): never a word of the file's.
+    pub fn is_minted(&self) -> bool {
+        self.0.starts_with("@k:")
+    }
+
+    /// Each part's id as its words were before the format escaped them (`%XX` read): what a
+    /// person would write for `@ob:Ann%20Example`.
+    pub(crate) fn words(&self) -> Vec<String> {
+        let ids = self.0.trim_start_matches('@').split('/');
+        ids.filter_map(|p| p.split_once(':'))
+            .map(|(_, id)| unescaped(id))
+            .collect()
+    }
+
     pub(crate) fn native_ok(s: &str) -> bool {
         use crate::addr::{parse, Addr, Forms};
         s.len() <= INDEX_KEY_MAX && matches!(parse(s, Forms::none().native()), Ok(Addr::Native(_)))
     }
+}
+
+/// `s` with each `%XX` as its byte.
+fn unescaped(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 impl fmt::Display for NodeKey {

@@ -1,0 +1,21 @@
+MPC-E605 purge_look_again (erasure)
+exit:     1
+message:  {why}
+next:     The message is a whole sentence for the owner. Nothing was deleted: what the purge would meet changed since its preview (the changes waiting for a yes or no, or the request). Show the new preview (details.waiting) and confirm with its token (details.token).
+rule:     K-PURGE-1 (the preview's token)
+verbs:    a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPC-E605",
+  "name": "purge_look_again",
+  "area": "erasure",
+  "exit": 1,
+  "message": "{why}",
+  "next": "The message is a whole sentence for the owner. Nothing was deleted: what the purge would meet changed since its preview (the changes waiting for a yes or no, or the request). Show the new preview (details.waiting) and confirm with its token (details.token).",
+  "rule": "K-PURGE-1 (the preview's token)",
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "live",
+  "since_or_until": null
+}

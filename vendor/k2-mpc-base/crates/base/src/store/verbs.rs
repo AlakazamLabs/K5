@@ -224,7 +224,7 @@ mod tests {
                 enc_blob_verb("revert", &[], Some(Revert::new(2, RevertStep::Revert))),
             ),
         ];
-        let w = s.begin_write().unwrap();
+        let w = s.begin_write(crate::store::KIT).unwrap();
         {
             let mut t = w.open_table(BLOB_VERBS).unwrap();
             for (k, v) in &rows {

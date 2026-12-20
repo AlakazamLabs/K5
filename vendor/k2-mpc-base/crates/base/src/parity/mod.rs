@@ -63,9 +63,9 @@ pub use annot::{
     AnnotArgvFn, AnnotCase, AnnotPersonFn, AnnotSetupFn, AnnotWorld,
 };
 pub use blob::{
-    check_blob, check_blob_list, run_blob_case, BlobAgent, BlobAgentFn, BlobCase, BlobObservation,
-    BlobPerson, BlobPersonFn, BlobPresenceObs, BlobSetupFn, BlobStage, BlobVersionObs, BLOB_DOC,
-    BLOB_MAX_BYTES, BLOB_PATH,
+    check_blob, check_blob_list, run_blob_case, BlobAgent, BlobAgentFn, BlobCase, BlobFileFn,
+    BlobObservation, BlobPerson, BlobPersonFn, BlobPresenceObs, BlobSetupFn, BlobStage,
+    BlobVersionObs, BLOB_DOC, BLOB_MAX_BYTES, BLOB_PATH,
 };
 pub use blob_cases::kit_blob_cases;
 pub use cases::{edit_summary, kit_cases, undo_summary};

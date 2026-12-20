@@ -69,3 +69,28 @@ describe.each(rebaseFiles.map((p) => [p.pathname.replace(/.*\/(client|crates)\//
     });
   },
 );
+
+describe("typed behind a word that changed: the kit's vectors (live_behind_words.json)", () => {
+  const p = new URL("../../crates/base/tests/vectors/live_behind_words.json", import.meta.url);
+  const v = load(p);
+  it(`the server, asked and not, gives each of the ${v.cases.length} cases`, () => {
+    let placed = 0;
+    const check = (r: ReturnType<typeof rebaseOurs>, want: { ok?: W[]; conflict?: { ours: number; step: number; why: string } }, c: unknown) => {
+      if (want.ok) {
+        expect("ok" in r, `refused ${JSON.stringify(c)}`).toBe(true);
+        if ("ok" in r) expect(wire(r.ok), JSON.stringify(c)).toEqual(want.ok);
+      } else {
+        expect("conflict" in r, `accepted ${JSON.stringify(c)}`).toBe(true);
+        if ("conflict" in r) expect([r.conflict.ours, r.conflict.step, r.conflict.why], JSON.stringify(c)).toEqual([want.conflict!.ours, want.conflict!.step, want.conflict!.why]);
+      }
+    };
+    for (const c of v.cases) {
+      const since: Hunk[][] = c.since.map(hunks);
+      check(rebaseOurs(hunks(c.ours), since), c.server, c);
+      check(rebaseOurs(hunks(c.ours), since, c.base), c.behind, c);
+      if (!("ok" in c.server) && "ok" in c.behind) placed++;
+    }
+    expect(placed).toBeGreaterThanOrEqual(30);
+    runrec("client_behind_words_vectors", { cases: v.cases.length, placed });
+  });
+});

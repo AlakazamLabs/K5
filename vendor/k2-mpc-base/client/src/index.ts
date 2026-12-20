@@ -1,13 +1,14 @@
 // The kit's JS client for the hunk channel: host-agnostic, plain TypeScript, no DOM. The
 // host draws its own editor from it (HOST.md); WIRE.md has the frames a host carries.
 
-export { LiveText, diffText, frameBytes, setDefaultLiveTimers } from "./live";
+export { BEHIND_WORDS_FEATURE, LiveText, diffText, frameBytes, setDefaultLiveTimers } from "./live";
 export type { ChangeInfo, DuplicateRisk, Landed, LiveOptions, LiveTimers, OpId, Placement, Presence, ReapplyGuard, Rejection, RemoteCaret, UndoResult } from "./live";
 export {
   CLAIMS_FEATURE,
   CLAIM_KEYS_MAX,
   CLAIM_NOTE_MAX,
   ClaimRejected,
+  DOING_FEATURE,
   ELEM_SELECTION_MAX,
   FOCUS_FEATURE,
   FRAME_MS,
@@ -23,6 +24,8 @@ export {
   rangeToUtf16,
 } from "./presence";
 export type { ClaimEnded, ClaimEndReason, ClaimOptions, ClaimRejectedReason, ClaimView, FrameScheduler, InsertHereResult, InsertPreview, InsertRefusal, Mark, MarkPlacement, Participant, ParticipantKind, PresenceChannelOptions, PresenceFrameType, PresencePeer, PresenceRefusal, Range16 } from "./presence";
+export { applyHolds, emptyHolds, hiddenCount, holdsListed, holdsRows } from "./holds";
+export type { EndedPid, HoldKey, HoldMode, HoldPatch, HoldRow, HoldsEvent, HoldsTable } from "./holds";
 export { transform, Bias } from "./position";
 export { KEYED_WATCH_FEATURE, KeyedWatch, REPORT_EVERY, keyedStateJson, mapKey } from "./keyed";
 export type { KeyedRootState, KeyedState, KeyedWatchOptions, ResyncReason } from "./keyed";
@@ -52,7 +55,7 @@ export { MAX_CLIENT_ID, MAX_KEY_LEN, MAX_KIT_CLIENT, MAX_PREFIX_LEN, MAX_TAG_LEN
 export type { MintError, TaggedKey } from "./mint";
 export { resolveParents, resolveRef, resolveRefs } from "./refs";
 export type { Lists, Ref, RefState } from "./refs";
-export { Carried, rebaseOurs, rebaseIncoming, mapPoint, mapRange } from "./rebase";
+export { Carried, behindWord, rebaseOurs, rebaseIncoming, mapPoint, mapRange } from "./rebase";
 export type { LiveConflict, RebaseResult } from "./rebase";
 export { apply, validate, coalesce, compose, invert, utf8Len, byteToIndex, indexToByte } from "./hunk";
 export type { Hunk, HunkError } from "./hunk";

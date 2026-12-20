@@ -4,7 +4,9 @@
 //! new indices), and the store switches the doc to it in **one** transaction
 //! ([`super::DocStore::commit_native_cut`]):
 //!
-//! 1. the new generation's records, at indices from 0, under the next generation number;
+//! 1. any rows already at the next generation number removed (a writer stopped before its switch
+//!    leaves some, `native_sweep.rs`), then the new generation's records written there, at indices
+//!    from 0;
 //! 2. the old generation's rows removed, every one of them, and the kit's log of the doc
 //!    trimmed to its newest [`NATIVE_LOG_KEPT`] rows (its positions and authors are all a
 //!    session reads of it: a native doc's history and blame read its change rows, which stay);
@@ -32,6 +34,7 @@ use super::native::{
     dec_gen, enc_gen, header_nonce, planted, put_record, GensKey, NativeGen, NativePlant, OpenMark,
     NATIVE_GENS, NATIVE_LOG_KEPT, NATIVE_NONCES, NATIVE_RECORDS, NO_HEADER,
 };
+use super::WriteAs;
 use super::{DocId, DocStore, StoreError, Wtx};
 
 /// What a native doc's cut writes ([`DocStore::commit_native_cut`]).
@@ -112,6 +115,7 @@ impl DocStore {
         &self,
         id: DocId,
         c: &NativeCutWrite<'_>,
+        wa: WriteAs,
     ) -> Result<NativeGen, StoreError> {
         // held until the commit: an instance that opens the doc meanwhile waits for its mark,
         // then reads the new generation
@@ -129,7 +133,7 @@ impl DocStore {
             .ok_or(StoreError::Corrupt(NO_HEADER))?;
         // a barrier: the commits grouped before the cut are durable with it, and the old
         // generation's pages are freed by a commit that waits (grouped commits, `group.rs`)
-        let mut w = self.begin_barrier("cut")?;
+        let mut w = self.begin_barrier("cut", wa)?;
         let old = match w.open_table(NATIVE_GENS)?.get(id)? {
             Some(v) => dec_gen(c.key, id, v.value())?,
             None => {
@@ -162,6 +166,13 @@ impl DocStore {
             cut_bytes: 0,
             writer: old.writer.clone(),
         };
+        // a next generation written ahead was made from the one that goes
+        self.end_native_stage(id, super::native_stage::StageEnd::Cut);
+        if !planted(NativePlant::CutKeepsStrayRows) {
+            // rows a stopped writer left at the new generation's place: one past the cut's own
+            // would read as the doc's damage at its next load
+            remove_generation(&w, id, new.gen)?;
+        }
         for r in c.records {
             put_record(&w, id, new.gen, new.count, r)?;
             new.count += 1;
@@ -169,23 +180,10 @@ impl DocStore {
         }
         // every record of the new generation is the cut's: its cut figures
         (new.cut_count, new.cut_bytes) = (new.count, new.bytes);
-        w = self.cut_step(w, CutStep::NewRecords)?;
+        w = self.cut_step(w, CutStep::NewRecords, wa)?;
         if !planted(NativePlant::CutKeepsOldRows) {
             // every row of the old generation, whatever its index
-            let mut t = w.open_table(NATIVE_RECORDS)?;
-            let range = (id, old.gen, 0)..=(id, old.gen, u64::MAX);
-            if deletes_by_retain() {
-                t.retain_in(range, |_, _| false)?;
-            } else {
-                // key by key (`deletes_by_retain`): the same rows go
-                let indices = t
-                    .range(range)?
-                    .map(|kv| kv.map(|(k, _)| k.value().2))
-                    .collect::<Result<Vec<u64>, _>>()?;
-                for i in indices {
-                    t.remove((id, old.gen, i))?;
-                }
-            }
+            remove_generation(&w, id, old.gen)?;
         }
         if planted(NativePlant::CutDropsKitRows) {
             // the plant: the doc's log rows go with the engine's records
@@ -193,13 +191,13 @@ impl DocStore {
                 .retain_in((id, 0)..=(id, u64::MAX), |_, _| false)?;
         }
         trim_native_log(&w, id)?;
-        w = self.cut_step(w, CutStep::OldRows)?;
+        w = self.cut_step(w, CutStep::OldRows, wa)?;
         if planted(NativePlant::CutDropsWriter) {
             new.writer = Vec::new();
         }
         w.open_table(NATIVE_GENS)?
             .insert(id, enc_gen(c.key, id, &new).as_slice())?;
-        w = self.cut_step(w, CutStep::Switch)?;
+        w = self.cut_step(w, CutStep::Switch, wa)?;
         w.commit()?;
         #[cfg(test)]
         CUT_TRACE.with(|t| t.borrow_mut().push(CutWritten::Commit));
@@ -209,11 +207,16 @@ impl DocStore {
 
     /// The end of a native cut's `step`: a test build's interruption there, and the planted
     /// split commit.
-    fn cut_step<'s>(&'s self, w: Wtx<'s>, step: CutStep) -> Result<Wtx<'s>, StoreError> {
+    fn cut_step<'s>(
+        &'s self,
+        w: Wtx<'s>,
+        step: CutStep,
+        wa: WriteAs,
+    ) -> Result<Wtx<'s>, StoreError> {
         let w = if step == CutStep::NewRecords && planted(NativePlant::CutSplitAfterNewRecords) {
             // the plant: what is written so far commits on its own
             w.commit()?;
-            self.begin_write()?
+            self.begin_write(wa)?
         } else {
             w
         };
@@ -223,6 +226,25 @@ impl DocStore {
         }
         Ok(w)
     }
+}
+
+/// Every record of generation `gen` of doc `id` removed in `w`: key by key, or with `retain_in`
+/// (`deletes_by_retain`): the same rows go.
+fn remove_generation(w: &Wtx<'_>, id: DocId, gen: u64) -> Result<(), StoreError> {
+    let mut t = w.open_table(NATIVE_RECORDS)?;
+    let range = (id, gen, 0)..=(id, gen, u64::MAX);
+    if deletes_by_retain() {
+        t.retain_in(range, |_, _| false)?;
+        return Ok(());
+    }
+    let indices = t
+        .range(range)?
+        .map(|kv| kv.map(|(k, _)| k.value().2))
+        .collect::<Result<Vec<u64>, _>>()?;
+    for i in indices {
+        t.remove((id, gen, i))?;
+    }
+    Ok(())
 }
 
 /// The kit's log of doc `id`, trimmed in its cut's transaction (module docs): its newest
@@ -278,7 +300,11 @@ fn deletes_by_retain() -> bool {
 
 /// Whether a live instance other than `hold`'s holds doc `id` open, from the marks `open` gives
 /// out: `hold` must be the doc's mark, and the asking instance its only holder.
-fn open_elsewhere(open: &HashMap<DocId, Weak<OpenMark>>, id: DocId, hold: &Arc<OpenMark>) -> bool {
+pub(super) fn open_elsewhere(
+    open: &HashMap<DocId, Weak<OpenMark>>,
+    id: DocId,
+    hold: &Arc<OpenMark>,
+) -> bool {
     if planted(NativePlant::CutOpenCheckSkipped) {
         return false;
     }

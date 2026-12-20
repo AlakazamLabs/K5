@@ -23,9 +23,10 @@ use crate::session::pack::Pack;
 use crate::session::prov::{elem_ids, Ids};
 use crate::session::summary;
 use crate::store::{
-    fresh_key, ChangeInfo, ChangeKind, ClockSpan, EntryBody, LogEntry, NewChange, PromoteRows,
-    RevertRecord, Seq, SyncState, Version, VersionReason,
+    fresh_key, Authors, ChangeInfo, ChangeKind, ClockSpan, Cut, EntryBody, LogEntry, NewChange,
+    PromoteRows, RevertRecord, Seq, SyncState, Version, VersionReason,
 };
+use crate::text::live::LiveText;
 use crate::text::{diff, lines};
 
 /// What one tier-0 version became in a promotion ([`Promotion::versions`]).
@@ -125,7 +126,8 @@ impl BlobSession {
             }
             match Self::disk_state(st) {
                 None | Some(DiskState::Clean | DiskState::Missing) => {}
-                Some(DiskState::Dirty { .. }) => {
+                // (`Unmerged`: the file holds a save that couldn't be recorded as a version)
+                Some(DiskState::Dirty { .. } | DiskState::Unmerged) => {
                     return Err(SessionError::Disk(
                         "the file doesn't hold the current version yet; retry".into(),
                     ))
@@ -201,7 +203,7 @@ impl BlobSession {
         let mut entries: Vec<LogEntry> = Vec::new();
         let mut changes: Vec<NewChange> = Vec::new();
         let mut carried: Vec<(usize, Approval)> = Vec::new();
-        let mut versions: Vec<Version> = Vec::new();
+        let mut versions: Vec<Cut> = Vec::new();
         let mut moved: Vec<VersionId> = Vec::new();
         let mut text_vid: HashMap<VersionId, VersionId> = HashMap::new();
         let mut codec = Vec::new();
@@ -237,9 +239,10 @@ impl BlobSession {
                 .map(|(r, _)| Ok((r.clone(), doc.text(r)?)))
                 .collect::<Result<_>>()?;
             let mut edits = Vec::new();
-            // the roots D1 widened, with their widened hunks (the change as the engine
-            // makes it)
-            let mut widened: Vec<(String, Vec<diff::Hunk>)> = Vec::new();
+            // each changed root's hunks, as the engine makes them (`wide`, where D1 widened them) and
+            // as the version's author made them; whether D1 widened any
+            let mut applied: Vec<(String, Vec<diff::Hunk>, Vec<diff::Hunk>)> = Vec::new();
+            let mut widened = false;
             // each changed root's element IDs before the change: the promoted doc has no
             // restored text, so they are its roots (U23), which the revert record keeps
             // (v0.9.7.2; before, it kept none and a revert put back fresh text)
@@ -282,9 +285,8 @@ impl BlobSession {
                 if crate::differential::d1_mutant() == crate::differential::D1Mutant::ReuseForeign {
                     wide = hunks.clone();
                 }
-                if wide != hunks {
-                    widened.push((root.clone(), wide.clone()));
-                }
+                widened |= wide != hunks;
+                applied.push((root.clone(), wide.clone(), hunks));
                 edits.push(Edit::Text {
                     root: root.clone(),
                     hunks: wide,
@@ -325,18 +327,28 @@ impl BlobSession {
                         if *old == new {
                             continue;
                         }
-                        let hunks = diff::hunks(old, &new);
-                        let (a, r) = summary::line_counts(old, &new, &hunks);
+                        // the hunks the engine applied, never a second diff of the texts: that can name
+                        // other elements (a line deleted beside one with the same start)
+                        let (_, elems, hunks) = applied
+                            .iter()
+                            .find(|(r, ..)| r == root)
+                            .expect("a changed root was edited");
+                        // the test-only fault: the record of a kit before this one
+                        #[cfg(test)]
+                        let second = diff::hunks(old, &new);
+                        #[cfg(test)]
+                        let elems = if elems == hunks && records_second_diff() {
+                            &second
+                        } else {
+                            elems
+                        };
+                        let text = |t: &str| LiveText::from(t.to_owned());
+                        let (a, r) = summary::line_counts(&text(old), &text(&new), hunks);
                         info.lines_added += a as u64;
                         info.lines_removed += r as u64;
-                        // a diff of the texts; where D1 widened the root, the widened hunks
-                        // (the elements), and the diff's beside them as the authored ones
-                        // (v0.9.7). Its roots (v0.9.7.2): each hunk's deleted elements and
-                        // inserted ones, read off the IDs before and after
-                        let elems = widened
-                            .iter()
-                            .find(|(r, _)| r == root)
-                            .map_or(&hunks, |(_, w)| w);
+                        // where D1 widened the root, the widened hunks (the elements), and the author's
+                        // beside them as the authored ones (v0.9.7). Its roots (v0.9.7.2): each hunk's
+                        // deleted elements and inserted ones, read off the IDs before and after
                         let old_ids = ids_before
                             .iter()
                             .find(|(r, _)| r == root)
@@ -369,7 +381,7 @@ impl BlobSession {
                             elems,
                             pairs.as_deref(),
                         ));
-                        authored.push((root.clone(), hunks));
+                        authored.push((root.clone(), hunks.clone()));
                     }
                     changes.push(NewChange {
                         info,
@@ -386,10 +398,11 @@ impl BlobSession {
                             end: doc.clock_of(client),
                         }),
                         provenance: Vec::new(),
-                        authored: (!widened.is_empty()).then_some(authored),
+                        authored: widened.then_some(authored),
                         row_marks: Vec::new(),
                         col_remap: false,
                         note_rows: Vec::new(),
+                        step_windows: Vec::new(),
                         blob_refs: Default::default(),
                     });
                     entries.push(LogEntry {
@@ -406,19 +419,40 @@ impl BlobSession {
                     Some(seq)
                 }
             };
+            // the first text version is the doc's original, under the kit's name if it has none
+            let name = v.name.clone();
+            let name = name.or_else(|| first.then(|| crate::store::ORIGINAL_NAME.to_owned()));
             let reason = match v.reason {
                 _ if first => VersionReason::Import,
                 BlobReason::External | BlobReason::Merged => VersionReason::External,
                 _ => VersionReason::Idle,
             };
-            versions.push(Version {
+            // who wrote it: each version's author wrote what that version's change put in
+            let mut wrote = Authors::default();
+            for (root, _) in roots {
+                wrote.root();
+                for r in doc.blame_runs(root)? {
+                    let by = clients.iter().find(|(c, _)| *c == r.client);
+                    wrote.push(r.bytes as u64, by.map(|(_, p)| p.as_str()));
+                }
+            }
+            let named_by = match &v.name {
+                Some(_) => store.blob_namer(self.doc_id, *vid)?,
+                None => None,
+            };
+            let text = Version {
                 seq,
                 at_ms: v.at_ms,
                 reason,
-                name: v.name.clone(),
+                name,
                 authors: vec![v.author.clone()],
                 content: roots.clone(),
                 codec: None,
+            };
+            versions.push(Cut {
+                version: text,
+                authors: Some(wrote),
+                named_by,
             });
             let version = versions.len() as VersionId;
             text_vid.insert(*vid, version);
@@ -443,10 +477,7 @@ impl BlobSession {
         // the doc's history, and count once it is live (a planted fault refuses it)
         let cap = self.config.writers_max;
         if planted_cap_on_promotion() && cap > 0 && clients.len() > cap {
-            return Err(SessionError::WritersFull {
-                count: clients.len() as u64,
-                max: cap as u64,
-            });
+            return Err(SessionError::BadEdit("a planted refusal".into()));
         }
 
         // the switch: one transaction (a promoted doc is made on Yrs, the standard engine)
@@ -484,6 +515,7 @@ impl BlobSession {
                 moved: &moved,
                 now,
             },
+            st.wa(),
         )?;
         // the moved versions' bytes now live in the text history: a blob nothing else
         // uses goes now, not after the GC grace (a later purge of the text must not miss it)
@@ -493,7 +525,10 @@ impl BlobSession {
             .map(|r| (r.0, r.1, r.2))
             .collect();
         // committed: a failure here leaves them to the GC (index rows unreferenced)
-        let blobs_removed = self.blobs.remove_unreferenced_now(&free).map_or(0, |r| r.0);
+        let blobs_removed = self
+            .blobs
+            .remove_unreferenced_now(&free, st.wa())
+            .map_or(0, |r| r.0);
         let connections: Vec<(ConnId, String)> = st
             .members
             .iter()
@@ -514,6 +549,9 @@ impl BlobSession {
             tier0_kept: out.tier0_kept() as u64,
         });
         st.closed = Some(SessionError::Unloaded);
+        // the holds index: its rows go, with the reason (`holds.rs`)
+        self.holds.mark_closed(st.closed.as_ref());
+        self.let_go_file();
         st.store = None;
         st.members.clear();
         st.lease = None;
@@ -532,4 +570,17 @@ fn planted_cap_on_promotion() -> bool {
 #[cfg(not(any(test, feature = "differential")))]
 fn planted_cap_on_promotion() -> bool {
     false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds: promotions on this thread record a change that D1 didn't widen by a second
+    /// comparison of the texts, as kits from v0.9.7.1 on did.
+    pub(in crate::session) static SECOND_DIFF: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn records_second_diff() -> bool {
+    SECOND_DIFF.with(|x| x.get()) || crate::beta_plant::planted("promotion-records-second-diff")
 }

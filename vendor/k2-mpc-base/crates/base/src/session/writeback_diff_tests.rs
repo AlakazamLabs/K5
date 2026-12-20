@@ -357,10 +357,7 @@ fn sequence(seed: u64, steps: usize) -> Result<Counts, String> {
 
 #[test]
 fn incremental_writeback_matches_the_full_reencode() {
-    let seeds: u64 = std::env::var("WB_DIFF_SEEDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(6);
+    let seeds: u64 = crate::differential::runs("WB_DIFF_SEEDS", 6);
     let mut t = Counts::default();
     for seed in 0..seeds {
         match sequence(seed, 200) {
@@ -521,10 +518,7 @@ fn sequence_text_replica(seed: u64, steps: usize) -> Result<(Counts, usize, usiz
 
 #[test]
 fn the_text_replica_matches_the_decoded_replica() {
-    let seeds: u64 = std::env::var("WB_DIFF_SEEDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(6);
+    let seeds: u64 = crate::differential::runs("WB_DIFF_SEEDS", 6);
     let mut t = Counts::default();
     let (mut bytes, mut compared) = (0, 0);
     for seed in 0..seeds {
@@ -761,10 +755,7 @@ fn sequence_owned_texts(seed: u64, steps: usize) -> Result<(usize, usize), Strin
 
 #[test]
 fn the_session_owned_texts_match_the_engines_cache() {
-    let seeds: u64 = std::env::var("WB_DIFF_SEEDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(6);
+    let seeds: u64 = crate::differential::runs("WB_DIFF_SEEDS", 6);
     let (mut bytes, mut compared) = (0, 0);
     for seed in 0..seeds {
         match sequence_owned_texts(seed, 200) {

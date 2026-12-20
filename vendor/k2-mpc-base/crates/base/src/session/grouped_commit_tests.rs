@@ -92,6 +92,15 @@ fn config() -> Config {
     }
 }
 
+/// [`config`] at writers cap `cap`, set here and never read from the environment (0: no cap; 1:
+/// everybody but the import writes under the doc's shared writer, `live/shared.rs`).
+fn config_at(cap: usize) -> Config {
+    Config {
+        writers_max: cap,
+        ..config()
+    }
+}
+
 fn grouped() -> StoreSettings {
     StoreSettings::DEFAULT.with_commit_durability(CommitDurability::grouped(32, 100).unwrap())
 }
@@ -302,10 +311,7 @@ fn target(seed: u64) -> u64 {
 }
 
 fn env(k: &str, d: u64) -> u64 {
-    std::env::var(k)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(d)
+    crate::differential::setting(k, d)
 }
 
 const CHILD: &str = "K2MB_GROUPED_CHILD";
@@ -343,7 +349,7 @@ fn grouped_commits_survive_a_kill_as_a_prefix() {
         kill_row_child(Path::new(&d));
         return;
     }
-    let kills = env("K2MB_GROUPED_KILLS", 10);
+    let kills = crate::differential::runs("K2MB_GROUPED_KILLS", 10);
     let me = std::env::current_exe().unwrap();
     let mut lagged = false;
     for seed in 0..kills {
@@ -431,7 +437,7 @@ fn grouped_commits_survive_a_kill_as_a_prefix() {
 #[test]
 fn grouped_commits_survive_a_power_loss_as_a_prefix() {
     use crate::store::power_loss::PowerLoss;
-    let losses = env("K2MB_GROUPED_LOSSES", 10);
+    let losses = crate::differential::runs("K2MB_GROUPED_LOSSES", 10);
     for (arm, settings) in [
         ("immediate", StoreSettings::DEFAULT),
         ("grouped", grouped()),
@@ -733,7 +739,16 @@ fn barriers_make_the_group_durable() {
     use std::sync::atomic::Ordering::SeqCst;
     #[allow(unused_mut)]
     let mut barriers = vec![
-        "flush", "close", "unload", "release", "delete", "purge", "rewrite", "demote", "promote",
+        "flush",
+        "close",
+        "unload",
+        "release",
+        "delete",
+        "purge",
+        "rewrite",
+        "demote",
+        "promote",
+        "host-batch",
     ];
     #[cfg(feature = "native")]
     barriers.push("cut");
@@ -806,6 +821,22 @@ fn barriers_make_the_group_durable() {
             }
             "release" => m.release().unwrap(),
             "delete" => m.delete_doc(&k).unwrap(),
+            "host-batch" => {
+                let (ns, key, value) = ("host", "intent", b"old -> new".as_slice());
+                let put = [crate::store::HostOp::Put { ns, key, value }];
+                // the plain one goes with its group
+                store.host_batch(&put).unwrap();
+                assert!(
+                    store.durable_through() < store.commits(),
+                    "control: host_batch doesn't wait"
+                );
+                store.host_batch_durable(&put).unwrap();
+                assert_eq!(
+                    store.durable_through(),
+                    store.commits(),
+                    "row: the host's own write is on disk when the call returns"
+                );
+            }
             "rewrite" => {
                 store.rewrite_file().unwrap();
             }
@@ -1032,8 +1063,10 @@ fn a_failed_durable_commit_reloads_every_live_doc() {
 /// pool lock, so the test hook runs it there) is refused `MPC-E526` until the doc's reload,
 /// though the store takes transactions again. After the tick the doc holds its durable change
 /// only, the next change commits, and the store reopened from what the disk holds loads the
-/// doc with exactly the live text. Plant: `rollback-epoch-skipped` (the reopen alone is
-/// checked) caught at the window's refusal.
+/// doc with exactly the live text. A read in the window is refused as well: the store refuses a
+/// late write itself (a doc's write at an old rollback epoch), so the read is what only the
+/// doc's own check refuses. Plant: `rollback-epoch-skipped` (the reopen alone is checked)
+/// caught at the read's refusal in the window.
 fn a_change_between_the_reopen_and_the_reload(arm: &str, opts: &OpenOptions) {
     use crate::store::power_loss::PowerLoss;
     use std::cell::RefCell;
@@ -1069,26 +1102,38 @@ fn a_change_between_the_reopen_and_the_reload(arm: &str, opts: &OpenOptions) {
         "control: {arm}: the change whose commit failed at the disk is refused: {:?}",
         failed.map(|r| r.version)
     );
-    // the call between the reopen and the reload, made by the tick's hook
-    let window: Rc<RefCell<Option<std::result::Result<EditResult, SessionError>>>> = Rc::default();
+    // a read and a change between the reopen and the reload, made by the tick's hook
+    type Window = (
+        std::result::Result<String, String>,
+        std::result::Result<EditResult, SessionError>,
+    );
+    let window: Rc<RefCell<Option<Window>>> = Rc::default();
     {
         let (s, window) = (s.clone(), window.clone());
         crate::session::manager::BETWEEN_REOPEN_AND_RELOAD.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                *window.borrow_mut() = Some(try_append(&s, c, "window"));
+                let read = s
+                    .read(c)
+                    .map(|r| r.text_by_root[0].1.clone())
+                    .map_err(|e| e.report().id().to_owned());
+                *window.borrow_mut() = Some((read, try_append(&s, c, "window")));
             }));
         });
     }
     // the window's result first: a change that landed there may leave the reloads failing
     let ticked = m.tick();
-    let got = window.borrow_mut().take().unwrap_or_else(|| {
+    let (read, got) = window.borrow_mut().take().unwrap_or_else(|| {
         panic!("control: {arm}: the tick made the call between its reopen and its reloads")
     });
     let shown = got
         .as_ref()
         .map(|r| r.version)
         .map_err(|e| e.report().id().to_owned());
-    println!("WINDOW-ROW {arm}: the edit in the window: {shown:?}");
+    println!("WINDOW-ROW {arm}: the read in the window: {read:?}; the edit: {shown:?}");
+    assert!(
+        read.as_ref().is_err_and(|id| id == "MPC-E526"),
+        "row: {arm}: the read in the window is refused MPC-E526: {read:?}"
+    );
     assert!(
         got.as_ref().is_err_and(|e| e.report().id() == "MPC-E526"),
         "row: {arm}: the edit in the window is refused MPC-E526: {shown:?}"
@@ -1169,6 +1214,113 @@ fn a_change_between_the_reopen_and_the_reload_is_refused_native() {
     );
 }
 
+/// A rollback after a commit the disk refused doesn't wait for a doc that a call holds for longer
+/// than a move waits for one (a slow or hung disk): the tick reloads the others and answers, the
+/// held doc is taken out, refuses once its call has ended and leaves the manager's list at the next
+/// tick, and its next open loads it afresh at the store's durable state. Both engines. Plant:
+/// `rollback-waits-for-each-doc` (the tick waits for the held call, the pool's lock held).
+#[test]
+fn a_rollback_takes_out_a_doc_held_past_its_wait() {
+    use crate::store::power_loss::PowerLoss;
+    use std::time::{Duration, Instant};
+    let hold = crate::session::manager::BUSY_AFTER * 8;
+    #[allow(unused_mut)]
+    let mut engines = vec![("y", OpenOptions::new())];
+    #[cfg(feature = "native")]
+    engines.push(("n", OpenOptions::new().engine(DocEngine::Native)));
+    let join = |s: &Session| {
+        let p = Participant::new("ann", "Ann", "#123456", ParticipantKind::Person, "tab");
+        s.join(p, Stay::Held).unwrap().conn
+    };
+    for (name, o) in engines {
+        let row = format!("{name}, a doc held past the wait");
+        let (d, layer, h) = (dir("rollback-held"), PowerLoss::default(), host(1_000_000));
+        let path = d.join("docs.redb");
+        let st = DocStore::open_on_backend_for_tests(layer.clone(), path, grouped_as(1024, 100));
+        let store = Arc::new(st.unwrap());
+        let m = manager(&store, &h);
+        let (ka, kb) = (key("held.md"), key("free.md"));
+        let a = m
+            .open_with(Arc::new(MD), &ka, Some(b"start\n"), &o)
+            .unwrap();
+        let b = m
+            .open_with(Arc::new(MD), &kb, Some(b"start\n"), &o)
+            .unwrap();
+        let (ca, cb) = (join(&a), join(&b));
+        append(&a, ca, "kept");
+        append(&b, cb, "kept");
+        store.flush().unwrap();
+        append(&a, ca, "lost");
+        append(&b, cb, "lost");
+        layer.fail_next_sync();
+        let _ = store.flush();
+        assert!(
+            store.rollback_pending(),
+            "control {row}: a commit failed at the disk"
+        );
+        // a call holds the one doc for longer than the tick waits for a doc
+        let there = Arc::new(std::sync::Barrier::new(2));
+        let here = there.clone();
+        let held = a.clone();
+        let t = std::thread::spawn(move || {
+            let g = held
+                .ask_hold()
+                .until(Instant::now() + Duration::from_secs(5))
+                .unwrap();
+            assert!(g.is_some(), "control: free");
+            here.wait();
+            std::thread::sleep(hold);
+            drop(g);
+        });
+        there.wait();
+        let started = Instant::now();
+        let ticked = m.tick();
+        let took = started.elapsed();
+        println!(
+            "ROLLBACK-HELD | {row}: the tick took {took:?}; taken out {}",
+            m.retired_for_tests()
+        );
+        assert!(
+            took < hold && ticked.is_ok(),
+            "row {row}: the tick answers without waiting for the held doc: {took:?} {:?}",
+            ticked.err()
+        );
+        assert!(
+            m.get(&ka).is_none() && m.retired_for_tests() == 1,
+            "row {row}: the held doc is taken out"
+        );
+        let cb = join(&b);
+        assert_eq!(
+            b.read(cb).unwrap().text_by_root[0].1,
+            "start\nkept\n",
+            "row {row}: the other doc is reloaded"
+        );
+        t.join().unwrap();
+        m.tick().unwrap();
+        assert_eq!(
+            m.retired_for_tests(),
+            0,
+            "row {row}: the held doc leaves the list once its call has ended"
+        );
+        let refused = a.key();
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.report().id() == "MPC-E528"),
+            "row {row}: the held doc refuses: {refused:?}"
+        );
+        let a = m.open_with(Arc::new(MD), &ka, None, &o).unwrap();
+        let ca = join(&a);
+        assert_eq!(
+            a.read(ca).unwrap().text_by_root[0].1,
+            "start\nkept\n",
+            "row {row}: its next open loads the durable state"
+        );
+        m.release().unwrap();
+        drop((a, b, m));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
 /// An agent's join on `s`: its connection and its writer.
 fn bot(s: &Session) -> (ConnId, crate::doc::ClientId) {
     let j = s
@@ -1200,14 +1352,16 @@ fn append(s: &Session, c: ConnId, line: &str) -> EditResult {
 
 const LOST_CHILD: &str = "K2MB_LOST_CHILD";
 
-/// The kill arm's child: doc `K2MB_LOST_DOC` of [`docs`], an agent's changes until it is
-/// killed, each acknowledged on stdout with its version and whether it was durable.
+/// The kill arm's child: doc `K2MB_LOST_DOC` of [`docs`] at writers cap `K2MB_LOST_CAP`, an
+/// agent's changes until it is killed, each acknowledged on stdout with its version and whether it
+/// was durable; at cap 1, after the first, the doc's shared writer the changes go in under.
 fn lost_row_child(d: &Path) {
     let (k, opts) = docs().swap_remove(env("K2MB_LOST_DOC", 0) as usize);
+    let cap = env("K2MB_LOST_CAP", 0) as usize;
     let h = host(1_000_000);
     let store =
         Arc::new(DocStore::open_with(d.join("docs.redb"), grouped_as(1024, 10_000)).unwrap());
-    let m = manager(&store, &h);
+    let m = manager_with(&store, &h, config_at(cap));
     let s = m
         .open_with(Arc::new(MD), &k, Some(b"start\n"), &opts)
         .unwrap();
@@ -1216,22 +1370,29 @@ fn lost_row_child(d: &Path) {
     println!("LOST-CHILD READY {client}");
     for i in 0..1_000_000u64 {
         let r = append(&s, c, &format!("b{i}"));
+        if cap == 1 && i == 0 {
+            let sh = s.shared_writer_for_tests().unwrap();
+            println!("LOST-CHILD SHARED {}", sh.expect("the doc's shared writer"));
+        }
         println!("LOST-CHILD ACK {} {}", r.version, u8::from(r.durable));
     }
 }
 
 /// A group lost, `arm`: a kill, a power loss, or a commit failing at the disk in the process.
-/// The agent's versions acknowledged before the loss, its writer then, and the store and its
-/// manager after it (reopened, or rolled back in place).
+/// The agent's versions acknowledged before the loss, its writer then (at cap 1 also the doc's
+/// shared writer its changes went in under), and the store and its manager after it (reopened, or
+/// rolled back in place).
 struct AfterLoss {
     acked: Vec<crate::store::Seq>,
     client: crate::doc::ClientId,
+    shared: Option<crate::doc::ClientId>,
     store: Arc<DocStore>,
     m: SessionManager,
     s: Arc<Session>,
 }
 
-fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
+/// [`AfterLoss`] at writers cap `cap`.
+fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>, cap: usize) -> AfterLoss {
     use crate::store::power_loss::PowerLoss;
     let (k, opts) = docs().swap_remove(doc);
     let settings = grouped_as(1024, 10_000);
@@ -1246,12 +1407,14 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
             ])
             .env(LOST_CHILD, d)
             .env("K2MB_LOST_DOC", doc.to_string())
+            .env("K2MB_LOST_CAP", cap.to_string())
             .stdout(std::process::Stdio::piped())
             .stderr(std::fs::File::create(d.join("child.err")).unwrap())
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (mut acked, mut client, mut lagging) = (Vec::new(), None, 0);
+        let mut shared = None;
         for line in out.lines() {
             let line = line.unwrap();
             let mut f = match line.find("LOST-CHILD ") {
@@ -1260,6 +1423,7 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
             };
             match f.next() {
                 Some("READY") => client = f.next().and_then(|c| c.parse().ok()),
+                Some("SHARED") => shared = f.next().and_then(|c| c.parse().ok()),
                 Some("ACK") => {
                     acked.push(f.next().unwrap().parse().unwrap());
                     if f.next() == Some("0") {
@@ -1281,11 +1445,12 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
             std::fs::read_to_string(d.join("child.err")).unwrap_or_default()
         );
         let store = Arc::new(DocStore::open_with(&path, settings).unwrap());
-        let m = manager(&store, h);
+        let m = manager_with(&store, h, config_at(cap));
         let s = m.open(Arc::new(MD), &k, None).unwrap();
         return AfterLoss {
             acked,
             client: client.expect("the child's writer"),
+            shared,
             store,
             m,
             s,
@@ -1295,7 +1460,7 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
     let store = Arc::new(
         DocStore::open_on_backend_for_tests(layer.clone(), path.clone(), settings).unwrap(),
     );
-    let m = manager(&store, h);
+    let m = manager_with(&store, h, config_at(cap));
     let s = m
         .open_with(Arc::new(MD), &k, Some(b"start\n"), &opts)
         .unwrap();
@@ -1305,6 +1470,10 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
     for i in 0..6 {
         acked.push(append(&s, c, &format!("b{i}")).version);
     }
+    let shared = match cap {
+        0 => None,
+        _ => s.shared_writer_for_tests().unwrap(),
+    };
     assert!(
         store.durable_through() < store.commits(),
         "control {arm}: the agent's changes wait for the disk"
@@ -1318,11 +1487,12 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
             DocStore::open_on_backend_for_tests(PowerLoss::from_image(image), path, settings)
                 .unwrap(),
         );
-        let m = manager(&store, h);
+        let m = manager_with(&store, h, config_at(cap));
         let s = m.open(Arc::new(MD), &k, None).unwrap();
         return AfterLoss {
             acked,
             client,
+            shared,
             store,
             m,
             s,
@@ -1342,6 +1512,7 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
     AfterLoss {
         acked,
         client,
+        shared,
         store,
         m,
         s,
@@ -1360,7 +1531,10 @@ fn lose_a_group(arm: &str, d: &Path, doc: usize, h: &Arc<H>) -> AfterLoss {
 /// doc, `rollback-keeps-connections` at the closed-connection assert (in the process),
 /// `seq-floor-ignored` at the write's `base_expired` assert. The
 /// native engine's part (after a rollback, it refuses state from before the reload) waits for
-/// the engine's re-vendor (no raise site in this build).
+/// the engine's re-vendor (no raise site in this build). At cap 1 the agent and the person write
+/// under the doc's shared writer, the lost changes too: the next change after the loss goes in
+/// under a fresh shared writer on a native doc (the store's incarnation changed), the same one
+/// on the standard engine; the rest asks the same.
 #[test]
 fn a_lost_version_is_refused_and_no_id_is_reissued() {
     if let Ok(d) = std::env::var(LOST_CHILD) {
@@ -1368,71 +1542,93 @@ fn a_lost_version_is_refused_and_no_id_is_reissued() {
         return;
     }
     let mut rows = 0;
-    for doc in 0..docs().len() {
-        for arm in ["kill", "power", "failed"] {
-            let d = dir("lost");
-            let h = host(1_000_000);
-            let what = format!("{arm} doc {doc}");
-            let a = lose_a_group(arm, &d, doc, &h);
-            let (c, client) = bot(&a.s);
-            let native = a.s.is_native_for_tests().unwrap();
-            if native {
-                assert_ne!(
-                    client, a.client,
-                    "row {what}: the agent's writer after the loss is fresh"
-                );
-            } else {
-                // nobody outside the store holds its changes: it keeps its writer
-                assert_eq!(client, a.client, "row {what}: the agent keeps its writer");
+    for cap in [0, 1] {
+        for doc in 0..docs().len() {
+            for arm in ["kill", "power", "failed"] {
+                lost_version(cap, doc, arm);
+                rows += 1;
             }
-            let s = &a.s;
-            let ann = s
-                .join(
-                    Participant::new("ann", "Ann", "#123456", ParticipantKind::Person, "tab"),
-                    Stay::Held,
-                )
-                .unwrap()
-                .conn;
-            let kept = a.s.read(ann).unwrap().version;
-            let newest = *a.acked.iter().max().unwrap();
-            assert!(
-                kept < newest,
-                "control {what}: the loss dropped some of the agent's versions ({kept} kept, \
-                 {newest} given)"
-            );
-            let lost = kept + 1;
-            let next = append(&a.s, ann, "after").version;
-            let w = a.s.write_base(c, ROOT, lost, "start\nmine\n").unwrap();
-            assert!(
-                matches!(w, WriteOutcome::BaseExpired),
-                "row {what}: a write at lost version {lost} is refused base_expired: {w:?}"
-            );
-            assert_eq!(w.exit(), 8, "row {what}: base_expired exits 8");
-            let since = a.s.events_since(c, lost);
-            assert!(
-                since.as_ref().is_err_and(|e| e.id() == "MPC-E112"),
-                "row {what}: the changes since lost version {lost} are refused MPC-E112: \
-                 {since:?}"
-            );
-            assert!(
-                next > newest,
-                "row {what}: the next version ({next}) is past every one given ({newest})"
-            );
-            assert!(
-                a.store.recovered().is_some_and(|r| r.lost_ranges > 0),
-                "row {what}: the recovery recorded the lost range"
-            );
-            a.m.release().unwrap();
-            drop(a);
-            let _ = std::fs::remove_dir_all(&d);
-            rows += 1;
         }
     }
     assert_eq!(
         rows,
-        3 * docs().len(),
-        "control: every arm ran on every doc"
+        2 * 3 * docs().len(),
+        "control: every arm ran on every doc, at both caps"
     );
+}
+
+fn lost_version(cap: usize, doc: usize, arm: &str) {
+    let d = dir("lost");
+    let h = host(1_000_000);
+    let what = format!("cap {cap}: {arm} doc {doc}");
+    let a = lose_a_group(arm, &d, doc, &h, cap);
+    let (c, client) = bot(&a.s);
+    let native = a.s.is_native_for_tests().unwrap();
+    if cap == 0 && native {
+        assert_ne!(
+            client, a.client,
+            "row {what}: the agent's writer after the loss is fresh"
+        );
+    } else if cap == 0 {
+        // nobody outside the store holds its changes: it keeps its writer
+        assert_eq!(client, a.client, "row {what}: the agent keeps its writer");
+    }
+    let s = &a.s;
+    let ann = s
+        .join(
+            Participant::new("ann", "Ann", "#123456", ParticipantKind::Person, "tab"),
+            Stay::Held,
+        )
+        .unwrap()
+        .conn;
+    let kept = a.s.read(ann).unwrap().version;
+    let newest = *a.acked.iter().max().unwrap();
+    assert!(
+        kept < newest,
+        "control {what}: the loss dropped some of the agent's versions ({kept} kept, \
+         {newest} given)"
+    );
+    let lost = kept + 1;
+    let next = append(&a.s, ann, "after").version;
+    if cap == 1 {
+        // the writer the lost changes had, and the one the next change went in under
+        let (had, now) = (a.shared, a.s.shared_writer_for_tests().unwrap());
+        assert!(
+            had.is_some() && now.is_some(),
+            "control {what}: the shared writers: {had:?}, {now:?}"
+        );
+        match native {
+            true => assert_ne!(
+                now, had,
+                "row {what}: the shared writer after the loss is fresh"
+            ),
+            // nobody outside the store holds its changes: the doc keeps it
+            false => assert_eq!(now, had, "row {what}: the doc keeps its shared writer"),
+        }
+    }
+    let w = a.s.write_base(c, ROOT, lost, "start\nmine\n").unwrap();
+    assert!(
+        matches!(w, WriteOutcome::BaseExpired),
+        "row {what}: a write at lost version {lost} is refused base_expired: {w:?}"
+    );
+    assert_eq!(w.exit(), 8, "row {what}: base_expired exits 8");
+    let since = a.s.events_since(c, lost);
+    assert!(
+        since.as_ref().is_err_and(|e| e.id() == "MPC-E112"),
+        "row {what}: the changes since lost version {lost} are refused MPC-E112: \
+         {since:?}"
+    );
+    assert!(
+        next > newest,
+        "row {what}: the next version ({next}) is past every one given ({newest})"
+    );
+    assert!(
+        a.store.recovered().is_some_and(|r| r.lost_ranges > 0),
+        "row {what}: the recovery recorded the lost range"
+    );
+    a.m.release().unwrap();
+    drop(a);
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The test pack the integration tests share (`tests/index_pack`): `IDX` files, one line per
@@ -2255,7 +2451,7 @@ fn a_switch_racing_edits_loses_and_tears_nothing() {
     use std::sync::atomic::Ordering::SeqCst;
     use std::sync::Mutex;
     const EDITORS: usize = 3;
-    let rounds = env("K2MB_SWITCH_ROUNDS", 4);
+    let rounds = crate::differential::runs("K2MB_SWITCH_ROUNDS", 4);
     let wall = std::time::Instant::now();
     let choices = [
         CommitDurability::Immediate,
@@ -2619,107 +2815,170 @@ fn a_switch_is_refused_released_or_rolling_back() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Whether one change is on disk, after a commit failed at the disk.
+mod commit_marks;
+
+/// The version numbers a stop lost, stepped over by everything that reads the changes since one.
+mod lost_numbers;
+
 /// A tab that saw a change the stop then lost, and whose person's next tab is given its writer
 /// after the restart (`connection_ids.rs`, on the standard engine, where a stop leaves the writers
 /// reusable). Asked from any version up to the last lost one, `since` is refused: the tab takes the
 /// whole text and tells its person of any edit of its own nobody answered. After that, nothing the
 /// next tab types is its own. Each text is in the doc once, no version is given twice, and the
 /// person has as many writers as before the stop. After a power loss, and a commit that failed at
-/// the disk in the process. Plant `standard-writers-retired` caught at "no new writer".
+/// the disk in the process. Plant `standard-writers-retired` caught at "no new writer". At cap 1
+/// the tabs write under the doc's shared writer: the next tab's change goes in under the same one
+/// (no new writer for the stop), the person owns none, and the rest asks the same.
 #[test]
 fn a_tab_that_saw_a_lost_change_takes_nothing_for_its_own() {
+    for cap in [0, 1] {
+        for arm in ["power", "failed"] {
+            lost_tab(cap, arm);
+        }
+    }
+}
+
+fn lost_tab(cap: usize, arm: &str) {
     use crate::store::power_loss::PowerLoss;
     let hour = 3_600_000;
     let o = JoinOptions::new().device("ada");
     let ada = || Participant::new("ada", "Ada", "#123456", ParticipantKind::Person, "tab");
-    for arm in ["power", "failed"] {
-        let d = dir("lost-tab");
-        let h = host(1_000_000);
-        let (k, opts) = docs().swap_remove(0);
-        let settings = grouped_as(1024, 10_000);
-        let path = d.join("docs.redb");
-        let layer = PowerLoss::default();
-        // a lost group leaves versions out (the floor), more than the default window holds: wide
-        // enough that what refuses a base is the loss
-        let mut c = config();
-        c.live_window_events = 10_000;
-        let open = |l: PowerLoss| {
-            Arc::new(DocStore::open_on_backend_for_tests(l, path.clone(), settings).unwrap())
-        };
-        let mut store = open(layer.clone());
-        let mut m = manager_with(&store, &h, c.clone());
-        let mut s = m
-            .open_with(Arc::new(MD), &k, Some(b"start\n"), &opts)
-            .unwrap();
-        // the writer's first connection, then the tab, a later one on it
-        let first = s.join_with(ada(), Stay::Held, &o).unwrap();
-        append(&s, first.conn, "first");
-        s.leave(first.conn).unwrap();
-        h.now.fetch_add(25 * hour, Ordering::SeqCst);
-        let tab = s.join_with(ada(), Stay::Held, &o).unwrap();
+    let arm = format!("cap {cap}: {arm}");
+    let d = dir("lost-tab");
+    let h = host(1_000_000);
+    let (k, opts) = docs().swap_remove(0);
+    let settings = grouped_as(1024, 10_000);
+    let path = d.join("docs.redb");
+    let layer = PowerLoss::default();
+    // a lost group leaves versions out (the floor), more than the default window holds: wide
+    // enough that what refuses a base is the loss
+    let mut c = config_at(cap);
+    c.live_window_events = 10_000;
+    let open = |l: PowerLoss| {
+        Arc::new(DocStore::open_on_backend_for_tests(l, path.clone(), settings).unwrap())
+    };
+    let mut store = open(layer.clone());
+    let mut m = manager_with(&store, &h, c.clone());
+    let mut s = m
+        .open_with(Arc::new(MD), &k, Some(b"start\n"), &opts)
+        .unwrap();
+    // the writer's first connection, then the tab, a later one on it
+    let first = s.join_with(ada(), Stay::Held, &o).unwrap();
+    append(&s, first.conn, "first");
+    s.leave(first.conn).unwrap();
+    h.now.fetch_add(25 * hour, Ordering::SeqCst);
+    let tab = s.join_with(ada(), Stay::Held, &o).unwrap();
+    if cap == 0 {
         assert_eq!(
             tab.client, first.client,
             "control {arm}: on the first's writer"
         );
-        let kept = append(&s, tab.conn, "kept").version;
-        store.flush().unwrap();
-        let seen: Vec<_> = ["lost 1", "lost 2"]
-            .map(|l| append(&s, tab.conn, l).version)
-            .to_vec();
-        if arm == "power" {
-            let image = layer.lose_power(0, true);
-            drop((s, m, store));
-            store = open(PowerLoss::from_image(image));
-            m = manager_with(&store, &h, c.clone());
-            s = m.open(Arc::new(MD), &k, None).unwrap();
-        } else {
-            layer.fail_next_sync();
-            assert!(m.flush().is_err(), "control {arm}");
-            m.tick().unwrap();
-        }
-        h.now.fetch_add(25 * hour, Ordering::SeqCst);
-        let next = s.join_with(ada(), Stay::Held, &o).unwrap();
+    }
+    let kept = append(&s, tab.conn, "kept").version;
+    store.flush().unwrap();
+    let id = store.find(&k).unwrap().unwrap();
+    let (owned, shared) = (store.clients_of(id).unwrap(), shared_of(&s));
+    if cap == 1 {
+        assert!(
+            first.shared_writer && tab.shared_writer && shared.is_some(),
+            "control {arm}: they share the doc's writer"
+        );
+    }
+    let seen: Vec<_> = ["lost 1", "lost 2"]
+        .map(|l| append(&s, tab.conn, l).version)
+        .to_vec();
+    if arm.ends_with("power") {
+        let image = layer.lose_power(0, true);
+        drop((s, m, store));
+        store = open(PowerLoss::from_image(image));
+        m = manager_with(&store, &h, c.clone());
+        s = m.open(Arc::new(MD), &k, None).unwrap();
+    } else {
+        layer.fail_next_sync();
+        assert!(m.flush().is_err(), "control {arm}");
+        m.tick().unwrap();
+    }
+    h.now.fetch_add(25 * hour, Ordering::SeqCst);
+    let next = s.join_with(ada(), Stay::Held, &o).unwrap();
+    if cap == 0 {
         assert_eq!(
             next.client, tab.client,
             "row {arm}: no new writer for the stop"
         );
-        assert!(
-            next.wire_id != tab.wire_id && next.wire_id != first.wire_id,
-            "row {arm}: an id of its own"
-        );
-        let after = append(&s, next.conn, "after").version;
-        assert!(after > seen[1], "row {arm}: no version is given twice");
-        let bob = Participant::new("bob", "Bob", "#654321", ParticipantKind::Person, "tab");
-        let bob = s.join(bob, Stay::Held).unwrap().conn;
-        for v in &[kept - 1, kept, seen[0], seen[1]] {
-            let e = s.events_since(bob, *v).map(|e| e.len());
-            let id = e.as_ref().err().map(|e| e.id().to_owned());
-            assert_eq!(
-                id.as_deref(),
-                Some("MPC-E112"),
-                "row {arm}: since {v}: {e:?}"
-            );
-        }
-        let last = append(&s, next.conn, "last").version;
-        let evs = s.events_since(bob, after).unwrap();
-        let by = |id| evs.iter().filter(|e| e.client == id).count();
-        assert_eq!((evs.len(), evs[0].version), (1, last), "control {arm}");
+    }
+    assert!(
+        next.wire_id != tab.wire_id && next.wire_id != first.wire_id,
+        "row {arm}: an id of its own"
+    );
+    let after = append(&s, next.conn, "after").version;
+    if cap == 1 {
+        let now = shared_of(&s);
+        assert_eq!(now, shared, "row {arm}: no new writer for the stop");
+    }
+    assert!(after > seen[1], "row {arm}: no version is given twice");
+    let bob = Participant::new("bob", "Bob", "#654321", ParticipantKind::Person, "tab");
+    let bob = s.join(bob, Stay::Held).unwrap().conn;
+    for &v in &seen {
+        let e = s.events_since(bob, v).map(|e| e.len());
+        let id = e.as_ref().err().map(|e| e.id().to_owned());
         assert_eq!(
-            (by(tab.wire_id), by(first.wire_id), by(next.wire_id)),
-            (0, 0, 1),
-            "row {arm}: whose it is"
+            id.as_deref(),
+            Some("MPC-E112"),
+            "row {arm}: since {v}: {e:?}"
         );
-        let text = s.read(bob).unwrap().text_by_root[0].1.clone();
-        assert_eq!(
-            text, "start\nfirst\nkept\nafter\nlast\n",
-            "row {arm}: each once, the lost gone"
-        );
+    }
+    // from before the lost ones: every number since, the change made after them the one real
+    let over = s.events_since(bob, kept).unwrap();
+    let real: Vec<_> = over.iter().filter(|e| !e.is_filler()).collect();
+    assert!(
+        over.len() as u64 == after - kept && real.len() == 1 && real[0].version == after,
+        "row {arm}: since {kept}: {} events, {real:?}",
+        over.len()
+    );
+    let last = append(&s, next.conn, "last").version;
+    let evs = s.events_since(bob, after).unwrap();
+    let by = |id| evs.iter().filter(|e| e.client == id).count();
+    assert_eq!((evs.len(), evs[0].version), (1, last), "control {arm}");
+    assert_eq!(
+        (by(tab.wire_id), by(first.wire_id), by(next.wire_id)),
+        (0, 0, 1),
+        "row {arm}: whose it is"
+    );
+    let text = s.read(bob).unwrap().text_by_root[0].1.clone();
+    assert_eq!(
+        text, "start\nfirst\nkept\nafter\nlast\n",
+        "row {arm}: each once, the lost gone"
+    );
+    if cap == 0 {
         let writers = s.person_writers_for_tests().unwrap().len();
         assert_eq!(writers, 1, "row {arm}: the person's writers");
-        drop((s, m, store));
-        let _ = std::fs::remove_dir_all(&d);
+    } else {
+        let now = store.clients_of(id).unwrap();
+        let rows = store.person_writers(id).unwrap();
+        assert!(
+            now == owned && !now.iter().any(|w| w.1 == "ada") && rows.is_empty(),
+            "row {arm}: the person's writers: none, and none added: {now:?}, {rows:?}"
+        );
     }
+    drop((s, m, store));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The doc's shared writer as session `s` has it: none until a change needs one.
+fn shared_of(s: &Session) -> Option<crate::doc::ClientId> {
+    s.shared_writer_for_tests().unwrap()
 }
 
 /// One doc's damaged rows never keep another doc, or the store, shut.
 mod damaged_rows;
+/// A write that fails at the disk, at either durability: recorded, refused by name, and the
+/// store reopened at the tick.
+mod disk_full;
+
+/// The blob store's files go only once the disk has the commit that stopped naming them.
+mod files_go;
+/// A call that took its doc before a commit failed at the disk and commits after the reopen.
+mod late_commit;
+/// A folder or a file renamed: its docs' keys with it.
+mod moves;

@@ -64,11 +64,6 @@ pub enum SessionError {
     /// ([`super::Session::promote_watcher`]). Nothing was applied. Exit 3.
     #[error("watching: the doc has its {max} participants; read-only until the host lets you in")]
     Watching { max: usize },
-    /// The doc holds all the writers it allows ([`super::Config::writers_max`]) and this
-    /// connection holds a writer it doesn't count ([`super::Joined::writers_full`]): it reads,
-    /// but never edits. Nothing was applied. `MPC-E908`, exit 2.
-    #[error("read-only: this doc has {count} writers (the most is {max})")]
-    WritersFull { count: u64, max: u64 },
     /// `edit(.., if_version: Some(expected))` (or an edit verb's `--if-version`, or a tier 0
     /// write from an old base) but the doc is at `actual`. Nothing applied. One line, no doc
     /// text: `doc changed since 12 (now 14)`. Exit 1.
@@ -79,6 +74,10 @@ pub enum SessionError {
     /// Nothing applied. Exit 8 (`MPC-E112 base_expired`): never retry the same request.
     #[error("base version {base} is unknown or no longer cached; nothing applied")]
     BaseExpired { base: Seq },
+    /// An agent or an app naming a version a person (or the kit) named, or taking that name off: it is
+    /// a person's to change. Nothing changed. Exit 3 (`MPC-E209 named_by_person`).
+    #[error("version {version} has a name that isn't a program's to change; nothing changed")]
+    NamedByPerson { version: crate::store::VersionId },
     /// `note_opened` named a version the doc never had. Nothing noted. Exit 4
     /// (`MPC-E180 opened_version_unknown`).
     #[error("no version {version} of this doc; nothing noted")]
@@ -148,26 +147,13 @@ pub enum SessionError {
         check: crate::store::SwitchCheck,
         root: Option<String>,
     },
-    /// A switch, while the doc's last switch is pending (its old copy kept until its owner
-    /// confirms or reverts it): nothing changed. `MPC-E193` `engine_switch_pending`. Exit 2.
-    #[error("this doc's last engine switch isn't confirmed yet: confirm it or revert it first")]
+    /// A switch or a demotion, while the doc's last switch is pending (its old copy kept until
+    /// its owner confirms it): nothing changed. `MPC-E193` `engine_switch_pending`. Exit 2.
+    #[error("this doc's last engine switch isn't confirmed yet: confirm it first")]
     EngineSwitchPending,
-    /// A revert, with no switch pending for the doc: nothing changed. `MPC-E194`
-    /// `engine_switch_none_pending`. Exit 2.
-    #[error("this doc has no engine switch to revert")]
-    EngineSwitchNonePending,
-    /// A revert whose old copy is on the native engine, on a build without it: nothing
-    /// changed (the switch can be confirmed here). `MPC-E195` `engine_switch_needs_engine`.
-    /// Exit 6, as [`SessionError::NativeEngineMissing`].
-    #[error(
-        "this doc's old copy is on the native engine (format {stored_format}), which this \
-         build doesn't have: it can't be reverted here"
-    )]
-    EngineSwitchNeedsEngine { stored: String, stored_format: u32 },
     /// A switch to the native engine (a Beta) while the Beta is off
-    /// ([`super::Config::native_beta`]): nothing changed. A switch back to the standard engine
-    /// is never refused for it. `MPC-E196` `engine_switch_beta_off`. Exit 2, as
-    /// [`SessionError::NativeBetaOff`].
+    /// ([`super::Config::native_beta`]): nothing changed. `MPC-E196` `engine_switch_beta_off`.
+    /// Exit 2, as [`SessionError::NativeBetaOff`].
     #[error("the native engine (a Beta) is off on this host: a doc can't be switched to it")]
     EngineSwitchBetaOff,
     /// A change would grow a doc on the native engine (a Beta) past its live-text cap: its
@@ -210,10 +196,31 @@ pub enum SessionError {
     NativeNoTier0 { verb: &'static str },
     #[error("bad participant: {0}")]
     BadParticipant(String),
+    /// A doing line ([`super::Session::set_doing`]) longer than [`super::DOING_MAX`] characters
+    /// after control characters were dropped and it was trimmed: refused whole, never cut, and
+    /// the line stays as it was. `MPC-E119` `doing_too_long`. Exit 2.
+    #[error("a doing line is at most {max} characters; this one has {chars}")]
+    DoingTooLong { chars: usize, max: usize },
     #[error("bad position: {0}")]
     BadPosition(String),
     #[error("bad edit: {0}")]
     BadEdit(String),
+    /// A purge by text ([`super::BlobSession::purge_text`], [`crate::annot::AnnotPurge::Text`]) of a
+    /// text too short to say what it means. The message is the owner's sentence, alone. Nothing was
+    /// deleted. Exit 2 (`MPC-E178`).
+    #[error("{}", .0.describe())]
+    TextTooShort(crate::store::ShortText),
+    /// [`super::Session::purge`]: it would reach changes still waiting for a yes or no (their ids,
+    /// oldest first), and the request didn't say to go ahead anyway
+    /// ([`super::PurgeRequest::even_if_waiting`]). The message is the owner's sentence. Nothing
+    /// was deleted. Exit 2 (`MPC-E604`).
+    #[error("{}", waiting_text(.waiting.len()))]
+    PurgeWaiting { waiting: Vec<Seq> },
+    /// [`super::Session::purge`] with a preview's token: what it would meet changed since the
+    /// preview (the request, or the set of changes waiting for a yes or no). The new preview comes
+    /// with it. The message is the owner's sentence. Nothing was deleted. Exit 1 (`MPC-E605`).
+    #[error("Something changed since you looked. Look again before you delete.")]
+    PurgeLookAgain { preview: Box<super::PurgePreview> },
     /// [`super::Session::set_approval`] / [`super::Session::approval`]: change `seq` was not
     /// made on anyone's behalf (or doesn't exist). From
     /// [`super::BlobSession::set_approval`], `seq` is the blob version.
@@ -227,6 +234,28 @@ pub enum SessionError {
     /// followed, wherever it points...).
     #[error("bad path: {0}")]
     BadPath(String),
+    /// The file is open already, as the doc at `doc`: the same name spelled another way
+    /// (`report.md` for `Report.md` where the file system folds case, a short name), or the name
+    /// it had before only its case was changed. Nothing was read or made. `doc` is the host's, to
+    /// open that doc instead or, for a renamed file, to rename it
+    /// ([`super::SessionManager::rekey`], then `file_moved`): the message and the report don't
+    /// name it, as whoever asked may have no right to it. Exit 4 (`MPC-E416`).
+    #[error("this file is already open under another name (already_open)")]
+    AlreadyOpen { doc: DocKey },
+    /// The same file's doc at `doc` (the host's, as [`SessionError::AlreadyOpen`]'s) is still
+    /// being opened, and may fail, or is closing and writes the file a last time: nothing was read
+    /// or made. Try again shortly. Exit 1 (`MPC-E417`).
+    #[error(
+        "this file is being opened or closed right now, under another name; try again (file_busy)"
+    )]
+    FileBusy { doc: DocKey },
+    /// Another program has the file open and shares it with nobody, which Windows allows (a virus
+    /// scanner, a backup, an app saving it). Nothing is lost: an open made nothing, a doc keeps its
+    /// changes, and its write-back is tried again at each tick. An open has waited by now, up to
+    /// 200 ms ([`super::OpenOptions::no_wait`]); a call on an open doc doesn't wait. Exit 1
+    /// (`MPC-E419`).
+    #[error("Another program is using this file right now. Try again in a moment.")]
+    FileInUse,
     /// Refused for now, not for good: `approvals_backlog` (too many pending on-behalf
     /// changes; the person approves or declines some first). Exit 2.
     #[error("held: {reason}")]
@@ -522,8 +551,7 @@ pub enum SessionError {
     /// ([`StoreError::NativeEngineMissing`]) is never this: it converts to
     /// [`SessionError::NativeEngineMissing`], so a host matches it as its own. Nor is an engine
     /// switch's refusal at the store ([`StoreError::SwitchPending`],
-    /// [`StoreError::SwitchNonePending`], [`StoreError::SwitchNeedsEngine`]): each converts to
-    /// the session's own.
+    /// [`StoreError::SwitchSaltMade`]): each converts to the session's own.
     #[error(transparent)]
     Store(StoreError),
     #[error(transparent)]
@@ -556,7 +584,9 @@ pub enum SessionError {
         from: super::LimitSource,
     },
     /// A live change the doc's file type refuses ([`super::Pack::check_edit`]): its
-    /// write-back couldn't write it. Nothing applied and the version didn't move. `MPC-E823`
+    /// write-back couldn't write it; or a blob doc's new version its file type refuses
+    /// ([`super::BlobPack::check_change`]). Nothing applied and the version didn't move.
+    /// `MPC-E823`
     /// `pack_refused`, exit 2; the pack's own code is in the report's details (`code`).
     #[error("the file type refuses this change: {0}")]
     PackRefused(PackRefusal),
@@ -626,6 +656,12 @@ pub enum SessionError {
     /// open the doc again once the store is healthy.
     #[error("session failed: {0}")]
     Broken(String),
+    /// The manager let this doc go: a commit or a move failed at the disk (in a store
+    /// that groups its commits) while a call held the doc for longer than the manager waits for
+    /// one, so it was taken out instead of moved back or reloaded. Its file is as it was. Open
+    /// the doc again: it loads afresh from the store. Exit 1.
+    #[error("the manager let this doc go after a failed commit or move, while a call held it; open it again")]
+    LetGo,
 }
 
 pub type Result<T, E = SessionError> = std::result::Result<T, E>;
@@ -638,6 +674,19 @@ pub enum EditWithError<E> {
     Session(#[from] SessionError),
     #[error("{0}")]
     Compute(E),
+}
+
+/// [`SessionError::PurgeWaiting`]'s message: the owner's sentence, word for word.
+fn waiting_text(n: usize) -> String {
+    match n {
+        1 => "1 change is still waiting for a yes or no. Decide it first, or delete the history \
+              anyway."
+            .to_owned(),
+        n => format!(
+            "{n} changes are still waiting for a yes or no. Decide them first, or delete the \
+             history anyway."
+        ),
+    }
 }
 
 /// [`SessionError::NoAnnotation`]'s message.
@@ -722,17 +771,8 @@ impl From<StoreError> for SessionError {
             },
             // a doc's engine switch, refused at the store: as the session's own
             StoreError::SwitchPending { .. } => SessionError::EngineSwitchPending,
-            StoreError::SwitchNonePending { .. } => SessionError::EngineSwitchNonePending,
             StoreError::SwitchSaltMade { .. } => SessionError::EngineSwitchBusy {
                 why: crate::errors::SALT_MADE_WHY.to_owned(),
-            },
-            StoreError::SwitchNeedsEngine {
-                stored,
-                stored_format,
-                ..
-            } => SessionError::EngineSwitchNeedsEngine {
-                stored,
-                stored_format,
             },
             e => SessionError::Store(e),
         }

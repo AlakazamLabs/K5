@@ -555,7 +555,7 @@ impl Drop for NoChecks {
     }
 }
 
-type Events = std::sync::mpsc::Receiver<ChangeEvent>;
+type Events = std::sync::mpsc::Receiver<std::sync::Arc<ChangeEvent>>;
 
 /// A live doc of about `entries` elements and fields, opened, with an agent that has read it
 /// and written twice (so whatever the kit builds on first need is built) and a change

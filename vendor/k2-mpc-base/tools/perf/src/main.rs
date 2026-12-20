@@ -19,8 +19,13 @@
 //! - `summarize --tsv FILE`: per fixture and row, the median of the runs per side, the
 //!   B/A ratio, growth from the smallest to the largest size, and which p99s are
 //!   indicative (fewer than 10,000 samples in a run).
+//! - `engines-grow`, `engines`, `engines-doc`, `engines-judge` (the `native` build): the native
+//!   engine beside Yrs, judged on its bars (`engines.rs`, run by `tools/perf/engines.sh`).
 
 mod alloc;
+#[cfg(feature = "native")]
+mod engines;
+mod manyplaces;
 mod pastemem;
 
 #[global_allocator]
@@ -114,6 +119,108 @@ fn die(msg: &str) -> ! {
 
 // ---------------------------------------------------------------- arguments
 
+/// Every command's flags, all of them: a flag only some of its paths read is still the command's.
+/// Any other flag is refused before the command runs ([`Args::refused`]), so no measurement
+/// quietly ignores what it was asked (an older harness given a newer flag, a misspelt one). A
+/// flag a command comes to read goes here too, or every run that gives it is refused.
+const FLAGS: &[(&str, &[&str])] = &[
+    (
+        "grow",
+        &[
+            "work", "out", "sizes", "name", "side", "seed", "lines", "line-len", "window",
+        ],
+    ),
+    (
+        "measure",
+        &[
+            "fixture",
+            "work",
+            "name",
+            "size",
+            "side",
+            "run",
+            "build",
+            "rows",
+            "tsv",
+            "seed",
+            "wb-gap",
+            "max-s",
+            "timers",
+            "samples",
+            "fast-cap-s",
+            "slow-cap-s",
+            "cold-cap-s",
+            "batch",
+        ],
+    ),
+    ("summarize", &["tsv"]),
+    ("timers-check", &["work"]),
+    ("store-stats", &["store", "name"]),
+    ("pastemem", &["engine", "case", "mib", "plant", "work"]),
+    (
+        "manyplaces",
+        &[
+            "edit", "way", "places", "units", "rounds", "undo", "poscheck", "work", "engine",
+        ],
+    ),
+    (
+        "manyplaces-limits",
+        &[
+            "find", "engine", "work", "units", "grow", "edit", "way", "places", "most",
+        ],
+    ),
+    (
+        "manyplaces-scan",
+        &["edit", "way", "units", "work", "at", "over", "engine"],
+    ),
+    (
+        "manyplaces-around",
+        &["edit", "way", "places", "units", "work", "rounds", "engine"],
+    ),
+    (
+        "manyplaces-rebuild",
+        &[
+            "units",
+            "later",
+            "typist",
+            "conflict",
+            "wait-bar-ms",
+            "rounds",
+            "warmup",
+            "wait-cap-ms",
+            "parts",
+            "reads",
+            "commits",
+            "unpacked",
+            "subs",
+            "writers-max",
+            "work",
+            "places",
+            "engine",
+        ],
+    ),
+    (
+        "manyplaces-multi",
+        &["units", "places", "steps", "rounds", "work", "engine"],
+    ),
+    ("engines-grow", &["chars", "out", "seed", "engine"]),
+    (
+        "engines",
+        &[
+            "edits", "run", "opens", "engine", "chars", "work", "fixture", "tsv",
+        ],
+    ),
+    (
+        "engines-doc",
+        &["edits", "run", "engine", "chars", "work", "fixture", "tsv"],
+    ),
+    ("engines-judge", &["lower", "runs", "edits", "tsv", "sizes"]),
+    (
+        "engines-prof",
+        &["edits", "run", "engine", "chars", "work", "fixture"],
+    ),
+];
+
 struct Args {
     cmd: String,
     kv: BTreeMap<String, String>,
@@ -135,24 +242,61 @@ impl Args {
         }
         Args { cmd, kv }
     }
-    fn s(&self, k: &str) -> String {
+    /// The value of `--k`.
+    fn get(&self, k: &str) -> Option<&String> {
+        self.kv.get(k)
+    }
+    /// Whether `--k` was given.
+    fn has(&self, k: &str) -> bool {
+        self.get(k).is_some()
+    }
+    /// The flags given that aren't the command's ([`FLAGS`]), by name. (Plant `refusal-off`,
+    /// `MPC_PERF_PLANT`: none, as before the refusal: caught by the row
+    /// `args_tests::every_command_refuses_a_flag_it_doesnt_read`.)
+    fn refused(&self) -> Vec<String> {
+        if std::env::var("MPC_PERF_PLANT").as_deref() == Ok("refusal-off") {
+            return Vec::new();
+        }
+        let own: &[&str] = FLAGS
+            .iter()
+            .find(|(c, _)| *c == self.cmd)
+            .map_or(&[], |(_, f)| *f);
         self.kv
-            .get(k)
+            .keys()
+            .filter(|k| !own.contains(&k.as_str()))
+            .cloned()
+            .collect()
+    }
+    /// Stop (exit 2), naming them, when flags were given that the command doesn't read: it
+    /// would otherwise run as if they weren't there. Before any command runs.
+    fn refuse_others(&self) {
+        let refused = self.refused();
+        if !refused.is_empty() {
+            let named: Vec<String> = refused.iter().map(|k| format!("--{k}")).collect();
+            die(&format!(
+                "{}: not a flag of {} in this harness (misspelt, or newer than it): refused",
+                named.join(", "),
+                self.cmd
+            ));
+        }
+    }
+    fn s(&self, k: &str) -> String {
+        self.get(k)
             .cloned()
             .unwrap_or_else(|| die(&format!("--{k} is required")))
     }
     fn s_or(&self, k: &str, d: &str) -> String {
-        self.kv.get(k).cloned().unwrap_or_else(|| d.to_owned())
+        self.get(k).cloned().unwrap_or_else(|| d.to_owned())
     }
     fn u(&self, k: &str, d: u64) -> u64 {
-        self.kv.get(k).map_or(d, |v| {
+        self.get(k).map_or(d, |v| {
             v.replace('_', "")
                 .parse()
                 .unwrap_or_else(|_| die(&format!("--{k}: a number")))
         })
     }
     fn f(&self, k: &str, d: f64) -> f64 {
-        self.kv.get(k).map_or(d, |v| {
+        self.get(k).map_or(d, |v| {
             v.parse()
                 .unwrap_or_else(|_| die(&format!("--{k}: a number")))
         })
@@ -316,6 +460,9 @@ struct World {
     last_open: Vec<(&'static str, u64)>,
 }
 
+/// Each join's seconds and its internal paths (the kit's timers), as [`World::open`] gives them.
+type Joins = Vec<(f64, Vec<(&'static str, u64)>)>;
+
 impl World {
     fn base(work: &Path, seed: u64, people: usize, agents: usize, shape: Shape, now: u64) -> Self {
         let parts = (0..people + agents)
@@ -392,7 +539,7 @@ impl World {
 
     /// Open the store, the manager and the doc, and join everyone: `(open seconds, each
     /// join's seconds)`.
-    fn open(&mut self) -> (f64, Vec<(f64, Vec<(&'static str, u64)>)>) {
+    fn open(&mut self) -> (f64, Joins) {
         let t = clock();
         let store = Arc::new(DocStore::open(self.work.join("docs.redb")).expect("store"));
         let mgr = SessionManager::new(store.clone(), self.host.clone(), config());
@@ -663,10 +810,10 @@ impl World {
                 self.tool(i, &["cat".to_owned()], "");
             }
         }
-        if self.ops % 25 == 0 {
+        if self.ops.is_multiple_of(25) {
             self.mgr().tick().expect("tick");
         }
-        if self.ops % 250 == 0 {
+        if self.ops.is_multiple_of(250) {
             let c = self.conn(0);
             self.s().flush(c).expect("flush");
         }
@@ -858,7 +1005,7 @@ fn grow(a: &Args) {
         while v < size {
             w.step(n_lines);
             win_ops += 1;
-            if w.ops % 16 == 0 {
+            if w.ops.is_multiple_of(16) {
                 n_lines = w.line_count();
             }
             v = w.version();
@@ -980,7 +1127,7 @@ impl Meas {
         self.rows
             .get(row)
             // refusals count too: a row its setup can never sample mustn't run forever
-            .map_or(true, |r| {
+            .is_none_or(|r| {
                 r.v.len() + (r.refused as usize) < self.samples && r.spent < self.cap(row)
             })
     }
@@ -1711,7 +1858,7 @@ fn median(v: &mut [u64]) -> u64 {
     } else if n % 2 == 1 {
         v[n / 2]
     } else {
-        (v[n / 2 - 1] + v[n / 2] + 1) / 2
+        (v[n / 2 - 1] + v[n / 2]).div_ceil(2)
     }
 }
 
@@ -1733,6 +1880,9 @@ fn size_of(fixture: &str) -> Option<u64> {
         .collect();
     d.parse().ok()
 }
+
+/// Per row and side: (fixture size, median p50, median p99), for the growth.
+type Growth = BTreeMap<(String, String, String), Vec<(u64, u64, u64)>>;
 
 fn summarize(a: &Args) {
     let text = std::fs::read_to_string(a.s("tsv")).expect("tsv");
@@ -1759,7 +1909,7 @@ fn summarize(a: &Args) {
         units.insert(f[1].to_owned(), f[9].to_owned());
     }
     // per row and side: (fixture size, median p50, median p99) for the growth
-    let mut growth: BTreeMap<(String, String, String), Vec<(u64, u64, u64)>> = BTreeMap::new();
+    let mut growth: Growth = BTreeMap::new();
     println!("node class: {}", node_class());
     println!("| fixture | row | side | runs | p50 | p95 | p99 | n (min) | build | features |");
     println!("|---|---|---|---|---|---|---|---|---|---|");
@@ -1816,7 +1966,7 @@ fn summarize(a: &Args) {
         }
         // the hooked build (side H, label-only) against the plain one on the same fixture
         if let (Some(a_), Some(h_)) = (med.get("A"), med.get("H")) {
-            let r = |b: u64, a: u64| if a == 0 { 0 } else { (b * 1000 + a / 2) / a };
+            let r = |b: u64, a: u64| (b * 1000 + a / 2).checked_div(a).unwrap_or(0);
             runrec(
                 &format!("perfh_hookgap_{fixture}_{row}"),
                 &[
@@ -1837,7 +1987,7 @@ fn summarize(a: &Args) {
             );
         }
         if let (Some(a_), Some(b_)) = (med.get("A"), med.get("B")) {
-            let r = |b: u64, a: u64| if a == 0 { 0 } else { (b * 1000 + a / 2) / a };
+            let r = |b: u64, a: u64| (b * 1000 + a / 2).checked_div(a).unwrap_or(0);
             runrec(
                 &format!("perfh_ratio_{fixture}_{row}"),
                 &[
@@ -1872,7 +2022,7 @@ fn summarize(a: &Args) {
         }
         v.sort_unstable();
         let (lo, hi) = (v[0], v[v.len() - 1]);
-        let r = |b: u64, a: u64| if a == 0 { 0 } else { (b * 1000 + a / 2) / a };
+        let r = |b: u64, a: u64| (b * 1000 + a / 2).checked_div(a).unwrap_or(0);
         runrec(
             &format!("perfh_growth_{prefix}_{row}_{side}"),
             &[
@@ -1932,7 +2082,7 @@ fn timers_check(a: &Args) {
         let mut n = w.line_count();
         while w.version() < 700 {
             w.step(n);
-            if w.ops % 16 == 0 {
+            if w.ops.is_multiple_of(16) {
                 n = w.line_count();
             }
         }
@@ -2009,6 +2159,13 @@ fn timers_check(a: &Args) {
 
 fn main() {
     let a = Args::parse();
+    // a flag the command doesn't read is refused before it runs; `MPC_PERF_FLAGS_ONLY=1` stops
+    // there (exit 0): a script's command lines checked without measuring
+    a.refuse_others();
+    if std::env::var("MPC_PERF_FLAGS_ONLY").as_deref() == Ok("1") {
+        println!("k2-mpc-perf: flags of {}: ok", a.cmd);
+        return;
+    }
     match a.cmd.as_str() {
         "grow" => {
             if cfg!(feature = "nosync") {
@@ -2021,6 +2178,104 @@ fn main() {
         "timers-check" => timers_check(&a),
         "store-stats" => store_stats(&a),
         "pastemem" => pastemem::run(&a),
+        "manyplaces" => manyplaces::run(&a),
+        "manyplaces-limits" => manyplaces::limits(&a),
+        "manyplaces-scan" => manyplaces::scan(&a),
+        "manyplaces-around" => manyplaces::around(&a),
+        "manyplaces-rebuild" => manyplaces::rebuild(&a),
+        "manyplaces-multi" => manyplaces::multi(&a),
+        #[cfg(feature = "native")]
+        "engines-grow" => engines::grow(&a),
+        #[cfg(feature = "native")]
+        "engines" => engines::run(&a),
+        #[cfg(feature = "native")]
+        "engines-doc" => engines::doc(&a),
+        #[cfg(feature = "native")]
+        "engines-judge" => engines::judge(&a),
+        #[cfg(feature = "native")]
+        "engines-prof" => engines::prof(&a),
         _ => die("usage: k2-mpc-perf grow|measure|summarize --name value ... (tools/README.md: Performance harness)"),
+    }
+}
+
+#[cfg(test)]
+mod args_tests {
+    use super::*;
+
+    fn args(cmd: &str, kv: &[&str]) -> Args {
+        Args {
+            cmd: cmd.to_owned(),
+            kv: kv
+                .iter()
+                .map(|k| ((*k).to_owned(), "1".to_owned()))
+                .collect(),
+        }
+    }
+
+    /// Every command takes its own flags, all of them, and refuses any other by name, before it
+    /// runs: an older harness given a newer flag, or a misspelt one, never measures as if it
+    /// weren't there. A command not in the table takes none. Plant `refusal-off`
+    /// (`MPC_PERF_PLANT`) is caught at the refusal's assert.
+    #[test]
+    fn every_command_refuses_a_flag_it_doesnt_read() {
+        for (cmd, own) in FLAGS {
+            assert!(
+                args(cmd, own).refused().is_empty(),
+                "control: {cmd} takes every flag of its own"
+            );
+            let mut given: Vec<&str> = own.to_vec();
+            given.push("writers-mx");
+            assert_eq!(
+                args(cmd, &given).refused(),
+                ["writers-mx"],
+                "row: {cmd} refuses a flag it doesn't read, by name"
+            );
+        }
+        assert_eq!(
+            args("no-such-command", &["work"]).refused(),
+            ["work"],
+            "row: a command the table doesn't know takes no flag"
+        );
+    }
+
+    /// Every flag a command's code reads (`a.<getter>("name")` in the harness's sources, tests
+    /// left out) is in the table for some command: a flag added to the code and not to the table
+    /// is caught here, not by a run that gives it.
+    #[test]
+    fn every_flag_the_code_reads_is_in_the_table() {
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("manyplaces.rs"),
+            include_str!("engines.rs"),
+            include_str!("pastemem.rs"),
+        ];
+        let known: std::collections::BTreeSet<&str> =
+            FLAGS.iter().flat_map(|(_, f)| f.iter().copied()).collect();
+        let mut read = std::collections::BTreeSet::new();
+        for src in sources {
+            let code = src
+                .split("#[cfg(test)]\nmod args_tests")
+                .next()
+                .unwrap_or(src);
+            // a read's name may sit on the next line (rustfmt): spaces and line breaks dropped
+            let flat: String = code.split_whitespace().collect();
+            for getter in ["u", "s", "s_or", "f", "list", "has", "get"] {
+                let open = format!("a.{getter}(\"");
+                for (at, _) in flat.match_indices(&open) {
+                    let rest = &flat[at + open.len()..];
+                    let name = &rest[..rest.find('"').unwrap_or(0)];
+                    read.insert(name.to_owned());
+                }
+            }
+        }
+        assert!(read.len() > 40, "control: the reads were found: {read:?}");
+        let missing: Vec<&String> = read
+            .iter()
+            .filter(|k| !known.contains(k.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "row: every flag the code reads is in the table: {missing:?}"
+        );
     }
 }

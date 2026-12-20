@@ -65,12 +65,14 @@ pub struct LineCol {
 /// Number of lines in `text`: one more than its `\n` count (a final newline is followed by
 /// an empty last line, as editors show it).
 pub fn line_count(text: &str) -> usize {
+    text_work!(walked, text.len() as u64);
     text.bytes().filter(|&b| b == b'\n').count() + 1
 }
 
 /// The 1-based line holding byte offset `byte` (clamped to the text).
 pub fn line_of(text: &str, byte: usize) -> usize {
     let b = byte.min(text.len());
+    text_work!(walked, b as u64);
     text.as_bytes()[..b].iter().filter(|&&c| c == b'\n').count() + 1
 }
 
@@ -95,16 +97,21 @@ pub fn line_start(text: &str, line: usize) -> Option<usize> {
     if line == 1 {
         return Some(0);
     }
-    text.bytes()
+    let at = text
+        .bytes()
         .enumerate()
         .filter(|&(_, b)| b == b'\n')
         .nth(line - 2)
-        .map(|(i, _)| i + 1)
+        .map(|(i, _)| i + 1);
+    text_work!(walked, at.unwrap_or(text.len()) as u64);
+    at
 }
 
 /// Byte offset of the end of the line starting at `start` (its `\n`, or the end of text).
 pub(crate) fn line_end_from(text: &str, start: usize) -> usize {
-    text[start..].find('\n').map_or(text.len(), |i| start + i)
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    text_work!(walked, (end - start) as u64);
+    end
 }
 
 /// Byte offset of `at`, or `None` when the line doesn't exist or the column is past the

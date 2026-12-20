@@ -96,14 +96,20 @@ fn open(
     pack: Arc<dyn Pack>,
     key: &DocKey,
     file: &FsPath,
+    c: Config,
 ) -> (Arc<DocStore>, SessionManager, Arc<Session>) {
     let store = Arc::new(DocStore::open(dir.join("docs.redb")).unwrap());
-    let mgr = SessionManager::new(store.clone(), host.clone(), Config::default());
+    let mgr = SessionManager::new(store.clone(), host.clone(), c);
     let s = mgr.open_file(pack, key, file, &dir.join("ws")).unwrap();
     (store, mgr, s)
 }
 
 fn fx(tag: &str, pack: Arc<dyn Pack>, name: &str, initial: &str) -> Fx {
+    fx_with(tag, pack, name, initial, Config::default())
+}
+
+/// [`fx`] with `c` for its manager.
+fn fx_with(tag: &str, pack: Arc<dyn Pack>, name: &str, initial: &str, c: Config) -> Fx {
     let dir = Dir::new(tag);
     let file = dir.0.join("ws").join(name);
     std::fs::write(&file, initial).unwrap();
@@ -114,7 +120,7 @@ fn fx(tag: &str, pack: Arc<dyn Pack>, name: &str, initial: &str) -> Fx {
         space: "ws".into(),
         path: name.into(),
     };
-    let (store, mgr, s) = open(&dir.0, &host, pack, &key, &file);
+    let (store, mgr, s) = open(&dir.0, &host, pack, &key, &file, c);
     Fx {
         host,
         store,
@@ -159,7 +165,7 @@ impl Fx {
         drop(s);
         drop(mgr);
         drop(store);
-        let (store, mgr, s) = open(&dir.0, &host, pack, &key, &file);
+        let (store, mgr, s) = open(&dir.0, &host, pack, &key, &file, Config::default());
         Fx {
             host,
             store,
@@ -398,6 +404,58 @@ fn scenario() -> Table {
     );
     drop(f);
 
+    // ---- an undo step rebuilt from the store and planned off the session's lock, the plan
+    // carried through a change that landed meanwhile: every step lets its regions go as it is
+    // pushed, every rebuild and every plan runs off the lock; no push is checked against its
+    // rebuild (that check rebuilds too)
+    let mut c = Config::default();
+    c.undo_max_bytes = 0;
+    c.undo_rebuild_locked_max = 0;
+    c.undo_plan_locked_max = 0;
+    c.undo_check_every = 0;
+    let u = fx_with("rebuild", markdown(), "u.md", V0, c);
+    let p = u.join("pat", ParticipantKind::Person);
+    let bob = u.join("bob", ParticipantKind::Person);
+    append(&u, p, "pat's step\n");
+    // while the plan is made: bob's line at the start, clear of the step's window at the end
+    let s = u.s.clone();
+    let landed = move || {
+        let edit = Edit::Text {
+            root: ROOT.to_owned(),
+            hunks: vec![Hunk {
+                start: 0,
+                end: 0,
+                insert: "bob's line\n".to_owned(),
+            }],
+        };
+        s.edit(bob, vec![edit], None).unwrap();
+    };
+    t.call(
+        "Session::undo (rebuilt and planned off the lock, carried)",
+        // a pass under the lock, the rebuild off it, a pass that plans off it, a pass that
+        // carries the plan through bob's line and applies: one plan, carried once
+        &[
+            (Path::UndoRebuild, ONE),
+            (Path::UndoLocked, Want::AtLeast(2)),
+            (Path::UndoPlanOff, ONE),
+            (Path::UndoPlanCarry, ONE),
+        ],
+        || {
+            let out =
+                k2_mpc_base::differential::with_undo_plan_hook(landed, || u.s.undo(p, 1)).unwrap();
+            assert!(
+                matches!(out, UndoOutcome::Applied { steps: 1, .. }),
+                "{out:?}"
+            );
+        },
+    );
+    assert_eq!(
+        u.text(p),
+        format!("bob's line\n{}", V0),
+        "the undo put the text back, bob's line kept"
+    );
+    drop(u);
+
     // ---- a grid doc with a file
     let g = fx(
         "grid",
@@ -472,6 +530,15 @@ fn every_path_records_once_per_call() {
     timers::set_enabled(true);
     let t = scenario();
     timers::set_enabled(false);
+    for r in &t.rows {
+        println!(
+            "TIMERS-ROW {} via {}: counted {}, wanted {:?}",
+            r.path.name(),
+            r.call,
+            r.got,
+            r.want
+        );
+    }
     let mut bad = report(&t, |r| r.want.holds(r.got));
     let named: BTreeSet<Path> = t.rows.iter().map(|r| r.path).collect();
     for p in Path::ALL {

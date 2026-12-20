@@ -58,6 +58,13 @@ const VALUES = [
   "claimEndReason",
   // containers in containers (WIRE.md, "Containers in containers")
   "CONTAINER_DEPTH_MAX",
+  // the holds index and the doing line (kit v0.29.1; docs/SESSIONS.md, "The holds index")
+  "applyHolds",
+  "emptyHolds",
+  "hiddenCount",
+  "holdsListed",
+  "holdsRows",
+  "DOING_FEATURE",
   // the live grid (WIRE.md, "The live grid")
   "CELLS_FEATURE",
   "CELLS_RANGES_MAX",
@@ -99,6 +106,13 @@ export type HostTypes = [
   Lib.ServerFrame,
   Lib.Transport,
   Lib.Welcome,
+  // the holds index (kit v0.29.1)
+  Lib.HoldRow,
+  Lib.HoldsEvent,
+  Lib.HoldsTable,
+  Lib.HoldPatch,
+  Lib.HoldKey,
+  Lib.EndedPid,
   // presence and marks as data (PRESENCE.md), what a host's editor draws from
   Lib.Participant,
   Lib.Mark,

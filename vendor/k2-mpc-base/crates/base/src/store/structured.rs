@@ -19,9 +19,12 @@
 //! byte, and keeps the downgrade guarantee in full. A build that reads only format 5
 //! refuses a format-6 store with one line ([`super::StoreError::Newer`]).
 
+use std::collections::HashMap;
+
 use redb::{ReadableTable, TableDefinition};
 
 use super::enc::{R, W};
+use super::WriteAs;
 use super::{DocId, DocStore, Seq, StoreError, META, STORE_FORMAT_STRUCTURED};
 use crate::elem::{Value, WriteId};
 
@@ -641,8 +644,9 @@ impl DocStore {
         &self,
         id: DocId,
         rows: &[(String, Vec<u8>)],
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         put_note_rows(&w, id, rows)?;
         w.commit()?;
         Ok(())
@@ -651,7 +655,7 @@ impl DocStore {
     /// Test-only: lose the row marks table, so reading a mark fails ([`StoreError::MarksLost`]).
     #[cfg(test)]
     pub(crate) fn lose_row_marks(&self) {
-        let w = self.begin_write().unwrap();
+        let w = self.begin_write(WriteAs::Kit).unwrap();
         w.delete_table(ROW_MARKS).unwrap();
         w.commit().unwrap();
     }
@@ -722,6 +726,40 @@ impl DocStore {
         Ok(out)
     }
 
+    /// The change that set each value of doc `id`, by root and key (for a value an undo, redo or
+    /// revert put back, the change that first set it).
+    pub(crate) fn value_changes(
+        &self,
+        id: DocId,
+    ) -> Result<HashMap<String, HashMap<String, Seq>>, StoreError> {
+        let mut out: HashMap<String, HashMap<String, Seq>> = HashMap::new();
+        let r = self.begin_read()?;
+        let t = match r.open_table(ELEM_WRITES) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(out),
+            Err(e) => return Err(e.into()),
+        };
+        for kv in t.range((id, "", "", 0u8)..(id + 1, "", "", 0u8))? {
+            let (k, v) = kv?;
+            let (_, root, key, f) = k.value();
+            if f != ElemFacet::Value as u8 {
+                continue;
+            }
+            let w = dec_elem_write(v.value())?;
+            let seq = w.restores.map_or(w.seq, |x| x.0);
+            match out.get_mut(root) {
+                Some(m) => {
+                    m.insert(key.to_owned(), seq);
+                }
+                None => {
+                    let m = HashMap::from([(key.to_owned(), seq)]);
+                    out.insert(root.to_owned(), m);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Every `ELEM_WRITES` row of doc `id` (the audit), in key order.
     pub(crate) fn elem_writes(&self, id: DocId) -> Result<Vec<ElemRow>, StoreError> {
         let r = self.begin_read()?;
@@ -752,7 +790,7 @@ impl DocStore {
         facet: ElemFacet,
         w: &ElemWrite,
     ) -> Result<(), StoreError> {
-        let tx = self.begin_write()?;
+        let tx = self.begin_write(WriteAs::Kit)?;
         tx.open_table(ELEM_WRITES)?
             .insert((id, root, key, facet as u8), enc_elem_write(w).as_slice())?;
         tx.commit()?;

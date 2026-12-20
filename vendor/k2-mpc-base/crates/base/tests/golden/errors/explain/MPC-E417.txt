@@ -1,0 +1,21 @@
+MPC-E417 file_busy (disk and outside edits)
+exit:     1
+message:  this file is being opened or closed right now, under another name; try again (file_busy)
+next:     The same file's doc, under another name, is still opening and may fail, or is closing and writes the file a last time: there is no doc to go to. Nothing was read or made: try again in a moment.
+rule:     K-DISK-14 (one file, one doc)
+verbs:    a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPC-E417",
+  "name": "file_busy",
+  "area": "disk and outside edits",
+  "exit": 1,
+  "message": "this file is being opened or closed right now, under another name; try again (file_busy)",
+  "next": "The same file's doc, under another name, is still opening and may fail, or is closing and writes the file a last time: there is no doc to go to. Nothing was read or made: try again in a moment.",
+  "rule": "K-DISK-14 (one file, one doc)",
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "live",
+  "since_or_until": null
+}

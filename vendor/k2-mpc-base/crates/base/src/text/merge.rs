@@ -85,6 +85,19 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Merge {
     merge3_window(base, ours, theirs, !base.is_empty())
 }
 
+/// What a caller knows two sides of a merge to share with its base: the bytes at the start and at
+/// the end of each that are the base's too. They aren't compared again; the merge is the same.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Same {
+    pub ours: (usize, usize),
+    pub theirs: (usize, usize),
+}
+
+/// [`merge3`], with what the caller knows of the sides.
+pub(crate) fn merge3_past(base: &str, ours: &str, theirs: &str, same: Same) -> Merge {
+    merge3_in(base, ours, theirs, !base.is_empty(), same)
+}
+
 /// [`merge3`] with O5's end of the text given: `at_end` says whether the window ends where
 /// the whole text ends **and** the whole text was non-empty before the merge (the caller
 /// folds that in; the window's own base may be empty): only then do same-point insertions
@@ -99,6 +112,10 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Merge {
 /// Only a window (`at_end` false) reports such a conflict: in [`merge3`] (`write --base`) the
 /// two insertions both land by O5, and the outside-edit merge never refuses.
 pub fn merge3_window(base: &str, ours: &str, theirs: &str, at_end: bool) -> Merge {
+    merge3_in(base, ours, theirs, at_end, Same::default())
+}
+
+fn merge3_in(base: &str, ours: &str, theirs: &str, at_end: bool, same: Same) -> Merge {
     // the planted faults exist only in test builds and with the `differential` feature: a
     // plain build compiles the checks out (the same path as when none is planted)
     #[cfg(any(test, feature = "differential"))]
@@ -109,7 +126,8 @@ pub fn merge3_window(base: &str, ours: &str, theirs: &str, at_end: bool) -> Merg
         return merge_sets(base, &a, &b, theirs, at_end, |i, j| a[i] == b[j]);
     }
     let (cb, ct) = (closed(base), closed(theirs));
-    let (a, b) = write_base_sides(base, ours, theirs);
+    let same = same.closed(base, ours, theirs);
+    let (a, b) = closed_sides(&cb, &closed(ours), &ct, same);
     match merge_sets(&cb, &a, &b, &ct, at_end, |i, j| a[i] == b[j]) {
         Merge::Conflicts(cs) => Merge::Conflicts(
             cs.into_iter()
@@ -125,16 +143,34 @@ pub fn merge3_window(base: &str, ours: &str, theirs: &str, at_end: bool) -> Merg
             };
             #[cfg(not(any(test, feature = "differential")))]
             let open = end_is_open(base, ours, theirs, &a, &b, &c.hunks, &c.text);
+            let kept = outside_hunks(theirs, &c.hunks, open);
             let mut text = c.text;
             if open {
                 text.pop();
             }
             Merge::Clean(Clean {
-                hunks: lines::edit_hunks(theirs, &text),
+                // the diff of the live text and the result, only where the merge changed it
+                hunks: lines::edit_hunks_past(theirs, &text, kept),
                 text,
             })
         }
     }
+}
+
+/// The bytes at the start and at the end that `theirs` shares with a merge's result, for a merge
+/// whose `hunks` are on the closed `theirs` and whose result ends inside a line when `open`: what
+/// is before the first hunk, and after the last one.
+fn outside_hunks(theirs: &str, hunks: &[Hunk], open: bool) -> (usize, usize) {
+    let closed = theirs.len() + usize::from(is_open(theirs));
+    let before = hunks.first().map_or(closed, |h| h.start);
+    let after = closed - hunks.last().map_or(0, |h| h.end);
+    // the closed texts share the last "\n" too: both real ones have it, both lack it, or one does
+    let after = match (is_open(theirs), open) {
+        (false, false) => after,
+        (true, true) => after.saturating_sub(1),
+        _ => 0,
+    };
+    (before, after)
 }
 
 /// `write --base`'s two sides (undo spec O0, v0.9.7.1): [`closed`] `base` to closed `ours`
@@ -219,28 +255,46 @@ fn on_open_texts(mut c: Conflict, base: &str, ours: &str, theirs: &str) -> Confl
 /// texts are joined into one. The hunks are on `theirs`, so they apply to the live doc as
 /// they are.
 pub fn merge3_keep_both(base: &str, ours: &str, theirs: &str) -> Clean {
+    keep_both_kept(base, ours, theirs, false, Same::default()).0
+}
+
+/// [`merge3_keep_both`], and its kept pairs when `pairs` asks for them: one diff of each side.
+fn keep_both_kept(
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    pairs: bool,
+    same: Same,
+) -> (Clean, Vec<KeptPair>) {
     let (cb, ct) = (closed(base), closed(theirs));
-    let (a, b) = outside_sides(base, ours, theirs);
+    let same = same.closed(base, ours, theirs);
+    let (a, b) = closed_sides(&cb, &closed(ours), &ct, same);
     // keep_both on the closed texts' sides: merge3_hunks' clean result when they don't
     // overlap (a property holds it); every group ends with "\n", so no two lines meet
     let hunks = keep_both(&cb, &a, &b);
-    let merged = diff::apply(&ct, &hunks);
+    let mut merged = diff::apply(&ct, &hunks);
     let open = end_is_open(base, ours, theirs, &a, &b, &hunks, &merged);
+    let kept = match pairs {
+        true => kept_pairs(&cb, &a, &b, &merged),
+        false => Vec::new(),
+    };
     let hunks = onto_theirs(theirs, hunks, &merged, open);
     debug_assert!(
         diff::validate(theirs, &hunks).is_ok(),
         "keep-both hunks must be valid on theirs"
     );
-    let text = diff::apply(theirs, &hunks);
-    debug_assert_eq!(
-        text,
-        if open {
-            &merged[..merged.len() - 1]
-        } else {
-            &merged[..]
-        }
+    if open {
+        merged.pop();
+    }
+    debug_assert!(
+        diff::gives(theirs, &hunks, &merged),
+        "keep-both hunks give the merge"
     );
-    Clean { hunks, text }
+    let clean = Clean {
+        hunks,
+        text: merged,
+    };
+    (clean, kept)
 }
 
 /// One place where an outside save's merge kept both sides ([`merge3_keep_both_kept`]): a
@@ -266,23 +320,28 @@ pub struct KeptPair {
 /// cleanly (`write --base`'s merge, O1–O5), and none for a region where one side only deleted
 /// (nothing of it is kept).
 pub fn merge3_keep_both_kept(base: &str, ours: &str, theirs: &str) -> (Clean, Vec<KeptPair>) {
-    let clean = merge3_keep_both(base, ours, theirs);
-    let pairs = kept_pairs(base, ours, theirs);
-    (clean, pairs)
+    keep_both_kept(base, ours, theirs, true, Same::default())
+}
+
+/// [`merge3_keep_both_kept`], with what the caller knows of the sides.
+pub(crate) fn merge3_keep_both_past(
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    same: Same,
+) -> (Clean, Vec<KeptPair>) {
+    keep_both_kept(base, ours, theirs, true, same)
 }
 
 /// The kept pairs of [`merge3_keep_both_kept`], on the closed merged text (whose lines are the
-/// result's: only a final "\n" may differ).
-fn kept_pairs(base: &str, ours: &str, theirs: &str) -> Vec<KeptPair> {
-    let cb = closed(base);
-    let (a, b) = outside_sides(base, ours, theirs);
-    let (_, clash) = clashes(&cb, &a, &b, !cb.is_empty(), |i, j| a[i] == b[j]);
+/// result's: only a final "\n" may differ): `a` and `b` the sides ([`outside_sides`]) on the closed
+/// base `cb`, `merged` their union.
+fn kept_pairs(cb: &str, a: &[Hunk], b: &[Hunk], merged: &str) -> Vec<KeptPair> {
+    let (_, clash) = clashes(cb, a, b, !cb.is_empty(), |i, j| a[i] == b[j]);
     if clash.is_empty() {
         return Vec::new();
     }
-    let tagged = keep_both_tagged(&cb, &a, &b);
-    let joined = diff::coalesce(tagged.iter().map(|(h, _)| h.clone()).collect());
-    let merged = diff::apply(&closed(theirs), &joined);
+    let tagged = keep_both_tagged(cb, a, b);
     // what a hunk adds to the length of the text it applies to
     let grow = |h: &Hunk| h.insert.len() as isize - (h.end - h.start) as isize;
     // where a byte of the closed theirs is in the merged text: after every kept-both hunk
@@ -321,7 +380,7 @@ fn kept_pairs(base: &str, ours: &str, theirs: &str) -> Vec<KeptPair> {
         (lo < hi).then(|| (line(lo), line(hi - 1)))
     };
     let mut pairs = Vec::new();
-    for (_, ai, bj) in regions(&a, &b, &clash) {
+    for (_, ai, bj) in regions(a, b, &clash) {
         let mut live = bj.iter().filter(|&&j| !b[j].insert.is_empty()).map(|&j| {
             let m = live_at(j);
             m..m + b[j].insert.len()
@@ -343,7 +402,24 @@ pub fn closed(t: &str) -> std::borrow::Cow<'_, str> {
     if t.is_empty() || t.ends_with('\n') {
         std::borrow::Cow::Borrowed(t)
     } else {
+        text_work!(copied, t.len() as u64);
         std::borrow::Cow::Owned(format!("{t}\n"))
+    }
+}
+
+impl Same {
+    /// The same of the [`closed`] texts: a side that ends inside a line where the base doesn't, or
+    /// the other way round, shares no known end with it.
+    fn closed(self, base: &str, ours: &str, theirs: &str) -> Same {
+        let of = |side: &str, (start, end): (usize, usize)| match (is_open(base), is_open(side)) {
+            (false, false) => (start, end),
+            (true, true) => (start, end + 1),
+            _ => (start, 0),
+        };
+        Same {
+            ours: of(ours, self.ours),
+            theirs: of(theirs, self.theirs),
+        }
     }
 }
 
@@ -429,10 +505,11 @@ fn onto_theirs(theirs: &str, mut hunks: Vec<Hunk>, merged: &str, open: bool) -> 
     } else {
         merged
     };
-    let got = diff::apply(theirs, &hunks);
-    if got.len() < want.len() {
+    // the length of what they give: the two differ by the final "\n" at most
+    let got = diff::grown(theirs.len(), &hunks);
+    if got < want.len() {
         // the final "\n", closed by the merge, not in theirs
-        debug_assert_eq!(format!("{got}\n"), want);
+        debug_assert_eq!(got + 1, want.len());
         match hunks.last_mut() {
             Some(h) if h.end == n => h.insert.push('\n'),
             _ => hunks.push(Hunk {
@@ -441,8 +518,8 @@ fn onto_theirs(theirs: &str, mut hunks: Vec<Hunk>, merged: &str, open: bool) -> 
                 insert: "\n".to_owned(),
             }),
         }
-    } else if got.len() > want.len() {
-        debug_assert_eq!(got, format!("{want}\n"));
+    } else if got > want.len() {
+        debug_assert_eq!(got, want.len() + 1);
         // drop the final "\n": from the last hunk's text when it ends the result, else
         // theirs' own "\n" there (joined to the deletions after it)
         match hunks.last_mut() {
@@ -480,10 +557,15 @@ fn onto_theirs(theirs: &str, mut hunks: Vec<Hunk>, merged: &str, open: bool) -> 
 /// diff with its pure line insertions slid to line starts and its pure line deletions to
 /// whole lines, then every hunk grown to whole lines ([`lines::to_whole_lines`]).
 pub fn outside_sides(base: &str, ours: &str, theirs: &str) -> (Vec<Hunk>, Vec<Hunk>) {
-    let cb = closed(base);
+    let (cb, co, ct) = (closed(base), closed(ours), closed(theirs));
+    closed_sides(&cb, &co, &ct, Same::default())
+}
+
+/// [`outside_sides`] of texts already [`closed`].
+fn closed_sides(base: &str, ours: &str, theirs: &str, same: Same) -> (Vec<Hunk>, Vec<Hunk>) {
     (
-        diff::whole_line_hunks(&cb, &closed(ours)),
-        diff::whole_line_hunks(&cb, &closed(theirs)),
+        diff::whole_line_hunks_past(base, ours, same.ours),
+        diff::whole_line_hunks_past(base, theirs, same.theirs),
     )
 }
 
@@ -1564,10 +1646,7 @@ mod tests {
 
     /// `PROPTEST_CASES` overrides the default count (`with_cases` alone would ignore it).
     fn cases(default: u32) -> u32 {
-        std::env::var("PROPTEST_CASES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(default)
+        crate::differential::runs("PROPTEST_CASES", default)
     }
 
     fn text() -> impl Strategy<Value = String> {
@@ -1673,6 +1752,31 @@ mod tests {
                     prop_assert!(h.start <= t.start && t.end <= h.end, "{:?} outside {:?}", t, h);
                     prop_assert!(h.insert.contains(t.insert.as_str()));
                 }
+            }
+        }
+
+        /// What a caller knows two texts to share isn't compared again and changes nothing: the
+        /// merges with any part of it known are the ones with none; and a clean merge's hunks on
+        /// theirs, diffed only where the merge changed it, are the whole texts' diff.
+        #[test]
+        fn what_is_known_to_be_the_same_changes_no_merge(
+            base in text(), o in text(), t in text(), part in 0usize..=4
+        ) {
+            let shared = |a: &str, b: &str| {
+                let (a, b) = (a.as_bytes(), b.as_bytes());
+                let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                let end = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+                (start * part / 4, end * part / 4)
+            };
+            let same = Same { ours: shared(&base, &o), theirs: shared(&base, &t) };
+            let merged = merge3(&base, &o, &t);
+            prop_assert_eq!(&merge3_past(&base, &o, &t, same), &merged);
+            prop_assert_eq!(
+                merge3_keep_both_past(&base, &o, &t, same),
+                merge3_keep_both_kept(&base, &o, &t)
+            );
+            if let Merge::Clean(c) = merged {
+                prop_assert_eq!(c.hunks, lines::edit_hunks(&t, &c.text));
             }
         }
 

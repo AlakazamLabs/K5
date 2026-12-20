@@ -39,7 +39,7 @@ impl Session {
         let mut st = self.lock_for(conn)?;
         self.admit(&mut st, conn, Need::History, Action::History, now)?;
         let base = Self::copy_base(&st);
-        blob_log(self.store(&st)?, self.doc_id, base.as_deref())
+        blob_log(self.store(&st)?, self.doc_id, base.as_deref(), None)
     }
 
     /// One tier-0 version's bytes, streaming and verified (as
@@ -121,7 +121,7 @@ impl Session {
             }
         }
         let new = cur.settled(state, pid.clone(), now);
-        store.set_blob_approval(self.doc_id, vid, &new)?;
+        store.set_blob_approval_as(self.doc_id, vid, &new, st.wa())?;
         self.emit(AuditEvent::Approval {
             key: st.key.clone(),
             seq: vid,
@@ -148,7 +148,7 @@ impl Session {
         let store = self.store(st)?.clone();
         // a store holding a newer kit's data can't be rewritten: refuse before anything
         // changes (v0.9.5)
-        store.check_rewritable()?;
+        crate::session::purge_check::may_purge(&store, &*self.host)?;
         let all = store.blob_versions(self.doc_id)?;
         let vids: Vec<VersionId> = match version {
             Some(v) => {
@@ -165,7 +165,7 @@ impl Session {
         };
         let mut counts = PurgeCounts::default();
         let mut not_reached = Vec::new();
-        self.purge_tier0_rows(st, &store, &vids, now, &mut counts, &mut not_reached)?;
+        self.purge_tier0_rows(st, &store, &all, &vids, now, &mut counts, &mut not_reached)?;
         let rewrite = match store.rewrite_file() {
             Ok(r) => {
                 // the rewrite a chunked purge's commit asked for at the next open is done
@@ -177,7 +177,7 @@ impl Session {
                 None
             }
         };
-        not_reached.extend(NotReached::ALWAYS);
+        always(&store, &st.key, &mut not_reached);
         self.emit(AuditEvent::Purged {
             key: st.key.clone(),
             by,
@@ -187,9 +187,16 @@ impl Session {
         Ok(PurgeOutcome::of_blobs(counts, not_reached, rewrite))
     }
 
-    /// From a text purge (before its store rewrite): a `History` purge (`whole`) also
-    /// purges every tier-0 version; any other scope doesn't search them, and says so
-    /// ([`NotReached::Tier0History`]) when some still hold content.
+    /// From a text purge, after its store commit and before its store rewrite: a `History` purge
+    /// (`whole`) also purges every tier-0 version; any other scope doesn't search them, and says
+    /// so ([`NotReached::Tier0History`]) when some still hold content.
+    ///
+    /// **Nothing here stops the purge** (its rewrite and its `Purged` event come after): a
+    /// tier-0 version whose record can't be read is passed over and counted in
+    /// [`NotReached::Tier0History`], as are the versions of a tier-0 purge that failed, and
+    /// released blobs that couldn't be removed are [`NotReached::LeftForBlobGc`]. The plant
+    /// `purge-reads-kept-versions-strictly` (test builds) reads them strictly again, as before:
+    /// the first record that doesn't read is the purge's error.
     pub(super) fn purge_kept_tier0(
         &self,
         st: &State,
@@ -199,45 +206,75 @@ impl Session {
         counts: &mut PurgeCounts,
         not_reached: &mut Vec<NotReached>,
     ) -> Result<()> {
-        let live: Vec<VersionId> = store
-            .blob_versions(self.doc_id)?
-            .into_iter()
+        if crate::beta_plant::planted("purge-reads-kept-versions-strictly") {
+            store.blob_versions(self.doc_id)?;
+        }
+        let (all, unread) = match store.blob_versions_readable(self.doc_id) {
+            Ok(x) => x,
+            Err(_) => {
+                // not even listed: how many there are isn't known (0)
+                not_reached.push(NotReached::Tier0History(0));
+                return Ok(());
+            }
+        };
+        let live: Vec<VersionId> = all
+            .iter()
             .filter(|(_, v)| !v.redacted)
-            .map(|(id, _)| id)
+            .map(|(id, _)| *id)
             .collect();
-        if live.is_empty() {
+        let unread = unread.len() as u64;
+        if live.is_empty() || !whole {
+            let left = live.len() as u64 + unread;
+            if left > 0 {
+                not_reached.push(NotReached::Tier0History(left));
+            }
             return Ok(());
         }
-        if !whole {
-            not_reached.push(NotReached::Tier0History(live.len() as u64));
-            return Ok(());
+        let failed = self
+            .purge_tier0_rows(st, store, &all, &live, now, counts, not_reached)
+            .is_err();
+        let left = unread + if failed { live.len() as u64 } else { 0 };
+        if left > 0 {
+            not_reached.push(NotReached::Tier0History(left));
         }
-        self.purge_tier0_rows(st, store, &live, now, counts, not_reached)
+        Ok(())
     }
 
-    /// Purge tier-0 versions `vids` in the store, remove the blobs nothing else uses and the
-    /// conflict copies holding purged bytes.
+    /// Purge tier-0 versions `vids` (of `all`, the doc's tier-0 versions as read before) in the
+    /// store, remove the blobs nothing else uses and the conflict copies holding purged bytes.
+    /// An error is the store purge's, before or at its commit; nothing after it is one (a blob
+    /// that couldn't be removed is [`NotReached::LeftForBlobGc`]).
+    #[allow(clippy::too_many_arguments)]
     fn purge_tier0_rows(
         &self,
         st: &State,
         store: &Arc<DocStore>,
+        all: &[(VersionId, crate::store::BlobVersion)],
         vids: &[VersionId],
         now: u64,
         counts: &mut PurgeCounts,
         not_reached: &mut Vec<NotReached>,
     ) -> Result<()> {
-        let before = store.blob_versions(self.doc_id)?;
         // with a blob store, chunked versions are erased from their segments too (under the
         // doc's internal lock, which no write of a live doc holds); without one, a chunked
         // version is refused before anything changes
-        let (released, approvals, _anchors) = match self.blob_store() {
+        let ((released, approvals, _anchors), owed) = match self.blob_store() {
             Ok(blobs) => {
                 let _doc = blobs.lock_doc(self.doc_id);
-                blobs.purge_versions(&st.key.space, self.doc_id, vids, now)?
+                // (no pack of the file's is here to ask: every address named on them goes)
+                let goes = crate::store::named_in(vids);
+                blobs.purge_versions(&st.key.space, self.doc_id, vids, &goes, now, st.wa())?
             }
-            Err(_) => store.blob_purge_versions(self.doc_id, vids, now)?,
+            Err(_) => (
+                store.blob_purge_versions(self.doc_id, vids, now, st.wa())?,
+                0,
+            ),
         };
         counts.blob_versions += vids.len() as u64;
+        // a chunked version's segment files its removals couldn't delete now (the list keeps them)
+        if owed > 0 {
+            not_reached.push(NotReached::LeftForBlobGc(owed));
+        }
         counts.approvals += approvals;
         let purged: Vec<BlobId> = released.iter().map(|r| r.1).collect();
         let free: Vec<(u64, BlobId, u64)> = released
@@ -256,9 +293,13 @@ impl Session {
             }
             return Ok(());
         };
-        counts.blobs_removed += blobs.remove_unreferenced_now(&free)?.0;
+        // after the commit: a blob that couldn't be removed now is left for the GC, and said
+        match blobs.remove_unreferenced_now(&free, st.wa()) {
+            Ok((n, _)) => counts.blobs_removed += n,
+            Err(_) => not_reached.push(NotReached::LeftForBlobGc(free.len() as u64)),
+        }
         // conflict copies the kit recorded on these versions, holding purged bytes
-        let records: Vec<String> = before
+        let records: Vec<String> = all
             .iter()
             .filter_map(|(_, v)| v.conflict_copy.clone())
             .collect();

@@ -146,10 +146,7 @@ impl k2_mpc_base::session::NativeKeysFor for Keys {
 
 /// The doc's changes before the measured gap (`WG_CHANGES`, default 1,000).
 fn changes() -> u64 {
-    std::env::var("WG_CHANGES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1_000)
+    k2_mpc_base::differential::runs("WG_CHANGES", 1_000)
 }
 
 /// What one doc's run measured.

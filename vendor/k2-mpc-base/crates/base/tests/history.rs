@@ -471,8 +471,8 @@ fn undo_survives_rejoin_not_unload() {
 fn undo_bounds_are_per_pid() {
     let mut c = config();
     assert_eq!((c.undo_depth, c.undo_max_bytes), (100, 4 << 20), "spec U6");
-    // the budget counts the bytes a batch holds (v0.24): its slots too, so a batch here is
-    // about 1 KB; 2,000 keeps a couple of a's ten
+    // the budget counts the bytes a step's regions hold (v0.24): its slots too, so a step here is
+    // about 1 KB; 2,000 holds the regions of a couple of a's ten (U6, v1.19: the rest let theirs go)
     c.undo_max_bytes = 2_000;
     let f = fx_with("bounds", c);
     let s = f.open("u.md", b"start\n");
@@ -509,9 +509,9 @@ fn undo_bounds_are_per_pid() {
         )
         .unwrap();
     }
-    // a's oldest batches were dropped; b's batch is untouched by a's bytes
+    // no step of a's was dropped for bytes (the oldest are rebuilt); b's is untouched by a's bytes
     match s.undo(a, 100).unwrap() {
-        UndoOutcome::Applied { steps, .. } => assert!((1..10).contains(&steps), "{steps}"),
+        UndoOutcome::Applied { steps, .. } => assert_eq!(steps, 10, "every step of a's"),
         o => panic!("{o:?}"),
     }
     assert!(matches!(
@@ -1551,7 +1551,9 @@ fn versions_retention_thinning_keeps_named() {
     f.host.advance(DAY);
     let rep = f.mgr.tick().unwrap();
     let infos = s.versions(p).unwrap();
-    assert!(infos.len() <= 4, "{infos:?} {rep:?}");
+    // four automatic ones, beside the original, the named one and the newest, which take no place
+    assert_eq!(infos.len(), 7, "{infos:?} {rep:?}");
+    assert!(infos[0].original && infos[0].kit_name, "{infos:?}");
     assert!(infos
         .iter()
         .any(|v| v.id == named && v.name.as_deref() == Some("keep me")));
@@ -1999,10 +2001,7 @@ mod group {
     // --- the trace class ---
 
     fn env(name: &str, default: u64) -> u64 {
-        std::env::var(name)
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(default)
+        k2_mpc_base::differential::setting(name, default)
     }
 
     fn word(c: char) -> bool {
@@ -2437,8 +2436,8 @@ mod group {
     /// (default 96; ≥ 10^4 on a node), `GROUP_STEPS` steps each (default 60).
     #[test]
     fn hist_undo_group_person_traces() {
-        let traces = env("GROUP_TRACES", 96);
-        let steps = env("GROUP_STEPS", 60) as usize;
+        let traces = k2_mpc_base::differential::runs("GROUP_TRACES", 96);
+        let steps = k2_mpc_base::differential::runs("GROUP_STEPS", 60) as usize;
         let seed = env("GROUP_SEED", 0x6b34);
         let t0 = std::time::Instant::now();
         let mut n = Counts::default();
@@ -2472,7 +2471,7 @@ mod group {
     /// history passes without the fault.
     #[test]
     fn hist_undo_group_person_mutants_are_caught() {
-        let traces = env("GROUP_MUTANT_TRACES", 96);
+        let traces = k2_mpc_base::differential::runs("GROUP_MUTANT_TRACES", 96);
         let all: [(GroupMutant, &str, fn()); 3] = [
             (
                 GroupMutant::NeverClosesOnForeign,
@@ -2554,4 +2553,110 @@ fn revert_window_by_time_keeps_records_past_the_count() {
     assert!(rep.reverts_dropped >= 15, "past the time window: {rep:?}");
     let e = s.revert(a, first, false).unwrap_err();
     assert_eq!(e, SessionError::RevertTooOld { seq: first });
+}
+
+// ---------- N-1: the original under the previous release's retention ----------
+
+/// A store at `$K2MB_N1_OUT/original`, opened by this build, with its manager and host.
+fn n1_original() -> (Arc<TestHost>, SessionManager) {
+    let out = std::env::var("K2MB_N1_OUT").expect("K2MB_N1_OUT: run tools/n1/n1.sh");
+    let dir = std::path::Path::new(&out).join("original");
+    std::fs::create_dir_all(&dir).unwrap();
+    let host = TestHost::new();
+    // past the clock the other side ticked at
+    host.advance(2_000_000_000_000);
+    host.grant("p", Rights::full());
+    host.grant("g", Rights::full());
+    let store = Arc::new(DocStore::open(dir.join("docs.redb")).unwrap());
+    let mgr = SessionManager::new(store, host.clone(), config());
+    (host, mgr)
+}
+
+/// The doc the previous release thins: an import, which this build names, and 500 versions after
+/// it, saved before an agent's edits (tools/n1/consumer-original).
+#[test]
+#[ignore = "N-1: run by tools/n1/n1.sh node-original"]
+fn n1_original_producer() {
+    let (_, mgr) = n1_original();
+    let first = b"this build's first\n";
+    let s = mgr.open(pack(), &key("o.md"), Some(first)).unwrap();
+    let g = s.join(agent("g"), Stay::Held).unwrap().conn;
+    for k in 0..501 {
+        let text = lines(30, &format!("head {k} line"));
+        s.replace_text(g, ROOT, &text).unwrap();
+    }
+    let all = s.versions(g).unwrap();
+    assert_eq!(all.len(), 501, "the import and one before each later edit");
+    assert!(all[0].original && all[0].kit_name, "{:?}", all[0]);
+    mgr.release().unwrap();
+}
+
+/// After the previous release ticked: `o.md` still has its original, marked, under the kit's name.
+/// `few.md`, which that release made and never thinned, gets the name at this build's tick;
+/// `old.md`, whose import it thinned, has no original, and no version of it is named. From v0.29.0
+/// (`N1_PREV_029=1`) that release named both at their import and kept old.md's, as this build does.
+#[test]
+#[ignore = "N-1: run by tools/n1/n1.sh node-original"]
+fn n1_original_after() {
+    let (host, mgr) = n1_original();
+    let open = |path: &str| {
+        let s = mgr.open(pack(), &key(path), None).unwrap();
+        let c = s.join(person("p"), Stay::Held).unwrap().conn;
+        (s, c)
+    };
+    let docs = ["o.md", "few.md", "old.md"].map(open);
+    let marks = |(s, c): &(Arc<Session>, ConnId)| -> Vec<(bool, bool, Option<String>)> {
+        let all = s.versions(*c).unwrap();
+        let marked =
+            |v: &&k2_mpc_base::store::VersionInfo| v.original || v.kit_name || v.name.is_some();
+        let marked = all.iter().filter(marked);
+        marked
+            .map(|v| (v.original, v.kit_name, v.name.clone()))
+            .collect()
+    };
+    let kits = || Some("Original".to_owned());
+    // the previous release is v0.29.0 or later (N1_PREV_029, set by tools/n1/n1.sh): it named
+    // few.md's and old.md's originals at their import and kept old.md's, as this build does
+    // (v0.29.0: session/live.rs:2600, store/thin.rs:113-119)
+    let prev_029 = match std::env::var("N1_PREV_029").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        v => panic!("N1_PREV_029: 0 or 1, not {v:?} (set by tools/n1/n1.sh)"),
+    };
+    assert_eq!(
+        marks(&docs[0]),
+        [(true, true, kits())],
+        "o.md, as it came back"
+    );
+    let few = if prev_029 {
+        (true, true, kits())
+    } else {
+        (true, false, None)
+    };
+    assert_eq!(marks(&docs[1]), [few], "few.md: as it came back");
+    for _ in 0..2 {
+        host.advance(61_000);
+        assert!(mgr.tick().unwrap().errors.is_empty());
+    }
+    let old = match prev_029 {
+        true => vec![(true, true, kits())],
+        false => vec![],
+    };
+    let want = [vec![(true, true, kits())], vec![(true, true, kits())], old];
+    let firsts: &[&str] = match prev_029 {
+        true => &["this build's first\n", "few first\n", "old first\n"],
+        false => &["this build's first\n", "few first\n"],
+    };
+    for (k, (doc, want)) in docs.iter().zip(want).enumerate() {
+        assert_eq!(marks(doc), want, "doc {k} after this build's tick");
+        if let Some(text) = firsts.get(k) {
+            let (s, c) = doc;
+            let first = s.versions(*c).unwrap().remove(0);
+            assert_eq!(s.show(*c, first.id).unwrap()[0].1, *text, "doc {k}");
+        }
+    }
+    println!(
+        "N-1 ORIGINAL this build: o.md and few.md have their original, old.md {}",
+        if prev_029 { "too" } else { "has none" }
+    );
 }

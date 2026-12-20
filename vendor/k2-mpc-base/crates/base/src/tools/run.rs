@@ -44,7 +44,9 @@ pub struct ToolOutput {
     pub refusal: Option<ErrorReport>,
     /// Warnings about the call itself, for **stderr** (one `note: ` line each), never part of
     /// `stdout`: an agent's edit by position with no version, applied in
-    /// [`PositionalMode::Warn`] ([`positional_note`]). Empty for most calls.
+    /// [`PositionalMode::Warn`] ([`positional_note`]); and what a blob doc's verb warned of
+    /// ([`crate::session::BlobVerbOut::warning`]). They never change the exit. Empty for most
+    /// calls.
     pub warnings: Warnings,
     /// The call's result as data and its parts ([`ToolOutput::result`]). Boxed: only with a
     /// result asked for.
@@ -365,6 +367,9 @@ struct Guard {
     /// The pack verb's id when a pack's own verb runs ([`crate::store::ChangeInfo::verb`]);
     /// `None` for the kit's tools.
     verb: Option<&'static str>,
+    /// The verb gives a whole text and not the place it changed (`sed`): others are told of the words
+    /// it changed.
+    whole: bool,
     /// The call asked for its result ([`ToolOptions::result_json`]).
     result: bool,
 }
@@ -494,6 +499,7 @@ impl Session {
                 turn: opts.turn,
                 verb: Some(v.name()),
                 if_version,
+                whole: false,
                 result: opts.result_json,
             };
             let mut out = self.run_edit(conn, root, &name, guard, &verb, move |live| {
@@ -586,6 +592,7 @@ impl Session {
                     turn: opts.turn,
                     verb: None,
                     if_version: tool.if_version(),
+                    whole: verb == "sed -i",
                     result: opts.result_json,
                 };
                 let mut out = self.run_edit(conn, root, &name, guard, &verb, |live| {
@@ -618,13 +625,16 @@ impl Session {
             }
             let (for_edit, args) = super::take_for_edit(&args)?;
             let f = v.parse_structured(&args)?;
-            let (pack, codec) = {
-                prof!("verb.pack_and_codec");
-                self.pack_and_codec()?
+            // the pack alone: the codec is the view's, read under the verb's own lock
+            let pack = {
+                prof!("verb.pack");
+                self.verb_pack()
             };
+            #[cfg(any(test, feature = "differential"))]
+            crate::differential::before_verb_lock();
             let (read, out, notes, for_edit) =
                 self.read_view_with(conn, verb, for_edit, |view, hist| {
-                    let ctx = super::VerbCtx::new(view, stdin, pack.as_ref(), &codec)
+                    let ctx = super::VerbCtx::new(view, stdin, pack.as_ref(), view.codec())
                         .with_history(hist)
                         .with_json(opts.result_json);
                     let out = f(&ctx);
@@ -711,10 +721,13 @@ impl Session {
         // table (R-1); under --if-version the live one is that version
         let at_base = v.positional_in(&args).is_some();
         let f = v.parse_structured(&args)?;
-        let (pack, codec) = {
-            prof!("verb.pack_and_codec");
-            self.pack_and_codec()?
+        // the pack alone: the codec is the view's, read under the verb's own lock
+        let pack = {
+            prof!("verb.pack");
+            self.verb_pack()
         };
+        #[cfg(any(test, feature = "differential"))]
+        crate::differential::before_verb_lock();
         let mut eo = crate::session::EditOptions::new().policy(opts.policy);
         eo.if_version = if_version;
         eo.base = base;
@@ -728,7 +741,7 @@ impl Session {
         let mut capture = super::Capture::default();
         let want = opts.result_json.then_some(&mut capture);
         let res = self.edit_ops_verb(conn, &eo, verb, at_base, want, |view, at, hist| {
-            let ctx = super::VerbCtx::new(view, stdin, pack.as_ref(), &codec)
+            let ctx = super::VerbCtx::new(view, stdin, pack.as_ref(), view.codec())
                 .with_history(hist)
                 .with_json(opts.result_json);
             let ctx = match at {
@@ -826,7 +839,11 @@ impl Session {
         verb: &str,
     ) -> Result<ToolOutput, ToolRunError> {
         let name = self.key()?.path;
-        let (pack, codec) = self.pack_and_codec()?;
+        // the pack alone: the codec is the view's, read under the verb's own lock (an outside save
+        // may change it until then)
+        let pack = self.verb_pack();
+        #[cfg(any(test, feature = "differential"))]
+        crate::differential::before_verb_lock();
         let mut eo = crate::session::EditOptions::new().policy(opts.policy);
         eo.if_version = tool.if_version();
         eo.turn = opts.turn;
@@ -835,12 +852,25 @@ impl Session {
         let mut capture = super::Capture::default();
         let want = opts.result_json.then_some(&mut capture);
         let res = self.edit_ops_verb(conn, &eo, verb, false, want, |view, _, _| {
+            let codec = view.codec();
             let bytes = pack
-                .encode(&view.content(), &codec)
+                .encode(&view.content(), codec)
                 .map_err(|e| ToolError::usage(format!("the doc can't be rendered: {}", e.0)))?;
             let text = String::from_utf8(bytes)
                 .map_err(|_| ToolError::usage("the doc's rendering is not UTF-8"))?;
-            let mut o = tool.edit(&name, &text, stdin)?;
+            // text an insert adds ends its records as the file's records end (the pack's hook;
+            // without one, as typed)
+            let ended = match std::str::from_utf8(stdin) {
+                Ok(s) if tool.adds_stdin() => pack.end_records(s, codec),
+                _ => None,
+            };
+            let stdin = ended.as_deref().map_or(stdin, str::as_bytes);
+            // and the line ends the verb completes itself, as the file's records end
+            let eol = ended
+                .as_ref()
+                .and_then(|_| pack.end_records("\n", codec))
+                .unwrap_or_else(|| "\n".to_owned());
+            let mut o = tool.edit_ending(&name, &text, stdin, &eol)?;
             let new = o.text.take();
             report = Some(o);
             let Some(new) = new else {
@@ -850,7 +880,7 @@ impl Session {
             if new == text {
                 return Ok((Vec::new(), None));
             }
-            let rec = pack.reconcile(view, new.as_bytes(), &codec).map_err(|d| {
+            let rec = pack.reconcile(view, new.as_bytes(), codec).map_err(|d| {
                 let way_forward = if d.code == "mixed_line_endings" {
                     format!("; {}", tool.mixed_endings_way_forward())
                 } else {
@@ -939,6 +969,7 @@ impl Session {
             guard.verb,
             guard.result.then_some(&mut base),
             false,
+            guard.whole,
             |live| {
                 let mut o = f(live).map_err(Stop::Tool)?;
                 let text = o.text.take();

@@ -26,7 +26,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::store::{VersionId, VersionInfo};
+use super::heads::Order;
+use crate::store::VersionId;
 
 use super::blame::{pieces, Piece};
 use super::*;
@@ -230,13 +231,11 @@ impl Session {
         if rooted.iter().all(|r| r.3.is_empty()) {
             return Ok(Vec::new());
         }
-        let last_outside = store
-            .version_infos(self.doc_id)?
-            .into_iter()
-            .filter(|v| v.reason == VersionReason::External)
-            .map(|v| v.seq)
-            .max()
-            .unwrap_or(0);
+        let last_outside = self
+            .version_where(st, Order::HighestSeq, |v| {
+                v.reason == VersionReason::External
+            })?
+            .map_or(0, |v| v.seq);
         let seqs: BTreeSet<Seq> = rooted
             .iter()
             .flat_map(|r| r.3.iter())
@@ -384,7 +383,7 @@ impl Session {
         if removed.is_empty() {
             return;
         }
-        let version = self.store(st).ok().and_then(|s| self.version_at(s, before));
+        let version = self.version_at(st, before);
         #[cfg(any(test, feature = "differential"))]
         let mutant = crate::differential::note_mutant();
         #[cfg(any(test, feature = "differential"))]
@@ -486,16 +485,33 @@ impl Session {
         bound_doc_text(&mut st.aware.pending);
     }
 
-    /// The version holding the text as it was at `before`: exactly that version, never an
+    /// The versions a text doc's waiting notes name (`restore_from`), for retention to keep while
+    /// the notes wait: past the 24 h hold a note's version is the only way back to the text. Each
+    /// ends with its note (delivered, past the revert window, a purge, the doc unloaded), and the
+    /// notes are bounded per person ([`OVERWRITE_PENDING_MAX`]). A grid's notes name versions by
+    /// their own rule (its retention is oldest first).
+    pub(super) fn waiting_note_versions(&self, st: &State, now: u64) -> crate::store::Kept {
+        if self.structured {
+            return crate::store::Kept::new();
+        }
+        let keep = self.config.revert_keep_ms;
+        st.aware
+            .pending
+            .values()
+            .flatten()
+            .filter_map(|n| n.overwrite.as_ref())
+            .filter(|o| now.saturating_sub(o.at_ms) <= keep)
+            .filter_map(|o| o.restore_from)
+            .collect()
+    }
+
+    /// The version holding the doc as it was at `before`: exactly that version, never an
     /// older one (which might not hold it).
-    fn version_at(&self, store: &DocStore, before: Seq) -> Option<VersionId> {
-        store
-            .version_infos(self.doc_id)
-            .ok()?
-            .into_iter()
-            .filter(|v| v.seq == before)
+    pub(super) fn version_at(&self, st: &State, before: Seq) -> Option<VersionId> {
+        self.version_where(st, Order::Newest, |v| v.seq == before)
+            .ok()
+            .flatten()
             .map(|v| v.id)
-            .max()
     }
 
     /// `o` as `rights` may have it at `now`: the version named only if they can open it and it
@@ -504,14 +520,11 @@ impl Session {
         &self,
         o: &mut Overwrite,
         rights: &Rights,
-        versions: &[VersionInfo],
+        held: &mut dyn FnMut(VersionId, Seq) -> bool,
         now: u64,
     ) {
         let before = o.before;
-        if !o
-            .restore_from
-            .is_some_and(|v| versions.iter().any(|x| x.id == v && x.seq == before))
-        {
+        if !o.restore_from.is_some_and(|v| held(v, before)) {
             o.restore_from = None;
         }
         o.no_history = !rights.history;
@@ -549,13 +562,16 @@ impl Session {
                 .as_ref()
                 .map_or(true, |o| now.saturating_sub(o.at_ms) <= keep)
         });
-        let versions = self
-            .store(st)
-            .ok()
-            .and_then(|s| s.version_infos(self.doc_id).ok())
-            .unwrap_or_default();
+        // whether a note's version is still there, read once per version (`live/heads.rs`)
+        let mut seen: HashMap<(VersionId, Seq), bool> = HashMap::new();
+        let st_ref: &State = st;
+        let mut held = |v: VersionId, s: Seq| {
+            *seen
+                .entry((v, s))
+                .or_insert_with(|| self.version_is(st_ref, v, s).unwrap_or(false))
+        };
         for o in q.iter_mut().filter_map(|n| n.overwrite.as_mut()) {
-            self.note_for_reader(o, &rights, &versions, now);
+            self.note_for_reader(o, &rights, &mut held, now);
         }
         q
     }
@@ -596,11 +612,14 @@ impl Session {
         if st.aware.pending.is_empty() {
             return HashMap::new();
         }
-        let versions = self
-            .store(st)
-            .ok()
-            .and_then(|s| s.version_infos(self.doc_id).ok())
-            .unwrap_or_default();
+        // whether a note's version is still there, read once per version (`live/heads.rs`)
+        let mut seen: HashMap<(VersionId, Seq), bool> = HashMap::new();
+        let st_ref: &State = st;
+        let mut held = |v: VersionId, s: Seq| {
+            *seen
+                .entry((v, s))
+                .or_insert_with(|| self.version_is(st_ref, v, s).unwrap_or(false))
+        };
         let keep = self.config.revert_keep_ms;
         let mut out = HashMap::new();
         for (pid, q) in &st.aware.pending {
@@ -616,7 +635,7 @@ impl Session {
                 .filter_map(|n| n.overwrite.clone())
                 .filter(|o| now.saturating_sub(o.at_ms) <= keep)
                 .map(|mut o| {
-                    self.note_for_reader(&mut o, &rights, &versions, now);
+                    self.note_for_reader(&mut o, &rights, &mut held, now);
                     o
                 })
                 .collect();

@@ -559,7 +559,7 @@ fn an_open_whose_store_moved_writes_nothing() {
             let (store, gens) = (d.store.clone(), crate::engine::native_gens_key(&KEY));
             before_lift_write(move || {
                 store
-                    .append_native_records(&gens, id, &[last.as_slice()])
+                    .append_native_records(&gens, id, &[last.as_slice()], crate::store::KIT)
                     .unwrap();
                 false
             });

@@ -155,13 +155,11 @@ pub enum Api {
     IndexBlame,
     /// Tier 0, a structure index: `BlobSession::claim_nodes`.
     ClaimNodes,
-    /// `SessionManager::switch_to_standard` and `SessionManager::switch_to_native` (a host
-    /// call: the doc's session closes, its participants rejoin on the new engine).
+    /// `SessionManager::switch_to_native` (a host call, one way: the doc's session closes, its
+    /// participants rejoin on the native engine).
     SwitchEngine,
     /// `SessionManager::confirm_switch`.
     ConfirmSwitch,
-    /// `SessionManager::revert_switch` (the doc's session closes, as on a switch).
-    RevertSwitch,
     /// `SessionManager::engine_info`.
     EngineInfo,
 }
@@ -834,7 +832,7 @@ pub const KIT_VERBS: &[VerbSpec] = &[
         NE,
         &[A::NameVersion],
         &[P::Restore],
-        "version --name NAME [--version V]",
+        "version --name NAME [--version V], or version --unname --version V",
         OK0,
     )
     .on(EVERY),
@@ -899,8 +897,8 @@ pub const KIT_VERBS: &[VerbSpec] = &[
         OK01,
     )
     .on(ALL3),
-    // a text doc's engine (host calls; the host checks the owner): a switch or a revert
-    // closes the doc's session, and its participants rejoin on the engine it is on then
+    // a text doc's engine (host calls; the host checks the owner): a switch closes the doc's
+    // session, and its participants rejoin on the native engine
     kit(
         "engine_info",
         R,
@@ -916,18 +914,8 @@ pub const KIT_VERBS: &[VerbSpec] = &[
         NO_,
         &[A::SwitchEngine],
         &[P::SwitchEngine],
-        "switch_to_native (the native engine, a Beta: only while it is on; the old copy kept \
-         until confirm_switch or revert_switch)",
-        OK0,
-    ),
-    kit(
-        "switch_to_standard",
-        E,
-        NO_,
-        &[A::SwitchEngine],
-        &[P::SwitchEngine],
-        "switch_to_standard (the standard engine; the old copy kept until confirm_switch or \
-         revert_switch)",
+        "switch_to_native (the native engine, a Beta: only while it is on; one way; the old \
+         copy kept until confirm_switch)",
         OK0,
     ),
     kit(
@@ -937,15 +925,6 @@ pub const KIT_VERBS: &[VerbSpec] = &[
         &[A::ConfirmSwitch],
         &[P::SwitchEngine],
         "confirm_switch (drops the old copy; nothing pending: a no-op)",
-        OK0,
-    ),
-    kit(
-        "revert_switch",
-        E,
-        NO_,
-        &[A::RevertSwitch],
-        &[P::SwitchEngine],
-        "revert_switch (back to the old engine, the edits since carried)",
         OK0,
     ),
     // grids (CSV contract §3.5, §5.5)
@@ -1520,6 +1499,7 @@ impl Registry {
     /// `for_tier(Tier::Blob).with_annotations()`, and `for_tier` never lists any of these: a
     /// host that hasn't adopted them sees no change. The annotation verbs serve `Annotate`
     /// and `Mention`, text and grid rows: a list checked against this registry lists them there.
+    /// So does a pack's own markup verb ([`crate::session::BlobVerb::is_markup`]).
     ///
     /// They are kit verbs ([`Source::Kit`], [`VerbSpec::is_index`]) of [`Tier::Blob`]: the
     /// rights, calls, exits and parity rows are the kit's, only the names the pack's. All but

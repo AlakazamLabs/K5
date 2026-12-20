@@ -5,9 +5,14 @@
 //!   number: two independent capabilities can't be ordered on one number.
 //! - **The features**: [`FEATURE_CHUNKED`] (the store holds chunked versions),
 //!   [`FEATURE_NATIVE`] (the store holds engine stores: a container-level guard, never a claim
-//!   about the engine's own header bits, which the kit never writes, reads or mirrors) and
+//!   about the engine's own header bits, which the kit never writes, reads or mirrors),
 //!   [`FEATURE_SEQ_FLOOR`] (a recovery after a lost group of grouped commits recorded lost
-//!   versions, `seq_floor.rs`: a kit without the floor would issue them again).
+//!   versions, `seq_floor.rs`: a kit without the floor would issue them again),
+//!   [`FEATURE_PACKED_PROVENANCE`] (a large change's restored runs are packed, `prov_runs.rs`: a
+//!   kit that reads only the old rows would take each packed run for its own root) and
+//!   [`FEATURE_HISTORY_DETAILS`] (who wrote and named each version, and the windows of the undo
+//!   steps an undo or a redo made, kept only with [`super::StoreSettings::with_history_details`]:
+//!   a kit that doesn't know their tables would refuse every rewrite of the store).
 //! - **At open, before anything else reads or writes the store**, a kit refuses a word naming a
 //!   bit it doesn't know, by name ([`StoreError::UnknownFeatures`]); a format-8 store without
 //!   its word, or a word in a store below format 8, is damage ([`StoreError::Corrupt`]).
@@ -54,8 +59,24 @@ pub const FEATURE_NATIVE: u64 = 1 << 1;
 /// floor would issue them again, so it refuses the store at open.
 pub const FEATURE_SEQ_FLOOR: u64 = 1 << 2;
 
+/// Required feature: a large change's restored runs are packed (`prov_runs.rs`): a kit that reads
+/// only `provenance` would take each packed run for its own root, so it refuses the store at open.
+pub const FEATURE_PACKED_PROVENANCE: u64 = 1 << 3;
+
+/// Required feature: the store keeps who wrote and who named its versions, and where each
+/// window of an undo step an undo or a redo made was (`version_authors.rs`, `step_windows.rs`):
+/// written only with [`super::StoreSettings::history_details`] on (or in a store that already
+/// has the bit), and stamped by the transaction of the first such row. A kit that doesn't know
+/// those tables would refuse every rewrite of the store, and so its purges and erasures: it
+/// refuses the store at open instead, by the bit.
+pub const FEATURE_HISTORY_DETAILS: u64 = 1 << 4;
+
 /// Every feature bit this build knows.
-const FEATURES_KNOWN: u64 = FEATURE_CHUNKED | FEATURE_NATIVE | FEATURE_SEQ_FLOOR;
+const FEATURES_KNOWN: u64 = FEATURE_CHUNKED
+    | FEATURE_NATIVE
+    | FEATURE_SEQ_FLOOR
+    | FEATURE_PACKED_PROVENANCE
+    | FEATURE_HISTORY_DETAILS;
 
 /// The names of the bits set in `bits`, lowest first: a known feature by its name, any other
 /// as `bit N`.
@@ -66,6 +87,8 @@ pub(crate) fn feature_names(bits: u64) -> Vec<String> {
             FEATURE_CHUNKED => "chunked".to_owned(),
             FEATURE_NATIVE => "native".to_owned(),
             FEATURE_SEQ_FLOOR => "seq floor".to_owned(),
+            FEATURE_PACKED_PROVENANCE => "packed provenance".to_owned(),
+            FEATURE_HISTORY_DETAILS => "history details".to_owned(),
             _ => format!("bit {i}"),
         })
         .collect()
@@ -86,15 +109,26 @@ pub(super) fn unknown_features_message(found: u64, unknown: u64) -> String {
     )
 }
 
+/// What an open finds a store to be ([`check_stamp`]).
+#[derive(Debug, Default)]
+pub(super) struct Stamp {
+    /// Its format; `None` for a new store.
+    pub(super) format: Option<u64>,
+    /// The native docs holding rows of another generation than their current one, for the
+    /// open to sweep (`native_sweep.rs`).
+    #[cfg(feature = "native")]
+    pub(super) leftovers: Vec<super::native_sweep::Leftover>,
+}
+
 /// What a store's `meta` says it is, checked before anything else reads or writes it, from a
 /// read transaction: its format (`None`: a new store), refused when it is one no kit writes
 /// ([`STORE_FORMAT_NEVER_WRITTEN`]), above what this build reads, or (format 8) when its
 /// features word is missing, names a bit this build doesn't know, or sets the native bit.
-pub(super) fn check_stamp(db: &Database) -> Result<Option<u64>, StoreError> {
+pub(super) fn check_stamp(db: &Database) -> Result<Stamp, StoreError> {
     let r = db.begin_read()?;
     let meta = match r.open_table(META) {
         Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Stamp::default()),
         Err(e) => return Err(e.into()),
     };
     let format = meta.get("store_format")?.map(|v| v.value());
@@ -105,7 +139,7 @@ pub(super) fn check_stamp(db: &Database) -> Result<Option<u64>, StoreError> {
                 "a features word in a store without a format",
             ));
         }
-        return Ok(None);
+        return Ok(Stamp::default());
     };
     if f == STORE_FORMAT_NEVER_WRITTEN && !planted(plant::FormatPlant::Format7ReadOnly) {
         return Err(StoreError::NeverWritten { found: f });
@@ -113,34 +147,30 @@ pub(super) fn check_stamp(db: &Database) -> Result<Option<u64>, StoreError> {
     if f > STORE_FORMAT_READ {
         return Err(StoreError::Newer { found: f });
     }
-    let checked = match (f >= STORE_FORMAT_FEATURES, word) {
-        (false, None) => Ok(Some(f)),
-        (false, Some(_)) => Err(StoreError::Corrupt("a features word below format 8")),
-        (true, None) => Err(StoreError::Corrupt("format 8 without its features word")),
+    match (f >= STORE_FORMAT_FEATURES, word) {
+        (false, None) => {}
+        (false, Some(_)) => return Err(StoreError::Corrupt("a features word below format 8")),
+        (true, None) => return Err(StoreError::Corrupt("format 8 without its features word")),
         (true, Some(w)) => {
             let unknown = w & !FEATURES_KNOWN;
             if unknown != 0 && !planted(plant::FormatPlant::UnknownFeatureIgnored) {
                 return Err(StoreError::UnknownFeatures { found: f, unknown });
             }
-            // the bit against the engine stores: with the native engine, their records too;
-            // without it, their rows alone (its native docs are refused one by one, later)
-            #[cfg(not(feature = "native"))]
-            super::native::check_held(&r, w & FEATURE_NATIVE != 0)?;
-            #[cfg(feature = "native")]
-            super::native::check_native(&r, w & FEATURE_NATIVE != 0)?;
-            Ok(Some(f))
         }
-    }?;
-    // below format 8 there is no bit: a store holding engine records is damage
+    }
+    // the bit against the engine stores (below format 8 there is no bit: a store holding engine
+    // records is damage): with the native engine, their records too; without it, their rows
+    // alone (its native docs are refused one by one, later)
+    let bit = word.is_some_and(|w| w & FEATURE_NATIVE != 0);
     #[cfg(not(feature = "native"))]
-    if f < STORE_FORMAT_FEATURES {
-        super::native::check_held(&r, false)?;
-    }
+    super::native::check_held(&r, bit)?;
     #[cfg(feature = "native")]
-    if f < STORE_FORMAT_FEATURES {
-        super::native::check_native(&r, false)?;
-    }
-    Ok(checked)
+    let leftovers = super::native::check_native(&r, bit)?;
+    Ok(Stamp {
+        format: Some(f),
+        #[cfg(feature = "native")]
+        leftovers,
+    })
 }
 
 /// Raise the store to format 8 with feature `bit` in `w`'s transaction, never lowering the
@@ -171,7 +201,12 @@ pub(super) fn clear_native_if_none(w: &redb::WriteTransaction) -> Result<(), Sto
     if word & FEATURE_NATIVE == 0 || planted(plant::FormatPlant::NativeBitKept) {
         return Ok(());
     }
-    let held = w.open_table(super::native::NATIVE_GENS)?.first()?.is_some();
+    // records with no generation row are a damaged engine store, which the open takes: the bit
+    // stays for it too
+    let held = w.open_table(super::native::NATIVE_GENS)?.first()?.is_some()
+        || w.open_table(super::native::NATIVE_RECORDS)?
+            .first()?
+            .is_some();
     if !held {
         meta.insert(REQUIRED_FEATURES, word & !FEATURE_NATIVE)?;
     }

@@ -148,7 +148,7 @@ pub struct Kit {
     mgr: SessionManager,
     pub session: Arc<Session>,
     watcher: ConnId,
-    watch: Receiver<ChangeEvent>,
+    watch: Receiver<std::sync::Arc<ChangeEvent>>,
     /// (pid name, connection slot) → connection.
     conns: HashMap<(String, usize), ConnId>,
     /// Pids that join as people (editor clients; the rest are agents).
@@ -200,7 +200,7 @@ impl Kit {
         }
     }
 
-    fn watch(session: &Session) -> (ConnId, Receiver<ChangeEvent>) {
+    fn watch(session: &Session) -> (ConnId, Receiver<std::sync::Arc<ChangeEvent>>) {
         let p = Participant::new(
             "watcher",
             "watcher",
@@ -330,11 +330,32 @@ impl Kit {
     pub fn applied(&self) -> Vec<(u64, usize, Vec<Hunk>)> {
         self.watch
             .try_iter()
+            .map(std::sync::Arc::unwrap_or_clone)
             .map(|ev| {
                 let root = ROOTS.iter().position(|r| *r == ev.root).expect("root");
                 (ev.version, root, ev.hunks)
             })
             .collect()
+    }
+
+    /// What a tab at `version` is told of the changes since, per change and root; `None`: to load
+    /// the doc again.
+    pub fn since(&self, c: ConnId, version: u64) -> Option<Vec<(usize, Vec<Hunk>)>> {
+        match self.session.events_since(c, version) {
+            Ok(events) => Some(
+                events
+                    .into_iter()
+                    .map(|ev| {
+                        let root = ROOTS.iter().position(|r| *r == ev.root).expect("root");
+                        (root, ev.hunks)
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                assert_eq!(e.id(), "MPC-E112", "{e:?}");
+                None
+            }
+        }
     }
 
     pub fn edit(&self, c: ConnId, edits: &[(usize, Vec<Hunk>)]) -> KitOut {
@@ -425,11 +446,248 @@ impl Kit {
 
     pub fn purge(&self, c: ConnId, secret: &str) -> KitOut {
         let before = self.version();
-        let req = PurgeRequest::new(PurgeScope::Text(secret.into())).and_remove();
+        let req = PurgeRequest::new(PurgeScope::Text(secret.into()))
+            .and_remove()
+            .even_if_waiting();
         KitOut::Edit(
             self.session
                 .purge(c, req)
                 .map(|o| o.removed.is_some_and(|r| r.version != before)),
         )
     }
+
+    /// What of a purged `secret` history still holds: each 8-byte window of it (the whole of a
+    /// shorter one) that a revert record's inserted or deleted text holds (the kept inserted side
+    /// of a change waiting for a yes or no included), and each one the live text doesn't hold that
+    /// a kept version's text or a change's hunks as told hold. Empty: nothing of it survives. Also
+    /// how many windows the store's file was searched for (those the live text doesn't hold) and
+    /// how many places of the file hold one: a count, not a verdict (the engine stores the live
+    /// text's runs side by side, so a copy split in the document is found there too).
+    pub fn purge_leaks(&self, secret: &str) -> (Vec<String>, usize, usize) {
+        let windows = windows(secret);
+        let live = self.texts().concat();
+        let mut out = Vec::new();
+        let id = self.store.find(&self.key).expect("find").expect("the doc");
+        for (seq, root, ins, del) in self.store.record_texts_for_tests(id).expect("records") {
+            for (side, t) in [("inserted", &ins), ("deleted", &del)] {
+                if let Some(w) = windows.iter().find(|w| t.contains(w.as_str())) {
+                    out.push(format!(
+                        "change {seq} {root} {side} text holds {w:?}: {t:?}"
+                    ));
+                }
+            }
+        }
+        let gone: Vec<&String> = windows
+            .iter()
+            .filter(|w| !live.contains(w.as_str()))
+            .collect();
+        let holds = |t: &str| gone.iter().find(|w| t.contains(w.as_str())).copied();
+        for (vid, v) in self.store.versions(id).expect("versions") {
+            for (root, n) in &v.content {
+                if let Neutral::Text(t) = n {
+                    if let Some(w) = holds(t) {
+                        out.push(format!("version {vid} {root} holds {w:?}: {t:?}"));
+                    }
+                }
+            }
+        }
+        for seq in 1..=self.version() {
+            let told = self.store.change_hunks(id, seq).expect("hunks");
+            for (root, hunks) in told.unwrap_or_default() {
+                for h in hunks {
+                    if let Some(w) = holds(&h.insert) {
+                        out.push(format!("change {seq} {root} as told holds {w:?}"));
+                    }
+                }
+            }
+        }
+        let needles: Vec<&[u8]> = gone.iter().map(|w| w.as_bytes()).collect();
+        let found = match needles.is_empty() {
+            true => 0,
+            false => self.store.scan_for(&needles).expect("scan").len(),
+        };
+        (out, gone.len(), found)
+    }
+
+    /// Revert every change waiting for a yes or no (what a "no" does), as the doc's owner, one after
+    /// another: what a revert puts back is its record's deleted text, so one that holds a window of
+    /// a purged `secret`, or a window new in the live text after it that the text before it can't
+    /// form (in at most three runs, in order: a revert that takes out an insertion joins the live
+    /// pieces around it), is put back. Returns what was put back, and how many reverts applied of how
+    /// many waiting changes.
+    pub fn revert_waiting_leaks(&mut self, secret: &str) -> (Vec<String>, usize, usize) {
+        let owner = self.conn("purge-check-owner", 0, None);
+        put_backs(&self.session, &self.store, &self.key, owner, secret)
+    }
+
+    /// The versions the store keeps, as the oracle's purge reads them (R9, v1.22): each one's log
+    /// position, and each of its text roots with what a purge cut from it.
+    pub fn model_versions(&self) -> Vec<spec_undo::model::ModelVersion> {
+        let id = self.store.find(&self.key).expect("find").expect("the doc");
+        let infos = self.store.version_infos(id).expect("versions");
+        let mut out = Vec::new();
+        for (vid, v) in self.store.versions(id).expect("versions") {
+            let Some(info) = infos.iter().find(|i| i.id == vid) else {
+                continue;
+            };
+            let roots = v
+                .content
+                .iter()
+                .filter_map(|(root, n)| {
+                    let r = ROOTS.iter().position(|x| x == root)?;
+                    let Neutral::Text(t) = n else { return None };
+                    let cuts = info
+                        .redacted
+                        .iter()
+                        .filter(|x| &x.root == root)
+                        .map(|x| (x.start, x.len))
+                        .collect();
+                    Some((r, t.clone(), cuts))
+                })
+                .collect();
+            out.push(spec_undo::model::ModelVersion::from_stored(info.seq, roots));
+        }
+        out
+    }
+
+    /// [`Kit::revert_waiting_leaks`] on a copy of the store, in a session of its own on it, so the
+    /// trace goes on as it was: what every trace checks after each purge. Also how many reverts
+    /// applied of how many waiting changes.
+    pub fn put_back_leaks(&self, secret: &str) -> (Vec<String>, usize, usize) {
+        let dir = TmpDir::new();
+        let path = dir.0.join("docs.redb");
+        self.store
+            .durable_copy_for_tests(&path)
+            .expect("copy the store");
+        let store = Arc::new(DocStore::open(&path).expect("open the copy"));
+        store.unsynced_for_tests();
+        let host = Arc::new(TraceHost {
+            now: AtomicU64::new(self.host.now.load(Ordering::SeqCst)),
+        });
+        let mgr = SessionManager::new(store.clone(), host, self.config.clone());
+        let session = mgr
+            .open(Arc::new(TwoRoots), &self.key, None)
+            .expect("open the copy's session");
+        let p = Participant::new(
+            "purge-check-owner",
+            "purge-check-owner",
+            "#336699",
+            ParticipantKind::Agent,
+            "cli",
+        );
+        let owner = session.join(p, Stay::Held).expect("join").conn;
+        let out = put_backs(&session, &store, &self.key, owner, secret);
+        drop(session);
+        let _ = mgr.release();
+        out
+    }
+}
+
+/// Revert every change of the doc at `key` waiting for a yes or no, as `owner`, one after another
+/// ([`Kit::revert_waiting_leaks`]): what each puts back of a purged `secret`, and how many reverts
+/// applied of how many waiting changes.
+fn put_backs(
+    session: &Session,
+    store: &DocStore,
+    key: &DocKey,
+    owner: ConnId,
+    secret: &str,
+) -> (Vec<String>, usize, usize) {
+    use k2_mpc_base::session::{LogItem, LogQuery};
+    let windows = windows(secret);
+    let id = store.find(key).expect("find").expect("the doc");
+    let texts = || {
+        let mut r = session.read(owner).expect("read").text_by_root;
+        ROOTS
+            .iter()
+            .map(|name| {
+                let i = r.iter().position(|(n, _)| n == name).expect("root");
+                r.remove(i).1
+            })
+            .collect::<Vec<String>>()
+    };
+    let q = LogQuery::default().pending();
+    let waiting: Vec<u64> = session
+        .log(owner, &q)
+        .expect("log")
+        .into_iter()
+        .filter_map(|i| match i {
+            LogItem::Change { info, .. } => Some(info.seq),
+            _ => None,
+        })
+        .collect();
+    let (mut out, mut applied) = (Vec::new(), 0);
+    for seq in &waiting {
+        let put: Vec<String> = store
+            .record_texts_for_tests(id)
+            .expect("records")
+            .into_iter()
+            .filter(|x| x.0 == *seq)
+            .map(|x| x.3)
+            .collect();
+        for t in &put {
+            if let Some(w) = windows.iter().find(|w| t.contains(w.as_str())) {
+                out.push(format!("waiting change {seq} would put back {w:?}"));
+            }
+        }
+        let before = texts();
+        let r = session.revert(owner, *seq, false);
+        if matches!(r, Ok(UndoOutcome::Applied { .. })) {
+            applied += 1;
+        }
+        for (b, a) in before.iter().zip(&texts()) {
+            for w in &windows {
+                let new = a.matches(w.as_str()).count() > b.matches(w.as_str()).count();
+                if new && !in_live_runs(w, b) {
+                    out.push(format!("the revert of waiting change {seq} put back {w:?}"));
+                }
+            }
+        }
+    }
+    (out, applied, waiting.len())
+}
+
+/// Each 8-byte window of `secret` (the whole of one shorter than 8 bytes): what a purge's check
+/// looks for, the kit's own rule for a record piece holding a part of it.
+fn windows(secret: &str) -> Vec<String> {
+    let b = secret.as_bytes();
+    if b.len() < 8 {
+        return vec![secret.to_owned()];
+    }
+    let mut out: Vec<String> = b
+        .windows(8)
+        .filter_map(|w| std::str::from_utf8(w).ok().map(str::to_owned))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether `w`'s characters stand in `text` in order, in at most three runs (each a run of the
+/// text), the next after the one before: what taking out insertions between live pieces of a
+/// copy makes of them.
+fn in_live_runs(w: &str, text: &str) -> bool {
+    let chars: Vec<char> = w.chars().collect();
+    let n = chars.len();
+    // every way of cutting `w` into at most three runs
+    for a in 1..=n {
+        for b in a..=n {
+            let runs = [&chars[..a], &chars[a..b], &chars[b..]];
+            let mut from = 0;
+            let fits = runs.iter().filter(|r| !r.is_empty()).all(|r| {
+                let s: String = r.iter().collect();
+                match text[from..].find(&s) {
+                    Some(i) => {
+                        from += i + s.len();
+                        true
+                    }
+                    None => false,
+                }
+            });
+            if fits {
+                return true;
+            }
+        }
+    }
+    false
 }

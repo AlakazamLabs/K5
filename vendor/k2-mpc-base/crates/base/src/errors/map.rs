@@ -3,7 +3,7 @@
 //! the error's own wording.
 
 use super::ids as r;
-use super::{ErrorEntry, ErrorReport, Refusal, Value, SALT_MADE_WHY};
+use super::{ErrorEntry, ErrorReport, Refusal, Value, SALT_MADE_WHY, SWITCH_MARKER_WHAT};
 use crate::blob::BlobError;
 use crate::doc::DocError;
 use crate::index::IndexJobError;
@@ -53,10 +53,8 @@ impl Refusal for SessionError {
             .with("need", need_word(*need)),
             S::NotJoined { conn } => rep(&r::NOT_JOINED, msg).with("conn", conn.to_string()),
             S::Watching { max } => rep(&r::WATCHING, msg).with("max", *max as u64),
-            S::WritersFull { count, max } => rep(&r::WRITERS_DOC_CAP, msg)
-                .with("count", *count)
-                .with("max", *max),
             S::BaseExpired { base } => rep(&r::BASE_EXPIRED, msg).with("base", *base),
+            S::NamedByPerson { version } => rep(&r::NAMED_BY_PERSON, msg).with("version", *version),
             S::OpenedUnknown { version } => rep(&r::OPENED_UNKNOWN, msg).with("version", *version),
             S::OpenedGone { version } => rep(&r::OPENED_GONE, msg).with("version", *version),
             S::OpenedNoFile => rep(&r::OPENED_NO_FILE, msg),
@@ -103,13 +101,6 @@ impl Refusal for SessionError {
                 }
             }
             S::EngineSwitchPending => rep(&r::ENGINE_SWITCH_PENDING, msg),
-            S::EngineSwitchNonePending => rep(&r::ENGINE_SWITCH_NONE_PENDING, msg),
-            S::EngineSwitchNeedsEngine {
-                stored,
-                stored_format,
-            } => rep(&r::ENGINE_SWITCH_NEEDS_ENGINE, msg)
-                .with("stored", stored)
-                .with("stored_format", *stored_format),
             S::EngineSwitchBetaOff => rep(&r::ENGINE_SWITCH_BETA_OFF, msg),
             S::NativeTextCap { limit, would_be } => rep(&r::NATIVE_TEXT_CAP, msg)
                 .with("limit", *limit)
@@ -119,11 +110,25 @@ impl Refusal for SessionError {
                 .with("would_be", *would_be),
             S::NativeNoTier0 { verb } => rep(&r::NATIVE_NO_TIER0, msg).with("verb", *verb),
             S::BadParticipant(_) => rep(&r::BAD_PARTICIPANT, msg),
+            S::DoingTooLong { chars, max } => rep(&r::DOING_TOO_LONG, msg)
+                .with("chars", *chars)
+                .with("max", *max),
             S::BadPosition(_) => rep(&r::BAD_POSITION, msg),
             S::BadEdit(_) => rep(&r::BAD_EDIT, msg),
+            S::TextTooShort(_) => rep(&r::TEXT_TOO_SHORT, msg),
+            S::PurgeWaiting { waiting } => rep(&r::PURGE_WAITING, msg)
+                .with("count", waiting.len() as u64)
+                .with("waiting", Value::list(waiting.iter().copied())),
+            S::PurgeLookAgain { preview } => rep(&r::PURGE_LOOK_AGAIN, msg)
+                .with("waiting", Value::list(preview.waiting.iter().copied()))
+                .with("token", preview.token.as_str()),
             S::NoApproval { seq } => rep(&r::NO_APPROVAL, msg).with("seq", *seq),
             S::BadApproval(_) => rep(&r::BAD_APPROVAL, msg),
             S::BadPath(_) => rep(&r::BAD_PATH, msg),
+            // never the other doc's key: whoever asked may have no right to it
+            S::AlreadyOpen { .. } => rep(&r::ALREADY_OPEN, msg),
+            S::FileBusy { .. } => rep(&r::ONE_FILE_BUSY, msg),
+            S::FileInUse => rep(&r::FILE_IN_USE, msg),
             S::Held { reason } => rep(&r::HELD_BACKLOG, msg).with("reason", *reason),
             S::RevertTooOld { seq } => rep(&r::REVERT_TOO_OLD, msg).with("seq", *seq),
             S::NoSuchChange(n) => rep(&r::NO_SUCH_CHANGE, msg).with("seq", *n),
@@ -351,6 +356,7 @@ impl Refusal for SessionError {
             S::Deleted => rep(&r::DELETED, msg),
             S::Closed { reason } => rep(&r::CLOSED, msg).with("reason", *reason),
             S::Broken(_) => rep(&r::BROKEN, msg),
+            S::LetGo => rep(&r::LET_GO, msg),
             S::NeedsBase => rep(&r::NEEDS_BASE, msg),
             S::KeyNotOwn { root, key, tag } => rep(&r::KEY_NOT_OWN, msg)
                 .with("root", root)
@@ -461,6 +467,7 @@ fn declined(d: &Declined, msg: String) -> ErrorReport {
         "declined" => &r::DECLINED_OFF,
         "unreadable" => &r::DECLINED_UNREADABLE,
         "hard_linked" => &r::DECLINED_HARD_LINKED,
+        "cannot_rekey" => &r::DROPPED_NOT_RESTORABLE,
         _ => &r::DECLINED_PACK,
     };
     let report = rep(entry, msg).with("code", d.code);
@@ -484,6 +491,10 @@ fn store(e: &StoreError, msg: String) -> ErrorReport {
         S::NeverWritten { found } => rep(&r::STORE_CORRUPT, msg)
             .with("found", *found)
             .with("what", "a store format no kit writes"),
+        S::VersionUnreadable(d, v) => rep(&r::STORE_CORRUPT, msg)
+            .with("doc", *d)
+            .with("version", *v)
+            .with("what", "a saved version"),
         S::UnknownFeatures { found, unknown } => rep(&r::STORE_NEWER, msg)
             .with("found", *found)
             .with("max", crate::store::STORE_FORMAT_READ)
@@ -527,18 +538,12 @@ fn store(e: &StoreError, msg: String) -> ErrorReport {
             .with("stored_format", *stored_format),
         S::NonceReused { doc } => rep(&r::STORE_NONCE_REUSED, msg).with("doc", *doc),
         S::SwitchPending { doc } => rep(&r::ENGINE_SWITCH_PENDING, msg).with("doc", *doc),
-        S::SwitchNonePending { doc } => rep(&r::ENGINE_SWITCH_NONE_PENDING, msg).with("doc", *doc),
+        S::SwitchMarkerLost { doc } => rep(&r::STORE_CORRUPT, msg)
+            .with("doc", *doc)
+            .with("what", SWITCH_MARKER_WHAT),
         S::SwitchSaltMade { doc } => rep(&r::ENGINE_SWITCH_BUSY, msg)
             .with("doc", *doc)
             .with("why", SALT_MADE_WHY),
-        S::SwitchNeedsEngine {
-            doc,
-            stored,
-            stored_format,
-        } => rep(&r::ENGINE_SWITCH_NEEDS_ENGINE, msg)
-            .with("doc", *doc)
-            .with("stored", stored)
-            .with("stored_format", *stored_format),
         S::PurgeDocOpen { doc } => rep(&r::PURGE_DOC_OPEN, msg).with("doc", *doc),
         S::CutPendingRecords { doc, changes } => rep(&r::CUT_PENDING_RECORDS, msg)
             .with("doc", *doc)
@@ -746,6 +751,7 @@ fn op_refusal_word(r: &crate::elem::OpRefusal) -> &'static str {
         O::BadMapKey(_) => "bad_map_key",
         O::KeyReusedConcurrently(_) => "key_reused_concurrently",
         O::AnchorRemovedConcurrently(_) => "anchor_removed_concurrently",
+        O::KeyDropped(_) => "key_dropped",
     }
 }
 

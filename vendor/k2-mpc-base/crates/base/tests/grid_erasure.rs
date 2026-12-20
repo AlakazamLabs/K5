@@ -513,6 +513,91 @@ fn grid_and_remove_strips_live_and_hidden_values() {
     assert!(vals.iter().all(|v| !v.contains(&t)));
 }
 
+/// A short text is a word of its own in a table too: a value that held "Ann" as a word goes from
+/// the history, one that held "Annex" stays; `and_remove` takes "Ann" out of "ask Ann" and leaves
+/// "Annex two" as it is.
+#[test]
+fn grid_a_short_purge_text_is_a_word() {
+    let (f, s) = fx("short", "a,b\nc,d\n");
+    let own = join(&s, "own");
+    let ed = join(&s, "ed");
+    set(&s, ed, "r1", "c1", "Ann wrote this cell");
+    set(&s, ed, "r1", "c2", "Annex hall booked");
+    set(&s, ed, "r1", "c1", "z");
+    set(&s, ed, "r1", "c2", "z");
+    set(&s, ed, "r2", "c2", "ask Ann");
+    set(&s, ed, "r2", "c1", "Annex two");
+    let gone = ["Ann wrote this cell", "Annex hall booked"];
+    assert_eq!(in_store(&f.store, &gone), vec![0, 1], "control");
+    let out = s
+        .purge(own, PurgeRequest::new(PurgeScope::Text("Ann".into())))
+        .unwrap();
+    assert_eq!(out.live_matches, 1, "\"ask Ann\" only");
+    assert_eq!(
+        in_store(&f.store, &gone),
+        vec![1],
+        "the word goes, Annex stays"
+    );
+    s.purge(
+        own,
+        PurgeRequest::new(PurgeScope::Text("Ann".into())).and_remove(),
+    )
+    .unwrap();
+    let vals = live_values(&s, ed);
+    assert!(vals.iter().any(|v| v == "ask "), "{vals:?}");
+    assert!(vals.iter().any(|v| v == "Annex two"), "{vals:?}");
+}
+
+/// A value is written whole: a text that was in one is in it as one piece, so a table needs no walk
+/// back by character. A value changed in three steps, "Ann", "Ann Lee", "Ann Lee Smith": a purge
+/// by "Ann Lee Smith" takes the last, and the two before it stay, since neither held the text; a
+/// purge of the person who wrote them takes all three.
+#[test]
+fn grid_a_value_written_in_steps_is_purged_as_its_whole_values() {
+    let write = |tag: &str| {
+        let (f, s) = fx(tag, "a,b\nc,d\n");
+        let own = join(&s, "own");
+        let ed = join(&s, "ed");
+        let seqs: Vec<u64> = ["Ann", "Ann Lee", "Ann Lee Smith", "z"]
+            .iter()
+            .map(|v| set(&s, ed, "r1", "c1", v))
+            .collect();
+        (f, s, own, seqs)
+    };
+    // whether a revert of change `seq` finds its record's values erased
+    let erased = |s: &Session, own: ConnId, seq: u64| match s.revert(own, seq, false) {
+        Ok(UndoOutcome::Conflicts { conflicts, .. }) => {
+            conflicts.iter().any(|c| c.kind == ConflictKind::Erased)
+        }
+        _ => false,
+    };
+    let both = ["Ann Lee Smith", "Ann Lee"];
+    let (f, s, own, seqs) = write("steps-text");
+    assert_eq!(in_store(&f.store, &both), vec![0, 1], "control");
+    let text = PurgeScope::Text("Ann Lee Smith".into());
+    s.purge(own, PurgeRequest::new(text)).unwrap();
+    assert_eq!(
+        in_store(&f.store, &both),
+        vec![1],
+        "by text: \"Ann Lee\" stays"
+    );
+    let gone: Vec<bool> = seqs.iter().map(|q| erased(&s, own, *q)).collect();
+    assert_eq!(
+        gone,
+        [false, false, true, true],
+        "by text: the records that held it"
+    );
+    let (f, s, own, seqs) = write("steps-person");
+    let person = PurgeScope::Participant {
+        pid: "ed".into(),
+        pseudonym: "user-1".into(),
+    };
+    s.purge(own, PurgeRequest::new(person)).unwrap();
+    assert_eq!(in_store(&f.store, &both), Vec::<usize>::new(), "by person");
+    let gone: Vec<bool> = seqs.iter().map(|q| erased(&s, own, *q)).collect();
+    assert_eq!(gone, [true; 4], "by person: \"Ann\" too");
+}
+
 // ---------- scopes ----------
 
 /// `--cell`: every value the cell held is redacted in records and versions, and a copy of one
@@ -599,10 +684,7 @@ fn grid_revert_over_a_purged_value_reports_erased() {
 // ---------- purge then restore never resurrects ----------
 
 fn env(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    k2_mpc_base::differential::setting(name, default)
 }
 
 /// One random history with a secret planted in it (whole, or in two halves in two cells),
@@ -786,9 +868,9 @@ fn one_history(seed: u64) -> (u64, u64, u64) {
 
 #[test]
 fn purge_then_restore_never_resurrects() {
-    let cases = env("GRID_ERASURE_CASES", 32);
+    let cases = k2_mpc_base::differential::runs("GRID_ERASURE_CASES", 32);
     let seed = env("GRID_ERASURE_SEED", 0);
-    let threads = env("GRID_ERASURE_THREADS", 1).max(1);
+    let threads = k2_mpc_base::differential::runs("GRID_ERASURE_THREADS", 1).max(1);
     let next = Arc::new(AtomicU64::new(0));
     let totals = Arc::new(Mutex::new((0u64, 0u64, 0u64)));
     let workers: Vec<_> = (0..threads)

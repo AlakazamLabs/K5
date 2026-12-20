@@ -1,4 +1,4 @@
-k2-mpc-base 0.28.4
+k2-mpc-base 0.29.1
 Error ids: MPC-Ennn (the kit), and the engine's own (as MPCE-E199). `explain <ID>` says what one means and what to do next; `--json` makes any output machine-readable.
 
 Exit codes (never change):
@@ -97,52 +97,52 @@ Verbs (after the doc path):
     usage:  insert --line N | --after N | --at L:C [--if-version V] (text on stdin)
     exits:  0
     serves: P9 P15
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E909 MPC-E910
   replace  [edit; text; needs read+edit]
     usage:  replace --lines a,b | --range L:C-L:C (text on stdin) | --old TEXT --new TEXT [--all] (exact; '-': that one from stdin; 1: no match or not unique, nothing applied) [--if-version V]
     exits:  0 1
     serves: P10 P12 P15
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E125 MPC-E126 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E125 MPC-E126 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E909 MPC-E910
   delete  [edit; text; needs read+edit]
     usage:  delete --lines a,b | --range L:C-L:C [--if-version V]
     exits:  0
     serves: P11
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E909 MPC-E910
   sed -i  [edit; text; needs read+edit]
     usage:  sed -i SCRIPT (s///, d, a, i, c, y...) [--if-version V]
     exits:  0
     serves: P11 P12 P15
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E909 MPC-E910
   patch  [edit; text; needs read+edit]
     usage:  patch [-p N] [-R] [--dry-run] [-F N] [--partial] [--if-version V] (diff on stdin)
     exits:  0 1
     serves: P13
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E123 MPC-E124 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E123 MPC-E124 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E909 MPC-E910
   apply  [edit; text; needs read+edit]
     usage:  apply: as patch
     exits:  0 1
     serves: P13
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E123 MPC-E124 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E123 MPC-E124 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E909 MPC-E910
   append  [edit; text; needs read+edit]
     usage:  append [--ensure-newline] [--if-version V] (text on stdin)
     exits:  0
     serves: P13
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E120 MPC-E121 MPC-E122 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E902 MPC-E909 MPC-E910
   write  [edit; text+blob+grid; needs read+edit]
     usage:  write --base V | --base live (new text on stdin; a grid: --base V [--partial] [--respect-claims], merged by key)
     exits:  0 1 8
     serves: P14
-    errors: MPC-E102 MPC-E110 MPC-E111 MPC-E112 MPC-E113 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E306 MPC-E405 MPC-E701 MPC-E703 MPC-E715 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E824 MPC-E901 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E111 MPC-E112 MPC-E113 MPC-E130 MPC-E171 MPC-E301 MPC-E305 MPC-E306 MPC-E405 MPC-E701 MPC-E703 MPC-E715 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E824 MPC-E901 MPC-E909 MPC-E910
   undo  [edit; text+blob+grid; needs read+edit]
     usage:  undo [--steps N] [--for P] (tier 0: one step, of your own)
     exits:  0 1
     serves: P16
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E201 MPC-E206 MPC-E207 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E201 MPC-E206 MPC-E207 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E909 MPC-E910
   redo  [edit; text+blob+grid; needs read+edit]
     usage:  redo [--steps N] (tier 0: one step, of your own)
     exits:  0 1
     serves: P16
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E201 MPC-E206 MPC-E207 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E201 MPC-E206 MPC-E207 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E909 MPC-E910
   undo --drop  [edit; text+grid; needs read+edit]
     usage:  undo --drop
     exits:  0
@@ -152,7 +152,7 @@ Verbs (after the doc path):
     usage:  undo --partial [--steps N] [--for P]
     exits:  0 1
     serves: P26
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E202 MPC-E203 MPC-E206 MPC-E207 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E202 MPC-E203 MPC-E206 MPC-E207 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E909 MPC-E910
   status  [read; text+blob+grid+keyed; needs read]
     usage:  status
     exits:  0
@@ -162,7 +162,7 @@ Verbs (after the doc path):
     usage:  flush
     exits:  0
     serves: P17
-    errors: MPC-E410
+    errors: MPC-E410 MPC-E419
   watch  [read; text+grid; needs read]
     usage:  watch
     exits:  0
@@ -212,17 +212,17 @@ Verbs (after the doc path):
     usage:  restore --version V
     exits:  0
     serves: P20
-    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E205 MPC-E301 MPC-E305 MPC-E405 MPC-E511 MPC-E602 MPC-E701 MPC-E704 MPC-E705 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E205 MPC-E301 MPC-E305 MPC-E405 MPC-E511 MPC-E602 MPC-E701 MPC-E704 MPC-E705 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E825 MPC-E901 MPC-E909 MPC-E910
   version --name  [edit; text+blob+grid+keyed; needs read+edit]
-    usage:  version --name NAME [--version V]
+    usage:  version --name NAME [--version V], or version --unname --version V
     exits:  0
     serves: P20
-    errors: MPC-E205 MPC-E511
+    errors: MPC-E205 MPC-E209 MPC-E511
   mv  [edit; text+blob+grid; needs read+edit]
     usage:  mv <new path>
     exits:  0
     serves: P21
-    errors: MPC-E410 MPC-E411 MPC-E504
+    errors: MPC-E410 MPC-E411 MPC-E419 MPC-E504
   approve  [edit; text+blob+grid+keyed; needs read+approver]
     usage:  approve <change> (a blob doc: <version>)
     exits:  0
@@ -247,32 +247,22 @@ Verbs (after the doc path):
     usage:  revert <change> [--partial] (too old: exit 8; tier 0: a version, no --partial)
     exits:  0 1
     serves: P31
-    errors: MPC-E102 MPC-E105 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E201 MPC-E202 MPC-E203 MPC-E204 MPC-E205 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E908 MPC-E909 MPC-E910
+    errors: MPC-E102 MPC-E105 MPC-E110 MPC-E113 MPC-E130 MPC-E171 MPC-E201 MPC-E202 MPC-E203 MPC-E204 MPC-E205 MPC-E301 MPC-E305 MPC-E405 MPC-E801 MPC-E802 MPC-E803 MPC-E804 MPC-E820 MPC-E822 MPC-E823 MPC-E901 MPC-E909 MPC-E910
   engine_info  [read; text; needs read]
     usage:  engine_info (the doc's engine, and its pending switch)
     exits:  0
     serves: P45
     errors: (only the ones any verb can return)
   switch_to_native  [edit; text; needs read+owner]
-    usage:  switch_to_native (the native engine, a Beta: only while it is on; the old copy kept until confirm_switch or revert_switch)
+    usage:  switch_to_native (the native engine, a Beta: only while it is on; one way; the old copy kept until confirm_switch)
     exits:  0
     serves: P45
     errors: MPC-E191 MPC-E192 MPC-E193 MPC-E196
-  switch_to_standard  [edit; text; needs read+owner]
-    usage:  switch_to_standard (the standard engine; the old copy kept until confirm_switch or revert_switch)
-    exits:  0
-    serves: P45
-    errors: MPC-E191 MPC-E192 MPC-E193
   confirm_switch  [edit; text; needs read+owner]
     usage:  confirm_switch (drops the old copy; nothing pending: a no-op)
     exits:  0
     serves: P45
     errors: (only the ones any verb can return)
-  revert_switch  [edit; text; needs read+owner]
-    usage:  revert_switch (back to the old engine, the edits since carried)
-    exits:  0
-    serves: P45
-    errors: MPC-E191 MPC-E192 MPC-E194 MPC-E195
   lease  [edit; blob; needs read+edit]
     usage:  lease [--ttl MS] (take it, or extend yours; someone else's: exit 5)
     exits:  0
@@ -293,7 +283,7 @@ Verbs (after the doc path):
     exits:  0 1
     serves: P34
     errors: MPC-E106
-  (any verb on a doc can also return: MPC-E101 MPC-E107 MPC-E108 MPC-E109 MPC-E146 MPC-E154 MPC-E169 MPC-E401 MPC-E402 MPC-E403 MPC-E404 MPC-E407 MPC-E415 MPC-E501 MPC-E502 MPC-E503 MPC-E505 MPC-E508 MPC-E509 MPC-E510 MPC-E513 MPC-E514 MPC-E515 MPC-E516 MPC-E517 MPC-E518 MPC-E519 MPC-E520 MPC-E521 MPC-E522 MPC-E526 MPC-E706 MPC-E707 MPC-E709 MPC-E710)
+  (any verb on a doc can also return: MPC-E101 MPC-E107 MPC-E108 MPC-E109 MPC-E146 MPC-E154 MPC-E169 MPC-E401 MPC-E402 MPC-E403 MPC-E404 MPC-E407 MPC-E415 MPC-E501 MPC-E502 MPC-E503 MPC-E505 MPC-E508 MPC-E509 MPC-E510 MPC-E513 MPC-E514 MPC-E515 MPC-E516 MPC-E517 MPC-E518 MPC-E519 MPC-E520 MPC-E521 MPC-E522 MPC-E526 MPC-E528 MPC-E706 MPC-E707 MPC-E709 MPC-E710)
 
 Verbs with no doc:
   explain [ID] [--json] (an error id: what happened, what to do next, the rule; no id: every id)
@@ -346,7 +336,7 @@ Parity (each thing a person can do, and the verbs that do it):
   P42  Sort by a column [grid]: (no verb yet)
   P43  Bring back a deleted row or column [grid]: (no verb yet)
   P44  Remove deleted rows to free space (owner only) [grid]: (no verb yet)
-  P45  Switch the doc's engine, then confirm or revert it (owner only) [text]: engine_info, switch_to_native, switch_to_standard, confirm_switch, revert_switch
+  P45  Switch the doc to the native engine, then confirm it (owner only) [text]: engine_info, switch_to_native, confirm_switch
 
 Limits in effect:
   editor_window_ms = 30000
@@ -369,6 +359,10 @@ Limits in effect:
   read_bases_max_bytes = 16777216
   undo_depth = 100
   undo_max_bytes = 4194304
+  undo_rebuild_locked_max = 262144
+  undo_plan_locked_max = 512
+  undo_check_every = 64
+  undo_check_scale_places = 1000
   undo_group_idle_ms = 1000
   idle_version_ms = 120000
   agent_version_lines = 20
@@ -389,6 +383,7 @@ Limits in effect:
   subscriber_queue = 1024
   roster_interval_ms = 250
   roster_queue = 256
+  activity_step_ms = 60000
   participants_max = 32
   compact_entries = 1000
   compact_bytes = 2097152
@@ -452,6 +447,7 @@ Limits in effect:
   store_commit_grouped = 0
   store_commit_max_changes = 0
   store_commit_max_ms = 0
+  store_history_details = 0
   host_release = 0
   release_after_write_ms = 30000
   tool_output_max_bytes = 33554432

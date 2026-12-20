@@ -15,6 +15,7 @@
 use redb::{TableDefinition, TableHandle};
 
 use super::enc::{R, W};
+use super::WriteAs;
 use super::{DocId, DocStore, StoreError, VersionId};
 
 /// `(doc, the outside save's version)` → [`LiveCopyRow`] (record version 1).
@@ -63,8 +64,9 @@ impl DocStore {
         id: DocId,
         version: VersionId,
         row: &LiveCopyRow,
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         w.open_table(LIVE_COPIES)?
             .insert((id, version), enc_row(row).as_slice())?;
         w.commit()?;
@@ -91,8 +93,13 @@ impl DocStore {
     }
 
     /// Forget doc `id`'s copy record for `version` (the copy was removed, or is gone).
-    pub(crate) fn delete_live_copy(&self, id: DocId, version: VersionId) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+    pub(crate) fn delete_live_copy(
+        &self,
+        id: DocId,
+        version: VersionId,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
+        let w = self.begin_write(wa)?;
         if super::history::has_table(&w, LIVE_COPIES.name())? {
             w.open_table(LIVE_COPIES)?.remove((id, version))?;
         }

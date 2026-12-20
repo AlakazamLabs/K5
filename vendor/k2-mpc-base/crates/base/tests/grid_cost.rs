@@ -30,7 +30,12 @@ use k2_mpc_base::session::{
 use k2_mpc_base::store::{DocKey, DocStore};
 use k2_mpc_base::table::{self, Field, Record, Shape, Table, CELLS};
 
-const ROWS_N: usize = 2_500;
+/// The table's rows: `GRID_COST_ROWS`, the cell limit's by default (at least 150: 50 are deleted).
+fn rows_n() -> usize {
+    let n = k2_mpc_base::differential::runs("GRID_COST_ROWS", 2_500);
+    assert!(n >= 150, "GRID_COST_ROWS={n}: the rows need 150");
+    n
+}
 const COLS_N: usize = 10;
 
 struct Lite;
@@ -120,11 +125,12 @@ fn set(r: usize, c: usize, v: &str) -> Vec<Edit> {
 #[test]
 #[ignore = "a measurement: run by tools/tests/grid.sh (release, --nocapture)"]
 fn grid_costs_at_the_cell_limit() {
+    let rows_n = rows_n();
     let dir = std::env::temp_dir().join(format!("k2mb-gridcost-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut body = String::new();
-    for r in 0..ROWS_N {
+    for r in 0..rows_n {
         let f: Vec<String> = (0..COLS_N).map(|c| format!("v{r}x{c}")).collect();
         body.push_str(&f.join(","));
         body.push('\n');
@@ -150,7 +156,7 @@ fn grid_costs_at_the_cell_limit() {
         .unwrap();
     println!(
         "[grid cost] import of {} cells: {} ms",
-        ROWS_N * COLS_N,
+        rows_n * COLS_N,
         t0.elapsed().as_millis()
     );
     let join = |pid: &str, kind| {
@@ -167,7 +173,7 @@ fn grid_costs_at_the_cell_limit() {
 
     let mut us = Vec::new();
     for i in 0..300 {
-        let e = set(i * 7 % ROWS_N + 1, i % COLS_N + 1, &format!("p{i}"));
+        let e = set(i * 7 % rows_n + 1, i % COLS_N + 1, &format!("p{i}"));
         let t = Instant::now();
         s.edit_ops(p1, e, &EditOptions::new()).unwrap();
         us.push(t.elapsed().as_micros());
@@ -181,7 +187,7 @@ fn grid_costs_at_the_cell_limit() {
     let mut us = Vec::new();
     for i in 0..300 {
         let base = s.read(p2).unwrap().version;
-        let e = set(i * 11 % ROWS_N + 1, i % COLS_N + 1, &format!("a{i}"));
+        let e = set(i * 11 % rows_n + 1, i % COLS_N + 1, &format!("a{i}"));
         let t = Instant::now();
         s.edit_ops(p2, e, &EditOptions::new().base(base)).unwrap();
         us.push(t.elapsed().as_micros());
@@ -198,7 +204,7 @@ fn grid_costs_at_the_cell_limit() {
         let e = vec![Edit::List {
             root: table::ROWS.into(),
             ops: vec![k2_mpc_base::elem::ListOp::Delete {
-                key: k(&format!("r{}", ROWS_N - i)),
+                key: k(&format!("r{}", rows_n - i)),
             }],
         }];
         let t = Instant::now();
@@ -215,7 +221,7 @@ fn grid_costs_at_the_cell_limit() {
     for i in 0..100 {
         let t = Instant::now();
         s.edit_ops_with(p1, &EditOptions::new(), |_v| {
-            Ok::<_, String>(set(i * 13 % ROWS_N + 1, 1, &format!("w{i}")))
+            Ok::<_, String>(set(i * 13 % (rows_n - 50) + 1, 1, &format!("w{i}")))
         })
         .unwrap();
         us.push(t.elapsed().as_micros());
@@ -273,11 +279,12 @@ fn grid_costs_at_the_cell_limit() {
 #[test]
 #[ignore = "a measurement: run by tools/tests/grid.sh (release, --nocapture)"]
 fn grid_roster_flush_cost() {
+    let rows_n = rows_n();
     let dir = std::env::temp_dir().join(format!("k2mb-gridroster-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut body = String::new();
-    for r in 0..ROWS_N {
+    for r in 0..rows_n {
         let f: Vec<String> = (0..COLS_N).map(|c| format!("v{r}x{c}")).collect();
         body.push_str(&f.join(","));
         body.push('\n');
@@ -311,7 +318,7 @@ fn grid_roster_flush_cost() {
     let mut seen = 0usize;
     let mut us = Vec::new();
     for i in 0..300 {
-        let r = k(&format!("r{}", i * 7 % ROWS_N + 1));
+        let r = k(&format!("r{}", i * 7 % rows_n + 1));
         let col = k(&format!("c{}", i % COLS_N + 1));
         s.set_cell_cursor(p1, (&r, &col), (&r, &col)).unwrap();
         host.now.fetch_add(1_000, Ordering::SeqCst);
@@ -330,7 +337,7 @@ fn grid_roster_flush_cost() {
     );
     let mut us = Vec::new();
     for i in 0..50 {
-        let e = set(i * 13 % ROWS_N + 1, i % COLS_N + 1, &format!("e{i}"));
+        let e = set(i * 13 % rows_n + 1, i % COLS_N + 1, &format!("e{i}"));
         s.edit_ops(p1, e, &EditOptions::new()).unwrap();
         host.now.fetch_add(1_000, Ordering::SeqCst);
         let t = Instant::now();

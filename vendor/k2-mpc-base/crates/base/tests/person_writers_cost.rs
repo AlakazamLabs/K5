@@ -222,10 +222,7 @@ fn latency(mode: &str, on: bool, n: usize) {
 #[ignore = "a measurement: run by tools/perf/measure.sh (release, on a node)"]
 fn measure_join_leave_latency() {
     let _g = LOCK.lock().unwrap();
-    let n: usize = std::env::var("MPC_PW_LAT_N")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2_000);
+    let n: usize = k2_mpc_base::differential::runs("MPC_PW_LAT_N", 2_000);
     // each twice, alternating, so a warm cache favours neither
     for _ in 0..2 {
         latency("off", false, n);

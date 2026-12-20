@@ -53,6 +53,66 @@ fn wire() -> Option<u32> {
     None
 }
 
+/// The part of a host that outlives its process (feature `stop`): the store in `XVER_DIR`, commits
+/// grouped as a host groups them (32 changes, 100 ms), and the native engine with `XVER_NATIVE=1`.
+#[cfg(feature = "stop")]
+mod stop {
+    use super::*;
+    use k2_mpc_base::session::{DocEngine, JoinOptions, Joined, NativeKeysFor, OpenOptions};
+    use k2_mpc_base::store::{CommitDurability, StoreSettings};
+    use k2_mpc_base::{NativeDocId, NativeKeys};
+
+    struct Keys;
+
+    impl NativeKeysFor for Keys {
+        fn keys(&self, _: &DocKey, _: &NativeDocId) -> Option<NativeKeys> {
+            Some(NativeKeys::new([7; 32], [9; 32]))
+        }
+    }
+
+    pub fn dir() -> std::path::PathBuf {
+        let d = std::env::var("XVER_DIR").expect("XVER_DIR: the store's folder");
+        std::fs::create_dir_all(&d).expect("the store's folder");
+        d.into()
+    }
+
+    fn native() -> bool {
+        std::env::var("XVER_NATIVE").is_ok_and(|v| v == "1")
+    }
+
+    pub fn open(
+        dir: &std::path::Path,
+        mut config: Config,
+        key: &DocKey,
+    ) -> (SessionManager, Arc<Session>) {
+        let file = dir.join("docs.redb");
+        let there = file.exists();
+        config.native_beta = native();
+        let group = CommitDurability::grouped(32, 100).expect("in range");
+        let settings = StoreSettings::DEFAULT.with_commit_durability(group);
+        let store = Arc::new(DocStore::open_with(file, settings).expect("the store"));
+        let mgr = SessionManager::new(store, Arc::new(ClockHost), config)
+            .with_native_keys(Arc::new(Keys));
+        let opts = match native() && !there {
+            true => OpenOptions::new().engine(DocEngine::Native),
+            false => OpenOptions::new(),
+        };
+        let pack = Arc::new(TextFilePack::new("markdown", 4 << 20));
+        let s = mgr
+            .open_with(pack, key, (!there).then_some(DOC.as_bytes()), &opts)
+            .expect("the doc");
+        (mgr, s)
+    }
+
+    pub fn join(
+        s: &Session,
+        p: Participant,
+    ) -> Result<Joined, k2_mpc_base::session::SessionError> {
+        let device = JoinOptions::new().device(&p.pid);
+        s.join_with(p, Stay::Held, &device)
+    }
+}
+
 struct ClockHost;
 
 impl Host for ClockHost {
@@ -67,11 +127,30 @@ impl Host for ClockHost {
     fn on_event(&self, _ev: &AuditEvent) {}
 }
 
+/// A change as the kit sends it: shared (an `Arc`, the kits that send one event to every
+/// subscriber) or owned (the older kits this host is also built on).
+trait Sent {
+    fn event(self) -> ChangeEvent;
+}
+
+impl Sent for ChangeEvent {
+    fn event(self) -> ChangeEvent {
+        self
+    }
+}
+
+impl Sent for std::sync::Arc<ChangeEvent> {
+    fn event(self) -> ChangeEvent {
+        std::sync::Arc::unwrap_or_clone(self)
+    }
+}
+
 /// One client connection: its kit connection, its streams, and the frames it sent.
 struct Conn {
     conn: ConnId,
     client: u64,
-    changes: Receiver<ChangeEvent>,
+    /// The next change queued for it, if any (owned: [`Sent`]).
+    changes: Box<dyn Fn() -> Option<ChangeEvent> + Send>,
     roster: Receiver<RosterEvent>,
     /// Versions of this connection's own changes, already answered by an `ack`.
     own: HashSet<Seq>,
@@ -84,33 +163,43 @@ struct HostState {
     s: Arc<Session>,
     conns: HashMap<u64, Conn>,
     agent: Option<ConnId>,
+    /// The connections that joined under the doc's shared writer (`stats`; feature `shares`).
+    shared: u64,
     out: std::io::Stdout,
 }
 
 fn main() {
-    let dir = std::env::temp_dir().join(format!("xver-host-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp dir");
     let mut config = Config::default();
     config.edit_rate_per_s = 1_000_000;
     config.edit_burst = 1_000_000;
-    let store = Arc::new(DocStore::open(dir.join("docs.redb")).expect("the store"));
-    let mgr = SessionManager::new(store, Arc::new(ClockHost), config);
-    let s = mgr
-        .open(
-            Arc::new(TextFilePack::new("markdown", 4 << 20)),
-            &DocKey {
-                space: "ws".into(),
-                path: "notes.md".into(),
-            },
-            Some(DOC.as_bytes()),
-        )
-        .expect("the doc");
+    #[cfg(feature = "shares")]
+    if let Ok(v) = std::env::var("XVER_WRITERS_MAX") {
+        config.writers_max = v.parse().expect("XVER_WRITERS_MAX is a number");
+    }
+    let key = DocKey {
+        space: "ws".into(),
+        path: "notes.md".into(),
+    };
+    #[cfg(feature = "stop")]
+    let (mgr, s) = stop::open(&stop::dir(), config, &key);
+    #[cfg(not(feature = "stop"))]
+    let dir = std::env::temp_dir().join(format!("xver-host-{}", std::process::id()));
+    #[cfg(not(feature = "stop"))]
+    let (mgr, s) = {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let store = Arc::new(DocStore::open(dir.join("docs.redb")).expect("the store"));
+        let mgr = SessionManager::new(store, Arc::new(ClockHost), config);
+        let pack = Arc::new(TextFilePack::new("markdown", 4 << 20));
+        let s = mgr.open(pack, &key, Some(DOC.as_bytes())).expect("the doc");
+        (mgr, s)
+    };
     let mut h = HostState {
         mgr,
         s,
         conns: HashMap::new(),
         agent: None,
+        shared: 0,
         out: std::io::stdout(),
     };
     h.line(json!({"ctl": "ready", "kit": KIT, "wire": wire()}));
@@ -142,10 +231,16 @@ fn main() {
         }
         if flushed.elapsed() >= Duration::from_millis(50) {
             h.mgr.flush_rosters();
+            // a group that waited long enough goes to disk
+            #[cfg(feature = "stop")]
+            let _ = h.mgr.tick();
             flushed = Instant::now();
         }
         h.pump();
     }
+    #[cfg(feature = "stop")]
+    let _ = h.mgr.release();
+    #[cfg(not(feature = "stop"))]
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -223,7 +318,7 @@ impl HostState {
                 for (n, c) in &self.conns {
                     by.insert(n.to_string(), json!(c.received));
                 }
-                self.line(json!({"ctl": "stats", "received": by}));
+                self.line(json!({"ctl": "stats", "received": by, "shared": self.shared}));
             }
             "quit" => return false,
             other => {
@@ -278,10 +373,12 @@ impl HostState {
                 }
             }
         }
-        let j = match self.s.join(
-            Participant::new(&pid, &name, "#7c3aed", ParticipantKind::Person, "tab"),
-            Stay::Held,
-        ) {
+        let who = Participant::new(&pid, &name, "#7c3aed", ParticipantKind::Person, "tab");
+        #[cfg(feature = "stop")]
+        let joined = stop::join(&self.s, who).map(|j| (j.conn, j.wire_id));
+        #[cfg(not(feature = "stop"))]
+        let joined = self.s.join(who, Stay::Held).map(|j| (j.conn, j.client));
+        let (conn, client) = match joined {
             Ok(j) => j,
             Err(e) => {
                 self.frame(
@@ -291,14 +388,20 @@ impl HostState {
                 return;
             }
         };
+        #[cfg(feature = "shares")]
+        {
+            self.shared += u64::from(j.shared_writer);
+        }
         // subscribe first, then read (WIRE.md, Connecting)
-        let changes = self.s.subscribe(j.conn).expect("subscribe");
-        let roster = self.s.subscribe_roster(j.conn).expect("subscribe_roster");
-        let (text, version) = self.text_of(j.conn);
+        let changes = self.s.subscribe(conn).expect("subscribe");
+        let changes: Box<dyn Fn() -> Option<ChangeEvent> + Send> =
+            Box::new(move || changes.try_recv().ok().map(Sent::event));
+        let roster = self.s.subscribe_roster(conn).expect("subscribe_roster");
+        let (text, version) = self.text_of(conn);
         let resumed = v
             .get("resume")
             .and_then(J::as_u64)
-            .map(|r| self.s.events_since(j.conn, r).is_ok())
+            .map(|r| self.s.events_since(conn, r).is_ok())
             .unwrap_or(false);
         let mut w = Map::new();
         w.insert("type".into(), json!("welcome"));
@@ -307,7 +410,7 @@ impl HostState {
         if !resumed {
             w.insert("text".into(), json!(text));
         }
-        w.insert("client".into(), json!(j.client));
+        w.insert("client".into(), json!(client));
         w.insert("self".into(), json!(pid));
         w.insert("rights".into(), json!("edit"));
         if let Some(wv) = wire() {
@@ -317,8 +420,8 @@ impl HostState {
         self.conns.insert(
             n,
             Conn {
-                conn: j.conn,
-                client: j.client,
+                conn,
+                client,
                 changes,
                 roster,
                 own: HashSet::new(),
@@ -342,7 +445,16 @@ impl HostState {
                 let version = f.get("version").and_then(J::as_u64).unwrap_or(0);
                 match self.s.events_since(conn, version) {
                     Ok(evs) => {
-                        let events: Vec<J> = evs.iter().map(change).collect();
+                        // the plant: the numbers a stop lost left out, as a kit did that didn't
+                        // fill them (the client asks again, without end)
+                        #[cfg(feature = "stop")]
+                        let keep = |e: &&ChangeEvent| {
+                            !e.is_filler()
+                                || std::env::var("XVER_PLANT").as_deref() != Ok("lost-not-filled")
+                        };
+                        #[cfg(not(feature = "stop"))]
+                        let keep = |_: &&ChangeEvent| true;
+                        let events: Vec<J> = evs.iter().filter(keep).map(change).collect();
                         self.frame(n, json!({"type": "events", "op": op, "events": events}));
                     }
                     Err(e) => {
@@ -427,7 +539,7 @@ impl HostState {
     fn pump_changes(&mut self, n: u64) {
         let mut frames = Vec::new();
         if let Some(c) = self.conns.get_mut(&n) {
-            while let Ok(e) = c.changes.try_recv() {
+            while let Some(e) = (c.changes)() {
                 if c.own.remove(&e.version) {
                     continue;
                 }

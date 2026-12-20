@@ -82,7 +82,7 @@ impl TmpDir {
         self.0.join("docs.redb")
     }
     fn bytes(&self) -> Vec<u8> {
-        std::fs::read(self.db()).unwrap()
+        crate::store::closed_file::read_closed(&self.db()).unwrap()
     }
 }
 impl Drop for TmpDir {
@@ -127,8 +127,15 @@ fn native_store(t: &TmpDir) -> (Arc<DocStore>, DocId, NativeDoc) {
     let s = Arc::new(DocStore::open(t.db()).unwrap());
     let id = s.create(&native_meta("a.txt")).unwrap();
     let d = NativeDoc::new_detached(&S, KEY, secret()).unwrap().0;
-    s.put_native_store(&gk(), id, &[d.header().as_slice()], &d.writer_config(), 0)
-        .unwrap();
+    s.put_native_store(
+        &gk(),
+        id,
+        &[d.header().as_slice()],
+        &d.writer_config(),
+        0,
+        crate::store::KIT,
+    )
+    .unwrap();
     (s, id, d)
 }
 
@@ -153,7 +160,7 @@ pub(super) fn kind_of(bytes: &[u8]) -> (RecordKind, Option<u64>) {
 /// The native bit and the engine stores are one fact, checked at open both ways, the bytes of a
 /// refused store unchanged: the first engine store stamps format 8 with the bit; a store whose
 /// bit is cleared by hand while it holds engine records is refused as damage; a format-6 store
-/// holding them too; an engine store whose record 0 isn't a header record is refused; a store
+/// holding them too; an engine store whose record 0 isn't a header record is its doc's damage; a store
 /// with the bit and no engine store is refused (`NativeWithoutEngine`).
 /// `MPC_NATIVE_PLANT=native-bit-unset` fails at the stamp step;
 /// `MPC_FORMAT_PLANT=native-unchecked` at the first refusal.
@@ -204,7 +211,16 @@ fn format8_native_bit_matches_record0() {
                 rs[rs.len() - 2].clone()
             };
             put_raw_record(&t, 0, &log);
-            refused(&t, &StoreError::Corrupt(NO_HEADER), "record 0 not a header");
+            // damage in that doc alone (`native_sweep.rs`): the store opens and names it
+            let s = DocStore::open(t.db()).expect("row: record 0 not a header: it opens");
+            let named = s.rewrite_blockers().unwrap();
+            assert_eq!(
+                named.len(),
+                1,
+                "row: record 0 not a header: the doc is named"
+            );
+            assert_eq!(named[0].what, NO_HEADER);
+            drop(s);
             // the bit with no engine store
             let t2 = TmpDir::new("bit-none");
             drop(DocStore::open(t2.db()).unwrap());
@@ -233,7 +249,7 @@ fn engine_records_are_never_chunked() {
         let rs = d.records_for_tests();
         let rec = rs[rs.len() - 2].clone();
         assert!(rec.len() > 200 * 1024, "control: the record is large");
-        s.append_native_records(&gk(), id, &[rec.as_slice()])
+        s.append_native_records(&gk(), id, &[rec.as_slice()], crate::store::KIT)
             .unwrap();
         let rows = s.native_rows(id, 0).unwrap();
         assert_eq!(rows.len(), 2, "row: one row per record, never split");
@@ -396,6 +412,7 @@ pub(super) fn change_rows(client: u64, at: u64) -> (LogEntry, NewChange) {
             row_marks: Vec::new(),
             col_remap: false,
             note_rows: Vec::new(),
+            step_windows: Vec::new(),
             blob_refs: Default::default(),
         },
     )
@@ -523,7 +540,14 @@ fn reused_nonce_in_one_store_is_refused() {
         // doc b's own generation-row key; its record 0 a's header, a's nonce
         let gk_b = crate::engine::native_gens_key(&keys(1).0);
         let e = s
-            .put_native_store(&gk_b, b, &[d.header().as_slice()], &d.writer_config(), 0)
+            .put_native_store(
+                &gk_b,
+                b,
+                &[d.header().as_slice()],
+                &d.writer_config(),
+                0,
+                crate::store::KIT,
+            )
             .err();
         assert_eq!(
             e,
@@ -542,6 +566,7 @@ fn reused_nonce_in_one_store_is_refused() {
             &[fresh.header().as_slice()],
             &fresh.writer_config(),
             0,
+            crate::store::KIT,
         )
         .unwrap();
     });

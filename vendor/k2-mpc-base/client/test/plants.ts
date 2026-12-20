@@ -232,3 +232,15 @@ export function withContainerDeltaSkipped<T>(f: () => T): T {
     spy.mockRestore();
   }
 }
+
+/** Run `f` with a change that names nobody (client 0) read as somebody else's (`NobodyIsAnother`),
+ * as it was: `presence` then says a lost edit isn't there, and Re-apply can double it. */
+export function withNobodyAsAnother<T>(f: () => T): T {
+  type C = { namesNobody(client: number | undefined): boolean };
+  const spy = vi.spyOn(LiveText.prototype as unknown as C, "namesNobody").mockReturnValue(false);
+  try {
+    return f();
+  } finally {
+    spy.mockRestore();
+  }
+}

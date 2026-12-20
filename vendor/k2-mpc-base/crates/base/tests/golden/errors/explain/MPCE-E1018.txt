@@ -1,0 +1,21 @@
+MPCE-E1018 store_moved (store)
+exit:     1
+message:  the engine refused the write: another writer changed this document's store
+next:     Nothing was written and the document is unchanged. Reload the document from the store, then make the change again.
+rule:     the native engine's seam (stable codes)
+verbs:    a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPCE-E1018",
+  "name": "store_moved",
+  "area": "store",
+  "exit": 1,
+  "message": "the engine refused the write: another writer changed this document's store",
+  "next": "Nothing was written and the document is unchanged. Reload the document from the store, then make the change again.",
+  "rule": "the native engine's seam (stable codes)",
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "live",
+  "since_or_until": null
+}

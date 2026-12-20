@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 
-use crate::fair::{FairGuard, FairMutex, Lane};
+use crate::fair::{Announced, FairGuard, FairMutex, Lane};
 
 mod at_base;
 #[cfg(test)]
@@ -19,6 +19,10 @@ mod carrier;
 mod cells;
 mod claims;
 mod copies;
+pub(crate) use copies::copy_is_a_doc;
+mod deck_drop;
+#[cfg(test)]
+mod deck_drop_tests;
 mod demote;
 mod edit_check;
 mod elem_claims;
@@ -33,7 +37,11 @@ mod grid_presence;
 mod grid_tests;
 mod grid_undo;
 mod group;
+mod heads;
+#[cfg(test)]
+mod heads_tests;
 mod history;
+mod holds_source;
 mod keyed_view;
 mod lives;
 mod mint;
@@ -43,19 +51,30 @@ mod native_purge;
 #[cfg(test)]
 mod next_change_tests;
 mod opened;
+mod owned;
+pub(super) mod plan_off;
 mod purge;
 mod remint;
 #[cfg(test)]
 mod remint_tests;
 mod removed;
 mod render_net;
+mod shared;
+pub(super) mod steps;
 mod text_cap;
 mod text_replica;
 mod tier0_history;
 mod verb_state;
 mod view_at;
 mod view_index;
+mod walk;
+pub(crate) use walk::Walked;
+#[cfg(test)]
+pub(crate) use walk::{
+    last_live_writers, last_version_writers, last_walk_times, put_back_work, read_back_always_finds,
+};
 mod watch;
+mod who_wrote;
 mod writers;
 
 pub use at_base::{CursorAtVersion, CursorDrop, EditAtBase};
@@ -64,24 +83,34 @@ pub(crate) use beta_hooks::is_text_replica_for_tests;
 #[cfg(feature = "conformance")]
 pub use blame::CharBlame;
 pub use blame::{Blame, BlameLine};
+pub use deck_drop::{COUNTERS_PID, DROP_PID, DROP_SHARE_PERCENT};
 pub(crate) use demote::{planted_merges_by_line, DemoteFile};
 pub use demote::{Demotion, DEMOTED};
 pub(crate) use engine_switch::engine_of;
 pub use engine_switch::{
-    Confirmed, EngineInfo, PendingSwitch, Reverted, SwitchOptions, Switched, ENGINE_SWITCHED,
+    Confirmed, EngineInfo, PendingSwitch, SwitchOptions, Switched, ENGINE_SWITCHED,
     SWITCH_RESTORE_PID,
 };
 #[cfg(all(test, feature = "native"))]
-pub(crate) use engine_switch::{Corrupt, SwitchPoint, AS_OLDER_KIT, SWITCH_CORRUPT, SWITCH_HOOK};
+pub(crate) use engine_switch::{
+    Corrupt, SwitchPoint, AS_OLDER_KIT, MARKER_GONE_AFTER_UNDO, SWITCH_CORRUPT, SWITCH_HOOK,
+};
 pub use grid::{
     AuditReport, AuditViolation, CellBlame, ElemBlame, FacetConflict, GridConflict, GridWrite,
     GridWriteOptions, GridWriteReport, HiddenCellWrite, PlaceBlame, StructureBlame,
 };
-pub use history::{DiffOutput, LogItem, LogQuery};
+pub use history::{DiffOutput, LogItem, LogQuery, ManyNames, Named, MANY_NAMES};
 pub(crate) use native::KeysSource;
 #[cfg(feature = "native")]
 pub(crate) use native_cut::CutRun;
-pub use purge::{NotReached, PurgeOutcome, PurgeRequest, PurgeScope};
+#[cfg(all(test, feature = "native"))]
+pub(crate) use native_cut::FAIL_NEXT_COMMITTED;
+pub(crate) use purge::always;
+pub use purge::{
+    NotReached, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, PurgeToken, SplitCopy,
+};
+#[cfg(test)]
+pub(crate) use shared::CLOCKS_MAX_FOR_TESTS;
 pub use view_at::{ViewAt, ViewUnit};
 pub(crate) use watch::VerbRefused;
 pub use watch::{
@@ -94,14 +123,18 @@ pub use watch::{
 use super::awareness::{self, ActivityEntry, ActivityKind, Aware, ClaimPolicy, Notes};
 use super::carry::RevertIndex;
 use super::config::Config;
-use super::disk::{self, DiskCheck, DiskState, FlushOutcome, NotWritten, Probe, ReadFile};
+use super::disk::{
+    self, shown_path, DiskCheck, DiskState, FlushOutcome, NotWritten, Probe, ReadFile,
+};
 use super::error::{DroppedBy, EditWithError, Result, SessionError};
+use super::foreign::Moves;
 use super::handles::Handles;
 use super::host::{Action, AuditEvent, Host, LeaveReason, Need, PurgedScope, Rights};
+use super::open_files::{FileClaim, FileToken};
 use super::pack::{Declined, Pack, PackError};
 use super::participant::{
     ConnId, CursorAt, Participant, ParticipantKind, RosterEntry, Stay, EXTERNAL_PID, IMPORT_PID,
-    RESERVED_PID_PREFIX, UNKNOWN_PID,
+    LOST_PID, RESERVED_PID_PREFIX, UNKNOWN_PID,
 };
 use super::position::{self, At, Bias, Cursor, LineRange};
 use super::presence::{self, Presence};
@@ -110,21 +143,24 @@ use super::ratelimit::Bucket;
 use super::roster::{self, RosterEvent, RosterHub, Who};
 use super::summary;
 use super::undo::{self, Batch, ConflictRegion, Mode, Plan, Region};
+use super::unmerged::{Look, Unmerged, UnmergedSave};
 use super::view::View;
 use crate::doc::{ClientId, Doc, DocError, Edit, Neutral, MAX_CLIENT_ID};
 use crate::engine::{reads_stamp, ENGINE_FORMAT, ENGINE_NAME};
 use crate::hash::{file_hash, hex, hmac, legacy_matches};
 use crate::schema::{Kind, Schema};
 use crate::store::{
-    Approval, ApprovalState, BlobRefScan, ChangeInfo, ChangeKind, ClockSpan, DocId, DocKey,
+    Approval, ApprovalState, BlobRefScan, ChangeInfo, ChangeKind, ClockSpan, Cut, DocId, DocKey,
     DocMeta, DocStore, ElemCounts, ElemRoot, EntryBody, HunkRoots, LogEntry, NewChange, ProvRow,
-    RecordHunk, RecordRoot, RevertRecord, RootRuns, Seq, SyncState, Version, VersionReason,
+    RecordHunk, RecordRoot, RevertRecord, RootRuns, Seq, StepWindow, SyncState, Version,
+    VersionReason, WriteAs,
 };
 use crate::text::diff::{self, Hunk};
 use crate::text::lines;
+use crate::text::live::LiveText;
 use crate::text::merge::{self, Conflict, Merge};
 use crate::turn::Turn;
-use crate::{SharedText, SharedTexts};
+use crate::{shared_text, SharedText, SharedTexts};
 
 /// Returned by [`Session::join`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,10 +200,13 @@ pub struct Joined {
     /// ended, when the kit knows it (no change of that lease lands after it; changes under that
     /// writer after it are a later lease's). `None` when kept, unknown, or not a reclaim.
     pub prev_ended: Option<Seq>,
-    /// The doc holds all the writers it allows ([`Config::writers_max`]) and this connection
-    /// would need a new one: it reads, but every edit is refused `MPC-E908` for as long as it
-    /// stays. Presence is kept. `false` for every other join.
+    /// Always `false`: a doc at its writers cap is read-only for nobody any more
+    /// ([`Self::shared_writer`]). Kept so a host that reads it needs no change.
     pub writers_full: bool,
+    /// For information: the doc is at [`Config::writers_max`] and this connection holds no writer it
+    /// counts, so its edits go into the doc under the one writer such connections share. It edits,
+    /// undoes and is named as anybody else; `client` is its own handle, which the doc never holds.
+    pub shared_writer: bool,
 }
 
 /// A connection's writer lease (person-writer reuse, [`Config::reuse_person_writers`]): its
@@ -404,11 +443,27 @@ pub struct EditResult {
     pub view: Option<Box<ViewAt>>,
     /// Whether the change is on disk when the call returns: always at
     /// [`crate::store::CommitDurability::Immediate`] (the default); with grouped commits, once
-    /// its group is ([`crate::session::SessionManager::durable_through`],
-    /// [`crate::session::SessionManager::flush`]). A change not yet durable is applied, visible
-    /// to every member and ordered, and may be lost in an abrupt stop or a power loss, with
-    /// every change after it.
+    /// its group is. A change not yet durable is applied, visible to every member and ordered, and
+    /// may be lost in an abrupt stop, a power loss or a commit that fails at the disk, with every
+    /// change after it. It says how things stood as the call returned: to ask again later, make
+    /// the change in [`crate::session::SessionManager::marked`] and ask
+    /// [`crate::session::SessionManager::commit_state`];
+    /// [`crate::session::SessionManager::flush`] makes every change so far durable.
     pub durable: bool,
+    /// Gaps between the places a text edit changed that were joined into it (their text written
+    /// again as the change's, so its writer's), because the native engine takes at most so many
+    /// events in one change (its `events_per_update` limit): `0` but for an edit of tens of
+    /// thousands of places there. Its writer's attribution is that much wider than what it changed.
+    pub joined: usize,
+    /// Whether its maker can undo the change (an undo's or a redo's: redo or undo it again):
+    /// its step went onto their stack, by its change's number, and its revert record is kept
+    /// while the step lives (undo spec U6, v1.19). False for a call that changed nothing and a
+    /// change no stack takes (an outside save, the import, a structured `drop-deleted`).
+    pub undoable: bool,
+    /// A revert of a change whose replaced text a purge took while it waited for a yes or no:
+    /// it took out only what the agent wrote ([`crate::store::WaitingPurged::sentence`] says so).
+    /// `None` for every other change.
+    pub waiting_purged: Option<crate::store::WaitingPurged>,
 }
 
 /// Why a session reloads from the store ([`Session::recover`], [`Session::reload_rolled_back`]).
@@ -416,7 +471,7 @@ pub struct EditResult {
 enum Reload<'a> {
     /// A store write failed (its error).
     Failed(&'a str),
-    /// Grouped commits: the store was reopened at its durable prefix.
+    /// A commit failed at the disk: the store was reopened at its durable prefix.
     RolledBack,
 }
 
@@ -471,6 +526,12 @@ pub struct EditOptions {
     pub(crate) verb: Option<&'static str>,
     /// Work out where the change is ([`EditResult::view`]; default `false`: `None`).
     pub view: bool,
+    /// What is typed behind a word another change replaced since the base, starting a word of its
+    /// own (a blank, a stop or a comma first), is put behind that word's new text where it has a
+    /// clear place, instead of being refused ([`crate::session::rebase::behind_word`]; default
+    /// `false`). A host sets it for a client that says it knows the rule (the wire's
+    /// `behind_words`), so a client that foresees the refusal never sees it go through.
+    pub behind_words: bool,
 }
 
 impl EditOptions {
@@ -482,6 +543,12 @@ impl EditOptions {
     /// participant's live claim is refused).
     pub fn policy(mut self, policy: ClaimPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// What is typed behind a changed word goes there ([`EditOptions::behind_words`]).
+    pub fn behind_words(mut self) -> Self {
+        self.behind_words = true;
         self
     }
 
@@ -789,7 +856,9 @@ impl UndoOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ChangeEvent {
-    /// Version after the change. Versions are consecutive, so a gap means a missed event.
+    /// Version after the change. Versions are consecutive, so a gap means a missed event: the next
+    /// change after a stop leaves one too, over the numbers the stop lost (grouped commits), and
+    /// [`Session::events_since`] fills it ([`Self::is_filler`]).
     pub version: Seq,
     pub pid: String,
     /// The connection that made it, not the writer it was made as: its [`Joined::wire_id`], as its
@@ -830,6 +899,38 @@ pub struct ChangeEvent {
     pub kept_pairs: Vec<merge::KeptPair>,
 }
 
+impl ChangeEvent {
+    /// Whether nothing happened at this number: one a stop lost, which [`Session::events_since`]
+    /// gives so that a client that counts the versions one by one finds each. No hunks, client 0,
+    /// and [`LOST_PID`] for its author. It is never stored and never pushed: `log`, blame, notes
+    /// and the audit know nothing of it, and whatever lists changes to a person leaves it out.
+    pub fn is_filler(&self) -> bool {
+        self.pid == LOST_PID
+    }
+
+    fn filler(version: Seq, root: &str, at_ms: u64) -> Self {
+        Self {
+            version,
+            pid: LOST_PID.to_owned(),
+            client: 0,
+            via: "kit".to_owned(),
+            root: root.to_owned(),
+            hunks: Vec::new(),
+            at_ms,
+            on_behalf_of: None,
+            applied: crate::elem::Applied::Text {
+                root: root.to_owned(),
+                hunks: Vec::new(),
+            },
+            hidden: Vec::new(),
+            kind: ChangeKind::Edit,
+            turn: None,
+            verb: None,
+            kept_pairs: Vec::new(),
+        }
+    }
+}
+
 /// An outside save that changed only the file's codec settings (a re-save with a BOM, CRLF or
 /// another delimiter; the content the same), sent to [`Session::subscribe_settings`]
 /// subscribers. Not a [`ChangeEvent`]: the doc's content and version don't change (no
@@ -864,13 +965,42 @@ pub struct Status {
     pub connections: usize,
     /// Log entries since the last snapshot.
     pub log_entries: u64,
-    /// Memory estimate (state size times [`Config::memory_factor`]).
+    /// Memory estimate (state size times [`Config::memory_factor`], and
+    /// [`Status::text_index_bytes`]).
     pub estimated_bytes: u64,
+    /// Memory held by the indexes of the doc's texts (where their lines are), at most 1% of them;
+    /// 0 before the first edit needs one.
+    pub text_index_bytes: u64,
     /// Why live editing is off, when it is (edits are then refused).
     pub declined: Option<String>,
     /// Where the file stands, for a session opened with
     /// [`super::SessionManager::open_file`] (`None` without a file).
     pub disk: Option<DiskState>,
+    /// The outside save the file holds and the doc doesn't, when the kit couldn't merge it,
+    /// whatever `disk` says: a doc that also has changes of its own to write is
+    /// [`DiskState::Dirty`].
+    pub unmerged_save: Option<UnmergedSave>,
+    /// The bytes of revert records the revert window's last cleanup kept only because a live
+    /// undo step needs them (undo spec U6, v1.19): what its 64 MiB rule would have taken. A
+    /// store held past that bound says why here.
+    pub undo_records_kept_bytes: u64,
+    /// The change of the oldest live undo step an undo or a redo made: the cleanup's size rule
+    /// keeps every record from it on (that step's way back reads them). `None` when there is
+    /// none.
+    pub undo_records_kept_from: Option<Seq>,
+    /// The bytes of the regions undo steps keep for good, beside the byte bound's cache
+    /// ([`Config::undo_max_bytes`]): steps of one request that touched each other's windows; and
+    /// the redo entries' copies an undo of several steps keeps while their run holds (undo spec
+    /// U17, v1.20), at most one an entry, so bounded by [`Config::undo_depth`] entries a person.
+    pub undo_held_bytes: u64,
+    /// The pushes the sampled check found rebuilt otherwise than held since the doc was loaded
+    /// ([`AuditEvent::UndoStepMismatch`], each also counted here: a host need not listen for it).
+    pub undo_step_mismatches: u64,
+    /// The plans of large undos and redos made off the lock that were made again since the doc was
+    /// loaded because another's change moved the writer they were made with and a step of theirs
+    /// had put back text of unknown roots, naming the IDs planned for it (`docs/SESSIONS.md`, "Off
+    /// the lock"). Expected 0: every step made by this kit knows its roots.
+    pub undo_plans_minted_again: u64,
 }
 
 /// What [`Session::audit_disk_sync`] found (v0.9.4): the doc reports clean, yet
@@ -904,6 +1034,15 @@ enum Origin {
     Redo,
 }
 
+/// What [`Session::undo_redo_locked`] came to.
+enum Locked {
+    Done(UndoOutcome),
+    /// A picked step must be rebuilt off the lock first.
+    Off(Box<steps::Unlocked>),
+    /// The request is planned off the lock first.
+    Plan(Box<plan_off::PlanJob>),
+}
+
 /// One connection: the shared presence core (it derefs to it) plus the text's own.
 struct Member {
     pres: Presence,
@@ -932,9 +1071,9 @@ struct Member {
     /// Its person-writer lease (person-writer reuse, `live/writers.rs`), if it has one.
     lease: Option<writers::MemberLease>,
     /// It joined (or gained edit rights) with the doc at its writers cap
-    /// ([`Config::writers_max`]) and holds a writer the doc doesn't count: it reads, and every
-    /// edit is refused `MPC-E908`.
-    writers_full: bool,
+    /// ([`Config::writers_max`]) and holds no writer the doc counts: its edits go in under the doc's
+    /// shared writer (`live/shared.rs`), and `client` is its handle alone.
+    shares: bool,
     /// Its writer is in the doc's writer count (`live/writers.rs`): it could write when it
     /// joined, or it gained edit rights since (or was let in from watching), with room under
     /// the cap.
@@ -967,10 +1106,20 @@ impl std::ops::DerefMut for Member {
 struct History {
     undo: VecDeque<Batch>,
     redo: VecDeque<Batch>,
-    /// Bytes held by both stacks (bounded by [`Config::undo_max_bytes`]), as of the last
-    /// push or removal: regions grow as they carry later hunks (theirs), so it is counted
-    /// afresh each time.
+    /// Bytes the regions both stacks' steps hold as a cache (bounded by
+    /// [`Config::undo_max_bytes`]; `live/steps.rs`), as of the last push or removal: regions
+    /// grow as they carry later hunks (theirs), so it is counted afresh each time.
     bytes: usize,
+    /// Bytes the steps that keep their regions for good hold (`undo::Made::Held`), and the redo
+    /// entries' runs kept while they hold (U17, v1.20: `undo::Run`), counted apart from `bytes`.
+    held: usize,
+    /// Every step's fixed part, both stacks ([`Batch::fixed_bytes`]: its slot, the person it was
+    /// made for, a typing group's changes): counted in the byte bound with `bytes` (U6, v1.19).
+    fixed: usize,
+    /// The step bound ([`Config::undo_depth`]) took steps off the bottom of the undo (or redo)
+    /// stack: once it runs out, an undo (or redo) says the history is gone (U6).
+    undo_capped: bool,
+    redo_capped: bool,
     /// A purge cleared the stacks; said once on the next undo or redo.
     cleared: bool,
     bucket: Option<Bucket>,
@@ -991,8 +1140,32 @@ struct OpenGroup {
 }
 
 impl History {
-    /// Bytes both stacks hold now.
-    fn held_bytes(&self) -> usize {
+    /// Count afresh what the steps hold: the regions held as a cache (`bytes`), the regions kept
+    /// for good (`held`) and every step's fixed part (`fixed`).
+    fn count_bytes(&mut self) {
+        let (mut cache, mut held, mut fixed) = (0, 0, 0);
+        for b in self.undo.iter().chain(self.redo.iter()) {
+            fixed += b.fixed_bytes();
+            match b.made {
+                undo::Made::Held => held += b.region_bytes(),
+                // (a step without its regions holds none, unless its run is a cache)
+                _ => cache += b.region_bytes(),
+            }
+            // a redo entry's run kept beside the cache while it holds (U17, v1.20): at most one
+            // copy an entry, and at most `undo_depth` entries
+            held += b.run_kept_bytes();
+        }
+        // the plant: the fixed parts left out of the count (only the regions bounded)
+        if crate::beta_plant::planted("undo-fixed-uncounted") {
+            fixed = 0;
+        }
+        (self.bytes, self.held, self.fixed) = (cache, held, fixed);
+    }
+
+    /// Bytes both stacks hold now, every step whole (its slot, its regions when held, the
+    /// person it was made for, a typing group's changes).
+    #[cfg(any(test, feature = "differential"))]
+    fn total_bytes(&self) -> usize {
         self.undo
             .iter()
             .chain(self.redo.iter())
@@ -1045,6 +1218,9 @@ struct State {
     /// The last version of the doc's newest lost range (grouped commits, `store/seq_floor.rs`;
     /// 0 when none): its next version is past it and past [`State::version`].
     lost_through: Seq,
+    /// The versions a stop lost, which the doc's history steps over: read with
+    /// [`State::lost_through`], at each load.
+    lost: crate::store::Lost,
     /// The store's rollback epoch when the doc was loaded (grouped commits,
     /// [`DocStore::rollback_epoch`]): read before the load's reads. Behind the store's, the
     /// doc may hold changes the store's reopen dropped, and it is refused until it is loaded
@@ -1055,16 +1231,38 @@ struct State {
     writers: writers::Writers,
     /// Which connection made which change, for a writer several have had (`live/lives.rs`).
     lives: lives::Lives,
+    /// The writer everybody past the writers cap shares (`live/shared.rs`).
+    shared: shared::Shared,
     /// The near-cap notice ([`AuditEvent::WritersNearCap`]) was given in this load.
     writers_told: bool,
+    /// The host was told in this load of provenance rows passed over ([`AuditEvent::Rebuilt`]).
+    unread_told: bool,
     /// [`AuditEvent::WriterPerVisit`] was given in this load.
     visits_told: bool,
     hist: HashMap<String, History>,
+    /// The push check's running count (`live/steps.rs`): a push is checked when it passes one
+    /// whole, its phase placed from the doc at load.
+    undo_check_due: u64,
+    /// The revert records the window's last cleanup kept only for live undo steps (bytes its
+    /// size rule would have taken: `live/steps.rs`), for [`Status`].
+    steps_kept_bytes: u64,
+    /// The pushes the sampled check found different since the load
+    /// ([`Status::undo_step_mismatches`]).
+    undo_step_mismatches: u64,
+    /// Plans off the lock made again for a minted ID ([`Status::undo_plans_minted_again`]).
+    undo_plans_minted_again: u64,
     /// The version the session loaded (or reloaded) at: undo history before it was lost.
     loaded_seq: Seq,
     /// The newest stored version's log position, and when the doc last changed.
     last_version_seq: Seq,
+    /// Gaps joined into the change being made ([`EditResult::joined`]).
+    joined_gaps: usize,
+    /// The headers of the doc's stored versions (`live/heads.rs`).
+    version_heads: heads::Heads,
     last_change_ms: u64,
+    /// The versions the waiting notes named at the last retention pass (`live/removed.rs`): a
+    /// change lets the doc's "nothing to go" memo go, so a version a note let go can go.
+    waiting_note_versions: crate::store::Kept,
     /// When the next retention pass is due ([`Config::history_tick_ms`]).
     next_history_ms: u64,
     /// Carried bounds of the revert records; built on first use (`None`: not built).
@@ -1102,7 +1300,7 @@ struct State {
     authors: VecDeque<(Seq, String)>,
     /// Change subscribers: the connection, an App viewer's pid (its events go through its
     /// handles), the queue.
-    subs: Vec<(ConnId, Option<String>, SyncSender<ChangeEvent>)>,
+    subs: Vec<(ConnId, Option<String>, SyncSender<Arc<ChangeEvent>>)>,
     /// Keyed watches (`live/watch.rs`) and the events of the change being committed.
     watch: watch::WatchHub,
     /// Every App viewer's handles in this doc.
@@ -1216,11 +1414,54 @@ struct State {
     opened_mem: Option<crate::store::OpenedRec>,
 }
 
+/// `read`, whose answer needs the counts of doc `id`'s revert records: with a row of those that
+/// doesn't decode, they are made again from the records, the host is told, and it is asked once more.
+fn counted<T>(
+    host: &dyn Host,
+    store: &DocStore,
+    id: DocId,
+    key: &DocKey,
+    wa: WriteAs,
+    read: impl Fn() -> std::result::Result<T, crate::store::StoreError>,
+) -> Result<T> {
+    match read() {
+        Err(e)
+            if crate::store::revert_counts_damaged(&e)
+                // the plant: the call is refused
+                && !crate::beta_plant::planted("counts-not-rebuilt") =>
+        {
+            store.rebuild_revert_counts(id, wa)?;
+            host.on_event(&AuditEvent::Rebuilt {
+                key: key.clone(),
+                what: "revert counts",
+            });
+            Ok(read()?)
+        }
+        out => Ok(out?),
+    }
+}
+
 impl State {
+    /// The doc's writes, at the rollback epoch it was loaded at ([`WriteAs::Doc`],
+    /// [`State::store_epoch`]): the store refuses them once a commit failed at the disk since,
+    /// whenever the call that makes them took the doc.
+    fn wa(&self) -> WriteAs {
+        WriteAs::Doc(self.store_epoch)
+    }
+
     /// The version the doc's next change takes: past its version, and past every version a
     /// lost group of grouped commits may have had (`store/seq_floor.rs`).
     fn next_seq(&self) -> Seq {
         self.version.max(self.lost_through) + 1
+    }
+
+    /// The change after the doc's version, as a note about it names it.
+    fn next_change(&self) -> Seq {
+        // the plant: the next number, lost or not
+        match crate::beta_plant::planted("notes-count-by-one") {
+            true => self.version + 1,
+            false => self.next_seq(),
+        }
     }
 }
 
@@ -1303,8 +1544,17 @@ struct Disk {
     /// The echo last reported (`AuditEvent::EchoSuppressed`), so a write-back's own check of
     /// the same file doesn't report it again; cleared by a write or an outside save.
     echoed: Option<Vec<u8>>,
+    /// The file is this doc's alone (`open_files.rs`), for as long as this session syncs with it.
+    claim: FileClaim,
     /// The file as last seen (`None`: read it on the next check), with git's racy mark.
     stat: Option<disk::Seen>,
+    /// The outside save whose merge failed, while the file holds it ([`DiskState::Unmerged`]).
+    /// The stat backup and the tick's write-backs each leave it alone after two tries; a
+    /// forced look (a file event, a flush, an unload) always tries. While it is here nothing is
+    /// written to the file. `None` once the file is merged, changed, declined or gone.
+    unmerged: Option<Unmerged>,
+    /// The merges that failed since the file was attached, any save's.
+    failed_merges: u64,
     missing: bool,
     /// The first change not yet written.
     dirty_since: Option<u64>,
@@ -1329,6 +1579,17 @@ struct Disk {
     /// Write-backs wait until then (host clock): after a `FileNow` pin, so the app reads the
     /// pinned version ([`Config::opened_hold_ms`]); cleared by an outside save. In memory only.
     hold_until: Option<u64>,
+    /// The store holds a write-back an ended process left in flight, and no look has read the file
+    /// since: whether it landed isn't known yet (`Session::settle_in_flight`).
+    in_flight: bool,
+}
+
+impl Disk {
+    /// The file seen as `stat` just now.
+    fn saw(&mut self, stat: disk::FileStat) {
+        self.claim.saw(&stat);
+        self.stat = Some(disk::Seen::now(stat));
+    }
 }
 
 /// The disk replica, decoded on first need (v0.9.8). Opening a doc with a file decoded the
@@ -1367,7 +1628,7 @@ fn schema_texts(schema: &Schema, doc: &Doc) -> std::result::Result<SharedTexts, 
         .roots
         .iter()
         .filter(|(_, k)| *k == Kind::Text)
-        .map(|(r, _)| Ok((*r, SharedText::new(doc.text(r)?))))
+        .map(|(r, _)| Ok((*r, shared_text(doc.text(r)?))))
         .collect()
 }
 
@@ -1381,7 +1642,7 @@ impl Replica {
                 .map(|(_, t)| SharedText::clone(t))
                 .ok_or_else(|| DocError::Malformed(format!("no text root {root:?}")));
         }
-        Ok(SharedText::new(self.get()?.text(root)?))
+        Ok(shared_text(self.get()?.text(root)?))
     }
 
     /// Whether this is a text doc's text-only replica (decoded or not yet).
@@ -1491,7 +1752,15 @@ pub struct Session {
     /// The connections whose calls wait in the prompt lane (a person's), read before the lock
     /// is taken (`fair.rs`). Connection ids are never reused.
     prompt_conns: std::sync::Mutex<std::collections::HashSet<ConnId>>,
+    /// Its file's entry (`open_files.rs`), here for a close that can't take the session's lock.
+    file: std::sync::OnceLock<FileToken>,
     last_used_ms: AtomicU64,
+    /// The [`AuditEvent::DiskError`]s raised so far: whether a close already said why the file
+    /// doesn't hold the doc ([`Self::last_word`]).
+    disk_errors: AtomicU64,
+    /// Taken out of the manager by a move or a rollback the disk refused while a call held it
+    /// ([`Session::retire`]): whoever takes the lock next closes it, its file left as it is.
+    retired: std::sync::atomic::AtomicBool,
     /// The manager's blob store, for a doc promoted from tier 0 that kept tier-0 history
     /// (v0.9.2; `tier0_history.rs`). Set by the manager when it has one.
     blobs: std::sync::OnceLock<Arc<crate::blob::BlobStore>>,
@@ -1501,6 +1770,8 @@ pub struct Session {
     /// The manager's cut inbox (`live/native_cut.rs`): a native commit says when it was made
     /// and whether its doc is due a cut. Set by the manager at open.
     cut_inbox: std::sync::OnceLock<Arc<super::cut_queue::NativeCutInbox>>,
+    /// Its link to the manager's holds index (`holds.rs`, v0.29.1): set when the manager loads it.
+    holds: super::holds::HoldsLink,
 }
 
 /// Whether a structured change's stream re-identified elements: a list insert, delete,
@@ -1637,7 +1908,11 @@ fn planted_reusable_at_load(
             | ClientMutant::CapOnPromotion
             | ClientMutant::NoNearCapNotice
             | ClientMutant::WatcherCountsWriter
-            | ClientMutant::ReaderCountsWriter,
+            | ClientMutant::ReaderCountsWriter
+            | ClientMutant::HandleReclaimCurrentVersion
+            | ClientMutant::PurgeDropsHandles
+            | ClientMutant::PurgeKeepsOnlyUnstored
+            | ClientMutant::PurgeKeepsOnlyDirty,
         )
         | None => None,
     })
@@ -1682,19 +1957,17 @@ pub(super) fn fresh_client(
 }
 
 /// D1 for one root (v1.10): `hunks` widened to the tokens they touch, keeping inside only
-/// the characters whose provenance root `pid` wrote ([`crate::text::lines::authored_hunks`]).
-/// Ownership is read off the provenance map over the lines the hunks touch (a token never
-/// spans a line break); an unknown client or the import's is someone else's. `extra`: live
-/// ranges the test-only `rewrite-merged-ranges` mutant also takes.
-#[allow(clippy::too_many_arguments)]
+/// the characters whose provenance root `pid` wrote ([`crate::text::lines::authored_near`]).
+/// Ownership is read off the provenance map over what the hunks can widen to
+/// ([`crate::text::lines::word_window`]), and where nobody owns the writer off its changes
+/// (`live/owned.rs`). `extra`: live ranges the test-only `rewrite-merged-ranges` mutant also takes.
 fn d1_hunks(
     text: &str,
     hunks: &[Hunk],
     tokens: crate::text::lines::Tokens,
     prov: &Prov,
     root: &str,
-    owners: &HashMap<ClientId, String>,
-    pid: &str,
+    who: &owned::Who<'_>,
     extra: &[(usize, usize)],
 ) -> Vec<Hunk> {
     #[cfg(any(test, feature = "differential"))]
@@ -1716,24 +1989,54 @@ fn d1_hunks(
     let (Some(first), Some(last)) = (hs.first(), hs.last()) else {
         return hs;
     };
-    // the lines the hunks touch: no token reaches past them
-    let lo = text[..first.start].rfind('\n').map_or(0, |k| k + 1);
-    let hi = text[last.end..]
-        .find('\n')
-        .map_or(text.len(), |k| last.end + k + 1);
-    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    // all that can be asked about
+    let lo = lines::word_window(text, first.start, first.end).0;
+    let hi = lines::word_window(text, last.end, last.end).1;
+    let owned = owned::Owned::of(who, prov, root, text, (lo, hi));
+    crate::text::lines::authored_near(text, &hs, tokens, &|b| owned.at(b))
+}
+
+/// Where the runs of elements a delete crosses break in `text[lo..hi]` of `root` (`text` its live
+/// text): each byte offset whose element doesn't continue the one before it, another writer's or
+/// its IDs not in a row. The native engine counts a delete one event for each such run.
+#[cfg(feature = "native")]
+fn delete_breaks(prov: &Prov, root: &str, text: &str, lo: usize, hi: usize) -> Vec<usize> {
+    let mut out = Vec::new();
     let mut at = lo;
+    // the last run's writer and the clock that would continue it
+    let mut next: Option<(u64, u64)> = None;
     for r in prov.query(root, text, lo, hi) {
-        let owner = owners.get(&r.root.unwrap_or(r.id).client);
-        let end = at + r.bytes as usize;
-        runs.push((at, end, owner.is_some_and(|o| o == pid)));
-        at = end;
+        if next.is_some_and(|n| n != (r.id.client, r.id.clock)) {
+            out.push(at);
+        }
+        at += r.bytes as usize;
+        next = Some((r.id.client, r.id.clock + r.units));
     }
-    let owned = |b: usize| -> bool {
-        let k = runs.partition_point(|r| r.1 <= b);
-        runs.get(k).is_some_and(|r| r.0 <= b && r.2)
-    };
-    crate::text::lines::authored_hunks(text, &hs, tokens, &owned)
+    out
+}
+
+/// The runs a delete of `[lo, hi)` crosses, from the [`delete_breaks`] of a stretch that holds it.
+#[cfg(feature = "native")]
+fn pieces(breaks: &[usize], lo: usize, hi: usize) -> usize {
+    match lo < hi {
+        true => 1 + breaks.partition_point(|&b| b < hi) - breaks.partition_point(|&b| b <= lo),
+        false => 0,
+    }
+}
+
+/// The engine's change of `canon` as `client`, with the doc's texts where the session owns them
+/// ([`State::texts_owned`]); refused, nothing is applied.
+fn engine_edit(
+    st: &mut State,
+    client: ClientId,
+    canon: &[Edit],
+) -> std::result::Result<crate::engine::Made, DocError> {
+    match st.texts_owned {
+        true => st
+            .doc
+            .edit_made_with_texts(client, canon, &plan_texts(&st.texts)),
+        false => st.doc.edit_made(client, canon),
+    }
 }
 
 /// The test-only `rewrite-merged-ranges` mutant's extra ranges, set by `write --base`.
@@ -1816,7 +2119,7 @@ fn plan_texts<'a>(
     if crate::beta_plant::planted("session-text-stale") {
         let stale: SharedTexts = texts
             .iter()
-            .map(|(r, t)| (*r, SharedText::new(format!("\u{e9}{t}"))))
+            .map(|(r, t)| (*r, shared_text(format!("\u{e9}{}", t.as_str()))))
             .collect();
         return std::borrow::Cow::Owned(stale);
     }
@@ -1828,8 +2131,44 @@ fn texts_of(doc: &Doc, schema: &Schema) -> Result<SharedTexts> {
         .roots
         .iter()
         .filter(|(_, k)| *k == Kind::Text)
-        .map(|(r, _)| Ok((*r, SharedText::new(doc.text(r)?))))
+        .map(|(r, _)| Ok((*r, shared_text(doc.text(r)?))))
         .collect()
+}
+
+/// The doc's texts after `edits` (canonical) on `before`, checked against `read`, its texts read
+/// back from the engine. Where both give the same text it is the one the edits make of the old
+/// one, which brings the old one's index along ([`crate::text::live::LiveText::edited`]: the text
+/// isn't counted again). Where they differ it is the engine's, and the root is in the second list.
+/// A root with no edit keeps its text.
+fn texts_after(
+    before: &SharedTexts,
+    edits: &[Edit],
+    read: SharedTexts,
+) -> (SharedTexts, Vec<&'static str>) {
+    let mut wrong = Vec::new();
+    let mut after = Vec::with_capacity(read.len());
+    for (root, read) in read {
+        let hunks = edits.iter().find_map(|e| match e {
+            Edit::Text { root: r, hunks } if r == root => Some(hunks),
+            _ => None,
+        });
+        let old = before.iter().find(|(r, _)| *r == root).map(|(_, t)| t);
+        let made = old.map(|old| match hunks {
+            Some(h) => SharedText::new(old.edited(h)),
+            None => SharedText::clone(old),
+        });
+        match made.filter(|m| m.as_str() == read.as_str()) {
+            Some(_) if crate::beta_plant::planted("outside-save-counts-anew") => {
+                after.push((root, read));
+            }
+            Some(made) => after.push((root, made)),
+            None => {
+                wrong.extend(hunks.map(|_| root));
+                after.push((root, read));
+            }
+        }
+    }
+    (after, wrong)
 }
 
 /// The plant `shared-text-written-in-place` (test builds only): an edit of a shared live text
@@ -1852,12 +2191,21 @@ fn plant_shared_text_written(st: &mut State, before: &SharedText, after: &Shared
 }
 
 /// An engine error after which the in-memory doc can't be trusted (see
-/// [`crate::doc::DocError::Pending`]): the session reloads from the store.
+/// [`crate::doc::DocError::needs_reload`]): the session reloads from the store.
 fn poisons(e: &SessionError) -> bool {
-    matches!(
-        e,
-        SessionError::Doc(DocError::Pending | DocError::Panic | DocError::Apply(_))
-    )
+    matches!(e, SessionError::Doc(d) if d.needs_reload())
+}
+
+/// The plant `faulted-doc-read` (test builds only): the doc's engine read after the fault `e`,
+/// before the reload drops it.
+fn plant_faulted_doc_read(st: &State, e: &SessionError) {
+    #[cfg(all(test, feature = "native"))]
+    if poisons(e) && crate::beta_plant::planted("faulted-doc-read") {
+        if let Some(d) = st.doc.native() {
+            let _ = d.head_for_tests();
+        }
+    }
+    let _ = (st, e);
 }
 
 /// A pack's decoded roots in schema order: every root exactly once, of the right kind.
@@ -1898,6 +2246,10 @@ pub(super) fn ordered_roots(
 }
 
 fn neutral(texts: &[(&'static str, SharedText)]) -> Vec<(String, Neutral)> {
+    text_work!(
+        copied,
+        texts.iter().map(|(_, t)| t.len() as u64).sum::<u64>()
+    );
     texts
         .iter()
         .map(|(r, t)| ((*r).to_owned(), Neutral::Text(t.as_str().to_owned())))
@@ -1924,6 +2276,8 @@ impl Session {
         init: Init,
         keys: &KeysSource,
     ) -> Result<Self> {
+        #[cfg(any(test, feature = "differential", feature = "conformance"))]
+        super::config::note_for_tests("session", config.writers_max);
         let Init {
             doc_id,
             meta,
@@ -1940,19 +2294,24 @@ impl Session {
         let texts_owned = texts_owned_by_session(&schema);
         let mut doc = doc;
         doc.set_session_texts(texts_owned);
-        let last_version_seq = store.last_version(doc_id)?.map_or(0, |(_, v)| v.seq);
-        let hash_key = store.doc_key(doc_id)?;
+        // the first retention pass after a load reads (its limits may be others now)
+        store.versions_moved(doc_id);
+        let last_version_seq = store.last_version_seq(doc_id)?;
+        let hash_key = store.doc_key(doc_id, WriteAs::Doc(epoch))?;
         let reusable_clients = match planted_reusable_at_load(&store, doc_id)? {
             Some(planted) => planted,
             None => store.reusable_clients(doc_id)?,
         };
         let lost_through = store.lost_through(doc_id)?;
+        let lost = store.lost(doc_id, lost_through)?;
         let writers = if config.reuse_person_writers {
             writers::Writers::load(&store, doc_id, loaded_version, now)?
         } else {
             writers::Writers::default()
         };
-        let lives = lives::Lives::load(&store, doc_id)?;
+        let window = config.live_window_events;
+        let lives = lives::Lives::load(&store, doc_id, loaded_version, &lost, window)?;
+        let shared = shared::Shared::load(&store, doc_id, &doc)?;
         Ok(Self {
             host,
             config,
@@ -1960,7 +2319,11 @@ impl Session {
             schema,
             structured: schema.roots.iter().any(|(_, k)| *k != Kind::Text),
             doc_id,
+            file: std::sync::OnceLock::new(),
             last_used_ms: AtomicU64::new(now),
+            disk_errors: AtomicU64::new(0),
+            retired: std::sync::atomic::AtomicBool::new(false),
+            holds: Default::default(),
             blobs: std::sync::OnceLock::new(),
             keys: keys.clone(),
             cut_inbox: std::sync::OnceLock::new(),
@@ -1983,16 +2346,27 @@ impl Session {
                 owners: None,
                 reusable_clients,
                 lost_through,
+                lost,
                 store_epoch: epoch,
                 writers,
                 lives,
+                unread_told: false,
+                shared,
                 writers_told: false,
                 visits_told: false,
                 hist: HashMap::new(),
+                // the push check's phase, placed from the doc (`live/steps.rs`)
+                undo_check_due: doc_id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32,
+                steps_kept_bytes: 0,
+                undo_step_mismatches: 0,
+                undo_plans_minted_again: 0,
                 loaded_seq: loaded_version,
                 last_version_seq,
+                joined_gaps: 0,
+                version_heads: heads::Heads::default(),
                 last_change_ms: now,
                 next_history_ms: now,
+                waiting_note_versions: crate::store::Kept::new(),
                 reverts: None,
                 prov: None,
                 blames: 0,
@@ -2092,9 +2466,24 @@ impl Session {
             log,
             state_bytes,
             authors,
-        } = native::load_doc(&store, doc_id, &meta, schema, &config, keys)?;
+        } = native::load_doc(&store, doc_id, &meta, schema, &config, keys, epoch)?;
         let now = host.now_ms();
-        blob_refs::heal_at_load(&store, doc_id, &doc, pack.blob_ref_roots(), now)?;
+        blob_refs::heal_at_load(
+            &store,
+            doc_id,
+            &doc,
+            pack.blob_ref_roots(),
+            now,
+            WriteAs::Doc(epoch),
+        )?;
+        counted(
+            &*host,
+            &store,
+            doc_id,
+            &meta.key,
+            WriteAs::Doc(epoch),
+            || store.revert_stats(doc_id),
+        )?;
         let init = Init {
             doc_id,
             meta,
@@ -2135,8 +2524,8 @@ impl Session {
         let (mut doc, native_base): (Doc, Option<(u64, DocId)>) = match engine {
             super::DocEngine::Native if !crate::beta_plant::planted("create-ignores-engine") => {
                 // the doc's id first: the host's keys are derived from it
-                let id = store.reserve_doc_id()?;
-                let k = keys.keys_for(&schema, &store, &key, id)?;
+                let id = store.reserve_doc_id(WriteAs::Doc(epoch))?;
+                let k = keys.keys_for(&schema, &store, &key, id, WriteAs::Doc(epoch))?;
                 let (d, base) = Doc::new_native_detached(schema, k)?;
                 (d, Some((base, id)))
             }
@@ -2210,7 +2599,7 @@ impl Session {
             seq: 0,
             at_ms: now,
             reason: VersionReason::Import,
-            name: None,
+            name: Some(crate::store::ORIGINAL_NAME.to_owned()),
             authors: vec![IMPORT_PID.to_owned()],
             content: ordered.clone(),
             codec: structured.then(|| content.codec.clone()),
@@ -2257,6 +2646,7 @@ impl Session {
                             insert: (*t).to_owned(),
                             deleted: String::new(),
                             redacted: false,
+                            replaced_gone: false,
                             roots: Some(HunkRoots {
                                 inserted: root_runs(&Ids::fresh(
                                     doc.units(),
@@ -2280,6 +2670,7 @@ impl Session {
             row_marks: Vec::new(),
             col_remap: false,
             note_rows: Vec::new(),
+            step_windows: Vec::new(),
             blob_refs: BlobRefScan::of(pack.blob_ref_roots()),
         };
         #[cfg(feature = "native")]
@@ -2305,8 +2696,9 @@ impl Session {
                         writer: &writer,
                         base,
                     },
+                    WriteAs::Doc(epoch),
                 )?;
-                doc.bind_native_store(store.clone(), doc_id, gen)?;
+                doc.bind_native_store(store.clone(), doc_id, gen, epoch)?;
                 Some((doc_id, seq))
             }
             None => None,
@@ -2324,6 +2716,7 @@ impl Session {
                     &version,
                     Some((&sync, &hash_key)),
                     Some(&change),
+                    WriteAs::Doc(epoch),
                 )?;
                 (doc_id, seq)
             }
@@ -2340,6 +2733,7 @@ impl Session {
                     hash: sync.hash.clone(),
                     codec: content.codec.clone(),
                 },
+                WriteAs::Doc(epoch),
             );
         }
         let ub = entry.as_ref().map_or(0, |e| e.body.yrs_len());
@@ -2373,21 +2767,23 @@ impl Session {
     // ----- plumbing -----
 
     fn lock(&self) -> Result<FairGuard<'_, State>> {
-        Self::open_only(self.lock_any()?)
+        self.open_only(self.lock_any()?)
     }
 
     /// [`Session::lock`] for a call through `conn`: a person's waits in the prompt lane.
     fn lock_for(&self, conn: ConnId) -> Result<FairGuard<'_, State>> {
-        Self::open_only(self.lock_any_for(conn)?)
+        self.open_only(self.lock_any_for(conn)?)
     }
 
     /// A locked doc that is open and not waiting for its store's reopen, else the refusal.
-    fn open_only(g: FairGuard<'_, State>) -> Result<FairGuard<'_, State>> {
+    /// A native doc whose engine faulted in an earlier call (a read's: a change's fault is
+    /// reloaded in its own call) is loaded again first: no call works on it.
+    fn open_only<'a>(&self, mut g: FairGuard<'a, State>) -> Result<FairGuard<'a, State>> {
         if let Some(e) = &g.closed {
             return Err(e.clone());
         }
-        // grouped commits: a commit failed at the disk, and the doc holds changes the store
-        // lost until the session manager's next tick or flush reloads it; nothing reads or
+        // a commit failed at the disk (either durability), and the doc holds changes the store
+        // doesn't until the session manager's next tick or flush reloads it; nothing reads or
         // writes it meanwhile (`MPC-E526`, retry). That holds from the failure to the doc's own
         // reload: the store takes transactions again once it is reopened, before the manager
         // has reloaded every doc, so a doc loaded at an earlier rollback epoch is refused too
@@ -2399,6 +2795,14 @@ impl Session {
                 return Err(crate::store::StoreError::Recovering.into());
             }
         }
+        // (the plant: the doc is left as the fault did)
+        if g.doc.native_needs_reload() && !crate::beta_plant::planted("lock-keeps-faulted-doc") {
+            self.recover(&mut g, "the native engine failed in an earlier call");
+            // a reload that failed closed the session: its own error
+            if let Some(e) = &g.closed {
+                return Err(e.clone());
+            }
+        }
         Ok(g)
     }
 
@@ -2406,8 +2810,18 @@ impl Session {
         self.lock_any_in(crate::fair::current_lane())
     }
 
-    /// The session lock in `lane` (`fair.rs`).
+    /// [`Session::lock_plain_in`]; a doc taken out of the manager while a call held it
+    /// ([`Session::retire`]) is closed here by whoever comes next, and refuses.
     fn lock_any_in(&self, lane: Lane) -> Result<FairGuard<'_, State>> {
+        let g = self.lock_plain_in(lane)?;
+        if self.retired.load(Ordering::Acquire) {
+            return Err(self.close_retired(g));
+        }
+        Ok(g)
+    }
+
+    /// The session lock in `lane` (`fair.rs`).
+    fn lock_plain_in(&self, lane: Lane) -> Result<FairGuard<'_, State>> {
         self.state
             .lock_in(lane)
             .map_err(|_| SessionError::Broken("session lock poisoned by a panic".into()))
@@ -2443,6 +2857,14 @@ impl Session {
         self.state.snapshot()
     }
 
+    /// The doc's store and its id there.
+    #[cfg(test)]
+    pub(crate) fn store_for_tests(&self) -> (Arc<DocStore>, DocId) {
+        let st = self.lock().expect("the session");
+        let store = self.store(&st).expect("the store").clone();
+        (store, self.doc_id)
+    }
+
     /// `conn` has left: its lane is dropped.
     fn drop_lane(&self, conn: ConnId) {
         self.prompt_conns
@@ -2462,6 +2884,9 @@ impl Session {
     }
 
     fn emit(&self, ev: AuditEvent) {
+        if matches!(ev, AuditEvent::DiskError { .. }) {
+            self.disk_errors.fetch_add(1, Ordering::Relaxed);
+        }
         self.host.on_event(&ev);
     }
 
@@ -2561,6 +2986,9 @@ impl Session {
                 self.config.roster_queue,
             );
         }
+        // the holds index: the pid's row changes, or goes with its last connection
+        let last = !stays_present && !st.members.iter().any(|o| o.p.pid == m.pres.p.pid);
+        self.hold_mark(st, &m.pres.p.pid, last.then_some(reason));
         self.emit(AuditEvent::Left {
             key: st.key.clone(),
             pid: m.pres.p.pid,
@@ -2598,7 +3026,7 @@ impl Session {
             .members
             .iter()
             .filter(|m| m.p.pid == pid && m.lease.is_some())
-            .filter(|m| !m.writers_full && m.may_write())
+            .filter(|m| !m.shares && m.may_write())
             .map(|m| m.client)
             .collect();
         for c in leased {
@@ -2610,13 +3038,18 @@ impl Session {
             let agent = agents && m.p.kind == ParticipantKind::Agent;
             if (m.p.own_replica || agent)
                 && !m.rows_kept
-                && !m.writers_full
+                && !m.shares
                 && m.may_write()
                 && m.p.pid == pid
             {
                 let (client, own_replica) = (m.client, m.p.own_replica);
-                self.store(st)?
-                    .set_client_kind(self.doc_id, client, pid, own_replica)?;
+                self.store(st)?.set_client_kind_as(
+                    self.doc_id,
+                    client,
+                    pid,
+                    own_replica,
+                    st.wa(),
+                )?;
                 if !own_replica {
                     st.reusable_clients.insert(client);
                 }
@@ -2649,19 +3082,6 @@ impl Session {
             m.rights = rights;
         }
         self.keep_writer_rows(st, &pid, granted)?;
-        if need == Need::Edit
-            && st.members[i].writers_full
-            && presence::refusal(rights, need).is_none()
-        {
-            // the doc is at its writers cap and this connection's writer isn't counted
-            self.emit(AuditEvent::Refused {
-                key: st.key.clone(),
-                pid: pid.clone(),
-                action,
-                need,
-            });
-            return Err(self.writers_full_error(st)?);
-        }
         if let Some(n) = presence::refusal(rights, need) {
             if watcher && n != Need::Read {
                 // past participants_max: read-only until the host promotes it
@@ -2687,6 +3107,8 @@ impl Session {
             return Err(SessionError::Forbidden { need: n });
         }
         st.members[i].last_active_ms = now;
+        let pid = st.members[i].p.pid.clone();
+        self.hold_mark(st, &pid, None);
         Ok(i)
     }
 
@@ -2709,7 +3131,27 @@ impl Session {
         Ok(i)
     }
 
-    fn text_of<'a>(&self, st: &'a State, root: &str) -> Result<(usize, &'a str)> {
+    /// Admit again a call [`Session::admit_edit`] admitted, after it let go of the lock (an
+    /// undo whose step was rebuilt off it): rights and the doc are checked again, the rate
+    /// limit isn't charged twice.
+    fn admit_edit_again(
+        &self,
+        st: &mut State,
+        conn: ConnId,
+        action: Action,
+        now: u64,
+    ) -> Result<usize> {
+        let i = self.admit(st, conn, Need::Edit, action, now)?;
+        if let Some(reason) = &st.declined {
+            return Err(SessionError::Declined(super::pack::Declined {
+                code: "declined",
+                message: reason.clone(),
+            }));
+        }
+        Ok(i)
+    }
+
+    fn text_of<'a>(&self, st: &'a State, root: &str) -> Result<(usize, &'a LiveText)> {
         let i = st
             .texts
             .iter()
@@ -2718,7 +3160,7 @@ impl Session {
                 schema: self.schema.name,
                 root: root.to_owned(),
             })?;
-        Ok((i, st.texts[i].1.as_str()))
+        Ok((i, &*st.texts[i].1))
     }
 
     // ----- presence -----
@@ -2778,6 +3220,9 @@ impl Session {
         let now = self.now();
         let mut st = self.lock()?;
         let st = &mut *st;
+        if crate::beta_plant::planted("join-reads-the-text") {
+            let _ = self.render(st)?;
+        }
         let rights = self.host.rights(&p, &st.key);
         if !rights.read {
             self.emit(AuditEvent::Refused {
@@ -2797,6 +3242,7 @@ impl Session {
             if let Some(m) = st.members.iter_mut().find(|m| m.shares_with(&p)) {
                 m.p = p;
                 self.set_lane(m.pres.conn, m.p.kind);
+                self.holds.mark(&m.p.pid, None);
                 m.last_active_ms = now;
                 if stay == Stay::Held {
                     m.stay = Stay::Held;
@@ -2816,7 +3262,8 @@ impl Session {
                     }),
                     kept: false,
                     prev_ended: None,
-                    writers_full: m.writers_full,
+                    writers_full: false,
+                    shared_writer: m.shares,
                 });
             }
         }
@@ -2839,7 +3286,7 @@ impl Session {
         } else {
             writers::Room::OPEN
         };
-        let mut writers_full = false;
+        let mut shares = false;
         // person-writer reuse (v0.14.0, `live/writers.rs`): a person's writer per device
         // a native doc's join with no host device key takes the store as its device
         // (`store/incarnation.rs`): its person's writer is reused across sessions on this
@@ -2863,6 +3310,7 @@ impl Session {
         let person = person.filter(|_| writers::takes_part(&p));
         let mut prev = prev;
         let mut handed_from = None;
+        let mut handed_since = None;
         let mut lease = None;
         let (mut kept, mut prev_ended) = (false, None);
         let mut wire = None;
@@ -2873,11 +3321,12 @@ impl Session {
                 prev = None;
                 let tag = writers::device_tag(&st.hash_key, pj.key);
                 let pick = self.pick_person_writer(st, &p, tag, pj.reclaim, now, room)?;
-                writers_full = pick.full;
+                shares = pick.full;
                 if let Some(j) = pick.from {
                     // the hand-over: the holder goes first, under this lock, so no point has
                     // two connections on one writer, and nothing of its lease lands after
                     handed_from = Some(st.members[j].pres.conn);
+                    handed_since = Some(st.members[j].since_ms);
                     if !writers::planted_handover_keeps_holder() {
                         if let Some(l) = st.members[j].lease.as_mut() {
                             l.end = writers::End::Handover;
@@ -2907,9 +3356,10 @@ impl Session {
         let (client, rows_kept) = match reused {
             Some(c) => (c, picked.is_none()),
             None => {
-                // no writer to reuse: a new one, unless the doc is at its cap (the connection
-                // then reads only, under a writer the doc never holds)
-                writers_full = room.full;
+                // no writer to reuse: a new one; with the doc at its cap, a handle the doc never
+                // holds, whose edits go in under the shared writer (`shared.rs`). An own replica writes
+                // as its ID somewhere else too: it has a writer of its own past the cap
+                shares = room.full && !p.own_replica;
                 let store = self.store(st)?;
                 let c = fresh_client(store, self.doc_id, |c| Self::id_taken(st, c))?;
                 // what the ID was minted for goes with its owner, so a later load knows: an
@@ -2917,11 +3367,10 @@ impl Session {
                 // replica's never (its replica may still write as it). Only for a participant
                 // that can write: any other ID gets its owner row with its first change
                 // (`DocStore::commit_changes`), so a join that never writes leaves no row
-                let keep = can_write
-                    && !writers_full
-                    && (p.own_replica || p.kind == ParticipantKind::Agent);
+                let keep =
+                    can_write && !shares && (p.own_replica || p.kind == ParticipantKind::Agent);
                 if keep {
-                    store.set_client_kind(self.doc_id, c, &p.pid, p.own_replica)?;
+                    store.set_client_kind_as(self.doc_id, c, &p.pid, p.own_replica, st.wa())?;
                     if !p.own_replica {
                         st.reusable_clients.insert(c);
                     }
@@ -2937,6 +3386,20 @@ impl Session {
         st.joins += 1;
         let mut pres = Presence::new(p, shared, watched(rights, watcher), stay, st.joins, now);
         pres.watcher = watcher;
+        // its pid's since: kept while the pid has a connection here (a second tab, a reconnect,
+        // a hand-over), and through a rollback when it is back in time (`holds.rs`)
+        let earlier = st
+            .members
+            .iter()
+            .filter(|m| m.p.pid == pres.p.pid)
+            .map(|m| m.since_ms)
+            .min();
+        if let Some(since) = handed_since
+            .or(earlier)
+            .or_else(|| self.holds.rejoin_since(&pres.p.pid, now))
+        {
+            pres.since_ms = since;
+        }
         let conn = pres.conn;
         self.emit(AuditEvent::Joined {
             key: st.key.clone(),
@@ -2971,10 +3434,12 @@ impl Session {
             label,
             rows_kept,
             lease,
-            writers_full,
-            counted: can_write && !writers_full,
+            shares,
+            counted: can_write && !shares,
         });
         self.set_lane(conn, st.members.last().expect("pushed above").p.kind);
+        let joined = st.members.last().expect("pushed above").p.pid.clone();
+        self.hold_mark(st, &joined, None);
         if can_write {
             self.note_writers(st);
         }
@@ -3010,7 +3475,8 @@ impl Session {
             }),
             kept,
             prev_ended,
-            writers_full,
+            writers_full: false,
+            shared_writer: shares,
         })
     }
 
@@ -3060,6 +3526,44 @@ impl Session {
     pub fn kick(&self, pid: &str) -> Result<usize> {
         let mut st = self.lock()?;
         Ok(self.remove_pid(&mut st, pid, LeaveReason::Kicked))
+    }
+
+    /// Set this connection's doing line, or clear it with `None` (v0.29.1): the participant's
+    /// own words on what it is doing here, shown on its roster row ([`RosterEntry::doing`],
+    /// the line set last among its connections), pushed as [`RosterEvent::Doing`], and on its
+    /// row in the holds index ([`super::HoldRow::doing`]). Control characters are dropped and
+    /// it is trimmed; nothing left clears it. More than [`super::DOING_MAX`] characters is
+    /// refused ([`SessionError::DoingTooLong`], `MPC-E119`, exit 2) and the line stays as it
+    /// was. It ends with the connection. Needs read. Returns the line as kept.
+    pub fn set_doing(&self, conn: ConnId, doing: Option<&str>) -> Result<Option<String>> {
+        let line = super::participant::doing_line(doing)?;
+        let now = self.now();
+        let mut st = self.lock_for(conn)?;
+        let i = self.admit(&mut st, conn, Need::Read, Action::View, now)?;
+        st.members[i].doing = line.clone().map(|d| (d, now));
+        let pid = st.members[i].p.pid.clone();
+        self.hold_mark(&st, &pid, None);
+        Ok(line)
+    }
+
+    /// The holds index: link this doc to its manager's index (once).
+    pub(crate) fn attach_holds(
+        &self,
+        index: &Arc<super::holds::HoldsIndex>,
+        me: std::sync::Weak<dyn super::holds::HoldSource>,
+    ) {
+        self.holds.attach(index, me);
+    }
+
+    /// `pid` changed here, for the holds index (`left`: its last connection left, why). The
+    /// plant `holds-no-coalesce` keeps its row as it is now, too.
+    fn hold_mark(&self, st: &State, pid: &str, left: Option<LeaveReason>) {
+        self.holds.mark(pid, left);
+        if self.holds.plants_marks() {
+            let now = self.host.now_ms();
+            let c = self.hold_computed(st, pid, left, now);
+            self.holds.planted_push(pid, c);
+        }
     }
 
     /// Keep a connection present (any call does this too). Needs read.
@@ -3211,12 +3715,7 @@ impl Session {
 
     /// The text doc's carets, views, last edits and claims on the roster rows.
     fn text_roster(&self, st: &State, rows: &mut [presence::Folded<'_, Member>], now: u64) {
-        let text = |root: &str| {
-            st.texts
-                .iter()
-                .find(|(r, _)| *r == root)
-                .map(|(_, t)| t.as_str())
-        };
+        let text = |root: &str| st.texts.iter().find(|(r, _)| *r == root).map(|(_, t)| &**t);
         let caret = |m: &Member| {
             let cur = m.cursor.as_ref()?;
             let t = text(&cur.root)?;
@@ -3245,6 +3744,9 @@ impl Session {
                     cells: None,
                     view_address: None,
                     time: None,
+                    since_ms: m.joined_ms,
+                    last_active_ms: m.last_active_ms,
+                    doing: m.doing.as_ref().map(|(d, _)| d.clone()),
                 })
                 .collect();
             // the planted fault (test-only): every connection shows the most active one's caret
@@ -3255,11 +3757,7 @@ impl Session {
             entry.view = conns.iter().find_map(|m| {
                 let (root, s, e) = m.view.as_ref()?;
                 let t = text(root)?;
-                Some(LineRange {
-                    root: root.clone(),
-                    first: position::line_of(t, *s),
-                    last: position::line_of(t, *e),
-                })
+                Some(awareness::span_lines(root, t, *s, *e))
             });
             entry.last_edit = conns.iter().find_map(|m| {
                 let (root, s, e) = m.edited.as_ref()?;
@@ -3405,6 +3903,7 @@ impl Session {
             m.rights = rights;
         }
         self.keep_writer_rows(st, &pid, rights)?;
+        self.hold_mark(st, &pid, None);
         st.roster.record(
             RosterEvent::Joined {
                 who: Who::of(&pid),
@@ -3495,6 +3994,8 @@ impl Session {
                 m.rights = r;
             }
             self.keep_writer_rows(st, &pid, r)?;
+            // a right gained or lost can change its mode in the holds index
+            self.hold_mark(st, &pid, None);
             if !r.read {
                 self.remove_pid(st, &pid, LeaveReason::RightsLost);
             } else {
@@ -3512,7 +4013,11 @@ impl Session {
     /// The queue holds [`Config::subscriber_queue`] events. A subscriber that falls that far
     /// behind is cut off: it drains what was queued, then sees the channel disconnected, and
     /// should re-read and subscribe again. Versions are consecutive, so a gap is visible.
-    pub fn subscribe(&self, conn: ConnId) -> Result<Receiver<ChangeEvent>> {
+    ///
+    /// Each event is shared: every subscriber receives the same [`Arc`], so a change costs the
+    /// same under the doc's lock however many subscribe (an App viewer's is its own, through
+    /// its handles).
+    pub fn subscribe(&self, conn: ConnId) -> Result<Receiver<Arc<ChangeEvent>>> {
         let now = self.now();
         let mut st = self.lock_for(conn)?;
         let i = self.admit(&mut st, conn, Need::Read, Action::Subscribe, now)?;
@@ -3720,7 +4225,8 @@ impl Session {
             },
             (true, false) => match st.doc.keyed_state() {
                 Ok(k) => {
-                    let v = View::new(k);
+                    // with the codec it has now: `LN` at this base asks the file as it was
+                    let v = View::new(k).with_codec(&st.codec);
                     let n = v.bytes();
                     (Some(Arc::new(v)), None, n)
                 }
@@ -3769,9 +4275,16 @@ impl Session {
     }
 
     /// Text of `root` at version `base`: live, a cached read, or a stored version.
-    fn base_text(&self, st: &mut State, root: &str, base: Seq, now: u64) -> Result<Option<String>> {
+    fn base_text(
+        &self,
+        st: &mut State,
+        root: &str,
+        base: Seq,
+        now: u64,
+    ) -> Result<Option<SharedText>> {
         if base == st.version {
-            return Ok(Some(self.text_of(st, root)?.1.to_owned()));
+            let at = self.text_of(st, root)?.0;
+            return Ok(Some(SharedText::clone(&st.texts[at].1)));
         }
         // grouped commits: a version a group the store lost had is no base
         // (`store/seq_floor.rs`)
@@ -3786,14 +4299,12 @@ impl Session {
                 .texts
                 .iter()
                 .find(|(r, _)| *r == root)
-                .map(|(_, t)| t.as_str().to_owned()));
+                .map(|(_, t)| SharedText::clone(t)));
         }
         let store = self.store(st)?;
         // a version a purge cut spans from is no merge base: its text isn't what was read
-        let Some(vid) = store
-            .version_infos(self.doc_id)?
-            .into_iter()
-            .find(|v| v.seq == base && v.redacted.is_empty())
+        let Some(vid) = self
+            .version_where(st, heads::Order::Oldest, |v| v.seq == base && !v.redacted)?
             .map(|v| v.id)
         else {
             return Ok(None);
@@ -3803,12 +4314,14 @@ impl Session {
             .content
             .into_iter()
             .find(|(r, _)| r == root)
-            .and_then(|(_, n)| n.into_text()))
+            .and_then(|(_, n)| n.into_text())
+            .map(shared_text))
     }
 
     /// Version, participants, log size, memory estimate, declined reason. Metadata only.
     pub fn status(&self) -> Result<Status> {
         let st = self.lock()?;
+        let (_, steps_oldest) = Self::step_records(&st);
         Ok(Status {
             key: st.key.clone(),
             version: st.version,
@@ -3816,8 +4329,15 @@ impl Session {
             connections: st.members.len(),
             log_entries: st.log_entries,
             estimated_bytes: self.estimate(&st),
+            text_index_bytes: Self::text_index_bytes(&st),
             declined: st.declined.clone(),
             disk: Self::disk_state(&st),
+            unmerged_save: Self::unmerged_save(&st),
+            undo_records_kept_bytes: st.steps_kept_bytes,
+            undo_records_kept_from: steps_oldest,
+            undo_held_bytes: st.hist.values().map(|h| h.held as u64).sum(),
+            undo_step_mismatches: st.undo_step_mismatches,
+            undo_plans_minted_again: st.undo_plans_minted_again,
         })
     }
 
@@ -3852,11 +4372,20 @@ impl Session {
             return self.edit_ops(conn, edits, &opts);
         }
         let now = self.now();
-        let mut st = self.lock_for(conn)?;
-        let i = self.admit_edit(&mut st, conn, Action::Edit, now)?;
+        let mut st = {
+            prof!("session.lock");
+            self.lock_for(conn)?
+        };
+        let i = {
+            prof!("session.admit");
+            self.admit_edit(&mut st, conn, Action::Edit, now)?
+        };
         Self::check_version(&st, if_version)?;
         self.check_backlog(&st, i)?;
-        let edits = self.normalize(edits)?;
+        let edits = {
+            prof!("session.normalize");
+            self.normalize(edits)?
+        };
         self.commit_edit(&mut st, i, edits, ChangeKind::Edit, None, now, Vec::new())
     }
 
@@ -3890,7 +4419,7 @@ impl Session {
         f: impl FnOnce(&str) -> std::result::Result<String, E>,
     ) -> std::result::Result<Option<EditResult>, EditWithError<E>> {
         self.edit_with_impl(
-            conn, root, policy, None, None, None, None, None, None, false, f,
+            conn, root, policy, None, None, None, None, None, None, false, true, f,
         )
         .map(|(r, _)| r)
     }
@@ -3924,6 +4453,8 @@ impl Session {
             opts.verb,
             None,
             opts.view,
+            // a grouped edit is typing: told to the character
+            opts.group.is_none(),
             f,
         )
         .map(|(r, _)| r)
@@ -3948,6 +4479,8 @@ impl Session {
     /// group token ([`EditOptions::group`]), the host-given turn, the pack verb's id (a pack's
     /// own text verb: [`ChangeInfo::verb`]), and the heads-up notes on the lines it changed.
     /// `base`: set to the version `f` computes on (for a call's result).
+    /// `whole`: `f` gives a text and not the place it changed, so others are told of whole words
+    /// ([`diff::whole_words`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn edit_with_impl<E>(
         &self,
@@ -3961,6 +4494,7 @@ impl Session {
         pack_verb: Option<&'static str>,
         base: Option<&mut Option<Seq>>,
         view: bool,
+        whole: bool,
         f: impl FnOnce(&str) -> std::result::Result<String, E>,
     ) -> std::result::Result<(Option<EditResult>, Notes), EditWithError<E>> {
         prof!("session.edit_with");
@@ -3986,7 +4520,7 @@ impl Session {
         if let Some(b) = base {
             *b = Some(st.version);
         }
-        let hunks = {
+        let (hunks, words) = {
             prof!("session.compute_diff");
             let live = self.text_of(&st, root)?.1;
             let computed = match catch_unwind(AssertUnwindSafe(|| f(live))) {
@@ -3997,7 +4531,9 @@ impl Session {
                 }
             };
             let new_text = self.pack.normalize_input(root, &computed);
-            lines::edit_hunks(live, &new_text)
+            let hunks = lines::edit_hunks(live, &new_text);
+            let words = whole.then(|| diff::whole_words(live, &new_text, &hunks));
+            (hunks, words)
         };
         if hunks.is_empty() {
             return Ok((None, Notes::default()));
@@ -4015,7 +4551,9 @@ impl Session {
         st.next_turn = turn;
         st.next_verb = pack_verb;
         st.next_view = want_view;
-        let res = self.commit_edit(&mut st, i, edits, ChangeKind::Edit, None, now, Vec::new())?;
+        let kind = ChangeKind::Edit;
+        let res =
+            self.commit_written(&mut st, i, edits, vec![words], kind, None, now, Vec::new())?;
         // a verb returns its notes; the host's own edit calls return only the result, so they
         // leave waiting notes where they are (taken, they'd be lost)
         let notes = {
@@ -4095,6 +4633,7 @@ impl Session {
             .normalize_input(root, self.write_body(&st, root, new_text));
         let live = self.text_of(&st, root)?.1;
         let hunks = lines::edit_hunks(live, &new_text);
+        let words = Some(diff::whole_words(live, &new_text, &hunks));
         self.check_claims(&mut st, i, root, &hunks, policy, now)?;
         let edits = vec![Edit::Text {
             root: root.to_owned(),
@@ -4102,7 +4641,8 @@ impl Session {
         }];
         st.next_turn = opts.turn;
         st.next_view.result = opts.view;
-        self.commit_edit(&mut st, i, edits, ChangeKind::Edit, None, now, Vec::new())
+        let kind = ChangeKind::Edit;
+        self.commit_written(&mut st, i, edits, vec![words], kind, None, now, Vec::new())
     }
 
     /// A `write` body as the doc holds it: when the file starts with a byte-order mark
@@ -4167,33 +4707,54 @@ impl Session {
     ) -> Result<WriteReport> {
         let policy = opts.policy;
         timed!(WriteBase);
+        prof!("session.write_base");
         let now = self.now();
         let mut st = self.lock_for(conn)?;
         let st = &mut *st;
         let i = self.admit_edit(st, conn, Action::WriteBase, now)?;
         self.check_backlog(st, i)?;
         Self::check_rendered_base(st, base)?;
-        let live = self.text_of(st, root)?.1.to_owned();
+        let at = self.text_of(st, root)?.0;
+        let live = SharedText::clone(&st.texts[at].1);
         let base_text = {
             timed!(WriteBaseBaseText);
+            prof!("write_base.base_text");
             self.base_text(st, root, base, now)?
         };
         let Some(base_text) = base_text else {
             return Ok(WriteReport::of(WriteOutcome::BaseExpired));
         };
-        let ours = self
-            .pack
-            .normalize_input(root, self.write_body(st, root, new_text));
+        let ours = {
+            prof!("write_base.normalize");
+            self.pack
+                .normalize_input(root, self.write_body(st, root, new_text))
+        };
         let merged = {
             timed!(WriteBaseMerge);
-            merge::merge3(&base_text, &ours, &live)
+            prof!("write_base.merge");
+            if crate::beta_plant::planted("write-base-merges-twice") {
+                let _ = merge::merge3(&base_text, &ours, &live);
+            }
+            // nothing changed since the base: the live text is the base itself, not compared
+            let theirs = match Arc::ptr_eq(&base_text, &live) {
+                true => (live.len(), 0),
+                false => (0, 0),
+            };
+            let same = merge::Same {
+                ours: (0, 0),
+                theirs,
+            };
+            merge::merge3_past(&base_text, &ours, &live, same)
         };
         // a clean merge the pack refuses (`Pack::check_merged`) is a conflict: nothing applied
-        let merged = match merged {
-            Merge::Clean(c) if self.merge_refused(root, &c.text, &ours, &live) => {
-                Merge::Conflicts(vec![merge::refused_merge(&base_text, &ours, &live)])
+        let merged = {
+            prof!("write_base.check_merged");
+            match merged {
+                Merge::Clean(c) if self.merge_refused(root, &c.text, &ours, &live) => {
+                    Merge::Conflicts(vec![merge::refused_merge(&base_text, &ours, &live)])
+                }
+                m => m,
             }
-            m => m,
         };
         match merged {
             Merge::Conflicts(c) => {
@@ -4230,7 +4791,10 @@ impl Session {
                 })
             }
             Merge::Clean(c) => {
-                self.check_claims(st, i, root, &c.hunks, policy, now)?;
+                {
+                    prof!("session.check_claims");
+                    self.check_claims(st, i, root, &c.hunks, policy, now)?;
+                }
                 // the test-only rewrite-merged-ranges mutant: theirs' ranges (what the live
                 // text changed since the base) become authored too
                 #[cfg(any(test, feature = "differential"))]
@@ -4248,16 +4812,30 @@ impl Session {
                         .collect();
                     crate::differential::set_d1_extra(theirs);
                 }
+                let words = Some(diff::whole_words(&live, &c.text, &c.hunks));
                 let edits = vec![Edit::Text {
                     root: root.to_owned(),
                     hunks: c.hunks,
                 }];
+                // neither is needed past here: the commit holds the live text before and after it
+                drop((base_text, live));
                 st.verb_hint = Some("write --base".to_owned());
                 st.next_turn = opts.turn;
                 st.next_view.result = opts.view;
-                let res =
-                    self.commit_edit(st, i, edits, ChangeKind::Edit, None, now, Vec::new())?;
-                let notes = self.edit_notes(st, i, &res, now, true);
+                let res = self.commit_written(
+                    st,
+                    i,
+                    edits,
+                    vec![words],
+                    ChangeKind::Edit,
+                    None,
+                    now,
+                    Vec::new(),
+                )?;
+                let notes = {
+                    prof!("session.notes");
+                    self.edit_notes(st, i, &res, now, true)
+                };
                 Ok(WriteReport {
                     outcome: WriteOutcome::Applied(res),
                     conflict_notes: Vec::new(),
@@ -4295,19 +4873,112 @@ impl Session {
 
     fn undo_redo(&self, conn: ConnId, req: &UndoRequest, origin: Origin) -> Result<UndoOutcome> {
         timed!(Undo);
-        let now = self.now();
-        let mut st = self.lock_for(conn)?;
-        let action = if origin == Origin::Undo {
-            Action::Undo
-        } else {
-            Action::Redo
-        };
-        let i = self.admit_edit(&mut st, conn, action, now)?;
-        if self.structured {
-            // by element (spec v1.10 §6a)
-            return self.undo_redo_structured(&mut st, i, req, origin, now);
+        // what the call lets go of under the lock (a step it takes, regions the byte bound
+        // takes) is freed when it returns, the lock released
+        let _free_later = undo::FreeLater::new();
+        // a step rebuilt off the lock comes back here: the request starts again with it held
+        // (admitted again, without a second charge on the rate limit)
+        let mut again: Option<steps::RebuiltAt> = None;
+        // a plan made off the lock comes back here to be applied, or made again
+        let mut planned: Option<plan_off::PlannedAt> = None;
+        let mut plans_off = 0;
+        let mut admitted = false;
+        // (test builds: the oracle's switch lets every step go once, before the first pass)
+        #[cfg(test)]
+        let mut first = true;
+        loop {
+            let now = self.now();
+            let mut g = self.lock_for(conn)?;
+            // the time this pass holds the lock (`undo.locked`)
+            let held = crate::timers::Scope::new(crate::timers::Path::UndoLocked);
+            let action = if origin == Origin::Undo {
+                Action::Undo
+            } else {
+                Action::Redo
+            };
+            let i = match admitted {
+                true => self.admit_edit_again(&mut g, conn, action, now)?,
+                false => self.admit_edit(&mut g, conn, action, now)?,
+            };
+            admitted = true;
+            if self.structured {
+                // by element (spec v1.10 §6a)
+                return self.undo_redo_structured(&mut g, i, req, origin, now);
+            }
+            let st = &mut *g;
+            if let Some(r) = again.take() {
+                if !self.install(st, r)? {
+                    // the step left the stack meanwhile, or its history was gone: nothing is
+                    // put back. A purge cleared the stack: said as any purge is (U19)
+                    return Ok(Self::left_meanwhile(st, i));
+                }
+            }
+            if let Some(p) = planned.take() {
+                if let Some(out) = self.take_planned(st, i, req, p, now)? {
+                    return Ok(out);
+                }
+                // it could not stand: planned again, from the steps as they are now
+                loop_work!("undo.plan.again", 1);
+            }
+            #[cfg(test)]
+            if std::mem::take(&mut first) {
+                let pid = st.members[i].p.pid.clone();
+                self.evict_for_tests(st, &pid);
+            }
+            let off_ok = plans_off < plan_off::PLAN_OFF_TRIES;
+            if !off_ok {
+                // the plans off the lock spent: this one is made on it
+                loop_work!("undo.plan.tries_spent", 1);
+            }
+            match self.undo_redo_locked(st, i, req, origin, off_ok, now)? {
+                Locked::Done(out) => return Ok(out),
+                Locked::Off(job) => {
+                    // rebuilt off the lock: the session takes other calls meanwhile
+                    drop(held);
+                    drop(g);
+                    again = Some(job.run()?);
+                    #[cfg(test)]
+                    if let Some(f) = steps::for_tests::BETWEEN.with(|b| b.borrow_mut().take()) {
+                        f();
+                    }
+                }
+                Locked::Plan(job) => {
+                    // planned off the lock: the session takes other calls meanwhile
+                    drop(held);
+                    drop(g);
+                    plans_off += 1;
+                    loop_work!("undo.plan.off", 1);
+                    // a test's call while the plan is made (`differential::with_undo_plan_hook`)
+                    #[cfg(any(test, feature = "differential"))]
+                    crate::differential::undo_plan_hook();
+                    #[cfg(test)]
+                    let holds = steps::for_tests::BETWEEN_WHILE_PLAN_HOLDS.with(|c| c.get());
+                    #[cfg(test)]
+                    if holds {
+                        if let Some(f) = steps::for_tests::BETWEEN.with(|b| b.borrow_mut().take()) {
+                            f();
+                        }
+                    }
+                    planned = Some(job.run());
+                    #[cfg(test)]
+                    if let Some(f) = steps::for_tests::BETWEEN.with(|b| b.borrow_mut().take()) {
+                        f();
+                    }
+                }
+            }
         }
-        let st = &mut *st;
+    }
+
+    /// [`Session::undo_redo`] under the session lock, once member `i` is admitted.
+    fn undo_redo_locked(
+        &self,
+        st: &mut State,
+        i: usize,
+        req: &UndoRequest,
+        origin: Origin,
+        off_ok: bool,
+        now: u64,
+    ) -> Result<Locked> {
         let pid = st.members[i].p.pid.clone();
         let h = st.hist.entry(pid.clone()).or_default();
         // an undo or redo closes the person's open group (U3 (f))
@@ -4322,7 +4993,7 @@ impl Session {
         } else {
             req.steps.max(1)
         };
-        let picked: Vec<usize> = (0..stack.len())
+        let mut picked: Vec<usize> = (0..stack.len())
             .rev()
             .filter(|&k| {
                 req.for_person
@@ -4334,53 +5005,116 @@ impl Session {
         if picked.is_empty() {
             if h.cleared {
                 h.cleared = false;
-                return Ok(UndoOutcome::ClearedByPurge);
+                return Ok(Locked::Done(UndoOutcome::ClearedByPurge));
+            }
+            // the step bound took this stack's oldest steps: they were there (U6)
+            let capped = crate::beta_plant::planted("history-lost-bound-everywhere")
+                || match origin {
+                    Origin::Undo => h.undo_capped,
+                    _ => h.redo_capped,
+                };
+            if stack.is_empty() && capped {
+                return Ok(Locked::Done(UndoOutcome::HistoryLost));
             }
             if origin == Origin::Undo && stack.is_empty() && self.history_lost(st, &pid)? {
-                return Ok(UndoOutcome::HistoryLost);
+                return Ok(Locked::Done(UndoOutcome::HistoryLost));
             }
-            return Ok(UndoOutcome::Nothing);
+            return Ok(Locked::Done(UndoOutcome::Nothing));
         }
         if req.mode == UndoMode::Drop {
             let b = Self::take_batches(st, &pid, origin, &picked).remove(0);
             if origin == Origin::Redo {
                 // a redo step dropped unapplied: the doc now differs from what the undos of the
-                // entries below it left (U17's run, v1.20)
+                // entries below it left (U17's run, v1.20); the copies they kept go
                 let h = st.hist.entry(pid.clone()).or_default();
-                h.redo.iter_mut().for_each(|b| b.run = None);
+                let mut ended = false;
+                for e in h.redo.iter_mut() {
+                    ended |= e.end_run();
+                }
+                if ended {
+                    h.count_bytes();
+                }
             }
-            return Ok(UndoOutcome::Dropped { change: b.seq });
+            return Ok(Locked::Done(UndoOutcome::Dropped { change: b.seq }));
         }
-        let mut batches: Vec<Batch> = picked.iter().map(|&k| stack[k].clone()).collect();
-        // U17's run (v1.20): only a redo of the top entries, in turn, can be on it
-        let top = picked
-            .iter()
-            .enumerate()
-            .all(|(j, &k)| k + 1 + j == stack.len());
-        if origin != Origin::Redo || !top {
-            batches.iter_mut().for_each(|b| b.run = None);
+        // a redo reads the runs of its top entries, in turn (U17, v1.20): their carried regions,
+        // let go while a run holds, needn't be rebuilt (`--partial` may read them, and so do the
+        // plants that ignore a run)
+        let reads_run = origin == Origin::Redo
+            && req.mode == UndoMode::All
+            && !crate::beta_plant::planted("redo-run-ignored")
+            && !crate::beta_plant::planted("redo-run-ignored-at-the-end");
+        // the picked steps' regions: rebuilt from the store where a step doesn't hold them
+        // (U6, v1.19); a step whose history is gone stops the request there
+        match self.ensure_regions(st, &pid, origin, &picked, reads_run)? {
+            steps::Ready::Off(job) => return Ok(Locked::Off(job)),
+            steps::Ready::Lost => return Ok(Locked::Done(UndoOutcome::HistoryLost)),
+            steps::Ready::Upto(n) => picked.truncate(n),
         }
-        let mode = if req.mode == UndoMode::Partial {
-            Mode::Partial
-        } else {
-            Mode::All
-        };
-        self.prov(st)?;
-        let client = st.members[i].client;
-        let next = ElemId::new(client, st.doc.clock_of(client));
-        let prov = st.prov.as_ref().expect("just built");
-        let order = st.doc.id_order();
-        let (steps, blocked) = match undo::plan(&st.texts, prov, next, order, batches, mode) {
-            Plan::Conflict { step, conflicts } => {
-                return Ok(UndoOutcome::Conflicts { step, conflicts })
-            }
-            Plan::Steps { steps, blocked } if steps.is_empty() => {
-                return Ok(UndoOutcome::Blocked {
-                    conflicts: blocked.unwrap_or_default(),
-                })
-            }
-            Plan::Steps { steps, blocked } => (steps, blocked),
-        };
+        // a large request is planned off the lock (`live/plan_off.rs`)
+        if off_ok && self.plan_off(st, &pid, origin, &picked) {
+            let job = self.plan_job(st, i, &pid, req, origin, &picked)?;
+            return Ok(Locked::Plan(Box::new(job)));
+        }
+        let out = self.undo_redo_planned(st, i, &pid, req, origin, &picked, now);
+        // a rebuilt step the request left on the stack (a conflict) is held as a cache again
+        self.evict(st, &pid);
+        out.map(Locked::Done)
+    }
+
+    /// Plan and apply the picked steps (each holding its regions) of member `i`'s request, on
+    /// the lock.
+    #[allow(clippy::too_many_arguments)]
+    fn undo_redo_planned(
+        &self,
+        st: &mut State,
+        i: usize,
+        pid: &str,
+        req: &UndoRequest,
+        origin: Origin,
+        picked: &[usize],
+        now: u64,
+    ) -> Result<UndoOutcome> {
+        let job = self.plan_job(st, i, pid, req, origin, picked)?;
+        match job.run_here() {
+            plan_off::Planned::Answer(o) => Ok(o),
+            plan_off::Planned::Steps {
+                steps,
+                blocked,
+                merged,
+            } => self.apply_planned(
+                st,
+                i,
+                pid,
+                req,
+                origin,
+                picked,
+                (steps, blocked, merged),
+                now,
+            ),
+        }
+    }
+
+    /// Apply the plan of member `i`'s request for the `picked` steps: its steps, whether a step
+    /// was blocked (`--partial`), and its steps composed when the request is one change.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_planned(
+        &self,
+        st: &mut State,
+        i: usize,
+        pid: &str,
+        req: &UndoRequest,
+        origin: Origin,
+        picked: &[usize],
+        plan: (
+            Vec<undo::StepPlan>,
+            Option<Vec<ConflictRegion>>,
+            Option<undo::MergedSteps>,
+        ),
+        now: u64,
+    ) -> Result<UndoOutcome> {
+        prof!("undo.apply_planned");
+        let (steps, blocked, merged) = plan;
         let n = steps.len();
         // the request is the pid's own run: an undo, or redos each on the run, whole (U17, v1.20)
         let own_run = origin == Origin::Undo || steps.iter().all(|p| p.on_run);
@@ -4389,72 +5123,157 @@ impl Session {
         } else {
             ChangeKind::Redo
         };
-        // the request is **one change** (U13): its steps, planned one by one above,
-        // composed into one edit per root (`undo::merge_steps`); still one redo (or undo)
-        // entry per step, each naming that change
-        let one = n > 1 && !undo::steps_applied_separately();
+        // the request is **one change** (U13): its steps, planned one by one, composed into one
+        // edit per root (`undo::merge_steps`); still one redo (or undo) entry per step, each
+        // naming that change
+        let one = merged.is_some();
         let mut skipped = Vec::new();
         let mut inverses = Vec::with_capacity(n);
-        let commit_steps: Vec<Step> = if one {
-            let merged = undo::merge_steps(st.doc.units(), &st.texts, &steps);
+        // whether a later step of the request touched each step (`Batch::touched`)
+        let mut touched = Vec::with_capacity(n);
+        // whose inverse the plan trimmed off the lock
+        let shrunk: Vec<bool> = steps.iter().map(|p| p.shrunk).collect();
+        // each step's windows, by the change that makes it (U6, v1.19): a step another step of
+        // the request touched keeps its regions instead (its change's record doesn't give them
+        // back), as does a step whose regions' roots aren't known, and every step when the store
+        // doesn't keep the history details (its windows wouldn't be written: held in memory, as
+        // before the windows were kept)
+        let keep = self.keeps_details(st);
+        let mut windows: Vec<Option<Vec<StepWindow>>> = Vec::with_capacity(n);
+        for p in &steps {
+            prof!("undo.windows");
+            let known = p.inverse.iter().all(|g| g.roots.is_some());
+            let held = !keep || !known || (one && p.entangled) || p.inverse.is_empty();
+            windows.push((!held).then(|| {
+                // one shared name per run of a root (regions are ordered by root)
+                let mut name: Option<Arc<str>> = None;
+                p.inverse
+                    .iter()
+                    .zip(&p.windows)
+                    .map(|(g, w)| {
+                        let (b, a) = if one { w.request } else { w.step };
+                        if name.as_deref() != Some(g.root.as_str()) {
+                            name = Some(Arc::from(g.root.as_str()));
+                        }
+                        let root = name.clone().expect("just named");
+                        StepWindow {
+                            root,
+                            before: (b.0 as u64, b.1 as u64),
+                            after: (a.0 as u64, a.1 as u64),
+                        }
+                    })
+                    .collect()
+            }));
+        }
+        // which steps have windows (the windows themselves go to the change, moved)
+        let has_windows: Vec<bool> = windows.iter().map(Option::is_some).collect();
+        let commit_steps: Vec<Step> = if let Some(merged) = merged {
             for p in steps {
                 skipped.extend(p.skipped);
+                touched.push(p.touched_later);
                 inverses.push((p.inverse, p.run));
+                // what else the plan held (its edits, in the request's): freed after the lock
+                undo::free_later((p.edits, p.restores, p.windows));
             }
+            let rows = windows
+                .into_iter()
+                .enumerate()
+                .filter_map(|(k, w)| Some((k as u32, w?)))
+                .collect();
             vec![Step {
                 edits: merged.edits,
                 kind,
                 of: None,
+                words: Vec::new(),
                 restores: Some(merged.restores),
                 elem_restores: grid::ElemRestores::default(),
+                windows: rows,
             }]
         } else {
             steps
                 .into_iter()
-                .map(|p| {
+                .zip(windows)
+                .map(|(p, w)| {
                     skipped.extend(p.skipped);
+                    touched.push(p.touched_later);
                     inverses.push((p.inverse, p.run));
                     Step {
                         edits: p.edits,
                         kind,
                         of: None,
+                        words: Vec::new(),
                         restores: Some(p.restores),
                         elem_restores: grid::ElemRestores::default(),
+                        windows: w.map(|w| (0, w)).into_iter().collect(),
                     }
                 })
                 .collect()
         };
         st.next_turn = req.turn;
         st.next_view.result = req.view;
-        st.run_of = own_run.then(|| pid.clone());
-        let committed = self.commit(st, i, commit_steps, now, Vec::new());
+        // the steps the request undoes lend their regions for the change, so it isn't carried
+        // through them (400,000 for a step of 400,000 places) only for the steps to go after it;
+        // a change that fails gives them back to a step still where it was (a reload clears the
+        // stacks)
+        let lent = Self::lend_regions(st, pid, origin, &picked[..n]);
+        // the pid's own run (U17, v1.20): their redo entries keep their runs through it
+        st.run_of = own_run.then(|| pid.to_owned());
+        let committed = {
+            prof!("undo.commit");
+            self.commit(st, i, commit_steps, now, Vec::new())
+        };
         st.run_of = None;
-        let (result, done) = committed?;
-        let seqs: Vec<Seq> = match one {
+        let (mut result, done) = match committed {
+            Ok(x) => x,
+            Err(e) => {
+                Self::give_back_regions(st, pid, origin, lent);
+                return Err(e);
+            }
+        };
+        // what they lent goes with them, freed after the lock
+        undo::free_later(lent);
+        // each step's change, and whether that change was made (one with nothing to apply
+        // isn't, and its step can only be held)
+        let seqs: Vec<(Seq, bool)> = match one {
             true => {
-                let seq = done
-                    .first()
-                    .and_then(|d| d.as_ref().map(|x| x.0))
-                    .unwrap_or(st.version);
-                vec![seq; n]
+                let made = done.first().and_then(|d| d.as_ref().map(|x| x.0));
+                vec![(made.unwrap_or(st.version), made.is_some()); n]
             }
             false => done
                 .into_iter()
-                .map(|d| d.map_or(st.version, |x| x.0))
+                .map(|d| d.map_or((st.version, false), |x| (x.0, true)))
                 .collect(),
         };
-        let consumed = Self::take_batches(st, &pid, origin, &picked[..n]);
-        for (((inv, run), seq), b) in inverses.into_iter().zip(seqs).zip(consumed) {
-            let batch = Batch {
-                seq,
-                on_behalf_of: b.on_behalf_of,
-                regions: inv,
-                // a redo entry keeps its regions as this undo left them (U17's run, v1.20)
-                run: (origin == Origin::Undo).then_some(run),
-                touched: false,
+        let consumed = Self::take_batches(st, pid, origin, &picked[..n]);
+        for (k, (((inv, run), (seq, made)), b)) in
+            inverses.into_iter().zip(seqs).zip(consumed).enumerate()
+        {
+            prof!("undo.push");
+            let how = match (has_windows[k], made) {
+                (true, true) => undo::Made::Step(if one { k as u32 } else { 0 }),
+                _ => undo::Made::Held,
             };
-            self.push_batch(st, &pid, batch, origin);
+            let mut b = b;
+            let mut batch = Batch::new(seq, b.on_behalf_of.take(), inv, how);
+            batch.touched = touched[k];
+            // kept for as long as the history holds it: trimmed to what it holds (v0.24), before
+            // its run may share it
+            if !shrunk[k] && !crate::beta_plant::planted("undo-batch-unshrunk") {
+                prof!("push.shrink");
+                batch.shrink();
+            }
+            // a redo entry keeps its regions as this undo left them (U17's run, v1.20), one owner
+            // by the cache (`Session::run_at_push`)
+            if origin == Origin::Undo {
+                Self::run_at_push(&mut batch, run, one, !shrunk[k]);
+            }
+            self.push_batch_as(st, pid, batch, origin, false);
+            // the step taken off the stack (its regions, perhaps 400,000 of them): freed once
+            // the call ends, off the lock
+            undo::free_later(b);
         }
+        // the change can be undone (redone) again: its steps are on the opposite stack
+        result.undoable = true;
         Ok(UndoOutcome::Applied {
             steps: n,
             result,
@@ -4466,6 +5285,7 @@ impl Session {
     /// Remove the batches at `idx` (newest first) from `pid`'s undo (or redo) stack;
     /// returns them in the same order.
     fn take_batches(st: &mut State, pid: &str, origin: Origin, idx: &[usize]) -> Vec<Batch> {
+        prof!("undo.take_batches");
         let h = st.hist.entry(pid.to_owned()).or_default();
         let stack = if origin == Origin::Undo {
             &mut h.undo
@@ -4480,13 +5300,53 @@ impl Session {
                 taken.push((k, b));
             }
         }
-        h.bytes = h.held_bytes();
+        h.count_bytes();
         idx.iter()
             .filter_map(|k| {
                 let at = taken.iter().position(|(j, _)| j == k)?;
                 Some(taken.swap_remove(at).1)
             })
             .collect()
+    }
+
+    /// The regions of the steps at `idx` of `pid`'s undo (or redo) stack, taken from them (a
+    /// count, not a copy), each with where it was and which step it was.
+    fn lend_regions(st: &mut State, pid: &str, origin: Origin, idx: &[usize]) -> Vec<Lent> {
+        let Some(h) = st.hist.get_mut(pid) else {
+            return Vec::new();
+        };
+        let stack = if origin == Origin::Undo {
+            &mut h.undo
+        } else {
+            &mut h.redo
+        };
+        idx.iter()
+            .filter_map(|&k| {
+                let b = stack.get_mut(k)?;
+                Some((k, b.seq, b.made.clone(), std::mem::take(&mut b.regions)))
+            })
+            .collect()
+    }
+
+    /// [`Session::lend_regions`]'s regions back to their steps, each that is still where it was
+    /// (a failed change that reloaded the doc cleared the stacks: theirs are dropped).
+    fn give_back_regions(st: &mut State, pid: &str, origin: Origin, lent: Vec<Lent>) {
+        let Some(h) = st.hist.get_mut(pid) else {
+            return;
+        };
+        let stack = if origin == Origin::Undo {
+            &mut h.undo
+        } else {
+            &mut h.redo
+        };
+        for (k, seq, made, regions) in lent {
+            match stack.get_mut(k) {
+                Some(b) if b.seq == seq && b.made == made && b.regions.is_empty() => {
+                    b.regions = regions;
+                }
+                _ => undo::free_later(regions),
+            }
+        }
     }
 
     /// Whether `pid` changed this doc before the session loaded (their undo history was
@@ -4545,6 +5405,7 @@ impl Session {
         let rs = self.store(&st)?.revert_stats(self.doc_id)?;
         let n = |x: usize| x as u64;
         let (mut undo, mut redo, mut regions, mut bytes) = (0, 0, 0, 0);
+        let (mut cache, mut held, mut fixed) = (0, 0, 0);
         for h in st.hist.values() {
             undo += h.undo.len();
             redo += h.redo.len();
@@ -4554,7 +5415,9 @@ impl Session {
                 .chain(&h.redo)
                 .map(|b| b.regions.len())
                 .sum::<usize>();
-            bytes += h.bytes;
+            // every step whole (what the stacks hold), and the regions held as a cache and for good
+            bytes += h.total_bytes();
+            (cache, held, fixed) = (cache + h.bytes, held + h.held, fixed + h.fixed);
         }
         let (rix, rnodes) = st
             .reverts
@@ -4575,6 +5438,9 @@ impl Session {
             ("redo_batches", n(redo)),
             ("undo_regions", n(regions)),
             ("undo_bytes", n(bytes)),
+            ("undo_cache_bytes", n(cache)),
+            ("undo_held_bytes", n(held)),
+            ("undo_fixed_bytes", n(fixed)),
             ("authors_kept", n(st.authors.len())),
             ("read_bases", n(st.read_bases.len())),
             ("revert_records", rs.count),
@@ -4596,7 +5462,9 @@ impl Session {
         ])
     }
 
-    /// Clear every stack; returns the batches dropped.
+    /// Clear every stack: the steps and the regions they hold, the one place both go (a purge, U19,
+    /// at its start and again in its writing transaction; `clear_undo_history`). Returns the
+    /// steps dropped.
     fn clear_stacks(st: &mut State) -> u64 {
         let mut n = 0;
         for h in st.hist.values_mut() {
@@ -4606,7 +5474,8 @@ impl Session {
             n += (h.undo.len() + h.redo.len()) as u64;
             h.undo.clear();
             h.redo.clear();
-            h.bytes = 0;
+            (h.bytes, h.held, h.fixed) = (0, 0, 0);
+            (h.undo_capped, h.redo_capped) = (false, false);
         }
         n
     }
@@ -4674,7 +5543,33 @@ impl Session {
         now: u64,
         versions: Vec<Version>,
     ) -> Result<EditResult> {
-        self.commit_edit_restoring(st, i, edits, None, kind, of, now, versions)
+        self.commit_written(st, i, edits, Vec::new(), kind, of, now, versions)
+    }
+
+    /// [`Session::commit_edit`] of a change made from a whole text: `words`, per edit, is the same
+    /// change as others are told of it ([`diff::whole_words`]; none: as it is).
+    #[allow(clippy::too_many_arguments)]
+    fn commit_written(
+        &self,
+        st: &mut State,
+        i: usize,
+        edits: Vec<Edit>,
+        words: Vec<Option<Vec<Hunk>>>,
+        kind: ChangeKind,
+        of: Option<u64>,
+        now: u64,
+        versions: Vec<Version>,
+    ) -> Result<EditResult> {
+        let step = Step {
+            edits,
+            words,
+            kind,
+            of,
+            restores: None,
+            elem_restores: grid::ElemRestores::default(),
+            windows: Vec::new(),
+        };
+        self.commit_step(st, i, step, now, versions)
     }
 
     /// [`Session::commit_edit`] of a step that puts elements back (a revert: per edit, per
@@ -4691,42 +5586,61 @@ impl Session {
         now: u64,
         versions: Vec<Version>,
     ) -> Result<EditResult> {
-        // a person's grouped edit (U3): what it may join, read before it lands
-        let group = st
-            .group_hint
-            .take()
-            .filter(|_| kind == ChangeKind::Edit && restores.is_none())
-            .filter(|_| st.members[i].p.kind != ParticipantKind::Agent)
-            .map(|token| (token, self.group_join(st, i, token, &edits, now)));
         let step = Step {
             edits,
+            words: Vec::new(),
             kind,
             of,
             restores,
             elem_restores: grid::ElemRestores::default(),
+            windows: Vec::new(),
         };
+        self.commit_step(st, i, step, now, versions)
+    }
+
+    fn commit_step(
+        &self,
+        st: &mut State,
+        i: usize,
+        step: Step,
+        now: u64,
+        versions: Vec<Version>,
+    ) -> Result<EditResult> {
+        // a person's grouped edit (U3): what it may join, read before it lands
+        let group = st
+            .group_hint
+            .take()
+            .filter(|_| step.kind == ChangeKind::Edit && step.restores.is_none())
+            .filter(|_| st.members[i].p.kind != ParticipantKind::Agent)
+            .map(|token| (token, self.group_join(st, i, token, &step.edits, now)));
         // a structured change is reversed by its record: its stack entry has no regions
         // (spec v1.10); `drop-deleted` goes on no stack (S11). Taken first, so a commit that
         // fails leaves nothing for the next change
         let stack = !std::mem::take(&mut st.no_stack);
-        let (res, mut done) = self.commit(st, i, vec![step], now, versions)?;
+        let (mut res, mut done) = self.commit(st, i, vec![step], now, versions)?;
+        prof!("session.undo_stack");
         if let Some((seq, regions)) = done
             .pop()
             .flatten()
             .filter(|(_, r)| stack && (!r.is_empty() || self.structured))
         {
             let pid = st.members[i].p.pid.clone();
-            let batch = Batch {
-                seq,
-                on_behalf_of: st.members[i].p.on_behalf_of.clone(),
-                regions,
-                run: None,
-                touched: false,
+            // a structured change is reversed by its record when it is used (it has no
+            // regions); a text change's regions are its record's, held as a cache (U6, v1.19)
+            let made = match self.structured {
+                true => undo::Made::Held,
+                false => undo::Made::Change,
             };
-            match group {
+            let batch = Batch::new(seq, st.members[i].p.on_behalf_of.clone(), regions, made);
+            // its maker can undo it: its step is on their stack, its record kept while it is
+            // (a typing group that undid itself leaves none)
+            res.undoable = match group {
                 Some((token, join)) => self.push_grouped(st, i, token, join, batch, now),
-                None => self.push_batch(st, &pid, batch, Origin::Edit),
-            }
+                None => {
+                    self.push_batch(st, &pid, batch, Origin::Edit);
+                    true
+                }
+            };
         }
         Ok(res)
     }
@@ -4775,15 +5689,29 @@ impl Session {
         i: usize,
         steps: Vec<Step>,
         now: u64,
-        mut versions: Vec<Version>,
+        versions: Vec<Version>,
     ) -> Result<(EditResult, Vec<Option<(Seq, Vec<Region>)>>)> {
         prof!("session.commit");
+        // the gaps this change joins are counted from nothing ([`EditResult::joined`])
+        st.joined_gaps = 0;
         timed!(Commit);
         // only the edit structured_guards just checked refuses a name with nothing behind it
         let refs_strict = match blob_refs::planted_stale_strict() {
             true => st.next_refs_strict,
             false => std::mem::take(&mut st.next_refs_strict),
         };
+        // the versions cut before this change, each of the doc as it is now
+        debug_assert!(versions.iter().all(|v| v.seq == st.version));
+        let authors = match versions.first() {
+            Some(v) => self.authors_now(st, &v.content),
+            None => None,
+        };
+        let with_authors = |version| Cut {
+            version,
+            authors: authors.clone(),
+            named_by: None,
+        };
+        let mut versions: Vec<Cut> = versions.into_iter().map(with_authors).collect();
         let n_steps = steps.len();
         let turn = st.next_turn.take();
         let pack_verb = st.next_verb.take();
@@ -4809,6 +5737,11 @@ impl Session {
             st.texts.clone()
         } else {
             Vec::new()
+        };
+        // and who wrote it, when the store keeps it
+        let orig_prov = match agent_cut && !self.structured && self.keeps_details(st) {
+            true => self.prov(st).ok().map(|p| p.clone()),
+            false => None,
         };
         // a structured doc's content before an agent's change (its version, if it cuts one)
         // (a change with no list op touches no row: it can't cut a version, so no snapshot)
@@ -4844,16 +5777,23 @@ impl Session {
             (true, false) => verb_named.clone(),
             (false, _) => Vec::new(),
         };
+        let client = self.engine_writer(st, i)?;
         let version_before = st.version;
         let mut applied: Vec<Applied> = Vec::new();
         let mut which: Vec<Option<usize>> = Vec::with_capacity(n_steps);
-        for step in steps {
+        // per applied step, the undo steps its change holds by their windows (`live/steps.rs`)
+        let mut step_rows: Vec<Vec<(u32, Vec<StepWindow>)>> = Vec::new();
+        for mut step in steps {
             #[cfg(any(test, feature = "differential"))]
             let refused = !applied.is_empty()
                 && crate::differential::apply_fault()
                     == Some(crate::differential::ApplyFault::LaterStepRefused);
             #[cfg(not(any(test, feature = "differential")))]
             let refused = false;
+            let (kind, of) = (step.kind, step.of);
+            // the undo steps its change holds by their windows (taken before the step goes to
+            // `apply_local`)
+            let windows = std::mem::take(&mut step.windows);
             // the pack's check of the step, on the doc after the steps before it: a later
             // step's refusal reloads the doc as any later step's does
             let result = if refused {
@@ -4863,21 +5803,21 @@ impl Session {
                     true => self.check_edit(st, &step.edits),
                     false => Ok(()),
                 }
-                .and_then(|()| {
-                    self.apply_local(st, i, step.edits, step.restores, step.elem_restores)
-                })
+                .and_then(|()| self.apply_local(st, i, step))
             };
             match result {
                 Ok(Some(mut a)) => {
-                    a.kind = step.kind;
-                    a.of = step.of;
+                    a.kind = kind;
+                    a.of = of;
                     which.push(Some(applied.len()));
+                    step_rows.push(windows);
                     applied.push(a);
                 }
                 Ok(None) => which.push(None),
                 // a doc the engine poisoned is reloaded, even when nothing was applied
                 Err(e) if applied.is_empty() && !poisons(&e) => return Err(e),
                 Err(e) => {
+                    plant_faulted_doc_read(st, &e);
                     self.recover(st, &e.to_string());
                     return Err(e);
                 }
@@ -4910,10 +5850,21 @@ impl Session {
                             > total.saturating_mul(c.agent_version_percent)
                 }
                 None => {
+                    prof!("commit.version_first");
                     let lines = a.added.max(a.removed);
-                    let total: usize = orig.iter().map(|(_, t)| position::line_count(t)).sum();
-                    lines > c.agent_version_lines
-                        || lines.saturating_mul(100) > total.saturating_mul(c.agent_version_percent)
+                    let total: usize = orig.iter().map(|(_, t)| t.line_count()).sum();
+                    let bytes: usize = orig.iter().map(|(_, t)| t.len()).sum();
+                    let over = |part: usize, whole: usize| {
+                        part.saturating_mul(100) > whole.saturating_mul(c.agent_version_percent)
+                    };
+                    let changed = a.bytes.0.max(a.bytes.1);
+                    let of_bytes = over(changed, bytes)
+                        || crate::beta_plant::planted("agent-version-by-lines-only");
+                    // whatever the lines say: one line of many may hold most of the text
+                    let most = c.agent_version_percent <= 100
+                        && changed > bytes / 2
+                        && !crate::beta_plant::planted("agent-version-misses-most-of-it");
+                    lines > c.agent_version_lines || (over(lines, total) && of_bytes) || most
                 }
             };
             if cut {
@@ -4926,12 +5877,28 @@ impl Session {
                     snap,
                     now,
                 );
-                versions.insert(0, v);
+                let authors = match &orig_prov {
+                    // a table's or a deck's: its writes are the store's, which has no change of
+                    // this step yet
+                    None if self.structured => self.value_authors(st, &v.content, &[]),
+                    None => None,
+                    Some(p) => {
+                        let owners = self.owners(st).is_ok();
+                        owners.then(|| self.text_authors(st, p, &orig)).flatten()
+                    }
+                };
+                let cut = Cut {
+                    version: v,
+                    authors,
+                    named_by: None,
+                };
+                versions.insert(0, cut);
             }
         }
         let pid = st.members[i].p.pid.clone();
         let m = &st.members[i];
-        let (client, via, obo) = (m.client, m.p.via.clone(), m.p.on_behalf_of.clone());
+        let (via, obo) = (m.p.via.clone(), m.p.on_behalf_of.clone());
+        let shares = m.shares;
         let wire = m.wire;
         // the author's kind as the host stamped it at join (an agent for a person is an agent),
         // recorded only with the session's switch on (`Config::record_author_kinds`)
@@ -4952,6 +5919,9 @@ impl Session {
             }
         };
         let mut positions = native.as_ref().map(|(_, p)| p.iter().copied());
+        // who the log says made it: the writer, or who shares it, whose id is their connection's
+        let logged = shared::logged(shares, client, wire);
+        let mut rows = step_rows.into_iter();
         for a in &mut applied {
             let update = std::mem::take(&mut a.update);
             if catching_up {
@@ -4963,7 +5933,7 @@ impl Session {
             };
             entries.push(LogEntry {
                 author: pid.clone(),
-                client,
+                client: logged,
                 at_ms: now,
                 via: via.clone(),
                 body,
@@ -5016,6 +5986,7 @@ impl Session {
                 row_marks,
                 col_remap,
                 note_rows: std::mem::take(&mut next_note_rows),
+                step_windows: rows.next().unwrap_or_default(),
                 blob_refs: BlobRefScan {
                     roots: self.pack.blob_ref_roots(),
                     strict: refs_strict,
@@ -5023,24 +5994,80 @@ impl Session {
             });
         }
         // person-writer rows changed since the last change landed ride in its transaction
-        st.writers.writable(client);
+        if !shares {
+            st.writers.writable(client);
+        }
         let writer_rows = st.writers.dirty();
         let records = native.map(|(r, _)| r);
-        // its connection's first change on a writer others have had: the mark that says so
-        let window = self.config.live_window_events;
-        let life = st.lives.mark(client, wire, st.version, window);
+        // its connection's first change on a writer others have had: the mark that says so. A change
+        // under the shared writer needs none: its log entry names the connection
+        // the window, once this change is in it, in numbers: the lost ones aren't changes
+        let (last, window) = (st.version, self.config.live_window_events);
+        let window = window.max(1) - 1;
+        let window = st.lost.reach(last, window).saturating_add(1);
+        let life = match shares {
+            true => None,
+            false => st.lives.mark(client, wire, last, window),
+        };
+        let draws = self.shared_draws(st, shares, client);
+        // Nothing of the change is told before its commit: the events, the editor's caret and
+        // span, the claims it ends, its undo step and its result all come after `commit_rows`, so
+        // no observer sees, or anchors on, a change the disk then refused (its ids included). The
+        // plant `told-before-commit` tells the subscribers first
+        if crate::beta_plant::planted("told-before-commit") {
+            for (a, seq) in applied.iter().zip(st.version + 1..) {
+                for (root, hunks) in &a.roots {
+                    let ev = ChangeEvent {
+                        version: seq,
+                        pid: pid.clone(),
+                        client: wire,
+                        via: via.clone(),
+                        root: root.clone(),
+                        hunks: hunks.clone(),
+                        at_ms: now,
+                        on_behalf_of: obo.clone(),
+                        applied: crate::elem::Applied::Text {
+                            root: root.clone(),
+                            hunks: hunks.clone(),
+                        },
+                        hidden: Vec::new(),
+                        kind: a.kind,
+                        turn,
+                        verb: pack_verb.map(str::to_owned),
+                        kept_pairs: Vec::new(),
+                    };
+                    Self::broadcast(st, ev);
+                }
+            }
+        }
+        let mut landed = false;
         let appended = self.commit_rows(
             st,
             &entries,
             &changes,
             &versions,
             &writer_rows,
-            life.as_ref(),
+            crate::store::By {
+                life: life.as_ref(),
+                // the plant: the first who writes under it owns it
+                shared: shares && !crate::beta_plant::planted("shared-writer-owned"),
+                draws,
+            },
             records.as_deref(),
+            &mut landed,
         );
         let seqs = match appended {
             Ok(s) => s,
             Err(e) => {
+                // in the store all the same: what landed under the shared writer is recorded
+                // before the reload, which keeps the session's record of it (the plant: not)
+                if landed
+                    && shares
+                    && !crate::beta_plant::planted("commit-shared-told-after-the-check")
+                {
+                    self.shared_landed(st, &pid);
+                    st.lives.logged(wire);
+                }
                 // the doc is loaded again as its store holds it: a native doc's pending records
                 // go with the old instance, so none is written out of step with the store. The
                 // plant `native-commit-skips-recover` keeps a native doc as the failure left it
@@ -5053,11 +6080,15 @@ impl Session {
             }
         };
         st.writers.stored(&writer_rows);
+        if shares {
+            self.shared_landed(st, &pid);
+            st.lives.logged(wire);
+        }
         if let (Some(life), Some(&first)) = (life, seqs.first()) {
             st.lives.landed(first, life);
         }
-        // the change's owner row landed with it: D1's owners follow
-        if let Some(o) = st.owners.as_mut() {
+        // the change's owner row landed with it: D1's owners follow (nobody owns the shared writer)
+        if let Some(o) = st.owners.as_mut().filter(|_| !shares) {
             o.entry(client).or_insert_with(|| pid.clone());
         }
         if let Some(ix) = st.reverts.as_mut() {
@@ -5067,7 +6098,7 @@ impl Session {
         if let Some(c) = st.disk.as_mut().and_then(|d| d.catch_up.as_mut()) {
             c.extend(caught);
         }
-        if let Some(v) = versions.iter().map(|v| v.seq).max() {
+        if let Some(v) = versions.iter().map(|v| v.version.seq).max() {
             st.last_version_seq = st.last_version_seq.max(v);
         }
         self.note_visits(st, i);
@@ -5076,6 +6107,7 @@ impl Session {
         let mut changed = Vec::new();
         let (mut added, mut removed) = (0, 0);
         let mut last_end = None;
+        let mut edited = None;
         let mut regions_of = Vec::with_capacity(applied.len());
         let (mut elems, mut hidden) = (Vec::new(), Vec::new());
         let mut streams: Vec<crate::elem::Applied> = Vec::new();
@@ -5094,27 +6126,36 @@ impl Session {
             if st.authors.len() > AUTHORS_KEPT {
                 st.authors.pop_front();
             }
-            for (root, hunks) in &a.roots {
+            // each root's event: one copy of its hunks, and the hunks themselves (moved: nothing
+            // reads them after) in its applied form (`commit.hunks_copied`)
+            for (root, hunks) in a.roots {
+                loop_work!("commit.hunks_copied", 1);
+                let told = hunks.clone();
+                // the plant `event-hunks-copied-twice`: the applied form a second copy, as before
+                let hunks = match crate::beta_plant::planted("event-hunks-copied-twice") {
+                    true => {
+                        loop_work!("commit.hunks_copied", 1);
+                        told.clone()
+                    }
+                    false => hunks,
+                };
                 let ev = ChangeEvent {
                     version: *seq,
                     pid: pid.clone(),
                     client: wire,
                     via: via.clone(),
                     root: root.clone(),
-                    hunks: hunks.clone(),
+                    hunks: told,
                     at_ms: now,
                     on_behalf_of: obo.clone(),
-                    applied: crate::elem::Applied::Text {
-                        root: root.clone(),
-                        hunks: hunks.clone(),
-                    },
+                    applied: crate::elem::Applied::Text { root, hunks },
                     hidden: Vec::new(),
                     kind: a.kind,
                     turn,
                     verb: pack_verb.map(str::to_owned),
                     kept_pairs: Vec::new(),
                 };
-                Self::broadcast(st, &ev);
+                Self::broadcast(st, ev);
             }
             for x in &a.stream {
                 let ev = ChangeEvent {
@@ -5137,7 +6178,7 @@ impl Session {
                     verb: pack_verb.map(str::to_owned),
                     kept_pairs: Vec::new(),
                 };
-                Self::broadcast(st, &ev);
+                Self::broadcast(st, ev);
             }
             {
                 prof!("commit.size_after");
@@ -5146,6 +6187,7 @@ impl Session {
             streams.extend(a.stream.iter().cloned());
             if n_steps == 1 {
                 changed = a.changed;
+                edited = a.edited;
                 (added, removed) = (a.added, a.removed);
                 elems = a.counts;
                 hidden = a.hidden;
@@ -5212,8 +6254,8 @@ impl Session {
         }
         if n_steps > 1 {
             for (root, before) in &orig {
-                let after = self.text_of(st, root)?.1;
-                if before.as_str() != after {
+                let after = &st.texts[self.text_of(st, root)?.0].1;
+                if before != after {
                     let hs = diff::hunks(before, after);
                     changed.extend(summary::changed_lines(root, after, &hs));
                     let (a, r) = summary::line_counts(before, after, &hs);
@@ -5223,7 +6265,11 @@ impl Session {
             }
         }
         let span = changed_span(&changed);
-        let edited = span.as_ref().and_then(|l| {
+        // one step: the lines its hunks touched; several (an undo of steps), or a change that
+        // isn't the text path's: from its changed lines
+        let edited = edited.or_else(|| {
+            prof!("commit.edited_span");
+            let l = span.as_ref()?;
             let t = self.text_of(st, &l.root).ok()?.1;
             let (s, e, _) = awareness::line_span(t, l.first, l.last)?;
             Some((l.root.clone(), s, e))
@@ -5278,6 +6324,10 @@ impl Session {
                 hidden,
                 view,
                 durable: self.durable_now(st),
+                joined: std::mem::take(&mut st.joined_gaps),
+                // (the caller says so once its maker's step is pushed)
+                undoable: false,
+                waiting_purged: None,
             },
             done,
         ))
@@ -5285,19 +6335,22 @@ impl Session {
 
     /// A change's one store transaction: its log rows, summaries, versions and person-writer
     /// rows, and a native doc's engine `records` (its pending ones, which then leave the doc's
-    /// pending tail). Returns the log positions.
+    /// pending tail). Returns the log positions. `landed` is set once the store has the change, so a
+    /// failure after it (a native doc out of step) is told apart from one before.
     #[allow(clippy::too_many_arguments)]
     fn commit_rows(
         &self,
         st: &mut State,
         entries: &[LogEntry],
         changes: &[NewChange],
-        versions: &[Version],
+        versions: &[Cut],
         writers: &[(ClientId, String, crate::store::PersonWriterRow)],
-        life: Option<&crate::store::NewLife>,
+        by: crate::store::By<'_>,
         records: Option<&[Vec<u8>]>,
+        landed: &mut bool,
     ) -> Result<Vec<Seq>> {
         prof!("commit.store");
+        store_part!();
         timed!(CommitStore);
         let s = self.store(st)?.clone();
         planted_store_commit_fails()?;
@@ -5318,9 +6371,12 @@ impl Session {
                 changes,
                 versions,
                 writers,
-                life,
+                by,
                 &refs,
+                st.wa(),
             )?;
+            // in the store from here on, whatever fails below
+            *landed = true;
             self.native_committed(st, gen)?;
             return Ok(seqs);
         }
@@ -5328,7 +6384,17 @@ impl Session {
             records.is_none(),
             "engine records without the native engine"
         );
-        Ok(s.commit_changes_with(self.doc_id, entries, changes, versions, writers, life)?)
+        let seqs = s.commit_changes_with(
+            self.doc_id,
+            entries,
+            changes,
+            versions,
+            writers,
+            by,
+            st.wa(),
+        )?;
+        *landed = true;
+        Ok(seqs)
     }
 
     /// The rows and the column mapping an undo, redo, revert or restore marks again: what it
@@ -5346,47 +6412,164 @@ impl Session {
         Ok((rows, remap))
     }
 
+    /// A fresh text change made to fit the native engine's limit on one update's events
+    /// (`Limits::events_per_update`, read from the doc), counted as the engine counts what a change
+    /// carries: a segment for what a place inserts and one for each run of elements it deletes (one
+    /// writer's, their IDs in a row: [`delete_breaks`]). Past the limit, the closest places are
+    /// joined until it isn't, in one pass ([`diff::join_to_fit`]); a root's budget is the limit
+    /// less what the change's other roots count. The joined gaps are counted in
+    /// [`EditResult::joined`]. Returns whether the change is within the limit by this count: `false`
+    /// where no joining fits it (the engine then refuses it as it is, nothing applied); `true` on Yrs.
+    #[cfg(feature = "native")]
+    fn fit_native(&self, st: &mut State, canon: &mut [Edit]) -> Result<bool> {
+        let Some(limits) = st.doc.native_limits() else {
+            return Ok(true);
+        };
+        let limit = limits.events_per_update as usize;
+        #[cfg(any(test, feature = "differential"))]
+        let took = std::time::Instant::now();
+        let prov = st.prov.as_ref().expect("built before a fresh change");
+        // each text root's deleted runs, and what its part of the change counts
+        let mut parts: Vec<(usize, Vec<usize>, usize)> = Vec::new();
+        for (k, e) in canon.iter().enumerate() {
+            let Edit::Text { root, hunks } = e else {
+                continue;
+            };
+            let (Some(first), Some(last)) = (hunks.first(), hunks.last()) else {
+                continue;
+            };
+            let text = self.text_of(st, root)?.1.as_str();
+            let breaks = delete_breaks(prov, root, text, first.start, last.end);
+            let count = hunks
+                .iter()
+                .map(|h| usize::from(!h.insert.is_empty()) + pieces(&breaks, h.start, h.end))
+                .sum();
+            parts.push((k, breaks, count));
+        }
+        let mut total: usize = parts.iter().map(|p| p.2).sum();
+        #[cfg(any(test, feature = "differential"))]
+        let came = total;
+        let mut joined = 0;
+        // test-only plant: the change sent as it came, said to fit (the engine's refusal, then
+        // the halving, are all that is left)
+        let uncounted = crate::beta_plant::planted("native-fit-uncounted");
+        for (k, breaks, count) in &mut parts {
+            if total <= limit || uncounted {
+                break;
+            }
+            let Edit::Text { root, hunks } = &mut canon[*k] else {
+                unreachable!("a text edit (above)")
+            };
+            let text = self.text_of(st, root)?.1.as_str();
+            let budget = limit.saturating_sub(total - *count);
+            let runs = |lo: usize, hi: usize| pieces(breaks, lo, hi);
+            match diff::join_to_fit(text, std::mem::take(hunks), runs, budget) {
+                Ok((h, n, c)) => {
+                    (*hunks, joined) = (h, joined + n);
+                    (total, *count) = (total - *count + c, c);
+                }
+                // no joining fits this root's part: it stays as it is
+                Err((h, _)) => *hunks = h,
+            }
+        }
+        st.joined_gaps += joined;
+        #[cfg(any(test, feature = "differential"))]
+        crate::differential::note_fit_try(crate::differential::FitTry {
+            took: took.elapsed(),
+            counted: Some((came, total)),
+        });
+        Ok(total <= limit || uncounted)
+    }
+
+    /// The backstop of [`Session::fit_native`]: the engine refused a change this count said fits
+    /// (its count is its own), so half the places each text root has now, the closest joined
+    /// ([`diff::join_closest`]). Returns whether it joined anything: `false` where one place is
+    /// all that is left.
+    #[cfg(feature = "native")]
+    fn halve_native(&self, st: &mut State, canon: &mut [Edit]) -> Result<bool> {
+        #[cfg(any(test, feature = "differential"))]
+        let took = std::time::Instant::now();
+        let mut joined = 0;
+        for e in canon.iter_mut() {
+            let Edit::Text { root, hunks } = e else {
+                continue;
+            };
+            let text = self.text_of(st, root)?.1.as_str();
+            let most = hunks.len() / 2;
+            let (h, n) = diff::join_closest(text, std::mem::take(hunks), most);
+            (*hunks, joined) = (h, joined + n);
+        }
+        st.joined_gaps += joined;
+        #[cfg(any(test, feature = "differential"))]
+        crate::differential::note_fit_try(crate::differential::FitTry {
+            took: took.elapsed(),
+            counted: None,
+        });
+        Ok(joined > 0)
+    }
+
     /// Put a batch on `pid`'s undo stack (an edit, a redo) or redo stack (an undo), within
-    /// [`Config::undo_depth`] and [`Config::undo_max_bytes`] per pid (oldest first, U6). A
-    /// new edit clears the redo stack (U7).
-    fn push_batch(&self, st: &mut State, pid: &str, mut batch: Batch, origin: Origin) {
+    /// [`Config::undo_depth`] steps per stack (oldest first, U6) and [`Config::undo_max_bytes`]
+    /// of regions held per pid, both stacks: over it, the oldest steps let their regions go and
+    /// stay on the stack (U6, v1.19; `live/steps.rs`). A new edit clears the redo stack (U7).
+    /// The step is checked as it is pushed (sampled: [`Session::check_pushed`]).
+    fn push_batch(&self, st: &mut State, pid: &str, batch: Batch, origin: Origin) {
+        self.push_batch_as(st, pid, batch, origin, true);
+    }
+
+    /// [`Session::push_batch`]; `shrink` false for a batch whose regions were trimmed already
+    /// (an undo's or a redo's inverse, planned off the lock: `live/plan_off.rs`).
+    fn push_batch_as(
+        &self,
+        st: &mut State,
+        pid: &str,
+        mut batch: Batch,
+        origin: Origin,
+        shrink: bool,
+    ) {
         let c = &self.config;
         // kept for as long as the history holds it: trimmed to what it holds (v0.24)
-        if !crate::beta_plant::planted("undo-batch-unshrunk") {
+        if shrink && !crate::beta_plant::planted("undo-batch-unshrunk") {
+            prof!("push.shrink");
             batch.shrink();
         }
         let h = st.hist.entry(pid.to_owned()).or_default();
-        let History {
-            undo, redo, bytes, ..
-        } = h;
         if origin == Origin::Edit {
-            redo.clear();
+            h.redo.clear();
+            h.redo_capped = false;
         }
         let dst = if origin == Origin::Undo {
-            &mut *redo
+            &mut h.redo
         } else {
-            &mut *undo
+            &mut h.undo
         };
         dst.push_back(batch);
+        let mut capped = false;
         while dst.len() > c.undo_depth {
             dst.pop_front();
+            capped = true;
         }
-        // a region's size changes as it is carried (theirs, U10 v1.7): counted afresh
-        *bytes = undo.iter().chain(redo.iter()).map(Batch::bytes).sum();
-        // over the byte bound: drop this pid's oldest batches, either stack
-        while *bytes > c.undo_max_bytes {
-            let from_undo = match (undo.front(), redo.front()) {
-                (Some(u), Some(r)) => u.seq <= r.seq,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            let s = if from_undo { &mut *undo } else { &mut *redo };
-            *bytes -= s.pop_front().map_or(0, |b| b.bytes());
+        if capped {
+            match origin {
+                Origin::Undo => h.redo_capped = true,
+                _ => h.undo_capped = true,
+            }
         }
         h.cleared = false;
         // any push closes the open group; a grouped edit opens it again (U3 (e))
         h.open = None;
+        {
+            prof!("push.check");
+            self.check_pushed(st, pid, origin);
+        }
+        // a redo entry whose run holds: the run owns the one copy (U17, v1.20; `live/steps.rs`)
+        if origin == Origin::Undo {
+            Self::let_go_beside_run(st, pid);
+        }
+        {
+            prof!("push.evict");
+            self.evict(st, pid);
+        }
     }
 
     /// Apply one change to the in-memory doc and carry every stored position through it.
@@ -5398,18 +6581,26 @@ impl Session {
     /// puts back (U23); every other insertion is fresh, its own root. The provenance map
     /// follows exactly: the new elements' IDs are the member's next clocks as the engine
     /// applied them ([`crate::engine::Made`]), and each restored run gets a provenance row
-    /// ([`Applied::prov_rows`]).
-    fn apply_local(
-        &self,
-        st: &mut State,
-        i: usize,
-        edits: Vec<Edit>,
-        restores: Option<Vec<Option<Vec<Ids>>>>,
-        elem_restores: grid::ElemRestores,
-    ) -> Result<Option<Applied>> {
+    /// ([`Applied::prov_rows`]). An undo's or a redo's change makes no regions
+    /// ([`Applied::regions`]): its steps come from its plan; only their bounds, for the revert
+    /// index.
+    fn apply_local(&self, st: &mut State, i: usize, step: Step) -> Result<Option<Applied>> {
+        let keep_regions = !matches!(step.kind, ChangeKind::Undo | ChangeKind::Redo);
+        let Step {
+            edits,
+            words,
+            restores,
+            elem_restores,
+            ..
+        } = step;
         prof!("session.apply_local");
         if edits.iter().any(|e| !matches!(e, Edit::Text { .. })) {
             return self.apply_structured(st, i, edits, elem_restores);
+        }
+        #[cfg(any(test, feature = "differential"))]
+        if crate::differential::apply_fault() == Some(crate::differential::ApplyFault::TextRefused)
+        {
+            return Err(SessionError::BadEdit("a planted refusal".into()));
         }
         #[cfg(any(test, feature = "differential"))]
         if crate::differential::mark_mutant()
@@ -5428,7 +6619,7 @@ impl Session {
                 }
             }
         }
-        let client = st.members[i].client;
+        let client = self.engine_writer(st, i)?;
         let pid = st.members[i].p.pid.clone();
         // D1 applies to a fresh change: no roots given (undo, redo and revert put back
         // exact elements and are left as they are)
@@ -5461,6 +6652,27 @@ impl Session {
             canon.push(Edit::Text { root, hunks });
             roots_of.push(r);
         }
+        // a native doc's live text stays within its cap (`live/native.rs`), nothing applied
+        // (asked before any of the work below: what D1 rewrites changes no size, so the hunks as
+        // given say how long the text will be, and a refusal costs only reading them)
+        let caps = |st: &mut State, canon: &[Edit]| -> Result<Option<usize>> {
+            prof!("session.caps");
+            text_cap::check_text_cap(&st.doc, &st.texts, canon)?;
+            // the file stays within its pack's live size limit (`live/file_cap.rs`), nothing applied
+            file_cap::check(
+                &*self.pack,
+                &self.schema,
+                &st.codec,
+                &st.texts,
+                canon,
+                &mut st.file_cap,
+            )
+        };
+        let breaks = match old_loops!() {
+            // the old way: asked once D1 has rewritten the hunks (below)
+            true => None,
+            false => Some(caps(st, &canon)?),
+        };
         // the map is needed to name what the change deletes (built once per load)
         {
             prof!("session.prov_build");
@@ -5473,6 +6685,7 @@ impl Session {
         // hunk channel takes the authored ones (E-LIVE r2.1), which give the same text.
         let mut channel: Vec<Option<Vec<Hunk>>> = vec![None; canon.len()];
         if fresh {
+            prof!("session.widen");
             self.owners(st)?;
             let tokens = self.d1_tokens();
             let extra = take_d1_extra();
@@ -5485,39 +6698,58 @@ impl Session {
                 }
                 let text = self.text_of(st, root)?.1;
                 let prov = st.prov.as_ref().expect("built above");
-                let owners = st.owners.as_ref().expect("built above");
-                let wide = d1_hunks(text, hunks, tokens, prov, root, owners, &pid, &extra);
+                let who = owned::Who {
+                    store: self.store(st)?,
+                    doc: self.doc_id,
+                    owners: st.owners.as_ref().expect("built above"),
+                    pid: &pid,
+                };
+                let wide = d1_hunks(text, hunks, tokens, prov, root, &who, &extra);
                 if wide != *hunks {
                     channel[k] = Some(std::mem::replace(hunks, wide));
                 }
             }
         }
-        // a native doc's live text stays within its cap (`live/native.rs`), nothing applied
-        text_cap::check_text_cap(&st.doc, &st.texts, &canon)?;
-        // the file stays within its pack's live size limit (`live/file_cap.rs`), nothing applied
-        let breaks = file_cap::check(
-            &*self.pack,
-            &self.schema,
-            &st.codec,
-            &st.texts,
-            &canon,
-            &mut st.file_cap,
-        )?;
+        // a change made from a whole text is told to others by its words, the same text
+        let told_as = canon
+            .iter()
+            .zip(words.into_iter().chain(std::iter::repeat(None)));
+        let told_as: Vec<Option<Vec<Hunk>>> = told_as.map(|(_, w)| w).collect();
+        let breaks = match breaks {
+            Some(b) => b,
+            None => caps(st, &canon)?,
+        };
+        // the native engine takes a change of at most so many events (its limit, read from it): a
+        // fresh change past it has its closest places joined until the count fits (`fit_native`)
+        #[cfg(feature = "native")]
+        let fits = !fresh || self.fit_native(st, &mut canon)?;
         let clock_before = st.doc.clock_of(client);
-        let made = match st.texts_owned {
-            true => match st
-                .doc
-                .edit_made_with_texts(client, &canon, &plan_texts(&st.texts))
+        let made = {
+            prof!("session.engine_edit");
+            #[cfg_attr(not(feature = "native"), allow(unused_mut))]
+            let mut made = engine_edit(st, client, &canon);
+            // past the engine's limit after all, where the count said it fits (the engine's count
+            // is its own; nothing was applied): fewer places (`halve_native`), until one is all
+            // that is left
+            #[cfg(feature = "native")]
+            while matches!(&made, Err(DocError::Engine { code, .. }) if *code == "MPCE-E980")
+                && fresh
+                && fits
+                && self.halve_native(st, &mut canon)?
             {
+                made = engine_edit(st, client, &canon);
+            }
+            match made {
                 Ok(m) => m,
                 Err(e) => {
                     // refused, nothing applied: a canary finding (the session's text isn't the
                     // doc's) is reported and the session takes the doc's texts back
-                    self.report_engine_checks(st, st.next_seq());
+                    if st.texts_owned {
+                        self.report_engine_checks(st, st.next_seq());
+                    }
                     return Err(e.into());
                 }
-            },
-            false => st.doc.edit_made(client, &canon)?,
+            }
         };
         let Some(update) = made.edited.update else {
             return Ok(None);
@@ -5527,6 +6759,8 @@ impl Session {
             self.report_engine_checks(st, st.next_seq());
         }
         let firsts = made.firsts;
+        // without regions, their bounds (the revert index's)
+        let mut bounds: Vec<(String, usize, usize)> = Vec::new();
         let mut a = Applied {
             span: Some((clock_before, st.doc.clock_of(client))),
             update,
@@ -5540,7 +6774,9 @@ impl Session {
             changed: Vec::new(),
             added: 0,
             removed: 0,
+            bytes: (0, 0),
             last_end: None,
+            edited: None,
             elems: Vec::new(),
             counts: Vec::new(),
             stream: Vec::new(),
@@ -5548,8 +6784,12 @@ impl Session {
             hidden: Vec::new(),
         };
         let mut prov = st.prov.take().expect("built above");
-        for (((e, restored), firsts), authored) in
-            canon.into_iter().zip(roots_of).zip(firsts).zip(channel)
+        for ((((e, restored), firsts), authored), words) in canon
+            .into_iter()
+            .zip(roots_of)
+            .zip(firsts)
+            .zip(channel)
+            .zip(told_as)
         {
             let Edit::Text { root, hunks } = e else {
                 unreachable!("canonical edits are text edits (checked above)")
@@ -5557,14 +6797,34 @@ impl Session {
             if hunks.is_empty() {
                 continue;
             }
-            // what the channel and the summaries report: the authored hunks (D1)
-            a.widened |= authored.is_some();
-            let told = authored.unwrap_or_else(|| hunks.clone());
+            // what its author changed (D1): claims, carets and the summaries go by it, so nobody's
+            // claim or caret moves for more than that; and what the channel, the live window and the
+            // store tell others: the same, or the words of it
+            // (read where it is: the list kept for the change below is the one it reads, moved
+            // there, not a copy; `commit.hunks_copied` counts every copy of a change's hunks)
+            let widened = authored.is_some();
+            let told: std::borrow::Cow<'_, [Hunk]> = match &authored {
+                Some(t) => std::borrow::Cow::Borrowed(t),
+                // the plant `told-hunks-copied`: a copy of the hunks to read, as before
+                None if crate::beta_plant::planted("told-hunks-copied") => {
+                    loop_work!("commit.hunks_copied", 1);
+                    std::borrow::Cow::Owned(hunks.clone())
+                }
+                None => std::borrow::Cow::Borrowed(&hunks),
+            };
+            let words = words.filter(|w| **w != *told);
+            a.widened |= match &words {
+                Some(w) => *w != hunks,
+                None => widened,
+            };
             let (ti, _) = self.text_of(st, &root)?;
             // the text before, shared: the live text takes a new one below, and this one is
             // never written through (the disk replica and read bases may hold it, v0.24)
             let before = SharedText::clone(&st.texts[ti].1);
-            let after = diff::apply(&before, &hunks);
+            let after = {
+                prof!("session.new_text");
+                before.edited(&hunks)
+            };
             // (a doc whose texts the session owns is checked by the canary, and a walk per
             // edit here would undo what owning them saves)
             debug_assert!(
@@ -5573,12 +6833,15 @@ impl Session {
             );
             // per hunk: the roots it deletes, what it inserts (its IDs, the roots it puts
             // back), and the provenance rows of what it puts back
+            let spans: Vec<(usize, usize)> = hunks.iter().map(|h| (h.start, h.end)).collect();
+            let gone = {
+                prof!("session.prov_roots");
+                prov.roots_of(&root, &before, &spans)
+            };
             let mut pairs = Vec::with_capacity(hunks.len());
             let mut ins = Vec::with_capacity(hunks.len());
-            for (k, h) in hunks.iter().enumerate() {
-                prof!("session.prov_roots");
+            for (k, (h, deleted)) in hunks.iter().zip(gone).enumerate() {
                 let id = ElemId::new(client, firsts[k]);
-                let deleted = prov.roots(&root, &before, h.start, h.end);
                 let put_back = restored
                     .as_ref()
                     .map(|r| r[k].clone())
@@ -5629,8 +6892,26 @@ impl Session {
                     &hunks,
                     Some(&pairs),
                 ));
-                a.regions
-                    .extend(Region::of_change(&root, &before, &hunks, Some(pairs)));
+                match keep_regions {
+                    true => {
+                        a.regions
+                            .extend(Region::of_change(&root, &before, &hunks, Some(pairs)))
+                    }
+                    false => {
+                        let b = Region::bounds_of_change(&root, &hunks);
+                        // test builds: the bounds are the regions' own
+                        #[cfg(test)]
+                        {
+                            let made: Vec<(String, usize, usize)> =
+                                Region::of_change(&root, &before, &hunks, Some(pairs))
+                                    .into_iter()
+                                    .map(|g| (g.root, g.start, g.end))
+                                    .collect();
+                            assert_eq!(b, made, "an undo's region bounds without its regions");
+                        }
+                        bounds.extend(b);
+                    }
+                }
             }
             {
                 prof!("session.claims");
@@ -5652,24 +6933,47 @@ impl Session {
                 prof!("session.carry");
                 Self::carry(st, &root, &told, &hunks, &pid);
             }
-            prof!("session.summary");
-            a.changed
-                .extend(summary::changed_lines(&root, &after, &told));
-            let (ad, rm) = summary::line_counts(&before, &after, &told);
-            a.added += ad;
-            a.removed += rm;
+            {
+                prof!("session.summary");
+                if a.edited.is_none() {
+                    a.edited =
+                        summary::edited_span(&after, &told).map(|(s, e)| (root.clone(), s, e));
+                }
+                a.changed
+                    .extend(summary::changed_lines(&root, &after, &told));
+                let (ad, rm) = summary::line_counts(&before, &after, &told);
+                a.added += ad;
+                a.removed += rm;
+                a.bytes.0 += told.iter().map(|h| h.insert.len()).sum::<usize>();
+                a.bytes.1 += told.iter().map(|h| h.end - h.start).sum::<usize>();
+            }
             let delta: isize = told
                 .iter()
                 .map(|h| h.insert.len() as isize - (h.end - h.start) as isize)
                 .sum();
             let last = told.last().expect("non-empty");
             a.last_end = Some((root.clone(), (last.end as isize + delta) as usize));
+            prof!("session.install_text");
             let after = SharedText::new(after);
             if crate::beta_plant::planted("shared-text-written-in-place") {
                 plant_shared_text_written(st, &before, &after);
             }
             st.texts[ti].1 = after;
+            // what the channel tells: its words, else the authored hunks, else the hunks
+            // themselves (moved; the plant's copy when it made one)
+            let copied = match told {
+                std::borrow::Cow::Owned(t) => Some(t),
+                std::borrow::Cow::Borrowed(_) => None,
+            };
+            let told = match (words, authored, copied) {
+                (Some(w), _, _) => w,
+                (None, Some(t), _) => t,
+                (None, None, Some(t)) => t,
+                (None, None, None) => hunks,
+            };
             a.roots.push((root, told));
+            // the old text goes here when nothing else holds it
+            drop(before);
         }
         if let Some(n) = breaks {
             st.file_cap.record(&self.schema, &st.texts, n);
@@ -5678,11 +6982,14 @@ impl Session {
         prof!("session.revert_stage");
         // the revert index has been carried past this change: add its own regions
         if let Some(ix) = st.reverts.as_mut() {
-            let r: Vec<(String, usize, usize)> = a
-                .regions
-                .iter()
-                .map(|g| (g.root.clone(), g.start, g.end))
-                .collect();
+            let r: Vec<(String, usize, usize)> = match keep_regions {
+                true => a
+                    .regions
+                    .iter()
+                    .map(|g| (g.root.clone(), g.start, g.end))
+                    .collect(),
+                false => bounds,
+            };
             ix.stage(&r);
         }
         Ok(Some(a))
@@ -5717,7 +7024,17 @@ impl Session {
     fn prov<'a>(&self, st: &'a mut State) -> Result<&'a mut Prov> {
         if st.prov.is_none() {
             timed!(ProvRebuild);
-            st.prov = Some(self.rebuild_prov(st)?);
+            let store = self.store(st)?.clone();
+            let (prov, unread) = Self::prov_read(self.doc_id, &st.doc, &st.texts, &store)?;
+            st.prov = Some(prov);
+            if unread > 0 && !std::mem::replace(&mut st.unread_told, true) {
+                // a person's removal has to say it, in this load and the next ones
+                store.mark_provenance_lost(self.doc_id, st.wa())?;
+                self.emit(AuditEvent::Rebuilt {
+                    key: st.key.clone(),
+                    what: "provenance",
+                });
+            }
         }
         Ok(st.prov.as_mut().expect("just built"))
     }
@@ -5742,7 +7059,19 @@ impl Session {
         texts: &[(&'static str, SharedText)],
         store: &DocStore,
     ) -> Result<Prov> {
+        Ok(Self::prov_read(doc_id, doc, texts, store)?.0)
+    }
+
+    /// [`Self::prov_from`], and how many provenance rows there were passed over: they don't decode,
+    /// and their text counts as its own.
+    fn prov_read(
+        doc_id: DocId,
+        doc: &impl crate::doc::BlameSource,
+        texts: &[(&'static str, SharedText)],
+        store: &DocStore,
+    ) -> Result<(Prov, u64)> {
         let broken = |why: &str| SessionError::Doc(DocError::Apply(format!("provenance: {why}")));
+        let mut unread = 0;
         let mut built = Vec::with_capacity(texts.len());
         for (root, text) in texts {
             let runs = {
@@ -5764,7 +7093,9 @@ impl Session {
             }
             let rows = {
                 prof!("prov.rows");
-                store.provenance_rows(doc_id, &q, doc.max_clock())?
+                let read = store.provenance_rows_read(doc_id, &q, doc.max_clock())?;
+                unread += read.1;
+                read.0
             };
             built.push((
                 *root,
@@ -5772,7 +7103,7 @@ impl Session {
                 super::prov::live_runs(doc.units(), text, &runs, &rows),
             ));
         }
-        Ok(Prov::build(doc.units(), built))
+        Ok((Prov::build(doc.units(), built), unread))
     }
 
     /// Carry every stored position through a change to `root` by `typist`: carets, views,
@@ -5812,17 +7143,25 @@ impl Session {
         // undo regions and revert records are carried at element identity: through the
         // change as the engine made it (D1's widened hunks), so a region whose elements
         // were rewritten sees them go
+        let change = Moves::of(elems);
         for (pid, h) in st.hist.iter_mut() {
             for b in h.undo.iter_mut().chain(h.redo.iter_mut()) {
-                b.transform(root, elems);
+                b.transform(root, &change);
             }
             // undo spec U17's run (v1.20): a change that isn't the pid's own run ends it for
-            // every redo entry of theirs; their run's regions are never carried (the plant
-            // `run-not-ended-by-a-change`, test builds: the run kept through any change)
+            // every redo entry of theirs; their run's regions are never carried, and the copies
+            // they kept go, their bytes out of the counts (the plant `run-not-ended-by-a-change`,
+            // test builds: the run kept through any change)
             if st.run_of.as_ref() != Some(pid)
                 && !crate::beta_plant::planted("run-not-ended-by-a-change")
             {
-                h.redo.iter_mut().for_each(|b| b.run = None);
+                let mut ended = false;
+                for b in h.redo.iter_mut() {
+                    ended |= b.end_run();
+                }
+                if ended {
+                    h.count_bytes();
+                }
             }
         }
         if let Some(ix) = st.reverts.as_mut() {
@@ -5840,16 +7179,28 @@ impl Session {
             });
     }
 
-    /// Send an event to every subscriber; one that is full or gone is cut off.
-    fn broadcast(st: &mut State, ev: &ChangeEvent) {
+    /// Send an event to every subscriber; one that is full or gone is cut off. The event is
+    /// shared, not copied: each subscriber's queue takes the same [`Arc`], so a change costs
+    /// the session's lock the same however many read it. An App viewer's alone is a copy of its
+    /// own, through its handles (`broadcast.event_copied`, a test count).
+    fn broadcast(st: &mut State, ev: ChangeEvent) {
+        let ev = Arc::new(ev);
         if st.watch.active() {
-            st.watch.hold(ev);
+            st.watch.hold(&ev);
         }
         let handles = &mut st.handles;
         st.subs.retain(|(_, app, tx)| {
             let ev = match app {
-                Some(v) => handles.lens(v).change(ev.clone()),
-                None => ev.clone(),
+                Some(v) => {
+                    loop_work!("broadcast.event_copied", 1);
+                    Arc::new(handles.lens(v).change(ChangeEvent::clone(&ev)))
+                }
+                // the plant `event-copied-per-subscriber`: a copy for each, as before
+                None if crate::beta_plant::planted("event-copied-per-subscriber") => {
+                    loop_work!("broadcast.event_copied", 1);
+                    Arc::new(ChangeEvent::clone(&ev))
+                }
+                None => Arc::clone(&ev),
             };
             match tx.try_send(ev) {
                 Ok(()) => true,
@@ -5980,17 +7331,22 @@ impl Session {
         p.len()
     }
 
-    /// Whether every commit of the store so far is on disk (`EditResult::durable`): always at
-    /// [`crate::store::CommitDurability::Immediate`].
+    /// Whether the change just made is on disk, with every commit of the store so far
+    /// (`EditResult::durable`): always at [`crate::store::CommitDurability::Immediate`]; never
+    /// when the store lost commits since the doc was loaded, its own change among them, though
+    /// the reopened store is all on disk.
     fn durable_now(&self, st: &State) -> bool {
-        self.store(st).is_ok_and(|s| s.all_durable())
+        self.store(st)
+            .is_ok_and(|s| s.all_durable_at(st.store_epoch))
     }
 
-    /// After a failed store write: rebuild from the store so memory matches what is durable.
+    /// After a failed store write, or an engine error that leaves the doc in memory untrusted
+    /// ([`poisons`]): rebuild from the store so memory matches what is durable. The doc in memory
+    /// isn't read: it is dropped.
     /// Carets, views and undo history are reset (they were moved by a change that didn't
     /// land). If the reload fails too, the session closes.
     fn recover(&self, st: &mut State, error: &str) {
-        // grouped commits: a commit failed at the disk and the store waits to be reopened; the
+        // a commit failed at the disk (either durability) and the store waits to be reopened; the
         // session manager reloads every live doc then (`SessionManager::tick`), this one too
         if self.store(st).is_ok_and(|s| s.rollback_pending()) {
             return;
@@ -5998,13 +7354,29 @@ impl Session {
         self.reload(st, Reload::Failed(error));
     }
 
-    /// Grouped commits, after the store was reopened at its durable prefix
+    /// [`Session::recover`] for `e`, which its caller returns.
+    fn recovered(&self, st: &mut State, e: SessionError) -> SessionError {
+        self.recover(st, &e.to_string());
+        e
+    }
+
+    /// After a commit failed at the disk, the store reopened at its durable prefix
     /// ([`super::SessionManager::tick`]): the doc reloaded from it as after a failed store write
     /// ([`Session::recover`]), and [`AuditEvent::RolledBack`] raised. A doc whose reload fails
     /// closes.
     pub(crate) fn reload_rolled_back(&self) {
         // not [`Session::lock`]: the doc is behind the store's rollback epoch, which it refuses
-        let Ok(mut st) = self.lock_any() else { return };
+        let Ok(st) = self.lock_any() else { return };
+        self.reload_rolled_back_in(st);
+    }
+
+    /// [`Session::reload_rolled_back`] with the lock already had ([`Session::ask_hold`], waited
+    /// for a bounded time: `super::SessionManager::roll_back`).
+    pub(crate) fn reload_rolled_back_held(&self, held: Held<'_>) {
+        self.reload_rolled_back_in(held.0);
+    }
+
+    fn reload_rolled_back_in(&self, mut st: FairGuard<'_, State>) {
         if st.closed.is_some() || st.store.as_ref().is_some_and(|s| s.rollback_pending()) {
             return;
         }
@@ -6026,19 +7398,21 @@ impl Session {
     fn after_rollback(&self, st: &mut State) -> Result<()> {
         // the plant: the members stay, on the text that held the lost changes
         if !crate::beta_plant::planted("rollback-keeps-connections") {
-            for i in (0..st.members.len()).rev() {
-                self.remove_member(st, i, LeaveReason::RolledBack);
-            }
+            self.close_for_rollback(st);
         }
         let store = self.store(st)?.clone();
         st.read_bases.clear();
         st.owners = None;
         st.lost_through = store.lost_through(self.doc_id)?;
+        st.lost = store.lost(self.doc_id, st.lost_through)?;
         st.reusable_clients = store.reusable_clients(self.doc_id)?;
         if self.config.reuse_person_writers {
             st.writers = writers::Writers::load(&store, self.doc_id, st.version, self.now())?;
         }
-        st.lives = lives::Lives::load(&store, self.doc_id)?;
+        let window = self.config.live_window_events;
+        st.lives = lives::Lives::load(&store, self.doc_id, st.version, &st.lost, window)?;
+        // what the store lost may have been the first change under it, or (native) its whole line
+        st.shared = shared::Shared::load(&store, self.doc_id, &st.doc)?;
         Ok(())
     }
 
@@ -6047,6 +7421,7 @@ impl Session {
             let store = self.store(st)?;
             // before any read, as at the load (`State::store_epoch`)
             let epoch = store.rollback_epoch();
+            store.versions_moved(self.doc_id);
             let meta = store.meta(self.doc_id)?;
             // on the engine its stamp names; a native doc's records the store holds (its
             // pending ones, never committed, are dropped with the old instance)
@@ -6057,6 +7432,7 @@ impl Session {
                 self.schema,
                 &self.config,
                 &self.keys,
+                epoch,
             )?;
             let texts = texts_of(&loaded.doc, &self.schema)?;
             Ok((texts, loaded, epoch))
@@ -6091,7 +7467,8 @@ impl Session {
                 for h in st.hist.values_mut() {
                     h.undo.clear();
                     h.redo.clear();
-                    h.bytes = 0;
+                    (h.bytes, h.held, h.fixed) = (0, 0, 0);
+                    (h.undo_capped, h.redo_capped) = (false, false);
                 }
                 st.loaded_seq = version;
                 st.reverts = None;
@@ -6118,10 +7495,14 @@ impl Session {
                     },
                 });
                 if matches!(why, Reload::RolledBack) {
+                    Self::look_again(st);
                     if let Err(e) = self.after_rollback(st) {
                         st.closed = Some(SessionError::Broken(format!(
                             "a commit failed at the disk; reloading from the store failed: {e}"
                         )));
+                        // the holds index: its rows go, with the reason (`holds.rs`)
+                        self.holds.mark_closed(st.closed.as_ref());
+                        self.let_go_file();
                     }
                 }
             }
@@ -6133,10 +7514,29 @@ impl Session {
                 st.closed = Some(SessionError::Broken(format!(
                     "{error}; reloading from the store failed: {e}"
                 )));
+                // the holds index: its rows go, with the reason (`holds.rs`)
+                self.holds.mark_closed(st.closed.as_ref());
+                self.let_go_file();
                 st.store = None;
                 st.subs.clear();
                 st.watch.clear();
                 st.roster.close();
+            }
+        }
+    }
+
+    /// After the store was reopened at its durable prefix: the file is read at the next look,
+    /// whatever its stat (a save merged since may be lost with the group), and a save whose merge
+    /// failed is tried as if for the first time: the store that failed it is back. The plant
+    /// `rollback-keeps-the-tries` skips this.
+    fn look_again(st: &mut State) {
+        if crate::beta_plant::planted("rollback-keeps-the-tries") {
+            return;
+        }
+        if let Some(d) = st.disk.as_mut() {
+            d.stat = None;
+            if let Some(u) = d.unmerged.as_mut() {
+                u.start_again();
             }
         }
     }
@@ -6166,8 +7566,9 @@ impl Session {
             }
         };
         let res = self.store(st).and_then(|s| {
-            let window = self.config.live_window_events;
-            Ok(s.compact_keeping(self.doc_id, st.version, &state, window)?)
+            store_part!();
+            let window = st.lost.reach(st.version, self.config.live_window_events);
+            Ok(s.compact_keeping(self.doc_id, st.version, &state, window, st.wa())?)
         });
         match res {
             Ok(()) => {
@@ -6233,7 +7634,9 @@ impl Session {
             }
         }
         let new = cur.settled(state, pid.clone(), now);
-        store.set_approval(self.doc_id, seq, &new)?;
+        counted(&*self.host, &store, self.doc_id, &st.key, st.wa(), || {
+            store.set_approval_as(self.doc_id, seq, &new, st.wa())
+        })?;
         self.emit(AuditEvent::Approval {
             key: st.key.clone(),
             seq,
@@ -6319,6 +7722,7 @@ impl Session {
             replica,
             external: st.disk.as_ref().and_then(|d| d.external_client),
             external_owned: store.client_owned_by(self.doc_id, EXTERNAL_PID)?,
+            shared: st.shared.writer_for_tests(),
             members: st
                 .members
                 .iter()
@@ -6508,7 +7912,16 @@ impl Session {
             state: doc.encode_state()?,
         };
         let meta = store.meta(self.doc_id)?;
-        store.commit_disk(self.doc_id, st.version + 1, &[], &[], &[], &meta, &sync)?;
+        store.commit_disk(
+            self.doc_id,
+            st.version + 1,
+            &[],
+            &[],
+            &[],
+            &meta,
+            &sync,
+            st.wa(),
+        )?;
         if record {
             if let Some(d) = st.disk.as_mut() {
                 d.replica_bytes = sync.state.len() as u64;
@@ -6537,7 +7950,12 @@ impl Session {
                         && r.ours.capacity() == r.ours.len()
                         && r.theirs.capacity() == r.theirs.len()
                 });
-                (b.regions.len(), b.regions.capacity(), b.bytes(), trimmed)
+                (
+                    b.regions.len(),
+                    b.regions.capacity(),
+                    b.region_bytes(),
+                    trimmed,
+                )
             })
             .collect())
     }
@@ -6568,7 +7986,7 @@ impl Session {
     pub(crate) fn corrupt_session_text_for_tests(&self, root: &str, text: &str) -> Result<()> {
         let mut st = self.lock()?;
         if let Some(t) = st.texts.iter_mut().find(|(r, _)| *r == root) {
-            t.1 = SharedText::new(text.to_owned());
+            t.1 = shared_text(text.to_owned());
         }
         Ok(())
     }
@@ -6580,12 +7998,10 @@ impl Session {
     #[cfg(all(test, feature = "native"))]
     pub(crate) fn rewrite_unrecorded_for_tests(&self, conn: ConnId, root: &str) -> Result<()> {
         let mut st = self.lock()?;
-        let by = st
-            .members
-            .iter()
-            .find(|m| m.pres.conn == conn)
-            .map(|m| m.client)
-            .expect("a member");
+        let st = &mut *st;
+        // what the member's edits go into the engine as: its own writer, or the shared one
+        let i = Self::member(st, conn)?;
+        let by = self.engine_writer(st, i)?;
         st.doc.rewrite_unrecorded_for_tests(root, by)?;
         st.prov = None;
         Ok(())
@@ -6654,11 +8070,9 @@ impl Session {
         self.pack.as_ref()
     }
 
-    /// The pack and the doc's codec settings now: what a structured verb's
-    /// [`crate::tools::VerbCtx`] decodes a block and maps lines with.
-    pub(crate) fn pack_and_codec(&self) -> Result<(Arc<dyn Pack>, Vec<u8>)> {
-        let st = self.lock()?;
-        Ok((self.pack.clone(), st.codec.clone()))
+    /// The doc's pack, without the lock: a verb reads the codec from the view under its own.
+    pub(crate) fn verb_pack(&self) -> Arc<dyn Pack> {
+        self.pack.clone()
     }
 
     /// The doc is a [`crate::table`] (a grid).
@@ -6683,9 +8097,57 @@ impl Session {
     /// Rename under the session's lock, so no edit interleaves with the store's rekey.
     pub(crate) fn rekey(&self, new: DocKey) -> Result<()> {
         let mut st = self.lock()?;
-        self.store(&st)?.rekey(self.doc_id, new.clone())?;
+        self.store(&st)?
+            .rekey_as(self.doc_id, new.clone(), st.wa())?;
         st.key = new;
+        // the holds index moves the doc's rows (`holds.rs`); the plant: it doesn't hear of it
+        if !crate::beta_plant::planted("holds-rekey-no-move") {
+            self.holds.mark_doc();
+        }
+        if let Some(d) = &st.disk {
+            d.claim.rekeyed(&st.key);
+        }
         Ok(())
+    }
+
+    /// Ask for the session's lock for a move of its doc ([`super::SessionManager::move_under`]):
+    /// whoever comes after this waits behind the move.
+    pub(crate) fn ask_hold(&self) -> AskedHold<'_> {
+        AskedHold(self.state.announce())
+    }
+
+    /// The manager took this doc out while a call held it, for longer than it waits under its
+    /// own lock: a move the disk refused, which couldn't put the doc back at its old key, or a
+    /// rollback, which couldn't reload it. Whoever takes the lock next closes it (its file left
+    /// as it is on disk: the doc may hold what the store lost) and is refused; the doc's next
+    /// open loads it afresh from the store. The manager also closes it so once the call ends.
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// [`Session::retire`]'s close, with the lock had: no write-back, no compaction.
+    pub(crate) fn close_held_as_is(&self, held: Held<'_>) {
+        self.close_retired(held.0);
+    }
+
+    fn close_retired(&self, st: FairGuard<'_, State>) -> SessionError {
+        if let Some(e) = &st.closed {
+            return e.clone();
+        }
+        let e = SessionError::LetGo;
+        self.close_locked(st, e.clone(), false, false);
+        e
+    }
+
+    /// Test builds: the doc's key and its file's path, read under the lock whatever state the
+    /// doc is in (a doc behind the store's rollback refuses [`Session::key`]).
+    #[cfg(test)]
+    pub(crate) fn key_and_file_for_tests(&self) -> (DocKey, Option<PathBuf>) {
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(crate::fair::Poisoned::into_guard);
+        (st.key.clone(), st.disk.as_ref().map(|d| d.path.clone()))
     }
 
     /// The host closes this session ([`super::SessionManager::close`]), members or not: what
@@ -6699,6 +8161,7 @@ impl Session {
     ) -> HashMap<String, Vec<awareness::Note>> {
         {
             let Ok(mut st) = self.lock_any() else {
+                self.let_go_file();
                 return HashMap::new();
             };
             if st.closed.is_some() {
@@ -6721,11 +8184,37 @@ impl Session {
         self.close(SessionError::Closed { reason }, false)
     }
 
+    /// Close this session because its doc is set aside. What the doc has beyond its file is
+    /// written to the file first; where that can't be, or it has no file here, the file as it would
+    /// have been written is returned, whole. An error says that neither could be had: the session
+    /// stays open and nothing is lost.
+    pub(crate) fn close_aside(&self, reason: &'static str) -> Result<Option<Vec<u8>>> {
+        let left = {
+            let mut st = self.lock()?;
+            let now = self.host.now_ms();
+            // as a purge: it doesn't wait for an app reading a pinned version
+            if let Some(d) = st.disk.as_mut() {
+                d.hold_until = None;
+            }
+            let wrote = st.disk.is_some()
+                && self.write_back(&mut st, now).is_ok()
+                && matches!(Self::disk_state(&st), Some(DiskState::Clean));
+            // the plant: nobody is told of the words that didn't reach the file
+            match wrote || crate::beta_plant::planted("aside-drops-the-last-words") {
+                true => None,
+                false => Some(self.render(&st)?),
+            }
+        };
+        self.close_by_host(reason);
+        Ok(left)
+    }
+
     /// Close this handle because its doc is being deleted: no write-back, no compaction (the
     /// rows are about to go). Emits [`AuditEvent::DocDeleted`] with the connections that
     /// were in it; later calls fail with [`SessionError::Deleted`].
     pub(crate) fn close_deleted(&self) {
         let Ok(mut st) = self.lock_any() else {
+            self.let_go_file();
             return; // poisoned: it is dropped with the pool entry
         };
         if st.closed.is_some() {
@@ -6741,6 +8230,9 @@ impl Session {
             connections,
         });
         st.closed = Some(SessionError::Deleted);
+        // the holds index: its rows go, with the reason (`holds.rs`)
+        self.holds.mark_closed(st.closed.as_ref());
+        self.let_go_file();
         st.store = None;
         st.subs.clear();
         st.watch.clear();
@@ -6758,17 +8250,38 @@ impl Session {
         reason: SessionError,
         compact_long_log: bool,
     ) -> HashMap<String, Vec<awareness::Note>> {
-        let Ok(mut st) = self.lock_any() else {
+        let Ok(st) = self.lock_any() else {
+            self.let_go_file();
             return HashMap::new(); // poisoned: nothing safe to do; it is dropped with the pool entry
         };
+        self.close_locked(st, reason, compact_long_log, true)
+    }
+
+    /// [`Session::close`] with the lock had. `write`: false for a doc taken out of the manager
+    /// ([`Session::retire`]): nothing of it is written, neither its file nor the store's rows,
+    /// as it may hold what the store lost.
+    fn close_locked(
+        &self,
+        mut st: FairGuard<'_, State>,
+        reason: SessionError,
+        compact_long_log: bool,
+        write: bool,
+    ) -> HashMap<String, Vec<awareness::Note>> {
         if st.closed.is_some() {
             return HashMap::new();
         }
+        // until this returns whoever asks for the file tries again, then it is free
+        let _closing = st.disk.as_ref().map(|d| d.claim.closing());
         // write back what the file doesn't have yet (an error is reported and kept: the
         // changes are in the log, and the next load writes them)
-        if st.disk.as_ref().is_some_and(|d| d.dirty_since.is_some()) {
+        if write && st.disk.as_ref().is_some_and(|d| d.dirty_since.is_some()) {
             let now = self.host.now_ms();
-            let _ = self.write_back(&mut st, now);
+            let said = self.disk_errors.load(Ordering::Relaxed);
+            let wrote = self.write_back(&mut st, now);
+            // (a store that failed a commit closes its docs so too, and says what it lost itself)
+            if !matches!(reason, SessionError::Broken(_)) {
+                self.last_word(&st, said, wrote.err());
+            }
         }
         if compact_long_log
             && st.log_entries > 0
@@ -6777,8 +8290,10 @@ impl Session {
             self.compact(&mut st);
         }
         // person-writer leases end (parked, or free for a stateless connection); the rows
-        // changed since the last change landed are written
-        self.close_writers(&mut st);
+        // changed since the last change landed are written (not for a doc taken out)
+        if write {
+            self.close_writers(&mut st);
+        }
         // claims end (waiting hosts are told), then the presence extras go with the session
         self.end_all_claims(&mut st, awareness::ClaimEnd::Left);
         // a text doc's waiting notes go to the manager for the doc's next session; a grid
@@ -6790,12 +8305,59 @@ impl Session {
         };
         st.aware = Aware::default();
         st.closed = Some(reason);
+        // the holds index: its rows go, with the reason (`holds.rs`)
+        self.holds.mark_closed(st.closed.as_ref());
         st.store = None;
         st.subs.clear();
         st.watch.clear();
         st.roster.close();
         st.members.clear();
         waiting
+    }
+}
+
+/// A session's lock asked for, for a move of its doc ([`Session::ask_hold`]).
+pub(crate) struct AskedHold<'a>(Announced<'a, State>);
+
+impl<'a> AskedHold<'a> {
+    /// The session held, once the calls ahead are done, also from a call that failed while it
+    /// held it; `None` when they aren't at `end`.
+    pub(crate) fn until_any(self, end: std::time::Instant) -> Option<Held<'a>> {
+        self.0
+            .until(end)
+            .map(|g| Held(g.unwrap_or_else(crate::fair::Poisoned::into_guard)))
+    }
+
+    /// The session held, once the calls ahead are done; `None` when they aren't at `end`.
+    pub(crate) fn until(self, end: std::time::Instant) -> Result<Option<Held<'a>>> {
+        match self.0.until(end) {
+            None => Ok(None),
+            Some(Ok(g)) => Ok(Some(Held(g))),
+            Some(Err(_)) => Err(SessionError::Broken(
+                "a call failed while it held the session".into(),
+            )),
+        }
+    }
+}
+
+/// A session held for a move of its doc.
+pub(crate) struct Held<'a>(FairGuard<'a, State>);
+
+impl Held<'_> {
+    /// The doc is at `key` now, and its file where `file` says (`None`: where it was). The next
+    /// look at the file reads it.
+    pub(crate) fn moved(mut self, key: DocKey, file: impl Fn(&Path) -> Option<PathBuf>) {
+        self.0.key = key;
+        let st = &mut *self.0;
+        let Some(d) = st.disk.as_mut() else {
+            return;
+        };
+        d.claim.rekeyed(&st.key);
+        if let Some(p) = file(&d.path) {
+            d.claim.moved(&p, &d.root);
+            d.path = p;
+            d.stat = None;
+        }
     }
 }
 
@@ -6860,9 +8422,13 @@ impl Session {
         };
         match disk::probe(new_path, &d.root) {
             Ok(Probe::File { .. }) => {}
-            Ok(p) => return Err(SessionError::BadPath(probe_problem(new_path, &p))),
-            Err(e) => return Err(SessionError::Disk(format!("{}: {e}", new_path.display()))),
+            Ok(p) => return Err(SessionError::BadPath(probe_problem(new_path, &d.root, &p))),
+            Err(e) => {
+                let file = shown_path(new_path, &d.root);
+                return Err(disk::failed(&file, &e));
+            }
         }
+        d.claim.moved(new_path, &d.root);
         d.path = new_path.to_owned();
         d.stat = None;
         self.disk_check(st, now, true)
@@ -7024,7 +8590,7 @@ impl Session {
             }
         }
         for (root, text) in &st.texts {
-            if replica.text(root)? != **text {
+            if replica.text(root)? != text.as_str() {
                 out.push(SyncDrift::Text {
                     root: (*root).to_owned(),
                 });
@@ -7150,11 +8716,61 @@ impl Session {
             .rev()
             .take(steps)
             .flat_map(|b| {
-                b.regions
-                    .iter()
-                    .map(|r| (r.before.clone(), r.after.clone()))
+                // a redo entry that let its carried regions go beside its run: the run's (U17)
+                let regions = match (&b.run, b.cached) {
+                    (undo::Run::Kept { regions, .. }, false) => regions,
+                    _ => &b.regions,
+                };
+                regions.iter().map(|r| (r.before.clone(), r.after.clone()))
             })
             .collect())
+    }
+
+    /// Test-only: the roots of `pid`'s newest undo step's regions forgotten, as a step made
+    /// before roots were kept holds none (undo spec v1.8): its undo puts back fresh text, its own
+    /// roots by the IDs planned for it (`undo::StepPlan::minted`). Returns the regions changed.
+    #[cfg(test)]
+    pub(crate) fn forget_undo_roots_for_tests(&self, pid: &str) -> Result<usize> {
+        let mut st = self.lock()?;
+        let Some(b) = st.hist.get_mut(pid).and_then(|h| h.undo.back_mut()) else {
+            return Ok(0);
+        };
+        let regions = Arc::make_mut(&mut b.regions);
+        regions.iter_mut().for_each(|r| r.roots = None);
+        Ok(regions.len())
+    }
+
+    /// Test-only, right after an undo (nothing since): `pid`'s top redo entry's regions (its run
+    /// copy when it let its carried regions go) whose roots are known, each region's roots of
+    /// its window as the entry keeps them (`after`) against the live map's roots of that window.
+    /// Returns how many were compared, and each that differed, said.
+    #[cfg(test)]
+    pub(crate) fn redo_roots_differ_for_tests(&self, pid: &str) -> Result<(usize, Vec<String>)> {
+        let mut st = self.lock()?;
+        let st = &mut *st;
+        self.prov(st)?;
+        let Some(b) = st.hist.get(pid).and_then(|h| h.redo.back()) else {
+            return Ok((0, Vec::new()));
+        };
+        let regions: &[undo::Region] = match (&b.run, b.regions.is_empty()) {
+            (undo::Run::Kept { regions, .. }, true) => regions,
+            _ => &b.regions,
+        };
+        let prov = st.prov.as_ref().expect("just built");
+        let (mut n, mut differ) = (0, Vec::new());
+        for g in regions {
+            let Some(roots) = &g.roots else { continue };
+            let (_, text) = self.text_of(st, &g.root)?;
+            let live = prov.roots_of(&g.root, text, &[(g.start, g.end)]);
+            n += 1;
+            if live.first() != Some(&roots.after) {
+                differ.push(format!(
+                    "{}..{} of {}: kept {:?}, live {:?}",
+                    g.start, g.end, g.root, roots.after, live
+                ));
+            }
+        }
+        Ok((n, differ))
     }
 
     /// Test-only: the disk replica's sync point and the doc's version, `(synced_seq,
@@ -7215,7 +8831,16 @@ impl Session {
                     state,
                 };
                 let meta = store.meta(self.doc_id)?;
-                store.commit_disk(self.doc_id, st.version + 1, &[], &[], &[], &meta, &sync)?;
+                store.commit_disk(
+                    self.doc_id,
+                    st.version + 1,
+                    &[],
+                    &[],
+                    &[],
+                    &meta,
+                    &sync,
+                    st.wa(),
+                )?;
                 st.disk.as_mut().expect("has disk").replica_bytes = sync.state.len() as u64;
             }
             let d = st.disk.as_mut().expect("has disk");
@@ -7224,7 +8849,7 @@ impl Session {
                     .into_iter()
                     .map(|(r, t)| {
                         if r == root {
-                            (r, SharedText::new(text.to_owned()))
+                            (r, shared_text(text.to_owned()))
                         } else {
                             (r, t)
                         }
@@ -7264,25 +8889,90 @@ impl Session {
 
     // --- for the manager ---
 
+    /// The session is closed: its file is nobody's (`open_files.rs`), whoever still holds this.
+    fn let_go_file(&self) {
+        if let Some(t) = self.file.get() {
+            t.let_go();
+        }
+    }
+
+    /// The row of what the doc's file held when the two were last in step doesn't decode (`damage`).
+    /// Where the file holds exactly what the doc holds they are in step now, whatever the row said:
+    /// it is written again, and the host is told. Where it doesn't, nothing says whether the kit or
+    /// somebody else wrote it last, so the doc refuses and the file stays as it is.
+    fn rebuild_sync(
+        &self,
+        st: &mut State,
+        store: &DocStore,
+        path: &Path,
+        root: &Path,
+        damage: crate::store::StoreError,
+    ) -> Result<()> {
+        let held = match disk::open_read(path, root, self.config.disk_read_max_bytes) {
+            Ok(Ok(ReadFile::Bytes(b, _))) => b,
+            _ => return Err(damage.into()),
+        };
+        // the plants: refused all the same, as it was; and taken as in step, whatever it holds
+        let same = self.render(st)? == held && !crate::beta_plant::planted("sync-not-rebuilt");
+        if !same && !crate::beta_plant::planted("sync-rebuilt-over-a-save") {
+            return Err(damage.into());
+        }
+        let sync = SyncState {
+            hash: file_hash(&st.hash_key, &held),
+            seq: st.version,
+            state: self.replica_state(st)?,
+        };
+        let mut meta = store.meta(self.doc_id)?;
+        meta.synced_hash = Some(sync.hash.clone());
+        meta.synced_seq = sync.seq;
+        store.commit_disk(
+            self.doc_id,
+            st.next_seq(),
+            &[],
+            &[],
+            &[],
+            &meta,
+            &sync,
+            st.wa(),
+        )?;
+        self.emit(AuditEvent::Rebuilt {
+            key: st.key.clone(),
+            what: "sync",
+        });
+        Ok(())
+    }
+
     /// Start syncing with the file at `path` (inside canonical `root`): load the sync state,
     /// settle a write-back a crash interrupted, then reconcile (an edit made while the doc
     /// wasn't loaded is merged in like any outside edit; changes the file never got are
-    /// written by the next write-back).
-    pub(crate) fn attach_file(&self, path: &Path, root: &Path) -> Result<DiskCheck> {
+    /// written by the next write-back). `claim`: the file is this doc's to open
+    /// (`open_files.rs`); one that is attached already has its own.
+    pub(crate) fn attach_file(
+        &self,
+        path: &Path,
+        root: &Path,
+        claim: FileClaim,
+    ) -> Result<DiskCheck> {
         let now = self.host.now_ms();
         let mut st = self.lock()?;
         let st = &mut *st;
         if let Some(d) = &st.disk {
             if d.path == path && d.root == root {
-                return self.disk_check(st, now, false);
+                return self.open_check(st, now, Look::Backup);
             }
             return Err(SessionError::BadPath(format!(
                 "doc is open at {}; report a rename with file_moved",
-                d.path.display()
+                shown_path(&d.path, &d.root)
             )));
         }
         let store = self.store(st)?.clone();
-        let (synced, pending) = store.sync_states(self.doc_id)?;
+        let (synced, pending) = match store.sync_states(self.doc_id) {
+            Err(e) if crate::store::sync_damaged(&e) => {
+                self.rebuild_sync(st, &store, path, root, e)?;
+                store.sync_states(self.doc_id)?
+            }
+            states => states?,
+        };
         let texts_only = self.texts_only_replica(st);
         // the replica stays encoded until the disk path first needs it (v0.9.8); a native
         // doc's is its texts (`live/native.rs`), and a Yrs text doc's decodes to its texts
@@ -7351,9 +9041,10 @@ impl Session {
                 }
                 same || legacy_matches(&hash, &live)
             });
-        let mut d = Disk {
+        let d = Disk {
             path: path.to_owned(),
             root: root.to_owned(),
+            claim,
             replica,
             replica_bytes,
             texts_only,
@@ -7363,6 +9054,8 @@ impl Session {
             kit_wrote: None,
             echoed: None,
             stat: None,
+            unmerged: None,
+            failed_merges: 0,
             missing: false,
             dirty_since: None,
             last_change_ms: now,
@@ -7373,56 +9066,104 @@ impl Session {
             caught_up: 0,
             step_from_store: in_step && !text_replica,
             hold_until: None,
+            // a write-back an ended process left in flight: whether it landed is for the first
+            // look that reads the file, below or later (`settle_in_flight`). (The plant: it is
+            // given up when the file can't be read here, as it was)
+            in_flight: pending.is_some()
+                && !(on_disk.is_none() && crate::beta_plant::planted("unread-write-given-up")),
         };
-        // does `stored` (keyed, or a format-2 plain hash) name the file's bytes?
-        let names_file = |stored: &[u8]| {
-            on_disk
-                .as_deref()
-                .is_some_and(|b| stored == file_hash(&key, b) || legacy_matches(stored, b))
-        };
-        // a write-back a crash interrupted: did it land? (A format-2 plain hash is matched
-        // here; a synced one is replaced by a keyed one when the check below reads the file.)
-        if let Some(p) = pending {
-            if names_file(&p.hash) {
-                let mut meta = store.meta(self.doc_id)?;
-                meta.synced_hash = Some(p.hash.clone());
-                meta.synced_seq = p.seq;
-                store.promote_pending_sync(self.doc_id, &meta)?;
-                d.replica = self.replica_loaded(st, &p.state, texts_only)?;
-                d.replica_bytes = p.state.len() as u64;
-                d.synced_hash = p.hash;
-                d.synced_seq = p.seq;
-                // a write-back's state: the doc's at `p.seq`, the file's bytes
-                d.catch_up = (p.seq == st.version && !text_replica).then(Vec::new);
-                d.step_from_store = d.catch_up.is_some();
-            } else {
-                store.clear_pending_sync(self.doc_id)?;
-            }
-        }
+        let _ = self.file.set(d.claim.token());
         st.disk = Some(d);
-        let out = self.disk_check(st, now, true)?;
-        // changes the file never got (a crash before write-back): write them soon. Rendered to
-        // compare only when the doc isn't known to render the synced bytes
-        let synced = st.disk.as_ref().map(|d| d.synced_hash.clone());
-        let holds = match &synced {
-            None => true,
-            Some(h) if self.known_to_render(st, st.version, h) => true,
-            Some(h) => {
-                let same = *h == file_hash(&st.hash_key, &self.render(st)?);
-                if same {
-                    self.note_rendered(st, st.version, h);
+        let out = match self.open_check(st, now, Look::Forced) {
+            Ok(out) => out,
+            Err(e) => {
+                // the open is refused and the session stays loaded: changes the file never got are
+                // still the doc's to write, and it says so. (A store waiting to be reopened can't
+                // be asked: taken as dirty, which a write-back with nothing to write settles.)
+                let waits = self.store(st).is_ok_and(|s| s.rollback_pending());
+                if st.closed.is_none() && (waits || !self.holds_synced(st).unwrap_or(false)) {
+                    Self::mark_dirty(st, now);
                 }
-                same
+                return Err(e);
             }
         };
-        if !holds {
+        // changes the file never got (the process ended before its write-back): write them soon
+        if !self.holds_synced(st)? {
             Self::mark_dirty(st, now);
-        } else {
-            // the stored replica may predate a change that moved no byte (a crash before
+        } else if st.disk.as_ref().is_some_and(|d| d.unmerged.is_none()) {
+            // the stored replica may predate a change that moved no byte (the process ended before
             // its write-back, or a store from before v0.9.4): it becomes the doc
             self.resync_replica(st)?;
         }
         Ok(out)
+    }
+
+    /// The write-back an ended process left in flight: did it land? `bytes` are the file's, read
+    /// just now. Landed, the file is synced at it, and the bytes are the kit's own write, never an
+    /// outside save; else it is forgotten. (A format-2 plain hash is matched here; a synced one is
+    /// replaced by a keyed one by the check that read the file.)
+    fn settle_in_flight(&self, st: &mut State, bytes: &[u8]) -> Result<()> {
+        let store = self.store(st)?.clone();
+        let names_file = |stored: &[u8]| {
+            stored == file_hash(&st.hash_key, bytes) || legacy_matches(stored, bytes)
+        };
+        match store.sync_states(self.doc_id)?.1 {
+            // (a purge since the file was attached forgets it)
+            None => {}
+            Some(p) if names_file(&p.hash) => {
+                let texts_only = st.disk.as_ref().expect("has disk").texts_only;
+                let replica = self.replica_loaded(st, &p.state, texts_only)?;
+                let mut meta = store.meta(self.doc_id)?;
+                meta.synced_hash = Some(p.hash.clone());
+                meta.synced_seq = p.seq;
+                store.promote_pending_sync(self.doc_id, &meta, st.wa())?;
+                let in_step = p.seq == st.version;
+                let d = st.disk.as_mut().expect("has disk");
+                d.replica = replica;
+                d.replica_bytes = p.state.len() as u64;
+                d.synced_hash = p.hash;
+                d.synced_seq = p.seq;
+                // a write-back's state: the doc's at `p.seq`, the file's bytes
+                d.catch_up = (in_step && !d.replica.is_text()).then(Vec::new);
+                d.step_from_store = d.catch_up.is_some();
+            }
+            Some(_) => store.clear_pending_sync(self.doc_id, st.wa())?,
+        }
+        st.disk.as_mut().expect("has disk").in_flight = false;
+        Ok(())
+    }
+
+    /// An open's look at the file. A save the kit can't merge doesn't refuse it: the doc opens as
+    /// its store holds it, the file left as it is, and [`Status::unmerged_save`] says so. Any other
+    /// failure does: a file that can't be read, a doc whose reload failed, a store waiting to be
+    /// reopened (every call is refused until then).
+    fn open_check(&self, st: &mut State, now: u64, look: Look) -> Result<DiskCheck> {
+        let failed = |st: &State| st.disk.as_ref().map(|d| d.failed_merges);
+        let before = failed(st);
+        let out = self.disk_check_as(st, now, look);
+        let waits = self.store(st).is_ok_and(|s| s.rollback_pending());
+        let opens = failed(st) != before && st.closed.is_none() && !waits;
+        // (the plant: the open refused, as it was)
+        if out.is_err() && opens && !crate::beta_plant::planted("open-refuses-an-unmerged-save") {
+            return Ok(DiskCheck::Unchanged);
+        }
+        out
+    }
+
+    /// Whether the doc renders to the bytes the file was last synced with. Rendered to compare only
+    /// when it isn't known to.
+    fn holds_synced(&self, st: &State) -> Result<bool> {
+        let Some(synced) = st.disk.as_ref().map(|d| d.synced_hash.clone()) else {
+            return Ok(true);
+        };
+        if self.known_to_render(st, st.version, &synced) {
+            return Ok(true);
+        }
+        let same = synced == file_hash(&st.hash_key, &self.render(st)?);
+        if same {
+            self.note_rendered(st, st.version, &synced);
+        }
+        Ok(same)
     }
 
     /// One tick of the host's clock: the stat backup while anyone is present (every
@@ -7453,7 +9194,7 @@ impl Session {
         // a write-back that can't render the doc is reported once per version
         // (`live/render_net.rs`); a disk error is retried every tick
         let written = match due {
-            true => match self.write_back(st, now) {
+            true => match self.write_back_as(st, now, Look::TickWrite) {
                 Ok(w) => w,
                 Err(e) => {
                     Self::note_render_reported(st);
@@ -7485,7 +9226,12 @@ impl Session {
     /// The doc as file bytes: spliced into the carrier for a pack that opts in
     /// (`live/carrier.rs`), else the pack's encoding.
     fn render(&self, st: &State) -> Result<Vec<u8>> {
-        let r = self.encode_live(st, &self.content(st)?, &st.codec);
+        self.render_from(st, &self.content(st)?)
+    }
+
+    /// [`Session::render`] from `content`, the doc's content now ([`Session::content`]).
+    fn render_from(&self, st: &State, content: &[(String, Neutral)]) -> Result<Vec<u8>> {
+        let r = self.encode_live(st, content, &st.codec);
         // what a read that renders nothing reports (`render_failure`)
         *st.render_failed.borrow_mut() = match &r {
             Ok(_) => None,
@@ -7499,6 +9245,9 @@ impl Session {
     /// opening the file needn't render the doc to compare. Never under the plant
     /// [`crate::differential::KeyedMutant::OpenRendersToCompare`].
     fn known_to_render(&self, st: &State, seq: Seq, hash: &[u8]) -> bool {
+        if crate::beta_plant::planted("open-renders-to-compare") {
+            return false;
+        }
         #[cfg(any(test, feature = "differential"))]
         if crate::differential::keyed_mutant()
             == Some(crate::differential::KeyedMutant::OpenRendersToCompare)
@@ -7529,6 +9278,7 @@ impl Session {
                     hash: hash.to_vec(),
                     codec: st.codec.clone(),
                 },
+                st.wa(),
             );
         }
     }
@@ -7555,7 +9305,7 @@ impl Session {
             .iter()
             .map(|(r, k)| {
                 let n = match k {
-                    Kind::Text => Neutral::Text(self.text_of(st, r)?.1.to_owned()),
+                    Kind::Text => Neutral::Text(self.text_of(st, r)?.1.as_str().to_owned()),
                     Kind::MovableList => Neutral::List(st.doc.list(r)?),
                     Kind::Map => Neutral::Map(st.doc.map(r)?),
                     other => return Err(DocError::Unsupported(*other).into()),
@@ -7571,10 +9321,30 @@ impl Session {
         Ok((self.content(st)?, self.structured.then(|| st.codec.clone())))
     }
 
+    /// The indexes of the texts the session holds ([`crate::text::live`]): the live ones, the disk
+    /// replica's and the read bases', a text held in two places once.
+    fn text_index_bytes(st: &State) -> u64 {
+        let replica = match st.disk.as_ref().map(|d| &d.replica) {
+            Some(Replica::Text(t)) => t.as_slice(),
+            _ => &[],
+        };
+        let bases = st.read_bases.iter().flat_map(|b| &b.texts);
+        let mut seen: Vec<*const crate::text::live::LiveText> = Vec::new();
+        let mut bytes = 0;
+        for (_, t) in st.texts.iter().chain(replica).chain(bases) {
+            if !seen.contains(&Arc::as_ptr(t)) {
+                seen.push(Arc::as_ptr(t));
+                bytes += t.index_bytes() as u64;
+            }
+        }
+        bytes
+    }
+
     fn estimate(&self, st: &State) -> u64 {
         (st.state_bytes + st.disk.as_ref().map_or(0, |d| d.replica_bytes))
             * self.config.memory_factor
             + st.carrier.as_ref().map_or(0, |c| c.len() as u64)
+            + Self::text_index_bytes(st)
     }
 
     fn mark_dirty(st: &mut State, now: u64) {
@@ -7592,9 +9362,56 @@ impl Session {
             DiskState::Missing
         } else if let Some(since_ms) = d.dirty_since {
             DiskState::Dirty { since_ms }
+        } else if d.unmerged.is_some() {
+            DiskState::Unmerged
         } else {
             DiskState::Clean
         })
+    }
+
+    /// The outside save the file holds and the doc doesn't ([`Status::unmerged_save`]).
+    fn unmerged_save(st: &State) -> Option<UnmergedSave> {
+        let d = st.disk.as_ref()?;
+        // (the plant: not said of a doc with changes to write, as `DiskState` can't)
+        if d.dirty_since.is_some() && crate::beta_plant::planted("unmerged-save-hidden-by-dirty") {
+            return None;
+        }
+        Some(d.unmerged.as_ref()?.report(d.dirty_since.is_some()))
+    }
+
+    /// A close, a release or an unload tried its last write-back (`e`, its error): when the file
+    /// still doesn't hold the doc's version, the host is told, whatever it was told before (`said`:
+    /// the disk errors by then). A file that is missing or declined has its own event, and its own
+    /// state.
+    fn last_word(&self, st: &State, said: u64, e: Option<SessionError>) {
+        let Some(d) = st.disk.as_ref() else {
+            return;
+        };
+        let told = self.disk_errors.load(Ordering::Relaxed) != said;
+        let gone = d.missing || st.declined.is_some();
+        // (the plant: nothing said, as it was)
+        let quiet = crate::beta_plant::planted("last-word-not-said");
+        if d.dirty_since.is_none() || told || gone || quiet {
+            return;
+        }
+        let _ = self.disk_error(
+            st,
+            &shown_path(&d.path, &d.root),
+            super::unmerged::unwritten(e),
+        );
+    }
+
+    /// [`Self::disk_error`] for a call on the doc's file that ended in `e`: one another program
+    /// has is told as such ([`SessionError::FileInUse`]). Nothing waits for it here, under the
+    /// session's lock: the next look or tick tries again.
+    fn file_error(&self, st: &State, what: &str, e: &std::io::Error) -> SessionError {
+        match disk::failed(what, e) {
+            SessionError::FileInUse => {
+                self.disk_error(st, what, SessionError::FileInUse);
+                SessionError::FileInUse
+            }
+            _ => self.disk_error(st, what, e),
+        }
     }
 
     fn disk_error(&self, st: &State, what: &str, e: impl std::fmt::Display) -> SessionError {
@@ -7609,13 +9426,17 @@ impl Session {
     /// Look at the file; read it when forced or when its stat changed; ingest an outside
     /// edit. Never writes the file.
     fn disk_check(&self, st: &mut State, now: u64, force: bool) -> Result<DiskCheck> {
-        let out = self.disk_check_inner(st, now, force);
+        self.disk_check_as(st, now, if force { Look::Forced } else { Look::Backup })
+    }
+
+    fn disk_check_as(&self, st: &mut State, now: u64, look: Look) -> Result<DiskCheck> {
+        let out = self.disk_check_inner(st, now, look);
         // a new carrier with no change frame to carry it: watches learn of moved placements
         self.settle_carrier_watch(st);
         out
     }
 
-    fn disk_check_inner(&self, st: &mut State, now: u64, force: bool) -> Result<DiskCheck> {
+    fn disk_check_inner(&self, st: &mut State, now: u64, look: Look) -> Result<DiskCheck> {
         let Some(d) = st.disk.as_mut() else {
             return Ok(DiskCheck::Unchanged);
         };
@@ -7624,24 +9445,27 @@ impl Session {
         let stat = match disk::probe(&path, &root) {
             Ok(Probe::File { stat, .. }) => stat,
             Ok(_) => return Ok(self.set_missing(st)),
-            Err(e) => return Err(self.disk_error(st, &path.display().to_string(), e)),
+            Err(e) => return Err(self.file_error(st, &shown_path(&path, &root), &e)),
         };
-        if !force && !d.missing && d.stat.is_some_and(|s| s.vouches_for(stat)) {
+        // a look that would leave an unmerged save alone needs no read either while its stat stands
+        let idle = look == Look::Backup || d.unmerged.as_ref().is_some_and(|u| u.left_alone(look));
+        if idle && !d.missing && d.stat.is_some_and(|s| s.vouches_for(stat)) {
             return Ok(DiskCheck::Unchanged);
         }
         // read through a handle opened beneath the root: a link put on the path since the
         // look above is refused (gone), never followed
-        let mut f = match disk::open(&path, &root) {
+        let f = match disk::open(&path, &root) {
             Ok(Ok(f)) => f,
             Ok(Err(_)) => return Ok(self.set_missing(st)),
-            Err(e) => return Err(self.disk_error(st, &path.display().to_string(), e)),
+            Err(e) => return Err(self.file_error(st, &shown_path(&path, &root), &e)),
         };
         let real = f.real.clone();
         let d = st.disk.as_mut().expect("has disk");
-        let (bytes, stat) = match disk::read(&mut f, self.config.disk_read_max_bytes) {
+        let (bytes, stat) = match disk::read(&f, self.config.disk_read_max_bytes) {
             Ok(ReadFile::Bytes(b, s)) => (b, s),
             Ok(ReadFile::TooLarge(n)) => {
-                d.stat = Some(disk::Seen::now(stat));
+                d.saw(stat);
+                d.unmerged = None;
                 d.missing = false;
                 return self.decline(
                     st,
@@ -7653,12 +9477,17 @@ impl Session {
                     },
                 );
             }
-            Err(e) => return Err(self.disk_error(st, &real.display().to_string(), e)),
+            Err(e) => return Err(self.file_error(st, &shown_path(&real, &root), &e)),
         };
+        if d.in_flight {
+            self.settle_in_flight(st, &bytes)?;
+        }
+        let d = st.disk.as_mut().expect("has disk");
         let was_missing = std::mem::replace(&mut d.missing, false);
-        d.stat = Some(disk::Seen::now(stat));
+        d.saw(stat);
         let h = file_hash(&st.hash_key, &bytes);
         if h == d.synced_hash {
+            d.unmerged = None;
             if was_missing || st.declined.is_some() {
                 self.restored(st)?;
             }
@@ -7670,6 +9499,7 @@ impl Session {
         let ttl = self.config.own_write_ttl_ms;
         d.own.retain(|(_, at)| now.saturating_sub(*at) <= ttl);
         if d.own.iter().any(|(x, _)| *x == h) {
+            d.unmerged = None;
             // an older write of ours is back (an editor saved a stale buffer, or a late
             // echo): not an edit; the next write-back puts the doc back. Only writes made
             // since the last outside save count (the set is cleared by each: v0.9.5), and
@@ -7683,6 +9513,12 @@ impl Session {
             Self::mark_dirty(st, now);
             return Ok(DiskCheck::OwnWrite);
         }
+        // a save whose merge failed as often as this look tries it, unchanged: left as it is (a
+        // look at a stat that vouches for it stopped above), and never written over (`write_back_as`)
+        let unmerged = d.unmerged.as_ref().filter(|u| u.is(stat, &h));
+        if !was_missing && unmerged.is_some_and(|u| u.left_alone(look)) {
+            return Ok(DiskCheck::Unchanged);
+        }
         if was_missing {
             self.emit(AuditEvent::FileRestored {
                 key: st.key.clone(),
@@ -7695,7 +9531,8 @@ impl Session {
         if let Some(d) = st.disk.as_mut() {
             d.hold_until = None;
         }
-        let out = self.ingest(st, &bytes, h, now);
+        let out = self.ingest(st, &bytes, h.clone(), now);
+        self.note_merge(st, stat, h, out.is_err(), look, now);
         // the app's buffer is its own save now: the pin follows it
         if matches!(
             out,
@@ -7706,11 +9543,51 @@ impl Session {
         out
     }
 
+    /// After the merge of the outside save in a file read as `stat` and `hash`: a failed one is
+    /// remembered ([`Disk::unmerged`]), and read again by the stat backup when it is to try it
+    /// again; any other end forgets it. A failure after the save landed is no failed merge: the
+    /// file is the synced one by then.
+    fn note_merge(
+        &self,
+        st: &mut State,
+        stat: disk::FileStat,
+        hash: Vec<u8>,
+        failed: bool,
+        look: Look,
+        now: u64,
+    ) {
+        let Some(d) = st.disk.as_mut() else {
+            return;
+        };
+        if !failed || d.synced_hash == hash {
+            d.unmerged = None;
+            return;
+        }
+        d.failed_merges += 1;
+        let mut u = Unmerged::after(d.unmerged.take(), stat, hash, look, now);
+        // the look before the merge took the file's stat, which vouches for a save the doc doesn't
+        // hold (the plant: it is kept, so no look tries again)
+        if !u.left_alone(Look::Backup) && !crate::beta_plant::planted("save-not-read-again") {
+            d.stat = None;
+        }
+        let told = u.stops_now(d.dirty_since.is_some());
+        let since_ms = u.report(false).since_ms;
+        d.unmerged = Some(u);
+        if let Some(tries) = told {
+            self.emit(AuditEvent::SaveLeftUnmerged {
+                key: st.key.clone(),
+                since_ms,
+                tries,
+            });
+        }
+    }
+
     fn set_missing(&self, st: &mut State) -> DiskCheck {
         let d = st.disk.as_mut().expect("has disk");
         if !d.missing {
             d.missing = true;
             d.stat = None;
+            d.unmerged = None;
             let unflushed = d.dirty_since.is_some();
             self.emit(AuditEvent::FileMissing {
                 key: st.key.clone(),
@@ -7725,7 +9602,7 @@ impl Session {
         let store = self.store(st)?;
         let mut meta = store.meta(self.doc_id)?;
         meta.declined = reason.clone();
-        store.put_meta(self.doc_id, &meta)?;
+        store.put_meta_as(self.doc_id, &meta, st.wa())?;
         st.declined = reason;
         Ok(())
     }
@@ -7770,10 +9647,10 @@ impl Session {
                 // exempt from the writers cap (an outside save already happened on disk), and
                 // counted: its owner row is written now
                 if writers::planted_cap_on_external() && self.writer_room(st)?.full {
-                    return Err(self.writers_full_error(st)?);
+                    return Err(SessionError::BadEdit("a planted refusal".into()));
                 }
                 let c = fresh_client(&store, self.doc_id, |c| Self::id_taken(st, c))?;
-                store.set_client(self.doc_id, c, EXTERNAL_PID)?;
+                store.set_client_as(self.doc_id, c, EXTERNAL_PID, st.wa())?;
                 c
             }
         };
@@ -7809,9 +9686,14 @@ impl Session {
             }
             let text = self.text_of(st, root)?.1;
             let prov = st.prov.as_ref().expect("built above");
-            let owners = st.owners.as_ref().expect("built above");
+            let who = owned::Who {
+                store: self.store(st)?,
+                doc: self.doc_id,
+                owners: st.owners.as_ref().expect("built above"),
+                pid: EXTERNAL_PID,
+            };
             let told = diff::coalesce(hunks.clone());
-            let wide = d1_hunks(text, &told, tokens, prov, root, owners, EXTERNAL_PID, &[]);
+            let wide = d1_hunks(text, &told, tokens, prov, root, &who, &[]);
             if wide != told {
                 *hunks = wide;
                 authored.push((root.clone(), told));
@@ -7832,7 +9714,11 @@ impl Session {
     /// v0.9.4 closed it only while the doc rendered the synced bytes).
     fn ingest(&self, st: &mut State, bytes: &[u8], h: Vec<u8>, now: u64) -> Result<DiskCheck> {
         if self.structured {
-            return self.ingest_structured(st, bytes, h, now);
+            // a key counter or retired mark the save takes lower is put back after it
+            let before = self.counters_now(st)?;
+            let out = self.ingest_structured(st, bytes, h, now)?;
+            self.counters_back(st, before, now)?;
+            return Ok(out);
         }
         timed!(Ingest);
         let content = match self.pack.decode(bytes) {
@@ -7853,6 +9739,8 @@ impl Session {
         // text (for the doc)
         let mut file_edits = Vec::new();
         let mut edits = Vec::new();
+        // the second diff's work, one limit for the whole save
+        let mut work = diff::save_budget();
         // the merge's own hunks, whole lines (for the notes: `live/removed.rs`)
         let mut merge_sides: Vec<(String, Vec<Hunk>)> = Vec::new();
         // per root, where the merge kept both sides (for the change event)
@@ -7877,7 +9765,23 @@ impl Session {
             let base = opened_text.unwrap_or(synced.as_str());
             let (mut merged, mut kept) = {
                 timed!(IngestMerge);
-                merge::merge3_keep_both_kept(base, t, live)
+                if crate::beta_plant::planted("outside-save-merges-twice") {
+                    let _ = merge::merge3_keep_both_kept(base, t, live);
+                }
+                // known already: where the save differs from the synced text, and the live text
+                // when it is the synced one (nothing unwritten). Against another base, nothing
+                let mut same = merge::Same::default();
+                if let (None, Some(first), Some(last)) = (opened_text, saved.first(), saved.last())
+                {
+                    same.ours = (first.start, synced.len() - last.end);
+                    if crate::beta_plant::planted("merge-knows-too-much") {
+                        same.ours.0 += 1;
+                    }
+                    if Arc::ptr_eq(&synced, live) {
+                        same.theirs = (synced.len(), 0);
+                    }
+                }
+                merge::merge3_keep_both_past(base, t, live, same)
             };
             if opened_text.is_some() && crate::session::opened::planted_kept_pairs_dropped() {
                 kept.clear();
@@ -7892,14 +9796,14 @@ impl Session {
             }
             kept_of.push((root.clone(), kept));
             merge_sides.push((root.clone(), merged.hunks.clone()));
-            // trimmed to the characters that change (v0.9.7): the merge's sides are whole
-            // lines (Option B), a guarantee about the merged text; the change applied to the
-            // doc is only what differs, so the elements a save keeps keep their authors (D1
-            // then widens it to tokens, as for any diff-based change), and the text is the
-            // same byte for byte
+            // the changes inside the merge's lines: its sides are whole lines (Option B), a
+            // guarantee about the merged text; the change applied to the doc is only what
+            // differs, so the words a save keeps stay with their authors, also between two it
+            // changed in one line (D1 then widens it to tokens, as for any diff-based change),
+            // and the text is the same byte for byte
             let hunks = {
                 timed!(IngestCanon);
-                let trimmed = diff::trim_hunks(live, &merged.hunks);
+                let trimmed = diff::changes_inside(live, &merged.hunks, &mut work);
                 // canonical (v0.9.7): what the engine is handed is exactly the change at
                 // element identity, and a root is part of the change iff its hunks are
                 // non-empty (its text may still read as before: text deleted and typed again
@@ -7921,7 +9825,10 @@ impl Session {
             // the same text in other bytes (line endings, BOM), or a save the doc already
             // holds: adopt the file's format; the doc doesn't change. No update to add to the
             // catch-up list: a replica that becomes the doc takes the ones it has (v0.9.7)
-            let in_step = st.texts.clone();
+            let in_step = match texts_of(&st.doc, &self.schema) {
+                Ok(read) => texts_after(&st.texts, &[], read).0,
+                Err(e) => return Err(self.recovered(st, e)),
+            };
             let (state, held) = match self.replica_to_file(st, &roots, &file_edits, in_step) {
                 Ok(s) => s,
                 Err(e) => {
@@ -7929,6 +9836,7 @@ impl Session {
                     return Err(e);
                 }
             };
+            let wa = st.wa();
             let d = st.disk.as_mut().expect("has disk");
             if held {
                 d.synced_seq = st.version;
@@ -7942,7 +9850,7 @@ impl Session {
             d.replica_bytes = sync.state.len() as u64;
             // (no entries: the next version as `State::next_seq`, field by field, `d` held)
             let next = st.version.max(st.lost_through) + 1;
-            store.commit_disk(self.doc_id, next, &[], &[], &[], &meta, &sync)?;
+            store.commit_disk(self.doc_id, next, &[], &[], &[], &meta, &sync, wa)?;
             d.synced_hash = h;
             // a person saved since the kit's recent writes: one of them coming back now is
             // their save, not an echo (v0.9.5)
@@ -7956,7 +9864,7 @@ impl Session {
                     key: st.key.clone(),
                 });
             }
-            self.settle_saved(st, bytes, now)?;
+            self.settle_saved(st, bytes, None, now)?;
             return Ok(DiskCheck::Unchanged);
         }
         // a native doc's live text stays within its cap: a save that would grow it past is
@@ -7986,6 +9894,13 @@ impl Session {
         // whose text this save may remove (read before it applies; never stops the save)
         let removed = self.outside_removals(st, &edits, &authored, &merge_sides, now);
         let before = st.texts.clone();
+        // the doc before the save becomes a version, unless one holds it: with who wrote it, read
+        // before the save applies
+        let uncut = st.last_version_seq != st.version;
+        let before_authors = match uncut {
+            true => self.authors_now(st, &[]),
+            false => None,
+        };
         let clock_before = st.doc.clock_of(client);
         // the change is reported at element identity (v0.9.3), never as a diff of the texts:
         // the merge's own hunks, which the engine applies to the live doc as given. One save in
@@ -8062,7 +9977,12 @@ impl Session {
             }
         };
         self.report_engine_checks(st, st.next_seq());
-        let after = texts_of(&st.doc, &self.schema)?;
+        // the engine's texts read back once: what the save's hunks must have made
+        let (after, wrong) = match texts_of(&st.doc, &self.schema) {
+            Ok(read) => texts_after(&before, &edits, read),
+            // the doc holds the save and it will never reach the store: reload
+            Err(e) => return Err(self.recovered(st, e)),
+        };
         // the merged change is one of the updates the replica is to catch up with (v0.9.7):
         // when the doc now holds the file's text, `replica_to_file` brings the replica
         // forward with them, this one included. If the store commit below fails, `recover`
@@ -8080,15 +10000,20 @@ impl Session {
         };
         let seq = st.next_seq();
         let mut versions = Vec::new();
-        if st.last_version_seq != st.version {
-            versions.push(Self::version_of(
+        if uncut {
+            let version = Self::version_of(
                 st,
                 st.version,
                 VersionReason::BeforeExternal,
                 None,
                 (neutral(&before), None),
                 now,
-            ));
+            );
+            versions.push(Cut {
+                version,
+                authors: before_authors,
+                named_by: None,
+            });
         }
         // the change as applied to the live doc, at element identity (SPEC-UNDO, preamble):
         // the merge puts the outside edit's elements where its hunks say, on the live doc
@@ -8123,7 +10048,7 @@ impl Session {
                         super::prov::identity_hunks(old, old_ids, new, &new_ids)
                     })
                 };
-                let hunks = if diff::apply(old, given) == **new {
+                let hunks = if !wrong.contains(root) {
                     // a sampled save: a difference is reported; the given hunks, which the
                     // engine applied, stay the record's, and the map (which would follow
                     // them) is dropped
@@ -8181,12 +10106,15 @@ impl Session {
                     unreachable!("a text edit (structured edits take their own path)")
                 };
                 let old = &before.iter().find(|(r, _)| r == root).expect("a root").1;
+                let spans: Vec<_> = hunks.iter().map(|h| (h.start, h.end)).collect();
+                let gone = p.roots_of(root, old, &spans);
                 let pairs: Vec<(Ids, Ids)> = hunks
                     .iter()
                     .zip(firsts.iter())
-                    .map(|(h, &clock)| {
+                    .zip(gone)
+                    .map(|((h, &clock), gone)| {
                         (
-                            p.roots(root, old, h.start, h.end),
+                            gone,
                             Ids::fresh(p.units(), &h.insert, ElemId::new(client, clock)),
                         )
                     })
@@ -8260,9 +10188,10 @@ impl Session {
             row_marks: Vec::new(),
             col_remap: false,
             note_rows: Vec::new(),
+            step_windows: Vec::new(),
             blob_refs: BlobRefScan::of(self.pack.blob_ref_roots()),
         };
-        versions.push(Version {
+        let version = Version {
             seq,
             at_ms: now,
             reason: VersionReason::External,
@@ -8270,6 +10199,17 @@ impl Session {
             authors: vec![EXTERNAL_PID.to_owned()],
             content: neutral(&after),
             codec: None,
+        };
+        // the map has the save already, and the owners its writer (`external_client`): its own
+        // text is the outside participant's, and no change of it is stored yet to say so
+        let authors = match &st.prov {
+            Some(p) => self.text_authors(st, p, &after),
+            None => None,
+        };
+        versions.push(Cut {
+            version,
+            authors,
+            named_by: None,
         });
         meta.synced_seq = seq;
         let sync = SyncState {
@@ -8324,7 +10264,7 @@ impl Session {
             }
             Self::broadcast(
                 st,
-                &ChangeEvent {
+                ChangeEvent {
                     version: seq,
                     pid: EXTERNAL_PID.to_owned(),
                     client,
@@ -8357,6 +10297,12 @@ impl Session {
         st.last_version_seq = seq;
         st.last_change_ms = now;
         st.texts = after;
+        // the version before the save: the number before its own may be one a stop lost (the plant
+        // takes that)
+        let version_before = match crate::beta_plant::planted("note-version-by-number") {
+            true => seq - 1,
+            false => st.version,
+        };
         st.version = seq;
         if self.keeps_view() {
             // (a text merge keeps no stream: a keyed doc's live view is read afresh)
@@ -8389,8 +10335,13 @@ impl Session {
             key: st.key.clone(),
             seq,
         });
-        self.finish_removals(st, removed, seq - 1, seq, now);
-        let settled = self.settle_saved(st, bytes, now);
+        self.finish_removals(st, removed, version_before, seq, now);
+        // the doc's content as the save's version took it: rendered once more from that copy
+        let content = match crate::beta_plant::planted("settle-renders-the-text-before") {
+            true => Some(neutral(&before)),
+            false => versions.pop().map(|v| v.version.content),
+        };
+        let settled = self.settle_saved(st, bytes, content.as_deref(), now);
         // a keyed doc's text roots merged from the file: the keyed watch's frame for it, once
         // the save is the carrier (its view index reads the save's carrier)
         self.flush_watch(st);
@@ -8410,7 +10361,7 @@ impl Session {
         expect_first: Seq,
         entries: &[LogEntry],
         changes: &[NewChange],
-        versions: &[Version],
+        versions: &[Cut],
         meta: &DocMeta,
         sync: &SyncState,
         records: Option<&[Vec<u8>]>,
@@ -8431,6 +10382,7 @@ impl Session {
                 &gens,
                 &from,
                 &refs,
+                st.wa(),
             )?;
             if let Some(gen) = gen {
                 self.native_committed(st, gen)?;
@@ -8441,7 +10393,6 @@ impl Session {
             records.is_none(),
             "engine records without the native engine"
         );
-        let _ = st;
         store.commit_disk(
             self.doc_id,
             expect_first,
@@ -8450,6 +10401,7 @@ impl Session {
             versions,
             meta,
             sync,
+            st.wa(),
         )?;
         Ok(())
     }
@@ -8461,13 +10413,20 @@ impl Session {
     /// took out of the doc (a pack that re-keys on a save: `MPC-E521`, kept for the next read).
     /// Then the save has succeeded, so a failure is reported, never returned. It can't tell
     /// whether the doc differs from the file, so the doc counts as dirty, and the write-back
-    /// looks again.
-    fn settle_saved(&self, st: &mut State, bytes: &[u8], now: u64) -> Result<()> {
+    /// looks again. `content`: the doc's content now, when the caller has it (nothing is copied to
+    /// render it).
+    fn settle_saved(
+        &self,
+        st: &mut State,
+        bytes: &[u8],
+        content: Option<&[(String, Neutral)]>,
+        now: u64,
+    ) -> Result<()> {
         let late = carrier::planted_settle_before_carrier();
         if !late {
             self.keep_saved_carrier(st, bytes, now);
         }
-        let settled = self.settle_dirty(st, now);
+        let settled = self.settle_dirty(st, content, now);
         if late {
             self.keep_saved_carrier(st, bytes, now);
         }
@@ -8493,8 +10452,27 @@ impl Session {
     }
 
     /// After the sync point moved: dirty when the doc differs from the file, clean if not.
-    fn settle_dirty(&self, st: &mut State, now: u64) -> Result<()> {
-        let live = file_hash(&st.hash_key, &self.render(st)?);
+    /// `content` as [`Session::settle_saved`] takes it: made from the session's texts, which
+    /// nothing changes while this call has the session's state lock (`st`); a test build compares.
+    fn settle_dirty(
+        &self,
+        st: &mut State,
+        content: Option<&[(String, Neutral)]>,
+        now: u64,
+    ) -> Result<()> {
+        #[cfg(any(test, feature = "differential"))]
+        if let Some(c) = content {
+            let same = crate::differential::uncounted(|| self.content(st).map(|now| now == c));
+            assert!(
+                same.unwrap_or(true),
+                "the content rendered to settle a save is the session's now"
+            );
+        }
+        let rendered = match content {
+            Some(c) => self.render_from(st, c)?,
+            None => self.render(st)?,
+        };
+        let live = file_hash(&st.hash_key, &rendered);
         let d = st.disk.as_mut().expect("has disk");
         if live == d.synced_hash {
             d.dirty_since = None;
@@ -8590,7 +10568,7 @@ impl Session {
             meta.synced_seq = sync.seq;
             // (no entries: the next version as `State::next_seq`, field by field, `d` held)
             let next = st.version.max(st.lost_through) + 1;
-            store.commit_disk(self.doc_id, next, &[], &[], &[], &meta, &sync)?;
+            store.commit_disk(self.doc_id, next, &[], &[], &[], &meta, &sync, st.wa())?;
             Ok(())
         });
         if let Err(e) = stored {
@@ -8600,6 +10578,18 @@ impl Session {
         let seq = st.version;
         self.resync_pairing(st, seq);
         Ok(())
+    }
+
+    /// Test builds only: `texts`, taken for the doc's instead of reading it again, are what the
+    /// engine holds at this moment, read afresh. The read isn't counted as the call's work, and one
+    /// that fails says nothing here.
+    #[cfg(any(test, feature = "differential"))]
+    fn assert_texts_now(&self, st: &State, texts: &SharedTexts, place: &str) {
+        let now = crate::differential::uncounted(|| texts_of(&st.doc, &self.schema));
+        assert!(
+            now.map_or(true, |now| now == *texts),
+            "a text {place} is the doc's now"
+        );
     }
 
     /// After an outside save is merged into the doc (v0.9.5): the disk replica takes the
@@ -8620,7 +10610,12 @@ impl Session {
     /// this keeps the sync check meaningful and the stored state small; it is the one
     /// place an ingest sets the replica.
     ///
-    /// `texts`: the doc's texts now (shared, v0.24): a held save's replica takes them.
+    /// `texts`: the doc's texts now (shared, v0.24), which the caller read from the engine: a held
+    /// save's replica takes them. They are reused at two places, compared with the file's and
+    /// stored as a native doc's synced state, and not read again: the caller read them under the
+    /// session's state lock, the engine's doc is in that state, and `st` is the same hold of it,
+    /// with no change of the doc between. A test build reads the doc afresh at each place and
+    /// compares ([`Session::assert_texts_now`]).
     fn replica_to_file(
         &self,
         st: &mut State,
@@ -8628,17 +10623,32 @@ impl Session {
         file_edits: &[Edit],
         texts: SharedTexts,
     ) -> Result<(Vec<u8>, bool)> {
-        // the doc's texts as they are now (`st.texts` follows after the bookkeeping)
+        // (`st.texts` follows after the bookkeeping: the plants take it for the doc's texts)
+        let now = match crate::beta_plant::planted("held-asks-the-text-before") {
+            true => &st.texts,
+            false => &texts,
+        };
+        #[cfg(any(test, feature = "differential"))]
+        self.assert_texts_now(st, now, "compared with the file's");
         let mut held = true;
         for (root, n) in file {
             let Some(t) = n.as_text() else {
                 unreachable!("`ordered_roots` takes text roots only")
             };
-            held &= st.doc.text(root)? == t;
+            let doc = now.iter().find(|(r, _)| r == root);
+            held &= doc.is_some_and(|(_, d)| d.as_str() == t);
         }
         if held {
             // the stored synced state is the doc's
-            let state = self.replica_state(st)?;
+            let now = match crate::beta_plant::planted("synced-state-of-the-text-before") {
+                true => &st.texts,
+                false => &texts,
+            };
+            #[cfg(any(test, feature = "differential"))]
+            if st.doc.is_native() {
+                self.assert_texts_now(st, now, "stored as the synced state");
+            }
+            let state = self.replica_state_of(st, Some(now))?;
             // the replica becomes the doc as a write-back makes it (v0.9.7): brought forward
             // by the updates the doc took since its last sync (the merged save's included),
             // reloaded from `state` only when those aren't known. Then in step; a text-only
@@ -8652,7 +10662,7 @@ impl Session {
                 .iter()
                 .filter_map(|(root, n)| {
                     let root = self.schema.roots.iter().find(|(r, _)| r == root)?.0;
-                    Some((root, SharedText::new(n.as_text()?.to_owned())))
+                    Some((root, shared_text(n.as_text()?.to_owned())))
                 })
                 .collect();
             // the stored state: a native doc's texts; a Yrs doc's synced state with the save
@@ -8689,6 +10699,11 @@ impl Session {
     /// found before the write-back); another file put in its place since the look below is
     /// left as it is, and the next write-back takes it in first (`disk::Place::Replace`).
     fn write_back(&self, st: &mut State, now: u64) -> Result<bool> {
+        self.write_back_as(st, now, Look::Forced)
+    }
+
+    /// [`Session::write_back`], its look at the file made as `look`.
+    fn write_back_as(&self, st: &mut State, now: u64, look: Look) -> Result<bool> {
         if st.disk.is_none() || st.declined.is_some() {
             return Ok(false);
         }
@@ -8698,13 +10713,31 @@ impl Session {
         }
         timed!(WriteBack);
         // the file holds the synced content unless it holds an older write of ours
-        let stale = match self.disk_check(st, now, true)? {
+        let check = match self.disk_check_as(st, now, look) {
+            // the plant: a merge that failed is written over
+            Err(_) if crate::beta_plant::planted("write-back-over-a-failed-merge") => {
+                if let Some(d) = st.disk.as_mut() {
+                    d.unmerged = None;
+                }
+                DiskCheck::OwnWrite
+            }
+            other => other?,
+        };
+        // the file holds a save the doc doesn't, left alone: writing would lose it. The doc stays
+        // dirty
+        if st.disk.as_ref().is_some_and(|d| d.unmerged.is_some()) {
+            return Ok(false);
+        }
+        let stale = match check {
             DiskCheck::Missing | DiskCheck::Declined(_) => return Ok(false),
             DiskCheck::OwnWrite => true,
             _ => false,
         };
         let bytes = {
             prof!("wb.render");
+            if crate::beta_plant::planted("write-back-renders-twice") {
+                let _ = self.render(st)?;
+            }
             self.render(st)?
         };
         let h = file_hash(&st.hash_key, &bytes);
@@ -8733,8 +10766,8 @@ impl Session {
                 return Ok(false);
             }
             Err(e) => {
-                let p = path.display().to_string();
-                return Err(self.disk_error(st, &p, e));
+                let p = shown_path(&path, &root);
+                return Err(self.file_error(st, &p, &e));
             }
         };
         let seen = read.unwrap_or(looked);
@@ -8757,7 +10790,7 @@ impl Session {
         };
         let recorded = {
             prof!("wb.set_pending_sync");
-            store.set_pending_sync(self.doc_id, &pending)?
+            store.set_pending_sync(self.doc_id, &pending, st.wa())?
         };
         let written = {
             prof!("wb.atomic_write");
@@ -8768,6 +10801,14 @@ impl Session {
             let place = disk::Place::Replace { seen };
             disk::atomic_write(&path, &root, place, &bytes)
         };
+        // what the write couldn't clean up after itself (a temp file it couldn't remove) is
+        // reported whatever the outcome, never dropped
+        let written = written.map(|w| {
+            if let Some(e) = w.left {
+                self.disk_error(st, "the write-back's clean-up", e);
+            }
+            w.result
+        });
         let stat = match written {
             Ok(Ok((stat, dir_sync))) => {
                 if let Some(e) = dir_sync {
@@ -8778,19 +10819,19 @@ impl Session {
             // gone (deleted, or a link or a folder put there, since the look or before the
             // rename): as a delete found before the write-back (the doc and its history kept)
             Ok(Err(NotWritten::Refused(_))) => {
-                let _ = store.clear_pending_sync(self.doc_id);
+                let _ = store.clear_pending_sync(self.doc_id, st.wa());
                 self.set_missing(st);
                 return Ok(false);
             }
             // another program's file took its place: left as it is, the doc still unwritten;
             // the next write-back's check takes that file in as an outside save first
             Ok(Err(NotWritten::Replaced)) => {
-                let _ = store.clear_pending_sync(self.doc_id);
+                let _ = store.clear_pending_sync(self.doc_id, st.wa());
                 return Ok(false);
             }
             Err(e) => {
-                let _ = store.clear_pending_sync(self.doc_id);
-                return Err(self.disk_error(st, &real.display().to_string(), e));
+                let _ = store.clear_pending_sync(self.doc_id, st.wa());
+                return Err(self.file_error(st, &shown_path(&real, &root), &e));
             }
         };
         // the file is in place: memory follows whatever the store does (if recording it
@@ -8803,7 +10844,7 @@ impl Session {
             prof!("wb.promote");
             meta.synced_hash = Some(h.clone());
             meta.synced_seq = st.version;
-            store.promote_written_sync(self.doc_id, &meta, &recorded)
+            store.promote_written_sync(self.doc_id, &meta, &recorded, st.wa())
         });
         if let Err(e) = promoted {
             self.disk_error(st, "recording the write-back", e);
@@ -8824,7 +10865,7 @@ impl Session {
         while d.own.len() > OWN_WRITES_KEPT {
             d.own.pop_front();
         }
-        d.stat = Some(disk::Seen::now(stat));
+        d.saw(stat);
         d.dirty_since = None;
         // the file holds the doc's content now
         st.synced_digest = Self::view_digest(st).map(|x| (st.version, x));
@@ -8955,7 +10996,8 @@ impl Session {
         Ok(())
     }
 
-    /// After a store failure: the disk replica and format back to what the store holds.
+    /// After a store failure or an engine fault: the disk replica and format back to what the
+    /// store holds.
     fn reload_disk(&self, st: &mut State) {
         // the live doc was reloaded: the replica is not known to be in step with it, whatever
         // follows (an update already applied to the replica may not have been stored)
@@ -8987,21 +11029,22 @@ impl Session {
     }
 }
 
-pub(crate) fn probe_problem(path: &Path, p: &Probe) -> String {
+/// What is wrong with `path`, named as a message names it ([`shown_path`] from `root`).
+pub(crate) fn probe_problem(path: &Path, root: &Path, p: &Probe) -> String {
+    let file = shown_path(path, root);
     match p {
-        Probe::File { .. } => format!("{} is a file", path.display()),
-        Probe::Missing => format!("{} does not exist", path.display()),
-        Probe::NotFile => format!("{} is not a regular file", path.display()),
-        Probe::Link => format!(
-            "{} has a link on its path (links under the root are never followed)",
-            path.display()
-        ),
-        Probe::Outside => format!("{} is outside the root", path.display()),
+        Probe::File { .. } => format!("{file} is a file"),
+        Probe::Missing => format!("{file} does not exist"),
+        Probe::NotFile => format!("{file} is not a regular file"),
+        Probe::Link => {
+            format!("{file} has a link on its path (links under the root are never followed)")
+        }
+        Probe::Outside => format!("{file} is outside the root"),
     }
 }
 
-pub(crate) fn probe_error(path: &Path, p: &Probe) -> SessionError {
-    SessionError::BadPath(probe_problem(path, p))
+pub(crate) fn probe_error(path: &Path, root: &Path, p: &Probe) -> SessionError {
+    SessionError::BadPath(probe_problem(path, root, p))
 }
 
 /// A version's content and, for a structured doc, its codec settings
@@ -9026,6 +11069,9 @@ struct Init {
 /// One change for [`Session::commit`].
 struct Step {
     edits: Vec<Edit>,
+    /// Per edit, the change as others are told of it, when that isn't what its author changed
+    /// ([`Session::commit_written`]); empty: none of them.
+    words: Vec<Option<Vec<Hunk>>>,
     kind: ChangeKind,
     /// A restore's version, a revert's change.
     of: Option<u64>,
@@ -9033,6 +11079,9 @@ struct Step {
     restores: Option<Vec<Option<Vec<Ids>>>>,
     /// A structured undo, redo or revert: per `(root, key)`, the value write it puts back.
     elem_restores: grid::ElemRestores,
+    /// An undo's or a redo's steps this change holds by their windows (`(step, windows)`,
+    /// `live/steps.rs`): written with its record.
+    windows: Vec<(u32, Vec<StepWindow>)>,
 }
 
 /// Ids as the store keeps roots.
@@ -9064,6 +11113,7 @@ pub(super) fn record_root(
                 insert: h.insert.clone(),
                 deleted: before[h.start..h.end].to_owned(),
                 redacted: false,
+                replaced_gone: false,
                 roots: roots.map(|r| HunkRoots {
                     deleted: root_runs(&r[k].0),
                     inserted: root_runs(&r[k].1),
@@ -9072,6 +11122,10 @@ pub(super) fn record_root(
             .collect(),
     }
 }
+
+/// A step's regions lent for its own undo's change ([`Session::lend_regions`]): where the step
+/// was on its stack, its change and how it was made, and its regions.
+type Lent = (usize, Seq, undo::Made, Arc<Vec<Region>>);
 
 struct Applied {
     update: Vec<u8>,
@@ -9090,7 +11144,11 @@ struct Applied {
     changed: Vec<LineRange>,
     added: usize,
     removed: usize,
+    /// The bytes its author wrote and took out.
+    bytes: (usize, usize),
     last_end: Option<(String, usize)>,
+    /// The bytes of the lines it changed in its first text root ([`summary::edited_span`]).
+    edited: Option<(String, usize, usize)>,
     /// A structured change: its ops by key per root (record v3), its counts, the applied
     /// stream, the list elements it touched (version cuts), and the cells it wrote
     /// into deleted rows or columns.

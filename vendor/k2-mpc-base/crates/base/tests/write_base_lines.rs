@@ -294,10 +294,7 @@ fn judge(c: &Case) -> Result<bool, String> {
 }
 
 fn cases() -> u32 {
-    std::env::var("WRITE_BASE_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2048)
+    k2_mpc_base::differential::runs("WRITE_BASE_CASES", 2048)
 }
 
 proptest! {

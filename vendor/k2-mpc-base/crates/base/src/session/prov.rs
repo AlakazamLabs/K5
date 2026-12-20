@@ -86,6 +86,57 @@ impl IdRun {
     }
 }
 
+/// The parts of `runs` (covering `text`) in each of `spans` (byte ranges, in order, not
+/// overlapping), in one pass: each text is measured once, from one cut to the next.
+fn cut_runs(
+    u: Units,
+    text: &str,
+    runs: impl Iterator<Item = IdRun>,
+    spans: &[(usize, usize)],
+) -> Vec<Ids> {
+    let mut out = vec![Ids::default(); spans.len()];
+    let (mut k, mut at) = (0, 0usize);
+    for r in runs {
+        loop_work!("roots: runs and places", 1);
+        let (s, e) = (at, at + r.bytes as usize);
+        at = e;
+        // how much of the run is measured: up to byte `from`, `skip` units
+        let (mut from, mut skip) = (s, 0);
+        while let Some(&(lo, hi)) = spans.get(k) {
+            loop_work!("roots: runs and places", 1);
+            if hi <= s || lo == hi {
+                k += 1;
+                continue;
+            }
+            if lo >= e {
+                break;
+            }
+            let (a, b) = (lo.max(s), hi.min(e));
+            skip += units(u, &text[from..a]);
+            let n = units(u, &text[a..b]);
+            out[k].push(IdRun {
+                bytes: (b - a) as u32,
+                units: n,
+                start: r.start.plus(skip),
+            });
+            (from, skip) = (b, skip + n);
+            if hi > e {
+                break;
+            }
+            k += 1;
+        }
+        if k == spans.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether `spans` are in order and don't overlap ([`cut_runs`]).
+fn in_order(spans: &[(usize, usize)]) -> bool {
+    spans.iter().all(|s| s.0 <= s.1) && spans.windows(2).all(|w| w[0].1 <= w[1].0)
+}
+
 /// One ID (or root) per character of a text, as runs, normalised (two runs are joined
 /// when the second continues the first), so two equal sequences are equal values.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -192,6 +243,23 @@ impl Ids {
         out
     }
 
+    /// [`Ids::slice`] of each of `spans`, in one pass when they are in order.
+    pub fn slices(&self, u: Units, text: &str, spans: &[(usize, usize)]) -> Vec<Ids> {
+        debug_assert_eq!(self.bytes(), text.len(), "ids aligned with their text");
+        match spans {
+            [] => Vec::new(),
+            [(lo, hi)] => vec![self.slice(u, text, *lo, *hi)],
+            // the old way, as when they are not in order: each place sliced alone
+            _ if in_order(spans) && !old_loops!() => {
+                cut_runs(u, text, self.0.iter().copied(), spans)
+            }
+            _ => spans
+                .iter()
+                .map(|&(lo, hi)| self.slice(u, text, lo, hi))
+                .collect(),
+        }
+    }
+
     /// One ID per character of `text` (the text these are aligned with).
     pub fn chars(&self, u: Units, text: &str) -> Vec<ElemId> {
         debug_assert_eq!(self.bytes(), text.len(), "ids aligned with their text");
@@ -226,15 +294,34 @@ impl Ids {
     /// elements `inserted` (one per hunk, aligned with its insert).
     pub fn apply(&self, u: Units, text: &str, hunks: &[Hunk], inserted: &[Ids]) -> Ids {
         debug_assert_eq!(hunks.len(), inserted.len());
-        let mut out = Ids::default();
+        // the old way: what is kept before each hunk sliced alone
+        old_way! {
+            let mut out = Ids::default();
+            let mut at = 0usize;
+            for (h, ins) in hunks.iter().zip(inserted) {
+                out.extend(&self.slice(u, text, at, h.start));
+                debug_assert_eq!(ins.bytes(), h.insert.len());
+                out.extend(ins);
+                at = h.end;
+            }
+            out.extend(&self.slice(u, text, at, text.len()));
+            return out;
+        }
+        // what is kept between the hunks, in one pass
         let mut at = 0usize;
-        for (h, ins) in hunks.iter().zip(inserted) {
-            out.extend(&self.slice(u, text, at, h.start));
-            debug_assert_eq!(ins.bytes(), h.insert.len());
-            out.extend(ins);
+        let mut spans: Vec<(usize, usize)> = Vec::with_capacity(hunks.len() + 1);
+        for h in hunks {
+            spans.push((at, h.start));
             at = h.end;
         }
-        out.extend(&self.slice(u, text, at, text.len()));
+        spans.push((at, text.len()));
+        let kept = self.slices(u, text, &spans);
+        let mut out = kept[0].clone();
+        for ((h, ins), kept) in hunks.iter().zip(inserted).zip(&kept[1..]) {
+            debug_assert_eq!(ins.bytes(), h.insert.len());
+            out.extend(ins);
+            out.extend(kept);
+        }
         out
     }
 }
@@ -407,6 +494,7 @@ impl TextMap {
         let mut out = Vec::new();
         let mut at = 0usize;
         for c in &self.chunks {
+            loop_work!("roots: chunks passed", 1);
             if at + c.bytes <= lo {
                 at += c.bytes;
                 continue;
@@ -415,6 +503,7 @@ impl TextMap {
                 break;
             }
             for r in &c.runs {
+                loop_work!("roots: runs passed", 1);
                 let (s, e) = (at, at + r.bytes as usize);
                 at = e;
                 if e <= lo {
@@ -444,6 +533,7 @@ impl TextMap {
         let n = self.chunks.len();
         let (mut ci, mut base, mut at) = (n, 0usize, 0usize);
         for (k, c) in self.chunks.iter().enumerate() {
+            loop_work!("map: chunks passed", 1);
             if at + c.bytes > s {
                 (ci, base) = (k, at);
                 break;
@@ -532,7 +622,102 @@ impl TextMap {
             }
             out = v;
         }
+        loop_work!("map: chunks moved", n - cj);
+        loop_work!("map: runs written", out.len());
         self.chunks.splice(ci..cj, chunked(out));
+        removed
+    }
+
+    /// [`TextMap::splice`] of many places at once: `cuts` (in order, not overlapping, against
+    /// `before`, the text this map is aligned with) each replaced by its runs. One pass: a chunk no
+    /// cut meets is kept as it is, the others are written again.
+    fn splice_all(
+        &mut self,
+        u: Units,
+        before: &str,
+        cuts: &[(usize, usize)],
+        ins: &[Vec<Run>],
+    ) -> Vec<Run> {
+        debug_assert!(in_order(cuts) && cuts.len() == ins.len());
+        let old = std::mem::take(&mut self.chunks);
+        let mut chunks: Vec<Arc<Chunk>> = Vec::with_capacity(old.len() + cuts.len() / CHUNK + 1);
+        // the runs written and not yet in a chunk
+        let mut open: Vec<Run> = Vec::new();
+        let mut removed = Vec::new();
+        // the next cut, and whether its runs are in already (it goes on into the next run)
+        let (mut k, mut placed) = (0, false);
+        let mut at = 0usize;
+        for c in old {
+            loop_work!("map: chunks, runs and places", 1);
+            let met = cuts.get(k).is_some_and(|x| placed || x.0 < at + c.bytes);
+            if !met {
+                at += c.bytes;
+                if open.len() < CHUNK / 2 && !open.is_empty() && c.runs.len() < CHUNK / 2 {
+                    c.runs.iter().for_each(|r| push_run(&mut open, *r));
+                } else {
+                    chunks.extend(chunked(std::mem::take(&mut open)));
+                    chunks.push(c);
+                }
+                continue;
+            }
+            for &r in &c.runs {
+                loop_work!("map: chunks, runs and places", 1);
+                let (rs, re) = (at, at + r.bytes as usize);
+                at = re;
+                // the run is dealt with up to byte `from`, `skip` units into it
+                let (mut from, mut skip) = (rs, 0);
+                let mut part = |a: usize, b: usize| {
+                    let n = match (a == rs, b == re) {
+                        (true, true) => r.units,
+                        (false, true) => r.units - skip,
+                        _ => units(u, &before[a..b]),
+                    };
+                    let p = Run {
+                        bytes: (b - a) as u32,
+                        units: n,
+                        id: r.id.plus(skip),
+                        root: r.root.map(|x| x.plus(skip)),
+                    };
+                    skip += n;
+                    p
+                };
+                while let Some(&(s, e)) = cuts.get(k).filter(|x| placed || x.0 < re) {
+                    loop_work!("map: chunks, runs and places", 1);
+                    if !placed {
+                        if s > from {
+                            push_run(&mut open, part(from, s));
+                            from = s;
+                        }
+                        ins[k].iter().for_each(|x| push_run(&mut open, *x));
+                        placed = true;
+                    }
+                    let to = e.min(re);
+                    if to > from {
+                        removed.push(part(from, to));
+                        from = to;
+                    }
+                    if e > re {
+                        break;
+                    }
+                    (k, placed) = (k + 1, false);
+                }
+                if from < re {
+                    push_run(&mut open, part(from, re));
+                }
+                while open.len() >= 2 * CHUNK {
+                    let rest = open.split_off(CHUNK);
+                    chunks.extend(chunked(std::mem::replace(&mut open, rest)));
+                }
+            }
+        }
+        // what is put in at the text's end
+        let left = k + usize::from(placed);
+        ins.iter()
+            .skip(left)
+            .flatten()
+            .for_each(|x| push_run(&mut open, *x));
+        chunks.extend(chunked(open));
+        self.chunks = chunks;
         removed
     }
 }
@@ -733,9 +918,33 @@ impl Prov {
     }
 
     /// The roots of `text[lo..hi]` of text root `root`.
+    #[cfg(any(test, feature = "differential"))]
     pub fn roots(&self, root: &str, text: &str, lo: usize, hi: usize) -> Ids {
         self.map(root)
             .map_or_else(Ids::default, |m| m.roots(self.units, text, lo, hi))
+    }
+
+    /// The roots of `text[lo..hi]` of text root `root`, for each of `spans`: in one pass when they
+    /// are in order.
+    pub fn roots_of(&self, root: &str, text: &str, spans: &[(usize, usize)]) -> Vec<Ids> {
+        // the old way: each place's roots looked up alone
+        old_way! {
+            return spans
+                .iter()
+                .map(|&(lo, hi)| self.roots(root, text, lo, hi))
+                .collect();
+        }
+        let Some(m) = self.map(root) else {
+            return vec![Ids::default(); spans.len()];
+        };
+        if spans.len() < 2 || !in_order(spans) {
+            return spans
+                .iter()
+                .map(|&(lo, hi)| m.roots(self.units, text, lo, hi))
+                .collect();
+        }
+        let runs = m.chunks.iter().flat_map(|c| &c.runs).map(Run::root_run);
+        cut_runs(self.units, text, runs, spans)
     }
 
     /// Is any root of the run `r` live (a restoration of it is)?
@@ -776,24 +985,43 @@ impl Prov {
         // enters, so a root one hunk removes and another puts back is never live twice (I1
         // holds between changes; the plant `apply-runs-insert-before-remove` interleaves them)
         let interleaved = crate::beta_plant::planted("apply-runs-insert-before-remove");
+        // a hunk's inserted elements as the map keeps them
+        let units = self.units;
+        let cut = |h: &Hunk, x: &Vec<Run>| {
+            let mut v = Vec::new();
+            let mut at = 0usize;
+            for r in x {
+                let e = at + r.bytes as usize;
+                let mut r = *r;
+                if mutant == Some(Mutant::RestoredAsRestorer) {
+                    // planted: a restored element blamed to its restorer, not its root
+                    r.root = None;
+                }
+                split_long(units, &h.insert[at..e], r, &mut v);
+                at = e;
+            }
+            debug_assert_eq!(at, h.insert.len(), "inserted runs cover the insert");
+            v
+        };
+        // one pass over the map for a change of many places (the old way, below: place by place)
+        if hunks.len() > 1 && !interleaved && !old_loops!() {
+            let deletes = mutant != Some(Mutant::MissDeletion);
+            let cuts: Vec<(usize, usize)> = hunks
+                .iter()
+                .map(|h| (h.start, if deletes { h.end } else { h.start }))
+                .collect();
+            let runs: Vec<Vec<Run>> = hunks.iter().zip(ins).map(|(h, x)| cut(h, x)).collect();
+            let mut left = self.texts[k].1.splice_all(units, before, &cuts, &runs);
+            if mutant == Some(Mutant::MissDeletionInIndex) {
+                left.clear();
+            }
+            let mut entered = runs.into_iter().flatten().collect();
+            self.index_change(&mut left, &mut entered);
+            return;
+        }
         let (mut left, mut entered): (Vec<Run>, Vec<Run>) = (Vec::new(), Vec::new());
         for (h, x) in hunks.iter().zip(ins).rev() {
-            let runs = {
-                let mut v = Vec::new();
-                let mut at = 0usize;
-                for r in x {
-                    let e = at + r.bytes as usize;
-                    let mut r = *r;
-                    if mutant == Some(Mutant::RestoredAsRestorer) {
-                        // planted: a restored element blamed to its restorer, not its root
-                        r.root = None;
-                    }
-                    split_long(self.units, &h.insert[at..e], r, &mut v);
-                    at = e;
-                }
-                debug_assert_eq!(at, h.insert.len(), "inserted runs cover the insert");
-                v
-            };
+            let runs = cut(h, x);
             // planted: the deletion never reaches the map (it keeps the deleted elements)
             let end = if mutant == Some(Mutant::MissDeletion) {
                 h.start
@@ -914,6 +1142,7 @@ pub(crate) fn live_runs(
     rows: &[Vec<crate::store::ProvRow>],
 ) -> Vec<Run> {
     debug_assert_eq!(blame.len(), rows.len());
+    text_work!(walked, text.len() as u64);
     let mut out = Vec::new();
     let mut at = 0usize;
     for (b, rows) in blame.iter().zip(rows) {
@@ -993,6 +1222,7 @@ pub(crate) fn elem_ids(
         }
         at += r.bytes;
     }
+    text_work!(walked, text.len() as u64);
     (at == text.len()).then_some(out)
 }
 

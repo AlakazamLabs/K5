@@ -12,6 +12,11 @@
 //! Plant (`MPC_ADAPTER_PLANT`, the adapter's): `hunk-check-skipped`, the kit's check skipped on
 //! the native path, caught alone by the shape row and the random row at their `the engines end
 //! alike` asserts (the engine takes an empty insertion the kit refuses).
+//!
+//! And the hunks the engine reports for a change, which only a debug build's check of the adapter
+//! reads: an edit that doesn't ask for them is the same change, record for record, and a release
+//! build's text edit doesn't ask. Plant `hunks-left-on` (in a release build) is caught at 'asks for
+//! hunks only where this build reads them'.
 
 use super::adapter_plant::{under, AdapterPlant};
 use super::EngineDoc as _;
@@ -321,4 +326,92 @@ fn random_hunk_lists() {
     ] {
         assert!(n > 0, "the random lists reach every class: none {class}");
     }
+}
+
+/// What an edit made and left: its update, its inserts' first clocks, what was reported applied,
+/// its identities as history gives them, then the doc's text and its records, byte for byte.
+type Made = (
+    Option<Vec<u8>>,
+    Vec<Vec<u64>>,
+    Vec<crate::elem::Applied>,
+    Vec<(u64, u64, u64)>,
+    String,
+    Vec<Vec<u8>>,
+);
+
+fn made(d: &mut NativeDoc, client: u64, hunks: &[Hunk]) -> Made {
+    let m = d.edit_as(client, &edit(hunks.to_vec())).unwrap();
+    (
+        m.edited.update,
+        m.firsts,
+        m.edited.applied,
+        d.change_ids_at(d.changes()).unwrap(),
+        d.text("t").unwrap(),
+        d.records_for_tests(),
+    )
+}
+
+/// The same edits on two twins of one doc (the same records, so the same keys and nonce), one
+/// asking the engine for its hunks and one not: every change is the same, its update, IDs, applied
+/// report, the text after it and the stored records byte for byte; and the records kept without
+/// hunks load to the same text.
+#[test]
+fn an_edit_without_hunks_is_the_same_change() {
+    use super::adapter_plant::hunks_asked;
+    let base = native_adapter("h\u{e9}llo w\u{f6}rld\nline two\n");
+    let mut on = base.reload().unwrap();
+    let mut off = base.reload().unwrap();
+    on.set_hunks(true);
+    off.set_hunks(false);
+    let edits: [(u64, Vec<Hunk>); 6] = [
+        (3, vec![h(0, 0, "start ")]),
+        (4, vec![h(6, 7, ""), h(12, 12, "\u{1f600}")]),
+        (3, vec![h(0, 6, "START "), h(8, 8, "x"), h(10, 11, "yz")]),
+        (5, vec![h(0, 12, "")]),
+        (4, vec![h(0, 0, "a\nb\nc\n")]),
+        (5, vec![h(2, 4, "B"), h(5, 5, "end\n")]),
+    ];
+    let mut n = 0;
+    for (i, (client, hunks)) in edits.iter().enumerate() {
+        let (a0, a) = (hunks_asked(), made(&mut on, *client, hunks));
+        assert_eq!(
+            hunks_asked(),
+            a0 + 1,
+            "control: edit {i} asked for its hunks"
+        );
+        let (b0, b) = (hunks_asked(), made(&mut off, *client, hunks));
+        assert_eq!(hunks_asked(), b0, "control: edit {i} didn't ask");
+        assert!(!a.3.is_empty(), "control: edit {i} has identities");
+        assert_eq!(a, b, "row: edit {i}: the same change without hunks");
+        n += 1;
+    }
+    assert_eq!(n, edits.len(), "control: every edit ran");
+    assert_eq!(
+        off.reload().unwrap().text("t").unwrap(),
+        on.text("t").unwrap(),
+        "row: the records kept without hunks load to the same text"
+    );
+}
+
+/// A text edit asks the engine for its hunks only in a build that reads them: a debug build (the
+/// adapter's check of the change's runs), never a release one. A doc made, and one loaded from
+/// its records.
+#[test]
+fn a_text_edit_asks_for_hunks_only_where_they_are_read() {
+    use super::adapter_plant::hunks_asked;
+    under(AdapterPlant::HunksLeftOn, || {
+        let made = native_adapter("one\ntwo\n");
+        let loaded = made.reload().unwrap();
+        for (what, mut d) in [("made", made), ("loaded", loaded)] {
+            let before = hunks_asked();
+            d.edit_as(3, &edit(vec![h(0, 3, "ONE"), h(8, 8, "three\n")]))
+                .unwrap();
+            assert_eq!(d.text("t").unwrap(), "ONE\ntwo\nthree\n", "control");
+            assert_eq!(
+                hunks_asked() - before,
+                u64::from(cfg!(debug_assertions)),
+                "row: a doc {what}: an edit asks for hunks only where this build reads them"
+            );
+        }
+    });
 }

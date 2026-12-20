@@ -204,7 +204,9 @@ impl Session {
         match made {
             Ok(p) => {
                 if let Ok(store) = self.store(st) {
-                    if let Err(e) = store.set_carrier_pairing(self.doc_id, seq, &p.to_bytes()) {
+                    if let Err(e) =
+                        store.set_carrier_pairing(self.doc_id, seq, &p.to_bytes(), st.wa())
+                    {
                         self.disk_error(st, "keeping the carrier's pairing", e);
                     }
                 }
@@ -265,13 +267,13 @@ impl Session {
                 }
             }
             None => {
-                if let Ok(gone) = store.set_live_carrier(self.doc_id, None, 0, now, None) {
-                    let _ = blobs.remove_unreferenced_now(&gone);
+                if let Ok(gone) = store.set_live_carrier(self.doc_id, None, 0, now, None, st.wa()) {
+                    let _ = blobs.remove_unreferenced_now(&gone, st.wa());
                 }
             }
         }
         // versions an older kit's retention dropped give their carriers' counts back
-        let _ = store.sweep_version_carriers(self.doc_id, now);
+        let _ = store.sweep_version_carriers(self.doc_id, now, st.wa());
     }
 
     /// The stored carrier's pairing, at a load: the stored live row when it names the
@@ -306,7 +308,12 @@ impl Session {
                 let made = content.and_then(|c| self.make_pairing(&c, &st.codec));
                 match made {
                     Ok(p) => {
-                        let _ = store.set_carrier_pairing(self.doc_id, synced.seq, &p.to_bytes());
+                        let _ = store.set_carrier_pairing(
+                            self.doc_id,
+                            synced.seq,
+                            &p.to_bytes(),
+                            st.wa(),
+                        );
                         Some(p)
                     }
                     Err(_) => None,
@@ -377,7 +384,7 @@ impl Session {
         if same {
             // the same bytes at a new sync point: only the pairing is new
             if let (Some(keys), Ok(store)) = (&keys, self.store(st)) {
-                if let Err(e) = store.set_carrier_pairing(self.doc_id, seq, keys) {
+                if let Err(e) = store.set_carrier_pairing(self.doc_id, seq, keys, st.wa()) {
                     self.disk_error(st, "keeping the carrier's pairing", e);
                 }
             }
@@ -386,7 +393,7 @@ impl Session {
         if let Some(blobs) = self.blobs.get() {
             match self.store_carrier(st, blobs, bytes, seq, now, keys.as_deref()) {
                 Ok(gone) if !planted_purge_keeps_carrier() => {
-                    if let Err(e) = blobs.remove_unreferenced_now(&gone) {
+                    if let Err(e) = blobs.remove_unreferenced_now(&gone, st.wa()) {
                         self.disk_error(st, "removing the replaced carrier", e);
                     }
                 }
@@ -421,13 +428,16 @@ impl Session {
     ) -> std::result::Result<Vec<Released>, String> {
         let store = self.store(st).map_err(|e| e.to_string())?;
         let space = &st.key.space;
-        let info = blobs.put_bytes(space, bytes).map_err(|e| e.to_string())?;
+        let info = blobs
+            .put_bytes_as(space, bytes, st.wa())
+            .map_err(|e| e.to_string())?;
         let set = store.set_live_carrier(
             self.doc_id,
             Some((space, info.id, info.size)),
             seq,
             now,
             pairing,
+            st.wa(),
         );
         // the put no longer waits: the row references it, or it was given up
         blobs.settle(space, &info.id);
@@ -484,36 +494,85 @@ impl Session {
         }
     }
 
+    /// At a person's removal, the versions whose exact file goes with them: each version with a
+    /// carrier and a part of `pid`'s by the row of its authors, and each one whose authors the
+    /// store can't tell (in doubt, wider). Read before the store's purge gives them the pseudonym.
+    pub(super) fn carriers_of(&self, st: &State, pid: &str) -> Result<crate::store::Pick> {
+        let store = self.store(st)?.clone();
+        let mut out = std::collections::HashSet::new();
+        // the plant: no version's file goes with the person, and none is counted
+        if crate::beta_plant::planted("version-files-kept") {
+            return Ok(crate::store::Pick::Set(out));
+        }
+        for (vid, _) in store.version_carriers(self.doc_id)? {
+            let theirs = match store.version_authors(self.doc_id, vid)? {
+                Some(a) => a
+                    .runs()
+                    .iter()
+                    .flatten()
+                    .any(|(len, who)| *len > 0 && *who == Some(pid)),
+                None => true,
+            };
+            if theirs {
+                out.insert(vid);
+            }
+        }
+        Ok(crate::store::Pick::Set(out))
+    }
+
     /// A purge's version carriers (after its store commit): the carriers of the versions it
     /// erased (`whole`, or whose content it redacted) and of any version whose carrier holds
     /// a purged text (`needles`, read from the blob) are dropped, and the blobs nothing else
     /// references are removed at once (counted in `blobs_removed`; one still referenced, or a
-    /// put still waiting, stays and is reported shared).
+    /// put still waiting, stays and is reported shared). The versions whose file went are counted
+    /// in `version_files`.
+    ///
+    /// Nothing here stops the purge: carriers that can't be listed or dropped are
+    /// [`NotReached::File`] (a carrier is a file's bytes as written: a purge again reaches it);
+    /// when the versions can't be read, only the carriers `whole` names or that hold a purged
+    /// text are dropped, and the rest said the same way; dropped carriers' blobs that can't be
+    /// removed now are [`NotReached::LeftForBlobGc`].
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn purge_version_carriers(
         &self,
         st: &State,
+        store: &Arc<DocStore>,
         whole: &crate::store::Pick,
         needles: &crate::store::Needles,
         now: u64,
         counts: &mut crate::store::PurgeCounts,
         not_reached: &mut Vec<NotReached>,
-    ) -> Result<()> {
-        let store = self.store(st)?.clone();
-        let rows = store.version_carriers(self.doc_id)?;
+    ) {
+        let mut unsure = false;
+        let rows = match store.version_carriers(self.doc_id) {
+            Ok(r) => r,
+            Err(_) => {
+                not_reached.push(NotReached::File);
+                return;
+            }
+        };
         if rows.is_empty() {
-            return Ok(());
+            return;
         }
-        let infos = store.version_infos(self.doc_id)?;
+        let infos = match store.version_infos(self.doc_id) {
+            Ok(i) => Some(i),
+            Err(_) => {
+                unsure = true;
+                None
+            }
+        };
         let space = st.key.space.clone();
         let blobs = self.blobs.get();
         let mut hit: std::collections::HashMap<BlobId, bool> = std::collections::HashMap::new();
         let mut drop = Vec::new();
         for (vid, row) in rows {
             let erased = whole.has(vid)
-                || infos
-                    .iter()
-                    .find(|i| i.id == vid)
-                    .map_or(true, |i| !i.redacted.is_empty());
+                || infos.as_ref().is_some_and(|infos| {
+                    infos
+                        .iter()
+                        .find(|i| i.id == vid)
+                        .map_or(true, |i| !i.redacted.is_empty())
+                });
             let holds = *hit.entry(row.id).or_insert_with(|| {
                 blobs.is_some_and(|b| {
                     b.read_to_vec(&space, &row.id, u64::MAX)
@@ -524,21 +583,36 @@ impl Session {
                 drop.push(vid);
             }
         }
-        let gone = store.drop_version_carriers(self.doc_id, &drop, now)?;
+        let gone = match store.drop_version_carriers(self.doc_id, &drop, now, st.wa()) {
+            Ok(g) => {
+                if !crate::beta_plant::planted("version-files-kept") {
+                    counts.version_files += drop.len() as u64;
+                }
+                g
+            }
+            Err(_) => {
+                unsure = true;
+                Vec::new()
+            }
+        };
+        if unsure && !not_reached.contains(&NotReached::File) {
+            not_reached.push(NotReached::File);
+        }
         if gone.is_empty() {
-            return Ok(());
+            return;
         }
         match blobs {
-            Some(b) => {
-                let (removed, _) = b.remove_unreferenced_now(&gone)?;
-                counts.blobs_removed += removed;
-                let left = gone.len() as u64 - removed;
-                if left > 0 {
-                    not_reached.push(NotReached::SharedBlobs(left));
+            Some(b) => match b.remove_unreferenced_now(&gone, st.wa()) {
+                Ok((removed, _)) => {
+                    counts.blobs_removed += removed;
+                    let left = gone.len() as u64 - removed;
+                    if left > 0 {
+                        not_reached.push(NotReached::SharedBlobs(left));
+                    }
                 }
-            }
+                Err(_) => not_reached.push(NotReached::LeftForBlobGc(gone.len() as u64)),
+            },
             None => not_reached.push(NotReached::LeftForBlobGc(gone.len() as u64)),
         }
-        Ok(())
     }
 }

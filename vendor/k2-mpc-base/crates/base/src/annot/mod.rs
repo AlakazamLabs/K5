@@ -400,8 +400,8 @@ pub enum AnnotPurge {
     Comment(ThreadId, u32),
     /// Every body of one thread, and its anchor's hint and fingerprint.
     Thread(ThreadId),
-    /// Every body, hint and fingerprint name that holds this text, whole or by any 8-byte
-    /// window (at least [`crate::store::MIN_MATCH`] bytes).
+    /// Every body, suggestion, hint, copied name and address that holds this text, whole; a short
+    /// one as a word of its own ([`crate::store::TextQuery`]).
     Text(String),
     /// Every body, hint and fingerprint of the doc.
     All,

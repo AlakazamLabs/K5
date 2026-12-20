@@ -1,9 +1,12 @@
 //! N−1 of a multi-step undo's one change (undo spec v1.15, U13; tools/n1/n1.sh `layout-undo`,
 //! `node-undo`). `n1_undo_producer` writes a store where a person's `undo --steps 2` over two
-//! changes is one change (one version, its revert record naming both hunks); the previous
-//! release opens the store, reads the text the undo left, reverts the undo's change (both steps
-//! come back), writes and rewrites the store; `n1_undo_after` reads what it left. Both rows are
-//! `#[ignore]`d: they read and write the directory `K2MB_N1_OUT` that n1.sh gives them.
+//! changes is one change (one version, its revert record naming both hunks), with the history
+//! details off (the default); the previous release opens the store, reads the text the undo left,
+//! reverts the undo's change (both steps come back), writes and rewrites the store;
+//! `n1_undo_after` reads what it left. Two more stores, which a release before v0.29.0 refuses at
+//! open by the bit: the same undo with the history details on (its steps' windows), and a large
+//! undo (its runs packed). Both rows are `#[ignore]`d: they read and write the directory
+//! `K2MB_N1_OUT` that n1.sh gives them.
 
 use std::fs;
 use std::path::PathBuf;
@@ -15,7 +18,7 @@ use k2_mpc_base::session::{
     AuditEvent, ChangeKind, Config, ConnId, Host, OpenOptions, Participant, ParticipantKind,
     Rights, Session, SessionManager, Stay, TextFilePack, UndoOutcome,
 };
-use k2_mpc_base::store::{DocKey, DocStore};
+use k2_mpc_base::store::{DocKey, DocStore, Seq, StoreSettings, FEATURE_HISTORY_DETAILS};
 use k2_mpc_base::text::diff::Hunk;
 
 struct H(AtomicU64);
@@ -46,7 +49,18 @@ fn key() -> DocKey {
 }
 
 fn open(bytes: Option<&[u8]>) -> (Arc<DocStore>, SessionManager, Arc<Session>, ConnId) {
-    let store = Arc::new(DocStore::open(dir().join("docs.redb")).unwrap());
+    open_in("docs.redb", bytes, false)
+}
+
+/// [`open`], the doc in the store file `file` of the directory, the store opened with the history
+/// details as `details` says.
+fn open_in(
+    file: &str,
+    bytes: Option<&[u8]>,
+    details: bool,
+) -> (Arc<DocStore>, SessionManager, Arc<Session>, ConnId) {
+    let settings = StoreSettings::DEFAULT.with_history_details(details);
+    let store = Arc::new(DocStore::open_with(dir().join(file), settings).unwrap());
     let mgr = SessionManager::new(
         store.clone(),
         Arc::new(H(AtomicU64::new(1_793_500_000_000))),
@@ -63,6 +77,11 @@ fn open(bytes: Option<&[u8]>) -> (Arc<DocStore>, SessionManager, Arc<Session>, C
         .unwrap()
         .conn;
     (store, mgr, s, c)
+}
+
+/// The large undo's doc: 700 lines, each with an apple.
+fn big() -> String {
+    (0..700).map(|i| format!("w{i} apple\n")).collect()
 }
 
 fn text(s: &Session, c: ConnId) -> String {
@@ -87,10 +106,10 @@ fn replace(s: &Session, c: ConnId, old: &str, new: &str) {
     .unwrap();
 }
 
-#[test]
-#[ignore = "tools/n1/n1.sh: writes the store the previous release's consumer reads"]
-fn n1_undo_producer() {
-    let (_, mgr, s, c) = open(Some(b"one\ntwo\nthree\n"));
+/// A person's `undo --steps 2` as one change, in the store file `file` (the history details as
+/// `details` says): the undo's change, and how many rows of its steps' windows the store holds.
+fn two_steps_undone(file: &str, details: bool) -> (Seq, usize) {
+    let (store, mgr, s, c) = open_in(file, Some(b"one\ntwo\nthree\n"), details);
     replace(&s, c, "one", "ONE");
     replace(&s, c, "three", "THREE");
     let v = s.status().unwrap().version;
@@ -104,9 +123,55 @@ fn n1_undo_producer() {
         "n1_undo_producer: undo --steps 2 is one change"
     );
     assert_eq!(text(&s, c), "one\ntwo\nthree\n");
-    fs::write(dir().join("undo.seq"), (v + 1).to_string()).unwrap();
+    let id = store.find(&key()).unwrap().expect("the doc");
+    let windows = store.step_window_rows_for_tests(id).unwrap();
+    let bit = store.required_features().unwrap() & FEATURE_HISTORY_DETAILS != 0;
+    assert_eq!(bit, details, "n1_undo_producer: {file}: the bit");
     mgr.release().unwrap();
-    println!("N-1 UNDO (producer) OK: the undo's change is {}", v + 1);
+    (v + 1, windows)
+}
+
+#[test]
+#[ignore = "tools/n1/n1.sh: writes the store the previous release's consumer reads"]
+fn n1_undo_producer() {
+    // the history details off (the default): no row of the undo steps' windows, no bit
+    let (undo, windows) = two_steps_undone("docs.redb", false);
+    assert_eq!(windows, 0, "n1_undo_producer: details off: no rows");
+    fs::write(dir().join("undo.seq"), undo.to_string()).unwrap();
+    println!("N-1 UNDO (producer) OK: the undo's change is {undo}");
+    // on: its two steps held by their change, two rows of their windows (U6, v1.19), and the bit
+    let (_, windows) = two_steps_undone("details.redb", true);
+    assert_eq!(windows, 2, "n1_undo_producer: details on: two rows");
+    println!("N-1 UNDO (producer) OK: with the history details, {windows} windows' rows");
+    // a large undo in a store of its own: the 600 runs it puts back are packed, and the store is
+    // stamped with the packed provenance bit, which a release before it refuses at open
+    let (store, mgr, s, c) = open_in("packed.redb", Some(big().as_bytes()), false);
+    let hunks: Vec<Hunk> = text(&s, c)
+        .match_indices("apple")
+        .take(600)
+        .map(|(at, _)| Hunk {
+            start: at,
+            end: at + 5,
+            insert: "pear".into(),
+        })
+        .collect();
+    let edit = vec![Edit::Text {
+        root: TextFilePack::ROOT.into(),
+        hunks,
+    }];
+    s.edit(c, edit, None).unwrap();
+    match s.undo(c, 1).unwrap() {
+        UndoOutcome::Applied { steps: 1, .. } => {}
+        o => panic!("the large undo: {o:?}"),
+    }
+    let id = store.find(&key()).unwrap().expect("the doc");
+    let packed = store.packed_provenance_rows_for_tests(id).unwrap();
+    assert!(
+        packed > 0,
+        "n1_undo_producer: the large undo's runs are packed"
+    );
+    mgr.release().unwrap();
+    println!("N-1 UNDO (producer) OK: a large undo's runs in {packed} packed rows");
 }
 
 #[test]
@@ -120,6 +185,8 @@ fn n1_undo_after() {
         .unwrap();
     let got = text(&s, c);
     let id = store.find(&key()).unwrap().expect("the doc");
+    let windows = store.step_window_rows_for_tests(id).unwrap();
+    let bit = store.required_features().unwrap() & FEATURE_HISTORY_DETAILS != 0;
     let kinds: Vec<ChangeKind> = (undo..=undo + 2)
         .map(|q| store.change(id, q).unwrap().expect("a change").kind)
         .collect();
@@ -133,5 +200,25 @@ fn n1_undo_after() {
         [ChangeKind::Undo, ChangeKind::Revert, ChangeKind::Edit],
         "n1_undo_after: the undo's one change, the previous release's revert of it, its edit"
     );
+    assert_eq!((windows, bit), (0, false), "n1_undo_after: details off");
+    // the store with the history details: the previous release refused it at open, its bytes as
+    // they were (the consumer compares them); opened here with them off, the bit keeps them
+    let (store, mgr, s, c) = open_in("details.redb", None, false);
+    let got = text(&s, c);
+    let id = store.find(&key()).unwrap().expect("the doc");
+    let windows = store.step_window_rows_for_tests(id).unwrap();
+    let keeps = store.keeps_history_details();
+    mgr.release().unwrap();
+    assert_eq!(got, "one\ntwo\nthree\n", "n1_undo_after: details on");
+    assert_eq!((windows, keeps), (2, true), "n1_undo_after: kept");
+    // the store a large undo stamped: the previous release refused it at open, its bytes as they
+    // were (the consumer compares them); this build opens it and reads the text the undo left
+    let (store, mgr, s, c) = open_in("packed.redb", None, false);
+    let got = text(&s, c);
+    let id = store.find(&key()).unwrap().expect("the doc");
+    let packed = store.packed_provenance_rows_for_tests(id).unwrap();
+    mgr.release().unwrap();
+    assert_eq!(got, big(), "n1_undo_after: the large undo's text");
+    assert!(packed > 0, "n1_undo_after: its runs packed");
     println!("N-1 UNDO (this build) OK");
 }

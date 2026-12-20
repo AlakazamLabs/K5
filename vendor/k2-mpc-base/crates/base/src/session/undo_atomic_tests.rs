@@ -210,7 +210,11 @@ fn fx(tag: &str) -> Fx {
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let store = Arc::new(DocStore::open(dir.join("docs.redb")).unwrap());
+    // the history details on: the redo step a request makes is held by its change, so the push
+    // check rebuilds it and the merge plants are caught there (`live/steps.rs`; off, the step keeps
+    // its regions and this file's own rows catch them)
+    let on = crate::store::StoreSettings::DEFAULT.with_history_details(true);
+    let store = Arc::new(DocStore::open_with(dir.join("docs.redb"), on).unwrap());
     let host = Arc::new(H {
         now: AtomicU64::new(1_000_000),
     });
@@ -722,10 +726,7 @@ fn run_case(seed: u64, col: Col, separately: bool) -> (Out, Hit, usize) {
 
 /// Cases per column (`MPC_UNDO1_CASES` raises it on a node).
 fn cases() -> u64 {
-    std::env::var("MPC_UNDO1_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(96)
+    crate::differential::runs("MPC_UNDO1_CASES", 96)
 }
 
 #[test]

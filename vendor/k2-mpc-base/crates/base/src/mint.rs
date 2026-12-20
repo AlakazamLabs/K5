@@ -18,7 +18,10 @@
 //! records the highest number it dropped per prefix and tag under its **own** mark key
 //! ([`mark_key`], one per dropper, in a pack's marks Map), and [`retired_mark`] reads the max
 //! over every dropper's: monotone under any concurrency. A mint only reads marks. Marks are
-//! written by the keyed drop; [`marks_for_drops`] gives the writes.
+//! written by the keyed drop; [`marks_for_drops`] gives the writes. The drop marks only the tags
+//! that can still mint, and deletes the mark of a tag that can't mint again ([`mark_tag`] reads a
+//! mark key's tag), so they number at most one per prefix per writer that can still mint in the
+//! doc (`docs/SESSIONS.md`, "Deleted elements of a keyed doc are dropped").
 //!
 //! [`KeyShape`] is the looser grammar underneath: `<prefix><n>` or `<prefix><n>.<anything>`.
 //! The table counts its row and column keys with it, tagged or not.
@@ -298,6 +301,27 @@ pub fn retired_mark<'m>(
         .unwrap_or(0)
 }
 
+/// The tag a retired-mark key is for: `mint/<root>/<prefix>.<tag>/<dropper>` ([`mark_key`]), or
+/// `mint/<root>/<prefix>.<tag>` (one shared key, as a planted fault writes it). `None` for a key
+/// of any other shape.
+pub fn mark_tag(key: &str) -> Option<WriterTag> {
+    let rest = key.strip_prefix(MARK_PREFIX)?;
+    let mut segs = rest.rsplit('/');
+    let last = segs.next()?;
+    // the dropper's tag holds no `.`; `<prefix>.<tag>` always does
+    let pair = match last.contains('.') {
+        true => last,
+        false => segs.next()?,
+    };
+    // a root before it
+    segs.next()?;
+    let (prefix, tag) = pair.split_once('.')?;
+    if !good_prefix(prefix) {
+        return None;
+    }
+    WriterTag::parse(tag)
+}
+
 /// A mark's value: one or more ASCII digits, at most `u64::MAX` (no sign, no space).
 fn decimal(s: &str) -> Option<u64> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -336,6 +360,110 @@ pub fn marks_for_drops<'k, 'm>(
             })
         })
         .collect()
+}
+
+/// [`crate::session::Pack::rekey_dropped`]'s default: each dropped key of a root with tagged
+/// keys (`tagged`, [`crate::session::Pack::tagged_keys`]) gets `<prefix><n>.<minter>`, its own
+/// prefix when declared (else the root's first), `n` past every key `live` knows in the root
+/// (live or deleted), every key `content` holds there, the keys minted here and the retired
+/// mark (`marks_root`, [`crate::session::Pack::mint_marks`]): a key the list never held. Each
+/// [`crate::session::Pack::composite`] map key of the element (`<key>\x1f<field>`) moves under
+/// the new key. A dropped key of any other root is refused (`cannot_rekey`): the kit can't
+/// know a pack's own key grammar.
+pub fn rekey_tagged(
+    tagged: &[(&str, &[&str])],
+    marks_root: Option<&str>,
+    composite: &[(&str, &str)],
+    live: &crate::session::View,
+    content: &mut [(String, crate::doc::Neutral)],
+    dropped: &[(String, Key)],
+    minter: WriterTag,
+) -> Result<Vec<(String, Key, Key)>, crate::session::Declined> {
+    use crate::doc::Neutral;
+    let refuse = |message: String| crate::session::Declined {
+        code: "cannot_rekey",
+        message,
+    };
+    let mut out: Vec<(String, Key, Key)> = Vec::new();
+    for (root, old) in dropped {
+        let prefixes = tagged
+            .iter()
+            .find(|(r, _)| r == root)
+            .map(|(_, p)| *p)
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| {
+                refuse(format!(
+                    "root {root} has no tagged keys: no fresh key for the dropped element {old}"
+                ))
+            })?;
+        let prefix = TaggedKey::parse(old)
+            .map(|t| t.prefix())
+            .filter(|p| prefixes.contains(p))
+            .unwrap_or(prefixes[0])
+            .to_owned();
+        let mut places: Vec<&Key> = Vec::new();
+        if let Some(l) = live.list(root) {
+            places.extend(l.iter().map(|(k, _)| k));
+        }
+        if let Some(h) = live.hidden(root) {
+            places.extend(h.keys());
+        }
+        for (r, n) in content.iter() {
+            if let (true, Neutral::List(l)) = (r == root, n) {
+                places.extend(l.iter().map(|(k, _)| k));
+            }
+        }
+        places.extend(out.iter().filter(|(r, ..)| r == root).map(|(.., k)| k));
+        let retired = marks_root.and_then(|m| live.map(m)).map_or(0, |m| {
+            retired_mark(
+                m.iter().map(|(k, v)| (k.as_str(), v)),
+                root,
+                &prefix,
+                minter,
+            )
+        });
+        let n = next_for(places, retired, &prefix, minter).map_err(|e| refuse(e.to_string()))?;
+        let new = TaggedKey::new(&prefix, n, minter)
+            .and_then(|t| t.to_key())
+            .map_err(|e| refuse(e.to_string()))?;
+        out.push((root.clone(), old.clone(), new));
+    }
+    let renamed = |root: &str, k: &Key| {
+        out.iter()
+            .find(|(r, o, _)| r == root && o == k)
+            .map(|(.., n)| n.clone())
+    };
+    for (r, n) in content.iter_mut() {
+        match n {
+            Neutral::List(l) => {
+                for (k, _) in l.iter_mut() {
+                    if let Some(new) = renamed(r, k) {
+                        *k = new;
+                    }
+                }
+            }
+            Neutral::Map(m) => {
+                let Some((_, list)) = composite.iter().find(|(mr, _)| mr == r) else {
+                    continue;
+                };
+                *m = std::mem::take(m)
+                    .into_iter()
+                    .map(|(k, v)| {
+                        let moved = k
+                            .split_once(crate::table::CELL_SEP)
+                            .and_then(|(e, f)| Some((Key::new(e).ok()?, f)))
+                            .and_then(|(e, f)| {
+                                renamed(list, &e)
+                                    .map(|n| format!("{n}{}{f}", crate::table::CELL_SEP))
+                            });
+                        (moved.unwrap_or(k), v)
+                    })
+                    .collect();
+            }
+            Neutral::Text(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// The planted fault [`crate::differential::MintMutant::SingleLwwMark`]: [`mark_key`] is one
@@ -664,6 +792,25 @@ mod tests {
             next_for([], retired_mark(it(), "items", "i", w), "i", w),
             Ok(8)
         );
+    }
+
+    #[test]
+    fn mark_tag_reads_the_tag_a_mark_is_for() {
+        let (w, d) = (tag(500), tag(600));
+        assert_eq!(mark_tag(&mark_key("items", "i", w, d)), Some(w));
+        assert_eq!(mark_tag(&format!("mint/items/i.{w}")), Some(w));
+        assert_eq!(mark_tag(&format!("mint/a/b/i.{w}/{d}")), Some(w));
+        for bad in [
+            String::new(),
+            "mint/".to_owned(),
+            format!("mint/i.{w}/{d}"),
+            format!("mint/items/I.{w}/{d}"),
+            format!("mint/items/i.0/{d}"),
+            format!("mint/items/i{w}/{d}"),
+            format!("other/items/i.{w}/{d}"),
+        ] {
+            assert_eq!(mark_tag(&bad), None, "{bad:?}");
+        }
     }
 
     /// Two writers minting from one list never mint the same key, whatever each has seen.

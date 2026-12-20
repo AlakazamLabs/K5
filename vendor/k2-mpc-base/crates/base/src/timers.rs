@@ -80,8 +80,8 @@ paths! {
     Blame = "blame",
     /// Undo's and revert's provenance lookups, per region planned (`undo::plan`): the
     /// window's roots (`Prov::roots`) and the region's revert, which asks which runs' roots
-    /// are live (`Prov::any_live`). Timed as one block: a lookup alone (about 160 ns on a
-    /// release build) costs about what a running timer does.
+    /// are live (`Prov::any_live`). Timed as one block: a lookup alone costs about what a
+    /// running timer does.
     ProvLookup = "prov.lookup",
     /// Rebuilding the provenance map from scratch (the cold path, O(doc)).
     ProvRebuild = "prov.rebuild",
@@ -143,6 +143,18 @@ paths! {
     /// commit at `CommitDurability::Immediate`; with grouped commits, the one that closes a
     /// group).
     CommitStore = "commit.store",
+    /// A text undo step rebuilt from the store (undo spec U6, v1.19): on the session's lock when
+    /// it is small, off it when it is large.
+    UndoRebuild = "undo.rebuild",
+    /// One pass of a text undo or redo under the session's lock: a request whose step is rebuilt
+    /// off the lock takes it twice, the last pass the plan and the change.
+    UndoLocked = "undo.locked",
+    /// A text undo's or redo's plan off the session's lock (one per plan: a request planned again
+    /// after a change landed that its plan could not be carried through counts twice).
+    UndoPlanOff = "undo.plan.off",
+    /// A plan made off the lock carried, under the lock, through the changes that landed
+    /// meanwhile.
+    UndoPlanCarry = "undo.plan.carry",
 }
 
 /// Number of paths.

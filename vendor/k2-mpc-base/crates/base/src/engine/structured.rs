@@ -35,6 +35,8 @@ use std::sync::Arc;
 use yrs::{Any, Array, ArrayRef, Map, MapRef, Out, ReadTxn, TransactionMut};
 
 use super::slot_index::SlotIndex;
+
+pub(super) mod rebuild;
 #[cfg(test)]
 use super::yrs::is_root;
 use super::yrs::{root_array, root_map};
@@ -1045,6 +1047,14 @@ impl MapPlan {
             }
         }
     }
+}
+
+/// List root `r`'s slot index, from a full read of it (O(slots)): the index a plan builds the
+/// first time it needs one.
+pub(crate) fn slot_index<T: ReadTxn>(txn: &T, r: &ListRefs) -> Result<SlotIndex, DocError> {
+    let full = ListPlan::new(txn, r)?;
+    prof!("engine.slot_index_build");
+    Ok(full.index_after())
 }
 
 /// A change's structured part, planned against the doc before any replica exists: the

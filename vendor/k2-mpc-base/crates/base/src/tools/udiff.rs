@@ -11,9 +11,12 @@
 //! either way; then with fuzz (ignoring up to `-F N` lines of leading and trailing context,
 //! default 2, never more than the hunk has). A hunk with less leading than trailing
 //! context must sit at the start of the file (and the reverse at its end). Lines compare
-//! exactly, final newline included (`\ No newline at end of file`). Context lines keep the
-//! live text. Flags: `-p N` (accepted; the doc is the target), `-R`, `--dry-run`
-//! (`--check`), `-F N`, `--partial`, `-s`, `-u`, `--no-backup-if-mismatch`.
+//! by their text without their ending (`\n` or `\r\n`, unlike GNU patch: a patch of LF lines
+//! applies to CRLF text, and the reverse), final newline included (`\ No newline at end of
+//! file`; a CR on such a line is text). Context lines keep the live text; added lines take
+//! the text's own ending (its first line's). Flags: `-p N` (accepted; the doc is the
+//! target), `-R`, `--dry-run` (`--check`), `-F N`, `--partial`, `-s`, `-u`,
+//! `--no-backup-if-mismatch`.
 //!
 //! **All or nothing by default** (unlike GNU patch): if any hunk fails nothing is applied,
 //! exit 1, and each failing hunk is printed with the live text where it was expected.
@@ -349,7 +352,7 @@ impl PatchCmd {
         let total = hunks.len();
         let s = if total == 1 { "" } else { "s" };
         if failed.is_empty() {
-            let new = (!self.dry_run).then(|| build(&input, &hunks, &placed));
+            let new = (!self.dry_run).then(|| build(&input, &hunks, &placed, ending(&input)));
             return Ok((new, msg, 0));
         }
         let applies = self.partial && !placed.is_empty() && !self.dry_run;
@@ -392,7 +395,7 @@ impl PatchCmd {
                 return Err(too_much_output());
             }
         }
-        let new = applies.then(|| build(&input, &hunks, &placed));
+        let new = applies.then(|| build(&input, &hunks, &placed, ending(&input)));
         Ok((new, msg, 1))
     }
 }
@@ -520,7 +523,7 @@ fn matches_at(input: &[Line<'_>], h: &PHunk, at: usize, pf: usize, sf: usize) ->
         .all(|(i, l)| {
             input
                 .get(at - 1 + i)
-                .is_some_and(|x| x.text == l.text && x.nl == l.nl)
+                .is_some_and(|x| x.nl == l.nl && body(x.text, x.nl) == body(&l.text, l.nl))
         })
 }
 
@@ -573,7 +576,28 @@ fn locate(
     None
 }
 
-fn build(input: &[Line<'_>], hunks: &[PHunk], placed: &[(usize, usize)]) -> String {
+/// A line's text without its ending: a `\n` line's `\r` belongs to its ending (CRLF), while a
+/// line with no `\n` after it (the end of the text, "\ No newline at end of file") keeps every
+/// character, a final CR included. Patch lines compare by this, so a patch of LF lines applies
+/// to CRLF text and the reverse.
+fn body(text: &str, nl: bool) -> &str {
+    if nl {
+        text.strip_suffix('\r').unwrap_or(text)
+    } else {
+        text
+    }
+}
+
+/// The text's own line ending, which the lines a patch adds take: `\r\n` when its first line
+/// ending in `\n` ends in `\r\n`, else `\n`.
+fn ending(input: &[Line<'_>]) -> &'static str {
+    match input.iter().find(|l| l.nl) {
+        Some(l) if l.text.ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
+}
+
+fn build(input: &[Line<'_>], hunks: &[PHunk], placed: &[(usize, usize)], eol: &str) -> String {
     let mut out = String::new();
     let mut cur = 0usize; // 0-based input line
     let push = |out: &mut String, t: &str, nl: bool| {
@@ -597,7 +621,13 @@ fn build(input: &[Line<'_>], hunks: &[PHunk], placed: &[(usize, usize)]) -> Stri
                     pos += 1;
                 }
                 '-' => pos += 1,
-                _ => push(&mut out, &hl.text, hl.nl),
+                // an added line takes the text's own ending
+                _ => {
+                    out.push_str(body(&hl.text, hl.nl));
+                    if hl.nl {
+                        out.push_str(eol);
+                    }
+                }
             }
         }
         cur = pos.min(input.len());
@@ -624,18 +654,17 @@ fn header_num(s: &str, line: usize) -> Result<(usize, usize), ToolError> {
 /// One file's unified diff: optional `---`/`+++` headers and leading garbage (`diff`,
 /// `index` lines...), then hunks. A second file is refused.
 fn parse_patch(diff: &str) -> Result<Vec<PHunk>, ToolError> {
+    // each line without its `\n`; a CR stays, as the line's text or its ending ([`body`])
     let raw: Vec<&str> = diff
         .split_inclusive('\n')
-        .map(|l| {
-            let l = l.strip_suffix('\n').unwrap_or(l);
-            l.strip_suffix('\r').unwrap_or(l)
-        })
+        .map(|l| l.strip_suffix('\n').unwrap_or(l))
         .collect();
     let mut hunks: Vec<PHunk> = Vec::new();
     let mut headers = 0usize;
     let mut i = 0;
     while i < raw.len() {
-        let l = raw[i];
+        // headers and hunk headers read the same with a CRLF ending
+        let l = raw[i].strip_suffix('\r').unwrap_or(raw[i]);
         let lineno = i + 1;
         if l.starts_with("--- ") && raw.get(i + 1).is_some_and(|n| n.starts_with("+++ ")) {
             headers += 1;
@@ -671,7 +700,9 @@ fn parse_patch(diff: &str) -> Result<Vec<PHunk>, ToolError> {
                     return Err(malformed(i + 1, "hunk ends early"));
                 };
                 let (kind, text) = match b.chars().next() {
+                    // an empty context line, as some tools write one (its CR: a CRLF ending)
                     None => (' ', ""),
+                    Some('\r') if b == "\r" => (' ', b),
                     Some(c @ (' ' | '-' | '+')) => (c, &b[1..]),
                     Some('\\') => {
                         if let Some(last) = h.lines.last_mut() {
@@ -836,5 +867,43 @@ mod tests {
             p.run("f", "a\n", two),
             Err(ToolError::Unsupported { .. })
         ));
+    }
+
+    /// Lines compare without their ending, a CR on a "\ No newline" line is text, and added
+    /// lines take the text's own ending.
+    #[test]
+    fn patch_line_endings() {
+        let crlf = "a\r\nb\r\nc\r\n";
+        let want = "a\r\nB\r\nc\r\n";
+        for d in [
+            // as GNU diff writes one of CRLF text
+            "@@ -1,3 +1,3 @@\n a\r\n-b\r\n+B\r\n c\r\n",
+            // LF lines, as an agent writes one
+            "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n",
+            // the whole patch sent with CRLF
+            "@@ -1,3 +1,3 @@\r\n a\r\n-b\r\n+B\r\n c\r\n",
+        ] {
+            let (t, _, x) = patch(&[], crlf, d);
+            assert_eq!((t.as_deref(), x), (Some(want), 0), "{d:?}");
+        }
+        // an added line only: it ends as the text's lines end
+        let d = "@@ -1,2 +1,3 @@\n a\n+x\n b\n";
+        assert_eq!(
+            patch(&[], crlf, d).0.as_deref(),
+            Some("a\r\nx\r\nb\r\nc\r\n")
+        );
+        // an empty CRLF context line
+        let d = "@@ -1,3 +1,3 @@\r\n a\r\n\r\n-c\r\n+C\r\n";
+        assert_eq!(
+            patch(&[], "a\r\n\r\nc\r\n", d).0.as_deref(),
+            Some("a\r\n\r\nC\r\n")
+        );
+        // records ending in a lone CR: one line with no newline, its CRs all text
+        let cr = "h\ra\rb\r";
+        let d = "@@ -1 +1 @@\n-h\ra\rb\r\n\\ No newline at end of file\n+h\rA\rb\r\n\\ No newline at end of file\n";
+        assert_eq!(patch(&[], cr, d).0.as_deref(), Some("h\rA\rb\r"));
+        // ... so a line without its final CR is another line
+        let d = "@@ -1 +1 @@\n-h\ra\rb\n\\ No newline at end of file\n+h\rA\rb\n\\ No newline at end of file\n";
+        assert_eq!(patch(&[], cr, d).2, 1);
     }
 }

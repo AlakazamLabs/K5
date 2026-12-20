@@ -61,11 +61,7 @@ struct Cdc {
 }
 
 fn env_kib(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-        * 1024
+    k2_mpc_base::differential::setting(name, default) * 1024
 }
 
 impl Cdc {
@@ -290,10 +286,7 @@ fn measure(label: &str, n: usize, get: &mut dyn FnMut(usize) -> Vec<u8>, units: 
 
 /// The smallest file `measure_version_dir` takes (`VS_MIN_FILE`, bytes; default 1 MiB).
 fn min_file() -> u64 {
-    std::env::var("VS_MIN_FILE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1 << 20)
+    k2_mpc_base::differential::setting("VS_MIN_FILE", 1 << 20)
 }
 
 /// Regular files of at least `VS_MIN_FILE` bytes (default 1 MiB) under `dir`, oldest first, then
@@ -361,10 +354,7 @@ fn edit(b: &mut Vec<u8>, r: &mut Rng) {
 #[ignore = "a measurement: run by tools/perf/measure.sh (release, on a node)"]
 fn measure_edited_samples() {
     let dir = PathBuf::from(std::env::var("VS_SAMPLES").expect("VS_SAMPLES: a folder of samples"));
-    let edits: usize = std::env::var("VS_EDITS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(100);
+    let edits: usize = k2_mpc_base::differential::runs("VS_EDITS", 100);
     let cdc = Cdc::from_env();
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
@@ -428,10 +418,7 @@ fn zip_of(members: &[(String, Vec<u8>)]) -> Zip {
 #[test]
 #[ignore = "a measurement: run by tools/perf/measure.sh (release, on a node)"]
 fn measure_zip_shape() {
-    let saves: usize = std::env::var("VS_EDITS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(100);
+    let saves: usize = k2_mpc_base::differential::runs("VS_EDITS", 100);
     let cdc = Cdc::from_env();
     let mut r = Rng(0x7a19);
     // a deck: 60 slide parts of 2 to 30 KiB, 20 other XML parts, 12 media of 100 KiB to 2 MiB

@@ -165,6 +165,7 @@ impl HmacSha256 {
 
 /// HMAC-SHA256 of `data` under `key`, in one call.
 pub(crate) fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+    text_work!(walked, data.len() as u64);
     let mut m = HmacSha256::new(key);
     m.update(data);
     m.finish()

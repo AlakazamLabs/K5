@@ -107,7 +107,7 @@ fn undo_and_redo_events_carry_their_kind_live_and_after_a_restart() {
         (v0 + 2, ChangeKind::Undo),
         (v0 + 3, ChangeKind::Redo),
     ];
-    let live: Vec<ChangeEvent> = rx.try_iter().collect();
+    let live: Vec<ChangeEvent> = rx.try_iter().map(std::sync::Arc::unwrap_or_clone).collect();
     assert_eq!(kinds(&live), want, "live: {live:?}");
     let since = s.events_since(ann, v0).unwrap();
     assert_eq!(kinds(&since), want, "events_since");

@@ -66,8 +66,12 @@ fn a_path_is_named_beneath_its_root_or_refused_as_outside() {
         root.join("a/b.txt"),
         "`.` is dropped"
     );
+    // spelled out: on Windows a join onto a resolved root takes `..` away itself
+    let mut up = root.join("a").into_os_string();
+    let s = std::path::MAIN_SEPARATOR;
+    up.push(format!("{s}..{s}a{s}b.txt"));
     assert_eq!(
-        Beneath::new(&root, &root.join("a/../a/b.txt")),
+        Beneath::new(&root, Path::new(&up)),
         Err(Refusal::Outside),
         "`..` is never resolved"
     );
@@ -84,28 +88,28 @@ fn a_path_is_named_beneath_its_root_or_refused_as_outside() {
 
 /// A host may name the root through a link above it (`/var/…` for `/private/var/…`): the
 /// ancestor that resolves to the root exactly is the root; nothing below it is resolved.
-#[cfg(unix)]
 #[test]
 fn a_link_above_the_root_is_the_hosts_and_one_below_it_is_never_resolved() {
     let (t, root) = tmp("above");
-    std::os::unix::fs::symlink(&root, t.0.join("alias")).unwrap();
+    folder_link::make(&root, &t.0.join("alias")).unwrap();
     let b = Beneath::new(&root, &t.0.join("alias/a/b.txt")).unwrap();
     assert_eq!(b.path(), root.join("a/b.txt"));
     assert_eq!(read_all(&b), Ok(b"inside".to_vec()));
     // a link below the root that resolves to the root itself is a link on the path
-    std::os::unix::fs::symlink(&root, root.join("self")).unwrap();
+    folder_link::make(&root, &root.join("self")).unwrap();
     let b = Beneath::new(&root, &root.join("self/a/b.txt")).unwrap();
     assert_eq!(read_all(&b), Err(Refusal::Link));
 }
 
 /// Every call through `way`: the platform's own way (O_NOFOLLOW_ANY on macOS, else the
 /// walk), then the walk, forced.
-#[cfg(unix)]
 fn both_ways(f: impl Fn(&str)) {
     f("fast");
     force_walk::with(|| f("walk"));
 }
 
+/// Unix only: a symlink to a file, which on Windows takes Developer Mode or an administrator (a
+/// junction links folders alone).
 #[cfg(unix)]
 #[test]
 fn a_link_at_the_last_component_is_refused_by_every_call() {
@@ -125,7 +129,9 @@ fn a_link_at_the_last_component_is_refused_by_every_call() {
                 Ok(Kind::Link),
                 "{way}: stat {name}"
             );
-            let w = write_atomic(&l, Write::Create, &temp_name, |f| f.write_all(b"x")).unwrap();
+            let w = put(write_atomic(&l, Write::Create, &temp_name, |f| {
+                f.write_all(b"x")
+            }));
             assert_eq!(w.err(), Some(Refusal::Link), "{way}: write {name}");
             assert_eq!(
                 remove_file(&l, None).unwrap(),
@@ -147,13 +153,12 @@ fn a_link_at_the_last_component_is_refused_by_every_call() {
     });
 }
 
-#[cfg(unix)]
 #[test]
 fn a_link_at_a_middle_component_is_refused_by_every_call() {
     both_ways(|way| {
         let (_t, root) = tmp(&format!("middle-{way}"));
-        std::os::unix::fs::symlink(root.join("a"), root.join("in")).unwrap();
-        std::os::unix::fs::symlink(root.parent().unwrap().join("out"), root.join("out")).unwrap();
+        folder_link::make(&root.join("a"), &root.join("in")).unwrap();
+        folder_link::make(&root.parent().unwrap().join("out"), &root.join("out")).unwrap();
         for name in ["in/b.txt", "out/b.txt"] {
             let l = at(&root, name);
             assert_eq!(read_all(&l), Err(Refusal::Link), "{way}: read {name}");
@@ -162,7 +167,9 @@ fn a_link_at_a_middle_component_is_refused_by_every_call() {
                 Some(Refusal::Link),
                 "{way}: stat {name}"
             );
-            let w = write_atomic(&l, Write::Create, &temp_name, |f| f.write_all(b"x")).unwrap();
+            let w = put(write_atomic(&l, Write::Create, &temp_name, |f| {
+                f.write_all(b"x")
+            }));
             assert_eq!(w.err(), Some(Refusal::Link), "{way}: write {name}");
             assert_eq!(
                 remove_file(&l, None).unwrap(),
@@ -193,7 +200,6 @@ fn a_link_at_a_middle_component_is_refused_by_every_call() {
     });
 }
 
-#[cfg(unix)]
 #[test]
 fn missing_and_not_files_are_refused_as_such() {
     both_ways(|way| {
@@ -229,6 +235,7 @@ fn missing_and_not_files_are_refused_as_such() {
     });
 }
 
+/// Unix only: it checks the permission bits.
 #[cfg(unix)]
 #[test]
 fn a_write_is_atomic_within_its_folder_and_keeps_the_permissions() {
@@ -267,13 +274,13 @@ fn a_write_is_atomic_within_its_folder_and_keeps_the_permissions() {
             write_atomic(&at(&root, "a"), Write::Create, &temp_name, |w| w
                 .write_all(b"x"))
             .unwrap()
+            .found
             .err(),
             Some(Refusal::NotFile)
         );
     });
 }
 
-#[cfg(unix)]
 #[test]
 fn a_removal_takes_only_the_file_it_was_given() {
     both_ways(|way| {
@@ -293,7 +300,10 @@ fn a_removal_takes_only_the_file_it_was_given() {
         for n in [".x.tmp", ".y.tmp", "keep.txt"] {
             fs::write(root.join("a").join(n), b"t").unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("a/keep.txt"), root.join("a/.z.tmp")).unwrap();
+        #[cfg(windows)]
+        folder_link::make(&root.parent().unwrap().join("out"), &root.join("a/.z.tmp")).unwrap();
         let removed = remove_matching(&at(&root, "a"), &|n| {
             n.to_str().is_some_and(|n| n.ends_with(".tmp"))
         })
@@ -306,7 +316,6 @@ fn a_removal_takes_only_the_file_it_was_given() {
     });
 }
 
-#[cfg(unix)]
 #[test]
 fn folders_are_made_beneath_the_root() {
     both_ways(|way| {
@@ -324,6 +333,7 @@ fn folders_are_made_beneath_the_root() {
 }
 
 /// A pipe at the file's place is looked at, never opened (opening one would wait for a writer).
+/// Unix only: Windows has no pipe in a folder.
 #[cfg(unix)]
 #[test]
 fn a_pipe_is_refused_without_being_opened() {
@@ -340,7 +350,6 @@ fn a_pipe_is_refused_without_being_opened() {
 
 /// A file swapped for a folder between a removal's look and its unlink: the typed refusal, the
 /// folder left, never a raw error.
-#[cfg(unix)]
 #[test]
 fn a_file_swapped_for_a_folder_before_the_unlink_is_refused() {
     let (_t, root) = tmp("unlink-folder");
@@ -358,9 +367,22 @@ fn a_file_swapped_for_a_folder_before_the_unlink_is_refused() {
     assert!(f.path().is_dir(), "the folder is left");
 }
 
-/// The stat of a write that landed (anything else fails the row).
-fn landed(w: io::Result<Found<Wrote>>) -> Stat {
-    match w.unwrap().unwrap() {
+/// What a write found, with nothing left behind (anything else fails the row).
+fn put(w: io::Result<Put>) -> Found<Wrote> {
+    let p = w.unwrap();
+    assert!(
+        p.left.is_none(),
+        "the write left something behind: {:?}",
+        p.left
+    );
+    p.found
+}
+
+/// The stat of a write that landed (anything else fails the row). Unix only: the rows that
+/// use it check permission bits and inodes.
+#[cfg(unix)]
+fn landed(w: io::Result<Put>) -> Stat {
+    match put(w).unwrap() {
         Wrote::Landed(st, _) => st,
         Wrote::Replaced => panic!("the write gave up: another file at its place"),
     }
@@ -368,12 +390,14 @@ fn landed(w: io::Result<Found<Wrote>>) -> Stat {
 
 /// The two ways a write-back takes the file's place: the swap where the file system has one
 /// (Linux, macOS), then the look again and a plain rename (forced).
+#[cfg(unix)]
 fn both_renames(f: impl Fn(&str)) {
     f("swap");
     force_recheck::with(|| f("look-again"));
 }
 
 /// The names in the folder `dir`, sorted.
+#[cfg(unix)]
 fn names(dir: &Path) -> Vec<String> {
     let mut n: Vec<String> = fs::read_dir(dir)
         .unwrap()
@@ -384,6 +408,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 /// The device and inode of the file at `p`.
+#[cfg(unix)]
 fn id(p: &Path) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(p).unwrap();
@@ -398,6 +423,7 @@ fn id(p: &Path) -> (u64, u64) {
 /// Through the swap and through the look again, each counted. The plants:
 /// `writeback-creates-missing` fails it at "a deleted file came back",
 /// `writeback-skips-identity` at "the app's file was lost".
+#[cfg(unix)]
 #[test]
 fn a_write_back_replaces_only_the_file_it_looked_at() {
     use std::os::unix::fs::PermissionsExt;
@@ -410,7 +436,7 @@ fn a_write_back_replaces_only_the_file_it_looked_at() {
         let ours = |w: &mut File| w.write_all(b"ours");
         // missing at the look: nothing made
         let n = at(&root, "a/none.txt");
-        let w = write_atomic(&n, replace(None), &temp_name, new).unwrap();
+        let w = put(write_atomic(&n, replace(None), &temp_name, new));
         assert!(
             !n.path().exists(),
             "{way}: a deleted file came back (missing at the look)"
@@ -423,7 +449,12 @@ fn a_write_back_replaces_only_the_file_it_looked_at() {
         // missing at the rename: nothing made, no temp file left
         let p = f.path();
         hook::before(hook::Step::Rename, move || fs::remove_file(&p).unwrap());
-        let w = write_atomic(&f, replace(Some(id(&f.path()))), &temp_name, new).unwrap();
+        let w = put(write_atomic(
+            &f,
+            replace(Some(id(&f.path()))),
+            &temp_name,
+            new,
+        ));
         assert!(
             !f.path().exists(),
             "{way}: a deleted file came back (missing at the rename)"
@@ -454,7 +485,7 @@ fn a_write_back_replaces_only_the_file_it_looked_at() {
         assert_eq!(names(&dir), ["b.txt"], "{way}: no temp file left");
         // another file at its caller's look: left as it is
         let elsewhere = id(&root.parent().unwrap().join("out/b.txt"));
-        let w = write_atomic(&f, replace(Some(elsewhere)), &temp_name, ours).unwrap();
+        let w = put(write_atomic(&f, replace(Some(elsewhere)), &temp_name, ours));
         assert_eq!(
             fs::read(f.path()).unwrap(),
             b"new",
@@ -466,7 +497,12 @@ fn a_write_back_replaces_only_the_file_it_looked_at() {
         fs::write(&app, b"app").unwrap();
         let app_id = id(&app);
         hook::before(hook::Step::Rename, move || fs::rename(&app, &p).unwrap());
-        let w = write_atomic(&f, replace(Some(id(&f.path()))), &temp_name, ours).unwrap();
+        let w = put(write_atomic(
+            &f,
+            replace(Some(id(&f.path()))),
+            &temp_name,
+            ours,
+        ));
         assert_eq!(
             fs::read(f.path()).unwrap(),
             b"app",
@@ -481,7 +517,12 @@ fn a_write_back_replaces_only_the_file_it_looked_at() {
             fs::remove_file(&p).unwrap();
             fs::create_dir(&p).unwrap();
         });
-        let w = write_atomic(&f, replace(Some(id(&f.path()))), &temp_name, new).unwrap();
+        let w = put(write_atomic(
+            &f,
+            replace(Some(id(&f.path()))),
+            &temp_name,
+            new,
+        ));
         assert_eq!(
             w.err(),
             Some(Refusal::NotFile),

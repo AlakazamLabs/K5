@@ -227,6 +227,15 @@ pub enum RosterEvent {
         time: Option<super::participant::TimePosition>,
         client: Option<ClientId>,
     },
+    /// Their doing line ([`RosterEntry::doing`], [`super::Session::set_doing`]), or gone
+    /// (cleared, or its connection left). As [`RosterEvent::Selection`]: one per connection
+    /// per flush, the last value, then one with no `client` when the last isn't the
+    /// participant's; in a flush it comes after the time position (v0.29.1).
+    Doing {
+        who: Who,
+        doing: Option<String>,
+        client: Option<ClientId>,
+    },
     /// A claim was taken (explicitly or by a read's `--for-edit`). Never coalesced.
     ClaimStarted {
         who: Who,
@@ -357,6 +366,7 @@ struct Told {
     cells: ToldKind<crate::grid::Cells>,
     view_address: ToldKind<String>,
     time: ToldKind<super::participant::TimePosition>,
+    doing: ToldKind<String>,
 }
 
 /// One presence kind as subscribers were last told it: the participant's value (what a consumer
@@ -555,6 +565,7 @@ impl RosterHub {
                             cells: ToldKind::default(),
                             view_address: ToldKind::default(),
                             time: ToldKind::default(),
+                            doing: ToldKind::default(),
                         });
                     }
                     RosterEvent::Left { who, .. } => self.told.retain(|t| &t.who != who),
@@ -590,6 +601,7 @@ impl RosterHub {
                             cells: ToldKind::default(),
                             view_address: ToldKind::default(),
                             time: ToldKind::default(),
+                            doing: ToldKind::default(),
                         });
                         self.told.len() - 1
                     }
@@ -720,7 +732,18 @@ fn told(r: &Row) -> Told {
             top: r.entry.time.clone(),
             conns: times(&r.entry),
         },
+        doing: ToldKind {
+            top: r.entry.doing.clone(),
+            conns: doings(&r.entry),
+        },
     }
+}
+
+fn doings(e: &RosterEntry) -> Vec<(ClientId, Option<String>)> {
+    e.devices
+        .iter()
+        .map(|d| (d.client, d.doing.clone()))
+        .collect()
 }
 
 fn view_addresses(e: &RosterEntry) -> Vec<(ClientId, Option<String>)> {
@@ -869,6 +892,13 @@ fn elem_events(t: &mut Told, who: &Who, e: &RosterEntry, batch: &mut Vec<RosterE
         batch.push(RosterEvent::TimePosition {
             who: who.clone(),
             time: x,
+            client: c,
+        })
+    });
+    kind_events(&mut t.doing, &e.doing, doings(e), |x, c| {
+        batch.push(RosterEvent::Doing {
+            who: who.clone(),
+            doing: x,
             client: c,
         })
     });

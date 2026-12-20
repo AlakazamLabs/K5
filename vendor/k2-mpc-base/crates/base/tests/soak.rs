@@ -1569,10 +1569,7 @@ impl Soak {
     }
 
     fn run(&mut self, secs: u64, label: &str) {
-        let progress = std::env::var("SOAK_PROGRESS_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(30u64);
+        let progress = k2_mpc_base::differential::setting("SOAK_PROGRESS_SECS", 30u64);
         let start = Instant::now();
         let end = start + Duration::from_secs(secs);
         let mut next_progress = start + Duration::from_secs(progress);
@@ -1794,10 +1791,7 @@ impl Soak {
         // a call must not cost more as history grows; SOAK_MAX_SLOWDOWN, default 2)
         // the run's record (tools/evidence/), before the checks below can fail it
         let (first, tail) = slowdown(&n.windows, secs as f64, 150.0).unwrap_or((0.0, 0.0));
-        let max_x = std::env::var("SOAK_MAX_SLOWDOWN")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(2.0);
+        let max_x = k2_mpc_base::differential::setting::<f64>("SOAK_MAX_SLOWDOWN", 2.0);
         let ratio = first / tail.max(1e-9);
         let (rows, kit_rows) = (
             self.host.removal_rows_named.load(Ordering::SeqCst),
@@ -1885,14 +1879,13 @@ impl Soak {
         eprintln!("[soak {label}] known D1 violations: {}", n.d1_tolerated);
         // last, so a throughput failure never hides another check's
         if shadow_on() {
-            eprintln!("[soak {label}] throughput check skipped: shadow mode");
+            eprintln!("[soak {label}] NOT CHECKED: the throughput over time: shadow mode");
         } else if self.max_ops != 0 {
-            eprintln!("[soak {label}] throughput check skipped: a call-limited replay");
+            eprintln!(
+                "[soak {label}] NOT CHECKED: the throughput over time: a call-limited replay"
+            );
         } else if let Some((first, tail)) = slowdown(&n.windows, secs as f64, 150.0) {
-            let max = std::env::var("SOAK_MAX_SLOWDOWN")
-                .ok()
-                .and_then(|v| v.parse::<f64>().ok())
-                .unwrap_or(2.0);
+            let max = k2_mpc_base::differential::setting::<f64>("SOAK_MAX_SLOWDOWN", 2.0);
             let ratio = first / tail.max(1e-9);
             eprintln!(
                 "[soak {label}] throughput: {first:.0} calls/s in the first window, {tail:.0} in the last 150 s: {ratio:.2}x slower (most {max})"
@@ -1900,6 +1893,16 @@ impl Soak {
             assert!(
                 ratio <= max,
                 "throughput fell {ratio:.2}x over the run ({first:.0} -> {tail:.0} calls/s; most {max}x)"
+            );
+        } else {
+            // a long run must have them; the few seconds of `soak_short` can't
+            assert!(
+                secs <= 150,
+                "a run of {secs} s has {} progress window(s), too few to check its throughput (SOAK_PROGRESS_SECS)",
+                n.windows.len()
+            );
+            eprintln!(
+                "[soak {label}] NOT CHECKED: the throughput over time: {secs} s is too short"
             );
         }
     }
@@ -1940,10 +1943,7 @@ impl Drop for Soak {
 }
 
 fn env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    k2_mpc_base::differential::setting(name, default)
 }
 
 /// The engine's edit path the soak runs: production's (v0.9.3: on the doc itself).
@@ -2018,7 +2018,10 @@ fn soak_short() {
     let seed = env_u64("SOAK_SEED", 1);
     soak_side("short", || {
         let mut w = Soak::new("short", seed);
-        w.run(env_u64("SOAK_SHORT_SECS", 5), "short");
+        w.run(
+            k2_mpc_base::differential::runs("SOAK_SHORT_SECS", 5),
+            "short",
+        );
     });
 }
 
@@ -2027,7 +2030,7 @@ fn soak_short() {
 #[ignore = "10 minutes: run on a compute node (tools/tests/soak.sh)"]
 fn soak_32() {
     let seed = env_u64("SOAK_SEED", 1);
-    let secs = env_u64("SOAK_SECS", 600);
+    let secs = k2_mpc_base::differential::runs("SOAK_SECS", 600);
     eprintln!(
         "[soak 32] seed {seed}, {secs}s, {} people + {} agents",
         PEOPLE, AGENTS

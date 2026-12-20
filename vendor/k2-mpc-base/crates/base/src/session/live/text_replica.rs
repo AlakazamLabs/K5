@@ -14,7 +14,7 @@ use crate::doc::{Doc, DocError, Edit};
 use crate::schema::{Kind, Schema};
 use crate::session::error::{Result, SessionError};
 use crate::text::diff::Hunk;
-use crate::{SharedText, SharedTexts};
+use crate::{shared_text, SharedText, SharedTexts};
 
 /// The text-only disk replica's stored form: this tag, then the root count, then each text
 /// root's name and text, each length-prefixed (little-endian u32 for names and the count, u64
@@ -23,6 +23,10 @@ const TEXT_REPLICA_TAG: &[u8; 8] = b"MPCTEXT1";
 
 /// The stored form of a text-only disk replica holding `texts`.
 pub(super) fn encode_texts(texts: &[(&'static str, SharedText)]) -> Vec<u8> {
+    text_work!(
+        copied,
+        texts.iter().map(|(_, t)| t.len() as u64).sum::<u64>()
+    );
     let len: usize = texts.iter().map(|(r, t)| 12 + r.len() + t.len()).sum();
     let mut out = Vec::with_capacity(12 + len);
     out.extend_from_slice(TEXT_REPLICA_TAG);
@@ -80,7 +84,7 @@ pub(super) fn decode_texts(schema: &Schema, bytes: &[u8]) -> Result<SharedTexts>
         let n = usize::try_from(n).map_err(|_| bad("a text's length"))?;
         let text = take(n).ok_or_else(|| bad("a text"))?;
         let text = std::str::from_utf8(text).map_err(|_| bad("a text isn't UTF-8"))?;
-        out.push((root, SharedText::new(text.to_owned())));
+        out.push((root, shared_text(text.to_owned())));
     }
     if at != rest.len() {
         return Err(bad("bytes after the last root"));
@@ -93,20 +97,32 @@ impl super::Session {
     /// doc's encoded state; a native doc's texts in the text replica's form ([`encode_texts`]),
     /// never engine bytes, and no engine encode.
     pub(super) fn replica_state(&self, st: &State) -> std::result::Result<Vec<u8>, DocError> {
+        self.replica_state_of(st, None)
+    }
+
+    /// [`Self::replica_state`], from `texts` when the caller has the doc's texts of this moment (a
+    /// native doc's aren't read again).
+    pub(super) fn replica_state_of(
+        &self,
+        st: &State,
+        texts: Option<&SharedTexts>,
+    ) -> std::result::Result<Vec<u8>, DocError> {
         if st.doc.is_native() && !crate::beta_plant::planted("replica-stores-engine-state") {
-            return Ok(encode_texts(&self.doc_texts(&st.doc)?));
+            return Ok(match texts {
+                Some(t) => encode_texts(t),
+                None => encode_texts(&self.doc_texts(&st.doc)?),
+            });
         }
         st.doc.encode_state()
     }
 
-    /// Every text root's text as `doc` holds it now, in schema order (read from the doc: an
-    /// outside save's merge reads them before the session's cached texts follow).
+    /// Every text root's text as `doc` holds it now, in schema order, read from the doc.
     pub(super) fn doc_texts(&self, doc: &Doc) -> std::result::Result<SharedTexts, DocError> {
         self.schema
             .roots
             .iter()
             .filter(|(_, k)| *k == Kind::Text)
-            .map(|(r, _)| Ok((*r, SharedText::new(doc.text(r)?))))
+            .map(|(r, _)| Ok((*r, shared_text(doc.text(r)?))))
             .collect()
     }
 
@@ -271,7 +287,7 @@ mod tests {
     /// isn't UTF-8.
     #[test]
     fn the_text_replica_round_trips_and_refuses_what_it_never_wrote() {
-        let t = |s: &str| SharedText::new(s.to_owned());
+        let t = |s: &str| shared_text(s.to_owned());
         let texts = vec![("a", t("one\ntwo é\n")), ("b", t(""))];
         let b = encode_texts(&texts);
         assert!(is_text_replica(&b));

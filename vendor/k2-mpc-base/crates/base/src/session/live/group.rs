@@ -6,7 +6,8 @@
 //! step) on what it can see: idle on the host clock (a), a non-contiguous edit (b), a word
 //! boundary (c), a newline (d), another token, no token or any other push by the person
 //! (e), an undo or redo (f), and anyone else's change inside the group's span or touching
-//! it, in host apply order (g). Agents never group.
+//! it, in host apply order (g), and its next edit passing the byte bound (h, `live/steps.rs`).
+//! Agents never group.
 //!
 //! **How a step joins:** the open group is the top of the person's undo stack. Before the
 //! edit lands, [`Session::group_join`] checks the closers that read the state before it and
@@ -24,6 +25,8 @@ pub(super) struct Join {
     prev: Option<(usize, usize)>,
     /// It typed a newline: a step of its own (U3 (d)), so nothing joins it.
     closes_after: bool,
+    /// The open group's region rebuilt from the store, when its step had let it go (U6, v1.19).
+    rebuilt: Option<Region>,
 }
 
 /// A word character (U3 (c)).
@@ -99,6 +102,7 @@ impl Session {
         let closes_after = newline;
         let starts_new = newline || (bounded && !boundary_mutant);
         let m = &st.members[i];
+        let mut rebuilt = None;
         let prev = (!starts_new)
             .then(|| st.hist.get(&m.p.pid))
             .flatten()
@@ -113,24 +117,56 @@ impl Session {
                     return None;
                 }
                 let top = h.undo.back().filter(|b| b.seq == o.seq)?;
+                // its region: held, or rebuilt from the store when the byte bound let it go
+                // (U6, v1.19), with what touched it since
+                let (r, touched) = match top.cached {
+                    true => (
+                        top.regions
+                            .as_slice()
+                            .first()
+                            .filter(|_| top.regions.len() == 1)?
+                            .clone(),
+                        top.touched,
+                    ),
+                    false => {
+                        let store = self.store(st).ok()?;
+                        let (mut regions, touched) = steps::rebuild_at(
+                            store,
+                            self.doc_id,
+                            st.doc.units(),
+                            top.seq,
+                            &top.made,
+                            st.version,
+                            &st.texts,
+                            None,
+                        )
+                        .ok()?
+                        .ok()?;
+                        let r = regions.pop().filter(|_| regions.is_empty())?;
+                        rebuilt = Some(r.clone());
+                        (r, touched)
+                    }
+                };
                 // (g): anyone's change inside the span or touching it since
-                if !foreign_mutant && top.touched {
+                if !foreign_mutant && touched {
                     return None;
                 }
-                let [r] = top.regions.as_slice() else {
-                    return None;
-                };
                 if !foreign_mutant && (r.tainted || !r.theirs.is_empty()) {
                     return None;
                 }
                 Some((r.start, r.end))
             });
-        Join { prev, closes_after }
+        Join {
+            prev,
+            closes_after,
+            rebuilt,
+        }
     }
 
     /// Put member `i`'s grouped edit `batch` on their undo stack: merged into the open group
     /// when [`Session::group_join`] allowed it and it is contiguous with it (U3 (b)), else a
-    /// new step; then it is the open group, unless it typed a newline.
+    /// new step; then it is the open group, unless it typed a newline. Whether a step stays
+    /// (a group that undid itself leaves none).
     pub(super) fn push_grouped(
         &self,
         st: &mut State,
@@ -139,44 +175,66 @@ impl Session {
         join: Join,
         batch: Batch,
         now: u64,
-    ) {
+    ) -> bool {
         let (pid, conn) = (st.members[i].p.pid.clone(), st.members[i].conn);
         let seq = batch.seq;
         let h = st.hist.entry(pid.clone()).or_default();
+        // the group's region: held, or as `group_join` rebuilt it (the step had let it go)
+        let top_region = |top: &Batch| -> Option<Region> {
+            match (top.regions.as_slice(), &join.rebuilt) {
+                ([r], _) if top.cached => Some(r.clone()),
+                (_, Some(r)) if !top.cached => Some(r.clone()),
+                _ => None,
+            }
+        };
+        // U3 (h), the byte bound: the group closes when its next keystroke would pass the bound
+        // with every other step's regions let go (every step's fixed part, its own region and
+        // the keystroke's: `live/steps.rs`); the keystroke starts a step of its own
+        let max = self.config.undo_max_bytes;
+        let fits = |top: &Batch| {
+            h.fixed + top.region_bytes() + batch.region_bytes() + std::mem::size_of::<Seq>() <= max
+        };
         let merged = match (join.prev, h.undo.back()) {
             (Some((a, b)), Some(top))
                 if top.on_behalf_of == batch.on_behalf_of
-                    && top.regions.len() == 1
-                    && batch.regions.len() == 1 =>
+                    && batch.regions.len() == 1
+                    && fits(top) =>
             {
-                undo::compose_group(st.doc.units(), &top.regions[0], a, b, &batch.regions[0])
+                top_region(top).and_then(|prev| {
+                    let members = match &top.made {
+                        undo::Made::Group(m) => m.clone(),
+                        _ => vec![top.seq],
+                    };
+                    undo::compose_group(st.doc.units(), &prev, a, b, &batch.regions[0])
+                        .map(|r| (r, members))
+                })
             }
             _ => None,
         };
         let batch = match merged {
-            Some(region) => {
+            Some((region, mut members)) => {
                 h.undo.pop_back();
                 let noop = region.before == region.after
                     && region.roots.as_ref().is_some_and(|r| r.before == r.after);
                 if noop {
                     // the group undid itself: nothing to undo, and it is closed
-                    h.bytes = h.held_bytes();
+                    h.count_bytes();
                     h.open = None;
-                    return;
+                    return false;
                 }
-                Batch {
+                members.push(seq);
+                Batch::new(
                     seq,
-                    on_behalf_of: batch.on_behalf_of,
-                    regions: vec![region],
-                    run: None,
-                    touched: false,
-                }
+                    batch.on_behalf_of,
+                    vec![region],
+                    undo::Made::Group(members),
+                )
             }
             None => batch,
         };
         self.push_batch(st, &pid, batch, Origin::Edit);
         if join.closes_after {
-            return;
+            return true;
         }
         if let Some(h) = st.hist.get_mut(&pid) {
             if h.undo.back().is_some_and(|b| b.seq == seq) {
@@ -188,5 +246,6 @@ impl Session {
                 });
             }
         }
+        true
     }
 }

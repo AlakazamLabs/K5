@@ -44,11 +44,12 @@ pub(super) fn heal_at_load(
     doc: &Doc,
     roots: &[&str],
     now: u64,
+    wa: WriteAs,
 ) -> Result<()> {
     if roots.is_empty() || planted_no_heal() {
         return Ok(());
     }
-    store.heal_blob_refs(id, &live_names(doc, roots)?, now)?;
+    store.heal_blob_refs(id, &live_names(doc, roots)?, now, wa)?;
     Ok(())
 }
 
@@ -173,13 +174,16 @@ impl Session {
     }
 
     /// A purge's blobs: what no record of the doc names any more and nothing else references goes
-    /// now, as a tier-0 version's does; one still referenced stays, and is reported.
+    /// now, as a tier-0 version's does; one still referenced stays, and is reported. After the
+    /// purge's commit, nothing here stops it: blobs that can't be removed now are
+    /// [`NotReached::LeftForBlobGc`].
     pub(super) fn remove_released_refs(
         &self,
         released: &[(u64, BlobId, u64, u64)],
         counts: &mut PurgeCounts,
         not_reached: &mut Vec<NotReached>,
-    ) -> Result<()> {
+        wa: WriteAs,
+    ) {
         let free: Vec<(u64, BlobId, u64)> = released
             .iter()
             .filter(|r| r.3 == 0)
@@ -187,19 +191,23 @@ impl Session {
             .collect();
         let mut shared = (released.len() - free.len()) as u64;
         if !free.is_empty() {
-            match self.blobs.get() {
-                Some(blobs) => {
-                    let (removed, _) = blobs.remove_unreferenced_now(&free)?;
+            match self
+                .blobs
+                .get()
+                .map(|b| b.remove_unreferenced_now(&free, wa))
+            {
+                Some(Ok((removed, _))) => {
                     counts.blobs_removed += removed;
                     // what stayed: another doc's name was on record, and it took the count
                     shared += free.len() as u64 - removed;
                 }
-                None => not_reached.push(NotReached::LeftForBlobGc(free.len() as u64)),
+                Some(Err(_)) | None => {
+                    not_reached.push(NotReached::LeftForBlobGc(free.len() as u64))
+                }
             }
         }
         if shared > 0 {
             not_reached.push(NotReached::SharedBlobs(shared));
         }
-        Ok(())
     }
 }

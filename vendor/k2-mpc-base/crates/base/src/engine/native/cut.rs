@@ -92,9 +92,9 @@
 //! rows; the revert records); none reads the engine's history (`History`, an anchor on deleted
 //! text). So a cut can't take what an undo needs, whatever its depth; the row
 //! `a_cut_keeps_what_undo_reads` holds what undo reads across a cut. What a cut does fold is
-//! the engine's own history below it: a log row's position at or below the cut resolves
-//! (`NativeDoc::change_ids_at`) to the engine's history-compacted refusal, as a peer's catch-up
-//! from before it does.
+//! the engine's own history below it: the engine asked for a change at or below the cut gives its
+//! history-compacted refusal, as it does a peer's catch-up from before it. Nothing shipped asks by
+//! a log row's position, which a later merge can move (`crate::store::NativeRef`).
 
 use std::sync::Arc;
 
@@ -104,8 +104,8 @@ use kessel_crdt::erase::SwitchPending;
 use kessel_crdt::history::{Cut, CutAdopted};
 
 use super::{
-    new_store_nonce, planted, snapshot_of, stable_for_cut, AdapterPlant, Backing, NativeDoc,
-    Pinned, StoredRecords, SwitchOf,
+    engine_call, new_store_nonce, planted, snapshot_of, stable_for_cut, AdapterPlant, Backing,
+    EngineCall, NativeDoc, Pinned, StoredRecords, SwitchOf,
 };
 use crate::doc::DocError;
 use crate::session::{CutCadence, CutDue};
@@ -194,6 +194,10 @@ impl NativeDoc {
     /// change it took in its life (its own edits and the changes it applied). A cut and a
     /// reload keep it.
     pub(crate) fn changes(&self) -> u64 {
+        // (a doc that needs a reload isn't read: none past its last cut)
+        if self.needs_reload() {
+            return self.base;
+        }
         self.doc.applied_through().get()
     }
 
@@ -290,7 +294,7 @@ impl NativeDoc {
     /// record pending, as any S record). A doc no store holds has no generation to cut.
     pub(crate) fn cut(&mut self) -> Result<NativeGen, CutError> {
         self.usable()?;
-        let (store, id, from) = match &self.records {
+        let (store, id, from, epoch) = match &self.records {
             Backing::Stored(s) => {
                 let changes = s.tail_at.iter().filter(|at| at.is_some()).count() as u64;
                 if (changes > 0 || s.split.is_some()) && !planted(AdapterPlant::CutIgnoresPending) {
@@ -306,7 +310,7 @@ impl NativeDoc {
                     "an S record pending alone at a cut of a single-writer doc ({} records)",
                     s.tail.len()
                 );
-                (s.store.clone(), s.id, s.gen.clone())
+                (s.store.clone(), s.id, s.gen.clone(), s.epoch)
             }
             Backing::Memory(_) => {
                 return Err(DocError::Malformed(
@@ -330,6 +334,7 @@ impl NativeDoc {
                     hold: &s.hold,
                     key: &s.gens,
                 },
+                crate::store::WriteAs::Doc(epoch),
             )
         };
         match written {
@@ -337,8 +342,14 @@ impl NativeDoc {
                 let hold = Arc::clone(&s.hold);
                 self.base = made.base();
                 let gens = s.gens.clone();
-                self.records =
-                    Backing::Stored(StoredRecords::held(store, id, gen.clone(), hold, gens));
+                self.records = Backing::Stored(StoredRecords::held(
+                    store,
+                    id,
+                    gen.clone(),
+                    hold,
+                    gens,
+                    epoch,
+                ));
                 // the new generation is durable (one transaction begun as a barrier): the
                 // adoption's switch is released, and the doc takes edits again
                 self.release_cut_switch(made.switch)?;
@@ -429,9 +440,7 @@ impl NativeDoc {
                 "the engine's cut came without its records".into(),
             ));
         }
-        let adopted = self
-            .doc
-            .adopt_cut(&mut cut, &source)
+        let adopted = engine_call(EngineCall::Cut, || self.doc.adopt_cut(&mut cut, &source))
             .map_err(|r| self.err(None, r))?;
         // the engine's step 6: the twin goes after the adoption
         drop(twin);
@@ -574,4 +583,107 @@ fn parts_at(cut: &Cut) -> Vec<usize> {
         .filter(|(_, r)| kind_of(r.as_bytes()) == part)
         .map(|(i, _)| i)
         .collect()
+}
+
+/// Test builds only: a doc's cut made ahead of its adoption ([`NativeDoc::cut_ahead`]).
+#[cfg(test)]
+pub(crate) struct CutAhead {
+    // kept to the adoption, as the engine's flow asks
+    _twin: kessel_crdt::engine::Doc,
+    cut: Cut,
+}
+
+#[cfg(test)]
+impl CutAhead {
+    /// The new generation's first records: its header, its checkpoint and the S record it keeps.
+    pub(crate) fn records(&self) -> Vec<&[u8]> {
+        let cut = self.cut.records().unwrap_or_default();
+        cut.iter().map(|c| c.as_bytes()).collect()
+    }
+
+    /// The apply position its checkpoint stands for.
+    pub(crate) fn base(&self) -> u64 {
+        self.cut.at().get()
+    }
+}
+
+/// Test builds only: the kit's cut in its halves, so a row can write the new generation ahead of
+/// its switch while the doc takes edits (`store/native_stage.rs`): what a merge of a late writer's
+/// edits does at that size, with the doc's own cut as the build.
+#[cfg(test)]
+impl NativeDoc {
+    /// A cut of the doc as it is, not adopted: the doc goes on on its generation.
+    pub(crate) fn cut_ahead(&self) -> Result<CutAhead, DocError> {
+        let Backing::Stored(s) = &self.records else {
+            unreachable!("control: a stored doc")
+        };
+        assert!(s.tail.is_empty(), "control: nothing pending");
+        let store = Arc::clone(&s.store);
+        let snap = snapshot_of(&store, s)?;
+        let source = Pinned {
+            records: &self.records,
+            snap: Some(&snap),
+        };
+        let twin = self
+            .doc
+            .fork(None, StoreNonce::from_bytes(new_store_nonce()))
+            .map_err(|r| self.err(None, r))?;
+        let cut = twin.cut(&source).map_err(|r| self.err(None, r))?;
+        Ok(CutAhead { _twin: twin, cut })
+    }
+
+    /// The doc adopts `a`: the records it took since, sealed again for their place after `a`'s,
+    /// and the engine's store switch, open until [`NativeDoc::switched_to`]: it takes no edit
+    /// meanwhile.
+    pub(crate) fn adopt_ahead(
+        &mut self,
+        a: &mut CutAhead,
+    ) -> Result<(Vec<Vec<u8>>, SwitchPending), DocError> {
+        let Backing::Stored(s) = &self.records else {
+            unreachable!("control: a stored doc")
+        };
+        assert!(s.tail.is_empty(), "control: nothing pending");
+        let store = Arc::clone(&s.store);
+        let snap = snapshot_of(&store, s)?;
+        let source = Pinned {
+            records: &self.records,
+            snap: Some(&snap),
+        };
+        let adopted = self
+            .doc
+            .adopt_cut(&mut a.cut, &source)
+            .map_err(|r| super::err(&self.schema, None, r))?;
+        let delta = adopted.resealed.iter();
+        let delta = delta.map(|c| c.as_bytes().to_vec()).collect();
+        Ok((delta, adopted.switch))
+    }
+
+    /// The store switched the doc to `gen`, whose checkpoint stands for `base`.
+    pub(crate) fn switched_to(
+        &mut self,
+        gen: NativeGen,
+        switch: SwitchPending,
+    ) -> Result<(), DocError> {
+        let Backing::Stored(s) = &self.records else {
+            unreachable!("control: a stored doc")
+        };
+        self.base = gen.base;
+        let (store, id, hold, gens, epoch) = (
+            s.store.clone(),
+            s.id,
+            s.hold.clone(),
+            s.gens.clone(),
+            s.epoch,
+        );
+        self.records = Backing::Stored(StoredRecords::held(store, id, gen, hold, gens, epoch));
+        self.release_cut_switch(Some(switch))
+    }
+
+    /// The doc's hold on its store, lent: a copy would count as another instance's.
+    pub(crate) fn stored_hold(&self) -> &Arc<crate::store::OpenMark> {
+        match &self.records {
+            Backing::Stored(s) => &s.hold,
+            Backing::Memory(_) => unreachable!("control: a stored doc"),
+        }
+    }
 }

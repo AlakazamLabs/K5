@@ -9,7 +9,7 @@
 // so the person can re-apply it at the new base.
 
 import { coalesce, composeLen, utf8Len, type Hunk } from "./hunk";
-import { Bias, transform } from "./position";
+import { Bias, transform, transformTyped } from "./position";
 import {
   defaultScheduler,
   participantKind,
@@ -104,8 +104,10 @@ export interface Rejection {
    * `until` (kit v0.14.0, a host with writer leases): that writer went to a later lease of it
    * after the change's own ended, so only its changes at or before `until` can be this one;
    * `null`: when is unknown, so nothing after the refusal is concluded.
+   * `unnamed`: the reply that settled it lists this very edit by nobody (client 0: which connection
+   * made it isn't known, `WIRE.md`), so it may be this one: `presence` can't tell.
    */
-  asOf?: { version: number; client: number | undefined; undoInFlight: boolean; until?: number | null };
+  asOf?: { version: number; client: number | undefined; undoInFlight: boolean; until?: number | null; unnamed?: true };
 }
 
 /**
@@ -124,6 +126,21 @@ export type Placement = { hunks: Hunk[] } | { refused: "conflict" | "cant-place"
  * `placeRejection` and `Placement`.
  */
 export type ReapplyGuard = "ok" | "conflict" | "cant-place" | "multi-hunk" | "not-insertion" | "reloaded" | "tie" | "deleted-around";
+
+/** Where rejection `r`'s place at byte `at` goes when `hs` are applied. Text typed in a word that
+ * others changed, or at its end, belongs behind the word as it is now; text typed over other text
+ * stays where that began. */
+const placed = (r: Rejection, at: number, hs: readonly Hunk[]): number =>
+  r.hunks.every((h) => h.start === h.end) ? transformTyped(at, hs) : transform(at, hs, Bias.Before);
+
+/** Whether the server refused a deletion for what carrying it along can't show: its text was written
+ * back since, by a save of the file by another program most often, or what is left of it would join
+ * two words the person didn't join (`details.conflicts[].why`). */
+const deletionAsked = (e: ErrorReport | null): boolean => {
+  const conflicts = e?.details?.conflicts;
+  const asked = ["deleted_text_back", "deletion_joins_words"];
+  return Array.isArray(conflicts) && conflicts.some((c) => asked.includes(String((c as { why?: unknown } | null)?.why)));
+};
 
 /** Whether a rejected change whose reply was lost has landed (`LiveText.presence`). */
 export type Presence = "present" | "absent" | "unknown";
@@ -219,6 +236,10 @@ export interface LiveOptions {
   /** This connection's writer lease (`welcome.lease`, kit v0.14.0): named on the next
    * reconnect (`ConnectOptions.lease`) so the host can give this client its writer back. */
   lease?: string;
+  /** The host's `welcome.features`. With `"behind_words"` listed, what is typed behind a word another
+   * change replaced goes behind that word's new text where it has a clear place, on the server and
+   * here alike, instead of being refused (WIRE.md, Typed behind a changed word). Absent: none. */
+  features?: string[];
   /** The host's live wire (`welcome.wire`; absent: 2), checked against `minWire`. */
   wire?: number;
   /** The oldest live wire this replica takes (WIRE.md, Server too old; default 2: every host).
@@ -260,6 +281,10 @@ interface Entry {
   sentClient?: number;
   /** The connection it was sent on, counted by `reconnected` (`LiveText.conns`). */
   sentConn?: number;
+  /** A `since` reply listed this very edit by nobody (`mayBeOwn`). */
+  unnamed?: true;
+  /** Sent asking for what is typed behind a changed word to be placed there (`behind_words`). */
+  behind?: boolean;
   /** In flight, but the server will refuse it (it met competing text): not in the text. */
   doomed?: Rejection;
 }
@@ -270,6 +295,10 @@ interface Held {
   held: "undo" | "redo";
   op: number;
 }
+
+/** The name a host lists in `welcome.features` when it places what is typed behind a word that
+ * changed (the `edit` frame's `behind_words`; the kit's `EditOptions::behind_words`). */
+export const BEHIND_WORDS_FEATURE = "behind_words";
 
 const isHeld = (q: Entry | Held): q is Held => "held" in q;
 const entries = (q: Array<Entry | Held>): Entry[] => q.filter((e): e is Entry => !isHeld(e));
@@ -382,6 +411,8 @@ export class LiveText {
   private undoOps = new Map<number, "undo" | "redo">();
   private dead = false;
   private readonly unsub: () => void;
+  /** The connection's `welcome.features` (`LiveOptions.features`, `reconnected`). */
+  private features: readonly string[] = [];
   /** `LiveOptions.minWire`, for each later welcome (`reconnected`). */
   private readonly minWire: number | undefined;
   /** The `MPC-E118` report when this replica refused its host's wire (`refusal`). */
@@ -426,6 +457,7 @@ export class LiveText {
     this.root = opts.root ?? "source";
     this.clientId = opts.client;
     this.leaseId = opts.lease;
+    this.features = opts.features ?? [];
     this.selfHandle = opts.self;
     this.timers = opts.timers ?? defaultTimers;
     this.resendMs = opts.caretResendMs ?? CARET_RESEND_MS;
@@ -606,6 +638,12 @@ export class LiveText {
     this.t.send({ type: "view", ...this.view });
   }
 
+
+  /** The host places what is typed behind a word that changed (`welcome.features` lists
+   * `"behind_words"`): this client then asks for it on every edit, and foresees by the same rule. */
+  get behindWords(): boolean {
+    return this.features.includes(BEHIND_WORDS_FEATURE);
+  }
   /**
    * The transport reconnected (a new socket, so a new connection and a new client ID). Takes
    * the `welcome`: its `client` replaces this one's, the caret, visibility and view are sent
@@ -614,7 +652,7 @@ export class LiveText {
    * whose reply settles the edit in flight (listed: applied; not listed: `onRejected`,
    * `MPC-E000`, its text kept). Frames sent while disconnected were dropped, never replayed.
    */
-  reconnected(w: { client: number; version?: number; text?: string; lease?: string; kept?: boolean; prevEnded?: number; wire?: number }): void {
+  reconnected(w: { client: number; version?: number; text?: string; lease?: string; kept?: boolean; prevEnded?: number; wire?: number; features?: string[] }): void {
     if (this.dead) return;
     const refused = wireCheck.refusal({ wire: w.wire }, this.minWire);
     if (refused) {
@@ -642,6 +680,7 @@ export class LiveText {
     }
     this.conns += 1;
     this.leaseId = w.lease;
+    this.features = w.features ?? [];
     this.clientId = w.client;
     this.cursorSent = null;
     this.undoOps.clear(); // their replies went with the old socket
@@ -711,9 +750,11 @@ export class LiveText {
    * concluded). When one has no `kind` (an older kit), as before kinds: `present` when there is
    * any such change, `unknown` instead when an undo or redo was unanswered on that connection
    * (its change would carry the same ID, and nothing tells the two apart); `absent` when there
-   * is none. A writer's ID can go to another connection of the same person (kit v0.14.0, a host
-   * with writer leases), but only after its holder said `bye` (nothing watched under it) or
-   * after its lease ended: a reconnect that didn't keep its writer caps this client's watches
+   * is none. `unknown` for `absent` when an edit in that range names nobody (client 0: which
+   * connection made it isn't known, `WIRE.md`): it may be this change. A writer's ID can go to
+   * another connection of the same person (kit v0.14.0, a host with writer leases), but only
+   * after its holder said `bye` (nothing watched under it) or after its lease ended: a
+   * reconnect that didn't keep its writer caps this client's watches
    * on it at the version its lease ended (`asOf.until`; `unknown` when the host didn't say).
    * Without leases a host hands each connection a fresh ID (53 random bits, never one the doc
    * has used; an ID that joined and never wrote could come again after an unload, at odds of
@@ -724,7 +765,8 @@ export class LiveText {
     const a = r?.asOf;
     if (!a || a.client === undefined) return "unknown";
     if (a.version < this.historyFrom) return "unknown";
-    return this.landing(a.version, a.client, a.undoInFlight, a.until);
+    const p = this.landing(a.version, a.client, a.undoInFlight, a.until);
+    return p === "absent" && a.unnamed ? "unknown" : p;
   }
 
   /** `presence`'s verdict from the history (its reach checked by the caller): the changes from
@@ -732,16 +774,23 @@ export class LiveText {
   private landing(version: number, client: number, undoInFlight: boolean, until?: number | null): Presence {
     // the writer went to a later lease at an unknown version: nothing after the refusal is its
     if (until === null) return "unknown";
-    const ks = this.history
-      .filter((h) => h.version > version && (until === undefined || h.version <= until) && h.client === client)
-      .map((h) => this.kindOf(h.kind));
-    if (ks.length === 0) return "absent";
+    const since = this.history.filter((h) => h.version > version && (until === undefined || h.version <= until));
+    const ks = since.filter((h) => h.client === client).map((h) => this.kindOf(h.kind));
+    // an edit by nobody the server can name may be it: never "not there, apply it again"
+    const nobody = since.some((h) => this.namesNobody(h.client) && ["edit", "none"].includes(this.kindOf(h.kind)));
+    const absent = nobody ? "unknown" : "absent";
+    if (ks.length === 0) return absent;
     // an older kit (no kind on one of them): the rule before kinds, exactly
     if (ks.includes("none")) return undoInFlight ? "unknown" : "present";
     // a revert, restore, outside save or import under a client's own ID shouldn't happen: one
     // that does is not read as the edit, nor as not the edit (conservative)
     if (ks.includes("other")) return "unknown";
-    return ks.includes("edit") ? "present" : "absent";
+    return ks.includes("edit") ? "present" : absent;
+  }
+
+  /** Client 0: a change whose connection isn't known any more (`WIRE.md`, `welcome.client`). */
+  private namesNobody(client: number | undefined): boolean {
+    return client === 0;
   }
 
   /**
@@ -830,6 +879,8 @@ export class LiveText {
     const r = this._rejected.find((x) => x.id === id);
     if (!r) return null;
     if (this.reloaded.has(id)) return { refused: "cant-place" };
+    // a deletion whose text was written back: carried along it would look done, and the text stands there
+    if (deletionAsked(r.error)) return { refused: "conflict" };
     const sent = this.sentOf.get(id);
     if (!sent) return { refused: "conflict" };
     if (sent.base < this.historyFrom) return { refused: "cant-place" };
@@ -1019,6 +1070,11 @@ export class LiveText {
     const at = this.to16(byte);
     const group = opts.group ?? `insert-here-${++this.insertGroups}`;
     const op = this.applyLocal([{ start: byte, end: byte, insert: r.text }], { group });
+    // others at the same place that were typed after it stay behind it
+    const len = utf8Len(r.text);
+    for (const o of this._rejected) {
+      if (o.id > id && o.region.start === byte) o.region = { start: byte + len, end: Math.max(byte + len, o.region.end) };
+    }
     if (mayHaveApplied(r)) this.noteReapplied(id);
     this.dismiss(id);
     return { op, at, text: r.text };
@@ -1367,11 +1423,13 @@ export class LiveText {
     } else {
       // not foreseen (a rate limit, a bad hunk, a conflict the client didn't see): take it out
       const rej = this.rejection(e, error);
-      if (error.id === ERR.NOT_APPLIED && !definitive) {
-        const client = e.sentClient;
+      if (error.id === ERR.NOT_APPLIED && (!definitive || e.unnamed)) {
+        // settled for good, its writer still this client's: none of its later changes is this one
+        const client = definitive ? undefined : e.sentClient;
         rej.asOf = { version: this._version, client, undoInFlight: client !== undefined && this.undoLostOn.has(client) };
         const capped = this.capFor(e);
         if (capped) rej.asOf.until = capped.until;
+        if (e.unnamed) rej.asOf.unnamed = true;
         if (client !== undefined) {
           this.lost.set(client, { rejection: rej, state: "open" });
           if (this.lost.size > WATCH_MAX) this.lost.delete(this.lost.keys().next().value!);
@@ -1397,6 +1455,7 @@ export class LiveText {
         this.settleInflight(e, ev.version, coalesce(ev.hunks));
         continue;
       }
+      if (e && e.op === forOp && at !== "gap" && ev.root === this.root && this.mayBeOwn(ev, e)) e.unnamed = true;
       this.onEvent(ev);
       if (this.sinceOp !== null) return; // a gap inside the reply: asked again
     }
@@ -1433,8 +1492,20 @@ export class LiveText {
     if (capped && !sentCounts && ev.client === sent) return false;
     const ids = [sentCounts ? sent : undefined, this.clientId].filter((c): c is number => c !== undefined);
     if (ids.length > 0 && !ids.includes(ev.client)) return false;
+    return this.sameEdit(ev, e);
+  }
+
+  private sameEdit(ev: ChangeEvent, e: Entry): boolean {
     const hs = coalesce(ev.hunks);
     return hs.length === e.hunks.length && hs.every((h, i) => sameHunk(h, e.hunks[i]));
+  }
+
+  /** Whether `ev` is the change in flight but for its client, which names nobody: nothing says it
+   * is this client's, nor that it isn't. */
+  private mayBeOwn(ev: ChangeEvent, e: Entry): boolean {
+    const k = this.kindOf(ev.kind);
+    const until = this.capFor(e)?.until ?? Infinity;
+    return this.namesNobody(ev.client) && (k === "edit" || k === "none") && ev.version <= until && this.sameEdit(ev, e);
   }
 
   private onEvent(ev: ChangeEvent): void {
@@ -1601,13 +1672,24 @@ export class LiveText {
         continue;
       }
       // ours through x as the server carries it (as sent: r2.3); x through ours' gap form
-      const r = e.carried.through(x, 0);
+      // the text before x, asked only where the rule would refuse; as the server will (in flight: as
+      // it was sent; queued: as it will be)
+      const was = e.before;
+      const placing = e === this.inflight ? e.behind === true : this.behindWords;
+      const r = e.carried.through(x, 0, placing ? () => was.toString() : null);
       if ("ok" in r) {
-        const nx = Carried.of(x).mirrored(e.carried.gaps()).hunks();
+        // where the rule placed it, ours moved: what the screen sees is ours taken out, x, and ours
+        // where it is now (the mirror alone would keep ours where it was)
+        const moved = placing && "conflict" in e.carried.through(x, 0);
+        const nx = moved
+          ? ((n: number) => composeLen(n, composeLen(n, e.before.invert(e.hunks), x), r.ok.hunks()))(
+              e.before.apply(e.hunks).length8,
+            )
+          : Carried.of(x).mirrored(e.carried.gaps()).hunks();
         e.carried = r.ok;
         const hs = r.ok.hunks();
         for (const g of regions) {
-          g.start = transform(g.start, hs, Bias.Before);
+          g.start = placed(g.rej, g.start, hs);
           g.end = transform(g.end, hs, Bias.After);
         }
         e.hunks = hs;
@@ -1624,7 +1706,7 @@ export class LiveText {
       // the region in the new base: e's range carried through x
       regions.push({
         rej,
-        start: transform(reg.start, x, Bias.Before),
+        start: placed(rej, reg.start, x),
         end: transform(reg.end, x, Bias.After),
       });
       x = composeLen(oldAfter.length8, e.before.invert(e.hunks), x);
@@ -1675,6 +1757,7 @@ export class LiveText {
       e.carried = Carried.of(e.hunks); // the server carries exactly what's sent
       e.sentClient = this.clientId;
       e.sentConn = this.conns;
+      e.behind = this.behindWords;
       this.inflight = e;
       const frame: ClientFrame = {
         type: "edit",
@@ -1683,6 +1766,7 @@ export class LiveText {
         base: this._version,
         hunks: e.hunks,
         ...(e.group !== undefined ? { group: e.group } : {}),
+        ...(e.behind ? { behind_words: true as const } : {}),
       };
       const bytes = frameBytes(frame, FRAME_MAX - FRAME_MARGIN);
       if (bytes !== null) {
@@ -1818,7 +1902,7 @@ export class LiveText {
   private moveRejected(hs: readonly Hunk[]): void {
     const doomed = this.inflight?.doomed;
     for (const r of doomed ? [...this._rejected, doomed] : this._rejected) {
-      const start = transform(r.region.start, hs, Bias.Before);
+      const start = placed(r, r.region.start, hs);
       r.region = { start, end: Math.max(start, transform(r.region.end, hs, Bias.After)) };
     }
   }

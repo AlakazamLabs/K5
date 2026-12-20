@@ -41,6 +41,12 @@ and the client's copies of both licence files byte-identical to the root's.
 `tools/test-oss-check.sh` plants each failure. Both run in `scripts/check.sh` and the evidence
 part.
 
+`tools/not-run.sh` names every test a plain run leaves out (`#[ignore]`d, behind a feature, or
+switched off in the manifest), each as a `NOT RUN:` line with its reason, and counts them
+(`--ran NAME`: this run did run it, by name). It fails on a test that returns early when what it
+needs isn't there, which cargo counts as passed. `tools/test-not-run.sh` is its self-test. Both run
+in the evidence part.
+
 **Build machines are the host's.** The jobs are self-contained shell scripts for any Linux
 runner; nothing here names a machine. The examples submit them with one compute CLI
 (`k2 compute run "$NODE" …`): set `NODE` to your own runner, or run `sh -ec "$(cat <out
@@ -125,7 +131,12 @@ k2 compute run <node> --repo <repo> [--sha REV] --needs rust@stable,cargo-nextes
   wall Ss`; the job exits non-zero if any step failed (the later steps still run). It prints
   a heartbeat every 4 minutes (a long step isn't stopped as stalled), the job's memory peak
   at the end, and stops any process the job left behind. A commands file that ran no step
-  fails the job, and a step that would run nothing (a count of 0) is skipped and says so, or
+  fails the job, and so does a step that names no command (a variable in its line was empty).
+  A job with a variable set that makes a golden test write its file (`MPC_BLESS`,
+  `CONFORMANCE_BLESS`, `*_VECTORS_WRITE`) doesn't start: every golden test in it would pass.
+  Set it on the step that writes them (`timed LABEL env MPC_BLESS=1 ...`). `tools/test-job.sh`
+  is the self-test (the evidence part; Linux: each case is a session of its own). A step that
+  would run nothing (a count of 0) is skipped and says so, or
   fails, never `exit 0`. Every count or size a commands file reads from the environment is
   printed near the top, defaults included (`settings NAME=DEFAULT...`, as `=== settings:
   NAME=VALUE ...`): a job's record shows env names, not values.
@@ -178,6 +189,12 @@ The `plants` part runs each test-only plant alone over the suite whose rows must
 after a control of that suite with no plant (`tests/plants.sh`): a plant is CAUGHT only when
 exactly its named rows fail, each at its own assertion (where and with what message); anything
 else, a plant no named row catches included, is a finding.
+It runs as two jobs, `PART=plants:1` and `PART=plants:2` (a row of `gate-parts.txt` each; a third
+shard is one more row): each `control` starts a group, the control and the plants after it, and
+shard K of N runs the groups G with G mod N = K - 1, leaving the rest out through `job.sh`'s
+`STEP_FILTER` (a step left out prints nothing and counts as no step); the harness's self-test runs
+in each, and `PART=plants` still runs them all. A shard can't judge the part's targets alone, so its
+last step prints those it ran (`each-target.sh show`), and `add-up.sh` judges them over both shards.
 
 ### The fallback: env-chunk bundles
 
@@ -221,6 +238,65 @@ k2-mpc-spec-undo`. About five minutes on a warm node. A property or a unit test 
 is what it costs to know first. A later commit, even tests or formatting only, means a new
 gate.
 
+**Before a job is sent: `sh tools/cut-check.sh`.** A gate makes the public cut of its commit, and one
+word in a comment or a list (a term of the public text rule, a label, a private name) is red in every
+part that does. The script makes the cut of `HEAD` in a throwaway clone and runs every rule of
+`tools/check-public-cut.sh` on it. It is plain shell (git, awk, sed, grep): no cargo, nothing built,
+no network, about a minute on a laptop, macOS included, so run it on your own machine after the last
+commit. It finds the private lists as the checks do; with no list of the engine's words
+(`MPC_ENGINE_PROSE_WORDS_FILE`) that one rule says it is off, and the gate, which has the list,
+still runs it. The same check is a landing gate's first part, `public-cut-dryrun`, and a red there ends
+the job before anything is built.
+
+**A gate in several jobs is added up by a script, from the saved logs.** `tools/job.sh` prints a
+line where each part begins and one where it ends (`tools/part-line.sh`: the part, the commit, its
+tree, how many files weren't the commit's, the exit, the steps); a job that doesn't go through it
+prints the two lines itself, around what it runs. N−1 (`tools/tests/n1.sh`) and the packs
+(`tools/tests/packs.sh`) go through it. `tools/gate-parts.txt` is the one list of the
+parts a landing, a release and a public cut must have, each with what it counts, or with `not run`
+and why. Save each job's log and record side by side, then:
+
+```sh
+k2 compute logs JOB > gate/JOB.log; k2 compute get JOB --json > gate/JOB.json     # each job
+tools/add-up.sh landing COMMIT gate      # or release, or cut; from a checkout that has COMMIT
+```
+
+It prints a line a part with its count and ends with `=== ADD-UP ... GREEN` or `RED`: a part in no
+log, one cut off before its end line, one with no test run, one on changed files, one at another
+commit (unless every file it reads, the list's last field, is the same at both: its line says so; the
+tests' parts name the few they don't read, a changelog and the cut's own scripts among them, so a
+word put right there costs them nothing),
+and a part the list doesn't name are each red. A part run as shards (`shards|plants` in the list:
+`plants:1` and `plants:2`) is one part: each shard has its line, then the part's line names both jobs
+with their tests summed; it is red with a shard in no log (by name), a shard red, or a target the
+part runs that ran in neither shard. The last line names the jobs it was given: it can't know
+of a red job nobody gives it, so a release's note lists every job sent for it, the red ones with their
+reason. `tools/test-add-up.sh` is its self-test.
+
+**Every test there is runs somewhere, or is named.** A test nobody runs passes forever: compiled only
+with a feature no part turns on, for another system, or left out of a plain run with a script named
+as its reason and nobody starting the script. The part `every-test` (a job of its own) has the
+compiler list every test of ours, for each feature a manifest declares and each feature list
+`tools/targets.txt` names, and `tools/add-up.sh` then runs `tools/every-test.sh`, which holds that
+list, and every `#[test]` of the source, against the tests that passed in the gate's logs. A test in
+neither the logs nor `tools/not-in-gate.txt` is red. A row there names what runs the test instead, and
+counts only with a run on record (`docs/evidence/runs/elsewhere.tsv`: the job, its commit, its day):
+with none, or one from before the last release, a landing prints it and the next release is red.
+After such a run, with the part's log beside its own:
+
+```sh
+tools/every-test.sh record gate/EVERY.log else/JOB.log      # JOB.json beside it, as for add-up.sh
+```
+
+`tools/test-every-test.sh` is its self-test.
+
+**A part is judged target by target** (`tools/each-target.sh`): a step over many targets passes
+when one of them ran something, so a part's last step, `each_target`, fails for every target
+`tools/targets.txt` says the part runs and that ran no test. A target no gate can run is listed as
+`built-only:PART: REASON`, and the reason says why ("by hand" is refused). The measurements run once
+each at a small size (`PART=measures`), no figure judged. `tools/test-each-target.sh` is its
+self-test; both self-tests are in the evidence part.
+
 ### Both
 
 - **Run records:** the kit's runs print one `RUNREC` line each (`tools/evidence/README.md`);
@@ -233,18 +309,25 @@ gate.
 
 | Commands file | Fallback ships | Length | What |
 |---|---|---|---|
-| `tests/full.sh` | `tools/tests/full-paths.sh $PART` | ≈ 1–4 min a part (build included; [Build settings](#build-settings)) | the workspace's tests (debug; under nextest when the node has it) in ten parts, `--env PART=`: `base-a1` (the kit's unit tests and doctests; the `disk`, `if_version` and `blame` integration tests were here from the first exports work, when base-a2 reached 117,788 of a job's 120,000 inline characters, until the v0.9.7 merge put base-a1 at 130,240: they are base-d's now) and `base-a2` (every other integration test but tier 0's, base-c's, base-d's and errors', `client_vectors` among them; on the kit without its unit-test modules): one part, `base-a`, until the v0.9.5 merge put it over a job's limit, `base-b` (tier 0's, promotion's, both parity harnesses and erasure; live_edit since v0.9.8), `base-c` (the soak's CI variant, `edit_paths`, `edit_cost`, history, presence, sessions, roster, app_view, participants past the cap; v0.9.3), `base-d` (disk, `if_version`, blame, `blame_incremental` (v0.9.7), `blame_cost`, and `position_index` with its planted engine bugs; v0.9.7), `errors` (`error_ids`, `tools_session`, `pack_verbs`, the `mpc` example; v0.10), `conformance` and `spec-undo` (with its mutant tests; both `INLINE=120000` since v0.10, `STRIP_DOCS=1` since v0.9.7; `base-c` too since v0.9.7, when the `run_tool` test for App viewers put it 600 characters past 120,000 inline), `evidence` (`tools/evidence/`'s self-test and check of `docs/evidence/`; Python, no cargo), `wire-guard` (`tools/tests/wire-guard.sh`, v0.9.8: the `untrusted-wire` feature refused without `--cfg k2_mpc_untrusted_wire_ack`, in the repo and as a host builds; `docs/HOST-WIRE.md`). The whole workspace is over one job's limit (about 61 of 64 chunks a part) |
+| `tests/full.sh` | `tools/tests/full-paths.sh $PART` | ≈ 1–4 min a part (build included; [Build settings](#build-settings)) | the workspace's tests (debug; under nextest) in ten parts, `--env PART=`: `base-a1` (the kit's unit tests and doctests; the `disk`, `if_version` and `blame` integration tests were here from the first exports work, when base-a2 reached 117,788 of a job's 120,000 inline characters, until the v0.9.7 merge put base-a1 at 130,240: they are base-d's now) and `base-a2` (every other integration test but tier 0's, base-c's, base-d's and errors', `client_vectors` among them; on the kit without its unit-test modules): one part, `base-a`, until the v0.9.5 merge put it over a job's limit, `base-b` (tier 0's, promotion's, both parity harnesses and erasure; live_edit since v0.9.8), `base-c` (the soak's CI variant, `edit_paths`, `edit_cost`, history, presence, sessions, roster, app_view, participants past the cap; v0.9.3), `base-d` (disk, `if_version`, blame, `blame_incremental` (v0.9.7), `blame_cost`, and `position_index` with its planted engine bugs; v0.9.7), `errors` (`error_ids`, `tools_session`, `pack_verbs`, the `mpc` example; v0.10), `conformance` and `spec-undo` (with its mutant tests; both `INLINE=120000` since v0.10, `STRIP_DOCS=1` since v0.9.7; `base-c` too since v0.9.7, when the `run_tool` test for App viewers put it 600 characters past 120,000 inline), `evidence` (`tools/evidence/`'s self-test and check of `docs/evidence/`; Python, no cargo), `wire-guard` (`tools/tests/wire-guard.sh`, v0.9.8: the `untrusted-wire` feature refused without `--cfg k2_mpc_untrusted_wire_ack`, in the repo and as a host builds; `docs/HOST-WIRE.md`). The whole workspace is over one job's limit (about 61 of 64 chunks a part) |
 | `tests/soak.sh` | `tools/tests/full-paths.sh soak` | `SOAK_SECS` + build (default 10 min) | the 32-participant soak in release (`crates/base/tests/soak.rs`: progress every 30 s, a summary with peak memory), then its CI variant (`soak_short`), then the D1 replay regression (`soak_replay_seed_3_no_d1`: seed 3, 27,000 calls, no known D1 violation; about a minute) |
 | `tests/gnu-parity.sh` | `tools/mpc-tools.sh tools/mpc-tools crates/base/tests/golden` | < 1 min (and the tools binary's build) | the golden corpus's `gnu: same` cases against the real GNU tools (`mpc-tools gnu-parity`); needs the GNU tools and Rust |
+| `tests/n1.sh`, with `N1_PREV=<tag>` | a commands file for `job.sh`: every mode of `n1/n1.sh` below, laid out and run against one earlier release | a build or two a mode | the part `n1:<tag>` of a release's gate: each mode a step, red without its OK line; one that doesn't apply to that release is printed as NOT RUN with its reason |
 | `n1/n1.sh <tag> <dir>` | `old` (the tag's kit) and `n1` (`n1/consumer` + two stores this build wrote) | < 2 min | store format 6's N−1 check: the previous release opens, reads, writes, reverts and rewrites a store this build used for text docs only, and refuses one holding a grid doc with one line (`N-1 OK`) |
 | `n1/n1.sh layout-refs <tag> <dir>`, then `node-refs <dir>` | `old` (the tag's kit) and `refs` (`n1/consumer-refs` + a store this build wrote) | < 3 min | the blob references' N−1 check: the previous release's gc keeps a blob this build took a reference on (`HELD`), collects one named only by a value it wrote (`LIMIT`, the documented limit), refuses a rewrite and leaves rows on a delete; this build's open gives those back and a load takes a hold on what's still there (`N-1 REFS OK`) |
 | `n1/n1.sh layout-index <tag> <dir>`, then `node-index <dir>` | `old` (the tag's kit) and `index-consumer` (`n1/consumer-index`) + the stores this build and the previous release write | < 3 min | the structure index's row format 2 (the view items), both ways: the previous release reads this build's format-1 rows, finds a doc indexed only under a pack's bumped format pending (it never reads that format-2 row), indexes it under its own and writes a store of its own; this build reads both stores, every format-1 row with its view items absent, and indexes them again (`N-1 INDEX OK`) |
+| `n1/n1.sh layout-addresses <tag> <dir>`, then `node-addresses <dir>` | `old` (the tag's kit) and `addresses-consumer` (`n1/consumer-addresses`) + the stores this build and the previous release write | < 2 min | an address a purge took from the comments, both ways: the previous release reads `@purged` as an address it doesn't find, answers and moves the comment; this build takes a name the previous release's purge left in a comment's address (`N-1 ADDRESSES OK`) |
 | `n1/n1.sh layout-own <rev> <dir>`, then `node-own <dir>` | `old` (the rev's kit) and `own-consumer` (`n1/consumer-own`) + the stores this build and the previous release write | < 3 min | the structure index's row format 3 (a container's own record digest), both ways: rows of a spec with own records are stored under the kit's offset format, so the previous release finds both docs pending (one pack bumped its format, one didn't), indexes them under its own (its commit removes the offset rows) and never reports `Corrupt`; it writes a store of its own (a row of format 2), which this build reads unchanged; this build reads the two docs with their own hashes absent and indexes them again (`N-1 OWN OK`). With `MPC_INDEX_MUTANT=own-offset-skipped` the previous release's side fails on the unbumped doc |
+| `n1/n1.sh layout-original <tag> <dir>`, then `node-original <dir>` | `old` (the tag's kit) and `original-consumer` (`n1/consumer-original`) + a store this build writes | < 3 min | a doc's original version under the previous release's retention: with 500 versions after it, that release's tick thins the doc and keeps the original, which this build named for that; its own doc's unnamed import goes under the same edits (the control); this build then finds the first doc's original marked, names the one of a doc that release never thinned, and names nothing in the doc that lost its own (`N-1 ORIGINAL OK`) |
+| `n1/n1.sh layout-kept <tag> <dir>`, then `node-kept <dir>` | `old` (the tag's kit) and `kept-consumer` (`n1/consumer-kept`) + a store this build writes | < 3 min | what the previous release's retention takes of a doc this build's has thinned: it lists and reads every version, its tick removes one for each over its limit, the oldest nobody named, and the script prints how many of each kind (the states before restores, the month before a busy day) are gone then and after 100 more edits; the original, the named ones and the newest stay; this build reads what is left (`N-1 KEPT OK`) |
+| `n1/n1.sh layout-version-authors <tag> <dir>`, then `node-version-authors <dir>` | `old` (the tag's kit) and `consumer` (`n1/consumer-version-authors`) + two stores this build writes | < 3 min | who wrote a version and who named it, under a release that doesn't know the tables nor the history details bit: it refuses the store written with the history details at open (`MPC-E502`, "bit 4") with its file unchanged, and reads, renames, cuts, purges, removes a person from and rewrites the one written without them; this build then finds the first as it wrote it and does the removal there, and finds no table of them, no bit and no byte of her id in the second (`N-1 VERSION AUTHORS OK`) |
+| `n1/n1.sh layout-aside <tag> <dir>`, then `node-aside <dir>` | `old` (the tag's kit) and `aside-consumer` (`n1/consumer-aside`) + a store this build writes | < 3 min | docs set aside, kept in `meta` rows, under a release that doesn't know them: it purges a doc of its own, rewrites the file, deletes a doc set aside and a space holding one, none refused; this build then finds every key as it wrote it, and its open erases the two of the deleted docs (`N-1 ASIDE OK`) |
 | `n1/n1.sh layout-carrier <tag> <dir>`, then `node-carrier <dir>` | `old` (the tag's kit) and `carrier` (`n1/consumer-carrier` + a store this build wrote) | < 3 min | the carrier's N−1 check both ways: the previous release's gc keeps every carrier (`HELD`), it writes a doc with its own encode, refuses a rewrite, leaves the row and count on a delete and writes a store of its own; this build then drops the stale carrier and takes the file, reads the untouched one from the store, gives the deleted doc's count back, and opens the older store with the file as the carrier (`N-1 CARRIER OK`) |
 | `n1/n1.sh layout-pairing <tag> <dir>`, then `node-pairing <dir>` | `old` (the tag's kit) and `pairing` (`n1/consumer-pairing` + a store this build wrote) | < 3 min | the carrier's pairing N−1 check both ways: the previous release ignores `carrier_pairings` (writes a doc with its own encode, deletes one), refuses a rewrite naming it and writes a store of its own; this build then opens the untouched doc on its stored pairing, makes the written doc's again, finds the deleted doc's rows swept after its rewrite, and opens the older store with the pairing made from its synced state, each with a verb spliced exactly (`N-1 PAIRING OK`) |
 | `n1/n1.sh layout-format <tag> <dir>`, then `node-format <dir>` | `old` (the tag's kit) and `format` (`n1/consumer-format` + the stores both builds write) | < 3 min | store format 8's N−1 check both ways, by the previous release's read range: one that reads up to format 7 (v0.14.0 to v0.18.0) refuses each format-8 store this build stamped by hand (the word naming chunked, native, both) at open with one line; one that reads format 8 (v0.19.0 on) opens the chunked store and reads its doc as this build wrote it (its versions and text), and refuses the two that set native with one line; a refused file's bytes are unchanged, and the opened one keeps its format, word and versions (an open commits a write transaction, so its bytes change); then it writes a store of its own; this build opens that store as before, the chunked one, and refuses the two that set native (`N-1 FORMAT OK`) |
 | `n1/n1.sh layout-demote <tag> <dir>`, then `node-demote <dir>` | `old` (the tag's kit) and `demote` (`n1/consumer-demote` + the stores both builds write) | < 3 min | the text → tier 0 demotion's N−1 check both ways: the previous release reads this build's demoted docs at tier 0 (every version exactly), is refused a text open (`PackMismatch`), a purge and an erasure (`NewerData`), writes a version and deletes a doc; this build sweeps the deleted doc's live log, reads the other's and purges; then the previous release writes a text doc with a change the file never got and an outside save, and this build demotes it, keeping both (`N-1 DEMOTE OK`) |
 | `n1/n1.sh layout-grouped <tag> <dir>`, then `node-grouped <dir>` | `old` (the tag's kit), `head` (this checkout's), `grouped` (`n1/consumer-grouped`) and `grouped-head` (`n1/consumer-grouped-head`) + the stores both builds write | < 5 min | grouped commits' N−1 check both ways: the previous release opens a grouped store this build closed cleanly (its floor rows kept), reads it and edits it, and refuses at open a store a recovery stamped with the seq floor bit (`MPC-E502` `store_newer`, exit 6, one line, its bytes unchanged); then it writes and edits a store of its own; this build reads that release's edit, opens its store grouped, reads and edits it, and opens the stamped store (`N-1 GROUPED OK`) |
+| `n1/n1.sh layout-open-sweep <rev> <dir>`, then `node-open-sweep <dir>`; `layout-blob-purge`, then `node-blob-purge` | `old` (the rev's kit) and `open-paths` (`n1/consumer-open-paths`) + a store a variant, which this build writes (`tests/n1_open_paths.rs`) | < 6 min | the two paths on which the previous release commits `rewrite_pending` before it rewrites the store file, so that a failed rewrite holds the store shut to it: its open-time sweep (a verb log whose version a kit before the table removed: the open sweeps it and rewrites the file) and its blob purge (the purge commits the mark, then rewrites). On a store holding every kind of data this build stores, with the stored-history switch off, the previous release opens it, sweeps or purges, the file rewritten (a new file; no byte of the swept log), reads every doc, edits one and opens it again; with the switch on, and (open-sweep) with a large undo's packed runs, it refuses the store at open by the required feature (`MPC-E502`), its bytes unchanged; this build then reads every doc and the doc set aside (`N-1 OPEN SWEEP OK`, `N-1 BLOB PURGE OK`). The `on` variant waits on the producer's switch hook (`stored_history_switch`) |
 
 A run, **always with an explicit `--mem`**. Run cargo with the host's `K2_*`/`K2SO_*`
 variables unset (a subshell that runs only cargo); run the `k2` CLI with them **intact**:
@@ -273,7 +356,7 @@ unseen until a later full run.
 The GNU parity job is the same with `tools/tests/gnu-parity.sh` and `--needs rust@stable`.
 `--needs cargo-nextest` has the node install nextest into its own toolchain home before the
 job starts, cached for the next job (no `cargo install` in the job; 0.9.150 on 10-28;
-Apache-2.0 OR MIT); without it the part runs under `cargo test`. The JUnit
+Apache-2.0 OR MIT); without it a step that runs tests fails (`NEXTEST=0` asks for `cargo test`). The JUnit
 artifacts become the job's test list (`k2 compute get JOB --json`, `logs --failures`; one
 file a nextest profile: spec-undo's mutant tests run under `mutants`).
 
@@ -327,13 +410,18 @@ previous cut). `check-tag-line.sh` checks the line.
 | `check-tag-line.sh [--root COMMIT] [--not COMMIT]... TAG` | The tag line: every commit from the line's root to TAG is `release: public cut` with exactly one parent, the walk ending at the root (`git rev-list ROOT..TAG` holds exactly the commits walked), and no `--not` commit (the pre-cut release commit, main's release commit) is in TAG's history. Each finding names the commit. The root is the commit the tag v0.26.0 names, or `--root`, or `TAG_LINE_ROOT`; it is refused (exit 2) when its subject is not `release: public cut` (its parents are not read: it was made the earlier way), or when a root is given and a tag v0.26.0 here names another commit. Exit 0 clean, 1 with findings, 2 on usage or a refused root. `test-check-tag-line.sh` is its self-test: the honest line clean, and each plant alone red with exactly its findings (a cut on a twin, a commit that is not a cut in the line, a merge in the line, a cut on the release commit, an older release commit named, a root that is not a public cut, the tag moved while `TAG_LINE_ROOT` names the root) |
 | `public-text-exceptions.txt` | The lines the text rule found and a person reviewed and kept, one `PATH: TEXT` each (the whole added line, trimmed). An entry covers that exact text in that file, so a changed line or another line of the file still blocks, and a moved one needs no update. Line numbers would go stale with each edit above them, and a hash would hide what was reviewed. An entry matching no added line blocks too, so none outlives its base |
 | `public-cut-regressions.txt` | The pinned regression tests of the host's earlier tags, which every cut must still carry (a hotfix line is cherry-picked, not an ancestor, so they are checked by name). One per line: `NAME` (a Rust `fn NAME` with a test attribute, not `#[ignore]`d) or `PATH IDENT` (the word in that file). **At each hotfix tag, append its regression tests** under a comment naming the tag and the fix |
-| `tests/public-cut-gate.sh` | The cut's gate: a commands file for `job.sh`, run at the cut commit, one part per job (`--env PART=`): `full.sh`'s parts on the cut (`lint`, `base-a1` to `base-d`, `errors`, `spec-undo`, `wire-guard`, `evidence` with oss), `licence`, `lockproof` (cargo's own resolution leaves the pruned lock unchanged), `checker` (the cut is clean; planted copies of it are blocked), `checker-precut` (the pre-cut commit is blocked; the script on planted copies drops derived features and stops on a mixed one) and `reproduce` (the script run on the node makes exactly the cut's tree: the node's awk gates, other awks are informational). Planted and reproduced trees are `git archive` copies beside the checkout, never a worktree of its repository. Each part ends with `=== RESULT <part>: GREEN` or `RED` |
-| `tests/public-cut-gate.sh`, its tag line and the pre-cut commit | The part `tag-line` runs `check-tag-line.sh` at the cut, with `PRECUT` and `RELEASE` (main's release commit, when given) as `--not` and `TAG_LINE_ROOT` as the root, required (the gate never takes the root from a tag alone: unset, the part fails with rc 2), and its self-test. The parts that copy or name the pre-cut commit (`checker-precut`, the tree-identity part, `tag-line`) take `PRECUT`, which the job's checkout must hold; as it isn't in the cut's history, run them at a gate carrier: a commit made only to ship both (never tagged, pushed or merged), with the cut's tree and the parents the cut and the pre-cut commit, `git commit-tree '<cut>^{tree}' -p <cut> -p <pre-cut> -m 'public-cut gate carrier'`. There the gate checks the first parent as the cut (the working tree is the cut's; nothing is written to the checkout's repository) and takes `PRECUT` from the second; the parts give the script the cut's parent as `--onto`. |
+| `tests/public-cut-gate.sh` | The cut's gate: a commands file for `job.sh`, run at the cut commit, one part per job (`--env PART=`): `full.sh`'s parts on the cut (`lint`, `base-a1` to `base-d`, `errors`, `spec-undo`, `wire-guard`, `evidence` with oss), `licence`, `lockproof` (cargo's own resolution leaves the pruned lock unchanged), `checker` (the cut is clean; planted copies of it are blocked), `checker-precut` (the pre-cut commit is blocked; the script on planted copies drops derived features and stops on a mixed one) and `tree-identity` (the script run on the node makes exactly the cut's tree: the node's awk gates, other awks are informational). Planted and remade trees are `git archive` copies beside the checkout, never a worktree of its repository. Each part ends with `=== RESULT <part>: GREEN` or `RED` |
+| `tests/public-cut-gate.sh`, its tag line and the pre-cut commit | The part `tag-line` runs `check-tag-line.sh` at the cut, with `PRECUT` and `RELEASE` (main's release commit, when given) as `--not` and `TAG_LINE_ROOT` as the root, required (the gate never takes the root from a tag alone: unset, the part fails with rc 2), and its self-test. The parts that copy or name the pre-cut commit (`checker-precut`, `tree-identity`, `tag-line`) take `PRECUT`, which the job's checkout must hold; as it isn't in the cut's history, run them at a gate carrier: a commit made only to ship both (never tagged, pushed or merged), with the cut's tree and the parents the cut and the pre-cut commit, `git commit-tree '<cut>^{tree}' -p <cut> -p <pre-cut> -m 'public-cut gate carrier'`. There the gate checks the first parent as the cut (the working tree is the cut's; nothing is written to the checkout's repository) and takes `PRECUT` from the second; the parts give the script the cut's parent as `--onto`. |
 | `tests/public-cut-gate.sh`, its checker in groups | The `checker` part's plants run in N groups, one job a group (`CHECKER_GROUPS=N CHECKER_GROUP=k`: plant i of the part's list is group ((i - 1) mod N) + 1), each plant's line printed as it starts; `CHECKER_LIST=1` lists a group's plants. The part `checker-groups` (N from `CHECKER_GROUPS`, default 4) fails unless every plant is in exactly one group and no group is empty. A release runs the checker as 4 jobs. |
-| `tests/public-cut-gate.sh`, its native parts | `full.sh`'s `native`, `native-tests` and `plants` parts run on the cut too (`--env PART=`): the native engine's lib suite and clippy, every integration test with it, and the plants the cut keeps; the replica side (`native-replicas`) is not in the cut, nor its rows and plants. |
-| `tests/public-cut-dryrun.sh` | A public cut's dry run at a pre-cut commit, for `job.sh`: `public-cut.sh --no-commit`, then `check-public-cut.sh` on the staged tree, in a shared clone; each step's failure is the job's exit (`=== RESULT dry run: GREEN` or `RED`) |
+| `tests/public-cut-gate.sh`, its native parts | `full.sh`'s `native`, `native-tests` and `plants` parts run on the cut too (`--env PART=`; plants as its shards, `plants:1` and `plants:2`): the native engine's lib suite and clippy, every integration test with it, and the plants the cut keeps; the replica side (`native-replicas`) is not in the cut, nor its rows and plants. |
+| `tests/public-cut-gate.sh`, its builds, docs and advisories | `cut-builds`: every lock of the cut resolves as committed, `k2-mpc-base` checks with every target by default, with the native engine and with every feature the cut keeps, and the engine's crate is in its tree only with its feature. `cut-docs`: rustdoc with `-D warnings` of the workspace, of every feature and of `tools/mpc-tools`. `advisories`: `check-advisories.sh` and `check-yanked.sh` on the cut's locks, with their self-tests. |
+| `cut-check.sh` | Would the public cut of `HEAD` be refused? The cut made in a throwaway clone (`public-cut.sh --no-commit`) and every rule of `check-public-cut.sh` on it, each finding printed; files only, so it runs on any machine (exit 0 clean, 1 findings, 2 it could not run). |
+| `tests/public-cut-dryrun.sh` | `cut-check.sh` for `job.sh`, at a pre-cut commit: the first part of a landing gate (`=== RESULT dry run: GREEN` or `RED`) |
 | `tests/public-cut-lint.sh` | A public cut's lint at a pre-cut commit, for `job.sh`, in two parts (`CUT_LINT=fmt`, `CUT_LINT=clippy`): the tree `public-cut.sh --no-commit` leaves, in a shared clone, held to `cargo fmt --check` and to `cargo clippy -D warnings` (default features; every feature the cut keeps, `--all-features`, the list printed from the cut's manifest; the undo spec's mutants; `CUT_LINT_PLANT=feature-gated-lint` plants a finding behind a kept feature that only the features run catches). The cut removes native-only items, fields and statements, and what it leaves must be rustfmt's and clippy's form; a main-line gate runs both parts (`=== RESULT cut fmt: GREEN`, `=== RESULT cut clippy: GREEN`). |
 | `tests/kit-doc.sh` | The kit's rustdoc, for `job.sh`, in two parts (`KIT_DOC=main`, `KIT_DOC=cut`): `cargo doc -D warnings` of the workspace and of `k2-mpc-base` with every test-only feature and the native engine, then the same in the tree `public-cut.sh --no-commit` leaves (the features the cut keeps, `--all-features`, the list printed); `RUSTDOCFLAGS` carries the untrusted-wire acknowledgement. A main-line gate runs both parts (`=== RESULT doc main: GREEN`, `=== RESULT doc cut: GREEN`). |
+| `tests/client.sh` | The JS client, for `job.sh`: its tests at this commit, typechecked, counted; then the newest release's client (`.mpc-client-shipped.tgz`, sent with the job) with its own tests against this commit's fake server and vectors, so a change on the wire it can't take is red. Needs Node 22. |
+| `tests/packs.sh` | The packs a host vendors, for `job.sh`, each a checkout beside the kit's (`PACKS="markdown text"`): its lock moved to this kit's version (the lines that move printed), its whole suite on that lock with `--locked`, its checkout put back. A release runs it at the cut. |
+| `tests/harness-lock.sh` | Sourced by `tests/full.sh` and `tests/every-test.sh`: `harness_lock DIR NAME VERSION` copies the kit's `Cargo.lock` into a harness that is a workspace of its own with no lock of its own (`tools/perf`), resolves it once offline and holds it to the kit's (every package and version the kit's lock's, but the harness's own), red naming any other; the perf steps after it run `--locked`, on main and in a public cut alike (there the resolve alone gets the real cargo, `MPC_CARGO_REAL`) |
 
 The procedure for a release:
 
@@ -399,8 +487,8 @@ The kit's own debug builds and node test runs (since the build-speed trial, 10-2
   its own. **Release is unchanged:** the soak, `edit_cost` and `edit_paths` test binaries and
   the kit's rlib are byte-identical with and without these lines (job `17eddcb6`), so the
   soak's and the measurements' numbers can't move.
-- **cargo-nextest** for the suite's parts (`.config/nextest.toml`; `tools/tests/full.sh` falls
-  back to `cargo test`). It runs each test in its own process, several binaries at once.
+- **cargo-nextest** for the suite's parts (`.config/nextest.toml`; `tools/tests/full.sh` fails
+  without it, unless `NEXTEST=0`). It runs each test in its own process, several binaries at once.
 - **`.cargo/config.toml`** (v0.9.8): `--cfg k2_mpc_untrusted_wire_ack` in `rustflags` and
   `rustdocflags`, for builds started inside the repo: the kit's own tests enable
   `untrusted-wire`, which doesn't compile without it (`docs/HOST-WIRE.md`). Every part's
@@ -600,7 +688,7 @@ with the kit's other dependencies.
 
 ### One trace, by name
 
-Two `#[ignore]`d tests replay a single trace for debugging; no job runs them, and each fails
+Three `#[ignore]`d tests replay named traces for debugging; no job runs them, and each fails
 without its variable (there is nothing to replay):
 
 ```sh
@@ -608,6 +696,9 @@ without its variable (there is nothing to replay):
 SPEC_UNDO_SEED=<n> cargo test -p k2-mpc-spec-undo --test traces replay_one -- --ignored --nocapture
 # a grid trace of crates/spec-undo/tests/grid_traces.rs, printed (GRID_ONE_MUTANT=<name>: under a mutant)
 GRID_ONE=<class>:<seed> cargo test -p k2-mpc-spec-undo --test grid_traces grid_trace_one -- --ignored --nocapture
+# traces of crates/spec-undo/tests/traces.rs, each run to each of its purges: nothing of the text left
+# in history, and a revert of each change waiting for a yes or no puts none of it back
+SPEC_UNDO_SEED_LIST="<n> <n> ..." cargo test --release -p k2-mpc-spec-undo --test traces purge_leaves_nothing_of_the_text -- --ignored --nocapture
 ```
 
 
@@ -621,6 +712,19 @@ their files are and print counts and sizes only.
 
 `tools/perf/` (crate `k2-mpc-perf`, its own workspace, never a member of the kit's): the kit's
 paths timed at 10k, 100k and 1M versions, p50/p95/p99 per path, two builds paired in one job.
+
+- **Its flags.** Every command takes its own flags (the table `FLAGS` in `src/main.rs`, all of a
+  command's flags, those only some of its paths read too) and refuses any other before it runs,
+  exit 2, naming it: an older harness given a newer flag, or a misspelt one, never measures as
+  if it weren't there. `MPC_PERF_FLAGS_ONLY=1` stops after that check (exit 0, `flags of CMD:
+  ok`): a script's command lines checked without measuring; the measures part does so for every
+  perf script (`tools/perf/flag-check.sh`). Rows `args_tests` (a test pins that
+  every flag the code reads is in the table); plant `refusal-off` (`MPC_PERF_PLANT`).
+- **The undo-lock bars' warm-up.** `manyplaces-rebuild --warmup N` runs N rounds of each step
+  kind before the measured `--rounds`, the same work, their lines marked `warmup=1`; the bars
+  never read them (a machine's first round can read high). `tools/perf/many-places.sh` runs one
+  on each bar row. Row `manyplaces::bar_tests::the_bars_read_the_measured_rounds_alone`; plant
+  `warmup-counted` (`MPC_PERF_PLANT`).
 
 - **The builds.** The plain build depends on the kit with **no features**, as a host builds
   it: every row but one runs there. The kit's dev-dependency features (`differential`,
@@ -672,6 +776,16 @@ paths timed at 10k, 100k and 1M versions, p50/p95/p99 per path, two builds paire
   the outside save: the engine's pinned 7.25 plus the kit's own copies, derived in
   `pastemem.rs`); a plant lowers it to 6.90 and must fail alone. The ceilings come down with
   the engine's text path, as a ruled change.
+- **The two engines** (`tools/perf/engines.sh`, a commands file for `tools/job.sh`): the kit on the
+  native engine beside the kit on Yrs, one job on one node, at 10k, 100k and 1M characters of
+  text: open, join, a keystroke (the doc alone, warm; through a session; after a commit that
+  waited for the disk) and the live memory, each with its spread over the runs. It fails past
+  the native engine's bars: the doc's mean edit at most 25 µs (on a Xeon E-2236, the CPU it was
+  set for: pin the job there), its p95 at most 1 ms, memory at most 1 MiB over Yrs's, and past the
+  kit's own target (`set=kit-target`): the whole session edit's p95 at most 1 ms. Yrs is judged
+  on nothing. Each bar lowered, alone, must fail (`engines.rs` has the rows, the bars and why
+  each is measured as it is). `ENGINES_PROF=1` prints where a session edit's time goes instead. Not a
+  part of the suite: it wants a node with nothing else on it.
 
 ```sh
 SHA=$(tools/perf/pair-commit.sh <A> <B>)

@@ -35,7 +35,8 @@ impl fmt::Display for Declined {
     }
 }
 
-/// Why a pack refuses a live change ([`Pack::check_edit`]): the pack's own stable code (its
+/// Why a pack refuses a live change ([`Pack::check_edit`]) or a blob doc's new version
+/// ([`super::BlobPack::check_change`]): the pack's own stable code (its
 /// registered id, e.g. `XYZ-E002`, or a name) and why, in words. The kit refuses the change
 /// with it as `MPC-E823` `pack_refused` (the code in the report's details).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +177,25 @@ pub fn list_pairing(content: &[(String, Neutral)]) -> Pairing {
             })
             .collect(),
     }
+}
+
+/// Whether `root`/`key` is one of a pack's key counters ([`Pack::counter_keys`]): an exact
+/// key, or a key starting with a declared one's text before its trailing `*`.
+pub(crate) fn is_counter(counters: &[(&str, &str)], root: &str, key: &str) -> bool {
+    counters.iter().any(|(r, k)| {
+        *r == root
+            && match k.strip_suffix('*') {
+                Some(prefix) => key.starts_with(prefix),
+                None => *k == key,
+            }
+    })
+}
+
+/// A counter's value as a number: a decimal, else 0 (a counter never goes below it).
+pub(crate) fn counter_value(v: Option<&crate::elem::Value>) -> u64 {
+    v.and_then(crate::elem::Value::as_str)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
 }
 
 /// The element a key of a [composite](Pack::composite) Map root belongs to: its list root and
@@ -378,13 +398,24 @@ pub trait Pack: Send + Sync {
         false
     }
 
+    /// Whether [`Pack::check_edit`]'s view tells where each [`crate::elem::ListOp::Restore`]
+    /// and [`crate::elem::ListOp::Move`] of the change leaves its element: its live neighbours
+    /// just after the op ([`super::View::neighbours`], exact). Asked only when
+    /// [`Pack::checks_edits`] is true. Default `false`: the view carries none and nothing is
+    /// read for them, so a pack that doesn't ask pays nothing.
+    fn checks_edit_neighbours(&self) -> bool {
+        false
+    }
+
     /// Whether the file type can take a live change (asked only when
     /// [`Pack::checks_edits`]). Every writer's change is asked, people's included: an edit, a
     /// pack verb's, a host's, `write --base`, the hunk channel, undo, redo, revert, restore.
     /// Not asked: an outside save and the import (they are the file), and a purge's removal
     /// (erasure always goes through). `view` is the doc before the change (for a change of
     /// several steps, an undo of several batches, the doc after the steps before it), `edits`
-    /// the change as the session applies it (normalized). A refusal is `MPC-E823`
+    /// the change as the session applies it (normalized). For a pack that asks
+    /// ([`Pack::checks_edit_neighbours`]), `view` also tells where each restore and move of the
+    /// change leaves its element ([`super::View::neighbours`]). A refusal is `MPC-E823`
     /// `pack_refused` at the call: nothing applies and the version doesn't move. So a pack
     /// whose write-back can refuse a content (a splice that can't express it) refuses it
     /// here instead, and the doc never holds what it can't write. Pure and bounded
@@ -536,6 +567,62 @@ pub trait Pack: Send + Sync {
     /// appears once: the first pair naming it is the one read. Default: none.
     fn composite(&self) -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+
+    /// **The list roots whose deleted elements the kit drops** (`docs/SESSIONS.md`, "Deleted
+    /// elements of a keyed doc are dropped"): at a tick, once nothing in memory can bring them
+    /// back, the kit removes a keyed doc's deleted elements of these roots for good, with every
+    /// field keyed by them in the [`Pack::composite`] maps, in one change by `kit:drop`, after
+    /// cutting a version that holds them. A root opts in only when the pack can promise two
+    /// things: its minters never mint a key the list ever held (the kit's [`crate::mint`] keys
+    /// with [`Pack::mint_marks`], or a pack's own marks raised in each minting change, declared
+    /// with [`Pack::counter_keys`]), and [`Pack::rekey_dropped`] gives a dropped element a fresh
+    /// key when a version restore or an outside save brings it back. Never a table's (a
+    /// table's owner drops with `rows drop-deleted`). Default: none, so nothing is dropped.
+    fn droppable_roots(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// **The pack's key counters**: Map entries that hold the highest number a minter took, as
+    /// `(map_root, key)`, where a key ending in `*` names every key that starts with the rest
+    /// (`("deck", "mark/fid/*")`). The kit treats them as a table's `next_row` and `next_col`:
+    /// a change's base check never refuses for a counter written since the base (two agents
+    /// adding from the same read both land), and a write never lowers one (a set to a value
+    /// that isn't a decimal number above the live one, or a delete, is left out of the change
+    /// when it applies, under the session lock, on either engine). Default: none.
+    fn counter_keys(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// **A fresh key for each dropped element a version restore or an outside save brings
+    /// back** ([`Pack::droppable_roots`]): `dropped` names, by list root, the keys in `content`
+    /// (the doc as the restore or the save would leave it) that the live doc (`live`) doesn't
+    /// know any more because a drop removed them; a key is never reused, so each comes back
+    /// under a fresh one. Rewrite `content` in place: the element's key in its list, every key
+    /// derived from it (its fields, its children's keys, values that name it), and the pack's own
+    /// counters past the keys taken. `minter` is the writer the restore or the save is made
+    /// by. Returns each `(root, old, new)`.
+    ///
+    /// Default ([`crate::mint::rekey_tagged`]): for a root with tagged keys
+    /// ([`Pack::tagged_keys`]), a key `<prefix><n>.<minter>` past every key the list knows and
+    /// every retired mark ([`Pack::mint_marks`]), and its [`Pack::composite`] fields moved
+    /// under it; any other root is refused (a pack that opts such a root in gives its own).
+    fn rekey_dropped(
+        &self,
+        live: &View,
+        content: &mut [(String, Neutral)],
+        dropped: &[(String, Key)],
+        minter: crate::mint::WriterTag,
+    ) -> Result<Vec<(String, Key, Key)>, Declined> {
+        crate::mint::rekey_tagged(
+            self.tagged_keys(),
+            self.mint_marks(),
+            self.composite(),
+            live,
+            content,
+            dropped,
+            minter,
+        )
     }
 
     /// **Named spans of a text doc** (a text pack's sections: a Markdown heading's): each
@@ -776,6 +863,20 @@ pub trait Pack: Send + Sync {
     fn reconcile(&self, synced: &View, bytes: &[u8], codec: &[u8]) -> Result<Reconciled, Declined> {
         let _ = codec;
         default_reconcile(self, synced, bytes)
+    }
+
+    /// Text a text edit verb adds to a table's file as typed (`insert --line`, `--after`,
+    /// `--at`, `append`), with each of its **records'** ends in the file's own line ending, so
+    /// that lines typed with `\n` into a CRLF or a CR file keep the file one kind of line ending.
+    /// Only what the codec reads as the end of a record changes: a line break inside a quoted
+    /// value stays exactly as typed, and so does a text that ends inside one. `None`: the text
+    /// goes in as typed (the default, for a pack with no line endings of its own to keep; the
+    /// kit then refuses a result that mixes them, as before). The kit also asks it of `"\n"` alone,
+    /// for the line end an insert completes itself (a text typed without a final newline, the
+    /// break before what it adds at the end of a file that doesn't end in one).
+    fn end_records(&self, text: &str, codec: &[u8]) -> Option<String> {
+        let _ = (text, codec);
+        None
     }
 
     /// Which element each rendered line of `content` belongs to (`L42` addressing, blame

@@ -12,7 +12,10 @@
 //! it was: the file counts as seen, and the next write-back goes over the save),
 //! `conflict-copy-left-behind` (one more copy beside the file at each try), `purge-names-any-bytes`
 //! (a live doc, as it was: a purge takes whatever the file holds for the synced bytes),
-//! `merge-over-the-limit-fails` (a merge over the size limit fails the look, as it did).
+//! `merge-over-the-limit-fails` (a merge over the size limit fails the look, as it did),
+//! `open-refuses-an-unmerged-save` (an open over such a save is refused, as it was),
+//! `unmerged-save-hidden-by-dirty` (the status says nothing of it while the doc is dirty),
+//! `last-word-not-said` (a close, a release and an unload say nothing of a version left unwritten).
 
 use super::super::grouped_commit_tests::index_pack;
 use super::*;
@@ -48,9 +51,13 @@ fn save(path: &Path, bytes: &str) {
 }
 
 /// What a caller is told, whole.
-const SAID: &str = "the file holds a newer save that couldn't be recorded: the disk is full \
-                    (I/O error: No space left on device (os error 28)). Nothing was written over \
-                    it. Free some space, then try again";
+fn said() -> String {
+    let full = crate::store::full();
+    format!(
+        "the file holds a newer save that couldn't be recorded: the disk is full ({full}). Nothing \
+         was written over it. Free some space, then try again"
+    )
+}
 
 /// The disk full, at the kit's copy of the save or at its commit: the fault, and the id each has
 /// always had.
@@ -160,6 +167,12 @@ impl Stored {
         fs::read_to_string(&self.path).unwrap()
     }
 
+    /// What the status says of a save the doc doesn't hold: since when, and whether the kit stopped.
+    fn seen(&self) -> Option<(u64, bool)> {
+        let u = self.s.status().unwrap().unmerged_save;
+        u.map(|u| (u.since_ms, u.left_alone))
+    }
+
     fn state(&self) -> DiskState {
         self.s.status().unwrap().disk.unwrap()
     }
@@ -180,12 +193,51 @@ impl Stored {
             .any(|(_, v)| v.reason == BlobReason::External && v.size == SAVED.len() as u64)
     }
 
+    /// The doc opened again after `what` took it out of memory (a release: on a new manager).
+    fn again(&mut self, what: &str) {
+        if what == "a release" {
+            let (store, h) = (self.f.store.clone(), self.f.host.clone());
+            let clock = Arc::new(move || h.now_ms());
+            let at = self.f.dir.join("blobs");
+            let conf = crate::blob::BlobConfig::default();
+            let b = crate::blob::BlobStore::open(store.clone(), at, conf, clock).unwrap();
+            self.f.mgr =
+                manager(&store, &self.f.host, self.f.config.clone()).with_blob_store(Arc::new(b));
+        }
+        self.s = open_stored(&self.f, &self.k, &self.path).unwrap();
+        self.join();
+    }
+
     /// The save in the file, and a first look that can't record it.
     fn unrecorded(&self) {
         save(&self.path, SAVED);
         let r = failing(|| self.s.check_disk());
         assert!(r.is_err(), "control: the save isn't recorded: {r:?}");
     }
+}
+
+/// The three acts that take a loaded doc out of memory, with whatever went wrong in the act itself.
+fn close_it(d: &mut Stored) -> Option<String> {
+    let closed = d.f.mgr.close(&d.k, "row").unwrap();
+    (!closed).then(|| "it wasn't loaded".into())
+}
+
+fn release_it(d: &mut Stored) -> Option<String> {
+    d.f.mgr.release().unwrap();
+    None
+}
+
+fn unload_it(d: &mut Stored) -> Option<String> {
+    let (a, b) = (d.bot, d.own);
+    d.s.leave(a).unwrap();
+    d.s.leave(b).unwrap();
+    // the pool alone holds the doc: our handle goes to another one, with no file
+    let mut other = V1.as_bytes();
+    let k = key("other.idx");
+    d.s = d.f.mgr.open_blob(pack(), &k, Some(&mut other)).unwrap();
+    d.f.advance(d.f.config.idle_unload_ms);
+    let gone = d.f.mgr.unload_idle().unwrap();
+    (gone != 1).then(|| format!("{gone} docs unloaded"))
 }
 
 /// A write of the doc: the id it is refused with.
@@ -407,26 +459,9 @@ fn nothing_the_kit_does_goes_over_a_save_a_stored_file_couldnt_record() {
             (all.len() != 3 || left != 0 || !told)
                 .then(|| format!("of {} versions {left} left; told {told}", all.len()))
         }),
-        ("a close", true, |d| {
-            let closed = d.f.mgr.close(&d.k, "row").unwrap();
-            (!closed).then(|| "it wasn't loaded".into())
-        }),
-        ("a release", true, |d| {
-            d.f.mgr.release().unwrap();
-            None
-        }),
-        ("an unload", true, |d| {
-            let (a, b) = (d.bot, d.own);
-            d.s.leave(a).unwrap();
-            d.s.leave(b).unwrap();
-            // the pool alone holds the doc: our handle goes to another one, with no file
-            let mut other = V1.as_bytes();
-            let k = key("other.idx");
-            d.s = d.f.mgr.open_blob(pack(), &k, Some(&mut other)).unwrap();
-            d.f.advance(d.f.config.idle_unload_ms);
-            let gone = d.f.mgr.unload_idle().unwrap();
-            (gone != 1).then(|| format!("{gone} docs unloaded"))
-        }),
+        ("a close", true, close_it),
+        ("a release", true, release_it),
+        ("an unload", true, unload_it),
     ];
     let mut lost = Vec::new();
     for (what, closed, act) in acts {
@@ -450,17 +485,7 @@ fn nothing_the_kit_does_goes_over_a_save_a_stored_file_couldnt_record() {
         }
         assert_eq!(wrong, None, "row: {what}");
         if closed {
-            if what == "a release" {
-                let (store, h) = (d.f.store.clone(), d.f.host.clone());
-                let clock = Arc::new(move || h.now_ms());
-                let at = d.f.dir.join("blobs");
-                let conf = crate::blob::BlobConfig::default();
-                let b = crate::blob::BlobStore::open(store.clone(), at, conf, clock).unwrap();
-                d.f.mgr =
-                    manager(&store, &d.f.host, d.f.config.clone()).with_blob_store(Arc::new(b));
-            }
-            d.s = open_stored(&d.f, &d.k, &d.path).unwrap();
-            d.join();
+            d.again(what);
         }
         d.s.flush(d.own).unwrap();
         if !d.recorded() {
@@ -587,22 +612,23 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-/// A save made while the doc wasn't loaded: the open that meets it fails, the next one finds the
-/// doc loaded and gets in, as before. Its writes are refused while the save can't be recorded, and
-/// the first after that takes the save in. Red as it was: the write went over it.
+/// A save made while the doc wasn't loaded: the open that meets it gets in, the doc at its current
+/// version and the file untouched, and the host sees the save. The doc's writes are refused while
+/// it can't be recorded, and the first after that takes it in. Red as it was: the write went over
+/// it. Plant `open-refuses-an-unmerged-save` caught at "the first open gets in".
 #[test]
 fn a_save_made_while_the_doc_was_closed_is_kept_too() {
     let mut d = stored("stored-closed");
     assert!(d.f.mgr.close(&d.k, "row").unwrap(), "control: closed");
     save(&d.path, SAVED);
-    let open = |d: &Stored| open_stored(&d.f, &d.k, &d.path);
-    let first = failing(|| open(&d)).map(|_| ());
-    assert_eq!(
-        id(first).as_deref(),
-        Some("MPC-E501"),
-        "row: the first open"
-    );
-    d.s = failing(|| open(&d)).expect("row: the second open gets in");
+    let open = |d: &Stored, which: &str| {
+        failing(|| open_stored(&d.f, &d.k, &d.path))
+            .unwrap_or_else(|e| panic!("row: the {which} open gets in: {e}"))
+    };
+    d.s = open(&d, "first");
+    assert_eq!(d.state(), DiskState::Unmerged, "row: it says so");
+    assert!(d.seen().is_some(), "row: and the host sees it");
+    d.s = open(&d, "second");
     failing(|| d.join());
     let r = failing(|| d.s.write_bytes(d.bot, WRITTEN.as_bytes(), 2));
     assert_eq!(d.file(), SAVED, "row: the save is in the file");
@@ -614,6 +640,58 @@ fn a_save_made_while_the_doc_was_closed_is_kept_too() {
     d.s.flush(d.own).unwrap();
     assert!(d.recorded(), "row: then the save is in a version");
     assert_eq!(d.file(), SAVED, "row: and the current one");
+    assert_eq!(d.seen(), None, "row: nothing left to say");
+}
+
+/// What a host sees of a save it can't record in a stored file, with a version of the doc's own to
+/// write (`Dirty`) and with none (`Unmerged`): since when, through every failed try, and never that
+/// the kit stopped, since it doesn't (no `SaveLeftUnmerged`). When there is space again the tick
+/// takes the save in by itself, with nobody touching the file. A file that goes missing holds no
+/// save. Plant `unmerged-save-hidden-by-dirty` caught at "since the first failure".
+#[test]
+fn the_host_sees_a_save_a_stored_file_couldnt_record() {
+    for dirty in [true, false] {
+        let d = stored("stored-seen");
+        assert_eq!(d.seen(), None, "control: dirty {dirty}");
+        save(&d.path, SAVED);
+        let since = d.f.host.now_ms();
+        if dirty {
+            indexed(&d.s);
+            let o = failing(|| d.s.run_tool(d.bot, &set("@n:2", "b"), &json()));
+            assert_eq!(tool_id(o.unwrap()), None, "control: the agent's version");
+        } else {
+            assert!(failing(|| d.s.check_disk()).is_err(), "control: met");
+        }
+        for min in 1..=10 {
+            d.f.advance(60_000);
+            let _ = failing(|| d.f.mgr.tick()).unwrap();
+            assert_eq!(
+                d.seen(),
+                Some((since, false)),
+                "row: dirty {dirty}: since the first failure, and not stopped, {min} min on"
+            );
+            assert_eq!(
+                matches!(d.state(), DiskState::Dirty { .. }),
+                dirty,
+                "row: {:?}",
+                d.state()
+            );
+        }
+        let left = |e: &AuditEvent| matches!(e, AuditEvent::SaveLeftUnmerged { .. });
+        let ev = d.f.host.events.lock().unwrap().clone();
+        assert!(!ev.iter().any(left), "row: the kit hasn't stopped");
+        d.f.advance(60_000);
+        d.f.mgr.tick().unwrap();
+        assert!(d.recorded(), "row: dirty {dirty}: taken in by the tick");
+        assert_eq!(d.seen(), None, "row: dirty {dirty}: nothing left to say");
+        // a save that can't be recorded, then the file is gone
+        save(&d.path, V1);
+        assert!(failing(|| d.s.file_changed()).is_err(), "control");
+        assert!(d.seen().is_some(), "control: dirty {dirty}: seen");
+        fs::remove_file(&d.path).unwrap();
+        assert_eq!(d.s.file_changed(), Ok(DiskCheck::Missing), "control");
+        assert_eq!(d.seen(), None, "row: dirty {dirty}: no file, no save");
+    }
 }
 
 /// No fault at all: a file type that merges, and a merge over the size limit. The app opened
@@ -750,9 +828,9 @@ fn a_refused_write_says_why_and_what_to_do() {
         let want = match at {
             "its copy" => format!(
                 "disk: {}",
-                SAID.replace("I/O error", "blob i/o: writing the blob")
+                said().replace("I/O error", "blob i/o: writing the blob")
             ),
-            _ => format!("store: {SAID}"),
+            _ => format!("store: {}", said()),
         };
         assert_eq!(e.to_string(), want, "row: full at {at}: the message");
         let err = refused(&o).expect("row: refused");
@@ -886,8 +964,8 @@ fn a_live_docs_write_back_never_goes_over_an_unmerged_save() {
                 s.flush(own).unwrap_err()
             });
             assert_eq!(read(&path), SAVE, "row: {col:?}: try {i}");
-            let said = "No space left on device";
-            assert!(e.to_string().contains(said), "row: {col:?}: {e}");
+            let full = crate::store::full();
+            assert!(e.to_string().contains(&full), "row: {col:?}: {e}");
             let now = held(&s);
             assert_eq!(*before.get_or_insert(now), now, "row: {col:?}: try {i}");
         }
@@ -905,4 +983,141 @@ fn a_live_docs_write_back_never_goes_over_an_unmerged_save() {
         exercised += 1;
     }
     assert_eq!(exercised, cols().len(), "control: every engine ran");
+}
+
+/// What `f`'s host was told of the disk so far, for `k`.
+fn disk_errors(f: &Fx, k: &DocKey) -> Vec<String> {
+    let ev = f.host.events.lock().unwrap();
+    ev.iter()
+        .filter_map(|e| match e {
+            AuditEvent::DiskError { key, error } if key == k => Some(error.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A close, a release and an unload are the last word on a loaded doc: one that leaves a version
+/// of the doc's out of its file says so, with one more `DiskError` of the doc's key, though the
+/// host was told of the same save before; the file keeps the save, and the next open takes it in. A
+/// host that reads "no `DiskError` in this call" as "written" is right, then. Red as it was: not a
+/// word. Plant `last-word-not-said` caught at "one more".
+#[test]
+fn a_stored_doc_that_leaves_its_version_unwritten_says_so() {
+    type Act = fn(&mut Stored) -> Option<String>;
+    let acts: [(&str, Act); 3] = [
+        ("a close", close_it),
+        ("a release", release_it),
+        ("an unload", unload_it),
+    ];
+    for (what, act) in acts {
+        let mut d = stored("stored-last-word");
+        save(&d.path, SAVED);
+        indexed(&d.s);
+        let got = failing(|| d.s.run_tool(d.bot, &set("@n:2", "b"), &json()));
+        assert_eq!(tool_id(got.unwrap()), None, "control: {what}: its version");
+        let before = disk_errors(&d.f, &d.k);
+        assert_eq!(before.len(), 1, "control: {what}: told once: {before:?}");
+        assert_eq!(failing(|| act(&mut d)), None, "control: {what}");
+        assert_eq!(d.file(), SAVED, "row: {what}: the save is in the file");
+        let after = disk_errors(&d.f, &d.k);
+        assert_eq!(after.len(), 2, "row: {what}: one more: {after:?}");
+        assert_eq!(after[1], before[0], "row: {what}: the same reason");
+        d.again(what);
+        d.s.flush(d.own).unwrap();
+        assert!(d.recorded(), "row: {what}: the next open takes the save in");
+        // and a doc that leaves with everything written says nothing
+        assert_eq!(act(&mut d), None, "control: {what}, again");
+        let last = disk_errors(&d.f, &d.k);
+        assert_eq!(last.len(), 2, "row: {what}: nothing to say: {last:?}");
+    }
+}
+
+/// The same for a live doc, on both engines, whose host heard nothing of a failed merge at a close
+/// (`SaveLeftUnmerged` says once that the kit stopped trying), so it looked written there too. Red
+/// as it was.
+#[test]
+fn a_live_doc_that_leaves_its_version_unwritten_says_so() {
+    let mut exercised = 0;
+    for (col, what) in cols()
+        .into_iter()
+        .flat_map(|c| ["a close", "a release", "an unload"].map(|w| (c, w)))
+    {
+        let (mut f, s, own, path) = live("live-last-word", col);
+        let k = key("a.md");
+        for _ in 0..4 {
+            f.advance(10_000);
+            assert!(failing(|| s.flush(own)).is_err(), "control: {col:?}");
+        }
+        let before = disk_errors(&f, &k).len();
+        failing(|| match what {
+            "a close" => {
+                drop(s);
+                assert!(f.mgr.close(&k, "row").unwrap(), "control: it was loaded");
+            }
+            "a release" => {
+                drop(s);
+                f.mgr.release().unwrap();
+            }
+            _ => {
+                s.leave(own).unwrap();
+                drop(s);
+                f.advance(f.config.idle_unload_ms);
+                assert_eq!(f.mgr.unload_idle().unwrap(), 1, "control: unloaded");
+            }
+        });
+        assert_eq!(read(&path), SAVE, "row: {col:?}: {what}: the file as saved");
+        let after = disk_errors(&f, &k);
+        assert_eq!(
+            after.len(),
+            before + 1,
+            "row: {col:?}: {what}: one more: {after:?}"
+        );
+        let said = after.last().unwrap();
+        assert!(
+            said.contains("a.md: ") && said.contains(&crate::store::full()),
+            "row: {col:?}: {what}: the file and why: {said}"
+        );
+        if what == "a release" {
+            let c = f.config.clone();
+            f.restart(c);
+        }
+        let s = f.open_file(&k, "a.md", &OpenOptions::new());
+        let own = s.join(person("own"), Stay::Held).unwrap().conn;
+        s.flush(own).unwrap();
+        assert_eq!(
+            read(&path),
+            BOTH,
+            "row: {col:?}: {what}: the next open takes the save in"
+        );
+        exercised += 1;
+    }
+    assert_eq!(exercised, 3 * cols().len(), "control: every case ran");
+}
+
+/// Nothing failed, but the file is in use: an app reads the version pinned for it, so the doc's
+/// next version waits, and the doc leaves memory first. The host is told that too, and the next
+/// open's write-back writes it.
+#[test]
+fn a_doc_that_leaves_while_its_file_is_in_use_says_so() {
+    let mut d = stored("stored-in-use");
+    d.s.note_opened(d.own, OpenedAt::FileNow).unwrap();
+    let held = d.file();
+    assert_eq!(d.verb("next"), None, "control: the agent's version");
+    assert_eq!(d.file(), held, "control: it waits for the app");
+    assert_eq!(close_it(&mut d), None, "control: closed");
+    assert_eq!(d.file(), held, "row: not written while the app reads it");
+    let told = disk_errors(&d.f, &d.k);
+    assert_eq!(told.len(), 1, "row: one more: {told:?}");
+    assert!(
+        told[0].contains("isn't in the file, which an app or the host is using"),
+        "row: {told:?}"
+    );
+    d.again("a close");
+    d.f.advance(60_000);
+    d.f.mgr.tick().unwrap();
+    assert!(
+        d.file().contains("door|next"),
+        "row: written once the doc is open again: {}",
+        d.file()
+    );
 }

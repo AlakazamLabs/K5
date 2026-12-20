@@ -155,7 +155,7 @@ impl BlobSession {
             st.opened_mem = rec.cloned();
             return Ok(());
         }
-        Ok(Self::store(st)?.set_opened_rec(self.doc_id, true, rec)?)
+        Ok(Self::store(st)?.set_opened_rec(self.doc_id, true, rec, st.wa())?)
     }
 
     /// [`BlobSession::pin_raw`], checked at use: the version is still there, not purged, and

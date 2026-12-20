@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "k2-mpc-base"
-version = "0.28.4"
+version = "0.29.1"
 dependencies = [
  "hmac",
  "k2-mpc-base",
@@ -366,9 +366,9 @@ dependencies = [
 
 [[package]]
 name = "kessel-crdt"
-version = "0.0.5"
+version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdb95533b9cdaa88f5c9c8b6a9e81ff288a6e1b9f95856dc2cec80cd418c6e32"
+checksum = "c93a1a3f44def48e865b8ff98538252cf163d4b18caef96c632923fbd2a829b8"
 dependencies = [
  "hmac",
  "sha2",

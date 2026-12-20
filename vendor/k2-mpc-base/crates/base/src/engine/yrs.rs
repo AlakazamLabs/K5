@@ -17,14 +17,14 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
     Any, Doc, GetString, MapRef, OffsetKind, Options, Out, PositionMismatch, ReadTxn, Snapshot,
-    StateVector, Text, TextRef, Transact, Update,
+    StateVector, Text, TextRef, Transact, TransactionMut, Update,
 };
 #[cfg(feature = "conformance")]
 use yrs::{Assoc, IndexedSequence, StickyIndex};
 
 use super::slot_index::SlotIndex;
 use super::structured::{self, ListRefs, Order};
-use super::{BlameRun, EngineCheck, EngineDoc, IdOrder, Made, Units, SESSION_CLIENT};
+use super::{BlameRun, EngineCheck, EngineDoc, IdOrder, Made, Place, Units, SESSION_CLIENT};
 use crate::doc::{ClientId, DocError, Edit, UpdateInfo, MAX_CLIENT_ID};
 use crate::elem::{Edited, ElemState, Facet, Key, Value, WriteId};
 use crate::schema::{Kind, Schema};
@@ -406,6 +406,65 @@ fn continues_each_client(have: &StateVector, u: &Update) -> Result<(), DocError>
     Ok(())
 }
 
+/// Make `hunks` (at `pos`) on `t`: the same change, to the byte, as each hunk made whole from the
+/// last to the first, which is what its inserts' clocks say ([`insert_clocks`]).
+///
+/// The engine copies both halves of a block it splits, so places opened one after another in one
+/// long text copy the rest of it once per place. Here the ranges go first, the middle one before
+/// the ones on its left, and those before the ones on its right: every split halves what is left to
+/// split, and what lies to the right of it in the engine's list is not split yet. Deletions take no
+/// clocks, so their order isn't in the change. Then the inserts, last to first, with every place
+/// open already.
+fn apply_hunks(txn: &mut TransactionMut, t: &TextRef, hunks: &[Hunk], pos: &[(u32, u32)]) {
+    if hunks.len() < 2 || old_loops!() {
+        return apply_hunks_in_turn(txn, t, hunks, pos);
+    }
+    // `[k]`: the units the first `k` hunks delete
+    let mut gone = Vec::with_capacity(pos.len() + 1);
+    gone.push(0u32);
+    for &(_, len16) in pos {
+        gone.push(gone[gone.len() - 1] + len16);
+    }
+    let mut todo = vec![(0, pos.len())];
+    while let Some((lo, hi)) = todo.pop() {
+        if lo == hi {
+            continue;
+        }
+        let mid = lo + (hi - lo) / 2;
+        let (s16, len16) = pos[mid];
+        // everything left of `lo` is done, nothing from there to here: an empty range opens its
+        // place for what goes in
+        debug_assert!(u64::from(s16 - gone[lo]) + u64::from(len16) <= u64::from(t.len(txn)));
+        t.remove_range(txn, s16 - gone[lo], len16);
+        todo.push((mid + 1, hi));
+        todo.push((lo, mid));
+    }
+    for (k, h) in hunks.iter().enumerate().rev() {
+        if !h.insert.is_empty() {
+            t.insert(txn, pos[k].0 - gone[k], &h.insert);
+        }
+    }
+}
+
+/// [`apply_hunks`], each hunk made whole before the one to its left: the old way (`old_loops!`).
+fn apply_hunks_in_turn(txn: &mut TransactionMut, t: &TextRef, hunks: &[Hunk], pos: &[(u32, u32)]) {
+    for (h, &(s16, len16)) in hunks.iter().zip(pos.iter()).rev() {
+        if len16 > 0 {
+            // upstream deletes what it can past the end, then fails, and the
+            // transaction commits as it unwinds: never ask for that
+            debug_assert!(u64::from(s16) + u64::from(len16) <= u64::from(t.len(txn)));
+            t.remove_range(txn, s16, len16);
+        }
+        if !h.insert.is_empty() {
+            t.insert(txn, s16, &h.insert);
+        }
+    }
+}
+
+/// The most spot checks of the position index one change makes: each walks the text from its start,
+/// so at one lookup in [`Checks::position_every`] a change of many places would spend its time there.
+const POSITION_CHECKS_PER_CHANGE: usize = 16;
+
 /// A text root's hunks with their UTF-16 (offset, length), ready to apply.
 pub(crate) type TextPlan<'a> = (&'a str, &'a [Hunk], Vec<(u32, u32)>);
 
@@ -414,6 +473,7 @@ fn to_utf16(text: &str, hunks: &[Hunk]) -> Vec<(u32, u32)> {
     let mut out = Vec::with_capacity(hunks.len());
     let (mut at_byte, mut at16) = (0usize, 0u32);
     let advance = |to: usize, at_byte: &mut usize, at16: &mut u32| {
+        text_work!(walked, (to - *at_byte) as u64);
         *at16 += text[*at_byte..to].encode_utf16().count() as u32;
         *at_byte = to;
     };
@@ -424,6 +484,18 @@ fn to_utf16(text: &str, hunks: &[Hunk]) -> Vec<(u32, u32)> {
         out.push((s16, at16 - s16));
     }
     out
+}
+
+/// [`to_utf16`] by the text's index: the session's texts carry one.
+fn to_utf16_indexed(text: &crate::SharedText, hunks: &[Hunk]) -> Vec<(u32, u32)> {
+    let mut counts = text.counts();
+    hunks
+        .iter()
+        .map(|h| {
+            let s16 = counts.utf16(h.start);
+            (s16, counts.utf16(h.end) - s16)
+        })
+        .collect()
 }
 
 /// The first engine clock of each hunk's inserted text when `client`, whose clock is
@@ -469,6 +541,47 @@ impl YrsDoc {
         let txn = self.doc.transact();
         let s = txn.store();
         s.pending_update().is_some() || s.pending_ds().is_some()
+    }
+
+    /// This doc's live content alone, in a fresh state with new identities
+    /// (`structured/rebuild.rs`): what a purge of the whole history keeps of a doc whose state
+    /// holds a deleted key's name.
+    pub(crate) fn rebuilt(&self, schema: &Schema) -> Result<Self, DocError> {
+        self.usable()?;
+        let fresh = Self::new(schema)?;
+        {
+            let old = self.doc.transact();
+            let top = old.state_vector().iter().map(|(_, c)| u64::from(*c)).max();
+            let floor = structured::rebuild::floor(
+                top.unwrap_or(0),
+                deleted_units(&old.snapshot().delete_set),
+            );
+            let from = structured::rebuild::Roots {
+                texts: &self.texts,
+                lists: &self.lists,
+                maps: &self.maps,
+            };
+            let to = structured::rebuild::Roots {
+                texts: &fresh.texts,
+                lists: &fresh.lists,
+                maps: &fresh.maps,
+            };
+            let mut t = fresh.doc.transact_mut();
+            guarded(|| structured::rebuild::fill(&old, &from, &mut t, &to, floor))?;
+        }
+        Ok(fresh)
+    }
+
+    /// Whether this doc's state holds any of `names` as a map key, live or deleted.
+    pub(crate) fn holds_key(&self, names: &[&str]) -> Result<bool, DocError> {
+        self.usable()?;
+        let state = guarded(|| {
+            Ok(self
+                .doc
+                .transact()
+                .encode_state_as_update_v1(&StateVector::default()))
+        })?;
+        Ok(structured::rebuild::holds_any_key(&state, names))
     }
 
     /// Refuse to read engine state out of a poisoned (or pending) doc.
@@ -554,7 +667,7 @@ impl YrsDoc {
     }
 
     /// The change made on this doc as `client`, in one transaction (`transact_mut_as`): each
-    /// root's hunks back to front, so earlier offsets stay valid. O(the change) plus Yrs's
+    /// root's hunks by [`apply_hunks`]. O(the change) plus Yrs's
     /// walk to each position. A panic inside poisons the doc (it may have half-applied).
     fn main_doc_update(
         &mut self,
@@ -568,6 +681,14 @@ impl YrsDoc {
         let planted = false;
         let (doc, texts) = (&self.doc, &self.texts);
         let (lists, maps, pending) = (&self.lists, &self.maps, &self.pending);
+        // a change of many places spreads its spot checks of the position index over them
+        let every = self.checks.position_every;
+        let lookups: usize = plans.iter().map(|p| 2 * p.1.len()).sum();
+        let spread = u32::try_from(lookups / POSITION_CHECKS_PER_CHANGE).unwrap_or(u32::MAX);
+        let spread = (every > 0 && spread > every).then_some(spread);
+        if let Some(n) = spread {
+            doc.set_position_shadow_rate(n);
+        }
         let made = guarded(|| {
             let mut txn = {
                 prof!("engine.txn_begin");
@@ -592,17 +713,7 @@ impl YrsDoc {
                     }
                     continue;
                 }
-                for (h, &(s16, len16)) in hunks.iter().zip(pos.iter()).rev() {
-                    if len16 > 0 {
-                        // upstream deletes what it can past the end, panics, and the
-                        // transaction commits as it unwinds: never ask for that
-                        debug_assert!(u64::from(s16) + u64::from(len16) <= u64::from(t.len(&txn)));
-                        t.remove_range(&mut txn, s16, len16);
-                    }
-                    if !h.insert.is_empty() {
-                        t.insert(&mut txn, s16, &h.insert);
-                    }
-                }
+                apply_hunks(&mut txn, t, hunks, pos);
             }
             if let Some(p) = pending {
                 p.emit(&mut txn, lists, maps);
@@ -619,6 +730,9 @@ impl YrsDoc {
             }
             Ok((update, gone))
         });
+        if spread.is_some() {
+            doc.set_position_shadow_rate(every);
+        }
         let deleted = self.deleted.get_mut();
         match made {
             Ok((update, gone)) => {
@@ -799,16 +913,7 @@ impl YrsDoc {
             let mut txn = replica.transact_mut();
             for (root, hunks, pos) in plans {
                 let t = &rtexts[root];
-                // Back to front, so earlier offsets stay valid.
-                for (h, &(s16, len16)) in hunks.iter().zip(pos.iter()).rev() {
-                    if len16 > 0 {
-                        debug_assert!(u64::from(s16) + u64::from(len16) <= u64::from(t.len(&txn)));
-                        t.remove_range(&mut txn, s16, len16);
-                    }
-                    if !h.insert.is_empty() {
-                        t.insert(&mut txn, s16, &h.insert);
-                    }
-                }
+                apply_hunks(&mut txn, t, hunks, pos);
             }
             if let Some(p) = &self.pending {
                 p.emit(&mut txn, &rlists, &rmaps);
@@ -1404,11 +1509,8 @@ impl YrsDoc {
         for e in edits {
             if let Edit::Text { root, hunks } = e {
                 prof!("engine.positions");
-                let given = supplied.and_then(|t| {
-                    t.iter()
-                        .find(|(r, _)| *r == root.as_str())
-                        .map(|(_, s)| s.as_str())
-                });
+                let given = supplied
+                    .and_then(|t| t.iter().find(|(r, _)| *r == root.as_str()).map(|(_, s)| s));
                 let cur = match given {
                     // the canary's sample checks the session's text against a fresh read: a
                     // mismatch is reported and the edit refused (typed), nothing applied; the
@@ -1419,7 +1521,7 @@ impl YrsDoc {
                             .get_key_value(root.as_str())
                             .ok_or_else(|| DocError::Malformed(format!("no text root {root:?}")))?;
                         let fresh = t.get_string(&self.doc.transact());
-                        if fresh != s {
+                        if fresh != s.as_str() {
                             self.checks
                                 .found
                                 .push(EngineCheck::TextCache { root: name });
@@ -1427,16 +1529,19 @@ impl YrsDoc {
                                 "the session's text of root {root:?} isn't the doc's: nothing applied"
                             )));
                         }
-                        std::borrow::Cow::Borrowed(s)
+                        std::borrow::Cow::Borrowed(s.as_str())
                     }
                     // positions are computed on it: its hunks must fit it
                     Some(s) => {
                         crate::text::diff::validate(s, hunks)?;
-                        std::borrow::Cow::Borrowed(s)
+                        std::borrow::Cow::Borrowed(s.as_str())
                     }
                     None => std::borrow::Cow::Owned(self.text(root)?),
                 };
-                let pos = to_utf16(&cur, hunks);
+                let pos = match given {
+                    Some(t) => to_utf16_indexed(t, hunks),
+                    None => to_utf16(&cur, hunks),
+                };
                 before.push(cur);
                 plans.push((root.as_str(), hunks.as_slice(), pos));
             }
@@ -1716,6 +1821,35 @@ impl EngineDoc for YrsDoc {
         Ok(out)
     }
 
+    /// From the root's slot index (O(log n) a key): the order is the slot's rank. The index is
+    /// built from one full read when the root has none (the first time, and after a merged
+    /// update or a reset dropped it), then kept by every change this doc makes.
+    fn places_of(&mut self, root: &str, keys: &[Key]) -> Result<Vec<Option<Place>>, DocError> {
+        self.usable()?;
+        let (&name, refs) = self
+            .lists
+            .get_key_value(root)
+            .ok_or_else(|| DocError::Malformed(format!("no list root {root:?}")))?;
+        if !self.slot_indexes.contains_key(name) {
+            #[cfg(any(test, feature = "differential"))]
+            crate::differential::count_place_full_read();
+            let ix = structured::slot_index(&self.doc.transact(), refs)?;
+            self.slot_indexes.insert(name, ix);
+        }
+        let ix = &self.slot_indexes[name];
+        Ok(keys
+            .iter()
+            .map(|k| match ix.cur.get(k) {
+                Some(Some(x)) => Some(Place {
+                    order: (ix.rank(*x), 0),
+                    live_before: ix.live_rank(*x),
+                    live: ix.is_live(*x),
+                }),
+                _ => None,
+            })
+            .collect())
+    }
+
     fn map(&self, root: &str) -> Result<BTreeMap<String, Value>, DocError> {
         structured::map(&self.doc.transact(), &self.maps[root])
     }
@@ -1823,6 +1957,80 @@ mod tests {
         // handles drop before their Doc (fields drop in declaration order; rule 8)
         text: TextRef,
         doc: yrs::Doc,
+    }
+
+    /// A change made in halves ([`apply_hunks`]) is the one its hunks make one after another, to
+    /// the byte: the same update, and the same doc after it (its state with every block and
+    /// deletion). On texts of several writers, in pieces already, with characters outside the BMP.
+    #[test]
+    fn many_hunks_are_the_same_change() {
+        use rand::{rngs::SmallRng, Rng, SeedableRng};
+        let mut met = [0u64; 5];
+        for seed in 0..400u64 {
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let mut docs = [Doc::new(S).unwrap(), Doc::new(S).unwrap()];
+            let mut text = String::new();
+            for round in 0..6 {
+                // in order, some touching the one before
+                let at: Vec<usize> = text
+                    .char_indices()
+                    .map(|c| c.0)
+                    .chain([text.len()])
+                    .collect();
+                let most = if round % 2 == 0 { 3 } else { 40 };
+                let (mut hunks, mut k): (Vec<Hunk>, usize) = (Vec::new(), rng.gen_range(0..3));
+                while k < at.len() && hunks.len() < most {
+                    let end = (k + rng.gen_range(0..4)).min(at.len() - 1);
+                    let piece = ["", "x", "yz ", "é", "😀", "a longer piece of text 😀 "];
+                    let n = if text.is_empty() {
+                        30
+                    } else {
+                        rng.gen_range(0..2)
+                    };
+                    let insert = piece[rng.gen_range(0..piece.len())].repeat(n);
+                    let taken = hunks
+                        .last()
+                        .is_some_and(|h| h.is_insertion() && h.start == at[k]);
+                    if end > k || (!insert.is_empty() && !taken) {
+                        hunks.push(Hunk {
+                            start: at[k],
+                            end: at[end],
+                            insert,
+                        });
+                    }
+                    // now and then the next one touches it (two insertions never at one place)
+                    let gap = rng.gen_range(0..7);
+                    met[4] += u64::from(gap == 0);
+                    k = end + gap.max(usize::from(end == k && taken));
+                }
+                if hunks.is_empty() {
+                    continue;
+                }
+                met[0] += u64::from(hunks.len() > 8);
+                met[1] += u64::from(hunks.iter().any(|h| h.start == h.end));
+                met[2] += u64::from(hunks.iter().any(|h| h.insert.is_empty()));
+                met[3] += u64::from(text.contains('😀'));
+                let client = 100 + rng.gen_range(0..3);
+                let edit = [Edit::Text {
+                    root: "source".into(),
+                    hunks: hunks.clone(),
+                }];
+                let made = [false, true].map(|one| {
+                    let d = &mut docs[usize::from(one)];
+                    let update = match one {
+                        true => crate::differential::with_old_loops(|| d.edit_as(client, &edit)),
+                        false => d.edit_as(client, &edit),
+                    };
+                    (update.unwrap(), d.engine().encode_v2().unwrap())
+                });
+                assert_eq!(made[0].0, made[1].0, "seed {seed}: the update");
+                assert_eq!(made[0].1, made[1].1, "seed {seed}: the doc");
+                text = crate::text::diff::apply(&text, &hunks);
+                assert_eq!(docs[0].text("source").unwrap(), text, "seed {seed}");
+            }
+        }
+        println!("MANY-HUNKS met: {met:?}");
+        assert!(met.iter().all(|n| *n > 50), "control: {met:?}");
     }
 
     /// Whether any 8-byte window of `secret` appears in `hay` (the purge scan's rule).

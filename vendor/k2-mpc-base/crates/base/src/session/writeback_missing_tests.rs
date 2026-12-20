@@ -1,24 +1,26 @@
 //! A write-back never brings a deleted file back, and never writes over another program's file
 //! put in its place (v0.28.4). The rows change the file inside the save, between its look and
 //! its rename (`beneath::hook::Step::Rename`) or just before the write's own look
-//! (`disk::hook::Use::Write`), for a live doc and a tier-0 doc, through the swap (Linux, macOS)
-//! and through the look again (`beneath::force_recheck`). Each prints which way its write-backs
-//! took (`WRITEBACK-PATH`).
+//! (`disk::hook::Use::Write`), for a live doc and a tier-0 doc, through the swap (Linux, macOS;
+//! `ReplaceFileW` on Windows) and through the look again (`beneath::force_recheck`). Each prints
+//! which way its write-backs took (`WRITEBACK-PATH`).
 //!
 //! - A delete in the gap: the file stays deleted, the save gives up as missing (the write in
 //!   flight cleared, the doc and its history kept, nothing left beside it), and the session
 //!   reports exactly what it reports for a delete before the save.
-//! - An app's rename-save in the gap: the app's file is kept (its bytes and its inode); the
+//! - An app's rename-save in the gap: the app's file is kept (its bytes and its identity); the
 //!   next save takes it in first.
 //! - A normal save lands; a delete before the save stays deleted.
+//! - Windows (v0.28.5): a read-only file is saved and stays read-only, with nothing left beside
+//!   it, also when it is deleted in the gap; a link put at the file's place in the gap is never
+//!   followed.
 //!
 //! The plants: `writeback-creates-missing` fails the delete-in-the-gap rows at "a deleted file
-//! came back"; `writeback-skips-identity` fails the app rows at "the app's file was lost".
-//! Unix only: the rows read inodes.
+//! came back"; `writeback-skips-identity` fails the app rows at "the app's file was lost". The
+//! rows run on every platform the kit's tests run on (Windows: K2's Windows box).
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -114,10 +116,11 @@ fn agent() -> Participant {
     Participant::new("agent", "A", "#000", ParticipantKind::Agent, "cli")
 }
 
-/// The device and inode of the file at `p`.
+/// The identity of the file at `p` (its device and inode; on Windows its volume and file id).
 fn id(p: &Path) -> (u64, u64) {
-    let m = fs::metadata(p).unwrap();
-    (m.dev(), m.ino())
+    beneath::identity_at(p)
+        .unwrap()
+        .expect("the file system gives file identities")
 }
 
 impl Fx {
@@ -199,7 +202,7 @@ fn swap_ran() {
         "the look again never ran: {}",
         beneath::swapped::line()
     );
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
+    if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         assert!(
             swaps > 0,
             "the swap never ran here (the file system refused it): {}",
@@ -540,4 +543,214 @@ fn a_blob_delete_before_the_save_stays_deleted() {
     assert_eq!(o.disk, Some(DiskState::Missing));
     assert!(f.beside().is_empty(), "left beside it: {:?}", f.beside());
     assert_eq!(bytes_of(&s, c), b"v2", "the version is kept");
+}
+
+// ---------- Windows: read-only files and links (v0.29.1) ----------
+
+#[cfg(windows)]
+fn set_readonly(p: &Path, readonly: bool) {
+    let mut perms = fs::metadata(p).unwrap().permissions();
+    perms.set_readonly(readonly);
+    fs::set_permissions(p, perms).unwrap();
+}
+
+#[cfg(windows)]
+fn is_readonly(p: &Path) -> bool {
+    fs::metadata(p).unwrap().permissions().readonly()
+}
+
+/// Whether the host was told of a disk error among `events` (a temp file left, an attribute not
+/// put back, a failed write).
+#[cfg(windows)]
+fn disk_errors(events: &[AuditEvent]) -> Vec<&AuditEvent> {
+    events
+        .iter()
+        .filter(|e| matches!(e, AuditEvent::DiskError { .. }))
+        .collect()
+}
+
+/// A read-only file is saved and stays read-only, with nothing left beside it and no disk
+/// error: `ReplaceFileW` fails on a read-only file, so the attribute is cleared just before it
+/// and put back on the new file (a live doc and a tier-0 doc, through the replace and the look
+/// again).
+#[cfg(windows)]
+#[test]
+fn a_read_only_file_is_saved_and_stays_read_only() {
+    for way in ["replace", "look again"] {
+        let run = || {
+            let f = fx("win-ro-save", b"inside\n");
+            set_readonly(&f.file(), true);
+            let s = f.open_text().unwrap();
+            let c = s.join(agent(), Stay::Held).unwrap().conn;
+            s.replace_text(c, TextFilePack::ROOT, "edited\n").unwrap();
+            let from = f.events_len();
+            let o = s.flush(c).unwrap();
+            assert!(o.written, "{way}: a read-only file is saved: {o:?}");
+            assert_eq!(fs::read(f.file()).unwrap(), b"edited\n", "{way}");
+            assert!(is_readonly(&f.file()), "{way}: it stays read-only");
+            assert_eq!(f.beside(), ["x.md"], "{way}: nothing left beside it");
+            let events = f.events_from(from);
+            assert!(disk_errors(&events).is_empty(), "{way}: {events:?}");
+            set_readonly(&f.file(), false);
+
+            let f = fx("win-ro-save-blob", b"v1");
+            set_readonly(&f.file(), true);
+            let s = f.open_blob().unwrap();
+            let c = s.join(agent(), Stay::Held).unwrap().conn;
+            let base = s.status().unwrap().version;
+            let w = s.write_bytes(c, b"v2", base).unwrap();
+            assert!(w.written, "{way}: a read-only file is saved: {w:?}");
+            assert_eq!(fs::read(f.file()).unwrap(), b"v2", "{way}");
+            assert!(is_readonly(&f.file()), "{way}: it stays read-only");
+            assert_eq!(f.beside(), ["x.md"], "{way}: nothing left beside it");
+            set_readonly(&f.file(), false);
+        };
+        match way {
+            "replace" => run(),
+            _ => beneath::force_recheck::with(run),
+        }
+    }
+    swap_ran();
+}
+
+/// A read-only file deleted in the gap stays deleted, with nothing left beside it (no temp file:
+/// the temp file is never made read-only) and no disk error.
+#[cfg(windows)]
+#[test]
+fn a_read_only_file_deleted_in_the_save_gap_leaves_nothing_beside_it() {
+    every_way(|way, gap| {
+        let f = fx("win-ro-delete-gap", b"inside\n");
+        set_readonly(&f.file(), true);
+        let s = f.open_text().unwrap();
+        let c = s.join(agent(), Stay::Held).unwrap().conn;
+        s.replace_text(c, TextFilePack::ROOT, "edited\n").unwrap();
+        let file = f.file();
+        at_gap(gap, move || {
+            set_readonly(&file, false);
+            fs::remove_file(&file).unwrap();
+        });
+        let from = f.events_len();
+        let o = s.flush(c).unwrap();
+        assert!(!f.file().exists(), "{way}: a deleted file came back");
+        assert_eq!(o.disk, Some(DiskState::Missing), "{way}: gone: {o:?}");
+        assert!(
+            f.beside().is_empty(),
+            "{way}: left beside it: {:?}",
+            f.beside()
+        );
+        let events = f.events_from(from);
+        assert!(disk_errors(&events).is_empty(), "{way}: {events:?}");
+    });
+}
+
+/// A read-only file another program replaces by a rename-save in the gap (its own file read-only
+/// too): its file stays in place, read-only, never ours with theirs set beside it; the save gives
+/// up (nothing written, the doc still unwritten, never reported clean), and the next save takes
+/// their file in first. A live doc and a tier-0 doc.
+#[cfg(windows)]
+#[test]
+fn a_read_only_file_replaced_in_the_save_gap_keeps_theirs() {
+    every_way(|way, gap| {
+        let f = fx("win-ro-app-gap", b"one\ntwo\nthree\n");
+        set_readonly(&f.file(), true);
+        let s = f.open_text().unwrap();
+        let c = s.join(agent(), Stay::Held).unwrap().conn;
+        s.replace_text(c, TextFilePack::ROOT, "ONE\ntwo\nthree\n")
+            .unwrap();
+        let (app, file) = (f.ws.join("sub/.app-save"), f.file());
+        fs::write(&app, b"one\ntwo\nTHREE\n").unwrap();
+        set_readonly(&app, true);
+        let app_id = id(&app);
+        at_gap(gap, move || {
+            set_readonly(&file, false);
+            fs::rename(&app, &file).unwrap();
+        });
+        let o = s.flush(c).unwrap();
+        assert_eq!(
+            fs::read(f.file()).unwrap(),
+            b"one\ntwo\nTHREE\n",
+            "{way}: the app's file was lost"
+        );
+        assert_eq!(id(&f.file()), app_id, "{way}: the app's file was lost");
+        assert!(is_readonly(&f.file()), "{way}: theirs stays read-only");
+        assert!(!o.written, "{way}: nothing written: {o:?}");
+        assert!(
+            !matches!(o.disk, Some(DiskState::Missing | DiskState::Clean)),
+            "{way}: the doc is still unwritten: {o:?}"
+        );
+        assert_eq!(f.beside(), ["x.md"], "{way}: nothing kept beside it");
+        // the next save takes their file in first, then writes both changes, read-only still
+        let o = s.flush(c).unwrap();
+        assert!(o.written, "{way}: the next save is written: {o:?}");
+        assert_eq!(fs::read(f.file()).unwrap(), b"ONE\ntwo\nTHREE\n", "{way}");
+        assert!(is_readonly(&f.file()), "{way}: it stays read-only");
+        set_readonly(&f.file(), false);
+
+        let f = fx("win-ro-app-gap-blob", b"v1");
+        set_readonly(&f.file(), true);
+        let s = f.open_blob().unwrap();
+        let c = s.join(agent(), Stay::Held).unwrap().conn;
+        let (app, file) = (f.ws.join("sub/.app-save"), f.file());
+        fs::write(&app, b"theirs").unwrap();
+        set_readonly(&app, true);
+        let app_id = id(&app);
+        at_gap(gap, move || {
+            set_readonly(&file, false);
+            fs::rename(&app, &file).unwrap();
+        });
+        let base = s.status().unwrap().version;
+        let w = s.write_bytes(c, b"ours", base).unwrap();
+        assert_eq!(
+            fs::read(f.file()).unwrap(),
+            b"theirs",
+            "{way}: the app's file was lost"
+        );
+        assert_eq!(id(&f.file()), app_id, "{way}: the app's file was lost");
+        assert!(!w.written, "{way}: nothing written: {w:?}");
+        let disk = s.status().unwrap().disk;
+        assert!(
+            !matches!(disk, Some(DiskState::Missing | DiskState::Clean)),
+            "{way}: never reported clean: {disk:?}"
+        );
+        assert_eq!(f.beside(), ["x.md"], "{way}: nothing kept beside it");
+        set_readonly(&f.file(), false);
+    });
+    swap_ran();
+}
+
+/// A link put at the file's place in the gap is never followed: the save gives up as a delete
+/// does (the typed refusal, `Missing`), the link's target is untouched, the link is left as it
+/// is, and nothing is left beside it. Making a file link on Windows needs Developer Mode or an
+/// administrator: without it the row fails at its first step and says so.
+#[cfg(windows)]
+#[test]
+fn a_link_put_at_the_file_in_the_save_gap_is_never_followed() {
+    every_way(|way, gap| {
+        let f = fx("win-link-gap", b"inside\n");
+        let outside = f.dir.join("outside.md");
+        fs::write(&outside, b"OUTSIDE\n").unwrap();
+        let s = f.open_text().unwrap();
+        let c = s.join(agent(), Stay::Held).unwrap().conn;
+        s.replace_text(c, TextFilePack::ROOT, "edited\n").unwrap();
+        let (file, target) = (f.file(), outside.clone());
+        at_gap(gap, move || {
+            fs::remove_file(&file).unwrap();
+            std::os::windows::fs::symlink_file(&target, &file).unwrap_or_else(|e| {
+                panic!("the row makes a file link: Developer Mode or an administrator: {e}")
+            });
+        });
+        let o = s.flush(c).unwrap();
+        assert_eq!(
+            fs::read(&outside).unwrap(),
+            b"OUTSIDE\n",
+            "{way}: written through a link"
+        );
+        assert!(!o.written, "{way}: nothing written: {o:?}");
+        assert_eq!(o.disk, Some(DiskState::Missing), "{way}: the typed refusal");
+        assert!(
+            fs::symlink_metadata(f.file()).unwrap().is_symlink(),
+            "{way}: the link is left as it is"
+        );
+        assert_eq!(f.beside(), ["x.md"], "{way}: nothing left beside it");
+    });
 }

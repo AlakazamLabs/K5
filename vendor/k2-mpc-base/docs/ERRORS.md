@@ -125,6 +125,7 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 | `MPC-E116` | `forbidden_comment` | 3 | K-ANN-6 | `comment`, `reply`, `resolve`, `resolve --reopen`, `reanchor` | live |
 | `MPC-E117` | `forbidden_comment_author` | 3 | K-ANN-6 | `comment --delete` | live |
 | `MPC-E118` | `server_too_old` | 4 | client/WIRE.md (Server too old) | `(sync)` | live |
+| `MPC-E119` | `doing_too_long` | 2 | presence: the doing line (v0.29.1) | `(host)` | live |
 | `MPC-E120` | `tool_unsupported` | 2 | K-PAR-7 | `@run_tool` | live |
 | `MPC-E121` | `tool_refused` | 2 | K-PAR-7, K-SEC-6 | `@run_tool` | live |
 | `MPC-E122` | `tool_usage` | 2 | K-EXIT-1 | `@run_tool` | live |
@@ -169,15 +170,16 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 | `MPC-E175` | `over_budget` | 2 | K-READ-2 | `@pack`, `@index` | live |
 | `MPC-E176` | `line_address_unreliable` | 2 | K-ADDR-4, K-PAR-7 | `@pack` | live |
 | `MPC-E177` | `line_address_unknown` | 2 | K-ADDR-4 | `claim`, `@pack` | live |
+| `MPC-E178` | `text_too_short` | 2 | K-PURGE-1 (a purge by text) | `(host)` | live |
 | `MPC-E180` | `opened_version_unknown` | 4 | outside saves: the version the app opened | `(host)` | live |
 | `MPC-E181` | `opened_version_gone` | 8 | outside saves: the version the app opened | `(host)` | live |
 | `MPC-E182` | `opened_no_file` | 2 | outside saves: the version the app opened | `(host)` | live |
 | `MPC-E183` | `native_equivocation` | 2 | the native engine (a Beta): one line per writer | `(sync)` | live |
-| `MPC-E191` | `engine_switch_busy` | 1 | switching a doc's engine: under the doc's lock, alone | `switch_to_native`, `switch_to_standard`, `revert_switch`, `(host)` | live |
-| `MPC-E192` | `engine_switch_mismatch` | 2 | switching a doc's engine: checked before it counts | `switch_to_native`, `switch_to_standard`, `revert_switch`, `(host)` | live |
-| `MPC-E193` | `engine_switch_pending` | 2 | switching a doc's engine: the old copy stays until confirmed | `switch_to_native`, `switch_to_standard`, `(host)` | live |
-| `MPC-E194` | `engine_switch_none_pending` | 2 | switching a doc's engine: a revert needs a pending switch | `revert_switch`, `(host)` | live |
-| `MPC-E195` | `engine_switch_needs_engine` | 6 | switching a doc's engine: a build without the native engine can't restore its copy | `revert_switch`, `(host)` | live |
+| `MPC-E191` | `engine_switch_busy` | 1 | switching a doc's engine: under the doc's lock, alone | `switch_to_native`, `(host)` | live |
+| `MPC-E192` | `engine_switch_mismatch` | 2 | switching a doc's engine: checked before it counts | `switch_to_native`, `(host)` | live |
+| `MPC-E193` | `engine_switch_pending` | 2 | switching a doc's engine: the old copy stays until confirmed | `switch_to_native`, `(host)` | live |
+| `MPC-E194` | `engine_switch_none_pending` | 2 | switching a doc's engine: a revert needs a pending switch | `(host)` | retired |
+| `MPC-E195` | `engine_switch_needs_engine` | 6 | switching a doc's engine: a build without the native engine can't restore its copy | `(host)` | retired |
 | `MPC-E196` | `engine_switch_beta_off` | 2 | switching a doc's engine: to the native engine (a Beta) only with the Beta on | `switch_to_native`, `(host)` | live |
 
 ### MPC-E101 `forbidden_read`
@@ -317,6 +319,14 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 - **Rule:** client/WIRE.md (Server too old)
 - **Exit:** 4
 - **Reached by:** the JS client: a welcome whose wire is below its minWire (LiveOptions.minWire)
+
+### MPC-E119 `doing_too_long`
+
+- **Message:** `a doing line is at most {max} characters; this one has {chars}`
+- **Next:** The line on what you are doing is longer than the kit keeps. Nothing changed: your line is as it was. Say it in at most that many characters (details.max) and set it again.
+- **Rule:** presence: the doing line (v0.29.1)
+- **Exit:** 2
+- **Reached by:** a host's set_doing call (session/doing_bounds_tests.rs)
 
 ### MPC-E120 `tool_unsupported`
 
@@ -574,7 +584,7 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 ### MPC-E166 `native_one_replica`
 
 - **Message:** `this doc is on the native engine (a Beta), which keeps one copy, on the host; it can't be synced to another copy`
-- **Next:** Nothing was sent or applied. People and agents edit this doc through the host's verbs, on the host's one copy. To sync copies of it, switch the doc back to the standard engine.
+- **Next:** Nothing was sent or applied. People and agents edit this doc through the host's verbs, on the host's one copy, and a doc on the native engine is never synced to other copies.
 - **Rule:** the native engine (a Beta): one replica, the host's
 - **Exit:** 2
 - **Reached by:** sync bytes for a native doc: a second replica (feature native)
@@ -590,7 +600,7 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 ### MPC-E168 `native_no_yjs`
 
 - **Message:** `this doc is on the native engine; Yjs sync bytes can't reach it`
-- **Next:** Nothing was applied. A doc on the native engine takes no Yjs sync: edit it through the host's verbs, or switch the doc back to the standard engine to sync it with Yjs.
+- **Next:** Nothing was applied. A doc on the native engine takes no Yjs sync: edit it through the host's verbs.
 - **Rule:** the native engine (a Beta): no Yjs sync
 - **Exit:** 2
 - **Reached by:** Yjs sync bytes for a native doc (feature native)
@@ -599,14 +609,15 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 
 - **Message:** `this doc is on the native engine (format {stored_format}), which this build doesn't have`
 - **Next:** The doc was made on the native engine, and this build doesn't include that engine, so the doc was not opened. Nothing in it changed. The store and its other docs work as usual. Open this doc with a build that has the native engine; don't retry here.
+- **Next step:** `open`. with a build that has the native engine: this build refuses the doc each time.
 - **Rule:** the native engine: a build without it refuses its docs one by one
 - **Exit:** 6
-- **Reached by:** a native doc in a store opened by a build without the native engine
+- **Reached by:** a native doc in a store opened by a build without the native engine, or a doc whose switch must be restored to an old copy on the native engine
 
 ### MPC-E170 `ambiguous_address`
 
 - **Message:** `{given} names more than one {what}`
-- **Next:** The address you gave names more than one thing (a name or a value two of them share), so nothing was read or applied; the kit never picks the first one. details.candidates lists each one's own address (its key or ID) and where it is now: run the verb again with the address of the one you mean.
+- **Next:** The address you gave names more than one thing (a name or a value two of them share), so nothing was read or applied; the kit never picks the first one. details.candidates lists each one's own address (its key or ID) and where it is now, the first 20 in the doc's order, and details.candidates_total how many there are: run the verb again with the address of the one you mean.
 - **Rule:** K-ADDR-2, K-EXIT-1
 - **Exit:** 2
 
@@ -661,6 +672,14 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 - **Rule:** K-ADDR-4
 - **Exit:** 2
 
+### MPC-E178 `text_too_short`
+
+- **Message:** `{why}`
+- **Next:** The message is a whole sentence for the owner, with what to do instead. Nothing was deleted.
+- **Rule:** K-PURGE-1 (a purge by text)
+- **Exit:** 2
+- **Reached by:** an owner's purge by text (tests/tier0_verbs.rs)
+
 ### MPC-E180 `opened_version_unknown`
 
 - **Message:** `no version {version} of this doc`
@@ -696,11 +715,11 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 ### MPC-E191 `engine_switch_busy`
 
 - **Message:** `this doc's engine can't be switched now: {why}; nothing changed`
-- **Next:** Nothing changed, and the doc carries on on its engine: another live instance holds the doc, its cut or purge is running, or its file couldn't be written. Retry the switch shortly.
+- **Next:** Nothing changed, and the doc carries on on its engine: its file couldn't be written at its head, or the store's native id salt was made meanwhile. Retry the switch shortly.
 - **Next step:** `engine_info`. the doc's engine and any pending switch; then the same call again.
 - **Rule:** switching a doc's engine: under the doc's lock, alone
 - **Exit:** 1
-- **Reached by:** a switch of a doc another live instance holds, or whose file can't be written (the session's rows)
+- **Reached by:** a switch of a doc whose file can't be written, or whose store's salt was made meanwhile (the session's rows)
 
 ### MPC-E192 `engine_switch_mismatch`
 
@@ -713,34 +732,33 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 
 ### MPC-E193 `engine_switch_pending`
 
-- **Message:** `this doc's last engine switch isn't confirmed yet: confirm it or revert it first`
-- **Next:** Nothing changed. The doc's last engine switch keeps the old engine's copy until its owner confirms the switch (which drops that copy) or reverts it (which puts the doc back on its old engine, with the edits made since). Do one of those, then switch again.
-- **Next step:** `confirm_switch`. confirm the last switch (or revert it), then switch again.
+- **Message:** `this doc's last engine switch isn't confirmed yet: confirm it first`
+- **Next:** Nothing changed. The doc's last engine switch keeps the old engine's copy until its owner confirms the switch, which drops that copy. Confirm it, then try again.
+- **Next step:** `confirm_switch`. confirm the last switch, then try again.
 - **Rule:** switching a doc's engine: the old copy stays until confirmed
 - **Exit:** 2
-- **Reached by:** a second switch while one is pending (the session's rows)
+- **Reached by:** a demotion, or a switch, while an older kit's switch to the standard engine is pending (the session's rows)
 
 ### MPC-E194 `engine_switch_none_pending`
 
 - **Message:** `this doc has no engine switch to revert`
-- **Next:** Nothing changed. The doc has no pending engine switch: it was confirmed, reverted, or never made. The doc's engine info shows the engine it is on.
-- **Next step:** `engine_info`. the engine the doc is on.
+- **Next:** Nothing returns this any more: the switch goes one way, to the native engine, and there is no revert. An older kit said it to a revert with no switch pending.
 - **Rule:** switching a doc's engine: a revert needs a pending switch
 - **Exit:** 2
+- **Status:** retired in 0.29.0; never reused
 
 ### MPC-E195 `engine_switch_needs_engine`
 
 - **Message:** `this doc's old copy is on the native engine (format {stored_format}), which this build doesn't have: it can't be reverted here`
-- **Next:** Nothing changed. Revert the switch with a build that has the native engine, or confirm it here, which drops the old copy and keeps the doc on the standard engine.
-- **Next step:** `confirm_switch`. keep the doc on the standard engine, the old copy dropped.
+- **Next:** Nothing returns this any more: there is no revert. An open that must restore an old copy on the native engine, on a build without it, is refused MPC-E169, that doc alone.
 - **Rule:** switching a doc's engine: a build without the native engine can't restore its copy
 - **Exit:** 6
-- **Reached by:** a revert to the native engine on a build without it (the store's rows)
+- **Status:** retired in 0.29.0; never reused
 
 ### MPC-E196 `engine_switch_beta_off`
 
 - **Message:** `the native engine (a Beta) is off on this host: a doc can't be switched to it`
-- **Next:** Nothing changed: the doc stays on the standard engine. Ask the host's owner to turn the native engine Beta on, then switch again. Switching a doc back to the standard engine is never refused for this.
+- **Next:** Nothing changed: the doc stays on the standard engine. Ask the host's owner to turn the native engine Beta on, then switch again.
 - **Next step:** `engine_info`. the doc stays on the standard engine.
 - **Rule:** switching a doc's engine: to the native engine (a Beta) only with the Beta on
 - **Exit:** 2
@@ -757,6 +775,7 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 | `MPC-E206` | `history_lost` | 0 | U6, U18, K-HIST-17 | `undo`, `redo`, `undo --partial`, `undo --drop` | live |
 | `MPC-E207` | `cleared_by_purge` | 0 | U19, K-PURGE-4 | `undo`, `redo`, `undo --partial`, `undo --drop` | live |
 | `MPC-E208` | `version_no_carrier` | 4 | the carrier's bytes | `show --version`, `(host)` | live |
+| `MPC-E209` | `named_by_person` | 3 | K-HIST-9 | `version --name` | live |
 
 ### MPC-E201 `undo_conflict`
 
@@ -821,6 +840,14 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 - **Next step:** `log`. This version's file can't be rebuilt exactly; its content is still readable, and a later version or the file now may serve instead.
 - **Rule:** the carrier's bytes
 - **Exit:** 4
+
+### MPC-E209 `named_by_person`
+
+- **Message:** `version {version} has a name that isn't a program's to change; nothing changed`
+- **Next:** A person named this version, or it is the doc's original under the kit's own name, so an agent or an app can neither replace the name nor take it off. (A version named before the kit noted who did counts as a person's.) Don't retry: give another version the name (without --version, the doc as it is now), or ask a person.
+- **Next step:** `log`. That version's name isn't yours to change; give another one the name (log lists them, or name the doc as it is now), or ask a person to change it.
+- **Rule:** K-HIST-9
+- **Exit:** 3
 
 ## 3xx: presence and claims
 
@@ -924,6 +951,9 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 | `MPC-E413` | `save_mismatch` | 1 | K-T0-5, K-DISK-2 | `(host)` | live |
 | `MPC-E414` | `save_ticket_invalid` | 2 | K-T0-5 | `(host)` | live |
 | `MPC-E415` | `declined_live_too_large` | 4 | K-PACK-4, K-DISK-8, K-CSV-7 | `*` | live |
+| `MPC-E416` | `already_open` | 4 | K-DISK-14 (one file, one doc) | `(host)` | live |
+| `MPC-E417` | `file_busy` | 1 | K-DISK-14 (one file, one doc) | `(host)` | live |
+| `MPC-E419` | `file_in_use` | 1 | K-DISK-2, K-DISK-10 | `flush`, `mv`, `(host)` | live |
 
 ### MPC-E401 `declined_too_large`
 
@@ -1022,6 +1052,29 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 - **Rule:** K-PACK-4, K-DISK-8, K-CSV-7
 - **Exit:** 4
 
+### MPC-E416 `already_open`
+
+- **Message:** `this file is already open under another name (already_open)`
+- **Next:** One file opens as one doc, and this one is open already under another name: the same name spelled another way (another case, a short name), or the name it had before only its case was changed. Nothing was read or made. Ask for the doc by the file's own name; if the file was just renamed, try again once the host has renamed its doc.
+- **Rule:** K-DISK-14 (one file, one doc)
+- **Exit:** 4
+
+### MPC-E417 `file_busy`
+
+- **Message:** `this file is being opened or closed right now, under another name; try again (file_busy)`
+- **Next:** The same file's doc, under another name, is still opening and may fail, or is closing and writes the file a last time: there is no doc to go to. Nothing was read or made: try again in a moment.
+- **Rule:** K-DISK-14 (one file, one doc)
+- **Exit:** 1
+- **Reached by:** two opens of one file at once, under two names (the session's rows)
+
+### MPC-E419 `file_in_use`
+
+- **Message:** `Another program is using this file right now. Try again in a moment.`
+- **Next:** Another program (a virus scanner, a backup, an app saving it) has the file and shares it with nobody for now. Nothing is lost: the doc keeps its changes, and they are written once the file is free. Try again in a moment.
+- **Rule:** K-DISK-2, K-DISK-10
+- **Exit:** 1
+- **Reached by:** another program's hold on the file, on Windows (the session's rows)
+
 ## 5xx: store
 
 | Id | Name | Exit | Rule | Verbs | Status |
@@ -1051,8 +1104,9 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 | `MPC-E523` | `purge_doc_open` | 6 | no purge of an open doc | `purge` | live |
 | `MPC-E524` | `cut_pending_records` | 6 | a cut after the commit | `(host)` | live |
 | `MPC-E525` | `cut_doc_open` | 6 | no cut of an open doc | `(host)` | live |
-| `MPC-E526` | `store_recovering` | 1 | grouped commits | `*` | live |
+| `MPC-E526` | `store_recovering` | 1 | a commit failed at the disk | `*` | live |
 | `MPC-E527` | `entry_engine_refused` | 6 | a log of one engine | `(host)` | live |
+| `MPC-E528` | `let_go` | 1 | a doc let go | `*` | live |
 
 ### MPC-E501 `store_failed`
 
@@ -1256,10 +1310,10 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 ### MPC-E526 `store_recovering`
 
 - **Message:** `the store is recovering after a commit failed at the disk; retry`
-- **Next:** The store groups its commits, and one failed at the disk, so the changes not yet on disk are gone from it. Until the host reopens the store at its durable state and reloads every live doc from it, nothing of the store is read or written, so no one acts on changes that are about to be dropped. Nothing was applied. Retry: the doc is then at its durable state, and a change after it may be missing; read the doc again before writing at a base.
-- **Rule:** grouped commits
+- **Next:** A commit failed at the disk (a full disk, say), and the store can't be written again until it is reopened. Until the host reopens the store at its durable state and reloads every live doc from it (its next tick or flush), nothing of the store is read or written, so no one acts on a change the store doesn't hold; with grouped commits, the changes not yet on disk are gone too. Nothing was applied. Retry: the doc is then at its durable state, and a change after it may be missing; read the doc again before writing at a base. While the disk stays full, each tick tries the reopen again: free space on it.
+- **Rule:** a commit failed at the disk
 - **Exit:** 1
-- **Reached by:** a read or a write of a grouped store between a commit failing at the disk and the host's next tick or flush
+- **Reached by:** a read or a write of a store between a commit failing at the disk and the host's next tick or flush, which reopens it
 
 ### MPC-E527 `entry_engine_refused`
 
@@ -1269,6 +1323,15 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 - **Exit:** 6
 - **Reached by:** a store write of a log entry another engine made, or of an engine stamp the doc's log doesn't fit (a kit bug)
 
+### MPC-E528 `let_go`
+
+- **Message:** `the manager let this doc go after a failed commit or move, while a call held it; open it again`
+- **Next:** A commit or a move failed at the disk while a call held this doc for longer than the manager waits for one, so the manager let the doc go instead of reloading it or moving it back. Letting it go loses nothing: its file is as it was, and when it is opened again it loads afresh from the store at what the disk holds, as every doc does after a failed commit.
+- **Next step:** `open`. The manager let this doc go after a failed commit or move; open it again, then run your verb. Letting it go lost nothing.
+- **Rule:** a doc let go
+- **Exit:** 1
+- **Reached by:** a doc a call held past the manager's wait when a commit or a move failed at the disk (the grouped rows)
+
 ## 6xx: erasure
 
 | Id | Name | Exit | Rule | Verbs | Status |
@@ -1276,6 +1339,8 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 | `MPC-E601` | `purge_current_version` | 2 | K-T0-9, K-PURGE-1 | `purge` | live |
 | `MPC-E602` | `purged_version` | 4 | K-PURGE-4 | `show --version`, `restore` | live |
 | `MPC-E603` | `cache_key_destroyed` | 4 | K-PURGE-13 | `(host)` | live |
+| `MPC-E604` | `purge_waiting` | 2 | K-PURGE-1 (the door: changes waiting) | `(host)` | live |
+| `MPC-E605` | `purge_look_again` | 1 | K-PURGE-1 (the preview's token) | `(host)` | live |
 
 ### MPC-E601 `purge_current_version`
 
@@ -1299,6 +1364,22 @@ A host prints a refusal as **plain text**, the error's own wording with the id a
 - **Next:** The space's key was destroyed (its blobs were purged), so nothing sealed under a key derived from it can be read again, and no key of that generation is given again. Drop the cache: delete every entry sealed under that generation (details.generation), then seal new entries under the space's current key.
 - **Rule:** K-PURGE-13
 - **Exit:** 4
+
+### MPC-E604 `purge_waiting`
+
+- **Message:** `{why}`
+- **Next:** The message is a whole sentence for the owner. Nothing was deleted. The changes still waiting for a yes or no are in details.waiting: decide them first, or purge again with the flag that says to go ahead anyway (what they replaced then goes, and the question stays).
+- **Rule:** K-PURGE-1 (the door: changes waiting)
+- **Exit:** 2
+- **Reached by:** an owner's purge that would reach changes waiting for a yes or no (src/session/purge_waiting_tests.rs)
+
+### MPC-E605 `purge_look_again`
+
+- **Message:** `{why}`
+- **Next:** The message is a whole sentence for the owner. Nothing was deleted: what the purge would meet changed since its preview (the changes waiting for a yes or no, or the request). Show the new preview (details.waiting) and confirm with its token (details.token).
+- **Rule:** K-PURGE-1 (the preview's token)
+- **Exit:** 1
+- **Reached by:** an owner's purge with a preview's token (src/session/purge_waiting_tests.rs)
 
 ## 7xx: tier 0 and blobs
 
@@ -1590,8 +1671,9 @@ It covers structured file types too, a board's own verbs included (MPC-E830 to E
 | `MPC-E820` | `key_not_own` | 2 | writer-tagged keys | `@change` | live |
 | `MPC-E821` | `key_space_full` | 2 | writer-tagged keys | `(host)` | live |
 | `MPC-E822` | `keyed_at_limit` | 2 | K-CSV-7 (keyed docs) | `@change` | live |
-| `MPC-E823` | `pack_refused` | 2 | a pack's refusal by code (its own ids: Pack::errors; its check of a change: Pack::check_edit) | `@pack`, `@change`, `(sync)`, `(host)` | live |
+| `MPC-E823` | `pack_refused` | 2 | a pack's refusal by code (its own ids: Pack::errors; its check of a change: Pack::check_edit, BlobPack::check_change) | `@pack`, `@change`, `(sync)`, `(host)` | live |
 | `MPC-E824` | `base_unrendered` | 2 | render net | `write` | live |
+| `MPC-E825` | `dropped_not_restorable` | 2 | keyed drop: a key is never reused | `restore` | live |
 | `MPC-E830` | `conflict` | 1 | board file: object revs | `@file`, `update`, `delete`, `resolve`, `lock`, `check-set`, `check-remove`, `table-cell`, `table-remove-row`, `table-remove-column`, `move`, `group`, `ungroup`, `align`, `distribute`, `tidy`, `copy-style`, `apply`, `inverse` | live |
 | `MPC-E831` | `exists` | 1 | board file: unique ids | `@file`, `put-back`, `apply`, `inverse` | live |
 | `MPC-E832` | `busy` | 1 | board file: the save guard | `@file`, `add`, `update`, `delete`, `put-back`, `connect`, `react`, `vote`, `comment`, `reply`, `resolve`, `meta`, `lock`, `check-add`, `check-set`, `check-remove`, `table-cell`, `table-add-row`, `table-remove-row`, `table-add-column`, `table-remove-column`, `move`, `order`, `frame-order`, `group`, `ungroup`, `align`, `distribute`, `tidy`, `copy-style`, `duplicate`, `paste`, `connected-copy`, `mind-child`, `template`, `clear-blob`, `apply`, `inverse` | live |
@@ -1705,9 +1787,9 @@ It covers structured file types too, a board's own verbs included (MPC-E830 to E
 
 - **Message:** `{code}: the pack refused the call`
 - **Next:** The file type refused the call or the change: details.code is its own code for why (details.reason, for a change its check refused), details.next its own way forward when it gives one. Nothing was applied and the version didn't move. Do what details.next says; for a change the file type can't write to its file, make it through the file type's own verbs, or leave that part of the doc as it is.
-- **Rule:** a pack's refusal by code (its own ids: Pack::errors; its check of a change: Pack::check_edit)
+- **Rule:** a pack's refusal by code (its own ids: Pack::errors; its check of a change: Pack::check_edit, BlobPack::check_change)
 - **Exit:** 2
-- **Reached by:** a keyed pack's verb printing its refusal as text (tests/agent_results.rs), or its check of a live change (tests/pack_check_edit.rs)
+- **Reached by:** a keyed pack's verb printing its refusal as text (tests/agent_results.rs), or its check of a change (tests/pack_check_edit.rs, tests/tier0_verbs.rs)
 
 ### MPC-E824 `base_unrendered`
 
@@ -1715,6 +1797,15 @@ It covers structured file types too, a board's own verbs included (MPC-E830 to E
 - **Next:** Nothing was applied: the read of version details.base was given while the file couldn't be rendered, so its bytes were the file as last synced, not that version, and a write made from them can't be merged at it. Change the doc through the file type's verbs, which never need the file's bytes; once the file renders again, read it and write from that read.
 - **Rule:** render net
 - **Exit:** 2
+
+### MPC-E825 `dropped_not_restorable`
+
+- **Message:** `{reason}`
+- **Next:** A version restore or an outside save holds an element the kit dropped for good (deleted, then dropped once nothing could bring it back), and this file type can't bring it back under a new key whole (details.code says why). Nothing was applied, and nothing is written with a part missing. Make the element again with the file type's own verbs, or take its content from a version cut before its deletion (show --version).
+- **Next step:** `log`. The element was dropped and can't come back whole here: find a version cut before its deletion, read the element there and make it again.
+- **Rule:** keyed drop: a key is never reused
+- **Exit:** 2
+- **Reached by:** a restore or an outside save, by the pack's re-keying of a dropped element
 
 ### MPC-E830 `conflict`
 
@@ -1983,7 +2074,7 @@ It covers structured file types too, a board's own verbs included (MPC-E830 to E
 | `MPC-E904` | `claims_participant_cap` | 2 | claims (claims_per_participant) | `claim` | live |
 | `MPC-E905` | `claim_waiters_cap` | 2 | claims (claim_waiters_max) | `(host)` | live |
 | `MPC-E907` | `annotation_cap` | 2 | K-ANN-1 (annot_* limits) | `comment`, `reply`, `resolve`, `resolve --reopen`, `reanchor` | live |
-| `MPC-E908` | `writers_doc_cap` | 2 | writers (writers_max) | `@change` | live |
+| `MPC-E908` | `writers_doc_cap` | 2 | writers (writers_max) | `@change` | retired |
 | `MPC-E909` | `native_text_cap` | 2 | the native engine (a Beta): a doc's live text | `@change` | live |
 | `MPC-E910` | `live_file_cap` | 2 | a file type's live size limit (Pack::max_file_bytes) | `@change` | live |
 
@@ -2036,15 +2127,15 @@ It covers structured file types too, a board's own verbs included (MPC-E830 to E
 ### MPC-E908 `writers_doc_cap`
 
 - **Message:** `read-only: this doc has {count} writers (the most is {max})`
-- **Next:** This doc already holds as many writers as it allows, and writers stay in the doc for good, so this connection can read but not edit. Nothing changed. Don't retry in a loop: a reconnect from a device that has edited this doc before may edit again.
-- **Next step:** `cat`. The doc holds all the writers it allows, so this connection is read-only; read it, and don't retry in a loop.
+- **Next:** Nothing returns this any more: a doc at its writers cap (writers_max) is read-only for nobody. Whoever comes after edits under one writer they share, and blame and undo tell them apart. An older kit said it to a connection that could read but not edit.
 - **Rule:** writers (writers_max)
 - **Exit:** 2
+- **Status:** retired in 0.29.0; never reused
 
 ### MPC-E909 `native_text_cap`
 
 - **Message:** `this doc's live text would be {would_be} bytes, past the native engine's {limit}-byte cap`
-- **Next:** Nothing was applied, and nothing in the doc was dropped. A doc on the native engine (a Beta) holds at most details.limit bytes of live text, all its text together. Make the change smaller or remove text first; or switch the doc back to the standard engine.
+- **Next:** Nothing was applied, and nothing in the doc was dropped. A doc on the native engine (a Beta) holds at most details.limit bytes of live text, all its text together. Make the change smaller or remove text first.
 - **Rule:** the native engine (a Beta): a doc's live text
 - **Exit:** 2
 - **Reached by:** an edit past a native doc's live-text cap (feature native)
@@ -2085,3 +2176,4 @@ Reserved for the engine, which allocates its ranges (decode, admission and secur
 - `MPCE-E563` `load_check`
 - `MPCE-E584` `purge_switch_pending`
 - `MPCE-E585` `switch_token_mismatch`
+- `MPCE-E1018` `store_moved`

@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 
 use super::{
-    get_view_with, put_fonts, put_view, Digest, IndexJobError, IndexLimits, NodeKey, NodeRect,
-    NodeView, NotIndexedWhy, INDEX_ATTRS_MAX, INDEX_ATTR_KEY_MAX, INDEX_ATTR_VALUE_MAX,
-    INDEX_FONTS_MAX, INDEX_KEY_MAX, INDEX_KIND_MAX, INDEX_NAME_MAX, INDEX_SOURCE_MAX,
-    INDEX_WHY_MAX,
+    attrs::Gather, get_view_with, put_fonts, put_view, Attrs, Digest, IndexJobError, IndexLimits,
+    NodeKey, NodeRect, NodeView, NotIndexedWhy, INDEX_ATTRS_MAX, INDEX_ATTR_KEY_MAX,
+    INDEX_ATTR_VALUE_MAX, INDEX_FONTS_MAX, INDEX_KEY_MAX, INDEX_KIND_MAX, INDEX_NAME_MAX,
+    INDEX_SOURCE_MAX, INDEX_WHY_MAX,
 };
 use crate::session::BlobPack;
 use crate::store::enc::{R, W};
@@ -38,7 +38,7 @@ pub struct DraftNode {
     pub visible: bool,
     /// Plain text, at most [`IndexLimits::max_text_bytes`] (see [`cut_text`]).
     pub text: Option<String>,
-    pub attrs: BTreeMap<String, String>,
+    pub attrs: Attrs,
     /// Marks like `unreadable` or `text_truncated`, and the pack's own.
     pub flags: BTreeSet<String>,
     /// The raw digest of the record without content data ([`Digest`]).
@@ -46,7 +46,7 @@ pub struct DraftNode {
     /// The raw digest of the content data as stored, when it has some.
     pub content: Option<Digest>,
     /// Weak IDs for anchors, beside kind, name and bounds.
-    pub weak: BTreeMap<String, String>,
+    pub weak: Attrs,
     /// What a view draws of it that the fields above don't say (row format 2); `None`: nothing.
     pub view: Option<NodeView>,
     /// The raw digest of what draws it (a container's render closure; row format 2). Keyed
@@ -73,11 +73,11 @@ impl DraftNode {
             bounds: None,
             visible: true,
             text: None,
-            attrs: BTreeMap::new(),
+            attrs: Attrs::new(),
             flags: BTreeSet::new(),
             record,
             content: None,
-            weak: BTreeMap::new(),
+            weak: Attrs::new(),
             view: None,
             render: None,
             own: None,
@@ -218,7 +218,7 @@ fn word_ok(s: &str, max: usize) -> bool {
         })
 }
 
-fn check_map(what: &str, m: &BTreeMap<String, String>) -> Result<(), DraftFault> {
+fn check_map(what: &str, m: &Attrs) -> Result<(), DraftFault> {
     if m.len() > INDEX_ATTRS_MAX {
         return Err(DraftFault::Malformed(format!(
             "{what}: {} entries, the limit is {INDEX_ATTRS_MAX}",
@@ -259,7 +259,7 @@ impl IndexDraft {
                 "a source stamp over {INDEX_SOURCE_MAX} bytes"
             )));
         }
-        check_map("the doc attributes", &self.attrs)?;
+        check_map("the doc attributes", &self.attrs.iter().collect())?;
         #[cfg(any(test, feature = "differential"))]
         let no_depth_cap = mutant(crate::differential::IndexMutant::NoDepthCap);
         #[cfg(not(any(test, feature = "differential")))]
@@ -448,7 +448,8 @@ fn wf<T>(r: Result<T, crate::store::StoreError>) -> Result<T, IndexJobError> {
     r.map_err(|_| IndexJobError::BadResult("the result is truncated or malformed".to_owned()))
 }
 
-fn put_map(w: &mut W, m: &BTreeMap<String, String>) {
+/// The doc's attributes, held as a map, go as a node's do.
+fn put_map(w: &mut W, m: &Attrs) {
     w.u32(m.len() as u32);
     for (k, v) in m {
         w.str(k).str(v);
@@ -487,23 +488,23 @@ impl Budget {
     }
 }
 
-fn get_map(r: &mut R<'_>, budget: &mut Budget) -> Result<BTreeMap<String, String>, Stop> {
+fn get_map(r: &mut R<'_>, budget: &mut Budget) -> Result<Attrs, Stop> {
     let n = wf(r.u32())? as usize;
     if n > INDEX_ATTRS_MAX {
         return Err(
             IndexJobError::BadResult("an attribute map is over the limit".to_owned()).into(),
         );
     }
-    let mut out = BTreeMap::new();
+    let mut out = Gather::default();
     for _ in 0..n {
         let k = wf(r.str_max(INDEX_ATTR_KEY_MAX))?;
         let v = wf(r.str_max(INDEX_ATTR_VALUE_MAX))?;
         budget.string(&k)?;
         budget.string(&v)?;
         budget.charge(COST_ENTRY)?;
-        out.insert(k, v);
+        out.push(&k, &v);
     }
-    Ok(out)
+    Ok(out.done())
 }
 
 fn put_node(w: &mut W, n: &DraftNode, items: Items) {
@@ -671,7 +672,7 @@ impl IndexOutcome {
         })
         .u8(TAG_DRAFT);
         w.str(&draft.source);
-        put_map(&mut w, &draft.attrs);
+        put_map(&mut w, &draft.attrs.iter().collect());
         if items.view {
             put_fonts(&mut w, &draft.fonts);
         }
@@ -769,7 +770,7 @@ fn decode_draft(
 ) -> Result<IndexOutcome, Stop> {
     let source = wf(r.str_max(INDEX_SOURCE_MAX))?;
     budget.string(&source)?;
-    let attrs = get_map(r, budget)?;
+    let attrs = get_map(r, budget)?.into();
     let fonts = if items.view {
         get_fonts(r, budget)?
     } else {
@@ -945,7 +946,7 @@ mod tests {
         w.0.extend_from_slice(&WIRE_MAGIC);
         w.u8(WIRE_VERSION).u8(TAG_DRAFT);
         w.str(&d.source);
-        put_map(&mut w, &d.attrs);
+        put_map(&mut w, &d.attrs.iter().collect());
         w.u32(count);
         for n in &d.nodes {
             put_node(&mut w, n, Items::NONE);
@@ -1199,11 +1200,11 @@ mod tests {
         let mut w = W::default();
         w.0.extend_from_slice(&WIRE_MAGIC);
         w.u8(WIRE_VERSION).u8(TAG_DRAFT).str("f");
-        put_map(&mut w, &BTreeMap::new());
+        put_map(&mut w, &Attrs::new());
         w.u32(1);
         w.opt_str(None).str("kind").str("n").u32(0).u8(0).u8(1);
         w.opt_str(None);
-        put_map(&mut w, &BTreeMap::new());
+        put_map(&mut w, &Attrs::new());
         w.u32(0).bytes(&[1, 2, 3]);
         assert!(matches!(
             IndexOutcome::from_wire(&w.0, &limits()),

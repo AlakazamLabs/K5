@@ -327,7 +327,8 @@ impl OutsideSaveOutcome {
 pub struct OutsideSaveCopy {
     /// Its file name.
     pub name: String,
-    /// Its path relative to the doc's file's folder, as the kit records it.
+    /// Its path relative to the doc's file's folder, as the kit records it, `/` between the
+    /// names; `<outside>/` and its name when the copies' folder is outside the doc's root.
     pub path: String,
     /// Its doc address ([`DocKey::path`]) when the copy is itself a kit document: the host's
     /// [`Host::document_at`] for its file. `None` otherwise.
@@ -1417,7 +1418,7 @@ struct WatchSub {
 #[derive(Default)]
 pub(super) struct WatchHub {
     subs: Vec<WatchSub>,
-    buf: Vec<ChangeEvent>,
+    buf: Vec<Arc<ChangeEvent>>,
     next_id: u64,
 }
 
@@ -1428,8 +1429,8 @@ impl WatchHub {
     }
 
     /// Hold a change event for [`Session::flush_watch`].
-    pub(super) fn hold(&mut self, ev: &ChangeEvent) {
-        self.buf.push(ev.clone());
+    pub(super) fn hold(&mut self, ev: &Arc<ChangeEvent>) {
+        self.buf.push(Arc::clone(ev));
     }
 
     /// The connection left: its watches end (their receivers see the channel close).
@@ -1893,7 +1894,7 @@ impl Session {
     fn watch_change(
         &self,
         st: &State,
-        evs: &[ChangeEvent],
+        evs: &[Arc<ChangeEvent>],
         applied: &[ElemApplied],
         deltas: Option<ViewDeltas>,
         state: Option<&KeyedState>,
@@ -2056,21 +2057,18 @@ impl Session {
         });
     }
 
-    /// A kept-both save's conflict copy for its frame: `record` relative to the file's folder,
-    /// `real` its path, and its doc address when the host says it is a kit document.
+    /// A kept-both save's conflict copy for its frame: `record` as it leaves the kit, `real` its
+    /// path, and its doc address when the host says it is a kit document.
     pub(super) fn outside_save_copy(
         &self,
-        record: Option<&str>,
+        record: Option<String>,
         real: Option<&std::path::Path>,
     ) -> Option<OutsideSaveCopy> {
         let (record, real) = (record?, real?);
+        let name = real.file_name().and_then(|n| n.to_str());
         Some(OutsideSaveCopy {
-            name: real
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(record)
-                .to_owned(),
-            path: record.to_owned(),
+            name: name.unwrap_or(&record).to_owned(),
+            path: record,
             doc: self.host.document_at(real).map(|k| k.path),
         })
     }

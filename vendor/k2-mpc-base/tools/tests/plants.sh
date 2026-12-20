@@ -18,11 +18,23 @@
 #       files); the other rows keep the plant's AT and MSG. Every other line is plain rows.
 #   plants_selftest
 #       the harness's own cases, on canned nextest logs (no build): the plain form, the per-row
-#       form, and a per-row row caught at the wrong file, which must be a FINDING.
+#       form, a per-row row caught at the wrong file, which must be a FINDING, and a row whose name
+#       ends another row's, which must be CAUGHT at its own place; and the shards'
+#       groups, on a made-up list of steps (each step in exactly one shard, a plant with its
+#       control, the self-test in every shard).
 #   plants_summary
-#       the part's result line.
+#       the part's result line (`=== RESULT plants: ...`, a shard's `=== RESULT plants:K: ...`).
 # Each prints `=== RESULT ...` lines and returns non-zero unless GREEN or CAUGHT, so the job
 # fails on a red control or a finding.
+#
+# Shards: the part runs as N jobs, PART=plants:1 ... plants:N (a row of tools/gate-parts.txt each;
+# tools/tests/full.sh sets PL_SHARD=K/N from it, N the number of those rows). Each `control` step
+# starts a group: the control and the steps after it, up to the next control (steps before the
+# first control are group 0). Shard K runs every group G with G mod N = K - 1 and leaves the others
+# out through tools/job.sh's STEP_FILTER: a step left out runs nothing, prints nothing and counts
+# as no step. plants_selftest runs in every shard. PART=plants (no shard) runs every group.
+# tools/add-up.sh adds the shards up as one part: every shard green at the commit, their tests
+# summed, and tools/each-target.sh's judge over the targets all of them ran.
 PL_T=$(mktemp -d)
 PL_CAUGHT=0; PL_FINDINGS=0; PL_GREEN=0; PL_RED=0
 # the line that starts a test thread's failure report, and its location
@@ -30,6 +42,29 @@ PL_FAIL_RX="thread '[^']*' ([(][0-9]+[)] )?panicked at "
 if [ "${NEXTEST:-1}" = 0 ]; then
   echo "plants: cargo-nextest is required (its report names each failed row)"; RC=1
 fi
+# the shard: PL_SHARD=K/N (tools/tests/full.sh, PART=plants:K), empty for the whole part
+PL_K=1; PL_N=1; PL_NAME=plants; PL_GROUP=0; PL_GROUPS_RUN=0; PL_LEFT=0
+if [ -n "${PL_SHARD:-}" ]; then
+  PL_K=${PL_SHARD%%/*}; PL_N=${PL_SHARD#*/}
+  case $PL_K/$PL_N in
+    [1-9]*/[1-9]*) case $PL_K$PL_N in *[!0-9]*) PL_N=0 ;; esac ;;
+    *) PL_N=0 ;;
+  esac
+  [ "$PL_N" -ge 1 ] && [ "$PL_K" -le "$PL_N" ] || { echo "plants: PL_SHARD=$PL_SHARD is not K/N with 1 <= K <= N" >&2; exit 2; }
+  PL_NAME=plants:$PL_K; STEP_FILTER=pl_skip
+  echo "plants: shard $PL_K of $PL_N: the groups G with G mod $PL_N = $((PL_K - 1)) (a group: a control and the steps after it)"
+fi
+# pl_skip LABEL CMD...: tools/job.sh's STEP_FILTER in a shard; 0 (leave the step out) for a step
+# of another shard's group. A `control` step starts the next group; the self-test is every shard's.
+pl_skip() {
+  case ${2:-} in
+    plants_selftest) return 1 ;;
+    control) PL_GROUP=$((PL_GROUP + 1))
+      [ $((PL_GROUP % PL_N)) -ne $((PL_K - 1)) ] || PL_GROUPS_RUN=$((PL_GROUPS_RUN + 1)) ;;
+  esac
+  [ $((PL_GROUP % PL_N)) -ne $((PL_K - 1)) ] || return 1
+  PL_LEFT=$((PL_LEFT + 1)); return 0
+}
 
 # pl_failed LOG: the failed rows, BINARY/TEST, one per line
 pl_failed() {
@@ -84,7 +119,8 @@ plant() {
   pl_bad=""
   while IFS= read -r pl_row; do
     [ -n "$pl_row" ] || continue
-    pl_th=${pl_row#*/}
+    # the test, after the last /: a bin's binary ID holds one too (`k2-mpc-perf::bin/k2-mpc-perf`)
+    pl_th=${pl_row##*/}
     pl_loc=$(grep -E "$PL_FAIL_RX" "$pl_log" | grep -F "thread '$pl_th' " | tail -1 | sed -E "s/.*$PL_FAIL_RX//; s/:\$//")
     pl_m=$(awk -v t="thread '$pl_th' " -v rx="$PL_FAIL_RX" 'index($0, t) && $0 ~ rx { getline m; last = m } END { print last }' "$pl_log" | sed 's/^ *//')
     # the row's own place when ROWS gives it one, else the plant's
@@ -153,9 +189,34 @@ plants_selftest() {
   pl_case FINDING per-row-keeps-the-plain-place 'b/m::t::one
      b/m::t::two | src/b.rs | row: two' src/a.rs 'row: one' \
     'b/m::t::one src/b.rs:1:1 row: two;b/m::t::two src/b.rs:9:1 row: two'
+  # a row whose name ends another row's name, the other failing last: each row's place is its
+  # own thread's, never the longer name's
+  pl_case CAUGHT per-row-name-ends-another 'b/m::t::one
+     b/am::t::one | src/b.rs | row: two' src/a.rs 'row: one' \
+    'b/m::t::one src/a.rs:1:1 row: one;b/am::t::one src/b.rs:9:1 row: two'
   pl_case FINDING per-row-missing 'b/m::t::one
      b/m::t::two | src/b.rs | row: two' src/a.rs 'row: one' \
     'b/m::t::one src/a.rs:1:1 row: one'
+  # the shards' groups, on made-up steps (LABEL CMD NAME): which steps shard K of N runs, each
+  # step in exactly one shard, a plant with the control before it, the self-test in each
+  pl_s_k=$PL_K; pl_s_n=$PL_N; pl_s_g=$PL_GROUP; pl_s_r=$PL_GROUPS_RUN; pl_s_l=$PL_LEFT
+  pl_shard_case() { # pl_shard_case K N WANT: the names of the steps shard K of N runs, in order
+    PL_K=$1; PL_N=$2; PL_GROUP=0; PL_GROUPS_RUN=0; PL_LEFT=0; pl_got=""
+    for pl_st in 'selftest plants_selftest selftest' 'a plant p0' 'b control c1' 'c plant p1a' 'd kept p1b' \
+        'e control c2' 'f plant p2' 'g control c3' 'h plant p3'; do
+      # shellcheck disable=SC2086
+      if ! pl_skip $pl_st; then pl_got="$pl_got ${pl_st##* }"; fi
+    done
+    if [ "$pl_got" = " $3" ]; then echo "plants selftest: shard $1 of $2: runs$pl_got, as expected"
+    else echo "plants selftest: shard $1 of $2: runs$pl_got, expected $3"; pl_s_bad=$((pl_s_bad + 1)); fi
+  }
+  pl_shard_case 1 2 'selftest p0 c2 p2'
+  pl_shard_case 2 2 'selftest c1 p1a p1b c3 p3'
+  pl_shard_case 1 3 'selftest p0 c3 p3'
+  pl_shard_case 2 3 'selftest c1 p1a p1b'
+  pl_shard_case 3 3 'selftest c2 p2'
+  pl_shard_case 1 1 'selftest p0 c1 p1a p1b c2 p2 c3 p3'
+  PL_K=$pl_s_k; PL_N=$pl_s_n; PL_GROUP=$pl_s_g; PL_GROUPS_RUN=$pl_s_r; PL_LEFT=$pl_s_l
   PL_CAUGHT=$pl_s_c; PL_FINDINGS=$pl_s_f
   if [ "$pl_s_bad" = 0 ]; then echo "plants selftest: every case as expected"; return 0; fi
   sed 's/^/plants selftest log: /' "$pl_s_log"
@@ -164,6 +225,14 @@ plants_selftest() {
 
 plants_summary() {
   if [ "$PL_RED" = 0 ] && [ "$PL_FINDINGS" = 0 ]; then pl_v=GREEN; else pl_v=RED; fi
-  echo "=== RESULT plants: $pl_v; controls $PL_GREEN green, $PL_RED red; plants $PL_CAUGHT caught, $PL_FINDINGS findings"
+  pl_sh=""
+  if [ -n "${PL_SHARD:-}" ]; then
+    pl_sh=" shard $PL_K of $PL_N: $PL_GROUPS_RUN of $PL_GROUP groups, $PL_LEFT steps left to the other shards;"
+    # a shard that ran no group checked nothing
+    [ "$PL_GROUPS_RUN" -gt 0 ] || { pl_v=RED; RC=1; pl_sh="$pl_sh NO GROUP RAN;"; }
+  fi
+  echo "=== RESULT $PL_NAME: $pl_v;$pl_sh controls $PL_GREEN green, $PL_RED red; plants $PL_CAUGHT caught, $PL_FINDINGS findings"
   rm -rf "$PL_T"
+  # the steps after the part (its targets, a runner's own checks) are every shard's
+  STEP_FILTER=""
 }

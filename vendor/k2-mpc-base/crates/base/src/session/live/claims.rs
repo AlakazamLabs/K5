@@ -402,7 +402,7 @@ impl Session {
         let Some((s, e, _)) = awareness::line_span(text, first, last) else {
             return Err(SessionError::BadPosition(format!(
                 "lines {first}..{last} of a {}-line text",
-                position::line_count(text)
+                text.line_count()
             )));
         };
         let pid = st.members[i].p.pid.clone();
@@ -547,6 +547,8 @@ impl Session {
     /// (a reservation).
     pub(super) fn end_claim(&self, st: &mut State, k: usize, how: ClaimEnd, now: u64, grant: bool) {
         let c = st.aware.claims.remove(k);
+        // its holder's claims count in the holds index (`holds.rs`)
+        self.hold_mark(st, &c.pid, None);
         let lines = if let Some(e) = &c.elems {
             Self::elem_lines(st, e)
         } else if let Some(cs) = &c.cells {
@@ -629,8 +631,14 @@ impl Session {
     /// `lines` as a claim or reservation ends). A schema's roots always exist; a missing one
     /// would give line 1.
     fn lines_now(&self, st: &State, root: &str, s: usize, e: usize) -> LineRange {
-        let text = self.text_of(st, root).map_or("", |(_, t)| t);
-        awareness::span_lines(root, text, s, e)
+        match self.text_of(st, root) {
+            Ok((_, text)) => awareness::span_lines(root, text, s, e),
+            Err(_) => LineRange {
+                root: root.to_owned(),
+                first: 1,
+                last: 1,
+            },
+        }
     }
 
     /// Reserve `root`'s span `(s, e)` (claim `claim`'s, now ended; on a grid, its span by
@@ -780,6 +788,56 @@ impl Session {
         }
         while let Some(k) = st.aware.claims.iter().position(|c| c.conn == conn) {
             self.end_claim(st, k, ClaimEnd::Left, now, true);
+        }
+    }
+
+    /// A purge's part in the claims (`live/purge.rs`): the notes `scope` takes go, the claims stay.
+    /// A purge of the whole history takes every note, one by text the notes that hold it (its
+    /// word rule, [`crate::store::TextQuery::takes`]), a person's removal the notes of their claims
+    /// and of the agents acting for them. A claim's note is memory only: the live claims, and the
+    /// roster's events not yet sent, are where it is. Run before the removed person's connections
+    /// go, so their claims are still there to be read.
+    pub(super) fn forget_claim_notes(st: &mut State, scope: &PurgeScope) {
+        // the plant: every note stays
+        if crate::beta_plant::planted("claim-notes-kept") {
+            return;
+        }
+        let query = match scope {
+            PurgeScope::Text(t) => crate::store::TextQuery::new(t).ok(),
+            _ => None,
+        };
+        let whose: std::collections::HashSet<String> = match scope {
+            PurgeScope::Participant { pid, .. } => st
+                .members
+                .iter()
+                .filter(|m| m.p.on_behalf_of.as_deref() == Some(pid.as_str()))
+                .map(|m| m.p.pid.clone())
+                .chain(std::iter::once(pid.clone()))
+                .collect(),
+            _ => Default::default(),
+        };
+        let goes = |who: &str, note: &str| match scope {
+            PurgeScope::History => true,
+            PurgeScope::Text(_) => query.as_ref().is_some_and(|q| q.takes(note)),
+            PurgeScope::Participant { .. } => whose.contains(who),
+            _ => false,
+        };
+        for c in st.aware.claims.iter_mut() {
+            if c.note.as_deref().is_some_and(|n| goes(&c.pid, n)) {
+                c.note = None;
+            }
+        }
+        for e in st.roster.pending_mut().iter_mut() {
+            let (who, note) = match e {
+                RosterEvent::ClaimStarted { who, note, .. }
+                | RosterEvent::ClaimStartedElems { who, note, .. }
+                | RosterEvent::ClaimStartedCells { who, note, .. } => (who, note),
+                _ => continue,
+            };
+            let who = who.pid().unwrap_or_default();
+            if note.as_deref().is_some_and(|n| goes(who, n)) {
+                *note = None;
+            }
         }
     }
 
@@ -1104,7 +1162,7 @@ impl Session {
                 }
             }
             if q.is_empty() {
-                store.set_overwrite_notes(self.doc_id, &[(pid, Vec::new())])?;
+                store.set_overwrite_notes(self.doc_id, &[(pid, Vec::new())], st.wa())?;
             } else {
                 st.aware.pending.insert(pid, q);
             }
@@ -1160,9 +1218,10 @@ impl Session {
             return Vec::new();
         };
         if let Ok(store) = self.store(st) {
-            let _ = store.set_overwrite_notes(self.doc_id, &[(pid.to_owned(), Vec::new())]);
+            let _ =
+                store.set_overwrite_notes(self.doc_id, &[(pid.to_owned(), Vec::new())], st.wa());
             for o in q.iter_mut().filter_map(|n| n.overwrite.as_mut()) {
-                self.grid_note_for_reader(store, o, rights);
+                self.grid_note_for_reader(st, o, rights);
             }
         }
         q
@@ -1171,14 +1230,9 @@ impl Session {
     /// A grid note as `rights` may have it, as a text doc's ([`Session::note_for_reader`]): the
     /// version that holds its live value only for a reader with the history right, and never
     /// for a withheld note (its value was purged); no `restore_from` without history.
-    fn grid_note_for_reader(
-        &self,
-        store: &crate::store::DocStore,
-        o: &mut Overwrite,
-        rights: &Rights,
-    ) {
+    fn grid_note_for_reader(&self, st: &State, o: &mut Overwrite, rights: &Rights) {
         o.version = if rights.history && !o.withheld {
-            o.version_of(self.version_before(store, o.before))
+            o.version_of(self.version_at(st, o.before))
         } else {
             None
         };
@@ -1195,9 +1249,9 @@ impl Session {
         &self,
         st: &State,
     ) -> HashMap<String, Vec<Overwrite>> {
-        let Ok(store) = self.store(st) else {
+        if self.store(st).is_err() {
             return HashMap::new();
-        };
+        }
         st.aware
             .pending
             .iter()
@@ -1212,29 +1266,13 @@ impl Session {
                     .iter()
                     .filter_map(|n| n.overwrite.clone())
                     .map(|mut o| {
-                        self.grid_note_for_reader(store, &mut o, &rights);
+                        self.grid_note_for_reader(st, &mut o, &rights);
                         o
                     })
                     .collect();
                 Some((pid.clone(), list))
             })
             .collect()
-    }
-
-    /// The newest version at or before change `before`: it holds the live value a change after
-    /// it overrode.
-    pub(super) fn version_before(
-        &self,
-        store: &crate::store::DocStore,
-        before: Seq,
-    ) -> Option<crate::store::VersionId> {
-        store
-            .version_infos(self.doc_id)
-            .ok()?
-            .into_iter()
-            .filter(|v| v.seq <= before)
-            .max_by_key(|v| (v.seq, v.id))
-            .map(|v| v.id)
     }
 
     /// Queue a grid note `o` for `pid`'s `q`: on its row's note if it has one for this change
@@ -1381,8 +1419,8 @@ impl Session {
 }
 
 /// The lines a byte span covers now, as `(first, last)`.
-fn line_pair(text: &str, s: usize, e: usize) -> (usize, usize) {
-    (position::line_of(text, s), position::line_of(text, e))
+fn line_pair(text: &crate::text::live::LiveText, s: usize, e: usize) -> (usize, usize) {
+    (text.line_of(s), text.line_of(e))
 }
 
 /// The planted fault [`crate::differential::ClaimMutant::EndAddressesDropped`]: a claim's end

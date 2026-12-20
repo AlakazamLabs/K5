@@ -45,6 +45,7 @@ use redb::{ReadableTable, TableDefinition, TableHandle, WriteTransaction};
 use super::blob::{adjust_ref, dec_row as dec_blob_row, space_in, BLOBS};
 use super::enc::{R, W};
 use super::history::{dec_version_head, has_table};
+use super::WriteAs;
 use super::{DocId, DocStore, Seq, StoreError, VersionId, VERSIONS};
 use crate::blob::BlobId;
 
@@ -340,20 +341,87 @@ pub(super) fn delete_rows(w: &WriteTransaction, id: DocId, now: u64) -> Result<(
 }
 
 /// The orphan sweep's hook for `live_carriers`: a doc an older kit deleted left its row and its
-/// count. The count goes back keeping the blob's time (an open has no host clock).
-pub(super) fn release_orphan(w: &WriteTransaction, id: DocId) -> Result<(), StoreError> {
-    if let Some(row) = row_in(w, id)? {
-        release(w, &row, None)?;
+/// count. The count goes back keeping the blob's time (an open has no host clock); a blob row this
+/// kit can't read gives nothing back ([`super::blob::release_kept_time`]): every open runs it. A
+/// carrier row it can't read gives nothing back either, goes with the doc's other rows, and is
+/// told once ([`orphan_unread`]).
+pub(super) fn release_orphan(
+    w: &WriteTransaction,
+    id: DocId,
+    passed: &mut Vec<super::PassedRow>,
+) -> Result<(), StoreError> {
+    if !has_table(w, LIVE_CARRIERS.name())? {
+        return Ok(());
+    }
+    let b = w
+        .open_table(LIVE_CARRIERS)?
+        .get(id)?
+        .map(|v| v.value().to_vec());
+    let Some(b) = b else {
+        return Ok(());
+    };
+    match dec_row(&b) {
+        Some(row) => super::blob::release_kept_time(w, row.no, &row.id, id, passed)?,
+        None => orphan_unread(passed, "live_carriers", id, None, &b),
     }
     Ok(())
 }
 
 /// The orphan sweep's hook for `version_carriers`, as [`release_orphan`].
-pub(super) fn release_orphan_versions(w: &WriteTransaction, id: DocId) -> Result<(), StoreError> {
-    for (_, row, _) in vrows_in(w, id)? {
-        release(w, &row, None)?;
+pub(super) fn release_orphan_versions(
+    w: &WriteTransaction,
+    id: DocId,
+    passed: &mut Vec<super::PassedRow>,
+) -> Result<(), StoreError> {
+    if !has_table(w, VERSION_CARRIERS.name())? {
+        return Ok(());
+    }
+    let mut rows = Vec::new();
+    for kv in w
+        .open_table(VERSION_CARRIERS)?
+        .range((id, 0)..=(id, u64::MAX))?
+    {
+        let (k, v) = kv?;
+        rows.push((k.value().1, v.value().to_vec()));
+    }
+    for (vid, b) in rows {
+        match dec_vrow(&b) {
+            Some((row, _)) => super::blob::release_kept_time(w, row.no, &row.id, id, passed)?,
+            None => orphan_unread(passed, "version_carriers", id, Some(vid), &b),
+        }
     }
     Ok(())
+}
+
+/// A carrier row of a deleted doc this kit can't read: it gives no count back, and is told
+/// (`table`, the doc, `at` the version) with the blob it names where its start still reads, as a
+/// later kit's longer row does. The count it held may stay on that blob, one too high.
+fn orphan_unread(
+    passed: &mut Vec<super::PassedRow>,
+    table: &'static str,
+    doc: DocId,
+    at: Option<VersionId>,
+    b: &[u8],
+) {
+    if crate::beta_plant::planted("orphan-carrier-row-silent") {
+        return;
+    }
+    let named = || {
+        let mut r = R::new(b, "carrier");
+        if r.u8().ok()? != 1 {
+            return None;
+        }
+        r.u64().ok()?;
+        BlobId::from_slice(&r.bytes().ok()?)
+    };
+    passed.push(super::PassedRow {
+        table,
+        doc: Some(doc),
+        blob: named(),
+        at,
+        done: super::PassedRow::REMOVED_WITH_ITS_DOC,
+        counts_kept: 1,
+    });
 }
 
 impl DocStore {
@@ -421,8 +489,9 @@ impl DocStore {
         seq: Seq,
         now: u64,
         pairing: Option<&[u8]>,
+        wa: WriteAs,
     ) -> Result<Vec<Released>, StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let old = row_in(&w, doc)?;
         let new = match new {
             Some((space, id, size)) => Some(CarrierRow {
@@ -472,7 +541,10 @@ impl DocStore {
                     let mut out = Vec::new();
                     for kv in t.range((doc, 0)..=(doc, u64::MAX))? {
                         let (k, v) = kv?;
-                        let h = dec_version_head(k.value().1, v.value())?;
+                        // one that can't be read takes no carrier
+                        let Ok(h) = dec_version_head(k.value().1, v.value()) else {
+                            continue;
+                        };
                         if h.seq == seq && !have.contains(&h.id) {
                             out.push((h.id, h.seq));
                         }
@@ -532,8 +604,9 @@ impl DocStore {
         doc: DocId,
         seq: Seq,
         keys: &[u8],
+        wa: WriteAs,
     ) -> Result<(), StoreError> {
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         if let Some(live) = row_in(&w, doc)? {
             put_pairing_in(
                 &w,
@@ -556,11 +629,12 @@ impl DocStore {
         doc: DocId,
         vids: &[VersionId],
         now: u64,
+        wa: WriteAs,
     ) -> Result<Vec<Released>, StoreError> {
         if vids.is_empty() {
             return Ok(Vec::new());
         }
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         let gone = drop_versions_in(&w, doc, vids, Some(now))?;
         let gone = unreferenced(&w, gone)?;
         w.commit()?;
@@ -569,7 +643,12 @@ impl DocStore {
 
     /// Give back the counts of version carriers whose version is gone (an older kit's retention
     /// left them), at `now`. Writes nothing when there are none.
-    pub(crate) fn sweep_version_carriers(&self, doc: DocId, now: u64) -> Result<(), StoreError> {
+    pub(crate) fn sweep_version_carriers(
+        &self,
+        doc: DocId,
+        now: u64,
+        wa: WriteAs,
+    ) -> Result<(), StoreError> {
         let orphans: Vec<VersionId> = {
             let r = self.begin_read()?;
             let t = match r.open_table(VERSION_CARRIERS) {
@@ -599,7 +678,7 @@ impl DocStore {
         if orphans.is_empty() {
             return Ok(());
         }
-        let w = self.begin_write()?;
+        let w = self.begin_write(wa)?;
         drop_versions_in(&w, doc, &orphans, Some(now))?;
         w.commit()?;
         Ok(())

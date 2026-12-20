@@ -76,7 +76,8 @@ pub enum VerbInput {
 
 /// A verb's function: from the context, the version's bytes and the arguments after the verb's
 /// words (the kit's flags taken out), to its output or a refusal. **Pure**: the same version
-/// and arguments give the same output; no state, no clock, no I/O.
+/// and arguments, by the same participant at the same time ([`BlobVerbCtx::participant`],
+/// [`BlobVerbCtx::now_ms`]), give the same output; no state, no clock of its own, no I/O.
 pub type BlobVerbFn = fn(
     &BlobVerbCtx<'_>,
     &mut dyn Read,
@@ -191,9 +192,48 @@ pub struct MergeBound {
     pub fits: bool,
 }
 
-/// What a verb computes on: the version, its index, and the kit's bounds. It carries no
-/// dry-run flag: a verb computes the same thing either way.
+/// Who runs a verb, and the time it is given: the participant as the session admitted the call,
+/// and the host's clock as it was read then, or the previewed time `--expect` carries
+/// ([`Expect::time`]). One per call: a plan on a moved head, a `--base` call's run at its base
+/// and every call of a batch have the same.
+pub(super) struct Caller {
+    pub(super) p: Participant,
+    time: u64,
+    /// A run of the call asked for the time ([`BlobVerbCtx::now_ms`]).
+    asked: std::sync::atomic::AtomicBool,
+}
+
+impl Caller {
+    /// `p`, admitted at `now`, with the call's flags `f`.
+    pub(super) fn new(p: Participant, now: u64, f: &KitFlags) -> Self {
+        // the planted fault: the previewed time isn't given to the verb
+        let previewed = f
+            .expect
+            .as_ref()
+            .filter(|_| !planted!(ExpectTimeIgnored))
+            .and_then(|x| x.time(now));
+        Caller {
+            p,
+            time: previewed.unwrap_or(now),
+            asked: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// What the result gives as the output's digest, and `--expect` takes: `digest`, with the
+    /// time the verb was given after an `@` when a run of the call asked for it.
+    pub(super) fn after_digest(&self, digest: &str) -> String {
+        if self.asked.load(Ordering::Relaxed) {
+            format!("{digest}@{}", self.time)
+        } else {
+            digest.to_owned()
+        }
+    }
+}
+
+/// What a verb computes on: the version, its index, who runs it and when, and the kit's
+/// bounds. It carries no dry-run flag: a verb computes the same thing either way.
 pub struct BlobVerbCtx<'a> {
+    caller: &'a Caller,
     version: VersionId,
     size: u64,
     index: Option<&'a IndexView>,
@@ -288,6 +328,43 @@ impl<'a> Asks<'a> {
 }
 
 impl<'a> BlobVerbCtx<'a> {
+    /// **Who is running the verb**: the participant the host stamped on the connection
+    /// ([`BlobSession::join`]), as the session holds them, their
+    /// [`kind`](field@Participant::kind), [`on_behalf_of`](field@Participant::on_behalf_of) and
+    /// [`home`](field@Participant::home) included. A verb that writes an author takes it from
+    /// here, never from its arguments: a caller can't claim to be someone else. The version the
+    /// verb makes is attributed to the same participant.
+    pub fn participant(&self) -> &'a Participant {
+        // the planted fault: the verb isn't told who runs it
+        if planted!(CallerNotGiven) {
+            static NOBODY: OnceLock<Participant> = OnceLock::new();
+            return NOBODY
+                .get_or_init(|| Participant::new("", "", "", ParticipantKind::Person, ""));
+        }
+        &self.caller.p
+    }
+
+    /// **The time of the call**, in milliseconds since the Unix epoch by the host's clock
+    /// ([`Host::now_ms`], the one the kit stamps versions with), read once when the call was
+    /// admitted: a plan on a moved head, a `--base` call's run at its base and every call of a
+    /// batch get the same time. A verb that writes a date takes it from here and reads no clock
+    /// itself. The version's own time (`at_ms`) is the commit's, so never earlier than this
+    /// while the host's clock runs forward.
+    ///
+    /// **A preview keeps its time.** The digest the result of a call that asked for the time
+    /// gives (`changed.bytes.after_digest`) carries the time with it, `sha256:<hex>@<ms>`. The
+    /// real run with `--expect` and that whole value gets the dry run's time here, not its own,
+    /// for [`EXPECT_TIME_MAX_MS`] after it, so it stores the bytes that were previewed. A call
+    /// that never asks has the digest alone.
+    pub fn now_ms(&self) -> u64 {
+        // the planted fault: the verb isn't told when
+        if planted!(CallerNotGiven) {
+            return 0;
+        }
+        self.caller.asked.store(true, Ordering::Relaxed);
+        self.caller.time
+    }
+
     /// The version the verb reads.
     pub fn version(&self) -> VersionId {
         self.version
@@ -426,6 +503,9 @@ pub struct BlobVerbOut {
     /// A read's next page: the arguments of the same verb's call that reads it
     /// ([`BlobVerbOut::next_page`]); `None` on its last page and for a read that doesn't page.
     pub next_page: Option<Vec<String>>,
+    /// What the caller should know of a call that went through, one line each
+    /// ([`BlobVerbOut::warning`]).
+    pub warnings: Vec<String>,
 }
 
 impl BlobVerbOut {
@@ -479,6 +559,19 @@ impl BlobVerbOut {
         self.next_page = Some(args);
         self
     }
+
+    /// **Add a warning**: the call goes through, and the caller should know this (a font the
+    /// file doesn't embed, a signature the change breaks). The kit hands it to the host in
+    /// [`crate::tools::ToolOutput::warnings`], in text (a `note: ` line for stderr) and as data
+    /// (the same line in the result's `warnings`), on a read, an edit, an edit that changes
+    /// nothing and a dry run alike; a batch's says which call (`note: batch call 2: ...`). It
+    /// never changes the exit, stdout or what is written. One line: a line break or another
+    /// control character becomes a space, and an empty one is left out. A refusal has none: say
+    /// it in the refusal ([`BlobVerbRefused::with_detail`]).
+    pub fn warning(mut self, text: impl Into<String>) -> Self {
+        self.warnings.push(text.into());
+        self
+    }
 }
 
 /// A verb's refusal ([`BlobVerbFn`]): nothing is written.
@@ -493,6 +586,15 @@ pub enum BlobVerbRefused {
         entry: &'static ErrorEntry,
         why: String,
         next: String,
+    },
+    /// [`BlobVerbRefused::Pack`] with typed details ([`BlobVerbRefused::with_detail`]).
+    #[non_exhaustive]
+    PackDetailed {
+        entry: &'static ErrorEntry,
+        why: String,
+        next: String,
+        /// The pack's own, each key once, in the order given.
+        details: Vec<(&'static str, Value)>,
     },
 }
 
@@ -512,11 +614,127 @@ impl BlobVerbRefused {
             next: next.into(),
         }
     }
+
+    /// **Add a typed detail** to a refusal by one of the pack's ids (a number, a string, a list,
+    /// an object: the page it stopped at, the IDs that do exist), as a live pack's
+    /// [`crate::tools::StructOutput::detail`]. The host gets it in the refusal's report beside the
+    /// kit's own details (`code`, `next`, `verb`): [`crate::tools::ToolOutput::refusal`], and with
+    /// the result asked for, the result's `error.details`. The text form (`refused: ...`, `next:
+    /// ...`) is unchanged. A key given twice keeps the last value. **A key of the kit's**
+    /// ([`KIT_DETAIL_KEYS`]) never replaces the kit's: the pack's detail is left out. A usage
+    /// error has no details: nothing is kept.
+    pub fn with_detail(self, key: &'static str, value: impl Into<Value>) -> Self {
+        let (entry, why, next, mut details) = match self {
+            Self::Usage(m) => return Self::Usage(m),
+            Self::Pack { entry, why, next } => (entry, why, next, Vec::new()),
+            Self::PackDetailed {
+                entry,
+                why,
+                next,
+                details,
+            } => (entry, why, next, details),
+        };
+        details.retain(|(k, _)| *k != key);
+        details.push((key, value.into()));
+        Self::PackDetailed {
+            entry,
+            why,
+            next,
+            details,
+        }
+    }
+}
+
+/// The detail keys of a refusal that are the kit's: what it says of every pack refusal itself
+/// (`code`, `next`, `verb`), and `conflicts`, which a result reads as a `--base` conflict's units.
+/// A pack's detail under one of them ([`BlobVerbRefused::with_detail`]) is left out.
+pub const KIT_DETAIL_KEYS: &[&str] = &["code", "next", "verb", "conflicts"];
+
+/// A verb's refusal by one of the pack's ids, as the run path carries it.
+pub(super) struct PackRefused {
+    entry: &'static ErrorEntry,
+    why: String,
+    next: String,
+    details: Vec<(&'static str, Value)>,
+}
+
+/// What a verb's function gave, as the run path carries it: its output, its refusal by one of
+/// the pack's ids, or a usage error.
+fn ran(
+    out: std::result::Result<BlobVerbOut, BlobVerbRefused>,
+) -> std::result::Result<Ran, ToolRunError> {
+    let (entry, why, next, details) = match out {
+        Ok(o) => return Ok(Ran::Out(o)),
+        Err(BlobVerbRefused::Usage(m)) => return Err(ToolError::usage(m).into()),
+        Err(BlobVerbRefused::Pack { entry, why, next }) => (entry, why, next, Vec::new()),
+        Err(BlobVerbRefused::PackDetailed {
+            entry,
+            why,
+            next,
+            details,
+        }) => (entry, why, next, details),
+    };
+    Ok(Ran::Refused(PackRefused {
+        entry,
+        why,
+        next,
+        details,
+    }))
 }
 
 // ---------------------------------------------------------------------------------------
 // the kit's flags
 // ---------------------------------------------------------------------------------------
+
+/// `--expect`: what a dry run's result gave as `changed.bytes.after_digest`
+/// ([`Caller::after_digest`]).
+#[derive(Debug)]
+pub(super) struct Expect {
+    /// As given.
+    given: String,
+    /// The digest: what is before the `@`, if there is one. Compared, never read.
+    digest: String,
+    /// The time the preview was made with, for a verb that asks for it.
+    at: Option<u64>,
+}
+
+impl Expect {
+    fn parse(given: &str) -> std::result::Result<Self, ToolError> {
+        let (digest, at) = match given.split_once('@') {
+            None => (given, None),
+            Some((d, t)) => {
+                let ms = t
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then(|| t.parse::<u64>().ok())
+                    .flatten()
+                    .filter(|_| !d.is_empty());
+                let Some(ms) = ms else {
+                    return Err(ToolError::usage(format!(
+                        "--expect {given}: not a dry run's digest; give after_digest from its \
+                         result whole, sha256:<hex> or sha256:<hex>@<ms>"
+                    )));
+                };
+                (d, Some(ms))
+            }
+        };
+        Ok(Expect {
+            given: given.to_owned(),
+            digest: digest.to_owned(),
+            at,
+        })
+    }
+
+    /// The time the call's verb is given, when the preview carries one that isn't after `now`
+    /// nor more than [`EXPECT_TIME_MAX_MS`] before it. Outside that the verb gets `now`, and
+    /// the digests decide.
+    fn time(&self, now: u64) -> Option<u64> {
+        self.at.filter(|at| {
+            now.checked_sub(*at)
+                .is_some_and(|age| age <= EXPECT_TIME_MAX_MS)
+        })
+    }
+}
 
 /// The kit's own flags, taken out of a verb's arguments before the pack sees them.
 #[derive(Debug, Default)]
@@ -524,10 +742,24 @@ pub(super) struct KitFlags {
     pub(super) if_version: Option<VersionId>,
     pub(super) base: Option<VersionId>,
     pub(super) dry_run: bool,
-    pub(super) expect: Option<String>,
+    pub(super) expect: Option<Expect>,
     pub(super) json: bool,
     /// The arguments the pack sees.
     pub(super) rest: Vec<String>,
+}
+
+impl KitFlags {
+    /// `--expect`: the digest of the bytes the call would store, `digest`, must be the one
+    /// previewed, else `MPC-E729` (`shown`: what the result would give, [`Caller::after_digest`]).
+    pub(super) fn check_expect(&self, digest: &str, shown: &str) -> Result<()> {
+        match &self.expect {
+            Some(x) if x.digest != digest => Err(SessionError::NotAsPreviewed {
+                expected: x.given.clone(),
+                actual: shown.to_owned(),
+            }),
+            _ => Ok(()),
+        }
+    }
 }
 
 pub(super) fn kit_flags(args: &[String]) -> std::result::Result<KitFlags, ToolError> {
@@ -551,10 +783,10 @@ pub(super) fn kit_flags(args: &[String]) -> std::result::Result<KitFlags, ToolEr
                 let v = it
                     .next()
                     .ok_or_else(|| ToolError::usage("option '--expect' requires an argument"))?;
-                f.expect = Some(v.clone());
+                f.expect = Some(Expect::parse(v)?);
             }
             s => match s.strip_prefix("--expect=") {
-                Some(v) => f.expect = Some(v.to_owned()),
+                Some(v) => f.expect = Some(Expect::parse(v)?),
                 None => f.rest.push(a.clone()),
             },
         }
@@ -720,6 +952,17 @@ impl Applied {
             .take()
             .unwrap_or_else(|| BlobError::Io(format!("applying the plan: {e}")))
     }
+
+    /// After a reader that may have stopped early: the version's own read failure, if it had
+    /// one, else the rest read to its verified end. One never read from proves nothing and
+    /// costs nothing.
+    pub(super) fn settle(&mut self) -> std::result::Result<(), BlobError> {
+        match self.failed.take() {
+            Some(e) => Err(e),
+            None if self.pos == 0 => Ok(()),
+            None => self.drain(),
+        }
+    }
 }
 
 impl Read for Applied {
@@ -760,6 +1003,12 @@ fn drain_verified(reader: &mut BlobReader) -> Result<()> {
 /// How many times a `--base` call plans again on a head that moved while it planned (each
 /// time checked per node against its base) before it is refused as stale (`MPC-E110`).
 pub const BASE_REPLANS_MAX: u32 = 64;
+
+/// How long after a dry run its `--expect` still gives the real run the dry run's time
+/// ([`BlobVerbCtx::now_ms`]), in milliseconds: 10 minutes. Later, the verb gets the time of the
+/// call, so one that writes the time stores other bytes and refuses `MPC-E729`: run the dry run
+/// again.
+pub const EXPECT_TIME_MAX_MS: u64 = 10 * 60 * 1_000;
 
 /// A plan the kit takes: ranges in order and apart, inside the version, within the caps.
 pub(super) fn check_plan(spans: &[Span], size: u64, c: &Config) -> Result<()> {
@@ -804,8 +1053,10 @@ pub(super) fn check_plan(spans: &[Span], size: u64, c: &Config) -> Result<()> {
 /// The changed units of an index diff, by node (the result's `changed.units`): an added node
 /// is an `insert`, a removed one a `delete`, a moved one a `move`, a renamed one or one with
 /// other content or text a `set`, and each changed property a `set` of that field (`before`
-/// and `after` its values for `attrs.<name>`). At most [`UNITS_MAX`], and how many more.
+/// and `after` its values for `attrs.<name>`, one the pack leaves out shown as its default:
+/// [`crate::session::BlobPack::attr_defaults`]). At most [`UNITS_MAX`], and how many more.
 pub(super) fn units_of_diff(
+    defaults: &[crate::index::AttrDefault],
     diff: &[NodeChange],
     before: &IndexView,
     after: &IndexView,
@@ -852,9 +1103,11 @@ pub(super) fn units_of_diff(
         let (was, now) = (node(before, k), node(after, k));
         for p in &c.props {
             let (b, a) = match p.strip_prefix("attrs.") {
-                Some(name) => (
-                    was.as_ref().and_then(|n| n.attrs.get(name).cloned()),
-                    now.as_ref().and_then(|n| n.attrs.get(name).cloned()),
+                Some(name) => crate::index::fill_change(
+                    defaults,
+                    name,
+                    was.as_ref().map(|n| (n.name.as_str(), &n.attrs)),
+                    now.as_ref().map(|n| (n.name.as_str(), &n.attrs)),
                 ),
                 None => (None, None),
             };
@@ -952,6 +1205,35 @@ pub(super) fn with_notes(
     o
 }
 
+/// A verb's own warnings ([`BlobVerbOut::warning`]) after the kit's, on its output: a `note: `
+/// line each, in text and as data alike (as an edit by position with no version warns).
+pub(super) fn with_warnings(
+    mut o: ToolOutput,
+    warnings: impl IntoIterator<Item = String>,
+) -> ToolOutput {
+    // the planted fault: what the verb warned of goes no further
+    if planted!(VerbWarningsDropped) {
+        return o;
+    }
+    o.warnings.extend(
+        warnings
+            .into_iter()
+            .filter_map(|w| one_line(&w))
+            .map(|w| format!("note: {w}")),
+    );
+    o
+}
+
+/// `text` on one line (each control character a space, the ends trimmed); `None` when empty.
+pub(super) fn one_line(text: &str) -> Option<String> {
+    let s: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
 // ---------------------------------------------------------------------------------------
 // the run
 // ---------------------------------------------------------------------------------------
@@ -959,11 +1241,7 @@ pub(super) fn with_notes(
 /// What running a verb on a version gave.
 pub(super) enum Ran {
     Out(BlobVerbOut),
-    Refused {
-        entry: &'static ErrorEntry,
-        why: String,
-        next: String,
-    },
+    Refused(PackRefused),
 }
 
 /// Under the lock again, before the commit: the call as it stands now.
@@ -1104,10 +1382,11 @@ impl BlobSession {
         verb: &BlobVerb,
         args: &[String],
         json: bool,
-        caller: &str,
+        caller: &Caller,
     ) -> std::result::Result<Ran, ToolRunError> {
         let c = &self.config;
         let ctx = BlobVerbCtx {
+            caller,
             version: t.version,
             size: t.ver.size,
             index: view,
@@ -1115,7 +1394,7 @@ impl BlobSession {
             merge: self.merge_bound(t.ver.size),
             max_spans: c.blob_verb_max_spans,
             max_insert_bytes: c.blob_verb_max_insert_bytes,
-            asks: Asks::new(self, t, caller, false),
+            asks: Asks::new(self, t, &caller.p.pid, false),
         };
         let mut reader = self
             .blobs
@@ -1143,13 +1422,7 @@ impl BlobSession {
                 out
             }
         };
-        match out {
-            Ok(o) => Ok(Ran::Out(o)),
-            Err(BlobVerbRefused::Usage(m)) => Err(ToolError::usage(m).into()),
-            Err(BlobVerbRefused::Pack { entry, why, next }) => {
-                Ok(Ran::Refused { entry, why, next })
-            }
-        }
+        ran(out)
     }
 
     /// Run `verb` on a stage of a batch: version `t` with the ranges `spans` applied (`size`
@@ -1164,10 +1437,11 @@ impl BlobSession {
         verb: &BlobVerb,
         args: &[String],
         json: bool,
-        caller: &str,
+        caller: &Caller,
     ) -> std::result::Result<Ran, ToolRunError> {
         let c = &self.config;
         let ctx = BlobVerbCtx {
+            caller,
             version: t.version,
             size,
             index: Some(view),
@@ -1175,7 +1449,7 @@ impl BlobSession {
             merge: self.merge_bound(size),
             max_spans: c.blob_verb_max_spans,
             max_insert_bytes: c.blob_verb_max_insert_bytes,
-            asks: Asks::new(self, t, caller, !spans.is_empty()),
+            asks: Asks::new(self, t, &caller.p.pid, !spans.is_empty()),
         };
         let src = self
             .blobs
@@ -1204,28 +1478,35 @@ impl BlobSession {
                 out
             }
         };
-        match out {
-            Ok(o) => Ok(Ran::Out(o)),
-            Err(BlobVerbRefused::Usage(m)) => Err(ToolError::usage(m).into()),
-            Err(BlobVerbRefused::Pack { entry, why, next }) => {
-                Ok(Ran::Refused { entry, why, next })
-            }
-        }
+        ran(out)
     }
 
-    /// A pack's refusal by its id, as its output: nothing applied.
+    /// A pack's refusal by its id, as its output: nothing applied. The report's details are the
+    /// kit's, then the pack's own but those under a kit key ([`KIT_DETAIL_KEYS`]).
     pub(super) fn pack_refused(
         verb: &BlobVerb,
-        entry: &'static ErrorEntry,
-        why: String,
-        next: String,
+        refused: PackRefused,
         version: VersionId,
         path: &str,
     ) -> ToolOutput {
-        let report = ErrorReport::new(entry, why.clone())
+        let PackRefused {
+            entry,
+            why,
+            next,
+            details,
+        } = refused;
+        let mut report = ErrorReport::new(entry, why.clone())
             .with("code", entry.name)
             .with("next", next.as_str())
             .with("verb", verb.name);
+        // the planted fault: the pack's typed details go no further than the verb
+        if !planted!(RefusalDetailsDropped) {
+            for (k, v) in details {
+                if !KIT_DETAIL_KEYS.contains(&k) {
+                    report = report.with(k, v);
+                }
+            }
+        }
         let mut o = tool_output(
             format!("refused: {}: {why}\nnext: {next}\n", entry.name).into_bytes(),
             format!("nothing applied to {path} · v{version} ({})", entry.id),
@@ -1245,21 +1526,19 @@ impl BlobSession {
         as_data: bool,
     ) -> std::result::Result<ToolOutput, ToolRunError> {
         let now = self.now();
-        let (t, path, pid) = {
+        let (t, path, who) = {
             let mut st = self.lock()?;
             let i = self.admit(&mut st, conn, Need::Read, Action::Read, now)?;
-            let pid = st.members[i].p.pid.clone();
-            (self.target_of(&st, None)?, st.key.path.clone(), pid)
+            let who = Caller::new(st.members[i].p.clone(), now, f);
+            (self.target_of(&st, None)?, st.key.path.clone(), who)
         };
         let view = match self.pack.index_spec() {
             Some(spec) => Some(self.load_view(&t, &spec)?),
             None => None,
         };
         let json = opts.json || f.json;
-        let out = match self.run_verb_on(&t, view.as_ref(), verb, &f.rest, json, &pid)? {
-            Ran::Refused { entry, why, next } => {
-                return Ok(Self::pack_refused(verb, entry, why, next, t.version, &path))
-            }
+        let out = match self.run_verb_on(&t, view.as_ref(), verb, &f.rest, json, &who)? {
+            Ran::Refused(r) => return Ok(Self::pack_refused(verb, r, t.version, &path)),
             Ran::Out(o) => o,
         };
         if out.plan.as_ref().is_some_and(|p| !p.is_empty()) {
@@ -1287,12 +1566,8 @@ impl BlobSession {
             next_page,
             ..Default::default()
         };
-        Ok(with_notes(
-            o,
-            rd,
-            self.verb_notes(verb, t.ver.size),
-            as_data,
-        ))
+        let o = with_notes(o, rd, self.verb_notes(verb, t.ver.size), as_data);
+        Ok(with_warnings(o, out.warnings))
     }
 
     /// `--if-version V`: head must be `V`. `--base V`: `V` no newer than head (an older one is
@@ -1340,7 +1615,7 @@ impl BlobSession {
             .ok_or(SessionError::IndexUnsupported)?;
         let now = self.now();
         // 1. admit, under the lock
-        let (pid, agent, auto, path, mut t, mut cheap) = {
+        let (who, agent, auto, path, mut t, mut cheap) = {
             let mut st = self.lock()?;
             let st = &mut *st;
             let i = if dry && !planted!(ChargesRate) {
@@ -1358,9 +1633,9 @@ impl BlobSession {
                 self.admit_write(st, conn, Action::WriteBase, now)?
             };
             self.check_agent_verb(st, i)?;
-            let pid = st.members[i].p.pid.clone();
-            self.check_lease(st, &pid, now)?;
-            self.check_own_lease(st, &pid, verb)?;
+            let who = Caller::new(st.members[i].p.clone(), now, f);
+            self.check_lease(st, &who.p.pid, now)?;
+            self.check_own_lease(st, &who.p.pid, verb)?;
             if !(dry && planted!(SkipsGuards)) {
                 Self::check_verb_guards(st, f)?;
             }
@@ -1373,7 +1648,7 @@ impl BlobSession {
                 self.grant(st, i, self.config.lease_auto_ms.max(1), now, true);
             }
             (
-                pid,
+                who,
                 st.members[i].p.kind == ParticipantKind::Agent,
                 auto,
                 st.key.path.clone(),
@@ -1383,12 +1658,16 @@ impl BlobSession {
         };
         let mut seed = None;
         let out = self.edit_planned(
-            conn, verb, f, opts, as_data, &spec, &pid, agent, &path, &mut t, &mut cheap, &mut seed,
+            conn, verb, f, opts, as_data, &spec, &who, agent, &path, &mut t, &mut cheap, &mut seed,
         );
         // the planted whole-verb lease ends with the call (a dry run's planted one stays)
         if auto && !dry {
             if let Ok(mut st) = self.lock() {
-                if st.lease.as_ref().is_some_and(|l| l.auto && l.pid == pid) {
+                if st
+                    .lease
+                    .as_ref()
+                    .is_some_and(|l| l.auto && l.pid == who.p.pid)
+                {
                     self.end_lease(&mut st, LeaseEnd::Released);
                 }
             }
@@ -1416,13 +1695,14 @@ impl BlobSession {
         opts: &crate::tools::ToolOptions,
         as_data: bool,
         spec: &IndexSpec,
-        pid: &str,
+        who: &Caller,
         agent: bool,
         path: &str,
         t: &mut Target,
         cheap: &mut CheapSet,
         seed: &mut Option<(VersionId, crate::index::IndexDraft)>,
     ) -> std::result::Result<ToolOutput, ToolRunError> {
+        let pid = who.p.pid.as_str();
         let dry = f.dry_run;
         let json = opts.json || f.json;
         let mut replanned = false;
@@ -1445,18 +1725,16 @@ impl BlobSession {
             };
             // `--base V` older than head: the call at V, and what changed since (per node)
             let base = match f.base.filter(|v| *v != t.version) {
-                Some(v) => match self.base_side(v, t, spec, &before, verb, &f.rest, json, pid)? {
+                Some(v) => match self.base_side(v, t, spec, &before, verb, &f.rest, json, who)? {
                     super::base::BaseRun::Side(b) => Some(b),
-                    super::base::BaseRun::Refused { entry, why, next } => {
-                        return Ok(Self::pack_refused(verb, entry, why, next, t.version, path))
+                    super::base::BaseRun::Refused(r) => {
+                        return Ok(Self::pack_refused(verb, r, t.version, path))
                     }
                 },
                 None => None,
             };
-            let out = match self.run_verb_on(t, Some(&before), verb, &f.rest, json, pid)? {
-                Ran::Refused { entry, why, next } => {
-                    return Ok(Self::pack_refused(verb, entry, why, next, t.version, path))
-                }
+            let out = match self.run_verb_on(t, Some(&before), verb, &f.rest, json, who)? {
+                Ran::Refused(r) => return Ok(Self::pack_refused(verb, r, t.version, path)),
                 Ran::Out(o) => o,
             };
             let notes = self.verb_notes(verb, t.ver.size);
@@ -1483,6 +1761,7 @@ impl BlobSession {
                 LockWait::Try,
                 cheap,
                 &PackHints(&*self.pack),
+                t.wa,
             );
             let put = match put {
                 Ok(p) => p,
@@ -1491,23 +1770,27 @@ impl BlobSession {
                     return Err(SessionError::from(e).into());
                 }
             };
-            let digest = applied.digest_hex();
+            let stored = applied.digest_hex();
+            let digest = who.after_digest(&stored);
             let size_after = applied.written;
             // 3. check the output with the pack's own index; from here the put is finished
             // on every path
             let checked = self
                 .check_output(t, spec, &before, &plan, &out, size_after)
-                .and_then(|(after, diff, draft)| match &f.expect {
-                    Some(x) if *x != digest => Err(SessionError::NotAsPreviewed {
-                        expected: x.clone(),
-                        actual: digest.clone(),
-                    }),
-                    _ => Ok((after, diff, draft)),
-                });
+                .and_then(|x| f.check_expect(&stored, &digest).map(|()| x));
             // the per-node `--base` check, with the change at head
             let checked = checked.and_then(|x| match &base {
                 Some(b) => self.check_base(b, t, spec, &before, &x.1).map(|()| x),
                 None => Ok(x),
+            });
+            // the file type's check of the new version (the same bytes as head make none)
+            let checked = checked.and_then(|x| {
+                if put.info().id != t.ver.blob {
+                    let how = BlobChangeHow::Verb(verb.name);
+                    let (blob, spans) = (&t.ver.blob, &plan.spans);
+                    self.check_stored_change(t, how, &who.p, blob, spans, size_after)?;
+                }
+                Ok(x)
             });
             let (after, diff, draft) = match checked {
                 Ok(x) => x,
@@ -1875,7 +2158,7 @@ impl BlobSession {
             blob: Some(Box::default()),
             ..Default::default()
         };
-        with_notes(o, rd, notes, as_data)
+        with_warnings(with_notes(o, rd, notes, as_data), out.warnings)
     }
 
     /// An edit's output (a dry run's, `after` none): the verb's stdout and data, and the
@@ -1906,7 +2189,7 @@ impl BlobSession {
                 .collect();
             (units, 0)
         } else {
-            units_of_diff(e.diff, e.before, e.after)
+            units_of_diff(self.pack.attr_defaults(), e.diff, e.before, e.after)
         };
         let removed: u64 = e.plan.spans.iter().map(|s| s.len).sum();
         let inserted: u64 = e.plan.spans.iter().map(|s| s.with.len() as u64).sum();
@@ -1967,6 +2250,6 @@ impl BlobSession {
             })),
             ..Default::default()
         };
-        with_notes(o, rd, notes, as_data)
+        with_warnings(with_notes(o, rd, notes, as_data), e.out.warnings)
     }
 }

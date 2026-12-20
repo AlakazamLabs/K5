@@ -64,7 +64,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$OUT"
 EXPORT="$OUT/export"
 rm -rf "$EXPORT" && mkdir -p "$EXPORT"
-git -C "$ROOT" archive --format=tar "$REV" -- "$@" tools/job.sh | tar -xf - -C "$EXPORT"
+git -C "$ROOT" archive --format=tar "$REV" -- "$@" tools/job.sh tools/part-line.sh | tar -xf - -C "$EXPORT"
 cp "$CMDS" "$EXPORT/cmds.sh"
 # vendor/yrs travels without src/ (and its tests, benches, README): the job rebuilds src/ from
 # the upstream crate on crates.io and vendor/yrs/FORK.patch, checked against VENDORED's

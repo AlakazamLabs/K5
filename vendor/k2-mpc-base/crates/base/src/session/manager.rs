@@ -6,20 +6,31 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+mod moves;
+
+#[cfg(test)]
+pub(crate) use moves::passed;
+#[cfg(test)]
+pub(crate) use moves::BUSY_AFTER;
+pub use moves::{MoveAnswer, MoveOptions, MovePlan};
+
 use super::awareness::Note;
 use super::config::Config;
-use super::disk::{self, DiskCheck, Probe, ReadFile};
+use super::disk::{self, shown_path, DiskCheck, Probe, ReadFile};
 use super::error::{Result, SessionError};
 use super::host::{AuditEvent, Host};
 use super::live::{
     planted_merges_by_line, probe_error, DemoteFile, Demotion, RightsChange, Session,
 };
+use super::open_files::{FileClaim, OpenFiles, Opening, Taken};
 use super::pack::{Declined, Pack};
 use super::participant::ConnId;
 use super::roster::RosterEvent;
 use super::tier0::{AnyFile, BlobPack, BlobSession, PackHints, Promotion};
 use crate::blob::{BlobError, BlobStore, CheapSet, LockWait, VersionPut};
-use crate::store::{DocKey, DocStore, Seq, VersionId, BLOB_DOC_PACK};
+use crate::store::{
+    DocKey, DocStore, Seq, SetAside, UnsavedChanges, Unwritten, VersionId, WriteAs, BLOB_DOC_PACK,
+};
 
 /// The type of [`BETWEEN_REOPEN_AND_RELOAD`]'s call.
 #[cfg(test)]
@@ -56,6 +67,8 @@ pub enum DocEngine {
 pub struct OpenOptions {
     /// The engine a doc made by this open runs on; ignored when the doc exists.
     pub engine: DocEngine,
+    /// A file another program has is refused at once ([`OpenOptions::no_wait`]).
+    pub no_wait: bool,
 }
 
 impl OpenOptions {
@@ -66,6 +79,14 @@ impl OpenOptions {
     /// The engine a doc made by this open runs on ([`DocEngine`]).
     pub fn engine(mut self, engine: DocEngine) -> Self {
         self.engine = engine;
+        self
+    }
+
+    /// Don't wait for a file another program has (Windows): it is refused
+    /// [`SessionError::FileInUse`] at once, where an open waits for it up to 200 ms. For each open
+    /// of a call that opens many files, which then goes on and says which are in use.
+    pub fn no_wait(mut self) -> Self {
+        self.no_wait = true;
         self
     }
 }
@@ -225,6 +246,16 @@ struct Pool {
     /// report.
     unload_cuts: Vec<NativeCut>,
     unload_cut_errors: Vec<(DocKey, SessionError)>,
+    /// Docs taken out while a call held them for longer than the manager waits under this lock
+    /// (a move or a rollback the disk refused: `Session::retire`). Each leaves at the first tick
+    /// after its call ended, closed as it is (`SessionManager::sweep_retired`).
+    retired: Vec<Retired>,
+}
+
+/// A doc in `Pool::retired`.
+enum Retired {
+    Text(Arc<Session>),
+    Blob(Arc<BlobSession>),
 }
 
 /// The most docs [`Pool::parked`] keeps notes for; past it the doc whose latest note is oldest
@@ -234,6 +265,25 @@ const PARKED_DOCS_MAX: usize = 1024;
 /// budget, for sessions that are otherwise gone. Past it the oldest notes lose their text (the
 /// fact stays, and says so).
 const PARKED_TEXT_MAX: usize = 64 << 20;
+
+/// Why the session of a doc set aside closed ([`SessionError::Closed`]).
+const ASIDE_REASON: &str = "set_aside";
+
+/// One saved version of a doc set aside ([`SessionManager::aside_versions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AsideVersion {
+    pub id: VersionId,
+    /// When it was made; 0 when that can't be read.
+    pub at_ms: u64,
+    pub name: Option<String>,
+    pub authors: Vec<String>,
+    /// Its record can't be read: nothing gives its content.
+    pub unreadable: bool,
+    /// An any-file doc's: read with [`SessionManager::aside_blob_version`], a text or structured
+    /// doc's with [`SessionManager::aside_version`].
+    pub any_file: bool,
+}
 
 /// Owns the loaded sessions of one store. One per process; thread-safe. A host runs one
 /// manager per process: the native engine's cut queue ([`Config::native_cut_queue`]) is per
@@ -255,6 +305,8 @@ pub struct SessionManager {
     /// Where native docs' keys come from (feature `native`; none: a native doc is refused,
     /// `MPCE-E566`).
     keys: super::live::KeysSource,
+    /// The files the loaded sessions sync with: one file, one session.
+    files: Arc<OpenFiles>,
     /// What the sessions tell the cut queue: native commits and the docs they found due.
     cut_inbox: Arc<super::cut_queue::NativeCutInbox>,
     /// The host's clock, which the store holds weakly to bound a group's wait (grouped
@@ -263,6 +315,9 @@ pub struct SessionManager {
     /// When the last release after a write-back ran (host clock; `None`: not yet), for
     /// [`Config::release_after_write_ms`].
     write_release_ms: Mutex<Option<u64>>,
+    /// The holds index (`holds.rs`, v0.29.1): who holds what across the loaded docs. Memory
+    /// only.
+    holds: Arc<super::holds::HoldsIndex>,
 }
 
 impl SessionManager {
@@ -278,9 +333,13 @@ impl SessionManager {
             Arc::new(move || host.now_ms())
         };
         store.set_clock(Arc::downgrade(&clock));
+        // the rows the store's open passed over, each told once
+        Self::tell_passed_rows(&store, host.as_ref());
+        let config = Arc::new(config);
+        let holds = Arc::new(super::holds::HoldsIndex::new(config.clone()));
         Self {
             host,
-            config: Arc::new(config),
+            config,
             pool: Mutex::new(Pool {
                 cut_queue,
                 unload_cuts: Vec::new(),
@@ -290,12 +349,35 @@ impl SessionManager {
                 sessions: HashMap::new(),
                 blob_sessions: HashMap::new(),
                 unloaded_total: 0,
+                retired: Vec::new(),
             }),
             blobs: None,
             keys: super::live::KeysSource::default(),
+            files: Arc::default(),
             cut_inbox: Arc::default(),
             _clock: clock,
             write_release_ms: Mutex::new(None),
+            holds,
+        }
+    }
+
+    /// Tells `host` of each row `store` passed over and hasn't told yet
+    /// ([`AuditEvent::DamagedRowPassed`]): once each.
+    fn tell_passed_rows(store: &DocStore, host: &dyn Host) {
+        if crate::beta_plant::planted("passed-row-not-told") {
+            return;
+        }
+        for r in store.take_passed_rows() {
+            let key = r.doc.and_then(|id| store.meta(id).ok()).map(|m| m.key);
+            host.on_event(&AuditEvent::DamagedRowPassed {
+                table: r.table,
+                doc: r.doc,
+                key,
+                blob: r.blob.map(|b| b.to_hex()),
+                at: r.at,
+                done: r.done,
+                counts_kept: r.counts_kept,
+            });
         }
     }
 
@@ -371,6 +453,7 @@ impl SessionManager {
         initial_bytes: Option<&[u8]>,
         opts: &OpenOptions,
     ) -> Result<Arc<Session>> {
+        Self::not_aside(key)?;
         let mut pool = self.pool()?;
         let store = pool.store.clone().ok_or(SessionError::Released)?;
         if pool.blob_sessions.contains_key(key) {
@@ -423,6 +506,9 @@ impl SessionManager {
         if let Some(notes) = pool.parked.remove(key) {
             s.adopt_notes(notes);
         }
+        let weak = Arc::downgrade(&s);
+        let me: std::sync::Weak<dyn super::holds::HoldSource> = weak;
+        s.attach_holds(&self.holds, me);
         pool.sessions.insert(key.clone(), s.clone());
         self.enforce_budget(&mut pool, Some(key));
         Ok(s)
@@ -461,8 +547,31 @@ impl SessionManager {
         opts: &OpenOptions,
     ) -> Result<Arc<Session>> {
         // An error's paths, as the host may show them (inside the root, relative)
-        self.open_file_in(pack, key, path, root, opts)
+        let mut patience = disk::Patience::new(!opts.no_wait);
+        self.open_file_in(pack, key, path, root, opts, &mut patience)
             .map_err(|e| e.redacted(root))
+    }
+
+    /// The file at `path` for the doc at `key`, before anything of it is read or made, or a
+    /// refusal naming who has it ([`SessionError::AlreadyOpen`], [`SessionError::FileBusy`]).
+    /// The second value is the open's to keep until it returns. No session and no pool is asked, so
+    /// this never waits for the doc that has the file.
+    fn claim_file(&self, key: &DocKey, path: &Path, root: &Path) -> Result<(FileClaim, Opening)> {
+        // (the plant: no file is anybody's)
+        let files = match crate::beta_plant::planted("one-file-many-sessions") {
+            true => Arc::default(),
+            false => self.files.clone(),
+        };
+        files.claim(key, path, root).map_err(|taken| match taken {
+            Taken::Open(doc) => SessionError::AlreadyOpen { doc },
+            Taken::Busy(doc) => SessionError::FileBusy { doc },
+        })
+    }
+
+    /// Test builds: how many files the loaded sessions have (`open_files.rs`).
+    #[cfg(test)]
+    pub(crate) fn files_open_for_tests(&self) -> usize {
+        self.files.len_for_tests()
     }
 
     /// The engine a create asks for, against the Beta switch: the native engine only while
@@ -487,16 +596,22 @@ impl SessionManager {
         path: &Path,
         root: &Path,
         opts: &OpenOptions,
+        patience: &mut disk::Patience,
     ) -> Result<Arc<Session>> {
         let root = std::fs::canonicalize(root)
             .ok()
             .filter(|r| r.is_dir())
-            .ok_or_else(|| {
-                SessionError::BadPath(format!("root {} is not a folder", root.display()))
-            })?;
+            .ok_or_else(|| SessionError::BadPath("the root is not a folder".into()))?;
         // opened beneath the root, no link followed at any component: the hard-link check and
         // the read go through this handle
-        let mut opened = open_beneath(path, &root)?;
+        let opened = patience.on(|| open_beneath(path, &root))?;
+        // one file, one session: this doc's now, or refused with nothing read or made
+        let claimed = self.claim_file(key, path, &root);
+        // (the plant: refused once the doc is made)
+        let claimed = match crate::beta_plant::planted("one-file-refused-late") {
+            true => claimed,
+            false => Ok(claimed?),
+        };
         let s = {
             let pool = self.pool()?;
             let store = pool.store.clone().ok_or(SessionError::Released)?;
@@ -508,13 +623,17 @@ impl SessionManager {
             } else {
                 // refused before the file is read
                 self.check_engine_choice(opts)?;
-                let Some(f) = opened.as_mut() else {
+                let Some(f) = opened.as_ref() else {
                     return Err(SessionError::NotFound(key.clone()));
                 };
-                let real = f.real.clone();
-                let bytes = match disk::read(f, self.config.disk_read_max_bytes) {
-                    Ok(ReadFile::Bytes(b, _)) => b,
-                    Ok(ReadFile::TooLarge(n)) => {
+                let read = patience.on(|| {
+                    f.start_over()
+                        .and_then(|()| disk::read(f, self.config.disk_read_max_bytes))
+                        .map_err(|e| disk::failed(&shown_path(&f.real, &root), &e))
+                })?;
+                let bytes = match read {
+                    ReadFile::Bytes(b, _) => b,
+                    ReadFile::TooLarge(n) => {
                         return Err(SessionError::Declined(Declined {
                             code: "too_large",
                             message: format!(
@@ -523,13 +642,13 @@ impl SessionManager {
                             ),
                         }))
                     }
-                    Err(e) => return Err(SessionError::Disk(format!("{}: {e}", real.display()))),
                 };
                 self.open_with(pack, key, Some(&bytes), opts)?
             }
         };
+        let (claim, _opening) = claimed?;
         // outside the pool lock (file I/O); our handle keeps the session from unloading
-        s.attach_file(path, &root)?;
+        s.attach_file(path, &root, claim)?;
         Ok(s)
     }
 
@@ -545,9 +664,18 @@ impl SessionManager {
 
     fn tick_steps(&self) -> Result<TickReport> {
         timed!(Tick);
-        // grouped commits: a store that failed at the disk is reopened, and every live doc
-        // reloaded, before anything else runs
+        // a store a commit failed at the disk in (either durability) is reopened, and every live
+        // doc reloaded, before anything else runs
         self.roll_back()?;
+        // the rows a removal of blobs passed over since the last tick (a GC, a purge), each once
+        let store = self.pool().ok().and_then(|p| p.store.clone());
+        if let Some(store) = store {
+            Self::tell_passed_rows(&store, self.host.as_ref());
+        }
+        // the docs a failed move or rollback took out, once their calls have ended
+        if let Ok(mut pool) = self.pool() {
+            Self::sweep_retired(&mut pool);
+        }
         let mut rep = TickReport {
             left: self.expire_idle()?,
             ..TickReport::default()
@@ -835,6 +963,8 @@ impl SessionManager {
             return Ok(s);
         }
         let src = initial.ok_or_else(|| SessionError::NotFound(key.clone()))?;
+        // the new doc's writes, its first version's bytes too, at the epoch read before them
+        let epoch = blobs.doc_store().rollback_epoch();
         let put = blobs.put_version(
             &key.space,
             None,
@@ -842,8 +972,9 @@ impl SessionManager {
             LockWait::Wait,
             &CheapSet::none(),
             &PackHints(&*pack),
+            WriteAs::Doc(epoch),
         )?;
-        let out = self.import_blob(pack, key, &put, None);
+        let out = self.import_blob(pack, key, &put, None, epoch);
         // the put no longer waits: referenced by the doc's first version, or given up
         blobs.finish(&key.space, put);
         out
@@ -854,6 +985,7 @@ impl SessionManager {
         pack: &Arc<dyn BlobPack>,
         key: &DocKey,
     ) -> Result<Option<Arc<BlobSession>>> {
+        Self::not_aside(key)?;
         let blobs = self.blobs()?;
         let mut pool = self.pool()?;
         let store = pool.store.clone().ok_or(SessionError::Released)?;
@@ -877,6 +1009,7 @@ impl SessionManager {
             store,
             id,
         )?);
+        self.attach_blob(&s);
         pool.blob_sessions.insert(key.clone(), s.clone());
         Ok(Some(s))
     }
@@ -887,6 +1020,7 @@ impl SessionManager {
         key: &DocKey,
         put: &VersionPut,
         from_file: Option<super::disk::FileStat>,
+        epoch: u64,
     ) -> Result<Arc<BlobSession>> {
         // someone may have created it while we uploaded: theirs wins, ours is collected
         if let Some(s) = self.loaded_or_stored_blob(&pack, key)? {
@@ -903,7 +1037,9 @@ impl SessionManager {
             key.clone(),
             put,
             from_file,
+            epoch,
         )?);
+        self.attach_blob(&s);
         pool.blob_sessions.insert(key.clone(), s.clone());
         Ok(s)
     }
@@ -919,8 +1055,22 @@ impl SessionManager {
         path: &Path,
         root: &Path,
     ) -> Result<Arc<BlobSession>> {
+        self.open_blob_file_with(pack, key, path, root, &OpenOptions::default())
+    }
+
+    /// [`SessionManager::open_blob_file`] with options: [`OpenOptions::no_wait`] (a blob doc has
+    /// no engine to choose).
+    pub fn open_blob_file_with(
+        &self,
+        pack: Arc<dyn BlobPack>,
+        key: &DocKey,
+        path: &Path,
+        root: &Path,
+        opts: &OpenOptions,
+    ) -> Result<Arc<BlobSession>> {
+        let mut patience = disk::Patience::new(!opts.no_wait);
         // An error's paths, as the host may show them (inside the root, relative)
-        self.open_blob_file_in(pack, key, path, root)
+        self.open_blob_file_in(pack, key, path, root, &mut patience)
             .map_err(|e| e.redacted(root))
     }
 
@@ -930,48 +1080,55 @@ impl SessionManager {
         key: &DocKey,
         path: &Path,
         root: &Path,
+        patience: &mut disk::Patience,
     ) -> Result<Arc<BlobSession>> {
         let blobs = self.blobs()?;
         let root = std::fs::canonicalize(root)
             .ok()
             .filter(|r| r.is_dir())
-            .ok_or_else(|| {
-                SessionError::BadPath(format!("root {} is not a folder", root.display()))
-            })?;
+            .ok_or_else(|| SessionError::BadPath("the root is not a folder".into()))?;
         // opened beneath the root, no link followed at any component: the hard-link check and
         // the import read go through this handle
-        let opened = open_beneath(path, &root)?;
+        let opened = patience.on(|| open_beneath(path, &root))?;
+        // one file, one session: this doc's now, or refused with nothing read or made
+        let (claim, _opening) = self.claim_file(key, path, &root)?;
         let s = match self.loaded_or_stored_blob(&pack, key)? {
             Some(s) => s,
             None => {
-                let Some(mut f) = opened else {
+                let Some(f) = opened else {
                     return Err(SessionError::NotFound(key.clone()));
                 };
                 let stat = f.stat;
-                let put = match blobs.put_version(
-                    &key.space,
-                    None,
-                    &mut f.file,
-                    LockWait::Wait,
-                    &CheapSet::none(),
-                    &PackHints(&*pack),
-                ) {
-                    Ok(p) => p,
-                    Err(BlobError::TooLarge { limit }) => {
-                        return Err(SessionError::Declined(Declined {
+                // the new doc's writes, its first version's bytes too, at the epoch read before them
+                let epoch = blobs.doc_store().rollback_epoch();
+                let put = patience.on(|| {
+                    f.start_over()
+                        .map_err(|e| disk::failed(&shown_path(&f.real, &root), &e))?;
+                    let put = blobs.put_version(
+                        &key.space,
+                        None,
+                        &mut &f,
+                        LockWait::Wait,
+                        &CheapSet::none(),
+                        &PackHints(&*pack),
+                        WriteAs::Doc(epoch),
+                    );
+                    put.map_err(|e| match e {
+                        BlobError::TooLarge { limit } => SessionError::Declined(Declined {
                             code: "too_large",
                             message: format!("file is over the {limit}-byte blob limit"),
-                        }))
-                    }
-                    Err(e) => return Err(e.into()),
-                };
-                let out = self.import_blob(pack, key, &put, Some(stat));
+                        }),
+                        e if f.is_held() => disk::failed(&shown_path(&f.real, &root), &f.why(e)),
+                        e => e.into(),
+                    })
+                })?;
+                let out = self.import_blob(pack, key, &put, Some(stat), epoch);
                 // the put no longer waits: referenced by the doc's first version, or given up
                 blobs.finish(&key.space, put);
                 out?
             }
         };
-        s.attach_file(path, &root)?;
+        s.attach_file(path, &root, claim)?;
         Ok(s)
     }
 
@@ -1007,9 +1164,21 @@ impl SessionManager {
         root: &Path,
     ) -> Result<(Arc<Session>, Promotion)> {
         self.stored_blob_doc(key)?;
-        let blob = self.open_blob_file(Arc::new(AnyFile), key, path, root)?;
+        // the waits of this whole call for a file another program has
+        let mut patience = disk::Patience::new(true);
+        let blob = self
+            .open_blob_file_in(Arc::new(AnyFile), key, path, root, &mut patience)
+            .map_err(|e| e.redacted(root))?;
+        // the file stays this doc's while one session closes and the other opens
+        let root_c = std::fs::canonicalize(root)
+            .map_err(|_| SessionError::BadPath("the root is not a folder".into()))?;
+        let (_claim, _opening) = self.claim_file(key, path, &root_c)?;
         let done = self.promote_loaded(&pack, key, &blob)?;
-        Ok((self.open_file(pack, key, path, root)?, done))
+        let opts = OpenOptions::default();
+        let text = self
+            .open_file_in(pack, key, path, root, &opts, &mut patience)
+            .map_err(|e| e.redacted(root))?;
+        Ok((text, done))
     }
 
     /// [`SessionManager::promote_blob_file`] for a blob doc without a file.
@@ -1120,18 +1289,20 @@ impl SessionManager {
         root: &Path,
     ) -> Result<(Arc<BlobSession>, Demotion)> {
         let blobs = self.blobs()?;
+        // the waits of this whole call for a file another program has
+        let mut patience = disk::Patience::new(true);
         if self.tier0_already(key)? {
-            let s = self.open_blob_file_in(to, key, path, root)?;
+            let s = self.open_blob_file_in(to, key, path, root, &mut patience)?;
             return Ok((s, Demotion::already(key.clone())));
         }
         let root_c = std::fs::canonicalize(root)
             .ok()
             .filter(|r| r.is_dir())
-            .ok_or_else(|| {
-                SessionError::BadPath(format!("root {} is not a folder", root.display()))
-            })?;
+            .ok_or_else(|| SessionError::BadPath("the root is not a folder".into()))?;
         // refused before anything is opened, as `open_file` refuses it
-        probe_beneath(path, &root_c)?;
+        patience.on(|| probe_beneath(path, &root_c))?;
+        // nor while another doc has the file: the demoted doc couldn't open on it
+        let (_claim, _opening) = self.claim_file(key, path, &root_c)?;
         // the planted fault "demote merges by line": the file is taken in through the text
         // doc's own disk path first (an outside save merged by lines), then demoted
         let text = if planted_merges_by_line() {
@@ -1145,12 +1316,12 @@ impl SessionManager {
         // handle
         let file = DemoteFile {
             root: root_c.clone(),
-            file: open_beneath(path, &root_c)?,
+            file: patience.on(|| open_beneath(path, &root_c))?,
         };
         let mut done = self.demote_loaded(key, &text, &blobs, &*to, Some(&file))?;
         drop(file);
         drop(text);
-        let blob = self.open_blob_file_in(to, key, path, root)?;
+        let blob = self.open_blob_file_in(to, key, path, root, &mut patience)?;
         // the live state, when the file doesn't hold it yet (a failure is the session's disk
         // error; its tick retries)
         done.written = blob.write_back_now().unwrap_or(false);
@@ -1216,39 +1387,27 @@ impl SessionManager {
         Ok(done)
     }
 
-    /// **Switch** the text doc at `key` to the standard engine (Yrs), by `by` (the acting pid,
-    /// for attribution and audit). The kit doesn't check who asks: the host checks the owner
-    /// first. The contract is in `docs/SESSIONS.md`, "Switching a doc's engine": under the
-    /// doc's session lock (calls on the doc wait), the doc is rebuilt on the other engine with
+    /// **Switch** the text doc at `key` to the native engine (a Beta), by `by` (the acting
+    /// pid, for attribution and audit). The kit doesn't check who asks: the host checks the
+    /// owner first. The switch goes one way: there is no call back to the standard engine, and
+    /// no revert. The contract is in `docs/SESSIONS.md`, "Switching a doc's engine": under the
+    /// doc's session lock (calls on the doc wait), the doc is rebuilt on the native engine with
     /// its history and blame kept, written in one store transaction with the old engine's copy
     /// kept, read back and checked through the ordinary load, then its session closes
     /// ([`super::ENGINE_SWITCHED`]; [`AuditEvent::EngineSwitched`]) and the next open loads the
-    /// new engine. The old copy stays until [`SessionManager::confirm_switch`] or
-    /// [`SessionManager::revert_switch`]. A doc on the standard engine already: a no-op
-    /// ([`super::Switched`]'s `already`). Never gated by the Beta.
+    /// native engine. The old copy stays until [`SessionManager::confirm_switch`], so that an
+    /// open can restore a switch an abrupt stop left unverified. A doc on the native engine
+    /// already: a no-op ([`super::Switched`]'s `already`), whether its switch is pending or not.
     ///
-    /// Errors (nothing changed, the session open): [`SessionError::NotFound`];
+    /// Only while [`Config::native_beta`] is on (`MPC-E196` otherwise; a build without the
+    /// native engine has the Beta off); text roots only (`MPC-E162`); its live text within the
+    /// native engine's cap (`MPC-E909`). The doc keeps its id, so its keys are the ones the host
+    /// gives for it. Errors (nothing changed, the session open): [`SessionError::NotFound`];
     /// [`SessionError::PackMismatch`]; [`SessionError::Declined`] `not_text` for a tier-0 doc,
-    /// a structured doc or a pack with a carrier; `MPC-E193` while a switch is pending;
-    /// `MPCE-E566` without the doc's keys; `MPC-E191` while another live instance holds the doc
-    /// or its file can't be written at its head; `MPC-E192` when the check found a difference
-    /// (the doc restored, on its old engine). A doc on the native engine needs a build with it
-    /// (`MPC-E169`).
-    pub fn switch_to_standard(
-        &self,
-        pack: Arc<dyn Pack>,
-        key: &DocKey,
-        by: &str,
-        opts: &super::SwitchOptions,
-    ) -> Result<super::Switched> {
-        self.switch_engine(pack, key, by, opts, false)
-    }
-
-    /// [`SessionManager::switch_to_standard`]'s mirror: **switch** the text doc at `key` to the
-    /// native engine (a Beta), by `by`. Only while [`Config::native_beta`] is on (`MPC-E196`
-    /// otherwise); text roots only (`MPC-E162`); its live text within the native engine's cap
-    /// (`MPC-E909`). The doc keeps its id, so its keys are the ones the host gives for it. A
-    /// build without the native engine has the Beta off: refused `MPC-E196`.
+    /// a structured doc or a pack with a carrier; `MPC-E193` while an older kit's switch to the
+    /// standard engine is pending; `MPCE-E566` without the doc's keys; `MPC-E191` when its file
+    /// can't be written at its head; `MPC-E192` when the check found a difference (the doc
+    /// restored, on its old engine).
     pub fn switch_to_native(
         &self,
         pack: Arc<dyn Pack>,
@@ -1257,6 +1416,21 @@ impl SessionManager {
         opts: &super::SwitchOptions,
     ) -> Result<super::Switched> {
         self.switch_engine(pack, key, by, opts, true)
+    }
+
+    /// Test builds only: a switch to the standard engine, as an earlier kit (v0.25.0 to
+    /// v0.28.x, which had the call) could make one. Nothing in the kit calls it: it makes the
+    /// states such a kit could leave in a store (a pending switch whose old copy is on the
+    /// native engine), for the rows that need one: an open's restore of it, and the refusals
+    /// while it is pending (`MPC-E193`).
+    #[cfg(test)]
+    pub(crate) fn switch_to_standard_as_an_earlier_kit(
+        &self,
+        pack: Arc<dyn Pack>,
+        key: &DocKey,
+        by: &str,
+    ) -> Result<super::Switched> {
+        self.switch_engine(pack, key, by, &super::SwitchOptions::new(), false)
     }
 
     fn switch_engine(
@@ -1273,27 +1447,6 @@ impl SessionManager {
         if !done.already {
             self.drop_switched(key, &s)?;
         }
-        Ok(done)
-    }
-
-    /// **Revert** the pending engine switch of the text doc at `key`, by `by` (the host checks
-    /// the owner): the doc goes back to its old engine, its old copy put back byte for byte
-    /// when nothing changed since the switch, else with the changes made since carried onto it
-    /// (their blame kept), checked as a switch is. Its session closes
-    /// ([`super::ENGINE_SWITCHED`]; [`AuditEvent::EngineSwitchReverted`]) and the next open
-    /// loads the old engine. Errors (nothing changed): `MPC-E194` with nothing pending;
-    /// `MPC-E195` for an old copy on the native engine on a build without it; `MPC-E191`;
-    /// `MPC-E192` (the doc still switched, its old copy still parked); as for a switch.
-    pub fn revert_switch(
-        &self,
-        pack: Arc<dyn Pack>,
-        key: &DocKey,
-        by: &str,
-    ) -> Result<super::Reverted> {
-        self.text_only(key)?;
-        let s = self.open(pack, key, None)?;
-        let done = s.revert_engine_switch(by)?;
-        self.drop_switched(key, &s)?;
         Ok(done)
     }
 
@@ -1314,7 +1467,7 @@ impl SessionManager {
                 drop(pool);
                 s.confirm_engine_switch()?
             }
-            None => store.switch_confirm(id)?,
+            None => store.switch_confirm(id, WriteAs::Kit)?,
         };
         if !c.already {
             self.host.on_event(&AuditEvent::EngineSwitchConfirmed {
@@ -1367,7 +1520,7 @@ impl SessionManager {
     }
 
     /// The keys of every doc with a pending engine switch (Settings; the rollback runbook:
-    /// confirm or revert each before going back to an older release).
+    /// confirm each before going back to an older release).
     pub fn pending_switches(&self) -> Result<Vec<DocKey>> {
         let store = self.pool()?.store.clone().ok_or(SessionError::Released)?;
         Ok(store.pending_switches()?)
@@ -1475,7 +1628,87 @@ impl SessionManager {
             // an unloaded or closed session has no subscribers left
             let _ = s.flush_roster();
         }
+        // the holds index's deltas too: the rows marked since, and the expiries due
+        self.holds.flush(self.host.now_ms());
         n
+    }
+
+    /// Link a tier-0 doc to the holds index (the plant `holds-skip-blob-docs`: it never is).
+    fn attach_blob(&self, s: &Arc<BlobSession>) {
+        if crate::beta_plant::planted("holds-skip-blob-docs") {
+            return;
+        }
+        let weak = Arc::downgrade(s);
+        let me: std::sync::Weak<dyn super::holds::HoldSource> = weak;
+        s.attach_holds(&self.holds, me);
+    }
+
+    /// **The holds index now** (v0.29.1, `docs/SESSIONS.md`, "The holds index"): one row per
+    /// (doc, participant) across every loaded doc, text, keyed and tier 0, watchers included,
+    /// that `filter` takes, sorted by space, path and pid, at the index's last number. What
+    /// is marked is read first. Memory only: a restart empties it.
+    pub fn holds(&self, filter: &super::HoldsFilter) -> super::HoldsSnapshot {
+        self.holds.snapshot(self.host.now_ms(), filter)
+    }
+
+    /// **Subscribe to the holds index** (v0.29.1): a [`super::HoldsEvent::Snapshot`] of the rows
+    /// `filter` takes first, then the deltas, numbered in one order. Deliveries happen when the
+    /// host drives them ([`SessionManager::flush_rosters`] or `tick`); a receiver that falls
+    /// [`Config::roster_queue`] events behind gets a fresh `Snapshot` once it has room, instead
+    /// of what it missed. Drop the receiver to unsubscribe. A host subscribes once, for its
+    /// agents (`HoldsFilter::all().kind(ParticipantKind::Agent)`), and filters per viewer
+    /// itself: a row goes only to someone who may read its doc (`docs/HOST.md`).
+    pub fn subscribe_holds(&self, filter: super::HoldsFilter) -> Receiver<super::HoldsEvent> {
+        self.holds.subscribe(self.host.now_ms(), filter)
+    }
+
+    /// The holds index counted (v0.29.1): rows by mode, held and watching, the docs with rows,
+    /// and the loaded docs a hold pins (a doc with a held connection never unloads).
+    pub fn holds_counts(&self, filter: &super::HoldsFilter) -> super::HoldsCounts {
+        self.holds.counts(self.host.now_ms(), filter)
+    }
+
+    /// **End a participant everywhere** (v0.29.1): every connection of `pid`, and of every
+    /// participant whose [`super::Participant::part_of`] is `pid` (its helpers), leaves every
+    /// loaded doc, watchers included, with `reason` (a host's session end:
+    /// [`super::LeaveReason::Ended`]; its removal: [`super::LeaveReason::Kicked`]). Each doc's
+    /// roster gets its own `Left`; the holds index gets **one** [`super::HoldsEvent::Ended`]
+    /// for all of them, after every earlier event about them. When it returns the index holds
+    /// no row for `pid` or any of its helpers, in any doc. A host calls it when an agent's
+    /// session ends, and refuses that session's calls from then on (a call already in flight
+    /// could join again). Returns what ended (nothing held: no event).
+    pub fn end_participant(&self, pid: &str, reason: super::LeaveReason) -> super::HoldsEnded {
+        self.holds.end(pid, reason, self.host.now_ms())
+    }
+
+    /// Test builds: rows the holds index's flushes read so far.
+    #[cfg(test)]
+    pub(crate) fn holds_looked_for_tests(&self) -> u64 {
+        self.holds.looked()
+    }
+
+    /// Test builds: every loaded doc's rows from its presence now, watchers included, never the
+    /// index (what the index must equal), sorted by space, path and pid.
+    #[cfg(test)]
+    pub(crate) fn holds_fold_for_tests(&self) -> Vec<super::HoldRow> {
+        let now = self.host.now_ms();
+        let mut rows: Vec<super::HoldRow> = Vec::new();
+        for (_, s) in self.loaded().unwrap_or_default() {
+            rows.extend(s.hold_fold_for_tests(now));
+        }
+        for (_, s) in self.loaded_blobs().unwrap_or_default() {
+            rows.extend(s.hold_fold_for_tests(now));
+        }
+        rows.sort_by(|a, b| {
+            (&a.key.space, &a.key.path, &a.pid).cmp(&(&b.key.space, &b.key.path, &b.pid))
+        });
+        rows
+    }
+
+    /// Test builds: the holds index's own sizes (rows, expiry entries, linked docs).
+    #[cfg(test)]
+    pub(crate) fn holds_sizes_for_tests(&self) -> (usize, usize, usize) {
+        self.holds.sizes()
     }
 
     /// The loaded session for `key`, if any (never loads).
@@ -1485,6 +1718,8 @@ impl SessionManager {
 
     /// Rename a doc (`mv`): moves its store record, and the loaded session if there is one.
     pub fn rekey(&self, old: &DocKey, new: DocKey) -> Result<()> {
+        Self::not_aside(old)?;
+        Self::not_aside(&new)?;
         let mut pool = self.pool()?;
         let store = pool.store.clone().ok_or(SessionError::Released)?;
         if let Some(s) = pool.blob_sessions.get(old).cloned() {
@@ -1507,6 +1742,282 @@ impl SessionManager {
             .ok_or_else(|| SessionError::NotFound(old.clone()))?;
         store.rekey(id, new)?;
         Ok(())
+    }
+
+    /// **Set a damaged text or structured doc aside** (`docs/SESSIONS.md`, "Setting a damaged
+    /// document aside"): for one whose open, or a call on it, was refused `MPC-E503`. It leaves
+    /// `key` with everything it has, so the next open of its file makes a fresh doc from what the
+    /// file holds, and stays in the store under a key of the kit's own, listed by
+    /// [`SessionManager::docs_aside`] until [`SessionManager::delete_doc`] lets it go.
+    ///
+    /// `pack` is the one its open is given: the call tries the load itself, and looks through the
+    /// doc's records, so a healthy doc is refused (exit 2) and nothing happens to it. If the doc is
+    /// open, what it has beyond its file is written to the file before its session closes
+    /// ([`SessionError::Closed`]); what couldn't be is in the answer ([`SetAside::unwritten`]).
+    /// On disk when it returns, all or nothing.
+    pub fn set_aside(&self, pack: Arc<dyn Pack>, key: &DocKey) -> Result<SetAside> {
+        let mut pool = self.pool()?;
+        let store = pool.store.clone().ok_or(SessionError::Released)?;
+        if pool.blob_sessions.contains_key(key) {
+            return Err(SessionError::PackMismatch {
+                stored: BLOB_DOC_PACK.to_owned(),
+                pack: pack.schema().name.to_owned(),
+            });
+        }
+        let id = Self::aside_id(&store, key)?;
+        let loaded = pool.sessions.get(key).cloned();
+        let refusal = match &loaded {
+            Some(_) => None,
+            None => {
+                let (host, config) = (self.host.clone(), self.config.clone());
+                let load = Session::load(host, config, pack, store.clone(), id, &self.keys);
+                Self::damage(load.map(drop))?
+            }
+        };
+        let what = Self::what_is_damaged(&store, id, refusal, key)?;
+        let unwritten = match &loaded {
+            Some(s) => s.close_aside(ASIDE_REASON)?.map(Unwritten::File),
+            None => None,
+        };
+        pool.sessions.remove(key);
+        // once the last words are written
+        let unsaved = store.unsaved_changes(id);
+        self.aside(&mut pool, &store, id, key, what, unsaved, unwritten)
+    }
+
+    /// [`SessionManager::set_aside`] for an any-file doc, with the pack its
+    /// [`SessionManager::open_blob`] is given.
+    pub fn set_aside_blob(&self, pack: Arc<dyn BlobPack>, key: &DocKey) -> Result<SetAside> {
+        let blobs = self.blobs()?;
+        let mut pool = self.pool()?;
+        let store = pool.store.clone().ok_or(SessionError::Released)?;
+        if let Some(s) = pool.sessions.get(key) {
+            return Err(SessionError::PackMismatch {
+                stored: s.schema_name().to_owned(),
+                pack: BLOB_DOC_PACK.to_owned(),
+            });
+        }
+        let id = Self::aside_id(&store, key)?;
+        let loaded = pool.blob_sessions.get(key).cloned();
+        let refusal = match &loaded {
+            Some(_) => None,
+            None => {
+                let (host, config) = (self.host.clone(), self.config.clone());
+                let load = BlobSession::load(host, config, blobs, pack, store.clone(), id);
+                Self::damage(load.map(drop))?
+            }
+        };
+        let what = Self::what_is_damaged(&store, id, refusal, key)?;
+        let unwritten = match &loaded {
+            Some(s) => s.close_aside(ASIDE_REASON)?.map(Unwritten::Version),
+            None => None,
+        };
+        pool.blob_sessions.remove(key);
+        // once the last words are written
+        let unsaved = store.unsaved_changes(id);
+        self.aside(&mut pool, &store, id, key, what, unsaved, unwritten)
+    }
+
+    fn aside_id(store: &DocStore, key: &DocKey) -> Result<crate::store::DocId> {
+        Self::not_aside(key)?;
+        let id = store.find(key)?;
+        id.ok_or_else(|| SessionError::NotFound(key.clone()))
+    }
+
+    /// What a load that failed says is damaged; any other failure is the caller's. `None`: it
+    /// loaded.
+    fn damage(load: Result<()>) -> Result<Option<String>> {
+        let Err(e) = load else {
+            return Ok(None);
+        };
+        let rep = e.report();
+        if rep.id() != "MPC-E503" {
+            return Err(e);
+        }
+        let what = rep.detail("what").and_then(|w| w.as_str());
+        Ok(Some(what.unwrap_or_default().to_owned()))
+    }
+
+    /// What is damaged in doc `id`: its load's word, or, for one that loads, its records'. A healthy
+    /// one is refused.
+    fn what_is_damaged(
+        store: &DocStore,
+        id: crate::store::DocId,
+        refusal: Option<String>,
+        key: &DocKey,
+    ) -> Result<String> {
+        if let Some(what) = refusal {
+            return Ok(what);
+        }
+        let found = store.damaged_row(id)?;
+        // the plant: a healthy doc goes too
+        if found.is_none() && crate::beta_plant::planted("healthy-doc-set-aside") {
+            return Ok(String::new());
+        }
+        found.ok_or_else(|| {
+            SessionError::BadEdit(format!(
+                "{} isn't damaged: only a document that refuses with MPC-E503 is set aside",
+                key.path
+            ))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn aside(
+        &self,
+        pool: &mut Pool,
+        store: &DocStore,
+        id: crate::store::DocId,
+        key: &DocKey,
+        what: String,
+        unsaved: UnsavedChanges,
+        unwritten: Option<Unwritten>,
+    ) -> Result<SetAside> {
+        // its waiting notes are about a text the fresh doc doesn't have
+        pool.parked.remove(key);
+        let row = crate::store::AsideRow {
+            was: key.clone(),
+            at_ms: self.host.now_ms(),
+            what,
+            unsaved,
+        };
+        let mut out = store.move_aside(id, row)?;
+        self.told_aside(key, &out);
+        out.unwritten = unwritten;
+        Ok(out)
+    }
+
+    fn told_aside(&self, key: &DocKey, out: &SetAside) {
+        self.host.on_event(&AuditEvent::SetAside {
+            key: key.clone(),
+            aside: out.aside.clone(),
+            what: out.what.clone(),
+        });
+    }
+
+    /// Every doc set aside in the store, oldest first. The kit removes none by itself.
+    pub fn docs_aside(&self) -> Result<Vec<SetAside>> {
+        let store = self.pool()?.store.clone().ok_or(SessionError::Released)?;
+        Ok(store.docs_aside()?)
+    }
+
+    /// The docs set aside whose file is at `path` of `space` or below it, by whole parts
+    /// ([`SessionManager::keys_under`]); an empty path: the whole space, with those that can't say
+    /// which file they were. **Whether a doc stands at that file now or not**, so this is what an
+    /// erasure asks last, for one file or after a person's removal over a whole space: no purge
+    /// searches these copies, and the owner has to hear how many there are.
+    pub fn docs_aside_under(&self, space: &str, path: &str) -> Result<Vec<SetAside>> {
+        let path = path.strip_suffix('/').unwrap_or(path);
+        let below = format!("{path}/");
+        let mut all = self.docs_aside()?;
+        all.retain(|a| match &a.was {
+            Some(w) => {
+                w.space == space
+                    && (path.is_empty() || w.path == path || w.path.starts_with(&below))
+            }
+            None => path.is_empty() && a.aside.space == space,
+        });
+        Ok(all)
+    }
+
+    /// Delete every copy of the file at `key` that was set aside, at once, all or none, on disk when
+    /// it returns: what "erase its older copies too" does. The doc at `key` now, if there is one, is
+    /// untouched. What went. (One that can't say which file it was is deleted by its own key,
+    /// [`SessionManager::delete_doc`].)
+    pub fn delete_aside_of(&self, key: &DocKey) -> Result<Vec<SetAside>> {
+        let pool = self.pool()?;
+        let store = pool.store.clone().ok_or(SessionError::Released)?;
+        let gone = store
+            .delete_aside_of(key, self.host.now_ms())
+            .map_err(engine_refusal)?;
+        // their chunked versions' segments, once their rows are gone, as a delete does
+        if let Ok(blobs) = self.blobs() {
+            for (id, a) in &gone {
+                let _ = blobs.remove_doc_segments(&a.aside.space, *id);
+            }
+        }
+        Ok(gone.into_iter().map(|(_, a)| a).collect())
+    }
+
+    /// The saved versions of the doc set aside at `aside`, oldest first: a text or structured
+    /// doc's, or an any-file doc's. One that can't be read is in the list and says so.
+    pub fn aside_versions(&self, aside: &DocKey) -> Result<Vec<AsideVersion>> {
+        let (store, id) = self.aside_doc(aside)?;
+        let mut out: Vec<AsideVersion> = store
+            .version_infos(id)?
+            .into_iter()
+            .map(|v| AsideVersion {
+                id: v.id,
+                at_ms: v.at_ms,
+                name: v.name,
+                authors: v.authors,
+                unreadable: v.unreadable,
+                any_file: false,
+            })
+            .collect();
+        out.extend(store.aside_blob_versions(id)?);
+        Ok(out)
+    }
+
+    /// Version `vid` of the text or structured doc set aside at `aside`, as a file: `pack`'s
+    /// encoding of it (without what a pack keeps of a file it doesn't model).
+    pub fn aside_version(
+        &self,
+        pack: &dyn Pack,
+        aside: &DocKey,
+        vid: VersionId,
+    ) -> Result<Vec<u8>> {
+        let (store, id) = self.aside_doc(aside)?;
+        let v = store.version(id, vid)?;
+        // the file's settings: the version's own, else the doc's, else those of an empty file
+        let codec = v.codec.or_else(|| store.meta(id).ok().map(|m| m.codec));
+        let codec = codec.or_else(|| pack.decode(b"").ok().map(|c| c.codec));
+        Ok(pack.encode(&v.content, &codec.unwrap_or_default())?)
+    }
+
+    /// Version `vid` of the any-file doc set aside at `aside`, copied to `out`, as
+    /// [`BlobSession::file_at_to`] copies one: only `Ok` means the copy is good. Returns its bytes.
+    pub fn aside_blob_version(
+        &self,
+        aside: &DocKey,
+        vid: VersionId,
+        out: &mut dyn std::io::Write,
+    ) -> Result<u64> {
+        let blobs = self.blobs()?;
+        let (store, id) = self.aside_doc(aside)?;
+        let v = store.blob_version(id, vid)?;
+        let mut r = blobs.reader_of(&aside.space, id, &v.blob)?;
+        std::io::copy(&mut r, out).map_err(|e| SessionError::Disk(e.to_string()))
+    }
+
+    fn aside_doc(&self, aside: &DocKey) -> Result<(Arc<DocStore>, crate::store::DocId)> {
+        let store = self.pool()?.store.clone().ok_or(SessionError::Released)?;
+        let id = store.find(aside)?.filter(|_| crate::store::is_aside(aside));
+        let id = id.ok_or_else(|| SessionError::NotFound(aside.clone()))?;
+        Ok((store, id))
+    }
+
+    /// No host's doc is at a key of the kit's own, and nothing opens the doc that is.
+    fn not_aside(key: &DocKey) -> Result<()> {
+        match crate::store::is_aside(key) {
+            true => Err(SessionError::BadPath(
+                "the path is the kit's own, of a document set aside".into(),
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// The keys of every doc the store has at `path` or below it, loaded or not, in pages
+    /// ([`DocStore::keys_under`]). Never loads anything.
+    pub fn keys_under(
+        &self,
+        space: &str,
+        path: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::store::KeysPage> {
+        let store = self.pool()?.store.clone().ok_or(SessionError::Released)?;
+        Ok(store.keys_under(space, path, after, limit)?)
     }
 
     /// The keys of every loaded doc, text and tier 0, sorted by space then path. Never
@@ -1602,7 +2113,8 @@ impl SessionManager {
     /// commit that waits for the disk when a group is waiting; nothing to do at
     /// [`crate::store::CommitDurability::Immediate`] (the default), where every change is
     /// durable when its call returns. What an agent that must know its change survived asks
-    /// for.
+    /// for. At either durability a store a commit failed at the disk in is reopened first, as
+    /// the tick does.
     pub fn flush(&self) -> Result<()> {
         self.roll_back()?;
         let pool = self.pool()?;
@@ -1633,26 +2145,56 @@ impl SessionManager {
         Ok(())
     }
 
-    /// How many of the store's commits since its open are on disk
-    /// ([`DocStore::durable_through`]): an abrupt stop or a power loss keeps at least these.
-    /// Equal to [`DocStore::commits`] at [`crate::store::CommitDurability::Immediate`].
+    /// How many of the store's commits since its open don't wait for the disk
+    /// ([`DocStore::durable_through`]). Equal to [`DocStore::commits`] at
+    /// [`crate::store::CommitDurability::Immediate`]. After a commit failed at the disk and the
+    /// store was reopened ([`AuditEvent::StoreRolledBack`]) the commits that failure lost are
+    /// counted too: to know whether one change is on disk, ask [`SessionManager::commit_state`].
     pub fn durable_through(&self) -> Result<u64> {
         let pool = self.pool()?;
         let store = pool.store.as_ref().ok_or(SessionError::Released)?;
         Ok(store.durable_through())
     }
 
-    /// Grouped commits, after a commit failed at the disk ([`DocStore::rollback_pending`]):
+    /// `change` run, its result, and the mark of the commit it made ([`DocStore::marked`]): keep
+    /// the mark with the change, and ask [`SessionManager::commit_state`] whether it is on disk.
+    /// `change` is any call on this manager's docs that writes
+    /// (`manager.marked(|| session.edit(conn, edits, None))`). Refused
+    /// [`SessionError::Released`] on a released manager, and `change` isn't run then. When
+    /// `change` itself is refused, its mark says nothing.
+    pub fn marked<T>(&self, change: impl FnOnce() -> T) -> Result<(T, crate::store::CommitMark)> {
+        // not under the pool lock: the change takes it
+        let store = self.pool()?.store.clone().ok_or(SessionError::Released)?;
+        Ok(store.marked(change))
+    }
+
+    /// Where the change at `mark` ([`SessionManager::marked`]) stands
+    /// ([`DocStore::commit_state`]): on disk; waiting for it (grouped commits: its group's
+    /// commit, at the latest a [`SessionManager::flush`]); or lost with a commit that failed at
+    /// the disk. A lost change is gone from the doc too, once the next
+    /// [`SessionManager::tick`] or flush reloads it.
+    pub fn commit_state(
+        &self,
+        mark: crate::store::CommitMark,
+    ) -> Result<crate::store::CommitState> {
+        let pool = self.pool()?;
+        let store = pool.store.as_ref().ok_or(SessionError::Released)?;
+        Ok(store.commit_state(mark))
+    }
+
+    /// After a commit failed at the disk ([`DocStore::rollback_pending`]), at either durability:
     /// the store reopened at its durable prefix, [`AuditEvent::StoreRolledBack`], and every
     /// live doc reloaded from it ([`AuditEvent::RolledBack`] each; a tier-0 doc is closed
-    /// before the reopen and reloads at its next open). Until then the store refuses every transaction. Nothing to do
-    /// otherwise.
+    /// before the reopen and reloads at its next open). Until then the store refuses every
+    /// transaction. One reopen a call: a reopen the disk refuses too is this call's error, and
+    /// the next tick or flush tries again. Nothing to do otherwise. The plant
+    /// `failed-commit-not-reopened` leaves the store as the failure left it.
     fn roll_back(&self) -> Result<()> {
         let mut pool = self.pool()?;
         let Some(store) = pool.store.clone() else {
             return Ok(());
         };
-        if !store.rollback_pending() {
+        if !store.rollback_pending() || crate::beta_plant::planted("failed-commit-not-reopened") {
             return Ok(());
         }
         // the tier-0 sessions close first, while the store still refuses every transaction:
@@ -1677,14 +2219,71 @@ impl SessionManager {
         }
         // the plant: the live docs keep what the store lost
         if !crate::beta_plant::planted("rollback-keeps-live-docs") {
-            for s in pool.sessions.values() {
-                s.reload_rolled_back();
-            }
+            Self::reload_rolled_back(&mut pool);
         }
         if late {
             Self::close_rolled_back_blobs(&mut pool);
         }
         Ok(())
+    }
+
+    /// [`SessionManager::roll_back`]: every live text doc reloaded from the reopened store. Each
+    /// is asked for at once and waited for, under the pool's lock, as long as a move waits at most
+    /// for a doc: one whose call holds it longer (a slow or hung disk) is taken out instead
+    /// ([`Session::retire`]) and loads afresh at its next open, so nobody else waits for it. The
+    /// plant `rollback-waits-for-each-doc` waits for each however long its call takes.
+    fn reload_rolled_back(pool: &mut Pool) {
+        if crate::beta_plant::planted("rollback-waits-for-each-doc") {
+            for s in pool.sessions.values() {
+                s.reload_rolled_back();
+            }
+            return;
+        }
+        let docs: Vec<(DocKey, Arc<Session>)> = pool
+            .sessions
+            .iter()
+            .map(|(k, s)| (k.clone(), s.clone()))
+            .collect();
+        let asked: Vec<_> = docs.iter().map(|(_, s)| s.ask_hold()).collect();
+        let end = std::time::Instant::now() + moves::BUSY_AFTER;
+        for (a, (key, s)) in asked.into_iter().zip(&docs) {
+            match a.until_any(end) {
+                Some(held) => s.reload_rolled_back_held(held),
+                None => {
+                    s.retire();
+                    pool.sessions.remove(key);
+                    pool.retired.push(Retired::Text(s.clone()));
+                }
+            }
+        }
+    }
+
+    /// The docs taken out while a call held them (`Pool::retired`): each whose call has
+    /// ended is closed as it is and leaves the list; the others stay for the next tick.
+    fn sweep_retired(pool: &mut Pool) {
+        let now = std::time::Instant::now();
+        pool.retired.retain(|r| match r {
+            Retired::Text(s) => match s.ask_hold().until_any(now) {
+                Some(held) => {
+                    s.close_held_as_is(held);
+                    false
+                }
+                None => true,
+            },
+            Retired::Blob(s) => match s.ask_hold().until_any(now) {
+                Some(held) => {
+                    s.close_held_as_is(held);
+                    false
+                }
+                None => true,
+            },
+        });
+    }
+
+    /// Test builds: how many docs `Pool::retired` holds.
+    #[cfg(test)]
+    pub(crate) fn retired_for_tests(&self) -> usize {
+        self.pool().map(|p| p.retired.len()).unwrap_or(0)
     }
 
     /// Grouped commits, a commit failed at the disk ([`SessionManager::roll_back`]): every
@@ -1765,7 +2364,12 @@ impl SessionManager {
             .ok_or_else(|| SessionError::NotFound(key.clone()))?;
         // a doc another engine wrote is refused, as on open (MPC-E520), before anything
         // closes; the store checks again in its transaction (v0.10.1)
-        DocStore::check_owned(&store.meta(id)?).map_err(engine_refusal)?;
+        // (a doc whose own row doesn't decode, set aside or not: it goes as it is)
+        match store.meta(id) {
+            Ok(meta) => DocStore::check_owned(&meta).map_err(engine_refusal)?,
+            Err(crate::store::StoreError::Corrupt(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
         pool.parked.remove(key);
         if let Some(s) = pool.sessions.remove(key) {
             s.close_deleted();
@@ -1774,7 +2378,7 @@ impl SessionManager {
             s.close_deleted();
         }
         store
-            .delete_doc(id, self.host.now_ms())
+            .delete_doc_at(id, Some(key), self.host.now_ms())
             .map_err(engine_refusal)?;
         // the doc's chunked versions' segments, once their rows are gone (a failure leaves
         // files no row names, which `gc` removes)
@@ -1782,6 +2386,54 @@ impl SessionManager {
             let _ = blobs.remove_doc_segments(&key.space, id);
         }
         Ok(())
+    }
+
+    /// Remove every row the store holds under id `id` when **no doc has that id**: what is left of
+    /// a doc whose own row was lost to damage ([`DocStore::ownerless_rows`] names them), where
+    /// there is no doc to delete. Also the way out of a block [`DocStore::rewrite_blockers`] names
+    /// with no key. The kit never removes them on its own: they may be the last copy of the doc, so
+    /// a host asks only once a person gave them up (a copy of the store file keeps them).
+    ///
+    /// Erases what [`SessionManager::delete_doc`] erases, in one transaction that waits for the
+    /// disk: the id's rows in every per-doc table, with its path entry if that survived and its
+    /// nonces; its blobs' references are released, so a blob another doc uses stays and one
+    /// nothing uses goes after the usual grace. Raises one [`AuditEvent::OwnerlessRowsRemoved`].
+    /// Refused ([`SessionError::BadEdit`], nothing written) when a doc has the id (delete the doc
+    /// instead), when `ownerless_rows` doesn't name it, and, in a build without the native engine,
+    /// when there are engine records under it; refused as newer (`MPC-E502`) when a newer version
+    /// wrote them. The bytes leave the file at its next rewrite: a purge's, or
+    /// [`DocStore::rewrite_file`].
+    pub fn remove_ownerless_rows(
+        &self,
+        id: crate::store::DocId,
+    ) -> Result<crate::store::OwnerlessRowsRemoved> {
+        use crate::store::OwnerlessRemoval;
+        let store = self.pool()?.store.clone().ok_or(SessionError::Released)?;
+        let refused = |why: String| SessionError::BadEdit(format!("{why}; nothing was removed"));
+        match store.remove_ownerless_rows(id, self.host.now_ms())? {
+            OwnerlessRemoval::Removed(gone) => {
+                // its chunked versions' segments, as `delete_doc` removes a doc's
+                if let Ok(blobs) = self.blobs() {
+                    let _ = blobs.remove_ownerless_segments(id);
+                }
+                self.host.on_event(&AuditEvent::OwnerlessRowsRemoved {
+                    id,
+                    key: gone.key.clone(),
+                    rows: gone.rows,
+                    bytes: gone.bytes,
+                });
+                Ok(gone)
+            }
+            OwnerlessRemoval::HasDoc(key) => Err(refused(format!(
+                "id {id} is the doc at {}/{}: delete the doc instead",
+                key.space, key.path
+            ))),
+            OwnerlessRemoval::NotListed => Err(refused(format!("no rows are under id {id}"))),
+            OwnerlessRemoval::NeedsEngine => Err(refused(format!(
+                "id {id} holds engine records, which this build has no engine to read: use a \
+                 build with the native engine"
+            ))),
+        }
     }
 
     /// Delete every doc in `space`, as [`SessionManager::delete_doc`] does: loaded sessions
@@ -1848,6 +2500,9 @@ impl SessionManager {
             match s.expire_idle() {
                 Ok(gone) => out.extend(gone.into_iter().map(|(c, p)| (k.clone(), c, p))),
                 Err(SessionError::Unloaded | SessionError::Released) => {}
+                // a session that closed on damage is that doc's: it stops no other doc's tick,
+                // whose report names it (`TickReport::errors`)
+                Err(SessionError::Broken(_)) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -1855,6 +2510,7 @@ impl SessionManager {
             match s.expire_idle() {
                 Ok(gone) => out.extend(gone.into_iter().map(|(c, p)| (k.clone(), c, p))),
                 Err(SessionError::Unloaded | SessionError::Released) => {}
+                Err(SessionError::Broken(_)) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -2116,26 +2772,24 @@ fn hard_linked(links: u64) -> Result<()> {
 /// isn't a regular file, or a path outside the root; `Declined` `hard_linked` (`MPC-E412`) when
 /// the handle's own stat counts more than one name.
 fn open_beneath(path: &Path, root: &Path) -> Result<Option<disk::Opened>> {
-    let opened = disk::open(path, root)
-        .map_err(|e| SessionError::Disk(format!("{}: {e}", path.display())))?;
+    let opened = disk::open(path, root).map_err(|e| disk::failed(&shown_path(path, root), &e))?;
     match opened {
         Ok(f) => {
             hard_linked(f.links)?;
             Ok(Some(f))
         }
         Err(Probe::Missing) => Ok(None),
-        Err(p) => Err(probe_error(path, &p)),
+        Err(p) => Err(probe_error(path, root, &p)),
     }
 }
 
 /// [`open_beneath`]'s checks without opening the file (`disk::probe`).
 fn probe_beneath(path: &Path, root: &Path) -> Result<()> {
-    let probed = disk::probe(path, root)
-        .map_err(|e| SessionError::Disk(format!("{}: {e}", path.display())))?;
+    let probed = disk::probe(path, root).map_err(|e| disk::failed(&shown_path(path, root), &e))?;
     match probed {
         Probe::File { links, .. } => hard_linked(links),
         Probe::Missing => Ok(()),
-        p => Err(probe_error(path, &p)),
+        p => Err(probe_error(path, root, &p)),
     }
 }
 

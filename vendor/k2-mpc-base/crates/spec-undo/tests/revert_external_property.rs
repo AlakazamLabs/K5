@@ -60,7 +60,7 @@ struct Kit {
     mgr: Option<SessionManager>,
     s: Option<Arc<Session>>,
     conns: HashMap<&'static str, ConnId>,
-    events: Option<Receiver<ChangeEvent>>,
+    events: Option<Receiver<std::sync::Arc<ChangeEvent>>>,
     bounds: Bounds,
 }
 
@@ -153,7 +153,11 @@ impl Kit {
 
     /// The hunks of the changes since the last call (one per change, as the channel reports).
     fn drain(&self) -> Vec<ChangeEvent> {
-        self.events.as_ref().unwrap().try_iter().collect()
+        let events = self.events.as_ref().unwrap();
+        events
+            .try_iter()
+            .map(std::sync::Arc::unwrap_or_clone)
+            .collect()
     }
 
     /// Each live character: (char, its root's change, a restoration, who put it back).
@@ -386,7 +390,9 @@ fn script(seed: u64, steps: usize) -> Result<(), String> {
                     let sec = secrets.swap_remove(rng.gen_range(0..secrets.len()));
                     let r = kit.s().purge(
                         kit.c("olive"),
-                        PurgeRequest::new(PurgeScope::Text(format!("{sec}\n"))).and_remove(),
+                        PurgeRequest::new(PurgeScope::Text(format!("{sec}\n")))
+                            .and_remove()
+                            .even_if_waiting(),
                     );
                     m.purge_text("olive", None, &format!("{sec}\n"));
                     kit.drain();
@@ -461,16 +467,12 @@ fn compare(
     Ok(())
 }
 
-fn n(var: &str, default: u64) -> u64 {
-    std::env::var(var)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
-
 #[test]
 fn outside_saves_agree_with_the_oracle_by_root() {
-    let (scripts, steps) = (n("REVEXT_SCRIPTS", 300), n("REVEXT_STEPS", 40) as usize);
+    let (scripts, steps) = (
+        k2_mpc_base::differential::runs("REVEXT_SCRIPTS", 300),
+        k2_mpc_base::differential::runs("REVEXT_STEPS", 40) as usize,
+    );
     let mut bad = Vec::new();
     for seed in 0..scripts {
         if let Err(e) = script(seed, steps) {
@@ -494,7 +496,7 @@ fn outside_saves_agree_with_the_oracle_by_root() {
 /// The planted fault (`ProvMutant::OutsideSaveKeepsNoRoots`): some script disagrees.
 #[test]
 fn the_property_catches_the_dropped_roots() {
-    let caught = (0..n("REVEXT_SCRIPTS", 300)).find_map(|seed| {
+    let caught = (0..k2_mpc_base::differential::runs("REVEXT_SCRIPTS", 300)).find_map(|seed| {
         with_prov_mutant(ProvMutant::OutsideSaveKeepsNoRoots, || {
             script(seed, 40).err()
         })

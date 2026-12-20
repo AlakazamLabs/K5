@@ -640,6 +640,36 @@ pub fn keyed_diff<W>(
     after: &KeyedState,
     mut winner: impl FnMut(&str, &str, Facet) -> Option<W>,
 ) -> Vec<Applied<Option<W>>> {
+    keyed_diff_by(before, after, |root, key, op| winner(root, key, op.facet()))
+}
+
+/// An op of a derived stream, as [`keyed_diff_by`] asks for its write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamOp {
+    List(ListOpKind),
+    Map,
+}
+
+impl StreamOp {
+    /// The register the op writes.
+    pub(crate) fn facet(self) -> Facet {
+        match self {
+            StreamOp::List(ListOpKind::Insert | ListOpKind::Move) => Facet::Position,
+            StreamOp::List(ListOpKind::Delete | ListOpKind::Restore | ListOpKind::Drop) => {
+                Facet::Existence
+            }
+            StreamOp::List(ListOpKind::Set) | StreamOp::Map => Facet::Value,
+        }
+    }
+}
+
+/// [`keyed_diff`], its writes asked by op: an engine that knows more than a register's holder
+/// tells a holder that made the op from one that didn't ([`crate::Doc::applied_since`]).
+pub(crate) fn keyed_diff_by<W>(
+    before: &KeyedState,
+    after: &KeyedState,
+    mut write: impl FnMut(&str, &str, StreamOp) -> Option<W>,
+) -> Vec<Applied<Option<W>>> {
     let mut out = Vec::new();
     for (root, a) in &after.roots {
         let Some((_, b)) = before.roots.iter().find(|(r, _)| r == root) else {
@@ -662,7 +692,9 @@ pub fn keyed_diff<W>(
                     ..
                 },
             ) => {
-                let ops = diff_list(bl, bh, al, ah, &mut |k, f| winner(root, k, f));
+                let ops = diff_list(bl, bh, al, ah, &mut |k, op| {
+                    write(root, k, StreamOp::List(op))
+                });
                 if !ops.is_empty() {
                     out.push(Applied::List {
                         root: root.clone(),
@@ -671,7 +703,7 @@ pub fn keyed_diff<W>(
                 }
             }
             (KeyedRoot::Map(b), KeyedRoot::Map(a)) => {
-                let ops = diff_map(b, a, &mut |k| winner(root, k, Facet::Value));
+                let ops = diff_map(b, a, &mut |k| write(root, k, StreamOp::Map));
                 if !ops.is_empty() {
                     out.push(Applied::Map {
                         root: root.clone(),
@@ -716,16 +748,16 @@ fn diff_list<W>(
     bh: &BTreeMap<Key, Value>,
     al: &[(Key, Value)],
     ah: &BTreeMap<Key, Value>,
-    winner: &mut dyn FnMut(&str, Facet) -> Option<W>,
+    write: &mut dyn FnMut(&str, ListOpKind) -> Option<W>,
 ) -> Vec<ListApplied<Option<W>>> {
     let a_index: HashMap<&Key, usize> = al.iter().enumerate().map(|(i, (k, _))| (k, i)).collect();
     let b_value: HashMap<&Key, &Value> = bl.iter().map(|(k, v)| (k, v)).collect();
     let mut ops = Vec::new();
-    let mut op = |kind, key: &Key, facet, ib, ia, vb: Option<&Value>, va: Option<&Value>, e| {
+    let mut op = |kind, key: &Key, ib, ia, vb: Option<&Value>, va: Option<&Value>, e| {
         ops.push(ListApplied {
             kind,
             key: key.clone(),
-            write: winner(key.as_str(), facet),
+            write: write(key.as_str(), kind),
             index_before: ib,
             index_after: ia,
             value_before: vb.cloned(),
@@ -743,7 +775,6 @@ fn diff_list<W>(
             op(
                 ListOpKind::Delete,
                 k,
-                Facet::Existence,
                 Some(i),
                 None,
                 Some(v),
@@ -777,7 +808,6 @@ fn diff_list<W>(
             op(
                 ListOpKind::Move,
                 k,
-                Facet::Position,
                 Some(from),
                 Some(to),
                 Some(vb),
@@ -789,7 +819,6 @@ fn diff_list<W>(
             op(
                 ListOpKind::Restore,
                 k,
-                Facet::Existence,
                 None,
                 Some(to),
                 Some(vh),
@@ -801,7 +830,6 @@ fn diff_list<W>(
             op(
                 ListOpKind::Insert,
                 k,
-                Facet::Position,
                 None,
                 Some(to),
                 None,
@@ -821,7 +849,6 @@ fn diff_list<W>(
                 op(
                     ListOpKind::Set,
                     k,
-                    Facet::Value,
                     Some(i),
                     Some(i),
                     Some(vb),
@@ -837,7 +864,6 @@ fn diff_list<W>(
                 op(
                     ListOpKind::Set,
                     k,
-                    Facet::Value,
                     None,
                     None,
                     Some(vb),
@@ -906,6 +932,12 @@ pub enum OpRefusal {
         "element {0:?} was removed for good by another writer at the same time; anchor elsewhere"
     )]
     AnchorRemovedConcurrently(String),
+    /// The key was in the list once and was dropped for good (a tagged key at or below its
+    /// writer's retired mark, [`crate::mint`]): keys are never reused. Mint a new one.
+    #[error(
+        "key {0:?} was dropped from this list for good; keys are never reused: mint a new one"
+    )]
+    KeyDropped(String),
 }
 
 #[cfg(test)]

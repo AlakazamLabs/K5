@@ -1,11 +1,10 @@
 MPC-E908 writers_doc_cap (limits)
 exit:     2
 message:  read-only: this doc has {count} writers (the most is {max})
-next:     This doc already holds as many writers as it allows, and writers stay in the doc for good, so this connection can read but not edit. Nothing changed. Don't retry in a loop: a reconnect from a device that has edited this doc before may edit again.
-step:     cat; why: The doc holds all the writers it allows, so this connection is read-only; read it, and don't retry in a loop.
+next:     Nothing returns this any more: a doc at its writers cap (writers_max) is read-only for nobody. Whoever comes after edits under one writer they share, and blame and undo tell them apart. An older kit said it to a connection that could read but not edit.
 rule:     writers (writers_max)
 verbs:    insert, replace, delete, sed -i, patch, apply, append, write, undo, redo, undo --partial, revert, restore (and a pack's own verbs)
-status:   live
+status:   retired in 0.29.0; never reused
 --- json
 {
   "id": "MPC-E908",
@@ -13,15 +12,10 @@ status:   live
   "area": "limits",
   "exit": 2,
   "message": "read-only: this doc has {count} writers (the most is {max})",
-  "next": "This doc already holds as many writers as it allows, and writers stay in the doc for good, so this connection can read but not edit. Nothing changed. Don't retry in a loop: a reconnect from a device that has edited this doc before may edit again.",
-  "next_step": {
-    "verb": "cat",
-    "args": [],
-    "why": "The doc holds all the writers it allows, so this connection is read-only; read it, and don't retry in a loop."
-  },
+  "next": "Nothing returns this any more: a doc at its writers cap (writers_max) is read-only for nobody. Whoever comes after edits under one writer they share, and blame and undo tell them apart. An older kit said it to a connection that could read but not edit.",
   "rule": "writers (writers_max)",
   "verbs": ["@change"],
   "returned_by": ["insert", "replace", "delete", "sed -i", "patch", "apply", "append", "write", "undo", "redo", "undo --partial", "restore", "revert"],
-  "status": "live",
-  "since_or_until": null
+  "status": "retired",
+  "since_or_until": "0.29.0"
 }

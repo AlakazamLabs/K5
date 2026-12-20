@@ -3,7 +3,10 @@
 //! of it, and a folder swapped for a link between a check of the path and its use can't
 //! redirect a read or a write. The deterministic rows swap the folder at the test hook between
 //! the check and the open (`disk::hook`); the race row swaps it in a loop from another thread.
-//! Unix only: the rows make symlinks.
+//! A link to a folder is a symlink, on Windows a junction (`beneath/folder_link.rs`). The rows
+//! that stay Unix's say why: a symlink to a file takes Developer Mode or an administrator on
+//! Windows, and the three mid-walk rows swap a folder for a file so that opening it fails, where
+//! Windows opens either and looks at what it has.
 
 use std::fs;
 use std::io::Read;
@@ -11,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use super::beneath::folder_link;
 use super::disk::hook::{self, Use};
 use super::error::Result;
 use super::*;
@@ -116,12 +120,12 @@ fn agent() -> Participant {
 /// `ws/sub` becomes a link to `outside/sub` (the real folder is kept as `ws/sub.real`).
 fn swap_in_link(ws: &Path, outside: &Path) {
     fs::rename(ws.join("sub"), ws.join("sub.real")).unwrap();
-    std::os::unix::fs::symlink(outside.join("sub"), ws.join("sub")).unwrap();
+    folder_link::make(&outside.join("sub"), &ws.join("sub")).unwrap();
 }
 
 /// `ws/sub` is the real folder again.
 fn swap_back(ws: &Path) {
-    fs::remove_file(ws.join("sub")).unwrap();
+    folder_link::remove(&ws.join("sub")).unwrap();
     fs::rename(ws.join("sub.real"), ws.join("sub")).unwrap();
 }
 
@@ -141,13 +145,15 @@ impl Fx {
         ran
     }
 
-    /// Whether the folder outside the root holds exactly what it was made with.
+    /// Whether the folder outside the root holds exactly what it was made with: `x.md`, and the
+    /// race row's `r<n>.md`.
     fn outside_untouched(&self) -> bool {
-        let names: Vec<_> = fs::read_dir(self.outside.join("sub"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        names.len() == 1 && fs::read(self.outside.join("sub/x.md")).unwrap() == OUTSIDE
+        let sub = self.outside.join("sub");
+        let made = |name: &str| name == "x.md" || name.starts_with('r');
+        let whole = |e: fs::DirEntry| {
+            made(&e.file_name().to_string_lossy()) && fs::read(e.path()).unwrap() == OUTSIDE
+        };
+        sub.join("x.md").exists() && fs::read_dir(&sub).unwrap().all(|e| whole(e.unwrap()))
     }
 
     fn open_text(&self, name: &str, path: &Path) -> Result<Arc<Session>> {
@@ -320,6 +326,7 @@ fn a_hard_link_made_after_the_check_is_refused_at_open() {
 
 // ---------- links standing on the path ----------
 
+#[cfg(unix)]
 #[test]
 fn a_link_at_the_last_component_is_refused_even_to_a_file_inside() {
     let f = fx("last-inside");
@@ -341,7 +348,7 @@ fn a_link_at_the_last_component_is_refused_even_to_a_file_inside() {
 #[test]
 fn a_link_at_a_middle_component_is_refused_even_to_a_folder_inside() {
     let f = fx("middle-inside");
-    std::os::unix::fs::symlink(f.ws.join("sub"), f.ws.join("lnk")).unwrap();
+    folder_link::make(&f.ws.join("sub"), &f.ws.join("lnk")).unwrap();
     let path = f.ws.join("lnk/x.md");
     let text = f.open_text("lnk/x.md", &path);
     assert!(
@@ -357,6 +364,7 @@ fn a_link_at_a_middle_component_is_refused_even_to_a_folder_inside() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_out_of_the_root_is_refused_at_the_last_and_a_middle_component() {
     let f = fx("outside-links");
@@ -413,16 +421,24 @@ impl Swapper {
         let stop = Arc::new(AtomicBool::new(false));
         let swaps = Arc::new(AtomicU64::new(0));
         let thread = {
-            let (ws, outside) = (ws.to_owned(), outside.to_owned());
+            let ws = ws.to_owned();
+            // made once and renamed into place: making a junction takes a process
+            let link = ws.with_file_name("sub.link");
+            folder_link::make(&outside.join("sub"), &link).unwrap();
             let (stop, swaps) = (stop.clone(), swaps.clone());
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     if fs::rename(ws.join("sub"), ws.join("sub.real")).is_err() {
                         continue;
                     }
-                    let _ = std::os::unix::fs::symlink(outside.join("sub"), ws.join("sub"));
+                    let _ = fs::rename(&link, ws.join("sub"));
                     std::thread::yield_now();
-                    let _ = fs::remove_file(ws.join("sub"));
+                    // a call holding the link open keeps it there a moment (Windows)
+                    while ws.join("sub").symlink_metadata().is_ok()
+                        && fs::rename(ws.join("sub"), &link).is_err()
+                    {
+                        std::thread::yield_now();
+                    }
                     while fs::rename(ws.join("sub.real"), ws.join("sub")).is_err() {
                         std::thread::yield_now();
                     }
@@ -461,21 +477,34 @@ impl Drop for Swapper {
     }
 }
 
-/// Rounds of the race row: each a first read (a new doc), a forced reconcile of an open doc,
-/// and every fourth a write-back, while another thread swaps `ws/sub` for a link and back.
+/// Rounds of the race row: each a first read (a new doc, on a file of its own), a forced reconcile
+/// of an open doc, and every fourth a write-back, while another thread swaps `ws/sub` for a link
+/// and back.
 const RACE_ROUNDS: u64 = 600;
+
+/// On Windows the swapping thread's rename holds the folder, and a call that meets it is refused
+/// for a file in use (`MPC-E419`): that refusal, there, and no other.
+fn in_use(e: &SessionError) -> bool {
+    cfg!(windows) && e.report().id() == "MPC-E419"
+}
 
 #[test]
 fn a_folder_swapped_for_a_link_in_a_loop_never_yields_an_outside_byte() {
     let f = fx("race");
     let s = f.open_text("sub/x.md", &f.file()).unwrap();
     let c = s.join(agent(), Stay::Held).unwrap().conn;
+    // a file for each round: one open as another doc is refused (below), as `open_files.rs` has it
+    for i in 0..RACE_ROUNDS {
+        fs::write(f.ws.join(format!("sub/r{i}.md")), INSIDE).unwrap();
+        fs::write(f.outside.join(format!("sub/r{i}.md")), OUTSIDE).unwrap();
+    }
     let mut swapper = Swapper::start(&f.ws, &f.outside);
     let (mut reads, mut refused, mut outside_reads, mut outside_writes) = (0u64, 0u64, 0u64, 0u64);
-    let mut other = Vec::new();
+    let (mut held, mut other) = (0u64, Vec::new());
     for i in 0..RACE_ROUNDS {
         // a first read
-        match f.open_text(&format!("r{i}.md"), &f.file()) {
+        let own = format!("sub/r{i}.md");
+        match f.open_text(&own, &f.ws.join(&own)) {
             Ok(n) => {
                 reads += 1;
                 if has_outside(text_of(&n).as_bytes()) {
@@ -483,12 +512,14 @@ fn a_folder_swapped_for_a_link_in_a_loop_never_yields_an_outside_byte() {
                 }
             }
             Err(SessionError::BadPath(_) | SessionError::NotFound(_)) => refused += 1,
+            Err(e) if in_use(&e) => held += 1,
             Err(e) => other.push(format!("first read: {e}")),
         }
         // a reconcile read
         match s.file_changed() {
             Ok(DiskCheck::Missing) => refused += 1,
             Ok(_) => reads += 1,
+            Err(e) if in_use(&e) => held += 1,
             Err(e) => other.push(format!("reconcile: {e}")),
         }
         if has_outside(text_of(&s).as_bytes()) {
@@ -499,22 +530,37 @@ fn a_folder_swapped_for_a_link_in_a_loop_never_yields_an_outside_byte() {
             if let Err(e) = s.replace_text(c, TextFilePack::ROOT, &format!("inside {i}\n")) {
                 other.push(format!("edit: {e}"));
             }
-            if let Err(e) = s.flush(c) {
-                other.push(format!("write-back: {e}"));
+            match s.flush(c) {
+                Err(e) if in_use(&e) => held += 1,
+                Err(e) => other.push(format!("write-back: {e}")),
+                Ok(_) => {}
             }
             if !f.outside_untouched() {
                 outside_writes += 1;
-                for e in fs::read_dir(f.outside.join("sub")).unwrap() {
-                    let _ = fs::remove_file(e.unwrap().path());
-                }
+                fs::remove_dir_all(f.outside.join("sub")).unwrap();
+                fs::create_dir(f.outside.join("sub")).unwrap();
                 fs::write(f.outside.join("sub/x.md"), OUTSIDE).unwrap();
+                for n in i + 1..RACE_ROUNDS {
+                    fs::write(f.outside.join(format!("sub/r{n}.md")), OUTSIDE).unwrap();
+                }
             }
         }
     }
     let swaps = swapper.stop();
+    // the file open all along, under another key: one file, one session
+    let again = f.open_text("again.md", &f.file());
+    let first = SessionError::AlreadyOpen {
+        doc: key("sub/x.md"),
+    };
+    assert!(
+        matches!(&again, Err(e) if *e == first),
+        "one file is never open as two docs: {:?}",
+        again.map(|_| ())
+    );
     eprintln!(
         "race: {RACE_ROUNDS} rounds, {swaps} swaps, {reads} reads, {refused} typed refusals, \
-         {outside_reads} outside reads, {outside_writes} outside writes, {} other errors",
+         {held} for a file in use, {outside_reads} outside reads, {outside_writes} outside \
+         writes, {} other errors",
         other.len()
     );
     assert!(
@@ -538,6 +584,7 @@ fn a_folder_swapped_for_a_link_in_a_loop_never_yields_an_outside_byte() {
 // ---------- a swap met inside a call: the typed refusal, never a raw disk error ----------
 
 /// `ws/sub` becomes a regular file (the real folder is kept as `ws/sub.real`).
+#[cfg(unix)]
 fn swap_in_file(ws: &Path) {
     fs::rename(ws.join("sub"), ws.join("sub.real")).unwrap();
     fs::write(ws.join("sub"), b"a file now").unwrap();
@@ -548,6 +595,7 @@ impl Fx {
     /// failed, and before the call looks at what is there, the real folder is back: the look
     /// finds a folder where the open found none (the race a walk can meet). The flag says both
     /// steps ran.
+    #[cfg(unix)]
     fn file_then_folder(&self, at: Use) -> Arc<AtomicBool> {
         let ran = Arc::new(AtomicBool::new(false));
         let (ws, r) = (self.ws.clone(), ran.clone());
@@ -566,6 +614,7 @@ impl Fx {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_met_as_a_file_mid_walk_is_refused_at_first_read() {
     let f = fx("midwalk-first");
@@ -579,6 +628,7 @@ fn a_folder_met_as_a_file_mid_walk_is_refused_at_first_read() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_met_as_a_file_mid_walk_is_gone_at_reconcile() {
     let f = fx("midwalk-reconcile");
@@ -592,6 +642,7 @@ fn a_folder_met_as_a_file_mid_walk_is_gone_at_reconcile() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_met_as_a_file_mid_walk_writes_nothing_at_write_back() {
     let f = fx("midwalk-write");
@@ -641,8 +692,8 @@ fn a_file_swapped_for_a_folder_before_the_rename_writes_nothing() {
 #[test]
 fn a_link_loop_on_the_path_is_refused() {
     let f = fx("loop");
-    std::os::unix::fs::symlink(f.ws.join("l2"), f.ws.join("l1")).unwrap();
-    std::os::unix::fs::symlink(f.ws.join("l1"), f.ws.join("l2")).unwrap();
+    folder_link::make(&f.ws.join("l2"), &f.ws.join("l1")).unwrap();
+    folder_link::make(&f.ws.join("l1"), &f.ws.join("l2")).unwrap();
     let path = f.ws.join("l1/x.md");
     for walk in [false, true] {
         let open = || {
@@ -676,6 +727,7 @@ fn a_link_loop_on_the_path_is_refused() {
 /// in a subfolder open, read, reconcile, write back, get conflict copies (in the host's folder
 /// under `.k2/`) and have their stale temp files cleaned, with no refusal from those links; the
 /// cleanup removes only its own temp files and never follows or removes a link.
+#[cfg(unix)]
 #[test]
 fn unrelated_links_in_the_root_refuse_no_document() {
     let f = fx("host-links");

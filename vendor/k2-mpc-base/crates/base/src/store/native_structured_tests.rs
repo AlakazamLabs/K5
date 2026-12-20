@@ -11,7 +11,8 @@
 //!
 //! Plants, each caught by its rows at a `row:` assert (`MPC_ADAPTER_PLANT`, the adapter's):
 //! `no-op-entries-dropped` (the parity row), `structured-before-text` (the mixed change),
-//! `winner-unmasked` (the winner contract and the parity row), `check-runs-skips-structured`
+//! `winner-unmasked` (the winner contract and the parity row), `stream-reads-masked` (the
+//! stream's write beside the winner; `stream-names-insert` too), `check-runs-skips-structured`
 //! (the check's own row).
 
 use std::collections::{BTreeMap, HashMap};
@@ -501,6 +502,74 @@ fn winner_keeps_the_kits_contract() {
                  write ({name})"
             );
         }
+    });
+}
+
+/// The two reads of a register's holder, asked about the same restored element and the same
+/// deleted map key: `Doc::winner` names none (the kit's contract, on both engines), and the
+/// stream of the change (`Doc::applied_since`) names the write that made each op on the native
+/// engine, none on Yrs (which keeps no identity for a removal). A move the comparison reports for
+/// an element nobody moved, held by its insert, names none on the native engine.
+/// `MPC_ADAPTER_PLANT=stream-reads-masked` fails at the native stream's writes, and
+/// `stream-names-insert` at that move.
+#[test]
+fn winner_and_the_streams_write_answer_different_questions() {
+    let row = || {
+        let mut p = pair("stream-write");
+        p.both(&[
+            list(vec![ins("a", Anchor::End), ins("h", Anchor::End)]),
+            map(vec![mset("gone", "x")]),
+        ]);
+        p.both(&[list(vec![del("h")])]);
+        for (name, d, named) in [("Yrs", &mut p.yrs, false), ("native", &mut p.nat, true)] {
+            let before = d.keyed_state().unwrap();
+            let made = d
+                .edit_applied(C, &[list(vec![res("h")]), map(vec![mdel("gone")])])
+                .unwrap();
+            let made: Vec<Applied<Option<WriteId>>> = made
+                .applied
+                .into_iter()
+                .map(|a| a.map_write(|w| named.then_some(w)))
+                .collect();
+            assert_eq!(made.len(), 2, "premise: the two ops ({name})");
+            assert_eq!(
+                (
+                    d.winner("l", "h", Facet::Existence).unwrap(),
+                    d.winner("m", "gone", Facet::Value).unwrap()
+                ),
+                (None, None),
+                "row: winner names no holder for either ({name})"
+            );
+            assert_eq!(
+                d.applied_since(&before).unwrap(),
+                made,
+                "row: the stream's writes of the restore and the map delete ({name})"
+            );
+        }
+        // `h` moves before `a`; the comparison reports `a` moving after `h`
+        let before = p.nat.keyed_state().unwrap();
+        p.nat
+            .edit_applied(C, &[list(vec![mv("h", Anchor::Start)])])
+            .unwrap();
+        let moved: Vec<(ListOpKind, String, Option<WriteId>)> = p
+            .nat
+            .applied_since(&before)
+            .unwrap()
+            .into_iter()
+            .flat_map(|a| match a {
+                Applied::List { ops, .. } => ops,
+                other => panic!("premise: the list's ops alone: {other:?}"),
+            })
+            .map(|o| (o.kind, o.key.as_str().to_owned(), o.write))
+            .collect();
+        assert_eq!(
+            moved,
+            [(ListOpKind::Move, "a".to_owned(), None)],
+            "row: a move an insert holds names none"
+        );
+    };
+    under_adapter(AdapterPlant::StreamReadsMasked, || {
+        under_adapter(AdapterPlant::StreamNamesInsert, row)
     });
 }
 

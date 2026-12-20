@@ -579,10 +579,7 @@ impl Case {
 }
 
 fn env(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    k2_mpc_base::differential::setting(name, default)
 }
 
 fn config(check_every: u32) -> Config {
@@ -663,9 +660,9 @@ fn one(seed: u64, steps: u64, mode: Mode, mutant: Option<ProvMutant>) -> Counts 
 /// step of every history.
 #[test]
 fn blame_kept_map_equals_the_rebuild() {
-    let cases = env("BLAME_DIFF_CASES", 256);
-    let steps = env("BLAME_DIFF_STEPS", 24);
-    let threads = env("BLAME_DIFF_THREADS", 1);
+    let cases = k2_mpc_base::differential::runs("BLAME_DIFF_CASES", 256);
+    let steps = k2_mpc_base::differential::runs("BLAME_DIFF_STEPS", 24);
+    let threads = k2_mpc_base::differential::runs("BLAME_DIFF_THREADS", 1);
     let seed = env("BLAME_DIFF_SEED", 0);
     let t0 = std::time::Instant::now();
     let n = run(seed, cases, steps, threads, Mode::Differential, None);
@@ -728,7 +725,7 @@ const MUTANTS: &[(ProvMutant, &str)] = &[
 /// long enough to make it show (`BLAME_MUTANT_CASES`, default 64).
 #[test]
 fn blame_differential_catches_planted_faults() {
-    let cases = env("BLAME_MUTANT_CASES", 64);
+    let cases = k2_mpc_base::differential::runs("BLAME_MUTANT_CASES", 64);
     for &(m, name) in MUTANTS {
         let n = run(1_000_000, cases, 40, 1, Mode::Differential, Some(m));
         eprintln!(
@@ -748,7 +745,7 @@ fn blame_differential_catches_planted_faults() {
 /// rebuild's (a wrong one fails the history).
 #[test]
 fn blame_runtime_check_catches_planted_faults() {
-    let cases = env("BLAME_MUTANT_CASES", 64);
+    let cases = k2_mpc_base::differential::runs("BLAME_MUTANT_CASES", 64);
     for &(m, name) in MUTANTS {
         let n = run(2_000_000, cases, 40, 1, Mode::Runtime, Some(m));
         eprintln!(

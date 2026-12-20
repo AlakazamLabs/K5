@@ -400,7 +400,7 @@ impl Session {
 
     pub(super) fn elem_claim_info(&self, st: &State, c: &Claim, now: u64) -> ClaimInfo {
         let span = c.elems.as_ref().expect("an element claim");
-        let mut info = c.info("", now);
+        let mut info = c.info(&Default::default(), now);
         info.lines = Self::elem_lines(st, span);
         info.span = span.span();
         if let awareness::ClaimSpan::Elems { root, keys } = &info.span {
@@ -413,7 +413,7 @@ impl Session {
 
     pub(super) fn elem_reservation_info(st: &State, r: &Reservation, now: u64) -> ReservationInfo {
         let span = r.elems.as_ref().expect("an element reservation");
-        let mut info = r.info("", now);
+        let mut info = r.info(&Default::default(), now);
         info.lines = Self::elem_lines(st, span);
         info.span = span.span();
         info.start = 0;

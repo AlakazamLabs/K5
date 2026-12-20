@@ -239,7 +239,8 @@ pub struct CharBlame {
     pub client: ClientId,
     /// The element's clock, in the engine's units (UTF-16 code units on Yrs).
     pub clock: u64,
-    /// The pid that owns the client, if the store knows it.
+    /// Who wrote it: the pid that owns the client, else (a writer nobody owns: the shared one) the
+    /// author of the change that inserted it; `None` when neither is known.
     pub pid: Option<String>,
     /// The change that inserted it, if the store recorded one.
     pub change: Option<Seq>,
@@ -247,7 +248,7 @@ pub struct CharBlame {
     /// or revert put it back.
     pub root_client: ClientId,
     pub root_clock: u64,
-    /// The pid that owns the root's client, if the store knows it.
+    /// Who wrote the root: its client's owner, else the author of the change that inserted it.
     pub root_pid: Option<String>,
     /// The change that inserted the root, if the store recorded one.
     pub root_change: Option<Seq>,
@@ -320,6 +321,8 @@ fn walk(
         }
     }
     let spans = store.clock_spans(doc_id, &q, max_clock)?;
+    // the plant: a whole run given to the change of its first character, so the answer is the cut's
+    let per_run = crate::beta_plant::planted("blame-per-run");
     let mut spans = spans.iter();
     let mut at = lo;
     for r in runs {
@@ -330,6 +333,7 @@ fn walk(
             None
         };
         let (mut a, mut b, mut k) = (0, 0, 0u64);
+        let mut first = None;
         for ch in text[at..at + r.bytes as usize].chars() {
             let id = r.id.plus(k);
             let root = r.root.map(|x| x.plus(k));
@@ -337,6 +341,10 @@ fn walk(
             let id_seq = match is {
                 Some(v) => seek(v, &mut b, id.clock),
                 None => root_seq,
+            };
+            let (root_seq, id_seq) = match per_run {
+                true => *first.get_or_insert((root_seq, id_seq)),
+                false => (root_seq, id_seq),
             };
             f(
                 at,
@@ -401,8 +409,8 @@ pub(super) fn pieces(
 
 impl Session {
     /// Test-only (feature `conformance`, off by default): every live character of text root
-    /// `root`, in order, with the element that holds it: `(char, (client, clock), owner pid,
-    /// change)`, and its provenance root `(client, clock)` with the root's owner and change
+    /// `root`, in order, with the element that holds it: `(char, (client, clock), who wrote it,
+    /// change)`, and its provenance root `(client, clock)` with who wrote the root and its change
     /// (U23: itself, unless an undo, redo or revert put it back). Clocks are in the engine's
     /// units (UTF-16 code units on Yrs); a change is the log position that inserted it, where
     /// the store recorded one.
@@ -441,6 +449,14 @@ impl Session {
             0,
             |_, ch, x| chars.push((ch, x)),
         )?;
+        // a writer nobody owns: its change says who (as blame reads it)
+        let seqs: BTreeSet<Seq> = chars
+            .iter()
+            .flat_map(|(_, x)| [x.id_seq, x.root_seq])
+            .flatten()
+            .collect();
+        let infos = store.change_infos(self.doc_id, &seqs)?;
+        let author = |seq: Option<Seq>| seq.and_then(|s| Some(infos.get(&s)?.author.clone()));
         let mut out = Vec::with_capacity(chars.len());
         for (ch, x) in chars {
             let root = x.root.unwrap_or(x.id);
@@ -448,11 +464,11 @@ impl Session {
                 ch,
                 client: x.id.client,
                 clock: x.id.clock,
-                pid: owner(x.id.client)?,
+                pid: owner(x.id.client)?.or_else(|| author(x.id_seq)),
                 change: x.id_seq,
                 root_client: root.client,
                 root_clock: root.clock,
-                root_pid: owner(root.client)?,
+                root_pid: owner(root.client)?.or_else(|| author(x.root_seq)),
                 root_change: x.root_seq,
             });
         }
@@ -499,6 +515,9 @@ impl Session {
                 return self.blame_grid(st, root, lines);
             }
             self.text_of(st, root)?;
+            if crate::beta_plant::planted("blame-rebuilds-the-map") {
+                st.prov = None;
+            }
             let sampled = self.checked_prov(st)?;
             st.blame_checks += u64::from(sampled);
             let copier = if sampled {
@@ -702,7 +721,9 @@ impl Session {
     ) -> Result<Blame> {
         let (_, text) = self.text_of(st, root)?;
         // git's lines: each with its `\n`; no empty line after a final `\n`
-        let count = text.split_inclusive('\n').count();
+        // (counted, and the lines asked for found, by the text's index: only they are read)
+        let ended = text.is_empty() || text.ends_with('\n');
+        let count = text.line_count() - usize::from(ended);
         let (first, last) = match &lines {
             None => (1, count),
             Some(r) => {
@@ -729,17 +750,22 @@ impl Session {
         if count == 0 {
             return Ok(out);
         }
-        let spans: Vec<(usize, usize)> = text
+        let from = text.line_start(first).unwrap_or(text.len());
+        let to = text.line_start(last + 1).unwrap_or(text.len());
+        let spans: Vec<(usize, usize)> = text[from..to]
             .split_inclusive('\n')
-            .scan(0usize, |at, l| {
+            .scan(from, |at, l| {
                 let s = *at;
                 *at += l.len();
                 Some((s, *at))
             })
-            .skip(first - 1)
-            .take(last - first + 1)
             .collect();
         let (lo, hi) = (spans[0].0, spans[spans.len() - 1].1);
+        // found, then resolved character by character
+        text_work!(walked, 2 * (hi - lo) as u64);
+        if crate::beta_plant::planted("blame-reads-from-the-top") {
+            let _ = position::line_of(text, lo);
+        }
         let runs = prov.query(root, text, lo, hi);
         let store = self.store(st)?.clone();
         let pieces = pieces(

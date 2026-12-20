@@ -1,11 +1,10 @@
 MPC-E195 engine_switch_needs_engine (sessions and edits)
 exit:     6
 message:  this doc's old copy is on the native engine (format {stored_format}), which this build doesn't have: it can't be reverted here
-next:     Nothing changed. Revert the switch with a build that has the native engine, or confirm it here, which drops the old copy and keeps the doc on the standard engine.
-step:     confirm_switch; why: keep the doc on the standard engine, the old copy dropped.
+next:     Nothing returns this any more: there is no revert. An open that must restore an old copy on the native engine, on a build without it, is refused MPC-E169, that doc alone.
 rule:     switching a doc's engine: a build without the native engine can't restore its copy
-verbs:    revert_switch; a host call (no verb)
-status:   live
+verbs:    a host call (no verb)
+status:   retired in 0.29.0; never reused
 --- json
 {
   "id": "MPC-E195",
@@ -13,15 +12,10 @@ status:   live
   "area": "sessions and edits",
   "exit": 6,
   "message": "this doc's old copy is on the native engine (format {stored_format}), which this build doesn't have: it can't be reverted here",
-  "next": "Nothing changed. Revert the switch with a build that has the native engine, or confirm it here, which drops the old copy and keeps the doc on the standard engine.",
-  "next_step": {
-    "verb": "confirm_switch",
-    "args": [],
-    "why": "keep the doc on the standard engine, the old copy dropped."
-  },
+  "next": "Nothing returns this any more: there is no revert. An open that must restore an old copy on the native engine, on a build without it, is refused MPC-E169, that doc alone.",
   "rule": "switching a doc's engine: a build without the native engine can't restore its copy",
-  "verbs": ["revert_switch", "(host)"],
-  "returned_by": ["revert_switch"],
-  "status": "live",
-  "since_or_until": null
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "retired",
+  "since_or_until": "0.29.0"
 }

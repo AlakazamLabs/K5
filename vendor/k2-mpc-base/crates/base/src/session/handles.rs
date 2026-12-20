@@ -120,6 +120,7 @@ impl Lens<'_> {
     pub fn entry(&mut self, mut e: RosterEntry) -> RosterEntry {
         e.participant.pid = self.pid(&e.participant.pid);
         e.participant.on_behalf_of = self.opt(e.participant.on_behalf_of.take());
+        e.participant.part_of = self.opt(e.participant.part_of.take());
         e.claims = e.claims.into_iter().map(|c| self.claim(c)).collect();
         e
     }
@@ -381,6 +382,7 @@ impl Lens<'_> {
             } => {
                 participant.pid = self.pid(&participant.pid);
                 participant.on_behalf_of = self.opt(participant.on_behalf_of.take());
+                participant.part_of = self.opt(participant.part_of.take());
                 RosterEvent::Joined {
                     who: self.who(who),
                     participant,
@@ -468,6 +470,11 @@ impl Lens<'_> {
             RosterEvent::TimePosition { who, time, client } => RosterEvent::TimePosition {
                 who: self.who(who),
                 time,
+                client,
+            },
+            RosterEvent::Doing { who, doing, client } => RosterEvent::Doing {
+                who: self.who(who),
+                doing,
                 client,
             },
             RosterEvent::ClaimStarted {

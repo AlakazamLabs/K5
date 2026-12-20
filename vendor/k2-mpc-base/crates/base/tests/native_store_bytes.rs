@@ -133,21 +133,13 @@ fn write_store(dir: &Path) -> Write {
     (raw, std::fs::read(&file).unwrap(), file_identity(&file))
 }
 
-/// The store file's identity as the file system gives it, `dev ino` (Unix; empty elsewhere): the
-/// store records it (the writer incarnation, `store/incarnation.rs`) to tell a copy or a
+/// The store file's identity as the file system gives it, `dev ino` (empty where it gives none):
+/// the store records it (the writer incarnation, `store/incarnation.rs`) to tell a copy or a
 /// restore from the file it wrote, so those bytes follow the file, never the build.
 fn file_identity(file: &Path) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::metadata(file).unwrap();
-        format!("{} {}", m.dev(), m.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        String::new()
-    }
+    k2_mpc_base::session::file_identity(file)
+        .unwrap()
+        .map_or_else(String::new, |i| format!("{} {}", i.dev, i.ino))
 }
 
 /// FNV-1a, 64 bits: a digest with no dependency, the same on every build.
@@ -166,11 +158,7 @@ fn a_native_store_writes_the_same_bytes_but_its_random_values() {
     let out = std::env::var_os("MPC_STORE_BYTES_OUT").map(std::path::PathBuf::from);
     // three writes, or `MPC_STORE_BYTES_WRITES` (a release job takes more, so a value that
     // varies only by chance, as the order of two random writer ids does, varies in its sample)
-    let n = std::env::var("MPC_STORE_BYTES_WRITES")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(3)
-        .max(2);
+    let n = k2_mpc_base::differential::runs::<usize>("MPC_STORE_BYTES_WRITES", 3).max(2);
     let writes: Vec<Write> = (0..n).map(|_| write_store(&dir)).collect();
     let _ = std::fs::remove_dir_all(&dir);
     if let Some(out) = &out {

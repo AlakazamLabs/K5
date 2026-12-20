@@ -8,10 +8,14 @@
 #
 # The commands file is sourced at the repo root. It runs each step as `timed LABEL CMD...`,
 # which prints `=== LABEL: exit N, wall Ss` and makes the job exit non-zero if any step failed
-# (the later steps still run). The harness prints a heartbeat every 4 minutes (a runner may
+# (the later steps still run); a step that names no command fails, and so does a commands file
+# with no step. The harness prints a heartbeat every 4 minutes (a runner may
 # stop a job that prints nothing), the job's cgroup memory peak at the end (to size --mem),
 # and stops any process the job left behind. tools/test-bundle.sh's fallback jobs run the
 # same harness after unpacking.
+#
+# A part's log says where it begins and ends and what it ran on (tools/part-line.sh); a job stopped
+# on the way has no end line. tools/add-up.sh adds a gate's parts up from those lines.
 #
 # Env: CARGO_TARGET_DIR (a runner's warm target dir is kept; else ./target); CARGO_BUILD_JOBS,
 # RUST_TEST_THREADS, NEXTEST_TEST_THREADS (a value already set wins; else the job's CPU quota).
@@ -20,6 +24,11 @@ CMDS=${1:?usage: sh tools/job.sh <commands file>}
 ROOT=$PWD
 case $CMDS in /*) ;; *) CMDS=$ROOT/$CMDS ;; esac
 [ -f "$CMDS" ] || { echo "job.sh: no commands file $CMDS (run from the repo root)" >&2; exit 2; }
+# a golden test with its variable set writes the file and passes: in a job nothing would be
+# checked, so a job with one set doesn't start (set it on the one step that writes the files)
+for v in MPC_BLESS CONFORMANCE_BLESS CLIENT_VECTORS_WRITE LIVE_VECTORS_WRITE; do
+  eval "[ -z \"\${$v+set}\" ]" || { echo "job.sh: $v is set: the tests that compare with a kept file would write it and pass. Unset it, or set it on one step: timed LABEL env $v=1 CMD..." >&2; exit 2; }
+done
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
 uname -sm; nproc; free -g 2>/dev/null | head -2 || true
 # threads = the job's CPU quota: under a cgroup quota nproc counts the whole machine (16 in a
@@ -136,9 +145,26 @@ ignored_exactly() {
 # default when unset (a job's record shows env names, not values: the log must)
 settings() { _st=""; for _sk in "$@"; do _sn=${_sk%%=*}; _sd=""; case $_sk in *=*) _sd=${_sk#*=} ;; esac; eval "_sv=\${$_sn:-}"; _st="$_st $_sn=${_sv:-${_sd:-(unset)}}"; done; echo "=== settings:$_st"; }
 RC=0; STEPS=0
-timed() { l=$1; shift; s=$(date +%s); set +e; "$@"; rc=$?; set -e; echo "=== $l: exit $rc, wall $(( $(date +%s) - s ))s"; [ $rc -eq 0 ] || RC=$rc; STEPS=$((STEPS + 1)); }
+# a step with no command (an empty variable in its line) would run nothing and exit 0: it fails
+names_command() { for _w in "$@"; do case $_w in env|lint|*=*) ;; *) return 0 ;; esac; done; return 1; }
+# A commands file may leave steps out: STEP_FILTER names a function of its own, called as
+# `FUNCTION LABEL CMD...` before each step; when it returns 0 the step is left out: it runs nothing,
+# prints nothing and counts as no step (tools/tests/plants.sh: a shard's other groups). Never taken
+# from the environment: the harness clears it, so only a commands file can set it.
+STEP_FILTER=""
+timed() {
+  if [ -n "$STEP_FILTER" ] && "$STEP_FILTER" "$@"; then return 0; fi
+  l=$1; shift; s=$(date +%s); set +e
+  if names_command "$@"; then "$@"; rc=$?; else echo "timed: $l names no command: nothing ran"; rc=2; fi
+  set -e; echo "=== $l: exit $rc, wall $(( $(date +%s) - s ))s"; [ $rc -eq 0 ] || RC=$rc; STEPS=$((STEPS + 1))
+}
+# the part's name (a commands file that isn't parted is its own), with the variant that picks a
+# share of it, on its begin and end lines: tools/add-up.sh adds a gate's parts up from them
+NAME=${PART:-$(basename "$CMDS" .sh)}${CUT_LINT:+:$CUT_LINT}${KIT_DOC:+:$KIT_DOC}${CHECKER_GROUP:+:$CHECKER_GROUP}${N1_PREV:+:$N1_PREV}
+sh tools/part-line.sh begin "$NAME"
 settings CARGO_BUILD_JOBS RUST_TEST_THREADS NEXTEST_TEST_THREADS CARGO_TARGET_DIR
 . "$CMDS"
 # a commands file that ran no step ran nothing: never exit 0 for it
 [ "$STEPS" -gt 0 ] || { echo "job.sh: no step ran ($CMDS): nothing checked"; RC=1; }
+cd "$ROOT"; sh tools/part-line.sh end "$NAME" "$RC" "$STEPS"
 exit $RC

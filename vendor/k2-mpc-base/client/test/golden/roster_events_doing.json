@@ -1,0 +1,68 @@
+{
+  "events": [
+    {
+      "kind": "joined",
+      "who": "quill",
+      "participant": {
+        "name": "QUILL",
+        "colour": "#7c3aed",
+        "kind": "agent",
+        "via": "cli"
+      },
+      "rights": "edit"
+    },
+    {
+      "kind": "doing",
+      "who": "quill",
+      "doing": "drafting the intro",
+      "client": 1001
+    },
+    {
+      "kind": "doing",
+      "who": "quill",
+      "doing": "checking the links",
+      "client": 1002
+    },
+    {
+      "kind": "doing",
+      "who": "quill",
+      "doing": null,
+      "client": 1001
+    },
+    {
+      "kind": "doing",
+      "who": "quill",
+      "doing": "checking the links"
+    },
+    {
+      "kind": "left",
+      "who": "quill",
+      "reason": "ended"
+    }
+  ],
+  "members": [
+    {
+      "handle": "ada",
+      "name": "ADA",
+      "devices": [
+        {
+          "client": 1003
+        }
+      ]
+    },
+    {
+      "handle": "quill",
+      "name": "QUILL",
+      "doing": "checking the links",
+      "devices": [
+        {
+          "client": 1001
+        },
+        {
+          "client": 1002,
+          "doing": "checking the links"
+        }
+      ]
+    }
+  ]
+}

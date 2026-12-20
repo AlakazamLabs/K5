@@ -3,7 +3,7 @@
 
 use super::chunked::{planted, Plant, Src};
 use super::{BlobError, BlobId, BlobStore, CheapSet};
-use crate::store::{DocId, StoreError, BLOB_DOC_PACK};
+use crate::store::{DocId, StoreError, WriteAs, BLOB_DOC_PACK};
 
 /// Returned by [`BlobStore::rechunk`]: what it did with each version of the doc.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -129,7 +129,7 @@ impl BlobStore {
                     .blob_row(k.no, &file)?
                     .is_some_and(|r| r.refs == 0)
                 {
-                    rep.blobs_removed += self.remove_unreferenced_now(&[(k.no, file, size)])?.0;
+                    rep.blobs_removed += self.remove_converted(k.no, file, size)?;
                 }
                 continue;
             }
@@ -161,6 +161,7 @@ impl BlobStore {
                 new_key,
                 Some(guard),
                 &cheap,
+                WriteAs::Kit,
             )?;
             drop(src);
             let info = put.info();
@@ -180,7 +181,7 @@ impl BlobStore {
             rep.bytes += size;
             done.push(file);
             if !planted(Plant::RechunkKeepsOldBlob) {
-                rep.blobs_removed += self.remove_unreferenced_now(&[(k.no, file, size)])?.0;
+                rep.blobs_removed += self.remove_converted(k.no, file, size)?;
             }
             #[cfg(any(test, feature = "differential"))]
             if crate::differential::chunk_hook(crate::differential::ChunkStep::OldBlobRemoved) {
@@ -191,5 +192,15 @@ impl BlobStore {
             }
         }
         Ok(rep)
+    }
+
+    /// Remove the whole-file blob `file` of a version now held in chunks, if nothing references it.
+    /// The commits so far are on disk first: one lost would bring the version back as that blob
+    /// (grouped commits).
+    fn remove_converted(&self, no: u64, file: BlobId, size: u64) -> Result<u64, BlobError> {
+        self.docs.flush_barrier("rechunk")?;
+        Ok(self
+            .remove_unreferenced_now(&[(no, file, size)], WriteAs::Kit)?
+            .0)
     }
 }

@@ -6,12 +6,38 @@
 //! renders `log` its own way) and need rights the text tools don't (history, owner). The
 //! `tools` module stays the pure text verbs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::super::record_check;
 use super::*;
+use crate::beta_plant::planted;
 use crate::store::{
-    window_plan, Carry, Retention, RevertWindow, StoreError, VersionId, VersionInfo,
+    window_plan_keeping, Carry, Namer, Order, Retention, RevertWindow, StoreError, VersionId,
+    VersionInfo,
 };
+
+/// From how many names in a doc [`Named::many`] says how many there are.
+pub const MANY_NAMES: usize = 100;
+
+/// What naming a version gave ([`Session::name_version_counted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Named {
+    pub version: VersionId,
+    /// The doc's named versions, this one included, when there are [`MANY_NAMES`] or more: they
+    /// stay until somebody takes the name off ([`Session::remove_version_name`]), so a host may
+    /// want to say so. Never a refusal.
+    pub many: Option<ManyNames>,
+}
+
+/// A doc's named versions ([`Named::many`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ManyNames {
+    pub count: usize,
+    /// What they take in the store.
+    pub bytes: u64,
+}
 
 /// `log` filters. `Default` lists everything, newest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -314,7 +340,7 @@ impl Session {
         let (new, to_label) = match to {
             Some(v) => (text_at(v)?, format!("{name} (version {v})")),
             None => (
-                self.text_of(&st, root)?.1.to_owned(),
+                self.text_of(&st, root)?.1.as_str().to_owned(),
                 format!("{name} (live)"),
             ),
         };
@@ -444,13 +470,18 @@ impl Session {
             if outside_change && first_at {
                 continue;
             }
-            let Some(prev) = infos.iter().filter(|w| w.id < v.id).map(|w| w.id).max() else {
+            // the version just before, its id one less: with one gone in between, the change since
+            // an older one isn't this save's, and it gets no label
+            let prev = v.id.saturating_sub(1);
+            if !infos.iter().any(|w| w.id == prev) {
                 continue;
+            }
+            // (one that can't be read says nothing of its settings, and the log goes on)
+            let codec_of = |vid| match store.version(self.doc_id, vid) {
+                Err(StoreError::VersionUnreadable(..)) => Ok(None),
+                v => v.map(|v| v.codec),
             };
-            let (new, old) = (
-                store.version(self.doc_id, v.id)?.codec,
-                store.version(self.doc_id, prev)?.codec,
-            );
+            let (new, old) = (codec_of(v.id)?, codec_of(prev)?);
             if let (Some(new), Some(old)) = (new, old) {
                 if new != old {
                     out.insert(v.id, self.pack.describe_codec_change(&old, &new));
@@ -461,40 +492,110 @@ impl Session {
     }
 
     /// `version --name N`: name version `vid`, or (`None`) cut a named version of the live
-    /// doc. Named versions are never removed by retention. Needs edit.
+    /// doc. A person's name keeps a version from retention; those that programs (agents and apps)
+    /// give, the last 100 of the doc . Needs edit. Refused: an agent or
+    /// an app over a name a person gave ([`SessionError::NamedByPerson`]).
     pub fn name_version(
         &self,
         conn: ConnId,
         name: &str,
         vid: Option<VersionId>,
     ) -> Result<VersionId> {
+        Ok(self.name_version_counted(conn, name, vid)?.version)
+    }
+
+    /// [`Session::name_version`], and where the doc has many names now, how many: for a host to say
+    /// so ([`Named::many`]). Nobody is refused a name for it.
+    pub fn name_version_counted(
+        &self,
+        conn: ConnId,
+        name: &str,
+        vid: Option<VersionId>,
+    ) -> Result<Named> {
         let now = self.now();
         let mut st = self.lock_for(conn)?;
-        self.admit(&mut st, conn, Need::Edit, Action::Versions, now)?;
+        let i = self.admit(&mut st, conn, Need::Edit, Action::Versions, now)?;
+        let pid = st.members[i].p.pid.clone();
         if name.is_empty() || name.len() > 256 {
             return Err(SessionError::BadEdit(
                 "a version name is 1 to 256 bytes".into(),
             ));
         }
         let store = self.store(&st)?.clone();
-        if let Some(v) = vid {
-            store
-                .name_version(self.doc_id, v, name)
-                .map_err(no_version(v))?;
-            return Ok(v);
+        let by = Namer::from(st.members[i].p.kind);
+        let version = match vid {
+            Some(v) => {
+                self.name_is_theirs(&store, v, by)?;
+                store
+                    .set_version_name(self.doc_id, v, Some(name), by, Some(&pid), st.wa())
+                    .map_err(no_version(v))?;
+                v
+            }
+            None => {
+                let snap = self.snapshot(&st)?;
+                let v = Self::version_of(
+                    &st,
+                    st.version,
+                    VersionReason::Named,
+                    Some(name.to_owned()),
+                    snap,
+                    now,
+                );
+                let v = Cut {
+                    named_by: Some(pid),
+                    ..self.cut_with_authors(&mut st, v)
+                };
+                let id = store.put_cut_by(self.doc_id, v, by, st.wa())?;
+                st.last_version_seq = st.version;
+                id
+            }
+        };
+        let named = store.version_infos(self.doc_id)?;
+        let named = named.iter().filter(|v| v.name.is_some() && !v.kit_name);
+        let many = ManyNames {
+            count: named.clone().count(),
+            bytes: named.map(|v| v.bytes).sum(),
+        };
+        Ok(Named {
+            version,
+            many: (many.count >= MANY_NAMES).then_some(many),
+        })
+    }
+
+    /// `version --unname --version V`: take the name off version `vid`. The version stays, and
+    /// competes with the others in retention from then on. `Ok(false)`: it had none. Needs edit.
+    /// Refused: an agent or an app taking off a name a person gave
+    /// ([`SessionError::NamedByPerson`]).
+    pub fn remove_version_name(&self, conn: ConnId, vid: VersionId) -> Result<bool> {
+        let now = self.now();
+        let mut st = self.lock_for(conn)?;
+        let i = self.admit(&mut st, conn, Need::Edit, Action::Versions, now)?;
+        let store = self.store(&st)?.clone();
+        let by = Namer::from(st.members[i].p.kind);
+        if !self.name_is_theirs(&store, vid, by)? {
+            return Ok(false);
         }
-        let snap = self.snapshot(&st)?;
-        let v = Self::version_of(
-            &st,
-            st.version,
-            VersionReason::Named,
-            Some(name.to_owned()),
-            snap,
-            now,
-        );
-        let id = store.put_version(self.doc_id, &v)?;
-        st.last_version_seq = st.version;
-        Ok(id)
+        store
+            .set_version_name(self.doc_id, vid, None, by, None, st.wa())
+            .map_err(no_version(vid))?;
+        Ok(true)
+    }
+
+    /// Whether version `vid` has a name somebody gave, which `by` may replace or take off. Refused
+    /// when `by` is a program and no program gave it: a person's, one nothing is noted for, and the
+    /// kit's own for the original, which is nobody's.
+    fn name_is_theirs(&self, store: &DocStore, vid: VersionId, by: Namer) -> Result<bool> {
+        let all = store.version_infos(self.doc_id)?;
+        let Some(v) = all.iter().find(|v| v.id == vid) else {
+            return Err(SessionError::NoSuchChange(vid));
+        };
+        if v.name.is_none() {
+            return Ok(false);
+        }
+        if !store.may_rename(self.doc_id, vid, false, by)? {
+            return Err(SessionError::NamedByPerson { version: vid });
+        }
+        Ok(!v.kit_name)
     }
 
     /// `restore --version V`: make the doc equal version `vid` again as a **new change by
@@ -532,6 +633,7 @@ impl Session {
             return out;
         }
         let mut edits = Vec::new();
+        let mut words = Vec::new();
         for (root, live) in &st.texts {
             let Some(t) = target
                 .content
@@ -544,6 +646,7 @@ impl Session {
             let t = self.pack.normalize_input(root, t);
             let hunks = lines::edit_hunks(live, &t);
             if !hunks.is_empty() {
+                words.push(Some(crate::text::diff::whole_words(live, &t, &hunks)));
                 edits.push(Edit::Text {
                     root: (*root).to_owned(),
                     hunks,
@@ -563,10 +666,11 @@ impl Session {
             ));
         }
         st.next_turn = turn;
-        self.commit_edit(
+        self.commit_written(
             &mut st,
             i,
             edits,
+            words,
             ChangeKind::Restore,
             Some(vid),
             now,
@@ -630,6 +734,8 @@ impl Session {
                 need: Need::AuthorOrOwner,
             });
         }
+        // a change whose replaced text a purge took while it waited: the revert says so
+        let purged = rec.waiting_purged();
         if !rec.elems.is_empty() || self.structured {
             // by key, from the record's ops (v3): no carrying. Its change takes the call's
             // turn; none is left for a later change when it stops before committing
@@ -655,14 +761,19 @@ impl Session {
             edges,
             "the replayed edges are the revert index's"
         );
-        let carried = if carried
-            .iter()
-            .map(undo::Carried::edges)
-            .eq(edges.iter().cloned())
+        // a promotion by an older kit may have recorded other characters than it changed: no
+        // revert by such a record, nor by an earlier one carried through it
+        let misrecorded = self.misrecorded_from(st, change)? && !planted("wrong-record-trusted");
+        let carried = if !misrecorded
+            && carried
+                .iter()
+                .map(undo::Carried::edges)
+                .eq(edges.iter().cloned())
         {
             carried
         } else {
-            // never on a correct store: the index's bounds, and theirs unknown, so every
+            // a record that isn't to be trusted, or never on a correct store: the index's
+            // bounds, and theirs unknown, so every
             // region conflicts (as tainted) rather than guess which elements are whose
             edges
                 .into_iter()
@@ -679,32 +790,47 @@ impl Session {
         let batch = Batch {
             seq: change,
             on_behalf_of: None,
-            regions: undo::revert_regions(&rec, carried),
-            run: None,
+            regions: Arc::new(undo::revert_regions(&rec, carried)),
             touched: false,
+            made: undo::Made::Held,
+            run: undo::Run::Off,
+            cached: true,
         };
         let mode = if partial { Mode::Partial } else { Mode::All };
         self.prov(st)?;
-        let client = st.members[i].client;
+        let client = self.engine_writer(st, i)?;
         let next = ElemId::new(client, st.doc.clock_of(client));
         let prov = st.prov.as_ref().expect("just built");
         let order = st.doc.id_order();
-        let step = match undo::plan(&st.texts, prov, next, order, vec![batch], mode) {
-            Plan::Conflict { step, conflicts } => {
-                return Ok(UndoOutcome::Conflicts { step, conflicts })
+        let say = |conflicts: &mut Vec<undo::ConflictRegion>| {
+            for c in conflicts.iter_mut().filter(|_| misrecorded) {
+                c.why = Some(record_check::MISRECORDED.to_owned());
             }
-            Plan::Steps { mut steps, blocked } => match steps.pop() {
+        };
+        let step = match undo::plan(&st.texts, prov.clone(), next, order, vec![batch], mode) {
+            Plan::Conflict {
+                step,
+                mut conflicts,
+            } => {
+                say(&mut conflicts);
+                return Ok(UndoOutcome::Conflicts { step, conflicts });
+            }
+            Plan::Steps {
+                mut steps,
+                mut blocked,
+            } => match steps.pop() {
                 Some(s) => s,
                 None => {
+                    blocked.iter_mut().for_each(say);
                     return Ok(UndoOutcome::Blocked {
                         conflicts: blocked.unwrap_or_default(),
-                    })
+                    });
                 }
             },
         };
         // what it puts back records the roots it restores (U23); it takes the call's turn
         st.next_turn = turn;
-        let result = self.commit_edit_restoring(
+        let mut result = self.commit_edit_restoring(
             st,
             i,
             step.edits,
@@ -714,6 +840,7 @@ impl Session {
             now,
             Vec::new(),
         )?;
+        result.waiting_purged = purged;
         Ok(UndoOutcome::Applied {
             steps: 1,
             result,
@@ -723,12 +850,45 @@ impl Session {
     }
 
     /// The revert index, built from the store on first use.
-    fn revert_index<'a>(&self, st: &'a mut State) -> Result<&'a mut RevertIndex> {
+    pub(super) fn revert_index<'a>(&self, st: &'a mut State) -> Result<&'a mut RevertIndex> {
         if st.reverts.is_none() {
             let ix = RevertIndex::build(self.store(st)?, self.doc_id)?;
             st.reverts = Some(ix);
         }
         Ok(st.reverts.as_mut().expect("just built"))
+    }
+
+    /// Does the record of `change`, or of a change after it, name other characters than that
+    /// change had ([`super::super::record_check`])? Read off the records once per load.
+    fn misrecorded_from(&self, st: &mut State, change: Seq) -> Result<bool> {
+        if self.revert_index(st)?.wrong.is_none() {
+            let store = self.store(st)?.clone();
+            let until = store.first_put_back(self.doc_id)?.unwrap_or(Seq::MAX);
+            let (wrong, _) = self.judge_records(st, &store, until)?;
+            self.revert_index(st)?.wrong = Some(wrong);
+        }
+        let wrong = self.revert_index(st)?.wrong.as_ref().expect("just read");
+        Ok(wrong.range(change..).next().is_some())
+    }
+
+    /// [`record_check::misrecorded`] of the doc, the changes before `until` judged.
+    pub(super) fn judge_records(
+        &self,
+        st: &mut State,
+        store: &DocStore,
+        until: Seq,
+    ) -> Result<(BTreeSet<Seq>, usize)> {
+        self.prov(st)?;
+        let prov = st.prov.as_ref().expect("just built");
+        let mut live = Vec::new();
+        for (root, t) in &st.texts {
+            let runs = prov.query(root, t, 0, t.len());
+            let own = runs.iter().filter(|r| r.root.is_none());
+            live.extend(own.map(|r| (r.id, r.units)));
+        }
+        let clock = st.doc.max_clock();
+        let judged = record_check::misrecorded(store, self.doc_id, clock, live.into_iter(), until)?;
+        Ok(judged)
     }
 
     /// The history duties of [`super::super::SessionManager::tick`]: an idle version
@@ -747,7 +907,8 @@ impl Session {
         {
             let snap = self.snapshot(st)?;
             let v = Self::version_of(st, st.version, VersionReason::Idle, None, snap, now);
-            rep.cut = Some(store.put_version(self.doc_id, &v)?);
+            let v = self.cut_with_authors(st, v);
+            rep.cut = Some(store.put_cut(self.doc_id, v, st.wa())?);
             st.last_version_seq = st.version;
         }
         if now < st.next_history_ms {
@@ -759,15 +920,42 @@ impl Session {
             hourly_until_ms: c.version_hourly_until_ms,
             max_count: c.version_max_count,
             max_bytes: c.version_max_bytes,
+            order: match self.structured {
+                true => Order::OldestFirst,
+                false => Order::SmallestHole,
+            },
         };
+        // the versions waiting notes name stay while the notes wait; when that list changes, a doc
+        // found with nothing to go is read again
+        let waiting = match planted("note-versions-not-passed") {
+            true => crate::store::Kept::new(),
+            false => self.waiting_note_versions(st, now),
+        };
+        if waiting != st.waiting_note_versions {
+            store.versions_moved(self.doc_id);
+            st.waiting_note_versions = waiting;
+        }
         rep.thinned = {
             prof!("history.thin_versions");
-            store.thin_versions(self.doc_id, now, &retention)?.len()
+            store
+                .thin_versions(
+                    self.doc_id,
+                    now,
+                    &retention,
+                    &st.waiting_note_versions,
+                    st.wa(),
+                )?
+                .len()
         };
         rep.reverts_dropped = {
             prof!("history.prune_reverts");
             self.prune_reverts(st, now)?
         };
+        // deleted elements nothing can bring back, dropped once they hold a share of the limit
+        {
+            prof!("history.drop_deleted");
+            self.drop_tick(st, now)?;
+        }
         Ok(rep)
     }
 
@@ -777,8 +965,12 @@ impl Session {
     fn prune_reverts(&self, st: &mut State, now: u64) -> Result<u64> {
         let c = &self.config;
         let store = self.store(st)?.clone();
+        let wa = st.wa();
         let stats = store.revert_stats(self.doc_id)?;
+        // in numbers: the ones a stop lost aren't changes
+        let keep_changes = st.lost.reach(st.version, c.revert_keep_changes);
         if stats.count <= c.revert_keep_changes && stats.bytes <= c.revert_max_bytes {
+            st.steps_kept_bytes = 0;
             return Ok(0);
         }
         // v0.9.8: within the byte bound, `window_plan` cuts nothing when the oldest record it
@@ -787,13 +979,17 @@ impl Session {
         // while a doc is edited within `revert_keep_ms`). The same rule and the same totals
         // as the full plan below (the stats are what the early return above reads).
         if stats.bytes <= c.revert_max_bytes {
-            let first = store.first_revert(self.doc_id, |seq| {
-                Ok(store
-                    .approval(self.doc_id, seq)?
-                    .is_some_and(|a| a.state == ApprovalState::Pending))
+            // within the byte bound nothing is kept for steps alone
+            st.steps_kept_bytes = 0;
+            let first = counted(&*self.host, &store, self.doc_id, &st.key, st.wa(), || {
+                store.first_revert(self.doc_id, |seq| {
+                    Ok(store
+                        .approval(self.doc_id, seq)?
+                        .is_some_and(|a| a.state == ApprovalState::Pending))
+                })
             })?;
             let inside = |seq: Seq, at: u64| {
-                seq > st.version.saturating_sub(c.revert_keep_changes)
+                seq > st.version.saturating_sub(keep_changes)
                     || at.saturating_add(c.revert_keep_ms) >= now
             };
             match first {
@@ -804,7 +1000,9 @@ impl Session {
         }
         let index = {
             prof!("history.revert_index_read");
-            store.revert_index(self.doc_id)?
+            counted(&*self.host, &store, self.doc_id, &st.key, st.wa(), || {
+                store.revert_index(self.doc_id)
+            })?
         };
         let pending: HashSet<Seq> = store
             .approvals(self.doc_id)?
@@ -814,10 +1012,16 @@ impl Session {
             .collect();
         let window = RevertWindow {
             keep_ms: c.revert_keep_ms,
-            keep_changes: c.revert_keep_changes,
+            keep_changes,
             max_bytes: c.revert_max_bytes,
         };
-        let drop = window_plan(&index, &pending, st.version, now, &window);
+        // the records live undo steps need: the size rule skips them (as it skips pending ones);
+        // the age rule still takes them (U6, v1.19: `live/steps.rs`)
+        let (own, oldest) = Self::step_records(st);
+        let for_steps = |s: Seq| own.contains(&s) || oldest.is_some_and(|o| s >= o);
+        let (drop, kept) =
+            window_plan_keeping(&index, &pending, &for_steps, st.version, now, &window);
+        st.steps_kept_bytes = kept;
         let Some(&cut) = drop.iter().max() else {
             return Ok(0);
         };
@@ -826,7 +1030,7 @@ impl Session {
         let mut carries = Vec::new();
         for &(seq, ..) in index
             .iter()
-            .filter(|(s, ..)| *s < cut && pending.contains(s))
+            .filter(|(s, ..)| *s < cut && (pending.contains(s) || for_steps(*s)))
         {
             // each edge's taint apart (U22a): a rebuild from it equals the live index, so
             // a restart changes no revert's outcome
@@ -844,7 +1048,7 @@ impl Session {
                 ));
             }
         }
-        let (n, _) = store.prune_reverts(self.doc_id, &drop, &carries)?;
+        let (n, _) = store.prune_reverts(self.doc_id, &drop, &carries, wa)?;
         ix.remove(&drop);
         Ok(n)
     }

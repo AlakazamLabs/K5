@@ -180,12 +180,25 @@ fn roster_pids(s: &Session, c: ConnId) -> Vec<String> {
 
 // ---------- tests ----------
 
+/// Four agents edit at once: nothing is lost and every change is attributed to the agent that
+/// made it. With a writer each (no cap) each log entry's writer is owned by its author; where
+/// everybody shares (cap 1) nobody owns the writer, so each line is checked against the change
+/// that added it: blame names its agent, that change's author is its agent, one change for each
+/// line, and each agent's changes name its one connection, which owns no writer.
 #[test]
 fn concurrent_agents_lose_nothing_and_are_attributed() {
+    for cap in [0, 1] {
+        concurrent_agents(cap);
+    }
+}
+
+fn concurrent_agents(cap: usize) {
+    println!("concurrent_agents: cap {cap}");
     let mut c = Config::default();
     c.edit_rate_per_s = 1_000_000;
     c.edit_burst = 1_000_000;
-    let f = fx_with("concurrent", c);
+    c.writers_max = cap;
+    let f = fx_with(&format!("concurrent-{cap}"), c);
     const AGENTS: usize = 4;
     const EACH: usize = 15;
     let seed: String = (0..AGENTS)
@@ -225,39 +238,108 @@ fn concurrent_agents_lose_nothing_and_are_attributed() {
             });
         }
     });
-    let checker = f.join(&s, "checker", Rights::read_only());
+    // blame needs history
+    let checker = f.join(&s, "checker", Rights::read_only().with_history(true));
     let expect: String = (0..AGENTS)
         .map(|k| {
             let lines: String = (0..EACH).map(|j| format!("a{k} line {j}\n")).collect();
             format!("## agent {k}\n{lines}end {k}\n")
         })
         .collect();
-    assert_eq!(text(&s, checker), expect);
-    assert_eq!(s.status().unwrap().version, 1 + (AGENTS * EACH) as u64);
+    assert_eq!(text(&s, checker), expect, "cap {cap}");
+    assert_eq!(
+        s.status().unwrap().version,
+        1 + (AGENTS * EACH) as u64,
+        "cap {cap}"
+    );
     // every logged update is attributed to the participant that made it
     let id = f.store.find(&key("c.md")).unwrap().unwrap();
     let log = f.store.load(id).unwrap();
-    assert_eq!(log.updates.len(), 1 + AGENTS * EACH);
+    assert_eq!(log.updates.len(), 1 + AGENTS * EACH, "cap {cap}");
     let mut per: HashMap<String, usize> = HashMap::new();
     for (_, e) in &log.updates {
-        assert_eq!(
-            f.store.client_owner(id, e.client).unwrap().as_deref(),
-            Some(e.author.as_str())
-        );
+        if cap == 0 {
+            assert_eq!(
+                f.store.client_owner(id, e.client).unwrap().as_deref(),
+                Some(e.author.as_str())
+            );
+        }
         *per.entry(e.author.clone()).or_default() += 1;
     }
-    assert_eq!(per[IMPORT_PID], 1);
+    assert_eq!(per[IMPORT_PID], 1, "cap {cap}");
     for k in 0..AGENTS {
-        assert_eq!(per[&format!("a{k}")], EACH);
+        assert_eq!(per[&format!("a{k}")], EACH, "cap {cap}");
+    }
+    if cap == 0 {
+        return;
+    }
+    // nobody owns the writer: each line against the change that added it
+    let entry: HashMap<u64, (String, u64)> = log
+        .updates
+        .iter()
+        .map(|(q, e)| (*q, (e.author.clone(), e.client)))
+        .collect();
+    let mut changes = HashSet::new();
+    let mut conns: HashMap<String, HashSet<u64>> = HashMap::new();
+    for l in s.blame(checker, ROOT, None).unwrap().lines {
+        let Some((by, _)) = l.text.split_once(" line ") else {
+            continue;
+        };
+        assert_eq!(l.author, by, "row: cap {cap}: blame of {:?}", l.text);
+        let q = l.change.expect("a change");
+        let (author, client) = &entry[&q];
+        assert_eq!(
+            author, by,
+            "row: cap {cap}: the change that added {:?}",
+            l.text
+        );
+        assert!(
+            changes.insert(q),
+            "row: cap {cap}: one change for each line"
+        );
+        conns.entry(author.clone()).or_default().insert(*client);
+    }
+    assert_eq!(
+        changes.len(),
+        AGENTS * EACH,
+        "row: cap {cap}: every line blamed"
+    );
+    assert_eq!(conns.len(), AGENTS, "row: cap {cap}: {conns:?}");
+    for (who, cs) in &conns {
+        assert_eq!(
+            cs.len(),
+            1,
+            "row: cap {cap}: {who}'s changes name its one connection: {cs:?}"
+        );
+        for c in cs {
+            assert_eq!(
+                f.store.client_owner(id, *c).unwrap(),
+                None,
+                "row: cap {cap}: which owns no writer"
+            );
+        }
     }
 }
 
+/// One person on several connections: both edit at once, every change is theirs, one roster
+/// entry, undo per pid, away, leave, kick, lost rights. With a writer each (no cap) both
+/// connections' writers are owned by the person; where everybody shares (cap 1) nobody owns the
+/// writer: every change is the person's through both connections' own ids, and blame names them
+/// for every line they wrote.
 #[test]
 fn one_pid_many_connections() {
+    for cap in [0, 1] {
+        one_pid_many_connections_at(cap);
+    }
+}
+
+fn one_pid_many_connections_at(cap: usize) {
+    println!("one_pid_many_connections: cap {cap}");
     let mut c = Config::default();
     c.edit_rate_per_s = 1_000_000;
     c.edit_burst = 1_000_000;
-    let f = fx_with("conns", c);
+    c.writers_max = cap;
+    let f = fx_with(&format!("conns-{cap}"), c);
     let s = f.open("m.md", b"top\nbottom\n");
     f.host.grant("sam", Rights::editor());
     let tab1 = s
@@ -266,12 +348,24 @@ fn one_pid_many_connections() {
     let tab2 = s
         .join(who("sam", ParticipantKind::Person), Stay::Held)
         .unwrap();
+    assert_eq!(
+        (tab1.shared_writer, tab2.shared_writer),
+        (cap == 1, cap == 1),
+        "control: cap {cap}"
+    );
     assert_ne!(tab1.conn, tab2.conn);
     assert_ne!(
         tab1.client, tab2.client,
-        "each connection has its own client id"
+        "cap {cap}: each connection has its own client id"
     );
-    let watcher = f.join(&s, "w", Rights::read_only());
+    if cap == 1 {
+        assert_ne!(
+            tab1.wire_id, tab2.wire_id,
+            "control: cap {cap}: and its own id on the wire"
+        );
+    }
+    // blame needs history
+    let watcher = f.join(&s, "w", Rights::read_only().with_history(true));
     let rx = s.subscribe(tab2.conn).unwrap();
     // both connections edit concurrently, in different places
     std::thread::scope(|sc| {
@@ -300,9 +394,42 @@ fn one_pid_many_connections() {
         .filter(|(_, e)| e.author == "sam")
         .map(|(_, e)| e.client)
         .collect();
-    assert_eq!(clients, HashSet::from([tab1.client, tab2.client]));
-    for c in [tab1.client, tab2.client] {
-        assert_eq!(f.store.client_owner(id, c).unwrap().as_deref(), Some("sam"));
+    if cap == 0 {
+        assert_eq!(clients, HashSet::from([tab1.client, tab2.client]));
+        for c in [tab1.client, tab2.client] {
+            assert_eq!(f.store.client_owner(id, c).unwrap().as_deref(), Some("sam"));
+        }
+    } else {
+        // where everybody shares the log names the connection, and nobody owns the writer
+        assert_eq!(
+            clients,
+            HashSet::from([tab1.wire_id, tab2.wire_id]),
+            "row: cap {cap}: every update is sam's, through both connections"
+        );
+        for c in [tab1.wire_id, tab2.wire_id] {
+            assert_eq!(
+                f.store.client_owner(id, c).unwrap(),
+                None,
+                "row: cap {cap}: a connection's id is nobody's writer"
+            );
+        }
+        let b = s.blame(watcher, ROOT, None).unwrap();
+        let authors: HashSet<&str> = b
+            .lines
+            .iter()
+            .filter(|l| l.text != "top" && l.text != "bottom")
+            .map(|l| l.author.as_str())
+            .collect();
+        assert_eq!(
+            authors,
+            HashSet::from(["sam"]),
+            "row: cap {cap}: blame names sam for every line sam wrote"
+        );
+        assert_eq!(
+            f.store.clients_of(id).unwrap().len(),
+            1,
+            "row: cap {cap}: no writer is added (the import's alone is owned)"
+        );
     }
     // one roster entry per pid, with a connection count
     let r = s.roster(watcher).unwrap();
@@ -384,10 +511,22 @@ fn one_pid_many_connections() {
 
 /// Shared joins reuse a connection; client IDs (v0.9.7): an agent's new connection takes back
 /// an ID of its own that no present connection holds, two present connections never share
-/// one, and a person's are never reused.
+/// one, and a person's are never reused. Where everybody shares (cap 1) the agent has no ID of
+/// its own to take back: its new connection shares under an id none of its connections had,
+/// none of its ids is a writer of the doc, and what its connections write is the agent's in
+/// blame, with no writer added.
 #[test]
 fn shared_joins_reuse_a_connection_and_live_connections_never_share_clients() {
-    let f = fx("shared");
+    for cap in [0, 1] {
+        shared_joins_at(cap);
+    }
+}
+
+fn shared_joins_at(cap: usize) {
+    println!("shared_joins: cap {cap}");
+    let mut c = Config::default();
+    c.writers_max = cap;
+    let f = fx_with(&format!("shared-{cap}"), c);
     let s = f.open("a.md", b"x\n");
     f.host.grant("a", Rights::editor());
     let j1 = s.join_shared(agent("a"), Stay::UntilIdle).unwrap();
@@ -411,11 +550,21 @@ fn shared_joins_reuse_a_connection_and_live_connections_never_share_clients() {
     );
     s.leave(j1.conn).unwrap();
     let j5 = s.join_shared(agent("a"), Stay::UntilIdle).unwrap();
-    assert_eq!(
-        j1.client, j5.client,
-        "an agent takes back its own ID once no present connection holds it"
+    if cap == 0 {
+        assert_eq!(
+            j1.client, j5.client,
+            "an agent takes back its own ID once no present connection holds it"
+        );
+    } else {
+        assert!(
+            j5.shared_writer && ![j1, j3, j4].map(|j| j.wire_id).contains(&j5.wire_id),
+            "row: cap {cap}: it shares, under an id none of its connections had: {j5:?}"
+        );
+    }
+    assert!(
+        j5.client != j3.client && j5.client != j4.client,
+        "cap {cap}"
     );
-    assert!(j5.client != j3.client && j5.client != j4.client);
     // a person's IDs are never reused
     f.host.grant("p", Rights::editor());
     let person = || who("p", ParticipantKind::Person);
@@ -424,10 +573,41 @@ fn shared_joins_reuse_a_connection_and_live_connections_never_share_clients() {
     let p2 = s.join(person(), Stay::UntilIdle).unwrap();
     assert_ne!(p1.client, p2.client, "a person's ID is never reused");
     let id = f.store.find(&key("a.md")).unwrap().unwrap();
-    for j in [j1, j3, j4, j5] {
+    if cap == 0 {
+        for j in [j1, j3, j4, j5] {
+            assert_eq!(
+                f.store.client_owner(id, j.client).unwrap().as_deref(),
+                Some("a")
+            );
+        }
+    } else {
+        for j in [j1, j3, j4, j5] {
+            assert!(j.shared_writer, "control: cap {cap}: {j:?}");
+            assert_eq!(
+                f.store.client_owner(id, j.client).unwrap(),
+                None,
+                "row: cap {cap}: none of its ids is a writer of the doc"
+            );
+        }
+        s.edit(j4.conn, ins(0, "four\n"), None).unwrap();
+        s.edit(j5.conn, ins(0, "five\n"), None).unwrap();
+        // read by a reader with history (blame needs it; the agent's grant is an editor's)
+        let reader = f.join(&s, "reader", Rights::read_only().with_history(true));
+        let b = s.blame(reader, ROOT, None).unwrap();
+        let by: Vec<(&str, &str)> = b
+            .lines
+            .iter()
+            .map(|l| (l.text.as_str(), l.author.as_str()))
+            .collect();
         assert_eq!(
-            f.store.client_owner(id, j.client).unwrap().as_deref(),
-            Some("a")
+            by,
+            [("five", "a"), ("four", "a"), ("x", IMPORT_PID)],
+            "row: cap {cap}: what its connections write is the agent's"
+        );
+        assert_eq!(
+            f.store.clients_of(id).unwrap().len(),
+            1,
+            "row: cap {cap}: no writer is added (the import's alone is owned)"
         );
     }
     // identity namespace: the kit's own pids are refused
@@ -863,6 +1043,12 @@ fn undo_depth_is_bounded() {
         UndoOutcome::Applied { steps: 3, .. }
     ));
     assert_eq!(text(&s, a), "0\n1\n2\n");
+    // the bound took a's older steps: once the stack has run out, their history is gone (U6)
+    assert_eq!(
+        s.undo(a, 1).unwrap(),
+        UndoOutcome::HistoryLost,
+        "row: the step bound's answer"
+    );
 }
 
 #[test]

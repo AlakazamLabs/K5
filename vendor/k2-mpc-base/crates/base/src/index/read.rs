@@ -117,6 +117,11 @@ pub struct NodeRead {
     pub ancestors: Vec<OutlineNode>,
     /// Its descendants down to the depth asked (none by default), in outline order.
     pub descendants: Vec<OutlineNode>,
+    /// The attributes of `node` its file type leaves out when they have their usual value
+    /// ([`crate::session::BlobPack::attr_defaults`]), filled in here: names, sorted. One stored
+    /// with that value isn't listed. `attrs_default` in the JSON, which has no such field when
+    /// there are none.
+    pub defaults: Vec<String>,
 }
 
 /// An address that names nothing, with what does exist.
@@ -263,6 +268,9 @@ pub struct NodeBlame {
     /// The verb the kit ran to make `version`, when a pack's verb made it
     /// ([`crate::store::BlobVersion::verb`]); `None` otherwise.
     pub verb: Option<String>,
+    /// `version` is a markup ([`crate::session::BlobLogEntry::markup`]); `markup: true` in the
+    /// JSON, which has no such field otherwise.
+    pub markup: bool,
 }
 
 /// [`crate::session::BlobSession::index_blame`]: per node of a version, in outline order, the
@@ -552,6 +560,7 @@ impl<'a> Walk<'a> {
                     node: self.view.nodes[i].clone(),
                     ancestors: self.ancestors(i),
                     descendants: self.descendants(i, depth),
+                    defaults: Vec::new(),
                 })),
                 Found::Missing(candidates, candidates_total) => {
                     nodes.push(None);
@@ -918,7 +927,8 @@ impl OutlineNode {
 /// A node in full. `with_text` false leaves the text out (a node bigger than a page): `text`
 /// is then null, with `text_omitted`, `text_bytes`, and `text_read` (the verb that reads it
 /// whole).
-fn node_value(n: &IndexNode, position: u32, with_text: bool, text_read: Option<&str>) -> Value {
+fn node_value(r: &NodeRead, with_text: bool, text_read: Option<&str>) -> Value {
+    let (n, position) = (&r.node, r.position);
     let mut o = vec![
         ("position".to_owned(), Value::from(position)),
         ("key".to_owned(), Value::from(n.key.as_str())),
@@ -957,6 +967,12 @@ fn node_value(n: &IndexNode, position: u32, with_text: bool, text_read: Option<&
                 .collect(),
         ),
     ));
+    if !r.defaults.is_empty() {
+        o.push((
+            "attrs_default".to_owned(),
+            Value::List(r.defaults.iter().map(|d| Value::from(d.as_str())).collect()),
+        ));
+    }
     o.push((
         "flags".to_owned(),
         Value::List(n.flags.iter().map(|f| Value::from(f.as_str())).collect()),
@@ -995,10 +1011,7 @@ impl NodeRead {
             ]),
             Some(r) => Value::obj([
                 ("address", Value::from(given)),
-                (
-                    "node",
-                    node_value(&r.node, r.position, full_text, text_read),
-                ),
+                ("node", node_value(r, full_text, text_read)),
                 (
                     "ancestors",
                     Value::List(r.ancestors.iter().map(OutlineNode::to_value).collect()),
@@ -1063,6 +1076,9 @@ impl NodeBlame {
             ("settled", Value::from(self.settled)),
             ("verb", Value::from(self.verb.as_deref())),
         ]);
+        if let (true, Value::Obj(fields)) = (self.markup, &mut v) {
+            fields.push(("markup".into(), Value::from(true)));
+        }
         if let (true, Value::Obj(fields)) = (self.outside_save, &mut v) {
             fields.push(("ends_on".into(), Value::from("outside_save")));
         }

@@ -46,6 +46,14 @@ fn golden_dir() -> PathBuf {
     manifest().join("tests/golden/errors")
 }
 
+/// The kit's own default `Config`, whatever writers cap the run asks of test builds
+/// (`MPC_TEST_WRITERS_MAX`): the generated files describe the kit as a host gets it.
+fn kit_default() -> Config {
+    let mut c = Config::default();
+    c.writers_max = 0;
+    c
+}
+
 /// Compare `got` with the file, or write it when blessing.
 fn golden(path: &Path, got: &str) {
     if bless() {
@@ -153,7 +161,7 @@ fn explain_is_golden_per_id() {
         golden(&dir.join(format!("{}.txt", e.id)), &got);
         names.insert(format!("{}.txt", e.id));
         // and the verb prints exactly that
-        let cfg = Config::default();
+        let cfg = kit_default();
         let out = run_meta(&[s("explain"), s(e.id)], false, &[], &cfg).unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), explain(e));
     }
@@ -175,7 +183,7 @@ fn errors_md_is_generated() {
 /// the verbs, the limits, the ids and the version, and only then.
 #[test]
 fn capabilities_is_generated() {
-    let cfg = Config::default();
+    let cfg = kit_default();
     let text = run_meta(&[s("capabilities")], false, &[], &cfg).unwrap();
     let json = run_meta(&[s("capabilities")], true, &[], &cfg).unwrap();
     golden(
@@ -349,8 +357,9 @@ fn board_rows_name_the_boards_verbs() {
         "the rows only a host call returns"
     );
     // the reserved and free ids hold nothing yet (822 is a keyed doc's size limit, 823 a
-    // pack's refusal by its own code, 824 a whole-file write from a read given the synced bytes)
-    for n in (825..=829).chain(860..=869) {
+    // pack's refusal by its own code, 824 a whole-file write from a read given the synced bytes,
+    // 825 a dropped element its file type can't bring back whole)
+    for n in (826..=829).chain(860..=869) {
         assert!(
             errors::lookup(&n.to_string()).is_none(),
             "MPC-E{n} is taken"
@@ -364,7 +373,7 @@ fn board_rows_name_the_boards_verbs() {
 /// file verb of one name apart.
 #[test]
 fn capabilities_lists_a_file_registry() {
-    let cfg = Config::default();
+    let cfg = kit_default();
     let reg = Registry::for_file(board_verbs::VERBS).unwrap();
     let ids: BTreeSet<&str> = file_rows().iter().map(|e| e.id).collect();
     let strs = |v: Option<&Value>| -> Vec<String> {
@@ -487,6 +496,15 @@ fn capabilities_lists_a_file_registry() {
 
 // ------------------------------------------------------------- a host for the walk
 
+/// The folders above each root of the walk, a person's with a space in it among them, and the
+/// store's: no message may name one ([`no_refusal_names_a_folder_above_the_root`]).
+const ABOVE: [&str; 3] = ["k2mb-errids", "Ann Example", "her letters"];
+
+thread_local! {
+    /// What the walk's host was told, as text.
+    static TOLD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 struct TestHost {
     now: AtomicU64,
     rights: Mutex<HashMap<String, Rights>>,
@@ -504,7 +522,9 @@ impl Host for TestHost {
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
     }
-    fn on_event(&self, _ev: &AuditEvent) {}
+    fn on_event(&self, ev: &AuditEvent) {
+        TOLD.with(|t| t.borrow_mut().push(format!("{ev:?}")));
+    }
 }
 
 struct Fx {
@@ -522,12 +542,13 @@ impl Drop for Fx {
 fn fx(tag: &str, tweak: impl FnOnce(&mut Config)) -> Fx {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "k2mb-errids-{tag}-{}-{}",
+        "{}-{tag}-{}-{}",
+        ABOVE[0],
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("ws")).unwrap();
+    std::fs::create_dir_all(dir.join(ABOVE[1]).join(ABOVE[2])).unwrap();
     let dir = std::fs::canonicalize(dir).unwrap();
     let host = Arc::new(TestHost {
         now: AtomicU64::new(1_000_000),
@@ -585,7 +606,7 @@ impl Fx {
         self.join_as(s, who(pid, ParticipantKind::Agent), r)
     }
     fn ws(&self) -> PathBuf {
-        self.dir.join("ws")
+        self.dir.join(ABOVE[1]).join(ABOVE[2])
     }
 }
 
@@ -876,6 +897,9 @@ fn walk() -> Seen {
         b"x\n",
     )); // E110
     seen.res(s.name_version(ed, "", None)); // E113
+    let named = s.name_version(ed, "mine", None).unwrap();
+    let namer = f.agent(&s, "namer", Rights::editor());
+    seen.res(s.name_version(namer, "theirs", Some(named))); // E209
     seen.res(s.set_view(
         ed,
         LineRange {
@@ -1074,13 +1098,8 @@ fn walk() -> Seen {
     f.agent(&s, "x", Rights::editor());
     let w = f.agent(&s, "w", Rights::editor());
     seen.res(s.replace_text(w, ROOT, "2\n")); // E305
-                                              // a join past writers_max (the import fills a
-                                              // one-writer cap) reads only
-    let f = fx("writerscap", |c| c.writers_max = 1);
-    let s = f.open("wc.md", b"1\n");
-    let x = f.agent(&s, "x", Rights::editor());
-    seen.res(s.replace_text(x, ROOT, "2\n")); // E908
-                                              // a change past the file type's live size limit
+
+    // a change past the file type's live size limit
     let f = fx("filecap", |_| {});
     let s = f
         .mgr
@@ -1140,6 +1159,20 @@ fn walk() -> Seen {
         f.mgr
             .open_file(Arc::new(MD), &key("linked.md"), &one, &f.ws()),
     ); // E412
+
+    path_refusals(&mut seen, &f);
+
+    // one file under a second key, while the first doc has it open
+    let one = f.ws().join("one.md");
+    std::fs::write(&one, "x\n").unwrap();
+    let _first = f
+        .mgr
+        .open_file(Arc::new(MD), &key("one.md"), &one, &f.ws())
+        .unwrap();
+    seen.res(
+        f.mgr
+            .open_file(Arc::new(MD), &key("other.md"), &one, &f.ws()),
+    ); // E416
 
     // a host's record of a save the file doesn't hold
     let p = f.ws().join("saved.bin");
@@ -1487,11 +1520,10 @@ fn walk() -> Seen {
     verb_walk(&mut seen);
     // ---- comment threads (116, 117, 320, 321, 906)
     annot_walk(&mut seen);
-    // ---- switching a doc's engine (194, 196; 191 and 193 need the native engine): host calls
+    // ---- switching a doc's engine (196; 191 and 193 need the native engine): host calls
     let f = fx("switch", |_| {});
     let k = key("sw.md");
     f.open("sw.md", b"one\n");
-    seen.res(f.mgr.revert_switch(Arc::new(MD), &k, "own")); // E194
     seen.res(
         f.mgr
             .switch_to_native(Arc::new(MD), &k, "own", &SwitchOptions::new()),
@@ -1899,6 +1931,137 @@ fn plain_text_keeps_the_wording() {
     };
     assert_eq!(e.report().plain(), "held: approvals_backlog (MPC-E130)");
     assert_eq!(e.report().exit(), exit::HELD);
+}
+
+/// The refusals that say what is wrong with a path, each on one inside the root, outside it and
+/// at it: their text is built from the path (`session/disk.rs`, `shown_path`).
+fn path_refusals(seen: &mut Seen, f: &Fx) {
+    let ws = f.ws();
+    let md = || Arc::new(MD);
+    // no such root, a file outside the root, a path out of it, a folder
+    let none = f.dir.join(ABOVE[1]).join("no such folder");
+    seen.res(
+        f.mgr
+            .open_file(md(), &key("p.md"), &none.join("p.md"), &none),
+    ); // E411
+    let any = Arc::new(AnyFile);
+    seen.res(
+        f.mgr
+            .open_blob_file(any, &key("p.bin"), &none.join("p.bin"), &none),
+    ); // E411
+    let beside = f.dir.join(ABOVE[1]).join("beside her letters.md");
+    std::fs::write(&beside, "x\n").unwrap();
+    let out = ws.join("..").join("beside her letters.md");
+    for p in [&beside, &out] {
+        seen.res(f.mgr.open_file(md(), &key("p.md"), p, &ws)); // E411
+        seen.res(
+            f.mgr
+                .open_blob_file(Arc::new(AnyFile), &key("p.bin"), p, &ws),
+        ); // E411
+    }
+    std::fs::create_dir_all(ws.join("a folder.md")).unwrap();
+    seen.res(
+        f.mgr
+            .open_file(md(), &key("p.md"), &ws.join("a folder.md"), &ws),
+    ); // E411
+
+    // the same for a rename the host pairs, and a doc opened again elsewhere; live and any file
+    let here = ws.join("moved here.md");
+    std::fs::write(&here, "x\n").unwrap();
+    let s = f
+        .mgr
+        .open_file(md(), &key("moved here.md"), &here, &ws)
+        .unwrap();
+    let there = ws.join("moved there.bin");
+    std::fs::write(&there, "x\n").unwrap();
+    let b = f
+        .mgr
+        .open_blob_file(Arc::new(AnyFile), &key("moved there.bin"), &there, &ws)
+        .unwrap();
+    for p in [
+        ws.join("a folder.md"),
+        ws.join("not there.md"),
+        beside,
+        out,
+        ws.clone(),
+    ] {
+        seen.res(s.file_moved(&p)); // E411
+        seen.res(b.file_moved(&p)); // E411
+    }
+    let other = ws.join("another name.md");
+    std::fs::write(&other, "x\n").unwrap();
+    seen.res(f.mgr.open_file(md(), &key("moved here.md"), &other, &ws)); // E411
+    let k = key("moved there.bin");
+    seen.res(f.mgr.open_blob_file(Arc::new(AnyFile), &k, &other, &ws)); // E411
+}
+
+/// A disk error from an open, a live doc and an any-file doc: the file is there and can't be
+/// opened.
+#[cfg(unix)]
+fn disk_refusals(seen: &mut Seen) {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx("unreadable", |_| {});
+    let ws = f.ws();
+    let md = || Arc::new(MD);
+    let [live, any, third] = ["live.md", "any.bin", "third.md"].map(|n| ws.join(n));
+    for p in [&live, &any, &third] {
+        std::fs::write(p, "x\n").unwrap();
+    }
+    let s = f.mgr.open_file(md(), &key("live.md"), &live, &ws).unwrap();
+    let b = f
+        .mgr
+        .open_blob_file(Arc::new(AnyFile), &key("any.bin"), &any, &ws)
+        .unwrap();
+    for p in [&live, &any, &third] {
+        std::fs::write(p, "more\n").unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(std::fs::read(p).is_err(), "control: it can't be opened");
+    }
+    seen.res(f.mgr.open_file(md(), &key("third.md"), &third, &ws)); // E410
+    seen.res(s.file_changed()); // E410
+    seen.res(b.file_changed()); // E410
+}
+
+/// No message of the walk names a folder above the root the doc's file is in: the person's, with
+/// its space, or the store's. Every refusal, as text and as data, and everything the host was
+/// told. A message builds its path from the root (`shown_path`); this finds one that doesn't.
+#[test]
+fn no_refusal_names_a_folder_above_the_root() {
+    TOLD.with(|t| t.borrow_mut().clear());
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut seen = walk();
+    #[cfg(unix)]
+    disk_refusals(&mut seen);
+    let told = TOLD.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for (r, _) in &seen.0 {
+        for text in [r.message().to_owned(), r.plain(), r.to_json()] {
+            texts.push((r.id().to_owned(), text));
+        }
+    }
+    let refusals = texts.len();
+    texts.extend(told.into_iter().map(|t| ("an event".to_owned(), t)));
+    let disk = |t: &String| t.contains("DiskError");
+    let disk_events = texts.iter().filter(|(_, t)| disk(t)).count();
+    println!("PATHS texts: {refusals} of refusals, {disk_events} disk errors told");
+    assert!(refusals > 200, "control: the walk ran: {refusals}");
+    if cfg!(unix) {
+        assert!(disk_events > 0, "control: the host was told of disk errors");
+    }
+    let inside = texts.iter().any(|(_, t)| t.contains("a folder.md"));
+    let outside = "<outside>/beside her letters.md";
+    let outside = texts.iter().any(|(_, t)| t.contains(outside));
+    assert!(inside && outside, "control: paths of both kinds are named");
+    for (who, text) in &texts {
+        // the one name that is in a file's own
+        let text = text.replace("beside her letters.md", "");
+        for above in ABOVE {
+            assert!(
+                !text.contains(above),
+                "row: {who} names a folder above the root: {text}"
+            );
+        }
+    }
 }
 
 /// Every export refusal through `ExportRegistry::export`: a test exporter whose target

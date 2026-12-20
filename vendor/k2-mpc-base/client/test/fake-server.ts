@@ -77,6 +77,10 @@ export class Net {
   }
 }
 
+/** The client ID of the changes made on the server itself (an agent's, an outside edit's): the kit
+ * gives those writers an ID of their own too. Never 0, which names nobody (WIRE.md). */
+const SERVER_CLIENT = 8_000_000_000_000;
+
 /** Faults on the host-to-client direction: frames dropped, or overtaking each other. */
 export interface Faults {
   drop: number;
@@ -503,7 +507,7 @@ export class FakeServer {
       version: this.version,
       conn,
       pid: by?.handle ?? "kit:server",
-      client: by?.client ?? 0,
+      client: by?.client ?? SERVER_CLIENT,
       hunks,
       before,
       kind,
@@ -566,7 +570,8 @@ export class FakeServer {
             error: { id: "MPC-E151", message: `bad hunk ${bad.kind}` },
           });
         }
-        const r = rebaseOurs(f.hunks, since.map((a) => a.hunks));
+        // the rule of typed behind a changed word, for an edit that asks (`behind_words`)
+        const r = rebaseOurs(f.hunks, since.map((a) => a.hunks), f.behind_words ? baseText : null);
         if ("conflict" in r) {
           this.refused++;
           this.drain(conn);

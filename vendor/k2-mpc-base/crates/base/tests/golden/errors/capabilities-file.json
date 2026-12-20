@@ -1,6 +1,6 @@
 {
   "kit": "k2-mpc-base",
-  "version": "0.28.4",
+  "version": "0.29.1",
   "error_ids": {
     "kit": "MPC-E",
     "engine": "MPCE-E",
@@ -783,6 +783,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E119",
+      "name": "doing_too_long",
+      "exit": 2,
+      "status": "live"
+    },
+    {
       "id": "MPC-E120",
       "name": "tool_unsupported",
       "exit": 2,
@@ -1047,6 +1053,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E178",
+      "name": "text_too_short",
+      "exit": 2,
+      "status": "live"
+    },
+    {
       "id": "MPC-E180",
       "name": "opened_version_unknown",
       "exit": 4,
@@ -1092,13 +1104,13 @@
       "id": "MPC-E194",
       "name": "engine_switch_none_pending",
       "exit": 2,
-      "status": "live"
+      "status": "retired"
     },
     {
       "id": "MPC-E195",
       "name": "engine_switch_needs_engine",
       "exit": 6,
-      "status": "live"
+      "status": "retired"
     },
     {
       "id": "MPC-E196",
@@ -1152,6 +1164,12 @@
       "id": "MPC-E208",
       "name": "version_no_carrier",
       "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E209",
+      "name": "named_by_person",
+      "exit": 3,
       "status": "live"
     },
     {
@@ -1284,6 +1302,24 @@
       "id": "MPC-E415",
       "name": "declined_live_too_large",
       "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E416",
+      "name": "already_open",
+      "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E417",
+      "name": "file_busy",
+      "exit": 1,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E419",
+      "name": "file_in_use",
+      "exit": 1,
       "status": "live"
     },
     {
@@ -1449,6 +1485,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E528",
+      "name": "let_go",
+      "exit": 1,
+      "status": "live"
+    },
+    {
       "id": "MPC-E601",
       "name": "purge_current_version",
       "exit": 2,
@@ -1464,6 +1506,18 @@
       "id": "MPC-E603",
       "name": "cache_key_destroyed",
       "exit": 4,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E604",
+      "name": "purge_waiting",
+      "exit": 2,
+      "status": "live"
+    },
+    {
+      "id": "MPC-E605",
+      "name": "purge_look_again",
+      "exit": 1,
       "status": "live"
     },
     {
@@ -1725,6 +1779,12 @@
       "status": "live"
     },
     {
+      "id": "MPC-E825",
+      "name": "dropped_not_restorable",
+      "exit": 2,
+      "status": "live"
+    },
+    {
       "id": "MPC-E830",
       "name": "conflict",
       "exit": 1,
@@ -1944,7 +2004,7 @@
       "id": "MPC-E908",
       "name": "writers_doc_cap",
       "exit": 2,
-      "status": "live"
+      "status": "retired"
     },
     {
       "id": "MPC-E909",
@@ -2100,6 +2160,12 @@
       "id": "MPCE-E585",
       "name": "switch_token_mismatch",
       "exit": 6,
+      "status": "live"
+    },
+    {
+      "id": "MPCE-E1018",
+      "name": "store_moved",
+      "exit": 1,
       "status": "live"
     }
   ]

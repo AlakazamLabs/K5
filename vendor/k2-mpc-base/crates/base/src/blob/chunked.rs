@@ -36,6 +36,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use super::cdc::{check_hints, Cdc, Sizes};
 use super::{io_err, BlobError, BlobId, BlobInfo, BlobStore, BUF, TMP};
 use crate::hash::HmacSha256;
+use crate::store::WriteAs;
 use crate::store::{
     chunk_id, enc_entries, read_at_file, read_entries, segment_dir, segment_path, ChunkCommit,
     ChunkId, ChunkKey, ChunkRead, DocId, EntriesError, SegmentList, SEGMENTS,
@@ -529,9 +530,10 @@ impl BlobStore {
         wait: LockWait,
         cheap: &CheapSet,
         hints: &dyn HintSource,
+        wa: WriteAs,
     ) -> Result<VersionPut, BlobError> {
         if !self.config.chunked_versions {
-            return self.put(space, src).map(VersionPut::Whole);
+            return self.put_as(space, src, wa).map(VersionPut::Whole);
         }
         let min = self.config.chunk_min_bytes;
         // a version the pack gives hints for is read into memory whole (up to its bound): the
@@ -544,19 +546,19 @@ impl BlobStore {
             .read_to_end(&mut head)
             .map_err(|e| io_err("reading the version's source", e))?;
         if (head.len() as u64) < min {
-            return self.put_bytes(space, &head).map(VersionPut::Whole);
+            return self.put_bytes_as(space, &head, wa).map(VersionPut::Whole);
         }
         if hinted && (head.len() as u64) <= up_to {
-            return self.put_version_bytes(space, doc, &head, wait, cheap, hints);
+            return self.put_version_bytes(space, doc, &head, wait, cheap, hints, wa);
         }
         let doc = match doc {
             Some(d) => d,
-            None => self.docs.reserve_doc_id()?,
+            None => self.docs.reserve_doc_id(wa)?,
         };
         let Some(guard) = self.doc_locks.take(doc, wait == LockWait::Wait) else {
             self.busy_fallbacks.fetch_add(1, Ordering::Relaxed);
             return self
-                .put(space, &mut (&head[..]).chain(src))
+                .put_as(space, &mut (&head[..]).chain(src), wa)
                 .map(VersionPut::Whole);
         };
         let key = self.docs.chunk_read(|r| r.key(doc))?;
@@ -569,6 +571,7 @@ impl BlobStore {
                 false,
                 Some(guard),
                 cheap,
+                wa,
             ),
             None => {
                 // the doc's first chunked version: its sizes come from its length, so the bytes
@@ -576,7 +579,16 @@ impl BlobStore {
                 let (mut f, tmp, len) = self.spool(&head, src)?;
                 let out = self.first_key(len).and_then(|k| {
                     f.seek_start()?;
-                    self.put_chunked(space, doc, Src::Stream(&mut f), k, true, Some(guard), cheap)
+                    self.put_chunked(
+                        space,
+                        doc,
+                        Src::Stream(&mut f),
+                        k,
+                        true,
+                        Some(guard),
+                        cheap,
+                        wa,
+                    )
                 });
                 drop(f);
                 let _ = fs::remove_file(&tmp);
@@ -587,6 +599,7 @@ impl BlobStore {
 
     /// [`BlobStore::put_version`] from memory: `hints` are asked when the bytes are within
     /// their bound.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn put_version_bytes(
         &self,
         space: &str,
@@ -595,24 +608,25 @@ impl BlobStore {
         wait: LockWait,
         cheap: &CheapSet,
         hints: &dyn HintSource,
+        wa: WriteAs,
     ) -> Result<VersionPut, BlobError> {
         if !self.config.chunked_versions || (bytes.len() as u64) < self.config.chunk_min_bytes {
-            return self.put_bytes(space, bytes).map(VersionPut::Whole);
+            return self.put_bytes_as(space, bytes, wa).map(VersionPut::Whole);
         }
         let doc = match doc {
             Some(d) => d,
-            None => self.docs.reserve_doc_id()?,
+            None => self.docs.reserve_doc_id(wa)?,
         };
         let Some(guard) = self.doc_locks.take(doc, wait == LockWait::Wait) else {
             self.busy_fallbacks.fetch_add(1, Ordering::Relaxed);
-            return self.put_bytes(space, bytes).map(VersionPut::Whole);
+            return self.put_bytes_as(space, bytes, wa).map(VersionPut::Whole);
         };
         let (key, new) = match self.docs.chunk_read(|r| r.key(doc))? {
             Some(k) => (k, false),
             None => (self.first_key(bytes.len() as u64)?, true),
         };
         let src = Src::Mem(bytes, Self::hints_for(bytes, hints));
-        self.put_chunked(space, doc, src, key, new, Some(guard), cheap)
+        self.put_chunked(space, doc, src, key, new, Some(guard), cheap, wa)
     }
 
     /// The pack's hints for `bytes`, when they are within its bound.
@@ -634,9 +648,10 @@ impl BlobStore {
         bytes: &[u8],
         cheap: &CheapSet,
         hints: &dyn HintSource,
+        wa: WriteAs,
     ) -> Result<VersionPut, BlobError> {
         if (bytes.len() as u64) < self.config.chunk_min_bytes {
-            return self.put_bytes(space, bytes).map(VersionPut::Whole);
+            return self.put_bytes_as(space, bytes, wa).map(VersionPut::Whole);
         }
         let mut key = prev.commit.key.clone();
         key.next_segment = prev
@@ -653,6 +668,7 @@ impl BlobStore {
             new,
             None,
             cheap,
+            wa,
         )
     }
 
@@ -775,9 +791,10 @@ impl BlobStore {
         new_key: bool,
         guard: Option<DocGuard>,
         set: &CheapSet,
+        wa: WriteAs,
     ) -> Result<VersionPut, BlobError> {
         static N: AtomicU64 = AtomicU64::new(0);
-        let k = self.key(space)?;
+        let k = self.key_as(space, wa)?;
         let sizes = Sizes::from_code(key.sizes).ok_or(BlobError::Store(
             crate::store::StoreError::Corrupt("chunk sizes"),
         ))?;
@@ -1005,7 +1022,9 @@ impl BlobStore {
 
     /// Remove segment files no row names (unless a write is waiting on one, when
     /// `honour_waiting`), the segment folders of purged spaces, and empty doc folders. Under
-    /// the blob store's lock (the caller's). Returns the files removed.
+    /// the blob store's lock (the caller's). A segment's row goes only in a compaction or a
+    /// delete, and both wait for the disk: no lost commit brings a row back. Returns the files
+    /// removed.
     pub(super) fn sweep_segments(&self, honour_waiting: bool) -> Result<usize, BlobError> {
         let top = self.dir.join(SEGMENTS);
         let Ok(rd) = fs::read_dir(&top) else {
@@ -1052,24 +1071,39 @@ impl BlobStore {
                 let _ = fs::remove_dir(d.path());
             }
         }
+        super::files_removed();
         Ok(removed)
     }
 
     /// After doc `doc` of `space` is deleted: remove its segment files (but one a write still
     /// waits on, which `gc` removes once it has no row) and its folder.
     pub(crate) fn remove_doc_segments(&self, space: &str, doc: DocId) -> Result<(), BlobError> {
-        let Some(k) = self.docs.blob_space(space)? else {
-            return Ok(());
-        };
+        match self.docs.blob_space(space)? {
+            Some(k) => self.remove_segments_in(k.no, doc),
+            None => Ok(()),
+        }
+    }
+
+    /// [`BlobStore::remove_doc_segments`] for an id no doc has, once its rows are gone: nothing
+    /// says which space it was of, so its folder is looked for in each.
+    pub(crate) fn remove_ownerless_segments(&self, doc: DocId) -> Result<(), BlobError> {
+        for no in self.docs.blob_space_nos()? {
+            self.remove_segments_in(no, doc)?;
+        }
+        Ok(())
+    }
+
+    /// Remove doc `doc`'s segment files in space `no`, and its folder.
+    fn remove_segments_in(&self, no: u64, doc: DocId) -> Result<(), BlobError> {
         let _g = self.guard();
-        let dir = self.segment_dir_of(k.no, doc);
+        let dir = self.segment_dir_of(no, doc);
         for f in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let seg = f
                 .file_name()
                 .to_str()
                 .and_then(|n| n.strip_suffix(".seg"))
                 .and_then(|n| n.parse::<u64>().ok());
-            if seg.is_some_and(|s| self.marks().segment_waiting(k.no, doc, s)) {
+            if seg.is_some_and(|s| self.marks().segment_waiting(no, doc, s)) {
                 continue;
             }
             match fs::remove_file(f.path()) {
@@ -1266,9 +1300,11 @@ impl BlobStore {
 fn entries_err(e: EntriesError) -> BlobError {
     match e {
         EntriesError::Store(e) => e.into(),
-        EntriesError::Missing(p) => {
-            BlobError::Damaged(format!("a segment is missing: {}", p.display()))
-        }
+        // its file name: the folders above are the host's
+        EntriesError::Missing(p) => BlobError::Damaged(format!(
+            "a segment is missing: {}",
+            p.file_name().unwrap_or_default().to_string_lossy()
+        )),
         EntriesError::Damaged(m) => BlobError::Damaged(m),
         EntriesError::Io(m) => BlobError::Io(m),
     }
@@ -1435,5 +1471,19 @@ impl BlobStore {
             segments: rows.segments,
             files,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A segment that isn't there is named by its file: the folders above it are the host's, and
+    /// a doc without a file has no root to make them relative to.
+    #[test]
+    fn a_missing_segment_is_named_by_its_file() {
+        let folder = Path::new("Ann Example").join("blobs").join("3");
+        let e = entries_err(EntriesError::Missing(folder.join("7.seg")));
+        assert_eq!(e, BlobError::Damaged("a segment is missing: 7.seg".into()));
     }
 }

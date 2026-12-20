@@ -22,6 +22,7 @@ use super::participant::{ConnId, ParticipantKind};
 use super::position::{self, Bias, LineRange};
 use crate::elem::Key;
 use crate::text::diff::Hunk;
+use crate::text::live::LiveText;
 
 /// A claim's id: unique within the process, so an id from another doc (or an ended claim)
 /// is simply not live. Shown as `claim-12`; [`ClaimId::parse`] reads that or `12`.
@@ -356,26 +357,30 @@ pub enum ForEdit {
 }
 
 impl fmt::Display for ForEdit {
-    /// One line for stderr, starting `note: `.
+    /// One line for stderr, starting `note: `. A claim on a grid or on elements is named by
+    /// its span, by key (`rows r1–r4`), as [`Note`] names it: on a grid holding a lone CR its
+    /// rendered line numbers aren't the lines `cat -n` numbers, and given to `--lines` they
+    /// would name other rows. A text claim is named by its lines.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // (its name, and whether it is one line, row, column or cell)
+        let what = |c: &ClaimInfo| match &c.span {
+            ClaimSpan::Lines(_) => (lines_text(&c.lines), c.lines.first == c.lines.last),
+            s => (s.to_string(), single(s)),
+        };
         match self {
             ForEdit::Claimed(c) => write!(
                 f,
                 "note: for-edit: claimed {} for {} ({})",
-                lines_text(&c.lines),
+                what(c).0,
                 duration(c.remaining_ms),
                 c.id
             ),
             ForEdit::Conflict(c) => {
+                let (w, one) = what(c);
                 write!(
                     f,
-                    "note: for-edit: not claimed: {} {} claimed by {}",
-                    lines_text(&c.lines),
-                    if c.lines.first == c.lines.last {
-                        "is"
-                    } else {
-                        "are"
-                    },
+                    "note: for-edit: not claimed: {w} {} claimed by {}",
+                    if one { "is" } else { "are" },
                     who(&c.name, &c.pid)
                 )?;
                 if let Some(n) = &c.note {
@@ -389,6 +394,18 @@ impl fmt::Display for ForEdit {
                 one_line(&e.to_string())
             ),
         }
+    }
+}
+
+/// A span of one row, column, cell or element (`is`), or of more (`are`).
+fn single(s: &ClaimSpan) -> bool {
+    match s {
+        ClaimSpan::Lines(l) => l.first == l.last,
+        ClaimSpan::Rows { first, last } | ClaimSpan::Cols { first, last } => first == last,
+        ClaimSpan::Cells { rows, cols } => rows.0 == rows.1 && cols.0 == cols.1,
+        ClaimSpan::Elems { keys, .. } => keys.len() == 1,
+        ClaimSpan::Nodes { keys } => keys.len() == 1,
+        ClaimSpan::CellRange { .. } => false,
     }
 }
 
@@ -563,7 +580,8 @@ pub struct Overwrite {
     pub change: crate::store::Seq,
     /// The version that holds the live value (`show --version`). On a text doc, **one this
     /// reader can open** ([`super::Session::show`]): `None` when they have no history right
-    /// ([`Overwrite::no_history`]), or it can't be named any more (a purge, or retention).
+    /// ([`Overwrite::no_history`]), or it can't be named any more (a purge, or an older kit's
+    /// retention: this kit's keeps a text note's version while the note waits).
     pub version: Option<crate::store::VersionId>,
     /// A text doc: that version, for telling someone with history access; set whether this
     /// reader can open it or not. Never link a reader to this one: that's `version`. `None` on
@@ -613,7 +631,7 @@ impl fmt::Debug for Overwrite {
 }
 
 impl Overwrite {
-    /// A grid note: the version that holds the live value, given the newest one before the
+    /// A grid note: the version that holds the live value, given the one of the doc before the
     /// change: none for a drop (a version holds live elements only, and a dropped one wasn't
     /// live): the note itself carries the value, up to [`OVERWRITE_VALUE_MAX`] (`cut` says when
     /// it was cut).
@@ -1271,7 +1289,7 @@ impl Claim {
         self.waiters.iter().any(|(_, p)| *p != self.pid)
     }
 
-    pub fn info(&self, text: &str, now: u64) -> ClaimInfo {
+    pub fn info(&self, text: &LiveText, now: u64) -> ClaimInfo {
         ClaimInfo {
             id: self.id,
             pid: self.pid.clone(),
@@ -1332,7 +1350,7 @@ impl Reservation {
         (self.s, self.e) = carry_span(self.s, self.e, hunks);
     }
 
-    pub fn info(&self, text: &str, now: u64) -> ReservationInfo {
+    pub fn info(&self, text: &LiveText, now: u64) -> ReservationInfo {
         ReservationInfo {
             claim: self.claim,
             pid: self.pid.clone(),
@@ -1568,13 +1586,18 @@ pub(crate) fn carry_edit_span(s: usize, e: usize, hunks: &[Hunk]) -> Option<(usi
 
 /// The lines a last-edit span covers now, clamped to the lines the text has (never the
 /// empty line after a final `\n`); `None` for an empty text.
-pub(crate) fn edit_span_lines(root: &str, text: &str, s: usize, e: usize) -> Option<LineRange> {
+pub(crate) fn edit_span_lines(
+    root: &str,
+    text: &LiveText,
+    s: usize,
+    e: usize,
+) -> Option<LineRange> {
     if text.is_empty() {
         return None;
     }
-    let lines = position::line_of(text, text.len()) - usize::from(text.ends_with('\n'));
-    let first = position::line_of(text, s).min(lines);
-    let last = position::line_of(text, e).clamp(first, lines);
+    let lines = text.line_count() - usize::from(text.ends_with('\n'));
+    let first = text.line_of(s).min(lines);
+    let last = text.line_of(e).clamp(first, lines);
     Some(LineRange {
         root: root.to_owned(),
         first,
@@ -1584,23 +1607,29 @@ pub(crate) fn edit_span_lines(root: &str, text: &str, s: usize, e: usize) -> Opt
 
 /// The byte span of lines `first..=last` of `text` (`last` clamped), or `None` when the
 /// lines don't exist.
-pub(crate) fn line_span(text: &str, first: usize, last: usize) -> Option<(usize, usize, usize)> {
-    let count = position::line_count(text);
+pub(crate) fn line_span(
+    text: &LiveText,
+    first: usize,
+    last: usize,
+) -> Option<(usize, usize, usize)> {
+    let count = text.line_count();
     if first == 0 || first > last || first > count {
         return None;
     }
     let last = last.min(count);
-    let s = position::line_start(text, first)?;
-    let e = position::line_end_from(text, position::line_start(text, last)?);
+    let s = text.line_start(first)?;
+    let e = text
+        .next_break(text.line_start(last)?)
+        .unwrap_or(text.len());
     Some((s, e, last))
 }
 
 /// The lines a byte span covers now.
-pub(crate) fn span_lines(root: &str, text: &str, s: usize, e: usize) -> LineRange {
+pub(crate) fn span_lines(root: &str, text: &LiveText, s: usize, e: usize) -> LineRange {
     LineRange {
         root: root.to_owned(),
-        first: position::line_of(text, s),
-        last: position::line_of(text, e),
+        first: text.line_of(s),
+        last: text.line_of(e),
     }
 }
 
@@ -1735,8 +1764,8 @@ mod tests {
     /// the end.
     #[test]
     fn edit_lines_stay_in_the_text() {
-        let t = "one\ntwo\n";
-        let l = |s, e| edit_span_lines("r", t, s, e).map(|r| (r.first, r.last));
+        let t: LiveText = "one\ntwo\n".to_owned().into();
+        let l = |s, e| edit_span_lines("r", &t, s, e).map(|r| (r.first, r.last));
         assert_eq!(l(0, 3), Some((1, 1)));
         assert_eq!(l(4, 7), Some((2, 2)));
         assert_eq!(
@@ -1746,9 +1775,9 @@ mod tests {
         );
         assert_eq!(l(8, 8), Some((2, 2)));
         assert_eq!(l(50, 60), Some((2, 2)), "clamped");
-        assert_eq!(edit_span_lines("r", "", 0, 0), None);
+        assert_eq!(edit_span_lines("r", &String::new().into(), 0, 0), None);
         assert_eq!(
-            edit_span_lines("r", "a\nb", 3, 3).map(|r| (r.first, r.last)),
+            edit_span_lines("r", &"a\nb".to_owned().into(), 3, 3).map(|r| (r.first, r.last)),
             Some((2, 2))
         );
     }

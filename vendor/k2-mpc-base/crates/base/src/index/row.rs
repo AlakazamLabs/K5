@@ -4,10 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::attrs::Gather;
 use super::draft::{IndexDraft, Items, Shape};
 use super::{
-    digest_key, get_view_with, key_digest, put_fonts, put_view, Fingerprint, IndexNode, IndexView,
-    KeyClass, NodeHash, NodeKey, NodeRect, NodeView, NotIndexedWhy, INDEX_FONTS_MAX,
+    digest_key, get_view_with, key_digest, put_fonts, put_view, Attrs, Fingerprint, IndexNode,
+    IndexView, KeyClass, NodeHash, NodeKey, NodeRect, NodeView, NotIndexedWhy, INDEX_FONTS_MAX,
     INDEX_ROW_FORMAT,
 };
 use crate::store::enc::{R, W};
@@ -56,11 +57,11 @@ pub(crate) struct RowNode {
     pub visible: bool,
     pub visible_in_tree: bool,
     pub text: Option<String>,
-    pub attrs: BTreeMap<String, String>,
+    pub attrs: Attrs,
     pub flags: BTreeSet<String>,
     pub record_hash: NodeHash,
     pub content_hash: Option<NodeHash>,
-    pub weak: BTreeMap<String, String>,
+    pub weak: Attrs,
     pub view: Option<NodeView>,
     pub render_hash: Option<NodeHash>,
     pub own_hash: Option<NodeHash>,
@@ -110,57 +111,63 @@ pub(crate) enum RowStatus {
 }
 
 /// `draft` as a stored row, its digests keyed under the space key `space_key`.
-pub(crate) fn build_row(draft: &IndexDraft, shape: &Shape, space_key: &[u8; 32]) -> ReadyRow {
+/// Takes the draft: the row keeps its strings and maps, so the two are never held together.
+pub(crate) fn build_row(draft: IndexDraft, shape: &Shape, space_key: &[u8; 32]) -> ReadyRow {
     let key = digest_key(space_key);
     let nodes = draft
         .nodes
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(i, n)| RowNode {
-            native: n.key.clone(),
-            kind: n.kind.clone(),
-            name: n.name.clone(),
+            native: n.key,
+            kind: n.kind,
+            name: n.name,
             parent: n.parent,
             order: shape.order[i],
             depth: shape.depth[i],
             bounds: n.bounds,
             visible: n.visible,
             visible_in_tree: shape.tree_visible[i],
-            text: n.text.clone(),
-            attrs: n.attrs.clone(),
-            flags: n.flags.clone(),
+            text: n.text,
+            attrs: n.attrs.packed(),
+            flags: n.flags,
             record_hash: key_digest(&key, &n.record),
             content_hash: n.content.as_ref().map(|d| key_digest(&key, d)),
-            weak: n.weak.clone(),
-            view: n.view.clone(),
+            weak: n.weak.packed(),
+            view: n.view,
             render_hash: n.render.as_ref().map(|d| key_digest(&key, d)),
             own_hash: n.own.as_ref().map(|d| key_digest(&key, d)),
         })
         .collect();
     ReadyRow {
-        source: draft.source.clone(),
-        attrs: draft.attrs.clone(),
+        source: draft.source,
+        attrs: draft.attrs,
         nodes,
-        fonts: draft.fonts.clone(),
+        fonts: draft.fonts,
     }
 }
 
-fn put_map(w: &mut W, m: &BTreeMap<String, String>) {
+fn put_map(w: &mut W, m: &Attrs) {
     w.u32(m.len() as u32);
     for (k, v) in m {
         w.str(k).str(v);
     }
 }
 
-fn get_map(r: &mut R<'_>) -> Result<BTreeMap<String, String>, StoreError> {
+/// A stored string, read where it lies.
+fn text<'a>(r: &mut R<'a>) -> Result<&'a str, StoreError> {
+    std::str::from_utf8(r.bytes_ref()?).map_err(|_| StoreError::Corrupt(WHAT))
+}
+
+fn get_map(r: &mut R<'_>) -> Result<Attrs, StoreError> {
     let n = r.u32()? as usize;
-    let mut out = BTreeMap::new();
+    let mut out = Gather::default();
     for _ in 0..n {
-        let k = r.str()?;
-        let v = r.str()?;
-        out.insert(k, v);
+        let k = text(r)?;
+        let v = text(r)?;
+        out.push(k, v);
     }
-    Ok(out)
+    Ok(out.packed())
 }
 
 fn put_why(w: &mut W, why: &NotIndexedWhy) {
@@ -412,7 +419,7 @@ pub(crate) fn enc_struct_row(row: &StructRow) -> Vec<u8> {
             });
             w.u8(TAG_READY).u32(r.nodes.len() as u32);
             w.str(&r.source);
-            put_map(&mut w, &r.attrs);
+            put_map(&mut w, &r.attrs.iter().collect());
             if items.view {
                 put_fonts(&mut w, &r.fonts);
             }
@@ -460,7 +467,7 @@ pub(crate) fn dec_struct_row(b: &[u8]) -> Result<StructRow, StoreError> {
                 return Err(StoreError::Corrupt(WHAT));
             }
             let source = r.str()?;
-            let attrs = get_map(&mut r)?;
+            let attrs = get_map(&mut r)?.into();
             let fonts = if items.view {
                 get_fonts(&mut r)?
             } else {
@@ -657,7 +664,7 @@ pub(crate) fn view_of(
             name: n.name.clone(),
             bounds: n.bounds,
             content: n.content_hash,
-            weak: n.weak,
+            weak: n.weak.into(),
         };
         nodes.push(IndexNode {
             key,
@@ -672,7 +679,7 @@ pub(crate) fn view_of(
             visible: n.visible,
             visible_in_tree: n.visible_in_tree,
             text: n.text,
-            attrs: n.attrs,
+            attrs: n.attrs.into(),
             flags: n.flags,
             record_hash: n.record_hash,
             content_hash: n.content_hash,
@@ -707,11 +714,11 @@ mod tests {
             visible: true,
             visible_in_tree: true,
             text: None,
-            attrs: BTreeMap::new(),
+            attrs: Attrs::new(),
             flags: BTreeSet::new(),
             record_hash: NodeHash::from_raw([1; 32]),
             content_hash: None,
-            weak: BTreeMap::new(),
+            weak: Attrs::new(),
             view: None,
             render_hash: None,
             own_hash: None,

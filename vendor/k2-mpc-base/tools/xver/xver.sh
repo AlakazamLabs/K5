@@ -15,6 +15,14 @@
 #                                     XVER_HOST_MAIN. XVER_PLANT, when set, is passed on (a plant
 #                                     run: the named rows must fail). It prints `XVER OK`.
 #
+#   tools/xver/xver.sh stop-layout <dir>   no cargo: the older clients an app may still carry, each
+#                                     tag's client/src: 0.11.0 (v0.10.0.2) and 0.27.0 (v0.28.1)
+#   tools/xver/xver.sh stop <dir>     on a node with Rust and Node: tabs through abrupt stops of a
+#                                     server on this tree's kit (client/test/stop.test.ts), with
+#                                     those clients and this one, on both engines; then the plant
+#                                     `lost-not-filled`, which must turn every row red. It prints
+#                                     `STOP OK`.
+#
 # With a compute runner that ships the checkout, lay out inside it (an untracked dir) and send
 # it with the job:
 #   tools/xver/xver.sh layout xver-run
@@ -58,7 +66,7 @@ case $MODE in
     echo "== hosts"
     XVER_HOST_V020=$(build v0.20.0)
     XVER_HOST_V014=$(build v0.14.0 wire2)
-    XVER_HOST_MAIN=$(build main)
+    XVER_HOST_MAIN=$(build main shares)
     for h in "$XVER_HOST_V020" "$XVER_HOST_V014" "$XVER_HOST_MAIN"; do
       echo "host $(echo '{"ctl":"quit"}' | "$h" | head -1): $h"
     done
@@ -69,5 +77,47 @@ case $MODE in
     [ "$rc" = 0 ] || { echo "xver.sh: the rows failed (exit $rc)"; exit "$rc"; }
     echo "XVER OK"
     ;;
-  *) echo "usage: xver.sh layout <dir> | node <dir>" >&2; exit 2 ;;
+  stop-layout)
+    rm -rf "$OUT"; mkdir -p "$OUT"
+    for c in "0.11.0 v0.10.0.2" "0.27.0 v0.28.1"; do
+      git -C "$ROOT" archive --format=tar.gz "${c#* }" client/src client/package.json > "$OUT/client-${c% *}.tar.gz"
+    done
+    echo "laid out: $OUT (clients 0.11.0, 0.27.0)"
+    ;;
+  stop)
+    OUT=$(cd "$OUT" && pwd)
+    rm -rf "$OUT/stop"; mkdir -p "$OUT/stop/kit" "$OUT/stop/host"
+    git -C "$ROOT" archive HEAD | tar -x -C "$OUT/stop/kit"
+    sed -i.bak 's|^members = .*|members = ["crates/base"]|' "$OUT/stop/kit/Cargo.toml"
+    cp -R "$ROOT/tools/xver/host/." "$OUT/stop/host/"
+    cp "$ROOT/Cargo.lock" "$OUT/stop/host/Cargo.lock"
+    t=${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR/xver-stop}; t=${t:-$OUT/stop/host/target}
+    (cd "$OUT/stop/host" && cargo build -q --release --target-dir "$t" --features stop,k2-mpc-base/native)
+    OLD="$ROOT/client/test/xver-old"
+    rm -rf "$OLD"; trap 'rm -rf "$OLD"' EXIT
+    for v in 0.11.0 0.27.0; do
+      mkdir -p "$OLD/$v"
+      tar -xzf "$OUT/client-$v.tar.gz" -C "$OLD/$v" --strip-components 1
+      got=$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$OLD/$v/package.json")
+      [ "$got" = "$v" ] || { echo "xver.sh: client $v is $got"; exit 1; }
+    done
+    export XVER=1 XVER_HOST_STOP="$t/release/xver-host" XVER_CLIENTS="0.11.0 0.27.0 now"
+    (cd "$ROOT/client" && npm ci --no-audit --no-fund >/dev/null)
+    # rows RUN_LOG: "<passed> <failed>", from the runner's own summary
+    rows() {
+      sed 's/\x1b\[[0-9;]*m//g' "$1" | awk '/^ *Tests /{p=f=0; for(i=2;i<=NF;i++){if($i~/^passed/)p=$(i-1); if($i~/^failed/)f=$(i-1)}} END{print p+0, f+0}'
+    }
+    # 3 clients, 2 engines, 7 rows each
+    WANT=42; L=$(mktemp); rc=0
+    (cd "$ROOT/client" && npx vitest run test/stop.test.ts --reporter verbose) > "$L" 2>&1 || rc=$?
+    grep -E '✓|×|^ *Tests |AssertionError|^ *[-+] ' "$L" | cut -c1-220 | head -320
+    [ "$rc $(rows "$L")" = "0 $WANT 0" ] || { echo "xver.sh: the rows failed (exit $rc, passed and failed: $(rows "$L"), want $WANT 0)"; exit 1; }
+    echo "== the plant: the lost numbers left out of the answer"
+    rc=0
+    (cd "$ROOT/client" && XVER_PLANT=lost-not-filled npx vitest run test/stop.test.ts --reporter verbose) > "$L" 2>&1 || rc=$?
+    grep -E '✓|^ *Tests ' "$L" | cut -c1-200
+    [ "$rc $(rows "$L")" = "1 0 $WANT" ] || { echo "xver.sh: the plant was not caught by every row (exit $rc, passed and failed: $(rows "$L"))"; exit 1; }
+    echo "STOP OK: $WANT rows, the plant caught by each"
+    ;;
+  *) echo "usage: xver.sh layout|stop-layout <dir> | node|stop <dir>" >&2; exit 2 ;;
 esac

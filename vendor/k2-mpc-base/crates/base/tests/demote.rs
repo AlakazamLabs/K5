@@ -42,9 +42,11 @@ use k2_mpc_base::differential::{self, DemoteMutant};
 use k2_mpc_base::session::{
     AnyFile, ApprovalState, AuditEvent, BlobLogKind, BlobSession, Config, ConnId, Demotion, Host,
     LineRange, LogItem, LogQuery, Participant, ParticipantKind, Rights, RosterEvent, Session,
-    SessionError, SessionManager, Stay, TextFilePack, WriteOutcome, DEMOTED,
+    SessionError, SessionManager, Stay, TextFilePack, WriteOutcome, DEMOTED, ORIGINAL_NAME,
 };
-use k2_mpc_base::store::{scan_file, DocKey, DocStore, Finding, VersionId, BLOB_DOC_PACK};
+use k2_mpc_base::store::{
+    scan_file, BlobReason, DocKey, DocStore, Finding, VersionId, BLOB_DOC_PACK,
+};
 
 const TXT: TextFilePack = TextFilePack::new("text", 4 << 20);
 const ROOT: &str = TextFilePack::ROOT;
@@ -254,12 +256,16 @@ fn at(s: &BlobSession, c: ConnId, v: VersionId) -> Vec<u8> {
     b
 }
 
-/// Every text version and the bytes its `file_at` gives, oldest first.
+/// Every text version with its name and the bytes its `file_at` gives, oldest first. The kit's own
+/// name for the original stays with the text doc, so it is left out.
 fn text_files(s: &Session, c: ConnId) -> Vec<(VersionId, Option<String>, Vec<u8>)> {
     s.versions(c)
         .unwrap()
         .into_iter()
-        .map(|v| (v.id, v.name.clone(), s.file_at(c, v.id).unwrap().bytes))
+        .map(|v| {
+            let name = v.name.clone().filter(|_| !v.kit_name);
+            (v.id, name, s.file_at(c, v.id).unwrap().bytes)
+        })
         .collect()
 }
 
@@ -663,6 +669,61 @@ fn row_history_readable_and_file_at_exact() -> Result<(), String> {
 #[test]
 fn history_readable_and_file_at_exact() {
     row_history_readable_and_file_at_exact().unwrap();
+}
+
+/// The original goes with the doc: as an any-file doc's first version, the import, without the
+/// kit's name (nothing there tells it from a person's); as a text doc again it is the original
+/// under that name. A person's name on it goes both ways.
+#[test]
+fn the_original_goes_both_ways() {
+    for named in [false, true] {
+        let f = fx("original");
+        let (s, own, _) = live_doc(&f);
+        let first = |s: &Session, c: ConnId| {
+            let v = s.versions(c).unwrap().remove(0);
+            let text = s.show(c, v.id).unwrap().remove(0).1;
+            (v, text)
+        };
+        let (v, text) = first(&s, own);
+        assert!(v.original && v.kit_name, "control: {v:?}");
+        let want = named.then_some("as sent");
+        if let Some(name) = want {
+            s.name_version(own, name, Some(v.id)).unwrap();
+        }
+        drop(s);
+        let (b, _) = f.demote(NAME).unwrap();
+        let c = join_blob(&b, person("own"));
+        let (id, bv) = b.versions(c).unwrap().remove(0);
+        assert_eq!(
+            (bv.reason, bv.name.as_deref()),
+            (BlobReason::Import, want),
+            "row: named={named}: the any-file doc's import"
+        );
+        assert_eq!(
+            at(&b, c, id),
+            text.as_bytes(),
+            "row: named={named}: its bytes"
+        );
+        drop(b);
+        let up = f
+            .mgr
+            .promote_blob_file(Arc::new(TXT), &key(NAME), &f.path(NAME), &f.ws);
+        let (s, _) = up.unwrap();
+        let own = join(&s, person("own"));
+        let (v, again) = first(&s, own);
+        let name = want.unwrap_or(ORIGINAL_NAME);
+        assert_eq!(
+            (v.original, v.kit_name, v.name.as_deref()),
+            (true, !named, Some(name)),
+            "row: named={named}: the original again"
+        );
+        assert_eq!(again, text, "row: named={named}: with its text");
+        let others = s.versions(own).unwrap();
+        assert!(
+            others.len() > 1 && others[1..].iter().all(|v| !v.original && !v.kit_name),
+            "row: named={named}: no other is it"
+        );
+    }
 }
 
 /// A second demotion is a no-op: `already`, nothing changed.

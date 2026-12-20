@@ -1570,3 +1570,159 @@ fn the_planted_keyed_outside_save_applied_silently_is_caught_by_name() {
         }
     });
 }
+
+/// A conflict copy somebody opened as a document has a history of its own: a purge of the doc it
+/// was copied from leaves its file (deleting it would go underneath that document, and its history
+/// keeps the text anyway) and reports it, whether that document is loaded or not. The row prints
+/// what the copy's document says of its file first (`OPENED-COPY`).
+#[test]
+fn a_conflict_copy_that_is_a_document_stays() {
+    for loaded in [true, false] {
+        let f = fx(if loaded {
+            "copy-doc-loaded"
+        } else {
+            "copy-doc-stored"
+        });
+        f.write(ONE);
+        let s = f.open();
+        let bot = f.agent(&s);
+        f.host
+            .rights
+            .lock()
+            .unwrap()
+            .insert("own".into(), Rights::full().with_owner(true));
+        let own = s
+            .join(
+                Participant::new("own", "own", "#123456", ParticipantKind::Person, "cli"),
+                Stay::Held,
+            )
+            .unwrap()
+            .conn;
+        agent_write(&f, &s, bot);
+        f.advance(1_000);
+        app_save(&f.path(), PERSONS);
+        let DiskCheck::Conflict { copy: Some(c1), .. } = s.file_changed().unwrap() else {
+            panic!("control: the save keeps both");
+        };
+        let rel = c1
+            .strip_prefix(&f.ws)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let ck = DocKey {
+            space: "ws".into(),
+            path: rel.clone(),
+        };
+        let copy = f.mgr.open_file(Arc::new(Deck), &ck, &c1, &f.ws).unwrap();
+        assert!(
+            f.store.find(&ck).unwrap().is_some(),
+            "control: the copy is a document"
+        );
+        let copy = if loaded {
+            Some(copy)
+        } else {
+            drop(copy);
+            f.mgr.close(&ck, "test").unwrap();
+            None
+        };
+        let out = s
+            .purge(own, PurgeRequest::new(PurgeScope::History))
+            .unwrap();
+        if let Some(copy) = &copy {
+            println!(
+                "OPENED-COPY loaded: the file there {}, file_changed {:?}",
+                c1.exists(),
+                copy.file_changed()
+            );
+        }
+        assert!(
+            c1.exists(),
+            "row: the copy that is a document stays (loaded {loaded}): {rel}"
+        );
+        assert!(
+            out.not_reached
+                .iter()
+                .any(|n| matches!(n, NotReached::ConflictCopies(1))),
+            "row: it is reported (loaded {loaded}): {:?}",
+            out.not_reached
+        );
+    }
+}
+
+/// A purge asks after its commit whether a conflict copy is a document. When the store can't say,
+/// the purge goes on: it answers Ok, its store file is rewritten and `Purged` is raised, and the
+/// copy stays (never deleted under doubt), counted with the copies left. Control: the same copy,
+/// the store answering, goes. Plant `copy-lookup-stops-the-purge` (the error is the purge's
+/// again) fails at "answers Ok".
+#[test]
+fn a_copy_the_store_cant_tell_about_after_the_commit_stays_and_the_purge_finishes() {
+    for fails in [false, true] {
+        let f = fx(if fails {
+            "copy-lookup-fails"
+        } else {
+            "copy-lookup-control"
+        });
+        f.write(ONE);
+        let s = f.open();
+        let bot = f.agent(&s);
+        f.host
+            .rights
+            .lock()
+            .unwrap()
+            .insert("own".into(), Rights::full().with_owner(true));
+        let own = s
+            .join(
+                Participant::new("own", "own", "#123456", ParticipantKind::Person, "cli"),
+                Stay::Held,
+            )
+            .unwrap()
+            .conn;
+        agent_write(&f, &s, bot);
+        f.advance(1_000);
+        app_save(&f.path(), PERSONS);
+        let DiskCheck::Conflict { copy: Some(c1), .. } = s.file_changed().unwrap() else {
+            panic!("control: the save keeps both");
+        };
+        let purged = || {
+            let events = f.events();
+            let n = events
+                .iter()
+                .filter(|e| matches!(e, AuditEvent::Purged { .. }));
+            n.count()
+        };
+        let before = purged();
+        let req = PurgeRequest::new(PurgeScope::History);
+        let out = match fails {
+            true => differential::with_copy_lookup_failing(|| s.purge(own, req)),
+            false => s.purge(own, req),
+        };
+        let out = match out {
+            Ok(out) => out,
+            Err(e) => panic!("row: the purge answers Ok after its commit (fails {fails}): {e}"),
+        };
+        assert_eq!(
+            purged(),
+            before + 1,
+            "row: `Purged` is raised (fails {fails})"
+        );
+        assert!(
+            out.rewrite.is_some(),
+            "row: the rewrite ran (fails {fails})"
+        );
+        if fails {
+            assert!(c1.exists(), "row: a copy the store can't tell about stays");
+            assert!(
+                out.not_reached
+                    .iter()
+                    .any(|n| matches!(n, NotReached::ConflictCopies(1))),
+                "row: it is counted with the copies left: {:?}",
+                out.not_reached
+            );
+        } else {
+            assert!(
+                !c1.exists(),
+                "control: the copy goes when the store answers"
+            );
+        }
+    }
+}

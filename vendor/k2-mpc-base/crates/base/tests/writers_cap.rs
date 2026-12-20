@@ -1,24 +1,24 @@
-//! The writers cap (`Config::writers_max`): a doc holds at most that many writers (client IDs
-//! its state holds or may come to hold), and every writer stays in the doc for good.
+//! The writers cap (`Config::writers_max`): a doc holds that many writers (client IDs its state
+//! holds or may come to hold), and everybody who comes after shares one more. Nobody is shut out, and
+//! every writer stays in the doc for good.
 //!
 //! The rows:
-//! - `cap_mints_until_max_then_read_only`: past the cap a new connection reads only; its edit
-//!   is refused `MPC-E908`, and the doc's writers stay at the cap;
+//! - `cap_mints_until_max_then_shares`: past the cap a new connection edits under the shared writer,
+//!   and the doc's owned writers stay at the cap;
 //! - `cap_takes_the_persons_free_then_oldest_parked`: at the cap a person's join takes that
 //!   person's free writer of another device, else the oldest parked one (let go early: its
-//!   reclaim keeps nothing and is told when its lease ended), else reads only;
+//!   reclaim keeps nothing and is told when its lease ended), else shares;
 //! - `cap_exempts_the_outside_save_and_the_import`: the import and an outside save land at the
 //!   cap (and count);
-//! - `cap_counts_a_rights_gain`: a read-only connection that gains edit rights at the cap
-//!   stays read-only;
+//! - `cap_counts_a_rights_gain`: a read-only connection that gains edit rights at the cap shares;
 //! - `cap_a_reader_takes_no_room`: readers, each with a device key, are no writers of the doc;
 //! - `cap_a_reader_let_write_counts_from_then_on`: one let write is, and stays one;
-//! - `cap_new_agent_pid_read_only`: an agent reuses its own writer at the cap; a new agent
-//!   reads only;
+//! - `cap_new_agent_pid_shares`: an agent reuses its own writer at the cap; a new agent and a guest
+//!   share;
 //! - `cap_a_watcher_holds_no_counted_writer`: a connection watching past `participants_max`
 //!   can't write, so its writer isn't counted and gets no owner row, whatever its rights;
 //! - `cap_a_promoted_watcher_takes_its_writer_then`: a watcher let in takes its writer then,
-//!   under the cap; one let in past the cap reads only and its edit is refused `MPC-E908`;
+//!   under the cap; one let in past the cap shares;
 //! - `cap_promotion_past_it_is_allowed_and_counted`: a tier-0 promotion with more authors than
 //!   the cap lands, and the doc then holds them all;
 //! - `near_cap_notice_counts_against_8192_without_a_cap`: with no cap, the near-cap notice
@@ -205,6 +205,14 @@ fn type_more(s: &Session, conn: ConnId, more: &str) -> Result<u64, String> {
         .map_err(|e| e.report().id().to_owned())
 }
 
+/// The writers the live text of `s` is under that nobody owns: the one its doc's people share, if any.
+fn unowned(f: &Fx, s: &Session) -> BTreeSet<ClientId> {
+    let id = f.doc_id(&key("a.md"));
+    let owners = f.store.clients_of(id).unwrap();
+    let all = s.char_blame(ROOT).unwrap().into_iter().map(|c| c.client);
+    all.filter(|c| owners.iter().all(|(o, _)| o != c)).collect()
+}
+
 /// The writers the doc's log holds changes of (the import's included).
 fn log_writers(store: &DocStore, id: DocId) -> BTreeSet<ClientId> {
     store
@@ -218,44 +226,42 @@ fn log_writers(store: &DocStore, id: DocId) -> BTreeSet<ClientId> {
 
 // ---------------------------------------------------------------------------------------------
 
-/// The import counts one; three people write; a fourth reads only and its edit is refused.
+/// The import counts one; three people write; two more share one writer and write too.
 #[test]
-fn cap_mints_until_max_then_read_only() {
+fn cap_mints_until_max_then_shares() {
     under_mutant(|| {
         let f = fx("c1", |c| c.writers_max = 4);
         let s = f.s();
-        let mut first = None;
         for p in ["p1", "p2", "p3"] {
             let j = join(&s, person(p));
-            assert!(!j.writers_full, "{p} joins under the cap");
+            assert!(!j.shared_writer, "{p} joins under the cap");
             type_more(&s, j.conn, p).unwrap();
-            first.get_or_insert(j.conn);
         }
-        let p4 = join(&s, person("p4"));
-        assert!(p4.writers_full, "row: past the cap a new writer reads only");
-        assert!(s.read(p4.conn).is_ok(), "it reads");
-        let before = text(&s, p4.conn);
-        let r = type_more(&s, p4.conn, "p4");
-        assert_eq!(
-            r,
-            Err("MPC-E908".to_owned()),
-            "row: its edit is refused MPC-E908"
+        let late = ["p4", "p5"].map(|p| join(&s, person(p)));
+        for (j, p) in late.iter().zip(["p4", "p5"]) {
+            assert!(j.shared_writer, "row: past the cap a new writer shares");
+            assert!(!j.writers_full, "row: nobody is read-only");
+            let r = type_more(&s, j.conn, p);
+            assert!(r.is_ok(), "row: {p}'s edit lands: {r:?}");
+        }
+        assert_eq!(text(&s, late[0].conn), format!("{START}p1p2p3p4p5"), "row");
+        let id = f.doc_id(&key("a.md"));
+        let n = unowned(&f, &s);
+        assert_eq!(n.len(), 1, "row: the two share one writer");
+        assert!(
+            late.iter().all(|j| !n.contains(&j.client)),
+            "row: their handles are no writers of the doc"
         );
-        assert_eq!(text(&s, p4.conn), before, "nothing changed");
-        let e = s.replace_text(p4.conn, ROOT, "x").unwrap_err();
         assert_eq!(
-            e.to_string(),
-            "read-only: this doc has 4 writers (the most is 4)"
+            f.store.clients_of(id).unwrap().len(),
+            4,
+            "row: nobody owns it"
         );
-        // a writer the doc holds still edits
-        type_more(&s, first.unwrap(), " again").unwrap();
-        let n = log_writers(&f.store, f.doc_id(&key("a.md"))).len();
-        assert_eq!(n, 4, "row: the doc holds the cap's writers, no more");
     });
 }
 
 /// At the cap: the oldest parked writer of the person (let go early), then that person's free
-/// writer of another device before a parked one; another person reads only.
+/// writer of another device before a parked one; another person shares.
 #[test]
 fn cap_takes_the_persons_free_then_oldest_parked() {
     under_mutant(|| {
@@ -274,7 +280,7 @@ fn cap_takes_the_persons_free_then_oldest_parked() {
             t3.client, t1.client,
             "row: at the cap, the person's oldest parked writer"
         );
-        assert!(!t3.writers_full);
+        assert!(!t3.shared_writer);
         type_more(&s, t3.conn, "three ").unwrap();
         // t1's reclaim: its writer went to another lease, so it keeps nothing and is told when
         // its lease ended; it takes the next oldest parked writer
@@ -294,7 +300,7 @@ fn cap_takes_the_persons_free_then_oldest_parked() {
             "row: its reclaim is told when its lease ended"
         );
         assert_eq!(back.client, t2.client, "row: then the next oldest parked");
-        assert!(!back.writers_full);
+        assert!(!back.shared_writer);
         assert!(s.release(t3.conn).unwrap()); // t1's writer free, on the phone
         assert!(s.leave(back.conn).unwrap()); // t2's writer parked again
         let t4 = tab(&s, "ada", "tablet");
@@ -304,18 +310,15 @@ fn cap_takes_the_persons_free_then_oldest_parked() {
         );
         type_more(&s, t4.conn, "four ").unwrap();
         let bea = tab(&s, "bea", "laptop");
-        assert!(bea.writers_full, "row: another person reads only");
-        assert_eq!(
-            type_more(&s, bea.conn, "bea"),
-            Err("MPC-E908".to_owned()),
-            "row: its edit is refused MPC-E908"
-        );
-        let n = log_writers(&f.store, f.doc_id(&key("a.md"))).len();
-        assert_eq!(n, 3, "row: the doc holds the cap's writers, no more");
+        assert!(bea.shared_writer, "row: another person shares");
+        let r = type_more(&s, bea.conn, "bea");
+        assert!(r.is_ok(), "row: and edits: {r:?}");
+        let owned = f.store.clients_of(f.doc_id(&key("a.md"))).unwrap().len();
+        assert_eq!(owned, 3, "row: the doc holds the cap's writers, no more");
     });
 }
 
-/// The import fills a one-writer cap; a person reads only; an outside save still lands.
+/// The import fills a one-writer cap: an outside save lands, and a person's edit.
 #[test]
 fn cap_exempts_the_outside_save_and_the_import() {
     under_mutant(|| {
@@ -328,7 +331,7 @@ fn cap_exempts_the_outside_save_and_the_import() {
             .unwrap();
         let p1 = join(&s, person("p1"));
         assert_eq!(text(&s, p1.conn), START, "row: the import lands at the cap");
-        assert!(p1.writers_full, "row: at the cap a new writer reads only");
+        assert!(p1.shared_writer, "row: at the cap a new writer shares");
         std::fs::write(&path, format!("{START}saved outside\n")).unwrap();
         let r = s.file_changed();
         assert!(
@@ -347,13 +350,17 @@ fn cap_exempts_the_outside_save_and_the_import() {
             .unwrap()
             .iter()
             .any(|e| matches!(e, AuditEvent::ExternalEdit { .. })));
-        assert_eq!(type_more(&s, p1.conn, "x"), Err("MPC-E908".to_owned()));
-        let n = log_writers(&f.store, f.doc_id(&key("a.md"))).len();
-        assert_eq!(n, 2, "the import and the outside participant, both counted");
+        let id = f.doc_id(&key("a.md"));
+        assert!(unowned(&f, &s).is_empty(), "control: nobody shares yet");
+        let r = type_more(&s, p1.conn, "x");
+        assert!(r.is_ok(), "row: a person's edit lands too: {r:?}");
+        assert_eq!(unowned(&f, &s).len(), 1, "row: under the shared writer");
+        let owned = f.store.clients_of(id).unwrap().len();
+        assert_eq!(owned, 2, "row: the first two are counted");
     });
 }
 
-/// A connection that joins read-only and gains edit rights at the cap stays read-only.
+/// A connection that joins read-only and gains edit rights at the cap shares from then on.
 #[test]
 fn cap_counts_a_rights_gain() {
     under_mutant(|| {
@@ -363,15 +370,21 @@ fn cap_counts_a_rights_gain() {
         type_more(&s, ed.conn, "ed").unwrap(); // the import and ed: the cap
         f.grant("viewer", Rights::read_only());
         let v = join(&s, person("viewer"));
-        assert!(!v.writers_full, "a reader needs no writer");
-        let before = text(&s, v.conn);
-        f.grant("viewer", Rights::editor());
+        assert!(!v.shared_writer, "a reader needs no writer");
         assert_eq!(
             type_more(&s, v.conn, "v"),
-            Err("MPC-E908".to_owned()),
-            "row: a rights gain at the cap is refused MPC-E908"
+            Err("MPC-E102".to_owned()),
+            "control: no edit rights"
         );
-        assert_eq!(text(&s, v.conn), before, "row: nothing changed");
+        f.grant("viewer", Rights::editor());
+        let r = type_more(&s, v.conn, "v");
+        assert!(r.is_ok(), "row: a rights gain at the cap edits: {r:?}");
+        let id = f.doc_id(&key("a.md"));
+        assert!(
+            !unowned(&f, &s).contains(&v.client),
+            "row: under the shared writer, not one the doc didn't count"
+        );
+        assert_eq!(f.store.clients_of(id).unwrap().len(), 2, "row: at the cap");
         type_more(&s, ed.conn, " again").unwrap();
     });
 }
@@ -412,7 +425,7 @@ fn cap_a_reader_takes_no_room() {
                 }
                 f.grant(&p.pid, Rights::read_only());
                 let j = by(&s, road, p);
-                assert!(!j.writers_full, "control: r{i} needs no writer");
+                assert!(!j.shared_writer, "control: r{i} needs no writer");
                 let e = type_more(&s, j.conn, "r").unwrap_err();
                 assert_eq!(e, "MPC-E102", "control: r{i} may only read");
                 j.conn
@@ -423,15 +436,21 @@ fn cap_a_reader_takes_no_room() {
             let here: Vec<ConnId> = (50..60).map(reader).collect();
             for p in ["p2", "p3"] {
                 let j = by(&s, road, person(p));
-                assert!(!j.writers_full, "row: {road:?}: {p} may write, and can");
+                assert!(!j.shared_writer, "row: {road:?}: {p} may write, and can");
                 type_more(&s, j.conn, p).unwrap();
             }
             // and then the doc is full, of the four who wrote
-            assert!(by(&s, road, person("p4")).writers_full, "control: {road:?}");
-            // a reader let write into it needs room as anybody does
+            assert!(
+                by(&s, road, person("p4")).shared_writer,
+                "control: {road:?}"
+            );
+            // a reader let write into it shares as anybody does
             f.grant("r50", Rights::editor());
-            let e = type_more(&s, here[0], "r50").unwrap_err();
-            assert_eq!(e, "MPC-E908", "row: {road:?}: r50, let write too late");
+            let r = type_more(&s, here[0], "r50");
+            assert!(
+                r.is_ok(),
+                "row: {road:?}: r50, let write late, shares: {r:?}"
+            );
             let owned = f.store.clients_of(id).unwrap();
             assert_eq!(owned.len(), 4, "row: {road:?}: {owned:?}");
             for c in here {
@@ -458,7 +477,7 @@ fn cap_a_reader_let_write_counts_from_then_on() {
             text(&s, rea.conn); // the kit asks for her rights at each call
             let p2 = by(&s, road, person("p2"));
             assert!(
-                p2.writers_full,
+                p2.shared_writer,
                 "row: {road:?}: rea counts before she types"
             );
             type_more(&s, rea.conn, "rea's\n").unwrap();
@@ -476,7 +495,7 @@ fn cap_a_reader_let_write_counts_from_then_on() {
                 let owner = f.store.client_owner(id, rea.client).unwrap();
                 assert_eq!(owner.as_deref(), Some("rea"), "row: {road:?}: {when}");
                 let p3 = by(s, road, person("p3"));
-                assert!(p3.writers_full, "row: {road:?}: {when}: her writer counts");
+                assert!(p3.shared_writer, "row: {road:?}: {when}: her writer counts");
             };
             hers(&s, "while she reads");
             s.leave(rea.conn).unwrap();
@@ -489,9 +508,9 @@ fn cap_a_reader_let_write_counts_from_then_on() {
     });
 }
 
-/// An agent's own writer is reused at the cap; a new agent reads only.
+/// An agent's own writer is reused at the cap; a new agent and a guest share.
 #[test]
-fn cap_new_agent_pid_read_only() {
+fn cap_new_agent_pid_shares() {
     under_mutant(|| {
         let f = fx("c5", |c| c.writers_max = 3);
         let s = f.s();
@@ -505,15 +524,19 @@ fn cap_new_agent_pid_read_only() {
             again.client, b1.client,
             "row: an agent reuses its writer at the cap"
         );
-        assert!(!again.writers_full);
+        assert!(!again.shared_writer, "row: and shares none");
         type_more(&s, again.conn, " b1").unwrap();
-        let b2 = join(&s, agent("bot2"));
-        assert!(b2.writers_full, "row: a new agent reads only at the cap");
-        assert_eq!(
-            type_more(&s, b2.conn, "b2"),
-            Err("MPC-E908".to_owned()),
-            "row: its edit is refused MPC-E908"
-        );
+        // a new agent, and an App's guest
+        let guest = Participant::new("g1", "g1", "#1", ParticipantKind::App, "app");
+        for p in [agent("bot2"), guest] {
+            let who = p.pid.clone();
+            let j = join(&s, p);
+            assert!(j.shared_writer, "row: {who} shares at the cap");
+            let r = type_more(&s, j.conn, &who);
+            assert!(r.is_ok(), "row: {who}'s edit lands: {r:?}");
+        }
+        let owned = f.store.clients_of(f.doc_id(&key("a.md"))).unwrap();
+        assert_eq!(owned.len(), 3, "row: at the cap: {owned:?}");
     });
 }
 
@@ -538,7 +561,7 @@ fn cap_a_watcher_holds_no_counted_writer() {
         assert!(s.leave(pat.conn).unwrap()); // a slot frees; nobody is let in
         let new = join(&s, person("new"));
         assert!(
-            !new.writers_full,
+            !new.shared_writer,
             "row: watchers hold no counted writer, so the doc has room for a new one"
         );
         type_more(&s, new.conn, "new").unwrap(); // 3 writers
@@ -548,14 +571,14 @@ fn cap_a_watcher_holds_no_counted_writer() {
             "row: a watching agent's writer gets no owner row"
         );
         assert!(
-            !wat.writers_full && !bot.writers_full,
+            !wat.shared_writer && !bot.shared_writer,
             "a watcher is never at the cap"
         );
         for (who, c) in [("wat", wat.conn), ("bot", bot.conn)] {
             assert_eq!(
                 type_more(&s, c, who),
                 Err("MPC-E305".to_owned()),
-                "row: a watcher's edit is refused watching, not MPC-E908"
+                "row: a watcher's edit is refused watching, at the cap or not"
             );
         }
         let n = log_writers(&f.store, id).len();
@@ -563,8 +586,8 @@ fn cap_a_watcher_holds_no_counted_writer() {
     });
 }
 
-/// A watcher let in takes its writer then, under the cap; a watcher let in past the cap reads
-/// only, and its edit is refused `MPC-E908` as any writer's past the cap.
+/// A watcher let in takes its writer then, under the cap; a watcher let in past the cap
+/// shares, as anybody does.
 #[test]
 fn cap_a_promoted_watcher_takes_its_writer_then() {
     under_mutant(|| {
@@ -589,29 +612,23 @@ fn cap_a_promoted_watcher_takes_its_writer_then() {
         assert!(log_writers(&f.store, id).contains(&wat.client));
         assert!(s.leave(wat.conn).unwrap()); // parked: the doc holds 3 writers
         assert_eq!(s.promote_watcher().unwrap(), Some("bot".to_owned()));
-        let before = text(&s, bot.conn);
-        assert_eq!(
-            type_more(&s, bot.conn, "bot"),
-            Err("MPC-E908".to_owned()),
-            "row: a watcher let in past the cap is refused MPC-E908"
+        let r = type_more(&s, bot.conn, "bot");
+        assert!(r.is_ok(), "row: a watcher let in past the cap edits: {r:?}");
+        assert!(
+            !unowned(&f, &s).contains(&bot.client),
+            "row: under the shared writer"
         );
-        let e = s.replace_text(bot.conn, ROOT, "x").unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "read-only: this doc has 3 writers (the most is 3)"
-        );
-        assert_eq!(text(&s, bot.conn), before, "nothing changed");
         assert_eq!(
             f.store.client_owner(id, bot.client).unwrap(),
             None,
             "row: its writer gets no owner row"
         );
-        assert_eq!(log_writers(&f.store, id).len(), 3);
+        assert_eq!(f.store.clients_of(id).unwrap().len(), 3, "row: at the cap");
     });
 }
 
 /// A promotion whose history has more authors than the cap lands; the doc then starts over
-/// the cap, and a new writer reads only.
+/// the cap, and a new writer shares.
 #[test]
 fn cap_promotion_past_it_is_allowed_and_counted() {
     under_mutant(|| {
@@ -633,22 +650,25 @@ fn cap_promotion_past_it_is_allowed_and_counted() {
             r.as_ref().err()
         );
         let (t, _) = r.unwrap();
+        let owned = || f.store.clients_of(f.doc_id(&k)).unwrap().len();
+        let had = owned();
+        assert!(had > 2, "row: it holds all its authors' writers: {had}");
         let dan = join(&t, person("dan"));
-        assert!(dan.writers_full, "row: the promoted authors count");
+        assert!(dan.shared_writer, "row: the promoted authors count");
         assert_eq!(text(&t, dan.conn), "three\n");
-        assert_eq!(
-            type_more(&t, dan.conn, "dan"),
-            Err("MPC-E908".to_owned()),
-            "row: a new writer's edit is refused MPC-E908"
-        );
+        let r = type_more(&t, dan.conn, "dan");
+        assert!(r.is_ok(), "row: a new writer's edit lands: {r:?}");
+        assert_eq!(owned(), had, "row: under no writer more");
     });
 }
 
-/// With no cap, the notice comes once per load at 80% of `WRITERS_NOTICE_MAX`.
+/// With no cap, the notice comes once per load at 80% of `WRITERS_NOTICE_MAX`. Its question is
+/// about no cap alone, so the cap is set to 0 here (no cap), never left to the test build's
+/// default, which a run may set to a cap.
 #[test]
 fn near_cap_notice_counts_against_8192_without_a_cap() {
     under_mutant(|| {
-        let f = fx("n", |_| {});
+        let f = fx("n", |c| c.writers_max = 0);
         let at = (WRITERS_NOTICE_MAX * 4).div_ceil(5); // 6,554
         let s = f.s();
         let id = f.doc_id(&key("a.md"));
@@ -663,7 +683,7 @@ fn near_cap_notice_counts_against_8192_without_a_cap() {
         }
         let s = f.s();
         let p1 = join(&s, person("p1"));
-        assert!(!p1.writers_full, "no cap: nobody reads only");
+        assert!(!p1.shared_writer, "no cap: nobody shares");
         let got = f.near_cap();
         assert_eq!(
             got,

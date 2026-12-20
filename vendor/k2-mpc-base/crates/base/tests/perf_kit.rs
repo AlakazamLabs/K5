@@ -87,10 +87,7 @@ impl Host for PerfHost {
 }
 
 fn env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    k2_mpc_base::differential::setting(name, default)
 }
 
 fn config() -> Config {
@@ -748,7 +745,7 @@ fn perf_kit_at_sizes() {
         .split(',')
         .map(|s| s.trim().parse().expect("PERF_SIZES: numbers"))
         .collect();
-    let rounds = env_u64("PERF_ROUNDS", 500);
+    let rounds = k2_mpc_base::differential::runs("PERF_ROUNDS", 500);
     let people = env_u64("PERF_PEOPLE", 4) as usize;
     let agents = env_u64("PERF_AGENTS", 4) as usize;
     let seed = env_u64("PERF_SEED", 1);

@@ -464,7 +464,8 @@ fn n1_format_producer() {
     std::fs::create_dir_all(&out).unwrap();
     for (name, word) in N1_WORDS {
         let (dir, path, _host) = stamped_store(&format!("n1-{name}"), 8, Some(word));
-        std::fs::copy(&path, out.join(format!("{name}.redb"))).unwrap();
+        let to = out.join(format!("{name}.redb"));
+        k2_mpc_base::store::closed_file::copy_closed(&path, &to).unwrap();
         if word == FEATURE_CHUNKED {
             let store = DocStore::open(&path).unwrap();
             let id = store.find(&key("y.md")).unwrap().expect("y.md");

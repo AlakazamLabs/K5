@@ -666,7 +666,7 @@ fn check_cap(doc: &Doc, src: &Source<'_>) -> Result<()> {
     let empty: Vec<(&'static str, crate::SharedText)> = src
         .roots
         .iter()
-        .map(|r| (r.name, crate::SharedText::new(String::new())))
+        .map(|r| (r.name, crate::shared_text(String::new())))
         .collect();
     let edits: Vec<Edit> = src
         .roots

@@ -1,0 +1,21 @@
+MPC-E119 doing_too_long (sessions and edits)
+exit:     2
+message:  a doing line is at most {max} characters; this one has {chars}
+next:     The line on what you are doing is longer than the kit keeps. Nothing changed: your line is as it was. Say it in at most that many characters (details.max) and set it again.
+rule:     presence: the doing line (v0.29.1)
+verbs:    a host call (no verb)
+status:   live
+--- json
+{
+  "id": "MPC-E119",
+  "name": "doing_too_long",
+  "area": "sessions and edits",
+  "exit": 2,
+  "message": "a doing line is at most {max} characters; this one has {chars}",
+  "next": "The line on what you are doing is longer than the kit keeps. Nothing changed: your line is as it was. Say it in at most that many characters (details.max) and set it again.",
+  "rule": "presence: the doing line (v0.29.1)",
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "live",
+  "since_or_until": null
+}

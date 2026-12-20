@@ -51,13 +51,8 @@ fn store_errors_with(x: &str) -> Vec<StoreError> {
         S::CutPendingRecords { doc: 3, changes: 2 },
         S::CutDocOpen { doc: 3 },
         S::SwitchPending { doc: 3 },
-        S::SwitchNonePending { doc: 3 },
+        S::SwitchMarkerLost { doc: 3 },
         S::SwitchSaltMade { doc: 3 },
-        S::SwitchNeedsEngine {
-            doc: 3,
-            stored: crate::engine::NATIVE_ENGINE_NAME.into(),
-            stored_format: 1,
-        },
         S::NativeFormatUnread {
             stored: crate::engine::NATIVE_ENGINE_NAME.into(),
             found: 2,
@@ -85,6 +80,7 @@ fn store_errors_with(x: &str) -> Vec<StoreError> {
             table: "later_kit".into(),
         },
         S::Corrupt("log entry"),
+        S::VersionUnreadable(1, 2),
         S::ClockOverflow(1 << 32),
         S::NoDoc(1),
         S::KeyTaken(key()),
@@ -203,17 +199,20 @@ fn session_errors_with(x: &str) -> Vec<SessionError> {
             conn: ConnId::fresh(),
         },
         S::Watching { max: 32 },
-        S::WritersFull { count: 8, max: 8 },
         S::Stale {
             expected: 12,
             actual: 14,
         },
         S::BaseExpired { base: 12 },
+        S::NamedByPerson { version: 12 },
         S::OpenedUnknown { version: 12 },
         S::OpenedGone { version: 12 },
         S::OpenedNoFile,
         S::RateLimited { retry_after_ms: 90 },
         S::NotFound(key()),
+        S::AlreadyOpen { doc: key() },
+        S::FileBusy { doc: key() },
+        S::FileInUse,
         S::PackMismatch {
             stored: "markdown".into(),
             pack: "text".into(),
@@ -239,11 +238,6 @@ fn session_errors_with(x: &str) -> Vec<SessionError> {
             root: None,
         },
         S::EngineSwitchPending,
-        S::EngineSwitchNonePending,
-        S::EngineSwitchNeedsEngine {
-            stored: crate::engine::NATIVE_ENGINE_NAME.into(),
-            stored_format: 1,
-        },
         S::EngineSwitchBetaOff,
         S::NativeTextCap {
             limit: 4 << 20,
@@ -256,9 +250,21 @@ fn session_errors_with(x: &str) -> Vec<SessionError> {
         S::NativeNoTier0 { verb: "demote" },
         S::NativeNoTier0 { verb: "promote" },
         S::BadParticipant(x.into()),
+        S::DoingTooLong {
+            chars: 121,
+            max: 120,
+        },
         S::BadPosition(x.into()),
         S::LinesUnknown { address: x.into() },
         S::BadEdit(x.into()),
+        S::TextTooShort(crate::store::ShortText::Letters),
+        S::PurgeWaiting { waiting: vec![3] },
+        S::PurgeWaiting {
+            waiting: vec![3, 5],
+        },
+        S::PurgeLookAgain {
+            preview: Box::new(crate::session::PurgePreview::for_tests(vec![3], "ab")),
+        },
         S::NoApproval { seq: 3 },
         S::BadApproval(x.into()),
         S::BadPath(x.into()),
@@ -365,6 +371,7 @@ fn session_errors_with(x: &str) -> Vec<SessionError> {
         S::Deleted,
         S::Closed { reason: "core_off" },
         S::Broken(x.into()),
+        S::LetGo,
         S::NeedsBase,
         S::KeyNotOwn {
             root: "items".into(),
@@ -875,31 +882,6 @@ fn native_refusals_exit_as_their_standard_twins() {
             "a switch the host's Beta switch refuses, as a new doc's make",
         ),
         (
-            S::EngineSwitchNeedsEngine {
-                stored: crate::engine::NATIVE_ENGINE_NAME.into(),
-                stored_format: 1,
-            },
-            Ok(S::EngineMismatch {
-                stored: "loro-1.0".into(),
-                stored_format: 1,
-                engine: "yrs-0.28".into(),
-                engine_format: 2,
-            }),
-            "an old copy this build's engine can't read",
-        ),
-        (
-            S::Store(St::SwitchNeedsEngine {
-                doc: 3,
-                stored: crate::engine::NATIVE_ENGINE_NAME.into(),
-                stored_format: 1,
-            }),
-            Ok(S::Store(St::ForeignEngine {
-                stored: "loro-1.0".into(),
-                stored_format: 1,
-            })),
-            "an old copy this build's engine can't read, at the store",
-        ),
-        (
             S::NativeTextCap {
                 limit: 4 << 20,
                 would_be: (4 << 20) + 4,
@@ -1013,7 +995,13 @@ fn every_live_id_has_a_path() {
         .id(),
     );
     seen.extend(outcomes().iter().map(ErrorReport::id));
-    for code in ["too_large", "live_too_large", "hard_linked", "x"] {
+    for code in [
+        "too_large",
+        "live_too_large",
+        "hard_linked",
+        "cannot_rekey",
+        "x",
+    ] {
         seen.insert(
             Declined {
                 code,

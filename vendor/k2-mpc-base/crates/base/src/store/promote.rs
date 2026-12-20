@@ -23,10 +23,11 @@ use redb::ReadableTable;
 
 use super::blob::{self, PurgedBlob, BLOB_APPROVALS, BLOB_SYNC, BLOB_VERSIONS};
 use super::history::{self, NewChange};
+use super::WriteAs;
 use super::{
     dec_meta, enc_approval, enc_doc_key, enc_meta, enc_sync, enc_version, put_entry, Approval,
-    ApprovalState, DocId, DocMeta, DocStore, LogEntry, StoreError, SyncState, Version, VersionId,
-    APPROVALS, BLOB_DOC_PACK, CLIENTS, DOCS, DOC_KEYS, SNAPSHOTS, SYNC, SYNCED, UPDATES, VERSIONS,
+    ApprovalState, DocId, DocMeta, DocStore, LogEntry, StoreError, SyncState, VersionId, APPROVALS,
+    BLOB_DOC_PACK, CLIENTS, DOCS, DOC_KEYS, SNAPSHOTS, SYNC, SYNCED, UPDATES, VERSIONS,
 };
 use crate::doc::ClientId;
 
@@ -46,7 +47,7 @@ pub(crate) struct PromoteRows<'a> {
     /// `(entry index, record)`: the blob version's approval, carried to the entry's change.
     pub approvals: &'a [(usize, Approval)],
     /// The text versions (ids 1, 2, ... in order), each with its log position set.
-    pub versions: &'a [Version],
+    pub versions: &'a [super::Cut],
     pub sync: &'a SyncState,
     pub doc_key: &'a [u8; 32],
     /// Blob versions whose rows go (moved into the text history).
@@ -74,6 +75,7 @@ impl DocStore {
         &self,
         id: DocId,
         p: &PromoteRows<'_>,
+        wa: WriteAs,
     ) -> Result<Vec<PurgedBlob>, StoreError> {
         if p.entries.len() != p.changes.len() {
             return Err(StoreError::Corrupt("promotion: one change per entry"));
@@ -82,7 +84,7 @@ impl DocStore {
         let blob_dir = link.as_ref().map(|l| l.dir.clone());
         let waiting = |c: &super::ChunkId| link.as_ref().is_some_and(|l| (l.waiting)(id, c));
         // a barrier: the doc changes tier (grouped commits, `group.rs`)
-        let w = self.begin_barrier("promote")?;
+        let w = self.begin_barrier("promote", wa)?;
         let released = {
             let old = {
                 let docs = w.open_table(DOCS)?;
@@ -126,7 +128,7 @@ impl DocStore {
             for (seq, e) in seqs.iter().zip(p.entries) {
                 put_entry(&w, p.meta, id, *seq, e)?;
             }
-            history::put_changes(&w, id, &seqs, p.changes)?;
+            history::put_changes(&w, id, &seqs, p.changes, self.keeps_history_details())?;
             for (i, a) in p.approvals {
                 let seq = *seqs
                     .get(*i)
@@ -141,11 +143,28 @@ impl DocStore {
                 }
             }
             {
+                super::history::versions_written(id, false);
                 let mut t = w.open_table(VERSIONS)?;
-                for (vid, v) in (1u64..).zip(p.versions) {
-                    t.insert((id, vid), enc_version(v).as_slice())?;
+                for (vid, c) in (1u64..).zip(p.versions) {
+                    t.insert((id, vid), enc_version(&c.version).as_slice())?;
                 }
             }
+            // the index, made with them (`version_index.rs`)
+            let entries: Vec<super::Indexed> = (1u64..)
+                .zip(p.versions)
+                .map(|(vid, c)| super::Indexed {
+                    id: vid,
+                    seq: c.version.seq,
+                    reason: c.version.reason,
+                    redacted: false,
+                })
+                .collect();
+            super::version_index::rebuild_in(&w, id, &entries);
+            let keep = self.keeps_history_details();
+            for (vid, c) in (1u64..).zip(p.versions) {
+                super::version_authors::put_in(&w, id, vid, c.version.seq, c, keep)?;
+            }
+            super::version_authors::drop_blob_in(&w, id, p.moved)?;
             {
                 let mut t = w.open_table(SYNC)?;
                 t.retain_in((id, 0)..=(id, u8::MAX), |_, _| false)?;

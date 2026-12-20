@@ -2,15 +2,17 @@
 //! the host reports events ([`super::Session::file_changed`]) and drives a stat backup
 //! ([`super::SessionManager::tick`]). The merge logic is in `live.rs`.
 
+use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::store::Seq;
 
 use super::beneath::{self, Beneath, Kind, Refusal};
+use super::error::SessionError;
 use super::pack::Declined;
 
 /// Where the file stands with the doc. Part of [`super::Status`].
@@ -20,6 +22,8 @@ pub enum DiskState {
     /// The file holds the doc.
     Clean,
     /// The doc has changes not yet written; the first came at `since_ms`.
+    /// The file may then also hold an outside save whose merge keeps failing:
+    /// [`super::Status::unmerged_save`] says so.
     Dirty { since_ms: u64 },
     /// The file is gone (deleted, replaced by a folder, or a symlink now pointing outside the
     /// root). Nothing is written; the doc and its edits are kept. The host decides the grace
@@ -28,6 +32,13 @@ pub enum DiskState {
     /// The file stopped being decodable (binary, not UTF-8, too large, mixed line endings).
     /// Nothing is written and edits are refused until it decodes again.
     Declined(String),
+    /// The file holds an outside save the doc doesn't: its merge failed (the store refused it,
+    /// say). The file is left as it is, and nothing is written over it before the save is merged.
+    /// The stat backup tries the merge once more; then a file event
+    /// ([`super::Session::file_changed`]), another change of the file or the next write-back does
+    /// (a tick's write-back twice at most, a flush's every time). A doc that also has changes of its
+    /// own to write is [`DiskState::Dirty`]; [`super::Status::unmerged_save`] says it of both.
+    Unmerged,
 }
 
 /// What a disk check found ([`super::Session::file_changed`], [`super::Session::check_disk`]).
@@ -78,9 +89,10 @@ pub struct FlushOutcome {
     pub disk: Option<DiskState>,
 }
 
-/// A file's identity on its file system: its device and inode. Two paths
-/// with one identity are one file (a hard link, or the same file reached two ways): a host
-/// keys sessions by it as well as by the path, so one file never has two live docs.
+/// A file's identity on its file system: its device and inode (on Windows its volume's serial
+/// number and its id there). Two paths with one identity are one file (a hard link, or the same
+/// file reached two ways): a host keys sessions by it as well as by the path, so one file never
+/// has two live docs. Compare it only with another taken now: nothing in it is an address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct FileIdentity {
@@ -88,14 +100,41 @@ pub struct FileIdentity {
     pub ino: u64,
 }
 
-/// The identity of the file at `path` (symlinks followed): `Ok(None)` where the platform
-/// has no device and inode numbers (not Unix).
+/// The identity of the file at `path` (symlinks followed): `Ok(None)` where the file system
+/// has none (Windows alone: a file system without file ids).
 pub fn file_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
-    Ok(FileStat::of(&fs::metadata(path)?).identity())
+    Ok(beneath::identity_at(path)?.map(|(dev, ino)| FileIdentity { dev, ino }))
+}
+
+/// `path` as a message that leaves the kit names it (an error, an audit event, the wire): below
+/// `root` by its names there, `/` between them, whole also with spaces in them; `.` for the root;
+/// anything else [`outside_name`]. Built where the message is: a finished text doesn't show where
+/// a path in it ends ([`crate::errors::redact`], the net for text the kit doesn't build).
+pub(crate) fn shown_path(path: &Path, root: &Path) -> String {
+    // (the plant: whole, as it was)
+    if crate::beta_plant::planted("message-path-whole") {
+        return path.display().to_string();
+    }
+    match Beneath::new(root, path) {
+        Ok(at) => match at.relative() {
+            names if names.is_empty() => ".".to_owned(),
+            names => names,
+        },
+        Err(_) => outside_name(path),
+    }
+}
+
+/// A path outside the root as a message names it: `<outside>/` and its last name, never a folder
+/// on the way (a person's name may be one).
+pub(crate) fn outside_name(path: &Path) -> String {
+    match path.file_name() {
+        Some(name) => format!("<outside>/{}", name.to_string_lossy()),
+        None => "<outside>".to_owned(),
+    }
 }
 
 /// The identity of the file a session syncs with, looked at beneath its root (no link followed):
-/// `None` when it isn't a regular file there, or where the platform has none.
+/// `None` when it isn't a regular file there, or where the file system has none.
 pub(crate) fn identity_beneath(path: &Path, root: &Path) -> Option<FileIdentity> {
     match probe(path, root) {
         Ok(Probe::File { stat, .. }) => stat.identity(),
@@ -170,9 +209,9 @@ pub(crate) struct FileStat {
 }
 
 impl FileStat {
-    /// The file's identity, where the platform gives one.
+    /// The file's identity, where the file system gives one.
     pub(crate) fn identity(&self) -> Option<FileIdentity> {
-        (cfg!(unix)).then_some(FileIdentity {
+        (cfg!(unix) || (self.dev, self.ino) != (0, 0)).then_some(FileIdentity {
             dev: self.dev,
             ino: self.ino,
         })
@@ -226,33 +265,13 @@ impl FileStat {
         self.mtime_ns.map(|n| (n / 1_000_000) as u64)
     }
 
-    /// A stat taken beneath a root (`beneath.rs`): the same fields as [`FileStat::of`]'s.
+    /// A stat taken beneath a root (`beneath.rs`).
     pub(crate) fn of_stat(s: &beneath::Stat) -> Self {
         Self {
             len: s.len,
             mtime_ns: s.mtime_ns,
             ino: s.ino,
             dev: s.dev,
-        }
-    }
-
-    pub(crate) fn of(m: &Metadata) -> Self {
-        #[cfg(unix)]
-        let (ino, dev) = {
-            use std::os::unix::fs::MetadataExt;
-            (m.ino(), m.dev())
-        };
-        #[cfg(not(unix))]
-        let (ino, dev) = (0, 0);
-        Self {
-            len: m.len(),
-            mtime_ns: m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos()),
-            ino,
-            dev,
         }
     }
 }
@@ -320,6 +339,116 @@ pub(crate) struct Opened {
     pub stat: FileStat,
     pub links: u64,
     pub real: PathBuf,
+    /// A read met another program's hold on the file ([`in_use`]).
+    held: Cell<bool>,
+}
+
+/// The file's bytes from where its handle stands, noting a read another program's hold refused:
+/// what reads it keeps the system's error as its text only.
+impl Read for &Opened {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(test)]
+        hook::refuse(hook::Use::Bytes).inspect_err(|e| self.held.set(in_use(e)))?;
+        let n = (&self.file).read(buf);
+        if n.as_ref().is_err_and(in_use) {
+            self.held.set(true);
+        }
+        n
+    }
+}
+
+impl Opened {
+    /// The file from its start again.
+    pub(crate) fn rewind(&self) -> io::Result<()> {
+        self.held.set(false);
+        (&self.file).rewind()
+    }
+
+    /// Before a try at reading the file: from its start again when the last one met another
+    /// program's hold on it, perhaps with bytes read by then (the plant: from there).
+    pub(crate) fn start_over(&self) -> io::Result<()> {
+        if self.held.get() && !crate::beta_plant::planted("read-goes-on-after-a-wait") {
+            self.rewind()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the last read met another program's hold on the file.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.get()
+    }
+
+    /// `e`, which a read of the file ended in, as the system gave it when another program's hold
+    /// was the cause.
+    pub(crate) fn why(&self, e: impl std::fmt::Display) -> io::Error {
+        match self.held.get() {
+            true => io::Error::from_raw_os_error(IN_USE[0]),
+            false => io::Error::other(e.to_string()),
+        }
+    }
+}
+
+/// How Windows says another program has a file: open and shared with nobody
+/// (ERROR_SHARING_VIOLATION), or the part read locked (ERROR_LOCK_VIOLATION). Other systems don't
+/// keep a program from a file another one has open.
+const IN_USE: [i32; 2] = [32, 33];
+
+/// Whether another program's hold on the file is what `e` says. ERROR_ACCESS_DENIED, which Windows
+/// also gives for a permission, isn't: the save that meets it asks (`beneath::write_atomic`).
+pub(crate) fn in_use(e: &io::Error) -> bool {
+    // (a row says it on any system)
+    cfg!(any(windows, test)) && e.raw_os_error().is_some_and(|c| IN_USE.contains(&c))
+}
+
+/// `e`, which a call on the file shown as `what` ended in, for the host: a file another program has
+/// has its own refusal (the plant: the system's error whole, as it was).
+pub(crate) fn failed(what: &str, e: &io::Error) -> SessionError {
+    match in_use(e) && !crate::beta_plant::planted("in-use-said-raw") {
+        true => SessionError::FileInUse,
+        false => SessionError::Disk(format!("{what}: {e}")),
+    }
+}
+
+/// `e`'s cause in words, for a message of the kit's own ([`failed`]).
+pub(crate) fn cause(e: &io::Error) -> String {
+    match failed("", e) {
+        SessionError::FileInUse => SessionError::FileInUse.to_string(),
+        _ => e.to_string(),
+    }
+}
+
+/// What an open waits between its tries for a file another program has, ms: 200 in all.
+const WAITS_MS: [u64; 4] = [10, 30, 60, 100];
+
+/// The waits one call of the host's has left for a file another program has. Only for what runs
+/// before the doc's session is asked: nothing waits with a session's lock held.
+pub(crate) struct Patience(std::slice::Iter<'static, u64>);
+
+impl Patience {
+    /// The waits of one call; none for one that asks for none ([`super::OpenOptions::no_wait`]).
+    pub(crate) fn new(waits: bool) -> Self {
+        let waits = waits && !crate::beta_plant::planted("open-never-waits");
+        Self(if waits { WAITS_MS.iter() } else { [].iter() })
+    }
+
+    /// `f`, tried again after a wait while it is refused for a file in use and a wait is left.
+    pub(crate) fn on<T>(
+        &mut self,
+        mut f: impl FnMut() -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        loop {
+            let r = f();
+            if !matches!(r, Err(SessionError::FileInUse)) {
+                return r;
+            }
+            let Some(ms) = self.0.next() else {
+                return r;
+            };
+            #[cfg(test)]
+            hook::waiting(*ms);
+            std::thread::sleep(std::time::Duration::from_millis(*ms));
+        }
+    }
 }
 
 /// Open the file at `path` for reading, beneath `root` (canonical): no link followed at any
@@ -329,6 +458,8 @@ pub(crate) struct Opened {
 pub(crate) fn open(path: &Path, root: &Path) -> io::Result<Result<Opened, Probe>> {
     #[cfg(test)]
     hook::fire(hook::Use::Read);
+    #[cfg(test)]
+    hook::refuse(hook::Use::Read)?;
     let at = match beneath_of(path, root) {
         Ok(at) => at,
         Err(p) => return Ok(Err(p)),
@@ -338,6 +469,7 @@ pub(crate) fn open(path: &Path, root: &Path) -> io::Result<Result<Opened, Probe>
         stat: FileStat::of_stat(&s),
         links: s.nlink,
         real: at.path(),
+        held: Cell::new(false),
     }))
 }
 
@@ -354,25 +486,23 @@ pub(crate) enum ReadFile {
 }
 
 /// Read the opened file `f`, up to `max` bytes.
-pub(crate) fn read(f: &mut Opened, max: u64) -> io::Result<ReadFile> {
+pub(crate) fn read(mut f: &Opened, max: u64) -> io::Result<ReadFile> {
     let stat = f.stat;
     if stat.len > max {
         return Ok(ReadFile::TooLarge(stat.len));
     }
     let mut buf = Vec::with_capacity(stat.len as usize);
-    Read::by_ref(&mut f.file)
-        .take(max + 1)
-        .read_to_end(&mut buf)?;
+    Read::by_ref(&mut f).take(max + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > max {
         return Ok(ReadFile::TooLarge(buf.len() as u64));
     }
+    text_work!(copied, buf.len() as u64);
     Ok(ReadFile::Bytes(buf, stat))
 }
-
 /// [`open`], then [`read`]: the file's bytes, or what refused it.
 pub(crate) fn open_read(path: &Path, root: &Path, max: u64) -> io::Result<Result<ReadFile, Probe>> {
     match open(path, root)? {
-        Ok(mut f) => read(&mut f, max).map(Ok),
+        Ok(f) => read(&f, max).map(Ok),
         Err(p) => Ok(Err(p)),
     }
 }
@@ -433,6 +563,14 @@ pub(crate) enum NotWritten {
     Replaced,
 }
 
+/// A write's outcome (`result`), and what it couldn't clean up or put back after itself
+/// (`left`: a temp file beside the file, or on Windows the file's read-only attribute), named
+/// in the error. The caller reports `left` (an `AuditEvent::DiskError`) whatever the outcome.
+pub(crate) struct Written {
+    pub result: Result<Wrote, NotWritten>,
+    pub left: Option<io::Error>,
+}
+
 /// Write `bytes` to the file at `path` atomically, beneath `root` (canonical): a temp file in
 /// the same folder, the old file's permissions, fsync, put in the file's place, fsync the
 /// folder, all through the folder's handle (`beneath::write_atomic`). Readers see the old file
@@ -444,7 +582,8 @@ pub(crate) fn atomic_write(
     root: &Path,
     place: Place,
     bytes: &[u8],
-) -> io::Result<Result<Wrote, NotWritten>> {
+) -> io::Result<Written> {
+    text_work!(copied, bytes.len() as u64);
     atomic_write_with(path, root, place, |f| f.write_all(bytes))
 }
 
@@ -456,10 +595,13 @@ pub(crate) fn atomic_write_with(
     root: &Path,
     place: Place,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<Result<Wrote, NotWritten>> {
+) -> io::Result<Written> {
     match beneath_of(path, root) {
         Ok(at) => atomic_write_at(&at, place, fill),
-        Err(p) => Ok(Err(NotWritten::Refused(p))),
+        Err(p) => Ok(Written {
+            result: Err(NotWritten::Refused(p)),
+            left: None,
+        }),
     }
 }
 
@@ -469,10 +611,12 @@ pub(crate) fn atomic_write_at(
     at: &Beneath,
     place: Place,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<Result<Wrote, NotWritten>> {
+) -> io::Result<Written> {
     static N: AtomicU64 = AtomicU64::new(0);
     #[cfg(test)]
     hook::fire(hook::Use::Write);
+    #[cfg(test)]
+    hook::refuse(hook::Use::Write)?;
     let name = at
         .name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no folder"))?
@@ -492,10 +636,15 @@ pub(crate) fn atomic_write_at(
             seen: seen.identity().map(|i| (i.dev, i.ino)),
         },
     };
-    Ok(match beneath::write_atomic(at, how, &temp, fill)? {
+    let put = beneath::write_atomic(at, how, &temp, fill)?;
+    let result = match put.found {
         Ok(beneath::Wrote::Landed(s, dir_sync)) => Ok((FileStat::of_stat(&s), dir_sync)),
         Ok(beneath::Wrote::Replaced) => Err(NotWritten::Replaced),
         Err(r) => Err(NotWritten::Refused(Probe::from(r))),
+    };
+    Ok(Written {
+        result,
+        left: put.left,
     })
 }
 
@@ -566,6 +715,8 @@ pub(crate) mod hook {
     pub(crate) enum Use {
         /// Opening the file to read it.
         Read,
+        /// A read of the open file's bytes.
+        Bytes,
         /// Writing the file (its temp file and the rename).
         Write,
     }
@@ -579,6 +730,60 @@ pub(crate) mod hook {
     /// Run `f` once, just before this thread's next `at`.
     pub(crate) fn before(at: Use, f: impl FnOnce() + 'static) {
         NEXT.with(|n| *n.borrow_mut() = Some((at, Box::new(f))));
+    }
+
+    thread_local! {
+        static FAILS: std::cell::Cell<Option<(Use, u32, u32, i32)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// This thread's next `at`s fail with the system's error `code`: `times` of them, the first
+    /// `after` left alone.
+    pub(crate) fn fail(at: Use, after: u32, times: u32, code: i32) {
+        FAILS.with(|f| f.set(Some((at, after, times, code))));
+    }
+
+    /// How many failures ([`fail`]) are still to come; none from here on.
+    pub(crate) fn failures_left() -> u32 {
+        FAILS.with(|f| f.take()).map_or(0, |(_, _, n, _)| n)
+    }
+
+    thread_local! {
+        static WAITED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+        static AT_A_WAIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Run `f` once, when this thread next waits for a file in use.
+    pub(crate) fn at_a_wait(f: impl FnOnce() + 'static) {
+        AT_A_WAIT.with(|w| *w.borrow_mut() = Some(Box::new(f)));
+    }
+
+    /// The waits this thread made for files in use since the last ask, ms.
+    pub(crate) fn waited() -> Vec<u64> {
+        WAITED.with(|w| std::mem::take(&mut *w.borrow_mut()))
+    }
+
+    /// A wait of `ms` begins.
+    pub(super) fn waiting(ms: u64) {
+        WAITED.with(|w| w.borrow_mut().push(ms));
+        if let Some(f) = AT_A_WAIT.with(|w| w.borrow_mut().take()) {
+            f();
+        }
+    }
+
+    /// The failure ordered for this `at`, if there is one.
+    pub(super) fn refuse(at: Use) -> std::io::Result<()> {
+        FAILS.with(|f| match f.get() {
+            Some((u, 0, n, code)) if u == at && n > 0 => {
+                f.set(Some((u, 0, n - 1, code)));
+                Err(std::io::Error::from_raw_os_error(code))
+            }
+            Some((u, after, n, code)) if u == at && after > 0 => {
+                f.set(Some((u, after - 1, n, code)));
+                Ok(())
+            }
+            _ => Ok(()),
+        })
     }
 
     /// Run the hook waiting for `at`, if there is one.
@@ -602,6 +807,24 @@ pub(crate) mod hook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A path as a message names it, alone.
+    #[test]
+    fn a_path_is_shown_from_its_root_or_by_its_name() {
+        let base = std::path::absolute("Ann Example").unwrap();
+        let root = base.join("her space");
+        for (path, want) in [
+            (root.join("some notes").join("a b.md"), "some notes/a b.md"),
+            (root.clone(), "."),
+            (base.join("her space 2").join("a b.md"), "<outside>/a b.md"),
+            (base.join("a b.md"), "<outside>/a b.md"),
+            (root.join("..").join("a b.md"), "<outside>/a b.md"),
+            (base.join(".."), "<outside>"),
+        ] {
+            assert_eq!(shown_path(&path, &root), want, "{path:?}");
+        }
+        assert_eq!(outside_name(&base.join("a b.md")), "<outside>/a b.md");
+    }
 
     fn stat_at(mtime_ns: Option<u128>) -> FileStat {
         FileStat {

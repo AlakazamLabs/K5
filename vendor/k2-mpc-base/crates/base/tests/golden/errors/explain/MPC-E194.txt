@@ -1,11 +1,10 @@
 MPC-E194 engine_switch_none_pending (sessions and edits)
 exit:     2
 message:  this doc has no engine switch to revert
-next:     Nothing changed. The doc has no pending engine switch: it was confirmed, reverted, or never made. The doc's engine info shows the engine it is on.
-step:     engine_info; why: the engine the doc is on.
+next:     Nothing returns this any more: the switch goes one way, to the native engine, and there is no revert. An older kit said it to a revert with no switch pending.
 rule:     switching a doc's engine: a revert needs a pending switch
-verbs:    revert_switch; a host call (no verb)
-status:   live
+verbs:    a host call (no verb)
+status:   retired in 0.29.0; never reused
 --- json
 {
   "id": "MPC-E194",
@@ -13,15 +12,10 @@ status:   live
   "area": "sessions and edits",
   "exit": 2,
   "message": "this doc has no engine switch to revert",
-  "next": "Nothing changed. The doc has no pending engine switch: it was confirmed, reverted, or never made. The doc's engine info shows the engine it is on.",
-  "next_step": {
-    "verb": "engine_info",
-    "args": [],
-    "why": "the engine the doc is on."
-  },
+  "next": "Nothing returns this any more: the switch goes one way, to the native engine, and there is no revert. An older kit said it to a revert with no switch pending.",
   "rule": "switching a doc's engine: a revert needs a pending switch",
-  "verbs": ["revert_switch", "(host)"],
-  "returned_by": ["revert_switch"],
-  "status": "live",
-  "since_or_until": null
+  "verbs": ["(host)"],
+  "returned_by": [],
+  "status": "retired",
+  "since_or_until": "0.29.0"
 }
