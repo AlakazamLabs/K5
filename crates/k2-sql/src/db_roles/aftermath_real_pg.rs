@@ -8,6 +8,7 @@ use super::real_pg::{add, code, join, login, ok, rig, set, Flaky, Rig, DIED_BEFO
 use super::record;
 use super::rights::Want;
 use super::steps::{self, Add, Ask, Set};
+use super::list;
 use super::settle;
 use crate::ops;
 use crate::secrets::SecretStore;
@@ -303,5 +304,191 @@ fn real_pg_what_others_made_stays_theirs() {
     check("a role is judged by all it is in", x.is_err() && m == ["0"], &x, f);
     let x = ops::bind_role(srv, Some("crm"), Some(&r.b.id), "harmless");
     check("a new one is bound", x.is_ok(), &x, f);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}
+
+/// A step that waits for its turn while the database changes hands, is
+/// dropped and made again, or starts moving, finds that out once it has its
+/// turn and does nothing.
+#[test]
+#[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_a_step_that_waited_looks_at_the_database_again() {
+    let r = rig(5518, "ra8");
+    let srv = r.srv;
+    let mut fails = Vec::new();
+    let f = &mut fails;
+    let id = r.db_id("jobs");
+    let sql = |q: &str| k2_core::db::shared().lock().execute_batch(q).unwrap();
+    // `change` happens while somebody else has the database's turn and the
+    // step waits for it.
+    let while_waiting = |step: &(dyn Fn() -> Result<Value, String> + Sync), change: &dyn Fn()| -> Result<Value, String> {
+        std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let holder = s.spawn(move || {
+                let _b = crate::switch::DbBusy::take("jobs").expect("the lock");
+                tx.send(()).unwrap();
+                let _ = wait.recv();
+            });
+            rx.recv().unwrap();
+            let waiting = s.spawn(step);
+            std::thread::sleep(Duration::from_millis(300));
+            change();
+            go.send(()).unwrap();
+            holder.join().unwrap();
+            waiting.join().expect("the step")
+        })
+    };
+    let nothing_of = |n: &str| {
+        let role = srv.su("postgres", &format!("SELECT count(*) FROM pg_roles WHERE rolname = 'jobs__{n}';"));
+        role == ["0"] && record::role(&id, n).unwrap().is_none() && r.vault_status(&r.a, &format!("{}_DATABASE_URL", n.to_uppercase())) != Some(SecretStatus::Active)
+    };
+    let rr = &r;
+    let add_login = |n: &'static str| move || steps::add(rr.jobs(), &Add { bypass_rls: true, ..login(n) }).map_err(|e| e.code.to_string());
+
+    let hand_over = || sql(&format!("UPDATE sql_databases SET project_id = '{}' WHERE id = '{id}';", r.b.id));
+    let back = || sql(&format!("UPDATE sql_databases SET project_id = '{}' WHERE id = '{id}';", r.a.id));
+    let x = while_waiting(&add_login("h1"), &hand_over);
+    check("handed over meanwhile: refused", x.is_err(), &x, f);
+    check("and nothing was made, nor kept in its vault", nothing_of("h1"), "", f);
+    back();
+    let dropped = while_waiting(&|| ops::drop_database(srv, &rr.a.id).map_err(|e| e.hint().to_string()), &hand_over);
+    check("a drop by the old owner, handed over meanwhile: refused", dropped.is_err(), &dropped, f);
+    let there = srv.su("postgres", "SELECT count(*) FROM pg_database WHERE datname = 'jobs';");
+    check("and the database is there", there == ["1"], &there, f);
+    back();
+
+    let other = uuid::Uuid::new_v4().to_string();
+    let x = while_waiting(&add_login("h2"), &|| {
+        sql(&format!(
+            "UPDATE sql_databases SET status = 'dropped' WHERE id = '{id}'; \
+             INSERT INTO sql_databases (id, project_id, name, status, created_at, cluster_major, cluster_name) SELECT '{other}', '{}', name, 'active', created_at + 1, cluster_major, cluster_name FROM sql_databases WHERE id = '{id}';",
+            r.b.id
+        ))
+    });
+    check("dropped and made again meanwhile: refused", x.is_err(), &x, f);
+    check("and nothing was made", nothing_of("h2"), "", f);
+    sql(&format!("DELETE FROM sql_databases WHERE id = '{other}'; UPDATE sql_databases SET status = 'active' WHERE id = '{id}';"));
+
+    let x = while_waiting(&add_login("h3"), &|| crate::pgmove::maint::set_maintenance(&r.a.id, "jobs", true));
+    crate::pgmove::maint::set_maintenance(&r.a.id, "jobs", false);
+    check("started moving meanwhile: refused", x.is_err(), &x, f);
+    check("and nothing was made", nothing_of("h3"), "", f);
+
+    let x = steps::add(r.jobs(), &login("h4"));
+    check("with nothing in between, it goes through", x.is_ok(), &x, f);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}
+
+/// Roles that only have a recorded one's name, a group that may make
+/// databases, a database that is moving at a start, and a database of the
+/// same name elsewhere.
+#[test]
+#[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_look_alikes_and_late_starts() {
+    let r = rig(5519, "ra9");
+    let srv = r.srv;
+    let mut fails = Vec::new();
+    let f = &mut fails;
+    let ours = r.db_id("jobs");
+
+    // A recorded group made again by hand, without its mark: whoever joins
+    // a role in it would get somebody else's group.
+    for n in ["crew", "door"] {
+        ok(steps::add(r.jobs(), &add(n)));
+    }
+    ok(steps::add(r.jobs(), &Add { exact_name: Some("shared_grp".into()), ..add("wing") }));
+    ok(steps::join(r.jobs(), &join("crew", "wing")));
+    srv.su("postgres", "DROP ROLE shared_grp; CREATE ROLE shared_grp NOLOGIN; GRANT shared_grp TO jobs__crew;");
+    let x = steps::join(r.jobs(), &join("door", "crew"));
+    check("an unmarked look-alike counts as somebody else's", code(&x) == "role_reaches_out", &x, f);
+    srv.su("postgres", "REVOKE shared_grp FROM jobs__crew;");
+
+    // A group that may make databases.
+    srv.su("postgres", "CREATE ROLE outer_db NOLOGIN CREATEDB; CREATE ROLE inner_plain NOLOGIN; GRANT outer_db TO inner_plain;");
+    let x = ops::bind_role(srv, Some("crm"), Some(&r.b.id), "inner_plain");
+    let m = srv.su("postgres", "SELECT count(*) FROM pg_auth_members WHERE roleid = 'inner_plain'::regrole;");
+    check("a bind into a group that makes databases is refused", x.is_err() && m == ["0"], &x, f);
+
+    // A database that is moving at a start is set up once it isn't.
+    crate::pgmove::maint::set_maintenance(&r.a.id, "jobs", true);
+    let lines = ops::seal_existing_databases(srv);
+    crate::pgmove::maint::set_maintenance(&r.a.id, "jobs", false);
+    check("moving at the start: it says so", lines.iter().any(|l| l.starts_with("jobs: not sealed")), &lines, f);
+    let later = ops::seal_left_over(srv);
+    check("and it is set up a minute later", later.iter().any(|l| l == "jobs: sealed"), &later, f);
+
+    // A newer database of the name, on a cluster nothing answers for: a
+    // handover's new passwords are for this one.
+    let twin = uuid::Uuid::new_v4().to_string();
+    {
+        let h = k2_core::db::shared();
+        let c = h.lock();
+        c.execute(
+            "INSERT INTO sql_clusters (major, name, port, data_dir, unit, start_conf, state, role, origin, created_at, updated_at) VALUES (?1, 'far', 1, '/nowhere', 'x', 'auto', 'online', 'adopted', 'created', 1, 1)",
+            [srv.major() as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO sql_databases (id, project_id, name, status, created_at, cluster_major, cluster_name) SELECT ?1, ?2, name, status, created_at + 100, ?3, 'far' FROM sql_databases WHERE id = ?4",
+            rusqlite::params![twin, r.b.id, srv.major() as i64, ours],
+        )
+        .unwrap();
+    }
+    let rotated = ops::rotate_database_for_handover(srv, &ours);
+    check("a handover's rotation is for this database", rotated.as_ref().is_ok_and(|(_, dsn)| !dsn.contains(":1/")), &rotated, f);
+    k2_core::db::shared().lock().execute("DELETE FROM sql_databases WHERE id = ?1", [&twin]).unwrap();
+
+    // The owner role made again by hand, without its mark, and given the
+    // platform's list: the setup takes it away again.
+    ok(steps::add(r.jobs(), &Add { owner: true, exact_name: Some("app_owner2".into()), ..add("own") }));
+    srv.su("jobs", "DROP OWNED BY app_owner2; DROP ROLE app_owner2; CREATE ROLE app_owner2 NOLOGIN; GRANT EXECUTE ON FUNCTION k2.platform_roles() TO app_owner2;");
+    ops::ensure_k2_helpers_db(srv, "jobs").unwrap_or_else(|e| panic!("setup: {e:?}"));
+    let may = srv.su("jobs", "SELECT has_function_privilege('app_owner2', 'k2.platform_roles()', 'EXECUTE');");
+    check("an unmarked look-alike of the owner role can't read the platform's roles", may == ["f"], &may, f);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}
+
+/// The roles an agent makes own nothing, so its dumps and restores work
+/// with them in place; a table given to another role by hand is named,
+/// before the dump starts and by the doctor, in the same words.
+#[test]
+#[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_roles_own_nothing_and_a_dump_says_what_it_cant_read() {
+    let r = rig(5520, "ra10");
+    let srv = r.srv;
+    let mut fails = Vec::new();
+    let f = &mut fails;
+    ok(steps::add(r.jobs(), &Add { tables: want("", "all", ""), ..login("writer") }));
+    ok(steps::add(r.jobs(), &Add { owner: true, ..add("owner") }));
+    srv.su("jobs", "SET ROLE jobs_migrator; CREATE TABLE public.notes (id int); INSERT INTO public.notes VALUES (1);");
+    for (what, sql) in [("a table", "CREATE TABLE public.mine (id int);"), ("a schema", "CREATE SCHEMA mine;"), ("a function", "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1';")] {
+        let made = r.as_login("writer", "jobs", sql);
+        check(&format!("a login of the agent's can't make {what}"), made.as_ref().is_err_and(|e| e.contains("permission denied")), &made, f);
+    }
+    let file = ".k2/db/dumps/roles.dump";
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    check("a dump with the roles in place", d.is_ok(), d.as_ref().map(|_| ()), f);
+    let back = ops::restore(srv, &r.secrets, &r.a.id, &r.a.path, file);
+    // The end of a refusal says what Postgres refused.
+    let refused = back.as_ref().err().map(|e| e.hint().chars().rev().take(700).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+    check("and its restore", back.is_ok(), &refused, f);
+    let rows = r.as_login("writer", "jobs", "SELECT count(*) FROM public.notes;");
+    check("the login still writes and reads after it", rows.as_deref() == Ok(&["1".to_string()][..]), &rows, f);
+
+    // Somebody gives a table away by hand.
+    srv.su("jobs", "CREATE ROLE byhand NOLOGIN; CREATE TABLE public.theirs (id int); ALTER TABLE public.theirs OWNER TO byhand;");
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    let said = match &d {
+        Err(ops::OpsError::Refused("dump_unreadable", hint)) => hint.clone(),
+        other => format!("{:?}", other.as_ref().map(|_| ())),
+    };
+    check("the dump says which table, whose, and how to give it back", said.contains("public.theirs belongs to byhand") && said.contains("OWNER TO \"jobs_migrator\""), &said, f);
+    let doc = list::doctor(srv, &r.secrets);
+    let line = doc.iter().find(|x| x["code"] == "dump_unreadable").and_then(|x| x["text"].as_str()).map(str::to_string).unwrap_or_else(|| panic!("the doctor names nothing: {doc:?}"));
+    check("the doctor says it in the same words", said.contains(&line), (&line, &doc), f);
+    srv.su("jobs", "ALTER TABLE public.theirs OWNER TO jobs_migrator;");
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    check("given back, the dump works", d.is_ok(), d.as_ref().map(|_| ()), f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }

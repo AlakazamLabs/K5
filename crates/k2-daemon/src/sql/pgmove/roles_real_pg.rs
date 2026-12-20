@@ -154,10 +154,12 @@ impl ClusterOps for Two {
     fn copy_roles(&self, from: Major, to: Major, roles: &[String], dry_run: bool) -> Result<Value, String> {
         let read = |m| -> Result<Vec<AuthRow>, String> { serde_json::from_str(&self.su(m, "postgres", &authid_select_sql(roles))?).map_err(|e| e.to_string()) };
         let (have, there) = (read(from)?, read(to)?);
-        let (mut created, mut same, mut sql) = (Vec::new(), Vec::new(), String::new());
+        let (mut created, mut same, mut mismatch, mut sql) = (Vec::new(), Vec::new(), Vec::new(), String::new());
         for r in &have {
             match there.iter().find(|t| t.rolname == r.rolname) {
                 Some(t) if t.same_as(r) => same.push(r.rolname.clone()),
+                // As the helper: listed by a dry run, refused by a real one.
+                Some(_) if dry_run => mismatch.push(r.rolname.clone()),
                 Some(_) => return Err(format!("verifier_mismatch: {}", r.rolname)),
                 None => {
                     sql.push_str(&r.create_sql().ok_or_else(|| format!("refused: {}", r.rolname))?);
@@ -166,7 +168,7 @@ impl ClusterOps for Two {
             }
         }
         if dry_run {
-            return Ok(json!({"wouldCreate": created, "same": same, "missing": [], "refused": [], "mismatch": []}));
+            return Ok(json!({"wouldCreate": created, "same": same, "missing": [], "refused": [], "mismatch": mismatch}));
         }
         self.su(to, "postgres", &sql)?;
         Ok(json!({"created": created, "same": same}))
@@ -287,6 +289,9 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
         step(steps::set(ask(), &Set { name: "server".into(), set_principal: Some(true), ..Set::default() }));
         step(steps::add(ask(), &Add { name: "marker".into(), ..Add::default() }));
         step(steps::join(ask(), &steps::Join { role: "marker".into(), member: "server".into(), inherit: true, can_set: true }));
+        // The group is in Postgres, and K5's record of it says "making": a
+        // daemon stopped before it wrote that the step ended.
+        k2_core::db::shared().lock().execute("UPDATE db_roles SET state = 'making' WHERE name = 'marker'", []).unwrap();
         // The login that reads everything, as it is between two runs.
         two.su(
             16,
@@ -311,11 +316,18 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
             assert!(says.as_deref().is_ok_and(|s| s.ends_with(person)), "{when}: it says who it acts for: {says:?}");
             let marks = two.su(m, "postgres", "SELECT count(*) FROM pg_roles WHERE shobj_description(oid, 'pg_authid') LIKE 'k2:dbrole:%';").unwrap();
             assert_eq!(marks, "2", "{when}: both roles carry their marks");
+            let member = two.su(m, "jobs", "SELECT pg_has_role('jobs__server', 'jobs__marker', 'MEMBER');").unwrap();
+            assert_eq!(member, "t", "{when}: the login is still in the group");
+            let as_group = with_url(&u, "BEGIN; SET ROLE jobs__marker; SELECT current_user; ROLLBACK;");
+            assert!(as_group.as_deref().is_ok_and(|s| s.contains("jobs__marker")), "{when}: it acts as the group: {as_group:?}");
             let readers = two.su(m, "jobs", "SELECT string_agg(a.grantee::regrole::text, ',' ORDER BY 1) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'k2.platform_roles()'::regprocedure AND a.grantee <> p.proowner;").unwrap();
             assert!(readers.contains("jobs__inspect") && readers.contains("jobs_agent"), "{when}: who may ask for the platform's roles: {readers}");
             step(steps::set(ask(), &Set { name: "server".into(), connections: Some(if m == 16 { 4 } else { 5 }), ..Set::default() }));
         };
         all_there(16, P16, "before");
+        // Its login makes nothing of its own, so nothing stops the move.
+        let made = with_url(&url(), "CREATE TABLE public.mine (id int);");
+        assert!(made.as_ref().is_err_and(|e| e.contains("permission denied")), "the login can't make a table: {made:?}");
 
         let env = K2Env { actor: "test".into() };
         let opts = MoveOpts { to: Some(17), actor: "test".into(), now: true, allow_adopted: false, helper_ok: true };
@@ -324,6 +336,9 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
         assert!(p.repointed.iter().any(|x| x.contains("SERVER_DATABASE_URL")), "its address is part of the move: {:?}", p.repointed);
         assert!(!p.warnings.iter().any(|w| w.contains("setup")), "{:?}", p.warnings);
         all_there(17, P17, "after the move");
+        // A new password on the new version, before the way back.
+        step(steps::new_password(ask(), "server"));
+        all_there(17, P17, "with a new password");
         eprintln!("PASS there");
 
         let back = rollback(two, &env, "jobs", &RollbackOpts { actor: "test".into(), yes: true, now: true, owner: true }).expect("the rollback ran");
@@ -331,5 +346,13 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
         assert!(back.repointed.iter().any(|x| x.contains("SERVER_DATABASE_URL")), "{:?}", back.repointed);
         all_there(16, P16, "after the rollback");
         eprintln!("PASS and back");
+
+        // What the way back left on the new version doesn't stop the next
+        // move: the owner deletes the old copy, its roles stay there.
+        forget_old(two, &env, "jobs", &ForgetOpts { actor: "test".into(), owner: true, force_now: true }).expect("the old copy deleted");
+        let again = run_move(two, &env, "jobs", &opts).expect("the second move ran");
+        assert_eq!(again.state, MoveState::Succeeded, "{:?} {:?} {:?}", again.last_error, again.diff, again.warnings);
+        all_there(17, P17, "moved again");
+        eprintln!("PASS there again");
     }));
 }

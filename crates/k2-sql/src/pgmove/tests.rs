@@ -1064,6 +1064,19 @@ fn rollback_goes_back_to_the_kept_source() {
     assert!(rollback(&ops, &env, "ws_jobs", &o).unwrap_err().starts_with("not_moved"));
 }
 
+/// An address the way back couldn't set is a warning on the rollback, as
+/// on the move.
+#[test]
+fn a_rollback_says_which_addresses_it_left() {
+    let (ops, env) = moved_env();
+    env.0.borrow_mut().repoint_steps = vec!["vault DATABASE_URL", "skipped: vault LOADER_DATABASE_URL (no password)"];
+    env.0.borrow_mut().now = NOW + 3600;
+    let o = RollbackOpts { actor: "agent:jobs".into(), yes: true, now: false, owner: false };
+    let v = rollback(&ops, &env, "ws_jobs", &o).unwrap();
+    assert_eq!(v.state, MoveState::Succeeded, "{:?}", v.last_error);
+    assert!(v.warnings.iter().any(|w| w == "not re-pointed: vault LOADER_DATABASE_URL (no password)"), "{:?}", v.warnings);
+}
+
 /// Review #2 F5: a rollback interrupted by a restart is undone before its
 /// switch and finished after it.
 #[test]
