@@ -50,8 +50,9 @@ fn real_pg_reset_password_says_when_a_login_cant_sign_in() {
 }
 
 /// The database's owner may set what every session in it starts with:
-/// read-only transactions, a time limit of a millisecond. The server's own
-/// steps there (who may use it, a revoke) work all the same.
+/// read-only transactions, a time limit of a millisecond (on 17 also one for
+/// the whole transaction). The server's own steps there (who may use it, a
+/// revoke) work all the same.
 #[test]
 #[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_the_servers_steps_run_whatever_the_database_starts_with() {
@@ -63,10 +64,15 @@ fn real_pg_the_servers_steps_run_whatever_the_database_starts_with() {
     let one = ws("one");
     let row = ops::target_row(&x.a.id, Some(DB)).unwrap();
     let cl = cluster::for_db(DB).unwrap();
-    for (what, set) in [
+    let mut cases = vec![
         ("read-only transactions", "default_transaction_read_only = on"),
         ("a time limit of a millisecond", "statement_timeout = '1ms'"),
-    ] {
+    ];
+    // Postgres 17 on: a limit on the whole transaction as well.
+    if srv.major() >= 17 {
+        cases.push(("a transaction limit of a millisecond", "transaction_timeout = '1ms'"));
+    }
+    for (what, set) in cases {
         x.grant(DB, &one, "read", false, &[]).expect("grant");
         // As the database's owner may (as the superuser here, the same setting).
         srv.su("postgres", &format!("ALTER DATABASE \"{DB}\" SET {set};"));

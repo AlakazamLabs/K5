@@ -371,6 +371,10 @@ pub fn psql(
     name: Option<&k2_root_proto::pg_named::ClusterName>,
     sql: &[u8],
 ) -> HResult<()> {
+    // A named or numbered cluster's major is known: from 17 on its
+    // whole-transaction limit is pinned too. pg_wrapper's own pick keeps the
+    // options every major takes.
+    let opts = cluster.map_or_else(|| k2_root_proto::pg_major::SAFE_PGOPTIONS.to_string(), |m| k2_root_proto::pg_major::safe_pgoptions(m.get()));
     let (prog, conn) = match (cluster, name) {
         // Protocol 15: a named cluster this helper made, never another.
         (Some(m), Some(n)) => crate::pg_major::psql_args_named(ctx, m, n)?,
@@ -385,7 +389,7 @@ pub fn psql(
         PG_OS_USER,
         "--",
         k2_root_proto::pg_major::ENV,
-        k2_root_proto::pg_major::SAFE_PGOPTIONS,
+        opts.as_str(),
         k2_root_proto::pg_major::SAFE_PGCLIENTENCODING,
         prog.as_str(),
         "-X",

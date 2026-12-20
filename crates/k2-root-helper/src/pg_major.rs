@@ -664,7 +664,7 @@ pub(crate) fn sql_at(ctx: &Ctx, m: PgMajor, port: u16, db: &str, sql: &str) -> H
     let out = as_postgres(
         ctx,
         ENV,
-        &[SAFE_PGOPTIONS, k2_root_proto::pg_major::SAFE_PGCLIENTENCODING, &psql, "-X", "-h", PG_SOCKET_DIR, "-p", &pt, "-d", db, "-v", "ON_ERROR_STOP=1", "-tA"],
+        &[&safe_pgoptions(m.get()), k2_root_proto::pg_major::SAFE_PGCLIENTENCODING, &psql, "-X", "-h", PG_SOCKET_DIR, "-p", &pt, "-d", db, "-v", "ON_ERROR_STOP=1", "-tA"],
         Some(sql.as_bytes()),
     )?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -831,8 +831,10 @@ pub fn move_dump(ctx: &Ctx, from: PgMajor, to: PgMajor, db: &DbName, tag: &str, 
     }
     let pt = src.port.to_string();
     let pg_dump = to.bin("pg_dump");
+    // The options are the source server's: it is the one that runs them.
+    let opts = safe_pgoptions(from.get());
     let mut args: Vec<&str> =
-        vec![SAFE_PGOPTIONS, &pg_dump, "-Fc", "--no-subscriptions", "--no-publications", "-h", PG_SOCKET_DIR, "-p", &pt, "-f", &file, "-d", db.as_str()];
+        vec![&opts, &pg_dump, "-Fc", "--no-subscriptions", "--no-publications", "-h", PG_SOCKET_DIR, "-p", &pt, "-f", &file, "-d", db.as_str()];
     if schema_only {
         args.insert(3, "--schema-only");
     }

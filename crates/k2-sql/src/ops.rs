@@ -252,9 +252,23 @@ pub(crate) fn su_psql(
     if db == "postgres" {
         return cl.helper_psql(ops, db, flags, stdin).map_err(OpsError::Engine);
     }
-    let pinned = pin_search_path(stdin.unwrap_or_default());
+    let pinned = pin_for(cl.major, stdin.unwrap_or_default());
     cl.helper_psql(ops, db, flags, Some(&pinned)).map_err(OpsError::Engine)
 }
+
+/// [`pin_search_path`], and from Postgres 17 on its whole-transaction limit
+/// too (a name Postgres 16 refuses): the database's owner may set that for
+/// every session there as well.
+pub(crate) fn pin_for(major: u32, sql: &[u8]) -> Vec<u8> {
+    if major >= 17 {
+        pin_search_path(&[PIN_TRANSACTION_TIMEOUT.as_bytes(), sql].concat())
+    } else {
+        pin_search_path(sql)
+    }
+}
+
+/// The whole-transaction limit K2's own steps run with, Postgres 17 on.
+pub(crate) const PIN_TRANSACTION_TIMEOUT: &str = "SET transaction_timeout = '60s';\n";
 
 /// [`PIN_SEARCH_PATH`] ahead of the SQL.
 pub(crate) fn pin_search_path(sql: &[u8]) -> Vec<u8> {

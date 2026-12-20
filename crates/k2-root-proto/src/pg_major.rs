@@ -404,6 +404,16 @@ pub const STANDARD_STRINGS: &str = "-c standard_conforming_strings=on -c client_
 /// database's owner set for its sessions.
 pub const SAFE_PGOPTIONS: &str = "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8 \
 -c default_transaction_read_only=off -c statement_timeout=60s -c lock_timeout=0 -c idle_in_transaction_session_timeout=60s";
+/// [`SAFE_PGOPTIONS`] for a server of major `m`: from 17 on also its
+/// whole-transaction limit, which the database's owner may set too (16
+/// refuses the name, so it is never sent there).
+pub fn safe_pgoptions(m: u32) -> String {
+    if m >= 17 {
+        format!("{SAFE_PGOPTIONS} -c transaction_timeout=60s")
+    } else {
+        SAFE_PGOPTIONS.to_string()
+    }
+}
 /// psql picks its own client encoding (from the locale) over a `-c`
 /// option, so the helper's psql gets this too.
 pub const SAFE_PGCLIENTENCODING: &str = "PGCLIENTENCODING=UTF8";

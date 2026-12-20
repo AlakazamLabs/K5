@@ -312,10 +312,14 @@ fn pg_box() -> (T, W) {
             let a = &rest;
             let prog = a[0].rsplit('/').next().unwrap().to_string();
             if prog == "psql" {
-                assert!(
-                    envs.iter().any(|e| e == k2_root_proto::pg_major::SAFE_PGOPTIONS),
-                    "every superuser psql pins search_path (F1): {envs:?} {a:?}"
-                );
+                // A major's own psql (its server's major): from 17 on with the
+                // whole-transaction limit too; pg_wrapper's psql without it.
+                let want = a[0]
+                    .strip_prefix("/usr/lib/postgresql/")
+                    .and_then(|r| r.split('/').next())
+                    .and_then(|m| m.parse::<u32>().ok())
+                    .map_or_else(|| k2_root_proto::pg_major::SAFE_PGOPTIONS.to_string(), k2_root_proto::pg_major::safe_pgoptions);
+                assert!(envs.contains(&want), "every superuser psql pins search_path: {envs:?} {a:?}");
             }
             if prog == "pg_lsclusters" {
                 let p = ex.0.borrow().programs.get(PG_LSCLUSTERS).cloned().expect("lsclusters fake");
@@ -1244,7 +1248,7 @@ fn psql_cluster_runs_that_majors_psql_on_its_port() {
     let (t, w) = two_clusters();
     ok(&t.call_in(&["pg", "psql", "--cluster", "17", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-tA"], b"SELECT 1;\n"));
     assert!(t.non_query_calls().contains(&format!(
-        "{RUNUSER} -u postgres -- /usr/bin/env PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8 -c default_transaction_read_only=off -c statement_timeout=60s -c lock_timeout=0 -c idle_in_transaction_session_timeout=60s PGCLIENTENCODING=UTF8 /usr/lib/postgresql/17/bin/psql -X -h /var/run/postgresql -p 5433 -d postgres -v ON_ERROR_STOP=1 -tA"
+        "{RUNUSER} -u postgres -- /usr/bin/env PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8 -c default_transaction_read_only=off -c statement_timeout=60s -c lock_timeout=0 -c idle_in_transaction_session_timeout=60s -c transaction_timeout=60s PGCLIENTENCODING=UTF8 /usr/lib/postgresql/17/bin/psql -X -h /var/run/postgresql -p 5433 -d postgres -v ON_ERROR_STOP=1 -tA"
     )), "{:?}", t.non_query_calls());
     assert_eq!(w.borrow().sql.last().unwrap().0, 5433);
     // Without --cluster: pg_wrapper's psql as before (protocol 3).

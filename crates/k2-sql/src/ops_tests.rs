@@ -664,3 +664,17 @@ fn the_pins_limits_are_the_servers_own() {
     }
     assert!(PIN_SEARCH_PATH.contains("SET default_transaction_read_only = off;") && PIN_SEARCH_PATH.contains("SET lock_timeout = 0;"));
 }
+
+/// From Postgres 17 on the whole transaction has the server's limit too, in
+/// the daemon's pin and in the helper's options; 16 never gets the name.
+#[test]
+fn from_17_on_the_whole_transaction_has_the_servers_limit() {
+    let sql = b"SELECT 1;\n";
+    let on16 = String::from_utf8(super::pin_for(16, sql)).unwrap();
+    let on17 = String::from_utf8(super::pin_for(17, sql)).unwrap();
+    assert_eq!(on16, format!("{PIN_SEARCH_PATH}SELECT 1;\n"));
+    assert_eq!(on17, format!("{PIN_SEARCH_PATH}SET transaction_timeout = '60s';\nSELECT 1;\n"));
+    assert_eq!(k2_root_proto::pg_major::safe_pgoptions(16), k2_root_proto::pg_major::SAFE_PGOPTIONS);
+    assert_eq!(k2_root_proto::pg_major::safe_pgoptions(17), format!("{} -c transaction_timeout=60s", k2_root_proto::pg_major::SAFE_PGOPTIONS));
+    assert!(!k2_root_proto::pg_major::SAFE_PGOPTIONS.contains("transaction_timeout"));
+}
