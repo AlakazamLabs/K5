@@ -281,6 +281,7 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             slotted={!!entry?.slot}
             front={front}
             filled={entry?.slot === 'max'}
+            fixed={narrow}
             closable={!tab.isSystemAgent && !tab.isPinnedDesign && !tab.isPinnedMobile}
             groupIndex={Math.max(0, columnOf(s, tab.id))}
             outline={outlineRef}
@@ -324,6 +325,7 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             slotted={!!entry?.slot}
             front={shown && stack.focused === id}
             filled={entry?.slot === 'max'}
+            fixed={narrow}
             closable
             groupIndex={0}
             outline={outlineRef}

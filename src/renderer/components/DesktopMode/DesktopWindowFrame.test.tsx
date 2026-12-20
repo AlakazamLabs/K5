@@ -22,7 +22,7 @@ beforeAll(() => {
 
 afterEach(() => cleanup())
 
-function Harness({ show, shown = true, filled = false }: { show: boolean; shown?: boolean; filled?: boolean }): React.JSX.Element {
+function Harness({ show, shown = true, filled = false, fixed = false }: { show: boolean; shown?: boolean; filled?: boolean; fixed?: boolean }): React.JSX.Element {
   const outline = useRef<HTMLDivElement>(null)
   return (
     <div>
@@ -40,6 +40,7 @@ function Harness({ show, shown = true, filled = false }: { show: boolean; shown?
           slotted={false}
           front
           filled={filled}
+          fixed={fixed}
           closable
           groupIndex={0}
           onFocus={() => {}}
@@ -167,5 +168,24 @@ describe('DesktopWindowFrame: a drag or resize always ends', () => {
     r.rerender(<Harness show filled />)
     expect(overlayClaims().length).toBe(base)
     expect(q('[data-desktop-window="t1"]').hasAttribute('data-dragging')).toBe(false)
+  })
+
+  it('guard: narrow (fixed): no drag and no resize edges, and a gesture going on ends without placing', () => {
+    const base = overlayClaims().length
+    const r = render(<Harness show fixed />)
+    expect(document.querySelector('[data-desktop-resize]')).toBeNull()
+    const bar = q('[data-desktop-titlebar]')
+    pointer(bar, 'pointerdown', 200, 110)
+    pointer(bar, 'pointermove', 260, 300)
+    expect(q('[data-desktop-window="t1"]').hasAttribute('data-dragging')).toBe(false)
+    expect(overlayClaims().length).toBe(base)
+    // Going narrow mid-drag ends the drag.
+    r.rerender(<Harness show />)
+    pointer(q('[data-desktop-titlebar]'), 'pointerdown', 200, 110)
+    pointer(q('[data-desktop-titlebar]'), 'pointermove', 260, 300)
+    expect(q('[data-desktop-window="t1"]').hasAttribute('data-dragging')).toBe(true)
+    r.rerender(<Harness show fixed />)
+    expect(q('[data-desktop-window="t1"]').hasAttribute('data-dragging')).toBe(false)
+    expect(overlayClaims().length).toBe(base)
   })
 })

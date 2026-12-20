@@ -55,6 +55,9 @@ export interface DesktopWindowFrameProps {
   slotted: boolean
   front: boolean
   filled: boolean
+  /** Narrow (the windows are tabs, the front one fills the area): it can't
+   *  be moved or resized, so the shared layout keeps its real place. */
+  fixed?: boolean
   /** The tab can be closed from its window (not the pinned tabs). */
   closable: boolean
   /** The column that holds the tab (`data-tab-group-index`, as in Tabs). */
@@ -87,8 +90,8 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
   // Hidden or filled mid-gesture (a hotkey, another client): the gesture ends
   // without placing (a filled window has no edges left to resize by).
   useEffect(() => {
-    if (!shown || filled) endRef.current?.()
-  }, [shown, filled])
+    if (!shown || filled || props.fixed) endRef.current?.()
+  }, [shown, filled, props.fixed])
 
   /** Follow the gesture on the whole app window (so it still follows and
    *  ends when `target` couldn't capture the pointer) until a release, a
@@ -122,7 +125,7 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
   }
 
   const startDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return
+    if (props.fixed || e.button !== 0 || (e.target as HTMLElement).closest('button')) return
     const el = frameRef.current
     if (!el) return
     e.preventDefault()
@@ -260,7 +263,7 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
       <div className="relative min-h-0 flex-1 overflow-hidden" data-desktop-window-body="" data-tab-group-index={groupIndex}>
         {props.children}
       </div>
-      {filled ? null : EDGES.map((edge) => <div key={edge} aria-hidden data-desktop-resize={edge} onPointerDown={startResize(edge)} />)}
+      {filled || props.fixed ? null : EDGES.map((edge) => <div key={edge} aria-hidden data-desktop-resize={edge} onPointerDown={startResize(edge)} />)}
     </div>
   )
 }
