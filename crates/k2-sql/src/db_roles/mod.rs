@@ -39,6 +39,8 @@ mod aftermath_real_pg;
 #[cfg(test)]
 mod edges_real_pg;
 #[cfg(test)]
+mod kept_real_pg;
+#[cfg(test)]
 mod own_logins_real_pg;
 #[cfg(test)]
 mod pg_rules_real_pg;

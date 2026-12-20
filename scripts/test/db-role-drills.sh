@@ -6,10 +6,11 @@
 #   own     the logins made beside them leave no password behind;
 #   roles   `db role …` end to end (k2-sql);
 #   edges   whose database, whose role, which rows, which moment;
-#   aftermath  cut-off steps, look-alikes, a server that doesn't answer.
+#   aftermath  cut-off steps, look-alikes, a server that doesn't answer;
+#   kept    what the records keep through K2's own passes.
 #
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 48G \
-#     -- bash scripts/test/db-role-drills.sh [rules|own|roles|edges|aftermath]...
+#     -- bash scripts/test/db-role-drills.sh [rules|own|roles|edges|aftermath|kept]...
 #
 # Postgres: the node's own /usr/lib/postgresql/<M>/bin when it has one, else
 # PGDG's packages unpacked under the job cache without root. Test rigs only:
@@ -69,13 +70,14 @@ drill() {
     fi
 }
 
-for w in ${*:-rules own roles edges aftermath}; do
+for w in ${*:-rules own roles edges aftermath kept}; do
     case "$w" in
         rules) t=db_roles::pg_rules_real_pg n=1 ;;
         own) t=db_roles::own_logins_real_pg n=1 ;;
         roles) t=db_roles::real_pg n=6 ;;
         aftermath) t=db_roles::aftermath_real_pg n=11 ;;
         edges) t=db_roles::edges_real_pg n=9 ;;
+        kept) t=db_roles::kept_real_pg n=3 ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac
     for m in 16 17; do
