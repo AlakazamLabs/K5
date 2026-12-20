@@ -478,6 +478,8 @@ fn add(who: &Who, body: &[u8]) -> CliResponse {
                 person: person.clone(),
                 cursor,
             });
+            // home-badge-chats-v1: a new Home row can move `homeChats`.
+            crate::badge_push::trigger(&person);
             if let (Who::Agent { project_id, .. }, Some(i)) = (who, instance.as_deref()) {
                 record(
                     project_id,

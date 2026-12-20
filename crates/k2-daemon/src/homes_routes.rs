@@ -301,6 +301,9 @@ pub fn handle(is_post: bool, path: &str, body: &[u8], actor: &Actor, params: &Ha
             drop(conn);
             if r.changed() {
                 let _ = crate::session_events::emit(SessionEvent::HomesChanged { person: person.clone(), cursor: r.cursor });
+                // home-badge-chats-v1: a Home edit can move `homeChats` (an
+                // agent with unread added or removed): the phones follow.
+                crate::badge_push::trigger(&person);
             }
             ok(json!({
                 "ok": true,

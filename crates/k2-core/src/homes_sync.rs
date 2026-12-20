@@ -163,11 +163,15 @@ pub const HOME_BADGE_FEATURE: &str = "home-badge-chats-v1";
 /// here: their Homes live on another server, or they never made one).
 ///
 /// An agent row counts when it is live and its Home is live, and it names
-/// an agent here: its `workspaceId` is a workspace here, or its handle is
-/// one. A row whose server part is a server id (16 hex) must name THIS
-/// server (`server_id`), so a clone's row on another box never matches by
-/// its copied workspace id; a row still naming a server by its host key
-/// matches by `workspaceId` only.
+/// an agent here:
+/// - its server part is a server id (16 hex): only THIS server's id
+///   (`server_id`), by `workspaceId` or by handle. Another id never
+///   matches, nor any id while this server's is unknown, so a clone's row
+///   on another box never matches by its copied workspace id;
+/// - its server part is one of this server's host keys ([`own_host_keys`]):
+///   by `workspaceId` or by handle;
+/// - any other host key (a name this server may answer to that it doesn't
+///   know): by `workspaceId` only.
 pub fn home_workspaces(
     conn: &Connection,
     person: &str,
@@ -212,14 +216,19 @@ pub fn home_workspaces(
         .filter(|(h, _)| !h.is_empty())
         .collect();
     let server_id = server_id.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let host_keys = own_host_keys();
     let mut out = std::collections::HashSet::new();
     for (address, workspace_id) in rows {
         let Some((handle, host)) = address.split_once("::") else { continue };
         let names_a_server = host.len() == crate::federation::identity::SERVER_ID_LEN && host.bytes().all(|b| b.is_ascii_hexdigit());
-        let here = names_a_server && server_id.as_deref().is_some_and(|me| host.eq_ignore_ascii_case(me));
-        // The workspace id decides unless the row names another server (a
-        // host key, or no identity key here yet to compare: it decides).
-        let other_server = names_a_server && server_id.is_some() && !here;
+        let here = if names_a_server {
+            server_id.as_deref().is_some_and(|me| host.eq_ignore_ascii_case(me))
+        } else {
+            host_keys.iter().any(|k| host.eq_ignore_ascii_case(k))
+        };
+        // A server id that isn't this server's (or can't be compared):
+        // another box, whatever workspace id it copied.
+        let other_server = names_a_server && !here;
         if let Some(w) = workspace_id.as_deref().map(str::trim).filter(|w| by_id.contains(w)) {
             if !other_server {
                 out.insert(w.to_string());
@@ -234,6 +243,23 @@ pub fn home_workspaces(
         }
     }
     Ok(Some(out))
+}
+
+/// The host keys this server answers to in a Home row's server part (a
+/// client that couldn't learn the server id yet writes its host key):
+/// `local` (the desktop's name for its own daemon, the default home server)
+/// and this server's public host when it has a tunnel name. Lowercase.
+pub fn own_host_keys() -> Vec<String> {
+    let mut keys = vec!["local".to_string()];
+    // The file only: the token (a vault read) isn't needed for the name.
+    if let Some(url) = crate::tunnel::config::load_without_token().ok().and_then(|c| c.public_url()) {
+        if let Some(h) = url.strip_prefix("https://").map(|h| h.trim_end_matches('/').to_ascii_lowercase()) {
+            if !h.is_empty() {
+                keys.push(h);
+            }
+        }
+    }
+    keys
 }
 
 /// Does an agent's Thread push go to `person`? Yes when this server keeps

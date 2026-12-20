@@ -116,14 +116,10 @@ pub trait Env: Send + Sync {
     fn viewing(&self, ext: &str, conv: &str, now: Instant) -> bool;
     /// `ext`'s read cursor in `conv` (a Sew message id), when known.
     fn read_through(&self, ext: &str, conv: &str) -> Option<String>;
-    /// The Thread and project badge totals (`unreadTotal`, `waitingTotal`).
-    fn totals(&self, principal: &str) -> (String, String);
-    /// The same totals counted in chats (home-badge-chats-v1); `None` =
-    /// not known (the keys are left out).
-    fn chat_counts(&self, principal: &str) -> Option<k2_core::read_state::ChatCounts> {
-        let _ = principal;
-        None
-    }
+    /// The Thread and project badge totals (`unreadTotal`, `waitingTotal`)
+    /// and the same state counted in chats (home-badge-chats-v1; `None` =
+    /// not known, the keys are left out), from ONE read so they agree.
+    fn totals(&self, principal: &str) -> (String, String, Option<k2_core::read_state::ChatCounts>);
     /// `homeUnread`, or `""` when no held session knows it.
     fn home_unread(&self, ext: &str) -> String;
     /// Take the gateway calls this push makes from the daemon's budget.
@@ -368,7 +364,7 @@ impl Coalescer {
         q.push_back(now);
         let mention = items.iter().any(|p| p.reason == HomeChatReason::Mention);
         let reason = if mention { HomeChatReason::Mention } else { newest.reason };
-        let (unread_total, waiting_total) = env.totals(&r.principal);
+        let (unread_total, waiting_total, chat_counts) = env.totals(&r.principal);
         // A message with files and no text: its files' line ("Photo").
         let own = newest.preview.as_deref().filter(|t| !t.trim().is_empty());
         let line = newest.files.as_ref().map(super::files::FilesSummary::line);
@@ -404,7 +400,7 @@ impl Coalescer {
             passive,
             attachment_count: newest.files.as_ref().map_or(0, |f| f.count),
             attachment_kind: newest.files.as_ref().map(|f| f.kind.clone()).unwrap_or_default(),
-            chat_counts: env.chat_counts(&r.principal),
+            chat_counts,
         });
         env.send(event);
         if !passive {
@@ -729,15 +725,11 @@ impl Env for LiveEnv {
         st.convs.get(conv).and_then(|c| c.last_read_id.clone())
     }
 
-    fn totals(&self, principal: &str) -> (String, String) {
+    fn totals(&self, principal: &str) -> (String, String, Option<k2_core::read_state::ChatCounts>) {
         match crate::badge_push::totals_for(principal) {
-            Some(t) => (t.total.to_string(), t.waiting_total.to_string()),
-            None => (String::new(), String::new()),
+            Some(t) => (t.total.to_string(), t.waiting_total.to_string(), Some(t.chats)),
+            None => (String::new(), String::new(), None),
         }
-    }
-
-    fn chat_counts(&self, principal: &str) -> Option<k2_core::read_state::ChatCounts> {
-        crate::badge_push::totals_for(principal).map(|t| t.chats)
     }
 
     fn home_unread(&self, ext: &str) -> String {
@@ -866,21 +858,13 @@ pub(crate) mod tests {
         fn read_through(&self, _: &str, _: &str) -> Option<String> {
             self.read.lock().unwrap().clone()
         }
-        fn totals(&self, _: &str) -> (String, String) {
+        fn totals(&self, _: &str) -> (String, String, Option<k2_core::read_state::ChatCounts>) {
             if !self.counting {
-                return ("3".into(), "1".into());
+                return ("3".into(), "1".into(), None);
             }
             let mut n = self.reads.lock().unwrap();
             *n += 1;
-            (n.to_string(), "0".into())
-        }
-        fn chat_counts(&self, _: &str) -> Option<k2_core::read_state::ChatCounts> {
-            if !self.counting {
-                return None;
-            }
-            let mut n = self.reads.lock().unwrap();
-            *n += 1;
-            Some(k2_core::read_state::ChatCounts { chats: *n, home_chats: *n, home_known: true })
+            (n.to_string(), "0".into(), Some(k2_core::read_state::ChatCounts { chats: *n, home_chats: *n, home_known: true }))
         }
         fn home_unread(&self, _: &str) -> String {
             "2".into()

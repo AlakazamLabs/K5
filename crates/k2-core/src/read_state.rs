@@ -229,10 +229,14 @@ pub struct Totals {
 pub struct ChatCounts {
     /// Every chat on this server with something new (`chats`).
     pub chats: i64,
-    /// `homeChats`: the agents on the person's Home here with something new.
-    /// When this server keeps no Home for the person (`home_known` false)
-    /// it is [`ChatCounts::chats`]: every agent still pushes them, so every
-    /// chat counts.
+    /// `homeChats`: what can buzz the person's phone from this server, in
+    /// chats. Where it keeps their Homes: the agents on their Home with
+    /// something new, every project chat with something new, and one per
+    /// permission card or signed approval waiting on them from an agent off
+    /// their Home (those still push). So it is not a part of `chats`: an
+    /// off-Home agent with two cards is one chat there and two here. When
+    /// this server keeps no Home for the person (`home_known` false) it is
+    /// [`ChatCounts::chats`]: every agent still pushes them.
     pub home_chats: i64,
     /// This server keeps the person's Homes (`homeScope: "home"`, else
     /// `"all"`).
@@ -699,9 +703,19 @@ pub fn person_known(conn: &Connection, person: &str) -> Result<bool, ReadError> 
 /// read-only connection (`GET /cli/thread/unread`, speed pass P1).
 pub fn summary_seen(conn: &Connection, person: &Person, now: i64) -> Result<Summary, ReadError> {
     let mut waiting: HashMap<String, i64> = HashMap::new();
-    for (conv, _) in waiting_for(person, None, now)? {
+    // Permission cards among them (home-badge-chats-v1: each one that waits
+    // on the person buzzes their phone, Home or not).
+    let mut permission_waiting: HashMap<String, i64> = HashMap::new();
+    for (conv, _, card) in overlay::store::pending_card_metas(None)? {
+        if !(card.is_waiting_now(now) && card_waits_for(person, &card)) {
+            continue;
+        }
+        if card.permission_floor.is_some() {
+            *permission_waiting.entry(conv.clone()).or_default() += 1;
+        }
         *waiting.entry(conv).or_default() += 1;
     }
+    let mut cards_by_agent: HashMap<String, i64> = HashMap::new();
     let mut out = Summary::default();
     let mut new_agents: BTreeSet<String> = BTreeSet::new();
     let mut new_projects: i64 = 0;
@@ -762,8 +776,11 @@ pub fn summary_seen(conn: &Connection, person: &Person, now: i64) -> Result<Summ
             last_seq: *head,
         };
         out.totals.add(&item);
-        if item.has_something_new() {
+        if item.has_something_new() && !project_id.is_empty() {
             new_agents.insert(project_id.clone());
+        }
+        if let Some(n) = permission_waiting.get(conv).filter(|_| !project_id.is_empty()) {
+            *cards_by_agent.entry(project_id.clone()).or_default() += n;
         }
         out.items.push(item);
     }
@@ -812,14 +829,55 @@ pub fn summary_seen(conn: &Connection, person: &Person, now: i64) -> Result<Summ
         }
         out.items.push(item);
     }
-    out.totals.chats = chat_counts(conn, person, &new_agents, new_projects);
+    for (agent, n) in approvals_waiting(conn, person, now)? {
+        *cards_by_agent.entry(agent).or_default() += n;
+    }
+    out.totals.chats = chat_counts(conn, person, &new_agents, new_projects, &cards_by_agent);
+    Ok(out)
+}
+
+/// Signed approvals waiting on `person` (`approval_requests`, migration
+/// 0303), by the asking agent's workspace: each one buzzes their phone.
+fn approvals_waiting(conn: &Connection, person: &Person, now: i64) -> Result<HashMap<String, i64>, ReadError> {
+    let mut out = HashMap::new();
+    if person.guest.is_some() {
+        return Ok(out);
+    }
+    let present: bool = conn
+        .query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'approval_requests'", [], |r| r.get(0))
+        .map_err(store_err)?;
+    if !present {
+        return Ok(out);
+    }
+    let mut stmt = conn
+        .prepare("SELECT workspace_id, person_login FROM approval_requests WHERE state = 'waiting' AND answer_by > ?1")
+        .map_err(store_err)?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(store_err)?
+        .collect::<Result<_, _>>()
+        .map_err(store_err)?;
+    for (agent, login) in rows {
+        if person.is_login(&login) {
+            *out.entry(agent).or_default() += 1;
+        }
+    }
     Ok(out)
 }
 
 /// [`ChatCounts`] from the agents (workspaces) and project chats with
-/// something new: `homeChats` keeps the agents on the person's Home here,
-/// when this server keeps their Homes.
-fn chat_counts(conn: &Connection, person: &Person, new_agents: &BTreeSet<String>, new_projects: i64) -> ChatCounts {
+/// something new. Where this server keeps the person's Homes, `homeChats`
+/// counts what can still buzz their phone: the agents on their Home, every
+/// project chat, and each permission card or signed approval waiting on
+/// them from an agent off their Home (`cards_by_agent`, by workspace; an
+/// agent on Home already counts once).
+fn chat_counts(
+    conn: &Connection,
+    person: &Person,
+    new_agents: &BTreeSet<String>,
+    new_projects: i64,
+    cards_by_agent: &HashMap<String, i64>,
+) -> ChatCounts {
     let chats = new_agents.len() as i64 + new_projects;
     // An App guest or pass has no Home.
     let home = if person.guest.is_some() {
@@ -834,11 +892,11 @@ fn chat_counts(conn: &Connection, person: &Person, new_agents: &BTreeSet<String>
         }
     };
     match home {
-        Some(on_home) => ChatCounts {
-            chats,
-            home_chats: new_agents.iter().filter(|a| on_home.contains(*a)).count() as i64,
-            home_known: true,
-        },
+        Some(on_home) => {
+            let agents = new_agents.iter().filter(|a| on_home.contains(*a)).count() as i64;
+            let cards: i64 = cards_by_agent.iter().filter(|(a, _)| !on_home.contains(*a)).map(|(_, n)| *n).sum();
+            ChatCounts { chats, home_chats: agents + new_projects + cards, home_known: true }
+        }
         None => ChatCounts { chats, home_chats: chats, home_known: false },
     }
 }

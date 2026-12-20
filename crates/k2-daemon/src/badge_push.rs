@@ -525,9 +525,10 @@ pub fn note_alert_sent(person: &str, kind: ReadKind, id: &str, seq: i64, totals:
 /// totals it carried. `None` for an alert that names no read state.
 fn alert_note(event: &PushEvent) -> Option<(String, ReadKind, String, i64, Option<Totals>)> {
     // The chat counts it carried too (home-badge-chats-v1): a badge with the
-    // same numbers is then skipped.
+    // same numbers is then skipped. An alert without them told the phone no
+    // chat counts, so nothing is remembered as told.
     let totals = |total: &str, waiting: &str, chats: Option<k2_core::read_state::ChatCounts>| {
-        Some(Totals { total: total.parse().ok()?, waiting_total: waiting.parse().ok()?, chats: chats.unwrap_or_default() })
+        Some(Totals { total: total.parse().ok()?, waiting_total: waiting.parse().ok()?, chats: chats? })
     };
     match event {
         PushEvent::ThreadPost(t) => Some((
