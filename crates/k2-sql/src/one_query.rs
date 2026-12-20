@@ -440,6 +440,74 @@ pub(crate) fn migration_hint(e: super::OpsError) -> super::OpsError {
 /// database K2 manages.
 pub(crate) use k2_root_proto::k2_db::{revoke_string_runners_sql, STRING_RUNNERS};
 
+/// What a piece of SQL text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tok {
+    /// A keyword, a name without quotes, a number.
+    Word,
+    /// `"…"`.
+    Name,
+    /// `'…'`, `E'…'` (the `E` is in it) or `$tag$…$tag$`.
+    Text,
+    Comment,
+    Space,
+    /// One character.
+    Other,
+}
+
+/// `sql` in pieces, all of it, in order. Reads as [`scan`] does, with
+/// standard strings on, as a dump sets them.
+pub(crate) fn tokens(sql: &str) -> Vec<(Tok, &str)> {
+    let b = sql.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    let until = |from: usize, q: u8, escapes: bool| {
+        let mut i = from;
+        while i < b.len() {
+            match b[i] {
+                b'\\' if escapes => i += 2,
+                c if c == q && b.get(i + 1) == Some(&q) => i += 2,
+                c if c == q => return i + 1,
+                _ => i += 1,
+            }
+        }
+        b.len()
+    };
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let (kind, end) = match b[i] {
+            c if c.is_ascii_whitespace() => (Tok::Space, (i..b.len()).find(|j| !b[*j].is_ascii_whitespace()).unwrap_or(b.len())),
+            b'\'' => (Tok::Text, until(i + 1, b'\'', false)),
+            b'E' | b'e' if b.get(i + 1) == Some(&b'\'') => (Tok::Text, until(i + 2, b'\'', true)),
+            b'"' => (Tok::Name, until(i + 1, b'"', false)),
+            b'-' if b.get(i + 1) == Some(&b'-') => (Tok::Comment, sql[i..].find('\n').map_or(b.len(), |e| i + e)),
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let (mut depth, mut j) = (1, i + 2);
+                while j < b.len() && depth > 0 {
+                    match (b[j], b.get(j + 1)) {
+                        (b'/', Some(b'*')) => (depth, j) = (depth + 1, j + 2),
+                        (b'*', Some(b'/')) => (depth, j) = (depth - 1, j + 2),
+                        _ => j += 1,
+                    }
+                }
+                (Tok::Comment, j)
+            }
+            b'$' => {
+                let tag = (i + 1..b.len()).find(|j| b[*j] == b'$' || !ident(b[*j])).filter(|j| b[*j] == b'$' && !b[i + 1].is_ascii_digit());
+                match tag {
+                    Some(t) => (Tok::Text, sql[t + 1..].find(&sql[i..=t]).map_or(b.len(), |e| t + 1 + e + t + 1 - i)),
+                    None => (Tok::Other, i + 1),
+                }
+            }
+            c if ident(c) => (Tok::Word, (i..b.len()).find(|j| !ident(b[*j])).unwrap_or(b.len())),
+            _ => (Tok::Other, i + 1),
+        };
+        let end = end.min(b.len());
+        out.push((kind, &sql[i..end]));
+        i = end;
+    }
+    out
+}
+
 /// Comments out of `sql` (`--` to the line's end, nested `/* */`), never
 /// inside a literal, a quoted name or a dollar quote: what the migration
 /// text checks read. Standard strings (as every K2 session reads them).
@@ -792,6 +860,22 @@ mod guest_real_pg;
 #[cfg(test)]
 mod tests {
     use super::meta_command_at as at;
+
+    #[test]
+    fn the_pieces_are_the_whole_text_and_read_as_psql_reads_it() {
+        use super::{tokens, Tok};
+        for sql in [
+            "GRANT a TO \"b\"\"c\"; -- x 'y\nSELECT 'it''s \\', E'a\\'b', $q$ ' -- $$ $q$, $1, $$é$$ /* a /* b */ ' */ FROM t\\d",
+            "SELECT 'open", "SELECT E'open\\", "/* open", "\"open", "$t$ open", "name$x$ E", "", "é 'ü'",
+        ] {
+            let t = tokens(sql);
+            assert_eq!(t.iter().map(|(_, s)| *s).collect::<String>(), sql);
+            let backslash = t.iter().any(|(k, s)| *k == Tok::Other && *s == "\\");
+            assert_eq!(backslash, at(sql).is_some(), "{sql}: {t:?}");
+        }
+        let kinds: Vec<_> = tokens("a 'b' \"c\" E'd\\'' $$e$$ $1").into_iter().filter(|(k, _)| *k != Tok::Space).collect();
+        assert_eq!(kinds, [(Tok::Word, "a"), (Tok::Text, "'b'"), (Tok::Name, "\"c\""), (Tok::Text, "E'd\\''"), (Tok::Text, "$$e$$"), (Tok::Other, "$"), (Tok::Word, "1")]);
+    }
 
     /// The App-session lane still uses psql (`-c` only, parsed SQL): it
     /// reads no psqlrc (`-X`) and a meta-command never reaches it.

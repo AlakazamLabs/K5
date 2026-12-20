@@ -11,9 +11,11 @@
 //!   text with the names changed ([`rights`]), as `pg_restore` can't rename.
 //!   A policy for the first database's login is for this one's here.
 //!
-//! A function's body stays as it is, whatever names it has in it.
+//! A function's body stays as it is, whatever names it has in it, and so
+//! does what a policy's condition says in quotes.
 
 use super::settle::{agent_of, migrator_of};
+use super::one_query::{tokens, Tok};
 use super::{exec_as, DbRow, OpsError};
 use crate::sysops::SystemOps;
 
@@ -44,39 +46,102 @@ pub(super) fn split(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
         let f: Vec<&str> = line.split_whitespace().collect();
         let after = matches!(f.get(3), Some(&"ACL" | &"POLICY"))
             || f.get(3..5) == Some(&["DEFAULT", "ACL"][..])
-            || (f.get(3) == Some(&"COMMENT") && f.get(5) == Some(&"POLICY"));
+            // Wherever the word is: a schema's name may have a space in it.
+            || (f.get(3) == Some(&"COMMENT") && f.iter().skip(5).any(|w| *w == "POLICY"));
         !after
     })
 }
 
-/// `sql` with each role's name in its place changed: whole names only,
-/// quoted or not.
+/// `sql` (a right, a default right or a policy, as `pg_restore` writes it)
+/// with each role's name changed where the statement names a role: after
+/// `TO` or `FROM` outside parentheses, `FOR ROLE`, `GRANTED BY` and `SESSION
+/// AUTHORIZATION`. Anything else that is spelled like one stays: a table, a
+/// column, a policy's name, its conditions, text, a comment.
 fn renamed(sql: &str, names: &[(String, String)]) -> String {
-    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut out = String::with_capacity(sql.len());
-    let mut rest = sql;
-    while let Some(c) = rest.chars().next() {
-        let end = if part(c) { rest.find(|c| !part(c)).unwrap_or(rest.len()) } else { c.len_utf8() };
-        let word = &rest[..end];
-        out.push_str(names.iter().find(|(from, _)| from == word).map_or(word, |(_, to)| to));
-        rest = &rest[end..];
+    // The word before, the depth of parentheses, and whether a role's name
+    // may come next.
+    let (mut before, mut depth, mut roles) = (String::new(), 0usize, false);
+    for (kind, text) in tokens(sql) {
+        let name = match kind {
+            Tok::Word => Some(text.to_string()),
+            Tok::Name => Some(text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text).replace("\"\"", "\"")),
+            _ => None,
+        };
+        match kind {
+            Tok::Space | Tok::Comment => {}
+            Tok::Other => {
+                match text {
+                    "(" => depth += 1,
+                    ")" => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                roles &= text == ",";
+            }
+            Tok::Text => roles = false,
+            Tok::Word | Tok::Name => {
+                let is = |w: &str| kind == Tok::Word && text.eq_ignore_ascii_case(w);
+                if roles && before == "ROLES" {
+                    if let Some((_, to)) = names.iter().find(|(from, _)| Some(from) == name.as_ref()) {
+                        out.push_str(&if kind == Tok::Name { format!("\"{}\"", to.replace('"', "\"\"")) } else { to.clone() });
+                        before = String::new();
+                        continue;
+                    }
+                    // Not one of ours: the list may go on after a comma.
+                    if !is("GROUP") {
+                        before = if kind == Tok::Word { text.to_ascii_uppercase() } else { String::new() };
+                    }
+                } else {
+                    let starts = depth == 0
+                        && (is("TO") || is("FROM") || (is("ROLE") && before == "FOR") || (is("BY") && before == "GRANTED") || (is("AUTHORIZATION") && before == "SESSION"));
+                    roles = starts;
+                    before = if starts { "ROLES".into() } else if kind == Tok::Word { text.to_ascii_uppercase() } else { String::new() };
+                }
+            }
+        }
+        if roles && text == "," {
+            before = "ROLES".into();
+        }
+        out.push_str(text);
     }
     out
 }
 
 /// `pg_restore`'s text, an entry each: what it is, and its SQL. The lines
-/// for psql alone (`\restrict`) are left out.
+/// for psql alone (`\restrict`) are left out. Only comments between
+/// statements divide it, never the same words in a text.
 fn entries(text: &str) -> Vec<(String, String)> {
-    const HEAD: &str = "\n--\n-- Name: ";
-    let sql: String = text.lines().filter(|l| !l.starts_with("\\restrict ") && !l.starts_with("\\unrestrict ")).map(|l| format!("{l}\n")).collect();
-    sql.split(HEAD)
-        .skip(1)
-        .map(|e| {
-            let (what, sql) = e.split_once('\n').unwrap_or((e, ""));
-            (what.split("; Schema:").next().unwrap_or(what).replace("; Type:", ","), sql.trim_start_matches("--").trim().to_string())
-        })
-        .filter(|(_, sql)| !sql.is_empty())
-        .collect()
+    const HEAD: &str = "-- Name: ";
+    let mut all: Vec<(String, String)> = Vec::new();
+    let pieces = tokens(text);
+    let (mut line_start, mut skip_to, mut at) = (true, 0, 0);
+    for (i, (kind, piece)) in pieces.iter().enumerate() {
+        let here = at;
+        at += piece.len();
+        if here < skip_to {
+            continue;
+        }
+        if *kind == Tok::Comment && line_start && *piece == "--" {
+            // `--`, the entry's line, `--`: the entry's head, or the dump's.
+            let next = pieces.get(i + 2).map(|(_, p)| *p).unwrap_or_default();
+            let is_head = pieces.get(i + 4).is_some_and(|(_, p)| *p == "--") && next.starts_with("-- ");
+            if is_head {
+                skip_to = at + pieces[i + 1..=i + 4].iter().map(|(_, p)| p.len()).sum::<usize>();
+                let what = next.strip_prefix(HEAD).map(|w| w.split("; Schema:").next().unwrap_or(w).replace("; Type:", ","));
+                all.push((what.unwrap_or_default(), String::new()));
+                continue;
+            }
+        }
+        if *piece == "\\" && line_start {
+            skip_to = here + text[here..].find('\n').unwrap_or(text.len() - here);
+            continue;
+        }
+        line_start = piece.ends_with('\n') || (*kind == Tok::Space && line_start);
+        if let Some((_, sql)) = all.last_mut() {
+            sql.push_str(piece);
+        }
+    }
+    all.into_iter().map(|(what, sql)| (what, sql.trim().to_string())).filter(|(what, sql)| !what.is_empty() && !sql.is_empty()).collect()
 }
 
 /// Restore the rights and policies of `list` (a `pg_restore -L` file) as
@@ -140,13 +205,26 @@ mod tests {
     }
 
     #[test]
-    fn only_whole_names_are_changed() {
+    fn only_names_of_roles_are_changed() {
         let names = renames("ws_a", "ws_b", &[("ws_a__ws_0123456789".into(), "ws_b__ws_abcdefabcd".into())]);
-        assert_eq!(
-            renamed("GRANT SELECT ON TABLE public.ws_a_agents TO ws_a_agent, \"ws_a_agent\", ws_a__ws_0123456789; -- é x_ws_a_agent", &names),
-            "GRANT SELECT ON TABLE public.ws_a_agents TO ws_b_agent, \"ws_b_agent\", ws_b__ws_abcdefabcd; -- é x_ws_a_agent"
-        );
-        assert_eq!(renamed("FOR ROLE ws_a_migrator IN SCHEMA app", &names), "FOR ROLE ws_b_migrator IN SCHEMA app");
+        let same = |sql: &str| assert_eq!(renamed(sql, &names), sql);
+        for (sql, want) in [
+            ("GRANT SELECT ON TABLE public.ws_a_agents TO ws_a_agent, \"ws_a_agent\", ws_a__ws_0123456789; -- é ws_a_agent", "GRANT SELECT ON TABLE public.ws_a_agents TO ws_b_agent, \"ws_b_agent\", ws_b__ws_abcdefabcd; -- é ws_a_agent"),
+            ("ALTER DEFAULT PRIVILEGES FOR ROLE ws_a_migrator IN SCHEMA app GRANT SELECT ON TABLES TO other, ws_a_agent WITH GRANT OPTION;", "ALTER DEFAULT PRIVILEGES FOR ROLE ws_b_migrator IN SCHEMA app GRANT SELECT ON TABLES TO other, ws_b_agent WITH GRANT OPTION;"),
+            // A table, a column, a schema and a policy spelled like the role.
+            ("GRANT SELECT(ws_a_agent),UPDATE(\"ws_a_agent\") ON TABLE ws_a_agent.ws_a_agent TO ws_a_agent;", "GRANT SELECT(ws_a_agent),UPDATE(\"ws_a_agent\") ON TABLE ws_a_agent.ws_a_agent TO ws_b_agent;"),
+            ("REVOKE ALL ON FUNCTION app.f(ws_a_agent text) FROM ws_a_agent;", "REVOKE ALL ON FUNCTION app.f(ws_a_agent text) FROM ws_b_agent;"),
+            ("SET SESSION AUTHORIZATION ws_a_agent;\nGRANT SELECT ON TABLE t TO x;\nRESET SESSION AUTHORIZATION;", "SET SESSION AUTHORIZATION ws_b_agent;\nGRANT SELECT ON TABLE t TO x;\nRESET SESSION AUTHORIZATION;"),
+            // What a policy compares with is the person's own words.
+            (
+                "CREATE POLICY ws_a_agent ON public.ws_a_agent FOR SELECT TO PUBLIC, ws_a_agent USING (((note <> 'written by ws_a_agent'::text) AND (ws_a_agent = $q$to ws_a_agent$q$) AND (x IN ( SELECT y FROM ws_a_agent)))) WITH CHECK ((n = E'it\\'s TO ws_a_agent'::text));",
+                "CREATE POLICY ws_a_agent ON public.ws_a_agent FOR SELECT TO PUBLIC, ws_b_agent USING (((note <> 'written by ws_a_agent'::text) AND (ws_a_agent = $q$to ws_a_agent$q$) AND (x IN ( SELECT y FROM ws_a_agent)))) WITH CHECK ((n = E'it\\'s TO ws_a_agent'::text));",
+            ),
+        ] {
+            assert_eq!(renamed(sql, &names), want);
+        }
+        same("GRANT SELECT ON TABLE t TO \"ws_a_agent-v2\", \"a ws_a_agent\", ws_a_agent_2, \"x\"\"ws_a_agent\";");
+        same("COMMENT ON POLICY mine ON public.docs IS 'from ws_a_agent to ws_a_agent';");
     }
 
     #[test]
@@ -156,6 +234,10 @@ mod tests {
         let e = entries(text);
         assert_eq!(e.len(), 2, "{e:?}");
         assert_eq!(e[0], ("TABLE people, ACL".to_string(), "GRANT SELECT ON TABLE public.people TO x;".to_string()));
+        // The same words in a text don't divide an entry, nor does psql's line there.
+        let text = "--\n-- Name: POLICY mine ON docs; Type: COMMENT; Schema: public; Owner: -\n--\n\nCOMMENT ON POLICY mine ON public.docs IS 'a\n--\n-- Name: x; Type: ACL; Schema: y; Owner: -\n--\n\\restrict me\nb';\n\n";
+        let two = entries(text);
+        assert!(two.len() == 1 && two[0].1.ends_with("\\restrict me\nb';"), "{two:?}");
         assert!(e[1].0 == "docs mine, POLICY" && e[1].1.starts_with("CREATE POLICY mine ON public.docs;") && !e[1].1.contains("unrestrict"), "{e:?}");
     }
 }
