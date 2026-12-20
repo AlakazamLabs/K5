@@ -10,7 +10,7 @@
 //
 // The look: Glass, a frost slab floating in the middle of the bar (floating
 // chrome, so frost is right; only the server picker in the strip is glass);
-// Terminal, a flush square tray with chamfered buttons. Both read the live
+// Terminal, a flush tray cut like its buttons. Both read the live
 // theme tokens (`desktop-bar.css`), and the menus are the app's own.
 
 import { useCallback, useMemo, useRef, type RefObject } from 'react'
@@ -30,15 +30,19 @@ import type { DesktopState } from '@/lib/desktop-mode/types'
 
 const DOCK_GLYPH_PX = 20
 
-/** The words a screen reader hears for an app: its name, then its windows. */
+/** An app's words, for its hover tip and a screen reader alike: its name, a
+ *  colon, then every window it has. How many are minimised or wait in the
+ *  background follows, with the count only when it isn't all of them
+ *  ("Chat: 1 window, in the background"; "Chat: 2 windows, 1 in the
+ *  background"), so it reads one way. */
 export function dockAppLabel(app: DockApp): string {
   const name = DOCK_KIND_LABELS[app.kind]
-  const parts: string[] = []
-  const shown = app.open + app.minimised
-  if (shown) parts.push(shown === 1 ? '1 window' : `${shown} windows`)
-  if (app.minimised) parts.push(`${app.minimised} minimised`)
-  if (app.background) parts.push(`${app.background} in the background`)
-  return parts.length ? `${name}, ${parts.join(', ')}` : name
+  const total = app.open + app.minimised + app.background
+  if (!total) return name
+  const parts = [total === 1 ? '1 window' : `${total} windows`]
+  if (app.minimised) parts.push(app.minimised === total ? 'minimised' : `${app.minimised} minimised`)
+  if (app.background) parts.push(app.background === total ? 'in the background' : `${app.background} in the background`)
+  return `${name}: ${parts.join(', ')}`
 }
 
 /** An app's right-click menu: its windows, then what it can do. */
@@ -195,6 +199,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
       data-dock-pinned={pinned ? '' : undefined}
       data-material="frost"
       data-frost-static=""
+      data-k2-chamfer="surface"
       inert={!shown}
       className="no-drag"
       onMouseDown={(e) => e.stopPropagation()}
@@ -215,7 +220,7 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
               className="k2-focus"
               data-cur={app.kind === focusedApp ? '' : undefined}
               aria-label={dockAppLabel(app)}
-              title={tip(DOCK_KIND_LABELS[app.kind])}
+              title={tip(dockAppLabel(app))}
               onClick={() => desktopDockActions().activate(ctx, app)}
               onContextMenu={(e) => void openAppMenu(e, app)}
             >
