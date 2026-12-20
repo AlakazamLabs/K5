@@ -1,0 +1,27 @@
+[package]
+name = "k2-mpc-xmp"
+version = "0.1.0"
+description = "Reads and writes XMP sidecars: a type pack for the multiplayer kit."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Reading and writing XMP are one build: no feature changes what the pack does. The patch writer, the
+# merge of an app's save and the agent verbs' edits were behind a `write` feature, off by default,
+# until the XMP patent-licence question was answered; it was answered yes, and the feature is gone.
+# A default build writes.
+[features]
+# Test-only: planted bugs (`k2_mpc_xmp::mutant`), for `tests/mutants.rs`. No host enables it.
+mutants = []
+
+[dependencies]
+# MIT OR Apache-2.0; its one dependency, memchr, is Unlicense OR MIT.
+roxmltree = "0.21"
+thiserror = "2"
+# The kit (k2-mpc-base), by path: its checkout sits beside this repo's, as for the other packs.
+# The kit's v0.29.1 (it elects the base of a save over its own write): a host vendors the kit
+# at that tag beside this repo, and
+# a build job ships it with `--with k2-mpc-base@<rev>` (README). Run `cargo update -p k2-mpc-base`
+# and commit the lock when the pin moves.
+k2-mpc-base = { path = "../../../k2-mpc-base/crates/base" }

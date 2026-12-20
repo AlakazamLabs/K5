@@ -1,0 +1,27 @@
+# Every test target, test-only feature and pending #[ignore] of the pack and its fuzz crate
+# (fuzz/, its own workspace); scripts/check-targets.sh reads this file and checks it. One row per
+# line: PACKAGE|KIND|NAME|FEATURES|PARTS, the format and the rules in scripts/check-targets.sh's
+# header. The part is `check`: scripts/check.sh. A row whose PARTS holds "pending ruling" waits on
+# a decision; none may be left when a change lands (CHECK_TARGETS_LANDING=1).
+
+# ---- k2-mpc-xmp -------------------------------------------------------------------------------
+k2-mpc-xmp|lib|k2_mpc_xmp||check
+k2-mpc-xmp|doctest|k2_mpc_xmp||excluded: the crate's docs hold no runnable example (cargo test --all-targets runs no doc examples)
+k2-mpc-xmp|feature|mutants||check
+k2-mpc-xmp|test|corpus||check
+k2-mpc-xmp|test|g3||check
+k2-mpc-xmp|test|index||check
+k2-mpc-xmp|test|jpeg||check
+k2-mpc-xmp|test|kit_disk||check
+k2-mpc-xmp|test|merge||check
+k2-mpc-xmp|test|model||check
+k2-mpc-xmp|test|mutants|mutants|check
+k2-mpc-xmp|test|patch||check
+k2-mpc-xmp|test|read||check
+k2-mpc-xmp|test|verbs||check
+
+# ---- k2-mpc-xmp-fuzz (fuzz/, its own workspace; cargo fuzz runs the targets) -------------------
+k2-mpc-xmp-fuzz|fuzz-bin|index||built-only:check: linted (clippy, all targets); cargo fuzz builds and runs it
+k2-mpc-xmp-fuzz|fuzz-bin|jpeg||built-only:check: linted (clippy, all targets); cargo fuzz builds and runs it
+k2-mpc-xmp-fuzz|fuzz-bin|patch||built-only:check: linted (clippy, all targets); cargo fuzz builds and runs it
+k2-mpc-xmp-fuzz|fuzz-bin|xmp_read||built-only:check: linted (clippy, all targets); cargo fuzz builds and runs it
