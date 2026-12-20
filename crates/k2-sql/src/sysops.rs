@@ -285,14 +285,24 @@ impl SystemOps for RealSystemOps {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
             let mut child = c.spawn().map_err(|e| format!("{cmd}: {e}"))?;
-            if let Some(mut sin) = child.stdin.take() {
-                use std::io::Write;
-                sin.write_all(bytes)
-                    .map_err(|e| format!("{cmd} stdin: {e}"))?;
-            }
-            child
+            // Written beside the reading, so a long answer can't stall it. A
+            // program that stops early (psql on an error) closes its input:
+            // its own answer says why.
+            let writer = child.stdin.take().map(|mut sin| {
+                let bytes = bytes.to_vec();
+                std::thread::spawn(move || {
+                    use std::io::Write;
+                    sin.write_all(&bytes)
+                })
+            });
+            let out = child
                 .wait_with_output()
-                .map_err(|e| format!("{cmd}: {e}"))?
+                .map_err(|e| format!("{cmd}: {e}"))?;
+            let wrote = writer.map_or(Ok(()), |w| w.join().unwrap_or_else(|_| Err(std::io::Error::other("the writer stopped"))));
+            match wrote {
+                Err(e) if out.status.success() && e.kind() != std::io::ErrorKind::BrokenPipe => return Err(format!("{cmd} stdin: {e}")),
+                _ => out,
+            }
         } else {
             c.output().map_err(|e| format!("{cmd}: {e}"))?
         };
