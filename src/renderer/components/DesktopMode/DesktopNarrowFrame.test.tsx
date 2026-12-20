@@ -25,6 +25,7 @@ vi.mock('@/lib/desktop-mode/dock-actions', async () => {
 import { DesktopNarrowFrame, useDesktopNarrow } from './DesktopNarrowFrame'
 import { DESKTOP_NARROW_GIVE_PX, DESKTOP_NARROW_PX, narrowWindowStyle, nextDesktopNarrow } from '@/lib/desktop-mode/narrow'
 import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
+import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 
 class FakeResizeObserver {
   constructor(private cb: ResizeObserverCallback) {
@@ -52,6 +53,7 @@ beforeEach(() => {
   mounts = 0
   vi.stubGlobal('ResizeObserver', FakeResizeObserver)
   useDesktopModeStore.setState({ desktops: {} })
+  useDesktopStackingStore.setState({ stacks: {} })
   setDesktopBackend(memoryDesktopBackend())
 })
 
@@ -112,5 +114,35 @@ describe('the frame', () => {
     expect(tabs[1].getAttribute('aria-selected')).toBe('true')
     fireEvent.click(tabs[0])
     expect(h.showWindow).toHaveBeenCalledWith({ room: { scope: { id: 'primary' } }, key: 'primary|p-website:w-1' }, 't-1')
+  })
+})
+
+describe('the frame, focus and zoom', () => {
+  it('guard: a focused drawer app is the strip\'s selected tab', async () => {
+    const key = desktopKey('primary', 'p-website:w-1')
+    await useDesktopModeStore.getState().apply(key, [{ op: 'place', id: 'app:files', r: [0, 0, 0.5, 0.5] }])
+    useDesktopStackingStore.setState({ stacks: { [key]: { order: ['t-2', 'app:files'], focused: 'app:files' } } })
+    const { container } = render(
+      <DesktopNarrowFrame>
+        <WindowLayer />
+      </DesktopNarrowFrame>,
+    )
+    resize(600)
+    const selected = Array.from(container.querySelectorAll('[role="tab"][aria-selected="true"]')).map((t) => t.textContent)
+    expect(selected).toEqual(['Files'])
+  })
+
+  it('guard: on mount it measures in CSS px (as the observer does), so under App Zoom it starts on the right side of the line', () => {
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 600 })
+    try {
+      const { container } = render(
+        <DesktopNarrowFrame>
+          <WindowLayer />
+        </DesktopNarrowFrame>,
+      )
+      expect(container.querySelector('[data-desktop-tab-strip]')).toBeTruthy()
+    } finally {
+      delete (HTMLElement.prototype as unknown as { clientWidth?: number }).clientWidth
+    }
   })
 })

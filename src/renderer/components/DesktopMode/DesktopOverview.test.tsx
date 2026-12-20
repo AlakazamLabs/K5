@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import { HOTKEYS, getDefaultKeybindings } from '@shared/hotkeys'
 
-const h = vi.hoisted(() => ({ room: null as unknown, setActiveWorkspace: vi.fn() }))
+const h = vi.hoisted(() => ({ room: null as unknown, setActiveWorkspace: vi.fn(), projects: null as unknown, hostChange: new Set<(next: string, prev: string) => void>() }))
 
 vi.mock('@/stores/room', () => ({ primaryRoom: () => h.room }))
 // The server's whole list of desktop layouts (desktop/load-all), sample.
@@ -26,29 +26,52 @@ vi.mock('@/lib/daemon-cli', () => ({
   ),
   daemonCliPost: vi.fn(async () => ({})),
 }))
-vi.mock('@/stores/settings', () => {
-  const state = { keybindings: {} }
-  return { useSettingsStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }
+vi.mock('@/stores/settings', async () => {
+  const { create } = await import('zustand')
+  return { useSettingsStore: create(() => ({ keybindings: {} as Record<string, string>, settingsOpen: false })) }
 })
+const ws = (id: string) => ({ id, name: 'main', branch: null })
+const PROJECTS = [
+  { id: 'p-website', name: 'website', desktopMode: 1, workspaces: [ws('w-website')] },
+  { id: 'p-docs', name: 'docs', desktopMode: 0, workspaces: [ws('w-docs')] },
+  { id: 'p-atlas', name: 'atlas', desktopMode: 1, workspaces: [ws('w-atlas')] },
+]
 vi.mock('@/stores/projects', () => {
-  const ws = (id: string) => ({ id, name: 'main', branch: null })
   const state = {
-    projects: [
-      { id: 'p-website', name: 'website', desktopMode: 1, workspaces: [ws('w-website')] },
-      { id: 'p-docs', name: 'docs', desktopMode: 0, workspaces: [ws('w-docs')] },
-      { id: 'p-atlas', name: 'atlas', desktopMode: 1, workspaces: [ws('w-atlas')] },
-    ],
+    get projects() {
+      return h.projects
+    },
     setActiveWorkspace: (...a: unknown[]) => h.setActiveWorkspace(...a),
   }
   return { useProjectsStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }
 })
+// Zen shown in this window, by hand.
+vi.mock('@/lib/zen/zen-view', async (orig) => {
+  const { create } = await import('zustand')
+  const zen = create(() => ({ on: false }))
+  return { ...(await orig<typeof import('@/lib/zen/zen-view')>()), zenShownNow: () => zen.getState().on, useZenShown: () => zen((s) => s.on), __zen: zen }
+})
+// The window's server changing, by hand.
+vi.mock('@/stores/connect-host', async (orig) => ({
+  ...(await orig<typeof import('@/stores/connect-host')>()),
+  onActiveHostChange: (fn: (next: string, prev: string) => void) => {
+    h.hostChange.add(fn)
+    return () => void h.hostChange.delete(fn)
+  },
+}))
 vi.mock('@/lib/desktop-chrome', async () => {
   const actual = await vi.importActual<typeof import('@/lib/desktop-chrome')>('@/lib/desktop-chrome')
   return { ...actual, isMacPlatform: () => true }
 })
 
-import { DesktopOverviewControl, isOverviewChord, overviewGrid, useDesktopOverviewStore } from './DesktopOverview'
-import { memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
+import { DesktopOverviewControl, isOverviewChord, loadAllDesktops, overviewGrid, useDesktopOverviewStore } from './DesktopOverview'
+import { desktopStateFromWire, dropWindowServerDesktops, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
+import { useDesktopStackingStore } from '@/stores/desktop-stacking'
+import { useSettingsStore } from '@/stores/settings'
+import { usePageViewStore } from '@/stores/page-view'
+import * as zenView from '@/lib/zen/zen-view'
+
+const zenStore = (zenView as unknown as { __zen: { setState: (p: { on: boolean }) => void } }).__zen
 
 const term = (id: string, title: string) => ({ id, title, isSystemAgent: false, mosaicTree: null, paneGroups: new Map([['g', { items: [{ type: 'terminal', data: {} }], activeItemIndex: 0 }]]) })
 
@@ -66,8 +89,13 @@ beforeEach(async () => {
       },
     })),
   }
+  h.projects = PROJECTS
   useDesktopOverviewStore.setState({ open: false })
   useDesktopModeStore.setState({ desktops: {} })
+  useDesktopStackingStore.setState({ stacks: {} })
+  useSettingsStore.setState({ keybindings: {}, settingsOpen: false })
+  usePageViewStore.setState({ page: 'agents' })
+  zenStore.setState({ on: false })
   setDesktopBackend(memoryDesktopBackend())
 })
 
@@ -153,5 +181,159 @@ describe('Overview', () => {
     const ev = { key: 'o', code: 'KeyO', metaKey: false, ctrlKey: true, altKey: false, shiftKey: true }
     expect(isOverviewChord(ev, {}, false)).toBe(true)
     expect(isOverviewChord({ ...ev, shiftKey: false }, {}, false)).toBe(false)
+  })
+})
+
+/** Each way the desktop can be off the screen or the keys taken elsewhere: on, then off again. */
+const PARKED: Array<[string, () => () => void]> = [
+  ['Settings', () => (useSettingsStore.setState({ settingsOpen: true }), () => useSettingsStore.setState({ settingsOpen: false }))],
+  ['Zen', () => (zenStore.setState({ on: true }), () => zenStore.setState({ on: false }))],
+  ['a page that is not the room', () => (usePageViewStore.setState({ page: 'projects' }), () => usePageViewStore.setState({ page: 'agents' }))],
+]
+const dialog = (): (() => void) => {
+  const d = document.createElement('div')
+  d.setAttribute('role', 'dialog')
+  d.setAttribute('aria-modal', 'true')
+  document.body.appendChild(d)
+  return () => d.remove()
+}
+const recording = (): (() => void) => {
+  const b = document.createElement('button')
+  b.setAttribute('data-keybinding-capture', '')
+  document.body.appendChild(b)
+  return () => b.remove()
+}
+const press = (init: KeyboardEventInit): KeyboardEvent => {
+  const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+  act(() => void window.dispatchEvent(ev))
+  return ev
+}
+const OVERVIEW_CHORD = { key: 'O', code: 'KeyO', metaKey: true, shiftKey: true }
+
+describe('Overview, only while the desktop is on screen', () => {
+  it('guard: ⇧⌘O does nothing and is not swallowed in Settings, Zen, a dialog, a page that is not the room, while composing, or while a shortcut is being recorded', () => {
+    withCanvas(<DesktopOverviewControl />)
+    for (const [name, on] of [...PARKED, ['a dialog', dialog] as const, ['a shortcut being recorded', recording] as const]) {
+      let off = (): void => {}
+      act(() => void (off = on()))
+      const ev = press(OVERVIEW_CHORD)
+      expect(ev.defaultPrevented, name).toBe(false)
+      expect(sheet(), name).toBeNull()
+      act(() => off())
+    }
+    const composing = press({ ...OVERVIEW_CHORD, isComposing: true })
+    expect(composing.defaultPrevented).toBe(false)
+    expect(sheet()).toBeNull()
+    // On screen, it still opens.
+    press(OVERVIEW_CHORD)
+    expect(sheet()).toBeTruthy()
+  })
+
+  it('guard: the desktop leaving the screen (Settings, Zen, another page) closes it', async () => {
+    withCanvas(<DesktopOverviewControl />)
+    for (const [name, on] of PARKED) {
+      act(() => useDesktopOverviewStore.setState({ open: true }))
+      await act(async () => {})
+      expect(sheet(), name).toBeTruthy()
+      let off = (): void => {}
+      act(() => void (off = on()))
+      expect(useDesktopOverviewStore.getState().open, name).toBe(false)
+      act(() => off())
+    }
+  })
+
+  it('guard: with a dialog over it, Esc is the dialog\'s, not taken', async () => {
+    useDesktopOverviewStore.setState({ open: true })
+    withCanvas(<DesktopOverviewControl />)
+    await act(async () => {})
+    const off = dialog()
+    const ev = press({ key: 'Escape', code: 'Escape' })
+    expect(ev.defaultPrevented).toBe(false)
+    expect(sheet()).toBeTruthy()
+    off()
+  })
+})
+
+describe('Overview, its size, focus and server', () => {
+  it('guard: under App Zoom it measures the desktop in CSS px, so the grid fits', async () => {
+    const r = withCanvas(<DesktopOverviewControl />)
+    const canvas = r.getByTestId('canvas')
+    Object.defineProperty(canvas, 'clientWidth', { configurable: true, value: 1150 })
+    Object.defineProperty(canvas, 'clientHeight', { configurable: true, value: 830 })
+    // 150%: the box in window px is half as big again.
+    canvas.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width: 1725, height: 1245, right: 1725, bottom: 1245, toJSON: () => ({}) }) as DOMRect
+    act(() => useDesktopOverviewStore.setState({ open: true }))
+    await act(async () => {})
+    const thumb = document.querySelector<HTMLElement>('[data-overview-desktop]')!
+    expect(thumb.style.width).toBe(`${overviewGrid(1150, 830, 2).thumbW}px`)
+  })
+
+  it('guard: Esc closes it and gives focus back to what had it', async () => {
+    const r = withCanvas(
+      <>
+        <button type="button" data-testid="opener">
+          open
+        </button>
+        <DesktopOverviewControl />
+      </>,
+    )
+    const opener = r.getByTestId('opener')
+    opener.focus()
+    act(() => useDesktopOverviewStore.setState({ open: true }))
+    await act(async () => {})
+    document.querySelector<HTMLElement>('[data-overview-desktop]')!.focus()
+    expect(document.activeElement?.hasAttribute('data-overview-desktop')).toBe(true)
+    press({ key: 'Escape', code: 'Escape' })
+    expect(sheet()).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('guard: with no desktops, the sheet itself takes focus', async () => {
+    h.projects = []
+    withCanvas(<DesktopOverviewControl />)
+    act(() => useDesktopOverviewStore.setState({ open: true }))
+    await act(async () => {})
+    await act(() => new Promise((done) => setTimeout(done, 50)))
+    expect(sheet()!.getAttribute('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(sheet())
+  })
+
+  it('guard: the window\'s server changing while it is open closes it', async () => {
+    useDesktopOverviewStore.setState({ open: true })
+    withCanvas(<DesktopOverviewControl />)
+    await act(async () => {})
+    expect(sheet()).toBeTruthy()
+    act(() => h.hostChange.forEach((fn) => fn('server-b', 'server-a')))
+    expect(sheet()).toBeNull()
+  })
+
+  it('guard: what load-all brought in goes when the window\'s server changes, with no desktop attached', async () => {
+    const room = { ...(h.room as object), scope: { id: 'primary', isPrimary: true } }
+    await loadAllDesktops(room as never)
+    expect(Object.keys(useDesktopModeStore.getState().desktops).sort()).toEqual(['primary|p-atlas:w-atlas', 'primary|p-website:w-website'])
+    dropWindowServerDesktops()
+    expect(useDesktopModeStore.getState().desktops).toEqual({})
+  })
+
+  it('guard: a thumbnail stacks its windows as this client does', async () => {
+    useDesktopStackingStore.setState({ stacks: { 'primary|p-website:w-website': { order: ['t-2', 't-1'], focused: 't-1' } } })
+    useDesktopOverviewStore.setState({ open: true })
+    withCanvas(<DesktopOverviewControl />)
+    await act(async () => {})
+    const titles = Array.from(document.querySelectorAll('[data-overview-desktop="p-website:w-website"] [data-overview-window]')).map((w) => w.textContent)
+    expect(titles).toEqual(['tests', 'build'])
+  })
+
+  it('guard: the shown desktop\'s thumbnail follows its split columns', async () => {
+    const KEY = 'primary|p-website:w-website'
+    const r = (x: number, y: number) => ({ r: [x, y, 0.5, 0.5] })
+    useDesktopModeStore.getState().receive(KEY, { state: desktopStateFromWire({ v: 1, dockPinned: false, windows: { 't-1': r(0, 0), 't-2': r(0.5, 0), 't-3': r(0, 0.5) } }), revision: 9 })
+    useDesktopOverviewStore.setState({ open: true })
+    withCanvas(<DesktopOverviewControl />)
+    await act(async () => {})
+    const count = () => document.querySelectorAll('[data-overview-desktop="p-website:w-website"] [data-overview-window]').length
+    expect(count()).toBe(2)
+    act(() => (h.room as { tabs: { setState: (p: object) => void } }).tabs.setState({ extraGroups: [{ tabs: [term('t-3', 'logs')], activeTabId: 't-3' }] }))
+    expect(count()).toBe(3)
   })
 })

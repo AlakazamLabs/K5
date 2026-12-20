@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   overlay: [] as boolean[],
   reduce: false,
   room: null as unknown,
+  presets: null as unknown,
 }))
 
 vi.mock('@/components/TopBar/TopBar', () => ({
@@ -29,17 +30,24 @@ vi.mock('@/components/TopBar/TopBar', () => ({
   },
 }))
 vi.mock('@/components/TabBar/TabBar', () => ({ buildPlusMenuItems: () => [{ id: 'terminal', label: 'Terminal' }] }))
-vi.mock('@/stores/presets', () => ({ usePresetsStore: { getState: () => ({ presets: [], presetsLoaded: true, fetchPresets: async () => {}, launchPreset: vi.fn() }) } }))
+const PRESETS = { presets: [], presetsLoaded: true, fetchPresets: async () => {}, launchPreset: () => {} }
+vi.mock('@/stores/presets', () => ({ usePresetsStore: { getState: () => h.presets } }))
 vi.mock('@/stores/git-changes', () => ({ cachedChangesMenuState: () => undefined }))
-vi.mock('@/stores/settings', () => {
-  const state = { keybindings: {} }
-  return { useSettingsStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }
+vi.mock('@/stores/settings', async () => {
+  const { create } = await import('zustand')
+  return { useSettingsStore: create(() => ({ keybindings: {} as Record<string, string>, settingsOpen: false })) }
+})
+// Zen shown in this window, by hand.
+vi.mock('@/lib/zen/zen-view', async (orig) => {
+  const { create } = await import('zustand')
+  const zen = create(() => ({ on: false }))
+  return { ...(await orig<typeof import('@/lib/zen/zen-view')>()), zenShownNow: () => zen.getState().on, useZenShown: () => zen((s) => s.on), __zen: zen }
 })
 vi.mock('@/stores/projects', () => {
   const state = { projects: [] as unknown[], setActiveWorkspace: vi.fn() }
   return { useProjectsStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }
 })
-vi.mock('@/lib/desktop-chrome', () => ({ isMacPlatform: () => true }))
+vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), isMacPlatform: () => true }))
 vi.mock('@/lib/titlebar-drag', () => ({ titleBarDragOnMouseDown: () => {}, titleBarOnDoubleClick: () => {}, titleBarOnContextMenu: () => {} }))
 vi.mock('@/lib/browser-overlay', () => ({ useBrowserOverlay: ({ active }: { active: boolean }) => h.overlay.push(active) }))
 vi.mock('@/stores/room', () => ({ primaryRoom: () => h.room }))
@@ -47,6 +55,13 @@ vi.mock('@/stores/room', () => ({ primaryRoom: () => h.room }))
 import { DesktopBottomBar } from './DesktopBottomBar'
 import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 import { DOCK_HIDE_MS, DOCK_REVEAL_MS } from '@/lib/desktop-mode/dock-auto-hide'
+import { useDesktopStackingStore } from '@/stores/desktop-stacking'
+import { useSettingsStore } from '@/stores/settings'
+import { usePageViewStore } from '@/stores/page-view'
+import { useContextMenuStore } from '@/stores/context-menu'
+import * as zenView from '@/lib/zen/zen-view'
+
+const zenStore = (zenView as unknown as { __zen: { setState: (p: { on: boolean }) => void } }).__zen
 
 const LAYOUT = 'p-website:w-1'
 const KEY = desktopKey('primary', LAYOUT)
@@ -81,6 +96,11 @@ beforeEach(async () => {
   h.right = []
   h.overlay = []
   h.room = makeRoom()
+  h.presets = PRESETS
+  useSettingsStore.setState({ keybindings: {}, settingsOpen: false })
+  usePageViewStore.setState({ page: 'agents' })
+  zenStore.setState({ on: false })
+  useDesktopStackingStore.setState({ stacks: {} })
   vi.stubGlobal('matchMedia', matchMedia(false))
   useDesktopModeStore.setState({ desktops: {} })
   setDesktopBackend(memoryDesktopBackend())
@@ -208,5 +228,85 @@ describe('the pin', () => {
     await useDesktopModeStore.getState().apply(desktopKey('primary', 'p-docs:w-2'), [{ op: 'pin', on: true }])
     const { container } = render(<DesktopBottomBar />)
     expect(container.querySelector('[data-dock-pin]')!.getAttribute('aria-pressed')).toBe('false')
+  })
+})
+
+describe('only while the desktop is on screen', () => {
+  const PARKED: Array<[string, () => () => void]> = [
+    ['Settings', () => (useSettingsStore.setState({ settingsOpen: true }), () => useSettingsStore.setState({ settingsOpen: false }))],
+    ['Zen', () => (zenStore.setState({ on: true }), () => zenStore.setState({ on: false }))],
+    ['a page that is not the room', () => (usePageViewStore.setState({ page: 'projects' }), () => usePageViewStore.setState({ page: 'agents' }))],
+    [
+      'a dialog',
+      () => {
+        const d = document.createElement('div')
+        d.setAttribute('role', 'dialog')
+        d.setAttribute('aria-modal', 'true')
+        document.body.appendChild(d)
+        return () => d.remove()
+      },
+    ],
+    [
+      'a shortcut being recorded',
+      () => {
+        const b = document.createElement('button')
+        b.setAttribute('data-keybinding-capture', '')
+        document.body.appendChild(b)
+        return () => b.remove()
+      },
+    ],
+  ]
+  const chord = (init: KeyboardEventInit = {}): KeyboardEvent => {
+    const ev = new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true, ...init })
+    act(() => void window.dispatchEvent(ev))
+    return ev
+  }
+
+  it('guard: ⌃⌘B does nothing and is not swallowed in Settings, Zen, a dialog, a page that is not the room, while composing, or while a shortcut is being recorded', () => {
+    const { container } = render(<DesktopBottomBar />)
+    for (const [name, on] of PARKED) {
+      let off = (): void => {}
+      act(() => void (off = on()))
+      const ev = chord()
+      expect(ev.defaultPrevented, name).toBe(false)
+      expect(dock(container).getAttribute('data-dock-state'), name).toBe('hidden')
+      act(() => off())
+    }
+    const composing = chord({ isComposing: true })
+    expect(composing.defaultPrevented).toBe(false)
+    expect(dock(container).getAttribute('data-dock-state')).toBe('hidden')
+    // On screen, it still works.
+    chord()
+    expect(dock(container).getAttribute('data-dock-state')).toBe('shown')
+  })
+
+  it('guard: under a page that is not the room the pointer at the edge never brings the dock up', () => {
+    vi.useFakeTimers()
+    usePageViewStore.setState({ page: 'projects' })
+    const { container } = render(<DesktopBottomBar />)
+    pointer(0, 0)
+    act(() => void vi.advanceTimersByTime(DOCK_REVEAL_MS * 4))
+    expect(dock(container).getAttribute('data-dock-state')).toBe('hidden')
+  })
+})
+
+describe('the dock and focus', () => {
+  it('guard: a focused drawer app is the dock\'s current app', async () => {
+    await useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 'app:files', r: [0.1, 0.1, 0.3, 0.3] }])
+    useDesktopStackingStore.setState({ stacks: { [KEY]: { order: ['t-1', 't-2', 'app:files'], focused: 'app:files' } } })
+    const { container } = render(<DesktopBottomBar />)
+    expect(container.querySelector('[data-dock-app="files"]')!.hasAttribute('data-cur')).toBe(true)
+    expect(container.querySelector('[data-dock-app="terminal"]')!.hasAttribute('data-cur')).toBe(false)
+  })
+
+  it('guard: the + menu still opens when loading the presets fails', async () => {
+    h.presets = { ...PRESETS, presetsLoaded: false, fetchPresets: async () => Promise.reject(new Error('offline')) }
+    const { container } = render(<DesktopBottomBar />)
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-dock-plus]')!)
+    })
+    await act(async () => {})
+    expect(useContextMenuStore.getState().isOpen).toBe(true)
+    act(() => useContextMenuStore.getState().close())
   })
 })

@@ -182,6 +182,14 @@ describe('Key Bindings: recording, clashes and reset', () => {
     expect(rowFor('Go to the Tickets page').querySelector('[data-save-note]')).toBeTruthy()
   })
 
+  it('guard: while keys are being recorded the page says so (data-keybinding-capture), so no other shortcut takes them', () => {
+    render(<KeybindingsSection />)
+    expect(document.querySelector('[data-keybinding-capture]')).toBeNull()
+    const row = rowFor('Go to the Tickets page')
+    fireEvent.click(keyButton(row))
+    expect(within(row).getByRole('button', { name: /Recording a new shortcut/ }).hasAttribute('data-keybinding-capture')).toBe(true)
+  })
+
   it('a shortcut the server refuses keeps the old keys and never says Saved', async () => {
     const { settingsUpdate } = await import('@/lib/daemon-settings')
     vi.mocked(settingsUpdate).mockRejectedValueOnce(new Error('settings_update 403: forbidden'))

@@ -8,19 +8,34 @@
 
 import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ chrome: { trafficLightSpacer: false, linuxStoplights: false, windowControls: false } }))
 
-vi.mock('@/lib/desktop-chrome', () => ({ getDesktopChrome: () => h.chrome }))
+vi.mock('@/lib/desktop-chrome', async (orig) => ({ ...(await orig<typeof import('@/lib/desktop-chrome')>()), getDesktopChrome: () => h.chrome }))
 vi.mock('@/lib/titlebar-drag', () => ({ titleBarDragOnMouseDown: () => {}, titleBarOnDoubleClick: () => {}, titleBarOnContextMenu: () => {} }))
 vi.mock('@/components/TopBar/TrafficLightSpacer', () => ({ default: () => <div data-testid="lights" className="k2-stoplight-spacer" /> }))
 vi.mock('@/components/TopBar/LinuxStoplights', () => ({ default: () => <div data-testid="squares" /> }))
 vi.mock('@/components/TopBar/WindowControls', () => ({ default: () => <div data-testid="controls" /> }))
+vi.mock('@/stores/settings', async () => {
+  const { create } = await import('zustand')
+  return { useSettingsStore: create(() => ({ keybindings: {} as Record<string, string>, settingsOpen: false })) }
+})
+// Zen shown in this window, by hand.
+vi.mock('@/lib/zen/zen-view', async (orig) => {
+  const { create } = await import('zustand')
+  const zen = create(() => ({ on: false }))
+  return { ...(await orig<typeof import('@/lib/zen/zen-view')>()), zenShownNow: () => zen.getState().on, useZenShown: () => zen((s) => s.on), __zen: zen }
+})
 
 import { DesktopSidebarTop, desktopLightsPlace } from './DesktopWindowButtons'
 import { desktopLightsOn } from '@/lib/desktop-mode/desktop-lights'
+import { useSettingsStore } from '@/stores/settings'
+import { usePageViewStore } from '@/stores/page-view'
+import * as zenView from '@/lib/zen/zen-view'
+
+const zenStore = (zenView as unknown as { __zen: { setState: (p: { on: boolean }) => void } }).__zen
 
 const set = (c: Partial<typeof h.chrome>) => (h.chrome = { trafficLightSpacer: false, linuxStoplights: false, windowControls: false, ...c })
 
@@ -65,6 +80,26 @@ describe('where the buttons go', () => {
     expect(desktopLightsPlace()).toBe('strip')
     set({})
     expect(desktopLightsPlace()).toBeUndefined()
+  })
+})
+
+describe('the lights while the desktop is parked', () => {
+  it('guard: macOS: under Settings, Zen or another page the lights are not nudged; back on screen they are', () => {
+    set({ trafficLightSpacer: true })
+    usePageViewStore.setState({ page: 'agents' })
+    render(<DesktopSidebarTop />)
+    expect(desktopLightsOn()).toBe(true)
+    const parked: Array<[string, () => void, () => void]> = [
+      ['Settings', () => useSettingsStore.setState({ settingsOpen: true }), () => useSettingsStore.setState({ settingsOpen: false })],
+      ['Zen', () => zenStore.setState({ on: true }), () => zenStore.setState({ on: false })],
+      ['another page', () => usePageViewStore.setState({ page: 'projects' }), () => usePageViewStore.setState({ page: 'agents' })],
+    ]
+    for (const [name, on, off] of parked) {
+      act(on)
+      expect(desktopLightsOn(), name).toBe(false)
+      act(off)
+      expect(desktopLightsOn(), name).toBe(true)
+    }
   })
 })
 

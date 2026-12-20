@@ -22,7 +22,20 @@ beforeAll(() => {
 
 afterEach(() => cleanup())
 
-function Harness({ show, shown = true, filled = false, fixed = false }: { show: boolean; shown?: boolean; filled?: boolean; fixed?: boolean }): React.JSX.Element {
+interface HarnessProps {
+  show: boolean
+  shown?: boolean
+  filled?: boolean
+  fixed?: boolean
+  px?: { x: number; y: number; w: number; h: number }
+  onPlace?: () => void
+  onSnap?: () => void
+  onToggleFill?: () => void
+}
+
+const FREE = { x: 100, y: 100, w: 400, h: 300 }
+
+function Harness({ show, shown = true, filled = false, fixed = false, px = FREE, onPlace = () => {}, onSnap = () => {}, onToggleFill = () => {} }: HarnessProps): React.JSX.Element {
   const outline = useRef<HTMLDivElement>(null)
   return (
     <div>
@@ -31,7 +44,7 @@ function Harness({ show, shown = true, filled = false, fixed = false }: { show: 
         <DesktopWindowFrame
           id="t1"
           title="Shell"
-          px={{ x: 100, y: 100, w: 400, h: 300 }}
+          px={px}
           area={{ w: 1200, h: 800 }}
           z={1}
           shown={shown}
@@ -45,10 +58,10 @@ function Harness({ show, shown = true, filled = false, fixed = false }: { show: 
           groupIndex={0}
           onFocus={() => {}}
           onMinimise={() => {}}
-          onToggleFill={() => {}}
+          onToggleFill={onToggleFill}
           onClose={() => {}}
-          onPlace={() => {}}
-          onSnap={() => {}}
+          onPlace={onPlace}
+          onSnap={onSnap}
           outline={outline}
         >
           <div data-body="" />
@@ -187,5 +200,35 @@ describe('DesktopWindowFrame: a drag or resize always ends', () => {
     r.rerender(<Harness show fixed />)
     expect(q('[data-desktop-window="t1"]').hasAttribute('data-dragging')).toBe(false)
     expect(overlayClaims().length).toBe(base)
+  })
+})
+
+describe('DesktopWindowFrame: narrow (fixed) never writes geometry', () => {
+  it('guard: fixed: no Fill or Restore button, and a double-click on the title does nothing', () => {
+    const fill = vi.fn()
+    render(<Harness show fixed onToggleFill={fill} />)
+    expect(document.querySelector('[data-desktop-control="fill"]')).toBeNull()
+    act(() => void q('[data-desktop-titlebar]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })))
+    expect(fill).not.toHaveBeenCalled()
+    // Minimise stays.
+    expect(document.querySelector('[data-desktop-control="min"]')).toBeTruthy()
+  })
+
+  it('guard: going narrow mid-drag: no stale wide place is written over the narrow one, and the release commits nothing', () => {
+    const place = vi.fn()
+    const snap = vi.fn()
+    const r = render(<Harness show onPlace={place} onSnap={snap} />)
+    const bar = q('[data-desktop-titlebar]')
+    pointer(bar, 'pointerdown', 200, 110)
+    pointer(bar, 'pointermove', 260, 300)
+    const NARROW = { x: 0, y: 0, w: 1200, h: 800 }
+    r.rerender(<Harness show fixed px={NARROW} onPlace={place} onSnap={snap} />)
+    const win = q('[data-desktop-window="t1"]')
+    expect([win.style.left, win.style.top, win.style.width, win.style.height]).toEqual(['0px', '0px', '1200px', '800px'])
+    pointer(bar, 'pointermove', 4, 300)
+    pointer(bar, 'pointerup', 4, 300)
+    expect(place).not.toHaveBeenCalled()
+    expect(snap).not.toHaveBeenCalled()
+    expect([win.style.left, win.style.top, win.style.width, win.style.height]).toEqual(['0px', '0px', '1200px', '800px'])
   })
 })

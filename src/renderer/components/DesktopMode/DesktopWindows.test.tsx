@@ -79,6 +79,9 @@ import { useDesktopStackingStore } from '@/stores/desktop-stacking'
 import { emptyDesktopState } from '@/lib/desktop-mode/types'
 import { focusWindow, minimiseWindow, toggleFill } from '@/lib/desktop-mode/window-actions'
 import { desktopDrawerHooks } from '@/stores/panels'
+import { DesktopNarrowContext } from './DesktopNarrowFrame'
+import { defaultDockActions, desktopDockActions } from '@/lib/desktop-mode/dock-actions'
+import type { DesktopOp } from '@/lib/desktop-mode/types'
 
 const KEY = 'primary|p-website:w-1'
 const ctx = { room: room as never, key: KEY }
@@ -374,5 +377,67 @@ describe('DesktopWindows', () => {
     await act(async () => {})
     expect(sent).toEqual([])
     expect(frame(container, 'chat').style.display).toBe('none')
+  })
+})
+
+describe('DesktopWindows, narrow (the windows as tabs)', () => {
+  const narrow = (onCount?: (n: number) => void) =>
+    render(
+      <DesktopNarrowContext.Provider value>
+        <DesktopWindows desktopKey={KEY} rootPath="/w/website" onCount={onCount} />
+      </DesktopNarrowContext.Provider>,
+    )
+  /** A snap, fill or restore key; true when something took it. */
+  const deskKey = (code: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown'): boolean => {
+    const ev = new KeyboardEvent('keydown', { key: code, code, ctrlKey: true, metaKey: true, bubbles: true, cancelable: true })
+    act(() => void window.dispatchEvent(ev))
+    return ev.defaultPrevented
+  }
+
+  it('guard: narrow: a title double-click, the fill button (not drawn) and every snap, fill or restore key send no geometry op', async () => {
+    const sent: DesktopOp[] = []
+    const mem = memoryDesktopBackend()
+    setDesktopBackend({ load: mem.load, apply: async (k, t, ops) => (sent.push(...ops), mem.apply(k, t, ops)) })
+    const { container } = narrow()
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    await act(async () => {})
+    sent.length = 0
+    const win = frame(container, 'chat')
+    expect(win.style.display).toBe('')
+    expect(win.querySelector('[data-desktop-control="fill"]')).toBeNull()
+    await act(async () => void fireEvent.doubleClick(win.querySelector('[data-desktop-titlebar]')!))
+    for (const code of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'] as const) expect(deskKey(code), code).toBe(false)
+    await act(async () => {})
+    expect(sent.filter((o) => o.op === 'place' || o.op === 'move' || o.op === 'slot')).toEqual([])
+    expect(sent).toEqual([])
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.slot).toBeUndefined()
+    expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat.min).toBeFalsy()
+  })
+
+  it('guard: narrow: when the focused window is minimised elsewhere, the top open window shows, not an empty desktop', async () => {
+    const counts: number[] = []
+    const { container } = narrow((n) => void counts.push(n))
+    await vi.waitFor(() => expect(useDesktopModeStore.getState().desktops[KEY].state.windows.chat).toBeTruthy())
+    await act(async () => {
+      await useDesktopModeStore.getState().apply(KEY, [{ op: 'place', id: 't1', r: [0, 0, 0.5, 0.5] }])
+      focusWindow(ctx, 't1')
+      focusWindow(ctx, 'chat')
+    })
+    expect(frame(container, 'chat').style.display).toBe('')
+    // Another client minimises the focused window (no focus handed on here).
+    await act(async () => void (await useDesktopModeStore.getState().apply(KEY, [{ op: 'min', id: 'chat', on: true }])))
+    expect(frame(container, 'chat').style.display).toBe('none')
+    expect(frame(container, 't1').style.display).toBe('')
+    expect(counts.at(-1)).toBe(1)
+  })
+})
+
+describe('DesktopWindows, the dock\'s actions', () => {
+  it('guard: of two window layers, the first going away leaves the dock with the other\'s actions', () => {
+    const first = render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    render(<DesktopWindows desktopKey={KEY} rootPath="/w/website" />)
+    expect(desktopDockActions()).not.toBe(defaultDockActions)
+    first.unmount()
+    expect(desktopDockActions()).not.toBe(defaultDockActions)
   })
 })
