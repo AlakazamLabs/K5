@@ -2,7 +2,6 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { floatMaterial, MENU_LIST, MENU_ROW } from '@/components/ui/float-material'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
 import { PickerOptionLabel, PickerTriggerLabel } from './picker-label'
-import { useTip } from '@/lib/tip'
 
 interface FocusGroupOption {
   id: string | null
@@ -26,9 +25,13 @@ interface FocusGroupDropdownProps {
    *  shorter trigger, so it clears the row's edges. Glass sets the pill's
    *  own height, so this only changes Terminal. */
   fitRow?: boolean
-  /** A 32px square trigger with the group's colour and initial (Desktop
-   *  mode's collapsed rail); the menu then opens at its own width. */
+  /** A 32px trigger with an edge, a group glyph in the group's colour and
+   *  its initial (Desktop mode's collapsed rail), so it never reads as one
+   *  more agent; the menu then opens at its own width. */
   compact?: boolean
+  /** Terminal's cut on the full trigger (Desktop mode's sidebar foot, beside
+   *  the bar's cut server picker). Off, the trigger is today's. */
+  cut?: boolean
 }
 
 export default function FocusGroupDropdown({
@@ -39,8 +42,8 @@ export default function FocusGroupDropdown({
   menuAttributes,
   fitRow = false,
   compact = false,
+  cut = false,
 }: FocusGroupDropdownProps): React.JSX.Element {
-  const tip = useTip()
   const [isOpen, setIsOpen] = useState(false)
   const [search, setSearch] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -53,6 +56,10 @@ export default function FocusGroupDropdown({
     : allOptions
 
   const selected = allOptions.find((o) => o.id === value) ?? allOptions[0] ?? { id: null, name: 'Focus Groups' }
+  // Compact, the name isn't drawn (only its initial), so the tip carries it
+  // whatever the setting, as a cut-off name's does.
+  const compactName = `Focus group: ${selected.name}`
+  const compactCount = triggerCount ?? selected.count
 
   // The menu is portalled and fixed to the trigger, so no clipping
   // ancestor (a sidebar scroller, a Zen card) cuts it off. It closes on an
@@ -111,17 +118,18 @@ export default function FocusGroupDropdown({
           type="button"
           data-focus-group-trigger=""
           data-focus-group-compact=""
+          data-k2-chamfer="control"
           data-material="frost"
           data-frost-shape="round"
           data-nav-control=""
           aria-haspopup="listbox"
           aria-expanded={isOpen}
-          aria-label={`Focus group: ${selected.name}${(triggerCount ?? selected.count) !== undefined ? ` (${triggerCount ?? selected.count})` : ''}`}
-          title={tip(`Focus group: ${selected.name}`)}
+          aria-label={`${compactName}${compactCount !== undefined ? `, ${compactCount} ${compactCount === 1 ? 'agent' : 'agents'}` : ''}`}
+          title={compactName}
           onClick={() => setIsOpen(!isOpen)}
-          className="flex h-8 w-8 flex-shrink-0 items-center justify-center gap-1 text-[11px] font-semibold text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] hover:text-[var(--color-text-primary)] transition-colors cursor-pointer"
+          className="flex h-8 w-8 flex-shrink-0 items-center justify-center gap-[3px] border border-[var(--color-border)] text-[11px] font-semibold text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] hover:text-[var(--color-text-primary)] transition-colors cursor-pointer"
         >
-          {selected.color && <span className="h-2 w-2 flex-shrink-0" style={{ backgroundColor: selected.color }} />}
+          <GroupGlyph color={selected.color} />
           <span aria-hidden="true">{selected.name.charAt(0).toUpperCase()}</span>
         </button>
       ) : (
@@ -131,6 +139,7 @@ export default function FocusGroupDropdown({
           data-material="frost"
           data-frost-shape="pill"
           data-nav-picker=""
+          data-k2-chamfer={cut ? 'control' : undefined}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
           onClick={() => setIsOpen(!isOpen)}
@@ -217,5 +226,15 @@ export default function FocusGroupDropdown({
         </div>
       )}
     </div>
+  )
+}
+
+/** A group: two stacked squares, the front one in the group's colour. */
+function GroupGlyph({ color }: { color?: string | null }): React.JSX.Element {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" data-focus-group-glyph="" className="flex-shrink-0">
+      <rect x="3.5" y="0.5" width="8" height="8" fill="none" stroke="currentColor" strokeWidth="1" />
+      <rect x="0" y="3" width="9" height="9" fill={color ?? 'currentColor'} />
+    </svg>
   )
 }

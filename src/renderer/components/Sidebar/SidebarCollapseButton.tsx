@@ -31,7 +31,15 @@ const NAV_COLLAPSE_SETTLE_MS = 400
  *  finishes the slot opens and « slides in as the main action shrinks
  *  (instant under reduced motion). Closed, « is out of the tab order and
  *  the accessibility tree, and inert. */
-export function SidebarCollapseButton({ footer = false }: { footer?: boolean } = {}): React.JSX.Element | null {
+export function SidebarCollapseButton({
+  footer = false,
+  railClassName,
+}: {
+  footer?: boolean
+  /** The rail form's classes in place of today's (Desktop mode's rail draws
+   *  » as its search and + are, with no plate of its own). */
+  railClassName?: string
+} = {}): React.JSX.Element | null {
   const tip = useTip()
   const collapsed = useSidebarStore((s) => s.isCollapsed)
   const toggle = useSidebarStore((s) => s.toggle)
@@ -47,7 +55,10 @@ export function SidebarCollapseButton({ footer = false }: { footer?: boolean } =
       data-material="frost"
       data-frost-shape="round"
       data-nav-control=""
-      className="no-drag flex items-center justify-center w-8 h-8 flex-shrink-0 bg-white/[0.04] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-white/[0.08] transition-colors"
+      className={
+        railClassName ??
+        'no-drag flex items-center justify-center w-8 h-8 flex-shrink-0 bg-white/[0.04] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-white/[0.08] transition-colors'
+      }
       onClick={() => toggle()}
       title={tip(label)}
       aria-label={label}
