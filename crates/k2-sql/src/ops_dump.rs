@@ -10,18 +10,26 @@ fn dump_name(tag: &str) -> String {
     format!(".k2/db/dumps/{}-{}{tag}.dump", now_secs(), &uuid::Uuid::new_v4().simple().to_string()[..8])
 }
 
-/// The file pg_dump writes into, only for this user from its first byte on:
-/// it holds every row, the people's addresses with them. Only while an agent
-/// of the workspace runs as another user of this machine (`shared`) may
-/// others read a dump it asked for, so that agent can read it.
-/// Never a link (an `--out` named as one is refused).
-/// Whether the file is new.
-fn private_file(dest: &std::path::Path, shared: bool) -> Result<bool, OpsError> {
+/// The mode of a new dump of workspace `project_id`: 0600 by default, since
+/// it holds every row, the people's addresses with them. 0644 only for a
+/// dump asked for while an agent of that very workspace runs in the sandbox
+/// under a user of its own (`sandboxed`: those workspaces), so that agent
+/// can read its dump. The one made before a removal is always 0600.
+pub fn dump_mode(whose: For, sandboxed: &[String], project_id: &str) -> u32 {
+    if whose == For::Asked && sandboxed.iter().any(|w| w == project_id) {
+        0o644
+    } else {
+        0o600
+    }
+}
+
+/// The file pg_dump writes into, with its `mode` from its first byte on.
+/// Never a link (an `--out` named as one is refused). Whether the file is
+/// new.
+fn private_file(dest: &std::path::Path, mode: u32) -> Result<bool, OpsError> {
     let new = std::fs::symlink_metadata(dest).is_err();
-    #[cfg(unix)]
-    let mode = if shared { 0o644 } else { 0o600 };
     #[cfg(not(unix))]
-    let _ = shared;
+    let _ = mode;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -37,8 +45,8 @@ fn private_file(dest: &std::path::Path, shared: bool) -> Result<bool, OpsError> 
 
 /// Who a dump is for: one asked for, or the one K2 makes before it deletes
 /// people (never readable by others, whoever runs in the workspace).
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum For {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum For {
     Asked,
     Safety,
 }
@@ -60,7 +68,7 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_
     let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];
     let more: &[&str] = if whose == For::Safety { &[LOCK_WAIT] } else { &[] };
     let args = [&args[..], more, &["-f", &dest_s]].concat();
-    let new = private_file(&dest, whose == For::Asked && crate::host::get().agent_is_another_user(project_id, ws_path))?;
+    let new = private_file(&dest, dump_mode(whose, &crate::host::get().sandboxed_workspaces(), project_id))?;
     ops.run_cmd(&cl.client_bin(ops, "pg_dump"), &args, &[("PGPASSWORD", pw.as_str())], None).map_err(|e| {
         // Half a dump on a full disk helps nobody; a file that was there stays.
         if new {
@@ -89,7 +97,7 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_
     let sidecar_bytes = serde_json::to_vec_pretty(&sidecar)
         .map_err(|e| OpsError::Engine(format!("serialize grants sidecar: {e}")))?;
     // Only this user's from its first byte on, too.
-    private_file(&sidecar_dest, false)?;
+    private_file(&sidecar_dest, 0o600)?;
     std::fs::write(&sidecar_dest, &sidecar_bytes)
         .map_err(|e| OpsError::Engine(format!("write {sidecar_rel}: {e}")))?;
     Ok(serde_json::json!({ "ok": true, "path": rel, "grantsPath": sidecar_rel, "format": "custom" }))

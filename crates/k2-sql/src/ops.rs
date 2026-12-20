@@ -126,7 +126,7 @@ mod restore_run;
 #[path = "ops_dump.rs"]
 mod dump_to_file;
 use dump_to_file::{dump_file, REMOVAL_RUNNING};
-pub use dump_to_file::{dump_before_removal, dump_reads_back};
+pub use dump_to_file::{dump_before_removal, dump_mode, dump_reads_back, For as DumpFor};
 pub(crate) use dump_to_file::refuse_if_held;
 #[cfg(test)]
 #[path = "owner_tables_real_pg.rs"]

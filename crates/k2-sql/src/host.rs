@@ -91,12 +91,12 @@ impl ResolveCallerError {
 
 /// Daemon callbacks used by `k2-sql`.
 pub trait SqlHost: Send + Sync {
-    /// Is an agent of workspace `project_id` (its folder: `path`) running
-    /// under another user of this machine right now (the micro-VM sandbox
-    /// gives each session its own)? Every other agent, behind the folder
-    /// fence too, runs as the daemon's user.
-    fn agent_is_another_user(&self, _project_id: &str, _path: &str) -> bool {
-        false
+    /// The workspaces (project ids) with an agent running under another
+    /// user of this machine right now (the micro-VM sandbox gives each
+    /// session its own). Every other agent, behind the folder fence too,
+    /// runs as the daemon's user.
+    fn sandboxed_workspaces(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Why nothing may put a dump back into `db`, or other contents, now:

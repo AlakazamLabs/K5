@@ -340,30 +340,53 @@ fn map_ws_result(
 
 struct DaemonSqlHost;
 
-/// Tests: the folders of workspaces that read as having a sandboxed agent.
+/// The workspaces these sessions (`(key, cwd)`) belong to: the one whose
+/// pinned chat it is (keyed by its id), else the one whose folder holds its
+/// cwd, the innermost when one is nested in another (a session in a nested
+/// workspace's folder is that workspace's, not its parent's). `projects`:
+/// `(id, path)`.
+pub(crate) fn session_workspaces(sessions: &[(String, Option<String>)], projects: &[(String, String)]) -> Vec<String> {
+    let holds = |path: &str, cwd: &str| {
+        let path = path.trim_end_matches('/');
+        !path.is_empty() && (cwd == path || cwd.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (key, cwd) in sessions {
+        let by_key = projects.iter().find(|(id, _)| id == key).map(|(id, _)| id.clone());
+        let by_cwd = || {
+            let cwd = cwd.as_deref()?.trim_end_matches('/');
+            projects.iter().filter(|(_, p)| holds(p, cwd)).max_by_key(|(_, p)| p.trim_end_matches('/').len()).map(|(id, _)| id.clone())
+        };
+        if let Some(w) = by_key.or_else(by_cwd) {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
+/// Tests: folders where a sandboxed agent's session reads as running (its
+/// workspace is found as for a real one).
 #[cfg(test)]
 pub(crate) static SANDBOXED_FOLDERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 impl SqlHost for DaemonSqlHost {
-    fn agent_is_another_user(&self, project_id: &str, path: &str) -> bool {
-        #[cfg(test)]
-        if SANDBOXED_FOLDERS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
-            return true;
-        }
-        // The workspace's own sessions, as a removed workspace's are found:
-        // its pinned chat, and a folder inside it that no workspace nested
-        // in it owns.
-        let sandboxed: Vec<(String, Option<String>)> = crate::v2_session_map::snapshot()
+    fn sandboxed_workspaces(&self) -> Vec<String> {
+        let sessions: Vec<(String, Option<String>)> = crate::v2_session_map::snapshot()
             .into_iter()
             .filter(|(_, s)| matches!(s.sandbox, k2_core::terminal::SandboxSpec::Microvm))
             .map(|(name, s)| (name, s.cwd.as_ref().map(|p| p.to_string_lossy().into_owned())))
             .collect();
-        if sandboxed.is_empty() {
-            return false;
+        #[cfg(test)]
+        let sessions: Vec<(String, Option<String>)> =
+            sessions.into_iter().chain(SANDBOXED_FOLDERS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| (String::new(), Some(p.clone())))).collect();
+        if sessions.is_empty() {
+            return Vec::new();
         }
-        let Ok(projects) = k2_core::projects_ops::projects_list() else { return false };
-        let paths: Vec<String> = projects.into_iter().map(|p| p.path).collect();
-        !crate::v2_session_map::select_workspace_session_keys(&sandboxed, project_id, path, &paths).is_empty()
+        let Ok(projects) = k2_core::projects_ops::projects_list() else { return Vec::new() };
+        let projects: Vec<(String, String)> = projects.into_iter().map(|p| (p.id, p.path)).collect();
+        session_workspaces(&sessions, &projects)
     }
 
     fn db_held(&self, db: &str) -> Option<String> {
@@ -499,6 +522,27 @@ pub fn init_host() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whose dump others may read: a sandboxed session in a workspace
+    /// nested in another's folder, or in a sibling whose name begins the
+    /// same, changes nothing for that other workspace; one of its own does,
+    /// for a dump it asks for, never for the one before a removal.
+    #[test]
+    fn a_dump_is_shared_only_for_a_sandboxed_agent_of_its_own_workspace() {
+        use k2_sql::ops::{dump_mode, DumpFor};
+        let projects: Vec<(String, String)> = [("a", "/ws/a"), ("nested", "/ws/a/sub"), ("sibling", "/ws/ab")].iter().map(|(i, p)| (i.to_string(), p.to_string())).collect();
+        let session = |key: &str, cwd: &str| (key.to_string(), Some(cwd.to_string()));
+        let mode = |sessions: &[(String, Option<String>)], whose| dump_mode(whose, &session_workspaces(sessions, &projects), "a");
+        let others = [session("tab-1", "/ws/a/sub"), session("tab-2", "/ws/a/sub/deeper/"), session("tab-3", "/ws/ab"), session("tab-4", "/elsewhere"), session("nested", "/ws/a")];
+        assert_eq!(session_workspaces(&others, &projects), ["nested", "sibling"]);
+        assert_eq!(mode(&others, DumpFor::Asked), 0o600, "another workspace's sessions, nested or sibling, leave a's dump private");
+        for own in [session("tab-5", "/ws/a"), session("tab-6", "/ws/a/docs"), session("a", "/elsewhere")] {
+            let with: Vec<_> = others.iter().cloned().chain([own.clone()]).collect();
+            assert_eq!(mode(&with, DumpFor::Asked), 0o644, "a's own sandboxed session {own:?}: the dump it asks for is readable");
+            assert_eq!(mode(&with, DumpFor::Safety), 0o600, "the dump before a removal stays private with {own:?}");
+        }
+        assert_eq!(mode(&[], DumpFor::Asked), 0o600);
+    }
 
     #[test]
     fn get_create_is_405() {
