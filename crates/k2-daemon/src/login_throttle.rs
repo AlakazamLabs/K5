@@ -342,11 +342,13 @@ impl LoginLimiter {
         g.reset.hits.clear();
         g.pair.hits.clear();
         g.login_link.hits.clear();
+        g.device_pair.hits.clear();
         g.connect_fails.clear();
         g.skin_fails.clear();
         g.reset_fails.clear();
         g.pair_fails.clear();
         g.login_link_fails.clear();
+        g.device_pair_fails.clear();
     }
 }
 
@@ -687,6 +689,22 @@ mod tests {
                 "the oldest key is the one evicted"
             );
         });
+    }
+
+    /// A reset forgets the pairing table and its ceiling too.
+    #[test]
+    fn reset_forgets_the_pairing_table_too() {
+        let l = LoginLimiter::new();
+        for _ in 0..GLOBAL_FAIL_LIMIT {
+            l.record_global_failure(Door::DevicePair, 1000);
+        }
+        for _ in 0..3 {
+            l.check_and_record_with_limit("child-pair-code:phone-1", 2, 1000);
+        }
+        assert!(l.is_limited("child-pair-code:phone-1", 2, 1000));
+        l.reset();
+        assert!(!l.is_limited("child-pair-code:phone-1", 2, 1000), "the bucket");
+        assert!(!l.global_ceiling_reached(Door::DevicePair, 1000), "the ceiling");
     }
 
     /// Pairing and sign-in each have their own table and ceiling.

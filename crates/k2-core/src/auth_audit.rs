@@ -44,7 +44,8 @@ pub struct AuditEvent {
     /// only when set.
     pub actor: Option<String>,
     /// One fact the outcome doesn't say (a watch code: how the phone says it
-    /// checked the person, `biometric` or `passcode`). Written only when set.
+    /// vouched for it: `biometric`, `passcode` or `paired_watch`). Written
+    /// only when set.
     pub detail: Option<String>,
 }
 
