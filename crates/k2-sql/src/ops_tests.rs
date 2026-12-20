@@ -678,3 +678,58 @@ fn from_17_on_the_whole_transaction_has_the_servers_limit() {
     assert_eq!(k2_root_proto::pg_major::safe_pgoptions(17), format!("{} -c transaction_timeout=60s", k2_root_proto::pg_major::SAFE_PGOPTIONS));
     assert!(!k2_root_proto::pg_major::SAFE_PGOPTIONS.contains("transaction_timeout"));
 }
+
+/// A grant kept in the file beside the records as moved, but taken back and
+/// made again since (another time on record), isn't taken for a moved one:
+/// its App stays on the login and the records don't name it.
+#[test]
+fn a_kept_move_of_a_grant_made_again_since_is_not_recorded() {
+    let _g = crate::sql_server_test_lock();
+    k2_core::db::init_for_tests();
+    let (db_id, owner, ws) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let name = format!("kept_{}", &db_id[..8]);
+    let row = DbRow {
+        id: db_id.clone(),
+        name: name.clone(),
+        project_id: owner.clone(),
+        agent_secret_ref: None,
+        migrator_secret_ref: None,
+        status: "active".into(),
+        bind_role: None,
+    };
+    let file = k2_core::paths::k2_home().join("db").join(format!("grants-moved-{db_id}.json"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let inherit = || -> String {
+        k2_core::db::shared().lock().query_row("SELECT inherit_from FROM app_db_connections WHERE database_name = ?1", [&name], |r| r.get(0)).unwrap()
+    };
+    let recorded = || moved::of(&k2_core::db::shared().lock(), &db_id).unwrap();
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        conn.execute(
+            "INSERT INTO sql_grants (database_id, project_id, level, can_manage, created_at, updated_at) VALUES (?1, ?2, 'read', 0, 200, 200)",
+            rusqlite::params![db_id, ws],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO app_db_connections (app_id, database_name, database_project, group_role, login_role, inherit_from, created_by, created_at) VALUES (?4, ?1, ?2, 'g', 'l', ?3, 'owner', 1)",
+            rusqlite::params![name, owner, default_agent_role(&ws), format!("app-{}", &db_id[..8])],
+        )
+        .unwrap();
+    }
+    // Kept with the time of a grant since taken back: not moved.
+    std::fs::write(&file, format!("{{\"{ws}\": 100}}")).unwrap();
+    moved::record(&row, &[]).expect("record");
+    assert_eq!(inherit(), default_agent_role(&ws), "the App stays on the login");
+    assert!(!recorded().contains(&ws), "the records don't name it as moved");
+    assert!(!file.exists(), "the file is read and goes");
+    // Kept with the time on record: moved.
+    std::fs::write(&file, format!("{{\"{ws}\": 200}}")).unwrap();
+    moved::record(&row, &[]).expect("record");
+    assert_eq!(inherit(), groups::group_role(&name, &ws), "the App is on the grant's role");
+    assert!(recorded().contains(&ws), "the records name it as moved");
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    conn.execute("DELETE FROM app_db_connections WHERE database_name = ?1", [&name]).unwrap();
+    conn.execute("DELETE FROM sql_grants WHERE database_id = ?1", [&db_id]).unwrap();
+}

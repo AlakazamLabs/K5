@@ -129,9 +129,13 @@ pub(super) fn record(row: &super::DbRow, projects: &[String]) -> Result<(), OpsE
 }
 
 fn record_once(row: &super::DbRow, projects: &[String]) -> Result<(), String> {
-    let had: Vec<String> = pending(&row.id).into_keys().collect();
+    let kept = pending(&row.id);
     let h = k2_core::db::shared();
     let conn = h.lock();
+    // Only a grant the file names as it is on record now: one taken back and
+    // made again since has another time, and wasn't moved.
+    let now = made(&conn, &row.id).map_err(|e| e.to_string())?;
+    let had: Vec<String> = kept.into_iter().filter(|(p, at)| now.get(p) == Some(at)).map(|(p, _)| p).collect();
     let all: Vec<String> = projects.iter().chain(had.iter()).cloned().collect();
     let write = || -> rusqlite::Result<()> {
         for p in &all {
