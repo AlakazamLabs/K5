@@ -406,6 +406,7 @@ pub(crate) fn wait_for_tests(sid: &str, project_id: Option<&str>, cwd: Option<&s
 
 /// How long to wait before try `tries + 1` for a session whose workspace's
 /// standing can't be read: 10 s, doubling, at most 10 minutes.
+#[cfg(unix)]
 pub(crate) fn unreadable_retry_after(tries: u32) -> Duration {
     Duration::from_secs((10u64 << tries.saturating_sub(1).min(6)).min(600))
 }

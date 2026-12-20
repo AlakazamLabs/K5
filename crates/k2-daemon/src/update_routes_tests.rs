@@ -1373,6 +1373,7 @@ fn boot_verifier_clears_marker_when_the_new_version_is_live() {
     assert!(!pending_update_path().exists(), "marker cleared on success");
 }
 
+#[cfg(target_os = "linux")]
 use std::io::Write as _;
 
 const SERVED: Option<Duration> = Some(CONFIRMED_AFTER);

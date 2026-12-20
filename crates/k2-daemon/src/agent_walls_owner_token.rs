@@ -300,6 +300,8 @@ pub(crate) struct Bounds {
     pub(crate) until: Instant,
     depth: usize,
     dirs: usize,
+    // Read by the Linux process scan only.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pids: usize,
 }
 
