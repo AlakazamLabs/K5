@@ -532,6 +532,11 @@ pub fn notify(i: &Inbound) -> Notified {
     let body = i.body();
     let text = String::from_utf8_lossy(&body).to_string();
     let plan = l.plan.clone().unwrap_or_else(|| i.plan.clone());
+    // A retired agent's message (one it took before the retire) is kept in
+    // its inbox only: never a Thread line, and its terminal's funnel
+    // refuses the typing.
+    let retired = crate::retire_guard::blocked(crate::retire_guard::Subject { project_id: Some(&ws.id), ..Default::default() })
+        .and_then(crate::retire_guard::Blocked::retired);
     let mut pending_pointer = false;
     let mut pane_held = false;
     // Typed into its agent's terminal in this landing (the row's end state).
@@ -622,6 +627,14 @@ pub fn notify(i: &Inbound) -> Notified {
             }
             Target::Inbox { pointer } => {
                 let ok = inbox(i, &ws, &text, &mut l, *pointer, plan.wake);
+                if !ok {
+                    pending_pointer = true;
+                }
+                ok
+            }
+            Target::Thread(_) if retired.is_some() => {
+                k2_core::agent_retirement::note_refusal(retired.as_deref().unwrap_or_default(), &i.from, k2_core::agent_retirement::path::POSTAL);
+                let ok = inbox(i, &ws, &text, &mut l, false, false);
                 if !ok {
                     pending_pointer = true;
                 }
