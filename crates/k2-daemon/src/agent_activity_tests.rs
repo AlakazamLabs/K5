@@ -147,7 +147,7 @@ fn acting(rights: &'static str, agent: &str) -> Acting {
 fn rows_of(session: &str, f: impl FnOnce()) -> Vec<Row> {
     f();
     let g = WAITING.lock().unwrap_or_else(|p| p.into_inner());
-    g.iter().filter(|w| w.row.session_id == session).map(|w| w.row.clone()).collect()
+    g.iter().filter(|w| w.who.session_id == session).filter_map(built).collect()
 }
 
 #[test]
@@ -237,4 +237,66 @@ fn a_switch_keeps_on_or_off_and_nothing_else() {
     assert_eq!(form.switch_value(), "false", "field and value in a query");
     let r = rows_of("s-switch", || finish(set, Acting { session_id: "s-switch".into(), ..acting(RIGHTS_OWN, "sales") }, names(set, &json!({"project": "p", "fields": {"agent_enabled": false}}).to_string()), "200 OK", "{}"));
     assert_eq!((r[0].target.as_str(), r[0].value.as_str()), ("agent_enabled", "false"));
+}
+
+/// A name never keeps a credential: a URL's or a DSN's login and query are
+/// cut off, and a name shaped like a token is left out, in every field.
+#[test]
+fn a_name_never_holds_a_credential() {
+    let t = |key: &str, v: &str| {
+        let mut m = serde_json::Map::new();
+        m.insert(key.to_string(), Value::String(v.to_string()));
+        target("/cli/publish/subdomain/claim", Value::Object(m))
+    };
+    assert_eq!(t("target", "https://ada:pw-77@h.example/p/q?token=abc&x=1#frag"), "https://h.example/p/q");
+    assert_eq!(t("db", "postgres://admin:hunter2@db.internal:5432/app?sslmode=require"), "postgres://db.internal:5432/app");
+    assert_eq!(t("host", "admin:hunter2@db.internal"), "db.internal");
+    assert_eq!(t("file", "report.pdf?X-Amz-Signature=abc123"), "report.pdf");
+    assert_eq!(t("to", "alice@example.com"), "alice@example.com", "an email address stays");
+    for token in ["ghp_0123456789abcdefghijklmnopqrstuvwxyzAB", "sk-ant-api03-abcdefghijklmnop0123456789", "k2skn_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXRleHQ"] {
+        assert_eq!(t("id", token), "", "{token}");
+    }
+    // The agent it acts for and the ref an answer names go through the same.
+    let who = Acting { session_id: "s-cred".into(), ..acting(RIGHTS_OWNER, "sales") };
+    let n = names("/cli/done", &json!({ "agent": "https://u:p@ops.example/x?k=v" }).to_string());
+    let r = rows_of("s-cred", || finish("/cli/done", who, n, "200 OK", r#"{"ok":true,"id":"https://u:p@h.example/r?token=t"}"#));
+    assert_eq!((r[0].acted_for.as_str(), r[0].reference.as_str()), ("https://ops.example/x", "https://h.example/r"));
+}
+
+/// Every route that sets settings or configuration keeps the keys only.
+#[test]
+fn a_configuration_route_keeps_keys_only() {
+    for path in ["/cli/app/config", "/cli/mail/config/set", "/cli/compliance/settings", "/cli/app/resources/settings", "/cli/compute/share/settings/set"] {
+        let got = target(path, json!({"app": "shop", "DATABASE_URL": "postgres://u:hunter2@h/db", "path": "/srv/secret-value"}));
+        assert_eq!(got, "DATABASE_URL, path", "{path}");
+    }
+}
+
+/// A body is kept for the writer and read there; a long one is not read, and
+/// a long value is skipped without a copy.
+#[test]
+fn a_body_is_read_by_the_writer_and_only_a_short_one() {
+    let path = "/cli/workspace/msg";
+    let mut n = Names::default();
+    n.hold_body(path, json!({"target": "ops"}).to_string().as_bytes());
+    assert_eq!(n.target(), "", "nothing read on the request");
+    assert_eq!(n.settled(path).target(), "ops", "the writer reads it");
+    let mut big = Names::default();
+    big.hold_body(path, json!({"target": "ops", "text": "x".repeat(MAX_BODY)}).to_string().as_bytes());
+    assert_eq!((big.pending.is_none(), big.settled(path).target()), (true, String::new()), "over the cap: not kept, not read");
+    assert_eq!(names(path, &json!({"target": "y".repeat(MAX_SCALAR + 1)}).to_string()).target(), "");
+    assert_eq!(names(path, &json!({"to": ["ops", {"deep": "x".repeat(10_000)}, "qa"]}).to_string()).target(), "ops +2");
+}
+
+/// A prune never runs while the server starts, then once an hour; a write
+/// that keeps failing is tried less often.
+#[test]
+fn a_prune_waits_after_a_start_and_a_failing_write_backs_off() {
+    let m = |n: u64| Duration::from_secs(60 * n);
+    assert!(!prune_due(Duration::ZERO, None), "not at a start");
+    assert!(!prune_due(m(9), None));
+    assert!(prune_due(m(10), None));
+    assert!(!prune_due(m(30), Some(m(20))));
+    assert!(prune_due(m(90), Some(m(60))));
+    assert_eq!((flush_wait(1), flush_wait(3), flush_wait(30)), (Duration::from_secs(2), Duration::from_secs(8), FLUSH_BACKOFF_MAX));
 }

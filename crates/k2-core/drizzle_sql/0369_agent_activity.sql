@@ -29,6 +29,9 @@ CREATE INDEX IF NOT EXISTS agent_activity_by_agent ON agent_activity (workspace_
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS agent_activity_by_time ON agent_activity (at);
 --> statement-breakpoint
+-- What a change made (a message, a job, a card), for the list's pages.
+CREATE INDEX IF NOT EXISTS agent_activity_by_ref ON agent_activity (ref) WHERE ref != '';
+--> statement-breakpoint
 -- When this server began keeping the list: the first time this ran, in Unix
 -- milliseconds. One row; never written again.
 CREATE TABLE IF NOT EXISTS agent_activity_started (

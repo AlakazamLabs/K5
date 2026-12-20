@@ -19,13 +19,17 @@
 //!   for this record only. No permission check reads it, and one that
 //!   doesn't check out changes nothing, the request included.
 //! - **Names only:** the target comes from a fixed list of keys that name
-//!   things ([`NAME_KEYS`]); a setting is its name, never its value. A
-//!   message's text, a secret, a title or a file's contents is never looked
-//!   at. Values the vault knows are masked as on the activity feed.
-//! - **Cost:** nothing is written on a request. Rows wait in memory and a
-//!   thread writes them once a second in one transaction, at shutdown, and
-//!   before a read. A write that fails is tried again; the change it is
-//!   about already answered.
+//!   things ([`NAME_KEYS`]); a setting is its name, never its value (the one
+//!   value kept is a switch's on or off). A message's text, a secret, a title
+//!   or a file's contents is never looked at. A URL's or a DSN's login and
+//!   query are cut off, and a name that looks like a credential or holds a
+//!   value the vault knows is left out ([`kept_name`]).
+//! - **Cost:** nothing is written or parsed on a request. Its body (up to
+//!   256 KiB; a longer one is not read) and its answer are kept as they are,
+//!   and the writer thread reads the names in them and writes the rows once a
+//!   second in one transaction, at shutdown, and before a read. A write that
+//!   fails is tried again, less often each time; the change it is about
+//!   already answered.
 //!
 //! Not recorded here: changes over a WebSocket (typing in a terminal, live
 //! documents), answers a route writes to the socket itself (file downloads),
@@ -34,7 +38,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -48,7 +52,20 @@ use crate::session_token::ValidatedHook;
 pub const HEADER: &str = "x-k5-acting-passport";
 
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// A write that keeps failing is tried again at most this far apart.
+const FLUSH_BACKOFF_MAX: Duration = Duration::from_secs(60);
 const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+/// The first prune after a start: never while the server is starting.
+const PRUNE_FIRST_AFTER: Duration = Duration::from_secs(600);
+/// Rows one prune step deletes; the write lock is let go between steps.
+const PRUNE_BATCH: usize = 5_000;
+/// The longest request body whose names are read; a longer one gives the
+/// names its query has.
+const MAX_BODY: usize = 256 * 1024;
+/// The most bytes of bodies and answers waiting for the writer at once;
+/// past it a request's are read where it is served (each at most
+/// [`MAX_BODY`] or [`MAX_ANSWER`]).
+const MAX_PENDING: usize = 32 << 20;
 /// The most rows that wait in memory (a database that can't be written).
 const MAX_WAITING: usize = 10_000;
 /// An answer longer than this is not read for how it went: errors are short.
@@ -79,6 +96,51 @@ impl Acting {
             rights,
             proof: if checked { PROOF_CGROUP } else { PROOF_PASSPORT },
         }
+    }
+}
+
+/// Bytes kept for the writer to read, counted against [`MAX_PENDING`].
+pub struct Held(Vec<u8>);
+
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+
+impl Held {
+    /// A copy of `raw`, when it fits in what may wait.
+    fn keep(raw: &[u8]) -> Option<Held> {
+        let n = raw.len();
+        if PENDING.fetch_add(n, Ordering::Relaxed) + n > MAX_PENDING {
+            PENDING.fetch_sub(n, Ordering::Relaxed);
+            return None;
+        }
+        Some(Held(raw.to_vec()))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        PENDING.fetch_sub(self.0.len(), Ordering::Relaxed);
+    }
+}
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        PENDING.fetch_add(self.0.len(), Ordering::Relaxed);
+        Held(self.0.clone())
+    }
+}
+
+impl PartialEq for Held {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for Held {}
+
+impl std::fmt::Debug for Held {
+    /// Its length only: what is in it is never shown.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Held({} bytes)", self.0.len())
     }
 }
 
@@ -144,12 +206,13 @@ pub fn acting_with_owner_rights() -> Option<Acting> {
         .filter(|w| w.rights == RIGHTS_OWNER)
 }
 
-/// The current request's body: the names in it, nothing else is kept.
+/// The current request's body: kept for the writer, which reads the names in
+/// it ([`Names::settle`]).
 pub fn note_body(raw: &[u8]) {
     let _ = CURRENT.try_with(|c| {
         if let Some(n) = c.borrow_mut().as_mut() {
             let path = n.path.clone();
-            n.names.add_body(&path, raw);
+            n.names.hold_body(&path, raw);
         }
     });
 }
@@ -177,35 +240,65 @@ pub fn cell_names(method: &str, path: &str, params: &HashMap<String, String>, bo
     }
     let mut names = Names::default();
     names.add_params(path, params.iter());
-    names.add_body(path, body);
+    names.hold_body(path, body);
     Some(names)
 }
 
 fn finish(path: &str, who: Acting, names: Names, status: &str, body: &str) {
-    let Some(reference) = outcome(status, body) else { return };
-    let for_another = FOR_ANOTHER.contains(&path);
-    let acted_for = if for_another && names.agent != who.agent { names.agent.clone() } else { String::new() };
+    if !status.starts_with('2') {
+        return;
+    }
+    // An answer the writer reads for how it went ([`outcome`]); one that can't
+    // wait is read now.
+    let answer = if body.len() > MAX_ANSWER || !body.trim_start().starts_with('{') {
+        Answer::Read(Some(String::new()))
+    } else {
+        match Held::keep(body.as_bytes()) {
+            Some(h) => Answer::Kept(h),
+            None => Answer::Read(outcome(status, body)),
+        }
+    };
+    if answer == Answer::Read(None) {
+        return;
+    }
+    let key = crate::workspace_roster::map_key_for_session(Some(&who.session_id)).unwrap_or_default();
+    push(Waiting { key, path: path.to_string(), who, names, answer, at: now_ms() });
+}
+
+/// A request's answer, for the row's ref and whether it changed something.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Kept(Held),
+    /// [`outcome`] read already.
+    Read(Option<String>),
+}
+
+/// The row of a waiting change, its names read and cleaned; `None` when the
+/// answer says nothing changed. Without its session's name and the server.
+fn built(w: &Waiting) -> Option<Row> {
+    let reference = match &w.answer {
+        Answer::Kept(h) => outcome("200 OK", &String::from_utf8_lossy(&h.0))?,
+        Answer::Read(r) => r.clone()?,
+    };
+    let names = w.names.settled(&w.path);
+    let for_another = FOR_ANOTHER.contains(&w.path.as_str());
+    let acted_for = if for_another && names.agent != w.who.agent { names.agent.clone() } else { String::new() };
     // The agent it acts for is in `for`, not its target too.
     let target = names.target();
     let target = if for_another && target == names.agent { String::new() } else { target };
-    let key = crate::workspace_roster::map_key_for_session(Some(&who.session_id)).unwrap_or_default();
-    push(Waiting {
-        key,
-        agent: who.agent,
-        row: Row {
-            at: now_ms(),
-            workspace_id: who.workspace_id,
-            session_id: who.session_id,
-            what: verb(path, &names.action),
-            value: names.switch_value(),
-            target,
-            acted_for,
-            reference,
-            rights: who.rights.to_string(),
-            proof: who.proof.to_string(),
-            ..Row::default()
-        },
-    });
+    Some(Row {
+        at: w.at,
+        workspace_id: w.who.workspace_id.clone(),
+        session_id: w.who.session_id.clone(),
+        what: verb(&w.path, &names.action),
+        value: names.switch_value(),
+        target: kept_name(&target),
+        acted_for: kept_name(&acted_for),
+        reference: kept_name(&reference),
+        rights: w.who.rights.to_string(),
+        proof: w.who.proof.to_string(),
+        ..Row::default()
+    })
 }
 
 fn now_ms() -> i64 {
@@ -250,7 +343,6 @@ fn reads(path: &str) -> bool {
         "compute/verify",
         "db/doctor",
         "db/query",
-        "db/rows",
         "docs/claim",
         "docs/cursor",
         "docs/lease",
@@ -399,8 +491,17 @@ const NAME_KEYS: &[&str] = &[
 /// The names among them that may have spaces; any other is kept only as one
 /// word, so a sentence sent under a name is left out.
 const SPACED: &[&str] = &["name", "file", "path", "workspace", "garden", "widget", "group"];
-/// Routes that set settings: the target is the settings' names.
+/// Routes that set settings: the target is the settings' names, never a
+/// value. Any route with a `settings` or `config` part is one
+/// ([`is_settings`]); these are named too.
 const SETTINGS: &[&str] = &["/cli/workspace/set", "/cli/settings/update"];
+
+/// A route that sets settings or configuration ([`SETTINGS`], or a path with a
+/// `settings` or `config` part: `/cli/app/config`, `/cli/mail/config/set`,
+/// `/cli/compliance/settings`, …).
+fn is_settings(path: &str) -> bool {
+    SETTINGS.contains(&path) || path.split('/').any(|p| matches!(p, "settings" | "config"))
+}
 /// The most settings named in one row.
 const MAX_FIELDS: usize = 6;
 
@@ -414,11 +515,46 @@ pub struct Names {
     flags: HashMap<String, bool>,
     /// `value=` beside `field=` in a query or a form, when it is on or off.
     flag_param: Option<bool>,
+    /// The request's body, until the writer reads it ([`Names::settled`]).
+    pending: Option<Held>,
     agent: String,
     action: String,
 }
 
 impl Names {
+    /// Keep a request's body for the writer; read it now when too much
+    /// waits already. A body over [`MAX_BODY`] is not read.
+    fn hold_body(&mut self, path: &str, raw: &[u8]) {
+        if raw.len() > MAX_BODY {
+            return;
+        }
+        match Held::keep(raw) {
+            Some(h) => self.pending = Some(h),
+            None => self.add_body(path, raw),
+        }
+    }
+
+    /// These names with the kept body read.
+    fn settled(&self, path: &str) -> Names {
+        let mut n = Names { pending: None, ..self.clone_without_body() };
+        if let Some(h) = &self.pending {
+            n.add_body(path, &h.0);
+        }
+        n
+    }
+
+    fn clone_without_body(&self) -> Names {
+        Names {
+            best: self.best.clone(),
+            fields: self.fields.clone(),
+            flags: self.flags.clone(),
+            flag_param: self.flag_param,
+            pending: None,
+            agent: self.agent.clone(),
+            action: self.action.clone(),
+        }
+    }
+
     /// `true` | `false`: the change set one switch (an on/off setting) to that;
     /// else empty.
     fn switch_value(&self) -> String {
@@ -447,7 +583,7 @@ impl Names {
             return;
         }
         match key {
-            "agent" if token_shaped(value) => self.agent = clip(value),
+            "agent" if token_shaped(value) => self.agent = clip(&kept_name(value)),
             "action" => self.action = value.to_string(),
             _ => {}
         }
@@ -456,23 +592,28 @@ impl Names {
         if !one_line || !(SPACED.contains(&key) || token_shaped(value)) {
             return;
         }
+        // A URL's login and query never; a credential never.
+        let value = kept_name(value);
+        if value.is_empty() {
+            return;
+        }
         if self.best.as_ref().is_none_or(|(r, _)| rank < *r) {
-            self.best = Some((rank, clip(value)));
+            self.best = Some((rank, clip(&value)));
         }
     }
 
-    fn add_several(&mut self, key: &str, values: &[Value]) {
+    fn add_several(&mut self, key: &str, first: Option<&str>, n: usize) {
         let before = self.best.clone();
-        if let Some(first) = values.first().and_then(Value::as_str) {
+        if let Some(first) = first {
             self.add(key, first);
         }
-        if let (true, Some((_, v))) = (values.len() > 1 && self.best != before, self.best.as_mut()) {
-            v.push_str(&format!(" +{}", values.len() - 1));
+        if let (true, Some((_, v))) = (n > 1 && self.best != before, self.best.as_mut()) {
+            v.push_str(&format!(" +{}", n - 1));
         }
     }
 
     fn add_params<'a>(&mut self, path: &str, params: impl Iterator<Item = (&'a String, &'a String)>) {
-        let settings = SETTINGS.contains(&path);
+        let settings = is_settings(path);
         for (k, v) in params {
             if !settings {
                 self.add(k, v);
@@ -485,6 +626,9 @@ impl Names {
     }
 
     fn add_body(&mut self, path: &str, raw: &[u8]) {
+        if raw.len() > MAX_BODY {
+            return;
+        }
         let Ok(s) = std::str::from_utf8(raw) else { return };
         let s = s.trim_start();
         if !s.starts_with('{') {
@@ -494,7 +638,7 @@ impl Names {
             }
             return;
         }
-        if SETTINGS.contains(&path) {
+        if is_settings(path) {
             if let Ok(SettingNames(names)) = serde_json::from_str(s) {
                 for (k, flag) in names.iter().filter(|(k, _)| !NOT_A_SETTING.contains(&k.as_str()) && token_shaped(k)) {
                     let k = clip(k);
@@ -509,19 +653,82 @@ impl Names {
         let Ok(Named(picked)) = serde_json::from_str(s) else { return };
         for (k, v) in &picked {
             match v {
-                Value::String(v) => self.add(k, v),
-                Value::Number(n) => self.add(k, &n.to_string()),
+                Scalar::Text(v) => self.add(k, v),
                 // Several (a mail's people): the first, and how many more.
-                Value::Array(a) => self.add_several(k, a),
-                _ => {}
+                Scalar::Several(first, n) => self.add_several(k, first.as_deref(), *n),
+                Scalar::Skip => {}
             }
         }
     }
 }
 
-/// The members of a JSON body whose key names a thing. Every other value is
-/// skipped as it is read, never copied.
-struct Named(Vec<(String, Value)>);
+/// The members of a JSON body whose key names a thing, each as at most one
+/// short string ([`Scalar`]). Every other value is skipped as it is read,
+/// never copied.
+struct Named(Vec<(String, Scalar)>);
+
+/// The longest string a name is read from.
+const MAX_SCALAR: usize = 4096;
+
+/// A member's value as a name may come from it: a short string or a number;
+/// for a list, its first such and how many there are. Anything else, and a
+/// longer string, is skipped without a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Scalar {
+    Text(String),
+    Several(Option<String>, usize),
+    Skip,
+}
+
+impl<'de> Deserialize<'de> for Scalar {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Scalar;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Scalar, E> {
+                Ok(if s.len() <= MAX_SCALAR { Scalar::Text(s.to_string()) } else { Scalar::Skip })
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<Scalar, E> {
+                Ok(Scalar::Text(n.to_string()))
+            }
+            fn visit_u64<E>(self, n: u64) -> Result<Scalar, E> {
+                Ok(Scalar::Text(n.to_string()))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Scalar, E> {
+                Ok(Scalar::Skip)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Scalar, E> {
+                Ok(Scalar::Skip)
+            }
+            fn visit_unit<E>(self) -> Result<Scalar, E> {
+                Ok(Scalar::Skip)
+            }
+            fn visit_none<E>(self) -> Result<Scalar, E> {
+                Ok(Scalar::Skip)
+            }
+            fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut q: S) -> Result<Scalar, S::Error> {
+                let first = match q.next_element::<Scalar>()? {
+                    None => return Ok(Scalar::Several(None, 0)),
+                    Some(Scalar::Text(t)) => Some(t),
+                    Some(_) => None,
+                };
+                let mut n = 1;
+                while q.next_element::<IgnoredAny>()?.is_some() {
+                    n += 1;
+                }
+                Ok(Scalar::Several(first, n))
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut m: M) -> Result<Scalar, M::Error> {
+                while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Scalar::Skip)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
 
 impl<'de> Deserialize<'de> for Named {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -653,7 +860,44 @@ pub fn is_switch(key: &str) -> bool {
     SWITCHES.contains(&key) || key.ends_with("_enabled") || key.ends_with("Enabled")
 }
 
-const NOT_A_SETTING: &[&str] = &["fields", "field", "value", "project", "project_path", "project_id", "workspace", "token"];
+const NOT_A_SETTING: &[&str] = &["fields", "field", "value", "values", "project", "project_path", "project_id", "workspace", "token", "app", "key", "name"];
+
+/// A name as a row may keep it: no login or query of a URL or a DSN
+/// ([`without_secrets`]), and nothing at all when it looks like a credential
+/// or holds a value the vault knows.
+fn kept_name(s: &str) -> String {
+    let s = without_secrets(s);
+    if s.is_empty() || k2_core::secret_paths::looks_like_credential(&s) {
+        return String::new();
+    }
+    let masked = k2_core::redaction::redact(&s);
+    if masked != s {
+        return String::new();
+    }
+    s
+}
+
+/// `s` without what may carry a credential: a URL's or a DSN's login
+/// (`user:password@`) and its query and fragment (`?token=…`, `#…`).
+fn without_secrets(s: &str) -> String {
+    let cut_query = |t: &str| t.find(['?', '#']).map_or(t, |i| &t[..i]).to_string();
+    if let Some(i) = s.find("://") {
+        let (scheme, rest) = s.split_at(i + 3);
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(end);
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        return format!("{scheme}{host}{}", cut_query(tail));
+    }
+    // `user:password@host` with no scheme; an email address has no `:`.
+    let s = match s.rsplit_once('@') {
+        Some((login, host)) if login.contains(':') => host,
+        _ => s,
+    };
+    match s.split_once('?') {
+        Some((head, q)) if q.contains('=') => head.to_string(),
+        _ => s.to_string(),
+    }
+}
 
 /// One word of ordinary characters.
 fn token_shaped(s: &str) -> bool {
@@ -679,8 +923,11 @@ fn clip(s: &str) -> String {
 /// writer does.
 struct Waiting {
     key: String,
-    agent: String,
-    row: Row,
+    path: String,
+    who: Acting,
+    names: Names,
+    answer: Answer,
+    at: i64,
 }
 
 static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
@@ -711,9 +958,14 @@ pub fn flush() -> Result<(), String> {
     let written = match k2_core::db::try_shared() {
         Some(db) => {
             let server = server_address();
-            let rows: Vec<Row> = batch.iter().map(|w| finished(w, &server)).collect();
+            let rows: Vec<Row> = batch.iter().filter_map(|w| finished(w, &server)).collect();
             let conn = db.lock();
-            store::insert(&conn, &rows).map_err(|e| e.to_string())
+            let done = store::insert(&conn, &rows).map_err(|e| e.to_string());
+            if done.is_ok() {
+                let mut touched = TOUCHED.lock().unwrap_or_else(|p| p.into_inner());
+                touched.extend(rows.iter().map(|r| r.workspace_id.clone()));
+            }
+            done
         }
         None => Err("the database isn't open".to_string()),
     };
@@ -721,19 +973,28 @@ pub fn flush() -> Result<(), String> {
         let mut g = WAITING.lock().unwrap_or_else(|p| p.into_inner());
         let newer = std::mem::replace(&mut *g, batch);
         g.extend(newer);
-        g.truncate(MAX_WAITING);
+        if g.len() > MAX_WAITING {
+            let over = g.len() - MAX_WAITING;
+            g.truncate(MAX_WAITING);
+            DROPPED.fetch_add(over as u64, Ordering::Relaxed);
+            k2_core::log_debug!("[agent-activity] {over} newer rows not kept: {MAX_WAITING} wait for the database");
+        }
     }
     written
 }
 
-/// The waiting row with its session's kind and name, and any value the vault
-/// knows masked.
-fn finished(w: &Waiting, server: &str) -> Row {
-    let mut r = w.row.clone();
-    (r.session_kind, r.session_name) = session_name(&r.workspace_id, &r.session_id, &w.key, &w.agent);
-    r.target = k2_core::redaction::redact_opt(Some(&r.target)).unwrap_or_default();
+/// The workspaces with rows written since the last prune: the only ones that
+/// can have gone over [`store::MAX_PER_WORKSPACE`].
+static TOUCHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// The waiting row with its session's kind and name and the server; every
+/// name cleaned ([`kept_name`]). `None`: nothing changed.
+fn finished(w: &Waiting, server: &str) -> Option<Row> {
+    let mut r = built(w)?;
+    (r.session_kind, r.session_name) = session_name(&r.workspace_id, &r.session_id, &w.key, &w.who.agent);
+    r.session_name = kept_name(&r.session_name);
     r.server = server.to_string();
-    r
+    Some(r)
 }
 
 /// A session's kind and its own name: a sidecar's or a heartbeat's, a job's.
@@ -787,36 +1048,82 @@ pub fn server_address() -> String {
         .unwrap_or_default()
 }
 
+/// Remove old rows and the oldest over a workspace's cap, a batch at a time,
+/// the write lock let go between batches. Nothing is locked for writing when
+/// there is nothing to remove.
 fn prune() {
     let Some(db) = k2_core::db::try_shared() else { return };
-    let conn = db.lock();
-    match store::prune(&conn, now_ms()) {
-        Ok(0) => {}
-        Ok(n) => k2_core::log_debug!("[agent-activity] {n} old rows removed"),
-        Err(e) => k2_core::log_debug!("[agent-activity] old rows not removed: {e}"),
+    let now = now_ms();
+    let mut gone = 0;
+    if k2_core::db::read(|conn| store::has_old(conn, now)).unwrap_or(false) {
+        loop {
+            let n = match store::prune_old(&db.lock(), now, PRUNE_BATCH) {
+                Ok(n) => n,
+                Err(e) => {
+                    k2_core::log_debug!("[agent-activity] old rows not removed: {e}");
+                    break;
+                }
+            };
+            gone += n;
+            if n < PRUNE_BATCH {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let touched = std::mem::take(&mut *TOUCHED.lock().unwrap_or_else(|p| p.into_inner()));
+    for ws in touched {
+        if k2_core::db::read(|conn| store::count(conn, &ws)).unwrap_or(0) <= store::MAX_PER_WORKSPACE {
+            continue;
+        }
+        loop {
+            let n = store::prune_over(&db.lock(), &ws, store::MAX_PER_WORKSPACE, PRUNE_BATCH).unwrap_or(0);
+            gone += n;
+            if n < PRUNE_BATCH {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if gone > 0 {
+        k2_core::log_debug!("[agent-activity] {gone} old rows removed");
     }
 }
 
-/// Write waiting rows once a second and remove old ones once an hour. The
-/// last write, at shutdown, is `daemon_main`'s.
+/// Is a prune due: never in the first [`PRUNE_FIRST_AFTER`] of a start, then
+/// every [`PRUNE_EVERY`].
+fn prune_due(since_start: Duration, since_last: Option<Duration>) -> bool {
+    since_start >= PRUNE_FIRST_AFTER && since_last.is_none_or(|t| t >= PRUNE_EVERY)
+}
+
+/// The wait before the next try of a write that failed `failures` times in a
+/// row: a second, doubling, at most [`FLUSH_BACKOFF_MAX`].
+fn flush_wait(failures: u32) -> Duration {
+    FLUSH_EVERY.saturating_mul(1u32 << failures.min(6)).min(FLUSH_BACKOFF_MAX)
+}
+
+/// Write waiting rows once a second and remove old ones once an hour, not
+/// at a start. The last write, at shutdown, is `daemon_main`'s.
 pub fn spawn_writer() {
     let spawned = std::thread::Builder::new().name("k2-agent-activity".into()).spawn(|| {
+        let started = std::time::Instant::now();
         let mut pruned: Option<std::time::Instant> = None;
-        let mut failing = false;
+        let mut failures: u32 = 0;
         loop {
             match flush() {
-                Ok(()) => failing = false,
-                Err(e) if !failing => {
-                    failing = true;
-                    k2_core::log_debug!("[agent-activity] rows not written (kept, tried again every second): {e}");
+                Ok(()) => failures = 0,
+                Err(e) => {
+                    if failures == 0 {
+                        k2_core::log_debug!("[agent-activity] rows not written (kept, tried again less often): {e}");
+                    }
+                    failures = failures.saturating_add(1);
                 }
-                Err(_) => {}
             }
-            if pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
+            if prune_due(started.elapsed(), pruned.map(|t| t.elapsed())) {
                 prune();
                 pruned = Some(std::time::Instant::now());
             }
-            std::thread::sleep(FLUSH_EVERY);
+            std::thread::sleep(if failures == 0 { FLUSH_EVERY } else { flush_wait(failures) });
         }
     });
     if let Err(e) = spawned {

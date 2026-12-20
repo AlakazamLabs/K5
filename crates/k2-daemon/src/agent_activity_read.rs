@@ -31,7 +31,7 @@ pub const MAX_LIMIT: usize = 500;
 pub const KINDS: &[&str] = &["change", "message", "job", "card", "vault", "event"];
 /// The most rows read from one source for one answer, while a `kind=`
 /// filter leaves too few.
-const MAX_ASK: usize = 20_000;
+const MAX_ASK: usize = 2_000;
 
 /// Which part of the list an answer is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -127,8 +127,8 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
         let raw = param(params, name).map(|v| if n == 1 { v.split_once(':').map_or(v, |(at, _)| at) } else { v });
         times[n] = match raw.map(read) {
             None => None,
-            Some(Some(ms)) => Some(ms),
-            Some(None) => {
+            Some(Some(ms)) if (0..=LAST_MS).contains(&ms) => Some(ms),
+            Some(_) => {
                 return err(
                     "400 Bad Request",
                     "usage",
@@ -157,7 +157,9 @@ pub fn handle(who: &Who, is_post: bool, params: &HashMap<String, String>) -> Cli
             None => return err("400 Bad Request", "usage", format!("kind is one of {}, not '{k}'", KINDS.join(", "))),
         },
     };
-    let upto = match (before, until) {
+    // With an item's id, `before` is that item, not a time to stop short of.
+    let bound = if after.is_some() { None } else { before };
+    let upto = match (bound, until) {
         (Some(b), Some(u)) => Some(b.min(u)),
         (b, u) => b.or(u),
     };
@@ -236,13 +238,14 @@ fn since_of(raw: &str) -> Option<i64> {
     parse_since(raw, chrono::Utc::now().timestamp()).map(|secs| secs.saturating_mul(1000))
 }
 
-/// `before=` and `until=` (Unix ms): an item's `at`, or what `since=` takes.
+/// `before=` and `until=` (Unix ms): an item's `at`, or what `since=` takes
+/// (whole seconds among them).
 fn time_of(raw: &str) -> Option<i64> {
-    if !raw.is_empty() && raw.len() <= 16 && raw.bytes().all(|b| b.is_ascii_digit()) {
-        return raw.parse().ok();
-    }
     since_of(raw)
 }
+
+/// The latest time a list can be asked about: 9999-12-31, as RFC 3339 has it.
+const LAST_MS: i64 = 253_402_300_799_999;
 
 /// Today's start by this server's clock.
 fn midnight_ms() -> i64 {
@@ -264,7 +267,7 @@ fn local_time(ms: i64) -> String {
 fn gather(agent: Option<&str>, window: &Window, limit: usize) -> Result<(Vec<Item>, bool, bool), String> {
     let mut ask = limit + 1;
     loop {
-        let (changes, mut others, mut full) = k2_core::db::read(|conn| -> rusqlite::Result<_> {
+        let (changes, mut others, mut full, elsewhere) = k2_core::db::read(|conn| -> rusqlite::Result<_> {
             let mut full = false;
             let mut take = |v: Vec<Item>| {
                 full |= v.len() >= ask;
@@ -289,7 +292,8 @@ fn gather(agent: Option<&str>, window: &Window, limit: usize) -> Result<(Vec<Ite
             if window.reads("event") {
                 others.extend(take(events(conn, agent, window, ask)?));
             }
-            Ok((changes, others, full))
+            let elsewhere = elsewhere(conn, agent, &changes, &others)?;
+            Ok((changes, others, full, elsewhere))
         })
         .map_err(|e| format!("the activity records can't be read: {e}"))?;
         let mut vault_down = false;
@@ -302,10 +306,11 @@ fn gather(agent: Option<&str>, window: &Window, limit: usize) -> Result<(Vec<Ite
                 None => vault_down = true,
             }
         }
-        let mut items = merge(changes, others);
+        let mut items = merge(changes, others, &elsewhere);
         items.retain(|i| window.has(i));
         if items.len() > limit || !full || ask >= MAX_ASK {
-            let more = items.len() > limit || (full && ask >= MAX_ASK);
+            // More, where a page can go on from: never with no item to start at.
+            let more = items.len() > limit || (full && ask >= MAX_ASK && !items.is_empty());
             items.truncate(limit);
             return Ok((items, more, vault_down));
         }
@@ -475,27 +480,75 @@ fn written_by(event: &str) -> &'static [&'static str] {
 /// change row can be.
 const SAME_MOMENT_MS: i64 = 4_000;
 
-/// One list, newest first. A change whose id names a message, a job or a
-/// card takes that item's kind and state, and the item itself goes; a feed
-/// event written by a change that is in the list goes too.
-fn merge(mut changes: Vec<Item>, others: Vec<Item>) -> Vec<Item> {
-    let by_ref: HashMap<String, usize> =
-        changes.iter().enumerate().filter(|(_, c)| !c.reference.is_empty()).map(|(n, c)| (c.reference.clone(), n)).collect();
+/// [`Elsewhere`] for these items: which of the others' refs a change made
+/// that isn't among `changes`, and the changes within a few seconds of the
+/// feed events that aren't either.
+fn elsewhere(conn: &Connection, agent: Option<&str>, changes: &[Item], others: &[Item]) -> rusqlite::Result<Elsewhere> {
+    let here: std::collections::HashSet<(&str, &str)> = changes.iter().map(|c| (c.workspace_id.as_str(), c.reference.as_str())).collect();
+    let refs: Vec<(String, String)> = others
+        .iter()
+        .filter(|o| o.kind != "event" && !o.reference.is_empty() && !here.contains(&(o.workspace_id.as_str(), o.reference.as_str())))
+        .map(|o| (o.workspace_id.clone(), o.reference.clone()))
+        .collect();
+    let made = store::made_by_a_change(conn, &refs)?;
+    let ats = others.iter().filter(|o| o.kind == "event").map(|o| o.at);
+    let near = match (ats.clone().min(), ats.max()) {
+        (Some(lo), Some(hi)) => store::list(conn, agent, Some(lo - SAME_MOMENT_MS), Some(hi + SAME_MOMENT_MS + 1), NEAR_MAX)?.into_iter().map(change).collect(),
+        _ => Vec::new(),
+    };
+    Ok(Elsewhere { made, near })
+}
+
+/// The most changes read around a page's feed events.
+const NEAR_MAX: usize = 5_000;
+
+/// What the changes of other pages say about this page's items: the (workspace,
+/// ref) pairs a change made, and the changes near this page's feed events.
+#[derive(Debug, Default)]
+struct Elsewhere {
+    made: std::collections::HashSet<(String, String)>,
+    near: Vec<Item>,
+}
+
+/// One list, newest first, by `at` then `id`. A change whose ref names a
+/// message, a job or a card takes that item's kind and state, and the item
+/// itself goes; so does one whose change is on another page
+/// (`elsewhere.made`), and a feed event written by a change (on this page or
+/// near it). Linear in the items (a feed event looks up its workspace's
+/// changes by time).
+fn merge(mut changes: Vec<Item>, others: Vec<Item>, elsewhere: &Elsewhere) -> Vec<Item> {
+    let by_ref: HashMap<(String, String), usize> = changes
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.reference.is_empty())
+        .map(|(n, c)| ((c.workspace_id.clone(), c.reference.clone()), n))
+        .collect();
+    // Each workspace's changes by time, for the feed events.
+    let mut told_by: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+    for c in changes.iter().chain(&elsewhere.near) {
+        told_by.entry(c.workspace_id.clone()).or_default().push((c.at, c.what.clone()));
+    }
+    for v in told_by.values_mut() {
+        v.sort();
+    }
     let mut kept: Vec<Item> = Vec::new();
     for o in others {
         if o.kind == "event" {
             let verbs = written_by(&o.what);
-            let told = changes.iter().any(|c| {
-                c.workspace_id == o.workspace_id
-                    && verbs.iter().any(|v| c.what == *v || c.what.strip_prefix(v).is_some_and(|r| r.starts_with(' ')))
-                    && (c.at - o.at).abs() <= SAME_MOMENT_MS
-            });
+            let told = !verbs.is_empty()
+                && told_by.get(&o.workspace_id).is_some_and(|v| {
+                    let from = v.partition_point(|(at, _)| *at < o.at - SAME_MOMENT_MS);
+                    v[from..].iter().take_while(|(at, _)| *at <= o.at + SAME_MOMENT_MS).any(|(_, what)| {
+                        verbs.iter().any(|w| what == w || what.strip_prefix(w).is_some_and(|r| r.starts_with(' ')))
+                    })
+                });
             if !told {
                 kept.push(o);
             }
             continue;
         }
-        match by_ref.get(&o.reference).map(|n| &mut changes[*n]) {
+        let key = (o.workspace_id.clone(), o.reference.clone());
+        match by_ref.get(&key).map(|n| &mut changes[*n]) {
             Some(c) => {
                 c.kind = o.kind;
                 c.state = o.state;
@@ -503,6 +556,7 @@ fn merge(mut changes: Vec<Item>, others: Vec<Item>) -> Vec<Item> {
                     c.target = o.target;
                 }
             }
+            None if !o.reference.is_empty() && elsewhere.made.contains(&key) => {}
             None => kept.push(o),
         }
     }
@@ -537,12 +591,17 @@ fn change(r: Row) -> Item {
 }
 
 fn messages(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+    // Each workspace's name read once.
+    let mut names: HashMap<String, String> = HashMap::new();
     Ok(deliveries::sent(conn, agent, w.since_secs(), w.before_secs(), n)?
         .into_iter()
         .map(|d| {
             let path = d.target.is_empty() || d.target.starts_with('/') || d.target_workspace_id.as_deref() == Some(d.target.as_str());
             let to = match &d.target_workspace_id {
-                Some(ws) if path => k2_core::workspace_session_handles::workspace_address_name(conn, ws).unwrap_or_else(|_| ws.clone()),
+                Some(ws) if path => names
+                    .entry(ws.clone())
+                    .or_insert_with(|| k2_core::workspace_session_handles::workspace_address_name(conn, ws).unwrap_or_else(|_| ws.clone()))
+                    .clone(),
                 _ => d.target.clone(),
             };
             Item {
@@ -561,6 +620,8 @@ fn messages(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rus
 }
 
 fn compute_jobs(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+    // Each node's name read once.
+    let mut nodes: HashMap<String, String> = HashMap::new();
     Ok(compute::store::jobs_between(conn, agent, w.since_secs(), w.before_secs(), n)?
         .into_iter()
         .map(|j| Item {
@@ -569,7 +630,7 @@ fn compute_jobs(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) ->
             session_id: j.session_id.clone().unwrap_or_default(),
             kind: "job",
             what: "compute run".into(),
-            target: compute::store::node_by_id(conn, &j.node_id).map(|n| n.name).unwrap_or_default(),
+            target: nodes.entry(j.node_id.clone()).or_insert_with(|| compute::store::node_by_id(conn, &j.node_id).map(|n| n.name).unwrap_or_default()).clone(),
             state: compute::result::shown_state(&j).to_string(),
             workspace_id: j.workspace_id,
             reference: j.id,
@@ -630,19 +691,22 @@ fn cards(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqli
 /// The workspace's activity feed. Messages are in the list from their own
 /// record; a status line is the agent's own words, so only that it set one.
 fn events(conn: &Connection, agent: Option<&str>, w: &Window, n: usize) -> rusqlite::Result<Vec<Item>> {
+    // The event's name only: a summary can be a message's or a status's own
+    // words, an error's text (awareness signals, older message events,
+    // heartbeat errors). The feed's placeholder workspaces are nobody's.
     let mut st = conn.prepare(
-        "SELECT project_id, event_type, CASE event_type WHEN 'status' THEN '' ELSE COALESCE(summary, '') END, created_at, rowid FROM activity_feed \
-         WHERE (?1 IS NULL OR project_id = ?1) AND event_type NOT LIKE 'message.%' AND event_type != 'checkin' AND created_at >= ?2 AND created_at < ?4 \
+        "SELECT project_id, event_type, created_at, rowid FROM activity_feed \
+         WHERE (?1 IS NULL OR project_id = ?1) AND project_id NOT IN ('_orphan', '_broadcast') \
+         AND event_type NOT LIKE 'message.%' AND event_type != 'checkin' AND created_at >= ?2 AND created_at < ?4 \
          ORDER BY created_at DESC LIMIT ?3",
     )?;
     let rows = st.query_map(params![agent, w.since_secs(), n as i64, w.before_secs()], |r| {
-        let summary: String = r.get(2)?;
+        let what: String = r.get(1)?;
         Ok(Item {
-            id: format!("e:{:020}", r.get::<_, i64>(4)?),
+            id: format!("e:{:020}", r.get::<_, i64>(3)?),
             workspace_id: r.get(0)?,
-            what: r.get(1)?,
-            target: summary.lines().next().unwrap_or("").chars().take(200).collect(),
-            at: r.get::<_, i64>(3)? * 1000,
+            what: what.chars().take(64).collect(),
+            at: r.get::<_, i64>(2)? * 1000,
             kind: "event",
             ..Item::default()
         })

@@ -559,11 +559,22 @@ _k2_cfg_auth() {
     _k2_cfg_add header "Authorization: Bearer $1"
     # 0.47.7: the owner token sent from an agent's session names that agent,
     # for the record only (X-K5-Acting-Passport: the daemon writes "agent X,
-    # with the owner's rights" and decides nothing by it). Only to this
-    # computer's own daemon, where the owner token from disk goes.
-    if [ -n "${SCOPED_TOKEN:-}" ] && [ "$1" = "${DISK_OWNER_TOKEN:-}" ] && _k2_url_is_literal_loopback "${BASE_URL:-}"; then
+    # with the owner's rights" and decides nothing by it). Only with the owner
+    # token from disk, and only to this computer's own daemon: 127.0.0.1 or
+    # localhost at the port it published.
+    if [ -n "${SCOPED_TOKEN:-}" ] && [ -n "${DISK_OWNER_TOKEN:-}" ] && [ "$1" = "$DISK_OWNER_TOKEN" ] && _k2_is_own_daemon_url "${BASE_URL:-}"; then
         _k2_cfg_add header "X-K5-Acting-Passport: ${SCOPED_TOKEN}"
     fi
+}
+
+# _k2_is_own_daemon_url URL: URL is this computer's daemon, http://127.0.0.1 or
+# http://localhost at the port the daemon published in K2_HOME, nothing after.
+_k2_is_own_daemon_url() {
+    local pub
+    pub="$(_k2_published_port)"
+    [ -n "$pub" ] || return 1
+    case "${1%/}" in "http://127.0.0.1:$pub"|"http://localhost:$pub") return 0 ;; esac
+    return 1
 }
 
 # A Codex call (Codex sets CODEX_THREAD_ID on every one) while the switch
@@ -650,9 +661,14 @@ _k5_py_headers() {
     if [ "${TOKEN:-}" = "${SCOPED_TOKEN:-}" ] && _cli_badge_can_go_on; then
         printf 'X-K2-Py-Badge: %s\nX-K2-Py-Badge-Owner: %s\n' "$SCOPED_TOKEN" "$DISK_OWNER_TOKEN"
     fi
-    # The record-only passport of an owner-token request (_k2_cfg_auth).
-    if [ -n "${SCOPED_TOKEN:-}" ] && [ -n "${DISK_OWNER_TOKEN:-}" ]; then
-        printf 'X-K2-Py-Acting: %s\n' "$SCOPED_TOKEN"
+    # The record-only passport of an owner-token request (_k2_cfg_auth): with
+    # the port the daemon published and the owner token's SHA-256, so the
+    # Python names it only on a request to that port with that token.
+    local _k5_pub _k5_owner_hash
+    _k5_pub="$(_k2_published_port)"
+    if [ -n "${SCOPED_TOKEN:-}" ] && [ -n "${DISK_OWNER_TOKEN:-}" ] && [ -n "$_k5_pub" ]; then
+        _k5_owner_hash="$(printf '%s' "$DISK_OWNER_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)"
+        [ -z "$_k5_owner_hash" ] || printf 'X-K2-Py-Acting: %s\nX-K2-Py-Acting-Port: %s\nX-K2-Py-Acting-Owner: %s\n' "$SCOPED_TOKEN" "$_k5_pub" "$_k5_owner_hash"
     fi
 }
 # Agent Isolation M1 (review R6): the Python side of _k2_via_session_sock.
@@ -791,22 +807,29 @@ if _k5_via.get("X-K2-Py-Badge") and _k5_via.get("X-K2-Py-Badge-Owner"):
     if _k5_urlreq._opener is None:
         _k5_urlreq.install_opener(_k5_urlreq.build_opener())
     _k5_urlreq._opener.add_handler(_K5Badge())
-# A request to this machine'"'"'s daemon with another credential than the
-# session'"'"'s passport names that passport too, for the record only
-# (_k2_cfg_auth).
-if _k5_via.get("X-K2-Py-Acting"):
-    import urllib.parse as _k5_aup
+# A request to this machine'"'"'s daemon with the owner token from disk names
+# the session'"'"'s passport too, for the record only (_k2_cfg_auth): only to
+# http://127.0.0.1 or localhost at the port the daemon published, and only
+# when the credential is the owner token (by its SHA-256).
+if _k5_via.get("X-K2-Py-Acting") and _k5_via.get("X-K2-Py-Acting-Port") and _k5_via.get("X-K2-Py-Acting-Owner"):
+    import hashlib as _k5_ahl, hmac as _k5_ahm, urllib.parse as _k5_aup
     class _K5Acting(_k5_urlreq.BaseHandler):
         handler_order = 600
         def http_request(self, req):
-            if not k5_url_is_here(req.full_url):
+            try:
+                u = _k5_aup.urlsplit(req.full_url)
+                port = u.port
+            except ValueError:
+                return req
+            if u.scheme != "http" or u.hostname not in ("127.0.0.1", "localhost") or str(port) != _k5_via["X-K2-Py-Acting-Port"]:
                 return req
             cred = req.get_header("Authorization") or ""
             if cred.startswith("Bearer "):
                 cred = cred[7:]
             else:
-                cred = (_k5_aup.parse_qs(_k5_aup.urlsplit(req.full_url).query).get("token") or [""])[0]
-            if cred and cred != _k5_via["X-K2-Py-Acting"]:
+                cred = (_k5_aup.parse_qs(u.query).get("token") or [""])[0]
+            digest = _k5_ahl.sha256(cred.encode()).hexdigest()
+            if cred and _k5_ahm.compare_digest(digest, _k5_via["X-K2-Py-Acting-Owner"]):
                 req.add_unredirected_header("X-K5-Acting-Passport", _k5_via["X-K2-Py-Acting"])
             return req
     if _k5_urlreq._opener is None:

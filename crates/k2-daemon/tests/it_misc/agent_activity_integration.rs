@@ -172,3 +172,36 @@ async fn a_row_that_can_t_be_written_never_fails_the_change() {
     assert!(r.raw.contains("m9"), "the change was made: {}", r.raw);
     assert_eq!(what(&e), [row("workspace set", "default_model", "", "own")], "kept and written after");
 }
+
+/// What agents did is read by the owner and Admins: a login below Admin is
+/// refused at the server's gate (`role_required`), not only by the route; an
+/// agent's passport still reads its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_list_is_refused_below_admin_at_the_gate() {
+    let t = k2_core::test_env::TempHome::new();
+    let (e, _d) = env(&t).await;
+    let login = |name: &str, role: k2_core::connect_users::Role| {
+        k2_core::connect_users::add_user(name, "password123").expect("add_user");
+        k2_core::connect_users::set_role(name, role).expect("set_role");
+        k2_core::connect_users::create_session(name)
+    };
+    let path = "/cli/agent-activity?all=1";
+    // The server's gate says `role_required` and the floor; the route's own
+    // refusal is another.
+    let code = |r: &super::passport_routes_integration::Resp| {
+        serde_json::from_str::<Value>(&r.raw).ok().and_then(|v| v["error"].as_str().map(|e| format!("{e} {}", v["required"].as_str().unwrap_or_default())))
+    };
+    let member = http(e.port, "GET", path, Some(&login("aa-member", k2_core::connect_users::Role::Member)));
+    assert_eq!((member.status, code(&member).as_deref()), (403, Some("role_required admin")), "{}", member.raw);
+    let voice = http(e.port, "GET", path, Some(&login("aa-voice", k2_core::connect_users::Role::VoiceChat)));
+    assert_eq!(voice.status, 403, "{}", voice.raw);
+    for token in ["k2skn_0123456789abcdef0123456789abcdef", "k2sk_0123456789abcdef0123456789abcdef", "k2rs_0123456789abcdef0123456789abcdef"] {
+        assert_eq!(http(e.port, "GET", path, Some(token)).status, 403, "{token}");
+    }
+    assert_eq!(http(e.port, "GET", path, None).status, 403, "no token");
+    let admin = http(e.port, "GET", path, Some(&login("aa-admin", k2_core::connect_users::Role::Admin)));
+    assert_eq!(admin.status, 200, "{}", admin.raw);
+    assert_eq!(http(e.port, "GET", path, Some(OWNER)).status, 200);
+    let own = http(e.port, "GET", &format!("/cli/agent-activity?project={}", enc(&e.own)), Some(&e.passport));
+    assert_eq!(own.status, 200, "an agent reads its own: {}", own.raw);
+}

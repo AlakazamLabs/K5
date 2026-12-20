@@ -42,7 +42,7 @@ fn a_change_and_what_it_made_are_one_item() {
     let mut change = item(10_250, "change", "msg", "m_1");
     change.rights = Some("owner".into());
     let older = item(5_000, "message", "msg", "m_0");
-    let out = merge(vec![change], vec![older, sent]);
+    let out = merge(vec![change], vec![older, sent], &Elsewhere::default());
     assert_eq!(brief(&out), [(10_250, "message", "msg", "typed_in"), (5_000, "message", "msg", "")]);
     assert_eq!((out[0].rights.as_deref(), out[0].target.as_str()), (Some("owner"), "ops"));
 }
@@ -52,11 +52,12 @@ fn a_feed_event_is_left_out_only_when_its_change_is_there() {
     let out = merge(
         vec![item(10_250, "change", "done", "")],
         vec![item(10_000, "event", "task.done", ""), item(2_000, "event", "task.done", ""), item(10_000, "event", "heartbeat.restarted", "")],
+        &Elsewhere::default(),
     );
     assert_eq!(brief(&out), [(10_250, "change", "done", ""), (10_000, "event", "heartbeat.restarted", ""), (2_000, "event", "task.done", "")]);
     let mut other = item(10_000, "event", "task.done", "");
     other.workspace_id = "elsewhere".into();
-    assert_eq!(merge(vec![item(10_250, "change", "done", "")], vec![other]).len(), 2, "another agent's");
+    assert_eq!(merge(vec![item(10_250, "change", "done", "")], vec![other], &Elsewhere::default()).len(), 2, "another agent's");
 }
 
 #[test]
@@ -399,4 +400,135 @@ fn since_takes_milliseconds() {
     assert_eq!(v["since"], json!(start + 1501));
     let (_, v) = call(&Who::Owner, &[("agent", &h), ("since", &((start + 1000) / 1000).to_string())]);
     assert_eq!(whats(&v), ["done 2", "msg", "done 1"], "whole seconds as in v1");
+}
+
+/// A message, a job or a card belongs to a change of its own workspace only.
+#[test]
+fn a_change_takes_what_its_own_workspace_made() {
+    let mut theirs = item(10_000, "message", "msg", "m_1");
+    theirs.workspace_id = "elsewhere".into();
+    let out = merge(vec![item(10_250, "change", "msg", "m_1")], vec![theirs], &Elsewhere::default());
+    assert_eq!(out.len(), 2, "{out:?}");
+}
+
+/// No text of any feed event, ever: an awareness signal, an older message
+/// event, a heartbeat's error. The feed's placeholder workspaces are nobody's.
+#[test]
+fn a_feed_event_is_its_name_only() {
+    let (ws, h) = workspace("aa-feed");
+    let now = chrono::Utc::now().timestamp() - 30;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        for (who, kind, text) in [
+            (ws.as_str(), "signal:msg", "[x] THE-MESSAGE-TEXT"),
+            (ws.as_str(), "signal:status", "[x] THE-STATUS-TEXT"),
+            (ws.as_str(), "signal:budget-denied", "THE-BUDGET-TEXT"),
+            (ws.as_str(), "message", "THE-OLD-MESSAGE"),
+            (ws.as_str(), "heartbeat.restarted", "error: THE-ERROR-TEXT"),
+            ("_orphan", "task.done", "THE-ORPHAN"),
+            ("_broadcast", "task.done", "THE-BROADCAST"),
+        ] {
+            conn.execute("INSERT INTO activity_feed (project_id, actor, event_type, summary, created_at) VALUES (?1, 'a', ?2, ?3, ?4)", params![who, kind, text, now])
+                .expect("an event");
+        }
+    }
+    for pairs in [vec![("agent", h.as_str())], vec![("all", "1")]] {
+        let (_, v) = call(&Who::Owner, &pairs);
+        let text = v.to_string();
+        assert!(!text.contains("THE-"), "no text: {text}");
+        assert!(!text.contains("_orphan") && !text.contains("_broadcast"), "{text}");
+    }
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("kind", "event")]);
+    let events: Vec<(&str, &str)> = v["items"].as_array().expect("items").iter().map(|i| (i["what"].as_str().unwrap(), i["target"].as_str().unwrap())).collect();
+    assert_eq!(events.len(), 5, "{v}");
+    assert!(events.iter().all(|(_, t)| t.is_empty()), "{events:?}");
+}
+
+/// Pages that end on a change never show what it made again, and items at
+/// one second across a page break all show, once.
+#[test]
+fn pages_neither_repeat_nor_drop_an_item() {
+    let (ws, h) = workspace("aa-pages");
+    let t = chrono::Utc::now().timestamp() - 900;
+    let (made, a, b, c) = (deliveries::new_id(), deliveries::new_id(), deliveries::new_id(), deliveries::new_id());
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        store::insert(&conn, &[Row { at: t * 1000 + 250, workspace_id: ws.clone(), what: "msg".into(), target: "made".into(), reference: made.clone(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }])
+            .expect("the change");
+        for (id, to) in [(made.as_str(), "made"), (a.as_str(), "one"), (b.as_str(), "two"), (c.as_str(), "three")] {
+            conn.execute(
+                "INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, delivered, at, state) VALUES (?1, ?2, 'passport', ?3, 1, ?4, 'typed_in')",
+                params![id, ws, to, t],
+            )
+            .expect("a message");
+        }
+    }
+    let (mut seen, mut cursor) = (Vec::new(), None::<String>);
+    loop {
+        let mut pairs = vec![("agent", h.as_str()), ("limit", "1")];
+        if let Some(c) = cursor.as_deref() {
+            pairs.push(("before", c));
+        }
+        let (_, v) = call(&Who::Owner, &pairs);
+        seen.extend(v["items"].as_array().expect("items").iter().map(|i| i["target"].as_str().unwrap().to_string()));
+        match v["nextBefore"].as_str() {
+            Some(n) => cursor = Some(n.to_string()),
+            None => break,
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, ["made", "one", "three", "two"], "each once");
+}
+
+/// A time a list can't be asked about is refused; whole seconds and
+/// milliseconds both read as times.
+#[test]
+fn a_time_out_of_range_is_refused() {
+    let (_, h) = workspace("aa-range");
+    for (name, v) in [("until", "99999999999999999"), ("since", "99999999999999999"), ("before", "99999999999999999:c:1")] {
+        assert_eq!(call(&Who::Owner, &[("agent", &h), (name, v)]).1["error"]["code"], "usage", "{name}");
+    }
+    let secs = (chrono::Utc::now().timestamp() - 60).to_string();
+    let (_, v) = call(&Who::Owner, &[("agent", &h), ("until", &secs)]);
+    assert_eq!(v["until"].as_i64().map(|ms| ms / 1000), secs.parse().ok(), "seconds read as seconds: {v}");
+}
+
+/// What a read of the list costs on a large table: every agent's, a kind
+/// that is rare, a page far back (printed for the cover note).
+#[test]
+#[ignore = "a measurement, run on its own"]
+fn measure_reads_on_a_large_table() {
+    let (ws, h) = workspace("aa-big");
+    let now = chrono::Utc::now().timestamp() - 86_400;
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let rows: Vec<Row> = (0..200_000)
+            .map(|k| Row { at: (now - k) * 1000 + 7, workspace_id: if k % 4 == 0 { ws.clone() } else { format!("other-{}", k % 50) }, what: "workspace set".into(), target: "default_model".into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() })
+            .collect();
+        store::insert(&conn, &rows).expect("changes");
+        let tx = conn.unchecked_transaction().expect("tx");
+        for k in 0..50_000i64 {
+            tx.execute("INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, delivered, at, state) VALUES (?1, ?2, 'passport', 'ops', 1, ?3, 'typed_in')", params![deliveries::new_id(), ws, now - k * 3])
+                .expect("a message");
+            tx.execute("INSERT INTO activity_feed (project_id, actor, event_type, summary, created_at) VALUES (?1, 'a', 'task.done', 's', ?2)", params![ws, now - k * 3])
+                .expect("an event");
+        }
+        tx.commit().expect("commit");
+    }
+    let far = ((now - 150_000) * 1000).to_string();
+    for (what, pairs) in [
+        ("--all, 50", vec![("all", "1")]),
+        ("one agent, 50", vec![("agent", h.as_str())]),
+        ("kind=event, 50", vec![("agent", h.as_str()), ("kind", "event")]),
+        ("kind=card (none), 50", vec![("all", "1"), ("kind", "card")]),
+        ("a page far back", vec![("all", "1"), ("before", far.as_str())]),
+    ] {
+        let t = std::time::Instant::now();
+        let (status, v) = call(&Who::Owner, &pairs);
+        println!("MEASURE {what}: {:?}, {} items, more {}", t.elapsed(), v["items"].as_array().map_or(0, Vec::len), v["more"]);
+        assert_eq!(status, "200 OK", "{v}");
+    }
 }

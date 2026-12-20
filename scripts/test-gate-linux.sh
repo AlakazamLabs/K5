@@ -86,6 +86,7 @@ ALLOWLIST=(
   "tunnel::connector::tests::live_start_stop_roundtrip" # real frpc against the live K2 Connect server; manual only
   # k2-daemon unit tests (cargo test -p k2-daemon --lib --bins)
   "agent_activity::tests::measure_what_a_request_pays" # a measurement, run by hand
+  "agent_activity_read::tests::measure_reads_on_a_large_table" # a measurement, run by hand
   "apps::compat::drill_http::real_pg::real_pg_the_http_pass_reads_every_table_as_every_identity" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_new_password_gets_a_new_pool_and_a_wrong_one_is_unavailable" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)

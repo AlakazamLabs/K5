@@ -277,6 +277,13 @@ pub fn content_has_credential_str(text: &str) -> bool {
         || api_key_assignment_present(text)
 }
 
+/// A credential by its shape or by how it is written, of any service K2 knows
+/// (the ones a file leaving in an email is checked for, and `password=` and
+/// the like): for a name K2 keeps in a record, where any such hit is dropped.
+pub fn looks_like_credential(text: &str) -> bool {
+    outbound_token_present(text) || content_has_credential_str(text)
+}
+
 /// A credential by its shape alone, for every user of this list (clone,
 /// Thread attachments, downloads): nothing about the line around it matters.
 fn token_present(text: &str) -> bool {

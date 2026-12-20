@@ -126,29 +126,48 @@ pub fn list(conn: &Connection, workspace_id: Option<&str>, since_ms: Option<i64>
     rows.collect()
 }
 
-/// Remove rows older than [`KEEP_DAYS`] and, per workspace, all but the
-/// newest [`MAX_PER_WORKSPACE`]. How many went.
-pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
-    prune_to(conn, now_ms, MAX_PER_WORKSPACE)
+/// Whether any row is older than [`KEEP_DAYS`]: a read, so a prune that has
+/// nothing to do never takes the write lock.
+pub fn has_old(conn: &Connection, now_ms: i64) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM agent_activity WHERE at < ?1)", params![now_ms - KEEP_DAYS * DAY_MS], |r| r.get(0))
 }
 
-fn prune_to(conn: &Connection, now_ms: i64, cap: i64) -> rusqlite::Result<usize> {
-    let tx = conn.unchecked_transaction()?;
-    let mut gone = tx.execute("DELETE FROM agent_activity WHERE at < ?1", params![now_ms - KEEP_DAYS * DAY_MS])?;
-    let over: Vec<String> = {
-        let mut st = tx.prepare("SELECT workspace_id FROM agent_activity GROUP BY workspace_id HAVING COUNT(*) > ?1")?;
-        let ids = st.query_map(params![cap], |r| r.get(0))?;
-        ids.collect::<rusqlite::Result<_>>()?
-    };
-    for ws in over {
-        gone += tx.execute(
-            "DELETE FROM agent_activity WHERE id IN (SELECT id FROM agent_activity WHERE workspace_id = ?1 \
-             ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?2)",
-            params![ws, cap],
-        )?;
+/// Remove at most `batch` rows older than [`KEEP_DAYS`], the oldest first.
+/// How many went: fewer than `batch` means none are left.
+pub fn prune_old(conn: &Connection, now_ms: i64, batch: usize) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM agent_activity WHERE id IN (SELECT id FROM agent_activity WHERE at < ?1 ORDER BY at LIMIT ?2)",
+        params![now_ms - KEEP_DAYS * DAY_MS, batch as i64],
+    )
+}
+
+/// How many rows a workspace has (its index).
+pub fn count(conn: &Connection, workspace_id: &str) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT COUNT(*) FROM agent_activity WHERE workspace_id = ?1", params![workspace_id], |r| r.get(0))
+}
+
+/// Remove at most `batch` of a workspace's rows beyond its newest `cap`, the
+/// oldest first. How many went.
+pub fn prune_over(conn: &Connection, workspace_id: &str, cap: i64, batch: usize) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM agent_activity WHERE id IN (SELECT id FROM agent_activity WHERE workspace_id = ?1 \
+         ORDER BY at, id LIMIT max(0, min(?3, (SELECT COUNT(*) FROM agent_activity WHERE workspace_id = ?1) - ?2)))",
+        params![workspace_id, cap, batch as i64],
+    )
+}
+
+/// Of these (workspace, ref) pairs, the ones a change row made: what a list
+/// shows with its change, wherever that change is.
+pub fn made_by_a_change(conn: &Connection, refs: &[(String, String)]) -> rusqlite::Result<std::collections::HashSet<(String, String)>> {
+    let mut found = std::collections::HashSet::new();
+    // `ref != ''` lets SQLite use the index on ref (it leaves out empty refs).
+    let mut st = conn.prepare_cached("SELECT 1 FROM agent_activity WHERE ref = ?1 AND ref != '' AND workspace_id = ?2 LIMIT 1")?;
+    for (ws, r) in refs {
+        if !r.is_empty() && st.exists(params![r, ws])? {
+            found.insert((ws.clone(), r.clone()));
+        }
     }
-    tx.commit()?;
-    Ok(gone)
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -215,17 +234,44 @@ mod tests {
     }
 
     #[test]
-    fn pruning_drops_the_old_and_the_oldest_over_the_cap() {
+    fn pruning_drops_the_old_and_the_oldest_over_the_cap_in_batches() {
         let c = db();
         let now = 1_000 * DAY_MS;
-        let mut rows = vec![row("a", now - KEEP_DAYS * DAY_MS - 1, "too old"), row("a", now - KEEP_DAYS * DAY_MS, "last day")];
+        let old = now - KEEP_DAYS * DAY_MS;
+        let mut rows: Vec<Row> = (0..5).map(|i| row("a", old - 1 - i, &format!("too old {i}"))).collect();
+        rows.push(row("a", old, "last day"));
         rows.extend((0..5).map(|i| row("b", now - i, &format!("b{i}"))));
         insert(&c, &rows).expect("insert");
-        assert_eq!(prune_to(&c, now, 3).expect("prune"), 3);
+        assert!(has_old(&c, now).expect("probe"));
+        assert_eq!((prune_old(&c, now, 2).expect("batch"), prune_old(&c, now, 2).expect("batch"), prune_old(&c, now, 2).expect("batch")), (2, 2, 1));
+        assert!(!has_old(&c, now).expect("probe"), "none left");
         assert_eq!(list(&c, Some("a"), None, None, 10).expect("list").len(), 1);
+        assert_eq!(count(&c, "b").expect("count"), 5);
+        assert_eq!((prune_over(&c, "b", 3, 1).expect("batch"), prune_over(&c, "b", 3, 5).expect("batch"), prune_over(&c, "b", 3, 5).expect("batch")), (1, 1, 0));
         let b: Vec<String> = list(&c, Some("b"), None, None, 10).expect("list").into_iter().map(|r| r.what).collect();
         assert_eq!(b, ["b0", "b1", "b2"], "the newest stay");
-        assert_eq!(prune_to(&c, now, 3).expect("again"), 0);
+    }
+
+    /// The lookup uses the index on ref, never a scan of the table.
+    #[test]
+    fn a_ref_is_found_by_its_index() {
+        let c = db();
+        let plan: Vec<String> = c
+            .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM agent_activity WHERE ref = ?1 AND ref != '' AND workspace_id = ?2 LIMIT 1")
+            .expect("plan")
+            .query_map(params!["m_1", "a"], |r| r.get::<_, String>(3))
+            .expect("rows")
+            .collect::<rusqlite::Result<_>>()
+            .expect("plan");
+        assert!(plan.iter().any(|l| l.contains("agent_activity_by_ref")), "{plan:?}");
+    }
+
+    #[test]
+    fn a_ref_tells_what_a_change_made() {
+        let c = db();
+        insert(&c, &[Row { reference: "m_1".into(), ..row("a", 10, "msg") }]).expect("insert");
+        let refs = [("a".to_string(), "m_1".to_string()), ("b".to_string(), "m_1".to_string()), ("a".to_string(), "m_2".to_string()), ("a".to_string(), String::new())];
+        assert_eq!(made_by_a_change(&c, &refs).expect("read"), [("a".to_string(), "m_1".to_string())].into_iter().collect());
     }
 
     #[test]
@@ -286,7 +332,17 @@ mod tests {
         let all = list(&c, None, None, None, 50).expect("list").len();
         let read_all = t.elapsed();
         let t = std::time::Instant::now();
-        let gone = prune_to(&c, 1_797_000_000_000 + n, 2_500).expect("prune");
+        let mut gone = 0;
+        for k in 0..20 {
+            let ws = format!("0f3c2d1e-aaaa-4bbb-8ccc-{:012}", k);
+            loop {
+                let batch = prune_over(&c, &ws, 2_500, 5_000).expect("prune");
+                gone += batch;
+                if batch < 5_000 {
+                    break;
+                }
+            }
+        }
         println!(
             "MEASURE bytes/row={bytes} write/row={:?} (batches of 10) list50={read:?} ({got}) all50={read_all:?} ({all}) prune {gone} rows={:?}",
             write / n as u32,
