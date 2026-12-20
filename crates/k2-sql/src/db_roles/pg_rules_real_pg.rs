@@ -11,7 +11,7 @@
 use crate::test_pg::{check, Server};
 use k2_root_proto::pg_dual::QUIET_SQL;
 
-const PORT: u16 = 5484;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5484);
 
 /// What a server set to log everything runs with.
 pub(crate) const LOG_EVERYTHING: &str = "-c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all \
@@ -39,7 +39,7 @@ fn traces(srv: &Server, needle: &str) -> Vec<&'static str> {
 #[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_the_rules_database_roles_rest_on() {
     assert_eq!(std::env::var("REALPG_DBROLES").as_deref(), Ok("1"), "REALPG_DBROLES=1 marks the throwaway job");
-    let (srv, _stop) = Server::start_with(PORT, "rdr", LOG_EVERYTHING);
+    let (srv, _stop) = Server::start_with(*PORT, "rdr", LOG_EVERYTHING);
     let major = srv.major();
     eprintln!("Postgres {major}");
     let mut fails = Vec::new();

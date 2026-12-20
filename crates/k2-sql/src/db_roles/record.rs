@@ -135,6 +135,21 @@ pub fn roles(database_id: &str) -> Result<Vec<Role>, StepError> {
     with(|c| roles_in(c, database_id))
 }
 
+/// The roles an agent made that aren't dropped (of one database, or of
+/// all), each as its name in Postgres and the mark it carries: what K2's
+/// "is this role K2's, or the database's own" goes by, with both the name and
+/// the mark. None where this server has no such record yet.
+pub fn marked(database_id: Option<&str>) -> Result<Vec<(String, String)>, StepError> {
+    with(|c| {
+        if c.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'db_roles'", [], |_| Ok(())).optional()?.is_none() {
+            return Ok(Vec::new());
+        }
+        c.prepare("SELECT pg_role, id FROM db_roles WHERE state <> 'dropped' AND (?1 IS NULL OR database_id = ?1) ORDER BY created_at, name")?
+            .query_map([database_id], |r| Ok((r.get::<_, String>(0)?, super::sql::mark(&r.get::<_, String>(1)?))))?
+            .collect()
+    })
+}
+
 /// The live database of this Postgres name that K2 works on: the newest, as
 /// [`crate::cluster::for_db`] picks it. Only for a caller that has no id:
 /// two workspaces may each have one of the name, on clusters of their own.

@@ -7,7 +7,7 @@ use std::path::Path;
 const LIST: &str = include_str!("superuser_sites.txt");
 const WORDS: [&str; 12] = ["server", "catalog", "rights", "setup", "rows", "analyze", "live", "dump", "files", "restore", "login", "door"];
 /// Functions, by their whole name.
-const NAMED: [&str; 5] = ["su_psql", "psql", "su", "su_cluster", "sql_at"];
+const NAMED: [&str; 6] = ["su_psql", "su_role_sql", "psql", "su", "su_cluster", "sql_at"];
 const CALLS: [&str; 13] = [
     "helper_psql(", "count(ctx", "\"psql\"", "PSQL.to_string()", "root_helper_pg_call(", "bin(\"pg_dump\")", "bin(\"pg_restore\")", "\"pg_basebackup\"",
     "\"reindexdb\"", "\"vacuumdb\"", "\"clusterdb\"", "tokio_postgres::Config::new()", "tokio_postgres::connect(",

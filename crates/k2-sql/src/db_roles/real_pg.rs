@@ -52,6 +52,8 @@ pub(super) fn workspace(name: &str) -> Ws {
 
 pub(super) fn rig(port: u16, tag: &str) -> Rig {
     assert_eq!(std::env::var("REALPG_DBROLES").as_deref(), Ok("1"), "REALPG_DBROLES=1 marks the throwaway job");
+    // In the compute job's own range of ports, when it has one.
+    let port = k2_core::test_env::job_port(port);
     let (srv, stop) = Server::start_with(port, tag, LOG_EVERYTHING);
     eprintln!("Postgres {}", srv.major());
     let home = k2_core::test_env::TempHome::new();

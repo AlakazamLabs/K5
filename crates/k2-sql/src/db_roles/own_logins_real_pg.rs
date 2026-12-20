@@ -14,7 +14,7 @@ use crate::ops::{self, AppDbTarget};
 use crate::secrets::FileSecretStore;
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5489;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5489);
 
 fn workspace(name: &str) -> String {
     let id = uuid::Uuid::new_v4().to_string();
@@ -30,7 +30,7 @@ fn workspace(name: &str) -> String {
 #[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_no_login_of_ours_is_written_down() {
     assert_eq!(std::env::var("REALPG_DBROLES").as_deref(), Ok("1"), "REALPG_DBROLES=1 marks the throwaway job");
-    let (srv, _stop) = Server::start_with(PORT, "rdo", LOG_EVERYTHING);
+    let (srv, _stop) = Server::start_with(*PORT, "rdo", LOG_EVERYTHING);
     eprintln!("Postgres {}", srv.major());
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();

@@ -81,7 +81,7 @@ pub(super) fn own_roles(row: &DbRow) -> Result<Own, OpsError> {
     let layer = authenticator_of(&row.name);
     let names = std::iter::once(agent_of(&row.name)).chain(layer.clone()).collect();
     let mut marked = vec![(String::new(), inspect_mark(&row.name))];
-    marked.extend(made_by_agents(Some(&row.id)));
+    marked.extend(made_by_agents(Some(&row.id))?);
     Ok(Own { names, layer, bind: row.bind_role.clone().filter(|b| !k2.keeps(b)), marked })
 }
 
@@ -91,23 +91,10 @@ fn inspect_mark(db: &str) -> String {
 }
 
 /// The roles agents made with K2 (of one database, or all), as `(name,
-/// mark)`: none where this server keeps no such record.
-fn made_by_agents(database_id: Option<&str>) -> Vec<(String, String)> {
-    let h = k2_core::db::shared();
-    let conn = h.lock();
-    let has = conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'db_roles'", [], |_| Ok(())).is_ok();
-    if !has {
-        return Vec::new();
-    }
-    let read = || -> rusqlite::Result<Vec<(String, String)>> {
-        conn.prepare("SELECT pg_role, id FROM db_roles WHERE state <> 'dropped' AND (?1 IS NULL OR database_id = ?1)")?
-            .query_map([database_id], |r| Ok((r.get::<_, String>(0)?, format!("k2:dbrole:{}", r.get::<_, String>(1)?))))?
-            .collect()
-    };
-    read().unwrap_or_else(|e| {
-        eprintln!("[db] the roles agents made weren't read: {e}");
-        Vec::new()
-    })
+/// mark)`, from the roles' own record ([`crate::db_roles::record::marked`]).
+/// A record that can't be read is an error: nothing is settled without it.
+fn made_by_agents(database_id: Option<&str>) -> Result<Vec<(String, String)>, OpsError> {
+    crate::db_roles::record::marked(database_id).map_err(|e| OpsError::Engine(e.hint))
 }
 
 /// SQL: does the role named by `n` carry one of these marks (with this
@@ -119,7 +106,7 @@ fn marked_sql(n: &str, marked: &[(String, String)]) -> String {
     let (names, marks): (Vec<String>, Vec<String>) = marked.iter().cloned().unzip();
     format!(
         "EXISTS (SELECT 1 FROM pg_catalog.pg_roles k2r, ROWS FROM (pg_catalog.unnest({names}), pg_catalog.unnest({marks})) AS k2m(name, mark) \
-         WHERE k2r.rolname = {n} AND (k2m.name = '' OR k2m.name = k2r.rolname) AND pg_catalog.shobj_description(k2r.oid, 'pg_authid') = k2m.mark)",
+         WHERE k2r.rolname = {n} AND (k2m.name = '' OR k2m.name = k2r.rolname) AND coalesce(pg_catalog.shobj_description(k2r.oid, 'pg_authid'), '') = k2m.mark)",
         names = text_array(&names),
         marks = text_array(&marks),
     )
@@ -192,7 +179,7 @@ pub(crate) fn k2_role_sql(n: &str) -> Result<String, OpsError> {
     let heads: Vec<String> = dbs.iter().map(|d| groups::head(d).to_string()).collect();
     drop(conn);
     let mut marked: Vec<(String, String)> = dbs.iter().map(|d| (String::new(), inspect_mark(d))).collect();
-    marked.extend(made_by_agents(None));
+    marked.extend(made_by_agents(None)?);
     Ok(format!(
         "({n} = ANY ({names}) OR {marked} OR EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest({dbs}), pg_catalog.unnest({heads})) AS k2d(name, head), pg_catalog.unnest({ids}) AS k2p(id) \
          WHERE k2d.head = pg_catalog.left({n}, -15) AND pg_catalog.substr({n}, pg_catalog.length({n}) - 14, 5) = '__ws_' \

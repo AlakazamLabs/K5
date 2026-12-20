@@ -14,6 +14,10 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **Taking a database away from a workspace reports any failure and keeps the grant record until PostgreSQL confirms revocation.**
 - **A database change no longer stops at a table that belongs to another role.**
 - **Older Apps that ask K5 for their database address when they start get it complete again.**
+- **Agents can manage the roles of their own databases:** `k5 db role add`, `set`, `password`, `join`, `leave`, `drop` and `list`, with rights on tables (`--read`, `--write`, `--no-access`). K5 makes each password and keeps it in the workspace's vault; nobody sees it. `k5 db run --role <name> -- <command>` uses it. It needs the workspace's Database switch, and no person.
+- **`k5 db history` shows each of these steps** and what it changed.
+- **One change to a database at a time:** a second one waits a few seconds for its turn, and is then told to try again.
+- **`k5 db run` leaves `PGSERVICE` and `PGHOSTADDR` out of the command's environment,** so the command always reaches the server its URL names.
 
 ### Sounds
 - **Your sounds are your own now.** Turn an agent's sound on or off without changing it for anyone else: in Settings → Notifications → Your agents, with the agent's bell, or from its right-click menu.

@@ -37,6 +37,9 @@ impl K2Roles {
     /// Read as [`settle::k2_role_sql`] reads them: a new record source goes
     /// in both (`own_roles_real_pg` keeps the two equal).
     pub(super) fn load() -> Result<Self, OpsError> {
+        // Read before the records' lock is taken here.
+        let mut agents_made: Vec<String> =
+            crate::db_roles::record::marked(None).map_err(|e| OpsError::Engine(e.hint))?.iter().map(|(r, _)| pg_name(r)).collect();
         let h = k2_core::db::shared();
         let conn = h.lock();
         let read = |sql: &str| -> Result<Vec<String>, OpsError> {
@@ -56,9 +59,6 @@ impl K2Roles {
         }
         names.extend(ids.iter().map(|p| pg_name(&default_agent_role(p))));
         let mut grants: Vec<String> = dbs.iter().flat_map(|d| ids.iter().map(move |p| group_role(d, p))).collect();
-        let has_db_roles = conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'db_roles'", [], |_| Ok(())).is_ok();
-        let mut agents_made =
-            if has_db_roles { read("SELECT pg_role FROM db_roles WHERE state <> 'dropped'")?.iter().map(|r| pg_name(r)).collect() } else { Vec::new() };
         let mut recorded_grants: Vec<(String, String)> = conn
             .prepare("SELECT d.name, g.project_id FROM sql_grants g JOIN sql_databases d ON d.id = g.database_id")
             .and_then(|mut s| s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>())
