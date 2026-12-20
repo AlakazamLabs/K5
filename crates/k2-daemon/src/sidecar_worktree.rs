@@ -457,10 +457,13 @@ fn handle_interrupt(caller: &Caller, body: &[u8]) -> Result<Value, Refused> {
     }
     let live = live_session(&s.row.agent_name);
     // A CLI K2 knows, by its name; a custom model, by what it declares.
-    let bytes = match (s.row.command.as_deref().and_then(core::supported_provider), &live) {
-        (Some(p), _) => core::interrupt_bytes(p.provider),
-        (None, Some(session)) => crate::session_preset::stop_bytes(&crate::session_lookup::LiveSession(session.clone())),
-        (None, None) => b"\x03",
+    let (bytes, again): (&'static [u8], _) = match (s.row.command.as_deref().and_then(core::supported_provider), &live) {
+        (Some(p), _) => (core::interrupt_bytes(p.provider), None),
+        (None, Some(session)) => {
+            let presses = crate::session_preset::stop_key(&crate::session_lookup::LiveSession(session.clone())).presses();
+            (presses[0], presses.get(1))
+        }
+        (None, None) => (b"\x03", None),
     };
     let key = if bytes == b"\x03" { "ctrl-c" } else { "esc" };
     let Some(session) = live else {
@@ -468,6 +471,13 @@ fn handle_interrupt(caller: &Caller, body: &[u8]) -> Result<Value, Refused> {
     };
     if let Err(e) = session.try_write(bytes) {
         return Err(Refused::new("not_delivered", 409, format!("the interrupt didn't reach the sidecar: {}", std::io::Error::from(e))));
+    }
+    // A model that asks for its key twice (the first is in already).
+    if let Some(second) = again {
+        std::thread::sleep(k2_core::models::profile::StopKey::BETWEEN);
+        if let Err(e) = session.try_write(*second) {
+            k2_core::log_debug!("[sidecar] {}: the second press of its stop key: {}", s.address, std::io::Error::from(e));
+        }
     }
     // DA26: the activity row sees the key as a person's interrupt.
     crate::activity_store::note_client_input(&session.session_id.to_string(), bytes);

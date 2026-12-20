@@ -57,9 +57,42 @@ impl Level {
 }
 
 /// What a test writes about a revision (`model_profiles.tested`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tested {
     pub level: Level,
+    /// Everything the profile says it can do, and this K2 can check, works.
+    #[serde(default)]
+    pub works: bool,
+    /// When it ended (unix seconds).
+    #[serde(default)]
+    pub at: i64,
+    /// What was checked, in the words the person who approves it reads.
+    #[serde(default)]
+    pub lines: Vec<TestedLine>,
+    /// It answered rightly, but only in its terminal: good to chat with
+    /// there, when a person wants just that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_only: bool,
+}
+
+/// One thing a test checked. What this K2 can't check has no line: it would
+/// read as a failure.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TestedLine {
+    /// "It starts", "It answers in a Thread".
+    pub what: String,
+    pub result: TestResult,
+    pub text: String,
+    /// The setting to try, when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_this: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestResult {
+    Works,
+    Fails,
 }
 
 /// A custom preset as a session runs it.
@@ -87,6 +120,37 @@ pub struct CustomModel {
 }
 
 impl CustomModel {
+    /// A profile no preset runs yet, as a test starts it.
+    pub fn of_profile(profile: Profile) -> CustomModel {
+        let could_be = Level::of_parts(&profile);
+        CustomModel {
+            preset_id: profile.id.clone(),
+            name: profile.name.clone(),
+            revision: None,
+            level: could_be,
+            could_be,
+            env: profile.launch.env.clone(),
+            broken: None,
+            program: profile.find[0].clone(),
+            profile: Some(profile),
+            readiness: None,
+            keys: None,
+        }
+    }
+
+    /// Why it must not start: the script a person read and allowed isn't
+    /// the one on disk any more. Checked at every start.
+    pub fn script_changed(&self) -> Option<String> {
+        let p = self.profile.as_ref()?;
+        let want = p.sha256.as_deref()?;
+        let file = &p.find[0];
+        match file_sha256(std::path::Path::new(file)) {
+            Ok(have) if have == want => None,
+            Ok(_) => Some(format!("{file} changed since {} was allowed", self.name)),
+            Err(e) => Some(format!("{file} can't be read: {e}")),
+        }
+    }
+
     /// The custom preset `preset_id` as it is now. `None`: a built-in, or
     /// no such preset.
     pub fn load(conn: &Connection, preset_id: &str) -> Result<Option<CustomModel>, String> {
@@ -232,6 +296,14 @@ impl CustomModel {
     pub fn turn_source(&self) -> Option<&'static str> {
         self.shaping()?.turn_source()
     }
+}
+
+/// A file's sha256, in hex.
+pub fn file_sha256(path: &std::path::Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn read_profile(conn: &Connection, id: &str, revision: i64) -> Result<(Profile, Option<Tested>), String> {

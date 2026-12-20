@@ -1,0 +1,18 @@
+{
+  "licence": "FSL-1.1-MIT",
+  "agent": true,
+  "note": "its LLM is set in its own file, ~/.config/crush/crush.json",
+  "profile": {
+    "format": 1,
+    "id": "crush",
+    "name": "Crush",
+    "about": { "docs": "https://github.com/charmbracelet/crush", "install": "npm install -g @charmland/crush" },
+    "program": { "find": ["crush"], "versionArgs": ["--version"] },
+    "launch": { "args": [], "skipApprovals": ["--yolo"] },
+    "ready": { "use": "bracketed-paste@1" },
+    "message": { "use": "keys@1", "steps": [["paste", 300], ["return", 250]] },
+    "stop": { "use": "keys@1", "steps": [["esc", 0]] },
+    "signIn": { "show": ["crush", "login"] },
+    "reads": ["~/.config/crush", "~/.local/share/crush"]
+  }
+}

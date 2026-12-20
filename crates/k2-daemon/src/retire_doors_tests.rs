@@ -122,7 +122,7 @@ const DOORS: &[Door] = &[
     door("terminal_routes.rs", "session.write(", 2, Err("LiveSession::write")),
     door("watchdog.rs", "session.write(", 1, Err("LiveSession::write")),
     door("sessions_grid_ws.rs", ".try_write(", 1, Err("a person's own keys in an open pane")),
-    door("sidecar_worktree.rs", ".try_write(", 1, Err("the stop key")),
+    door("sidecar_worktree.rs", ".try_write(", 2, Err("the stop key, and its second press")),
     door("llm_accounts_runtime.rs", ".try_write(", 1, Err("a person's sign-in window")),
     door("person_wallet_runtime.rs", ".try_write(", 1, Err("a person's sign-in window")),
     // A message's three ways to an agent, each called by the deliver funnel

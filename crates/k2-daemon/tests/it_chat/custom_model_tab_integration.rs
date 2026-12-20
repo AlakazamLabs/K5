@@ -136,6 +136,18 @@ fn model(profile: J) -> String {
     id
 }
 
+/// A model that loads for two seconds and throws away what is typed
+/// meanwhile, as a terminal program does when it takes the terminal over.
+fn slow_model(home: &Path) -> String {
+    let body = fake_model(home);
+    let load = format!(
+        "if read -t 2 -r early; then printf 'early <%s>\\n' \"$early\" >> '{}/model.log'; sleep 2; fi\nprintf '\\033[?2004hready> '\n",
+        home.display()
+    );
+    let (first, rest) = body.split_once("while IFS=").expect("its loop");
+    format!("{}{load}while IFS={rest}", first.replacen("#!/bin/sh", "#!/bin/bash", 1))
+}
+
 fn wait_for(what: &str, path: &Path, done: impl Fn(&str) -> bool) -> String {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -286,5 +298,29 @@ async fn a_terminal_only_model_gets_no_address() {
         let live = ok(port, "GET", &format!("/cli/sessions/list-for-workspace?token={OWNER_TOKEN}&path={cwd}"), None);
         let row = live.as_array().expect("rows").iter().find(|r| r["agentName"] == format!("tab-{pane}")).unwrap_or_else(|| panic!("its row: {live}"));
         assert_eq!((row["kind"].as_str(), row["handle"].as_str()), (Some("other"), Some("")), "{row}");
+    });
+}
+
+/// The first message right after the start waits until the model can read:
+/// typed while it loads it is lost, and nothing would say so. The next one
+/// follows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_message_waits_until_the_model_can_read() {
+    let env = setup();
+    let log = env.home.join("model.log");
+    k2_core::test_env::write_executable(&env.home.join("shim/fake-model"), &slow_model(&env.home));
+    let d = futures_block(test_harness::start(OWNER_TOKEN));
+    let port = d.port;
+    let _port = HookPort::set(port);
+    tokio::task::block_in_place(|| {
+        let (_, ws, cwd) = workspace(&env.home);
+        let preset = model(json!({ "ready": { "use": "bracketed-paste@1" } }));
+        open_tab(port, &cwd, &preset);
+        let addr = format!("{ws}/1");
+        person_post(port, OWNER_TOKEN, &addr, "the first one");
+        person_post(port, OWNER_TOKEN, &addr, "the second one");
+        let got = wait_for("both messages", &log, |t| t.contains("the first one") && t.contains("the second one"));
+        assert!(!got.contains("early <"), "typed while it was loading: {got}");
+        wait_answers(port, &addr, 2, &log);
     });
 }

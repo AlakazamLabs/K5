@@ -140,6 +140,8 @@ pub struct Conversation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopKey {
     Esc,
+    /// Esc, and Esc again at once: the first only asks.
+    EscTwice,
     CtrlC,
 }
 
@@ -198,6 +200,10 @@ pub struct Profile {
     pub install: Option<String>,
     /// The program's names, first choice first.
     pub find: Vec<String>,
+    /// The sha256 (hex) the program's file must have at every start: a small
+    /// script a person read and allowed as it was. `find` is then one full
+    /// path.
+    pub sha256: Option<String>,
     pub version_args: Vec<String>,
     pub launch: Launch,
     pub brief: Option<Part<Brief>>,
@@ -469,7 +475,7 @@ impl Check {
             }
             install = self.opt_text("about", about, "install");
         }
-        let (find, version_args) = self.program(root);
+        let (find, sha256, version_args) = self.program(root);
         let launch = self.launch(root);
         let brief = self.brief(root);
         let ready = self.ready(root);
@@ -493,6 +499,7 @@ impl Check {
             docs,
             install,
             find: find?,
+            sha256,
             version_args,
             launch,
             brief,
@@ -508,24 +515,33 @@ impl Check {
         })
     }
 
-    fn program(&mut self, root: &Obj) -> (Option<Vec<String>>, Vec<String>) {
+    fn program(&mut self, root: &Obj) -> (Option<Vec<String>>, Option<String>, Vec<String>) {
         let Some(v) = root.get("program") else {
             self.bad("program", "is missing");
-            return (None, Vec::new());
+            return (None, None, Vec::new());
         };
-        let Some(p) = self.object("program", v) else { return (None, Vec::new()) };
-        self.fields("program", p, &["find", "versionArgs"]);
+        let Some(p) = self.object("program", v) else { return (None, None, Vec::new()) };
+        self.fields("program", p, &["find", "sha256", "versionArgs"]);
         let find = self.words("program", p, "find");
         if find.is_empty() {
             self.bad("program.find", "must name the program, like [\"qwen\"]");
-            return (None, Vec::new());
+            return (None, None, Vec::new());
         }
         for (i, f) in find.iter().enumerate() {
             if f.contains(char::is_whitespace) || f.contains(['"', '\'']) || f.starts_with('-') {
                 self.bad(&format!("program.find[{i}]"), "must be one program name or path, with its arguments in launch.args");
             }
         }
-        (Some(find), self.words("program", p, "versionArgs"))
+        let sha256 = self.opt_text("program", p, "sha256");
+        if let Some(sha) = &sha256 {
+            if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                self.bad("program.sha256", "must be the file's sha256: 64 digits and letters a to f");
+            }
+            if find.len() != 1 || !std::path::Path::new(&find[0]).is_absolute() {
+                self.bad("program.sha256", "goes with one full path in program.find");
+            }
+        }
+        (Some(find), sha256, self.words("program", p, "versionArgs"))
     }
 
     fn launch(&mut self, root: &Obj) -> Launch {
@@ -538,7 +554,9 @@ impl Check {
                 self.env_name(&here, k);
                 match v {
                     Value::String(v) => {
-                        self.server_name(&here, k);
+                        if !is_local_endpoint(k, v) {
+                            self.server_name(&here, k);
+                        }
                         self.env_value(&here, k, v);
                         env.insert(k.clone(), v.clone());
                     }
@@ -603,7 +621,7 @@ impl Check {
             self.bad(at, "names a vault secret: name it in launch.needsSecrets instead, and the preset's own environment says where it comes from");
             return;
         }
-        if is_sensitive_name(name) && !value.trim().is_empty() {
+        if is_sensitive_name(name) && !value.trim().is_empty() && !NO_KEY.contains(&value) {
             self.bad(at, "looks like a secret; name it in launch.needsSecrets instead, and this server fills it from its vault");
         }
         if in_product_home(value) {
@@ -695,9 +713,10 @@ impl Check {
         self.fields("stop", o, &["use", "steps"]);
         let key = match self.steps("stop", o).unwrap_or_default().as_slice() {
             [("esc", _)] => StopKey::Esc,
+            [("esc", _), ("esc", _)] => StopKey::EscTwice,
             [("ctrl-c", _)] => StopKey::CtrlC,
             _ => {
-                self.bad("stop.steps", "must be one key, [[\"esc\", 0]] or [[\"ctrl-c\", 0]]");
+                self.bad("stop.steps", "must be esc, esc twice or ctrl-c, like [[\"esc\", 0]]");
                 return None;
             }
         };
@@ -954,6 +973,29 @@ fn is_hidden(c: char) -> bool {
     matches!(c as u32, 0x061c | 0x200b | 0x200c | 0x200e | 0x200f | 0x2028..=0x202e | 0x2060..=0x2069 | 0xfeff)
 }
 
+/// What a tool that insists on a key is given for a local model server,
+/// which checks none. Never a secret.
+pub const NO_KEY: &[&str] = &["local", "none", "ollama", "lm-studio", "not-needed"];
+
+/// A tool's endpoint (`OPENAI_BASE_URL`) that points at this computer: the
+/// one a model server here needs. Anywhere else stays the preset's to set,
+/// and so does the endpoint of a tool K2 knows.
+fn is_local_endpoint(name: &str, value: &str) -> bool {
+    let k = name.to_ascii_uppercase();
+    k.ends_with("_BASE_URL") && !is_server_name(&format!("{}_", k.trim_end_matches("_BASE_URL"))) && is_loopback_url(value)
+}
+
+/// `http://` to this computer, by address, with no name or password in it.
+pub fn is_loopback_url(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("http://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = match authority.strip_prefix("[::1]") {
+        Some(after) if after.is_empty() || after.starts_with(':') => return true,
+        _ => authority.split(':').next().unwrap_or(""),
+    };
+    !authority.contains('@') && (host == "localhost" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback()))
+}
+
 /// A name only the preset on this server sets, never a profile: where
 /// programs and homes are found, a login or credential folder, a loader,
 /// shell or runtime hook, a proxy or certificate, another endpoint for a
@@ -1057,7 +1099,7 @@ fn is_tool_folder(path: &str) -> bool {
 }
 
 /// The known field nearest to `word`, when it is near enough to be a slip.
-fn closest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn closest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     let word = word.to_ascii_lowercase();
     known
         .iter()
@@ -1094,12 +1136,17 @@ impl Ready {
 }
 
 impl StopKey {
-    pub fn bytes(self) -> &'static [u8] {
+    /// What is pressed, each a moment after the one before
+    /// ([`StopKey::BETWEEN`]): two at once would read as one other key.
+    pub fn presses(self) -> &'static [&'static [u8]] {
         match self {
-            StopKey::Esc => b"\x1b",
-            StopKey::CtrlC => b"\x03",
+            StopKey::Esc => &[b"\x1b"],
+            StopKey::EscTwice => &[b"\x1b", b"\x1b"],
+            StopKey::CtrlC => &[b"\x03"],
         }
     }
+
+    pub const BETWEEN: std::time::Duration = std::time::Duration::from_millis(200);
 }
 
 /// The saved form of message keys (`agent_presets.inject_flow`).

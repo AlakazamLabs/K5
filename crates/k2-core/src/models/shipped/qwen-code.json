@@ -1,0 +1,30 @@
+{
+  "licence": "Apache-2.0",
+  "agent": true,
+  "ownTokens": 13200,
+  "tried": { "works": [], "fails": ["qwen3:8b", "gpt-oss:20b", "qwen3:30b"] },
+  "profile": {
+    "format": 1,
+    "id": "qwen-code",
+    "name": "Qwen Code",
+    "about": { "docs": "https://github.com/QwenLM/qwen-code", "install": "npm install -g @qwen-code/qwen-code" },
+    "program": { "find": ["qwen"], "versionArgs": ["--version"] },
+    "launch": {
+      "args": [],
+      "skipApprovals": ["--yolo"],
+      "firstMessage": { "use": "flag@1", "flag": "--prompt-interactive" }
+    },
+    "brief": { "use": "flag@1", "flag": "--append-system-prompt" },
+    "ready": { "use": "bracketed-paste@1" },
+    "message": { "use": "keys@1", "steps": [["paste", 150], ["return", 250]] },
+    "conversation": { "id": { "use": "we-choose@1", "flag": "--session-id" }, "resume": ["--resume", "{id}"] },
+    "stop": { "use": "keys@1", "steps": [["esc", 0]] },
+    "versions": { "flag": "--model" },
+    "signIn": { "show": ["qwen"] },
+    "reads": ["~/.qwen"]
+  },
+  "local": {
+    "openai": { "args": ["--auth-type", "openai", "--openai-base-url", "{url}/v1", "--openai-api-key", "local", "--model", "{llm}"],
+      "since": { "package": "@qwen-code/qwen-code", "version": "0.25.0", "args": ["--exclude-tools", "tool_search,tool_call,cron_create,cron_delete,cron_list,loop_wakeup,enter_worktree,exit_worktree,get_goal,update_goal,send_message,list_agents,record_artifact,report_findings,prune_tool_result,agent,task_stop"] } }
+  }
+}

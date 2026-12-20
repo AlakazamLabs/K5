@@ -1765,6 +1765,9 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
             None => req.preset_id.as_deref(),
         },
     );
+    if let Some(why) = started.script_changed() {
+        return crate::session_preset::script_changed_refusal(&why);
+    }
     // The env the caller and the agent's launch block set, before K2's own
     // injections: what the folder-trust gate judges (review round 2 H2).
     // A start from a preset, the workspace's own or one a tab names, is

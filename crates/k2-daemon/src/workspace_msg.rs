@@ -2574,6 +2574,7 @@ fn inject_and_submit_observed(
     if let Some(stop) = retired_stop(live) {
         return (stop, None);
     }
+    crate::session_preset::wait_for_start(live);
     let lock = lock_for(&live.session_id());
     let Some(_guard) = lock.try_lock_for(INJECT_LOCK_TIMEOUT) else {
         log_debug!(
@@ -3621,6 +3622,8 @@ fn deliver_post_wake_as(
     untrusted: bool,
 ) -> InjectOutcome {
     let start = std::time::Instant::now();
+    // This waits by the same rule, so the next message needn't.
+    crate::session_preset::start_waited_for(&live.session_id());
     if profile.ready_via_bracketed_paste {
         // Honest / polling: poll from t=0. Extra 1s only on a real 0→1
         // `?2004h` flip (fresh spawn / dormant wake). Already-on skips

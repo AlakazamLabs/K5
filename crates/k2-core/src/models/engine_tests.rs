@@ -142,3 +142,21 @@ fn a_session_keeps_the_revision_it_started_with() {
     let older = CustomModel::load_at(&conn, &id, Some(1)).expect("read").expect("still known");
     assert_eq!((older.stop_key(), older.revision), (Some(StopKey::Esc), Some(1)));
 }
+
+/// A script a person read starts only as it was read.
+#[test]
+fn a_script_that_changed_since_it_was_allowed_does_not_start() {
+    let dir = crate::test_env::short_tmp(format!("scr-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let file = dir.join("agent.sh");
+    std::fs::write(&file, "#!/bin/sh\necho one\n").expect("write");
+    let mut v = crate::models::settings::new_file("s", "S", &file.to_string_lossy(), &[]);
+    let model = |v: &serde_json::Value| CustomModel::of_profile(crate::models::parse(&v.to_string()).expect("good").profile);
+    assert_eq!(model(&v).script_changed(), None, "a tool nobody pinned updates itself");
+    v["program"]["sha256"] = file_sha256(&file).expect("hash").into();
+    assert_eq!(model(&v).script_changed(), None);
+    std::fs::write(&file, "#!/bin/sh\necho two\n").expect("write");
+    assert!(model(&v).script_changed().is_some_and(|w| w.contains("changed since S was allowed")));
+    std::fs::remove_dir_all(&dir).expect("gone");
+    assert!(model(&v).script_changed().is_some_and(|w| w.contains("can't be read")));
+}

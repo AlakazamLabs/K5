@@ -1,0 +1,40 @@
+{
+  "licence": "MIT",
+  "agent": true,
+  "ownTokens": 9700,
+  "profile": {
+    "format": 1,
+    "id": "opencode",
+    "name": "OpenCode",
+    "about": { "docs": "https://opencode.ai/docs", "install": "npm install -g opencode-ai" },
+    "program": { "find": ["opencode"], "versionArgs": ["--version"] },
+    "launch": {
+      "args": [],
+      "skipApprovals": ["--auto"],
+      "firstMessage": { "use": "flag@1", "flag": "--prompt" }
+    },
+    "ready": { "use": "bracketed-paste@1" },
+    "message": { "use": "keys@1", "steps": [["paste", 300], ["return", 250]] },
+    "stop": { "use": "keys@1", "steps": [["esc", 0], ["esc", 0]] },
+    "versions": { "flag": "--model" },
+    "signIn": { "show": ["opencode", "auth", "login"] },
+    "reads": ["~/.config/opencode", "~/.local/share/opencode"]
+  },
+  "local": {
+    "openai": {
+      "args": ["--model", "local/{llm}"],
+      "env": {
+        "OPENCODE_CONFIG_CONTENT": {
+          "provider": {
+            "local": {
+              "npm": "@ai-sdk/openai-compatible",
+              "name": "Local",
+              "options": { "baseURL": "{url}/v1" },
+              "models": { "{llm}": { "name": "{llm}" } }
+            }
+          }
+        }
+      }
+    }
+  }
+}

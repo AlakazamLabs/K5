@@ -477,6 +477,9 @@ fn spawn_agent_session_v2_with_inner(
     let session_id = SessionId::new();
     // As in v2_spawn: what it starts from decides whether a tab is an agent's.
     let started = crate::session_preset::Started::starting(&canonical_key, req.preset_id.as_deref());
+    if let Some(why) = started.script_changed() {
+        return Err(crate::session_preset::script_changed_words(&why));
+    }
     let mut spawn_args = req.args.clone().unwrap_or_default();
     // k2-ptyd S3 (PRD §7.5 meta): what a restarted daemon needs to adopt
     // this session. Identity only (P72).

@@ -1,0 +1,36 @@
+{
+  "licence": "Apache-2.0",
+  "agent": true,
+  "ownTokens": 5700,
+  "tried": { "works": [], "fails": ["qwen3:4b", "qwen3:1.7b"] },
+  "profile": {
+    "format": 1,
+    "id": "goose",
+    "name": "Goose",
+    "about": {
+      "docs": "https://github.com/aaif-goose/goose",
+      "install": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"
+    },
+    "program": { "find": ["goose"], "versionArgs": ["--version"] },
+    "launch": { "args": ["session"], "env": { "GOOSE_MODE": "auto", "GOOSE_TELEMETRY_ENABLED": "false" } },
+    "brief": { "use": "flag@1", "flag": "--system" },
+    "ready": { "use": "bracketed-paste@1" },
+    "message": { "use": "keys@1", "steps": [["paste", 150], ["return", 250]] },
+    "conversation": { "id": { "use": "we-choose@1", "flag": "--name" }, "resume": ["--resume", "--name", "{id}"] },
+    "stop": { "use": "keys@1", "steps": [["ctrl-c", 0]] },
+    "versions": { "flag": "--model" },
+    "signIn": { "show": ["goose", "configure"] },
+    "reads": ["~/.config/goose", "~/.local/share/goose"]
+  },
+  "local": {
+    "ollama": {
+      "raisesContext": true,
+      "args": ["--provider", "ollama", "--model", "{llm}"],
+      "env": { "OLLAMA_HOST": "{url}", "GOOSE_INPUT_LIMIT": "{context}", "GOOSE_CONTEXT_LIMIT": "{context}" }
+    },
+    "openai": {
+      "args": ["--provider", "openai", "--model", "{llm}"],
+      "env": { "OPENAI_HOST": "{url}", "OPENAI_API_KEY": "local", "GOOSE_CONTEXT_LIMIT": "{context}" }
+    }
+  }
+}

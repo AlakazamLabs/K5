@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use k2_core::inject_flow::InjectStep;
+use k2_core::models::profile::StopKey;
 use k2_core::models::{engine, store, CustomModel};
 use k2_core::session::SessionId;
 use k2_core::workspace::provider_resume::{resolve_injection_profile, InjectionProfile};
@@ -45,6 +46,9 @@ pub struct Started {
     pub turn_source: Option<String>,
     /// The tab's agent mark this start set, put back unless it runs.
     mark: Option<Arc<TabMark>>,
+    /// A custom model started here: its prompt has been waited for. Held
+    /// while somebody waits, so the next message waits with it.
+    waited: Option<Arc<Mutex<bool>>>,
 }
 
 /// A tab's agent mark set by a start that hasn't run yet: put back as it
@@ -75,7 +79,7 @@ impl Started {
                 None
             }
         };
-        Started { preset_id: Some(id.to_string()), turn_source: model.as_ref().and_then(|m| m.turn_source()).map(str::to_string), model, mark: None }
+        Started { preset_id: Some(id.to_string()), turn_source: model.as_ref().and_then(|m| m.turn_source()).map(str::to_string), model, mark: None, waited: None }
     }
 
     /// Both spawn doors, before the session's identity is made: what
@@ -86,12 +90,19 @@ impl Started {
     /// refused or fails puts the tab back as it was.
     pub fn starting(agent_name: &str, preset_id: Option<&str>) -> Started {
         let mut started = Started::load(preset_id, None);
+        started.waited = started.model.as_ref().map(|_| Arc::new(Mutex::new(false)));
         if k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
             let before = engine::is_agent_tab(agent_name);
             engine::set_agent_tab(agent_name, started.takes_messages());
             started.mark = Some(Arc::new(TabMark { agent_name: agent_name.to_string(), before, kept: std::sync::atomic::AtomicBool::new(false) }));
         }
         started
+    }
+
+    /// Why this start must not run: the script behind the model isn't the
+    /// one a person read and allowed.
+    pub fn script_changed(&self) -> Option<String> {
+        self.model.as_ref()?.script_changed()
     }
 
     fn takes_messages(&self) -> bool {
@@ -101,7 +112,7 @@ impl Started {
     /// Put the identity brief on the command line: the custom model's own
     /// flag, else what its program takes.
     pub fn add_brief(&self, program: Option<&str>, args: &mut Vec<String>, brief: &str) {
-        if self.model.as_ref().is_some_and(|m| m.add_brief(args, brief)) {
+        if self.model.as_ref().is_some_and(|m| m.add_brief(args, &format!("{brief}\n\n{}", how_to_answer()))) {
             return;
         }
         crate::cell_identity::splice_identity_brief(program, args, brief);
@@ -221,10 +232,40 @@ pub fn ready_profile(live: &LiveSession, provider: &str) -> InjectionProfile {
     resolve_injection_profile(declared.as_deref(), provider)
 }
 
+/// The longest a first message waits for an added model's prompt.
+pub(crate) const FIRST_PROMPT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Somebody else waits for the prompt of the just-started session `id`.
+pub(crate) fn start_waited_for(id: &SessionId) {
+    if let Some(w) = started(id).and_then(|s| s.waited) {
+        *w.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    }
+}
+
+/// Before anything is typed into `live`: the first message to an added model
+/// that was just started waits for its prompt, as its test did. Typed
+/// earlier it is lost: the program isn't reading yet, and for a program K2
+/// doesn't know nothing notices that. Once per start, and never for a
+/// built-in. What is open when the wait ends is for the gates after it.
+pub(crate) fn wait_for_start(live: &LiveSession) {
+    let Some(waited) = started(&live.session_id()).and_then(|s| s.waited) else { return };
+    let mut waited = waited.lock().unwrap_or_else(|p| p.into_inner());
+    if *waited {
+        return;
+    }
+    let profile = ready_profile(live, "");
+    let limit = FIRST_PROMPT_LIMIT.max(profile.post_spawn_settle * 2);
+    let seen = crate::workspace_msg::wait_for_first_prompt(live, &profile, None, limit);
+    if seen != crate::workspace_msg::FirstPrompt::Ready {
+        k2_core::log_debug!("[session-preset] session={} showed no prompt ({seen:?}); its first message goes on", live.session_id());
+    }
+    *waited = true;
+}
+
 /// The key that stops a turn of the custom model in `live`: its profile's,
 /// else Ctrl+C, which is what most terminal programs stop on.
-pub fn stop_bytes(live: &LiveSession) -> &'static [u8] {
-    model_of(live).and_then(|m| m.stop_key()).map_or(b"\x03", |k| k.bytes())
+pub fn stop_key(live: &LiveSession) -> StopKey {
+    model_of(live).and_then(|m| m.stop_key()).unwrap_or(StopKey::CtrlC)
 }
 
 // ── what a tab's saved row remembers ─────────────────────────────────
@@ -332,6 +373,16 @@ pub(crate) fn member_may_start(preset_id: Option<&str>, main_chat: bool, program
     program == its_program && named(program) && as_saved
 }
 
+/// How an added model answers, said once at its start where its profile
+/// names a flag for that: nothing else on its side knows. A model test says
+/// the same words, so what it proves is what a session gets.
+pub(crate) fn how_to_answer() -> String {
+    format!(
+        "People and agents write to you in Threads, and nobody sees this terminal. A message with [thread:NAME] at its start is from the Thread NAME: do what it asks, then answer by running this command in the shell, with your answer between the quotes: {} thread NAME \"your answer\"",
+        k2_core::brand::CLI_NAME
+    )
+}
+
 // ── telling a model how to answer ────────────────────────────────────
 
 /// A Thread message as a custom model gets it. One whose profile names no
@@ -387,6 +438,20 @@ fn has_answered(addr: &str) -> bool {
 
 /// `code` of the refusal when a tab names a preset that isn't here any more.
 pub const PRESET_GONE: &str = "preset_gone";
+
+/// `code` of the refusal when a model's script changed since it was allowed.
+pub const SCRIPT_CHANGED: &str = "model_script_changed";
+
+pub(crate) fn script_changed_words(why: &str) -> String {
+    format!("{why}, so it wasn't started. An agent asks for it again with {} model add, and the owner reads it again.", k2_core::brand::CLI_NAME)
+}
+
+pub(crate) fn script_changed_refusal(why: &str) -> HandlerResult {
+    HandlerResult {
+        status: "409 Conflict",
+        body: serde_json::json!({ "error": SCRIPT_CHANGED, "message": script_changed_words(why) }).to_string(),
+    }
+}
 
 fn gone(id: &str) -> HandlerResult {
     HandlerResult {

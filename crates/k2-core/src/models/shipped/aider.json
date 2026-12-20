@@ -1,0 +1,22 @@
+{
+  "licence": "Apache-2.0",
+  "agent": false,
+  "note": "it edits files with you but can't run commands by itself, so it is a terminal only: it never answers in a Thread",
+  "profile": {
+    "format": 1,
+    "id": "aider",
+    "name": "Aider",
+    "about": { "docs": "https://aider.chat/docs/", "install": "uv tool install --python 3.12 aider-chat" },
+    "program": { "find": ["aider"], "versionArgs": ["--version"] },
+    "launch": {
+      "args": ["--no-check-update", "--no-show-release-notes", "--analytics-disable", "--no-show-model-warnings"]
+    },
+    "ready": { "use": "bracketed-paste@1" },
+    "stop": { "use": "keys@1", "steps": [["ctrl-c", 0]] },
+    "versions": { "flag": "--model" }
+  },
+  "local": {
+    "ollama": { "args": ["--model", "ollama_chat/{llm}"], "env": { "OLLAMA_API_BASE": "{url}" } },
+    "openai": { "args": ["--model", "openai/{llm}", "--openai-api-base", "{url}/v1", "--openai-api-key", "local"] }
+  }
+}

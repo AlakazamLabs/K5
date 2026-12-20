@@ -308,3 +308,36 @@ fn a_profile_never_names_sign_ins_other_tools_or_a_way_out() {
     assert!(problem_at(&pattern("~/.qwen/..\\.ssh\\*"), "conversation.id.pattern").contains("reads"));
     parse(&file("~/.qwen/settings.json")).expect("its own settings file");
 }
+
+/// A model server on this computer is the one endpoint a profile may name;
+/// anywhere else, and the endpoint of a tool K2 knows, stay the preset's.
+#[test]
+fn a_profile_may_point_at_this_computer_and_nowhere_else() {
+    let env = |k: &str, v: &str| with(|p| p["launch"]["env"] = serde_json::json!({ k: v }));
+    for ok in ["http://127.0.0.1:11434/v1", "http://localhost:1234", "http://[::1]:8080/v1", "http://127.8.9.1"] {
+        assert!(parse(&env("OPENAI_BASE_URL", ok)).is_ok(), "{ok}");
+    }
+    for no in [
+        "https://example.com/v1", "http://192.168.1.4:8000", "http://127.0.0.1.example.com", "http://localhost@example.com", "http://localhost:1@example.com/",
+        "http://localhost.example.com", "http://[::1]x", "localhost:1234",
+    ] {
+        let why = problem_at(&env("OPENAI_BASE_URL", no), "launch.env.OPENAI_BASE_URL");
+        assert!(why.contains("this server's to set"), "{no}: {why}");
+    }
+    problem_at(&env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1"), "launch.env.ANTHROPIC_BASE_URL");
+    // A server here checks no key; a real one is still refused.
+    assert!(parse(&env("OPENAI_API_KEY", "local")).is_ok());
+    problem_at(&env("OPENAI_API_KEY", "abc123"), "launch.env.OPENAI_API_KEY");
+}
+
+#[test]
+fn a_pinned_script_is_one_full_path_and_a_whole_sha256() {
+    let sha = "a".repeat(64);
+    let p = |find: serde_json::Value, sha: &str| with(|p| p["program"] = serde_json::json!({ "find": find, "sha256": sha }));
+    let full = if cfg!(windows) { "C:\\opt\\x" } else { "/opt/x" };
+    let c = parse(&p(serde_json::json!([full]), &sha)).expect("pinned");
+    assert_eq!(c.profile.sha256.as_deref(), Some(sha.as_str()));
+    assert_ne!(c.runs_hash, parse(&p(serde_json::json!([full]), &"b".repeat(64))).expect("another").runs_hash, "another file is another approval");
+    problem_at(&p(serde_json::json!(["x"]), &sha), "program.sha256");
+    problem_at(&p(serde_json::json!([full]), "abc"), "program.sha256");
+}

@@ -111,3 +111,55 @@ fn the_migration_runs_without_the_two_numbers_before_it_and_again() {
     conn.execute("INSERT INTO model_profiles (id, revision, profile_json, runs_hash, origin, created_by) VALUES ('x', 1, '{}', 'h', 'person', 'owner')", [])
         .expect("the table is there");
 }
+
+/// A yes is whole: the revision is in use and the model is on the list and
+/// runs by it, and a second yes to a change keeps what a person set here.
+#[test]
+fn a_yes_puts_the_model_on_the_list_and_a_change_keeps_this_servers_own() {
+    let db = crate::db::init_for_tests();
+    let conn = db.lock();
+    let id = uid("put");
+    let (rev, checked) = save_draft(&conn, &sample(&id), PERSON).expect("draft");
+    assert!(set_tested(&conn, &id, rev, &checked.runs_hash, r#"{"level":"threads","works":true}"#).expect("tested"));
+    assert!(!set_tested(&conn, &id, rev, "another file", "{}").expect("no"), "a test of what it was before an edit");
+    submit(&conn, &id, rev).expect("submit");
+    assert_eq!(put(&conn, &id, rev, "login:a").expect("yes"), Put { name: "Qwen Code".into(), existed: false });
+    let row = crate::db::schema::AgentPreset::get(&conn, &id).expect("on the list");
+    assert_eq!((row.command.as_str(), row.enabled, row.profile_revision), ("qwen --quiet --yolo", 1, Some(rev)));
+    assert_eq!(approved(&conn, &id).expect("read").expect("in use").approved_by.as_deref(), Some("login:a"));
+
+    conn.execute("UPDATE agent_presets SET enabled = 0, env = '{\"A\":\"b\"}' WHERE id = ?1", [&id]).expect("a person's own settings");
+    let (rev, _) = save_draft(&conn, &sample(&id).replace("--quiet", "--loud"), PERSON).expect("a change");
+    assert!(put(&conn, &id, rev, "owner").expect("yes").existed);
+    let row = crate::db::schema::AgentPreset::get(&conn, &id).expect("on the list");
+    assert_eq!((row.command.as_str(), row.enabled, row.env.as_deref()), ("qwen --loud --yolo", 0, Some("{\"A\":\"b\"}")));
+
+    // Never one this server ships, and then nothing at all has changed.
+    let built_in: String = conn.query_row("SELECT id FROM agent_presets WHERE is_built_in = 1 LIMIT 1", [], |r| r.get(0)).expect("a built-in");
+    let (rev, _) = save_draft(&conn, &sample(&built_in), PERSON).expect("draft");
+    let err = put(&conn, &built_in, rev, "owner").expect_err("a built-in").to_string();
+    assert!(err.contains("another id"), "{err}");
+    assert_eq!(get(&conn, &built_in, rev).expect("read").expect("row").state, State::Draft, "the yes isn't half kept");
+}
+
+#[test]
+fn a_no_makes_it_a_draft_again_and_only_a_draft_is_thrown_away() {
+    let db = crate::db::init_for_tests();
+    let conn = db.lock();
+    let id = uid("no");
+    save_draft(&conn, &sample(&id), PERSON).expect("draft");
+    submit(&conn, &id, 1).expect("submit");
+    assert!(matches!(drop_draft(&conn, &id, 1), Err(StoreError::State(State::Waiting))), "a person is looking at it");
+    reopen(&conn, &id, 1).expect("denied");
+    assert_eq!(save_draft(&conn, &sample(&id).replace("--quiet", "--loud"), PERSON).expect("edit").0, 1, "the same draft");
+    drop_draft(&conn, &id, 1).expect("thrown away");
+    assert_eq!(newest(&conn, &id).expect("read"), None);
+    assert!(matches!(drop_draft(&conn, &id, 1), Err(StoreError::NotFound)));
+    let (rev, _) = save_draft(&conn, &sample(&id), PERSON).expect("draft");
+    approve(&conn, &id, rev, "owner").expect("yes");
+    assert!(all(&conn).expect("all").iter().any(|s| s.id == id && s.state == State::Approved));
+    assert!(matches!(drop_draft(&conn, &id, rev), Err(StoreError::State(State::Approved))), "a session may run it");
+    retire(&conn, &id).expect("removed");
+    assert_eq!(approved(&conn, &id).expect("read"), None);
+    assert!(get(&conn, &id, rev).expect("read").is_some(), "a session that runs it keeps it");
+}

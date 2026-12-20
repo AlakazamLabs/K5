@@ -136,6 +136,15 @@ pub fn newest(conn: &Connection, id: &str) -> Result<Option<Stored>, StoreError>
         .optional()?)
 }
 
+/// The newest revision of every model, by id.
+pub fn all(conn: &Connection) -> Result<Vec<Stored>, StoreError> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM model_profiles p WHERE revision = (SELECT MAX(revision) FROM model_profiles WHERE id = p.id) ORDER BY id"
+    ))?;
+    let rows = st.query_map([], from_row)?.collect::<rusqlite::Result<Vec<Stored>>>()?;
+    Ok(rows)
+}
+
 /// The revision in use.
 pub fn approved(conn: &Connection, id: &str) -> Result<Option<Stored>, StoreError> {
     Ok(conn
@@ -179,6 +188,70 @@ pub fn save_draft(conn: &Connection, text: &str, author: Author<'_>) -> Result<(
 /// A draft is sent for approval: its file is fixed from here on.
 pub fn submit(conn: &Connection, id: &str, revision: i64) -> Result<(), StoreError> {
     step(conn, id, revision, &[State::Draft], State::Waiting, None)
+}
+
+/// A submitted revision nobody allowed (denied, expired, withdrawn) is a
+/// draft again.
+pub fn reopen(conn: &Connection, id: &str, revision: i64) -> Result<(), StoreError> {
+    step(conn, id, revision, &[State::Waiting], State::Draft, None)
+}
+
+/// Take a draft away. Any other revision stays: a session may run it.
+pub fn drop_draft(conn: &Connection, id: &str, revision: i64) -> Result<(), StoreError> {
+    let now = get(conn, id, revision)?.ok_or(StoreError::NotFound)?;
+    match conn.execute("DELETE FROM model_profiles WHERE id = ?1 AND revision = ?2 AND state = 'draft'", params![id, revision])? {
+        0 => Err(StoreError::State(now.state)),
+        _ => Ok(()),
+    }
+}
+
+/// The model was taken off the server: no revision is in use. A session
+/// that runs one keeps it.
+pub fn retire(conn: &Connection, id: &str) -> Result<(), StoreError> {
+    conn.execute("UPDATE model_profiles SET state = 'retired' WHERE id = ?1 AND state = 'approved'", params![id])?;
+    Ok(())
+}
+
+/// What a test of exactly this file proved (JSON, [`super::engine::Tested`]).
+/// `runs_hash`: what the test ran; a draft edited since keeps no result.
+pub fn set_tested(conn: &Connection, id: &str, revision: i64, runs_hash: &str, tested: &str) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE model_profiles SET tested = ?4, tested_at = unixepoch() WHERE id = ?1 AND revision = ?2 AND runs_hash = ?3",
+        params![id, revision, runs_hash, tested],
+    )?;
+    Ok(changed > 0)
+}
+
+/// What an approval changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Put {
+    pub name: String,
+    /// The model was there before (its command is now the profile's).
+    pub existed: bool,
+}
+
+/// A person's yes, whole or not at all: the revision is approved, the model
+/// is on the list (made when it isn't there) and runs by it. Never a
+/// built-in. A model that was turned off stays off.
+pub fn put(conn: &Connection, id: &str, revision: i64, by: &str) -> Result<Put, StoreError> {
+    let stored = get(conn, id, revision)?.ok_or(StoreError::NotFound)?;
+    let p = profile::parse(&stored.text).map_err(StoreError::Problems)?.profile;
+    let tx = conn.unchecked_transaction()?;
+    approve(&tx, id, revision, by)?;
+    let row: Option<i64> = tx.query_row("SELECT is_built_in FROM agent_presets WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+    match row {
+        Some(0) => {
+            tx.execute("UPDATE agent_presets SET label = ?2, icon = COALESCE(?3, icon) WHERE id = ?1", params![id, p.name, p.icon])?;
+        }
+        Some(_) => return Err(StoreError::Db(format!("{id} is a model this server ships; give yours another id"))),
+        None => {
+            let last: i64 = tx.query_row("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM agent_presets", [], |r| r.get(0))?;
+            crate::db::schema::AgentPreset::create(&tx, id, &p.name, &command_line(&p.command_words()), p.icon.as_deref(), 1, last, 0)?;
+        }
+    }
+    use_for_preset(&tx, id, id, revision)?;
+    tx.commit()?;
+    Ok(Put { name: p.name, existed: row.is_some() })
 }
 
 /// A person approved this revision (`by`: the audit name). The one in use
