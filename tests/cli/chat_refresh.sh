@@ -84,14 +84,16 @@ cat >"$CURL_LOGGER_DIR/curl" <<EOF
 #!/usr/bin/env bash
 n="\$(mktemp "$CURL_LOG/call.XXXXXX")"
 printf '%s\n' "\$*" >"\$n.argv"
+# K2 starts each call with -q (no .curlrc); the config follows it.
+q=(); if [ "\${1:-}" = -q ]; then q=(-q); shift; fi
 if [ "\${1:-}" = -K ] && [ "\${2:-}" = - ]; then
     cfg="\$(cat)"
     printf '%s\n' "\$cfg" >"\$n.cfg"
-    printf '%s' "\$cfg" | "$REAL_CURL" "\$@"
+    printf '%s' "\$cfg" | "$REAL_CURL" "\${q[@]}" "\$@"
     exit \$?
 fi
 if [ "\${1:-}" = -K ]; then cat "\$2" >"\$n.cfg"; else : >"\$n.cfg"; fi
-exec "$REAL_CURL" "\$@"
+exec "$REAL_CURL" "\${q[@]}" "\$@"
 EOF
 chmod +x "$CURL_LOGGER_DIR/curl"
 # A k2 call from a Codex tool call in the codex sidecar's tab: the tab's
