@@ -263,15 +263,15 @@ fn the_index_holds_slides_shapes_notes_and_layouts() {
         (b.left, b.top, b.right, b.bottom),
         (838200, 1500000, 3838200, 2000000)
     );
-    assert_eq!(tb.attrs["z"], "1");
+    assert_eq!(&tb.attrs["z"], "1");
     let pic = node("@sld:258/sp:7");
     assert_eq!(pic.content, Some(Digest::of(PNG)));
-    assert_eq!(pic.attrs["descr"], "A small square");
+    assert_eq!(&pic.attrs["descr"], "A small square");
     let title = node("@sld:256");
     assert_eq!(title.name, "Quarterly review");
-    assert_eq!(title.weak["creation_id"], "1234567");
-    assert_eq!(title.attrs["layout"], format!("@layout:{LAYOUT_TITLE}"));
-    assert_eq!(title.attrs["layout_name"], "Title Slide");
+    assert_eq!(&title.weak["creation_id"], "1234567");
+    assert_eq!(&title.attrs["layout"], format!("@layout:{LAYOUT_TITLE}"));
+    assert_eq!(&title.attrs["layout_name"], "Title Slide");
     assert!(!node("@sld:259").visible);
     let notes = node("@notes:257");
     assert_eq!(notes.parent, Some(slide(257)));
@@ -279,7 +279,7 @@ fn the_index_holds_slides_shapes_notes_and_layouts() {
         notes.text.as_deref(),
         Some("Mention the pilot sites.\nAsk for questions.")
     );
-    assert_eq!(node("@sld:257/sp:3").attrs["placeholder"], "obj");
+    assert_eq!(&node("@sld:257/sp:3").attrs["placeholder"], "obj");
     let m = keys
         .iter()
         .position(|k| k.0 == format!("@master:{MASTER_ID}"))

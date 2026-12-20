@@ -5,6 +5,7 @@
 //! Each row returns `Err("<row>: ...")`, so the planted faults can say which row caught them.
 
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Instant;
 
 use k2_mpc_base::elem::{Applied, MapOpKind, Value};
@@ -35,7 +36,7 @@ fn out(o: &ToolOutput) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-fn drain(rx: &Receiver<ChangeEvent>) -> Vec<ChangeEvent> {
+fn drain(rx: &Receiver<Arc<ChangeEvent>>) -> Vec<Arc<ChangeEvent>> {
     rx.try_iter().collect()
 }
 

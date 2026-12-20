@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{blob_rows, empty_rows, hash_rows, limits, live_rows, splice_rows, view_rows};
+use common::{
+    blob_rows, empty_rows, hash_rows, limits, live_rows, splice_rows, text_rows, view_rows,
+};
 use k2_mpc_base::session::{BlobMerge, BlobPack};
 use k2_mpc_pptx::merge::{merge3, Outcome};
 use k2_mpc_pptx::mutant;
@@ -251,6 +253,8 @@ fn leg_clash_kept_both() -> Result<(), String> {
 }
 
 const ROWS: &[(&str, Leg)] = &[
+    ("text_unread_unsaid", text_rows::answers),
+    ("text_numbers_unsaid", text_rows::answers),
     ("pptx_both_changed_ours", leg_held),
     ("pptx_no_remint_slide", leg_slides),
     ("pptx_no_remint_shape", leg_shapes),

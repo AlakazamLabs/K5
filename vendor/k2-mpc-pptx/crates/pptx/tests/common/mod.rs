@@ -10,6 +10,7 @@ pub mod live;
 pub mod live_rows;
 pub mod matrix;
 pub mod splice_rows;
+pub mod text_rows;
 pub mod view_rows;
 
 use std::io::{Cursor, Read, Write};

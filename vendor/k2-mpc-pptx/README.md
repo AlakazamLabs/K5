@@ -147,8 +147,8 @@ extension other than `pptx`, in any case).
 
 Every check runs with cargo and a stable Rust toolchain (1.88 or later), with the kit and the
 package layer checked out beside this repo, where `Cargo.toml`'s path dependencies point:
-`../k2-mpc-base` at the kit's v0.28.0 (`bbf8dfaa`, its public cut) and `../k2-mpc-ooxml` at
-its v0.1.2 (`306d3938`, its cut).
+`../k2-mpc-base` at the kit's v0.29.1 (`60f852d3`, its public cut) and `../k2-mpc-ooxml` at
+its v0.1.3 (`0b16ddcd`, its cut).
 
 ```sh
 sh scripts/check.sh            # every step below; exits non-zero on the first failure

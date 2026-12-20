@@ -32,6 +32,7 @@
 pub mod blob_verbs;
 pub mod deck;
 pub mod geom;
+pub mod holds_text;
 pub mod hooks;
 pub mod index;
 pub mod live;

@@ -52,6 +52,8 @@ if [ "$FUZZ" = 1 ]; then
   cargo build -q --locked --manifest-path fuzz/Cargo.toml --bins
   echo "fuzz targets: built"
 fi
+# what a plain run leaves out, each test by name and counted apart
+sh scripts/not-run.sh --ran mutants
 sh scripts/check-licences.sh
 sh scripts/oss-check.sh
 if [ -n "${MPC_PRIVATE_PATTERNS:-}" ] || [ -n "${MPC_PRIVATE_PATTERNS_FILE:-}" ] \

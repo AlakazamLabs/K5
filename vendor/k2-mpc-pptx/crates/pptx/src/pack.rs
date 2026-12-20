@@ -6,7 +6,10 @@ use std::io::Read;
 
 use k2_mpc_base::errors::ErrorEntry;
 use k2_mpc_base::index::{IndexDraft, IndexLimits, IndexRefused, IndexSpec};
-use k2_mpc_base::session::{BlobMerge, BlobPack, BlobVerb, HoldReach, SaveBase, SaveMerge};
+use k2_mpc_base::session::{
+    BlobMerge, BlobPack, BlobVerb, HoldReach, SaveBase, SaveMerge, TextRead,
+};
+use k2_mpc_base::store::TextQuery;
 use k2_mpc_base::view_index::{ViewIndex, ViewSchema, ViewSource};
 
 use crate::index::{index_pptx, FORMAT, OLDER_FORMAT, PACK, VERBS};
@@ -139,6 +142,11 @@ impl BlobPack for PptxPack {
         limits: &IndexLimits,
     ) -> Result<IndexDraft, IndexRefused> {
         index_pptx(src, size, limits, &self.limits)
+    }
+
+    /// Every string a person could have put in the deck ([`mod@crate::holds_text`]).
+    fn holds_text(&self, src: &mut dyn Read, size: u64, text: &TextQuery) -> TextRead {
+        crate::holds_text::holds_text(src, size, text, &self.limits)
     }
 
     /// The deck's view schema ([`crate::live::view_schema::VIEW`]), with its mapping of the
