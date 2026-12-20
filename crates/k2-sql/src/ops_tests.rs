@@ -651,3 +651,14 @@ fn a_grants_file_is_read_only_from_inside_the_workspace() {
     assert!(load("none.dump").unwrap_or_else(|e| panic!("{}", e.hint())).is_none());
     let _ = std::fs::remove_dir_all(top);
 }
+
+/// The server's own sessions in a database have the server's limits,
+/// whatever the database's owner set there.
+#[test]
+fn the_pins_limits_are_the_servers_own() {
+    for (guc, value) in crate::sysops::GUC_PINNED.iter().filter(|(g, _)| g.ends_with("_timeout")) {
+        assert!(PIN_SEARCH_PATH.contains(&format!("SET {guc} = '{value}';")), "{guc}");
+        assert!(k2_root_proto::pg_major::SAFE_PGOPTIONS.contains(&format!(" -c {guc}={value}")), "{guc}");
+    }
+    assert!(PIN_SEARCH_PATH.contains("SET default_transaction_read_only = off;") && PIN_SEARCH_PATH.contains("SET lock_timeout = 0;"));
+}

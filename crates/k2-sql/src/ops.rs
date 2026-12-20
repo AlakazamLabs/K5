@@ -266,8 +266,12 @@ pub(crate) fn pin_search_path(sql: &[u8]) -> Vec<u8> {
 /// `SET ROLE NONE` first: a tenant's `ALTER DATABASE … SET role` would
 /// otherwise start K2's superuser maintenance as the tenant's role, and the
 /// k2 helper install and the guest seal would fail (re-check #2 L-a; from
-/// the separate search_path hotfix, which this pin replaces).
-pub(crate) const PIN_SEARCH_PATH: &str = "SET ROLE NONE;\nSET search_path = pg_catalog, pg_temp;\nSET standard_conforming_strings = on;\nSET client_encoding = 'UTF8';\n";
+/// the separate search_path hotfix, which this pin replaces). The owner may
+/// also set read-only transactions or very short time limits for every
+/// session there: K2's own steps start writable, with the server's limits
+/// ([`crate::sysops::GUC_PINNED`]) and no lock limit of the database's.
+pub(crate) const PIN_SEARCH_PATH: &str = "SET ROLE NONE;\nSET search_path = pg_catalog, pg_temp;\nSET standard_conforming_strings = on;\nSET client_encoding = 'UTF8';\n\
+SET default_transaction_read_only = off;\nSET statement_timeout = '60s';\nSET lock_timeout = 0;\nSET idle_in_transaction_session_timeout = '60s';\n";
 pub use k2_root_proto::pg_major::STANDARD_STRINGS;
 
 /// Sanitize a project UUID into a Postgres identifier fragment.

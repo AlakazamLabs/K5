@@ -3805,7 +3805,7 @@ mod tests {
         }
         // The pin itself, exactly: role back to the session user, a path
         // with no tenant schema on it, standard strings whatever the database says.
-        assert_eq!(ops::PIN_SEARCH_PATH, "SET ROLE NONE;\nSET search_path = pg_catalog, pg_temp;\nSET standard_conforming_strings = on;\nSET client_encoding = 'UTF8';\n");
+        assert_eq!(ops::PIN_SEARCH_PATH, "SET ROLE NONE;\nSET search_path = pg_catalog, pg_temp;\nSET standard_conforming_strings = on;\nSET client_encoding = 'UTF8';\nSET default_transaction_read_only = off;\nSET statement_timeout = '60s';\nSET lock_timeout = 0;\nSET idle_in_transaction_session_timeout = '60s';\n");
         let _ = std::fs::remove_dir_all(dir_a);
         let _ = std::fs::remove_dir_all(dir_b);
     }

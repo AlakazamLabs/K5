@@ -400,7 +400,10 @@ pub fn unattended_dropin_in(w: Words) -> &'static str {
 /// such as SJIS, where a backslash byte can end a character, would not.
 pub const STANDARD_STRINGS: &str = "-c standard_conforming_strings=on -c client_encoding=UTF8";
 
-pub const SAFE_PGOPTIONS: &str = "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8";
+/// Writable transactions and the server's own limits too, whatever the
+/// database's owner set for its sessions.
+pub const SAFE_PGOPTIONS: &str = "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8 \
+-c default_transaction_read_only=off -c statement_timeout=60s -c lock_timeout=0 -c idle_in_transaction_session_timeout=60s";
 /// psql picks its own client encoding (from the locale) over a `-c`
 /// option, so the helper's psql gets this too.
 pub const SAFE_PGCLIENTENCODING: &str = "PGCLIENTENCODING=UTF8";
@@ -1236,7 +1239,11 @@ mod helper_tests {
 
     #[test]
     fn review_fixes_pure_parts() {
-        assert_eq!(SAFE_PGOPTIONS, "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8");
+        assert_eq!(
+            SAFE_PGOPTIONS,
+            "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8 \
+             -c default_transaction_read_only=off -c statement_timeout=60s -c lock_timeout=0 -c idle_in_transaction_session_timeout=60s"
+        );
         assert_eq!((min_server_num(16), min_server_num(17), min_server_num(18)), (160_004, 170_000, 180_000));
         assert_eq!(instance_slice_dropin(17), "/etc/systemd/system/postgresql@17-main.service.d/k2-slice.conf");
         assert!(unattended_dropin().contains("\"origin=apt.postgresql.org,codename=${distro_codename}-pgdg\";"));

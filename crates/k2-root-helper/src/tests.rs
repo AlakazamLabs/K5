@@ -1462,7 +1462,7 @@ fn psql_runs_through_runuser_with_an_argv_array() {
             "postgres",
             "--",
             "/usr/bin/env",
-            "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8",
+            "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8 -c default_transaction_read_only=off -c statement_timeout=60s -c lock_timeout=0 -c idle_in_transaction_session_timeout=60s",
             "PGCLIENTENCODING=UTF8",
             "/usr/bin/psql",
             "-X",
