@@ -601,6 +601,19 @@ fn generic_card_reads_every_workspace_key() {
     assert_eq!(ask_with(&[("client_claim.project", &other.handle), ("project", &ws.id)], None)["never"], true, "what it named before its own was set");
 }
 
+/// Destroys the server-wide test secret it names when dropped.
+struct ServerSecretGone(String);
+
+impl Drop for ServerSecretGone {
+    fn drop(&mut self) {
+        use k2_vault::{Actor, Scope, Selector, SecretStore};
+        let sel = Selector::user(Scope::server(), self.0.clone());
+        if let Err(e) = crate::vault::ensure_test_vault().destroy(&sel, &Actor::Owner) {
+            eprintln!("the test's server-wide secret {} wasn't destroyed: {e}", self.0);
+        }
+    }
+}
+
 /// An agent may ask for a preset, shown whole; one that names a vault
 /// secret its workspace has no grant for gets no card, and one it may name
 /// asks an Owner.
@@ -624,6 +637,9 @@ fn generic_card_preset_names_only_secrets_the_workspace_may_use() {
     let plain = save(None);
     assert_eq!((&plain["action"], &plain["approvers"]), (&json!(request_once::ACTION), &json!("owner or admin")), "{plain}");
     let theirs = put(Scope::server());
+    // A server-wide secret reaches every workspace's spawn while it is in
+    // the test vault, which all tests share: gone however this test ends.
+    let _gone = ServerSecretGone(theirs.clone());
     let p = save(Some(json!({ "KEY": format!("k2v://server/{theirs}") }).to_string()));
     assert_eq!(p["never"], true, "{p}");
     assert!(p["hint"].as_str().is_some_and(|h| h.contains(&theirs) && h.contains("no grant")), "{p}");

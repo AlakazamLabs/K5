@@ -2036,15 +2036,19 @@ mod tests {
         } else {
             assert!(out.skipped.iter().any(|s| s.contains("no_memory_fs")), "{out:?}");
         }
-        // Another workspace gets nothing: no value, only its own (empty)
-        // secrets dir for live delivery (papercut 8).
+        // Another workspace gets none of this workspace's secrets: no name,
+        // no value, nothing in its own secrets dir for live delivery
+        // (papercut 8). Server-wide secrets another test put in the shared
+        // test vault reach every workspace, so only this test's names count.
+        let ours = |n: &str| n.starts_with("AS_");
         let mut env2 = HashMap::new();
         let out2 = materialize(&mut env2, &uuid::Uuid::new_v4().to_string(), "s2", false, &SpawnRefs::default());
-        assert!(out2.files.is_empty() && out2.env_names.is_empty(), "{out2:?}");
-        assert!(env2.keys().all(|k| k == SECRETS_DIR_ENV), "{env2:?}");
+        assert!(!out2.files.iter().chain(&out2.env_names).any(|n| ours(n)), "{out2:?}");
+        assert!(!env2.keys().any(|k| ours(k)), "{env2:?}");
         assert!(!env2.values().any(|x| x.contains("value-")), "{env2:?}");
         if let Some(d2) = &out2.dir {
-            assert_eq!(std::fs::read_dir(d2).expect("dir").count(), 0, "an empty dir");
+            let names: Vec<String> = std::fs::read_dir(d2).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert!(!names.iter().any(|n| ours(n)), "{names:?}");
         }
         session_ended("s2");
         // A sandboxed cell gets env only.
