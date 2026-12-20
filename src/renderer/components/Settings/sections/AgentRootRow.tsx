@@ -5,7 +5,8 @@
 // `root` (none | installs+cards | passthrough), `helper`. A login that may
 // not read it (403), an older server or an unknown workspace (404), or a
 // server with no root helper and no fence shows nothing. No switch here:
-// the fence is the owner's (`k2 agent isolation <ws> fence|off`).
+// the fence's switch is its own row above (AgentFenceToggle); `rev` reads
+// this again after a flip.
 
 import React, { useEffect, useState } from 'react'
 import { Tag } from '@/components/ui'
@@ -51,7 +52,7 @@ export function agentRootWords(w: AgentRootWhoami): { tag: string; tone: 'warn' 
   return null
 }
 
-export function AgentRootRow({ workspaceId, scope }: { workspaceId: string; scope: ServerScope }): React.JSX.Element | null {
+export function AgentRootRow({ workspaceId, scope, rev = 0 }: { workspaceId: string; scope: ServerScope; rev?: number }): React.JSX.Element | null {
   const [who, setWho] = useState<AgentRootWhoami | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -72,7 +73,7 @@ export function AgentRootRow({ workspaceId, scope }: { workspaceId: string; scop
     return () => {
       live = false
     }
-  }, [scope, workspaceId])
+  }, [scope, workspaceId, rev])
 
   const words = who ? agentRootWords(who) : null
   if (!words && !error) return null

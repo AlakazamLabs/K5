@@ -91,7 +91,7 @@ import { AgentsManageOrgChartToggle } from './AgentsManageOrgChartToggle'
 import { AdminAgentGroup } from './AgentAdminAgentToggle'
 import { AgentsReadTranscriptsToggle } from './AgentsReadTranscriptsToggle'
 import { AgentsVirtualDesktopToggle } from './AgentsVirtualDesktopToggle'
-import { AgentRootRow } from './AgentRootRow'
+import { AgentFenceGroups } from './AgentFenceToggle'
 import { useGardenAccessSwitchStore } from '@/lib/zen/garden-access-api'
 import { modelSuggestionsForAgent } from '@/lib/model-choices'
 import { WorkspaceSettingsPage } from './WorkspaceSettingsPage'
@@ -154,6 +154,7 @@ export const PROJECTS_MANIFEST: SettingEntry[] = [
   { id: 'projects.agents-can-refresh-chat', section: 'projects', label: 'Let this agent refresh its Primary', description: 'It can start Primary afresh when its chat goes stale; the old chat stays in Chat history. Off: it asks you first', keywords: ['let this agent refresh its pinned chat', 'can refresh its own pinned chat', 'agents_can_refresh_chat', 'chat_refresh', 'refresh', 'pinned chat', 'new chat', `${CLI_NAME} agent refresh`, 'chat.refresh', 'stale'] },
   { id: 'projects.agents-can-operate-compute', section: 'projects', label: 'Let this agent operate compute nodes', description: 'It can pause, resume, update and restart your compute machines without asking; changes that need full control of a machine still ask you', keywords: ['allow this agent to operate compute nodes', 'agents_can_operate_compute', 'compute_operate', 'operate', 'compute', 'compute nodes', 'node', 'machines', 'pause', 'update', `${CLI_NAME} compute`, 'passport', 'agent'] },
   { id: 'projects.agents-can-manage-projects', section: 'projects', label: `Let this agent manage ${PRODUCT_NAME} projects`, description: `It can create, rename and delete ${PRODUCT_NAME} projects and change their members. Off: it can still read them and post in its project chat`, keywords: [`manage ${CLI_NAME} projects`, 'agents_can_manage_projects', 'projects_manage', 'project', 'projects', `${CLI_NAME} project`, 'members', 'project chat', 'passport', 'agent'] },
+  { id: 'projects.agent-folder-fence', section: 'projects', label: 'Folder fence (Beta)', description: "On Linux: the agent sees only its own workspace and temp folder, not other agents' folders, ~/.k2 or ~/.ssh. No root while fenced (no installs, no sudo cards)", keywords: ['folder fence', 'fence', 'isolation', 'sandbox', 'landlock', 'agent isolation', `${CLI_NAME} agent isolation`, 'root', 'sudo', 'agent'] },
   { id: 'projects.agents-can-use-desktop', section: 'projects', label: 'Allow a virtual desktop', description: 'On a Linux server: it can start a desktop of its own and put windows on it, such as a browser, so you can watch and help in a Desktop tab. Separate, not private', keywords: ['allow a virtual desktop', 'virtual desktop', 'desktop', 'xvfb', 'screen', 'browser', 'windows', 'agents_can_use_desktop', 'desktop.use', `${CLI_NAME} desktop env`, 'linux', 'agent'] },
   { id: 'projects.agents-can-read-transcripts', section: 'projects', label: 'Read call transcripts', description: "It can read the transcripts of recorded calls in this server's voice rooms; every read is logged and each person's notice says agents may read it. Only the owner turns it on; shown while voice rooms are on", keywords: ['read call transcripts', 'transcripts', 'recording', 'recordings', 'voice', 'calls', 'voice_transcripts', 'voice.transcripts-read', `${CLI_NAME} voice transcript`, 'agent'] },
   { id: 'projects.admin-agent', section: 'projects', label: `${PRODUCT_NAME} Admin Agent`, description: "It manages your other agents' permissions with its own judgement and what you tell it; you're told of every change and can undo it. Only the owner turns it on or off; shown while the server's Admin Agents are on", keywords: ['admin agent', 'admin agents', 'manage other agents', 'permissions', 'oversight', `${CLI_NAME} admin-agent`, 'agent'] },
@@ -1852,9 +1853,11 @@ function ProjectDetail({
                   <AgentsOperateComputeToggle project={project} />
                   <AgentsManageComputeToggle project={project} />
                 </SettingsGroup>
-                {/* 0.47.1 (prd-agent-toolchains-v1): read-only; "No root: fenced"
-                    when its fence is on. Hides itself where it can't be read. */}
-                <AgentRootRow workspaceId={project.id} scope={primaryScope()} />
+                {/* The agent's folder fence (Beta; off by default): the Owner
+                    both ways, an Admin only on. Under it the read-only root row
+                    (0.47.1, prd-agent-toolchains-v1): "No root: fenced" when the
+                    fence is on. Each hides itself where it can't be read. */}
+                <AgentFenceGroups project={project} scope={primaryScope()} />
                 {/* Virtual desktops (prd-linux-virtual-desktop-v1 LD-38): only on a
                     Linux server that has them; the row hides itself elsewhere. */}
                 {primaryScope().serverSupports(VIRTUAL_DESKTOP_FEATURE) ? (
