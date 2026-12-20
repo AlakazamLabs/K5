@@ -443,11 +443,20 @@ fn as_giver_sql(r: &str, revoke: &str) -> String {
 
 /// SQL: `pg_shdepend`'s rows `s` of what the role `who` owns in this
 /// database (never a default right or a user mapping: those have no owner to
-/// change).
+/// change; nor a session's temporary object, which goes with the session).
 pub(super) fn owned_by(who: &str) -> String {
     format!(
         "s.dbid = (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) AND s.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass\n\
-         AND s.refobjid = {who} AND s.deptype = 'o' AND s.classid NOT IN ('pg_catalog.pg_default_acl'::pg_catalog.regclass, 'pg_catalog.pg_user_mapping'::pg_catalog.regclass)"
+         AND s.refobjid = {who} AND s.deptype = 'o' AND s.classid NOT IN ('pg_catalog.pg_default_acl'::pg_catalog.regclass, 'pg_catalog.pg_user_mapping'::pg_catalog.regclass)\n\
+         AND NOT {}",
+        temp_sql("s")
+    )
+}
+
+/// SQL: is `pg_shdepend`'s row `s` a session's temporary object?
+fn temp_sql(s: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM pg_catalog.pg_identify_object({s}.classid, {s}.objid, 0) k2t WHERE k2t.schema LIKE 'pg\\_temp%' OR k2t.schema LIKE 'pg\\_toast\\_temp%')"
     )
 }
 
@@ -455,7 +464,13 @@ pub(super) fn owned_by(who: &str) -> String {
 /// in this database is `mig`'s. A function or a view of theirs runs with its
 /// caller's rights from then on: it was never `mig`'s word. `REASSIGN OWNED`
 /// hands databases over too, so a role that has one is done object by
-/// object.
+/// object, and so is one with a session's temporary object (`REASSIGN OWNED`
+/// would reach it, which Postgres refuses; the session's objects go with
+/// it): each partition by itself (a table's owner doesn't pass to its
+/// partitions), and a partitioned table too (its key makes it depend on
+/// itself), but not a sequence a table owns or what is part of another
+/// object (those go with it), and an operator class or family with its
+/// access method.
 fn owners_sql(mig: &str) -> String {
     format!(
         "  CREATE TEMP TABLE k2_owned (who pg_catalog.text, what pg_catalog.text) ON COMMIT PRESERVE ROWS;\n\
@@ -464,15 +479,21 @@ fn owners_sql(mig: &str) -> String {
            FOR it IN SELECT change FROM pg_temp.k2_switched LOOP\n\
              EXECUTE it.change;\n\
            END LOOP;\n\
-           FOR it IN SELECT DISTINCT r.oid AS id, r.rolname AS who, EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend q WHERE q.dbid = 0 AND q.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND q.refobjid = r.oid AND q.deptype = 'o') AS more\n\
+           FOR it IN SELECT DISTINCT r.oid AS id, r.rolname AS who, EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend q WHERE q.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND q.refobjid = r.oid AND q.deptype = 'o'\n\
+               AND (q.dbid = 0 OR (q.dbid = (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) AND {temp}))) AS more\n\
              FROM pg_catalog.pg_roles r WHERE r.oid = ANY (makers) AND EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend s WHERE {its})\n\
            LOOP\n\
              IF NOT it.more THEN\n\
                EXECUTE pg_catalog.format('REASSIGN OWNED BY %I TO %I', it.who, {ml});\n\
                CONTINUE;\n\
              END IF;\n\
-             FOR ob IN SELECT i.type AS kind, i.identity AS name FROM pg_catalog.pg_shdepend s CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i WHERE {this}\n\
-               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = s.classid AND e.objid = s.objid AND e.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND e.refclassid = e.classid AND e.deptype IN ('a', 'i'))\n\
+             FOR ob IN SELECT i.type AS kind, CASE s.classid\n\
+                 WHEN 'pg_catalog.pg_opclass'::pg_catalog.regclass THEN (SELECT pg_catalog.format('%I.%I USING %I', n.nspname, o.opcname, m.amname) FROM pg_catalog.pg_opclass o JOIN pg_catalog.pg_namespace n ON n.oid = o.opcnamespace JOIN pg_catalog.pg_am m ON m.oid = o.opcmethod WHERE o.oid = s.objid)\n\
+                 WHEN 'pg_catalog.pg_opfamily'::pg_catalog.regclass THEN (SELECT pg_catalog.format('%I.%I USING %I', n.nspname, o.opfname, m.amname) FROM pg_catalog.pg_opfamily o JOIN pg_catalog.pg_namespace n ON n.oid = o.opfnamespace JOIN pg_catalog.pg_am m ON m.oid = o.opfmethod WHERE o.oid = s.objid)\n\
+                 ELSE i.identity END AS name\n\
+               FROM pg_catalog.pg_shdepend s CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i WHERE {this}\n\
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e JOIN pg_catalog.pg_class c ON c.oid = e.objid WHERE e.classid = s.classid AND e.objid = s.objid AND e.classid = 'pg_catalog.pg_class'::pg_catalog.regclass\n\
+                 AND e.refclassid = e.classid AND e.refobjid <> e.objid AND (e.deptype = 'i' OR (e.deptype = 'a' AND c.relkind = 'S')))\n\
              LOOP\n\
                EXECUTE pg_catalog.format('ALTER %s %s OWNER TO %I', CASE ob.kind WHEN 'composite type' THEN 'TYPE' WHEN 'statistics object' THEN 'STATISTICS' WHEN 'foreign-data wrapper' THEN 'FOREIGN DATA WRAPPER' ELSE pg_catalog.upper(ob.kind) END, ob.name, {ml});\n\
              END LOOP;\n\
@@ -484,6 +505,7 @@ fn owners_sql(mig: &str) -> String {
         any = owned_by("ANY (makers)"),
         its = owned_by("r.oid"),
         this = owned_by("it.id"),
+        temp = temp_sql("q"),
     )
 }
 

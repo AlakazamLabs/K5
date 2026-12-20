@@ -112,3 +112,71 @@ fn real_pg_foreign_servers_and_default_rights_close_to_public() {
     srv.su(DB, "DROP SERVER k2drill_srv; DROP FOREIGN DATA WRAPPER k2drill_fdw;");
     done(x, vec![&reader], f);
 }
+
+/// What a workspace's login made is the migrator's after a restore, also
+/// when that login owns a database too (then it is done object by object):
+/// each partition, a table's own sequences, an operator class and family.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_what_a_login_with_a_database_made_is_the_migrators() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    let mig = format!("{DB}_migrator");
+    x.migrate(DB, "0001_init", SCHEMA);
+    let maker = ws("maker");
+    x.grant(DB, &maker, "write", false, &[]).expect("grant");
+    x.dump("own.dump");
+    let l = role(&maker);
+    srv.su("postgres", &format!("CREATE DATABASE k2drill_other OWNER \"{l}\";"));
+    srv.su(
+        DB,
+        &format!(
+            "CREATE TABLE public.pt (id int) PARTITION BY RANGE (id);\n\
+             CREATE TABLE public.pt1 PARTITION OF public.pt FOR VALUES FROM (0) TO (10);\n\
+             CREATE TABLE public.ts (id serial, g int GENERATED ALWAYS AS IDENTITY);\n\
+             CREATE OPERATOR FAMILY public.k2fam USING btree;\n\
+             CREATE OPERATOR CLASS public.k2ops FOR TYPE int4 USING btree AS OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 btint4cmp(int4, int4);\n\
+             ALTER TABLE public.pt OWNER TO \"{l}\"; ALTER TABLE public.pt1 OWNER TO \"{l}\"; ALTER TABLE public.ts OWNER TO \"{l}\";\n\
+             ALTER OPERATOR FAMILY public.k2fam USING btree OWNER TO \"{l}\";\n\
+             ALTER OPERATOR CLASS public.k2ops USING btree OWNER TO \"{l}\"; ALTER OPERATOR FAMILY public.k2ops USING btree OWNER TO \"{l}\";"
+        ),
+    );
+    // A session that stays across the restore holds a temporary table and
+    // sequence of the login's: they go with that session, never to the
+    // migrator. (A temporary view is in what runs with its owner's rights,
+    // which a step of its own looks at.)
+    let mut session = std::process::Command::new(format!("{}/psql", bin()))
+        .args(["-X", "-q", "-h", &srv.sock(), "-p", &PORT.to_string(), "-U", "postgres", "-d", DB, "-v", "ON_ERROR_STOP=1", "-c"])
+        .arg(format!("SET ROLE \"{l}\""))
+        .args(["-c", "CREATE TEMP TABLE k2tt (id int)", "-c", "CREATE TEMP SEQUENCE k2ts", "-c", "RESET ROLE", "-c", "SELECT pg_sleep(90)"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("psql");
+    let temps = "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname IN ('k2tt', 'k2ts') AND n.nspname LIKE 'pg\\_temp%';";
+    for _ in 0..50 {
+        if srv.su(DB, temps) == ["2"] {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    check("the session's temporary table and sequence are there", srv.su(DB, temps) == ["2"], srv.su(DB, temps), &mut f);
+    let r = x.restore("own.dump");
+    let _ = session.kill();
+    let _ = session.wait();
+    check("the restore answers ok", r.is_ok(), say(&r), &mut f);
+    let mut owners = srv.su(
+        DB,
+        "SELECT x FROM (\n\
+           SELECT c.relname::text || ' ' || pg_get_userbyid(c.relowner) AS x FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname IN ('pt', 'pt1', 'ts', 'ts_id_seq', 'ts_g_seq')\n\
+           UNION ALL SELECT 'class ' || opcname || ' ' || pg_get_userbyid(opcowner) FROM pg_opclass WHERE opcname = 'k2ops'\n\
+           UNION ALL SELECT 'family ' || opfname || ' ' || pg_get_userbyid(opfowner) FROM pg_opfamily WHERE opfname IN ('k2fam', 'k2ops')) y ORDER BY 1;",
+    );
+    owners.sort();
+    let want: Vec<String> = ["class k2ops", "family k2fam", "family k2ops", "pt", "pt1", "ts", "ts_g_seq", "ts_id_seq"].iter().map(|o| format!("{o} {mig}")).collect();
+    check("each is the migrator's", owners == want, &owners, &mut f);
+    srv.su("postgres", "DROP DATABASE k2drill_other;");
+    done(x, vec![&maker], f);
+}
