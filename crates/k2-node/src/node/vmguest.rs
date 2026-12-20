@@ -69,22 +69,33 @@ impl GuestReader {
     /// ended; nothing after it is looked at. After an error, from the
     /// decoder or the session, every push repeats it and yields nothing.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Event>, ProtoError> {
+        match self.push_partial(bytes) {
+            (_, Some(e)) => Err(e),
+            (out, None) => Ok(out),
+        }
+    }
+
+    /// [`GuestReader::push`], keeping what came before an error in the same
+    /// read: the checked events up to it, then the error. A guest's Ready
+    /// read together with a broken frame still counts (k5c-svc bills from
+    /// the Ready, so a broken stream mustn't be able to hide it).
+    pub fn push_partial(&mut self, bytes: &[u8]) -> (Vec<Event>, Option<ProtoError>) {
         if let Some(e) = &self.failed {
-            return Err(e.clone());
+            return (vec![], Some(e.clone()));
         }
         if self.session.ended() {
-            return Ok(vec![]);
+            return (vec![], None);
         }
-        let r = self.push_checked(bytes);
+        let mut out = Vec::new();
+        let r = self.push_into(bytes, &mut out);
         if let Err(e) = &r {
             self.failed = Some(e.clone());
         }
-        r
+        (out, r.err())
     }
 
-    fn push_checked(&mut self, bytes: &[u8]) -> Result<Vec<Event>, ProtoError> {
+    fn push_into(&mut self, bytes: &[u8], out: &mut Vec<Event>) -> Result<(), ProtoError> {
         self.dec.push(bytes)?;
-        let mut out = Vec::new();
         while let Some(f) = self.dec.next()? {
             let ev = self.session.feed(f)?;
             let end = matches!(ev, Event::Exit(_) | Event::Fail(_));
@@ -93,7 +104,7 @@ impl GuestReader {
                 break;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The stream closed before the session ended: why it's broken.
@@ -294,10 +305,8 @@ pub fn read_guest(s: &mut UnixStream, caps: Caps, deadline: Instant, cancel: &At
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => continue,
             Err(e) => return End::Io(e.to_string()),
         };
-        let events = match g.push(&buf[..n]) {
-            Ok(v) => v,
-            Err(e) => return End::Broken(e),
-        };
+        // What came before an error in this read still reaches the sink.
+        let (events, broken) = g.push_partial(&buf[..n]);
         for ev in events {
             match ev {
                 Event::Ready { guest_version } => sink.ready(&guest_version),
@@ -315,6 +324,9 @@ pub fn read_guest(s: &mut UnixStream, caps: Caps, deadline: Instant, cancel: &At
                 // at an ArtifactStart; these can't come.
                 Event::ArtifactStart { .. } | Event::ArtifactChunk(_) | Event::ArtifactEnd { .. } => return End::Broken(ProtoError::Cap("artifact count")),
             }
+        }
+        if let Some(e) = broken {
+            return End::Broken(e);
         }
     }
 }
@@ -724,8 +736,12 @@ mod tests {
     #[test]
     fn the_loop_ends_broken_on_a_bad_frame_or_an_early_close() {
         let (mut node, mut worker) = UnixStream::pair().unwrap();
-        worker.write_all(&[bytes(&[ready()]), header(FRAME_MAX as u32 + 1, kind_out())].concat()).unwrap();
-        assert_eq!(read_guest(&mut node, node_caps(1 << 20), soon(), &AtomicBool::new(false), &mut Log::default()), End::Broken(ProtoError::TooLarge(FRAME_MAX as u64 + 1)));
+        worker.write_all(&[bytes(&[ready(), GuestFrame::Out(STDOUT, b"before\n".to_vec())]), header(FRAME_MAX as u32 + 1, kind_out())].concat()).unwrap();
+        let mut log = Log::default();
+        assert_eq!(read_guest(&mut node, node_caps(1 << 20), soon(), &AtomicBool::new(false), &mut log), End::Broken(ProtoError::TooLarge(FRAME_MAX as u64 + 1)));
+        // In the same read as the bad frame: the Ready and the output
+        // before it still count (k5c-svc bills from the Ready).
+        assert_eq!((log.version.as_deref(), log.out), (Some("0.47.2"), vec![(STDOUT, b"before\n".to_vec())]));
         let (mut node, mut worker) = UnixStream::pair().unwrap();
         worker.write_all(&bytes(&[ready()])).unwrap();
         drop(worker);
@@ -748,9 +764,8 @@ mod tests {
         let end = read_guest(&mut node, node_caps(1000), soon(), &AtomicBool::new(false), &mut log);
         let _ = w.join();
         assert!(matches!(&end, End::Broken(ProtoError::BadPayload(_, m)) if m == k5_guest_proto::EMPTY_OUT), "{end:?}");
-        // What came before it in the same read may be lost with the batch
-        // (a broken stream keeps nothing of that read); nothing after it,
-        // and no empty frame, ever reaches the sink.
+        // What came before it in the same read reaches the sink; nothing
+        // after it, and no empty frame, ever does.
         assert!(log.out.iter().all(|(st, b)| *st == STDOUT && b == b"a"), "{:?}", log.out);
     }
 
