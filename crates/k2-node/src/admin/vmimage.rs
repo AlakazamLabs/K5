@@ -154,9 +154,25 @@ pub fn check_manifest(m: &ImageManifest, want_ver: &str, keys: &[(String, Vec<u8
     Ok(())
 }
 
-/// Hashes root already took, by file identity.
+/// Hashes root already took, by file identity. Its lock is held only to
+/// look one up or to store one, never while a file is read (one start
+/// hashing a new image never stalls another's).
 #[derive(Debug, Default)]
-pub struct HashMemo(HashMap<FileId, String>);
+pub struct HashMemo(std::sync::Mutex<HashMap<FileId, String>>);
+
+impl HashMemo {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<FileId, String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn knows(&self, id: &FileId, sha256: &str) -> bool {
+        self.map().get(id).is_some_and(|s| s == sha256)
+    }
+
+    fn put(&self, id: FileId, sha256: String) {
+        self.map().insert(id, sha256);
+    }
+}
 
 fn cstr(name: &str) -> Result<std::ffi::CString, AdminRefusal> {
     std::ffi::CString::new(name).map_err(|_| bad("a NUL in a name"))
@@ -215,14 +231,14 @@ pub(crate) fn id_of(m: &std::fs::Metadata) -> FileId {
 
 /// One image file: ours, the manifest's size, the manifest's hash (from
 /// the memo when its identity hasn't moved).
-fn check_file(dir: &OwnedFd, name: &str, want: &FileHash, memo: &mut HashMemo) -> Result<FileId, AdminRefusal> {
+fn check_file(dir: &OwnedFd, name: &str, want: &FileHash, memo: &HashMemo) -> Result<FileId, AdminRefusal> {
     let mut f = open_at(Some(dir), name, 0)?;
     let m = owned(&f, name, false)?;
     if m.size() != want.size {
         return Err(bad(format!("{name}: {} bytes, the manifest says {}", m.size(), want.size)));
     }
     let id = id_of(&m);
-    if memo.0.get(&id) == Some(&want.sha256) {
+    if memo.knows(&id, &want.sha256) {
         return Ok(id);
     }
     let mut h = k2_node_proto::crypto::Sha256Stream::default();
@@ -244,12 +260,12 @@ fn check_file(dir: &OwnedFd, name: &str, want: &FileHash, memo: &mut HashMemo) -
     if sha != want.sha256 {
         return Err(bad(format!("{name}: its sha256 isn't the manifest's")));
     }
-    memo.0.insert(id, sha);
+    memo.put(id, sha);
     Ok(id)
 }
 
 /// Check image `ver` under `data_dir` (see the module doc).
-pub fn verify_image(data_dir: &Path, ver: &str, image_keys: &[GrantKey], grant_keys: &[GrantKey], memo: &mut HashMemo) -> Result<VerifiedImage, AdminRefusal> {
+pub fn verify_image(data_dir: &Path, ver: &str, image_keys: &[GrantKey], grant_keys: &[GrantKey], memo: &HashMemo) -> Result<VerifiedImage, AdminRefusal> {
     let keys = check_image_keys(image_keys, grant_keys)?;
     if !valid_image_ver(ver) {
         return Err(bad("not an image version"));
@@ -365,7 +381,7 @@ mod tests {
         put(&p, &serde_json::to_vec(m).unwrap());
     }
 
-    fn verify(f: &Fixture, memo: &mut HashMemo) -> Result<VerifiedImage, AdminRefusal> {
+    fn verify(f: &Fixture, memo: &HashMemo) -> Result<VerifiedImage, AdminRefusal> {
         verify_image(&f.root, VER, &f.keys, &f.grant, memo)
     }
 
@@ -376,7 +392,7 @@ mod tests {
     #[test]
     fn a_signed_installed_image_verifies() {
         let f = fixture("ok");
-        let v = verify(&f, &mut HashMemo::default()).unwrap();
+        let v = verify(&f, &HashMemo::default()).unwrap();
         assert_eq!(v.ver(), VER);
         assert_eq!(v.cmdline(), GUEST_CMDLINE);
         assert_eq!(v.rootfs(), f.root.join(IMAGES_DIR).join(VER).join(ROOTFS_FILE));
@@ -387,14 +403,14 @@ mod tests {
         let f = fixture("sig");
         let other = SigningKey::generate().unwrap();
         write_manifest(&f.root, &manifest(&other, "i2"));
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_KEY_UNKNOWN);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_KEY_UNKNOWN);
         write_manifest(&f.root, &manifest(&other, "i1"));
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD_SIGNATURE);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD_SIGNATURE);
         // Any field changed after signing.
         let mut m = manifest(&f.key, "i1");
         m.rootfs.sha256 = sha256_hex(b"something else");
         write_manifest(&f.root, &m);
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD_SIGNATURE);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD_SIGNATURE);
         // A grant key can't double as an image key, nor sign one.
         let gk = SigningKey::generate().unwrap();
         let same = vec![GrantKey {
@@ -405,7 +421,7 @@ mod tests {
             kid: "i1".into(),
             public_key: gk.spki_pem(),
         }];
-        assert_eq!(code(verify_image(&f.root, VER, &as_image, &same, &mut HashMemo::default())), IMAGE_KEYS_BAD);
+        assert_eq!(code(verify_image(&f.root, VER, &as_image, &same, &HashMemo::default())), IMAGE_KEYS_BAD);
     }
 
     #[test]
@@ -415,19 +431,19 @@ mod tests {
         m.cmdline = format!("{GUEST_CMDLINE} init=/bin/sh");
         m.sign(&f.key).unwrap();
         write_manifest(&f.root, &m);
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD);
         let mut m = manifest(&f.key, "i1");
         m.ver = "2026.12.04-1".into();
         m.sign(&f.key).unwrap();
         write_manifest(&f.root, &m);
         assert_eq!(
-            code(verify(&f, &mut HashMemo::default())),
+            code(verify(&f, &HashMemo::default())),
             IMAGE_BAD,
             "a signed manifest moved to another version's folder"
         );
-        assert_eq!(code(verify_image(&f.root, "../x", &f.keys, &f.grant, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify_image(&f.root, "../x", &f.keys, &f.grant, &HashMemo::default())), IMAGE_BAD);
         assert_eq!(
-            code(verify_image(&f.root, "2026.12.05-1", &f.keys, &f.grant, &mut HashMemo::default())),
+            code(verify_image(&f.root, "2026.12.05-1", &f.keys, &f.grant, &HashMemo::default())),
             IMAGE_MISSING
         );
     }
@@ -440,13 +456,13 @@ mod tests {
             let mut changed = b.clone();
             changed[0] ^= 1;
             put(&dir.join(n), &changed);
-            assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD, "{n} changed");
+            assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD, "{n} changed");
             put(&dir.join(n), &[b.as_slice(), b"x"].concat());
-            assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD, "{n} grew");
+            assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD, "{n} grew");
             std::fs::remove_file(dir.join(n)).unwrap();
-            assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_MISSING, "{n} gone");
+            assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_MISSING, "{n} gone");
             put(&dir.join(n), &b);
-            if let Err(e) = verify(&f, &mut HashMemo::default()) {
+            if let Err(e) = verify(&f, &HashMemo::default()) {
                 panic!("{n} back: {e}");
             }
         }
@@ -460,22 +476,22 @@ mod tests {
         let elsewhere = f.root.join("rootfs-copy");
         std::fs::rename(dir.join(ROOTFS_FILE), &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.join(ROOTFS_FILE)).unwrap();
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD);
         std::fs::remove_file(dir.join(ROOTFS_FILE)).unwrap();
         std::fs::rename(&elsewhere, dir.join(ROOTFS_FILE)).unwrap();
-        assert!(verify(&f, &mut HashMemo::default()).is_ok());
+        assert!(verify(&f, &HashMemo::default()).is_ok());
         // Group-writable file, then folder.
         std::fs::set_permissions(dir.join(KERNEL_FILE), std::fs::Permissions::from_mode(0o664)).unwrap();
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD);
         std::fs::set_permissions(dir.join(KERNEL_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         // The version folder as a link to a good image.
         let real = f.root.join(IMAGES_DIR).join("real");
         std::fs::rename(&dir, &real).unwrap();
         std::os::unix::fs::symlink(&real, &dir).unwrap();
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD);
         // A FIFO as the manifest neither blocks nor passes.
         std::fs::remove_file(&dir).unwrap();
         std::fs::rename(&real, &dir).unwrap();
@@ -484,7 +500,7 @@ mod tests {
         let c = std::ffi::CString::new(mf.to_str().unwrap()).unwrap();
         // SAFETY: a valid C string.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD);
     }
 
     #[test]
@@ -492,25 +508,25 @@ mod tests {
         let f = fixture("big");
         let p = f.root.join(IMAGES_DIR).join(VER).join(MANIFEST_FILE);
         put(&p, &vec![b' '; MANIFEST_MAX as usize + 1]);
-        assert_eq!(code(verify(&f, &mut HashMemo::default())), IMAGE_BAD);
+        assert_eq!(code(verify(&f, &HashMemo::default())), IMAGE_BAD);
     }
 
     #[test]
     fn a_hash_is_taken_once_per_file_identity() {
         let f = fixture("memo");
-        let mut memo = HashMemo::default();
-        let v = verify(&f, &mut memo).unwrap();
-        assert_eq!(memo.0.len(), 3);
+        let memo = HashMemo::default();
+        let v = verify(&f, &memo).unwrap();
+        assert_eq!(memo.map().len(), 3);
         // Same identity: the memo answers.
         let rootfs_id = v.file_ids()[1];
-        assert!(verify(&f, &mut memo).is_ok());
+        assert!(verify(&f, &memo).is_ok());
         // Rewritten in place with other bytes of the same size: the
         // identity moves (ctime), so root hashes again and refuses.
         let p = f.root.join(IMAGES_DIR).join(VER).join(ROOTFS_FILE);
         std::thread::sleep(std::time::Duration::from_millis(20));
         put(&p, &vec![8u8; 3 << 20]);
-        assert_eq!(code(verify(&f, &mut memo)), IMAGE_BAD);
-        assert!(memo.0.contains_key(&rootfs_id), "the old identity stays harmlessly");
+        assert_eq!(code(verify(&f, &memo)), IMAGE_BAD);
+        assert!(memo.map().contains_key(&rootfs_id), "the old identity stays harmlessly");
     }
 
     #[test]

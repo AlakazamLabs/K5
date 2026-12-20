@@ -2,6 +2,12 @@
 //! [`JobOp::VmStart`](super::jobs::JobOp::VmStart), `VmStatus`, `VmStop`
 //! and `VmRelease`.
 //!
+//! **Before any image is read** ([`start_checked`]): the
+//! start's bounds and its grant are checked read-only (signature, host,
+//! time, key not used), so an ask without a good grant for this host
+//! costs no disk read and learns nothing of the images here; then the
+//! image is checked, with no lock held while it is hashed.
+//!
 //! **One VM lock** ([`start_vm`], the Steward's ruling) is held from the
 //! grant check to the VMM unit:
 //! 1. [`verify_grant`], then the grant is recorded as used and the record
@@ -134,8 +140,8 @@ fn vm_lock() -> &'static Mutex<()> {
     L.get_or_init(Default::default)
 }
 
-fn memo() -> &'static Mutex<HashMemo> {
-    static M: OnceLock<Mutex<HashMemo>> = OnceLock::new();
+fn memo() -> &'static HashMemo {
+    static M: OnceLock<HashMemo> = OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -512,6 +518,33 @@ fn cache_free(p: &Path, data_dir: &Path) -> Option<u64> {
         ),
         Err(_) => None,
     }
+}
+
+/// The start's bounds and its grant, read-only: nothing is
+/// recorded, and no lock is held. [`start_vm`] checks the grant again
+/// under the VM lock and records it there.
+pub fn precheck(h: &VmHost, op: &VmStartOp, now: i64) -> Result<(), AdminRefusal> {
+    let used = read_used(&h.state_dir.join(USED_FILE), h.root_started_at);
+    verify_grant(&op.start, &op.grant, &h.cfg.grant_keys, &h.cfg.host, now, &used).map(|_| ())
+}
+
+/// `VmStart` (see the module doc): [`precheck`], then `image` (the image
+/// check; it may hash a large disk, with no lock held), then [`start_vm`].
+/// `clock` is read for each check, so a long hash never makes a grant look
+/// younger than it is.
+#[allow(clippy::too_many_arguments)]
+pub fn start_checked(
+    h: &VmHost,
+    op: &VmStartOp,
+    clock: &dyn Fn() -> i64,
+    image: &dyn Fn() -> Result<VerifiedImage, AdminRefusal>,
+    spawn: &dyn Fn(&VmPlan) -> Result<(), String>,
+    node: OwnedFd,
+    link: &dyn Fn(GuestLink),
+) -> Result<VmStarted, AdminRefusal> {
+    precheck(h, op, clock())?;
+    let image = image()?;
+    start_vm(h, op, &image, clock(), spawn, node, link)
 }
 
 /// Start a VM (see the module doc). `spawn` starts the VMM unit from the
@@ -1155,13 +1188,10 @@ impl super::exec::Executor {
         if op.start.network == VmNetwork::Public && !ready.networks.contains(&VmNetwork::Public) {
             return Err(refuse(VM_NOT_READY, format!("network public: {}", ready.net_why.unwrap_or_default())));
         }
-        // Hashing a new image can take a while: outside the VM lock.
-        let image = {
-            let mut m = memo().lock().unwrap_or_else(|e| e.into_inner());
-            super::vmimage::verify_image(&cfg.data_dir, &op.start.image, &cfg.image_keys, &cfg.grant_keys, &mut m)?
-        };
-        let now = self.now();
-        let r = self.with_vm_host(&cfg, |h| start_vm(h, op, &image, now, &spawn_vm_unit, node, &spawn_link));
+        // The grant first, read-only; then the image, whose hash can take a
+        // while: outside the VM lock, and outside the memo's.
+        let image = || super::vmimage::verify_image(&cfg.data_dir, &op.start.image, &cfg.image_keys, &cfg.grant_keys, memo());
+        let r = self.with_vm_host(&cfg, |h| start_checked(h, op, &|| self.now(), &image, &spawn_vm_unit, node, &spawn_link));
         match &r {
             Ok(s) => crate::nlog!("admin executor: VM {} started ({})", op.start.key, s.unit),
             Err(e) => crate::nlog!("admin executor: VM {} refused: {e}", op.start.key),
@@ -1486,7 +1516,7 @@ mod tests {
             host: "pool-host-1".into(),
             net: None,
         };
-        let image = crate::admin::vmimage::verify_image(&data, VER, &cfg.image_keys, &cfg.grant_keys, &mut HashMemo::default()).unwrap();
+        let image = crate::admin::vmimage::verify_image(&data, VER, &cfg.image_keys, &cfg.grant_keys, &HashMemo::default()).unwrap();
         let state = top.join("state");
         mkdir(&state, 0o700);
         Fx {
@@ -1866,6 +1896,46 @@ mod tests {
         assert!(q.stops.borrow().contains(&worker_unit(&o.start.key)), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains(&o.start.key) && l.contains("released")), "{lines:?}");
         assert!(!leased(&f, &o.start.key));
+    }
+
+    /// An ask whose grant doesn't check out (or was used) is
+    /// refused before any image is read; a good one reads the image, and
+    /// an image refusal leaves the grant unspent.
+    #[test]
+    fn the_grant_is_checked_before_the_image_is_read() {
+        let f = fx("grant-first");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let reads = std::cell::Cell::new(0);
+        let image = || -> Result<VerifiedImage, AdminRefusal> {
+            reads.set(reads.get() + 1);
+            Ok(f.image.clone())
+        };
+        let start = |o: &VmStartOp, image: &dyn Fn() -> Result<VerifiedImage, AdminRefusal>| {
+            start_checked(&h, o, &|| NOW, image, &ok_spawn, node(), &no_link).map_err(|e| e.code)
+        };
+        let o = op(&f, &key(90));
+        let mut forged = o.clone();
+        forged.grant.max_secs += 1;
+        assert_eq!(start(&forged, &image).unwrap_err(), crate::admin::vmgrant::GRANT_BAD_SIGNATURE);
+        let mut elsewhere = o.clone();
+        elsewhere.start.image = "2026.12.04-1".into();
+        assert_eq!(start(&elsewhere, &image).unwrap_err(), crate::admin::vmgrant::GRANT_MISMATCH);
+        let mut late = op(&f, &key(91));
+        late.grant.expires_at = NOW - 1;
+        late.grant.issued_at = NOW - 60;
+        late.grant.sign(&f.grant_key).unwrap();
+        assert_eq!(start(&late, &image).unwrap_err(), crate::admin::vmgrant::GRANT_EXPIRED);
+        assert_eq!(reads.get(), 0, "no image read for a grant that doesn't check out");
+        // An image refusal after a good grant: refused, the grant not spent.
+        let bad = || -> Result<VerifiedImage, AdminRefusal> { Err(AdminRefusal::new(crate::admin::vmimage::IMAGE_BAD, "planted")) };
+        assert_eq!(start(&o, &bad).unwrap_err(), crate::admin::vmimage::IMAGE_BAD);
+        assert!(!std::fs::read_to_string(f.state.join(USED_FILE)).unwrap_or_default().contains(&o.grant.key));
+        start(&o, &image).unwrap();
+        assert_eq!(reads.get(), 1);
+        // The same grant again: refused before the image is read.
+        assert_eq!(start(&o, &image).unwrap_err(), GRANT_REPLAYED);
+        assert_eq!(reads.get(), 1, "a used grant reads no image");
     }
 
     /// The Steward: a VM still starting isn't released, whatever its units
