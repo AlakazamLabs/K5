@@ -176,17 +176,17 @@ fn not_told(file: &str, checked: &[String], now: &[String]) -> Vec<String> {
 fn with_another(ops: &dyn SystemOps, cl: &Cluster, logins: Vec<Login>) -> Result<Vec<Login>, OpsError> {
     let names: Vec<String> = logins.iter().map(|l| pg_quote_literal(&l.role)).collect();
     let sql = format!(
-        "SELECT pg_catalog.concat_ws(E'\\t', 'k2login', rolname, coalesce(rolpassword, '-')) FROM pg_catalog.pg_authid WHERE rolcanlogin AND rolname = ANY (ARRAY[{}]::pg_catalog.text[]);",
+        "SELECT {} FROM pg_catalog.pg_authid WHERE rolcanlogin AND rolname = ANY (ARRAY[{}]::pg_catalog.text[]);",
+        json_line("k2login", "'role', rolname, 'stored', coalesce(rolpassword, '-')", "rolname"),
         names.join(", ")
     );
-    let out = su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes()))?;
-    let stored: HashMap<&str, &str> = out
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.trim().split('\t');
-            (f.next() == Some("k2login")).then(|| Some((f.next()?, f.next()?))).flatten()
-        })
-        .collect();
+    #[derive(serde::Deserialize)]
+    struct Stored {
+        role: String,
+        stored: String,
+    }
+    let rows: Vec<Stored> = json_rows(&su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes()))?, "k2login")?;
+    let stored: HashMap<&str, &str> = rows.iter().map(|r| (r.role.as_str(), r.stored.as_str())).collect();
     Ok(logins
         .into_iter()
         .filter(|l| match stored.get(l.role.as_str()) {
@@ -296,12 +296,41 @@ pub(super) fn signed_in(ops: &dyn SystemOps, cl: &Cluster, login: &str) -> Resul
 /// gives itself.
 fn sessions(ops: &dyn SystemOps, cl: &Cluster, login: &str) -> Result<Vec<String>, OpsError> {
     let sql = format!(
-        "SELECT pg_catalog.concat('k2open', E'\\t', coalesce(nullif(pg_catalog.translate(application_name, E'\\r\\n\\t', '   '), ''), 'a program without a name'), ' (', pg_catalog.count(*), ')') FROM pg_catalog.pg_stat_activity WHERE usename = {} GROUP BY application_name ORDER BY 1 LIMIT 20;",
+        "SELECT {} FROM (SELECT coalesce(nullif(pg_catalog.translate(application_name, E'\\r\\n\\t', '   '), ''), 'a program without a name') AS name, pg_catalog.count(*) AS n \
+         FROM pg_catalog.pg_stat_activity WHERE usename = {} GROUP BY 1 ORDER BY 1 LIMIT 20) s;",
+        json_line("k2open", "'name', s.name, 'n', s.n", "s.name"),
         pg_quote_literal(login)
     );
-    let out = su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes()))?;
+    #[derive(serde::Deserialize)]
+    struct Open {
+        name: String,
+        n: i64,
+    }
+    let rows: Vec<Open> = json_rows(&su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes()))?, "k2open")?;
     // A name is the program's own word: shown on one line.
-    Ok(out.lines().filter_map(|l| l.trim().strip_prefix("k2open\t")).map(|l| l.chars().map(|c| if c.is_control() { '?' } else { c }).collect()).collect())
+    Ok(rows.into_iter().map(|o| format!("{} ({})", o.name.chars().map(|c| if c.is_control() { '?' } else { c }).collect::<String>(), o.n)).collect())
+}
+
+/// SQL: a query's rows as one line, `<tag> <JSON array>`; `fields` as
+/// `jsonb_build_object` takes them, in `order`. Whatever a name holds (a
+/// tab, a line break), it is a JSON string there, and one line stays one.
+fn json_line(tag: &str, fields: &str, order: &str) -> String {
+    format!(
+        "pg_catalog.concat({}, coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object({fields}) ORDER BY {order}), '[]'::pg_catalog.jsonb))",
+        pg_quote_literal(&format!("{tag} "))
+    )
+}
+
+/// The rows of every [`json_line`] with this tag in psql's answer. One that
+/// can't be read is an error, never a row less.
+fn json_rows<T: serde::de::DeserializeOwned>(out: &str, tag: &str) -> Result<Vec<T>, OpsError> {
+    let mut all = Vec::new();
+    for line in out.lines() {
+        let Some(rows) = line.trim_end_matches('\r').strip_prefix(tag).and_then(|r| r.strip_prefix(' ')) else { continue };
+        let rows: Vec<T> = serde_json::from_str(rows).map_err(|e| OpsError::Engine(format!("Postgres's answer ({tag}) can't be read: {e}")))?;
+        all.extend(rows);
+    }
+    Ok(all)
 }
 
 /// Is `pw` the password of this stored `SCRAM-SHA-256$<rounds>:<salt>$
@@ -363,6 +392,44 @@ fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cluster whose answers the test sets, as `psql 17-pwread postgres|<needle>`.
+    fn read_from(answers: &[(&str, String)]) -> (crate::sysops::FakeSystemOps, Cluster) {
+        let mut ops = crate::sysops::FakeSystemOps::baked();
+        // A helper that serves named clusters.
+        ops.query_answers.insert("helper pgnamed".into(), String::new());
+        for (needle, answer) in answers {
+            ops.query_answers.insert(format!("psql 17-pwread postgres|{needle}"), answer.clone());
+        }
+        let mut cl = Cluster::layout(17, 5439, "created");
+        cl.name = "pwread".into();
+        (ops, cl)
+    }
+
+    /// A login's name is read whole from Postgres's answer, whatever it
+    /// holds: one with a tab in it is compared, never passed over.
+    #[test]
+    fn a_login_is_read_whole_whatever_its_name_holds() {
+        let odd = "ws_odd\tname_agent";
+        let other = verifier_of("another password");
+        // What Postgres has, as each form of the question prints it.
+        let (ops, cl) = read_from(&[
+            ("concat_ws(E'\\t', 'k2login'", format!("k2login\t{odd}\t{other}\n")),
+            ("'k2login '", format!("k2login {}\n", serde_json::json!([{ "role": odd, "stored": other }]))),
+        ]);
+        let l = Login { role: odd.into(), password: "the kept one".into(), db: "x".into(), project: "p".into() };
+        let got = with_another(&ops, &cl, vec![l]).unwrap_or_else(|e| panic!("{}", e.hint()));
+        assert_eq!(got.len(), 1, "another password is found for it");
+    }
+
+    /// Who is signed in: each program's name on one line, read whole.
+    #[test]
+    fn who_is_signed_in_is_read_whole() {
+        let (ops, cl) = read_from(&[("'k2open '", format!("k2open {}\n", serde_json::json!([{ "name": "nightly report", "n": 2 }, { "name": "odd\u{7}name", "n": 1 }])))]);
+        assert_eq!(sessions(&ops, &cl, "ws_a_agent").unwrap_or_else(|e| panic!("{}", e.hint())), ["nightly report (2)", "odd?name (1)"]);
+        let (ops, cl) = read_from(&[("'k2open '", "k2open [{\"name\": 1}]\n".to_string())]);
+        assert!(sessions(&ops, &cl, "ws_a_agent").is_err(), "an answer that can't be read is an error, never fewer rows");
+    }
 
     #[test]
     fn a_stored_verifier_is_read_with_its_own_salt() {
