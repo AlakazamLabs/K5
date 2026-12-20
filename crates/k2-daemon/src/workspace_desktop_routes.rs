@@ -31,7 +31,10 @@
 //! The same floor on what is read: a login below Admin never sees another
 //! person's shell tab's window in `load`, `load-all`
 //! (`session_origin::filter_listing`), an op's answer or the
-//! `desktop_changed` frame (`session_origin::member_view`).
+//! `desktop_changed` frame (`session_origin::member_view`), nor a tab
+//! window no saved tab layout holds yet unless it placed that window
+//! itself (`session_origin::DesktopFloor`: fail closed until the layout
+//! save lands).
 
 use std::collections::HashMap;
 
@@ -168,19 +171,24 @@ pub fn handle_op(body: &[u8], member: Option<&str>) -> CliResponse {
     let Some(workspace_path) = project_path(&b.project_id) else {
         return project_not_found(&b.project_id);
     };
-    if let Some(user) = member {
-        if let Some(r) = crate::session_origin::desktop_op_gate(user, b.ops.iter().filter_map(wd::DesktopOp::id)) {
+    // The saved tab layouts are read once for the gate and the answer.
+    let floor = member.map(crate::session_origin::DesktopFloor::read);
+    if let Some(f) = &floor {
+        if let Some(r) = crate::session_origin::desktop_op_gate(f, b.ops.iter().filter_map(wd::DesktopOp::id)) {
             return r;
         }
     }
     match wd::apply(&b.project_id, &b.workspace_id, &b.ops) {
         Ok(applied) => {
+            crate::session_origin::note_desktop_ops(floor.as_ref(), &b.project_id, &b.workspace_id, &b.ops);
             let state = state_value(&applied.state);
-            // The asker's answer leaves out what it may not see; the event
-            // carries it all and each socket's view is cut to its login.
+            // The asker's answer leaves out what it may not see, but keeps
+            // the windows its own ops named; the event carries it all and
+            // each socket's view is cut to its login.
             let mut answer = state.clone();
-            if let Some(user) = member {
-                crate::session_origin::strip_hidden_windows(&mut answer, &crate::session_origin::hidden_tab_ids(user));
+            if let Some(f) = &floor {
+                let named: Vec<&str> = b.ops.iter().filter_map(wd::DesktopOp::id).collect();
+                f.strip(&b.project_id, &b.workspace_id, &mut answer, &named);
             }
             if applied.changed {
                 let _ = crate::session_events::emit(crate::session_events::SessionEvent::DesktopChanged {

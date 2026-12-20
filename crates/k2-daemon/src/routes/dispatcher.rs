@@ -16564,7 +16564,7 @@ async fn handle_one_request(
             let resp = crate::rt::blocking(|| crate::cli::dispatch(p, &params));
             // A terminal spawn always starts a new session (its own slot key).
             crate::session_origin::note_person_spawn(resp.status, &resp.body, opener.as_deref(), crate::session_origin::Door::TerminalSpawn, true);
-            let resp = crate::session_origin::filter_listing(p, super::http::extract_token(&query), resp);
+            let resp = crate::session_origin::filter_listing(p, super::http::extract_token(&query), &params, resp);
             super::http::send_response(&mut *stream, resp.status, resp.content_type, &resp.body).await;
         }
         "/events" => {

@@ -23,7 +23,7 @@
 //! (no `origin` in its meta) is an agent's ([`from_meta`]) until the person
 //! opens a new tab.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use k2_core::session::SessionId;
@@ -566,9 +566,9 @@ pub fn note_person_spawn(status: &str, body: &str, opener_label: Option<&str>, d
 /// own only), `sessions/list-for-workspace` (sessions it may use) and
 /// `sessions/lookup-by-agent` (a session it may not use answers as not
 /// live), and Desktop mode's `desktop/load` and `desktop/load-all` (the
-/// windows of tabs it may not see, [`strip_hidden_windows`]). Any other
-/// path, or anyone else: unchanged.
-pub fn filter_listing(path: &str, token: Option<&str>, resp: crate::cli_response::CliResponse) -> crate::cli_response::CliResponse {
+/// windows it may not see, [`DesktopFloor`]; `params`: the request's, for
+/// the workspace `load` names). Any other path, or anyone else: unchanged.
+pub fn filter_listing(path: &str, token: Option<&str>, params: &HashMap<String, String>, resp: crate::cli_response::CliResponse) -> crate::cli_response::CliResponse {
     if !matches!(path, "/cli/terminal/list-running" | "/cli/sessions/list-for-workspace" | "/cli/sessions/lookup-by-agent" | "/cli/workspace/tab-titles" | "/cli/companion/sessions" | "/cli/agents/running" | DESKTOP_LOAD | DESKTOP_LOAD_ALL) {
         return resp;
     }
@@ -592,10 +592,16 @@ pub fn filter_listing(path: &str, token: Option<&str>, resp: crate::cli_response
             }
         }
         DESKTOP_LOAD | DESKTOP_LOAD_ALL => {
-            let hidden = hidden_tabs(&user);
+            let floor = DesktopFloor::read(&user);
+            let param = |k: &str| params.get(k).cloned().unwrap_or_default();
             let rows = if path == DESKTOP_LOAD { std::slice::from_mut(&mut v) } else { v.as_array_mut().map(Vec::as_mut_slice).unwrap_or_default() };
-            for state in rows.iter_mut().filter_map(|row| row.get_mut("state")) {
-                strip_hidden_windows(state, &hidden);
+            for row in rows.iter_mut() {
+                // `load` names its workspace in the query; each `load-all` row in itself.
+                let project = key(&*row, "projectId").unwrap_or_else(|| param("project_id"));
+                let workspace = key(&*row, "workspaceId").unwrap_or_else(|| param("workspace_id"));
+                if let Some(state) = row.get_mut("state") {
+                    floor.strip(&project, &workspace, state, &[]);
+                }
             }
         }
         _ => {
@@ -655,45 +661,127 @@ fn live_id_visible(user: &str, id: &str) -> bool {
         .is_none_or(|s| member_may_type(user, &s.session_id, s.program.as_deref()))
 }
 
-/// The renderer tabs (ids, from the saved layouts, every column) a login
-/// below Admin may not see: a tab holding a live `tab-<pane>` session it
-/// may not type into (another person's shell tab).
-fn hidden_tabs(user: &str) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
-    let Ok(layouts) = k2_core::db_ops::workspace_layout_load_all_read() else { return out };
+/// The tabs the saved layouts hold (every project's, every column), and
+/// of those the ones a login below Admin may not see: a tab holding a live
+/// `tab-<pane>` session it may not type into (another person's shell
+/// tab). Both empty when the layouts can't be read.
+fn saved_tabs(user: &str) -> (HashSet<String>, HashSet<String>) {
+    let (mut known, mut hidden) = (HashSet::new(), HashSet::new());
+    let Ok(layouts) = k2_core::db_ops::workspace_layout_load_all_read() else { return (known, hidden) };
     for layout in layouts {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&layout.layout_json) else { continue };
         for tab in k2_core::workspace_desktop::layout_tabs(&v) {
             let Some(id) = tab.get("id").and_then(serde_json::Value::as_str) else { continue };
+            known.insert(id.to_string());
             let panes = tab.get("paneGroups").and_then(serde_json::Value::as_object);
             if panes.is_some_and(|m| m.keys().any(|pg| !live_named_visible(user, &format!("tab-{pg}")))) {
-                out.insert(id.to_string());
+                hidden.insert(id.to_string());
             }
         }
     }
-    out
+    (known, hidden)
+}
+
+/// The renderer tabs (ids) a login below Admin may not see
+/// ([`saved_tabs`]).
+fn hidden_tabs(user: &str) -> HashSet<String> {
+    saved_tabs(user).1
 }
 
 const DESKTOP_LOAD: &str = "/cli/workspace-layouts/desktop/load";
 const DESKTOP_LOAD_ALL: &str = "/cli/workspace-layouts/desktop/load-all";
 
-/// Desktop mode (0363): leave out of a desktop state's `windows` the tab
-/// windows in `hidden` ([`hidden_tabs`]: another person's shell tab, as
-/// [`member_may_see_tab`]). A drawer window (`app:*`) always stays.
-pub fn strip_hidden_windows(state: &mut serde_json::Value, hidden: &std::collections::HashSet<String>) {
-    if let Some(windows) = state.get_mut("windows").and_then(serde_json::Value::as_object_mut) {
-        windows.retain(|id, _| id.starts_with(k2_core::workspace_desktop::APP_PREFIX) || !hidden.contains(id));
+/// Most windows [`NEW_WINDOWS`] keeps; the oldest go first.
+const NEW_WINDOWS_MAX: usize = 1024;
+
+/// Desktop mode (0363): windows a login below Admin placed (`place`) that
+/// no saved tab layout held then, as `(project, workspace, window id,
+/// login)`, oldest first. In memory only; see [`DesktopFloor`].
+static NEW_WINDOWS: Mutex<VecDeque<(String, String, String, String)>> = Mutex::new(VecDeque::new());
+
+/// Desktop mode (0363): what a login below Admin sees of a desktop's
+/// windows, from the saved tab layouts read once ([`DesktopFloor::read`]).
+///
+/// A window stays only when it is a drawer window (`app:*`); or a tab a
+/// saved layout holds (any project's, every column) that isn't another
+/// person's shell tab ([`saved_tabs`]); or a window this same login placed
+/// that no saved layout holds yet ([`NEW_WINDOWS`], until the layout holds
+/// it or a `forget` drops it). Anything else is left out (fail closed): a
+/// new tab's `place` is sent at once while its tab layout save waits, so
+/// until that save lands nobody below Admin sees another login's new
+/// window, an Admin's new shell tab among them. Another Member doesn't see
+/// a Member's new window either until it is saved.
+pub struct DesktopFloor {
+    user: String,
+    /// Tab ids the saved layouts hold.
+    known: HashSet<String>,
+    /// Of those, the ones it may not see.
+    hidden: HashSet<String>,
+}
+
+impl DesktopFloor {
+    /// Read the saved layouts once, for the login below Admin `user`.
+    pub fn read(user: &str) -> Self {
+        let (known, hidden) = saved_tabs(user);
+        Self { user: user.to_string(), known, hidden }
+    }
+
+    /// Leave out of `state`'s `windows` (project `project`, workspace
+    /// `workspace`) what this login may not see. `named`: the ids the
+    /// asker's own ops named (its op answer keeps them: it knows them), but
+    /// never another person's shell tab.
+    pub fn strip(&self, project: &str, workspace: &str, state: &mut serde_json::Value, named: &[&str]) {
+        let Some(windows) = state.get_mut("windows").and_then(serde_json::Value::as_object_mut) else { return };
+        let mine = own_new_windows(project, workspace, &self.user);
+        windows.retain(|id, _| {
+            id.starts_with(k2_core::workspace_desktop::APP_PREFIX)
+                || (!self.hidden.contains(id) && (self.known.contains(id) || mine.contains(id) || named.iter().any(|n| *n == id.as_str())))
+        });
+    }
+}
+
+/// The windows `user` placed in (`project`, `workspace`) that no saved
+/// layout held then ([`NEW_WINDOWS`]).
+fn own_new_windows(project: &str, workspace: &str, user: &str) -> HashSet<String> {
+    let g = NEW_WINDOWS.lock().unwrap_or_else(|p| p.into_inner());
+    g.iter().filter(|(p, w, _, u)| p == project && w == workspace && u == user).map(|(_, _, id, _)| id.clone()).collect()
+}
+
+/// After an op list applied to (`project`, `workspace`): note each window
+/// the login below Admin (`floor`, None for the owner token and Admins)
+/// placed that no saved layout holds, and drop each window a `forget`
+/// named (whoever sent it) and each one a saved layout now holds (the
+/// rule for saved tabs applies). At most [`NEW_WINDOWS_MAX`] are kept.
+pub fn note_desktop_ops(floor: Option<&DesktopFloor>, project: &str, workspace: &str, ops: &[k2_core::workspace_desktop::DesktopOp]) {
+    use k2_core::workspace_desktop::{DesktopOp, APP_PREFIX};
+    let mut g = NEW_WINDOWS.lock().unwrap_or_else(|p| p.into_inner());
+    for op in ops {
+        match (op, floor) {
+            (DesktopOp::Place { id, .. }, Some(f)) => {
+                let noted = g.iter().any(|(p, w, i, _)| p == project && w == workspace && i == id);
+                if !id.starts_with(APP_PREFIX) && !f.known.contains(id) && !noted {
+                    g.push_back((project.to_string(), workspace.to_string(), id.clone(), f.user.clone()));
+                }
+            }
+            (DesktopOp::Forget { id }, _) => g.retain(|(p, w, i, _)| !(p == project && w == workspace && i == id)),
+            _ => {}
+        }
+    }
+    if let Some(f) = floor {
+        g.retain(|(_, _, i, _)| !f.known.contains(i));
+    }
+    while g.len() > NEW_WINDOWS_MAX {
+        g.pop_front();
     }
 }
 
 /// A `/cli/sessions/events` frame as the login below Admin `user` gets it
 /// (after [`member_may_see_event`]): `desktop_changed` without the windows
-/// of tabs it may not see ([`strip_hidden_windows`]). Every other frame:
-/// unchanged.
+/// it may not see ([`DesktopFloor`]). Every other frame: unchanged.
 pub fn member_view(user: &str, event: crate::session_events::SessionEvent) -> crate::session_events::SessionEvent {
     match event {
         crate::session_events::SessionEvent::DesktopChanged { workspace_path, project, workspace, revision, mut state } => {
-            strip_hidden_windows(&mut state, &hidden_tabs(user));
+            DesktopFloor::read(user).strip(&project, &workspace, &mut state, &[]);
             crate::session_events::SessionEvent::DesktopChanged { workspace_path, project, workspace, revision, state }
         }
         other => other,
@@ -703,17 +791,11 @@ pub fn member_view(user: &str, event: crate::session_events::SessionEvent) -> cr
 /// The floor for `/cli/workspace-layouts/desktop/op`: a login below Admin
 /// arranges only windows it may see; an op naming another person's shell
 /// tab refuses the whole list (403, nothing written). Drawer windows
-/// (`app:*`) always pass.
-pub fn desktop_op_gate<'a>(user: &str, ids: impl IntoIterator<Item = &'a str>) -> Option<crate::cli_response::CliResponse> {
-    let hidden = hidden_tabs(user);
+/// (`app:*`) and an id no saved layout holds (its own new tab) pass.
+pub fn desktop_op_gate<'a>(floor: &DesktopFloor, ids: impl IntoIterator<Item = &'a str>) -> Option<crate::cli_response::CliResponse> {
     ids.into_iter()
-        .any(|id| !id.starts_with(k2_core::workspace_desktop::APP_PREFIX) && hidden.contains(id))
+        .any(|id| !id.starts_with(k2_core::workspace_desktop::APP_PREFIX) && floor.hidden.contains(id))
         .then(refuse)
-}
-
-/// [`hidden_tabs`], for the desktop routes.
-pub fn hidden_tab_ids(user: &str) -> std::collections::HashSet<String> {
-    hidden_tabs(user)
 }
 
 /// May the login below Admin `user` see (and rename) renderer tab
@@ -1190,7 +1272,7 @@ mod tests {
         // Listings: the others' terminals are left out for a Member only.
         let list = serde_json::json!([{ "terminalId": admins.to_string(), "cwd": "/w", "command": "zsh" }, { "terminalId": mine.to_string(), "cwd": "/w", "command": "claude" }]).to_string();
         let shown = |tok: &str| {
-            let r = filter_listing("/cli/terminal/list-running", Some(tok), crate::cli_response::CliResponse::ok_json(list.clone()));
+            let r = filter_listing("/cli/terminal/list-running", Some(tok), &HashMap::new(), crate::cli_response::CliResponse::ok_json(list.clone()));
             serde_json::from_str::<serde_json::Value>(&r.body).expect("json").as_array().expect("array").len()
         };
         assert_eq!(shown(&p.member), 1, "its own only");
@@ -1198,7 +1280,7 @@ mod tests {
         let looked = crate::cli_response::CliResponse::ok_json(
             serde_json::json!({ "agentName": "tab-x", "sessionId": admins.to_string(), "sessionAlive": true, "isV2": true }).to_string(),
         );
-        let r = filter_listing("/cli/sessions/lookup-by-agent", Some(&p.member), looked);
+        let r = filter_listing("/cli/sessions/lookup-by-agent", Some(&p.member), &HashMap::new(), looked);
         let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
         assert_eq!((v["sessionId"].clone(), v["sessionAlive"].clone()), (serde_json::Value::Null, serde_json::json!(false)), "{v}");
         // Compose history: only its own lines.
@@ -1312,10 +1394,10 @@ mod tests {
         // The companion list and agents/running: the others are left out.
         let list = serde_json::json!([{ "terminalId": admins.to_string() }, { "terminalId": mine.to_string() }]).to_string();
         for path in ["/cli/companion/sessions", "/cli/agents/running"] {
-            let r = filter_listing(path, Some(&p.member), crate::cli_response::CliResponse::ok_json(list.clone()));
+            let r = filter_listing(path, Some(&p.member), &HashMap::new(), crate::cli_response::CliResponse::ok_json(list.clone()));
             let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
             assert_eq!(v.as_array().expect("array").len(), 1, "{path}: {v}");
-            let r = filter_listing(path, Some(&p.admin), crate::cli_response::CliResponse::ok_json(list.clone()));
+            let r = filter_listing(path, Some(&p.admin), &HashMap::new(), crate::cli_response::CliResponse::ok_json(list.clone()));
             let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
             assert_eq!(v.as_array().expect("array").len(), 2, "{path}: an Admin sees both");
         }
