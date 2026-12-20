@@ -337,3 +337,20 @@ describe('Overview, its size, focus and server', () => {
     expect(count()).toBe(3)
   })
 })
+
+describe('desktop overview: the thumbnails', () => {
+  it('guard: every thumbnail, empty or not, draws the strong border (visible on a white page)', async () => {
+    const { readFileSync } = await import('fs')
+    const { join } = await import('path')
+    const css = readFileSync(join(__dirname, 'desktop-overview.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rules = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g), (m) => ({ sel: m[1].trim(), body: m[2] }))
+    const thumb = rules.find((r) => r.sel === '[data-desktop-overview] [data-overview-thumb]')
+    expect(thumb, 'a rule for every thumbnail').toBeTruthy()
+    expect(thumb!.body).toMatch(/border:\s*1px solid var\(--color-border-strong\)/)
+    // Nothing sets the resting edge back to the faint border for the empty ones.
+    for (const r of rules) {
+      if (!r.sel.includes('[data-overview-thumb]') || /:hover|aria-current|:focus/.test(r.sel)) continue
+      expect(r.body, r.sel).not.toContain('var(--color-border)')
+    }
+  })
+})
