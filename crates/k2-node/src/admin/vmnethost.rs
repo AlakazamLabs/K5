@@ -492,7 +492,10 @@ pub fn bad_tables<'a>(
 
 fn bad_why(bad: &[(String, String)]) -> String {
     let list: Vec<String> = bad.iter().map(|(t, w)| format!("{t} ({w})")).collect();
-    format!("LOST: table(s) {} (a flush?)", list.join(", "))
+    // Each table's own reason says what changed; only tables gone outright
+    // suggest a guess (Ubuntu's nftables.service starts with a flush).
+    let hint = if bad.iter().all(|(_, w)| w == "gone") { " (a flush ruleset?)" } else { "" };
+    format!("LOST: table(s) {}{hint}", list.join(", "))
 }
 
 /// The inet tables in `nft -j list tables`. Pure.
@@ -1680,6 +1683,11 @@ mod tests {
         assert_eq!(bad[0].0, a);
         assert!(bad[0].1.contains("chain from_vm: 0 rule(s)"), "{bad:?}");
         assert!(bad_why(&bad).starts_with("LOST: table(s) k2vf29c4549775c (chain from_vm"), "{}", bad_why(&bad));
+        // The line names the reason, with no guess beside it...
+        assert!(!bad_why(&bad).contains("flush"), "{}", bad_why(&bad));
+        // ...and guesses a flush only when the tables are gone outright.
+        let gone = vec![(a.clone(), "gone".to_string()), (HOST_TABLE.to_string(), "gone".to_string())];
+        assert_eq!(bad_why(&gone), format!("LOST: table(s) {a} (gone), {HOST_TABLE} (gone) (a flush ruleset?)"));
         let host_flushed = |t: &str| good(t).map(|j| if t == HOST_TABLE { flushed(&j, "forward") } else { j });
         assert_eq!(bad_tables(&p, [&a], &tables, &host_flushed)[0].0, HOST_TABLE);
         // Gone by name, and unreadable, count too.
