@@ -730,7 +730,9 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+        // Where heartbeats keep it: the workspace's own `.k2` folder.
+        .join(".k2/heartbeats/hb");
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("WAKEUP.md");
         std::fs::write(&p, body).unwrap();

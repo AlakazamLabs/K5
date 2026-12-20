@@ -1041,12 +1041,12 @@ mod tests {
         brand_names_key("Globex Desk", "zq", &[])
     }
 
+    /// A skill file where K2 keeps them: in a workspace's own `.k2` folder
+    /// (a path in no such folder is neither read nor written).
     fn scratch_skill(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "k2-skill-brand-key-{tag}-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir()
+            .join(format!("k2-skill-brand-key-{tag}-{}-{}", std::process::id(), uuid::Uuid::new_v4()))
+            .join(".k2/skills/x");
         fs::create_dir_all(&dir).expect("make the scratch folder");
         dir.join("SKILL.md")
     }

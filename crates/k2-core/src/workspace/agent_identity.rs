@@ -697,12 +697,12 @@ mod tests {
         }
     }
 
+    /// An agent's folder where K2 keeps it: in a workspace's own `.k2`
+    /// folder (a path in no such folder is neither read nor written).
     fn unique_persona_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "k2-persona-{label}-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir()
+            .join(format!("k2-persona-{label}-{}-{}", std::process::id(), uuid::Uuid::new_v4()))
+            .join(".k2/agent");
         fs::create_dir_all(&dir).expect("mkdir persona dir");
         dir
     }
