@@ -280,6 +280,9 @@ async fn a_model_with_a_brief_flag_is_told_at_its_start() {
         person_post(port, OWNER_TOKEN, &addr, "first thing");
         let text = wait_for("the second start", &log, |t| t.matches("start args=").count() == 2 && t.matches("cell=sidecar").count() == 2);
         assert!(text.contains("--first [from ") && text.contains(&format!("[thread:{addr}] first thing>")), "{text}");
+        // The wake starts it through the agent door (spawn.rs): its brief flag is on that start too.
+        let woken = text.rsplit("start args=").next().unwrap_or_default();
+        assert!(woken.contains("--system K2 cell (this session)"), "the woken start has no brief: {woken}");
     });
 }
 
