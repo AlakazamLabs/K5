@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { floatMaterial, MENU_LIST, MENU_ROW } from '@/components/ui/float-material'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
+import { useTip } from '@/lib/tip'
 import { PickerOptionLabel, PickerTriggerLabel } from './picker-label'
 
 interface FocusGroupOption {
@@ -32,6 +33,10 @@ interface FocusGroupDropdownProps {
   /** Terminal's cut on the full trigger (Desktop mode's sidebar foot, beside
    *  the bar's cut server picker). Off, the trigger is today's. */
   cut?: boolean
+  /** The full trigger's tip and accessible name say the group and what its
+   *  count counts ("Studio work, 7 agents"; Desktop mode's sidebar foot).
+   *  Off, the trigger is today's. */
+  named?: boolean
 }
 
 export default function FocusGroupDropdown({
@@ -43,7 +48,9 @@ export default function FocusGroupDropdown({
   fitRow = false,
   compact = false,
   cut = false,
+  named = false,
 }: FocusGroupDropdownProps): React.JSX.Element {
+  const tip = useTip()
   const [isOpen, setIsOpen] = useState(false)
   const [search, setSearch] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -60,6 +67,8 @@ export default function FocusGroupDropdown({
   // whatever the setting, as a cut-off name's does.
   const compactName = `Focus group: ${selected.name}`
   const compactCount = triggerCount ?? selected.count
+  const countWords = compactCount !== undefined ? `${compactCount} ${compactCount === 1 ? 'agent' : 'agents'}` : ''
+  const namedLabel = named ? [selected.name, countWords].filter(Boolean).join(', ') : undefined
 
   // The menu is portalled and fixed to the trigger, so no clipping
   // ancestor (a sidebar scroller, a Zen card) cuts it off. It closes on an
@@ -124,7 +133,7 @@ export default function FocusGroupDropdown({
           data-nav-control=""
           aria-haspopup="listbox"
           aria-expanded={isOpen}
-          aria-label={`${compactName}${compactCount !== undefined ? `, ${compactCount} ${compactCount === 1 ? 'agent' : 'agents'}` : ''}`}
+          aria-label={[compactName, countWords].filter(Boolean).join(', ')}
           title={compactName}
           onClick={() => setIsOpen(!isOpen)}
           className="flex h-8 w-8 flex-shrink-0 items-center justify-center gap-[3px] border border-[var(--color-border)] text-[11px] font-semibold text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] hover:text-[var(--color-text-primary)] transition-colors cursor-pointer"
@@ -142,6 +151,8 @@ export default function FocusGroupDropdown({
           data-k2-chamfer={cut ? 'control' : undefined}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
+          aria-label={namedLabel}
+          title={tip(namedLabel)}
           onClick={() => setIsOpen(!isOpen)}
           className={`w-full flex items-center gap-2 px-2 ${fitRow ? 'py-1' : 'py-1.5'} text-left bg-[var(--color-bg)] border border-[var(--color-border)] hover:border-[var(--color-text-muted)] transition-colors cursor-pointer`}
         >
