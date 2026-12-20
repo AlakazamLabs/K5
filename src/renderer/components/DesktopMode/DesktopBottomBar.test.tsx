@@ -53,6 +53,7 @@ vi.mock('@/lib/browser-overlay', () => ({ useBrowserOverlay: ({ active }: { acti
 vi.mock('@/stores/room', () => ({ primaryRoom: () => h.room }))
 
 import { DesktopBottomBar } from './DesktopBottomBar'
+import { dockAppLabel } from './DesktopDock'
 import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 import { DOCK_HIDE_MS, DOCK_REVEAL_MS } from '@/lib/desktop-mode/dock-auto-hide'
 import { useDesktopStackingStore } from '@/stores/desktop-stacking'
@@ -138,11 +139,25 @@ describe('the dock', () => {
     const { container } = render(<DesktopBottomBar />)
     const apps = Array.from(dock(container).querySelectorAll('[data-dock-app]'))
     expect(apps.map((a) => a.getAttribute('data-dock-app'))).toEqual(['terminal', 'browser'])
-    expect(apps[0].getAttribute('aria-label')).toBe('Terminal, 2 windows')
+    expect(apps[0].getAttribute('aria-label')).toBe('Terminal: 2 windows')
+    expect(apps[0].getAttribute('title')).toBe('Terminal: 2 windows')
     expect(apps[0].hasAttribute('data-cur')).toBe(true)
-    expect(apps[1].getAttribute('aria-label')).toBe('Browser, 1 in the background')
+    expect(apps[1].getAttribute('aria-label')).toBe('Browser: 1 window, in the background')
+    expect(apps[1].getAttribute('title')).toBe('Browser: 1 window, in the background')
     expect(container.querySelector('[data-dock-app-wrap]:nth-child(1) [data-dock-badge="count"]')?.textContent).toBe('2')
     expect(container.querySelector('[data-dock-app-wrap]:nth-child(2) [data-dock-badge="background"]')?.textContent).toBe('1')
+  })
+
+  it('guard: an app\'s words read one way: its name, a colon, then every window and how many wait or are minimised', () => {
+    const app = (open: number, minimised: number, background: number) => ({ kind: 'chat' as const, windows: [], open, minimised, background })
+    expect(dockAppLabel(app(1, 0, 0))).toBe('Chat: 1 window')
+    expect(dockAppLabel(app(2, 0, 0))).toBe('Chat: 2 windows')
+    expect(dockAppLabel(app(0, 0, 1))).toBe('Chat: 1 window, in the background')
+    expect(dockAppLabel(app(1, 0, 1))).toBe('Chat: 2 windows, 1 in the background')
+    expect(dockAppLabel(app(0, 1, 1))).toBe('Chat: 2 windows, 1 minimised, 1 in the background')
+    expect(dockAppLabel(app(1, 1, 2))).toBe('Chat: 4 windows, 1 minimised, 2 in the background')
+    expect(dockAppLabel(app(0, 2, 0))).toBe('Chat: 2 windows, minimised')
+    expect(dockAppLabel(app(0, 0, 0))).toBe('Chat')
   })
 
   it('a click on an app with a window in the background opens it', async () => {
