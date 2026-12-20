@@ -21,6 +21,16 @@ set -euo pipefail
 export GIT_AUTHOR_NAME="K2 test" GIT_AUTHOR_EMAIL="test@example.com"
 export GIT_COMMITTER_NAME="K2 test" GIT_COMMITTER_EMAIL="test@example.com"
 
+# The daemon's home under the sandbox, by its brand (.k2 or .k5; .k2so is the
+# old link to .k2): the one it wrote its port in, or nothing yet.
+_sandbox_state_dir() {
+    local d
+    for d in .k2 .k5 .k2so; do
+        if [ -s "$SANDBOX_HOME/$d/daemon.port" ]; then printf '%s' "$SANDBOX_HOME/$d"; return 0; fi
+    done
+    return 1
+}
+
 sandbox_daemon_start() {
     local script_dir
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -69,11 +79,11 @@ sandbox_daemon_start() {
     # Wait up to 10s for the daemon to write its port file.
     local i
     for i in $(seq 1 50); do
-        if [ -f "$SANDBOX_HOME/.k2so/daemon.port" ]; then break; fi
+        if _sandbox_state_dir >/dev/null; then break; fi
         sleep 0.2
     done
 
-    if [ ! -f "$SANDBOX_HOME/.k2so/daemon.port" ]; then
+    if ! _sandbox_state_dir >/dev/null; then
         echo "FAIL: daemon never wrote daemon.port (pid=$SANDBOX_DAEMON_PID)" >&2
         echo "log tail:" >&2
         tail -40 "$SANDBOX_HOME/daemon.log" >&2 || true
@@ -81,8 +91,8 @@ sandbox_daemon_start() {
         return 1
     fi
 
-    K2SO_PORT="$(cat "$SANDBOX_HOME/.k2so/daemon.port")"
-    K2SO_TOKEN="$(cat "$SANDBOX_HOME/.k2so/daemon.token" 2>/dev/null || echo "")"
+    K2SO_PORT="$(cat "$(_sandbox_state_dir)/daemon.port")"
+    K2SO_TOKEN="$(cat "$(_sandbox_state_dir)/daemon.token" 2>/dev/null || echo "")"
     export K2SO_PORT K2SO_TOKEN
 
     # /health is unauthenticated and a fast liveness probe.
@@ -117,8 +127,8 @@ sandbox_daemon_start() {
 sandbox_daemon_wait_ready() {
     local log="$1" i port phase=""
     for i in $(seq 1 150); do
-        if [ -s "$SANDBOX_HOME/.k2/daemon.port" ]; then
-            port="$(cat "$SANDBOX_HOME/.k2/daemon.port")"
+        if _sandbox_state_dir >/dev/null; then
+            port="$(cat "$(_sandbox_state_dir)/daemon.port")"
             phase="$(curl -s --connect-timeout 1 "http://127.0.0.1:${port}/boot-status" 2>/dev/null \
                 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("phase",""))' 2>/dev/null || true)"
             [ "$phase" = "ready" ] && break
@@ -131,7 +141,7 @@ sandbox_daemon_wait_ready() {
         return 1
     fi
     K2SO_PORT="$port"
-    K2SO_TOKEN="$(cat "$SANDBOX_HOME/.k2/daemon.token")"
+    K2SO_TOKEN="$(cat "$(_sandbox_state_dir)/daemon.token")"
     export K2SO_PORT K2SO_TOKEN
 }
 
