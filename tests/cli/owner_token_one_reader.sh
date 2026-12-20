@@ -39,6 +39,7 @@ RUST_OK = [
     ("owner_host.rs", ""), ("offline.rs", ""), ("families/app/grace_set.rs", ""),
     ("prelude.rs", "(Connection details:"), ("families/publish.rs", "(Connection details:"),
     ("admin_agents.rs", '["heartbeat.token", "daemon.token"]'),          # only whether one is there
+    ("card_tiers.rs", '["heartbeat.token", "daemon.token"]'),            # only whether one is there
     ("families/daemon.rs", "metadata(home.join"),                       # the same
     ("families/daemon/life.rs", 'let token_file = s.home.join("daemon.token");'), ("families/daemon/life.rs", "remove_file"),
     ("families/fed.rs", 'let tok_file = home.join("daemon.token");'), ("families/fed.rs", "owner_host::token(s, "),
