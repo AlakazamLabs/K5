@@ -1383,7 +1383,9 @@ pub fn recover_on_start(e: &super::exec::Executor) {
     let Ok(cfg) = cfg else {
         // No [microvm]: what an earlier one left of the VMs'
         // network goes, but a tap of a VM the lease file still has.
-        match super::vmlease::read_leases(&net.state_dir.join(LEASE_FILE)) {
+        // Checked: a lost file while a VM unit is
+        // loaded removes nothing, rather than every live VM's network.
+        match super::vmlease::read_leases_unconfigured(&net.state_dir.join(LEASE_FILE), &super::vmlease::SystemVmProbe) {
             Ok(f) => {
                 let live: Vec<String> = f.leases.values().filter(|l| !l.released).map(|l| l.key.clone()).collect();
                 for line in super::vmnethost::retire(&net.state_dir, &live) {

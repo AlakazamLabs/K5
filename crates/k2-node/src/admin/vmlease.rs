@@ -422,10 +422,21 @@ pub fn set_owner(f: &mut VmLeaseFile, key: &str, account: &str, ws_key: &str) ->
 /// [`read_leases`], but a missing file is accepted as empty only when no
 /// VM can be running: no `k2vm-*` unit loaded and nothing in the jail base.
 pub fn read_leases_checked(path: &Path, jail_base: &Path, probe: &dyn VmProbe) -> Result<VmLeaseFile, AdminRefusal> {
+    leases_checked(path, Some(jail_base), probe)
+}
+
+/// [`read_leases_checked`] for root with no `[microvm]` (so no jail base
+/// to look in): a missing file is accepted as empty
+/// only while no `k2vm-*` unit is loaded.
+pub fn read_leases_unconfigured(path: &Path, probe: &dyn VmProbe) -> Result<VmLeaseFile, AdminRefusal> {
+    leases_checked(path, None, probe)
+}
+
+fn leases_checked(path: &Path, jail_base: Option<&Path>, probe: &dyn VmProbe) -> Result<VmLeaseFile, AdminRefusal> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => read_leases(path).map_err(|e| AdminRefusal::new(k2_node_proto::admin::code::FAILED, e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if probe.any_vm_unit_loaded() || probe.has_entries(&jail_base.join("firecracker")) {
+            if probe.any_vm_unit_loaded() || jail_base.is_some_and(|j| probe.has_entries(&j.join("firecracker"))) {
                 Err(AdminRefusal::new(
                     VM_LEASES_LOST,
                     format!(
@@ -619,6 +630,34 @@ mod tests {
         // With no VM anywhere, a missing file is simply empty.
         let quiet = Fake::default();
         assert_eq!(read_leases_checked(&path, base(), &quiet).unwrap(), VmLeaseFile::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Root with no `[microvm]` (no jail base to look in) reads the file
+    /// checked too: lost while a VM unit is loaded is refused, so its start
+    /// removes nothing of a live VM's network.
+    #[test]
+    fn with_no_config_a_lost_file_while_a_unit_is_loaded_is_refused() {
+        let dir = std::env::temp_dir().join(format!("k2-vmlease-unconf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(LEASE_FILE);
+        let loaded = Fake {
+            any_unit: true,
+            ..Default::default()
+        };
+        assert_eq!(read_leases_unconfigured(&path, &loaded).unwrap_err().code, VM_LEASES_LOST);
+        // The jail base isn't looked at (there is none without [microvm]).
+        let jail = Fake {
+            jail_entries: true,
+            ..Default::default()
+        };
+        assert_eq!(read_leases_unconfigured(&path, &jail).unwrap(), VmLeaseFile::default());
+        assert_eq!(read_leases_unconfigured(&path, &Fake::default()).unwrap(), VmLeaseFile::default());
+        // A file there is read as is.
+        let mut f = VmLeaseFile::default();
+        lease(&mut f, &small(), base(), "a-g1", 1, &Fake::default()).unwrap();
+        write_leases(&path, &f).unwrap();
+        assert_eq!(read_leases_unconfigured(&path, &loaded).unwrap(), f);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1016,6 +1016,9 @@ impl VmNetHost for SystemNet {
         if let Err(e) = self.uplink_off_if_idle() {
             errs.push(e);
         }
+        if let Some(line) = self.retire_host_if_idle() {
+            crate::nlog!("admin executor: {line}");
+        }
         if errs.is_empty() {
             Ok(())
         } else {
@@ -1025,7 +1028,7 @@ impl VmNetHost for SystemNet {
 
     fn sweep(&self, live: &[String]) -> Vec<String> {
         let tables = tables_now();
-        let plan = sweep_plan(&vm_taps_now(), tables.as_ref().ok(), live, self.plan.is_some());
+        let plan = sweep_plan(&vm_taps_now(), tables.as_ref().ok(), live);
         let mut out = Vec::new();
         for tap in &plan.taps {
             let _ = write_sysctl(&forwarding_path(tap), "0");
@@ -1037,27 +1040,57 @@ impl VmNetHost for SystemNet {
         if let Err(e) = &tables {
             out.push(format!("VM network: {e}"));
         }
-        for table in &plan.tables {
+        let (drop, keep) = tables_to_drop(&plan.tables, &links_now());
+        for table in &keep {
+            out.push(format!("VM network: table {table} stays: its tap is still there (down until the next sweep)"));
+        }
+        for table in &drop {
             let s = format!("add table inet {table}\ndelete table inet {table}\n");
             match flush_flows(table).and_then(|()| nft_load(&s)) {
                 Ok(()) => out.push(format!("VM network: table {table} had no live VM; removed")),
                 Err(e) => out.push(format!("VM network: table {table}: {e}")),
             }
         }
-        // Only once no VM tap is left, whatever the plan said.
-        if plan.host && vm_taps_now().is_empty() {
-            let s = format!("add table inet {HOST_TABLE}\ndelete table inet {HOST_TABLE}\n");
-            match nft_load(&s) {
-                Ok(()) => out.push(format!(
-                    "VM network: no valid [microvm.net] and no VM tap: {HOST_TABLE} removed (forwarding here is the host's own again)"
-                )),
-                Err(e) => out.push(format!("VM network: {HOST_TABLE}: {e}")),
-            }
-        }
+        // The uplink's forwarding off first, then (with no valid config and
+        // no VM tap) the host table: never a moment with forwarding on and
+        // its policy drop gone.
         if let Err(e) = self.uplink_off_if_idle() {
             out.push(format!("VM network: the uplink's forwarding: {e}"));
         }
+        out.extend(self.retire_host_if_idle());
         out
+    }
+}
+
+/// The tables a sweep may remove, and those it keeps because their tap
+/// is still there (its deletion failed): a tap's table stays as long as
+/// the tap does, as in [`VmNetHost::down`], so the tap is never left
+/// without its `to_host` drop. Pure.
+pub fn tables_to_drop(tables: &[String], links_after: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    tables.iter().cloned().partition(|t| !links_after.contains(t))
+}
+
+/// May the host table go: no valid `[microvm.net]`, no VM
+/// tap left, no uplink still forwarding, and it is loaded. Pure.
+pub fn retire_host(have_plan: bool, taps_left: bool, uplink_forwarding: bool, host_loaded: bool) -> bool {
+    !have_plan && !taps_left && !uplink_forwarding && host_loaded
+}
+
+impl SystemNet {
+    /// With no valid `[microvm.net]`, the host table goes once nothing of
+    /// the VMs' network is left ([`retire_host`]): at a release as well as
+    /// at root start. A line to log if it went or couldn't.
+    fn retire_host_if_idle(&self) -> Option<String> {
+        let ups = uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str()));
+        let loaded = tables_now().is_ok_and(|t| t.contains(HOST_TABLE));
+        if !retire_host(self.plan.is_some(), !vm_taps_now().is_empty(), ups.iter().any(|u| forwarding_on(u)), loaded) {
+            return None;
+        }
+        let s = format!("add table inet {HOST_TABLE}\ndelete table inet {HOST_TABLE}\n");
+        Some(match nft_load(&s) {
+            Ok(()) => format!("VM network: no valid [microvm.net] and no VM tap: {HOST_TABLE} removed (forwarding here is the host's own again)"),
+            Err(e) => format!("VM network: {HOST_TABLE}: {e}"),
+        })
     }
 }
 
@@ -1072,25 +1105,17 @@ fn flush_flows(tap: &str) -> Result<(), String> {
 pub struct SweepPlan {
     pub taps: Vec<String>,
     pub tables: Vec<String>,
-    /// The host table too.
-    pub host: bool,
 }
 
 /// What a sweep removes (pure): every VM tap and VM table
-/// whose key isn't in `live`; and, with no valid `[microvm.net]`, the
-/// host table once no VM tap is left, so a host whose VMs get no
-/// network routes by its own rules (the table's forward policy drop would
-/// break Docker's or libvirt's forwarding). `tables`: `None` if they
-/// can't be read (then no table is touched).
-pub fn sweep_plan(taps: &BTreeSet<String>, tables: Option<&BTreeSet<String>>, live: &[String], have_plan: bool) -> SweepPlan {
+/// whose key isn't in `live`. The host table goes on its own rule
+/// ([`retire_host`]). `tables`: `None` if they can't be read (then no
+/// table is touched).
+pub fn sweep_plan(taps: &BTreeSet<String>, tables: Option<&BTreeSet<String>>, live: &[String]) -> SweepPlan {
     let keep: BTreeSet<String> = live.iter().map(|k| tap_name(k)).collect();
-    let gone: Vec<String> = taps.difference(&keep).cloned().collect();
-    let none_left = gone.len() == taps.len();
-    let tables = tables.cloned().unwrap_or_default();
     SweepPlan {
-        tables: tables.iter().filter(|t| is_vm_table(t) && !keep.contains(*t)).cloned().collect(),
-        host: !have_plan && none_left && tables.contains(HOST_TABLE),
-        taps: gone,
+        taps: taps.difference(&keep).cloned().collect(),
+        tables: tables.into_iter().flatten().filter(|t| is_vm_table(t) && !keep.contains(*t)).cloned().collect(),
     }
 }
 
@@ -1905,31 +1930,44 @@ mod tests {
         assert!(ready_for(&small, &facts()).unwrap_err().contains("too small for [microvm] max_vms = 65"));
     }
 
-    /// With no valid `[microvm.net]`, the sweep removes the host table once
-    /// no VM tap is left; never while a live VM's tap is there, never while
-    /// the config offers a network.
+    /// A sweep takes the taps and tables of no live VM, and
+    /// never a live VM's or another owner's.
     #[test]
-    fn without_a_network_config_the_host_table_goes_with_the_last_tap() {
+    fn a_sweep_takes_only_what_no_live_vm_has() {
         let live_key = format!("{}-g1", "ab".repeat(16));
         let live_tap = tap_name(&live_key);
         let stale = "k2vf29c4549775c".to_string();
         let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
         let tables = set(&[HOST_TABLE, stale.as_str(), live_tap.as_str(), "k2_host_fw"]);
-        let p = sweep_plan(&set(&[stale.as_str()]), Some(&tables), &[], false);
+        let p = sweep_plan(&set(&[stale.as_str()]), Some(&tables), &[]);
         assert_eq!(p.taps, std::slice::from_ref(&stale));
         let mut both = vec![live_tap.clone(), stale.clone()];
         both.sort();
         assert_eq!(p.tables, both);
-        assert!(p.host, "no config, no VM tap left: the host table goes");
-        // A live VM's tap is still there: it stays, and so does the host table.
-        let p = sweep_plan(&set(&[stale.as_str(), live_tap.as_str()]), Some(&tables), std::slice::from_ref(&live_key), false);
-        assert_eq!((p.taps, p.tables, p.host), (vec![stale.clone()], vec![stale.clone()], false));
-        // A valid config: the host table is root's to keep.
-        assert!(!sweep_plan(&set(&[stale.as_str()]), Some(&tables), &[], true).host);
+        let p = sweep_plan(&set(&[stale.as_str(), live_tap.as_str()]), Some(&tables), std::slice::from_ref(&live_key));
+        assert_eq!((p.taps, p.tables), (vec![stale.clone()], vec![stale.clone()]));
         // Tables unreadable: no table touched.
-        assert_eq!(sweep_plan(&set(&[stale.as_str()]), None, &[], false), SweepPlan { taps: vec![stale.clone()], ..Default::default() });
+        assert_eq!(sweep_plan(&set(&[stale.as_str()]), None, &[]), SweepPlan { taps: vec![stale.clone()], tables: vec![] });
         // Nothing of ours here: nothing to do.
-        assert_eq!(sweep_plan(&BTreeSet::new(), Some(&set(&["k2_host_fw"])), &[], false), SweepPlan::default());
+        assert_eq!(sweep_plan(&BTreeSet::new(), Some(&set(&["k2_host_fw"])), &[]), SweepPlan::default());
+    }
+
+    /// A sweep keeps a table whose tap it couldn't
+    /// delete (the tap is never left without its to_host drop), and the
+    /// host table goes with no valid config only once no VM tap is left
+    /// and no uplink still forwards, at a release as at root start.
+    #[test]
+    fn a_swept_table_stays_with_its_tap_and_the_host_table_goes_last() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        let tables = vec!["k2v000000000001".to_string(), "k2v000000000002".to_string()];
+        let (drop, keep) = tables_to_drop(&tables, &set(&["eno1", "k2v000000000002"]));
+        assert_eq!((drop, keep), (vec![tables[0].clone()], vec![tables[1].clone()]));
+        assert_eq!(tables_to_drop(&tables, &set(&["eno1"])).0, tables);
+        assert!(retire_host(false, false, false, true));
+        assert!(!retire_host(true, false, false, true), "a valid config keeps it");
+        assert!(!retire_host(false, true, false, true), "a VM tap keeps it");
+        assert!(!retire_host(false, false, true, true), "an uplink still forwarding keeps it");
+        assert!(!retire_host(false, false, false, false), "nothing to remove");
     }
 
     #[test]
