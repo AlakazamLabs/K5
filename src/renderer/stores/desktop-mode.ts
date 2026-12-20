@@ -9,11 +9,12 @@
 //     on every reconnect, for anything missed). It returns the detach.
 //   - `apply(ops)` patches the copy right away (optimistic, with the same
 //     rules the daemon uses, `lib/desktop-mode/apply-ops.ts`) and sends the
-//     ops. The answer, or a `desktop_changed`, replaces the copy when its
-//     revision is newer. While any op is in flight, a snapshot at the copy's
-//     revision (a load, an event) is not taken: it would undo the optimistic
-//     change. A failed send loads the layout again, which takes back only
-//     its own change (a later op in flight keeps its own).
+//     ops. The copy is the backend's last snapshot (the base) with every op
+//     still in flight replayed on it. An answer, a load or a
+//     `desktop_changed` becomes the base when its revision is newer (at the
+//     same revision only while nothing is in flight); the ops in flight stay
+//     on top. A failed op leaves at once (only its own change), then the
+//     layout is loaded again. A host switch drops the ops in flight too.
 //   - The backend is swappable (tests use the in-memory one).
 //   - Stacking and focus are not here: they are each client's own.
 
@@ -120,53 +121,102 @@ interface DesktopModeStore {
 
 const EMPTY: DesktopSnapshot = { state: emptyDesktopState(), revision: 0 }
 
-/** Ops sent and not answered yet, per key. */
-const inFlight = new Map<string, number>()
-
-function settle(key: string): void {
-  const n = (inFlight.get(key) ?? 0) - 1
-  if (n > 0) inFlight.set(key, n)
-  else inFlight.delete(key)
+/** Per key: the backend's last snapshot (`base`, null before any) and the
+ *  ops sent and not answered yet, in order. The copy in `desktops` is the
+ *  base with every pending op replayed, so an answer, an event or a failure
+ *  changes only its own part. `view` is the copy this track last put there:
+ *  when the store holds something else (it was cleared), the track is stale
+ *  and starts again from what the store holds. */
+interface Track {
+  base: DesktopSnapshot | null
+  pending: Array<{ id: number; ops: readonly DesktopOp[] }>
+  view: DesktopSnapshot | undefined
 }
 
-export const useDesktopModeStore = create<DesktopModeStore>((set, get) => ({
-  desktops: {},
-  load: async (key) => {
-    const snap = await backend.load(key, targets.get(key) ?? null)
-    get().receive(key, snap)
-  },
-  apply: async (key, ops) => {
-    const cur = get().desktops[key] ?? EMPTY
-    const state = applyDesktopOps(cur.state, ops)
-    if (state !== cur.state) set((s) => ({ desktops: { ...s.desktops, [key]: { state, revision: cur.revision } } }))
-    inFlight.set(key, (inFlight.get(key) ?? 0) + 1)
-    let snap: DesktopSnapshot
-    try {
-      snap = await backend.apply(key, targets.get(key) ?? null, ops)
-    } catch (err) {
-      // Not sent (an older server, a refusal, offline): the backend's copy
-      // takes this change back. Unreachable too, and nothing else in
-      // flight: the copy from before this op, unless something newer came.
-      settle(key)
-      try {
-        await get().load(key)
-      } catch {
-        const now = get().desktops[key]
-        if (!inFlight.has(key) && now && now.revision === cur.revision) set((s) => ({ desktops: { ...s.desktops, [key]: cur } }))
-      }
-      throw err
-    }
-    settle(key)
-    get().receive(key, snap)
-  },
-  receive: (key, snap) => {
+const tracks = new Map<string, Track>()
+let nextOpId = 1
+
+/** Take `snap` as the base when it is at least as new. */
+function takeBase(t: Track, snap: DesktopSnapshot): void {
+  if (!t.base || snap.revision >= t.base.revision) t.base = snap
+}
+
+export const useDesktopModeStore = create<DesktopModeStore>((set, get) => {
+  const trackOf = (key: string): Track => {
     const cur = get().desktops[key]
-    if (cur && snap.revision < cur.revision) return
-    if (cur && snap.revision === cur.revision && inFlight.has(key)) return
-    if (cur && snap.revision === cur.revision && snap.state === cur.state) return
-    set((s) => ({ desktops: { ...s.desktops, [key]: snap } }))
-  },
-}))
+    const t = tracks.get(key)
+    if (t && t.view === cur) return t
+    const fresh: Track = { base: cur ?? null, pending: [], view: cur }
+    tracks.set(key, fresh)
+    return fresh
+  }
+  /** Still the key's track (not dropped by a host switch, not cleared). */
+  const live = (key: string, t: Track): boolean => tracks.get(key) === t && get().desktops[key] === t.view
+  /** Put the base plus the pending ops in `desktops`. */
+  const show = (key: string, t: Track): void => {
+    const base = t.base ?? EMPTY
+    const state = t.pending.reduce((s, p) => applyDesktopOps(s, p.ops), base.state)
+    const view = state === base.state ? base : { state, revision: base.revision }
+    const cur = get().desktops[key]
+    if (cur && cur.state === view.state && cur.revision === view.revision) {
+      t.view = cur
+      return
+    }
+    t.view = view
+    set((s) => ({ desktops: { ...s.desktops, [key]: view } }))
+  }
+  return {
+    desktops: {},
+    load: async (key) => {
+      const snap = await backend.load(key, targets.get(key) ?? null)
+      get().receive(key, snap)
+    },
+    apply: async (key, ops) => {
+      const t = trackOf(key)
+      const id = nextOpId++
+      t.pending.push({ id, ops })
+      show(key, t)
+      const settle = (): boolean => {
+        const ok = live(key, t)
+        t.pending = t.pending.filter((p) => p.id !== id)
+        return ok
+      }
+      let snap: DesktopSnapshot
+      try {
+        snap = await backend.apply(key, targets.get(key) ?? null, ops)
+      } catch (err) {
+        // Not sent (an older server, a refusal, offline): only this op's
+        // change goes, at once; the others still pending keep theirs. Then
+        // the backend's copy, when it can be reached.
+        if (settle()) {
+          show(key, t)
+          try {
+            const loaded = await backend.load(key, targets.get(key) ?? null)
+            if (live(key, t)) {
+              takeBase(t, loaded)
+              show(key, t)
+            }
+          } catch {
+            /* unreachable: the base stays */
+          }
+        }
+        throw err
+      }
+      // The answer already holds this op (or refused it at the same revision).
+      if (settle()) {
+        takeBase(t, snap)
+        show(key, t)
+      }
+    },
+    receive: (key, snap) => {
+      const t = trackOf(key)
+      if (t.base && snap.revision < t.base.revision) return
+      if (t.base && snap.revision === t.base.revision && (t.pending.length > 0 || snap.state === t.base.state)) return
+      t.base = snap
+      show(key, t)
+    },
+  }
+})
 
 /** One workspace's layout (empty until loaded). */
 export function useDesktopState(key: string | null): DesktopState {
@@ -218,6 +268,9 @@ export function attachDesktop(scope: ServerScope, projectId: string, workspaceId
  *  Other servers' rooms keep theirs. */
 export function dropWindowServerDesktops(): void {
   const gone = (k: string): boolean => windowScopeIds.has(k.slice(0, k.indexOf('|')))
+  // Their ops in flight too: a late answer from the old server is not laid
+  // over the new one's layout.
+  for (const k of [...tracks.keys()]) if (gone(k)) tracks.delete(k)
   if (!Object.keys(useDesktopModeStore.getState().desktops).some(gone)) return
   useDesktopModeStore.setState((s) => ({ desktops: Object.fromEntries(Object.entries(s.desktops).filter(([k]) => !gone(k))) }))
 }
