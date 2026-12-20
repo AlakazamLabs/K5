@@ -416,13 +416,29 @@ describe('0.47.7 — each person chooses for themselves', () => {
     expect(started()).toBe(4)
   })
 
-  it('my sound and volume: the agent’s server’s, else the window’s server’s, else the shared one', () => {
+  it('my sound and volume: the agent’s server’s, else the window’s server’s, else the agent’s server’s shared default', () => {
     playCompletionSound('ws-a', projects, { mine: choices({ tone: 'tick' }), window: choices({ tone: 'pop', volume: 50 }) })
     expect(FakeAudioContext.notes.map((n) => n.type)).toEqual(['triangle'])
     vi.setSystemTime(2_010_000)
     FakeAudioContext.notes = []
     playCompletionSound('ws-a', projects, { mine: choices(), window: choices({ tone: 'pop', volume: 100 }) })
     expect(peaks()).toEqual([expect.closeTo(0.6)])
+  })
+
+  it('no personal tone or volume on a remote room: plays that server’s own shared tone and volume, not the window’s', () => {
+    completionSound = 'tick'
+    completionSoundVolume = 25
+    const mine = choices({ shared: { on: true, tone: 'soft', volume: 100 } })
+    const window = choices({ shared: { on: true, tone: 'tick', volume: 25 } })
+    playCompletionSound('ws-a', projects, { mine, window })
+    expect(FakeAudioContext.notes.map((n) => n.frequency.value)).toEqual([523.25, 659.25, 783.99])
+    expect(peaks()[0]).toBeCloseTo(0.27, 10)
+    // An older remote server (no notify/prefs) falls back to the window's shared settings.
+    vi.setSystemTime(2_010_000)
+    FakeAudioContext.notes = []
+    playCompletionSound('ws-a', projects, { mine: null, window })
+    expect(FakeAudioContext.notes.map((n) => n.frequency.value)).toEqual([2000])
+    expect(peaks()[0]).toBeCloseTo(0.08 / 3, 10)
   })
 
   it('turned quiet in another window this moment: silent before this window’s store hears of it', () => {

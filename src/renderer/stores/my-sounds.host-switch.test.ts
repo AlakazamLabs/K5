@@ -13,7 +13,7 @@ vi.mock('@/lib/daemon-cli', async (orig) => ({
   daemonCliGet: (scope: { hostKey: string }, route: string) => (route === 'notify/prefs' ? net.get(scope, route) : Promise.reject(new Error(`no ${route} here`))),
 }))
 
-import { __resetServerScopesForTests, noteServerVersion, primaryScope } from '@/kessel/server-scope'
+import { __resetServerScopesForTests, noteServerVersion, primaryScope, scopeForHost } from '@/kessel/server-scope'
 import { homeHostKey } from '@/lib/host-key'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import '@/stores/active-agents'
@@ -43,7 +43,7 @@ beforeEach(async () => {
 })
 afterEach(() => {
   __resetMySoundsForTests()
-  useConnectHostStore.setState({ hosts: [], activeHost: 'local' })
+  useConnectHostStore.setState({ hosts: [], activeHost: 'local', restrictedHosts: [] })
 })
 
 it('to a server from before 0.47.7: none of the last server’s choices are left', async () => {
@@ -59,4 +59,47 @@ it('to another 0.47.7 server: gone at once, then that server’s own', async () 
   expect(mySounds('primary')).toBeNull()
   await settle()
   expect(agentSoundOn(mySounds('primary'), 'p1')).toBe(false)
+})
+
+it('re-signing in on a pinned remote room’s server without switching resets its choices at once', async () => {
+  const remote = scopeForHost(homeHostKey(host('b')))
+  net.get.mockResolvedValueOnce(answer(true))
+  attachMySounds(remote)
+  await settle()
+  expect(agentSoundOn(mySounds(remote.id), 'p1')).toBe(true)
+
+  // Re-sign-in for management (signInActivate: false): activeHost stays on a.
+  net.get.mockResolvedValueOnce(answer(false))
+  useConnectHostStore.getState().setHostToken('h-b', 'sess-user-2', { signIn: true })
+  expect(mySounds(remote.id)).toBeNull()
+  expect(agentSoundOn(mySounds('primary'), 'p1')).toBe(true)
+  await settle()
+  expect(agentSoundOn(mySounds(remote.id), 'p1')).toBe(false)
+})
+
+it('signing out or holding a restricted session on a pinned remote room clears cached choices without refetching', async () => {
+  const remote = scopeForHost(homeHostKey(host('b')))
+  net.get.mockResolvedValueOnce(answer(true))
+  attachMySounds(remote)
+  await settle()
+  expect(agentSoundOn(mySounds(remote.id), 'p1')).toBe(true)
+  const callsBefore = net.get.mock.calls.length
+
+  useConnectHostStore.getState().setHostToken('h-b', 'temp-tok', { restricted: true, signIn: true })
+  expect(mySounds(remote.id)).toBeNull()
+  await settle()
+  expect(net.get).toHaveBeenCalledTimes(callsBefore)
+
+  // Completing rotation with a full token reads the new login's choices.
+  net.get.mockResolvedValueOnce(answer(false))
+  useConnectHostStore.getState().setHostToken('h-b', 'full-tok', { restricted: false, signIn: true })
+  await settle()
+  expect(agentSoundOn(mySounds(remote.id), 'p1')).toBe(false)
+
+  // Signing out clears again without firing a read.
+  const callsAfter = net.get.mock.calls.length
+  useConnectHostStore.getState().dropSessionInMemory('h-b')
+  expect(mySounds(remote.id)).toBeNull()
+  await settle()
+  expect(net.get).toHaveBeenCalledTimes(callsAfter)
 })

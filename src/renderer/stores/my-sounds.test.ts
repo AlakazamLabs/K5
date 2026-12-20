@@ -331,5 +331,50 @@ describe('my sounds', () => {
       await tick(RETRY_FIRST_MS)
       expect(agentSoundOn(mySounds('a'), 'p1')).toBe(false)
     })
+
+    it.each([
+      ['reserved login', refused(403, 'reserved', 'reserved_login')],
+      ['missing route', refused(404, 'route not found')],
+    ])('after a refusal for good (%s), another reader attaching does not ask again', async (_why, err) => {
+      net.get.mockRejectedValue(err)
+      attachMySounds(scope('a'))
+      await tick()
+      expect(net.get).toHaveBeenCalledTimes(1)
+      attachMySounds(scope('a'))
+      await tick()
+      expect(net.get).toHaveBeenCalledTimes(1)
+    })
+
+    it('an armed retry timer is stopped during setAgentSound so its reply is not dropped', async () => {
+      net.get.mockResolvedValueOnce(answer(true)).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(answer(true))
+      const a = scope('a')
+      attachMySounds(a)
+      await tick()
+      fire(net.changed, 'a')
+      await tick()
+      expect(net.get).toHaveBeenCalledTimes(2)
+      let finishPost: (v: unknown) => void = () => {}
+      net.post.mockReturnValueOnce(new Promise((r) => (finishPost = r)))
+      const saving = setAgentSound(a, 'p1', false)
+      await tick(RETRY_FIRST_MS)
+      expect(net.get).toHaveBeenCalledTimes(2)
+      finishPost(answer(false))
+      await saving
+      expect(agentSoundOn(mySounds('a'), 'p1')).toBe(false)
+    })
+
+    it('if setAgentSound fails while a retry is armed, reading resumes', async () => {
+      net.get.mockResolvedValueOnce(answer(true)).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(answer(false))
+      const a = scope('a')
+      attachMySounds(a)
+      await tick()
+      fire(net.changed, 'a')
+      await tick()
+      net.post.mockRejectedValueOnce(new Error('offline'))
+      await setAgentSound(a, 'p1', false)
+      await tick()
+      expect(net.get).toHaveBeenCalledTimes(3)
+      expect(agentSoundOn(mySounds('a'), 'p1')).toBe(false)
+    })
   })
 })

@@ -891,6 +891,22 @@ describe('notifications (T-S5d, RL11, A36)', () => {
       expect(playCompletionSound).not.toHaveBeenCalled()
     })
 
+    it('you looked at it and switched away meanwhile: silent', async () => {
+      await due()
+      setViewing(SCOPE, 'tab-s1', true)
+      setViewing(SCOPE, 'tab-s1', false)
+      handOver()
+      expect(playCompletionSound).not.toHaveBeenCalled()
+    })
+
+    it('it started another turn and cancelled quietly meanwhile: silent', async () => {
+      await due()
+      emit(frame(3, row('s1', 'working')))
+      emit(frame(4, row('s1', 'idle'), ended('interrupted', 'cancelled')))
+      handOver()
+      expect(playCompletionSound).not.toHaveBeenCalled()
+    })
+
     it('it works again, or its server was left: silent', async () => {
       await due()
       emit(frame(3, row('s1', 'working')))

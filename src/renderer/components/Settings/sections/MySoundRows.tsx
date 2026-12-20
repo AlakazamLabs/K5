@@ -118,6 +118,7 @@ export function MySoundRows({
           max={100}
           step={1}
           value={volume}
+          disabled={busy}
           aria-label="Volume"
           onChange={(e) => drag(parseInt(e.target.value, 10))}
           className="w-40"

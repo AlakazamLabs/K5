@@ -540,15 +540,16 @@ function armDone(scopeId: string, n: Notifier, row: ActivityRow): void {
       if (!settled(cur) || isViewing(n, cur)) return
       const store = storeFor(scopeId)
       const unseen = new Map(store.getState().unseenDone)
-      unseen.set(sid, {
+      const marked: UnseenDone = {
         at: Date.now(),
         agentName: cur.agentName,
         projectId: cur.projectId,
         workspacePath: cur.workspacePath,
         outcome: ended?.outcome === 'failure' ? 'failure' : 'success',
-      })
+      }
+      unseen.set(sid, marked)
       store.setState({ unseenDone: unseen })
-      chime(scopeId, n, cur, 'done')
+      chime(scopeId, n, cur, 'done', marked)
     }, CHIME_DEBOUNCE_MS),
   )
 }
@@ -556,14 +557,16 @@ function armDone(scopeId: string, n: Notifier, row: ActivityRow): void {
 /** The sound for one row, by this person's choices on the row's own server
  *  (`stores/my-sounds`). Those may have to be read first, so everything that
  *  allowed the sound is asked again then: the row is still as it was, nobody
- *  is looking at it, and its room is still open. */
-function chime(scopeId: string, n: Notifier, row: ActivityRow, kind: ChimeKind): void {
+ *  is looking at it, its unseen mark is still the same one, and its room is
+ *  still open. */
+function chime(scopeId: string, n: Notifier, row: ActivityRow, kind: ChimeKind, marked?: UnseenDone): void {
   const host = hostsFor(n, row)[0]
   if (!host) return
   whenMySoundsKnown(scopeId, (mine) => {
     const cur = currentRow(scopeId, row.sessionId)
     if (!cur || !n.hosts.has(host) || isViewing(n, cur)) return
     if (kind === 'done' ? !settled(cur) : cur.display !== 'waiting') return
+    if (marked && storeFor(scopeId).getState().unseenDone.get(row.sessionId) !== marked) return
     playCompletionSound(cur.projectId, host.projects(), { kind, mine, window: windowSounds() })
   })
 }

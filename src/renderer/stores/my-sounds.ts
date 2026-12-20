@@ -21,6 +21,7 @@ import { useEffect } from 'react'
 import type { ServerScope } from '@/kessel/server-scope'
 import { onAppHello, onNotifyPrefsChanged } from '@/stores/session-events'
 import { useToastStore } from '@/stores/toast'
+import { onSavedHostSessionChange } from '@/lib/connect-host-hooks'
 import { errorMessage, httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
 import { fetchNotifyPrefs, setMyAgent, type NotifyPrefs } from '@/components/Settings/sections/notify-api'
 
@@ -126,7 +127,7 @@ export function attachMySounds(scope: ServerScope): () => void {
     entries.set(scope.id, made)
     e = made
     void read(made)
-  } else if (!mySounds(scope.id) && !e.reading) {
+  } else if (!mySounds(scope.id) && !e.reading && !e.none) {
     // Not read yet: the server's features weren't known, or it failed.
     void read(e)
   }
@@ -147,9 +148,9 @@ export function attachMySounds(scope: ServerScope): () => void {
   }
 }
 
-/** The window moved to another server, or signed in again (`active-agents`'
- *  host-switch reset): the copy and every answer on its way were the last
- *  server's. Reads the new one. */
+/** The window moves to another server, signs in again (`active-agents`'
+ *  host-switch reset), or a pinned remote host's session changes: drop the
+ *  previous login's copy and in-flight answers, then read the new one. */
 export function resetMySounds(scope: Pick<ServerScope, 'id'>): void {
   const e = entries.get(scope.id)
   if (!e) return
@@ -158,6 +159,27 @@ export function resetMySounds(scope: Pick<ServerScope, 'id'>): void {
   put(scope.id, null)
   void read(e)
 }
+
+/** A pinned remote server signs out, is removed, or holds a restricted
+ *  session: drop the prior login's copy and in-flight work without firing a
+ *  read that would fail. */
+function clearMySounds(scopeId: string): void {
+  const e = entries.get(scopeId)
+  if (!e) return
+  e.server += 1
+  e.generation += 1
+  e.failures = 0
+  e.none = false
+  e.reading = null
+  stopRetry(e)
+  put(scopeId, null)
+}
+
+onSavedHostSessionChange(({ hostKey, signedIn }) => {
+  const id = `host:${hostKey}`
+  if (signedIn) resetMySounds({ id })
+  else clearMySounds(id)
+})
 
 /** Your choices on a server, or null: an older one, or not read. */
 export function mySounds(scopeId: string): NotifyPrefs | null {
@@ -217,9 +239,10 @@ export function agentSoundOn(prefs: NotifyPrefs | null, projectId: string): bool
 export async function setAgentSound(scope: ServerScope, projectId: string, on: boolean): Promise<void> {
   const before = mySounds(scope.id)
   const e = entries.get(scope.id)
-  // A read in flight is older than this choice: dropped, and read again only
-  // if the write fails.
-  const unread = !before || e?.reading != null
+  // A read or retry in flight is older than this choice: stop the retry and
+  // drop any read, and read again only if the write fails.
+  const unread = !before || e?.reading != null || e?.retry != null
+  if (e) stopRetry(e)
   const gen = e ? ++e.generation : 0
   const current = (): boolean => e !== undefined && entries.get(scope.id) === e && e.generation === gen
   if (before) {

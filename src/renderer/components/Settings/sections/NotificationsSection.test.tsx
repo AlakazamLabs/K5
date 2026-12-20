@@ -107,6 +107,7 @@ vi.mock('@/stores/session-events', async (orig) => ({
 }))
 
 import { NotificationsSection, NOTIFICATIONS_MANIFEST, ownerHint, personSummary } from './NotificationsSection'
+import { MySoundRows } from './MySoundRows'
 import { PUSH_PREVIEWS_HINT, PUSH_PREVIEWS_LABEL, pushPreviewsValue } from './PushPreviewsRow'
 import { parseNotifyPrefs, sourceLabel, type NotifyWorkspacePref } from './notify-api'
 import { useIsYouAuthor } from './useNotifyPrefs'
@@ -877,6 +878,14 @@ describe('Settings → Notifications: sounds (0.47.7)', () => {
     await waitFor(() =>
       expect(cli.posts).toEqual([{ route: 'workspace/set', body: { project: 'p-k2', fields: { completion_sound_enabled: '0' } } }]),
     )
+  })
+
+  it('disables the volume slider while a save is in flight', () => {
+    const s = { all: null, when: null, tone: null, volume: null, shared: { on: true, tone: 'soft' as const, volume: 40 } }
+    const { rerender } = render(<MySoundRows sound={s} busy={true} onChange={vi.fn()} />)
+    expect((screen.getByRole('slider', { name: 'Volume' }) as HTMLInputElement).disabled).toBe(true)
+    rerender(<MySoundRows sound={s} busy={false} onChange={vi.fn()} />)
+    expect((screen.getByRole('slider', { name: 'Volume' }) as HTMLInputElement).disabled).toBe(false)
   })
 
   it('an older server shows its pushes list as before, with no sounds', async () => {

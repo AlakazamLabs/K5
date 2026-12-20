@@ -36,8 +36,8 @@ export interface ChimeChoices {
     when: ChimeKind | 'both' | null
     tone: CompletionSoundId | null
     volume: number | null
-    /** That server's own shared switch. */
-    shared: { on: boolean }
+    /** That server's own shared defaults. */
+    shared: { on: boolean; tone?: CompletionSoundId; volume?: number }
   } | null
   workspaces: readonly { projectId: string; sound: boolean | null; soundSource: 'user' | 'all' | 'default' | null }[]
 }
@@ -187,8 +187,8 @@ export function playCompletionSound(
   if (now - _lastPlayedAt < THROTTLE_MS) return
   _lastPlayedAt = now
   playSound(
-    normalizeCompletionSound(mine?.sound?.tone ?? window?.sound?.tone ?? settings.completionSound),
-    clampCompletionSoundVolume(mine?.sound?.volume ?? window?.sound?.volume ?? settings.completionSoundVolume),
+    normalizeCompletionSound(mine?.sound?.tone ?? window?.sound?.tone ?? mine?.sound?.shared.tone ?? settings.completionSound),
+    clampCompletionSoundVolume(mine?.sound?.volume ?? window?.sound?.volume ?? mine?.sound?.shared.volume ?? settings.completionSoundVolume),
   )
 }
 

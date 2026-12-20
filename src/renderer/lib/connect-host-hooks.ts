@@ -47,3 +47,26 @@ export function onLoginLanded(fn: LoginLandedListener): () => void {
 export function fireLoginLanded(event: LoginLanded): void {
   for (const fn of [...loginLandedListeners]) fn(event)
 }
+
+/** A saved server's session token changes (signed in, signed out, or replaced
+ *  by another login). Pinned scopes on that server drop the prior login's
+ *  cached state right away instead of waiting for a socket hello. */
+export interface SavedHostSessionChange {
+  hostKey: string
+  /** True when a usable (non-empty, non-restricted) token is held. */
+  signedIn: boolean
+}
+
+type SavedHostSessionListener = (event: SavedHostSessionChange) => void
+const savedHostSessionListeners = new Set<SavedHostSessionListener>()
+
+export function onSavedHostSessionChange(fn: SavedHostSessionListener): () => void {
+  savedHostSessionListeners.add(fn)
+  return () => {
+    savedHostSessionListeners.delete(fn)
+  }
+}
+
+export function fireSavedHostSessionChange(event: SavedHostSessionChange): void {
+  for (const fn of [...savedHostSessionListeners]) fn(event)
+}

@@ -44,7 +44,12 @@ import { CROSS_BRAND_NOT_ENABLED_MESSAGE, resolveCrossBrandLogin } from '@/lib/c
 import { emitSoftResync, shouldEmitSoftResync } from '@/lib/soft-resync'
 import { homeHostKey } from '@/lib/host-key'
 import { VOICE_CHAT_ROLE, accessForRole, type HostAccess } from '@/lib/voice-chat-only'
-import { fireLoginLanded, fireSavedHostRekey, type LoginLanded } from '@/lib/connect-host-hooks'
+import {
+  fireLoginLanded,
+  fireSavedHostRekey,
+  fireSavedHostSessionChange,
+  type LoginLanded,
+} from '@/lib/connect-host-hooks'
 import {
   CONNECT_HOSTS_STORAGE_KEY,
   clearConnectHostsStorage,
@@ -1157,21 +1162,26 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       // (no/rejected stored credentials) — the ONE state that needs the user.
       recovery: { kind: 'signin-required' },
     })
+    fireSavedHostSessionChange({ hostKey: homeHostKey(activeHost), signedIn: false })
   },
 
   clearHostToken: (hostId) => {
     const { hosts } = get()
     // No-op if it's already tokenless — avoids a needless re-render/keychain hit.
-    if (!hosts.some((h) => h.id === hostId && h.token)) return
+    const prev = hosts.find((h) => h.id === hostId && h.token)
+    if (!prev) return
     const cleared = hosts.map((h) => (h.id === hostId ? { ...h, token: '' } : h))
     void forgetToken(hostId)
     set({ hosts: cleared })
+    fireSavedHostSessionChange({ hostKey: homeHostKey(prev), signedIn: false })
   },
 
   dropSessionInMemory: (hostId) => {
     const { hosts } = get()
-    if (!hosts.some((h) => h.id === hostId && h.token)) return
+    const prev = hosts.find((h) => h.id === hostId && h.token)
+    if (!prev) return
     set({ hosts: hosts.map((h) => (h.id === hostId ? { ...h, token: '' } : h)) })
+    fireSavedHostSessionChange({ hostKey: homeHostKey(prev), signedIn: false })
   },
 
   cancelSignIn: () => {
@@ -1265,7 +1275,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
   },
 
   addHost: (host) => {
-    const { hosts: existing, activeHost } = get()
+    const { hosts: existing, activeHost, restrictedHosts } = get()
     const prev = existing.find((h) => h.id === host.id)
     const newKey = homeHostKey(host)
     const prevKey = prev ? homeHostKey(prev) : null
@@ -1293,7 +1303,16 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     } else {
       set({ hosts: next })
     }
-    if (prevKey !== null && prevKey !== newKey) fireSavedHostRekey(prevKey, newKey, host)
+    if (prevKey !== null && prevKey !== newKey) {
+      fireSavedHostRekey(prevKey, newKey, host)
+      fireSavedHostSessionChange({ hostKey: prevKey, signedIn: false })
+    }
+    if (prev ? prev.token !== host.token : host.token.length > 0) {
+      fireSavedHostSessionChange({
+        hostKey: newKey,
+        signedIn: host.token.length > 0 && !restrictedHosts.includes(host.id),
+      })
+    }
     return true
   },
 
@@ -1352,8 +1371,15 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       const edited = next.find((h) => h.id === activeHost.id)
       if (edited) nextActive = { ...edited, token: sameLoginAt(activeHost, edited) ? activeHost.token : '' }
     }
+    const dropped: string[] = []
+    for (const old of mine) {
+      if (!old.token) continue
+      const after = next.find((h) => h.id === old.id)
+      if (!after || !after.token) dropped.push(homeHostKey(old))
+    }
     set({ hosts: next, activeHost: nextActive })
     for (const r of rekeys) fireSavedHostRekey(r.oldKey, r.newKey, r.host)
+    for (const hostKey of dropped) fireSavedHostSessionChange({ hostKey, signedIn: false })
     // A server saved in another window: pick up its remembered token.
     for (const h of next) {
       if (byId.has(h.id) || !h.remember) continue
@@ -1367,6 +1393,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
 
   removeHost: (id) => {
     const { hosts, activeHost } = get()
+    const prev = hosts.find((h) => h.id === id)
     const next = hosts.filter((h) => h.id !== id)
     persistHosts(next)
     // Drop any remembered session token AND password from the keychain
@@ -1387,10 +1414,12 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
         ? { hosts: next, activeHost: nextActive, serverVersion: null, serverProtocol: null }
         : { hosts: next, activeHost: nextActive },
     )
+    if (prev) fireSavedHostSessionChange({ hostKey: homeHostKey(prev), signedIn: false })
   },
 
   setHostToken: (id, token, opts) => {
     const { hosts, activeHost, restrictedHosts, sessionEpoch } = get()
+    const prev = hosts.find((h) => h.id === id)
     const hosts2 = hosts.map((h) => (h.id === id ? { ...h, token } : h))
     const restricted = opts?.restricted === true && token.length > 0
     const wasRestricted = restrictedHosts.includes(id)
@@ -1432,6 +1461,12 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       activeHost.id === id
     ) {
       persistWebSessionToken(token)
+    }
+    if (prev && (prev.token !== token || wasRestricted !== restricted)) {
+      fireSavedHostSessionChange({
+        hostKey: homeHostKey(prev),
+        signedIn: token.length > 0 && !restricted,
+      })
     }
   },
 
