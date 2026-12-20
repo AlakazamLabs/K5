@@ -21,6 +21,9 @@
   --dsl-mon: var(--color-text-secondary);
   --dsl-unread: var(--color-accent-fill);
   --dsl-muted: var(--color-text-muted);
+  /* The selected tile's edge: 3:1 on the sidebar, so selection never rests
+     on the calm wash alone. The control edge in Terminal and Glass light. */
+  --dsl-sel-edge: var(--color-control-edge);
 }
 html[data-scheme="light"] .dsl-root {
   /* The rows' own selected wash in a light scheme (globals.css). */
@@ -29,6 +32,10 @@ html[data-scheme="light"] .dsl-root {
 /* Dark schemes: the unread dot in the accent itself (the phone's unread
    token), which holds 3:1 on the selected plate too. */
 html[data-scheme="dark"] .dsl-root { --dsl-unread: var(--color-accent); }
+/* Dark Glass draws no control-edge outline (its chrome is frost or the tile
+   edge): its selection edge is the accent, as its selected rows are, in the
+   accent's text strength so it holds 3:1 on the tile. */
+html[data-style="glass"][data-scheme="dark"] .dsl-root { --dsl-sel-edge: var(--color-accent-text); }
 html[data-style="glass"][data-scheme="light"] .dsl-root {
   --dsl-ok: color-mix(in oklab, var(--color-status-ok) 70%, var(--color-text-primary));
   --dsl-err: color-mix(in oklab, var(--color-status-error) 85%, var(--color-text-primary));
@@ -66,13 +73,18 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
   inset: 0;
   z-index: -1;
   border-radius: var(--radius-box, 12px);
-  border-color: transparent;
+  border: 1px solid transparent;
   --k2-ch-bw: 0px;
   pointer-events: none;
 }
 html[data-style="terminal"] .dsl-root .dsl-plate { border-radius: 0; }
 .dsl-root .dsl-tile:hover > .dsl-plate { background: var(--dsl-plate-hover); }
-.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate { background: var(--dsl-plate); }
+/* Selected: the wash plus the 3:1 edge (Terminal's cut draws it too). */
+.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate {
+  background: var(--dsl-plate);
+  border-color: var(--dsl-sel-edge);
+  --k2-ch-bw: 1px;
+}
 
 .dsl-root .dsl-pic {
   position: relative;
@@ -145,4 +157,16 @@ html[data-style="terminal"] .dsl-root .dsl-ny-ring { border-radius: 0; }
   pointer-events: none;
   border-radius: var(--radius-pill);
   background: var(--color-accent);
+}
+
+/* Terminal: the count chips beside ACTIVE and the focus group's name are one
+   box in both schemes (the wash, where today's white tint vanishes on
+   paper), cut as a chip, as the picker beside them is cut. */
+html[data-style="terminal"] .dsl-root [data-nav-count-tag],
+html[data-style="terminal"] .dsl-root [data-picker-count] {
+  background: var(--color-wash-2);
+  clip-path: polygon(
+    var(--chamfer-chip) 0, calc(100% - var(--chamfer-chip)) 0, 100% var(--chamfer-chip), 100% calc(100% - var(--chamfer-chip)),
+    calc(100% - var(--chamfer-chip)) 100%, var(--chamfer-chip) 100%, 0 calc(100% - var(--chamfer-chip)), 0 var(--chamfer-chip)
+  );
 }

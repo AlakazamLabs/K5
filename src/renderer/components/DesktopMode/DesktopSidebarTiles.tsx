@@ -5,10 +5,10 @@
 // Collapsed (`DesktopRailTiles`): one column of tiles the rail's width,
 // after the companion watch's Home. The agents start right under the window
 // buttons, in today's order (pins, then the rest), and scroll under a soft
-// fade at each end. The rail's Active zone follows as small tiles in the
-// watch's two columns. Search, +, the focus group (when groups are on) and
-// » sit at the rail's foot, so nothing comes between the window buttons and
-// the agents.
+// fade at each end. The rail's Active zone follows as small named tiles in
+// the same column, on the big tiles' axis. Search, +, the focus group (when
+// groups are on, drawn as a group) and » sit at the rail's foot, so nothing
+// comes between the window buttons and the agents.
 //
 // Open (`DesktopSidebarTiles`): the phone's Home grid on top (the first 9
 // agents, 3 columns, names under), then today's rows for the rest; then
@@ -18,8 +18,9 @@
 // Each tile: the agent's own avatar (Terminal's cut square, Glass round),
 // one mark on its lower right by the desktop's rank, the unread dot cut
 // into its left edge, the steady needs-you ring round it, and a calm plate
-// (the rows' selected wash) behind the selected one. Sizes scale from the
-// picture (the watch's TileMetrics, lib/desktop-mode/sidebar-tiles.ts).
+// (the rows' selected wash, with a 3:1 edge) behind the selected one. Sizes
+// scale from the picture (the watch's TileMetrics,
+// lib/desktop-mode/sidebar-tiles.ts).
 // Right-click opens the row's own menu (agent-row-menu.ts); a drag reorders
 // with the rows' gesture and writes the same canonical order (pins stay
 // among pins). Nothing moves but the working grid's own cells (opacity
@@ -50,7 +51,7 @@ import ResizeHandle from '@/components/Sidebar/ResizeHandle'
 import WorktreeDialog from '@/components/Sidebar/WorktreeDialog'
 import ActiveBar, { useActiveBarItems } from '@/components/Sidebar/ActiveBar'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
-import { SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
+import { NAV_COLLAPSE_GAP_PX, SidebarCollapseButton } from '@/components/Sidebar/SidebarCollapseButton'
 import { ADD_MENU_LABEL, ADD_MENU_TITLE, AddMenu } from '@/components/Sidebar/add-menu'
 import { NAV_FOOTER_ROW_CLASS, NavFooterButton, NavFooterPlus } from '@/components/Sidebar/NavFooterButton'
 import { NavRowDivider, SingleProjectItem, navListedProjects } from '@/components/Sidebar/Sidebar'
@@ -182,7 +183,7 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] 
   return [ref, w]
 }
 
-// ── The name: shrunk, then cut in the middle ────────────────────────────
+// ── The name: shrunk, then cut at its end ───────────────────────────────
 
 let measureCtx: CanvasRenderingContext2D | null = null
 function measurer(font: string): (t: string) => number {
@@ -209,8 +210,10 @@ const fitted = new Map<string, { text: string; size: number }>()
 let fontsWatched = false
 
 /** The name at its size, else shrunk to 85% (the watch's floor, never
- *  under 11px), else cut in the middle keeping as much of each end. Cut by
- *  characters, so an emoji is never split. */
+ *  under 11px), else cut at its end with an ellipsis, keeping as much of
+ *  its start as fits (the words people read and search by). Cut by
+ *  characters, so an emoji is never split. The tile's tip and accessible
+ *  name keep the whole name. */
 function fittedName(name: string, size: number, weight: number, maxWidth: number): { text: string; size: number } {
   if (typeof document === 'undefined' || maxWidth <= 0) return { text: name, size }
   if (!fontsWatched && typeof document.fonts?.addEventListener === 'function') {
@@ -235,8 +238,7 @@ function measureName(name: string, size: number, weight: number, maxWidth: numbe
   if (m(name) <= maxWidth) return { text: name, size: small }
   const chars = Array.from(name)
   for (let keep = chars.length - 1; keep >= 2; keep--) {
-    const head = Math.ceil(keep / 2)
-    const text = chars.slice(0, head).join('') + ELLIPSIS + chars.slice(chars.length - (keep - head)).join('')
+    const text = chars.slice(0, keep).join('').trimEnd() + ELLIPSIS
     if (m(text) <= maxWidth) return { text, size: small }
   }
   return { text: (chars[0] ?? '') + ELLIPSIS, size: small }
@@ -494,11 +496,13 @@ export function DesktopRailTiles(): React.JSX.Element {
   const m = tileMetrics(railPicture(railWidth))
   const am = tileMetrics(railActivePicture(railWidth))
   const colW = Math.max(0, railWidth - 8)
-  const activeCol = Math.max(0, (railWidth - 2 * 4 - 6) / 2)
-  // The plate's room above and below the picture comes out of the row gap.
-  const padY = 4
+  // The plate's room above and below the picture comes out of the row gap;
+  // enough that the needs-you ring (2 rings out) clears the plate's edge.
+  const padY = 6
   const nameGap = Math.max(3, Math.round((3 * m.picture) / 74))
   const gap = Math.max(0, m.rowGap - 2 * padY)
+  const activePadY = Math.ceil(am.nyOut + 2)
+  const activeNameGap = Math.max(2, Math.round((3 * am.picture) / 74))
 
   // Drag: each zone is its own column (pins among pins).
   const drag = useRowDragReorder<Zone>()
@@ -570,7 +574,8 @@ export function DesktopRailTiles(): React.JSX.Element {
       </div>
 
       {/* The rail's Active zone (today: small icons under a rule, at most
-          40% of the rail): small tiles in the watch's two columns. */}
+          40% of the rail): small tiles with their names, in the column on
+          the big tiles' axis and at their width. */}
       {active.length > 0 && (
         <div
           className="dsl-rail-active hide-scrollbar w-full flex-shrink min-h-0 max-h-[40%] overflow-y-auto overflow-x-hidden border-t border-[var(--color-border)]"
@@ -578,19 +583,19 @@ export function DesktopRailTiles(): React.JSX.Element {
           role="group"
           aria-label="Active"
         >
-          <div className="grid justify-center" style={{ gridTemplateColumns: `repeat(2, ${activeCol}px)`, columnGap: 6, padding: '6px 4px 4px' }}>
+          <div className="flex flex-col items-center" style={{ gap: 2, padding: '6px 0 4px' }}>
             {active.map((p, i) => (
               <AgentTile
                 key={p.id}
                 project={p}
                 m={am}
-                named={false}
+                named
                 selected={p.id === selectedId}
                 onOpen={open}
                 onContextMenu={menu.onContextMenu}
-                width={activeCol}
-                nameGap={0}
-                padY={3}
+                width={colW}
+                nameGap={activeNameGap}
+                padY={activePadY}
                 extraLabel={activeShortcutText(i, shortcutLayout)}
               />
             ))}
@@ -646,7 +651,7 @@ export function DesktopRailTiles(): React.JSX.Element {
               onChange={picker.onChange}
             />
           )}
-          <SidebarCollapseButton />
+          <SidebarCollapseButton railClassName={RAIL_BTN} />
         </div>
       </div>
       {menu.dialog}
@@ -760,7 +765,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
                     selected={p.id === selectedId}
                     onOpen={open}
                     onContextMenu={menu.onContextMenu}
-                    width={cell - 2}
+                    width={cell}
                     nameGap={nameGap}
                     padY={padY}
                   />
@@ -804,12 +809,23 @@ export function DesktopSidebarTiles(): React.JSX.Element {
       {/* The focus group picker (when groups are on), at the foot: the grid
           keeps its place under the window buttons. */}
       {picker.enabled && (
-        <div className="flex items-center gap-1.5 px-3 py-2 border-t border-[var(--color-border)] no-drag" data-nav-picker-row="" data-dsl-picker-foot="">
+        <div
+          className="flex items-center px-3 py-2 border-t border-[var(--color-border)] no-drag"
+          style={{ gap: NAV_COLLAPSE_GAP_PX }}
+          data-nav-picker-row=""
+          data-dsl-picker-foot=""
+        >
           <div className="flex-1 min-w-0">
-            <FocusGroupDropdown options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
+            <FocusGroupDropdown cut options={picker.options} value={picker.value} triggerCount={picker.triggerCount} onChange={picker.onChange} />
           </div>
+          {/* The footer's « size and gap, so the picker ends where Add does
+              and this ends where « does. */}
           <button
-            className="flex-shrink-0 flex items-center gap-1 px-1.5 py-1 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-wash-1)] transition-colors cursor-pointer"
+            type="button"
+            data-material="frost"
+            data-frost-shape="round"
+            data-nav-control=""
+            className={`${RAIL_BTN} cursor-pointer`}
             onClick={() => useCommandPaletteStore.getState().toggle()}
             aria-label="Command Palette (⌘K)"
             title={tip('Command Palette (⌘K)')}
