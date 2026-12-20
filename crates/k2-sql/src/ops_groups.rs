@@ -721,7 +721,7 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
         owned = super::settle::OWNED_LINES,
     );
     let out = su_psql(ops, cl, db, &super::settle::ROWS, Some(sql.as_bytes())).map_err(|e| super::owner_tables::passed_on(ops, cl, db, &roles, e))?;
-    Ok(super::settle::read_said(&out))
+    super::settle::read_said(&out)
 }
 
 /// A workspace's access to a database, taken away: its login's and its

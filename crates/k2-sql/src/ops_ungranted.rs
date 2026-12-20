@@ -60,9 +60,7 @@ fn held_sql(db: &str, own: &Own, recorded: &[String]) -> Result<String, OpsError
         rec = recorded.iter().map(|r| pg_quote_literal(r)).collect::<Vec<_>>().join(", "),
     );
     Ok(format!(
-        "SELECT pg_catalog.concat_ws(E'\\t', 'k2held', x.who,\n\
-           EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE pg_catalog.pg_get_userbyid(m.roleid) = x.who AND pg_catalog.pg_get_userbyid(m.member) = {mig}),\n\
-           x.kind, x.privs, x.n, x.pub, x.few) FROM (\n\
+        "SELECT {line} FROM (SELECT x.*, EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE pg_catalog.pg_get_userbyid(m.roleid) = x.who AND pg_catalog.pg_get_userbyid(m.member) = {mig}) AS member FROM (\n\
            SELECT y.who, y.kind, y.privs, pg_catalog.count(*) AS n, pg_catalog.bool_or(y.name LIKE 'public.%' OR y.name = 'public') AS pub, pg_catalog.array_to_string((pg_catalog.array_agg(y.name ORDER BY y.name))[1:6], ', ') AS few FROM (\n\
              SELECT r.rolname AS who, pg_catalog.lower(pg_catalog.split_part(o.what, ' ', 1)) AS kind, pg_catalog.substr(o.what, pg_catalog.strpos(o.what, ' ') + 1) AS name,\n\
                pg_catalog.string_agg(DISTINCT a.privilege_type, ', ' ORDER BY a.privilege_type) AS privs\n\
@@ -70,25 +68,38 @@ fn held_sql(db: &str, own: &Own, recorded: &[String]) -> Result<String, OpsError
              UNION ALL SELECT r.rolname, 'later', coalesce(n.nspname::pg_catalog.text, 'every schema'), pg_catalog.string_agg(DISTINCT a.privilege_type, ', ' ORDER BY a.privilege_type)\n\
              FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a JOIN pg_catalog.pg_roles r ON r.oid = a.grantee WHERE {who} GROUP BY 1, 2, 3\n\
              UNION ALL SELECT r.rolname, 'own', i.identity, 'OWNER' FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_shdepend s ON {owned} CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i WHERE {who}) y\n\
-           GROUP BY 1, 2, 3) x ORDER BY 1;",
+           GROUP BY 1, 2, 3) x) x;",
+        line = super::names::json_line(
+            "k2held",
+            "'role', x.who, 'granted', x.member, 'kind', x.kind, 'privileges', x.privs, 'count', x.n, 'public', x.pub, 'some', x.few",
+            "x.who, x.kind, x.privs"
+        ),
         mig = pg_quote_literal(&settle::migrator_of(db)),
         objects = settle::objects_sql(),
         owned = settle::owned_by("r.oid"),
     ))
 }
 
-fn read_held(out: &str) -> Vec<Held> {
+fn read_held(out: &str) -> Result<Vec<Held>, OpsError> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        role: String,
+        granted: bool,
+        kind: String,
+        privileges: String,
+        count: usize,
+        public: bool,
+        some: String,
+    }
     let mut all: Vec<Held> = Vec::new();
-    for line in out.lines() {
-        let f: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
-        let ["k2held", role, member, kind, privileges, count, public, some] = f[..] else { continue };
-        let right = Right { kind: kind.into(), privileges: privileges.into(), count: count.parse().unwrap_or(0), some: some.into(), in_public: public == "t" };
-        match all.iter_mut().find(|h| h.role == role) {
+    for l in super::names::json_rows::<Line>(out, "k2held")? {
+        let right = Right { kind: l.kind, privileges: l.privileges, count: l.count, some: l.some, in_public: l.public };
+        match all.iter_mut().find(|h| h.role == l.role) {
             Some(h) => h.rights.push(right),
-            None => all.push(Held { role: role.into(), granted: member == "t", rights: vec![right] }),
+            None => all.push(Held { role: l.role, granted: l.granted, rights: vec![right] }),
         }
     }
-    all
+    Ok(all)
 }
 
 /// The workspace id in `ws_<uuid>_agent`, as this server writes ids.
@@ -134,7 +145,7 @@ fn once_granted(conn: &rusqlite::Connection, row: &DbRow, role: &str) -> Result<
 /// record.
 pub(super) fn held(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, w: &Wanted) -> Result<Vec<Held>, OpsError> {
     let sql = held_sql(&row.name, &w.own, &groups::recorded_roles(&row.name, w))?;
-    let mut all = read_held(&su_psql(ops, cl, &row.name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?);
+    let mut all = read_held(&su_psql(ops, cl, &row.name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?)?;
     let grants: Vec<String> = all.iter().map(|h| h.role.clone()).filter(|r| r.contains("__ws_")).collect();
     let h = k2_core::db::shared();
     let conn = h.lock();
@@ -338,19 +349,23 @@ pub(crate) fn report(ops: &dyn SystemOps) -> (Vec<serde_json::Value>, Vec<String
 fn migrator_acts_as(ops: &dyn SystemOps, name: &str) -> Result<Vec<serde_json::Value>, OpsError> {
     let mig = settle::migrator_of(name);
     let sql = format!(
-        "SELECT DISTINCT 'k2acts' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) r.rolname FROM pg_catalog.pg_auth_members x \
-         JOIN pg_catalog.pg_roles r ON r.oid = x.roleid WHERE pg_catalog.pg_get_userbyid(x.member) = {m} AND r.rolcanlogin AND NOT {k2} ORDER BY 1 LIMIT 50;",
+        "SELECT {line} FROM (SELECT DISTINCT r.rolname::pg_catalog.text AS role FROM pg_catalog.pg_auth_members x \
+         JOIN pg_catalog.pg_roles r ON r.oid = x.roleid WHERE pg_catalog.pg_get_userbyid(x.member) = {m} AND r.rolcanlogin AND NOT {k2} ORDER BY 1 LIMIT 50) y;",
+        line = super::names::json_line("k2acts", "'role', y.role", "y.role"),
         m = pg_quote_literal(&mig),
         k2 = settle::k2_role_sql("r.rolname")?,
     );
     let out = su_psql(ops, &cluster_of(name)?, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
-    Ok(out
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("k2acts\t"))
-        .map(|role| {
+    #[derive(serde::Deserialize)]
+    struct Acts {
+        role: String,
+    }
+    Ok(super::names::json_rows::<Acts>(&out, "k2acts")?
+        .into_iter()
+        .map(|Acts { role }| {
             let say = format!(
                 "{PRODUCT_NAME}'s migrator {mig} is a member of {role}: it can act as that role. If that isn't on purpose, take it away in Postgres: REVOKE {} FROM {}",
-                pg_quote_ident(role),
+                pg_quote_ident(&role),
                 pg_quote_ident(&mig)
             );
             serde_json::json!({"database": name, "role": role, "say": say})
@@ -364,19 +379,24 @@ fn migrator_acts_as(ops: &dyn SystemOps, name: &str) -> Result<Vec<serde_json::V
 /// connect to the database.
 fn look_alikes(ops: &dyn SystemOps, name: &str) -> Result<Vec<serde_json::Value>, OpsError> {
     let sql = format!(
-        "SELECT 'k2alike' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) CASE WHEN r.rolname LIKE {app} THEN 'app' ELSE 'ws' END OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) r.rolname \
+        "SELECT {line} FROM (SELECT CASE WHEN r.rolname LIKE {app} THEN 'app' ELSE 'ws' END AS kind, r.rolname::pg_catalog.text AS role \
          FROM pg_catalog.pg_roles r WHERE NOT {k2} AND (r.rolname LIKE {app} OR (r.rolname LIKE {grant} AND r.rolname ~ '__ws_[0-9a-f]{{10}}$') \
-         OR (r.rolname ~ '^ws_[0-9a-f]{{8}}(_[0-9a-f]{{4}}){{3}}_[0-9a-f]{{12}}_agent$' AND pg_catalog.has_database_privilege(r.oid, {db}, 'CONNECT'))) ORDER BY 1 LIMIT 50;",
+         OR (r.rolname ~ '^ws_[0-9a-f]{{8}}(_[0-9a-f]{{4}}){{3}}_[0-9a-f]{{12}}_agent$' AND pg_catalog.has_database_privilege(r.oid, {db}, 'CONNECT'))) ORDER BY 1, 2 LIMIT 50) y;",
+        line = super::names::json_line("k2alike", "'kind', y.kind, 'role', y.role", "y.kind, y.role"),
         app = pg_quote_literal(&groups::app_pattern(name)),
         grant = pg_quote_literal(&groups::pattern(name)),
         db = pg_quote_literal(name),
         k2 = settle::k2_role_sql("r.rolname")?,
     );
     let out = su_psql(ops, &cluster_of(name)?, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
-    Ok(out
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("k2alike\t")?.split_once('\t'))
-        .map(|(kind, role)| {
+    #[derive(serde::Deserialize)]
+    struct Alike {
+        kind: String,
+        role: String,
+    }
+    Ok(super::names::json_rows::<Alike>(&out, "k2alike")?
+        .into_iter()
+        .map(|Alike { kind, role }| {
             let like = if kind == "app" { format!("the ones {PRODUCT_NAME} gives the Apps of {name}") } else { "a workspace's or its grant's".to_string() };
             let say = format!("{role} has a name like {like}, and {PRODUCT_NAME} has no record of making it: it is left as its owner's; no workspace here uses it");
             serde_json::json!({"database": name, "role": role, "say": say})
@@ -416,13 +436,20 @@ mod tests {
 
     #[test]
     fn the_words_say_what_it_can_do() {
-        let out = "k2held\tws_00000000-x\tf\ttable\tSELECT\t1\tf\tapp.a\n\
-            k2held\tws_11111111_1111_4111_8111_111111111111_agent\tf\tdatabase\tCONNECT\t1\tf\td\n\
-            k2held\tws_11111111_1111_4111_8111_111111111111_agent\tf\tschema\tUSAGE\t1\tf\tapp\n\
-            k2held\tws_11111111_1111_4111_8111_111111111111_agent\tf\ttable\tSELECT\t3\tf\tapp.a, app.b, app.c\n\
-            k2held\tws_11111111_1111_4111_8111_111111111111_agent\tf\troutine\tEXECUTE\t1\tf\tapp.f()\n\
-            k2held\tws_22222222_2222_4222_8222_222222222222_agent\tt\tdatabase\tCONNECT\t1\tf\td\nnoise\n";
-        let held = read_held(out);
+        let line = |role: &str, granted: bool, kind: &str, privs: &str, n: usize, some: &str| {
+            serde_json::json!({"role": role, "granted": granted, "kind": kind, "privileges": privs, "count": n, "public": false, "some": some})
+        };
+        let b = "ws_11111111_1111_4111_8111_111111111111_agent";
+        let rows = serde_json::json!([
+            line("ws_00000000-x", false, "table", "SELECT", 1, "app.a"),
+            line(b, false, "database", "CONNECT", 1, "d"),
+            line(b, false, "schema", "USAGE", 1, "app"),
+            line(b, false, "table", "SELECT", 3, "app.a, app.b, app.c"),
+            line(b, false, "routine", "EXECUTE", 1, "app.f()"),
+            line("ws_22222222_2222_4222_8222_222222222222_agent", true, "database", "CONNECT", 1, "d"),
+        ]);
+        let out = format!("k2held {rows}\nnoise\n");
+        let held = read_held(&out).expect("read");
         assert_eq!(held.len(), 3);
         assert_eq!(held[1].can(), "read 3 tables (app.a, app.b, app.c), run 1 function (app.f())");
         assert!(!held[1].granted && held[2].granted);

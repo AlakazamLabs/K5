@@ -436,8 +436,9 @@ fn owners_sql(mig: &str) -> String {
 }
 
 /// What [`owners_sql`] did, as [`read_said`] reads it.
-pub(super) const OWNED_LINES: &str = "SELECT pg_catalog.concat_ws(E'\\t', 'k2owned', who, what) FROM pg_temp.k2_owned ORDER BY 1 LIMIT 200;\n\
-     SELECT pg_catalog.concat_ws(E'\\t', 'k2switched', who, what, policies, 'end') FROM pg_temp.k2_switched ORDER BY 1;\n";
+pub(super) const OWNED_LINES: &str = "SELECT pg_catalog.concat('k2owned ', coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('who', o.who, 'what', o.what) ORDER BY o.who, o.what), '[]'::pg_catalog.jsonb))\n\
+       FROM (SELECT who, what FROM pg_temp.k2_owned ORDER BY 1, 2 LIMIT 200) o;\n\
+     SELECT pg_catalog.concat('k2switched ', coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('role', who, 'what', what, 'policies', policies) ORDER BY who, what), '[]'::pg_catalog.jsonb)) FROM pg_temp.k2_switched;\n";
 
 /// Roles that go (a disconnected App's): what they own in `db` is its
 /// migrator's. With a function or view that runs with their rights all stays
@@ -561,7 +562,7 @@ pub(super) fn set(
     let sql = set_sql(row, w, grants, how)?;
     let out = su_psql(ops, cl, &row.name, &ROWS, Some(sql.as_bytes()))?;
     crate::stale_sweep::log_swept(&row.name, &out);
-    Ok(read_said(&out))
+    read_said(&out)
 }
 
 fn set_sql(row: &DbRow, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Result<String, OpsError> {
@@ -601,7 +602,7 @@ fn report_sql(db: &str, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Resu
     let own: Vec<String> = w.own.names.iter().cloned().chain([migrator_of(db)]).collect();
     let objects = objects_sql();
     let mut s = format!(
-        "SELECT pg_catalog.concat_ws(E'\\t', 'k2kept', x.who, x.kind, x.privs, x.n, x.few) FROM (\n\
+        "SELECT {line} FROM (\n\
            SELECT y.who, y.kind, y.privs, pg_catalog.count(*) AS n, pg_catalog.array_to_string((pg_catalog.array_agg(y.name ORDER BY y.name))[1:5], ', ') AS few FROM (\n\
              SELECT pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text AS who, pg_catalog.lower(pg_catalog.split_part(o.what, ' ', 1)) AS kind, pg_catalog.substr(o.what, pg_catalog.strpos(o.what, ' ') + 1) AS name,\n\
                pg_catalog.string_agg(DISTINCT a.privilege_type, ', ' ORDER BY a.privilege_type) AS privs\n\
@@ -611,16 +612,18 @@ fn report_sql(db: &str, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Resu
              GROUP BY 1, 2, 3\n\
              UNION ALL SELECT r.rolname::pg_catalog.text, i.type, i.identity, 'OWNER' FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_shdepend s ON {owned} CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i\n\
              WHERE NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' AND r.rolname <> ALL ({own}) AND NOT {k2}) y GROUP BY 1, 2, 3 ORDER BY 1, 2, 3 LIMIT 200) x;\n",
+        line = super::names::json_line("k2kept", "'who', x.who, 'kind', x.kind, 'privileges', x.privs, 'count', x.n, 'some', x.few", "x.who, x.kind, x.privs"),
         owned = owned_by("r.oid"),
         own = text_array(&own),
         k2 = k2_role_sql("r.rolname")?,
     );
     s.push_str(&format!(
-        "SELECT DISTINCT pg_catalog.concat('k2taken', E'\\t', CASE WHEN t.who = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(t.who)::pg_catalog.text END) FROM pg_temp.k2_taken t WHERE t.who = 0 OR pg_catalog.pg_get_userbyid(t.who) <> ALL ({}) ORDER BY 1;\n",
+        "SELECT {} FROM (SELECT DISTINCT CASE WHEN t.who = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(t.who)::pg_catalog.text END AS role FROM pg_temp.k2_taken t WHERE t.who = 0 OR pg_catalog.pg_get_userbyid(t.who) <> ALL ({})) y;\n",
+        super::names::json_line("k2taken", "'role', y.role", "y.role"),
         text_array(&groups::recorded_roles(db, w))
     ));
     if matches!(how.strip, Strip::All { dump: true }) {
-        s.push_str("SELECT 'k2closed' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) sig FROM pg_temp.k2_closed ORDER BY 1;\n");
+        s.push_str(&format!("SELECT {} FROM pg_temp.k2_closed c;\n", super::names::json_line("k2closed", "'sig', c.sig", "c.sig")));
     }
     let limits: Vec<String> = grants
         .iter()
@@ -628,28 +631,50 @@ fn report_sql(db: &str, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Resu
         .collect();
     if how.missing_ok && !limits.is_empty() {
         s.push_str(&format!(
-            "SELECT pg_catalog.concat_ws(E'\\t', 'k2missing', v.g, pg_catalog.concat(v.s, '.', v.t)) FROM (VALUES {}) v(g, s, t) WHERE pg_catalog.to_regclass(pg_catalog.format('%I.%I', v.s, v.t)) IS NULL ORDER BY 1;\n",
+            "SELECT {} FROM (VALUES {}) v(g, s, t) WHERE pg_catalog.to_regclass(pg_catalog.format('%I.%I', v.s, v.t)) IS NULL;\n",
+            super::names::json_line("k2missing", "'role', v.g, 'table', pg_catalog.concat(v.s, '.', v.t)", "v.g, v.s, v.t"),
             limits.join(", ")
         ));
     }
     Ok(s)
 }
 
-pub(super) fn read_said(out: &str) -> Said {
-    let mut said = Said::default();
-    for line in out.lines() {
-        let f: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
-        match f[..] {
-            ["k2kept", who, kind, privs, n, some] => said.kept.push((who.into(), kind.into(), privs.into(), n.into(), some.into())),
-            ["k2closed", sig] => said.closed.push(sig.into()),
-            ["k2missing", role, rel] => said.missing.push((role.into(), rel.into())),
-            ["k2taken", role] => said.taken.push(role.into()),
-            ["k2owned", who, what] => said.owned.push((who.into(), what.into())),
-            ["k2switched", role, what, policies, "end"] => said.switched.push(super::names::Runs { role: role.into(), what: what.into(), policies: policies.into() }),
-            _ => {}
-        }
+pub(super) fn read_said(out: &str) -> Result<Said, OpsError> {
+    use super::names::json_rows;
+    #[derive(serde::Deserialize)]
+    struct Kept {
+        who: String,
+        kind: String,
+        privileges: String,
+        count: u64,
+        some: String,
     }
-    said
+    #[derive(serde::Deserialize)]
+    struct Closed {
+        sig: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Missing {
+        role: String,
+        table: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Taken {
+        role: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Owned {
+        who: String,
+        what: String,
+    }
+    Ok(Said {
+        kept: json_rows::<Kept>(out, "k2kept")?.into_iter().map(|k| (k.who, k.kind, k.privileges, k.count.to_string(), k.some)).collect(),
+        closed: json_rows::<Closed>(out, "k2closed")?.into_iter().map(|c| c.sig).collect(),
+        missing: json_rows::<Missing>(out, "k2missing")?.into_iter().map(|m| (m.role, m.table)).collect(),
+        taken: json_rows::<Taken>(out, "k2taken")?.into_iter().map(|t| t.role).collect(),
+        owned: json_rows::<Owned>(out, "k2owned")?.into_iter().map(|o| (o.who, o.what)).collect(),
+        switched: json_rows(out, "k2switched")?,
+    })
 }
 
 impl Said {
@@ -817,19 +842,21 @@ pub(super) fn set_anew(ops: &dyn SystemOps, row: &DbRow, project_id: &str, grant
 /// the GRANT that is missing. The grant stands whatever comes of this.
 pub(super) fn policy_functions_note(ops: &dyn SystemOps, row: &DbRow, role: &str) -> Option<String> {
     let sql = format!(
-        "SELECT DISTINCT 'k2needs' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) f.oid::pg_catalog.regprocedure::pg_catalog.text FROM pg_catalog.pg_roles r, pg_catalog.pg_policy p\n\
+        "SELECT {line} FROM (SELECT DISTINCT f.oid::pg_catalog.regprocedure::pg_catalog.text AS f FROM pg_catalog.pg_roles r, pg_catalog.pg_policy p\n\
          JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_policy'::pg_catalog.regclass AND d.objid = p.oid AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass\n\
          JOIN pg_catalog.pg_proc f ON f.oid = d.refobjid\n\
-         WHERE r.rolname = {} AND pg_catalog.has_table_privilege(r.oid, p.polrelid, 'SELECT, INSERT, UPDATE, DELETE') AND NOT pg_catalog.has_function_privilege(r.oid, f.oid, 'EXECUTE') ORDER BY 1;",
-        pg_quote_literal(role)
+         WHERE r.rolname = {} AND pg_catalog.has_table_privilege(r.oid, p.polrelid, 'SELECT, INSERT, UPDATE, DELETE') AND NOT pg_catalog.has_function_privilege(r.oid, f.oid, 'EXECUTE')) y;",
+        pg_quote_literal(role),
+        line = super::names::json_line("k2needs", "'function', y.f", "y.f"),
     );
     let out = cluster_of(&row.name).and_then(|cl| su_psql(ops, &cl, &row.name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes())));
     let out = out.map_err(|e| eprintln!("[db] {}: policies' functions weren't checked: {}", row.name, e.hint())).ok()?;
-    let grants: Vec<String> = out
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("k2needs\t"))
-        .map(|f| format!("GRANT EXECUTE ON FUNCTION {f} TO {};", pg_quote_ident(role)))
-        .collect();
+    #[derive(serde::Deserialize)]
+    struct Needs {
+        function: String,
+    }
+    let needs = super::names::json_rows::<Needs>(&out, "k2needs").map_err(|e| eprintln!("[db] {}: policies' functions weren't checked: {}", row.name, e.hint())).ok()?;
+    let grants: Vec<String> = needs.iter().map(|n| format!("GRANT EXECUTE ON FUNCTION {} TO {};", n.function, pg_quote_ident(role))).collect();
     (!grants.is_empty()).then(|| {
         format!("a table's row policy calls a function this workspace may not run, so it can't read that table yet. In a migration of {}: {}", row.name, grants.join(" "))
     })

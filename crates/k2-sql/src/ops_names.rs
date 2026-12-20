@@ -28,7 +28,7 @@ use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 
 /// What runs with the rights of the one who made it, and the policies that
 /// use it directly (`what (used by policy … on …)`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub(crate) struct Runs {
     pub role: String,
     pub what: String,
@@ -81,46 +81,67 @@ pub(super) fn look(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, w: &Wanted) -
     let mut sql = String::new();
     if !logins.is_empty() {
         sql.push_str(&format!(
-            "SELECT pg_catalog.concat_ws(E'\\t', 'k2names', l.login, p.what) FROM (VALUES {logins}) l(login), (\n\
+            "SELECT {names} FROM (VALUES {logins}) l(login), (\n\
                SELECT pg_catalog.format('policy %I on %I.%I', p.polname, n.nspname, c.relname) AS what, pg_catalog.concat(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ' ', pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)) AS def\n\
                  FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n\
                UNION ALL SELECT pg_catalog.format('view %I.%I', n.nspname, c.relname), pg_catalog.pg_get_viewdef(c.oid)\n\
                  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('v', 'm') AND {user} AND NOT {ours}\n\
                UNION ALL SELECT pg_catalog.concat('function ', p.oid::pg_catalog.regprocedure), CASE WHEN p.prokind IN ('f', 'p') THEN pg_catalog.pg_get_functiondef(p.oid) END\n\
                  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE {user} AND NOT {ours}) p\n\
-             WHERE pg_catalog.strpos(p.def, l.login) > 0 ORDER BY 1;\n\
-             SELECT DISTINCT pg_catalog.concat_ws(E'\\t', 'k2names', l.login, pg_catalog.format('its membership in role %I', g.rolname)) FROM (VALUES {logins}) l(login)\n\
+             WHERE pg_catalog.strpos(p.def, l.login) > 0;\n\
+             SELECT {member} FROM (SELECT DISTINCT l.login, pg_catalog.format('its membership in role %I', g.rolname) AS what FROM (VALUES {logins}) l(login)\n\
                JOIN pg_catalog.pg_roles r ON r.rolname = l.login JOIN pg_catalog.pg_auth_members x ON x.member = r.oid JOIN pg_catalog.pg_roles g ON g.oid = x.roleid\n\
-             WHERE (x.inherit_option OR x.set_option) AND NOT {k2} ORDER BY 1;\n",
+             WHERE (x.inherit_option OR x.set_option) AND NOT {k2}) p;\n",
+            names = json_line("k2names", "'login', l.login, 'what', p.what", "l.login, p.what"),
+            member = json_line("k2names", "'login', p.login, 'what', p.what", "p.login, p.what"),
             logins = logins.join(", "),
             k2 = settle::k2_role_sql("g.rolname")?,
         ));
     }
     let own_apps: Vec<String> = w.own_apps(&row.name).iter().map(|r| pg_quote_literal(r)).collect();
     sql.push_str(&format!(
-        "SELECT pg_catalog.concat_ws(E'\\t', 'k2runs', r.rolname, x.what, x.policies, 'end') FROM ({runs}) x JOIN pg_catalog.pg_roles r ON r.oid = x.owner\n\
-         WHERE NOT r.rolsuper AND r.rolname <> {mig} AND NOT {own} AND {k2} AND r.rolname <> ALL (ARRAY[{own_apps}]::pg_catalog.text[]) ORDER BY 1;\n",
+        "SELECT {line} FROM ({runs}) x JOIN pg_catalog.pg_roles r ON r.oid = x.owner\n\
+         WHERE NOT r.rolsuper AND r.rolname <> {mig} AND NOT {own} AND {k2} AND r.rolname <> ALL (ARRAY[{own_apps}]::pg_catalog.text[]);\n",
+        line = json_line("k2runs", "'role', r.rolname, 'what', x.what, 'policies', x.policies", "r.rolname, x.what"),
         runs = runs_sql(),
         mig = pg_quote_literal(&migrator_of(&row.name)),
         own = w.own.sql("r.rolname"),
         k2 = settle::k2_role_sql("r.rolname")?,
         own_apps = own_apps.join(", "),
     ));
-    Ok(read(&su_psql(ops, cl, &row.name, &settle::ROWS, Some(sql.as_bytes()))?))
+    read(&su_psql(ops, cl, &row.name, &settle::ROWS, Some(sql.as_bytes()))?)
 }
 
-fn read(out: &str) -> Found {
-    let mut f = Found::default();
-    for line in out.lines() {
-        match line.trim_end_matches('\r').split('\t').collect::<Vec<_>>()[..] {
-            ["k2names", login, what] => f.names.push((login.into(), what.into())),
-            // The list may be empty: `end` keeps its place when psql's answer is
-            // trimmed.
-            ["k2runs", role, what, policies, "end"] => f.runs.push(Runs { role: role.into(), what: what.into(), policies: policies.into() }),
-            _ => {}
-        }
+fn read(out: &str) -> Result<Found, OpsError> {
+    #[derive(serde::Deserialize)]
+    struct Naming {
+        login: String,
+        what: String,
     }
-    f
+    let names: Vec<Naming> = json_rows(out, "k2names")?;
+    Ok(Found { names: names.into_iter().map(|n| (n.login, n.what)).collect(), runs: json_rows(out, "k2runs")? })
+}
+
+/// SQL: the one line of a query's rows, `<tag> <JSON array>`; `fields` as
+/// `jsonb_build_object` takes them, in `order`. A name, whatever it holds
+/// (a tab, a line break), is a JSON string there, and one line stays one.
+pub(super) fn json_line(tag: &str, fields: &str, order: &str) -> String {
+    format!(
+        "pg_catalog.concat({}, coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object({fields}) ORDER BY {order}), '[]'::pg_catalog.jsonb))",
+        pg_quote_literal(&format!("{tag} "))
+    )
+}
+
+/// The rows of every [`json_line`] with this tag in psql's answer. One that
+/// can't be read is an error, never a row less.
+pub(super) fn json_rows<T: serde::de::DeserializeOwned>(out: &str, tag: &str) -> Result<Vec<T>, OpsError> {
+    let mut all = Vec::new();
+    for line in out.lines() {
+        let Some(rows) = line.trim_end_matches('\r').strip_prefix(tag).and_then(|r| r.strip_prefix(' ')) else { continue };
+        let rows: Vec<T> = serde_json::from_str(rows).map_err(|e| OpsError::Engine(format!("Postgres's answer ({tag}) can't be read: {e}")))?;
+        all.extend(rows);
+    }
+    Ok(all)
 }
 
 impl Runs {
@@ -222,15 +243,31 @@ impl Wanted {
 mod tests {
     use super::*;
 
-    /// The last line's list of policies may be empty, and the answer is
-    /// trimmed: nothing is lost.
+    /// The last one's list of policies may be empty: nothing is lost.
     #[test]
     fn the_last_one_counts_also_without_a_policy() {
-        let out = "k2names\tws_b_agent\tpolicy mine on public.docs\nk2runs\tws_b_agent\tfunction app.f()\tpolicy p on public.docs\tend\nk2runs\tws_b_agent\tview app.v\t\tend\n";
-        let f = read(out.trim());
+        let out = r#"k2names [{"login": "ws_b_agent", "what": "policy mine on public.docs"}]
+k2runs [{"role": "ws_b_agent", "what": "function app.f()", "policies": "policy p on public.docs"}, {"role": "ws_b_agent", "what": "view app.v", "policies": ""}]"#;
+        let f = read(out).expect("read");
         assert_eq!(f.naming("ws_b_agent"), ["policy mine on public.docs"]);
         assert_eq!(f.runs_as("ws_b_agent").iter().map(|r| r.words()).collect::<Vec<_>>(), ["function app.f() (used by policy p on public.docs)", "view app.v"]);
-        let said = settle::read_said("k2owned\tws_b_agent\ttable app.t\nk2switched\tws_b_agent\tview app.v\t\tend");
+        let said = settle::read_said(
+            r#"k2owned [{"who": "ws_b_agent", "what": "table app.t"}]
+k2switched [{"role": "ws_b_agent", "what": "view app.v", "policies": ""}]"#,
+        )
+        .expect("read");
         assert_eq!((said.owned.len(), said.switched.len()), (1, 1));
+    }
+
+    /// A name with a tab or a line break in it is one name: it can't make a
+    /// line of its own, nor move another's fields.
+    #[test]
+    fn a_name_with_a_tab_or_a_line_break_is_one_name() {
+        let out = "k2names [{\"login\": \"ws_b_agent\", \"what\": \"view public.\\\"x\\nk2runs\\tws_c_agent\\tview y\\t\\tend\\\"\"}]\nk2runs []";
+        let f = read(out).expect("read");
+        assert_eq!(f.names.len(), 1);
+        assert!(f.runs.is_empty(), "{:?}", f.runs);
+        assert!(f.names[0].1.contains("\nk2runs\t"), "{:?}", f.names);
+        assert!(read("k2runs [{\"role\": 1}]").is_err(), "an answer that can't be read is an error");
     }
 }

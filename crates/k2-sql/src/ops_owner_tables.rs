@@ -74,20 +74,30 @@ pub(super) fn check_named(ops: &dyn SystemOps, cl: &Cluster, db_name: &str, rela
     }
     let names: Vec<String> = relations.iter().map(|(s, t)| format!("({}, {})", pg_quote_literal(s), pg_quote_literal(t))).collect();
     let sql = format!(
-        "SELECT concat_ws('|', 'k2named', w.s || '.' || w.t, CASE WHEN c.oid IS NULL THEN 'gone' WHEN c.relkind NOT IN ({TABLES}) THEN 'kind' WHEN c.relowner <> m.oid THEN 'owner' ELSE 'schema' END,\n\
-           CASE WHEN c.relowner <> m.oid THEN pg_catalog.pg_get_userbyid(c.relowner) ELSE pg_catalog.pg_get_userbyid(n.nspowner) END)\n\
+        "SELECT {line} FROM (SELECT w.s, w.t, CASE WHEN c.oid IS NULL THEN 'gone' WHEN c.relkind NOT IN ({TABLES}) THEN 'kind' WHEN c.relowner <> m.oid THEN 'owner' ELSE 'schema' END AS why,\n\
+           CASE WHEN c.relowner <> m.oid THEN pg_catalog.pg_get_userbyid(c.relowner) ELSE pg_catalog.pg_get_userbyid(n.nspowner) END::pg_catalog.text AS owner\n\
          FROM (VALUES {}) w(s, t) JOIN pg_catalog.pg_roles m ON m.rolname = {} LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = w.s LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = w.t\n\
-         WHERE c.oid IS NULL OR c.relkind NOT IN ({TABLES}) OR c.relowner <> m.oid OR (n.nspowner <> m.oid AND n.nspname <> 'public');",
+         WHERE c.oid IS NULL OR c.relkind NOT IN ({TABLES}) OR c.relowner <> m.oid OR (n.nspowner <> m.oid AND n.nspname <> 'public')) x;",
         names.join(", "),
         pg_quote_literal(&format!("{db_name}_migrator")),
+        line = super::names::json_line("k2named", "'schema', x.s, 'table', x.t, 'why', x.why, 'owner', x.owner", "x.s, x.t"),
     );
+    #[derive(serde::Deserialize)]
+    struct Named {
+        schema: String,
+        table: String,
+        why: String,
+        owner: Option<String>,
+    }
     let out = su_psql(ops, cl, db_name, &ROWS, Some(sql.as_bytes()))?;
-    for line in out.lines() {
-        match line.splitn(4, '|').collect::<Vec<_>>()[..] {
-            ["k2named", table, "gone", ..] => return Err(OpsError::NotFound(format!("{db_name} has no table {table}. Nothing was changed."))),
-            ["k2named", table, "kind", ..] => return Err(OpsError::Usage(format!("{table} isn't a table or a view. Nothing was changed."))),
-            ["k2named", table, what @ ("owner" | "schema"), owner] => {
-                let whose = if what == "owner" { table } else { table.split('.').next().unwrap_or(table) };
+    for n in super::names::json_rows::<Named>(&out, "k2named")? {
+        let table = format!("{}.{}", n.schema, n.table);
+        let owner = n.owner.unwrap_or_default();
+        match n.why.as_str() {
+            "gone" => return Err(OpsError::NotFound(format!("{db_name} has no table {table}. Nothing was changed."))),
+            "kind" => return Err(OpsError::Usage(format!("{table} isn't a table or a view. Nothing was changed."))),
+            what @ ("owner" | "schema") => {
+                let whose = if what == "owner" { table.as_str() } else { n.schema.as_str() };
                 return Err(OpsError::Refused(
                     "table_of_another_role",
                     format!("{whose} belongs to the role {owner}, so {CLI_NAME} db grant can't give rights there. Give the right in a migration as that role. Nothing was changed."),
@@ -103,12 +113,17 @@ pub(super) fn check_named(ops: &dyn SystemOps, cl: &Cluster, db_name: &str, rela
 /// superuser's (an extension's) aren't a model's, and aren't named.
 pub(super) fn not_reached(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<Vec<String>, OpsError> {
     let sql = format!(
-        "SELECT DISTINCT 'k2other ' || n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_roles o ON o.oid = c.relowner\n\
-         WHERE NOT o.rolsuper AND o.rolname <> {} AND c.relkind IN ({TABLES}) AND n.nspname NOT IN ('k2', 'auth', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1;",
-        pg_quote_literal(&format!("{db_name}_migrator"))
+        "SELECT {line} FROM (SELECT DISTINCT n.nspname::pg_catalog.text AS s FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_roles o ON o.oid = c.relowner\n\
+         WHERE NOT o.rolsuper AND o.rolname <> {} AND c.relkind IN ({TABLES}) AND n.nspname NOT IN ('k2', 'auth', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%') x;",
+        pg_quote_literal(&format!("{db_name}_migrator")),
+        line = super::names::json_line("k2other", "'schema', x.s", "x.s"),
     );
+    #[derive(serde::Deserialize)]
+    struct Other {
+        schema: String,
+    }
     let out = su_psql(ops, cl, db_name, &ROWS, Some(sql.as_bytes()))?;
-    Ok(out.lines().filter_map(|l| l.strip_prefix("k2other ")).map(str::to_string).collect())
+    Ok(super::names::json_rows::<Other>(&out, "k2other")?.into_iter().map(|o| o.schema).collect())
 }
 
 /// The answer to a grant of the whole database says what it doesn't reach.
@@ -155,22 +170,33 @@ pub(super) fn passed_on(ops: &dyn SystemOps, cl: &Cluster, db_name: &str, roles:
     }
     let names: Vec<String> = roles.iter().map(|r| pg_quote_literal(r)).collect();
     let sql = format!(
-        "SELECT concat_ws('|', 'k2passed', x.kind, pg_catalog.pg_get_userbyid(x.owner), pg_catalog.pg_get_userbyid(a.grantor), x.name,\n\
-           pg_catalog.string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END, ', '))\n\
+        "SELECT {line} FROM (SELECT x.kind, pg_catalog.pg_get_userbyid(x.owner)::pg_catalog.text AS owner, pg_catalog.pg_get_userbyid(a.grantor)::pg_catalog.text AS grantor, x.name,\n\
+           pg_catalog.string_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END, ', ') AS holders\n\
          FROM (SELECT CASE WHEN c.relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind, c.relowner AS owner, c.relacl AS acl, pg_catalog.format('%I.%I', n.nspname, c.relname) AS name\n\
              FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n\
            UNION ALL SELECT 'TABLE', c.relowner, t.attacl, pg_catalog.format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_attribute t JOIN pg_catalog.pg_class c ON c.oid = t.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n\
            UNION ALL SELECT 'SCHEMA', n.nspowner, n.nspacl, pg_catalog.format('%I', n.nspname) FROM pg_catalog.pg_namespace n\n\
            UNION ALL SELECT 'DATABASE', d.datdba, d.datacl, pg_catalog.format('%I', d.datname) FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) x,\n\
            LATERAL pg_catalog.aclexplode(x.acl) a WHERE pg_catalog.pg_get_userbyid(a.grantor) = ANY (ARRAY[{}]::pg_catalog.text[]) AND a.grantor <> x.owner\n\
-         GROUP BY x.kind, x.owner, a.grantor, x.name ORDER BY 1;",
-        names.join(", ")
+         GROUP BY x.kind, x.owner, a.grantor, x.name) y;",
+        names.join(", "),
+        line = super::names::json_line("k2passed", "'kind', y.kind, 'owner', y.owner, 'grantor', y.grantor, 'name', y.name, 'holders', y.holders", "y.kind, y.owner, y.grantor, y.name"),
     );
     let out = match su_psql(ops, cl, db_name, &ROWS, Some(sql.as_bytes())) {
         Ok(o) => o,
         Err(_) => return e,
     };
-    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('|').collect::<Vec<_>>()).filter(|r| r.len() == 6 && r[0] == "k2passed").collect();
+    #[derive(serde::Deserialize)]
+    struct Passed {
+        kind: String,
+        owner: String,
+        grantor: String,
+        name: String,
+        holders: String,
+    }
+    let Ok(passed) = super::names::json_rows::<Passed>(&out, "k2passed") else { return e };
+    // As the words below take them: kind, owner, giver, name, holders.
+    let rows: Vec<[&str; 6]> = passed.iter().map(|p| ["k2passed", p.kind.as_str(), p.owner.as_str(), p.grantor.as_str(), p.name.as_str(), p.holders.as_str()]).collect();
     let Some(first) = rows.first() else { return e };
     let what: Vec<String> = rows.iter().take(5).map(|r| format!("{} has one on {} from {}", r[5], r[4], r[3])).collect();
     let more = if rows.len() > 5 { format!(" (and {} more)", rows.len() - 5) } else { String::new() };

@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 mod many;
 #[path = "settle_members_real_pg.rs"]
 mod members;
+#[path = "settle_starts_and_revokes_real_pg.rs"]
+mod starts_and_revokes;
 
 static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5484);
 static COPY_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5485);
