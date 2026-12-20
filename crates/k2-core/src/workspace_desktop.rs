@@ -129,7 +129,7 @@ impl DesktopOp {
     }
 }
 
-/// Why a request was refused. The routes answer the first five with 400,
+/// Why a request was refused. The routes answer the first six with 400,
 /// `NoProject` and `NoWorkspace` with 404, `ModeOff` and `NewerState` with
 /// 409, and `Db` with 500.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,12 +360,12 @@ fn load_all_with(conn: &Connection) -> Result<Vec<(String, String, DesktopState,
 }
 
 /// The stored state as it is (no pruning) and its revision, for a write.
-/// The empty state and 0 when there is no row; [`DesktopError::NewerState`]
-/// for one this version can't read.
-fn load_raw_with(conn: &Connection, project_id: &str, workspace_id: &str) -> Result<(DesktopState, i64), DesktopError> {
+/// None when there is no row; [`DesktopError::NewerState`] for one this
+/// version can't read.
+fn load_raw_with(conn: &Connection, project_id: &str, workspace_id: &str) -> Result<Option<(DesktopState, i64)>, DesktopError> {
     match read_row(conn, project_id, workspace_id).map_err(|e| DesktopError::Db(e.to_string()))? {
-        None => Ok((DesktopState::default(), 0)),
-        Some((json, revision)) => parse_state(&json).map(|s| (s, revision)).ok_or(DesktopError::NewerState),
+        None => Ok(None),
+        Some((json, revision)) => parse_state(&json).map(|s| Some((s, revision))).ok_or(DesktopError::NewerState),
     }
 }
 
@@ -410,12 +410,14 @@ pub fn apply(project_id: &str, workspace_id: &str, ops: &[DesktopOp]) -> Result<
     let db = db::shared();
     let conn = db.lock();
     check_target(&conn, project_id, workspace_id)?;
-    let (cur, revision) = load_raw_with(&conn, project_id, workspace_id)?;
+    let row = load_raw_with(&conn, project_id, workspace_id)?;
+    let had_row = row.is_some();
+    let (cur, revision) = row.unwrap_or_default();
     let next = apply_ops(&cur, ops)?;
     if next == cur {
         return Ok(Applied { state: cur, revision, changed: false });
     }
-    if revision == 0 {
+    if !had_row {
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM workspace_desktops WHERE project_id = ?1", params![project_id], |r| r.get(0))
             .map_err(|e| DesktopError::Db(e.to_string()))?;
