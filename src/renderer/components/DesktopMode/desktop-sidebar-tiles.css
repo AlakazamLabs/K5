@@ -22,7 +22,7 @@
   --dsl-unread: var(--color-accent-fill);
   --dsl-muted: var(--color-text-muted);
   /* The selected tile's edge: 3:1 on the sidebar, so selection never rests
-     on the calm wash alone. The control edge in Terminal and Glass light. */
+     on the calm wash alone. The control edge in Terminal; Glass's below. */
   --dsl-sel-edge: var(--color-control-edge);
 }
 html[data-scheme="light"] .dsl-root {
@@ -32,10 +32,11 @@ html[data-scheme="light"] .dsl-root {
 /* Dark schemes: the unread dot in the accent itself (the phone's unread
    token), which holds 3:1 on the selected plate too. */
 html[data-scheme="dark"] .dsl-root { --dsl-unread: var(--color-accent); }
-/* Dark Glass draws no control-edge outline (its chrome is frost or the tile
-   edge): its selection edge is the accent, as its selected rows are, in the
-   accent's text strength so it holds 3:1 on the tile. */
-html[data-style="glass"][data-scheme="dark"] .dsl-root { --dsl-sel-edge: var(--color-accent-text); }
+/* Glass: one selection edge in both schemes, the accent as its selected
+   rows are, in the accent's text strength so it holds 3:1 on the tile (dark
+   Glass draws no control-edge outline: its chrome is frost or the tile
+   edge, so the light scheme takes the same accent rather than the grey). */
+html[data-style="glass"] .dsl-root { --dsl-sel-edge: var(--color-accent-text); }
 html[data-style="glass"][data-scheme="light"] .dsl-root {
   --dsl-ok: color-mix(in oklab, var(--color-status-ok) 70%, var(--color-text-primary));
   --dsl-err: color-mix(in oklab, var(--color-status-error) 85%, var(--color-text-primary));

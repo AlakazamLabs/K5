@@ -49,3 +49,22 @@
 /* Glass: with no traffic-light spacer, the strip lines up with the panes
    below it, as the top bar does. */
 [data-style="glass"] [data-desktop-sidebar-top]:not([data-stoplight-spacer]) { padding-left: 0; }
+
+/* Glass: the selected item on a rail in the mode (Home's own rail) is one
+   look in both schemes, the tiles' look: a rounded plate in the rows' wash
+   with a 1px edge of the accent as text (3:1 on the tile), in place of the
+   dark-only white plate and the agent's colour bar. With no bar the icon's
+   box is whole again, so the needs-you ring sits 3px in, as unselected. */
+html[data-style="glass"] [data-desktop-shell] .icon-rail-active[aria-current="true"] {
+  border-left-width: 0;
+  border-radius: var(--radius-selector);
+  background: var(--color-wash-2);
+  box-shadow: inset 0 0 0 1px var(--color-accent-text);
+}
+html[data-style="glass"][data-scheme="light"] [data-desktop-shell] .icon-rail-active[aria-current="true"] {
+  background: var(--color-wash-3);
+}
+html[data-style="glass"] [data-desktop-shell] [data-rail-needs-you][aria-current="true"]::after {
+  left: 3px;
+  right: 3px;
+}
