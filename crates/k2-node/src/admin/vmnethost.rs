@@ -6,13 +6,14 @@
 //!
 //! **Order, always.** The host table ([`HOST_TABLE`], the forward hook's
 //! default drop) is loaded at root start, before any forwarding. A VM's
-//! network comes up as: its tap (owned by the VM's VMM uid and gid), the
-//! tap's sysctls, the gateway address, link up, its table, then
-//! forwarding: the uplink's, then the tap's. It goes down in the reverse
-//! order, and once no VM tap is left the uplink's forwarding goes off
-//! again. Forwarding is per interface (`net.ipv4.conf.<if>.forwarding`;
-//! the kernel forwards what arrives on an interface with it on), never
-//! the global `ip_forward`, which stays 0.
+//! network comes up as ([`up_plan`]): its table (before its tap exists,
+//! so the lock-free watch never sees the tap without it), its tap (owned by
+//! the VM's VMM uid and gid), the tap's sysctls, the gateway address, link
+//! up, then forwarding: the uplink's, then the tap's. It goes down tap
+//! first, table last, and once no VM tap is left the uplink's forwarding
+//! goes off again. Forwarding is per interface
+//! (`net.ipv4.conf.<if>.forwarding`; the kernel forwards what arrives on an
+//! interface with it on), never the global `ip_forward`, which stays 0.
 //!
 //! **Fail closed** (the Steward on 8f, m_CvPIoCojEX). If a table of
 //! ours disappears (a `flush ruleset`: Ubuntu's own `nftables.service`
@@ -65,8 +66,8 @@ use serde_json::Value;
 
 use super::vm::{tap_name, VmUids};
 use super::vmnet::{
-    host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, BLOCKED_SET, BLOCKED_V4,
-    FLOWS_MAX, FLOWS_MIN, HOST_TABLE, NEW_BURST_MAX, NEW_PER_SEC_MAX,
+    host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, VmNetNames, BLOCKED_SET,
+    BLOCKED_V4, FLOWS_MAX, FLOWS_MIN, HOST_TABLE, NEW_BURST_MAX, NEW_PER_SEC_MAX,
 };
 
 /// Conntrack entries kept for the host itself beside every VM's cap.
@@ -810,19 +811,49 @@ impl SystemNet {
         if links_now().contains(&names.tap) {
             return Err(format!("{} already exists", names.tap));
         }
-        for a in (self.link)(&names.tap, uids) {
-            ip(&a)?;
+        for step in up_plan(&names, script, (self.link)(&names.tap, uids)) {
+            match step {
+                UpStep::Table(s) => nft_load(&s)?,
+                UpStep::Ip(a) => ip(&a)?,
+                UpStep::Sysctl(path, v) => write_sysctl(&path, v)?,
+                UpStep::Uplink => self.uplink_on(&p.uplink)?,
+            }
         }
-        for (path, v) in tap_sysctls(&names.tap) {
-            write_sysctl(&path, v)?;
-        }
-        ip(&addr_argv(&names.tap, names.gateway))?;
-        // Its table before its link is up: never a moment without its rules.
-        nft_load(&script)?;
-        ip(&link_argv(&names.tap, true))?;
-        self.uplink_on(&p.uplink)?;
-        write_sysctl(&forwarding_path(&names.tap), "1")
+        Ok(())
     }
+}
+
+/// One step of a VM's network coming up ([`up_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpStep {
+    /// The VM's table (one atomic `nft -f -`).
+    Table(String),
+    /// An `ip` argv.
+    Ip(Vec<String>),
+    /// A `/proc/sys` setting.
+    Sysctl(PathBuf, &'static str),
+    /// The uplink's forwarding on, the host table vouched for first.
+    Uplink,
+}
+
+/// The order a VM's network comes up in (pure). Its table first, before
+/// its tap exists: the watch's [`guard`] runs without
+/// the VM lock and counts any VM tap whose table isn't there as a lost
+/// table, closing every VM's network; a tap made before its table would
+/// give it that moment on every start. The rules name the tap by string
+/// (`iifname`/`oifname`), so they load before it exists. Then the tap,
+/// its sysctls, its address, link up, the uplink's forwarding and last
+/// the tap's.
+pub fn up_plan(names: &VmNetNames, script: String, link: Vec<Vec<String>>) -> Vec<UpStep> {
+    let tap = &names.tap;
+    let mut v = vec![UpStep::Table(script)];
+    v.extend(link.into_iter().map(UpStep::Ip));
+    v.extend(tap_sysctls(tap).into_iter().map(|(p, s)| UpStep::Sysctl(p, s)));
+    v.push(UpStep::Ip(addr_argv(tap, names.gateway)));
+    v.push(UpStep::Ip(link_argv(tap, true)));
+    v.push(UpStep::Uplink);
+    v.push(UpStep::Sysctl(forwarding_path(tap), "1"));
+    v
 }
 
 impl VmNetHost for SystemNet {
@@ -1027,7 +1058,7 @@ pub fn guard(net: &SystemNet) -> Vec<String> {
         (None, _) => Some("no valid [microvm.net]".to_string()),
         (_, Err(e)) => Some(format!("the tables can't be read: {e}")),
         (Some(p), Ok(t)) => {
-            let bad = bad_tables(p, &taps, &t, &table_json);
+            let bad = still_bad(bad_tables(p, &taps, &t, &table_json), &vm_taps_now());
             (!bad.is_empty()).then(|| bad_why(&bad))
         }
     };
@@ -1035,6 +1066,18 @@ pub fn guard(net: &SystemNet) -> Vec<String> {
         Some(w) => close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), &w),
         None => vec![],
     }
+}
+
+/// What [`guard`] found bad, less the VM taps gone by a look taken after
+/// the tables were read (pure). A VM's network goes down tap first, then
+/// table ([`VmNetHost::down`], the sweep), and comes up table first
+/// ([`up_plan`]); the guard holds no lock, so a tap it listed may have
+/// gone with its table between its two reads. A tap that isn't there
+/// carries nothing, so its table doesn't matter; a tap there at both
+/// looks had its table, so a missing one is lost. The host table always
+/// counts.
+pub fn still_bad(bad: Vec<(String, String)>, taps_after: &BTreeSet<String>) -> Vec<(String, String)> {
+    bad.into_iter().filter(|(t, _)| t == HOST_TABLE || taps_after.contains(t)).collect()
 }
 
 /// A live VM's network as the watch finds it.
@@ -1799,6 +1842,46 @@ mod tests {
             ]
         );
         assert_eq!(forwarding_path("eno1"), Path::new("/proc/sys/net/ipv4/conf/eno1/forwarding"));
+    }
+
+    /// The table loads before the tap exists, so the lock-free guard never
+    /// finds a VM tap without its table mid-start; the tap's forwarding
+    /// comes last.
+    #[test]
+    fn a_vm_s_table_loads_before_its_tap_exists() {
+        let p = cfg().check(16).unwrap();
+        let n = p.vm(&format!("{}-g1", "ab".repeat(16)), 3, vec![]);
+        let names = n.names().unwrap();
+        let u = VmUids {
+            vmm: 2_000_000_001,
+            worker: 2_000_000_002,
+            gid: 2_000_000_000,
+        };
+        let steps = up_plan(&names, vm_table(&n).unwrap(), tap_argvs(&names.tap, u));
+        let at = |want: &dyn Fn(&UpStep) -> bool| steps.iter().position(want).expect("the step is there");
+        let table = at(&|s| matches!(s, UpStep::Table(_)));
+        let tap = at(&|s| matches!(s, UpStep::Ip(a) if a[..2] == ["tuntap", "add"]));
+        let first_sysctl = at(&|s| matches!(s, UpStep::Sysctl(..)));
+        let up = at(&|s| *s == UpStep::Ip(link_argv(&names.tap, true)));
+        let uplink = at(&|s| *s == UpStep::Uplink);
+        let fwd = at(&|s| *s == UpStep::Sysctl(forwarding_path(&names.tap), "1"));
+        assert_eq!(table, 0, "the table first: {steps:?}");
+        assert!(table < tap && tap < first_sysctl && first_sysctl < up && up < uplink && uplink < fwd, "{steps:?}");
+        assert_eq!(fwd, steps.len() - 1, "the tap's forwarding last");
+        assert_eq!(steps.iter().filter(|s| matches!(s, UpStep::Table(_))).count(), 1);
+    }
+
+    /// A VM going down takes its tap, then
+    /// its table; a guard that listed the tap before and the tables after
+    /// doesn't count that table as lost. A tap still there does.
+    #[test]
+    fn the_guard_forgets_a_table_whose_tap_went_with_it() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        let bad = vec![("k2v000000000001".to_string(), "gone".to_string()), ("k2v000000000002".to_string(), "gone".to_string())];
+        assert_eq!(still_bad(bad.clone(), &set(&["k2v000000000002"])), vec![bad[1].clone()]);
+        assert!(still_bad(bad.clone(), &set(&[])).is_empty());
+        let host = vec![(HOST_TABLE.to_string(), "gone".to_string())];
+        assert_eq!(still_bad(host.clone(), &set(&[])), host, "the host table always counts");
     }
 
     #[test]
