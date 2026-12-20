@@ -452,7 +452,47 @@ pub(crate) fn settle_roles(
     row: &DbRow,
     joining: &[String],
 ) -> Result<(), OpsError> {
-    settle_wanted(ops, row, &wanted(row, joining)?)
+    settle_wanted(ops, row, &wanted(row, joining)?)?;
+    let back = apps_back_sql(&row.name, joining)?;
+    if back.is_empty() {
+        return Ok(());
+    }
+    su_psql(ops, &cluster_of(&row.name)?, "postgres", &STOP, Some(back.as_bytes())).map(|_| ())
+}
+
+/// A workspace granted the database (again): the Apps on record that use its
+/// grant may connect, as they could before a revoke closed it for them.
+fn apps_back_sql(db: &str, joining: &[String]) -> Result<String, OpsError> {
+    if joining.is_empty() {
+        return Ok(String::new());
+    }
+    let via: Vec<String> = joining.iter().flat_map(|p| [login_of(db, p), group_role(db, p)]).collect();
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    let read = |e: rusqlite::Error| OpsError::Engine(format!("read App connections: {e}"));
+    let mut st = conn
+        .prepare("SELECT DISTINCT group_role, inherit_from FROM app_db_connections WHERE database_name = ?1 AND kind = 'box'")
+        .map_err(read)?;
+    let groups: Vec<String> = st
+        .query_map([db], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(read)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(read)?
+        .into_iter()
+        .filter(|(_, from)| via.contains(from))
+        .map(|(g, _)| g)
+        .collect();
+    let body: String = groups
+        .iter()
+        .map(|g| {
+            format!(
+                "IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = {gl}) THEN EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO %I', {dl}, {gl}); END IF;\n",
+                gl = pg_quote_literal(g),
+                dl = pg_quote_literal(db),
+            )
+        })
+        .collect();
+    Ok(if body.is_empty() { body } else { in_do(&body) })
 }
 
 fn settle_wanted(ops: &dyn SystemOps, row: &DbRow, w: &Wanted) -> Result<(), OpsError> {
@@ -689,6 +729,7 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
         return Ok(Default::default());
     }
     let mut out = vec![pg_quote_literal(&migrator_of(db))];
+    let mut app_roles: Vec<String> = Vec::new();
     {
         let h = k2_core::db::shared();
         let conn = h.lock();
@@ -696,21 +737,48 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
         let mut st = conn.prepare("SELECT DISTINCT group_role FROM app_db_connections WHERE database_name = ?1").map_err(read)?;
         let groups = st.query_map([db], |r| r.get::<_, String>(0)).map_err(read)?.collect::<rusqlite::Result<Vec<_>>>().map_err(read)?;
         out.extend(groups.iter().map(|g| pg_quote_literal(g)));
+        // The Apps of this grant: they use its login or its role.
+        let mut st = conn
+            .prepare("SELECT group_role, login_role FROM app_db_connections WHERE database_name = ?1 AND inherit_from IN (?2, ?3)")
+            .map_err(read)?;
+        let apps = st
+            .query_map([db, login, group], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(read)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(read)?;
+        for (g, l) in apps {
+            for r in [g, l] {
+                if !app_roles.contains(&r) {
+                    app_roles.push(r);
+                }
+            }
+        }
     }
     let roles = [login.to_string(), group.to_string()];
     let strip = super::settle::strip_sql(db, &own_roles(row), &Strip::Out(roles.to_vec()), PassedOn::Refused, &[])?;
     let (ll, gl, g) = (pg_quote_literal(login), pg_quote_literal(group), pg_quote_ident(group));
-    // Whoever loses the database here. Their sessions end before anything
-    // of theirs changes hands (a temporary object of a session can't), and
-    // again after, for any that came back before the door closed.
-    let gone: Vec<String> = vec![pg_quote_literal(login)];
+    // Whoever loses the database here: the login and the grant's Apps. Their
+    // sessions end before anything of theirs changes hands (a temporary
+    // object of a session can't), and again after, for any that came back
+    // before the door closed.
+    let gone: Vec<String> = std::iter::once(login.to_string()).chain(app_roles.iter().cloned()).map(|r| pg_quote_literal(&r)).collect();
     let sessions = format!(
         "SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(pid, 5000)) FROM pg_catalog.pg_stat_activity WHERE datname = {dl} AND usename = ANY (ARRAY[{gone}]::pg_catalog.text[]) AND pid <> pg_catalog.pg_backend_pid()",
         dl = pg_quote_literal(db),
         gone = gone.join(", "),
     );
+    let apps_out: String = app_roles
+        .iter()
+        .map(|r| {
+            format!(
+                "IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = {rl}) THEN EXECUTE pg_catalog.format('REVOKE CONNECT ON DATABASE %I FROM %I', {dl}, {rl}); END IF;\n",
+                rl = pg_quote_literal(r),
+                dl = pg_quote_literal(db),
+            )
+        })
+        .collect();
     let sql = format!(
-        "BEGIN;\nSET LOCAL lock_timeout = '10s';\n{sessions};\n{strip}DO $k2grp$ DECLARE m record; BEGIN\n\
+        "BEGIN;\nSET LOCAL lock_timeout = '10s';\n{sessions};\n{strip}DO $k2grp$ DECLARE m record; BEGIN\n{apps_out}\
          FOR m IN SELECT pg_catalog.pg_get_userbyid(x.roleid) AS grp, pg_catalog.pg_get_userbyid(x.member) AS mem, pg_catalog.pg_get_userbyid(x.grantor) AS gby FROM pg_catalog.pg_auth_members x \
          WHERE pg_catalog.pg_get_userbyid(x.roleid) = {gl} OR (pg_catalog.pg_get_userbyid(x.roleid) = {ll} AND pg_catalog.pg_get_userbyid(x.member) = ANY (ARRAY[{out}]::pg_catalog.text[])) LOOP\n\
          EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, m.mem, m.gby);\n\

@@ -81,6 +81,7 @@ server   crates/k2-sql/src/ops_groups.rs bind_app 1
 server   crates/k2-sql/src/ops_groups.rs boot_one 1
 server   crates/k2-sql/src/ops_groups.rs migrator_alone 1
 server   crates/k2-sql/src/ops_groups.rs rebind 2
+server   crates/k2-sql/src/ops_groups.rs settle_roles 1
 server   crates/k2-sql/src/ops_groups.rs settle_wanted 1
 rights   crates/k2-sql/src/ops_groups.rs shut_out 2
 login    crates/k2-sql/src/ops_migrate_ci.rs exec_on_server 1

@@ -115,3 +115,32 @@ fn real_pg_a_sessions_temporary_view_stops_nothing() {
     stop(open);
     done(x, vec![&two, &three], f);
 }
+
+/// A revoke takes the database from the grant's Apps too: they can't
+/// connect, and a session of theirs ends. Granted again, they are back.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_a_revoke_closes_the_database_for_the_grants_apps() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    x.migrate(DB, "0001_init", SCHEMA);
+    let (two, other) = (ws("two"), ws("other"));
+    x.grant(DB, &two, "write", false, &[]).expect("grant");
+    x.grant(DB, &other, "read", false, &[]).expect("grant");
+    let (_, l2) = connect(&x, &two, "two");
+    let (_, lo) = connect(&x, &other, "other");
+    let reads = |l: &str| login(*PORT, l, "app-pass", DB, "SELECT count(*) FROM people;");
+    assert_eq!(reads(&l2).as_deref(), Ok("1"), "it can");
+    let open = hold(srv, &l2, "app-pass", "SELECT 1;");
+    let r = x.on(|| ops::revoke_access(x.rig, Some(&x.a.id), DB, &two.id));
+    check("the revoke goes through", r.is_ok(), format!("{:?}", r.as_ref().map_err(|e| e.hint().to_string())), &mut f);
+    check("the App's session is over", sessions(srv, &l2) == 0, sessions(srv, &l2), &mut f);
+    check("and it can't connect", !may(srv, DB, &l2).contains(&"CONNECT".to_string()) && reads(&l2).is_err(), format!("{:?} {:?}", may(srv, DB, &l2), reads(&l2)), &mut f);
+    check("another grant's App reads as before", reads(&lo).as_deref() == Ok("1"), reads(&lo), &mut f);
+    stop(open);
+    x.grant(DB, &two, "write", false, &[]).expect("grant");
+    check("granted again, its App reads again", reads(&l2).as_deref() == Ok("1"), reads(&l2), &mut f);
+    done(x, vec![&two, &other], f);
+}
