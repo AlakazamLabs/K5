@@ -2133,7 +2133,8 @@ pub fn handle_grants_post(body: &[u8], actor: &str) -> CliResponse {
         scope,
         created_by: Some(actor.to_string()),
     };
-    match skin::create_grant(&write) {
+    let made = match crate::apps::compat::removal::granting(is_app, &write.target_id, || skin::create_grant(&write)) { Ok(m) => m, Err(busy) => return busy.response() };
+    match made {
         Ok(grant) => {
             k2_core::log_debug!(
                 "[skin] actor={actor} grant {} kind={} target={} subject={} {}",

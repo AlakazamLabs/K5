@@ -93,9 +93,9 @@ _app_compat_post() {
         [ -z "$says" ] || ( _app_compat_says "$app" "$says" & )
     fi
     K2_CP_MAX_TIME=$max _app_rt_post "$path" "$body"
-    if [ -n "$says" ]; then
+    if [ -n "${unknown:-}" ]; then
         trap - INT TERM HUP
-        rm -f "$says"
+        [ -z "$says" ] || rm -f "$says"
         [ "$_CP_STATUS" != 000 ] || echo "$_K2_NOANSWER_MORE" >&2
     fi
     [ "$_CP_STATUS" = 200 ] || _app_db_fail

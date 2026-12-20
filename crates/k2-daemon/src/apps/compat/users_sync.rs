@@ -284,6 +284,40 @@ pub(crate) fn before_restore(db: &str) {
     }
 }
 
+/// The App behind `service_id` leaves its database (its layer forgotten,
+/// or the App uninstalled; `detach` does it), in the database's turn. A
+/// removal from another App there of someone who is still this App's user
+/// waits for a write that would have kept them for this App: it is carried
+/// out the same way here, and they stay. Without it the next write, with
+/// this App gone, would delete them and their rows in its tables. This
+/// App's own removals go with it.
+pub(crate) fn leaving(app_id: &str, service_id: &str, detach: impl FnOnce()) {
+    let db = match super::door_config::load(app_id) {
+        Ok(Some(s)) => Some(s.config.database),
+        Ok(None) => super::door_config::kept(app_id).ok().flatten().map(|k| k.stored.config.database),
+        Err(_) => None,
+    };
+    let turn = db.as_deref().map(turn);
+    let _turn = turn.as_ref().map(|t| t.lock.lock());
+    if let Some(db) = &db {
+        let others = super::door_config::for_database(db)
+            .and_then(|mut a| {
+                a.extend(super::door_config::kept_for_database(db)?);
+                Ok(a)
+            })
+            .and_then(|a| services(&a))
+            .map(|s| s.into_iter().filter(|s| s != service_id).collect::<Vec<_>>());
+        let theirs = skin::compat::app_users(service_id).map(|u| u.into_iter().map(|u| u.id).collect::<Vec<_>>());
+        if let Err(e) = others.and_then(|o| theirs.and_then(|t| skin::compat::forget_removals_of(&o, &t))) {
+            eprintln!("[compat] {db}: removals from its other Apps of {app_id}'s users stay on the list: {e}");
+        }
+    }
+    if let Err(e) = skin::compat::forget_removals(&[service_id.to_string()]) {
+        eprintln!("[compat] {app_id}: its removals stay on the list: {e}");
+    }
+    detach();
+}
+
 /// Record who is in `db`'s `auth.users` without being a user of its Apps,
 /// and tell the owner when someone new is among them. Told is told only once
 /// the notice is filed.

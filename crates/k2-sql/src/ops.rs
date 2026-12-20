@@ -43,6 +43,7 @@ impl OpsError {
             Self::NotFound(_) => "404 Not Found",
             Self::CapReached(_) | Self::NotReady(_) | Self::ChecksumMismatch(_) => "409 Conflict",
             Self::RowCap(_) | Self::StatementTimeout(_) => "409 Conflict",
+            Self::Refused(REMOVAL_RUNNING, _) => "423 Locked",
             Self::Refused(..) => "409 Conflict",
             Self::Forbidden(_) | Self::RoleRequired => "403 Forbidden",
             Self::Engine(_) => "502 Bad Gateway",
@@ -124,8 +125,9 @@ mod owner_tables;
 mod restore_run;
 #[path = "ops_dump.rs"]
 mod dump_to_file;
-use dump_to_file::dump_file;
+use dump_to_file::{dump_file, REMOVAL_RUNNING};
 pub use dump_to_file::{dump_before_removal, dump_reads_back};
+pub(crate) use dump_to_file::refuse_if_held;
 #[cfg(test)]
 #[path = "owner_tables_real_pg.rs"]
 mod owner_tables_real_pg;
@@ -2183,7 +2185,7 @@ pub fn dump(
 
 /// `k2 db dump [--db <name|id>]` (see [`migrate_db`]), and the dump's bytes.
 pub fn dump_db(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>) -> Result<(serde_json::Value, Option<Vec<u8>>), OpsError> {
-    let done = dump_file(ops, secrets, project_id, db, ws_path, out, &[])?;
+    let done = dump_file(ops, secrets, project_id, db, ws_path, out, dump_to_file::For::Asked)?;
     let dest = resolve_out_path(ws_path, done["path"].as_str().unwrap_or_default()).map_err(OpsError::Usage)?;
     let bytes = ops.read_file(&dest.to_string_lossy()).ok();
     Ok((done, bytes))
@@ -2233,6 +2235,7 @@ pub fn restore_db(
         Err(e) => return Err(e),
     };
     refuse_if_moving(&row.name)?;
+    refuse_if_held(&row.name)?;
     let cl = cluster_of(&row.name)?;
     // A file no pg_restore here can read stops before any grant is made.
     let tool = restore_run::pick(ops, &cl, &src.to_string_lossy())?;

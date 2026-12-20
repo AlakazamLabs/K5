@@ -46,7 +46,9 @@ MOVING AN APP HERE (the order matters: the people before the layer)
   doesn't have stays, can't sign in, and the owner is told once; k2 app
   compat sync-users <app> --remove-unknown <n> deletes them, after a dump of
   the database into .k2/db/dumps/. That is yours to run for your App; no
-  card does it, and the owner is told.
+  card does it, and the owner is told. Until it is done, nobody becomes a
+  user of an App on that database, no dump goes back into it and no App's
+  layer there changes: they answer removal_running (exit 3).
   A dump put back (k2 db restore) brings its people back with it: K2 deletes
   nobody for a removal from before.
   Trying a move more than once: k2 app compat off keeps the settings and

@@ -124,6 +124,19 @@ pub fn forget_removals(services: &[String]) -> Result<(), String> {
     })
 }
 
+/// No removal of these people from these Apps waits any more.
+pub fn forget_removals_of(services: &[String], principals: &[String]) -> Result<(), String> {
+    super::with_conn(|c| {
+        let mut st = c.prepare("DELETE FROM app_user_removals WHERE app_service = ?1 AND principal_id = ?2").map_err(|e| format!("app_user_removals: {e}"))?;
+        for s in services {
+            for p in principals {
+                st.execute(params![s, p]).map_err(|e| format!("app_user_removals: {e}"))?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Only the removals from these Apps (the ones with the layer, on or off)
 /// may wait: the list holds nothing for an App no sync will ever read.
 pub fn forget_removals_but(services: &[String]) -> Result<(), String> {

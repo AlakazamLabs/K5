@@ -594,7 +594,9 @@ pub(crate) async fn sweep_retired(ctx: &Ctx, now: i64) -> SResult<usize> {
         named.extend(rows.iter().map(|r| (r.get::<_, String>(0), r.get::<_, String>(1))));
     }
     drop(tx);
-    Ok(ctx.bytes.settle_retired(&due, &named, now))
+    // The files go off the async workers: a slow disk holds up no call.
+    let bytes = ctx.bytes.clone();
+    tokio::task::spawn_blocking(move || bytes.settle_retired(&due, &named, now)).await.map_err(|e| StorageError::internal(format!("the sweep stopped: {e}")))
 }
 
 /// Tests: fail right after a commit, before any bytes are retired (the

@@ -2691,6 +2691,11 @@ pub(crate) fn uninstall(who: &Who, body: &[u8]) -> R<J> {
     let v = json_body(body)?;
     let app = app_for(who, s(&v, "app"))?;
     let purge = b(&v, "purge");
+    // Its people may be among those a removal is deleting from its
+    // database: it waits until that has said what it did.
+    if let Some(why) = super::compat::removal::held_for_app(&app.app_id).map_err(db_err)? {
+        return Err(no(super::compat::routes::codes::REMOVAL_RUNNING, 423, why));
+    }
     // App-governed Spaces S7 (PRD §9.2, Q4): never drop people's access
     // silently. Without --purge (the owner's in-person delete), an App that
     // still has logins, grants, secret shares or chat Spaces is refused
@@ -2735,6 +2740,10 @@ pub(crate) fn uninstall(who: &Who, body: &[u8]) -> R<J> {
     // its lineage go with it; its Meetings Space is unbound in Sew below
     // (`app_removed`), because the install recorded it.
     let released = super::catalog_job::forget_app(&app.app_id);
+    // The Supabase-compatible layer goes with it (its door login stops;
+    // auth.users stays in the database). While the App is still on record:
+    // what its people are kept for is read from it.
+    super::compat::routes::forget_for_uninstall(&app.app_id, &app.service_id);
     let label_is_ours = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -2759,9 +2768,6 @@ pub(crate) fn uninstall(who: &Who, body: &[u8]) -> R<J> {
     // 0.46.11: uninstalling disconnects its databases (its logins stop,
     // its database secrets go; the databases stay).
     super::db_connect::forget_for_uninstall(&app);
-    // The Supabase-compatible layer goes with it (its door login stops;
-    // auth.users stays in the database).
-    super::compat::routes::forget_for_uninstall(&app.app_id, &app.service_id);
     // prd-custom-app-push-v1 CP17: its push devices, settings and keys go.
     crate::app_push::forget_app(&app.service_id);
     // prd-app-phone-pairing-v1: its pairing config, codes and link files go.

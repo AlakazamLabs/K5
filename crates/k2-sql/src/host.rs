@@ -91,15 +91,22 @@ impl ResolveCallerError {
 
 /// Daemon callbacks used by `k2-sql`.
 pub trait SqlHost: Send + Sync {
-    /// Is an agent of the workspace at `path` running under another user of
-    /// this machine right now (the micro-VM sandbox gives each session its
-    /// own)? Every other agent, behind the folder fence too, runs as the
-    /// daemon's user.
-    fn agent_is_another_user(&self, _path: &str) -> bool {
+    /// Is an agent of workspace `project_id` (its folder: `path`) running
+    /// under another user of this machine right now (the micro-VM sandbox
+    /// gives each session its own)? Every other agent, behind the folder
+    /// fence too, runs as the daemon's user.
+    fn agent_is_another_user(&self, _project_id: &str, _path: &str) -> bool {
         false
     }
 
-    /// A dump is about to be put back into database `db`.
+    /// Why nothing may put a dump back into `db`, or other contents, now:
+    /// people are being removed from it. None: it may.
+    fn db_held(&self, _db: &str) -> Option<String> {
+        None
+    }
+
+    /// A dump is about to be put back into database `db`, or other contents
+    /// (an older moment of it, an import).
     fn before_restore(&self, _db: &str) {}
 
     // ── Root helper ──────────────────────────────────────────────────────

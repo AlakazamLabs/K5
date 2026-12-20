@@ -13,7 +13,8 @@ fn dump_name(tag: &str) -> String {
 /// The file pg_dump writes into, only for this user from its first byte on:
 /// it holds every row, the people's addresses with them. Only while an agent
 /// of the workspace runs as another user of this machine (`shared`) may
-/// others read it, so that agent can read its dump.
+/// others read a dump it asked for, so that agent can read it.
+/// Never a link (an `--out` named as one is refused).
 /// Whether the file is new.
 fn private_file(dest: &std::path::Path, shared: bool) -> Result<bool, OpsError> {
     let new = std::fs::symlink_metadata(dest).is_err();
@@ -25,6 +26,8 @@ fn private_file(dest: &std::path::Path, shared: bool) -> Result<bool, OpsError> 
     o.write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
     let f = o.open(dest).map_err(|e| OpsError::Engine(format!("{}: {e}", dest.display())))?;
     #[cfg(unix)]
     f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode)).map_err(|e| OpsError::Engine(format!("{}: {e}", dest.display())))?;
@@ -32,9 +35,17 @@ fn private_file(dest: &std::path::Path, shared: bool) -> Result<bool, OpsError> 
     Ok(new)
 }
 
-/// The dump, left in its file (never read into memory). `more`: options of
-/// pg_dump's.
-pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>, more: &[&str]) -> Result<serde_json::Value, OpsError> {
+/// Who a dump is for: one asked for, or the one K2 makes before it deletes
+/// people (never readable by others, whoever runs in the workspace).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum For {
+    Asked,
+    Safety,
+}
+
+/// The dump, left in its file (never read into memory). The one before a
+/// removal waits for its locks a migration's time at most ([`LOCK_WAIT`]).
+pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>, whose: For) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     let row = target_row(project_id, db)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
@@ -47,8 +58,9 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_
     let cl = cluster_of(&row.name)?;
     let port = cl.port_arg();
     let args = ["-Fc", "-h", "127.0.0.1", "-p", &port, "-U", &user, "-d", &row.name];
+    let more: &[&str] = if whose == For::Safety { &[LOCK_WAIT] } else { &[] };
     let args = [&args[..], more, &["-f", &dest_s]].concat();
-    let new = private_file(&dest, crate::host::get().agent_is_another_user(ws_path))?;
+    let new = private_file(&dest, whose == For::Asked && crate::host::get().agent_is_another_user(project_id, ws_path))?;
     ops.run_cmd(&cl.client_bin(ops, "pg_dump"), &args, &[("PGPASSWORD", pw.as_str())], None).map_err(|e| {
         // Half a dump on a full disk helps nobody; a file that was there stays.
         if new {
@@ -76,10 +88,23 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_
     let sidecar_dest = resolve_out_path(ws_path, &sidecar_rel).map_err(OpsError::Usage)?;
     let sidecar_bytes = serde_json::to_vec_pretty(&sidecar)
         .map_err(|e| OpsError::Engine(format!("serialize grants sidecar: {e}")))?;
+    // Only this user's from its first byte on, too.
+    private_file(&sidecar_dest, false)?;
     std::fs::write(&sidecar_dest, &sidecar_bytes)
         .map_err(|e| OpsError::Engine(format!("write {sidecar_rel}: {e}")))?;
-    let _ = ops.write_file(&sidecar_dest.to_string_lossy(), &sidecar_bytes, 0o600);
     Ok(serde_json::json!({ "ok": true, "path": rel, "grantsPath": sidecar_rel, "format": "custom" }))
+}
+
+/// People are being removed from the database: what puts other contents
+/// into it waits (423).
+pub const REMOVAL_RUNNING: &str = "removal_running";
+
+/// [`REMOVAL_RUNNING`] while the host says so.
+pub(crate) fn refuse_if_held(db: &str) -> Result<(), OpsError> {
+    match crate::host::get().db_held(db) {
+        Some(why) => Err(OpsError::Refused(REMOVAL_RUNNING, why)),
+        None => Ok(()),
+    }
 }
 
 /// What `pg_restore` writes the read-back to.
@@ -102,12 +127,13 @@ pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, proje
     // size is more than it takes.
     let size = exec_as(ops, &row.name, &user, &pw, "SELECT pg_catalog.pg_database_size(pg_catalog.current_database());")?;
     let size: u64 = size.trim().parse().map_err(|e| OpsError::Engine(format!("the size of {}: {size:?}: {e}", row.name)))?;
-    if let k2_core::disk_guard::Verdict::Refuse(f) = k2_core::disk_guard::check(std::slice::from_ref(&dest), size) {
+    // Whatever the guard's mode: warn and off only let other work go ahead.
+    if let k2_core::disk_guard::Verdict::Refuse(f) = k2_core::disk_guard::check_as_on(std::slice::from_ref(&dest), size) {
         return Err(OpsError::Engine(f.sentence("dump")));
     }
     let gib = k2_core::disk_guard::human_gib;
     step(&format!("dumping {} first ({} in the database)", row.name, gib(size)));
-    let done = dump_file(ops, secrets, project_id, Some(db), ws_path, Some(&rel), &[LOCK_WAIT]).and_then(|_| {
+    let done = dump_file(ops, secrets, project_id, Some(db), ws_path, Some(&rel), For::Safety).and_then(|_| {
         let bytes = std::fs::metadata(&dest).map_err(|e| OpsError::Engine(format!("the dump: {e}")))?.len();
         step(&format!("reading the dump back ({})", gib(bytes)));
         dump_reads_back(ops, &row.name, &dest)?;

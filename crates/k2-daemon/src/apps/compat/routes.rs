@@ -52,6 +52,9 @@ pub mod codes {
     /// auth.users holds people who are no user of the App: stopped before
     /// any change.
     pub const UNKNOWN_PEOPLE: &str = "compat_unknown_people";
+    /// People are being removed from the database (`--remove-unknown`):
+    /// what adds users to it or changes its layer waits.
+    pub const REMOVAL_RUNNING: &str = "removal_running";
 }
 
 fn usage(h: impl Into<String>) -> super::super::routes::Refusal {
@@ -65,6 +68,16 @@ fn failed(h: impl Into<String>) -> super::super::routes::Refusal {
 fn ops_refusal(e: crate::sql::ops::OpsError) -> super::super::routes::Refusal {
     let status = e.status().get(..3).and_then(|s| s.parse::<u16>().ok()).unwrap_or(500);
     no(e.code(), status, e.hint().to_string())
+}
+
+/// 423 while people are being removed from `db` ([`super::removal::held`]).
+fn not_while_removing(db: &str) -> R<()> {
+    super::removal::held(db).map_or(Ok(()), |why| Err(no(codes::REMOVAL_RUNNING, 423, why)))
+}
+
+/// [`not_while_removing`] for the App's database, its layer on or off.
+fn not_while_removing_from(app_id: &str) -> R<()> {
+    super::removal::held_for_app(app_id).map_err(failed)?.map_or(Ok(()), |why| Err(no(codes::REMOVAL_RUNNING, 423, why)))
 }
 
 fn now() -> i64 {
@@ -241,8 +254,7 @@ fn dump_and_people(app: &k2_core::deploy::store::AppRow, db: &str, svc: Option<&
     if ids.is_empty() {
         return Ok(None);
     }
-    let removal = Removal::start(&app.app_id, db)
-        .ok_or_else(|| failed(format!("people are being removed from {db} already ({CLI_NAME} app compat status {} says how far it is)", app.app_id)))?;
+    let removal = Removal::start(&app.app_id, db).map_err(|why| no(codes::REMOVAL_RUNNING, 423, why))?;
     let ws = k2_core::workspace_compose_history::project_path_for_id(&app.owner_workspace).ok_or_else(|| failed(format!("{}'s workspace has no folder on record", app.app_id)))?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let dump = crate::sql::ops::dump_before_removal(crate::sql::routes::current_ops(), &secrets, &app.owner_workspace, db, &ws, &|s| removal.step(s))
@@ -329,6 +341,10 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     let db = s(&v, "db").ok_or_else(|| usage(concat!("name the database: --db <name> (one the App's workspace owns; ", k2_core::cli_name!(), " db list)")))?.to_string();
     let asked = remove_unknown(&v, by_card)?;
     let (db_id, db_name) = compat_ops::owned_db(&app.owner_workspace, &db).map_err(ops_refusal)?;
+    // Nobody becomes a user there while a removal deletes people, and what
+    // the App had is not read while it may still change.
+    not_while_removing(&db_name)?;
+    not_while_removing_from(&app.app_id)?;
     let existing = door_config::load(&app.app_id).map_err(failed)?;
     if let Some(e) = &existing {
         if e.config.database != db_name {
@@ -347,6 +363,11 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     // From here to the first write the database's background sync waits.
     let turn = users_sync::turn(&db_name);
     let mut held = turn.lock.lock();
+    // Looked at again in the turn, where a removal looks at who is there:
+    // either it sees this App's people or this waits for it.
+    if doomed.is_none() {
+        not_while_removing(&db_name)?;
+    }
     still_the_same(&app, &db_name, Some(&app.service_id), doomed.as_ref().map_or(&[][..], |d| &d.ids[..]), &again)?;
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let refs = existing
@@ -513,11 +534,16 @@ fn off(who: &Who, body: &[u8]) -> R<J> {
     let v = json_body(body)?;
     let app = app_for(who, s(&v, "app"))?;
     let forget = v.get("forget").is_some_and(|f| f == &J::Bool(true) || f.as_str() == Some("1"));
+    // Its people may be among those being deleted: the layer stays as it is
+    // until the removal has said what it did.
+    not_while_removing_from(&app.app_id)?;
     if forget && door_config::load(&app.app_id).map_err(failed)?.is_none() {
-        if !door_config::remove(&app.app_id).map_err(failed)? {
+        if door_config::kept(&app.app_id).map_err(failed)?.is_none() {
             return Err(layer_off(&app.app_id));
         }
-        forget_removals(&app.app_id, &app.service_id);
+        let mut gone = Ok(false);
+        users_sync::leaving(&app.app_id, &app.service_id, || gone = door_config::remove(&app.app_id));
+        gone.map_err(failed)?;
         audit(&app.app_id, "compat.forget", who, json!({}));
         return Ok(json!({ "ok": true, "app": app.app_id, "kept": false, "note": "the settings and issuers kept for this App are gone; the next on starts from the defaults" }));
     }
@@ -527,8 +553,9 @@ fn off(who: &Who, body: &[u8]) -> R<J> {
         compat_ops::turn_off(crate::sql::routes::current_ops(), &s0.config.database, &s0.config.authenticator).map_err(ops_refusal)?;
     }
     if forget {
-        door_config::remove(&app.app_id).map_err(failed)?;
-        forget_removals(&app.app_id, &app.service_id);
+        let mut gone = Ok(false);
+        users_sync::leaving(&app.app_id, &app.service_id, || gone = door_config::remove(&app.app_id));
+        gone.map_err(failed)?;
     } else {
         door_config::keep(&app.app_id, &by(who), now()).map_err(failed)?;
     }
@@ -716,6 +743,7 @@ fn set(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         return Err(person_only(who, key, value));
     }
     let mut st = existing.ok_or_else(|| layer_off(&app.app_id))?;
+    not_while_removing(&st.config.database)?;
     let c = &mut st.config;
     match key {
         "anon" => c.anon = on_off(value)?,
@@ -932,30 +960,24 @@ fn user_meta(who: &Who, body: &[u8]) -> R<J> {
     Ok(json!({ "ok": true, "user": u.username, "id": u.id, "appMetadata": u.app_metadata, "userMetadata": u.user_metadata }))
 }
 
-/// The App has no layer any more: a removal from it that still waits is
-/// nobody's order.
-fn forget_removals(app_id: &str, service_id: &str) {
-    if let Err(e) = k2_core::skin::compat::forget_removals(&[service_id.to_string()]) {
-        eprintln!("[compat] {app_id}: its removals stay on the list: {e}");
-    }
-}
-
 /// Removing the App: the layer's row and issuers go, switched on or kept
 /// (an App installed later under the same id starts with none of them); the
 /// door login stops unless another compat App shares the database. Never
 /// fails the caller.
 pub(crate) fn forget_for_uninstall(app_id: &str, service_id: &str) {
-    forget_removals(app_id, service_id);
-    if let Ok(Some(st)) = door_config::load(app_id) {
+    let st = door_config::load(app_id);
+    users_sync::leaving(app_id, service_id, || {
+        if let Err(e) = door_config::remove(app_id) {
+            k2_core::log_debug!("[compat] {app_id}: {e}");
+        }
+    });
+    if let Ok(Some(st)) = st {
         let shared = door_config::for_database(&st.config.database).unwrap_or_default().iter().any(|o| o.config.app_id != app_id);
         if !shared {
             if let Err(e) = compat_ops::turn_off(crate::sql::routes::current_ops(), &st.config.database, &st.config.authenticator) {
                 k2_core::log_debug!("[compat] {app_id}: door login not stopped: {}", e.hint());
             }
         }
-    }
-    if let Err(e) = door_config::remove(app_id) {
-        k2_core::log_debug!("[compat] {app_id}: {e}");
     }
 }
 

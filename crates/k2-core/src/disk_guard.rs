@@ -854,6 +854,22 @@ pub fn verdict(guard: &Guard, disks: &[Fs], need: u64) -> Verdict {
 /// ones don't count) and judge. A fake disk with its own mode decides the
 /// mode for a check that touches it (tests only).
 pub fn check(paths: &[PathBuf], need: u64) -> Verdict {
+    let (g, disks) = disks_of(paths);
+    verdict(&g, &disks, need)
+}
+
+/// [`check`] as mode `on` judges, whatever the mode (`warn` on macOS, or
+/// `off`): for what must never fill the disk Postgres writes to, such as
+/// the dump made before people are deleted for good. Only a `Pass` or a
+/// `Warn` goes ahead.
+pub fn check_as_on(paths: &[PathBuf], need: u64) -> Verdict {
+    let (mut g, disks) = disks_of(paths);
+    g.mode = Mode::On;
+    verdict(&g, &disks, need)
+}
+
+/// The guard, and each path's filesystem once (unknown ones don't count).
+fn disks_of(paths: &[PathBuf]) -> (Guard, Vec<Fs>) {
     let mut g = guard();
     let mut disks: Vec<Fs> = Vec::new();
     for p in paths {
@@ -868,7 +884,7 @@ pub fn check(paths: &[PathBuf], need: u64) -> Verdict {
             }
         }
     }
-    verdict(&g, &disks, need)
+    (g, disks)
 }
 
 /// Uploads (C6): only the reserve, only in mode `on`, no override and no

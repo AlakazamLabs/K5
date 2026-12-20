@@ -303,6 +303,9 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
         return Ok(v);
     }
     let _busy = DbBusy::take(db)?;
+    if let Some(why) = crate::host::get().db_held(db) {
+        return Err(EnsureError::Refused(why));
+    }
     // 3. The old copy closes; the target's opens.
     psql(ops, &from, "postgres", &open_sql(db, false))?;
     if let Err(e) = psql(ops, &to, "postgres", &open_sql(db, true)) {
@@ -325,7 +328,9 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
             return Err(EnsureError::Helper(format!("setting {db}'s logins on {}: {}", to.label(), e.hint().replace(&rekey, "[sql]"))));
         }
     }
-    // 4. The row, in one transaction.
+    // 4. The row, in one transaction. The people of the moment it goes back
+    // to come with it: no removal from before may take them.
+    crate::host::get().before_restore(db);
     if let Err(e) = repoint(&id, db, &from, &to, &dir, by) {
         let _ = psql(ops, &to, "postgres", &open_sql(db, false));
         let _ = psql(ops, &from, "postgres", &open_sql(db, true));

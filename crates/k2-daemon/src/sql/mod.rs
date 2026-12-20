@@ -345,16 +345,29 @@ struct DaemonSqlHost;
 pub(crate) static SANDBOXED_FOLDERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 impl SqlHost for DaemonSqlHost {
-    fn agent_is_another_user(&self, path: &str) -> bool {
+    fn agent_is_another_user(&self, project_id: &str, path: &str) -> bool {
         #[cfg(test)]
         if SANDBOXED_FOLDERS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
             return true;
         }
-        let real = |p: &std::path::Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let folder = real(std::path::Path::new(path));
-        crate::v2_session_map::snapshot()
-            .iter()
-            .any(|(_, s)| matches!(s.sandbox, k2_core::terminal::SandboxSpec::Microvm) && s.cwd.as_deref().is_some_and(|c| real(c).starts_with(&folder)))
+        // The workspace's own sessions, as a removed workspace's are found:
+        // its pinned chat, and a folder inside it that no workspace nested
+        // in it owns.
+        let sandboxed: Vec<(String, Option<String>)> = crate::v2_session_map::snapshot()
+            .into_iter()
+            .filter(|(_, s)| matches!(s.sandbox, k2_core::terminal::SandboxSpec::Microvm))
+            .map(|(name, s)| (name, s.cwd.as_ref().map(|p| p.to_string_lossy().into_owned())))
+            .collect();
+        if sandboxed.is_empty() {
+            return false;
+        }
+        let Ok(projects) = k2_core::projects_ops::projects_list() else { return false };
+        let paths: Vec<String> = projects.into_iter().map(|p| p.path).collect();
+        !crate::v2_session_map::select_workspace_session_keys(&sandboxed, project_id, path, &paths).is_empty()
+    }
+
+    fn db_held(&self, db: &str) -> Option<String> {
+        crate::apps::compat::removal::held(db)
     }
 
     fn before_restore(&self, db: &str) {

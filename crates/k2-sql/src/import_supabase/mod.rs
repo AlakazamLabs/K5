@@ -317,6 +317,7 @@ pub fn import(ops: &dyn SystemOps, secrets: &dyn SecretStore, o: &Opts<'_>) -> R
     let src = src.to_string_lossy().into_owned();
     let row = ops::target_row(o.project_id, Some(o.db))?;
     ops::refuse_if_moving(&row.name)?;
+    ops::refuse_if_held(&row.name)?;
     let (mig, pw) = ops::migrator_creds(secrets, &row)?;
     let cl = ops::cluster_of(&row.name)?;
     let (bin, _) = cl.restore_bin(ops);
@@ -356,6 +357,8 @@ pub fn import(ops: &dyn SystemOps, secrets: &dyn SecretStore, o: &Opts<'_>) -> R
     if o.dry_run {
         return Ok(rep);
     }
+    // Its people come with it: no removal from before may take them.
+    crate::host::get().before_restore(&row.name);
     write(ops, secrets, o, &row, &cl, &mig, &pw, &bin, &tmp, &src, &p)
         .map_err(|(step, e)| Refusal::Failed { step, error: e.hint().to_string(), report: rep.clone() })?;
     if !p.mapped.is_empty() {
