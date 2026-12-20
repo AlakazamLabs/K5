@@ -363,3 +363,57 @@ describe('desktop sidebar tiles: the selected tile stands out', () => {
     expect(edge).not.toBe('var(--color-control-edge)')
   })
 })
+
+// ── The foot and the chips, per look ───────────────────────────────────────
+
+/** The rule whose every listed selector part is in one comma list, each part under the look and `.dsl-root`. */
+const ruleFor = (look: string, parts: string[]): string | undefined =>
+  tilesCss().find(([sel]) =>
+    parts.every((want) => sel.split(',').some((p) => p.includes(`html[data-style="${look}"]`) && p.includes('.dsl-root') && p.includes(want))),
+  )?.[1]
+
+describe('desktop sidebar tiles: the foot and the count chips', () => {
+  it("guard: Glass: the count chips beside ACTIVE and the group name are the Glass badge, the digit centred", () => {
+    const body = ruleFor('glass', ['[data-nav-count-tag]', '[data-picker-count]'])
+    expect(body, 'a Glass rule for both chips').toBeTruthy()
+    expect(body).toMatch(/border-radius:\s*var\(--radius-badge\)/)
+    expect(body).toMatch(/background:\s*var\(--color-wash-2\)/)
+    expect(body).toMatch(/display:\s*inline-flex/)
+    expect(body).toMatch(/align-items:\s*center/)
+    expect(body).toMatch(/justify-content:\s*center/)
+    expect(body).toMatch(/line-height:\s*1(;|\s|$)/)
+    expect(body).toMatch(/font-family:\s*inherit/)
+  })
+
+  it("guard: Terminal: the open foot's picker draws Add's edge (the control edge)", () => {
+    const body = ruleFor('terminal', ['[data-dsl-picker-foot] [data-nav-picker]'])
+    expect(body, "a Terminal rule for the foot's picker").toBeTruthy()
+    expect(body).toMatch(/border-color:\s*var\(--color-control-edge\)/)
+  })
+
+  it('guard: Terminal: the open foot draws « bare, as search beside the picker and the rail\'s foot are', () => {
+    const body = ruleFor('terminal', ['[data-nav-footer] [data-nav-collapse]'])
+    expect(body, 'a Terminal rule for the footer\'s «').toBeTruthy()
+    expect(body).toMatch(/border-color:\s*transparent/)
+    groupsOn()
+    useSidebarStore.setState({ isCollapsed: false })
+    const { container } = render(<DesktopSidebarTiles />)
+    const search = container.querySelector<HTMLElement>('[data-dsl-picker-foot] [aria-label="Command Palette (⌘K)"]')!
+    expect(search.className).not.toMatch(/(^|\s)border(\s|-)/)
+    expect(container.querySelector('[data-nav-footer] [data-nav-collapse]')).not.toBeNull()
+  })
+
+  it("guard: Terminal: the rail's scroll fades at each end into a clear band, so no slice of a square tile shows", () => {
+    const body = tilesCss().find(([sel]) => sel.includes('html[data-style="terminal"]') && sel.includes('.dsl-rail-scroll'))?.[1]
+    expect(body, "a Terminal rule for the rail's fade").toBeTruthy()
+    for (const prop of ['-webkit-mask-image', 'mask-image']) {
+      const m = body!.match(new RegExp(`(?:^|[;\\s])${prop.replace(/-/g, '\\-')}:\\s*([^;]+);`))
+      expect(m, prop).toBeTruthy()
+      const g = m![1]
+      expect(g).toMatch(/^linear-gradient\(to bottom,/)
+      // A clear band at the top, then the fade; the fade, then a clear band at the bottom.
+      expect(g).toMatch(/transparent 0, transparent [1-9]\d*px, black \d+px/)
+      expect(g).toMatch(/black calc\(100% - \d+px\), transparent calc\(100% - [1-9]\d*px\), transparent 100%\)$/)
+    }
+  })
+})
