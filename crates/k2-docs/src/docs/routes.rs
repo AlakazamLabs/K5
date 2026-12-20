@@ -3178,8 +3178,7 @@ mod tests {
         // it offers no switch and `k2 doc` has none of these verbs yet. They are
         // named here, never skipped silently: each must still be in the
         // registry (asserted below), and wiring the switch removes this list.
-        const NOT_OFFERED: [&str; 5] =
-            ["engine_info", "switch_to_native", "switch_to_standard", "confirm_switch", "revert_switch"];
+        const NOT_OFFERED: [&str; 3] = ["engine_info", "switch_to_native", "confirm_switch"];
         let mut seen_not_offered: Vec<&str> = Vec::new();
         let mut missing = Vec::new();
         for v in md.verbs().iter().chain(text.verbs()) {
