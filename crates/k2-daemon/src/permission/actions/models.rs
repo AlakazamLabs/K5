@@ -223,11 +223,14 @@ fn is_a_change(s: &Stored) -> bool {
 
 fn facts(p: &Profile) -> String {
     let mut say = Vec::new();
-    match model_routes::program_of(p) {
+    match model_routes::card_program(p) {
         Ok(prog) => {
             say.push(format!("The program is {}.", prog.path.display()));
             for why in owners(p, &prog) {
                 say.push(format!("It takes the owner because {why}."));
+            }
+            if prog.package.is_some() {
+                say.push(format!("Files beside this program can be changed by {} and by agents that aren't fenced.", model_routes::server_user()));
             }
             if prog.pinned() {
                 say.push(format!("If that file changes, {} won't start it until you allow it again.", product_name!()));
@@ -284,7 +287,8 @@ pub(crate) fn card_values(action: &str, ctx: &Ctx) -> Vec<KeyValue> {
             settings::changes(&was.profile, &p).into_iter().map(|c| format!("{}: {} -> {}", c.setting, c.was.unwrap_or_else(none), c.now.unwrap_or_else(none))).collect();
         out.push(kv("changed", changed.join("; ")));
     }
-    if let Some(text) = model_routes::program_of(&p).ok().and_then(|g| g.script) {
+    // Only the bytes pinned: a file changed since shows nothing.
+    if let Some(text) = model_routes::card_program(&p).ok().and_then(|g| g.script) {
         out.push(kv("the script", text));
     }
     out
@@ -320,7 +324,7 @@ pub(crate) fn pin_problem(p: &Profile, prog: &review::Program) -> Option<String>
 fn check(ctx: &Ctx) -> Check {
     match asked(ctx) {
         Err(why) => Check::Moved(why),
-        Ok((_, p)) => match model_routes::program_of(&p) {
+        Ok((_, p)) => match model_routes::card_program(&p) {
             Err(e) => Check::Moved(e),
             Ok(prog) => pin_problem(&p, &prog).map_or(Check::Needed, Check::Moved),
         },
@@ -346,7 +350,7 @@ fn apply_as(ctx: &Ctx, who: &Answerer, wider: bool) -> Applied {
         Ok(a) => a,
         Err(e) => return refused("stale", e),
     };
-    let program = match model_routes::program_of(&p) {
+    let program = match model_routes::card_program(&p) {
         Ok(g) => g,
         Err(e) => return refused("stale", e),
     };

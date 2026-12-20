@@ -190,3 +190,26 @@ fn a_pinned_program_starts_as_a_private_copy_of_what_was_checked() {
     assert!(matches!(pinned_copy(&src, "../../etc", &store), Err(Pin::Changed)), "a pin is a hash, never a path");
     std::fs::remove_dir_all(&root).expect("clean up");
 }
+
+/// A package's program, pinned, starts where it is (it needs the files
+/// beside it), and only as it was allowed.
+#[cfg(unix)]
+#[test]
+fn a_pinned_package_program_starts_where_it_is() {
+    let _home = crate::test_env::TempHome::new();
+    let dir = crate::test_env::short_tmp(format!("pkg-{}", uuid::Uuid::new_v4().simple()));
+    let file = dir.join("node_modules/tool/cli.js");
+    std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+    std::fs::write(&file, "#!/usr/bin/env node\n").expect("write");
+    let mut v = crate::models::settings::new_file("p", "P", &file.to_string_lossy(), &[]);
+    v["program"]["sha256"] = file_sha256(&file).expect("hash").into();
+    v["program"]["inPlace"] = true.into();
+    let model = |v: &serde_json::Value| CustomModel::of_profile(crate::models::parse(&v.to_string()).expect("good").profile);
+    assert_eq!(model(&v).pinned_program(), Ok(Some(file.clone())), "where it is, not a copy");
+    std::fs::write(&file, "#!/usr/bin/env node\nchanged\n").expect("write");
+    assert!(model(&v).pinned_program().is_err_and(|w| w.contains("changed since P was allowed")));
+    let mut bad = v.clone();
+    bad["program"].as_object_mut().expect("program").remove("sha256");
+    assert!(crate::models::parse(&bad.to_string()).is_err(), "inPlace goes with a pin");
+    std::fs::remove_dir_all(&dir).expect("gone");
+}

@@ -206,3 +206,36 @@ fn an_llm_too_small_for_what_it_is_told_is_named() {
     assert!(why("qwen-code", Some(need)).is_some());
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
+
+/// A process that forgot its environment and left its parent is still in
+/// the terminal's session, and ends with the test: on macOS too, where a
+/// system program's environment can't be read.
+#[cfg(unix)]
+#[test]
+fn what_a_test_started_ends_even_when_it_forgot_its_mark() {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", "env -i /bin/sleep 60 >/dev/null 2>&1 & echo $!"]);
+    // SAFETY: setsid only, between fork and exec, as a terminal's start does.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let child = cmd.stdout(std::process::Stdio::piped()).spawn().expect("sh");
+    let leader = child.id() as i32;
+    let out = child.wait_with_output().expect("its output");
+    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().expect("a pid");
+    // SAFETY: asks after one process, sends nothing.
+    let alive = |p: i32| unsafe { libc::kill(p, 0) } == 0 && !std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| s.contains(") Z "));
+    assert!(alive(pid), "it outlived its shell");
+    let found = in_session(leader);
+    assert!(found.contains(&pid), "in the session: {found:?}");
+    end_pids(&found);
+    let at = std::time::Instant::now();
+    while alive(pid) && at.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(pid), "ended by its session");
+}

@@ -50,7 +50,7 @@ PY2
 
 # ── k2-daemon ──
 bite "an admin agent may add a model" $A 'Answerer::AdminAgent(_) => None,' 'Answerer::AdminAgent(_) => Some("agent".into()),' no_agent_answers_one_not_even_a_k5_admin_agent
-bite "a script changed since the card is added" $A 'Ok(_) => Some(format!("{shown} changed after it was asked for")),' 'Ok(_) => None,' a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read
+bite "a program changed since the card is added" $A 'Ok(_) => Some(format!("{shown} changed after it was asked for")),' 'Ok(_) => None,' a_pinned_program_changed_after_the_ask_is_not_added
 bite "a changed flag keeps the old test" $R 'if same && old.runs_hash == now.runs_hash {' 'if true || (same && old.runs_hash == now.runs_hash) {' a_new_name_keeps_the_test_and_a_new_flag_does_not
 bite "every agent sees every draft" $R 'Some(ws) => s.workspace_id.as_ref() == Some(ws),' 'Some(_) => true,' drafts_are_their_agents_own_and_a_member_only_looks
 bite "a shared file names this computer" $R '*f = n.into();' 'let _ = n;' a_shared_file_holds_no_secret_and_no_place_on_this_computer
@@ -73,13 +73,28 @@ bite "a size too small for the instructions is offered" crates/k2-core/src/model
 
 # ── the review's fixes (0.47.8) ──
 C=crates/k2-core/src/models; RV=$C/review.rs
-bite "a writable file outside an installer's folder is installed" $RV "let loose = by_open || inside(&open) || (writable(&path) && !inside(&installed));" "let loose = by_open || inside(&open);" only_an_installers_own_folder_makes_a_tool_installed k2-core
-bite "a file with no #! runs as a script" $RV '    if script.is_none() {
-        not_a_bare_script(&path)?;
-    }' '' only_an_installers_own_folder_makes_a_tool_installed k2-core
+bite "a file the server's user can change is installed" $RV "let installed = !agents && systems(&r.real, home) && r.links.iter().all(|l| l.parent().is_some_and(|d| systems(d, home)));" "let installed = !agents;" only_what_the_system_alone_can_change_is_installed k2-core
+bite "a link counts by where it leads only" $RV "let installed = !agents && systems(&r.real, home) && r.links.iter().all(|l| l.parent().is_some_and(|d| systems(d, home)));" "let installed = !agents && systems(&r.real, home);" a_link_counts_by_the_folder_it_stands_in k2-core
+bite "a launcher at a link on the way passes" $RV "    for at in r.links.iter().chain([&r.real]) {" "    for at in [&r.real] {" a_link_counts_by_the_folder_it_stands_in k2-core
+bite "find runs what it is handed and passes" $RV '"find", "arch", "sandbox-exec",' '"arch", "sandbox-exec",' a_shell_as_the_program_is_refused_with_what_to_do k2-core
+bite "MZ passes for a program on Unix" $RV 'b"#!", b"\x7fELF",' 'b"#!", b"MZ", b"\x7fELF",' a_file_with_no_hash_bang_is_a_program_or_nothing k2-core
+bite "a fat 64-bit Mach-O is refused" $RV 'b"\xca\xfe\xba\xbf", ' '' a_file_with_no_hash_bang_is_a_program_or_nothing k2-core
+bite "a link to nothing isn't followed" $RV '                Ok(target) => {
+                    links.push(next);' '                Ok(_) if !next.exists() => {
+                    exists = false;
+                    real = next;
+                }
+                Ok(target) => {
+                    links.push(next);' a_path_leads_where_its_links_lead_there_or_not k2-core
+bite "the card reads the file as it is now" $RV "    (have == sha256 && head.starts_with(b\"#!\")).then(|| script_text(&head).ok()).flatten()" "    let _ = have;
+    head.starts_with(b\"#!\").then(|| script_text(&head).ok()).flatten()" a_card_reads_only_the_pinned_bytes k2-core
+bite "a package's program runs as a copy" crates/k2-core/src/models/engine.rs '        if p.in_place {' '        if false {' a_pinned_package_program_starts_where_it_is k2-core
+bite "the card's script is the live file's" crates/k2-daemon/src/model_routes.rs 'Ok(review::Program { script: review::pinned_text(&path, sha), loose: true,' 'Ok(review::Program { script: program_of(p).ok().and_then(|g| g.script), loose: true,' a_card_shows_the_pinned_script_and_nothing_put_there_since
+bite "a dangling link is judged where it stands" crates/k2-daemon/src/agent_isolation.rs 'k2_core::agent_fence::resolved_refusal(&v, &k2_core::models::review::resolve(p).real, p)' 'k2_core::agent_fence::resolved_refusal(&v, &dunce::canonicalize(p).unwrap_or_else(|_| p.clone()), p)' an_agent_names_no_program_in_another_agents_folder
+bite "a fenced agent's own package passes" crates/k2-daemon/src/model_routes.rs '    program.package.as_deref().is_some_and(changes) || program.links.iter().any(|l| l.parent().is_some_and(changes))' '    program.package.as_deref().is_some_and(changes)' a_fenced_agent_names_no_package_it_could_change
+bite "what left the tree and its mark outlives the test" $M '            if session > 0 && session != libc::getsid(0) {' '            if false {' what_a_test_started_ends_even_when_it_forgot_its_mark
 bite "only the first name is looked at" $RV 'p.find.iter().find_map(|f| name_runs_text(Path::new(f)))' 'p.find.iter().take(1).find_map(|f| name_runs_text(Path::new(f)))' a_shell_as_the_program_is_refused_with_what_to_do k2-core
 bite "a versioned interpreter passes" $RV '(runs(name) || runs(bare))' 'runs(name)' a_shell_as_the_program_is_refused_with_what_to_do k2-core
-bite "a link in an agent's folder isn't looked at" $RV '        by_open |= open.iter().any(|d| standing(&hop).starts_with(d));' '' a_link_is_followed_to_its_end_and_checked_on_the_way k2-core
 bite "a login before an @ makes another host look local" crates/k2-core/src/models/profile.rs '&& to_here && plain' '&& plain' a_loopback_url_is_this_computer_and_nothing_else k2-core
 bite "a pinned program starts where anybody can change it" crates/k2-core/src/models/engine.rs '    if file_sha256(&copy).is_ok_and(|have| have == want) {
         return Ok(copy);

@@ -204,6 +204,10 @@ pub struct Profile {
     /// script a person read and allowed as it was. `find` is then one full
     /// path.
     pub sha256: Option<String>,
+    /// The pinned program needs the files beside it (a package's), so it
+    /// starts where it is, checked against [`Profile::sha256`], instead of
+    /// as the daemon's private copy.
+    pub in_place: bool,
     pub version_args: Vec<String>,
     pub launch: Launch,
     pub brief: Option<Part<Brief>>,
@@ -476,6 +480,10 @@ impl Check {
             install = self.opt_text("about", about, "install");
         }
         let (find, sha256, version_args) = self.program(root);
+        let in_place = root.get("program").and_then(|p| p.get("inPlace")).and_then(serde_json::Value::as_bool).unwrap_or(false);
+        if in_place && sha256.is_none() {
+            self.bad("program.inPlace", "goes with program.sha256");
+        }
         let launch = self.launch(root);
         let brief = self.brief(root);
         let ready = self.ready(root);
@@ -500,6 +508,7 @@ impl Check {
             install,
             find: find?,
             sha256,
+            in_place,
             version_args,
             launch,
             brief,
@@ -521,7 +530,10 @@ impl Check {
             return (None, None, Vec::new());
         };
         let Some(p) = self.object("program", v) else { return (None, None, Vec::new()) };
-        self.fields("program", p, &["find", "sha256", "versionArgs"]);
+        self.fields("program", p, &["find", "sha256", "inPlace", "versionArgs"]);
+        if p.get("inPlace").is_some_and(|v| !v.is_boolean()) {
+            self.bad("program.inPlace", "is true or false");
+        }
         let find = self.words("program", p, "find");
         if find.is_empty() {
             self.bad("program.find", "must name the program, like [\"qwen\"]");

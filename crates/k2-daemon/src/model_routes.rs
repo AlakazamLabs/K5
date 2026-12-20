@@ -599,6 +599,7 @@ fn share(text: &str) -> Result<String, No> {
     let home = k2_core::paths::home_dir().map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() > 1);
     if let Some(p) = v["program"].as_object_mut() {
         p.remove("sha256");
+        p.remove("inPlace");
         for f in p.get_mut("find").and_then(Value::as_array_mut).into_iter().flatten() {
             let name = f.as_str().and_then(|s| Path::new(s).file_name()).map(|n| n.to_string_lossy().into_owned());
             if let Some(n) = name {
@@ -1174,14 +1175,21 @@ fn in_reach(c: &Caller, p: &Profile) -> Result<(), No> {
     if named.is_empty() {
         return Ok(());
     }
-    let others: Vec<PathBuf> = agent_folders().into_iter().map(|w| dunce::canonicalize(&w).unwrap_or(w)).filter(|w| own.as_ref() != Some(w)).collect();
-    for path in &named {
-        let real = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
-        if others.iter().any(|w| real.starts_with(w) || path.starts_with(w)) && !own.as_ref().is_some_and(|o| real.starts_with(o)) {
+    reach(ws, own.as_deref(), &named)
+}
+
+/// [`in_reach`] for paths: each judged where it leads, link by link, the
+/// same whether its file is there or not ([`review::resolve`]).
+fn reach(ws: &str, own: Option<&Path>, named: &[PathBuf]) -> Result<(), No> {
+    let others: Vec<PathBuf> = agent_folders().into_iter().map(|w| dunce::canonicalize(&w).unwrap_or(w)).filter(|w| own != Some(w.as_path())).collect();
+    for path in named {
+        let r = review::resolve(path);
+        let leads = r.links.iter().chain([&r.real]);
+        if leads.clone().any(|p| others.iter().any(|w| p.starts_with(w)) && !own.is_some_and(|o| p.starts_with(o))) {
             return Err(forbidden("path_out_of_reach", format!("{} is in another agent's folder: name a program in your own folder, or an installed one", path.display())));
         }
     }
-    match crate::agent_isolation::reach_refusal_named(ws, &named, "look at") {
+    match crate::agent_isolation::reach_refusal_named(ws, named, "look at") {
         None => Ok(()),
         Some(r) => {
             let v: Value = serde_json::from_str(&r.body).unwrap_or_default();
@@ -1190,10 +1198,54 @@ fn in_reach(c: &Caller, p: &Profile) -> Result<(), No> {
     }
 }
 
-/// [`program_of`] for a caller, checked [`in_reach`] first.
+/// [`program_of`] for a caller, checked [`in_reach`] first and again on
+/// what was read: the real file and every link on the way. A fenced agent
+/// never names a package it could change itself.
 fn program_of_for(c: &Caller, p: &Profile) -> Result<review::Program, No> {
     in_reach(c, p)?;
-    program_of(p).map_err(|e| not_now("not_installed", e))
+    let program = program_of(p).map_err(|e| not_now("not_installed", e))?;
+    if let Some(ws) = c.ws.as_deref() {
+        let own = c.folder.as_deref().map(|f| dunce::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f)));
+        let read: Vec<PathBuf> = program.links.iter().cloned().chain([program.path.clone()]).collect();
+        reach(ws, own.as_deref(), &read)?;
+        if let (Some(package), Some(writes)) = (&program.package, crate::agent_isolation::fence_writes(ws)) {
+            if package_writable(&program, &writes) {
+                return Err(forbidden(
+                    "package_writable",
+                    format!("{} stands in {}, which you can change yourself, so what you ask for wouldn't be what runs. Name a program installed outside your folders", program.path.display(), package.display()),
+                ));
+            }
+        }
+    }
+    Ok(program)
+}
+
+/// The program a card and its answer go by. A pinned draft is what it pins
+/// (the path, the hash and the text of those very bytes), never the live
+/// file again; an unpinned one must still be an installed tool.
+pub(crate) fn card_program(p: &Profile) -> Result<review::Program, String> {
+    let Some(sha) = &p.sha256 else {
+        let now = program_of(p)?;
+        if now.pinned() {
+            return Err(format!("{} isn't an installed tool any more, and the draft doesn't pin it: run {CLI_NAME} model add again", now.path.display()));
+        }
+        return Ok(now);
+    };
+    let path = PathBuf::from(&p.find[0]);
+    let package = p.in_place.then(|| review::package_of(&path).unwrap_or_else(|| path.clone()));
+    Ok(review::Program { script: review::pinned_text(&path, sha), loose: true, sha256: sha.clone(), package, links: Vec::new(), path })
+}
+
+/// The name of the user this server runs as, for a person to read.
+pub(crate) fn server_user() -> String {
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| "this server's user".into())
+}
+
+/// A fenced agent could change the package `program` starts in, or a link
+/// on the way to it: `writes`, what its fence lets it write.
+fn package_writable(program: &review::Program, writes: &[PathBuf]) -> bool {
+    let changes = |p: &Path| writes.iter().any(|w| p.starts_with(w) || w.starts_with(p));
+    program.package.as_deref().is_some_and(changes) || program.links.iter().any(|l| l.parent().is_some_and(changes))
 }
 
 /// What the program of `p` is now.
@@ -1217,17 +1269,26 @@ fn add(c: &Caller, id: &str, why: &str, to: &[String], anyway: bool) -> Said {
     // What runs is the file at the end of every link, by its own path: a
     // link swapped later starts nothing new. A file anybody could change
     // starts only as it is now.
+    // A program that isn't installed is kept by its real file, whatever
+    // name or link it was found by; an installed one by its name, since it
+    // updates itself.
     let real = program.path.to_string_lossy().into_owned();
-    let sha = if program.pinned() { Some(k2_core::models::engine::file_sha256(&program.path).map_err(|e| not_now("program", e.to_string()))?) } else { None };
+    let sha = program.pinned().then(|| program.sha256.clone());
+    let in_place = program.pinned() && program.package.is_some();
     let by_path = program.pinned() || p.find.iter().any(|f| f.contains(['/', '\\']));
-    if (by_path && p.find != [real.clone()]) || p.sha256 != sha {
+    if (by_path && p.find != [real.clone()]) || p.sha256 != sha || p.in_place != in_place {
         let mut v: Value = serde_json::from_str(&s.text).map_err(|e| not_now("broken", e.to_string()))?;
         v["program"]["find"] = json!([real]);
+        let o = v["program"].as_object_mut().ok_or_else(|| not_now("broken", "its program isn't an object"))?;
         match &sha {
-            Some(sha) => v["program"]["sha256"] = json!(sha),
-            None => drop(v["program"].as_object_mut().and_then(|o| o.remove("sha256"))),
+            Some(sha) => drop(o.insert("sha256".into(), json!(sha))),
+            None => drop(o.remove("sha256")),
         }
-        s = repin(c, &s, &v.to_string(), &program.path)?;
+        match in_place {
+            true => drop(o.insert("inPlace".into(), json!(true))),
+            false => drop(o.remove("inPlace")),
+        }
+        s = repin(c, &s, &v.to_string(), &program.sha256)?;
     }
     // Its test counts for the file as it is now, so this comes after the pin.
     match tested(&s) {
@@ -1273,8 +1334,8 @@ fn add(c: &Caller, id: &str, why: &str, to: &[String], anyway: bool) -> Said {
 /// Save the same draft with its program pinned; its test still counts.
 /// The draft with its program's real path and pin. Its test still counts
 /// only for the very file that was tested.
-fn repin(c: &Caller, s: &Stored, text: &str, program: &Path) -> Result<Stored, No> {
-    let now = k2_core::models::engine::file_sha256(program).ok();
+fn repin(c: &Caller, s: &Stored, text: &str, sha256: &str) -> Result<Stored, No> {
+    let now = Some(sha256.to_string());
     let db = k2_core::db::shared();
     let conn = db.lock();
     let author = Author { by: &c.by, origin: &s.origin, workspace_id: s.workspace_id.as_deref() };

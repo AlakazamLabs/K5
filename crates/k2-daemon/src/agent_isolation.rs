@@ -203,10 +203,10 @@ pub fn reach_refusal(ws: &str, paths: &[PathBuf], what: &str) -> Option<crate::c
     Some(out_of_reach_response(ws.trim(), what, Some(path), why))
 }
 
-/// [`reach_refusal`] for paths an agent names that may not exist yet: one
-/// that is there is judged where it resolves; one that isn't, where its
-/// nearest folder that is there resolves, with the rest of its name. So
-/// whether a file exists out of the agent's reach changes nothing in the
+/// [`reach_refusal`] for paths an agent names that may not exist yet: each
+/// is judged where it leads, link by link and with `..` read as it comes,
+/// whether its file is there or not (`k2_core::models::review::resolve`).
+/// So whether a file exists out of the agent's reach changes nothing in the
 /// answer.
 pub fn reach_refusal_named(ws: &str, paths: &[PathBuf], what: &str) -> Option<crate::cli_response::CliResponse> {
     let reach = match Reach::of(ws, what) {
@@ -218,28 +218,11 @@ pub fn reach_refusal_named(ws: &str, paths: &[PathBuf], what: &str) -> Option<cr
         if !p.is_absolute() {
             return Some((p, format!("{} isn't an absolute path", p.display())));
         }
-        k2_core::agent_fence::resolved_refusal(&v, &as_it_would_resolve(p), p).map(|w| (p, w))
+        k2_core::agent_fence::resolved_refusal(&v, &k2_core::models::review::resolve(p).real, p).map(|w| (p, w))
     })?;
     Some(out_of_reach_response(ws.trim(), what, Some(path), why))
 }
 
-/// `path` with its links followed as far as it exists.
-fn as_it_would_resolve(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut at = path;
-    loop {
-        if let Ok(real) = std::fs::canonicalize(at) {
-            return rest.iter().rev().fold(real, |p, name| p.join(name));
-        }
-        match (at.parent(), at.file_name()) {
-            (Some(up), Some(name)) => {
-                rest.push(name.to_os_string());
-                at = up;
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
-}
 
 /// Files the daemon read for an agent, each from the handle it checked
 /// (review F3), copied into a folder only the daemon writes
@@ -1447,6 +1430,26 @@ pub fn audit_body_passport(t: &str, place: &str) -> bool {
 pub fn owner_in(params: &std::collections::HashMap<String, String>) -> bool {
     let owner = k2_core::hook_config::get_token();
     params.get("token").is_some_and(|t| !owner.is_empty() && ct_eq(t.trim(), owner))
+}
+
+/// What a fenced agent `ws` can change (its fence's read-write folders);
+/// `None` when it isn't fenced.
+pub fn fence_writes(ws: &str) -> Option<Vec<PathBuf>> {
+    let (workspace, fenced) = workspace_and_fence(ws);
+    if !fenced {
+        return None;
+    }
+    let home = k2_core::paths::home_dir()?;
+    let k2_home = k2_core::paths::k2_home();
+    let tmp = k2_home.join("agents").join(ws).join("tmp");
+    let workspace = workspace.unwrap_or_else(|| PathBuf::from("/nonexistent-k2-workspace"));
+    let env = std::collections::BTreeMap::new();
+    let inputs = k2_core::agent_fence::ViewInputs { home: &home, k2_home: &k2_home, workspace: &workspace, tmp_dir: &tmp, given: &env, own_secrets: None, launchers: &[], workspaces: None };
+    match k2_core::agent_fence::default_view(&inputs) {
+        Ok(v) => Some(v.rw.into_iter().map(PathBuf::from).map(|p| dunce::canonicalize(&p).unwrap_or(p)).collect()),
+        // No view: everything it might write counts, its home included.
+        Err(_) => Some(vec![home, workspace]),
+    }
 }
 
 /// Why agent `ws`'s next session couldn't be fenced (`default_view`'s

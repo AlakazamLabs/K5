@@ -126,6 +126,7 @@ pub fn apply(root: &mut Value, name: &str, value: &str) -> Result<(), String> {
         (_, true) => None,
         ("program", _) => {
             object(root, "program").remove("sha256");
+            object(root, "program").remove("inPlace");
             Some(json!([value]))
         }
         ("args" | "auto-approve" | "reopen", _) => Some(json!(words(value))),

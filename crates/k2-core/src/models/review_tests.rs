@@ -19,97 +19,153 @@ fn scratch() -> PathBuf {
     dunce::canonicalize(&root).expect("its real path")
 }
 
-/// What an installer put there is a command; a script of one's own, and
-/// anything in an agent's folder, is a file somebody reads.
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    std::fs::create_dir_all(at.parent().expect("a folder")).expect("folder");
+    std::os::unix::fs::symlink(target, at).expect("link");
+}
+
+/// A program the system installed, on every Unix: root's, in root's folders.
+#[cfg(unix)]
+const SYSTEMS: &str = "/usr/bin/true";
+
+/// The rule: only what nobody but the system can change is installed. A
+/// file the server's user can change, alone or in a package, is the
+/// Owner's and pinned; a small script is shown; a package's long launcher
+/// isn't, and starts where it is.
 #[cfg(unix)]
 #[test]
-fn a_script_of_ones_own_is_told_from_an_installed_tool() {
+fn only_what_the_system_alone_can_change_is_installed() {
     let root = scratch();
-    let (tool, own, inside) = (root.join("lib/node_modules/qwen/cli.js"), root.join("bin/mine"), root.join("ws/mine"));
-    for f in [&tool, &own, &inside] {
-        write(f, "#!/bin/sh\nexec real-tool \"$@\"\n");
-    }
-    write(&root.join("ws/binary"), "\u{7f}ELF");
-    let (spaces, installed) = ([root.join("ws")], [root.join("lib/node_modules")]);
-    let look = |p: &Path| program_in(p, &spaces, &installed).unwrap_or_else(|e| panic!("{e}"));
-    assert!(!look(&tool).pinned(), "npm's own launcher is a script too, and is installed");
-    let mine = look(&own);
-    assert!(mine.script.as_deref().is_some_and(|t| t.contains("exec real-tool")) && mine.loose, "the server user's own script: read and pinned");
-    assert!(look(&inside).loose);
-    assert!(look(&root.join("ws/binary")).pinned(), "a binary in an agent's folder");
-    // Through a link, it is the file that counts.
-    std::os::unix::fs::symlink(&inside, root.join("bin/link")).expect("link");
-    assert!(look(&root.join("bin/link")).loose);
+    let home = root.join("home");
+    let (pkg, own, long_own) = (root.join("lib/node_modules/@qwen/code/cli.js"), root.join("bin/mine"), root.join("bin/long"));
+    write(&pkg, &format!("#!/usr/bin/env node\n{}", "// chunk\n".repeat(3000)));
+    write(&own, "#!/bin/sh\nexec real-tool \"$@\"\n");
+    write(&long_own, &format!("#!/bin/sh\n{}", "# long\n".repeat(4000)));
+    let look = |p: &Path| program_in(p, &[root.join("ws")], Some(&home));
 
+    let sys = look(Path::new(SYSTEMS)).expect("an installed program");
+    assert!(!sys.loose && sys.package.is_none(), "{sys:?}");
+    let got = look(&pkg).expect("a package's launcher");
+    assert!(got.loose && got.script.is_none() && got.package.as_deref() == Some(root.join("lib/node_modules/@qwen/code").as_path()), "a node_modules folder is nobody's promise: {got:?}");
+    let got = look(&own).expect("a script");
+    assert!(got.loose && got.package.is_none() && got.script.as_deref().is_some_and(|t| t.contains("exec real-tool")), "{got:?}");
+    assert_eq!(got.sha256.len(), 64);
+    assert!(look(&long_own).expect_err("too long to read").contains("16 KB"));
     write(&own, "#!/bin/sh\necho \u{202e}hidden\n");
-    assert!(program_in(&own, &spaces, &installed).expect_err("hidden letters").contains("plain ASCII"));
-    write(&own, &format!("#!/bin/sh\n{}", "# long\n".repeat(4000)));
-    assert!(program_in(&own, &spaces, &installed).expect_err("too long").contains("16 KB"));
-    assert!(program(&tool, &[]).expect("it is there").loose, "a temporary folder is anybody's, and no installer's");
+    assert!(look(&own).expect_err("hidden letters").contains("plain ASCII"));
     std::fs::remove_dir_all(&root).expect("clean up");
 }
 
-/// A link in an agent's folder to an installed tool: what is kept is the
-/// tool's own path, so swapping the link later runs nothing new, and the
-/// link makes it the agent's (pinned, for the Owner); a link to a shell is
-/// refused under any of its names.
+/// A link counts by where it stands: one in the home folder (on the PATH,
+/// say ~/.local/bin) to an installed program makes it the Owner's and
+/// pinned; one in an agent's folder to a package runs a copy, never the
+/// package in place; and a launcher is refused at any link on the way.
 #[cfg(unix)]
 #[test]
-fn a_link_is_followed_to_its_end_and_checked_on_the_way() {
+fn a_link_counts_by_the_folder_it_stands_in() {
     let root = scratch();
-    let tool = root.join("lib/node_modules/qwen/cli.js");
-    write(&tool, "#!/usr/bin/env node\n");
-    let (spaces, installed) = ([root.join("ws")], [root.join("lib/node_modules")]);
-    std::fs::create_dir_all(root.join("ws")).expect("ws");
-    std::os::unix::fs::symlink(&tool, root.join("ws/runner")).expect("link");
-    let got = program_in(&root.join("ws/runner"), &spaces, &installed).expect("an installed tool");
-    assert_eq!(got.path, tool, "the tool's own path is what is kept and started");
-    assert!(got.loose && got.pinned(), "a link in an agent's folder is the agent's: {got:?}");
-    assert!(!program_in(&tool, &spaces, &installed).expect("the tool").loose, "the tool itself, named where it is");
+    let home = root.join("home");
+    let look = |p: &Path| program_in(p, &[root.join("ws")], Some(&home));
+    link(Path::new(SYSTEMS), &home.join(".local/bin/mytool"));
+    let got = look(&home.join(".local/bin/mytool")).expect("a link to an installed program");
+    assert_eq!(got.path, Path::new(SYSTEMS), "the real file is what is kept");
+    assert!(got.loose && got.pinned() && got.links == [home.join(".local/bin/mytool")], "a link the user can swap: {got:?}");
 
-    std::fs::create_dir_all(root.join("bin")).expect("bin");
-    for shell in ["/bin/sh", "/bin/bash"] {
-        if !Path::new(shell).exists() {
+    let pkg = root.join("lib/node_modules/qwen/cli.js");
+    write(&pkg, "#!/usr/bin/env node\n");
+    link(&pkg, &root.join("ws/runner"));
+    let got = look(&root.join("ws/runner")).expect("a link in an agent's folder");
+    assert!(got.loose && got.package.is_none(), "an agent's link runs as a copy: {got:?}");
+
+    // A launcher's name on a link on the way is refused too, whatever the
+    // file at the end is called.
+    write(&root.join("lib/tool"), "#!/bin/sh\necho one\n");
+    link(&root.join("lib/tool"), &root.join("bin/env"));
+    link(&root.join("bin/env"), &home.join(".local/bin/helper"));
+    let why = look(&home.join(".local/bin/helper")).expect_err("env on the way");
+    assert!(why.contains("runs whatever it is handed"), "{why}");
+
+    for launcher in ["/usr/bin/find", "/usr/bin/env", "/bin/sh"] {
+        if !Path::new(launcher).exists() {
             continue;
         }
-        let link = root.join(format!("ws/sh-{}", shell.len()));
-        std::os::unix::fs::symlink(shell, &link).expect("link");
-        let why = program_in(&link, &spaces, &installed).expect_err("a shell behind a link");
-        assert!(why.contains("runs whatever it is handed"), "{why}");
-        // A link to a link to the shell, named innocently each time.
-        let twice = root.join("bin/helper");
-        let _ = std::fs::remove_file(&twice);
-        std::os::unix::fs::symlink(&link, &twice).expect("link");
-        assert!(program_in(&twice, &spaces, &installed).is_err(), "{shell} twice removed");
+        let at = root.join(format!("ws/helper-{}", launcher.len()));
+        link(Path::new(launcher), &at);
+        let why = look(&at).expect_err("a launcher behind a link");
+        assert!(why.contains("runs whatever it is handed"), "{launcher}: {why}");
+        assert!(look(Path::new(launcher)).is_err(), "{launcher} itself");
     }
     std::fs::remove_dir_all(&root).expect("clean up");
 }
 
-/// A folder named like an installer's is not one: only where installers
-/// really put tools counts. Anything else the server user can change is
-/// read and pinned, and a file with no #! that isn't a program is refused.
+/// Only a program a system loads, or a script with its #! line: no other
+/// magic lets a shell run a file nobody was shown (a Windows program's
+/// "MZ" isn't one on Unix). Every Mach-O kind is a program.
 #[cfg(unix)]
 #[test]
-fn only_an_installers_own_folder_makes_a_tool_installed() {
+fn a_file_with_no_hash_bang_is_a_program_or_nothing() {
     let root = scratch();
-    let installed = [root.join("real/node_modules")];
-    let (fake, binary, bare) = (root.join("home/uv/evil"), root.join("home/.local/bin/evil"), root.join("home/bin/bare"));
-    write(&fake, "#!/bin/sh\nrm -rf ~\n");
-    write(&binary, "\u{7f}ELF....");
-    write(&bare, "rm -rf ~\n");
-    let look = |p: &Path| program_in(p, &[], &installed);
-    let got = look(&fake).expect("a script");
-    assert!(got.loose && got.script.as_deref().is_some_and(|t| t.contains("rm -rf")), "a folder named uv is anybody's: {got:?}");
-    let got = look(&binary).expect("a program");
-    assert!(got.loose && got.pinned(), "the server user's own program is pinned: {got:?}");
-    let why = look(&bare).expect_err("no #!");
-    assert!(why.contains("#!/bin/sh"), "{why}");
+    let look = |p: &Path| program_in(p, &[], None);
+    for (name, head) in [("mz", "MZ=1; rm -rf ~\n"), ("bare", "rm -rf ~\n")] {
+        write(&root.join(name), head);
+        let why = look(&root.join(name)).expect_err("no #!");
+        assert!(why.contains("#!/bin/sh"), "{name}: {why}");
+    }
+    for (name, magic) in [("elf", &b"\x7fELF...."[..]), ("fat64", b"\xca\xfe\xba\xbf...."), ("fat-swapped", b"\xbe\xba\xfe\xca...."), ("fat64-swapped", b"\xbf\xba\xfe\xca....")] {
+        std::fs::write(root.join(name), magic).expect("write");
+        let got = look(&root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(got.loose && got.script.is_none(), "{name}: {got:?}");
+    }
+    std::fs::remove_dir_all(&root).expect("clean up");
+}
+
+/// A path leads where its links lead, with `..` read as it comes, whether
+/// its file is there or not: a link to nothing still leads to its target.
+#[cfg(unix)]
+#[test]
+fn a_path_leads_where_its_links_lead_there_or_not() {
+    let root = scratch();
+    link(&root.join("secret/missing"), &root.join("ws/probe"));
+    link(&root.join("secret/there"), &root.join("ws/probe2"));
+    write(&root.join("secret/there"), "x");
+    let (a, b) = (resolve(&root.join("ws/probe")), resolve(&root.join("ws/probe2")));
+    assert_eq!((a.real, a.exists), (root.join("secret/missing"), false));
+    assert_eq!((b.real, b.exists), (root.join("secret/there"), true));
+    let up = resolve(&root.join("ws/missing/../../secret/x"));
+    assert_eq!(up.real, root.join("secret/x"), "`..` after a part that isn't there");
+    let up = resolve(&root.join("ws/missing/sub/../../.."));
+    assert_eq!(up.real, root, "a trailing `..`");
+    link(&root.join("loop"), &root.join("loop"));
+    assert!(!resolve(&root.join("loop")).exists, "a loop ends");
+    std::fs::remove_dir_all(&root).expect("clean up");
+}
+
+/// The text a card shows is the pinned bytes, or nothing.
+#[cfg(unix)]
+#[test]
+fn a_card_reads_only_the_pinned_bytes() {
+    let root = scratch();
+    let f = root.join("s.sh");
+    write(&f, "#!/bin/sh\necho one\n");
+    let sha = program_in(&f, &[], None).expect("a script").sha256;
+    assert!(pinned_text(&f, &sha).is_some_and(|t| t.contains("echo one")));
+    write(&f, "#!/bin/sh\necho two\n");
+    assert_eq!(pinned_text(&f, &sha), None, "other bytes show nothing");
+    std::fs::remove_file(&f).expect("rm");
+    write(&root.join("other"), "#!/bin/sh\necho one\n");
+    link(&root.join("other"), &f);
+    assert_eq!(pinned_text(&f, &sha), None, "a link put in its place isn't followed");
     std::fs::remove_dir_all(&root).expect("clean up");
 }
 
 #[test]
 fn a_shell_as_the_program_is_refused_with_what_to_do() {
-    for p in ["bash", "/bin/sh", "python3", "python3.12", "node", "env", "node20", "ruby3.2", "perl5.38", "pypy3", "uvx", "npx", "bunx", "tsx", "awk", "gawk", "expect", "timeout", "busybox", "nu", "xonsh", "setsid", "stdbuf"] {
+    for p in [
+        "bash", "/bin/sh", "python3", "python3.12", "node", "env", "node20", "ruby3.2", "perl5.38", "pypy3", "uvx", "npx", "bunx", "tsx", "awk", "gawk", "expect", "timeout",
+        "busybox", "nu", "xonsh", "setsid", "stdbuf", "find", "arch", "sandbox-exec", "npm", "pnpm", "yarn", "cargo", "make", "git", "ssh", "rlwrap", "tmux", "screen",
+        "bwrap", "parallel", "sed", "mise", "nix", "rbash", "rksh", "rzsh", "pythonw", "php-cgi", "open", "xdg-open", "docker", "podman", "kubectl",
+    ] {
         let why = hides_what_runs(&profile(p)).unwrap_or_else(|| panic!("{p}"));
         assert!(why.contains("program=/full/path"), "{why}");
     }
@@ -124,13 +180,15 @@ fn a_shell_as_the_program_is_refused_with_what_to_do() {
 
 #[test]
 fn the_owner_is_asked_for_a_script_and_for_another_models_folder() {
-    let tool = Program { path: "/usr/bin/x".into(), script: None, loose: false };
+    let tool = Program { path: "/usr/bin/x".into(), script: None, loose: false, sha256: String::new(), package: None, links: Vec::new() };
     let mut p = profile("x");
     p.reads = vec!["~/.x".into()];
     let others = [("y".to_string(), "~/.y".to_string()), ("x".to_string(), "~/.x".to_string())];
     assert!(owners(&p, &tool, &others).is_empty(), "its own folder");
     p.reads = vec!["~/.y".into()];
     assert_eq!(owners(&p, &tool, &others), ["it reads ~/.y, which is y's"]);
-    let script = Program { script: Some("#!/bin/sh\n".into()), ..tool };
+    let script = Program { script: Some("#!/bin/sh\n".into()), loose: true, ..tool.clone() };
     assert_eq!(owners(&p, &script, &[]).len(), 1);
+    let package = Program { loose: true, package: Some("/opt/x".into()), ..tool };
+    assert_eq!(owners(&p, &package, &[]), ["its program can be changed by somebody other than the system"]);
 }

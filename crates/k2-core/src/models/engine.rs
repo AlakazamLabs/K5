@@ -160,6 +160,14 @@ impl CustomModel {
         let Some(p) = self.profile.as_ref() else { return Ok(None) };
         let Some(want) = p.sha256.as_deref() else { return Ok(None) };
         let file = &p.find[0];
+        if p.in_place {
+            // A package's program starts where it is, as it was allowed.
+            return match file_sha256(std::path::Path::new(file)) {
+                Ok(have) if have == want => Ok(Some(std::path::PathBuf::from(file))),
+                Ok(_) => Err(format!("{file} changed since {} was allowed", self.name)),
+                Err(e) => Err(format!("{file} can't be read: {e}")),
+            };
+        }
         match pinned_copy(std::path::Path::new(file), want, &crate::paths::k2_home().join("bin").join(".models")) {
             Ok(copy) => Ok(Some(copy)),
             Err(Pin::Changed) => Err(format!("{file} changed since {} was allowed", self.name)),

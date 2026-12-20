@@ -237,6 +237,9 @@ struct Test<'a> {
     too_small: Option<String>,
     /// The SHA-256 of the program file it started.
     program_sha256: Option<String>,
+    /// The cgroup of the session's own scope (Linux), where every process it
+    /// starts stays.
+    scope: Option<String>,
 }
 
 /// What came of waiting for an answer.
@@ -270,6 +273,7 @@ impl<'a> Test<'a> {
             keys: Vec::new(),
             too_small: None,
             program_sha256: None,
+            scope: None,
         }
     }
 
@@ -439,6 +443,7 @@ impl<'a> Test<'a> {
             .map_err(|r| r.to_error_string())?;
         let mut isolation = crate::agent_isolation::for_spawn(&sid, &ws, &self.place.folder, true, false);
         crate::agent_isolation::give(isolation.as_mut(), &HashMap::new(), None);
+        self.scope = isolation.as_ref().and_then(|i| i.scope.as_ref()?.cgroup(&i.ws));
         let cfg = DaemonPtyConfig {
             session_id: sid,
             cols: 120,
@@ -459,12 +464,19 @@ impl<'a> Test<'a> {
     /// Stop what runs now, with everything it started.
     fn stop(&mut self) {
         if let Some(l) = self.live.take() {
-            let ids = tree(l.0.child_pid());
+            let leader = l.0.child_pid();
+            let ids = tree(leader);
+            // Its terminal's session: a process that left the tree, or forgot
+            // its environment, is still in it.
+            let session = leader.map(in_session).unwrap_or_default();
             l.0.kill();
             // A child that made its own group outlives a group's end.
             end(&ids);
-            // One that left the tree too still carries the test's address.
+            end_pids(&session);
+            // One that left the tree and the session still carries the
+            // test's address, and on Linux stays in its scope.
             end_marked(&self.addr);
+            end_scope(self.scope.as_deref());
         }
     }
 
@@ -999,6 +1011,58 @@ fn end_marked(addr: &str) {
     }
 }
 
+/// Every process in the terminal session `leader` leads, but this daemon.
+fn in_session(leader: i32) -> Vec<i32> {
+    #[cfg(unix)]
+    {
+        let me = std::process::id() as i32;
+        // SAFETY: getsid only reads the process table.
+        pids().into_iter().map(|p| p as i32).filter(|p| *p != me && *p > 1 && unsafe { libc::getsid(*p) } == leader).collect()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = leader;
+        Vec::new()
+    }
+}
+
+/// End `pids`, each only while it is still in the session it was found in.
+fn end_pids(pids: &[i32]) {
+    #[cfg(unix)]
+    for pid in pids {
+        // SAFETY: getsid reads; kill signals one process of the test's session.
+        unsafe {
+            let session = libc::getsid(*pid);
+            if session > 0 && session != libc::getsid(0) {
+                libc::kill(*pid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pids;
+}
+
+/// End everything left in the session's own scope (Linux, cgroup v2).
+fn end_scope(cgroup: Option<&str>) {
+    #[cfg(target_os = "linux")]
+    if let Some(cg) = cgroup.filter(|c| c.starts_with('/') && !c.contains("..")) {
+        let dir = format!("/sys/fs/cgroup{cg}");
+        if let Err(e) = std::fs::write(format!("{dir}/cgroup.kill"), "1") {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                // A root-placed scope: whatever is still in it, one by one.
+                let procs = std::fs::read_to_string(format!("{dir}/cgroup.procs")).unwrap_or_default();
+                let me = std::process::id().to_string();
+                for pid in procs.lines().filter(|p| *p != me).filter_map(|p| p.trim().parse::<i32>().ok()) {
+                    // SAFETY: signals one process of the test's own scope.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cgroup;
+}
+
 /// Every process number on this computer.
 fn pids() -> Vec<i64> {
     #[cfg(target_os = "linux")]
@@ -1011,12 +1075,37 @@ fn pids() -> Vec<i64> {
 
 /// Elsewhere the session's own end (its process group, or the tree on
 /// Windows) is what there is.
-#[cfg(not(target_os = "linux"))]
+/// macOS: every process under `pid`, with its start time.
+#[cfg(target_os = "macos")]
+fn tree(pid: Option<i32>) -> Vec<(i32, u64)> {
+    let (mut under, mut next) = (Vec::new(), pid.into_iter().collect::<Vec<_>>());
+    while let Some(p) = next.pop() {
+        for child in k2_core::mac_proc::child_pids(p) {
+            if let Some(i) = k2_core::mac_proc::bsd_info(child) {
+                under.push((child, i.start_sec));
+                next.push(child);
+            }
+        }
+    }
+    under
+}
+
+#[cfg(target_os = "macos")]
+fn end(ids: &[(i32, u64)]) {
+    for (pid, at) in ids {
+        if k2_core::mac_proc::bsd_info(*pid).is_some_and(|i| i.start_sec == *at) {
+            // SAFETY: signals one process this test started, still the same.
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn tree(_: Option<i32>) -> Vec<(i32, u64)> {
     Vec::new()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn end(_: &[(i32, u64)]) {}
 
 #[cfg(test)]

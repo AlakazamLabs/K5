@@ -338,8 +338,11 @@ fn a_script_is_the_owners_to_allow_and_starts_only_as_it_was_read() {
 /// An agent names no program it couldn't read itself: none in another
 /// agent's folder, and the answer is the same whether the file is there or
 /// not, so it tells nothing about it.
+#[cfg(unix)]
 #[test]
 fn an_agent_names_no_program_in_another_agents_folder() {
+    // A credential folder of its own home, to point a link at.
+    let _home = k2_core::test_env::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
     let _bin = Bin::new();
     let (mine, theirs) = (seed("mo"), seed("mt"));
@@ -362,7 +365,66 @@ fn an_agent_names_no_program_in_another_agents_folder() {
         said.push(hint);
     }
     assert_eq!(said[0], said[1], "the same words whether the file is there or not");
+
+    // Through its own folder: a link to their file, there or not, and a
+    // `..` past a folder that isn't there, read the same.
+    let here = folder(&mine);
+    std::fs::create_dir_all(&here).expect("my folder");
+    std::os::unix::fs::symlink(there.join("notes"), here.join("probe")).expect("link");
+    std::os::unix::fs::symlink(there.join("not-there"), here.join("probe2")).expect("link");
+    let up = |name: &str| format!("{}/missing/../../{}/{name}", here.display(), there.file_name().expect("a name").to_string_lossy());
+    let mut said = Vec::new();
+    for (line, name) in [(here.join("probe").to_string_lossy().into_owned(), "probe"), (here.join("probe2").to_string_lossy().into_owned(), "probe2"), (up("notes"), "notes"), (up("not-there"), "not-there")] {
+        let (code, v) = k2_json(&me, &["draft", &uid("peek"), "--command", &line], None);
+        assert_eq!((code, v["error"]["code"].as_str()), (3, Some("path_out_of_reach")), "{line}: {v}");
+        said.push(v["error"]["hint"].as_str().expect("a hint").replace(&line, "<it>").replace(name, "<name>"));
+    }
+    assert!(said.windows(2).all(|w| w[0] == w[1]), "{said:?}");
+
+    // A link to a credential file, there or not: refused alike.
+    let ssh = k2_core::paths::home_dir().expect("a home").join(".ssh");
+    std::fs::create_dir_all(&ssh).expect("folder");
+    std::fs::write(ssh.join("id_test"), "key").expect("write");
+    std::os::unix::fs::symlink(ssh.join("id_test"), here.join("probe3")).expect("link");
+    std::os::unix::fs::symlink(ssh.join("id_missing"), here.join("probe4")).expect("link");
+    let mut said = Vec::new();
+    for (name, target) in [("probe3", "id_test"), ("probe4", "id_missing")] {
+        let line = here.join(name).to_string_lossy().into_owned();
+        let (code, v) = k2_json(&me, &["draft", &uid("peek"), "--command", &line], None);
+        assert_eq!((code, v["error"]["code"].as_str()), (3, Some("path_out_of_reach")), "{line}: {v}");
+        said.push(v["error"]["hint"].as_str().expect("a hint").replace(&line, "<it>").replace(name, "<name>").replace(target, "<target>"));
+    }
+    assert_eq!(said[0], said[1]);
     let _ = std::fs::remove_dir_all(&there);
+    let _ = std::fs::remove_dir_all(&here);
+}
+
+/// The card shows only the bytes pinned at add: the script swapped for a
+/// link to another agent's file in between shows nothing of it.
+#[cfg(unix)]
+#[test]
+fn a_card_shows_the_pinned_script_and_nothing_put_there_since() {
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let bin = Bin::new();
+    let (ws, id) = (seed("mp"), uid("helper"));
+    let me = agent(&ws);
+    ok(&me, &["draft", &id, "--command", "helper"]);
+    passed(&id);
+    let (card, request, shown) = asked(&ws, &id);
+    assert!(shown.to_string().contains("echo one"), "{shown}");
+    let other = bin.dir.join("theirs");
+    std::fs::create_dir_all(&other).expect("folder");
+    // Runnable, so the live path would start and show it.
+    k2_core::test_env::write_executable(&other.join("secret.sh"), "#!/bin/sh\necho their secret plan\n");
+    let helper = bin.dir.join("own/helper");
+    std::fs::remove_file(&helper).expect("rm");
+    std::os::unix::fs::symlink(other.join("secret.sh"), &helper).expect("link");
+    let r = row(&request);
+    let values = format!("{:?}", crate::permission::actions::models::card_values(&r.action, &crate::permission::present::ctx_of(&r)));
+    assert!(!values.contains("their secret plan") && !values.contains("echo one"), "{values}");
+    let after = view(&ws, &card).to_string();
+    assert!(!after.contains("their secret plan"), "{after}");
 }
 
 /// An agent in a sandbox starts nothing on the server and asks no model
@@ -415,7 +477,7 @@ fn a_pin_that_cant_be_checked_is_a_no() {
         p.sha256 = sha.map(str::to_string);
         p
     };
-    let prog = |path: &Path| review::Program { path: path.to_path_buf(), script: Some("#!/bin/sh\n".into()), loose: true };
+    let prog = |path: &Path| review::Program { path: path.to_path_buf(), script: Some("#!/bin/sh\n".into()), loose: true, sha256: String::new(), package: None, links: Vec::new() };
     assert_eq!(pin_problem(&profile(&file, Some(&sha)), &prog(&file)), None);
     let gone = dir.join("gone");
     assert!(pin_problem(&profile(&gone, Some(&sha)), &prog(&gone)).is_some_and(|w| w.contains("can't be read")), "unreadable is a no");
@@ -653,3 +715,41 @@ fn a_draft_is_short_and_a_missing_program_comes_first() {
     let next = said.split_once("Next: ").map(|(_, n)| n).unwrap_or_else(|| panic!("{said}"));
     assert!(next.starts_with("ask your person whether to install") && next.contains("get-helper"), "{said}");
 }
+
+/// A fenced agent names no package it could change itself, nor one reached
+/// through a link in a folder it writes.
+#[test]
+fn a_fenced_agent_names_no_package_it_could_change() {
+    let prog = |package: &str, links: &[&str]| review::Program {
+        path: PathBuf::from(format!("{package}/cli.js")),
+        script: None,
+        loose: true,
+        sha256: String::new(),
+        package: Some(PathBuf::from(package)),
+        links: links.iter().map(PathBuf::from).collect(),
+    };
+    let writes = [PathBuf::from("/home/u/ws"), PathBuf::from("/home/u/.npm")];
+    assert!(package_writable(&prog("/home/u/.npm/lib/node_modules/tool", &[]), &writes), "a package in a folder it writes");
+    assert!(package_writable(&prog("/home/u", &[]), &writes), "a folder it writes inside the package");
+    assert!(package_writable(&prog("/opt/homebrew/lib/node_modules/tool", &["/home/u/ws/bin/tool"]), &writes), "a link it could swap");
+    assert!(!package_writable(&prog("/opt/homebrew/lib/node_modules/tool", &["/opt/homebrew/bin/tool"]), &writes));
+}
+
+/// A pinned program that isn't a script (nothing on the card changes when
+/// it does) is still allowed only as it was asked for.
+#[test]
+fn a_pinned_program_changed_after_the_ask_is_not_added() {
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let bin = Bin::new();
+    bin.write("own/tool", "\u{7f}ELF one");
+    let (ws, id) = (seed("mb"), uid("tool"));
+    ok(&agent(&ws), &["draft", &id, "--command", "tool"]);
+    passed(&id);
+    let (card, request, _) = asked(&ws, &id);
+    bin.write("own/tool", "\u{7f}ELF two");
+    let (_, a) = answer_as("owner", &ws, &card, json!({ "answer": "Allow" }));
+    assert!(preset_now(&id).is_none(), "{a}");
+    assert_eq!(row(&request).state, RequestState::Stale, "{a}");
+}
+
