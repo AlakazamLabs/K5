@@ -21,7 +21,10 @@ use k2_root_proto::k2_db;
 use k2_root_proto::pg_major::PG_SOCKET_DIR;
 
 const DB: &str = "ws_jobs";
-const PORTS: [(u32, u16); 2] = [(16, 5479), (17, 5480)];
+/// The two clusters' ports, in the compute job's range when it runs in one.
+fn ports() -> [(u32, u16); 2] {
+    [(16, super::job_port(5479)), (17, super::job_port(5480))]
+}
 
 struct Pg {
     root: PathBuf,
@@ -95,7 +98,7 @@ impl Pg {
         );
     }
     fn sql(&self, m: u32, db: &str, sql: &str) -> String {
-        let port = PORTS.iter().find(|p| p.0 == m).unwrap().1.to_string();
+        let port = ports().iter().find(|p| p.0 == m).unwrap().1.to_string();
         let args: Vec<String> = [
             "-X",
             "-q",
@@ -125,7 +128,7 @@ impl Pg {
 
 impl Drop for Pg {
     fn drop(&mut self) {
-        for (m, _) in PORTS {
+        for (m, _) in ports() {
             let _ = Command::new(Self::bin(m, "pg_ctl"))
                 .args(["-D", &self.data(m), "-m", "immediate", "-w", "stop"])
                 .output();
@@ -186,7 +189,7 @@ fn wire(t: &T, pg: &Rc<Pg>) {
                 }
             }
             if rest[0] == PG_LSCLUSTERS {
-                let rows: String = PORTS
+                let rows: String = ports()
                     .iter()
                     .map(|(m, p)| format!("{m} main {p} online postgres /var/lib/postgresql/{m}/main /var/log/postgresql/postgresql-{m}-main.log\n"))
                     .collect();
@@ -252,7 +255,7 @@ fn move_real_pg() {
     let mut t = box_root();
     t.ctx.waits = true;
     t.ctx.lock_timeout_ms = 5_000;
-    for (m, _) in PORTS {
+    for (m, _) in ports() {
         bins(&t.root, m);
     }
     for b in [PG_LSCLUSTERS, PG_CREATECLUSTER, SS] {
@@ -269,7 +272,7 @@ fn move_real_pg() {
         &["/var/lib/postgresql/16", "/var/lib/postgresql/17"],
     );
     wire(&t, &pg);
-    for (m, port) in PORTS {
+    for (m, port) in ports() {
         pg.start(m, port);
         roles(&pg, m);
     }

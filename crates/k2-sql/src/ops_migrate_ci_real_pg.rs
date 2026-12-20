@@ -22,13 +22,13 @@ use crate::cluster::{self, Cluster};
 use crate::secrets::FileSecretStore;
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5483;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5483);
 
 #[test]
 #[ignore = "runs only with REALPG_CIMIGRATE=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_ci_migrations_settle_deferred_work_before_the_check() {
     assert_eq!(std::env::var("REALPG_CIMIGRATE").as_deref(), Ok("1"), "REALPG_CIMIGRATE=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "rcm");
+    let (srv, _stop) = Server::start(*PORT, "rcm");
     let major = srv.major();
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();
@@ -59,14 +59,14 @@ fn real_pg_ci_migrations_settle_deferred_work_before_the_check() {
         // the database's cluster (the other paths go through `srv`).
         let h = k2_core::db::shared();
         let conn = h.lock();
-        let mut cl = Cluster::layout(major, PORT, "created");
+        let mut cl = Cluster::layout(major, *PORT, "created");
         cl.state = "online".into();
         cluster::record_in(&conn, &cl, true).unwrap();
     }
     let db = created["name"].as_str().expect("name").to_string();
     let row = crate::ops::target_row(&ws, Some(&db)).expect("row");
     let port = crate::ops::cluster_of(&db).expect("cluster").port;
-    assert_eq!(port, PORT, "the database's cluster is on record at the test server's port");
+    assert_eq!(port, *PORT, "the database's cluster is on record at the test server's port");
     eprintln!("db={db} major={major} port={port}");
 
     let run = |version: &str, name: &str, sql: &str| crate::routes::with_test_ops(srv, || crate::ops::migrate_sql(srv, &secrets, &row, version, name, sql));

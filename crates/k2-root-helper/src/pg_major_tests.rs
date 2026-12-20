@@ -2162,6 +2162,16 @@ fn a_k2_words_wal_archive_conf_is_current_and_restarts_nothing() {
 mod pg_restore_tests;
 
 // Point-in-time restore against a real Postgres (`#[ignore]`, REALPG_PITR=1).
+/// A drill's fixed port, moved into the compute job's own port range when it
+/// runs in one (`K2_JOB_PORT_BASE`, `K2_JOB_PORT_COUNT`, read when it runs).
+/// The same rule as k2-core's `test_env::job_port`, which this crate
+/// doesn't link.
+pub(crate) fn job_port(fixed: u16) -> u16 {
+    let number = |k: &str| std::env::var(k).ok().and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+    let (Some(base), Some(count)) = (number("K2_JOB_PORT_BASE"), number("K2_JOB_PORT_COUNT")) else { return fixed };
+    base.checked_add(u32::from(fixed) % count).and_then(|p| u16::try_from(p).ok()).unwrap_or(fixed)
+}
+
 #[path = "pitr_real_pg.rs"]
 mod pitr_real_pg;
 

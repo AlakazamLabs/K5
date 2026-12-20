@@ -39,7 +39,7 @@ use serde_json::{json, Value as J};
 use super::*;
 use crate::sysops::{RealSystemOps, SystemOps};
 
-const PORT: u16 = 5469;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5469);
 const ALICE_PERSON: &str = "00000000-0000-4000-8000-0000000000a1";
 const BOB_PERSON: &str = "00000000-0000-4000-8000-0000000000b2";
 
@@ -144,7 +144,7 @@ impl SystemOps for Server {
     }
     /// The role runs at this rig's port (the records name another).
     fn run_sql(&self, c: &crate::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
-        let here = crate::ops::one_query::RoleSql { port: PORT, ..*c };
+        let here = crate::ops::one_query::RoleSql { port: *PORT, ..*c };
         crate::ops::one_query::run(&here, sql)
     }
     fn sleep_ms(&self, ms: u64) {

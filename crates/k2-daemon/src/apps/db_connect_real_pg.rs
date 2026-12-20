@@ -33,7 +33,20 @@ use super::*;
 use crate::sql::sysops::{RealSystemOps, SystemOps};
 use k2_core::cli_name;
 
-const PORT: u16 = 5445;
+/// The cluster's port as the product sees it: in K2's band, which the App's
+/// door and its in-wall URL require.
+const BAND: u16 = 5445;
+/// Where the server listens: [`BAND`] in the compute job's own port range.
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(BAND);
+
+/// A client argument with the cluster's port moved to where the server
+/// listens: the value after `-p`, or the port in a connection string.
+fn on_server(arg: &str) -> String {
+    if arg == BAND.to_string() {
+        return PORT.to_string();
+    }
+    arg.replace(&format!(":{BAND}/"), &format!(":{PORT}/"))
+}
 const APP: &str = "conn-real";
 
 fn bin() -> String {
@@ -138,7 +151,14 @@ impl SystemOps for Server {
         let tool = Path::new(cmd).file_name().and_then(|n| n.to_str()).unwrap_or(cmd);
         let mut env: Vec<(&str, &str)> = env.to_vec();
         env.push(("PSQLRC", "/dev/null"));
-        RealSystemOps.run_cmd(&format!("{}/{tool}", bin()), args, &env, stdin)
+        let args: Vec<String> = args.iter().map(|a| on_server(a)).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        RealSystemOps.run_cmd(&format!("{}/{tool}", bin()), &args, &env, stdin)
+    }
+    /// A role's statements, on the port the server listens on.
+    fn run_sql(&self, c: &crate::sql::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
+        let port = if c.port == BAND { *PORT } else { c.port };
+        RealSystemOps.run_sql(&crate::sql::ops::one_query::RoleSql { port, ..*c }, sql)
     }
     fn sleep_ms(&self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
@@ -257,7 +277,7 @@ fn real_pg_connect_end_to_end() {
             [major as i64],
         )
         .unwrap();
-        let mut c = crate::sql::cluster::Cluster::layout(major, PORT, "created");
+        let mut c = crate::sql::cluster::Cluster::layout(major, BAND, "created");
         c.role = "k2".into();
         c.state = "online".into();
         crate::sql::cluster::record_in(&conn, &c, true).unwrap();
@@ -272,7 +292,7 @@ fn real_pg_connect_end_to_end() {
                 let c = handle.lock();
                 super::super::db_door::admitted_in(&c, APP)
             }),
-            upstream: HashMap::new(),
+            upstream: [(BAND, *PORT)].into(),
         }),
     );
     super::super::db_door::test_seams::set_engine_ready(true);
@@ -355,7 +375,7 @@ fn real_pg_connect_end_to_end() {
     check("its login is NOLOGIN", can == "f", &can, &mut fails);
     let refused = srv.as_role(door, &login, &pw, &dbname, "select 1");
     check("the door refuses it", refused.as_ref().is_err_and(|e| e.contains("db_door_role_refused")), format!("{refused:?}"), &mut fails);
-    let direct = srv.as_role(PORT, &login, &pw, &dbname, "select 1");
+    let direct = srv.as_role(*PORT, &login, &pw, &dbname, "select 1");
     check("and so does Postgres", direct.as_ref().is_err_and(|e| e.contains("not permitted to log in")), format!("{direct:?}"), &mut fails);
     let kept = srv.su("postgres", &format!("select count(*) from pg_database where datname = '{dbname}'"));
     check("the database is kept", kept == "1", &kept, &mut fails);

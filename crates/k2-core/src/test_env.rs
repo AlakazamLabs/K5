@@ -2109,3 +2109,60 @@ mod loopback_test_port_tests {
         assert_eq!(pick_test_port(0, &next, |_| true), TEST_PORT_FIRST + 4, "the counter never hands a port out twice");
     }
 }
+
+/// A test's fixed port, moved into the compute job's own port range when it
+/// runs in one (`K2_JOB_PORT_BASE`, `K2_JOB_PORT_COUNT`, read when the test
+/// runs): two jobs on one node never start a server on the same port.
+/// Outside a job it is the fixed port. The job's first port plus the fixed
+/// port's place in a range of the job's size: fixed ports that differ in
+/// their last two digits stay apart in a range of 100.
+pub fn job_port(fixed: u16) -> u16 {
+    let var = |k: &str| std::env::var(k).ok();
+    job_port_in(var("K2_JOB_PORT_BASE").as_deref(), var("K2_JOB_PORT_COUNT").as_deref(), fixed)
+}
+
+/// [`job_port`] with the two values given.
+pub fn job_port_in(base: Option<&str>, count: Option<&str>, fixed: u16) -> u16 {
+    let number = |s: Option<&str>| s.and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n > 0);
+    let (Some(base), Some(count)) = (number(base), number(count)) else { return fixed };
+    base.checked_add(u32::from(fixed) % count).and_then(|p| u16::try_from(p).ok()).unwrap_or(fixed)
+}
+
+/// A test's port as a `static`: [`job_port`] of its fixed port, worked out
+/// once, the first time it is used.
+pub struct JobPort(u16, std::sync::OnceLock<u16>);
+
+impl JobPort {
+    pub const fn new(fixed: u16) -> Self {
+        Self(fixed, std::sync::OnceLock::new())
+    }
+}
+
+impl std::ops::Deref for JobPort {
+    type Target = u16;
+    fn deref(&self) -> &u16 {
+        self.1.get_or_init(|| job_port(self.0))
+    }
+}
+
+impl std::fmt::Display for JobPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+#[cfg(test)]
+mod job_port_tests {
+    use super::job_port_in;
+
+    #[test]
+    fn a_fixed_port_moves_into_the_jobs_range() {
+        assert_eq!(job_port_in(None, None, 5484), 5484);
+        assert_eq!(job_port_in(Some("20000"), Some("100"), 5484), 20084);
+        assert_eq!(job_port_in(Some("20000"), Some("100"), 5485), 20085);
+        assert_eq!(job_port_in(Some("20000"), Some("100"), 5500), 20000);
+        assert_eq!(job_port_in(Some("20000"), None, 5484), 5484);
+        assert_eq!(job_port_in(Some("x"), Some("100"), 5484), 5484);
+        assert_eq!(job_port_in(Some("65500"), Some("100"), 5484), 5484);
+    }
+}

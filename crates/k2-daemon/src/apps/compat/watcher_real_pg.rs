@@ -18,7 +18,7 @@ use crate::sql::compat_ops;
 use crate::sql::secrets::FileSecretStore;
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5465;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5465);
 /// Longer than the upkeep's limits.
 const HELD: Duration = Duration::from_secs(40);
 /// A round is every 2 s; a few of them.
@@ -96,7 +96,7 @@ fn world(port: u16) -> World {
 #[test]
 #[ignore = "runs only with REALPG_COMPAT=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_queries_in_an_app_database_end_at_their_limit() {
-    let (srv, _stop, home, _g) = world(PORT);
+    let (srv, _stop, home, _g) = world(*PORT);
     let (a, b) = (app(srv, home.path(), "lock-a"), app(srv, home.path(), "lock-b"));
     let mut fails = Vec::new();
     let person = |app: &App, name: &str| skin::add_principal_for_app(name, Some(&format!("{name}@example.com")), &app.svc, None, "owner").expect("person").id;

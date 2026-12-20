@@ -20,7 +20,7 @@ use crate::ops::{self, one_query::STRING_RUNNERS};
 use crate::sysops::{RealSystemOps, SystemOps};
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5478;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5478);
 
 const FIXTURE: &str = "CREATE EXTENSION IF NOT EXISTS pgcrypto;\n\
     CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";\n\
@@ -179,7 +179,7 @@ fn real_pg_restore_round_trip() {
         Ok("1"),
         "REALPG_RESTORE=1 marks the throwaway job"
     );
-    let (srv, _stop) = Server::start(PORT, "rst");
+    let (srv, _stop) = Server::start(*PORT, "rst");
     let major = srv.major();
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();

@@ -25,8 +25,8 @@ use super::super::db_probe;
 use super::*;
 use crate::sql::sysops::{RealSystemOps, SystemOps};
 
-const SRC_PORT: u16 = 5446;
-const OLD_PORT: u16 = 5447;
+static SRC_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5446);
+static OLD_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5447);
 const APP: &str = "switch-real";
 
 fn bin() -> String {
@@ -55,8 +55,8 @@ impl Servers {
     }
     fn port_of(&self, cluster_token: &str) -> Option<u16> {
         match cluster_token.split_once('-').map(|(_, n)| n) {
-            Some("fbsrc") => Some(SRC_PORT),
-            Some("fbold") => Some(OLD_PORT),
+            Some("fbsrc") => Some(*SRC_PORT),
+            Some("fbold") => Some(*OLD_PORT),
             _ => None,
         }
     }
@@ -145,7 +145,7 @@ impl SystemOps for Servers {
                 full.extend(rest);
                 run(&format!("{}/psql", bin()), &full, &[], stdin)
             }
-            Some("wal-archive") => Ok(json!({"major": self.major, "name": args[1].split_once('-').map(|(_, n)| n).unwrap_or(""), "port": OLD_PORT,
+            Some("wal-archive") => Ok(json!({"major": self.major, "name": args[1].split_once('-').map(|(_, n)| n).unwrap_or(""), "port": *OLD_PORT,
                 "k2Named": true, "walArchive": args.get(2) == Some(&"on"), "changed": true, "restarted": false})
             .to_string()),
             _ => Err(format!("helper {} is not part of the e2e", args.join(" "))),
@@ -196,7 +196,7 @@ fn real_pg_switch_and_rollback() {
     let _stop = Stop(srv);
     run(&format!("{}/initdb", bin()), &["-D", &srv.data("fbsrc"), "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256", "-E", "UTF8"], &[], None)
         .expect("initdb");
-    srv.start("fbsrc", SRC_PORT);
+    srv.start("fbsrc", *SRC_PORT);
 
     let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
@@ -245,7 +245,7 @@ fn real_pg_switch_and_rollback() {
         conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', ?1, 'localhost', 1)", [major as i64])
             .unwrap();
     }
-    named_record(major, "fbsrc", SRC_PORT, &ws, true);
+    named_record(major, "fbsrc", *SRC_PORT, &ws, true);
     let mut fails = Vec::new();
     let call = |path: &str, body: J| -> (u16, J) {
         let r = crate::sql::routes::with_test_ops(srv, || super::super::routes::handle(path, Who::Owner, body.to_string().as_bytes(), &HashMap::new()));
@@ -266,15 +266,15 @@ fn real_pg_switch_and_rollback() {
     });
     check("the migration applies", migrated.is_ok(), format!("{migrated:?}"), &mut fails);
     let url0 = app_url();
-    check("the App's URL is on fbsrc", port_of_url(&url0) == SRC_PORT, &url0.split('@').nth(1).unwrap_or(""), &mut fails);
+    check("the App's URL is on fbsrc", port_of_url(&url0) == *SRC_PORT, url0.split('@').nth(1).unwrap_or(""), &mut fails);
     let w = srv.with_url(&url0, "insert into notes values (1, 'a'), (2, 'b'), (3, 'c'); select count(*) from notes");
     check("the App writes rows 1-3", w.as_deref() == Ok("3"), format!("{w:?}"), &mut fails);
     // Another workspace's database on the same cluster, and a workspace's
     // login that may read it at the moment (re-review N2).
-    srv.su(SRC_PORT, "postgres", "CREATE DATABASE other_db");
-    srv.su(SRC_PORT, "other_db", "CREATE TABLE secrets_t (v text); INSERT INTO secrets_t VALUES ('theirs')");
-    srv.su(SRC_PORT, "postgres", "CREATE ROLE ws_gone_agent LOGIN PASSWORD 'gone-pass'");
-    srv.su(SRC_PORT, "other_db", "GRANT SELECT ON secrets_t TO ws_gone_agent");
+    srv.su(*SRC_PORT, "postgres", "CREATE DATABASE other_db");
+    srv.su(*SRC_PORT, "other_db", "CREATE TABLE secrets_t (v text); INSERT INTO secrets_t VALUES ('theirs')");
+    srv.su(*SRC_PORT, "postgres", "CREATE ROLE ws_gone_agent LOGIN PASSWORD 'gone-pass'");
+    srv.su(*SRC_PORT, "other_db", "GRANT SELECT ON secrets_t TO ws_gone_agent");
     let gone_url = format!("postgres://ws_gone_agent:gone-pass@127.0.0.1:{SRC_PORT}/other_db");
     check("the workspace reads other_db at the moment", srv.with_url(&gone_url, "select v from secrets_t").as_deref() == Ok("theirs"), "", &mut fails);
 
@@ -288,11 +288,11 @@ fn real_pg_switch_and_rollback() {
     )
     .expect("pg_basebackup");
     let moment = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    srv.start("fbold", OLD_PORT);
+    srv.start("fbold", *OLD_PORT);
     // What `pg restore-to` runs on a serving restore, word for word.
-    let locked = srv.su_stdin(OLD_PORT, k2_root_proto::pg_restore::LOCK_LOGINS_SQL);
-    check("the restored copy's logins are locked", srv.su(OLD_PORT, "postgres", "select count(*) from pg_roles where rolcanlogin and not rolsuper") == "0", &locked, &mut fails);
-    named_record(major, "fbold", OLD_PORT, &ws, false);
+    let locked = srv.su_stdin(*OLD_PORT, k2_root_proto::pg_restore::LOCK_LOGINS_SQL);
+    check("the restored copy's logins are locked", srv.su(*OLD_PORT, "postgres", "select count(*) from pg_roles where rolcanlogin and not rolsuper") == "0", &locked, &mut fails);
+    named_record(major, "fbold", *OLD_PORT, &ws, false);
     k2_core::db::shared()
         .lock()
         .execute("INSERT INTO pg_cluster_pitr (major, name, restored_from, restored_to) VALUES (?1, 'fbold', 'fbsrc', ?2)", rusqlite::params![major as i64, moment])
@@ -301,8 +301,8 @@ fn real_pg_switch_and_rollback() {
     let w = srv.with_url(&url0, "insert into notes values (4, 'd'), (5, 'e'); select count(*) from notes");
     check("rows 4-5 land on fbsrc after the moment", w.as_deref() == Ok("5"), format!("{w:?}"), &mut fails);
     // After the moment the workspace's access goes (K2 holds no grant for it).
-    srv.su(SRC_PORT, "postgres", "ALTER ROLE ws_gone_agent NOLOGIN");
-    check("other_db is closed on the restored copy", srv.su(OLD_PORT, "postgres", "select datallowconn::text from pg_database where datname = 'other_db'") == "false", "", &mut fails);
+    srv.su(*SRC_PORT, "postgres", "ALTER ROLE ws_gone_agent NOLOGIN");
+    check("other_db is closed on the restored copy", srv.su(*OLD_PORT, "postgres", "select datallowconn::text from pg_database where datname = 'other_db'") == "false", "", &mut fails);
 
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let switch = |to: &str, yes: bool| crate::sql::routes::with_test_ops(srv, || crate::sql::switch::switch(srv, &secrets, &dbname, to, yes, "owner"));
@@ -310,19 +310,19 @@ fn real_pg_switch_and_rollback() {
     // 3. The preview: the moment, and nothing moves.
     let p = switch("fbold", false);
     check("the preview asks for a confirm and names the moment", p.as_ref().is_ok_and(|v| v["needsConfirm"] == true && v["kind"] == "restore"), format!("{p:?}"), &mut fails);
-    check("nothing moved before the confirm", port_of_url(&app_url()) == SRC_PORT, "", &mut fails);
+    check("nothing moved before the confirm", port_of_url(&app_url()) == *SRC_PORT, "", &mut fails);
 
     // 4. The switch.
     let s = switch("fbold", true);
     check("the switch answers ok", s.as_ref().is_ok_and(|v| v["ok"] == true && v["switched"] == true), format!("{s:?}"), &mut fails);
     check("one active row, now on fbold", crate::sql::switch::active_rows_named(&dbname) == 1 && crate::sql::cluster::for_db(&dbname).map(|c| c.name).as_deref() == Ok("fbold"), "", &mut fails);
     let url1 = app_url();
-    check("the App's DATABASE_URL now names fbold's port", port_of_url(&url1) == OLD_PORT, &url1.split('@').nth(1).unwrap_or(""), &mut fails);
+    check("the App's DATABASE_URL now names fbold's port", port_of_url(&url1) == *OLD_PORT, url1.split('@').nth(1).unwrap_or(""), &mut fails);
     let r = srv.with_url(&url1, "select string_agg(id::text, ',' order by id) from notes");
     check("the App's DATABASE_URL reaches the restored rows (1-3)", r.as_deref() == Ok("1,2,3"), format!("{r:?}"), &mut fails);
-    let mig = srv.su(OLD_PORT, "postgres", &format!("select rolcanlogin from pg_roles where rolname = '{dbname}_migrator'"));
+    let mig = srv.su(*OLD_PORT, "postgres", &format!("select rolcanlogin from pg_roles where rolname = '{dbname}_migrator'"));
     check("the migrator login is set again on fbold", mig == "t", &mig, &mut fails);
-    let closed = srv.su(SRC_PORT, "postgres", &format!("select datallowconn from pg_database where datname = '{dbname}'"));
+    let closed = srv.su(*SRC_PORT, "postgres", &format!("select datallowconn from pg_database where datname = '{dbname}'"));
     check("the old copy is closed", closed == "f", &closed, &mut fails);
     let old = srv.with_url(&url0, "select 1");
     check("the old URL can't reach the old copy", old.is_err(), format!("{old:?}"), &mut fails);
@@ -333,17 +333,17 @@ fn real_pg_switch_and_rollback() {
     check("a workspace revoked after the moment can't read another database on the restored cluster", r.is_err(), format!("{r:?}"), &mut fails);
     let r = srv.with_url(&gone_restored.replace("/other_db", &format!("/{dbname}")), "select 1");
     check("nor the switched database", r.is_err(), format!("{r:?}"), &mut fails);
-    check("other_db is still closed after the switch", srv.su(OLD_PORT, "postgres", "select datallowconn::text from pg_database where datname = 'other_db'") == "false", "", &mut fails);
+    check("other_db is still closed after the switch", srv.su(*OLD_PORT, "postgres", "select datallowconn::text from pg_database where datname = 'other_db'") == "false", "", &mut fails);
 
     // 5. The rollback: the old rows are back.
     let b = switch("fbsrc", true);
     check("the rollback answers ok", b.as_ref().is_ok_and(|v| v["ok"] == true && v["kind"] == "rollback"), format!("{b:?}"), &mut fails);
     check("one active row, back on fbsrc", crate::sql::switch::active_rows_named(&dbname) == 1 && crate::sql::cluster::for_db(&dbname).map(|c| c.name).as_deref() == Ok("fbsrc"), "", &mut fails);
     let url2 = app_url();
-    check("the App's DATABASE_URL names fbsrc's port again", port_of_url(&url2) == SRC_PORT, "", &mut fails);
+    check("the App's DATABASE_URL names fbsrc's port again", port_of_url(&url2) == *SRC_PORT, "", &mut fails);
     let r = srv.with_url(&url2, "select string_agg(id::text, ',' order by id) from notes");
     check("the old rows are back (1-5)", r.as_deref() == Ok("1,2,3,4,5"), format!("{r:?}"), &mut fails);
-    let closed = srv.su(OLD_PORT, "postgres", &format!("select datallowconn from pg_database where datname = '{dbname}'"));
+    let closed = srv.su(*OLD_PORT, "postgres", &format!("select datallowconn from pg_database where datname = '{dbname}'"));
     check("the restored copy is closed and kept", closed == "f", &closed, &mut fails);
 
     let _ = std::fs::remove_dir_all(&ws_dir);

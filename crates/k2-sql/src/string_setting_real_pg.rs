@@ -14,13 +14,13 @@ use crate::secrets::FileSecretStore;
 use crate::sysops::{RealSystemOps, SystemOps};
 use crate::test_pg::{bin, check, Server};
 
-const PORT: u16 = 5479;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5479);
 
 #[test]
 #[ignore = "runs only with REALPG_STRINGS=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_standard_strings_stay_on_for_k2() {
     assert_eq!(std::env::var("REALPG_STRINGS").as_deref(), Ok("1"), "REALPG_STRINGS=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "rss");
+    let (srv, _stop) = Server::start(*PORT, "rss");
     let major = srv.major();
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();

@@ -25,7 +25,7 @@ use super::*;
 use crate::permission::actions::held::tests::{agent, answer_as, card_of, seed};
 use crate::sql::sysops::{RealSystemOps, SystemOps};
 
-const PORT: u16 = 5446;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5446);
 
 fn bin() -> String {
     std::env::var("REALPG_BIN").unwrap_or_else(|_| "/usr/lib/postgresql/17/bin".into())
@@ -183,7 +183,7 @@ fn real_pg_read_grant_reads_and_never_writes() {
         }
         conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', ?1, 'localhost', 1)", [major as i64])
             .unwrap();
-        let mut c = crate::sql::cluster::Cluster::layout(major, PORT, "created");
+        let mut c = crate::sql::cluster::Cluster::layout(major, *PORT, "created");
         c.state = "online".into();
         crate::sql::cluster::record_in(&conn, &c, true).unwrap();
     }

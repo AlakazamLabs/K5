@@ -19,7 +19,7 @@ use crate::secrets::FileSecretStore;
 use crate::sysops::SystemOps;
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5490;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5490);
 
 /// The same list through psql.
 fn by_psql(srv: &Server, g: &GuestConn, args: &[String]) -> Result<String, OpsError> {
@@ -72,7 +72,7 @@ INSERT INTO parts VALUES (1, 1);";
 #[ignore = "runs only with REALPG_GUESTRUN=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_a_guest_s_statements_answer_as_through_psql() {
     assert_eq!(std::env::var("REALPG_GUESTRUN").as_deref(), Ok("1"), "REALPG_GUESTRUN=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "gst");
+    let (srv, _stop) = Server::start(*PORT, "gst");
     let major = srv.major();
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();
@@ -97,7 +97,7 @@ fn real_pg_a_guest_s_statements_answer_as_through_psql() {
     srv.script(&mig_user, &db, &format!("GRANT ALL ON kinds, parts, tags TO \"{login}\"; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO \"{login}\"; REVOKE ALL ON closed FROM \"{login}\";")).expect("grants");
     let g = GuestConn {
         db: db.clone(),
-        cluster: crate::cluster::Cluster::layout(major, PORT, "created"),
+        cluster: crate::cluster::Cluster::layout(major, *PORT, "created"),
         mig_user: mig_user.clone(),
         mig_pw,
         internal: vec![db.clone(), mig_user.clone(), login.clone()],

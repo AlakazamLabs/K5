@@ -8,7 +8,7 @@ use super::{end_backend, names, run_to_its_end, Backend, Left, Limits, RoleSql};
 use crate::cluster::Cluster;
 use crate::test_pg::{check, Server, Stop};
 
-const PORT: u16 = 5478;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5478);
 
 /// A run that goes on after every cancel.
 const DEAF: &str = "DO $$ BEGIN LOOP BEGIN PERFORM pg_sleep(60); EXCEPTION WHEN query_canceled THEN NULL; END; END LOOP; END $$;";
@@ -112,7 +112,7 @@ fn real_pg_a_stopped_run_leaves_no_connection() {
 #[test]
 #[ignore = "runs only with REALPG_ONEQUERY=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_a_run_ends_at_its_limits() {
-    let (srv, _stop) = app_server(PORT);
+    let (srv, _stop) = app_server(*PORT);
     let s = Duration::from_secs;
     let ask = |limits: Limits, sql: &str| ask_as_app(srv, limits, sql);
     let mut fails = Vec::new();

@@ -18,7 +18,7 @@ use super::{door, sessions_sync, sign_ins, users_sync};
 use crate::client_ip::{DoorBody, DoorCall};
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5464;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5464);
 const APP: &str = "lsiapp";
 const PASSWORD: &str = "correct horse 1";
 /// RFC 7636's own example pair.
@@ -126,7 +126,7 @@ impl Rig {
 #[ignore = "runs only with REALPG_COMPAT=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_every_door_s_sign_in_reaches_auth_users() {
     assert_eq!(std::env::var("REALPG_COMPAT").as_deref(), Ok("1"), "REALPG_COMPAT=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "lsi");
+    let (srv, _stop) = Server::start(*PORT, "lsi");
     let home = crate::test_support::TempHome::new();
     let _g = crate::sql::sql_server_test_lock();
     k2_core::db::init_for_tests();

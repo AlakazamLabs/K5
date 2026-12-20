@@ -29,7 +29,7 @@ use serde_json::{json, Value as J};
 use super::*;
 use crate::sysops::{RealSystemOps, SystemOps};
 
-const PORT: u16 = 5467;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5467);
 const OBLIGATION: &str = "00000000-0000-4000-8000-000000000092";
 const MATTER: &str = "00000000-0000-4000-8000-000000000051";
 const SANDBOX_REFUSAL: &str = "matters.sandbox: only a person with an admin grant may change it";
@@ -135,7 +135,7 @@ impl SystemOps for Server {
     }
     /// The role runs at this rig's port (the records name another).
     fn run_sql(&self, c: &crate::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
-        let here = crate::ops::one_query::RoleSql { port: PORT, ..*c };
+        let here = crate::ops::one_query::RoleSql { port: *PORT, ..*c };
         crate::ops::one_query::run(&here, sql)
     }
     fn sleep_ms(&self, ms: u64) {

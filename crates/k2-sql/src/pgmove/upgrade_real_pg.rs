@@ -91,7 +91,8 @@ pub(super) struct Two {
 
 impl Two {
     fn start(port: u16, tag: &str) -> Two {
-        Two { old: Pg::start(16, port, tag), new: Pg::start(17, port + 1, tag) }
+        let job = k2_core::test_env::job_port;
+        Two { old: Pg::start(16, job(port), tag), new: Pg::start(17, job(port + 1), tag) }
     }
     pub(super) fn on(&self, m: Major) -> &Pg {
         match m {

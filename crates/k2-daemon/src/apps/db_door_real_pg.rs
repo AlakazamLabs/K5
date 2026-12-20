@@ -24,7 +24,7 @@ use k2_core::deploy::store;
 use super::test_seams::Seam;
 use super::*;
 
-const PORT: u16 = 5498;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5498);
 const APP: &str = "door-real";
 
 /// The client: connect with a libpq conninfo (password from PGPASSWORD),
@@ -243,7 +243,7 @@ fn real_pg_door_end_to_end() {
                 let c = handle.lock();
                 admitted_in(&c, APP)
             }),
-            upstream: [(5432, PORT)].into(),
+            upstream: [(5432, *PORT)].into(),
         }),
     );
     super::super::egress_proxy::ensure(APP, 0).expect("listener");

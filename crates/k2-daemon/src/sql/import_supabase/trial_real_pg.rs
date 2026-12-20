@@ -477,14 +477,14 @@ async fn real_pg_reference_app_trial_end_to_end() {
     std::fs::create_dir_all(root.join("sock")).unwrap();
     let b: &'static Box2 = Box::leak(Box::new(Box2 { root }));
     let _stop = Stop(b);
-    b.up("src", SRC_PORT);
-    b.up("dst", DST_PORT);
+    b.up("src", *SRC_PORT);
+    b.up("dst", *DST_PORT);
     let mut c = Checks(Vec::new());
 
     // ── the source project (it stands in for Supabase from here on) ──
-    b.su(SRC_PORT, "postgres", &src_roles());
-    b.su(SRC_PORT, SRC_DB, &src_sql());
-    let profiles = b.su(SRC_PORT, SRC_DB, "SELECT count(*) FROM public.profiles;");
+    b.su(*SRC_PORT, "postgres", &src_roles());
+    b.su(*SRC_PORT, SRC_DB, &src_sql());
+    let profiles = b.su(*SRC_PORT, SRC_DB, "SELECT count(*) FROM public.profiles;");
     c.check("source: the sign-up trigger made a profile per person", profiles == "3", &profiles);
 
     // ── K2's records: the SQL server, the workspace, its cluster, the App ──
@@ -505,7 +505,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
             conn.execute(&format!("DELETE FROM {t}"), []).unwrap();
         }
         conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', 17, 'localhost', 1)", []).unwrap();
-        let mut cl = Cluster::layout(17, DST_PORT, "created");
+        let mut cl = Cluster::layout(17, *DST_PORT, "created");
         cl.name = "k2supa".into();
         cl.state = "online".into();
         cl.owner_project = Some(ws.clone());
@@ -559,15 +559,15 @@ async fn real_pg_reference_app_trial_end_to_end() {
     eprintln!("import report: {rep}");
     c.check("import: FORCE lifted on invoices, named", rep["forceLifted"].to_string().contains("public.invoices"), &rep["forceLifted"]);
     c.check("import: supabase_migrations kept (T4)", rep["migrations"]["schemaKept"] == true, &rep["migrations"]);
-    let ledger = b.su(DST_PORT, DB, "SELECT string_agg(version, ',' ORDER BY version) FROM supabase_migrations.schema_migrations;");
+    let ledger = b.su(*DST_PORT, DB, "SELECT string_agg(version, ',' ORDER BY version) FROM supabase_migrations.schema_migrations;");
     c.check("T4: the ledger's three rows, as they were", ledger == "20250101090000,20250301090000,20250601090000", &ledger);
-    let owners = b.su(DST_PORT, DB, &format!(
+    let owners = b.su(*DST_PORT, DB, &format!(
         "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v', 'S') AND pg_get_userbyid(c.relowner) <> '{migrator}';"
     ));
     c.check("T1: the migrator owns every table, view and sequence (a writable copy)", owners == "0", &owners);
 
     // ── 2. the people, same ids, their old passwords ──
-    let lines = b.su(SRC_PORT, SRC_DB, "SELECT json_build_object('id', id, 'email', email, 'encrypted_password', encrypted_password, \
+    let lines = b.su(*SRC_PORT, SRC_DB, "SELECT json_build_object('id', id, 'email', email, 'encrypted_password', encrypted_password, \
         'raw_app_meta_data', raw_app_meta_data, 'raw_user_meta_data', raw_user_meta_data, 'created_at', created_at, 'banned_until', banned_until) FROM auth.users ORDER BY email;");
     let (rows, bad) = k2_core::skin::import::parse_jsonl(&lines, now());
     let uopts = k2_core::skin::import::Options { app: &svc, role: None, apply: true, agent_workspace: None, actor: "owner", reserved: &[] };
@@ -592,8 +592,8 @@ async fn real_pg_reference_app_trial_end_to_end() {
     let authn_pw = cfg.authenticator_password().expect("the door login's password");
     // The doors' pool reaches the copy as the door login (spawned work
     // doesn't see this test's scoped records, so name the target).
-    pool::set_test_target(APP, pool::Target { host: "127.0.0.1".into(), port: DST_PORT, db: DB.into(), user: authn.clone(), password: authn_pw.clone(), size: 4 });
-    let users = b.su(DST_PORT, DB, "SELECT string_agg(id::text, ',' ORDER BY id) FROM auth.users;");
+    pool::set_test_target(APP, pool::Target { host: "127.0.0.1".into(), port: *DST_PORT, db: DB.into(), user: authn.clone(), password: authn_pw.clone(), size: 4 });
+    let users = b.su(*DST_PORT, DB, "SELECT string_agg(id::text, ',' ORDER BY id) FROM auth.users;");
     c.check("auth.users: the App's people, with their ids", users == format!("{ADA},{BO},{CY}"), &users);
 
     // ── 4. the phone app's issuer (Firebase-shaped) ──
@@ -640,7 +640,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
         Ok(s) => c.check("storage import: 2 buckets, 3 objects copied and checked, none failed", s.buckets == 2 && s.copied == 3 && s.failed == 0, format!("{s:?}")),
         Err(e) => c.check("storage import", false, format!("{e:?}")),
     }
-    let kept = b.su(DST_PORT, DB, &format!("SELECT owner FROM storage.objects WHERE name = '{ORG_A}/job1/roof.jpg';"));
+    let kept = b.su(*DST_PORT, DB, &format!("SELECT owner FROM storage.objects WHERE name = '{ORG_A}/job1/roof.jpg';"));
     c.check("storage import: the dump's row keeps its owner", kept == BO, &kept);
 
     // ── 6. the policy drill ──
@@ -659,7 +659,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     src_cfg.database = SRC_DB.into();
     pool::set_test_target(
         &src_cfg.app_id,
-        pool::Target { host: "127.0.0.1".into(), port: SRC_PORT, db: SRC_DB.into(), user: "authenticator".into(), password: SRC_AUTH_PW.into(), size: 2 },
+        pool::Target { host: "127.0.0.1".into(), port: *SRC_PORT, db: SRC_DB.into(), user: "authenticator".into(), password: SRC_AUTH_PW.into(), size: 2 },
     );
     let ours = drill_http::k2_side(&cfg, &identities).await;
     let theirs = drill_http::k2_side(&src_cfg, &identities).await;
@@ -698,15 +698,15 @@ async fn real_pg_reference_app_trial_end_to_end() {
             pool::DbRole::Authenticated => "authenticated",
         };
         for st in &statements {
-            let mine = shown(&as_login(DST_PORT, DB, &authn, &authn_pw, &tx(role, &who.caller.claims, st, false)));
-            let src = shown(&as_login(SRC_PORT, SRC_DB, "authenticator", SRC_AUTH_PW, &tx(role, &who.caller.claims, st, false)));
+            let mine = shown(&as_login(*DST_PORT, DB, &authn, &authn_pw, &tx(role, &who.caller.claims, st, false)));
+            let src = shown(&as_login(*SRC_PORT, SRC_DB, "authenticator", SRC_AUTH_PW, &tx(role, &who.caller.claims, st, false)));
             if mine != src {
                 sql_diffs.push(format!("{} {st}\n  copy:   {mine}\n  source: {src}", who.label));
             }
         }
     }
     c.check("drill SQL pass: helpers, writes, refusals and the service-only function answer as on the source", sql_diffs.is_empty(), sql_diffs.join("\n"));
-    let cy_write = shown(&as_login(DST_PORT, DB, &authn, &authn_pw, &tx("authenticated", &person(CY, "cy-trial@example.com"), &format!("INSERT INTO public.jobs (org_id, title) VALUES ('{ORG_A}', 'not mine');"), false)));
+    let cy_write = shown(&as_login(*DST_PORT, DB, &authn, &authn_pw, &tx("authenticated", &person(CY, "cy-trial@example.com"), &format!("INSERT INTO public.jobs (org_id, title) VALUES ('{ORG_A}', 'not mine');"), false)));
     c.check("drill bite: Cy can't add a job to Ada's org", cy_write.contains("row-level security"), &cy_write);
 
     // ── 7. the doors, as the App calls them ──
@@ -742,7 +742,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     c.check("the offline queue's replay: 409 23505, as on Supabase", a.status == 409 && a.body["code"] == "23505", format!("{} {}", a.status, a.body));
     let a = door_call(&ctx, "POST", "/rest/v1/jobs", &as_cy, &json!({"org_id": ORG_A, "title": "not mine"}).to_string()).await;
     c.check("RLS through the door: Cy's write to Ada's org is 403 42501", a.status == 403 && a.body["code"] == "42501", format!("{} {}", a.status, a.body));
-    let row = b.su(DST_PORT, DB, "SELECT created_by FROM public.jobs WHERE title = 'Drill job';");
+    let row = b.su(*DST_PORT, DB, "SELECT created_by FROM public.jobs WHERE title = 'Drill job';");
     c.check("the door's write ran as Ada (created_by = auth.uid())", row == ADA, &row);
 
     // ── 8a. T2: generateLink hands the link back and mails nothing ──
@@ -774,7 +774,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     };
     let r = migrate("20261124120000", "job_priority", "BEGIN;\nALTER TABLE public.jobs ADD COLUMN priority int NOT NULL DEFAULT 0;\nCOMMIT;\n");
     c.check("T5: a CI migration through the migrate key: 200", r.status.starts_with("200"), &r.body);
-    let both = b.su(DST_PORT, DB, "SELECT (SELECT count(*) FROM _k2_migrations WHERE version = '20261124120000_job_priority') || '/' || \
+    let both = b.su(*DST_PORT, DB, "SELECT (SELECT count(*) FROM _k2_migrations WHERE version = '20261124120000_job_priority') || '/' || \
         (SELECT count(*) FROM supabase_migrations.schema_migrations WHERE version = '20261124120000' AND name = 'job_priority') || '/' || \
         (SELECT count(*) FROM information_schema.columns WHERE table_name = 'jobs' AND column_name = 'priority');");
     c.check("T5: it is in both ledgers and applied", both == "1/1/1", &both);
@@ -784,7 +784,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     c.check("T5: CREATE ROLE is refused (usage)", role.status.starts_with("400") && role.body.contains("CREATE ROLE"), &role.body);
     let broken = migrate("20261124120200", "half", "CREATE TABLE public.half (x int);\nSELECT no_such_function();\n");
     c.check("T5: a failing migration answers Postgres's error", !broken.status.starts_with("200") && broken.body.contains("no_such_function"), &broken.body);
-    let left = b.su(DST_PORT, DB, "SELECT to_regclass('public.half') IS NULL AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120200%') \
+    let left = b.su(*DST_PORT, DB, "SELECT to_regclass('public.half') IS NULL AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120200%') \
         AND NOT EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version = '20261124120200');");
     c.check("T5: and changes nothing (no table, no ledger row)", left == "t", &left);
     // A COMMIT an escaped quote would hide from a text splitter is found
@@ -792,7 +792,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     // half-applied.
     let hidden = migrate("20261124120210", "hidden_commit", "CREATE TABLE public.half_a (x int);\nSELECT E'\\'';\nCOMMIT;\nCREATE TABLE public.half_b (x int);\n");
     c.check("T5: a COMMIT behind E'\\'' is refused (400)", hidden.status.starts_with("400") && hidden.body.contains("runs as one transaction"), &hidden.body);
-    let left = b.su(DST_PORT, DB, "SELECT to_regclass('public.half_a') IS NULL AND to_regclass('public.half_b') IS NULL AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120210%');");
+    let left = b.su(*DST_PORT, DB, "SELECT to_regclass('public.half_a') IS NULL AND to_regclass('public.half_b') IS NULL AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120210%');");
     c.check("T5: and nothing of it is applied or recorded", left == "t", &left);
     // psql's meta-commands are never read: the text goes to Postgres as is,
     // so `\!` (a shell command on the server under psql) and `\o` are
@@ -804,7 +804,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     let meta = migrate("20261124120300", "meta", &meta_sql);
     c.check("T5: a psql meta-command is Postgres's syntax error", !meta.status.starts_with("200") && meta.body.contains("syntax error"), &meta.body);
     c.check("T5: and runs nothing on the server", !marker.exists() && !std::path::Path::new(&format!("{}.out", marker.display())).exists(), marker.display().to_string());
-    let left = b.su(DST_PORT, DB, "SELECT to_regclass('public.meta_t') IS NULL AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120300%');");
+    let left = b.su(*DST_PORT, DB, "SELECT to_regclass('public.meta_t') IS NULL AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120300%');");
     c.check("T5: and changes nothing", left == "t", &left);
     // Database- and role-wide settings stay as K2 set them: ALTER
     // DATABASE/ROLE … SET is refused by statement type (400, nothing runs),
@@ -821,7 +821,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     };
     let settings = || {
         b.su(
-            DST_PORT,
+            *DST_PORT,
             DB,
             "SELECT coalesce(string_agg(s.setdatabase::text || '/' || s.setrole::text || '=' || array_to_string(s.setconfig, ','), ';' ORDER BY s.setdatabase, s.setrole), '') \
              FROM pg_db_role_setting s WHERE s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()));",
@@ -889,7 +889,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
         &redefer.body,
     );
     let left = b.su(
-        DST_PORT,
+        *DST_PORT,
         DB,
         "SELECT to_regclass('public.redefer_t') IS NULL AND to_regprocedure('public.k2_trial_redefer()') IS NULL \
          AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120430%');",
@@ -908,12 +908,12 @@ async fn real_pg_reference_app_trial_end_to_end() {
         &plain.body,
     );
     let plain_left = b.su(
-        DST_PORT,
+        *DST_PORT,
         DB,
         "SELECT to_regclass('public.plain_t') IS NULL AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '20261124120432%');",
     );
     c.check("T5: and nothing of the spelled-out migration applied", plain_left == "t", &plain_left);
-    let scs = b.su(DST_PORT, DB, "SHOW standard_conforming_strings;");
+    let scs = b.su(*DST_PORT, DB, "SHOW standard_conforming_strings;");
     c.check("T5: standard_conforming_strings is still on after it", scs == "on", &scs);
     // A foreign key DEFERRABLE INITIALLY DEFERRED is Postgres's own check
     // (internal triggers): it still applies.
@@ -929,7 +929,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     // it began), changes a stored setting through DO … EXECUTE and leaves
     // its schema first in search_path. K2's check reads pg_catalog's names
     // only, so the migration still rolls back.
-    let k2_md5 = b.su(DST_PORT, DB, &format!("{};", crate::sql::ops::SETTINGS_MD5_SQL));
+    let k2_md5 = b.su(*DST_PORT, DB, &format!("{};", crate::sql::ops::SETTINGS_MD5_SQL));
     let own_md5 = migrate(
         "20261124120406",
         "own_md5",
@@ -947,14 +947,14 @@ async fn real_pg_reference_app_trial_end_to_end() {
     let after = settings();
     c.check("T5: the stored settings didn't move", after == before, format!("{before} -> {after}"));
     let left = b.su(
-        DST_PORT,
+        *DST_PORT,
         DB,
         "SELECT to_regclass('public.bq_t') IS NULL AND to_regclass('public.dodge_t') IS NULL AND to_regprocedure('public.k2_trial_set()') IS NULL AND to_regnamespace('stw') IS NULL \
          AND to_regclass('public.late_t') IS NULL AND to_regprocedure('public.k2_trial_late()') IS NULL \
          AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '2026112412040%');",
     );
     c.check("T5: nothing of them was applied or recorded", left == "t", &left);
-    let scs = b.su(DST_PORT, DB, "SHOW standard_conforming_strings;");
+    let scs = b.su(*DST_PORT, DB, "SHOW standard_conforming_strings;");
     c.check("T5: a new connection still reads standard_conforming_strings on", scs == "on", &scs);
     // Time and lock caps (shortened here: 3 s for the migration, 1 s for a
     // lock wait). A migration that turns statement_timeout off is still
@@ -966,7 +966,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     c.check("T5: a migration past the time cap is stopped", !slow.status.starts_with("200") && slow.body.contains("ran past 3 s"), &slow.body);
     c.check("T5: at the cap, not after the work", took < Duration::from_secs(15), format!("{took:?}"));
     // A lock another session holds: the statement waits at most the lock cap.
-    let holder = std::thread::spawn(move || b.su(DST_PORT, DB, "BEGIN; LOCK TABLE public.jobs IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(6); COMMIT;"));
+    let holder = std::thread::spawn(move || b.su(*DST_PORT, DB, "BEGIN; LOCK TABLE public.jobs IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(6); COMMIT;"));
     std::thread::sleep(Duration::from_millis(1500));
     let t0 = std::time::Instant::now();
     let locked = migrate("20261124120501", "lock_wait", "ALTER TABLE public.jobs ADD COLUMN lock_wait int;\n");
@@ -976,7 +976,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     let _ = holder.join();
     crate::sql::ops::set_test_caps(None);
     let left = b.su(
-        DST_PORT,
+        *DST_PORT,
         DB,
         "SELECT to_regclass('public.slow_t') IS NULL AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'jobs' AND column_name = 'lock_wait') \
          AND NOT EXISTS (SELECT 1 FROM _k2_migrations WHERE version LIKE '2026112412050%');",
@@ -995,19 +995,19 @@ async fn real_pg_reference_app_trial_end_to_end() {
         let wrote = crate::sql::routes::with_test_ops(b, || sessions_sync::write(DB, true));
         c.check("auth.sessions written from the live sessions", wrote.is_ok(), format!("{wrote:?}"));
         let svc_claims = json!({"role": "service_role"});
-        let listed = b.su(DST_PORT, DB, &format!("SELECT count(*) > 0 FROM auth.sessions WHERE user_id = '{BO}';"));
+        let listed = b.su(*DST_PORT, DB, &format!("SELECT count(*) > 0 FROM auth.sessions WHERE user_id = '{BO}';"));
         c.check("auth.sessions lists Bo's session", listed == "t", &listed);
         // No App role reads or deletes the list directly, the service role
         // included: only the App's own SECURITY DEFINER function (the
         // migrator's), as revoke_user_sessions() below.
         for role in ["service_role", "authenticated", "anon"] {
             let claims = if role == "authenticated" { json!({"role": role, "sub": BO}) } else { json!({"role": role}) };
-            let read = shown(&as_login(DST_PORT, DB, &authn, &authn_pw, &tx(role, &claims, "SELECT count(*) FROM auth.sessions;", false)));
+            let read = shown(&as_login(*DST_PORT, DB, &authn, &authn_pw, &tx(role, &claims, "SELECT count(*) FROM auth.sessions;", false)));
             c.check(&format!("{role} can't read auth.sessions directly"), read.contains("permission denied"), &read);
-            let del = shown(&as_login(DST_PORT, DB, &authn, &authn_pw, &tx(role, &claims, &format!("DELETE FROM auth.sessions WHERE user_id = '{BO}';"), true)));
+            let del = shown(&as_login(*DST_PORT, DB, &authn, &authn_pw, &tx(role, &claims, &format!("DELETE FROM auth.sessions WHERE user_id = '{BO}';"), true)));
             c.check(&format!("{role} can't delete from auth.sessions directly"), del.contains("permission denied"), &del);
         }
-        let revoked = shown(&as_login(DST_PORT, DB, &authn, &authn_pw, &tx("service_role", &svc_claims, &format!("SELECT public.revoke_user_sessions('{BO}');"), true)));
+        let revoked = shown(&as_login(*DST_PORT, DB, &authn, &authn_pw, &tx("service_role", &svc_claims, &format!("SELECT public.revoke_user_sessions('{BO}');"), true)));
         c.check("revoke_user_sessions(Bo) runs as on Supabase", !revoked.starts_with("ERR"), &revoked);
         let drained = crate::sql::routes::with_test_ops(b, || sessions_sync::drain(DB));
         c.check("the drain carries the sign-out out", drained.as_ref().is_ok_and(|d| d.signouts >= 1 && d.ended >= 1), format!("{drained:?}"));

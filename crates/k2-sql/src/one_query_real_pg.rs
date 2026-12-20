@@ -17,7 +17,7 @@ use crate::secrets::FileSecretStore;
 use crate::sysops::{RealSystemOps, SystemOps};
 use crate::test_pg::{bin, check, Server};
 
-const PORT: u16 = 5477;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5477);
 
 /// psql as it ran before: the role over TCP, the script on stdin, the
 /// psqlrc `rc` names (no `-X`).
@@ -36,7 +36,7 @@ fn old_way(srv: &Server, user: &str, pw: &str, db: &str, sql: &str, rc: &str) ->
 #[ignore = "runs only with REALPG_ONEQUERY=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_database_changes_run_as_one_query() {
     assert_eq!(std::env::var("REALPG_ONEQUERY").as_deref(), Ok("1"), "REALPG_ONEQUERY=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "r1q");
+    let (srv, _stop) = Server::start(*PORT, "r1q");
     let major = srv.major();
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();

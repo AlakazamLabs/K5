@@ -8,7 +8,7 @@
 use crate::ops;
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5481;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5481);
 
 /// Everything `role` holds by name in the database, `who gave it` at the
 /// end, one line each.
@@ -32,7 +32,7 @@ fn rights(srv: &Server, db: &str, role: &str) -> Vec<String> {
 #[ignore = "runs only with REALPG_OWNER=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_tables_of_another_role_are_passed_over() {
     assert_eq!(std::env::var("REALPG_OWNER").as_deref(), Ok("1"), "REALPG_OWNER=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "own");
+    let (srv, _stop) = Server::start(*PORT, "own");
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();
     k2_core::db::init_for_tests();

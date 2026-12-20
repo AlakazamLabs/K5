@@ -26,7 +26,7 @@ use crate::caller_who::Who;
 use crate::sql::secrets::{FileSecretStore, SecretStore as _};
 use crate::test_pg::{check, Server};
 
-const PORT: u16 = 5463;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5463);
 const APP: &str = "crm";
 
 fn call(srv: &'static Server, path: &str, body: J) -> Result<J, String> {
@@ -69,7 +69,7 @@ fn rows(o: &Result<Vec<String>, String>) -> Vec<String> {
 #[ignore = "runs only with REALPG_COMPAT=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_compat_identity_and_policy_drill() {
     assert_eq!(std::env::var("REALPG_COMPAT").as_deref(), Ok("1"), "REALPG_COMPAT=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "rpc");
+    let (srv, _stop) = Server::start(*PORT, "rpc");
     let major = srv.major();
     let _home = crate::test_support::TempHome::new();
     let _g = crate::sql::sql_server_test_lock();

@@ -33,7 +33,7 @@ use std::time::Duration;
 use super::*;
 use crate::sysops::{RealSystemOps, SystemOps};
 
-const PORT: u16 = 5461;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5461);
 
 fn bin() -> String {
     std::env::var("REALPG_BIN").unwrap_or_else(|_| "/usr/lib/postgresql/16/bin".into())
@@ -142,7 +142,7 @@ impl SystemOps for Server {
     }
     /// The role runs at this rig's port (the records name another).
     fn run_sql(&self, c: &crate::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
-        let here = crate::ops::one_query::RoleSql { port: PORT, ..*c };
+        let here = crate::ops::one_query::RoleSql { port: *PORT, ..*c };
         crate::ops::one_query::run(&here, sql)
     }
     fn sleep_ms(&self, ms: u64) {

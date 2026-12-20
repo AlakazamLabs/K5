@@ -14,7 +14,7 @@ use super::*;
 use crate::table_counts::fixture::{lines, notes, sorted, ROWS, SELECT_COUNTS, TABLES};
 use crate::test_pg::{bin, check, run, Server};
 
-const PORT: u16 = 5493;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5493);
 
 struct Box1 {
     src: &'static Server,
@@ -147,9 +147,9 @@ fn real_pg_the_drill_counts_every_table() {
     reset();
     let (pid, _) = insert_project("pitr-real");
     let c = feedback(&pid);
-    let (src, _stop) = Server::start(PORT, "drill");
+    let (src, _stop) = Server::start(*PORT, "drill");
     eprintln!("server: Postgres {}", src.major());
-    let copy = Server { root: format!("{}-copy", src.root.display()).into(), port: PORT + 1 };
+    let copy = Server { root: format!("{}-copy", src.root.display()).into(), port: *PORT + 1 };
     let ops = Box1 { src, copy, copy_log: Mutex::default(), calls: Mutex::default() };
     let mut f: Vec<String> = Vec::new();
 

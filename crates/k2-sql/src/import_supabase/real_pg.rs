@@ -40,8 +40,8 @@ use crate::ops;
 use crate::secrets::MemSecretStore;
 use crate::sysops::{RealSystemOps, SystemOps};
 
-pub const SRC_PORT: u16 = 5452;
-pub const DST_PORT: u16 = 5453;
+pub static SRC_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5452);
+pub static DST_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5453);
 const ADA: &str = "0a1d0000-0000-4000-8000-00000000a0da";
 const BO: &str = "0b000000-0000-4000-8000-0000000000b0";
 const CY: &str = "0c000000-0000-4000-8000-0000000000c1";
@@ -308,14 +308,14 @@ fn real_pg_import_supabase_end_to_end() {
     std::fs::create_dir_all(root.join("sock")).unwrap();
     let b: &'static Box2 = Box::leak(Box::new(Box2 { root }));
     let _stop = Stop(b);
-    b.up("src", SRC_PORT);
-    b.up("dst", DST_PORT);
+    b.up("src", *SRC_PORT);
+    b.up("dst", *DST_PORT);
     let mut c = Checks(Vec::new());
 
     // The source project, dumped as `pg_dump -Fc` would be by its owner.
-    b.su(SRC_PORT, "postgres", SRC_ROLES);
-    b.su(SRC_PORT, "supa_src", &src_sql());
-    let profiles = b.su(SRC_PORT, "supa_src", "SELECT count(*) FROM public.profiles;");
+    b.su(*SRC_PORT, "postgres", SRC_ROLES);
+    b.su(*SRC_PORT, "supa_src", &src_sql());
+    let profiles = b.su(*SRC_PORT, "supa_src", "SELECT count(*) FROM public.profiles;");
     c.check("source: the sign-up trigger made a profile per user", profiles == "3", &profiles);
 
     // K2's records: a running SQL server, the workspace, its named cluster.
@@ -334,7 +334,7 @@ fn real_pg_import_supabase_end_to_end() {
             conn.execute(&format!("DELETE FROM {t}"), []).unwrap();
         }
         conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', 17, 'localhost', 1)", []).unwrap();
-        let mut cl = Cluster::layout(17, DST_PORT, "created");
+        let mut cl = Cluster::layout(17, *DST_PORT, "created");
         cl.name = "k2supa".into();
         cl.state = "online".into();
         cl.owner_project = Some(ws.clone());
@@ -358,7 +358,7 @@ fn real_pg_import_supabase_end_to_end() {
         dry_run: dry,
         keep_schema_migrations: true,
     };
-    let target_rels = || b.su(DST_PORT, db, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';");
+    let target_rels = || b.su(*DST_PORT, db, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';");
 
     // 1. The function reading vault stops the import, and nothing is written.
     match import(b, &secrets, &opts(false, false)) {
@@ -385,9 +385,9 @@ fn real_pg_import_supabase_end_to_end() {
     // 3. The import, on a server whose sessions start with standard strings
     // off (a database or role setting would do the same): the dump's
     // values still land as written.
-    b.su(DST_PORT, "postgres", "ALTER SYSTEM SET standard_conforming_strings = off;");
-    b.su(DST_PORT, "postgres", "ALTER SYSTEM SET client_encoding = 'SJIS';");
-    b.su(DST_PORT, "postgres", "SELECT pg_reload_conf();");
+    b.su(*DST_PORT, "postgres", "ALTER SYSTEM SET standard_conforming_strings = off;");
+    b.su(*DST_PORT, "postgres", "ALTER SYSTEM SET client_encoding = 'SJIS';");
+    b.su(*DST_PORT, "postgres", "SELECT pg_reload_conf();");
     let rep = match import(b, &secrets, &opts(true, false)) {
         Ok(r) => r,
         Err(e) => {
@@ -407,88 +407,88 @@ fn real_pg_import_supabase_end_to_end() {
     c.check("report: the App's trigger on auth.users kept", rep["carried"]["onSupabaseTables"].to_string().contains("public.handle_new_user"), &rep["carried"]);
 
     // Owners remapped: the migrator owns every App object.
-    let foreign = b.su(DST_PORT, db, &format!(
+    let foreign = b.su(*DST_PORT, db, &format!(
         "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'storage') \
          AND c.relkind IN ('r', 'S', 'v', 'i', 'm') AND pg_get_userbyid(c.relowner) <> '{migrator}';"
     ));
     c.check("every table, sequence and index in public and storage is the migrator's", foreign == "0", &foreign);
-    let fowner = b.su(DST_PORT, db, "SELECT string_agg(DISTINCT pg_get_userbyid(p.proowner), ',') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public';");
+    let fowner = b.su(*DST_PORT, db, "SELECT string_agg(DISTINCT pg_get_userbyid(p.proowner), ',') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public';");
     c.check("functions (SECURITY DEFINER too) are the migrator's", fowner == migrator, &fowner);
-    let revoke = b.su(DST_PORT, db, "SELECT count(*) FROM pg_proc WHERE proname = 'revoke_user_sessions';");
+    let revoke = b.su(*DST_PORT, db, "SELECT count(*) FROM pg_proc WHERE proname = 'revoke_user_sessions';");
     c.check("revoke_user_sessions() (auth.sessions in a SQL body) restored", revoke == "1", &revoke);
-    let views = b.su(DST_PORT, db, "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'auth' AND c.relname IN ('sessions', 'refresh_tokens');");
+    let views = b.su(*DST_PORT, db, "SELECT string_agg(c.relname || ':' || c.relkind::text, ',' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'auth' AND c.relname IN ('sessions', 'refresh_tokens');");
     c.check("auth.sessions and auth.refresh_tokens are the stand-in views, not Supabase's tables", views == "refresh_tokens:v,sessions:v", &views);
-    let gone = b.su(DST_PORT, db, "SELECT string_agg(nspname, ',' ORDER BY nspname) FROM pg_namespace WHERE nspname IN ('realtime', 'vault', 'graphql_public');");
+    let gone = b.su(*DST_PORT, db, "SELECT string_agg(nspname, ',' ORDER BY nspname) FROM pg_namespace WHERE nspname IN ('realtime', 'vault', 'graphql_public');");
     c.check("Supabase's own schemas are gone", gone.is_empty(), &gone);
-    let ledger = b.su(DST_PORT, db, "SELECT string_agg(version || ':' || name || ':' || array_length(statements, 1), ',' ORDER BY version) || '|' || pg_get_userbyid(c.relowner) \
+    let ledger = b.su(*DST_PORT, db, "SELECT string_agg(version || ':' || name || ':' || array_length(statements, 1), ',' ORDER BY version) || '|' || pg_get_userbyid(c.relowner) \
         FROM supabase_migrations.schema_migrations, pg_class c WHERE c.oid = 'supabase_migrations.schema_migrations'::regclass GROUP BY c.relowner;");
     c.check("T4: supabase_migrations.schema_migrations kept row for row, the migrator's", ledger == format!("20240101120000:init:2,20240215093000:add notes:1|{migrator}"), &ledger);
-    let closed = b.su(DST_PORT, db, "SELECT has_table_privilege('authenticated', 'supabase_migrations.schema_migrations', 'SELECT') || '/' || has_table_privilege('anon', 'supabase_migrations.schema_migrations', 'SELECT');");
+    let closed = b.su(*DST_PORT, db, "SELECT has_table_privilege('authenticated', 'supabase_migrations.schema_migrations', 'SELECT') || '/' || has_table_privilege('anon', 'supabase_migrations.schema_migrations', 'SELECT');");
     c.check("T4: no App role reads the ledger", closed == "false/false", &closed);
-    let marked = b.su(DST_PORT, db, &k2_root_proto::k2_auth::auth_schema_owner_query());
+    let marked = b.su(*DST_PORT, db, &k2_root_proto::k2_auth::auth_schema_owner_query());
     c.check("the imported auth schema carries the compat mark (compat on takes it over)", !marked.is_empty() && !matches!(marked.as_str(), "none" | "other"), &marked);
-    let roles = b.su(DST_PORT, "postgres", "SELECT string_agg(rolname || ':' || rolcanlogin || rolbypassrls, ',' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role', 'supabase_admin', 'app_reporter');");
+    let roles = b.su(*DST_PORT, "postgres", "SELECT string_agg(rolname || ':' || rolcanlogin || rolbypassrls, ',' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role', 'supabase_admin', 'app_reporter');");
     c.check("the standard roles exist (service_role BYPASSRLS), Supabase's don't", roles == "anon:falsefalse,authenticated:falsefalse,service_role:falsetrue", &roles);
 
     // Policies intact and answering per user.
-    let pols = b.su(DST_PORT, db, "SELECT string_agg(schemaname || '.' || tablename || ':' || policyname || ':' || array_to_string(roles, '+'), ',' ORDER BY schemaname, tablename, policyname) FROM pg_policies WHERE tablename NOT IN ('_k2_migrations', '_k2_store');");
+    let pols = b.su(*DST_PORT, db, "SELECT string_agg(schemaname || '.' || tablename || ':' || policyname || ':' || array_to_string(roles, '+'), ',' ORDER BY schemaname, tablename, policyname) FROM pg_policies WHERE tablename NOT IN ('_k2_migrations', '_k2_store');");
     c.check(
         "every App policy restored, for its standard roles (the _k2_ tables' own seal aside)",
         pols == "public.notes:Own notes:authenticated,public.notes:Write own notes:authenticated,public.orgs:Members read their orgs:authenticated,\
                  public.profiles:Own profile:authenticated,storage.buckets:Public buckets:anon+authenticated,storage.objects:Own avatar folder:authenticated",
         &pols,
     );
-    let force = b.su(DST_PORT, db, "SELECT relrowsecurity || '/' || relforcerowsecurity FROM pg_class WHERE oid = 'public.notes'::regclass;");
+    let force = b.su(*DST_PORT, db, "SELECT relrowsecurity || '/' || relforcerowsecurity FROM pg_class WHERE oid = 'public.notes'::regclass;");
     c.check("notes: row security on, FORCE lifted", force == "true/false", &force);
-    let n_ada = b.su(DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT count(*) FROM public.notes;"));
-    let n_bo = b.su(DST_PORT, db, &as_claims("authenticated", Some(BO), "SELECT count(*) FROM public.notes;"));
-    let n_anon = b.su(DST_PORT, db, &as_claims("anon", None, "SELECT count(*) FROM public.notes;"));
-    let n_svc = b.su(DST_PORT, db, &as_claims("service_role", None, "SELECT count(*) FROM public.notes;"));
+    let n_ada = b.su(*DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT count(*) FROM public.notes;"));
+    let n_bo = b.su(*DST_PORT, db, &as_claims("authenticated", Some(BO), "SELECT count(*) FROM public.notes;"));
+    let n_anon = b.su(*DST_PORT, db, &as_claims("anon", None, "SELECT count(*) FROM public.notes;"));
+    let n_svc = b.su(*DST_PORT, db, &as_claims("service_role", None, "SELECT count(*) FROM public.notes;"));
     c.check("auth.uid() policies: Ada 2, Bo 1, anon 0, service_role all 3", (n_ada.as_str(), n_bo.as_str(), n_anon.as_str(), n_svc.as_str()) == ("2", "1", "0", "3"), format!("{n_ada} {n_bo} {n_anon} {n_svc}"));
-    let orgs = b.su(DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT count(*) FROM public.orgs;"));
-    let members = b.su(DST_PORT, db, &as_claims("authenticated", Some(ADA), &format!("SELECT public.org_member_count('{ORG}');")));
-    let own = b.su(DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT count(*) FROM public.profiles;"));
+    let orgs = b.su(*DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT count(*) FROM public.orgs;"));
+    let members = b.su(*DST_PORT, db, &as_claims("authenticated", Some(ADA), &format!("SELECT public.org_member_count('{ORG}');")));
+    let own = b.su(*DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT count(*) FROM public.profiles;"));
     c.check("SECURITY DEFINER helpers still bypass row security (owner = migrator)", orgs == "1" && members == "2" && own == "1", format!("orgs {orgs} members {members} own profiles {own}"));
-    let wrote = b.su(DST_PORT, db, &as_claims("authenticated", Some(BO), "INSERT INTO public.notes (body) VALUES ('bo two') RETURNING owner_id;"));
+    let wrote = b.su(*DST_PORT, db, &as_claims("authenticated", Some(BO), "INSERT INTO public.notes (body) VALUES ('bo two') RETURNING owner_id;"));
     c.check("an insert as Bo: owner_id defaults to auth.uid() and passes WITH CHECK", wrote == BO, &wrote);
-    let avatars = b.su(DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT string_agg(name, ',') FROM storage.objects;"));
+    let avatars = b.su(*DST_PORT, db, &as_claims("authenticated", Some(ADA), "SELECT string_agg(name, ',') FROM storage.objects;"));
     c.check("Storage policy: Ada sees her own folder only", avatars == format!("{ADA}/a.png"), &avatars);
 
     // Grants mapped.
-    let g = b.su(DST_PORT, db, &format!(
+    let g = b.su(*DST_PORT, db, &format!(
         "SELECT has_table_privilege('anon', 'public.orgs', 'SELECT') || '/' || (SELECT coalesce(array_to_string(relacl, ','), '') LIKE '%app_reporter%' FROM pg_class WHERE oid = 'public.audit'::regclass) || '/' \
          || has_function_privilege('authenticated', 'public.read_secret(text)', 'EXECUTE') || '/' || has_table_privilege('{db}_agent', 'public.orgs', 'SELECT');"
     ));
     c.check("grants: anon kept, app_reporter dropped, a revoke kept, the workspace's agent synced", g == "true/false/false/true", &g);
-    let later = b.su(DST_PORT, db, &format!("SET ROLE \"{migrator}\"; CREATE TABLE public.later (x int); RESET ROLE; SELECT has_table_privilege('authenticated', 'public.later', 'SELECT');"));
+    let later = b.su(*DST_PORT, db, &format!("SET ROLE \"{migrator}\"; CREATE TABLE public.later (x int); RESET ROLE; SELECT has_table_privilege('authenticated', 'public.later', 'SELECT');"));
     c.check("default privileges: postgres's are now the migrator's", later == "t", &later);
-    let path = b.su(DST_PORT, "postgres", &format!("SELECT array_to_string(setconfig, ';') FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = '{db}';"));
+    let path = b.su(*DST_PORT, "postgres", &format!("SELECT array_to_string(setconfig, ';') FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = '{db}';"));
     c.check("search_path includes extensions", path.contains("extensions"), &path);
 
     // The settings back to the server's defaults before reading (this
     // test's own psql would otherwise read SJIS).
-    b.su(DST_PORT, "postgres", "ALTER SYSTEM RESET standard_conforming_strings;");
-    b.su(DST_PORT, "postgres", "ALTER SYSTEM RESET client_encoding;");
-    b.su(DST_PORT, "postgres", "SELECT pg_reload_conf();");
-    let note = b.su(DST_PORT, db, &format!("SELECT raw_user_meta_data ->> 'note' FROM auth.users WHERE id = '{CY}';"));
-    let extra = b.su(DST_PORT, db, "SELECT to_regclass('public.extra_table') IS NULL;");
+    b.su(*DST_PORT, "postgres", "ALTER SYSTEM RESET standard_conforming_strings;");
+    b.su(*DST_PORT, "postgres", "ALTER SYSTEM RESET client_encoding;");
+    b.su(*DST_PORT, "postgres", "SELECT pg_reload_conf();");
+    let note = b.su(*DST_PORT, db, &format!("SELECT raw_user_meta_data ->> 'note' FROM auth.users WHERE id = '{CY}';"));
+    let extra = b.su(*DST_PORT, db, "SELECT to_regclass('public.extra_table') IS NULL;");
     c.check("standard strings off: a quote-breaking value in the dump lands as written, nothing else runs", note == "c\u{101}\\'); CREATE TABLE public.extra_table (x int); --" && extra == "t", format!("{note} {extra}"));
-    let ins = b.su(DST_PORT, db, &format!("SELECT has_table_privilege('{migrator}', 'auth.users', 'INSERT');"));
+    let ins = b.su(*DST_PORT, db, &format!("SELECT has_table_privilege('{migrator}', 'auth.users', 'INSERT');"));
     c.check("the migrator's INSERT on auth.users went with the import", ins == "f", &ins);
     // K2's auth.users: same ids, no passwords; the data and Storage rows.
-    let users = b.su(DST_PORT, db, "SELECT string_agg(id::text || ' ' || email, ',' ORDER BY email) || '|' || count(encrypted_password) FROM auth.users;");
+    let users = b.su(*DST_PORT, db, "SELECT string_agg(id::text || ' ' || email, ',' ORDER BY email) || '|' || count(encrypted_password) FROM auth.users;");
     c.check("auth.users: the same ids and emails, no password held", users == format!("{ADA} ada@example.com,{BO} bo@example.com,{CY} cy@example.com|0"), &users);
-    let data = b.su(DST_PORT, db, "SELECT (SELECT count(*) FROM public.profiles) || '/' || (SELECT count(*) FROM public.notes) || '/' || (SELECT count(*) FROM storage.objects) || '/' || (SELECT string_agg(array_to_string(path_tokens, '>'), ',' ORDER BY name) FROM storage.objects);");
+    let data = b.su(*DST_PORT, db, "SELECT (SELECT count(*) FROM public.profiles) || '/' || (SELECT count(*) FROM public.notes) || '/' || (SELECT count(*) FROM storage.objects) || '/' || (SELECT string_agg(array_to_string(path_tokens, '>'), ',' ORDER BY name) FROM storage.objects);");
     c.check("data: 3 profiles, 3 notes (Bo's insert was rolled back), 2 objects with path tokens", data == format!("3/3/2/{ADA}>a.png,{BO}>b.png"), &data);
-    let trig = b.su(DST_PORT, db, "SELECT string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;");
+    let trig = b.su(*DST_PORT, db, "SELECT string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;");
     c.check("triggers: the App's on auth.users and the storage schema's own updated_at one (the dump's copy dropped)", trig == "on_auth_user_created,update_objects_updated_at", &trig);
-    let tfn = b.su(DST_PORT, db, "SELECT p.pronamespace::regnamespace || '.' || p.proname FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgname = 'update_objects_updated_at';");
+    let tfn = b.su(*DST_PORT, db, "SELECT p.pronamespace::regnamespace || '.' || p.proname FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgname = 'update_objects_updated_at';");
     c.check("the storage trigger is the installed schema's (lane D's)", tfn == "storage.update_updated_at_column", &tfn);
-    let cascade = b.su(DST_PORT, db, &format!("DELETE FROM auth.users WHERE id = '{CY}'; SELECT count(*) FROM public.profiles WHERE id = '{CY}';"));
+    let cascade = b.su(*DST_PORT, db, &format!("DELETE FROM auth.users WHERE id = '{CY}'; SELECT count(*) FROM public.profiles WHERE id = '{CY}';"));
     c.check("ON DELETE CASCADE from auth.users still works", cascade == "0", &cascade);
 
     // The migration map and a later k2 db migrate.
-    let applied = b.su(DST_PORT, db, "SELECT string_agg(version, ',' ORDER BY version) FROM _k2_migrations;");
+    let applied = b.su(*DST_PORT, db, "SELECT string_agg(version, ',' ORDER BY version) FROM _k2_migrations;");
     c.check("migrations recorded as NNNN_name", applied == "0001_init,0002_add_notes", &applied);
     let file = std::fs::read_to_string(k2_core::workspace_dot_dir(&ws_dir).join("db/migrations/0002_add_notes.sql")).unwrap_or_default();
     c.check("the renamed file holds its statements", file.contains("20240215093000_add notes") && file.contains("create table public.notes"), &file);
@@ -497,7 +497,7 @@ fn real_pg_import_supabase_end_to_end() {
     std::fs::write(k2_core::workspace_dot_dir(&ws_dir).join("db/migrations/0003_more.sql"), "CREATE TABLE public.more (x int);\n").unwrap();
     let migrated = crate::routes::with_test_ops(b, || ops::migrate_db(b, &secrets, &ws, Some(db), &ws_path, None));
     c.check("db migrate then applies only 0003", migrated.as_ref().is_ok_and(|m| m["applied"] == serde_json::json!(["0003_more"])), format!("{migrated:?}"));
-    let rec = b.su(DST_PORT, db, "SELECT count(*) || '|' || bool_and(version > '20240215093000') || '|' || string_agg(name, ',') || '|' || bool_and(statements[1] LIKE '%public.more%') \
+    let rec = b.su(*DST_PORT, db, "SELECT count(*) || '|' || bool_and(version > '20240215093000') || '|' || string_agg(name, ',') || '|' || bool_and(statements[1] LIKE '%public.more%') \
         FROM supabase_migrations.schema_migrations WHERE name = 'more';");
     c.check("T4: the migration applied here is in Supabase's ledger too, under a later version", rec == "1|true|more|true", &rec);
 
@@ -508,7 +508,7 @@ fn real_pg_import_supabase_end_to_end() {
     }
 
     // 5. The users, with their ids and bcrypt hashes, into an App.
-    let lines = b.su(SRC_PORT, "supa_src", "SELECT json_build_object('id', id, 'email', email, 'encrypted_password', encrypted_password, \
+    let lines = b.su(*SRC_PORT, "supa_src", "SELECT json_build_object('id', id, 'email', email, 'encrypted_password', encrypted_password, \
         'raw_app_meta_data', raw_app_meta_data, 'raw_user_meta_data', raw_user_meta_data, 'created_at', created_at, 'banned_until', banned_until) FROM auth.users ORDER BY email;");
     c.check("the users file is Supabase's bcrypt ($2a$)", lines.matches("\"$2a$08$").count() == 3, lines.lines().count());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
@@ -526,7 +526,7 @@ fn real_pg_import_supabase_end_to_end() {
     }
     let wrong = k2_core::skin::check_and_record_login("cy@example.com", "not-cys-pw");
     c.check("a wrong password is refused", matches!(wrong, k2_core::skin::SkinLoginOutcome::BadCreds), format!("{wrong:?}"));
-    let in_db: Vec<String> = b.su(DST_PORT, db, "SELECT id FROM auth.users ORDER BY id;").lines().map(str::to_string).collect();
+    let in_db: Vec<String> = b.su(*DST_PORT, db, "SELECT id FROM auth.users ORDER BY id;").lines().map(str::to_string).collect();
     let in_store: Vec<String> = {
         let mut v: Vec<String> = k2_core::skin::list_principals().unwrap().into_iter().map(|p| p.id).filter(|i| in_db.contains(i)).collect();
         v.sort();

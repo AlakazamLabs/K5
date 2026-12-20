@@ -53,6 +53,25 @@ fn run(prog: &str, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
+/// The clusters keep the ports the product allows; the server and every
+/// client of it here meet on that port in the compute job's own range.
+fn tcp(port: u16) -> u16 {
+    k2_core::test_env::job_port(port)
+}
+
+/// A command's argument with a cluster's port moved as [`tcp`] moves it: the
+/// value after `-p`, or one in a connection string.
+fn on_tcp(arg: &str) -> String {
+    let mut a = arg.to_string();
+    for p in [K2DB_PORT, FEEDBACK_PORT] {
+        if a == p.to_string() {
+            return tcp(p).to_string();
+        }
+        a = a.replace(&format!(":{p}/"), &format!(":{}/", tcp(p)));
+    }
+    a
+}
+
 impl NamedOps {
     fn sock(&self) -> String {
         self.root.join("sock").to_string_lossy().into_owned()
@@ -62,7 +81,7 @@ impl NamedOps {
     }
     fn start(&self, name: &str, port: u16) -> Result<(), String> {
         let d = self.data(name).to_string_lossy().into_owned();
-        let opts = format!("-p {port} -k {} -c listen_addresses=localhost", self.sock());
+        let opts = format!("-p {} -k {} -c listen_addresses=localhost", tcp(port), self.sock());
         run(&format!("{}/pg_ctl", bin()), &["-D", &d, "-o", &opts, "-l", &format!("{d}.log"), "-w", "start"], None).map(|_| ())
     }
     fn stop(&self, name: &str) -> Result<(), String> {
@@ -79,7 +98,7 @@ impl NamedOps {
         .map(|_| ())
     }
     fn psql(&self, port: u16, db: &str, flags: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
-        let p = port.to_string();
+        let p = tcp(port).to_string();
         let sock = self.sock();
         let mut a: Vec<&str> = vec!["-X", "-h", &sock, "-p", &p, "-U", "postgres", "-d", db];
         a.extend_from_slice(flags);
@@ -243,7 +262,14 @@ impl SystemOps for NamedOps {
         // The daemon's client tools (`psql`, `pg_dump`…) are this drill's 17.
         let tool = cmd.rsplit('/').next().unwrap_or(cmd);
         let cmd = if ["psql", "pg_dump", "pg_restore"].contains(&tool) { format!("{}/{tool}", bin()) } else { cmd.to_string() };
-        RealSystemOps.run_cmd(&cmd, args, &env, stdin)
+        let args: Vec<String> = args.iter().map(|a| on_tcp(a)).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        RealSystemOps.run_cmd(&cmd, &args, &env, stdin)
+    }
+    /// A role's statements, on the cluster's port as [`tcp`] moves it.
+    fn run_sql(&self, c: &crate::ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
+        let here = crate::ops::one_query::RoleSql { port: tcp(c.port), ..*c };
+        crate::ops::one_query::run(&here, sql)
     }
     fn sleep_ms(&self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
@@ -383,7 +409,7 @@ fn real_pg_named_cluster_beside_a_hand_made_one() {
     );
     c.check(
         "the agent's DSN logs in to feedback as its agent role",
-        run(&format!("{}/psql", bin()), &["-X", "-tA", &dsn, "-c", "SELECT current_user || ' ' || current_database()"], None)
+        run(&format!("{}/psql", bin()), &["-X", "-tA", &on_tcp(&dsn), "-c", "SELECT current_user || ' ' || current_database()"], None)
             .and_then(|o| want(o == "feedback_agent feedback", o)),
     );
     c.check(
@@ -463,7 +489,7 @@ fn real_pg_named_cluster_beside_a_hand_made_one() {
         "restart only that cluster, then it answers again",
         cluster::restart_named(ops, &cl)
             .map_err(|e| format!("{e:?}"))
-            .and_then(|_| run(&format!("{}/psql", bin()), &["-X", "-tA", &dsn, "-c", "SELECT 1"], None))
+            .and_then(|_| run(&format!("{}/psql", bin()), &["-X", "-tA", &on_tcp(&dsn), "-c", "SELECT 1"], None))
             .and_then(|o| want(o == "1", o)),
     );
     // Upgrades leave it alone.
