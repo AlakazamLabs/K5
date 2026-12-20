@@ -37,7 +37,9 @@
 //! failure stops the VM, and so does the worker's end (the VM is of no use
 //! without its link, and a stopped unit unloads, so a VM whose node never
 //! comes back is released by root's [`sweep`]). A release before the dial
-//! cancels it.
+//! cancels it. Every stop of root's first keeps how a unit that had ended
+//! ended ([`VmEnds`]), and `VmStatus` answers with that once the unit is
+//! gone.
 //!
 //! **Whose VM** (the Steward's binding): the lease records the grant's
 //! account and ws_key, and `VmStop` and `VmRelease` must name both, or
@@ -478,7 +480,8 @@ pub fn run_link(link: GuestLink, launch: LaunchFn, stop: StopFn, within: Duratio
                     };
                     // The link is over, so is the VM. Its unit stops and unloads
                     // (RemainAfterExit would keep it loaded for good), so root's
-                    // sweep can release it even if the node never asks.
+                    // sweep can release it even if the node never asks. Root's stop
+                    // keeps how the VMM ended first, for VmStatus.
                     stop(&units);
                     format!("{end}; the VM is stopped")
                 }
@@ -1062,12 +1065,137 @@ fn launch_worker(argv: &[String], guest: OwnedFd, node: OwnedFd) -> Result<std::
     cmd.spawn().map_err(|e| format!("systemd-run: {e}"))
 }
 
-/// Tell units to stop, without waiting.
+/// Tell units to stop, without waiting; how each one that had ended
+/// ended is kept first ([`stop_keeping`]).
 pub(crate) fn stop_units(units: &[String]) {
-    for u in units {
+    let stop = |u: &str| {
         let _ = super::jobs::systemctl(&["stop", "--no-block", u]);
+    };
+    let forget = |u: &str| {
         let _ = super::jobs::systemctl(&["reset-failed", u]);
+    };
+    stop_keeping(units, &super::jobs::unit_status, &stop, &forget, ends(), Instant::now());
+}
+
+/// How long the link's end waits for the VMM to end by itself before it
+/// stops it: a guest that finished powers off, and Firecracker exits just
+/// after the stream closes. Its own result is what [`VmEnds`] keeps.
+pub const VM_END_SETTLE: Duration = Duration::from_secs(3);
+
+/// The guest link's stop ([`run_link`] in root): give the VM's unit
+/// [`VM_END_SETTLE`] to end by itself, then [`stop_units`].
+fn stop_link_units(units: &[String]) {
+    if let Some(vm) = units.first() {
+        let t = Instant::now();
+        while t.elapsed() < VM_END_SETTLE && super::jobs::unit_status(vm).is_ok_and(|s| s.loaded && !s.ended()) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
+    stop_units(units);
+}
+
+/// How long root keeps how a VM's unit ended once it has stopped it.
+pub const VM_END_KEEP: Duration = Duration::from_secs(3600);
+/// The most ends kept (the oldest goes first).
+pub const VM_ENDS_MAX: usize = 4096;
+
+/// How VM units ended, kept by root when it stops them. The VMM's unit runs
+/// with RemainAfterExit, so once its process is over the unit stays loaded
+/// with its result (`oom-kill`, `timeout`, an exit code); but a stopped
+/// unit unloads, and `reset-failed` forgets a failed one, and root stops a
+/// VM's units as soon as its link ends (so a VM whose node never comes back
+/// is still released), as do `VmStop`, `VmRelease` and the sweep. So before
+/// any stop, each unit that has ended is read and kept here, and `VmStatus`
+/// answers with it once the unit is gone. In memory, for [`VM_END_KEEP`]
+/// and at most [`VM_ENDS_MAX`] units: a root restart forgets them (every VM
+/// then is released by root's start), and the log line each stop writes
+/// stays.
+#[derive(Default)]
+pub struct VmEnds {
+    m: Mutex<std::collections::BTreeMap<String, (super::jobs::UnitStatus, Instant)>>,
+}
+
+impl VmEnds {
+    fn note(&self, unit: &str, s: super::jobs::UnitStatus, now: Instant) {
+        let mut m = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, (_, at)| now.saturating_duration_since(*at) < VM_END_KEEP);
+        while m.len() >= VM_ENDS_MAX {
+            let Some(oldest) = m.iter().min_by_key(|(_, (_, at))| *at).map(|(u, _)| u.clone()) else { break };
+            m.remove(&oldest);
+        }
+        m.insert(unit.to_string(), (s, now));
+    }
+
+    fn get(&self, unit: &str, now: Instant) -> Option<super::jobs::UnitStatus> {
+        let m = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        m.get(unit).filter(|(_, at)| now.saturating_duration_since(*at) < VM_END_KEEP).map(|(s, _)| s.clone())
+    }
+}
+
+fn ends() -> &'static VmEnds {
+    static E: OnceLock<VmEnds> = OnceLock::new();
+    E.get_or_init(Default::default)
+}
+
+/// Stop `units` with `stop`, keeping first how each one that has ended
+/// (loaded, its process over) ended, as `read` says, in `ends`, with a
+/// line in root's log. A failed unit stays loaded after its stop until
+/// `forget` (`reset-failed`), which runs only once its end has been read:
+/// a VMM that was just ending by itself (its runtime limit, an OOM kill)
+/// when this first looked is read after the stop, or by the next stop (a
+/// release asks until the units are gone, and the sweep looks again). A
+/// unit that ran until root's stop leaves nothing, unless it then failed.
+pub fn stop_keeping(
+    units: &[String],
+    read: &dyn Fn(&str) -> Result<super::jobs::UnitStatus, String>,
+    stop: &dyn Fn(&str),
+    forget: &dyn Fn(&str),
+    ends: &VmEnds,
+    now: Instant,
+) {
+    let over = |u: &str| read(u).ok().filter(|s| s.loaded && s.ended());
+    let keep = |u: &str, s: super::jobs::UnitStatus| {
+        crate::nlog!(
+            "admin executor: {u} ended ({} {}, result {}, main code {} status {}, {} OOM kill(s)); stopping it",
+            s.active_state,
+            s.sub_state,
+            s.result,
+            s.main_code,
+            s.main_status,
+            s.oom_kills
+        );
+        // Its cgroup goes with it.
+        ends.note(u, super::jobs::UnitStatus { control_group: None, ..s }, now);
+    };
+    for u in units {
+        let before = over(u);
+        let had = before.is_some();
+        if let Some(s) = before {
+            keep(u, s);
+        }
+        stop(u);
+        if let Some(s) = over(u) {
+            if !had {
+                keep(u, s);
+            }
+            forget(u);
+        }
+    }
+}
+
+/// `VmStatus` of `unit`: as systemd has it while it is loaded; once it is
+/// gone, how it ended if root stopped it after its end ([`VmEnds`]).
+pub fn status_of(
+    unit: &str,
+    read: &dyn Fn(&str) -> Result<super::jobs::UnitStatus, String>,
+    ends: &VmEnds,
+    now: Instant,
+) -> Result<super::jobs::UnitStatus, String> {
+    let s = read(unit)?;
+    if s.loaded {
+        return Ok(s);
+    }
+    Ok(ends.get(unit, now).unwrap_or(s))
 }
 
 /// Run the guest link on a thread of its own; if there can't be one, the
@@ -1077,7 +1205,7 @@ fn spawn_link(link: GuestLink) {
     let units = units_of(&key);
     let r = std::thread::Builder::new().name("k2-vm-link".into()).spawn(move || {
         let key = link.key.clone();
-        let line = run_link(link, launch_worker, stop_units, Duration::from_secs(GUEST_DIAL_SECS));
+        let line = run_link(link, launch_worker, stop_link_units, Duration::from_secs(GUEST_DIAL_SECS));
         crate::nlog!("admin executor: VM {key}: {line}");
     });
     if let Err(e) = r {
@@ -1214,7 +1342,7 @@ impl super::exec::Executor {
 
     pub(crate) fn vm_status(&self, key: &str) -> Result<super::jobs::UnitStatus, AdminRefusal> {
         self.microvm_cfg()?;
-        super::jobs::unit_status(&unit_of(key)?).map_err(|e| refuse(code::FAILED, e))
+        status_of(&unit_of(key)?, &super::jobs::unit_status, ends(), Instant::now()).map_err(|e| refuse(code::FAILED, e))
     }
 
     /// `VmStop`: only the VM's own account and workspace.
@@ -1919,6 +2047,93 @@ mod tests {
         assert!(sweep(&h, PAST_GRACE).iter().any(|l| l.contains("released by the sweep")));
         assert!(!leased(&f, &running.start.key));
         assert!(sweep(&h, PAST_GRACE).is_empty());
+    }
+
+    /// Root stops a VM's units as soon as its link ends
+    /// (and on VmStop, VmRelease, the sweep), which unloads them; how the
+    /// VMM ended (here an OOM kill) is kept first, and VmStatus answers
+    /// with it once the unit is gone. A unit still running when stopped
+    /// leaves nothing to keep; a loaded unit is systemd's word; kept ends
+    /// expire and are capped.
+    #[test]
+    fn how_a_vm_unit_ended_outlives_its_stop() {
+        use super::super::jobs::UnitStatus;
+        let (vm, worker, running) = ("k2vm-a-g1.service", "k2vmw-a-g1.service", "k2vm-b-g1.service");
+        let oom = UnitStatus {
+            loaded: true,
+            active_state: "failed".into(),
+            sub_state: "failed".into(),
+            result: "oom-kill".into(),
+            main_code: 2,
+            main_status: 9,
+            oom_kills: 1,
+            control_group: Some("/k2vm.slice/k2vm-a-g1.service".into()),
+        };
+        let exited = UnitStatus {
+            loaded: true,
+            active_state: "active".into(),
+            sub_state: "exited".into(),
+            result: "success".into(),
+            main_code: 1,
+            ..Default::default()
+        };
+        let live = UnitStatus {
+            loaded: true,
+            active_state: "active".into(),
+            sub_state: "running".into(),
+            ..Default::default()
+        };
+        let units: RefCell<std::collections::BTreeMap<String, UnitStatus>> =
+            RefCell::new([(vm, oom.clone()), (worker, exited.clone()), (running, live)].into_iter().map(|(u, s)| (u.to_string(), s)).collect());
+        let read = |u: &str| -> Result<UnitStatus, String> { Ok(units.borrow().get(u).cloned().unwrap_or_default()) };
+        // As systemd: a stop unloads the unit, but a failed one only
+        // reset-failed unloads.
+        let stop = |u: &str| units.borrow_mut().retain(|k, s| k != u || s.active_state == "failed");
+        let forget = |u: &str| units.borrow_mut().retain(|k, s| k != u || s.active_state != "failed");
+        let ends = VmEnds::default();
+        let t0 = Instant::now();
+        assert_eq!(status_of(vm, &read, &ends, t0).unwrap(), oom, "loaded: systemd's word");
+        stop_keeping(&[vm.to_string(), worker.to_string(), running.to_string()], &read, &stop, &forget, &ends, t0);
+        assert!(units.borrow().is_empty(), "every unit was stopped");
+        let s = status_of(vm, &read, &ends, t0 + Duration::from_secs(5)).unwrap();
+        assert!(s.oom() && s.ended() && s.result == "oom-kill" && (s.main_code, s.main_status) == (2, 9), "{s:?}");
+        assert_eq!(s.control_group, None, "its cgroup went with it");
+        assert_eq!(status_of(worker, &read, &ends, t0).unwrap().result, "success");
+        assert_eq!(status_of(running, &read, &ends, t0).unwrap(), UnitStatus::default(), "a running unit's stop is root's, not kept");
+        // Still ending at the stop (its runtime limit's SIGTERM is out), it
+        // fails just after: nothing forgets that before it is read, by the
+        // look after the stop or by the next stop.
+        for late in [1, 2] {
+            let ends = VmEnds::default();
+            let looks = std::cell::Cell::new(0);
+            let forgot = std::cell::Cell::new(0);
+            let ending = UnitStatus { active_state: "deactivating".into(), sub_state: "stop-sigterm".into(), ..exited.clone() };
+            let timed_out = UnitStatus { result: "timeout".into(), main_code: 2, main_status: 15, ..oom.clone() };
+            let read = |_: &str| -> Result<UnitStatus, String> {
+                looks.set(looks.get() + 1);
+                Ok(if forgot.get() > 0 { UnitStatus::default() } else if looks.get() > late { timed_out.clone() } else { ending.clone() })
+            };
+            let forget = |_: &str| {
+                assert!(ends.get(vm, t0).is_some(), "forgotten before it was read");
+                forgot.set(forgot.get() + 1);
+            };
+            for _ in 0..late {
+                stop_keeping(&[vm.to_string()], &read, &|_| (), &forget, &ends, t0);
+            }
+            assert_eq!(forgot.get(), 1, "read, then forgotten");
+            assert_eq!(status_of(vm, &read, &ends, t0).unwrap().result, "timeout", "late {late}");
+        }
+        // Kept for VM_END_KEEP, then gone.
+        assert_eq!(status_of(vm, &read, &ends, t0 + VM_END_KEEP).unwrap(), UnitStatus::default());
+        // At most VM_ENDS_MAX: the oldest goes first.
+        let many = VmEnds::default();
+        for i in 0..=VM_ENDS_MAX {
+            many.note(&format!("k2vm-{i}-g1.service"), exited.clone(), t0 + Duration::from_millis(i as u64));
+        }
+        let at = t0 + Duration::from_secs(1);
+        assert!(many.get("k2vm-0-g1.service", at).is_none(), "the oldest went");
+        assert!(many.get("k2vm-1-g1.service", at).is_some());
+        assert!(many.get(&format!("k2vm-{VM_ENDS_MAX}-g1.service"), at).is_some());
     }
 
     /// A VM whose node is gone leaves its VMM's unit loaded
