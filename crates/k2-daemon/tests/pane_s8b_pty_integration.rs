@@ -493,6 +493,57 @@ fn a_custom_model_wrapping_a_pane_cli_keeps_typed_keys_at_both_doors() {
     assert!(!line.contains("--harness"), "door B: the vendor's own line, not the pane's: {line}");
 }
 
+/// A person's own preset of a pane CLI with no model profile is no custom
+/// model: only a profiled preset stays out of the pane (as the toggle's
+/// `preset_providers` has it). Door A (a launch naming the preset, as
+/// heartbeats and wakes do) and door B (a tab opened from it) both
+/// take the pane.
+#[test]
+fn a_plain_preset_of_a_pane_cli_takes_the_pane_at_both_doors() {
+    setup();
+    let _rt = rt().enter();
+    let _gates = open_gates();
+    let (ws, dir) = workspace("plain-preset");
+    let preset = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT INTO agent_presets (id, label, command, icon, enabled, sort_order, is_built_in) VALUES (?1, ?2, 'grok --always-approve', '', 1, 0, 0)",
+            rusqlite::params![preset, format!("test-{preset}")],
+        )
+        .expect("preset");
+    }
+    let a = spawn_agent_session_v2_blocking(SpawnWorkspaceSessionRequest {
+        agent_name: ws.clone(),
+        project_id: Some(ws.clone()),
+        cwd: dir.display().to_string(),
+        command: Some("grok".into()),
+        args: Some(vec!["--always-approve".into()]),
+        cols: 80,
+        rows: 24,
+        canonical_key: Some(ws.clone()),
+        preset_id: Some(preset.clone()),
+        ..Default::default()
+    })
+    .expect("door A: the plain preset starts");
+    let sa = v2_session_map::lookup_by_agent_name(&ws).expect("registered");
+    let _ends_a = Ends(vec![sa.clone()]);
+    assert!(row(&a.session_id.to_string()).is_some(), "door A: a plain preset of a pane CLI is a pane launch");
+    let line = cmdline(sa.child_pid().expect("pid"));
+    assert!(line.contains("--harness grok"), "door A: a pane: {line}");
+
+    let body = serde_json::json!({"agent_name": "tab-s8b-plain", "cwd": dir.display().to_string(), "command": "grok", "args": ["--always-approve"], "preset_id": preset});
+    let r = k2_daemon::v2_spawn::handle_v2_spawn(body.to_string().as_bytes());
+    assert_eq!(r.status, "200 OK", "door B: {}", r.body);
+    let sid = serde_json::from_str::<serde_json::Value>(&r.body).unwrap()["sessionId"].as_str().unwrap().to_owned();
+    let sb = v2_session_map::lookup_by_agent_name("tab-s8b-plain").expect("registered");
+    let _ends_b = Ends(vec![sb.clone()]);
+    assert!(row(&sid).is_some(), "door B: a plain preset's tab is a pane launch");
+    let line = cmdline(sb.child_pid().expect("pid"));
+    assert!(line.contains("--harness grok"), "door B: a pane: {line}");
+}
+
 /// The LLM sign-in and wallet PTYs build their config from the default,
 /// whose pane field is none: never rewritten, by construction.
 #[test]
