@@ -9,7 +9,10 @@
 //! neighbours. One table per VM, named as its tap (`k2v` + 12 hex, 15
 //! characters, IFNAMSIZ):
 //! - `forward`, from the tap ([`FROM_VM`]): all IPv6 dropped (T5: v6 isn't
-//!   offered); a source other than the guest's dropped; destinations in
+//!   offered); conntrack's `invalid` dropped before anything else (such a
+//!   packet would pass the new-flow caps below, which match only `new`,
+//!   and leave un-NATted, the guest's private source on the uplink); a
+//!   source other than the guest's dropped; destinations in
 //!   the blocked set dropped (private, link-local with the metadata
 //!   address, CGNAT, TEST-NETs, multicast, broadcast, reserved, every
 //!   address of the host, the infra ranges, the VM range); mail ports
@@ -25,7 +28,8 @@
 //!   other host (phase 1).
 //! - `postrouting`: SNAT to the egress address, or masquerade while
 //!   there's no extra IP (phase 1: every VM behind the host's address,
-//!   traced by the logged trips and the abuse log).
+//!   traced by the logged trips and the abuse log); only what comes from
+//!   the VM's tap and leaves by the uplink.
 //!
 //! The host table ([`HOST_TABLE`], [`host_table`]) carries the forward
 //! hook's default drop: only a VM tap out of the uplink, and replies back,
@@ -172,6 +176,8 @@ pub struct VmNet {
     /// nodes: never reachable from a guest. Required.
     pub infra: Vec<Cidr>,
     pub egress: Egress,
+    /// The interface VM traffic leaves by: the only one its NAT applies to.
+    pub uplink: String,
     /// New flows (TCP and UDP) per second, and the burst over it.
     pub new_per_sec: u32,
     pub new_burst: u32,
@@ -200,6 +206,9 @@ impl VmNet {
         }
         if self.infra.is_empty() {
             return Err("no infra ranges: a guest could reach the pool home".into());
+        }
+        if !valid_ifname(&self.uplink) || self.uplink.starts_with("k2v") {
+            return Err(format!("uplink {:?}: not an interface name", self.uplink));
         }
         if !(1..=NEW_PER_SEC_MAX).contains(&self.new_per_sec) || !(1..=NEW_BURST_MAX).contains(&self.new_burst) {
             return Err(format!("new flows: 1-{NEW_PER_SEC_MAX}/s, burst 1-{NEW_BURST_MAX}"));
@@ -258,9 +267,10 @@ fn set_lines(name: &str, ty: &str, elems: &[String]) -> String {
 pub fn vm_table(n: &VmNet) -> Result<String, String> {
     let VmNetNames { table, tap, guest, .. } = n.names()?;
     let mail = MAIL_PORTS.map(|p| p.to_string()).join(", ");
+    let uplink = &n.uplink;
     let nat = match n.egress {
-        Egress::Ip(ip) => format!("ip saddr {guest} snat ip to {ip}"),
-        Egress::Masquerade => format!("ip saddr {guest} masquerade"),
+        Egress::Ip(ip) => format!("iifname \"{tap}\" oifname \"{uplink}\" ip saddr {guest} snat ip to {ip}"),
+        Egress::Masquerade => format!("iifname \"{tap}\" oifname \"{uplink}\" ip saddr {guest} masquerade"),
     };
     let mut s = format!("add table inet {table}\ndelete table inet {table}\ntable inet {table} {{\n");
     s.push_str(&set_lines("blocked4", "ipv4_addr", &n.blocked_v4()));
@@ -276,6 +286,7 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
          \t}}\n\
          \tchain {FROM_VM} {{\n\
          \t\tmeta nfproto ipv6 drop\n\
+         \t\tct state invalid drop\n\
          \t\tip saddr != {guest} drop\n\
          \t\tip daddr @blocked4 drop\n\
          \t\ttcp dport {{ {mail} }} drop\n\
@@ -401,6 +412,7 @@ mod tests {
             ],
             infra: vec![Cidr::parse("198.51.100.10").unwrap(), Cidr::parse("203.0.113.128/25").unwrap()],
             egress: Egress::Masquerade,
+            uplink: "eno1".into(),
             new_per_sec: 50,
             new_burst: 100,
             max_flows: 4096,
@@ -469,6 +481,36 @@ mod tests {
         assert!(t.contains(&format!("log prefix \"k2vm {tap} new flows over: \"")), "trips name the tap");
         assert!(!t.contains(KEY) && !t.contains(&KEY[..16]), "never the key (the kernel log is readable by adm)");
         assert!(!t.contains("dnat") && !t.contains("redirect"), "nothing reaches in");
+    }
+
+    /// A packet conntrack calls `invalid` (an ACK or RST of no flow it
+    /// knows) is dropped before the caps and the accept, so it never
+    /// passes the new-flow rate or the flow cap and never leaves un-NATted;
+    /// and the NAT applies only to the VM's tap out of the uplink.
+    #[test]
+    fn invalid_packets_are_dropped_first_and_the_nat_is_scoped() {
+        let t = vm_table(&net()).unwrap();
+        let tap = tap_name(KEY);
+        let from_vm = t.split("chain from_vm {\n").nth(1).unwrap().split("\t}\n").next().unwrap();
+        let rules: Vec<&str> = from_vm.lines().map(str::trim).collect();
+        let at = |r: &str| rules.iter().position(|l| *l == r).unwrap_or_else(|| panic!("{r:?} not in {rules:?}"));
+        assert_eq!(at("ct state invalid drop"), 1, "right after the v6 drop: {rules:?}");
+        for later in ["ip saddr != 10.213.0.22 drop", "accept"] {
+            assert!(at("ct state invalid drop") < at(later), "{later}");
+        }
+        assert!(rules.iter().filter(|l| l.contains("ct state new")).all(|l| at(l) > at("ct state invalid drop")));
+        let nat = |e: Egress| {
+            let t = vm_table(&VmNet { egress: e, ..net() }).unwrap();
+            t.split("priority srcnat; policy accept;\n").nth(1).unwrap().lines().next().unwrap().trim().to_string()
+        };
+        assert_eq!(nat(Egress::Masquerade), format!("iifname \"{tap}\" oifname \"eno1\" ip saddr 10.213.0.22 masquerade"));
+        assert_eq!(
+            nat(Egress::Ip("198.51.100.20".parse().unwrap())),
+            format!("iifname \"{tap}\" oifname \"eno1\" ip saddr 10.213.0.22 snat ip to 198.51.100.20")
+        );
+        for bad in ["", "k2vf29c4549775c", "eno1\" accept", "all"] {
+            assert!(VmNet { uplink: bad.into(), ..net() }.names().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

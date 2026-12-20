@@ -207,6 +207,7 @@ impl NetPlan {
             host_addrs,
             infra: self.infra.clone(),
             egress: self.egress,
+            uplink: self.uplink.clone(),
             new_per_sec: self.new_per_sec,
             new_burst: self.new_burst,
             max_flows: self.max_flows,
