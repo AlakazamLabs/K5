@@ -1529,3 +1529,159 @@ fn missing_browser_pack_is_written_on_the_next_context_write() {
         cleanup_project(path, &pid);
     });
 }
+
+/// The files under `dir`, apart from the folders `unique_root` makes.
+#[cfg(unix)]
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let p = e.expect("an entry").path();
+        if p.is_dir() {
+            out.extend(files_under(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// A layer's path is taken only through folders and names that are really
+/// in the workspace: a link that leads nowhere is no name still to be made.
+/// AGENTS.md names the path in a comment, which the path can't end.
+#[cfg(unix)]
+#[test]
+fn a_layer_path_through_a_link_that_leads_nowhere_is_refused() {
+    let root = unique_root("dangling");
+    let away = unique_root("dangling-away");
+    let path = root.to_str().unwrap();
+    fs::create_dir_all(root.join(".k2/context")).unwrap();
+    std::os::unix::fs::symlink(away.join("new-file.md"), root.join(".k2/context/notes.md")).unwrap();
+    std::os::unix::fs::symlink(away.join("gone"), root.join(".k2/context/dir")).unwrap();
+    for rel in [".k2/context/notes.md", ".k2/context/dir/x.md"] {
+        let err = normalize_layer_path(path, rel).expect_err(rel);
+        assert_eq!(err.code(), "path_escape", "{rel}: {err}");
+    }
+    assert_eq!(normalize_layer_path(path, ".k2/context/new.md").expect("a name still to be made"), ".k2/context/new.md");
+    for bad in [".k2/context/a-->b.md", ".k2/context/<!--a.md", ".k2/context/a\nb.md"] {
+        assert_eq!(normalize_layer_path(path, bad).expect_err(bad).code(), "bad_usage", "{bad:?}");
+    }
+    assert!(files_under(&away).is_empty(), "{:?}", files_under(&away));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&away);
+}
+
+/// Refreshing K2's built-in packs writes only in the workspace: not through
+/// a context folder swapped for a link, nor through a pack file that is a
+/// link leading nowhere.
+#[cfg(unix)]
+#[test]
+fn refreshing_the_built_in_packs_writes_nothing_outside() {
+    let away = unique_root("packs-away");
+    // The browser pack: one the refresh keeps up to date.
+    let (pack, pid, root) = stack_browser_pack("packs-out");
+    let path = root.to_str().unwrap();
+    // A missing pack is written again, in the workspace.
+    fs::remove_file(&pack).unwrap();
+    assert!(refresh_shipped_static_packs(path), "a missing pack is written");
+    assert!(pack.is_file());
+
+    // The pack file: a link to a name outside that isn't there yet.
+    fs::remove_file(&pack).unwrap();
+    std::os::unix::fs::symlink(away.join("pack.md"), &pack).unwrap();
+    let _ = refresh_shipped_static_packs(path);
+    assert!(files_under(&away).is_empty(), "through the pack's link: {:?}", files_under(&away));
+
+    // The whole context folder: a link to a folder outside.
+    fs::remove_dir_all(root.join(".k2/context")).unwrap();
+    std::os::unix::fs::symlink(&away, root.join(".k2/context")).unwrap();
+    let _ = refresh_shipped_static_packs(path);
+    assert!(files_under(&away).is_empty(), "through the folder's link: {:?}", files_under(&away));
+
+    fs::remove_file(root.join(".k2/context")).unwrap();
+    cleanup_project(path, &pid);
+    let _ = fs::remove_dir_all(&away);
+}
+
+/// A folder of its own outside every workspace.
+#[cfg(unix)]
+fn outside_dir(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("k2-ctx-outside-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// What is in `dir`, folders too.
+#[cfg(unix)]
+fn entries_in(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    out.sort();
+    out
+}
+
+/// With the context folder a link out of the workspace, adding a built-in
+/// pack or a live roster is refused, and keeping a live roster up to date
+/// makes nothing there: no file and no folder.
+#[cfg(unix)]
+#[test]
+fn a_context_folder_linked_outside_gets_no_pack_and_no_folder() {
+    let root = unique_root("ctx-linked");
+    let away = outside_dir("ctx-linked");
+    let path = root.to_str().unwrap();
+    let pid = register_project(path);
+    add_layer(path, None, Some("connections:roster"), None).expect("a live roster");
+    fs::remove_dir_all(root.join(".k2/context")).unwrap();
+    std::os::unix::fs::symlink(&away, root.join(".k2/context")).unwrap();
+
+    for catalog in ["manager:pack", "browser:pack", "users:roster"] {
+        let err = add_layer(path, None, Some(catalog), None).expect_err(catalog);
+        assert_eq!(err.code(), "path_escape", "{catalog}: {err}");
+    }
+    sync_live_generated_layers(path);
+    assert!(entries_in(&away).is_empty(), "made outside: {:?}", entries_in(&away));
+
+    fs::remove_file(root.join(".k2/context")).unwrap();
+    cleanup_project(path, &pid);
+    let _ = fs::remove_dir_all(&away);
+}
+
+/// A pack's file that is a link to a file outside the workspace is not taken
+/// as the pack: the pack's text takes the link's place, the file outside is
+/// untouched, and the layer registered is the workspace's own file.
+#[cfg(unix)]
+#[test]
+fn a_pack_file_linked_outside_is_replaced_by_the_pack() {
+    let root = unique_root("pack-linked");
+    let away = outside_dir("pack-linked");
+    let path = root.to_str().unwrap();
+    let pid = register_project(path);
+    fs::write(away.join("theirs.md"), "not the workspace's\n").unwrap();
+    let pack = root.join(".k2/context/catalog/manager.md");
+    fs::create_dir_all(pack.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(away.join("theirs.md"), &pack).unwrap();
+
+    let layer = add_layer(path, None, Some("manager:pack"), None).expect("the pack");
+    assert_eq!(layer.path, ".k2/context/catalog/manager.md");
+    let meta = fs::symlink_metadata(&pack).unwrap();
+    assert!(meta.file_type().is_file(), "no longer a link");
+    assert_eq!(fs::read_to_string(&pack).unwrap(), MANAGER_PACK_MD);
+    assert_eq!(fs::read_to_string(away.join("theirs.md")).unwrap(), "not the workspace's\n");
+
+    cleanup_project(path, &pid);
+    let _ = fs::remove_dir_all(&away);
+}
+
+/// The name a link in the workspace leads to can't end AGENTS.md's comment
+/// either.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_name_with_a_comment_marker_is_refused() {
+    let root = unique_root("marker-linked");
+    let path = root.to_str().unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::create_dir_all(root.join(".k2/context")).unwrap();
+    fs::write(root.join("docs/a-->b.md"), "x\n").unwrap();
+    std::os::unix::fs::symlink(root.join("docs/a-->b.md"), root.join(".k2/context/notes.md")).unwrap();
+    let err = normalize_layer_path(path, ".k2/context/notes.md").expect_err("the name it leads to");
+    assert_eq!(err.code(), "bad_usage", "{err}");
+    let _ = fs::remove_dir_all(&root);
+}

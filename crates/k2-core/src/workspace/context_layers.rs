@@ -1502,7 +1502,7 @@ fn sync_live_kind_file(project_path: &str, kind: LiveKind) -> Result<(), Context
     let (path, _, _) = live_kind_meta(kind);
     let rel = normalize_catalog_path(project_path, path)?;
     let abs = Path::new(project_path).join(&rel);
-    // Its folders are made by the write, never through a link.
+    // `own_file::write` makes the folders, never through a link.
     let body = render_live_file(project_path, kind);
     if own_file::body(project_path, &abs).ok().flatten().as_deref() == Some(body.as_str()) {
         return Ok(());
@@ -2020,8 +2020,11 @@ fn materialize_pack_if_needed(
     }
 
     let abs = Path::new(project_path).join(rel_path);
-    if !abs.is_file() {
-        // Its folders are made by the write, never through a link.
+    // Only a file really at that name is the pack: a link or anything else
+    // there gets the pack's text in its place.
+    let own = fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_file());
+    if !own {
+        // `own_file::write` makes the folders, never through a link.
         let body = match entry.source.as_str() {
             "catalog:manager" => MANAGER_PACK_MD,
             // An old row whose file went missing gets the old body back.
@@ -2069,6 +2072,7 @@ pub fn normalize_layer_path(project_path: &str, raw: &str) -> Result<String, Con
     if raw.is_empty() {
         return Err(ContextError::BadUsage("path must not be empty".into()));
     }
+    marker_free(raw)?;
 
     let root = Path::new(project_path);
     let root_canon = dunce::canonicalize(&root)
@@ -2098,8 +2102,11 @@ pub fn normalize_layer_path(project_path: &str, raw: &str) -> Result<String, Con
         }
     }
 
-    // If the path (or a parent) exists, canonicalize and require prefix.
-    let resolved = if cleaned.exists() {
+    // If the path (or a parent) is there, canonicalize and require prefix.
+    // A link counts as there even when it leads nowhere: one that can't be
+    // resolved is refused, never taken for a name still to be made.
+    let there = |p: &Path| fs::symlink_metadata(p).is_ok();
+    let resolved = if there(&cleaned) {
         dunce::canonicalize(&cleaned)
             .map_err(|e| ContextError::PathEscape(format!("cannot resolve path: {e}")))?
     } else {
@@ -2107,7 +2114,7 @@ pub fn normalize_layer_path(project_path: &str, raw: &str) -> Result<String, Con
         let mut existing = cleaned.as_path();
         let mut suffix = Vec::new();
         loop {
-            if existing.exists() {
+            if there(existing) {
                 break;
             }
             match existing.file_name() {
@@ -2118,8 +2125,8 @@ pub fn normalize_layer_path(project_path: &str, raw: &str) -> Result<String, Con
                 None => break,
             }
         }
-        let base = dunce::canonicalize(&existing)
-            .unwrap_or_else(|_| existing.to_path_buf());
+        let base = dunce::canonicalize(existing)
+            .map_err(|e| ContextError::PathEscape(format!("cannot resolve path: {e}")))?;
         let mut joined = base;
         for part in suffix.into_iter().rev() {
             joined.push(part);
@@ -2149,8 +2156,18 @@ pub fn normalize_layer_path(project_path: &str, raw: &str) -> Result<String, Con
             "path must point at a file inside the workspace, not the root".into(),
         ));
     }
+    // The name a link leads to, as well as the one given.
+    marker_free(&rel_str)?;
 
     Ok(rel_str)
+}
+
+/// AGENTS.md names a layer's path in a comment: the path can't end it.
+fn marker_free(path: &str) -> Result<(), ContextError> {
+    if path.chars().any(char::is_control) || path.contains("-->") || path.contains("<!--") {
+        return Err(ContextError::BadUsage("a layer's path holds no line breaks, `<!--` or `-->`".into()));
+    }
+    Ok(())
 }
 
 fn abs_layer_path(project_path: &str, rel: &str) -> PathBuf {
@@ -2534,9 +2551,22 @@ pub fn add_layer(
 /// rewrite the first segment so the file lands in the real dot-dir.
 fn normalize_catalog_path(project_path: &str, catalog_path: &str) -> Result<String, ContextError> {
     let rel = catalog_path.trim_start_matches("./");
-    // Try the path as written first.
-    if let Ok(n) = normalize_layer_path(project_path, rel) {
-        return Ok(n);
+    // A catalog file is K2's own name in a folder of the workspace. The
+    // folders must really be in it: one that leads out is refused. The file
+    // itself may be a link: a write puts K2's text in its place and a read
+    // goes through `own_file`. Only a workspace folder that can't be read
+    // yet falls back below.
+    let written = match rel.rsplit_once('/') {
+        Some((dir, name)) => normalize_layer_path(project_path, dir).and_then(|dir| {
+            marker_free(name)?;
+            Ok(format!("{dir}/{name}"))
+        }),
+        None => normalize_layer_path(project_path, rel),
+    };
+    match written {
+        Ok(n) => return Ok(n),
+        Err(ContextError::NotFound(_)) => {}
+        Err(e) => return Err(e),
     }
     // Rewrite `.k2/` → actual dot-dir basename when the workspace uses `.k2so`.
     let dot = crate::workspace_dot_dir(project_path);
