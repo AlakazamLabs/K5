@@ -663,9 +663,18 @@ fn set_sql(row: &DbRow, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Resu
         PassedOn::Stays => grants.iter().filter(|g| !g.login.is_empty()).map(|g| groups::reach_sql(db, &g.login, &g.role)).collect(),
         _ => String::new(),
     };
+    // A restore or a switch: a session of one without CONNECT now came in
+    // while the content changed. It ends before the door opens, and once
+    // more after, for one that came back meanwhile.
+    let out = if all {
+        "DO $k2out$ BEGIN PERFORM pg_catalog.pg_terminate_backend(s.pid) FROM pg_catalog.pg_stat_activity s JOIN pg_catalog.pg_roles r ON r.oid = s.usesysid\n\
+           WHERE s.datname = pg_catalog.current_database() AND s.pid <> pg_catalog.pg_backend_pid() AND NOT r.rolsuper AND NOT pg_catalog.has_database_privilege(r.oid, s.datid, 'CONNECT'); END $k2out$;\n"
+    } else {
+        ""
+    };
     Ok(format!(
         "BEGIN;\nSET LOCAL lock_timeout = {lock};\n\
-         {make}{strip}{join}SET LOCAL ROLE {mig};\n{sync}\nSET LOCAL ROLE NONE;\n{leave}{door}COMMIT;\n{report}",
+         {make}{strip}{join}SET LOCAL ROLE {mig};\n{sync}\nSET LOCAL ROLE NONE;\n{leave}{out}{door}COMMIT;\n{out}{report}",
         lock = pg_quote_literal(how.lock_timeout),
         make = groups::creates(db, w).concat(),
         strip = hand_on + &strip_sql(db, &w.own, &how.strip, how.passed_on, &own_apps)?,
@@ -882,6 +891,57 @@ pub(super) fn close(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<()
     Ok(())
 }
 
+/// While a restore runs the database is the superuser's, so nothing the
+/// restore runs as its migrator can let anyone in: the migrator keeps
+/// CREATE, TEMPORARY and CONNECT, and `public` is its own meanwhile where
+/// it is the database owner's. What the migrator had on `public` by name
+/// (as `k2 db create` gives it) is kept on record for [`give_back`].
+fn hold_db(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
+    let mig = migrator_of(&row.name);
+    let (di, mi, ml) = (pg_quote_ident(&row.name), pg_quote_ident(&mig), pg_quote_literal(&mig));
+    let sql = format!(
+        "SELECT CASE WHEN n.nspowner = 'pg_database_owner'::pg_catalog.regrole THEN 'k2had:' OPERATOR(pg_catalog.||) coalesce((SELECT pg_catalog.string_agg(a.privilege_type OPERATOR(pg_catalog.||) CASE WHEN a.is_grantable THEN '+' ELSE '' END, ',')\n\
+           FROM pg_catalog.aclexplode(n.nspacl) a WHERE a.grantee = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = {ml})), '') ELSE 'k2had-' END FROM pg_catalog.pg_namespace n WHERE n.nspname = 'public';\n\
+         DO $k2hold$ BEGIN IF (SELECT n.nspowner FROM pg_catalog.pg_namespace n WHERE n.nspname = 'public') = 'pg_database_owner'::pg_catalog.regrole THEN ALTER SCHEMA public OWNER TO {mi}; END IF; END $k2hold$;\n\
+         ALTER DATABASE {di} OWNER TO CURRENT_USER;\n\
+         GRANT CREATE, TEMPORARY, CONNECT ON DATABASE {di} TO {mi};\n"
+    );
+    let out = su_psql(ops, cl, &row.name, &ROWS, Some(sql.as_bytes()))?;
+    if let Some(had) = out.lines().find_map(|l| l.trim().strip_prefix("k2had:")) {
+        let had = had.to_string();
+        waiting(|m| match m.get_mut(&row.id).and_then(|v| v.as_object_mut()) {
+            Some(v) => {
+                v.insert("publicHad".into(), serde_json::Value::String(had));
+                true
+            }
+            None => false,
+        })?;
+    }
+    Ok(())
+}
+
+/// After a restore: the database is its migrator's again, and `public` the
+/// database owner's where [`hold_db`] made it the migrator's, with what the
+/// migrator had there by name.
+fn give_back(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
+    let mig = migrator_of(&row.name);
+    let (di, mi) = (pg_quote_ident(&row.name), pg_quote_ident(&mig));
+    let had = waiting(|_| false)?.get(&row.id).and_then(|v| v["publicHad"].as_str().map(str::to_string));
+    let public = had.map_or(String::new(), |had| {
+        let again: String = had
+            .split(',')
+            .filter(|p| matches!(p.trim_end_matches('+'), "CREATE" | "USAGE"))
+            .map(|p| format!("GRANT {} ON SCHEMA public TO {mi}{};\n", p.trim_end_matches('+'), if p.ends_with('+') { " WITH GRANT OPTION" } else { "" }))
+            .collect();
+        format!(
+            "DO $k2hold$ BEGIN IF (SELECT n.nspowner FROM pg_catalog.pg_namespace n WHERE n.nspname = 'public') = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = {ml}) THEN ALTER SCHEMA public OWNER TO pg_database_owner; END IF; END $k2hold$;\n{again}",
+            ml = pg_quote_literal(&mig),
+        )
+    });
+    let sql = format!("ALTER DATABASE {di} OWNER TO {mi};\n{public}");
+    su_psql(ops, cl, &row.name, &ROWS, Some(sql.as_bytes())).map(|_| ())
+}
+
 /// The step failed: the database's own login and its owner's Apps come
 /// back in, nobody else.
 fn open_own(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
@@ -995,13 +1055,14 @@ pub(super) fn waits(id: &str) -> Result<Option<(String, bool)>, OpsError> {
 
 const STOPPED: &str = "a restore was interrupted";
 
-/// Before a restore's first step: on record as waiting, then closed. The
-/// migrator, who restores, is then a member of what the records say only.
+/// Before a restore's first step: on record as waiting, then closed and
+/// the superuser's ([`hold_db`]). The migrator, who restores, is then a
+/// member of what the records say only.
 pub(super) fn begin(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
     mark(row, STOPPED, true)?;
-    close(ops, row, cl).and_then(|()| groups::migrator_alone(ops, row, cl)).map_err(|e| {
+    close(ops, row, cl).and_then(|()| hold_db(ops, row, cl)).and_then(|()| groups::migrator_alone(ops, row, cl)).map_err(|e| {
         // Nothing was restored: as it was.
-        let back = settle(ops, row, cl, false, true).map(|_| ()).and_then(|()| unmark(&row.id));
+        let back = give_back(ops, row, cl).and_then(|()| settle(ops, row, cl, false, true)).map(|_| ()).and_then(|()| unmark(&row.id));
         OpsError::Engine(match back {
             Ok(()) => format!("{} couldn't be closed for the restore, so nothing was restored: {}", row.name, e.hint()),
             Err(b) => format!("{} couldn't be closed for the restore, so nothing was restored: {}; and it isn't open to others yet: {}", row.name, e.hint(), b.hint()),
@@ -1009,13 +1070,13 @@ pub(super) fn begin(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<()
     })
 }
 
-/// After a restore, whatever came of it: K2's setup, the records, then the
-/// door. When one fails, others stay out until a later try succeeds
+/// After a restore, whatever came of it: the database its migrator's again,
+/// K2's setup, the records, then the door. When one fails, others stay out until a later try succeeds
 /// ([`retry`]: at each start, every hour, and before the next change to who
 /// may use it); the owner hears at once, the caller in this error.
 pub(super) fn finish(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, dump: bool) -> Result<Said, OpsError> {
     // Each runs whatever the other did; the door opens only after both.
-    let ensured = super::ensure_k2_helpers_on(ops, &row.name, cl);
+    let ensured = give_back(ops, row, cl).and_then(|()| super::ensure_k2_helpers_on(ops, &row.name, cl));
     let set = settle(ops, row, cl, dump, ensured.is_ok());
     match (ensured, set) {
         (Ok(()), Ok(said)) => {

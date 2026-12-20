@@ -97,6 +97,8 @@ server   crates/k2-sql/src/ops_restore_grants.rs ensure_login 1
 server   crates/k2-sql/src/ops_restore_grants.rs make 2
 server   crates/k2-sql/src/ops_restore_grants.rs unmake_roles 1
 server   crates/k2-sql/src/ops_settle.rs close 1
+rights   crates/k2-sql/src/ops_settle.rs give_back 1
+rights   crates/k2-sql/src/ops_settle.rs hold_db 1
 server   crates/k2-sql/src/ops_settle.rs open_own 1
 rights   crates/k2-sql/src/ops_settle.rs own_again 1
 catalog  crates/k2-sql/src/ops_settle.rs policy_functions_note 1

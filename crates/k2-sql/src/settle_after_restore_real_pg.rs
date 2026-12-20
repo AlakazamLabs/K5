@@ -180,3 +180,86 @@ fn real_pg_what_a_login_with_a_database_made_is_the_migrators() {
     srv.su("postgres", "DROP DATABASE k2drill_other;");
     done(x, vec![&maker], f);
 }
+
+/// While a restore runs, what it runs as the migrator can't let anyone in:
+/// the database is the superuser's meanwhile. A session that came in anyway
+/// ends before the door opens. After it the database and `public` are as
+/// they were.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_what_a_restore_runs_lets_nobody_in() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    let mig = format!("{DB}_migrator");
+    x.migrate(DB, "0001_init", SCHEMA);
+    let reader = ws("reader");
+    x.grant(DB, &reader, "read", false, &[]).expect("grant");
+    x.dump("in.dump");
+    let (r, pw) = (role(&reader), x.pw(&reader));
+    type Seen = Vec<(String, Result<Vec<String>, String>)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let open: Arc<Mutex<Option<std::process::Child>>> = Arc::default();
+    let (s, o, m, r2, pw2) = (seen.clone(), open.clone(), mig.clone(), r.clone(), pw.clone());
+    *x.rig.hook.lock().unwrap() = Some(Arc::new(move |at| {
+        if at == "restoring" {
+            // What a function of the dump's could run as the migrator.
+            let tried = srv.script(&m, DB, &format!("GRANT CONNECT ON DATABASE \"{DB}\" TO PUBLIC;"));
+            let public = srv.su("postgres", &format!("SELECT count(*) FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = '{DB}' AND a.grantee = 0 AND a.privilege_type = 'CONNECT';"));
+            s.lock().unwrap().push(("the migrator opens the door".into(), tried.map(|_| public)));
+            s.lock().unwrap().push(("another workspace's login comes in".into(), login(*PORT, &r2, &pw2, DB, "SELECT 1;").map(|o| vec![o])));
+        }
+        if at == "restored" {
+            // However it came in: a session open when the records are set.
+            srv.su("postgres", &format!("GRANT CONNECT ON DATABASE \"{DB}\" TO PUBLIC;"));
+            let child = std::process::Command::new(format!("{}/psql", bin()))
+                .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", &r2, "-d", DB, "-c", "SELECT pg_sleep(90);"])
+                .env("PGPASSWORD", &pw2)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("psql");
+            *o.lock().unwrap() = Some(child);
+            let inside = format!("SELECT count(*) FROM pg_stat_activity WHERE usename = '{r2}' AND datname = '{DB}';");
+            for _ in 0..50 {
+                if srv.su("postgres", &inside) == ["1"] {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            s.lock().unwrap().push(("a session is in before the records are set".into(), Ok(srv.su("postgres", &inside))));
+        }
+    }));
+    let done_r = x.restore("in.dump");
+    *x.rig.hook.lock().unwrap() = None;
+    let got = seen.lock().unwrap().clone();
+    check("the restore answers ok", done_r.is_ok(), say(&done_r), &mut f);
+    let said = |what: &str| got.iter().find(|(w, _)| w == what).map(|(_, r)| r.clone());
+    check(
+        "the migrator can't open the door meanwhile",
+        said("the migrator opens the door").is_some_and(|r| match r {
+            Err(e) => e.contains("permission denied"),
+            Ok(v) => v == ["0"],
+        }),
+        &got,
+        &mut f,
+    );
+    check("nobody else comes in meanwhile", said("another workspace's login comes in").is_some_and(|r| r.is_err_and(|e| e.contains("permission denied for database"))), &got, &mut f);
+    check("the session was in", said("a session is in before the records are set").is_some_and(|r| r == Ok(vec!["1".to_string()])), &got, &mut f);
+    let left = srv.su("postgres", &format!("SELECT count(*) FROM pg_stat_activity WHERE usename = '{r}' AND datname = '{DB}';"));
+    check("it ended before the door opened", left == ["0"], &left, &mut f);
+    if let Some(mut c) = open.lock().unwrap().take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let owner = srv.su("postgres", &format!("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{DB}';"));
+    check("the database is the migrator's again", owner == [mig.clone()], &owner, &mut f);
+    let public = srv.su(DB, "SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'public';");
+    check("public is the database owner's again", public == ["pg_database_owner"], &public, &mut f);
+    let back = login(*PORT, &r, &pw, DB, "SELECT count(*) FROM public.people;");
+    check("the workspace comes in as the records say", back.as_deref() == Ok("1"), &back, &mut f);
+    let as_mig = srv.script(&mig, DB, "CREATE TABLE public.after (id int); DROP TABLE public.after;");
+    check("the migrator makes tables in public again", as_mig.is_ok(), &as_mig, &mut f);
+    done(x, vec![&reader], f);
+}
