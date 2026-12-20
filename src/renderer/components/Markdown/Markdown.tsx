@@ -1,5 +1,6 @@
 import ReactMarkdown, { type Options } from 'react-markdown'
 import { useTipsShown } from '@/lib/tip'
+import { CHECKBOX_CLASS } from '@/components/ui/Checkbox'
 
 /**
  * Drop-in wrapper around `react-markdown` that bypasses the default
@@ -38,8 +39,31 @@ function safeUrlTransform(url: string): string {
 }
 
 interface HastNode {
+  type?: string
+  tagName?: string
   properties?: Record<string, unknown>
   children?: HastNode[]
+}
+
+/** A rehype step that draws every task box (`- [x]`, GFM) as the shared
+ *  checkbox: its class, Terminal's small cut, and `data-k2-task`, which
+ *  globals.css reads to fill it like the accent Button and keep it at full
+ *  strength while read-only. Otherwise the browser draws its own box in the
+ *  system's accent colour. The box stays disabled: nothing here can change
+ *  the text it came from. */
+function markTaskBoxes(): (tree: HastNode) => void {
+  const walk = (node: HastNode): void => {
+    const p = node.properties
+    if (node.type === 'element' && node.tagName === 'input' && p && p.type === 'checkbox') {
+      const own = Array.isArray(p.className) ? (p.className as unknown[]) : []
+      p.className = [...own.filter((c) => c !== CHECKBOX_CLASS), CHECKBOX_CLASS]
+      p.dataK2Chamfer = 'chip'
+      p.dataK2Task = ''
+      p.disabled = true
+    }
+    for (const child of node.children ?? []) walk(child)
+  }
+  return walk
 }
 
 /** A rehype step that drops every `title` (a link's or an image's hover
@@ -54,6 +78,6 @@ function dropTitles(): (tree: HastNode) => void {
 
 export default function Markdown(props: Options): React.JSX.Element {
   const tipsShown = useTipsShown()
-  const rehypePlugins = tipsShown ? props.rehypePlugins : [...(props.rehypePlugins ?? []), dropTitles]
+  const rehypePlugins = [...(props.rehypePlugins ?? []), markTaskBoxes, ...(tipsShown ? [] : [dropTitles])]
   return <ReactMarkdown urlTransform={safeUrlTransform} {...props} rehypePlugins={rehypePlugins} />
 }
