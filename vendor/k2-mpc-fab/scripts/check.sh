@@ -17,6 +17,8 @@ cargo clippy -q --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D war
 cargo test -q --locked -p k2-mpc-fab --all-targets
 # the planted bugs, each caught by its row
 cargo test -q --locked -p k2-mpc-fab --features mutants --test mutants
+# what a plain run leaves out, each test by name and counted apart
+sh scripts/not-run.sh --ran mutants
 sh scripts/check-licences.sh
 sh scripts/oss-check.sh
 sh scripts/check-private.sh

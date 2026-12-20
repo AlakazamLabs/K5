@@ -48,7 +48,7 @@ fn numbered<'a>(d: &'a IndexDraft, kind: &str, n: u32) -> &'a k2_mpc_base::index
     let found: Vec<_> = d
         .nodes
         .iter()
-        .filter(|x| x.kind == kind && x.attrs.get("number") == Some(&n))
+        .filter(|x| x.kind == kind && x.attrs.get("number") == Some(n.as_str()))
         .collect();
     assert_eq!(found.len(), 1, "one {kind} numbered {n}");
     found[0]
@@ -108,46 +108,46 @@ fn a_photoplot_indexes_as_families_of_units() {
     let d14 = k["@ap:macro.RoundRect,1.2,0.8,0.2;SMDPad,CuDef"];
     assert_eq!(d14.kind, "aperture");
     assert_eq!(d14.name, "D14");
-    assert_eq!(d14.attrs["number"], "14");
-    assert_eq!(d14.attrs["template"], "macro");
-    assert_eq!(d14.attrs["macro"], "RoundRect");
-    assert_eq!(d14.attrs["params"], "1.2,0.8,0.2");
-    assert_eq!(d14.attrs["function"], "SMDPad,CuDef");
-    assert_eq!(d14.attrs["objects"], "2");
+    assert_eq!(&d14.attrs["number"], "14");
+    assert_eq!(&d14.attrs["template"], "macro");
+    assert_eq!(&d14.attrs["macro"], "RoundRect");
+    assert_eq!(&d14.attrs["params"], "1.2,0.8,0.2");
+    assert_eq!(&d14.attrs["function"], "SMDPad,CuDef");
+    assert_eq!(&d14.attrs["objects"], "2");
     assert_eq!(d14.bounds, r(4_000_000, 2_000_000, 6_000_000, 2_000_000));
     let d20 = numbered(&d, "aperture", 20);
-    assert_eq!(d20.attrs["block_expanded"], "2");
+    assert_eq!(&d20.attrs["block_expanded"], "2");
     let d20_key = d20.key.as_deref().unwrap_or("");
     assert!(
         d20_key.starts_with("@ap:block,"),
         "a block by its contents: {d20_key}"
     );
-    assert_eq!(k["@macro:RoundRect"].attrs["apertures"], "1");
+    assert_eq!(&k["@macro:RoundRect"].attrs["apertures"], "1");
     // the objects made with D10: two draws and an arc on the layer, a draw in a block
     let d10 = k["@objects:circle,0.25;Conductor"];
-    assert_eq!(d10.attrs["aperture"], "10");
+    assert_eq!(&d10.attrs["aperture"], "10");
     assert_eq!(
         (
-            d10.attrs["draws"].as_str(),
-            d10.attrs["arcs"].as_str(),
-            d10.attrs["in_blocks"].as_str()
+            &d10.attrs["draws"],
+            &d10.attrs["arcs"],
+            &d10.attrs["in_blocks"]
         ),
         ("3", "1", "1")
     );
     assert_eq!(d10.bounds, r(0, 0, 10_000_000, 10_000_000));
     assert!(d10.content.is_some());
     let regions = k["@objects:regions"];
-    assert_eq!(regions.attrs["contours"], "1");
-    assert_eq!(regions.attrs["segments"], "4");
+    assert_eq!(&regions.attrs["contours"], "1");
+    assert_eq!(&regions.attrs["segments"], "4");
     assert_eq!(regions.bounds, r(20_000_000, 0, 30_000_000, 10_000_000));
     // objects by attribute value
     let gnd = k["@attrval:o..N=GND"];
-    assert_eq!(gnd.attrs["objects"], "3");
+    assert_eq!(&gnd.attrs["objects"], "3");
     assert_eq!(gnd.text.as_deref(), Some("GND"));
-    assert_eq!(k["@attrval:o..N=VCC"].attrs["objects"], "1");
-    assert_eq!(k["@attrval:o..P=R1,2"].attrs["objects"], "1");
-    assert_eq!(k["@attr:a..AperFunction"].attrs["values"], "2");
-    assert_eq!(k["@sr:1"].attrs["x"], "2");
+    assert_eq!(&k["@attrval:o..N=VCC"].attrs["objects"], "1");
+    assert_eq!(&k["@attrval:o..P=R1,2"].attrs["objects"], "1");
+    assert_eq!(&k["@attr:a..AperFunction"].attrs["values"], "2");
+    assert_eq!(&k["@sr:1"].attrs["x"], "2");
     assert_eq!(
         k["@tf:.FileFunction"].text.as_deref(),
         Some("Copper,L1,Top")
@@ -183,13 +183,10 @@ fn a_drill_file_indexes_as_tools_and_their_holes() {
     let k = by_key(&d);
     // a tool is keyed by its diameter and function, its number an attribute
     let t1 = k["@tool:0.3;ViaDrill"];
-    assert_eq!(
-        (t1.name.as_str(), t1.attrs["diameter"].as_str()),
-        ("T01", "0.3")
-    );
-    assert_eq!(t1.attrs["number"], "1");
-    assert_eq!(t1.attrs["function"], "ViaDrill");
-    assert_eq!(k["@hits:0.3;ViaDrill"].attrs["hits"], "2");
+    assert_eq!((t1.name.as_str(), &t1.attrs["diameter"]), ("T01", "0.3"));
+    assert_eq!(&t1.attrs["number"], "1");
+    assert_eq!(&t1.attrs["function"], "ViaDrill");
+    assert_eq!(&k["@hits:0.3;ViaDrill"].attrs["hits"], "2");
     assert_eq!(
         k["@hits:0.3;ViaDrill"].bounds,
         r(1_000_000, 1_000_000, 2_500_000, 1_000_000)
@@ -197,12 +194,12 @@ fn a_drill_file_indexes_as_tools_and_their_holes() {
     let t3 = numbered(&d, "tool", 3);
     let t3_id = &t3.key.as_deref().unwrap_or("")["@tool:".len()..];
     let routs = k[format!("@routs:{t3_id}").as_str()];
-    assert_eq!(routs.attrs["segments"], "2");
+    assert_eq!(&routs.attrs["segments"], "2");
     // the arc's hull: the circle on its chord, (5, 2.6) to (6, 1.6)
     assert_eq!(routs.bounds, r(4_792_893, 1_392_893, 11_000_000, 2_807_107));
-    assert_eq!(k["@attrval:o..N=GND"].attrs["objects"], "1");
+    assert_eq!(&k["@attrval:o..N=GND"].attrs["objects"], "1");
     assert_eq!(
-        k["@attrval:a..AperFunction=ComponentDrill"].attrs["objects"],
+        &k["@attrval:a..AperFunction=ComponentDrill"].attrs["objects"],
         "3"
     );
 }

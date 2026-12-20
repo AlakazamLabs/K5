@@ -1,6 +1,6 @@
 [package]
 name = "k2-mpc-fab"
-version = "0.1.5"
+version = "0.1.6"
 description = "Reads PCB fabrication outputs (photoplot and drill files), read-only: a type pack for the multiplayer kit."
 edition.workspace = true
 rust-version.workspace = true

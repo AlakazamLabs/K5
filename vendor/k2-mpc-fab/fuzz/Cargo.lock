@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "k2-mpc-base"
-version = "0.27.0"
+version = "0.29.1"
 dependencies = [
  "libc",
  "redb",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "k2-mpc-fab"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "k2-mpc-base",
 ]
