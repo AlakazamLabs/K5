@@ -915,7 +915,7 @@ pub fn phones_for(people: &People, person: &str) -> Result<usize, String> {
     let logins = if person == OWNER { people.owner_aliases() } else { vec![person.to_string()] };
     let mut n = 0;
     for login in logins {
-        n += crate::connect_users::device_sessions(Some(&login))?.len();
+        n += crate::connect_users::phone_sessions(Some(&login))?.len();
     }
     Ok(n)
 }

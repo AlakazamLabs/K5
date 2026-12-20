@@ -741,7 +741,7 @@ pub fn confirm_reason(action: &str, bound: Option<&str>) -> Option<Result<String
     if action == super::keys::ENROL_CONFIRM {
         // `<login>:<device id>`: one of that login's paired phones.
         let (login, device) = bound.unwrap_or("").trim().split_once(':').unwrap_or(("", ""));
-        let phone = k2_core::connect_users::device_sessions(Some(login)).ok().and_then(|v| v.into_iter().find(|d| d.device_id == device));
+        let phone = k2_core::connect_users::phone_sessions(Some(login)).ok().and_then(|v| v.into_iter().find(|d| d.device_id == device));
         return Some(match phone {
             Some(p) => Ok(format!("enrol the approver keys of phone \"{}\" for {login}", p.name)),
             None => Err("that phone isn't paired to that login".into()),

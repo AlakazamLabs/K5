@@ -906,7 +906,11 @@ pub fn client_of(token: &str) -> bff::Client {
     let Some((user, sid)) = cu::validate_device_session(token) else {
         return bff::Client::Login;
     };
-    let name = cu::device_sessions(Some(&user))
+    // A watch is no phone here.
+    if !matches!(cu::session_device(token), Some(cu::SessionDevice::Phone { .. })) {
+        return bff::Client::Login;
+    }
+    let name = cu::phone_sessions(Some(&user))
         .ok()
         .and_then(|v| v.into_iter().find(|d| d.id == sid))
         .map(|d| d.name)

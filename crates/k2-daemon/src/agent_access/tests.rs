@@ -513,6 +513,39 @@ fn the_device_must_be_a_paired_phone_and_the_attestation_is_checked() {
     assert!(store::for_person(&conn, &id).expect("keys").is_empty(), "nothing was stored");
 }
 
+/// A watch is never an approver phone: not listed, no challenge, no key on
+/// its id, no confirm words for it, and its token is no phone for the cards.
+#[test]
+fn a_watch_is_never_an_approver_phone() {
+    let _home = crate::test_support::TempHome::new();
+    let user = login("wa", Role::Owner);
+    let (phone_tok, _) = pair(&user, "dev-wa");
+    let epoch = cu::live_user_epoch(&user).expect("a live login");
+    let (_, sid) = cu::validate_device_session(&phone_tok).expect("the phone");
+    let watch = cu::create_child_session(&user, epoch, &sid, "watch-wa", "Watch", true).expect("watch").token;
+    let (_, door) = desktop(&user);
+    let r = keys::challenge(&door, &json!({}));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let ids: Vec<String> = body(&r)["phones"].as_array().expect("phones").iter().map(|p| p["deviceId"].as_str().expect("deviceId").to_string()).collect();
+    assert_eq!(ids, ["dev-wa"], "{}", r.body);
+    assert_refused(&keys::challenge(&door, &json!({ "deviceId": "watch-wa" })), "409 Conflict", "approver_device_not_paired");
+    let c = challenge_of(&door, "dev-wa");
+    let k = PhoneKeys::new();
+    let r = keys::add(&door, &json!({ "bundle": bundle(&c, &k), "deviceId": "watch-wa" }), fake_attest);
+    assert_refused(&r, "409 Conflict", "approver_device_not_paired");
+    assert!(matches!(presence::confirm_reason(keys::ENROL_CONFIRM, Some(&format!("{user}:watch-wa"))), Some(Err(_))), "no confirm words for a watch");
+    assert!(super::phone_of(&watch).is_none(), "a watch's token is no phone");
+    // Nor for Voice and Zen remote; the phone still is.
+    assert_eq!(crate::voice::routes::client_of(&watch), crate::voice::bff::Client::Login);
+    assert!(matches!(crate::voice::routes::client_of(&phone_tok), crate::voice::bff::Client::Phone { .. }));
+    assert_eq!(crate::zen_remote_routes::who_of(&watch, "owner-token-not-this"), crate::zen_remote_routes::RemoteWho::Other { kind: "watch" });
+    assert!(matches!(crate::zen_remote_routes::who_of(&phone_tok, "owner-token-not-this"), crate::zen_remote_routes::RemoteWho::Phone { .. }));
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let id = cu::user_uuid(&user).expect("store").expect("id");
+    assert!(store::for_person(&conn, &id).expect("keys").is_empty(), "nothing was stored");
+}
+
 #[test]
 fn enrolling_a_phone_again_replaces_its_keys_and_ends_its_requests() {
     let s = setup();

@@ -1181,6 +1181,12 @@ pub fn parse_child_pair_code_body(body: &[u8]) -> Result<ChildPairCodeBody, CliR
     Ok(ChildPairCodeBody { child_id: device.id, child_name: watch_name(child), method: method.to_string() })
 }
 
+/// 400 `usage`: `child.id` is a paired phone's own id. A watch never takes
+/// one (the pairing refuses it too).
+pub fn child_id_is_a_phones() -> CliResponse {
+    usage("child.id is a paired phone's id: send the watch's own install id")
+}
+
 /// Mint a watch code for the phone session `parent_id` of `username` (the
 /// dispatcher has checked the caller is that phone, and the throttles).
 pub fn child_mint_response(username: &str, parent_id: &str, req: &ChildPairCodeBody) -> CliResponse {

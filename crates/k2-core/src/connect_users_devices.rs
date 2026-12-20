@@ -108,6 +108,18 @@ pub fn device_sessions(username: Option<&str>) -> Result<Vec<DeviceSessionView>,
     Ok(order_devices(out))
 }
 
+/// [`device_sessions`] without the watches: the paired phones only (the
+/// approver keys, first-run counts and anything else about phones).
+pub fn phone_sessions(username: Option<&str>) -> Result<Vec<DeviceSessionView>, String> {
+    device_sessions(username).map(|v| v.into_iter().filter(|d| d.parent_id.is_none()).collect())
+}
+
+/// Is `device_id` a paired phone's own id (any login's)? A watch's install
+/// id never is ([`ChildSessionError::DeviceIdTaken`]).
+pub fn is_phone_device_id(device_id: &str) -> bool {
+    load_sessions().is_ok_and(|store| store.sessions.iter().any(|s| s.device.as_ref().is_some_and(|d| !d.is_child() && d.id == device_id)))
+}
+
 /// The Devices list order: people by name, each person's phones by
 /// pairing time, and a watch right after its phone (pair.child.v1, D13).
 fn order_devices(list: Vec<DeviceSessionView>) -> Vec<DeviceSessionView> {
@@ -151,6 +163,9 @@ pub enum ChildSessionError {
     /// The login is gone, turned off, or its epoch moved since the code was
     /// made.
     LoginChanged,
+    /// `device_id` is a paired phone's own id (any login's): a watch never
+    /// takes it, so a phone's keys and records stay that phone's.
+    DeviceIdTaken,
     /// The session store couldn't be read or written.
     Store(String),
 }
@@ -218,6 +233,9 @@ pub fn create_child_session_with(
         let Some(parent) = parent else {
             return Ok(Err(ChildSessionError::ParentEnded));
         };
+        if store.sessions.iter().any(|s| s.device.as_ref().is_some_and(|d| !d.is_child() && d.id == device_id)) {
+            return Ok(Err(ChildSessionError::DeviceIdTaken));
+        }
         let cap = device_cap(parent);
         let other_app = parent.other_app.clone();
         let mut ended = Vec::new();

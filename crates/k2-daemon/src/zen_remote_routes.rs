@@ -126,7 +126,7 @@ pub enum RemoteWho {
     /// the web client, another server's K2, a script).
     Login { login: String },
     /// Anything else that isn't a person on a phone: an agent or K2 terminal
-    /// passport, an App pass, an API key.
+    /// passport, an App pass, an API key, a watch.
     Other { kind: &'static str },
     /// No valid credential.
     Invalid,
@@ -157,6 +157,10 @@ pub fn who_of(presented: &str, owner_token: &str) -> RemoteWho {
         return RemoteWho::Other { kind: "api-key" };
     }
     if let Some((login, _, device)) = k2_core::connect_users::validate_device_session_device(presented) {
+        // A watch is no phone here.
+        if !matches!(k2_core::connect_users::session_device(presented), Some(k2_core::connect_users::SessionDevice::Phone { .. })) {
+            return RemoteWho::Other { kind: "watch" };
+        }
         return RemoteWho::Phone { login, device };
     }
     if let Some(login) = k2_core::connect_users::validate_session(presented) {

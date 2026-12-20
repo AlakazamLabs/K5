@@ -272,6 +272,14 @@ async fn only_a_phone_session_mints_a_child_code() {
         &[&bearer(&phone)],
     );
     assert_code(&r, 400, "usage", "not a watch");
+    let r = http(
+        port,
+        "POST",
+        "/cli/auth/device/child/pair-code",
+        Some(r#"{"child":{"id":"ios-m1","name":"W","kind":"watch"},"attest":{"method":"biometric"}}"#),
+        &[&bearer(&phone)],
+    );
+    assert_code(&r, 400, "usage", "a paired phone's id as the watch's");
     let r = http(port, "GET", "/cli/auth/device/child/pair-code", None, &[&bearer(&phone)]);
     assert_eq!(r.status, 405, "POST only: {}", r.body);
 

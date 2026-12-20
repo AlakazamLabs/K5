@@ -3335,3 +3335,48 @@ fn a_watch_ended_with_its_phone_reaches_the_logins_ended_hook() {
         assert!(reaped.contains(&session_sid(&w2.token)), "{reaped:?}");
     });
 }
+
+/// The approver keys know phones only: a watch is never one of a login's
+/// phones, and a watch never takes a paired phone's id, so ending phone B
+/// ends B's keys whatever watch phone A has.
+#[test]
+fn approver_keys_know_only_phones_and_a_watch_never_takes_a_phones_id() {
+    with_temp_home(|| {
+        add_user("akw", "password1").expect("add");
+        add_user("akother", "password1").expect("add");
+        set_role("akw", Role::Admin).expect("admin");
+        let a = phone("akw", "ios-a");
+        let b = phone("akw", "ios-b");
+        let _other = phone("akother", "ios-other");
+        let w = watch("akw", &a, "watch-a1");
+        let mut phones: Vec<String> = phone_sessions(Some("akw")).expect("phones").into_iter().map(|d| d.device_id).collect();
+        phones.sort();
+        assert_eq!(phones, ["ios-a", "ios-b"], "the watch is no phone");
+        // A watch never takes a phone's id: this login's or another's.
+        let epoch = live_user_epoch("akw").expect("epoch");
+        for taken in ["ios-b", "ios-other"] {
+            assert_eq!(create_child_session("akw", epoch, &phone_sid(&a), taken, "Watch", true), Err(ChildSessionError::DeviceIdTaken), "{taken}");
+            assert!(is_phone_device_id(taken), "{taken}");
+        }
+        assert!(!is_phone_device_id("watch-a1"));
+        // A key on the watch's id never holds; phone B's holds until B ends.
+        let person_id = user_uuid("akw").expect("uuid").expect("an id");
+        let key = |device: &str| crate::approver_keys::ApproverKey {
+            key_id: format!("k-{device}"),
+            person_id: person_id.clone(),
+            person_login: "akw".into(),
+            device_id: device.into(),
+            kind: "approve".into(),
+            spki: vec![1],
+            attest_format: "apple-app-attest".into(),
+            attest_env: "production".into(),
+            attested_at: 1,
+            added_at: 1,
+        };
+        assert!(!crate::approver_keys::still_live(&key("watch-a1")), "a watch's id holds no key");
+        assert!(crate::approver_keys::still_live(&key("ios-b")), "phone B's key holds");
+        assert!(revoke_device_session(&phone_sid(&b), Some("akw")).expect("unpair").is_some());
+        assert!(!crate::approver_keys::still_live(&key("ios-b")), "ended with phone B");
+        assert!(validate_device_session(&w.token).is_some(), "phone A's watch stays");
+    });
+}

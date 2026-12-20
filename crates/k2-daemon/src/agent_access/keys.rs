@@ -265,7 +265,7 @@ pub(crate) fn challenge(door: &Door, body: &Value) -> CliResponse {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let phones = k2_core::connect_users::device_sessions(Some(username)).unwrap_or_default();
+    let phones = k2_core::connect_users::phone_sessions(Some(username)).unwrap_or_default();
     let list: Vec<Value> = phones.iter().map(|d| json!({ "deviceId": d.device_id, "name": d.name })).collect();
     let Some(device_id) = body.get("deviceId").and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty()) else {
         return ok(json!({ "person": username, "phones": list, "next": "send deviceId: the phone to enrol" }));
@@ -329,7 +329,7 @@ fn add_inner(door: &Door, body: &Value, verify: Verifier, now: i64) -> Result<Va
     let (username, session_id) = desktop_admin(door)?;
     let bundle = bundle_of(body)?;
     let device_id = body.get("deviceId").and_then(Value::as_str).map(str::trim).unwrap_or("");
-    let phones = k2_core::connect_users::device_sessions(Some(username)).unwrap_or_default();
+    let phones = k2_core::connect_users::phone_sessions(Some(username)).unwrap_or_default();
     let Some(phone) = phones.iter().find(|d| !device_id.is_empty() && d.device_id == device_id) else {
         return Err(refuse(
             409,

@@ -328,6 +328,11 @@ async fn device_child_pair_code(
             return r;
         }
     };
+    let child = req.child_id.clone();
+    if crate::rt::spawn_blocking(move || k2_core::connect_users::is_phone_device_id(&child)).await.unwrap_or(true) {
+        audit(&username, &actor, "refused");
+        return dev::child_id_is_a_phones();
+    }
     // The login's own limit first, without counting: at it, this phone's few
     // tries aren't spent too.
     if limiter.is_limited(&format!("pair-code:{username}"), dev::MINT_LIMIT, limiter.now())

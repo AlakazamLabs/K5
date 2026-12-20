@@ -737,6 +737,7 @@ pub fn redeem_child(raw: &str, device_id: &str, device_name: &str) -> Result<Res
         }
         Err(connect_users::ChildSessionError::ParentEnded) => void(p, Refused::ParentEnded),
         Err(connect_users::ChildSessionError::LoginChanged) => void(p, Refused::LoginChanged),
+        Err(connect_users::ChildSessionError::DeviceIdTaken) => void(p, Refused::DeviceMismatch),
         Err(connect_users::ChildSessionError::Store(e)) => {
             finish(vec![child_finished(p, CodeState::Void)]);
             Err(e)

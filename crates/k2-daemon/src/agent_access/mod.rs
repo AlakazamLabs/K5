@@ -162,9 +162,10 @@ pub(crate) fn presented<'a>(query: &'a str, bearer: Option<&'a str>) -> &'a str 
         .unwrap_or("")
 }
 
-/// The phone behind a token: `Some` only for a live device session.
+/// The phone behind a token: `Some` only for a live paired phone's session
+/// (never a watch's).
 pub(crate) fn phone_of(token: &str) -> Option<Phone> {
-    if token.is_empty() {
+    if token.is_empty() || !matches!(k2_core::connect_users::session_device(token), Some(k2_core::connect_users::SessionDevice::Phone { .. })) {
         return None;
     }
     k2_core::connect_users::validate_device_session_device(token)
