@@ -99,6 +99,12 @@ impl DocsHost for DaemonDocsHost {
                 by_name,
                 focus,
             },
+            DocsEvent::DocPresenceChanged { project_id, workspace, revision } => {
+                SessionEvent::DocPresenceChanged { project_id, workspace, revision }
+            }
+            DocsEvent::TabOrderChanged { workspace_path, project, workspace, revision } => {
+                SessionEvent::TabOrderChanged { workspace_path, project, workspace, revision }
+            }
         };
         let _ = crate::session_events::emit(ev);
     }

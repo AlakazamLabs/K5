@@ -395,6 +395,9 @@ impl Host for K2Host {
     }
 
     fn on_event(&self, ev: &AuditEvent) {
+        // Docs agents hold (hidden tabs): a connection that left, a
+        // session that closed. Its own lock only.
+        super::held::on_audit(ev);
         match ev {
             AuditEvent::Refused { key, pid, action, need } => audit(
                 AUDIT_REFUSED,

@@ -85,7 +85,7 @@ fn forbidden(code: &str, hint: impl Into<String>) -> CliResponse {
     routes::with_exit(refusal("403 Forbidden", code, hint), exit::REFUSED)
 }
 
-fn other_workspace(named: &str) -> CliResponse {
+pub(super) fn other_workspace(named: &str) -> CliResponse {
     forbidden(
         OTHER_WORKSPACE,
         format!("'{named}' isn't your workspace: an agent makes, opens and views live docs in its own workspace only"),
@@ -468,6 +468,11 @@ pub fn region_of(e: &RosterEntry) -> Option<String> {
 // ── doc open --for ──────────────────────────────────────────────────────
 
 fn open_for(caller: &DocCaller, input: &Input<'_>) -> CliResponse {
+    // `--for` opens it in one person's app; `--tab` shows it to everyone
+    // in the workspace. One or the other.
+    if input.flag("tab") {
+        return routes::bad(format!("--tab or --for, not both: {CLI_NAME} doc open <file> --tab shows it to everyone in the workspace"));
+    }
     let Some(named) = input.str("for").filter(|f| !f.trim().is_empty()) else {
         return routes::bad(format!("name the person: {CLI_NAME} doc open <file> --for <person>"));
     };

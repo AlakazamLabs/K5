@@ -1032,7 +1032,7 @@ pub fn layout_tab_json(
     })
 }
 
-fn edit_layout<F>(project_id: &str, mut edit: F) -> Result<LayoutWrite, String>
+pub(crate) fn edit_layout<F>(project_id: &str, mut edit: F) -> Result<LayoutWrite, String>
 where
     F: FnMut(&mut serde_json::Value) -> bool,
 {

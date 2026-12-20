@@ -876,6 +876,9 @@ pub(crate) fn event_scope_path(event: &SessionEvent) -> Option<&str> {
         // Like DocConflictCopy: a client with that file open matches
         // workspace and rel, and re-reads the file's bytes.
         SessionEvent::DocVersionChanged { .. } => None,
+        // Hidden tabs: like DocVersionChanged, app-level; a client showing
+        // that workspace matches projectId and fetches docs/held again.
+        SessionEvent::DocPresenceChanged { .. } => None,
         // prd-app-tickets-websocket-v1 — APP-LEVEL like FeedbackChanged.
         // The desktop board ignores it (it refetches on feedback_changed);
         // the app activity socket maps it per room on projectId.
@@ -1370,6 +1373,7 @@ mod tests {
                 version: 4,
                 by: Some("person:owner".into()),
             },
+            SessionEvent::DocPresenceChanged { project_id: "p".into(), workspace: "/x/foo".into(), revision: 7 },
             SessionEvent::TicketChanged {
                 project_id: "p".into(),
                 id: "t".into(),

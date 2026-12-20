@@ -534,6 +534,9 @@ pub(super) const ROWS: &[Route] = &[
     get("/cli/docs/export/status", Member),
     get("/cli/docs/export/targets", Member),
     post("/cli/docs/flush", Member),
+    // Hidden tabs (0.47.7, `docs/held.rs`): the docs agents hold in a
+    // workspace, each doc filtered by the asker's read right.
+    get("/cli/docs/held", Member),
     post("/cli/docs/lease", Member),
     post("/cli/docs/leave", Member),
     // The Live view's socket (`docs/live.rs`): people only; agents and App

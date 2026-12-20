@@ -12,7 +12,7 @@
 //! | `/cli/docs/read` | GET | read | `join_shared` + `read` (+ `set_view` with `lines`) | P3, P4, P24 |
 //! | `/cli/docs/who` | GET | read | `roster` | P6, P7 |
 //! | `/cli/docs/log` | GET | **history** | store versions (metadata) | P19 |
-//! | `/cli/docs/open` | POST | read | `join_shared(Held)` | P1 |
+//! | `/cli/docs/open` | POST | read (`tab`: an agent, its own workspace) | `join_shared(Held)`; `tab`: a tab in the workspace's saved layout ([`super::held::show_tab`]) | P1 |
 //! | `/cli/docs/leave` | POST | read | `leave` | P2 |
 //! | `/cli/docs/view` | POST | read | `set_view` | P4 |
 //! | `/cli/docs/cursor` | POST | edit | `set_cursor` | P8 |
@@ -34,6 +34,7 @@
 //! | `/cli/docs/erase` | POST | owner | tier 0: `erase_participant` | K-PURGE-7 |
 //! | `/cli/docs/new`, `/cli/docs/open-for` | POST | edit / read (an agent: own workspace, own person) | `open_file` / `join_shared` ([`super::agent_live`]) | 0.47.2 |
 //! | `/cli/docs/render` | GET | read (an agent: own workspace) | the core's `render` hook ([`super::core_hooks`]) | 0.47.2 |
+//! | `/cli/docs/held` | GET | read, per doc (a doc the asker can't read is left out) | the held agents' rosters ([`super::held`]) | 0.47.7 |
 //!
 //! Comments and claims by layer ride `/cli/docs/tool` (POST): every verb
 //! the file's registry runs through `BlobSession::run_tool` (`comment`,
@@ -150,7 +151,7 @@ pub const ROUTES: &[&str] = &[
     super::export::EXPORT, super::export::TARGETS, super::export::STATUS, super::export::CANCEL, super::export::FETCH,
     super::annotations::PURGE, super::annotations::ERASE, super::preview::route::PREVIEW, super::say::SAY, USE_THEIRS,
     super::cad::DRAW, super::cad::READ, super::cad::AV, super::cad::REVERT,
-    super::agent_live::NEW, super::agent_live::OPEN_FOR, super::agent_live::RENDER,
+    super::agent_live::NEW, super::agent_live::OPEN_FOR, super::agent_live::RENDER, super::held::HELD,
 ];
 
 /// Tier 0's lease (K-T0-2): acquire, renew, release, break.
@@ -312,6 +313,25 @@ fn target_refusal(r: target::Refusal) -> CliResponse {
 /// HTTP method; `params` the query (or the cell's parsed params); `body`
 /// the raw POST body (JSON object, may be empty).
 pub fn handle(method: &str, path: &str, params: &HashMap<String, String>, body: &[u8], caller: &DocCaller) -> CliResponse {
+    let mut on_doc = None;
+    let r = handle_on(method, path, params, body, caller, &mut on_doc);
+    // An agent's call on a doc it holds may change what the list of held
+    // docs shows (an edit, a claim): read its state again ([`super::held`]).
+    if let (Some(key), DocCaller::Agent { .. }) = (on_doc, caller) {
+        super::held::touched(&key, &caller.pid());
+    }
+    r
+}
+
+/// [`handle`]; `on_doc` is set to the doc once the call names one.
+fn handle_on(
+    method: &str,
+    path: &str,
+    params: &HashMap<String, String>,
+    body: &[u8],
+    caller: &DocCaller,
+    on_doc: &mut Option<DocKey>,
+) -> CliResponse {
     let is_post = method.eq_ignore_ascii_case("POST");
     if !ROUTES.contains(&path) {
         return CliResponse::not_found();
@@ -366,6 +386,10 @@ pub fn handle(method: &str, path: &str, params: &HashMap<String, String>, body: 
     }
     if matches!(path, SHARES | SHARE | UNSHARE) {
         return super::share_route::handle(path, caller, &input);
+    }
+    // The docs agents hold in a workspace (hidden tabs): rights per doc.
+    if path == super::held::HELD {
+        return super::held::route(caller, &input);
     }
     // The AV reading of a set of drawings: each drawing (and the
     // configuration) is resolved, gated and rights-checked on its own.
@@ -426,6 +450,18 @@ pub fn handle(method: &str, path: &str, params: &HashMap<String, String>, body: 
         }
     };
     drop(store);
+    *on_doc = Some(target.key());
+    // `open --tab` changes the workspace's shared layout: an agent, in its
+    // own workspace only (a share lets it read a doc, never arrange another
+    // workspace's tabs). Said before it joins.
+    if path == OPEN && input.flag("tab") {
+        if let DocCaller::Agent { project_id, .. } = caller {
+            if &target.project_id != project_id {
+                let named = input.str("workspace").filter(|w| !w.trim().is_empty()).unwrap_or_else(|| target.project_id.clone());
+                return super::agent_live::other_workspace(named.trim());
+            }
+        }
+    }
     // A `.blend` is read-only while the blend core is on: the calls that
     // would write one are refused with their own reason first
     // (`blend_read_only`; the kit refuses them too, by the edit right).
@@ -1463,11 +1499,12 @@ fn verb(path: &str, s: &Arc<Session>, c: &Call) -> Result<CliResponse, VerbError
         WHO => {
             let j = join(s, c, Stay::UntilIdle)?;
             let roster = s.roster(j.conn)?;
-            Ok(ok(json!({ "doc": doc_json(t), "roster": roster.iter().map(roster_json).collect::<Vec<_>>() })))
+            let key = t.key();
+            Ok(ok(json!({ "doc": doc_json(t), "roster": roster.iter().map(|e| roster_json_in(&key, e)).collect::<Vec<_>>() })))
         }
         OPEN => {
             let j = join(s, c, Stay::Held)?;
-            Ok(ok(json!({
+            let mut v = json!({
                 "doc": doc_json(t),
                 "tier": 1,
                 "pack": t.tier.pack(),
@@ -1475,7 +1512,9 @@ fn verb(path: &str, s: &Arc<Session>, c: &Call) -> Result<CliResponse, VerbError
                 "version": j.version,
                 "client": j.client,
                 "rights": rights.json(),
-            })))
+            });
+            held_open(c, j.conn, &mut v);
+            Ok(ok(v))
         }
         LEAVE => {
             let j = join(s, c, Stay::UntilIdle)?;
@@ -2342,6 +2381,25 @@ fn kind_str(k: ParticipantKind) -> &'static str {
         ParticipantKind::Restore => "restore",
         ParticipantKind::Import => "import",
     }
+}
+
+/// A held join by `open` (either tier): its `openedAt` from now on, and
+/// with `tab` the tab in the workspace's saved layout (`v["tab"]`).
+pub(super) fn held_open(c: &Call, conn: k2_mpc_base::session::ConnId, v: &mut Value) {
+    let agent = matches!(c.caller, DocCaller::Agent { .. });
+    super::held::opened(&c.target.key(), &c.caller.pid(), conn, agent);
+    if c.input.flag("tab") {
+        v["tab"] = super::held::show_tab(c.target);
+    }
+}
+
+/// [`roster_json`] with `openedAt`: when a held participant first joined
+/// held ([`super::held`]); `null` for one not held.
+pub(super) fn roster_json_in(key: &DocKey, e: &RosterEntry) -> Value {
+    let mut v = roster_json(e);
+    let at = matches!(e.stay, Stay::Held).then(|| super::held::opened_at(key, &e.participant.pid)).flatten();
+    v["openedAt"] = json!(at);
+    v
 }
 
 pub(super) fn roster_json(e: &RosterEntry) -> Value {

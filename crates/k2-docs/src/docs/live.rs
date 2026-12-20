@@ -600,6 +600,8 @@ fn open_live(caller: &DocCaller, params: &HashMap<String, String>) -> Result<Ope
     }
     .map_err(|e| open_error(&e))?;
     let conn = joined.conn;
+    // A tab holds the doc: its `openedAt` ([`super::held`]).
+    super::held::opened(&key, &pid, conn, !caller.is_person());
     // From here on a failure leaves before it answers.
     let fail = |s: &Session, e: SessionError| {
         let _ = s.leave(conn);

@@ -888,6 +888,20 @@ pub enum SessionEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
+    /// Hidden tabs (0.47.7): the docs agents hold in a workspace changed
+    /// (`docs::held`: a held join or leave, a role change, editing <->
+    /// viewing, a layout save that changes which files have a tab),
+    /// coalesced over 500 ms. Clients fetch `GET /cli/docs/held` again;
+    /// the list there is filtered by each asker's read rights. Never a
+    /// file name.
+    /// Wire: `{ "kind": "doc_presence_changed", "projectId": "<workspace
+    /// id>", "workspace": "<absolute root>", "revision": n }`.
+    DocPresenceChanged {
+        #[serde(rename = "projectId")]
+        project_id: String,
+        workspace: String,
+        revision: u64,
+    },
 
     /// prd-app-tickets-websocket-v1 (0.43.3) — one ticket changed. Emitted
     /// once per stored ticket mutation from `feedback_routes.rs`, next to
@@ -1447,6 +1461,7 @@ impl SessionEvent {
             SessionEvent::DocStructureChanged { .. } => "doc_structure_changed",
             SessionEvent::DocConflictCopy { .. } => "doc_conflict_copy",
             SessionEvent::DocVersionChanged { .. } => "doc_version_changed",
+            SessionEvent::DocPresenceChanged { .. } => "doc_presence_changed",
             SessionEvent::TicketChanged { .. } => "ticket_changed",
             SessionEvent::MailChanged { .. } => "mail_changed",
             SessionEvent::JobsChanged { .. } => "jobs_changed",
@@ -1561,6 +1576,11 @@ pub fn emit(event: SessionEvent) -> Result<usize, broadcast::error::SendError<Se
     // prd-daemon-activity-and-thread-working-v1 S4 (RL7): the hook and
     // title memos are gone; `/cli/presence/summary`, `/cli/ops/overview`
     // and the `/v1` busy check read the activity store.
+    // Hidden tabs: every layout save, whoever wrote it, may change which
+    // held docs have a tab (read again at the docs' next tick).
+    if let SessionEvent::TabOrderChanged { project, .. } = &event {
+        crate::docs::held::layout_saved(project);
+    }
     sender().send(event)
 }
 

@@ -67,6 +67,24 @@ pub enum DocsEvent {
         by_name: String,
         focus: bool,
     },
+    /// The docs agents hold in a workspace changed (hidden tabs, 0.47.7;
+    /// `docs::held`): clients fetch `GET /cli/docs/held` again. Never a
+    /// file name.
+    DocPresenceChanged {
+        #[serde(rename = "projectId")]
+        project_id: String,
+        workspace: String,
+        revision: u64,
+    },
+    /// A layout save made by the docs (`k5 doc open --tab`): the daemon's
+    /// `tab_order_changed`, as every layout save sends it.
+    TabOrderChanged {
+        #[serde(rename = "workspacePath")]
+        workspace_path: String,
+        project: String,
+        workspace: String,
+        revision: i64,
+    },
 }
 
 fn channel() -> &'static broadcast::Sender<DocsEvent> {

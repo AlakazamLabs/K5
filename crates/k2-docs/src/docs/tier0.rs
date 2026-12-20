@@ -445,7 +445,7 @@ fn verb(path: &str, rt: &Arc<super::Runtime>, s: &Arc<BlobSession>, c: &Call) ->
             let labels = if super::blob_packs::indexes(&t.rel) { node_labels_json(s, j.conn, &roster) } else { Value::Null };
             Ok(ok0(
                 t,
-                json!({ "roster": roster.iter().map(routes::roster_json).collect::<Vec<_>>(), "nodeLabels": labels }),
+                json!({ "roster": roster.iter().map(|e| routes::roster_json_in(&t.key(), e)).collect::<Vec<_>>(), "nodeLabels": labels }),
             ))
         }
         // Claims on a blob doc name nodes of its index, through `run_tool`
@@ -457,7 +457,9 @@ fn verb(path: &str, rt: &Arc<super::Runtime>, s: &Arc<BlobSession>, c: &Call) ->
         super::annotations::PURGE | super::annotations::ERASE => Ok(ok0(t, super::annotations::route(path, s, c)?)),
         routes::OPEN => {
             let j = join(s, c, Stay::Held)?;
-            Ok(ok0(t, json!({ "version": j.version, "client": j.client, "rights": c.rights.json() })))
+            let mut v = json!({ "version": j.version, "client": j.client, "rights": c.rights.json() });
+            routes::held_open(c, j.conn, &mut v);
+            Ok(ok0(t, v))
         }
         routes::LEAVE => {
             let j = join(s, c, Stay::UntilIdle)?;

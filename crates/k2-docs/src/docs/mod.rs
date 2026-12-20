@@ -73,6 +73,7 @@ pub mod cores;
 pub mod cross_gate;
 pub mod export;
 pub mod export_worker;
+pub mod held;
 pub mod host;
 pub mod host_events;
 /// `docs.redb` at K5's moves (debut row I4): doc keys and shares follow a
@@ -581,6 +582,7 @@ pub fn release(why: &str) -> bool {
     }
     rt.store.lock().expect("docs store handle").take();
     rt.watch.stop();
+    held::clear();
     log_debug!("[docs] released the docs store ({why})");
     true
 }
@@ -786,6 +788,7 @@ impl Runtime {
         // An outside save kept for "Use their version" was the old file's.
         theirs::forget(old);
         host_events::forget_saves(old);
+        held::rekey(old, new);
         let mut set = self.opened.lock().expect("docs opened set");
         if let Some(p) = set.remove(old) {
             if old.path.starts_with(".k2/") {
@@ -854,6 +857,8 @@ impl Runtime {
             claims::flush(&store);
         }
         self.flush_if_idle();
+        // Docs agents hold: due state reads, tab sets, coalesced events.
+        held::tick(self);
     }
 
     /// Grouped commits: every change so far made durable now

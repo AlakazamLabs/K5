@@ -806,6 +806,19 @@ export interface DocVersionChangedEvent {
   by?: string
 }
 
+/** APP-LEVEL (hidden tabs, 0.47.7): the docs agents hold in a workspace
+ *  changed (a held join or leave, a role change, editing <-> viewing, a
+ *  layout save that changes which files have a tab), coalesced over 500 ms.
+ *  Never a file name: fetch `GET /cli/docs/held?workspace=<projectId>` again
+ *  (skip it when that answer's `revision` is already this one). */
+export interface DocPresenceChangedEvent {
+  kind: 'doc_presence_changed'
+  projectId: string
+  /** The workspace's folder (absolute root). */
+  workspace: string
+  revision: number
+}
+
 /** APP-LEVEL — Changes tab v1 (prd-changes-tab-v1): the git state behind a
  *  workspace's Changes view may have moved (index / HEAD / refs, or a
  *  non-ignored working-tree edit). Debounced 300 ms (1 s max) per workspace
@@ -1175,6 +1188,7 @@ export type SessionEventMessage =
   | DocStructureChangedEvent
   | DocConflictCopyEvent
   | DocVersionChangedEvent
+  | DocPresenceChangedEvent
   | GitChangedEvent
   | GitNotesChangedEvent
   | OpenChangesEvent

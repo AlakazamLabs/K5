@@ -212,7 +212,7 @@ const ROWS: &[Row] = &[
     never(OWN, "/cli/dns", &["access", "records", "records/add", "records/remove", "verify", "zones"]),
     never(OWN, "/cli/docs", &["activity", "approvals", "approve", "av/read", "batch", "blame", "cad/draw",
         "cad/read", "cad/revert", "claim", "comments/purge", "cores", "cursor", "diff", "edit", "erase", "export",
-        "export/cancel", "export/fetch", "export/status", "export/targets", "flush", "lease", "leave", "log", "mv",
+        "export/cancel", "export/fetch", "export/status", "export/targets", "flush", "held", "lease", "leave", "log", "mv",
         "name", "new", "open", "open-for", "preview", "read", "redo", "render", "restore", "revert", "say", "share",
         "shares", "show", "status", "tool", "undo", "unshare", "use-theirs", "versions", "view", "who", "write"]),
     never(READS, "/cli/docs", &["live", "live/check"]),
