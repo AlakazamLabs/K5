@@ -804,7 +804,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
       </div>
 
       {/* Today's Active drawer. */}
-      <ActiveBar />
+      <ActiveBar cutCount />
 
       {/* The focus group picker (when groups are on), at the foot: the grid
           keeps its place under the window buttons. */}

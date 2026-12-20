@@ -161,12 +161,10 @@ html[data-style="terminal"] .dsl-root .dsl-ny-ring { border-radius: 0; }
 
 /* Terminal: the count chips beside ACTIVE and the focus group's name are one
    box in both schemes (the wash, where today's white tint vanishes on
-   paper), cut as a chip, as the picker beside them is cut. */
+   paper), cut as chips (data-k2-chamfer="chip", passed in here only) as
+   the picker beside them is cut. No edge, so the cut draws no line. */
 html[data-style="terminal"] .dsl-root [data-nav-count-tag],
 html[data-style="terminal"] .dsl-root [data-picker-count] {
   background: var(--color-wash-2);
-  clip-path: polygon(
-    var(--chamfer-chip) 0, calc(100% - var(--chamfer-chip)) 0, 100% var(--chamfer-chip), 100% calc(100% - var(--chamfer-chip)),
-    calc(100% - var(--chamfer-chip)) 100%, var(--chamfer-chip) 100%, 0 calc(100% - var(--chamfer-chip)), 0 var(--chamfer-chip)
-  );
+  border-color: transparent;
 }

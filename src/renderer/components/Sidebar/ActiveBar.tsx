@@ -396,7 +396,9 @@ export function ActiveBarItem({
   )
 }
 
-export default function ActiveBar(): React.JSX.Element | null {
+/** `cutCount`: the count chip takes Terminal's chip cut (Desktop mode's
+ *  sidebar); without it the drawer is today's. */
+export default function ActiveBar({ cutCount = false }: { cutCount?: boolean } = {}): React.JSX.Element | null {
   const items = useActiveBarItems()
   const activeProjectId = useProjectsStore((s) => s.activeProjectId)
   const setActiveWorkspace = useProjectsStore((s) => s.setActiveWorkspace)
@@ -570,7 +572,7 @@ export default function ActiveBar(): React.JSX.Element | null {
         onClick={() => setCollapsed((prev) => !prev)}
       >
         <NavSectionLabel>Active</NavSectionLabel>
-        <NavCountTag count={items.length} />
+        <NavCountTag count={items.length} cut={cutCount} />
         <ShortcutRangeHint combo={shortcutLayout === 'cmd-active-cmdshift-pinned' ? '⌘ 1-9' : '⌥⌘ 1-9'} />
         <span className="flex-1" />
         <NavSectionChevron collapsed={collapsed} />

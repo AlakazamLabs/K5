@@ -18,11 +18,13 @@ export function NavSectionLabel({ children }: { children: ReactNode }): React.JS
 
 /** The count tag beside a section name (Active's "3"): the secondary text, as
  *  muted text on the tag's wash is under 4.5:1 on the dark Terminal nav. */
-export function NavCountTag({ count, testId }: { count: number; testId?: string }): React.JSX.Element {
+/** `cut`: Terminal's chip cut (Desktop mode's sidebar); without it, today's. */
+export function NavCountTag({ count, testId, cut = false }: { count: number; testId?: string; cut?: boolean }): React.JSX.Element {
   return (
     <span
       className="text-[10px] text-[var(--color-text-secondary)] tabular-nums px-1.5 py-0.5 bg-white/[0.06] font-mono"
       data-nav-count-tag=""
+      data-k2-chamfer={cut ? 'chip' : undefined}
       data-testid={testId}
     >
       {count}

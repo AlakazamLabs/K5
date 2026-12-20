@@ -51,6 +51,7 @@ vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<o
 import { DesktopRailTiles, DesktopSidebarTiles } from './DesktopSidebarTiles'
 import FocusGroupDropdown from '@/components/Sidebar/FocusGroupDropdown'
 import { NAV_COLLAPSE_GAP_PX } from '@/components/Sidebar/SidebarCollapseButton'
+import { NavCountTag } from '@/components/Sidebar/NavSection'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 import { useSidebarStore } from '@/stores/sidebar'
@@ -211,7 +212,21 @@ describe('desktop sidebar tiles: the open sidebar shares its edges', () => {
     expect(rule, 'a Terminal rule for both chips').toBeTruthy()
     const body = rule![1]
     expect(body).toMatch(/background:\s*var\(--color-wash-2\)/)
-    expect(body).toMatch(/clip-path:\s*polygon\([^;]*var\(--chamfer-chip\)/)
+    expect(body).toMatch(/border-color:\s*transparent/)
+    // The cut is the shared chamfer's chip cut, asked for here only.
+    expect(body).not.toContain('clip-path')
+    expect(noComments(read('DesktopSidebarTiles.tsx'))).toContain('<ActiveBar cutCount />')
+    groupsOn()
+    const { container } = render(<DesktopSidebarTiles />)
+    expect(container.querySelector('[data-dsl-picker-foot] [data-picker-count]')!.getAttribute('data-k2-chamfer')).toBe('chip')
+    cleanup()
+    const tag = render(<NavCountTag count={3} />).container.querySelector('[data-nav-count-tag]')!
+    expect(tag.hasAttribute('data-k2-chamfer')).toBe(false)
+    cleanup()
+    expect(render(<NavCountTag count={3} cut />).container.querySelector('[data-nav-count-tag]')!.getAttribute('data-k2-chamfer')).toBe('chip')
+    cleanup()
+    const plain = render(<FocusGroupDropdown options={[{ id: 'g1', name: 'Studio work', count: 2 }]} value="g1" onChange={() => {}} />)
+    expect(plain.container.querySelector('[data-picker-count]')!.hasAttribute('data-k2-chamfer')).toBe(false)
   })
 })
 

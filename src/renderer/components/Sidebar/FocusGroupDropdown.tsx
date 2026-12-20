@@ -148,7 +148,7 @@ export default function FocusGroupDropdown({
           {selected.color && (
             <span className="w-2 h-2 flex-shrink-0" style={{ backgroundColor: selected.color }} />
           )}
-          <PickerTriggerLabel name={selected.name} count={triggerCount ?? selected.count} />
+          <PickerTriggerLabel name={selected.name} count={triggerCount ?? selected.count} cut={cut} />
           <svg
             className={`w-3 h-3 text-[var(--color-text-muted)] flex-shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
             fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
