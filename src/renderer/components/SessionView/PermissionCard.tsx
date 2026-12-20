@@ -169,7 +169,11 @@ function ItemFacts({
   // A compute join approval: each machine on its own rows (name, the
   // hostname it reported, what it says), not as chips.
   const isJoin = item.action === JOIN_APPROVE_ACTION
-  const chips = isJoin ? item.values.filter((v) => v.key === 'workspace') : item.values
+  const facts = isJoin ? item.values.filter((v) => v.key === 'workspace') : item.values
+  // A value of several lines (a script to read) can't be a chip: a chip
+  // folds it onto one line.
+  const chips = facts.filter((v) => !v.value.includes('\n'))
+  const long = facts.filter((v) => v.value.includes('\n'))
   // A Postal friend request: its note on its own line, never the raw
   // request chips (workspace, id, pairing).
   const isPostal = item.action === POSTAL_PAIR_ACCEPT_ACTION
@@ -196,6 +200,20 @@ function ItemFacts({
           ))}
         </div>
       )}
+      {!isPostal &&
+        long.map((v) => (
+          <div key={v.key} data-testid="permission-long-value" className="text-[10px]" style={{ color: TEXT2 }}>
+            <span style={{ color: MUTED }}>{v.key}</span>
+            <pre
+              data-chamfer=""
+              tabIndex={0}
+              className={`mt-0.5 max-h-64 overflow-y-auto whitespace-pre-wrap break-words px-1.5 py-1 font-mono text-[10px] ${CARD_CONTROL_RADIUS}`}
+              style={chipBox(EDGE)}
+            >
+              {v.value}
+            </pre>
+          </div>
+        ))}
       {consequences && (
         <div data-testid="permission-consequences" style={{ color: TEXT2 }}>
           {consequences}
