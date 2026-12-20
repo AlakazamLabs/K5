@@ -16,6 +16,10 @@ Open Packaging Conventions layer they share:
     `[Content_Types].xml` are refused. A pack adds its own refusals (macros, the wrong main part).
   - **Writing splices:** `OpcPackage::write` replaces, removes or adds only the parts it is
     given. Every other entry keeps its bytes, its place in the zip and its timestamps.
+- **Every string a person could have put in it** (`strings`), for a search of the whole file: each
+  text joined from its pieces as it reads, every attribute and property (the author's name above
+  all), packages in the package. What can't be read (macros, recordings, objects of other programs)
+  is said, and pictures apart.
 - **A three-way merge of two saves** (`merge`), at the package level:
   - **Two saves that each add a part pick the same next name and id** (`image3.png`,
     `slide7.xml`, `rId9`). Ours' colliding part is renamed in its own numbering, ours'
@@ -84,19 +88,22 @@ says where); with none set it stops with exit 2, so `scripts/check.sh` ends ther
   and the merge; each must be caught by the leg written for it.
 - **The rust_xlsxwriter test set** (`corpus/xlsxwriter.tsv`): over a thousand files saved by a
   spreadsheet app, fetched by reference (source, commit, licence and each file's sha256 in the
-  manifest; never committed) with `scripts/fetch-corpus.sh DIR`, then
-  `OOXML_XLSXWRITER_CORPUS=DIR cargo test --test corpus_xlsxwriter`: each one byte-exact, spliced
+  manifest; never committed). `scripts/public-corpus.sh [DIR]` fetches them and runs the test that
+  reads them by name (a plain run leaves it out, and `scripts/not-run.sh` says so):
+  each one byte-exact, spliced
   and merged. Its output names files only.
 - **Fuzz targets** (`fuzz/`, its own workspace, `publish = false`): `package_reader` and `merge3`.
   Private test tooling, not shipped (below).
 - **Private test tooling, not shipped:** `fuzz/`, `checkers/` and `docs/checkers.md` are kept on
   this repository's private main line and are not part of any release. A release tag is a cut
   commit that leaves them out, and nothing else here needs them, so a release builds and tests
-  without them. The rust_xlsxwriter manifest and its fetch script stay: the test reads them only
-  when `OOXML_XLSXWRITER_CORPUS` is set.
+  without them. The rust_xlsxwriter manifest and the script that runs its test stay: a plain run
+  leaves that test out. `scripts/release-cut.sh` stages a cut on its release branch and writes
+  `PUBLIC-CUT`, the marker `scripts/check.sh` reads: the fuzz crate may be missing only there.
 - **The licence gate** (`scripts/check-licences.sh`): every crate in the locks, transitively, at
   its exact version, must be MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib or Unicode-3.0
-  (libFuzzer's NCSA in the fuzz crate alone).
+  (libFuzzer's NCSA in the fuzz crate alone). It is the multiplayer kit's `mpc-tools licences`:
+  the kit's checkout beside this one (`../k2-mpc-base`, a job's `--with`), or `MPC_KIT`.
 - `scripts/check-private.sh` keeps internal host names out of the tree; its patterns live outside
   it.
 - **External checkers** (`checkers/`: private test tooling, kept on the private main line and

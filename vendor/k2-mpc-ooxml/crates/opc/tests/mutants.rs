@@ -7,6 +7,7 @@ mod common;
 
 use common::damage::refusals_hold;
 use common::merges;
+use common::texts;
 use common::{fixtures_hold, plans_hold};
 use k2_mpc_opc::mutant::with;
 
@@ -40,6 +41,12 @@ const ROWS: &[(&str, Leg, &str)] = &[
     ("opc_no_validate", merges::soundness, "soundness"),
     ("opc_validate_all", merges::soundness, "soundness"),
     ("opc_no_target_check", merges::soundness, "soundness"),
+    // every string a person could have put there
+    ("strings_no_joining", texts::joined, "joined"),
+    ("strings_no_attributes", texts::places, "places"),
+    ("strings_macros_unsaid", texts::said, "said"),
+    ("strings_inside_unread", texts::inside, "inside"),
+    ("strings_numbers_unsaid", texts::numbers, "numbers"),
 ];
 
 #[test]
@@ -48,6 +55,11 @@ fn the_legs_pass_without_a_mutant() {
     fixtures_hold().expect("fixtures");
     plans_hold().expect("plans");
     merges::named().expect("merge rows");
+    texts::joined().expect("joined");
+    texts::places().expect("places");
+    texts::said().expect("said");
+    texts::inside().expect("inside");
+    texts::numbers().expect("numbers");
 }
 
 #[test]

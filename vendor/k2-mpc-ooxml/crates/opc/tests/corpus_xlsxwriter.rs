@@ -1,6 +1,6 @@
 //! The rust_xlsxwriter test set (files saved by a spreadsheet app, fetched by reference:
-//! `corpus/xlsxwriter.tsv`, `scripts/fetch-corpus.sh`). It runs when `OOXML_XLSXWRITER_CORPUS`
-//! names the folder the files were fetched to, and says it skipped otherwise. Output names
+//! `corpus/xlsxwriter.tsv`). `scripts/public-corpus.sh` fetches it and runs this test by name: a
+//! plain run leaves it out, and it fails without its folder (`OOXML_XLSXWRITER_CORPUS`). Output names
 //! files only, never their contents.
 //!
 //! On every file: the manifest's outcome; the package writes back to its own bytes; the
@@ -127,12 +127,11 @@ fn one_file(n: &str, bytes: &[u8], expect: &str) -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "the public corpus: scripts/public-corpus.sh runs it"]
 fn the_xlsxwriter_set_round_trips_and_merges() {
-    let Some(dir) = std::env::var_os("OOXML_XLSXWRITER_CORPUS") else {
-        println!("xlsxwriter corpus: skipped (OOXML_XLSXWRITER_CORPUS is not set)");
-        return;
-    };
-    let dir = PathBuf::from(dir);
+    let dir = std::env::var_os("OOXML_XLSXWRITER_CORPUS")
+        .map(PathBuf::from)
+        .expect("OOXML_XLSXWRITER_CORPUS: the test set's folder (scripts/fetch-corpus.sh)");
     let rows = manifest();
     let (mut ok, mut declined, mut bad) = (0, 0, Vec::new());
     for (n, _, expect) in &rows {

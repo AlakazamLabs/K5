@@ -1,0 +1,22 @@
+# Every test target, test-only feature and pending #[ignore] of the pack and its fuzz crate
+# (fuzz/, its own workspace); scripts/check-targets.sh reads this file and checks it. One row per
+# line: PACKAGE|KIND|NAME|FEATURES|PARTS, the format and the rules in scripts/check-targets.sh's
+# header. The part is `check`: scripts/check.sh. A row whose PARTS holds "pending ruling" waits on
+# a decision; none may be left when a change lands (CHECK_TARGETS_LANDING=1).
+
+# ---- k2-mpc-opc -------------------------------------------------------------------------------
+k2-mpc-opc|lib|k2_mpc_opc||check
+k2-mpc-opc|doctest|k2_mpc_opc||check
+k2-mpc-opc|example|plant_missing_part||built-only:check: writes a bad package for the package checkers' self-test, with no tests of its own
+k2-mpc-opc|feature|mutants||check
+k2-mpc-opc|test|corpus_xlsxwriter||check
+k2-mpc-opc|test|merge||check
+# the planted bugs: the file is empty without the feature
+k2-mpc-opc|test|mutants|mutants|check
+k2-mpc-opc|test|refusals||check
+k2-mpc-opc|test|roundtrip||check
+k2-mpc-opc|test|strings||check
+
+# ---- k2-mpc-opc-fuzz (fuzz/, its own workspace; cargo fuzz runs the targets) -------------------
+k2-mpc-opc-fuzz|fuzz-bin|merge3||built-only:check: checked (cargo check --bins); cargo fuzz builds and runs it
+k2-mpc-opc-fuzz|fuzz-bin|package_reader||built-only:check: checked (cargo check --bins); cargo fuzz builds and runs it

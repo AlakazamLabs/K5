@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.1.3
+
+The crate version is `0.1.3`; `Cargo.lock` and `fuzz/Cargo.lock` record it. It names no kit. It
+pairs with the pptx pack's next release and the xlsx pack's next release, which name it beside
+`../k2-mpc-ooxml`: both read a whole package for an owner's purge by text with `strings`. As for
+v0.1.2, the tag is a cut commit that leaves out `checkers/`, `docs/checkers.md` and `fuzz/`, made
+by `scripts/release-cut.sh`.
+
+- **`strings::strings`** (additive): every string a person could have put in a package, for a search
+  of the whole file. A text is joined from the pieces the format keeps it in (runs, links, fields,
+  rich text in a cell) and given as it reads, a tracked change with and without it; every attribute
+  and every other element's text comes too, so the author of the file, of a comment and of a change,
+  the names of sheets and shapes, alternative text, formulas, page headers, links and custom
+  properties. A package in the package is read the same way, three deep. The `Reading` says what
+  couldn't be read (macros, recordings, objects of other programs, XML that doesn't parse), and
+  whether there are pictures. `Reading::could_hide` says whether a text that wasn't found may be
+  how a cell's number looks: a spreadsheet keeps a date or a price as a number, so it can't be found
+  as it was typed, while plain digits can. The name of a month or a day counts where the workbook
+  shows dates with names, in seven languages (`DATE_WORDS`); in another language it is taken for any
+  other word. A text a formula puts together is found only in the value stored beside it. The
+  module's documentation lists the places.
+- **A test that isn't run says so** (tests and tooling; no library change): `scripts/not-run.sh`, in
+  `scripts/check.sh`, names each test a plain run leaves out (`#[ignore]`d, behind a feature, switched
+  off in the manifest) as `NOT RUN:` with its reason and counts them, and fails on a test that returns
+  early when what it needs isn't there.
+  The public corpus test
+  did that and counted as passed: it is `#[ignore]`d now, fails without its folder, and
+  `scripts/public-corpus.sh` fetches the files and runs it.
+- `scripts/check-yanked.sh` and its self-test `scripts/test-check-yanked.sh`, in `scripts/check.sh`
+  (tooling; no library change): no tracked `Cargo.lock` may pin a version its registry has yanked
+  (cargo-deny's advisories check, its yanked rule alone deciding; it fails closed without
+  cargo-deny or the registry's index). The self-test moves one lock to a yanked version with
+  cargo and must see exactly that finding. The kit's `tools/check-yanked.sh` and
+  `tools/test-check-yanked.sh`, word for word.
+- **A release's cut is made by a script, and the checks know it** (tooling; no library change):
+  `scripts/release-cut.sh` stages a release's public cut on its release branch (`fuzz/`,
+  `checkers/` and `docs/checkers.md` removed, `PUBLIC-CUT` written; refused on main), as the type
+  packs' do. `scripts/check.sh` skips the fuzz crate's format check and build only where
+  `PUBLIC-CUT` is, and fails on the marker beside the fuzz crate; `scripts/check-targets.sh` takes
+  the fuzz crate as one a release cut leaves out (`fuzz/Cargo.toml?k2-mpc-opc-fuzz`).
+
 ## v0.1.2
 
 The crate version is `0.1.2`; `Cargo.lock` and `fuzz/Cargo.lock` record it. It names no kit. It

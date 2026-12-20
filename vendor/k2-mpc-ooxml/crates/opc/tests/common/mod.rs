@@ -5,6 +5,7 @@
 
 pub mod damage;
 pub mod merges;
+pub mod texts;
 pub mod zipgen;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -10,6 +10,8 @@
 //!   [`OpcPackage::write_plan`] gives the same write as ranges of the file's bytes.
 //! - [`types`] and [`rels`]: `[Content_Types].xml` and relationships parts, with the byte ranges
 //!   of what they hold.
+//! - [`strings`]: every string a person could have put in a package, its pieces joined as they
+//!   read, for a search of the whole file.
 //! - [`merge`]: the package-level three-way merge; a format pack plugs in its own content
 //!   merge with [`merge::PartMerge`].
 //!
@@ -24,6 +26,7 @@ pub mod mutant;
 pub mod name;
 pub mod package;
 pub mod rels;
+pub mod strings;
 pub mod types;
 pub mod xml;
 pub mod zip;
