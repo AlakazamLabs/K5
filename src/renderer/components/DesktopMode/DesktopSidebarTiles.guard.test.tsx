@@ -5,7 +5,12 @@
 //   - a drag reorders with the rows' gesture and writes the canonical
 //     order through the projects store, pins among pins;
 //   - the open form wires the same menu and drag (its rows and grid cells);
-//   - a tile's needs-you ring is the sidebar's own rule and colour.
+//   - a tile's needs-you ring is the sidebar's own rule and colour;
+//   - every rule sits under the tiles' root; the needs-you triangle's
+//     backing takes the plate's wash as the discs' rings do;
+//   - a name is fitted once per name, weight and width, never splitting a
+//     character; the tour's agent anchor is on a tile as on a row; an empty
+//     list draws no empty grid.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
@@ -48,7 +53,7 @@ vi.mock('@/components/SetupChecklist/SetupChecklist', async (orig) => ({
 }))
 vi.mock('@/components/GrokBots/GrokBotRows', async (orig) => ({ ...(await orig<object>()), GrokBotSidebarSection: () => null }))
 
-import { DesktopRailTiles } from './DesktopSidebarTiles'
+import { DesktopRailTiles, DesktopSidebarTiles } from './DesktopSidebarTiles'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
 
@@ -85,8 +90,19 @@ describe('desktop sidebar tiles: styles', () => {
     for (const rule of css.split('}')) {
       const sel = rule.split('{')[0].trim()
       if (!sel || sel.startsWith('@')) continue
-      for (const part of sel.split(',')) expect(part, part).toMatch(/\.dsl-/)
+      for (const part of sel.split(',')) expect(part, part).toMatch(/\.dsl-root(\s|$)/)
     }
+  })
+
+  it("guard: the needs-you triangle's backing takes the plate's wash, as the discs' rings", () => {
+    const src = noComments(read('DesktopSidebarTiles.tsx'))
+    expect(src).toMatch(/<path className="dsl-tri-wash" d=\{TRIANGLE_SOLID\} strokeWidth=\{units\} \/>/)
+    const css = noComments(read('desktop-sidebar-tiles.css'))
+    const rules = css.split('}').map((r) => r.split('{')).filter((r) => r.length === 2)
+    const washed = (state: string, token: string): boolean =>
+      rules.some(([sel, body]) => sel.split(',').some((p) => p.includes(state) && p.includes('.dsl-tri-wash')) && body.includes(`fill: var(${token})`) && body.includes(`stroke: var(${token})`))
+    expect(washed(':hover', '--dsl-plate-hover')).toBe(true)
+    expect(washed('[aria-current="true"]', '--dsl-plate')).toBe(true)
   })
 })
 
@@ -176,5 +192,60 @@ describe('desktop sidebar tiles: the row menu and the drag are wired', () => {
     // No second ring on the rows (they wear the sidebar's, data-needs-you).
     expect(css).not.toContain('data-agent-row-avatar')
     expect(css).not.toContain('[data-nav-agent-row] > :first-child')
+  })
+})
+
+describe('desktop sidebar tiles: names, the tour anchor and the empty list', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    useFocusGroupsStore.setState({ focusGroupsEnabled: false, activeFocusGroupId: null, focusGroups: [] })
+    useProjectsStore.setState({
+      projects: [project('a', 1, 0), project('b', 1, 1), project('c', 0, 2), project('d', 0, 3), project('e', 0, 4)],
+      activeProjectId: 'a',
+    } as unknown as Partial<ReturnType<typeof useProjectsStore.getState>>)
+  })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('guard: a cut name never splits an emoji', () => {
+    useProjectsStore.setState({
+      projects: [{ ...project('a', 0, 0), name: '\u{1F680}'.repeat(12) }, { ...project('b', 0, 1), name: 'x\u{1F98A}'.repeat(9) }],
+    } as unknown as Partial<ReturnType<typeof useProjectsStore.getState>>)
+    const { container } = render(<DesktopRailTiles />)
+    const names = Array.from(container.querySelectorAll('[data-tile-name]')).map((n) => n.textContent ?? '')
+    expect(names).toHaveLength(2)
+    for (const n of names) {
+      expect(n, n).toContain('\u2026')
+      expect(lone.test(n), n).toBe(false)
+    }
+  })
+
+  it("guard: a tile's name is fitted once, not on every render (no style read per render)", () => {
+    const r = render(<DesktopRailTiles />)
+    const spy = vi.spyOn(window, 'getComputedStyle')
+    r.rerender(<DesktopRailTiles />)
+    r.rerender(<DesktopRailTiles />)
+    expect(spy.mock.calls.filter(([el]) => el === document.body)).toHaveLength(0)
+  })
+
+  it("guard: the tour's agent anchor is on one tile, the first shown, as on today's rows", () => {
+    for (const View of [DesktopRailTiles, DesktopSidebarTiles]) {
+      const { container } = render(<View />)
+      const anchors = container.querySelectorAll('[data-tour="sidebar-agent"]')
+      expect(anchors, View.name).toHaveLength(1)
+      expect(anchors[0].getAttribute('data-project-id'), View.name).toBe('a')
+      cleanup()
+    }
+  })
+
+  it('guard: the open form draws no empty grid above the empty state', () => {
+    useProjectsStore.setState({ projects: [] } as unknown as Partial<ReturnType<typeof useProjectsStore.getState>>)
+    const { container, getByText } = render(<DesktopSidebarTiles />)
+    expect(getByText('No workspaces yet')).toBeTruthy()
+    expect(container.querySelector('[data-desktop-sidebar-grid]')).toBeNull()
   })
 })

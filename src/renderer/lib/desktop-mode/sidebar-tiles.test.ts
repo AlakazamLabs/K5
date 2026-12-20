@@ -8,6 +8,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { navListedProjects } from '@/components/Sidebar/Sidebar'
+import { DROP_LINE_CAP_PX } from '@/components/Sidebar/row-drag-reorder'
 import {
   dropMarkAt,
   gridPicture,
@@ -96,7 +97,19 @@ describe('sidebar tiles: drag in the open form', () => {
     // After the grid's last cell: a bar at its right edge.
     expect(dropMarkAt(items, 5, origin)).toEqual({ kind: 'v', left: 156, top: 100, height: 78 })
     expect(dropMarkAt(items, 6, origin)).toEqual({ kind: 'h', top: 248.5 })
-    expect(dropMarkAt(items, 7, origin)).toEqual({ kind: 'h', top: 297 })
+    expect(dropMarkAt(items, 7, origin)).toEqual({ kind: 'h', top: 297 - DROP_LINE_CAP_PX / 2 })
     expect(dropMarkAt([], 0, origin)).toBeNull()
+  })
+
+  it("guard: the line at either end of the rows stays half a cap inside the list, as the rows' own line", () => {
+    const origin = { left: 0, top: 0 }
+    const flush: ZoneItemBox[] = [
+      { left: 0, right: 240, top: 0, bottom: 48, grid: false },
+      { left: 0, right: 240, top: 49, bottom: 97, grid: false },
+    ]
+    // The first row at the list's top edge: the line half a cap below it.
+    expect(dropMarkAt(flush, 0, origin)).toEqual({ kind: 'h', top: DROP_LINE_CAP_PX / 2 })
+    // After the last row (the list's foot): half a cap above its bottom.
+    expect(dropMarkAt(flush, 2, origin)).toEqual({ kind: 'h', top: 97 - DROP_LINE_CAP_PX / 2 })
   })
 })
