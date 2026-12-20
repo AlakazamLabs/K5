@@ -344,6 +344,8 @@ pub fn migrate_sql(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, 
     let body = migration_body(sql)?;
     refuse_user_migration_sql(&body)?;
     refuse_setting_changes(&parse_migration(&body)?)?;
+    let (_busy, row) = settle::changing(ops, row)?;
+    let row = &row;
     let (user, pw) = migrator_creds(secrets, row)?;
     ensure_migrations_table(ops, &row.name, &user, &pw)?;
     let k2_version = format!("{version}_{name}");

@@ -121,6 +121,27 @@ fn a_refusal_follows_the_table() {
     }
 }
 
+/// A database login's address and its password's reset: refused, neither
+/// gets a card, and what the request named isn't in the answer either.
+#[test]
+fn a_card_never_carries_a_database_logins_address_or_password() {
+    let w = world();
+    for path in ["/cli/db/dsn", "/cli/db/reset-password"] {
+        assert_eq!(answer(path), Some(Answer::Never(SECRET)), "{path}");
+        let route = ROUTES.iter().find(|r| r.path == path).expect("a route");
+        for method in [("GET", route.get), ("POST", route.post)].into_iter().filter(|(_, floor)| floor.is_some()).map(|(m, _)| m) {
+            let params = HashMap::from([("login".to_string(), "shop_named_login".to_string())]);
+            let body = json!({ "login": "shop_named_login", "yes": true });
+            let response = owner_only();
+            let req = Refused { status: 403, method, path, params: &params, body: Some(&body), response: &response, workspace_id: &w.ws.id };
+            let said = super::super::walls::permission_on_wire(&req).expect("a 403 says what to do");
+            assert_ne!(said["action"], request_once::ACTION, "{method} {path}: {said}");
+            assert_eq!(said["requestable"], json!(false), "{method} {path}: {said}");
+            assert!(!said.to_string().contains("shop_named_login"), "{method} {path}: {said}");
+        }
+    }
+}
+
 /// Routes whose class was decided after reading their handlers.
 #[test]
 fn routes_read_to_their_handlers_hold_their_class() {

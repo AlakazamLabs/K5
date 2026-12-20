@@ -200,7 +200,7 @@ const ROWS: &[Row] = &[
     never(OWN, "/cli/db", &["browse", "clusters", "create", "drop", "grant", "list", "query", "request-read",
         "revoke", "rows", "rows/delete", "rows/update", "status", "tables"]),
     never(COPY_IN, "/cli/db", &["dump", "import/supabase", "migrate", "restore"]),
-    never(SECRET, "/cli/db", &["dsn"]),
+    never(SECRET, "/cli/db", &["dsn", "reset-password"]),
     never(SCREEN, "/cli/db", &["doctor"]),
     card("/cli/db-home", &["keep"]),
     never(READS, "/cli/db-home", &[""]),

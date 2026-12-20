@@ -317,6 +317,8 @@ pub fn import(ops: &dyn SystemOps, secrets: &dyn SecretStore, o: &Opts<'_>) -> R
     let src = src.to_string_lossy().into_owned();
     let row = ops::target_row(o.project_id, Some(o.db))?;
     ops::refuse_if_moving(&row.name)?;
+    let (_busy, row) = ops::settle::changing(ops, &row)?;
+    // Asked once it is held, as a switch does.
     ops::refuse_if_held(&row.name)?;
     let (mig, pw) = ops::migrator_creds(secrets, &row)?;
     let cl = ops::cluster_of(&row.name)?;

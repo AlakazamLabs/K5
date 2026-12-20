@@ -42,17 +42,32 @@ pub(crate) fn group_role(db: &str, project_id: &str) -> String {
 }
 
 /// As much of a database's name as its grants' roles carry.
-fn head(db: &str) -> &str {
-    &db[..db.len().min(63 - TAG.len() - 10)]
+pub(super) fn head(db: &str) -> &str {
+    let mut end = db.len().min(63 - TAG.len() - 10);
+    while !db.is_char_boundary(end) {
+        end -= 1;
+    }
+    &db[..end]
 }
 
 /// The `LIKE` pattern of the roles of `db`'s grants.
-fn pattern(db: &str) -> String {
+pub(super) fn pattern(db: &str) -> String {
     let h = head(db)
         .replace('\\', "\\\\")
         .replace('_', "\\_")
         .replace('%', "\\%");
     format!("{h}\\_\\_ws\\_%")
+}
+
+/// The `LIKE` pattern of the roles of the Apps on `db`: `<db>_app_…`, the
+/// name cut as `apps::db_door::app_group_role` cuts it.
+pub(super) fn app_pattern(db: &str) -> String {
+    let mut end = db.len().min(41);
+    while !db.is_char_boundary(end) {
+        end -= 1;
+    }
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('_', "\\_").replace('%', "\\%");
+    format!("{}\\_app\\_%", esc(&db[..end]))
 }
 
 /// `CREATE ROLE` for a grant's role, when it isn't there.
@@ -83,6 +98,8 @@ fn leave(member: &str, which: &str) -> String {
 pub(super) struct App {
     pub group: String,
     pub from: Option<String>,
+    /// The logins on record for it.
+    pub logins: Vec<String>,
     /// Other roles the records make its group a member of: left alone
     /// whenever its memberships are set. None today.
     pub also: Vec<String>,
@@ -92,6 +109,12 @@ pub(super) struct App {
 pub(super) struct Wanted {
     /// Workspace id, its login.
     pub shared: Vec<(String, String)>,
+    /// Logins among those whose grant isn't on its own role yet
+    /// ([`super::moved`]).
+    pub unmoved: Vec<String>,
+    /// Logins the migrator may stay a member of: those, one whose grant is
+    /// moving, and at a start one that keeps what it has.
+    pub acts_as: Vec<String>,
     pub apps: Vec<App>,
     /// The database's own roles, its bind role among them.
     pub own: Own,
@@ -112,16 +135,25 @@ pub(crate) fn login_of(db: &str, project_id: &str) -> String {
     login
 }
 
-pub(super) fn wanted(row: &DbRow, joining: Option<&str>) -> Result<Wanted, OpsError> {
+/// What the records say. `as_moved`: workspaces whose grant counts as on its
+/// own role, on record or not (about to be recorded, or about to move).
+pub(super) fn wanted(row: &DbRow, as_moved: &[String]) -> Result<Wanted, OpsError> {
+    // Read before the records' lock is taken here.
+    let own = own_roles(row);
     let h = k2_core::db::shared();
     let conn = h.lock();
     let mut ids: Vec<String> = grants_for(&conn, &row.id)
         .into_iter()
         .map(|g| g.project_id)
         .collect();
-    if let Some(p) = joining.filter(|p| !ids.iter().any(|i| i == p)) {
-        ids.push(p.to_string());
+    for p in as_moved {
+        if !ids.contains(p) {
+            ids.push(p.clone());
+        }
     }
+    let moved = super::moved::of(&conn, &row.id)?;
+    let stays = |p: &String| !moved.contains(p) && !as_moved.contains(p);
+    let unmoved: Vec<String> = ids.iter().filter(|p| stays(p)).map(|p| default_agent_role(p)).collect();
     let shared: Vec<(String, String)> = ids
         .into_iter()
         .map(|p| (default_agent_role(&p), p))
@@ -129,31 +161,40 @@ pub(super) fn wanted(row: &DbRow, joining: Option<&str>) -> Result<Wanted, OpsEr
         .collect();
     let read = |e: rusqlite::Error| OpsError::Engine(format!("read App connections: {e}"));
     let mut st = conn
-        .prepare("SELECT DISTINCT group_role, inherit_from FROM app_db_connections WHERE database_name = ?1 AND kind = 'box' ORDER BY 1, 2")
+        .prepare("SELECT DISTINCT group_role, inherit_from, login_role FROM app_db_connections WHERE database_name = ?1 AND kind = 'box' ORDER BY 1, 2")
         .map_err(read)?;
     let rows = st
         .query_map([&row.name], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
         })
         .map_err(read)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(read)?;
-    let apps = rows
+    let mut each: Vec<(String, String, Vec<String>)> = Vec::new();
+    for (group, from, login) in rows {
+        match each.iter_mut().find(|(g, f, _)| *g == group && *f == from) {
+            Some((_, _, logins)) => logins.push(login),
+            None => each.push((group, from, vec![login])),
+        }
+    }
+    let apps = each
         .into_iter()
-        .map(|(group, from)| {
+        .map(|(group, from, logins)| {
             let from = if pg_name(&from) == agent_of(&row.name) {
                 Some(agent_of(&row.name))
             } else {
                 let role = |p: &str| group_role(&row.name, p);
-                shared.iter().find(|(p, l)| *l == from || role(p) == from).map(|(p, _)| role(p))
+                shared.iter().find(|(p, l)| *l == from || role(p) == from).map(|(p, l)| if stays(p) { l.clone() } else { role(p) })
             };
-            App { group, from, also: Vec::new() }
+            App { group, from, logins, also: Vec::new() }
         })
         .collect();
     Ok(Wanted {
         shared,
+        acts_as: unmoved.clone(),
+        unmoved,
         apps,
-        own: own_roles(row),
+        own,
     })
 }
 
@@ -167,26 +208,34 @@ pub(super) fn creates(db: &str, w: &Wanted) -> Vec<String> {
 /// database's own login.
 pub(super) fn recorded_roles(db: &str, w: &Wanted) -> Vec<String> {
     let shared = w.shared.iter().flat_map(|(p, login)| [pg_name(login), group_role(db, p)]);
-    let apps = w.apps.iter().filter(|a| a.from.is_some()).map(|a| pg_name(&a.group));
+    let apps = w.apps.iter().filter(|a| a.from.is_some()).flat_map(|a| std::iter::once(&a.group).chain(&a.logins).map(|r| pg_name(r)));
     shared.chain(apps).collect()
 }
 
 /// Each workspace's login uses its grant's role, and the migrator may act
-/// as it. A role of that name that is something else is an error.
-pub(super) fn join_sql(db: &str, w: &Wanted) -> String {
+/// as it: exactly so, whatever was granted before and by whom. No other role
+/// K2 makes is a member of it. A role of that name that is something else is
+/// an error.
+pub(super) fn join_sql(db: &str, w: &Wanted) -> Result<String, OpsError> {
     let mig = migrator_of(db);
+    let k2 = super::settle::k2_role_sql("pg_catalog.pg_get_userbyid(x.member)")?;
     let mut body = String::new();
     for (project, login) in &w.shared {
         let g = group_role(db, project);
         let mut known = vec![pg_quote_literal(login), pg_quote_literal(&mig)];
         known.extend(w.apps.iter().map(|a| pg_quote_literal(&a.group)));
         body.push_str(&format!(
-            "IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = {gl} AND (r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole \
+            "FOR m IN SELECT pg_catalog.pg_get_userbyid(x.member) AS mem, pg_catalog.pg_get_userbyid(x.grantor) AS gby FROM pg_catalog.pg_auth_members x \
+             WHERE pg_catalog.pg_get_userbyid(x.roleid) = {gl} AND pg_catalog.pg_get_userbyid(x.member) <> ALL (ARRAY[{known}]::pg_catalog.text[]) AND {k2} LOOP\n\
+             EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', {gl}, m.mem, m.gby);\n\
+             END LOOP;\n\
+             IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = {gl} AND (r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole \
              OR r.rolreplication OR r.rolbypassrls OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members x WHERE x.member = r.oid) \
              OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members x JOIN pg_catalog.pg_roles o ON o.oid = x.member WHERE x.roleid = r.oid \
-             AND o.rolname <> ALL (ARRAY[{known}]::pg_catalog.text[]) AND (o.rolcanlogin OR o.rolname NOT LIKE E'%\\\\_app\\\\_%')))) THEN\n\
+             AND o.rolname <> ALL (ARRAY[{known}]::pg_catalog.text[])))) THEN\n\
              RAISE EXCEPTION 'role % is not this database''s grant role', {gl};\n\
              END IF;\n\
+             {left}\
              GRANT {g} TO {l} WITH INHERIT TRUE, SET FALSE;\n\
              GRANT {g} TO {m} WITH INHERIT FALSE, SET TRUE;\n",
             gl = pg_quote_literal(&g),
@@ -194,21 +243,40 @@ pub(super) fn join_sql(db: &str, w: &Wanted) -> String {
             l = pg_quote_ident(login),
             m = pg_quote_ident(&mig),
             known = known.join(", "),
+            left = leave(login, &format!("r.rolname = {}", pg_quote_literal(&g))) + &leave(&mig, &format!("r.rolname = {}", pg_quote_literal(&g))),
         ));
     }
-    in_do(&body)
+    Ok(in_do(&body))
 }
 
 /// What nobody is a member of, then what the records say: the
-/// migrator of no login but the database's own, an App's group of what it
-/// uses, the bind role and what else is recorded for it. `k2` (SQL: is the
-/// membership `x`'s member a role K2 makes?): and none of those is a member
-/// of the database's own roles.
-pub(super) fn leave_sql(db: &str, w: &Wanted, k2: Option<&str>) -> String {
+/// migrator of no login but the database's own and those of grants that are
+/// still on one ([`super::moved`]), an App's group of what it
+/// uses, the bind role and what else is recorded for it. `all` (after a
+/// restore or a switch): and no role K2 makes reaches this database's roles
+/// by any way the records don't have ([`cut_sql`]).
+pub(super) fn leave_sql(db: &str, w: &Wanted, all: bool) -> Result<String, OpsError> {
     let (mig, agent) = (migrator_of(db), agent_of(db));
-    let mut own = w.own.literals();
-    let mut body = leave(&mig, &format!("r.rolcanlogin AND r.rolname <> ALL (ARRAY[{}]::pg_catalog.text[])", own.join(", ")));
+    let own = w.own.literals();
+    let may: Vec<String> = own.into_iter().chain(w.acts_as.iter().map(|l| pg_quote_literal(l))).collect();
+    // Only K2's logins: one made by hand stays the owner's arrangement, and
+    // `db doctor` names it.
+    let mut body = leave(&mig, &format!("r.rolcanlogin AND r.rolname <> ALL (ARRAY[{}]::pg_catalog.text[]) AND {}", may.join(", "), super::settle::k2_role_sql("r.rolname")?));
+    for l in &w.unmoved {
+        body.push_str(&format!(
+            "IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = {ll}) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members x WHERE pg_catalog.pg_get_userbyid(x.roleid) = {ll} AND pg_catalog.pg_get_userbyid(x.member) = {ml}) THEN\n\
+             GRANT {l} TO {m} WITH INHERIT FALSE, SET TRUE;\nEND IF;\n",
+            ll = pg_quote_literal(l),
+            ml = pg_quote_literal(&mig),
+            l = pg_quote_ident(l),
+            m = pg_quote_ident(&mig),
+        ));
+    }
     for a in &w.apps {
+        // An App of a grant still on its login stays as it is.
+        if !all && a.from.as_ref().is_some_and(|f| w.unmoved.contains(f)) {
+            continue;
+        }
         let also: Vec<String> = a.also.iter().map(|r| pg_quote_literal(r)).collect();
         body.push_str(&leave(&a.group, &format!("r.rolname <> ALL (ARRAY[{}]::pg_catalog.text[])", also.join(", "))));
         let Some(from) = &a.from else { continue };
@@ -224,19 +292,78 @@ pub(super) fn leave_sql(db: &str, w: &Wanted, k2: Option<&str>) -> String {
             body.push_str(&app_bind_sql(&a.group, b));
         }
     }
-    if let Some(k2) = k2 {
-        own.push(pg_quote_literal(&mig));
-        let may: Vec<String> = own.iter().cloned().chain(w.apps.iter().map(|a| pg_quote_literal(&a.group))).collect();
-        body.push_str(&format!(
-            "FOR m IN SELECT pg_catalog.pg_get_userbyid(x.roleid) AS grp, pg_catalog.pg_get_userbyid(x.member) AS mem, pg_catalog.pg_get_userbyid(x.grantor) AS gby FROM pg_catalog.pg_auth_members x \
-             WHERE pg_catalog.pg_get_userbyid(x.roleid) = ANY (ARRAY[{own}]::pg_catalog.text[]) AND pg_catalog.pg_get_userbyid(x.member) <> ALL (ARRAY[{may}]::pg_catalog.text[]) AND {k2} LOOP\n\
-             EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, m.mem, m.gby);\n\
-             END LOOP;\n",
-            own = own.join(", "),
-            may = may.join(", "),
-        ));
+    if all {
+        body.push_str(&cut_sql(db, w)?);
     }
-    in_do(&body)
+    Ok(in_do(&body))
+}
+
+/// No role K2 makes reaches a role of this database but as the records have
+/// it: not directly, and not through roles made by hand. Only the place of
+/// K2's role goes; what is between roles made by hand stays. The database's
+/// own roles, its migrator aside, may be members of what they like but
+/// `service_role`, which is the Supabase layer's login's alone. The bind
+/// role is one of them only while it has no power of Postgres's own.
+fn cut_sql(db: &str, w: &Wanted) -> Result<String, OpsError> {
+    let k2 = |n: &str| super::settle::k2_role_sql(n);
+    let (mig, agent) = (migrator_of(db), agent_of(db));
+    let grants: Vec<String> = w.shared.iter().map(|(p, _)| group_role(db, p)).collect();
+    let lits = |v: &[String]| v.iter().map(|r| pg_quote_literal(&pg_name(r))).collect::<Vec<_>>().join(", ");
+    let mut body = String::new();
+    let own: Vec<String> = w.own.names().to_vec();
+    if let Some(b) = w.own.bind() {
+        for m in std::iter::once(&agent).chain(w.apps.iter().map(|a| &a.group)) {
+            body.push_str(&format!("IF EXISTS ({}) THEN\n{}END IF;\n", power_sql(b), leave(m, &format!("r.rolname = {}", pg_quote_literal(b)))));
+        }
+    }
+    // The migrator: its database's login, the grants' roles, and what isn't K2's.
+    let may: Vec<String> = own.iter().chain(&grants).chain(&w.acts_as).cloned().collect();
+    body.push_str(&leave(&mig, &format!("{} AND r.rolname NOT IN ('anon', 'authenticated') AND r.rolname <> ALL (ARRAY[{}]::pg_catalog.text[])", k2("r.rolname")?, lits(&may))));
+    let bind: Vec<String> = w.own.bind().map(str::to_string).into_iter().collect();
+    let apps: Vec<String> = w.apps.iter().map(|a| a.group.clone()).collect();
+    let reached: Vec<String> = own.iter().chain(&bind).chain([&mig]).chain(&grants).chain(&apps).cloned().collect();
+    let skip: Vec<String> = own.iter().chain([&mig]).cloned().collect();
+    let mut pairs: Vec<(String, String)> = w.shared.iter().map(|(p, l)| (l.clone(), group_role(db, p))).collect();
+    for a in &w.apps {
+        let b = bind.iter().filter(|_| a.from.as_deref() == Some(agent.as_str()));
+        pairs.extend(a.from.iter().chain(&a.also).chain(b).map(|r| (a.group.clone(), r.clone())));
+        pairs.extend(a.logins.iter().map(|l| (l.clone(), a.group.clone())));
+    }
+    let pairs: Vec<String> = [(String::new(), String::new())].iter().chain(&pairs).map(|(m, r)| format!("({}, {})", pg_quote_literal(&pg_name(m)), pg_quote_literal(&pg_name(r)))).collect();
+    let (layer_logins, migrators) = super::settle::layer_members()?;
+    body.push_str(&format!(
+        "FOR m IN WITH RECURSIVE reach(oid) AS (\n\
+           SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = ANY (ARRAY[{reached}]::pg_catalog.text[])\n\
+             OR (r.rolname IN ('anon', 'authenticated', 'service_role') AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname = 'auth' AND {ours}))\n\
+           UNION SELECT x.member FROM pg_catalog.pg_auth_members x JOIN reach ON x.roleid = reach.oid JOIN pg_catalog.pg_roles r ON r.oid = x.member\n\
+             WHERE NOT r.rolsuper AND NOT {k2r} AND r.rolname <> ALL (ARRAY[{skip}]::pg_catalog.text[]))\n\
+         SELECT g.rolname AS grp, r.rolname AS mem, pg_catalog.pg_get_userbyid(x.grantor) AS gby FROM pg_catalog.pg_auth_members x\n\
+           JOIN reach ON reach.oid = x.roleid JOIN pg_catalog.pg_roles g ON g.oid = x.roleid JOIN pg_catalog.pg_roles r ON r.oid = x.member\n\
+         WHERE NOT r.rolsuper AND {k2r} AND (g.rolname = 'service_role' OR r.rolname <> ALL (ARRAY[{skip}]::pg_catalog.text[]))\n\
+           AND NOT EXISTS (SELECT 1 FROM (VALUES {pairs}) v(mem, grp) WHERE v.mem = r.rolname AND v.grp = g.rolname)\n\
+           AND NOT (g.rolname IN ('anon', 'authenticated', 'service_role') AND (r.rolname = ANY ({layer_logins}) OR (g.rolname <> 'service_role' AND r.rolname = ANY ({migrators}))))\n\
+         LOOP\n\
+         EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, m.mem, m.gby);\n\
+         END LOOP;\n",
+        reached = lits(&reached),
+        skip = lits(&skip),
+        ours = super::settle::k2_schema_sql(),
+        k2r = k2("r.rolname")?,
+        pairs = pairs.join(", "),
+    ));
+    Ok(body)
+}
+
+/// Before a restore: the migrator, who does it, is a member of its
+/// database's own roles, the recorded grants' and roles made by hand.
+pub(super) fn migrator_alone(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
+    let w = wanted(row, &[])?;
+    let mut may = w.own.literals();
+    may.extend(w.acts_as.iter().map(|l| pg_quote_literal(l)));
+    may.extend(w.shared.iter().map(|(p, _)| pg_quote_literal(&group_role(&row.name, p))));
+    may.extend(["'anon'".into(), "'authenticated'".into()]);
+    let which = format!("{} AND r.rolname <> ALL (ARRAY[{}]::pg_catalog.text[])", super::settle::k2_role_sql("r.rolname")?, may.join(", "));
+    su_psql(ops, cl, "postgres", &STOP, Some(in_do(&leave(&migrator_of(&row.name), &which)).as_bytes())).map(|_| ())
 }
 
 fn in_do(body: &str) -> String {
@@ -247,8 +374,8 @@ fn in_do(body: &str) -> String {
 }
 
 /// The superuser SQL behind [`settle_roles`].
-fn roles_sql(db: &str, w: &Wanted) -> String {
-    format!("{}{}{}", creates(db, w).concat(), join_sql(db, w), leave_sql(db, w, None))
+fn roles_sql(db: &str, w: &Wanted) -> Result<String, OpsError> {
+    Ok(format!("{}{}{}", creates(db, w).concat(), join_sql(db, w)?, leave_sql(db, w, false)?))
 }
 
 /// `SELECT` of what makes `role` too powerful for a bind role, a line each
@@ -323,7 +450,7 @@ pub(super) fn bind_app(ops: &dyn SystemOps, row: &DbRow, app_group: &str) -> Res
 pub(crate) fn settle_roles(
     ops: &dyn SystemOps,
     row: &DbRow,
-    joining: Option<&str>,
+    joining: &[String],
 ) -> Result<(), OpsError> {
     settle_wanted(ops, row, &wanted(row, joining)?)
 }
@@ -332,30 +459,15 @@ fn settle_wanted(ops: &dyn SystemOps, row: &DbRow, w: &Wanted) -> Result<(), Ops
     for (project, _) in &w.shared {
         refuse_dangerous_role_sql_compat(&create_sql(&group_role(&row.name, project)))?;
     }
-    let sql = roles_sql(&row.name, w);
+    let sql = roles_sql(&row.name, w)?;
     su_psql(
         ops,
         &cluster_of(&row.name)?,
         "postgres",
         &STOP,
         Some(sql.as_bytes()),
-    )?;
-    record_apps(row, w)
-}
-
-/// An App on record with the login of a workspace it is shared with goes on
-/// record with its grant's role.
-fn record_apps(row: &DbRow, w: &Wanted) -> Result<(), OpsError> {
-    let h = k2_core::db::shared();
-    let conn = h.lock();
-    for (project, login) in &w.shared {
-        conn.execute(
-            "UPDATE app_db_connections SET inherit_from = ?1 WHERE database_name = ?2 AND inherit_from = ?3",
-            rusqlite::params![group_role(&row.name, project), row.name, login],
-        )
-        .map_err(|e| OpsError::Engine(format!("record App connections: {e}")))?;
-    }
-    Ok(())
+    )
+    .map(|_| ())
 }
 
 /// As the migrator, before the privilege sync of one grant: what its
@@ -468,6 +580,58 @@ pub(super) fn hand_on_sql(login: &str) -> String {
     )
 }
 
+/// As the superuser: a policy for `login` is for its grant's role too, on
+/// every table ([`carry_sql`] can't on one that isn't the migrator's).
+pub(super) fn policies_sql(login: &str, group: &str) -> String {
+    format!(
+        "DO $k2carry$ DECLARE r record; l pg_catalog.oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = {ll}); g pg_catalog.oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = {gl}); BEGIN\n\
+         FOR r IN SELECT p.polname AS pol, n.nspname AS sch, c.relname AS rel,\n\
+             (SELECT pg_catalog.string_agg(pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(o)), ', ') FROM pg_catalog.unnest(p.polroles) o) AS who\n\
+           FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n\
+           WHERE l = ANY (p.polroles) AND g IS NOT NULL AND NOT g = ANY (p.polroles) AND NOT (0::pg_catalog.oid = ANY (p.polroles)) LOOP\n\
+         EXECUTE pg_catalog.format('ALTER POLICY %I ON %I.%I TO %s, %I', r.pol, r.sch, r.rel, r.who, {gl});\n\
+         END LOOP; END $k2carry$;\n",
+        ll = pg_quote_literal(login),
+        gl = pg_quote_literal(group),
+    )
+}
+
+/// As the superuser, at a start: what `login` made itself stays its own, and
+/// its grant's role may use it as it does. What `login` may do with a thing
+/// that is another role's, not the migrator's ([`carry_sql`] has those), its
+/// grant's role may too, and so with the kinds [`carry_sql`] doesn't look at
+/// (types, large objects, foreign servers, languages), whoever's they are. So
+/// its Apps lose nothing, whatever the grant says: a limit is about the
+/// migrator's tables.
+pub(super) fn reach_sql(db: &str, login: &str, group: &str) -> String {
+    let ours = super::settle::k2_schema_sql();
+    let rel = "pg_catalog.format('%s %I.%I', CASE WHEN c.relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, n.nspname, c.relname)";
+    let user = format!("n.nspname NOT LIKE E'pg\\\\_%' AND n.nspname <> 'information_schema' AND NOT {ours}");
+    format!(
+        "DO $k2carry$ DECLARE r record; l pg_catalog.oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = {ll}); m pg_catalog.oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = {ml}); BEGIN\n\
+         IF l IS NULL THEN RETURN; END IF;\n\
+         FOR r IN\n\
+           SELECT DISTINCT x.what, x.priv FROM (\n\
+             SELECT {rel} AS what, c.relowner AS owner, 'ALL'::pg_catalog.text AS priv FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND c.relowner = l AND {user}\n\
+             UNION ALL SELECT {rel}, c.relowner, a.privilege_type FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a WHERE a.grantee = l AND {user}\n\
+             UNION ALL SELECT {rel}, c.relowner, pg_catalog.format('%s (%I)', a.privilege_type, t.attname) FROM pg_catalog.pg_attribute t JOIN pg_catalog.pg_class c ON c.oid = t.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(t.attacl) a WHERE a.grantee = l AND NOT t.attisdropped AND {user}\n\
+             UNION ALL SELECT pg_catalog.format('SCHEMA %I', n.nspname), n.nspowner, 'ALL' FROM pg_catalog.pg_namespace n WHERE n.nspowner = l AND {user}\n\
+             UNION ALL SELECT pg_catalog.format('SCHEMA %I', n.nspname), n.nspowner, a.privilege_type FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a WHERE a.grantee = l AND n.nspname <> 'public' AND {user}\n\
+             UNION ALL SELECT pg_catalog.concat('ROUTINE ', p.oid::pg_catalog.regprocedure), p.proowner, 'ALL' FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proowner = l AND {user}\n\
+             UNION ALL SELECT pg_catalog.concat('ROUTINE ', p.oid::pg_catalog.regprocedure), p.proowner, a.privilege_type FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a WHERE a.grantee = l AND {user}\n\
+             UNION ALL SELECT pg_catalog.format('LARGE OBJECT %s', o.oid), o.lomowner, 'ALL' FROM pg_catalog.pg_largeobject_metadata o WHERE o.lomowner = l\n\
+             UNION ALL SELECT o.what, 0::pg_catalog.oid, a.privilege_type FROM ({objects}) o CROSS JOIN LATERAL pg_catalog.aclexplode(o.acl) a WHERE a.grantee = l AND o.what ~ '^(TYPE|LANGUAGE|FOREIGN DATA WRAPPER|FOREIGN SERVER|LARGE OBJECT) ') x\n\
+           WHERE x.owner <> m\n\
+         LOOP\n\
+           EXECUTE pg_catalog.format('GRANT %s ON %s TO %I', r.priv, r.what, {gl});\n\
+         END LOOP; END $k2carry$;\n",
+        objects = super::settle::objects_sql(),
+        ll = pg_quote_literal(login),
+        ml = pg_quote_literal(&migrator_of(db)),
+        gl = pg_quote_literal(group),
+    )
+}
+
 /// As the migrator, after [`carry_sql`] for every grant: what `login` still
 /// holds itself on the migrator's own goes. Without `cascade` a right it
 /// passed on is an error of Postgres's.
@@ -513,15 +677,16 @@ pub(super) fn let_go_sql(login: &str, cascade: bool) -> String {
 /// databases). `group`: its grant's role, which goes altogether, unless a
 /// policy is for that role alone (then it stays, with no member and no
 /// right). A right one of them passed on stops it, and the error says who
-/// has it; nothing is taken then.
-fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: &str) -> Result<(), OpsError> {
+/// has it; nothing is taken then. What one of them owned is the migrator's
+/// from then on: those objects are the answer.
+fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: &str) -> Result<super::settle::Said, OpsError> {
     let db = &row.name;
     // Dropped behind the server's back: only the grant's role is left, and
     // the grant must not stay on record for that.
     if super::pg_database_gone(ops, cl, db)? {
         let sql = format!("DO $k2grp$ BEGIN DROP ROLE IF EXISTS {}; EXCEPTION WHEN dependent_objects_still_exist THEN NULL; END $k2grp$;", pg_quote_ident(group));
         su_psql(ops, cl, "postgres", &STOP, Some(sql.as_bytes()))?;
-        return Ok(());
+        return Ok(Default::default());
     }
     let mut out = vec![pg_quote_literal(&migrator_of(db))];
     {
@@ -533,7 +698,7 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
         out.extend(groups.iter().map(|g| pg_quote_literal(g)));
     }
     let roles = [login.to_string(), group.to_string()];
-    let strip = super::settle::strip_sql(db, &own_roles(row), &Strip::Out(roles.to_vec()), PassedOn::Refused)?;
+    let strip = super::settle::strip_sql(db, &own_roles(row), &Strip::Out(roles.to_vec()), PassedOn::Refused, &[])?;
     let (ll, gl, g) = (pg_quote_literal(login), pg_quote_literal(group), pg_quote_ident(group));
     let sql = format!(
         "BEGIN;\nSET LOCAL lock_timeout = '10s';\n{strip}DO $k2grp$ DECLARE m record; BEGIN\n\
@@ -542,7 +707,7 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
          EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, m.mem, m.gby);\n\
          END LOOP;\n\
          FOR m IN SELECT p.polname AS pol, n.nspname AS sch, c.relname AS rel, \
-         (SELECT pg_catalog.string_agg(pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(o)), ', ') FROM pg_catalog.unnest(p.polroles) o WHERE pg_catalog.pg_get_userbyid(o) <> {gl}) AS who \
+         (SELECT pg_catalog.string_agg(CASE WHEN o = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(o)) END, ', ') FROM pg_catalog.unnest(p.polroles) o WHERE o = 0 OR pg_catalog.pg_get_userbyid(o) <> {gl}) AS who \
          FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = {gl}) = ANY (p.polroles) AND pg_catalog.cardinality(p.polroles) > 1 LOOP\n\
          EXECUTE pg_catalog.format('ALTER POLICY %I ON %I.%I TO %s', m.pol, m.sch, m.rel, m.who);\n\
@@ -550,17 +715,19 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
          BEGIN DROP ROLE IF EXISTS {g}; EXCEPTION WHEN dependent_objects_still_exist THEN NULL; END;\n\
          END $k2grp$;\nCOMMIT;\n\
          SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity WHERE datname = {dl} AND usename = {ll} \
-         AND NOT pg_catalog.has_database_privilege(usesysid, datid, 'CONNECT');",
+         AND NOT pg_catalog.has_database_privilege(usesysid, datid, 'CONNECT');\n{owned}",
         out = out.join(", "),
         dl = pg_quote_literal(db),
+        owned = super::settle::OWNED_LINES,
     );
-    su_psql(ops, cl, db, &STOP, Some(sql.as_bytes())).map_err(|e| super::owner_tables::passed_on(ops, cl, db, &roles, e))?;
-    Ok(())
+    let out = su_psql(ops, cl, db, &super::settle::ROWS, Some(sql.as_bytes())).map_err(|e| super::owner_tables::passed_on(ops, cl, db, &roles, e))?;
+    Ok(super::settle::read_said(&out))
 }
 
 /// A workspace's access to a database, taken away: its login's and its
-/// grant's role's, and that of its Apps there.
-pub(super) fn take_back(ops: &dyn SystemOps, row: &DbRow, project_id: &str) -> Result<(), OpsError> {
+/// grant's role's, and that of its Apps there. Answers what it owned there,
+/// the database's own now.
+pub(super) fn take_back(ops: &dyn SystemOps, row: &DbRow, project_id: &str) -> Result<super::settle::Said, OpsError> {
     shut_out(ops, &cluster_of(&row.name)?, row, &login_of(&row.name, project_id), &group_role(&row.name, project_id))
 }
 
@@ -580,11 +747,12 @@ pub(super) fn drop_left_over_sql(db: &str) -> Result<String, OpsError> {
     };
     Ok(format!(
         "DO $k2grp$ DECLARE m record; BEGIN\n\
-         FOR m IN SELECT r.rolname AS g FROM pg_catalog.pg_roles r WHERE r.rolname LIKE {like} AND r.rolname ~ '__ws_[0-9a-f]{{10}}$' AND NOT r.rolcanlogin \
+         FOR m IN SELECT r.rolname AS g FROM pg_catalog.pg_roles r WHERE r.rolname LIKE {like} AND {k2} AND NOT r.rolcanlogin \
          AND r.rolname <> ALL (ARRAY[{keep}]::pg_catalog.text[]) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend s WHERE s.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND s.refobjid = r.oid) LOOP\n\
          EXECUTE pg_catalog.format('DROP ROLE %I', m.g);\n\
          END LOOP; END $k2grp$;\n",
         like = pg_quote_literal(&pattern(db)),
+        k2 = super::settle::k2_role_sql("r.rolname")?,
         keep = keep.join(", "),
     ))
 }
@@ -660,7 +828,7 @@ pub(super) fn rebind(ops: &dyn SystemOps, row: &DbRow, new: Option<&str>) -> Res
             }
         }
     }
-    let apps: Vec<String> = wanted(row, None)?
+    let apps: Vec<String> = wanted(row, &[])?
         .apps
         .into_iter()
         .filter(|a| a.from.as_deref() == Some(agent.as_str()))
@@ -819,48 +987,62 @@ pub(super) fn words(e: &OpsError, name: &str) -> String {
 /// a grant that was taken back left behind goes, and what a migration gave a
 /// workspace that never had one stays ([`super::ungranted`]).
 fn boot_one(ops: &dyn SystemOps, row: &DbRow) -> Result<Vec<String>, OpsError> {
-    let (w, cl) = (wanted(row, None)?, cluster_of(&row.name)?);
-    let grants = {
+    let cl = cluster_of(&row.name)?;
+    let before = wanted(row, &[])?;
+    let found = super::names::look(ops, row, &cl, &before)?;
+    let mut grants = {
         let h = k2_core::db::shared();
         let conn = h.lock();
         sync_grants_for(&conn, &row.id)?
     };
-    let (left, kept): (Vec<_>, Vec<_>) = super::ungranted::held(ops, row, &cl, &w)?.into_iter().partition(|h| h.granted);
+    // Which grants move: not those something names the login of, and not a
+    // limited one whose login runs a function or view (that may need what
+    // the login has beyond the grant).
+    let limited = |login: &str| grants.iter().any(|g| g.role == login && !g.relations.is_empty());
+    let stays = |login: &String| !found.naming(login).is_empty() || (limited(login) && !found.runs_as(login).is_empty());
+    let (stay, _): (Vec<String>, Vec<String>) = before.unmoved.iter().cloned().partition(|l| stays(l));
+    let moving: Vec<(String, String)> = before.shared.iter().filter(|(_, l)| before.unmoved.contains(l) && !stay.contains(l)).cloned().collect();
+    let projects: Vec<String> = moving.iter().map(|(p, _)| p.clone()).collect();
+    let mut w = wanted(row, &projects)?;
+    // Sessions act as these logins until the move is on record.
+    w.acts_as.extend(moving.iter().map(|(_, l)| l.clone()));
+    grants.retain(|g| !stay.contains(&g.role));
+    for g in &mut grants {
+        if let Some((p, l)) = moving.iter().find(|(_, l)| *l == g.role) {
+            (g.role, g.login) = (group_role(&row.name, p), l.clone());
+        }
+    }
+    // Of one without a grant, all stays while something runs with its rights:
+    // the login's, and those of its grant's own role, which the login uses.
+    let in_use: std::collections::BTreeSet<String> = found
+        .runs
+        .iter()
+        .flat_map(|r| std::iter::once(r.role.clone()).chain(super::ungranted::workspace_of(&r.role).map(|id| group_role(&row.name, &id))))
+        .collect();
+    let (left, kept): (Vec<_>, Vec<_>) = super::ungranted::held(ops, row, &cl, &w)?.into_iter().partition(|h| h.granted && !in_use.contains(&h.role));
     let left: Vec<String> = left.into_iter().map(|h| h.role).collect();
-    let spare: Vec<String> = kept.iter().map(|h| h.role.clone()).collect();
+    let spare: Vec<String> = kept.iter().map(|h| h.role.clone()).chain(stay).collect();
+    let (as_it_was, kept): (Vec<_>, Vec<_>) = kept.into_iter().partition(|h| h.granted);
+    // The migrator's membership too: it is the sign that there was a grant,
+    // and the next start has to see the same.
+    let as_it_was: Vec<String> = as_it_was.into_iter().map(|h| h.role).collect();
+    w.acts_as.extend(as_it_was.iter().cloned());
     let strip = if left.is_empty() { Strip::Nothing } else { Strip::Out(left.clone()) };
     let how = How { strip, passed_on: PassedOn::Stays, open: false, missing_ok: true, spare: &spare, lock_timeout: "2s" };
-    super::settle::set(ops, row, &cl, &w, &grants, &how)?;
-    record_apps(row, &w)?;
+    let said = super::settle::set(ops, row, &cl, &w, &grants, &how)?;
+    if !projects.is_empty() {
+        super::moved::record(row, &projects)?;
+        let mut now = wanted(row, &[])?;
+        now.acts_as.extend(as_it_was);
+        settle_wanted(ops, row, &now)?;
+    }
     let mut lines = Vec::new();
     if !left.is_empty() {
         lines.push(format!("rights of {} role(s) with no grant on record were taken away: a grant that was taken back had left them", left.len()));
-        tell_taken(row, &left);
+        tell_taken(row, &left, &said.owned_words());
     }
     lines.extend(super::ungranted::tell_kept(row, &kept));
-    if w.shared.is_empty() {
-        return Ok(lines);
-    }
-    // A policy that compares `current_user` with a workspace's login can't
-    // be rewritten here: say so.
-    let logins: Vec<String> = w.shared.iter().map(|(_, l)| pg_quote_literal(l)).collect();
-    let n = su_psql(
-        ops,
-        &cl,
-        &row.name,
-        &["-v", "ON_ERROR_STOP=1", "-tA"],
-        Some(
-            format!(
-                "SELECT 'k2policies:' OPERATOR(pg_catalog.||) pg_catalog.count(*) FROM pg_catalog.pg_policies p WHERE EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[{}]::pg_catalog.text[]) l \
-                 WHERE pg_catalog.strpos(pg_catalog.concat(p.qual, p.with_check), l) > 0);",
-                logins.join(", ")
-            )
-            .as_bytes(),
-        ),
-    )?;
-    if let Some(n) = n.lines().find_map(|l| l.trim().strip_prefix("k2policies:")).and_then(|n| n.parse::<u64>().ok()).filter(|n| *n > 0) {
-        lines.push(format!("{n} row security policies compare with a workspace's login by name; on App sessions the role is the grant's"));
-    }
+    lines.extend(super::names::tell(row, &wanted(row, &[])?, &found));
     Ok(lines)
 }
 
@@ -885,9 +1067,9 @@ pub(super) fn names_of(row: &DbRow, roles: &[String]) -> Vec<String> {
 
 /// The owner, and the agent whose database it is, hear whose rights went
 /// and how to give them back.
-fn tell_taken(row: &DbRow, taken: &[String]) {
+fn tell_taken(row: &DbRow, taken: &[String], owned: &str) {
     let words = format!(
-        "{} had a grant on database {} that was taken back. Rights from it were still there, and {PRODUCT_NAME} took them away at this start. \
+        "{} had a grant on database {} that was taken back. Rights from it were still there, and {PRODUCT_NAME} took them away at this start. {owned}\
          If one should have access: {CLI_NAME} db grant <workspace> --db {} --level read|write.",
         names_of(row, taken).join(", "),
         row.name,
@@ -933,14 +1115,17 @@ mod tests {
     fn a_login_acts_only_for_its_own_workspace() {
         let w = Wanted {
             shared: vec![("b".into(), "ws_b_agent".into())],
+            unmoved: vec![],
+            acts_as: vec![],
             apps: vec![App {
                 group: "ws_a_app_shop".into(),
                 from: Some("ws_a_agent".into()),
+                logins: vec!["ws_a_app_shop__g1".into()],
                 also: vec!["ws_a__loader".into()],
             }],
             own: own_roles(&row("ws_a", Some("app_rw"))),
         };
-        let sql = roles_sql("ws_a", &w);
+        let sql = roles_sql("ws_a", &w).unwrap();
         let g = group_role("ws_a", "b");
         assert!(
             sql.contains(&format!(
@@ -977,6 +1162,14 @@ mod tests {
     }
 
     #[test]
+    fn an_apps_roles_are_known_by_the_databases_name() {
+        assert_eq!(app_pattern("shop_db"), "shop\\_db\\_app\\_%");
+        // The name as `app_group_role` cuts it, with its hash behind.
+        let long = "d".repeat(50);
+        assert_eq!(app_pattern(&long), format!("{}\\_app\\_%", "d".repeat(41)));
+    }
+
+    #[test]
     fn a_bind_role_is_never_named_like_a_role_the_server_makes() {
         for no in [
             "pg_monitor",
@@ -997,10 +1190,30 @@ mod tests {
         }
     }
 
+    /// A grant still on its login: the migrator may act as it, its App is
+    /// left alone, and the grant's own role is there for who wants to name it.
+    #[test]
+    fn a_grant_that_has_not_moved_is_served_from_its_login() {
+        let w = |unmoved: bool| Wanted {
+            shared: vec![("b".into(), "ws_b_agent".into())],
+            unmoved: if unmoved { vec!["ws_b_agent".into()] } else { vec![] },
+            acts_as: if unmoved { vec!["ws_b_agent".into()] } else { vec![] },
+            apps: vec![App { group: "ws_a_app_desk".into(), from: Some(if unmoved { "ws_b_agent".into() } else { group_role("ws_a", "b") }), logins: vec![], also: vec![] }],
+            own: own_roles(&row("ws_a", None)),
+        };
+        let sql = roles_sql("ws_a", &w(true)).unwrap();
+        assert!(sql.contains("GRANT \"ws_b_agent\" TO \"ws_a_migrator\" WITH INHERIT FALSE, SET TRUE;"), "{sql}");
+        assert!(sql.contains("r.rolcanlogin AND r.rolname <> ALL (ARRAY['ws_a_agent', 'ws_a_authenticator', 'ws_b_agent']"), "{sql}");
+        assert!(!sql.contains("'ws_a_app_desk' AND r.rolname <> ALL"), "its App's memberships are left alone: {sql}");
+        assert!(sql.contains(&format!("CREATE ROLE \"{}\" NOLOGIN", group_role("ws_a", "b"))), "{sql}");
+        let sql = roles_sql("ws_a", &w(false)).unwrap();
+        assert!(!sql.contains("GRANT \"ws_b_agent\" TO"), "moved: nobody acts as the login: {sql}");
+    }
+
     #[test]
     fn an_app_whose_workspace_lost_its_grant_uses_nothing() {
-        let w = Wanted { shared: vec![], apps: vec![App { group: "ws_a_app_desk".into(), from: None, also: vec![] }], own: own_roles(&row("ws_a", Some("app_rw"))) };
-        let sql = roles_sql("ws_a", &w);
+        let w = Wanted { shared: vec![], unmoved: vec![], acts_as: vec![], apps: vec![App { group: "ws_a_app_desk".into(), from: None, logins: vec![], also: vec![] }], own: own_roles(&row("ws_a", Some("app_rw"))) };
+        let sql = roles_sql("ws_a", &w).unwrap();
         assert!(!sql.contains("GRANT "), "{sql}");
         assert!(sql.contains("'ws_a_app_desk' AND r.rolname <> ALL (ARRAY[]::pg_catalog.text[]) LOOP"), "every membership it has goes: {sql}");
         assert!(sql.contains("r.rolcanlogin AND r.rolname <> ALL (ARRAY['ws_a_agent', "), "with no grant at all the migrator is looked at too: {sql}");

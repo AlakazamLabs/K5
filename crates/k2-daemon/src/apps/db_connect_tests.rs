@@ -472,6 +472,12 @@ fn another_workspaces_database_always_takes_a_card_and_never_its_migrator() {
         .unwrap();
         conn.execute("INSERT INTO sql_grants (database_id, project_id, level, can_manage, created_at, updated_at) VALUES ('db-b', ?1, 'read', 0, 1, 1)", [&f.ws_a])
             .unwrap();
+        // As this version makes a grant: on its own role, and on record so.
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('db_grants_moved_v1', ?1)",
+            [serde_json::json!({ "db-b": { f.ws_a.as_str(): 1 } }).to_string()],
+        )
+        .unwrap();
     }
     f.fake.pg.lock().unwrap().dbs.push("b_shared".into());
     let (st, v) = call(&f, CONNECT, &agent(&f.ws_a), json!({ "app": f.app, "db": "b_shared" }));
@@ -567,6 +573,59 @@ fn the_major_is_honoured_and_a_missing_cluster_or_major_is_refused() {
 }
 
 // ── 5. disconnect ────────────────────────────────────────────────────
+
+/// Whoever waits for the database while an App connects finds the App's
+/// record there once it gets its turn, never roles without one. And a connect
+/// waits its turn too, and makes nothing when that doesn't come.
+#[test]
+fn a_connect_holds_the_database_until_the_app_is_on_record() {
+    let f = fx("dbc-hold");
+    let (st, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "new": true }));
+    assert_eq!(st, 200, "{v}");
+    let db = v["db"].as_str().unwrap().to_string();
+    let (st, d) = call(&f, DISCONNECT, &Who::Owner, json!({ "app": f.app }));
+    assert_eq!(st, 200, "{d}");
+    let group = super::super::db_door::app_group_role(&db, &f.app);
+    let makes = format!("CREATE ROLE \"{group}\" NOLOGIN");
+    let made = |fake: &FakeSystemOps| fake.pg.lock().unwrap().role_sql.iter().filter(|s| s.contains(&makes)).count();
+    let before = made(f.fake);
+
+    let (handle, fake, name, want) = (f._db.handle(), f.fake, db.clone(), makes.clone());
+    let next = std::thread::spawn(move || {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while fake.pg.lock().unwrap().role_sql.iter().filter(|s| s.contains(&want)).count() == before {
+            assert!(std::time::Instant::now() < until, "the App's roles were never made");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _turn = k2_sql::switch::hold_database(&name).map_err(|e| e.hint().to_string()).expect("its turn, after the connect");
+        let conn = handle.lock();
+        conn.query_row("SELECT count(*) FROM app_db_connections WHERE database_name = ?1", [&name], |r| r.get::<_, i64>(0)).unwrap()
+    });
+    let (st, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "db": db }));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(next.join().expect("the one after it"), 1, "the roles and the record in one turn");
+
+    // Another change has the database: no role, no record.
+    let (st, d) = call(&f, DISCONNECT, &Who::Owner, json!({ "app": f.app }));
+    assert_eq!(st, 200, "{d}");
+    let before = made(f.fake);
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let name = db.clone();
+    let other = std::thread::spawn(move || {
+        let _turn = k2_sql::switch::hold_database(&name).map_err(|e| e.hint().to_string()).expect("free");
+        held.send(()).unwrap();
+        let _ = ended.recv();
+    });
+    is_held.recv().unwrap();
+    let (st, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "db": db }));
+    end.send(()).unwrap();
+    other.join().unwrap();
+    assert_eq!((st == 200, v["error"]["code"].as_str()), (false, Some("not_ready")), "{v}");
+    assert_eq!(made(f.fake), before, "no role was made");
+    let kept: i64 = k2_core::db::shared().lock().query_row("SELECT count(*) FROM app_db_connections WHERE database_name = ?1", [&db], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 0);
+}
 
 #[test]
 fn disconnect_revokes_cuts_open_sessions_and_shuts_the_door() {

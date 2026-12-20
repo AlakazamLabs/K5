@@ -133,14 +133,22 @@ pub(crate) use dump_to_file::refuse_if_held;
 mod restore_copy;
 #[path = "ops_groups.rs"]
 pub mod groups;
+#[path = "ops_moved.rs"]
+mod moved;
+#[path = "ops_names.rs"]
+pub(crate) mod names;
 #[path = "ops_passwords.rs"]
 pub(crate) mod passwords;
 #[path = "ops_restore_grants.rs"]
 mod restore_grants;
 #[path = "ops_settle.rs"]
 pub(crate) mod settle;
+#[path = "ops_turn.rs"]
+pub(crate) mod turn;
 #[path = "ops_ungranted.rs"]
 pub(crate) mod ungranted;
+#[path = "ops_ws_login.rs"]
+mod ws_login;
 /// A login on `cl` for every workspace `row`'s database is shared with.
 pub(crate) fn ensure_logins(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
     let ids: Vec<String> = {
@@ -315,7 +323,7 @@ pub fn alter_role_password_sql(role: &str, password: &str) -> String {
 /// CREATE ROLE NOLOGIN for an owned `bind_role`. Membership GRANT is separate.
 pub fn create_nologin_role_sql(role: &str) -> String {
     format!(
-        "CREATE ROLE {role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;",
+        "CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;",
         role = pg_quote_ident(role),
     )
 }
@@ -571,7 +579,7 @@ pub(crate) fn privilege_sync_for_row(
     row: &DbRow,
 ) -> Result<(), OpsError> {
     settle::first(ops, row)?;
-    groups::settle_roles(ops, row, None)?;
+    groups::settle_roles(ops, row, &[])?;
     let grants = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -1394,7 +1402,8 @@ fn create_database_inner(
         alter_role_password_sql(&migrator, &migrator_pw),
         ensure_role_sql(&agent, &agent_pw),
     );
-    if alter_agent {
+    // Also when a restore left the login as a name only (a policy names it).
+    if alter_agent || ws_login::state(ops, &cl, &agent)? == ws_login::Login::NameOnly {
         role_sql.push('\n');
         role_sql.push_str(&alter_role_password_sql(&agent, &agent_pw));
     }
@@ -1527,15 +1536,18 @@ fn dsn_json(
     cap: u32,
 ) -> Result<serde_json::Value, OpsError> {
     let user = connect_user(row, via, caller_project_id);
-    let pw = match via {
-        ResolvedVia::Owned => owner_agent_password(secrets, row)?,
-        ResolvedVia::Grant => mint_workspace_agent_secret(ops, secrets, &user, false, &cluster_of(&row.name)?)?.1,
+    let (pw, note) = match via {
+        ResolvedVia::Owned => (owner_agent_password(secrets, row)?, None),
+        ResolvedVia::Grant => ws_login::mint(ops, secrets, &user, false, &cluster_of(&row.name)?).map(|m| (m.password, m.note))?,
     };
     if via == ResolvedVia::Owned {
         ensure_owned_bind(ops, row)?;
     }
     let dsn = dsn_for(&row.name, &user, &pw)?;
-    let v = json_create(&row.name, &dsn, existing, used, cap);
+    let mut v = json_create(&row.name, &dsn, existing, used, cap);
+    if let Some(note) = note {
+        v["note"] = note.into();
+    }
     assert_no_superuser_json(&v);
     Ok(v)
 }
@@ -1665,6 +1677,7 @@ pub fn dsn_for_project_opts(
     dsn_json(ops, secrets, &row, via, project_id, true, used, cap)
 }
 
+#[cfg(test)]
 fn active_row(project_id: &str) -> Result<DbRow, OpsError> {
     active_resolved(project_id).map(|(row, _)| row)
 }
@@ -1932,6 +1945,7 @@ pub fn migrate_db(
     }
     let discovered = matching.len();
 
+    let (_busy, row) = settle::changing(ops, &row)?;
     // Also installs the k2 helpers and seals K2's own tables.
     ensure_migrations_table(ops, &row.name, &user, &pw)?;
     // A right that was passed on is taken back by a file here, so it stops
@@ -2005,7 +2019,7 @@ pub fn database_status(
     project_id: &str,
 ) -> Result<serde_json::Value, OpsError> {
     require_running()?;
-    let row = active_row(project_id)?;
+    let row = target_row(project_id, None)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
     ensure_migrations_table(ops, &row.name, &user, &pw)?;
     let applied_raw = exec_as(
@@ -2140,6 +2154,7 @@ fn load_grants_sidecar(
     };
     match bytes {
         None => Ok(None),
+        Some(b) if b.len() > restore_grants::MAX_FILE => Err(OpsError::Usage(format!("the grants file {rel} is larger than {} KiB: it isn't one {PRODUCT_NAME} wrote", restore_grants::MAX_FILE / 1024))),
         Some(b) => parse_grants_sidecar(&b).map(Some),
     }
 }
@@ -2218,14 +2233,13 @@ pub fn restore_db(
     };
     refuse_if_moving(&row.name)?;
     let cl = cluster_of(&row.name)?;
-    let _busy = crate::switch::DbBusy::take(&row.name)
-        .map_err(|_| OpsError::NotReady(format!("a restore or a switch of {} is running already", row.name)))?;
+    let _busy = crate::switch::DbBusy::hold(&row.name)?;
     // Asked once it is held, as a switch does.
     refuse_if_held(&row.name)?;
     // A file no pg_restore here can read stops before anything changes, and
     // so does a grants file that isn't one.
     let tool = restore_run::pick(ops, &cl, &src.to_string_lossy())?;
-    let plan = restore_grants::plan(&row, restore_grants::read(ops, &row, ws_path, file, &src)?)?;
+    let plan = restore_grants::plan(&row, restore_grants::read(ops, &row, ws_path, file, &src)?, tool.copied_from(&row.name).as_deref())?;
     let mut v = serde_json::json!({ "ok": true, "restored": file });
     let said = restore_run::run(ops, secrets, &row, &cl, &tool, &src.to_string_lossy(), &plan)?;
     if let Some(from) = tool.copied_from(&row.name) {
@@ -2257,6 +2271,7 @@ pub fn drop_database_db(
     require_running()?;
     let row = target_row(project_id, db)?;
     refuse_if_moving(&row.name)?;
+    let _busy = crate::switch::DbBusy::at_once(&row.name)?;
     let sql = format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = {name};\n\
          DROP DATABASE IF EXISTS {ident};",
@@ -2537,6 +2552,7 @@ fn rotate_role_everywhere(
     sref: &str,
     store: &crate::vault_refstore::VaultRefStore,
 ) -> Option<String> {
+    let _turn = turn::take();
     let mut holders: Vec<&Cluster> = Vec::new();
     for cl in clusters {
         match pg_role_exists(ops, cl, role) {
@@ -2614,90 +2630,13 @@ fn refuse_names_in_use(project_id: &str, name: &str) -> Result<(), OpsError> {
         .query_row("SELECT COUNT(*) FROM sql_databases WHERE name = ?1 AND status IN ('active', 'test')", [name], |r| r.get(0))
         .map_err(failed)?;
     let agent = format!("{name}_agent");
-    let theirs = agent != default_agent_role(project_id) && is_workspace_login(&conn, &agent)?;
+    let theirs = agent != default_agent_role(project_id) && ws_login::is_workspace_login(&conn, &agent)?;
     if live > 0 || theirs {
         return Err(OpsError::Usage(format!(
             "the database name '{name}' is in use on this server: choose another one with --name"
         )));
     }
     Ok(())
-}
-
-/// `role` is [`default_agent_role`] of a workspace on this server.
-fn is_workspace_login(conn: &rusqlite::Connection, role: &str) -> Result<bool, OpsError> {
-    let mut stmt = conn
-        .prepare("SELECT id FROM projects")
-        .map_err(|e| OpsError::Engine(format!("prepare workspaces: {e}")))?;
-    let mut ids = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(|e| OpsError::Engine(format!("query workspaces: {e}")))?;
-    Ok(ids.any(|id| id.is_ok_and(|id| default_agent_role(&id) == role)))
-}
-
-/// Mint or reuse the workspace-role LOGIN secret. Never ALTER a role
-/// that already authenticates with a vaulted secret elsewhere.
-/// `create_if_missing` is the grant path; dsn/store upgrade fails loud
-/// if `pg_roles` has no LOGIN.
-/// Is `role` there without a login?
-fn pg_role_is_a_name(ops: &dyn SystemOps, cl: &Cluster, role: &str) -> Result<bool, OpsError> {
-    let sql = format!("SELECT 'k2nologin' FROM pg_catalog.pg_roles WHERE rolname = {} AND NOT rolcanlogin;", pg_quote_literal(role));
-    Ok(su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?.trim() == "k2nologin")
-}
-
-///
-/// `role` is the login of a workspace on this server; anything else is an
-/// error.
-fn mint_workspace_agent_secret(
-    ops: &dyn SystemOps,
-    secrets: &dyn SecretStore,
-    role: &str,
-    create_if_missing: bool,
-    cl: &Cluster,
-) -> Result<(String, String), OpsError> {
-    let found = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        if !is_workspace_login(&conn, role)? {
-            return Err(OpsError::Usage(format!("{role} is not the login of a workspace on this server")));
-        }
-        vaulted_secret_for_role(&conn, secrets, role)?
-    };
-    if let Some(found) = found {
-        // One login, one password (V32): the grant path brings the login
-        // into this database's cluster with its vaulted password when the
-        // login was minted on another major. Never an ALTER.
-        if create_if_missing && !cl.is_primary() && !pg_role_exists(ops, cl, role)? {
-            let sql = ensure_role_sql(role, &found.1);
-            refuse_dangerous_role_sql(&sql)?;
-            su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-        } else if create_if_missing && pg_role_is_a_name(ops, cl, role)? {
-            // A restore left it as a name without a login (a policy names it).
-            let sql = alter_role_password_sql(role, &found.1);
-            refuse_dangerous_role_sql(&sql)?;
-            su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-        }
-        return Ok(found);
-    }
-    let exists = pg_role_exists(ops, cl, role)?;
-    let pw = generate_secret().map_err(OpsError::Engine)?;
-    let sql = if exists {
-        alter_role_password_sql(role, &pw)
-    } else if create_if_missing {
-        format!(
-            "{}\n{}",
-            ensure_role_sql(role, &pw),
-            alter_role_password_sql(role, &pw)
-        )
-    } else {
-        return Err(OpsError::Engine(format!(
-            "Postgres role {role} is missing — re-grant this workspace so the LOGIN exists"
-        )));
-    };
-    refuse_dangerous_role_sql(&sql)?;
-    su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-    let sref = secrets.store("agent", &pw).map_err(OpsError::Engine)?;
-    sync_grant_secret_refs_for_role(role, &sref)?;
-    Ok((sref, pw))
 }
 
 fn ensure_bind_membership(
@@ -2847,17 +2786,18 @@ fn mint_grantee_login(
     secrets: &dyn SecretStore,
     db_name: &str,
     role: &str,
-) -> Result<String, OpsError> {
+) -> Result<ws_login::Minted, OpsError> {
     let cl = cluster_of(db_name)?;
-    let (sref, _pw) = mint_workspace_agent_secret(ops, secrets, role, true, &cl)?;
+    let minted = ws_login::mint(ops, secrets, role, true, &cl)?;
     let connect = format!(
         "GRANT CONNECT ON DATABASE {db} TO {role};",
         db = pg_quote_ident(db_name),
         role = pg_quote_ident(role),
     );
-    refuse_dangerous_role_sql(&connect)?;
-    su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(connect.as_bytes()))?;
-    Ok(sref)
+    refuse_dangerous_role_sql(&connect)
+        .and_then(|()| su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(connect.as_bytes())))
+        .map_err(|e| minted.and_password(e))?;
+    Ok(minted)
 }
 
 /// `GRANT {db}_agent TO {db}_migrator` so the NOINHERIT migrator can
@@ -2947,63 +2887,6 @@ fn normalize_relations(raw: &[String]) -> Result<Vec<(String, String)>, OpsError
     Ok(out)
 }
 
-fn catalog_replace_grant(
-    database_id: &str,
-    project_id: &str,
-    level: &str,
-    can_manage: bool,
-    sref: &str,
-    relations: &[(String, String)],
-) -> Result<(), OpsError> {
-    let now = now_secs();
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    conn.execute_batch("SAVEPOINT k2_sql_grant")
-        .map_err(|e| OpsError::Engine(format!("catalog grant: {e}")))?;
-    let write = (|| -> Result<(), rusqlite::Error> {
-        conn.execute(
-            "INSERT INTO sql_grants (database_id, project_id, level, can_manage, created_at, updated_at, agent_secret_ref) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)
-             ON CONFLICT (database_id, project_id) DO UPDATE SET \
-               level = excluded.level, can_manage = excluded.can_manage, updated_at = excluded.updated_at, \
-               agent_secret_ref = COALESCE(sql_grants.agent_secret_ref, excluded.agent_secret_ref)",
-            rusqlite::params![
-                database_id,
-                project_id,
-                level,
-                if can_manage { 1 } else { 0 },
-                now,
-                sref
-            ],
-        )?;
-        conn.execute(
-            "DELETE FROM sql_grant_relations WHERE database_id = ?1 AND project_id = ?2",
-            rusqlite::params![database_id, project_id],
-        )?;
-        for (i, (schema, name)) in relations.iter().enumerate() {
-            conn.execute(
-                "INSERT INTO sql_grant_relations \
-                 (database_id, project_id, schema_name, relation_name, position) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![database_id, project_id, schema, name, i as i64],
-            )?;
-        }
-        Ok(())
-    })();
-    match write {
-        Ok(()) => {
-            conn.execute_batch("RELEASE SAVEPOINT k2_sql_grant")
-                .map_err(|e| OpsError::Engine(format!("catalog grant: {e}")))?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT k2_sql_grant");
-            let _ = conn.execute_batch("RELEASE SAVEPOINT k2_sql_grant");
-            Err(OpsError::Engine(format!("catalog grant: {e}")))
-        }
-    }
-}
-
 /// Grant another workspace read|write on this database via **their** PG
 /// role. Never shares superuser. Same-workspace (the owner) is rejected
 /// with teaching — they already have manage/write.
@@ -3043,69 +2926,78 @@ pub fn grant_access(
     }
     let login = default_agent_role(grantee_project_id);
     owner_tables::refuse_own_login(&row.name, &login)?;
-    settle::first(ops, &row)?;
-    let role = groups::group_role(&row.name, grantee_project_id);
-    let (previous, was_limited) = {
+    let (_busy, row) = settle::changing(ops, &row)?;
+    let policy_role = groups::group_role(&row.name, grantee_project_id);
+    let (previous, was_limited, role) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        (grant_level_on(&conn, &row.id, grantee_project_id), !relations_for(&conn, &row.id, grantee_project_id)?.is_empty())
+        let previous = grant_level_on(&conn, &row.id, grantee_project_id);
+        let role = if previous.is_some() { moved::role(&conn, &row.id, &row.name, grantee_project_id)? } else { policy_role.clone() };
+        (previous, !relations_for(&conn, &row.id, grantee_project_id)?.is_empty(), role)
     };
     let previous_existed = previous.is_some();
+    let joining: &[String] = &if previous_existed { Vec::new() } else { vec![grantee_project_id.to_string()] };
     // It only adds when it reads or writes every table and did before, and
     // doesn't go from write to read: then what the App's migrations gave stays.
     let adds = !was_limited && relations.is_empty() && (previous == Some(level) || level == "write");
     let anew = previous_existed && !adds;
     let cl = cluster_of(&row.name)?;
     owner_tables::check_named(ops, &cl, &row.name, &relations)?;
-    let sref = mint_grantee_login(ops, secrets, &row.name, &login)?;
-    let intended = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        let mut grants = sync_grants_for(&conn, &row.id)?;
-        if let Some(g) = grants.iter_mut().find(|g| g.role == role) {
-            g.level = level.to_string();
-            g.relations = relations.clone();
+    // Until the password is on record: two grants to one workspace, or a grant
+    // and its first database, would each give the login another one.
+    let _turn = turn::take();
+    let minted = mint_grantee_login(ops, secrets, &row.name, &login)?;
+    let rights = || -> Result<_, OpsError> {
+        let intended = {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let mut grants = sync_grants_for(&conn, &row.id)?;
+            if let Some(g) = grants.iter_mut().find(|g| g.role == role) {
+                g.level = level.to_string();
+                g.relations = relations.clone();
+            } else {
+                grants.push(SyncGrant {
+                    role: role.clone(),
+                    login: login.clone(),
+                    level: level.to_string(),
+                    relations: relations.clone(),
+                });
+            }
+            grants
+        };
+        let not_reached = if relations.is_empty() { owner_tables::not_reached(ops, &cl, &row.name)? } else { Vec::new() };
+        let set = if anew {
+            settle::set_anew(ops, &row, grantee_project_id, &intended, joining)
         } else {
-            grants.push(SyncGrant {
-                role: role.clone(),
-                login: login.clone(),
-                level: level.to_string(),
-                relations: relations.clone(),
+            groups::settle_roles(ops, &row, joining).and_then(|()| apply_privilege_sync(ops, secrets, &row, &intended)).map(|()| settle::Said::default())
+        };
+        let set = set.inspect_err(|_| {
+            if !previous_existed {
+                if let Err(b) = groups::take_back(ops, &row, grantee_project_id) {
+                    eprintln!("[db] {}: a grant that failed wasn't taken back: {}", row.name, b.hint());
+                }
+            }
+        })?;
+        if let Err(e) = moved::catalog_replace_grant(
+            &row.id,
+            grantee_project_id,
+            level,
+            can_manage,
+            &minted.sref,
+            &relations,
+        ) {
+            return Err(match settle::restore_previous_privileges(ops, &row, grantee_project_id, previous_existed) {
+                Ok(()) => e,
+                Err(b) => OpsError::Engine(format!(
+                    "{}; and what the workspace had before couldn't be set again ({}): run the grant once more, or {CLI_NAME} db revoke",
+                    e.hint(),
+                    b.hint()
+                )),
             });
         }
-        grants
+        Ok((not_reached, set))
     };
-    let not_reached = if relations.is_empty() { owner_tables::not_reached(ops, &cl, &row.name)? } else { Vec::new() };
-    let set = if anew {
-        settle::set_anew(ops, &row, grantee_project_id, &intended, Some(grantee_project_id))
-    } else {
-        groups::settle_roles(ops, &row, Some(grantee_project_id)).and_then(|()| apply_privilege_sync(ops, secrets, &row, &intended))
-    };
-    if let Err(e) = set {
-        if !previous_existed {
-            if let Err(b) = groups::take_back(ops, &row, grantee_project_id) {
-                eprintln!("[db] {}: a grant that failed wasn't taken back: {}", row.name, b.hint());
-            }
-        }
-        return Err(e);
-    }
-    if let Err(e) = catalog_replace_grant(
-        &row.id,
-        grantee_project_id,
-        level,
-        can_manage,
-        &sref,
-        &relations,
-    ) {
-        return Err(match settle::restore_previous_privileges(ops, &row, grantee_project_id, previous_existed) {
-            Ok(()) => e,
-            Err(b) => OpsError::Engine(format!(
-                "{}; and what the workspace had before couldn't be set again ({}): run the grant once more, or {CLI_NAME} db revoke",
-                e.hint(),
-                b.hint()
-            )),
-        });
-    }
+    let (not_reached, set) = rights().map_err(|e| minted.and_password(e))?;
     let shown: Vec<String> = relations
         .iter()
         .map(|(schema, name)| format!("{schema}.{name}"))
@@ -3118,11 +3010,11 @@ pub fn grant_access(
         "level": level,
         "canManage": can_manage,
         "role": login,
-        "policyRole": role,
+        "policyRole": policy_role,
         "relations": shown,
     });
     owner_tables::say_not_reached(&mut v, &role, &not_reached);
-    let notes: Vec<String> = v["note"].as_str().map(str::to_string).into_iter().chain(settle::policy_functions_note(ops, &row, &role)).collect();
+    let notes: Vec<String> = minted.note.into_iter().chain(v["note"].as_str().map(str::to_string)).chain(settle::policy_functions_note(ops, &row, &role)).chain(set.tell_owned(&row, &mut v)).collect();
     if !notes.is_empty() {
         v["notes"] = serde_json::json!(notes);
     }
@@ -3154,8 +3046,8 @@ pub fn revoke_access(
     if on_record == 0 {
         owner_tables::refuse_own_login(&row.name, &default_agent_role(grantee_project_id))?;
     }
-    settle::first(ops, &row)?;
-    groups::take_back(ops, &row, grantee_project_id)?;
+    let (_busy, row) = settle::changing(ops, &row)?;
+    let said = groups::take_back(ops, &row, grantee_project_id)?;
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -3165,13 +3057,9 @@ pub fn revoke_access(
         )
         .map_err(|e| OpsError::Engine(format!("catalog revoke: {e}")))?;
     }
-    Ok(serde_json::json!({
-        "ok": true,
-        "databaseId": row.id,
-        "name": row.name,
-        "projectId": grantee_project_id,
-        "revoked": true,
-    }))
+    let mut v = serde_json::json!({ "ok": true, "databaseId": row.id, "name": row.name, "projectId": grantee_project_id, "revoked": true });
+    v["notes"] = said.tell_owned(&row, &mut v).into();
+    Ok(v)
 }
 
 fn validate_bind_role(role: &str) -> Result<Option<String>, OpsError> {
@@ -3228,6 +3116,7 @@ pub fn bind_role(
     };
     refuse_if_moving(&row.name)?;
     let bind = validate_bind_role(role)?;
+    let (_busy, row) = settle::changing(ops, &row)?;
     groups::rebind(ops, &row, bind.as_deref())?;
     {
         let db = k2_core::db::shared();
@@ -3316,11 +3205,14 @@ pub(crate) fn sync_grants_for(
     let db_name: String = conn
         .query_row("SELECT name FROM sql_databases WHERE id = ?1", [database_id], |r| r.get(0))
         .map_err(|e| OpsError::Engine(format!("read the database: {e}")))?;
+    let moved = moved::of(conn, database_id)?;
     for grant in grants_for(conn, database_id) {
         let relations = relations_for(conn, database_id, &grant.project_id)?;
+        let login = default_agent_role(&grant.project_id);
+        let own = moved.contains(&grant.project_id);
         out.push(SyncGrant {
-            role: groups::group_role(&db_name, &grant.project_id),
-            login: default_agent_role(&grant.project_id),
+            role: if own { groups::group_role(&db_name, &grant.project_id) } else { login.clone() },
+            login: if own { login } else { String::new() },
             level: grant.level,
             relations,
         });
@@ -3452,7 +3344,7 @@ fn store_dml_creds(
     let user = connect_user(&row, via, project_id);
     let password = match via {
         ResolvedVia::Owned => owner_agent_password(secrets, &row)?,
-        ResolvedVia::Grant => mint_workspace_agent_secret(ops, secrets, &user, false, &cluster_of(&row.name)?)?.1,
+        ResolvedVia::Grant => ws_login::mint(ops, secrets, &user, false, &cluster_of(&row.name)?)?.password,
     };
     let bind = if via == ResolvedVia::Owned {
         ensure_owned_bind(ops, &row)?;
@@ -3804,7 +3696,7 @@ fn guest_conn(
     let dml = store_dml_creds(ops, secrets, project_id)?;
     // On a database shared with this workspace, the grant's role.
     let login = match dml.via {
-        ResolvedVia::Grant => groups::group_role(&dml.row.name, project_id),
+        ResolvedVia::Grant => moved::role(&k2_core::db::shared().lock(), &dml.row.id, &dml.row.name, project_id)?,
         ResolvedVia::Owned => dml.bind.clone().unwrap_or_else(|| dml.user.clone()),
     };
     let (mig_user, mig_pw) = migrator_creds(secrets, &dml.row)?;
@@ -4342,7 +4234,7 @@ pub fn app_db_target(workspace: &str, spec: &str) -> Result<AppDbTarget, OpsErro
         grant_level_on(&conn, &row.id, workspace)
     }
     .ok_or_else(missing)?;
-    let inherit_from = groups::group_role(&row.name, workspace);
+    let inherit_from = moved::role(&k2_core::db::shared().lock(), &row.id, &row.name, workspace)?;
     Ok(AppDbTarget { id: row.id, name: row.name, project_id: row.project_id, owned: false, level, inherit_from })
 }
 
@@ -4423,9 +4315,8 @@ pub fn provision_app_roles(
     require_running()?;
     refuse_if_moving(&target.name)?;
     let cl = cluster_of(&target.name)?;
-    let row = active_row_by_name(&target.name)?;
-    settle::first(ops, &row)?;
-    groups::settle_roles(ops, &row, None)?;
+    let (_busy, row) = settle::changing(ops, &active_row_by_name(&target.name)?)?;
+    groups::settle_roles(ops, &row, &[])?;
     let sql = app_roles_sql(&target.name, group, login, password, &target.inherit_from);
     refuse_dangerous_role_sql(&sql)?;
     su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
@@ -4445,6 +4336,10 @@ pub fn revoke_app_roles(
     drop: bool,
 ) -> Result<(), OpsError> {
     let cl = cluster_of(db)?;
+    let roles: Vec<String> = logins.iter().cloned().chain(group_too.then(|| group.to_string())).collect();
+    if let Some(Err(e)) = drop.then(|| settle::own_again(ops, &cl, db, &roles)) {
+        eprintln!("[db] {db}: what a disconnected App made keeps its owner: {}", e.hint());
+    }
     let sql = app_roles_revoke_sql(db, group, logins, group_too, drop);
     su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     Ok(())

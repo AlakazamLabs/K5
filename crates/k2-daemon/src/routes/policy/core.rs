@@ -441,8 +441,8 @@ pub(super) const ROWS: &[Route] = &[
     both("/cli/db/query", Member),
     // `k2 db request-read` (0.46.17): an agent's ask; the handler refuses people.
     post("/cli/db/request-read", Member),
-    // The handler decides: the agent whose login it is, or an Owner or Admin.
-    post("/cli/db/reset-password", Member),
+    // An Owner or Admin, or an agent: the handler asks whose login it is.
+    post("/cli/db/reset-password", Admin),
     post("/cli/db/restore", Member),
     post("/cli/db/revoke", Member),
     both("/cli/db/rows", Member),

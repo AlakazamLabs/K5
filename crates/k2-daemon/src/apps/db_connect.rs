@@ -821,6 +821,10 @@ fn perform(by: &str, app: &AppRow, ask: &Ask, plan: &Plan) -> R<J> {
             (crate::sql::ops::app_db_target(&ws, &name).map_err(ops_refusal)?, true)
         }
     };
+    // From here until the record is kept nothing else changes who may use
+    // this database, and nobody drops it; so who it is for is read again.
+    let held = k2_sql::switch::hold_database(&target.name).map_err(ops_refusal)?;
+    let target = crate::sql::ops::app_db_target(&ws, &target.name).map_err(ops_refusal)?;
     let (_, major, cluster) = crate::sql::ops::cluster_facts(&target.name).map_err(ops_refusal)?;
     // 2. The App's roles: the same login on a reconnect; a new name on a
     // database the App already uses gets the next generation (each
@@ -875,6 +879,7 @@ fn perform(by: &str, app: &AppRow, ask: &Ask, plan: &Plan) -> R<J> {
         check: None,
     };
     save(&rec)?;
+    drop(held);
     // 5. The door: a process-exception App's nft rule names the cluster
     // port (re-sent now); a container's door admits by the record.
     let mut door = json!({});

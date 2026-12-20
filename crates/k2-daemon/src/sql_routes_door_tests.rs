@@ -63,7 +63,7 @@ fn calls(text: &str, call: &str) -> usize {
         .count()
 }
 
-const ENTRY_POINTS: [&str; 4] = ["ops::grant_access(", "ops::revoke_access(", "routes::handle_grant(", "routes::handle_revoke("];
+const ENTRY_POINTS: [&str; 6] = ["ops::grant_access(", "ops::revoke_access(", "ops::passwords::reset(", "routes::handle_grant(", "routes::handle_revoke(", "routes::handle_reset_password("];
 
 #[test]
 fn every_door_to_a_database_grant_or_revoke_records_the_person() {
@@ -81,9 +81,11 @@ fn every_door_to_a_database_grant_or_revoke_records_the_person() {
         // The handlers themselves (extracted to crates/k2-sql).
         ("k2-sql/routes.rs", "ops::grant_access("),
         ("k2-sql/routes.rs", "ops::revoke_access("),
+        ("k2-sql/routes.rs", "ops::passwords::reset("),
         // `dispatch_post`, which only `dispatch_post_as` calls (below).
         ("sql_routes.rs", "routes::handle_grant("),
         ("sql_routes.rs", "routes::handle_revoke("),
+        ("sql_routes.rs", "routes::handle_reset_password("),
         // The db.read card's Allow: an Owner or Admin answers it (its floor),
         // never an agent's session, so it needs no person recorded.
         ("permission/actions/db_read.rs", "routes::handle_grant("),

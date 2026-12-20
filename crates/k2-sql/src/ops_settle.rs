@@ -30,7 +30,7 @@ use super::{
 use crate::cluster::Cluster;
 use crate::sysops::SystemOps;
 
-const ROWS: [&str; 3] = ["-v", "ON_ERROR_STOP=1", "-tA"];
+pub(super) const ROWS: [&str; 3] = ["-v", "ON_ERROR_STOP=1", "-tA"];
 
 /// A role's or a database's name as Postgres keeps it: 63 bytes.
 pub(super) fn pg_name(name: &str) -> String {
@@ -69,12 +69,58 @@ pub(super) struct Own {
     layer: Option<String>,
     /// Its bind role. One with powers of Postgres's own isn't its own.
     bind: Option<String>,
+    /// Roles made for it with a mark: the database's inspect role and those
+    /// its agent made, as `(name or "", mark)`. Each is its own only with the
+    /// mark on it.
+    marked: Vec<(String, String)>,
 }
 
 pub(super) fn own_roles(row: &DbRow) -> Own {
     let layer = authenticator_of(&row.name);
     let names = std::iter::once(agent_of(&row.name)).chain(layer.clone()).collect();
-    Own { names, layer, bind: row.bind_role.clone().filter(|b| groups::bind_name_ok(b).is_ok()) }
+    let mut marked = vec![(String::new(), inspect_mark(&row.name))];
+    marked.extend(made_by_agents(Some(&row.id)));
+    Own { names, layer, bind: row.bind_role.clone().filter(|b| groups::bind_name_ok(b).is_ok()), marked }
+}
+
+/// The mark K2 puts on a database's inspect role.
+fn inspect_mark(db: &str) -> String {
+    format!("k2:platform:inspect:{db}")
+}
+
+/// The roles agents made with K2 (of one database, or all), as `(name,
+/// mark)`: none where this server keeps no such record.
+fn made_by_agents(database_id: Option<&str>) -> Vec<(String, String)> {
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    let has = conn.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'db_roles'", [], |_| Ok(())).is_ok();
+    if !has {
+        return Vec::new();
+    }
+    let read = || -> rusqlite::Result<Vec<(String, String)>> {
+        conn.prepare("SELECT pg_role, id FROM db_roles WHERE state <> 'dropped' AND (?1 IS NULL OR database_id = ?1)")?
+            .query_map([database_id], |r| Ok((r.get::<_, String>(0)?, format!("k2:dbrole:{}", r.get::<_, String>(1)?))))?
+            .collect()
+    };
+    read().unwrap_or_else(|e| {
+        eprintln!("[db] the roles agents made weren't read: {e}");
+        Vec::new()
+    })
+}
+
+/// SQL: does the role named by `n` carry one of these marks (with this
+/// name, where one is given)?
+fn marked_sql(n: &str, marked: &[(String, String)]) -> String {
+    if marked.is_empty() {
+        return "false".into();
+    }
+    let (names, marks): (Vec<String>, Vec<String>) = marked.iter().cloned().unzip();
+    format!(
+        "EXISTS (SELECT 1 FROM pg_catalog.pg_roles k2r, ROWS FROM (pg_catalog.unnest({names}), pg_catalog.unnest({marks})) AS k2m(name, mark) \
+         WHERE k2r.rolname = {n} AND (k2m.name = '' OR k2m.name = k2r.rolname) AND pg_catalog.shobj_description(k2r.oid, 'pg_authid') = k2m.mark)",
+        names = text_array(&names),
+        marks = text_array(&marks),
+    )
 }
 
 impl Own {
@@ -82,9 +128,15 @@ impl Own {
     pub(super) fn bind(&self) -> Option<&str> {
         self.bind.as_deref()
     }
-    /// By name, as SQL literals.
+    /// The logins among them.
+    pub(super) fn names(&self) -> &[String] {
+        &self.names
+    }
+    /// By name, as SQL literals: and those its agent made, which are only
+    /// ever spared by it.
     pub(super) fn literals(&self) -> Vec<String> {
-        self.names.iter().chain(&self.bind).map(|n| pg_quote_literal(n)).collect()
+        let made = self.marked.iter().map(|(n, _)| n).filter(|n| !n.is_empty());
+        self.names.iter().chain(&self.bind).chain(made).map(|n| pg_quote_literal(n)).collect()
     }
     /// SQL: is the role named by `n` one of them?
     pub(super) fn sql(&self, n: &str) -> String {
@@ -92,19 +144,26 @@ impl Own {
             format!(" OR ({n} = {} AND NOT EXISTS ({}))", pg_quote_literal(b), groups::power_sql(b))
         });
         format!(
-            "({n} = ANY ({}){bind} OR ({n} IN ('anon', 'authenticated', 'service_role') AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace lay WHERE lay.nspname = 'auth' AND pg_catalog.obj_description(lay.oid, 'pg_namespace') IN {})))",
+            "({n} = ANY ({}){bind} OR ({n} IN ('anon', 'authenticated', 'service_role') AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace lay WHERE lay.nspname = 'auth' AND pg_catalog.obj_description(lay.oid, 'pg_namespace') IN {})) OR {})",
             text_array(&self.names),
             k2_root_proto::k2_auth::auth_schema_marks_sql(),
+            marked_sql(n, &self.marked),
         )
     }
 }
 
-/// SQL: is the role named by `n` one K2 makes? On record: every database's
-/// own three (dropped ones too) and every App's. A dump can also name roles
-/// this server has no record of: those by their exact shape, a workspace's
-/// `ws_<uuid>_agent` (and its default database's other two) and a grant's
-/// `…__ws_<10 hex digits>`.
-pub(super) fn k2_role_sql(n: &str) -> Result<String, OpsError> {
+/// SQL: is the role named by `n` one K2 made? Only with proof in the
+/// server's records, never by its name alone: every database's own three
+/// (dropped ones too), every App's recorded roles, the login of every
+/// workspace the server has or that has a grant, and the role of a grant of
+/// any of those on any of those databases (its name is the pair's hash); and
+/// a role with K2's mark of a record: a database's inspect role, a role an
+/// agent made (`k2:dbrole:<record>`), with the record's name.
+/// A role named like one of them that has no such record is its owner's.
+///
+/// The one answer to "is this role K2's": everything that settles, takes
+/// away or tells uses it.
+pub(crate) fn k2_role_sql(n: &str) -> Result<String, OpsError> {
     let h = k2_core::db::shared();
     let conn = h.lock();
     let read = |sql: &str| -> Result<Vec<String>, OpsError> {
@@ -112,20 +171,49 @@ pub(super) fn k2_role_sql(n: &str) -> Result<String, OpsError> {
             .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0))?.collect())
             .map_err(|e| OpsError::Engine(format!("read the records: {e}")))
     };
+    let dbs = read("SELECT DISTINCT name FROM sql_databases")?;
+    let ids = read("SELECT id FROM projects UNION SELECT project_id FROM sql_grants")?;
     let mut names: Vec<String> = Vec::new();
-    for db in read("SELECT DISTINCT name FROM sql_databases")? {
-        names.extend([agent_of(&db), migrator_of(&db)]);
-        names.extend(authenticator_of(&db));
+    for db in &dbs {
+        names.extend([agent_of(db), migrator_of(db)]);
+        names.extend(authenticator_of(db));
     }
     for r in read("SELECT DISTINCT group_role FROM app_db_connections UNION SELECT login_role FROM app_db_connections")? {
         names.push(pg_name(&r));
     }
+    names.extend(ids.iter().map(|p| pg_name(&super::default_agent_role(p))));
     names.sort();
     names.dedup();
+    let heads: Vec<String> = dbs.iter().map(|d| groups::head(d).to_string()).collect();
+    drop(conn);
+    let mut marked: Vec<(String, String)> = dbs.iter().map(|d| (String::new(), inspect_mark(d))).collect();
+    marked.extend(made_by_agents(None));
     Ok(format!(
-        "({n} ~ '^ws_[0-9a-f]{{8}}(_[0-9a-f]{{4}}){{3}}_[0-9a-f]{{12}}_(agent|migrator|authenticator)$' OR {n} ~ '__ws_[0-9a-f]{{10}}$' OR {n} = ANY ({}))",
-        text_array(&names)
+        "({n} = ANY ({names}) OR {marked} OR EXISTS (SELECT 1 FROM ROWS FROM (pg_catalog.unnest({dbs}), pg_catalog.unnest({heads})) AS k2d(name, head), pg_catalog.unnest({ids}) AS k2p(id) \
+         WHERE k2d.head = pg_catalog.left({n}, -15) AND pg_catalog.substr({n}, pg_catalog.length({n}) - 14, 5) = '__ws_' \
+         AND pg_catalog.right({n}, 10) = pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(k2d.name, 'UTF8') OPERATOR(pg_catalog.||) pg_catalog.decode('00', 'hex') OPERATOR(pg_catalog.||) pg_catalog.convert_to(k2p.id, 'UTF8')), 'hex'), 10)))",
+        names = text_array(&names),
+        marked = marked_sql(n, &marked),
+        dbs = text_array(&dbs),
+        heads = text_array(&heads),
+        ids = text_array(&ids),
     ))
+}
+
+/// SQL: the logins and migrators of every recorded database with the
+/// Supabase layer's roles, as `(login, migrator)` arrays: those may be
+/// members of `anon`, `authenticated` and `service_role`, which the whole
+/// cluster shares.
+pub(super) fn layer_members() -> Result<(String, String), OpsError> {
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    let dbs: Vec<String> = conn
+        .prepare("SELECT DISTINCT name FROM sql_databases")
+        .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0))?.collect())
+        .map_err(|e| OpsError::Engine(format!("read the records: {e}")))?;
+    let logins: Vec<String> = dbs.iter().filter_map(|d| authenticator_of(d)).collect();
+    let migrators: Vec<String> = dbs.iter().map(|d| migrator_of(d)).collect();
+    Ok((text_array(&logins), text_array(&migrators)))
 }
 
 /// The functions K2 installs in schemas `k2` and `auth`, by name.
@@ -144,11 +232,11 @@ fn k2_functions() -> Vec<String> {
 }
 
 /// SQL: is the schema `n` one K2 made (its own, or the Supabase layer's
-/// `auth`, by its mark)?
+/// `auth`, by its mark)? Never NULL: one without a comment isn't K2's.
 pub(super) fn k2_schema_sql() -> String {
     format!(
         "(\
-         n.nspname = 'k2' OR (n.nspname = 'auth' AND pg_catalog.obj_description(n.oid, 'pg_namespace') IN {}))",
+         n.nspname = 'k2' OR (n.nspname = 'auth' AND coalesce(pg_catalog.obj_description(n.oid, 'pg_namespace') IN {}, false)))",
         k2_root_proto::k2_auth::auth_schema_marks_sql()
     )
 }
@@ -210,7 +298,9 @@ pub(super) enum PassedOn {
 
 /// The `DO` block that takes rights away. It ends with a look: a right it
 /// couldn't take is an error, and the whole step is undone.
-pub(super) fn strip_sql(db: &str, own: &Own, strip: &Strip, passed_on: PassedOn) -> Result<String, OpsError> {
+/// What one of those roles owns is the migrator's first ([`owners_sql`]),
+/// but for the roles of `keep`.
+pub(super) fn strip_sql(db: &str, own: &Own, strip: &Strip, passed_on: PassedOn, keep: &[String]) -> Result<String, OpsError> {
     let stay = format!("r.rolname <> {} AND NOT {}", pg_quote_literal(&migrator_of(db)), own.sql("r.rolname"));
     let (who, public, door, definers) = match strip {
         Strip::Nothing => return Ok(String::new()),
@@ -236,24 +326,22 @@ pub(super) fn strip_sql(db: &str, own: &Own, strip: &Strip, passed_on: PassedOn)
         "DO $k2settle$\n\
          DECLARE\n\
            gone pg_catalog.oid[] := (SELECT coalesce(pg_catalog.array_agg(r.oid), '{{}}') FROM pg_catalog.pg_roles r WHERE NOT r.rolsuper AND {who});\n\
+           makers pg_catalog.oid[] := (SELECT coalesce(pg_catalog.array_agg(r.oid), '{{}}') FROM pg_catalog.pg_roles r WHERE r.oid = ANY (gone) AND r.rolname <> ALL ({keep}));\n\
            it record;\n\
+           ob record;\n\
+           opened pg_catalog.text[];\n\
            whom pg_catalog.text;\n\
            onto pg_catalog.text;\n\
          BEGIN\n\
            CREATE TEMP TABLE k2_taken (who pg_catalog.oid) ON COMMIT PRESERVE ROWS;\n\
+         {owners}\
            FOR it IN\n\
              SELECT DISTINCT o.what, o.owner, a.grantee, a.grantor, CASE WHEN a.grantee = 0 THEN o.pub ELSE 'ALL' END AS lost\n\
              FROM ({objects}) o CROSS JOIN LATERAL pg_catalog.aclexplode(o.acl) a\n\
              WHERE (a.grantee = ANY (gone) OR ({public} AND a.grantee = 0 AND (o.pub = 'ALL' OR a.privilege_type = ANY (pg_catalog.string_to_array(o.pub, ', '))))){on_door}\n\
            LOOP\n\
              whom := CASE WHEN it.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(it.grantee)) END;\n\
-             BEGIN\n\
-               -- A right is taken by who gave it: the owner, or a role that passed it on.\n\
-               IF it.grantor <> it.owner THEN EXECUTE pg_catalog.format('SET LOCAL ROLE %I', pg_catalog.pg_get_userbyid(it.grantor)); END IF;\n\
-               EXECUTE pg_catalog.format('REVOKE %s ON %s FROM %s{end}', it.lost, it.what, whom);\n\
-             EXCEPTION WHEN insufficient_privilege THEN NULL; -- gone with the one it came from; looked at below\n\
-             END;\n\
-             SET LOCAL ROLE NONE;\n\
+             {revoke}\
              INSERT INTO pg_temp.k2_taken VALUES (it.grantee);\n\
            END LOOP;\n\
            FOR it IN\n\
@@ -273,8 +361,101 @@ pub(super) fn strip_sql(db: &str, own: &Own, strip: &Strip, passed_on: PassedOn)
              WHERE (a.grantee = ANY (gone) OR ({public} AND a.grantee = 0 AND (o.pub = 'ALL' OR a.privilege_type = ANY (pg_catalog.string_to_array(o.pub, ', '))))){on_door};\n\
            IF whom IS NOT NULL THEN RAISE EXCEPTION 'rights that could not be taken away: %', whom; END IF;\n\
          END\n\
-         $k2settle$;\n"
+         $k2settle$;\n",
+        keep = text_array(&keep.iter().map(|r| pg_name(r)).collect::<Vec<_>>()),
+        owners = owners_sql(&migrator_of(db)),
+        revoke = as_giver_sql("it", &format!("EXECUTE pg_catalog.format('REVOKE %s ON %s FROM %s{end}', it.lost, it.what, whom);")),
     ))
+}
+
+/// Inside a block with `opened`: `revoke`, as who gave the right `r` (its
+/// `grantor` and `owner`): the owner, or a role that passed it on. Such a
+/// role may have no way into the schema any more, so it gets one for that
+/// moment.
+fn as_giver_sql(r: &str, revoke: &str) -> String {
+    format!(
+        "opened := '{{}}';\n\
+         BEGIN\n\
+           IF {r}.grantor <> {r}.owner THEN\n\
+             opened := ARRAY(SELECT n.nspname::pg_catalog.text FROM pg_catalog.pg_namespace n WHERE n.nspname NOT LIKE E'pg\\\\_%' AND NOT pg_catalog.has_schema_privilege({r}.grantor, n.oid, 'USAGE'));\n\
+             FOR i IN 1 .. pg_catalog.cardinality(opened) LOOP EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %I TO %I', opened[i], pg_catalog.pg_get_userbyid({r}.grantor)); END LOOP;\n\
+             EXECUTE pg_catalog.format('SET LOCAL ROLE %I', pg_catalog.pg_get_userbyid({r}.grantor));\n\
+           END IF;\n\
+           {revoke}\n\
+         EXCEPTION WHEN insufficient_privilege THEN opened := '{{}}'; -- gone with the one it came from; looked at below\n\
+         END;\n\
+         SET LOCAL ROLE NONE;\n\
+         FOR i IN 1 .. pg_catalog.cardinality(opened) LOOP EXECUTE pg_catalog.format('REVOKE USAGE ON SCHEMA %I FROM %I CASCADE', opened[i], pg_catalog.pg_get_userbyid({r}.grantor)); END LOOP;\n"
+    )
+}
+
+/// SQL: `pg_shdepend`'s rows `s` of what the role `who` owns in this
+/// database (never a default right or a user mapping: those have no owner to
+/// change).
+pub(super) fn owned_by(who: &str) -> String {
+    format!(
+        "s.dbid = (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) AND s.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass\n\
+         AND s.refobjid = {who} AND s.deptype = 'o' AND s.classid NOT IN ('pg_catalog.pg_default_acl'::pg_catalog.regclass, 'pg_catalog.pg_user_mapping'::pg_catalog.regclass)"
+    )
+}
+
+/// Inside a block with `makers` (roles), `it` and `ob`: everything they own
+/// in this database is `mig`'s. A function or a view of theirs runs with its
+/// caller's rights from then on: it was never `mig`'s word. `REASSIGN OWNED`
+/// hands databases over too, so a role that has one is done object by
+/// object.
+fn owners_sql(mig: &str) -> String {
+    format!(
+        "  CREATE TEMP TABLE k2_owned (who pg_catalog.text, what pg_catalog.text) ON COMMIT PRESERVE ROWS;\n\
+           INSERT INTO pg_temp.k2_owned SELECT pg_catalog.pg_get_userbyid(s.refobjid), pg_catalog.concat(i.type, ' ', i.identity) FROM pg_catalog.pg_shdepend s CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i WHERE {any};\n\
+           CREATE TEMP TABLE k2_switched ON COMMIT PRESERVE ROWS AS SELECT pg_catalog.pg_get_userbyid(x.owner)::pg_catalog.text AS who, x.what, x.policies, x.change FROM ({runs}) x WHERE x.owner = ANY (makers);\n\
+           FOR it IN SELECT change FROM pg_temp.k2_switched LOOP\n\
+             EXECUTE it.change;\n\
+           END LOOP;\n\
+           FOR it IN SELECT DISTINCT r.oid AS id, r.rolname AS who, EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend q WHERE q.dbid = 0 AND q.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND q.refobjid = r.oid AND q.deptype = 'o') AS more\n\
+             FROM pg_catalog.pg_roles r WHERE r.oid = ANY (makers) AND EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend s WHERE {its})\n\
+           LOOP\n\
+             IF NOT it.more THEN\n\
+               EXECUTE pg_catalog.format('REASSIGN OWNED BY %I TO %I', it.who, {ml});\n\
+               CONTINUE;\n\
+             END IF;\n\
+             FOR ob IN SELECT i.type AS kind, i.identity AS name FROM pg_catalog.pg_shdepend s CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i WHERE {this}\n\
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = s.classid AND e.objid = s.objid AND e.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND e.refclassid = e.classid AND e.deptype IN ('a', 'i'))\n\
+             LOOP\n\
+               EXECUTE pg_catalog.format('ALTER %s %s OWNER TO %I', CASE ob.kind WHEN 'composite type' THEN 'TYPE' WHEN 'statistics object' THEN 'STATISTICS' WHEN 'foreign-data wrapper' THEN 'FOREIGN DATA WRAPPER' ELSE pg_catalog.upper(ob.kind) END, ob.name, {ml});\n\
+             END LOOP;\n\
+           END LOOP;\n\
+           SELECT pg_catalog.string_agg(pg_catalog.pg_describe_object(s.classid, s.objid, 0), '; ') INTO whom FROM pg_catalog.pg_shdepend s WHERE {any};\n\
+           IF whom IS NOT NULL THEN RAISE EXCEPTION 'objects whose owner could not be changed: %', whom; END IF;\n",
+        ml = pg_quote_literal(mig),
+        runs = super::names::runs_sql(),
+        any = owned_by("ANY (makers)"),
+        its = owned_by("r.oid"),
+        this = owned_by("it.id"),
+    )
+}
+
+/// What [`owners_sql`] did, as [`read_said`] reads it.
+pub(super) const OWNED_LINES: &str = "SELECT pg_catalog.concat_ws(E'\\t', 'k2owned', who, what) FROM pg_temp.k2_owned ORDER BY 1 LIMIT 200;\n\
+     SELECT pg_catalog.concat_ws(E'\\t', 'k2switched', who, what, policies, 'end') FROM pg_temp.k2_switched ORDER BY 1;\n";
+
+/// Roles that go (a disconnected App's): what they own in `db` is its
+/// migrator's. With a function or view that runs with their rights all stays
+/// as it is, and the role too: a policy may need it.
+pub(super) fn own_again(ops: &dyn SystemOps, cl: &Cluster, db: &str, roles: &[String]) -> Result<(), OpsError> {
+    let roles: Vec<String> = roles.iter().map(|r| pg_name(r)).collect();
+    let sql = format!(
+        "DO $k2settle$ DECLARE\n\
+           makers pg_catalog.oid[] := (SELECT coalesce(pg_catalog.array_agg(r.oid), '{{}}') FROM pg_catalog.pg_roles r WHERE NOT r.rolsuper AND r.rolname = ANY ({}));\n\
+           it record; ob record; whom pg_catalog.text;\n\
+         BEGIN\n\
+         IF EXISTS (SELECT 1 FROM ({}) x WHERE x.owner = ANY (makers)) THEN RETURN; END IF;\n\
+         {}END $k2settle$;\n",
+        text_array(&roles),
+        super::names::runs_sql(),
+        owners_sql(&migrator_of(db)),
+    );
+    su_psql(ops, cl, db, &ROWS, Some(sql.as_bytes())).map(|_| ())
 }
 
 /// Inside [`strip_sql`]'s block: SECURITY DEFINER functions PUBLIC may run,
@@ -283,14 +464,19 @@ fn definers_sql(own: &Own) -> String {
     format!(
         "  CREATE TEMP TABLE k2_closed (sig pg_catalog.text) ON COMMIT PRESERVE ROWS;\n\
            FOR it IN\n\
-             SELECT p.oid::pg_catalog.regprocedure::pg_catalog.text AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n\
+             SELECT p.oid::pg_catalog.regprocedure::pg_catalog.text AS sig, p.oid AS id FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n\
              WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prorettype NOT IN ('pg_catalog.trigger'::pg_catalog.regtype, 'pg_catalog.event_trigger'::pg_catalog.regtype)\n\
-             AND pg_catalog.format('%s.%s', n.nspname, p.proname) <> ALL ({ours})\n\
+             AND NOT (pg_catalog.format('%s.%s', n.nspname, p.proname) = ANY ({ours}) AND {schema})\n\
              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND e.objid = p.oid AND e.deptype = 'e')\n\
              AND EXISTS (SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE a.grantee = 0)\n\
              ORDER BY 1\n\
            LOOP\n\
-             EXECUTE pg_catalog.format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC CASCADE', it.sig);\n\
+             FOR ob IN SELECT DISTINCT a.grantor, p.proowner AS owner FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE p.oid = it.id AND a.grantee = 0 LOOP\n\
+             {revoke}\
+             END LOOP;\n\
+             IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE p.oid = it.id AND a.grantee = 0) THEN\n\
+               RAISE EXCEPTION 'a function everyone may run could not be closed: %', it.sig;\n\
+             END IF;\n\
              FOR onto IN SELECT q.rolname FROM pg_catalog.pg_roles q WHERE {own}\n\
              LOOP\n\
                EXECUTE pg_catalog.format('GRANT EXECUTE ON ROUTINE %s TO %I', it.sig, onto);\n\
@@ -298,6 +484,8 @@ fn definers_sql(own: &Own) -> String {
              INSERT INTO pg_temp.k2_closed VALUES (it.sig);\n\
            END LOOP;\n",
         ours = text_array(&k2_functions()),
+        schema = k2_schema_sql(),
+        revoke = as_giver_sql("ob", "EXECUTE pg_catalog.format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC CASCADE', it.sig);"),
         own = own.sql("q.rolname"),
     )
 }
@@ -351,6 +539,10 @@ pub(crate) struct Said {
     missing: Vec<(String, String)>,
     /// Roles without a grant on record the content had rights for.
     taken: Vec<String>,
+    /// Who owned what is the database's own now.
+    pub owned: Vec<(String, String)>,
+    /// Those among them that ran with their maker's rights, and don't now.
+    pub switched: Vec<super::names::Runs>,
 }
 
 /// Set `row`'s database on `cl` to `grants` (the records, or what is about
@@ -382,19 +574,25 @@ fn set_sql(row: &DbRow, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Resu
         }
         _ => String::new(),
     };
-    let k2 = if all { Some(k2_role_sql("pg_catalog.pg_get_userbyid(x.member)")?) } else { None };
+    // An App of the owner's made its tables as itself: they stay its own.
+    let own_apps = w.own_apps(db);
+    let policies: String = grants.iter().filter(|g| !g.login.is_empty()).map(|g| groups::policies_sql(&g.login, &g.role)).collect();
+    let reach: String = match how.passed_on {
+        PassedOn::Stays => grants.iter().filter(|g| !g.login.is_empty()).map(|g| groups::reach_sql(db, &g.login, &g.role)).collect(),
+        _ => String::new(),
+    };
     Ok(format!(
         "BEGIN;\nSET LOCAL lock_timeout = {lock};\n\
          {make}{strip}{join}SET LOCAL ROLE {mig};\n{sync}\nSET LOCAL ROLE NONE;\n{leave}{door}COMMIT;\n{report}",
         lock = pg_quote_literal(how.lock_timeout),
         make = groups::creates(db, w).concat(),
-        strip = hand_on + &strip_sql(db, &w.own, &how.strip, how.passed_on)?,
-        join = groups::join_sql(db, w),
+        strip = hand_on + &strip_sql(db, &w.own, &how.strip, how.passed_on, &own_apps)?,
+        join = groups::join_sql(db, w)? + &reach + &policies,
         mig = pg_quote_ident(&migrator_of(db)),
         sync = privilege_sync_sql_from(db, grants, how.missing_ok, how.spare),
-        leave = groups::leave_sql(db, w, k2.as_deref()),
+        leave = groups::leave_sql(db, w, all)?,
         door = if how.open { door_sql(db, w, true) } else { String::new() },
-        report = if all { report_sql(db, w, grants, how)? } else { String::new() },
+        report = if matches!(how.strip, Strip::Nothing) { String::new() } else { OWNED_LINES.to_string() } + &if all { report_sql(db, w, grants, how)? } else { String::new() },
     ))
 }
 
@@ -410,7 +608,10 @@ fn report_sql(db: &str, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Resu
              FROM ({objects}) o CROSS JOIN LATERAL pg_catalog.aclexplode(o.acl) a JOIN pg_catalog.pg_roles r ON r.oid = a.grantee\n\
              WHERE NOT r.rolsuper AND a.grantee <> o.owner AND r.rolname NOT LIKE 'pg\\_%' AND r.rolname <> ALL ({own}) AND NOT {k2}\n\
                AND o.what !~ '^[A-Z]+ (k2|auth)\\.' AND o.what !~ '^SCHEMA (k2|auth)$'\n\
-             GROUP BY 1, 2, 3) y GROUP BY 1, 2, 3 ORDER BY 1, 2, 3 LIMIT 200) x;\n",
+             GROUP BY 1, 2, 3\n\
+             UNION ALL SELECT r.rolname::pg_catalog.text, i.type, i.identity, 'OWNER' FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_shdepend s ON {owned} CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i\n\
+             WHERE NOT r.rolsuper AND r.rolname NOT LIKE 'pg\\_%' AND r.rolname <> ALL ({own}) AND NOT {k2}) y GROUP BY 1, 2, 3 ORDER BY 1, 2, 3 LIMIT 200) x;\n",
+        owned = owned_by("r.oid"),
         own = text_array(&own),
         k2 = k2_role_sql("r.rolname")?,
     );
@@ -434,7 +635,7 @@ fn report_sql(db: &str, w: &Wanted, grants: &[SyncGrant], how: &How<'_>) -> Resu
     Ok(s)
 }
 
-fn read_said(out: &str) -> Said {
+pub(super) fn read_said(out: &str) -> Said {
     let mut said = Said::default();
     for line in out.lines() {
         let f: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
@@ -443,6 +644,8 @@ fn read_said(out: &str) -> Said {
             ["k2closed", sig] => said.closed.push(sig.into()),
             ["k2missing", role, rel] => said.missing.push((role.into(), rel.into())),
             ["k2taken", role] => said.taken.push(role.into()),
+            ["k2owned", who, what] => said.owned.push((who.into(), what.into())),
+            ["k2switched", role, what, policies, "end"] => said.switched.push(super::names::Runs { role: role.into(), what: what.into(), policies: policies.into() }),
             _ => {}
         }
     }
@@ -450,6 +653,40 @@ fn read_said(out: &str) -> Said {
 }
 
 impl Said {
+    /// What changed its owner, in the answer and as notes: every function and
+    /// view that runs with its caller's rights now, with the policies that
+    /// use it.
+    pub(super) fn tell_owned(&self, row: &DbRow, v: &mut serde_json::Value) -> Vec<String> {
+        let mut notes = Vec::new();
+        if !self.owned.is_empty() {
+            v["ownedByTheDatabase"] = self.owned.iter().map(|(who, what)| serde_json::json!({"object": what, "was": groups::names_of(row, std::slice::from_ref(who))})).collect();
+            let who: Vec<String> = self.owned.iter().map(|(w, _)| w.clone()).collect();
+            notes.push(format!("{}: {}", groups::names_of(row, &who).join(", "), self.owned_words().trim_end()));
+        }
+        if !self.switched.is_empty() {
+            v["runsAsCallerNow"] = self.switched.iter().map(|r| serde_json::json!({"object": r.what, "policies": r.policies})).collect();
+            let each: Vec<String> = self.switched.iter().map(super::names::Runs::words).collect();
+            notes.push(format!(
+                "these ran with the rights of the one who made them, and run with their caller's now: {}. A policy that uses one may find fewer rows: if it needs more than its caller may read, make it again in a migration, as the database's own",
+                each.join("; ")
+            ));
+        }
+        notes
+    }
+
+    /// One sentence on what changed its owner; empty when nothing did.
+    pub(super) fn owned_words(&self) -> String {
+        let some: Vec<&str> = self.owned.iter().take(5).map(|(_, what)| what.as_str()).collect();
+        match self.owned.len() {
+            0 => String::new(),
+            n => format!(
+                "{n} object(s) they had made there ({}{}) are the database's own now. ",
+                some.join(", "),
+                if n > some.len() { ", …" } else { "" }
+            ),
+        }
+    }
+
     /// The answer's fields and its notes, one line each.
     pub(crate) fn tell(&self, row: &DbRow, v: &mut serde_json::Value) -> Vec<String> {
         let mut notes = Vec::new();
@@ -467,7 +704,7 @@ impl Said {
             }
         }
         if !self.closed.is_empty() {
-            let grant = |sig: &str| format!("GRANT EXECUTE ON FUNCTION {sig} TO PUBLIC;");
+            let grant = |sig: &str| format!("GRANT EXECUTE ON ROUTINE {sig} TO PUBLIC;"); // a procedure too
             v["functionsClosed"] = self.closed.iter().map(|sig| serde_json::json!({"function": sig, "grant": grant(sig)})).collect();
             let shown: Vec<String> = self.closed.iter().take(10).map(|s| grant(s)).collect();
             let more = self.closed.len().saturating_sub(10);
@@ -483,13 +720,14 @@ impl Said {
             v["notBroughtBack"] = serde_json::json!(who);
             notes.push(format!("the content also had rights for {}: not brought back, only grants on record count", who.join(", ")));
         }
+        notes.extend(self.tell_owned(row, v));
         if !self.missing.is_empty() {
             let of = |role: &str| {
                 let h = k2_core::db::shared();
                 let conn = h.lock();
                 super::grants_for(&conn, &row.id)
                     .into_iter()
-                    .find(|g| groups::group_role(&row.name, &g.project_id) == role)
+                    .find(|g| [groups::group_role(&row.name, &g.project_id), super::default_agent_role(&g.project_id)].iter().any(|r| r == role))
                     .and_then(|g| super::project_name(&conn, &g.project_id))
                     .unwrap_or_else(|| role.to_string())
             };
@@ -506,7 +744,7 @@ impl Said {
 /// database on `cl` as the records say, whatever is there, and (`open`) the
 /// recorded ones let in.
 pub(crate) fn settle(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, dump: bool, open: bool) -> Result<Said, OpsError> {
-    let w = groups::wanted(row, None)?;
+    let w = groups::wanted(row, &[])?;
     let grants = {
         let h = k2_core::db::shared();
         let conn = h.lock();
@@ -541,7 +779,7 @@ pub(super) fn close(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<()
 /// The step failed: the database's own login and its owner's Apps come
 /// back in, nobody else.
 fn open_own(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
-    let sql = door_sql(&row.name, &groups::wanted(row, None)?, false);
+    let sql = door_sql(&row.name, &groups::wanted(row, &[])?, false);
     su_psql(ops, cl, "postgres", &ROWS, Some(sql.as_bytes()))?;
     Ok(())
 }
@@ -550,16 +788,16 @@ fn open_own(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsErr
 /// (`previous_existed` false) everything is taken back.
 pub(super) fn restore_previous_privileges(ops: &dyn SystemOps, row: &DbRow, project_id: &str, previous_existed: bool) -> Result<(), OpsError> {
     if !previous_existed {
-        return groups::take_back(ops, row, project_id);
+        return groups::take_back(ops, row, project_id).map(|_| ());
     }
     let grants = sync_grants_for(&k2_core::db::shared().lock(), &row.id)?;
-    set_anew(ops, row, project_id, &grants, None)
+    set_anew(ops, row, project_id, &grants, &[]).map(|_| ())
 }
 
 /// `project_id`'s rights on `row`'s database taken away whole, then
 /// `grants` set, in one transaction: a narrower grant is what it says,
 /// whatever was there, and a failure leaves what was.
-pub(super) fn set_anew(ops: &dyn SystemOps, row: &DbRow, project_id: &str, grants: &[SyncGrant], joining: Option<&str>) -> Result<(), OpsError> {
+pub(super) fn set_anew(ops: &dyn SystemOps, row: &DbRow, project_id: &str, grants: &[SyncGrant], joining: &[String]) -> Result<Said, OpsError> {
     let w = groups::wanted(row, joining)?;
     let cl = cluster_of(&row.name)?;
     let roles = vec![groups::login_of(&row.name, project_id), groups::group_role(&row.name, project_id)];
@@ -571,7 +809,7 @@ pub(super) fn set_anew(ops: &dyn SystemOps, row: &DbRow, project_id: &str, grant
         spare: &[],
         lock_timeout: "10s",
     };
-    set(ops, row, &cl, &w, grants, &how).map(|_| ()).map_err(|e| super::owner_tables::passed_on(ops, &cl, &row.name, &roles, e))
+    set(ops, row, &cl, &w, grants, &how).map_err(|e| super::owner_tables::passed_on(ops, &cl, &row.name, &roles, e))
 }
 
 /// A row policy on a table the grant covers may call a function its role
@@ -649,10 +887,11 @@ pub(super) fn waits(id: &str) -> Result<Option<(String, bool)>, OpsError> {
 
 const STOPPED: &str = "a restore was interrupted";
 
-/// Before a restore's first step: on record as waiting, then closed.
+/// Before a restore's first step: on record as waiting, then closed. The
+/// migrator, who restores, is then a member of what the records say only.
 pub(super) fn begin(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
     mark(row, STOPPED, true)?;
-    close(ops, row, cl).map_err(|e| {
+    close(ops, row, cl).and_then(|()| groups::migrator_alone(ops, row, cl)).map_err(|e| {
         // Nothing was restored: as it was.
         let back = settle(ops, row, cl, false, true).map(|_| ()).and_then(|()| unmark(&row.id));
         OpsError::Engine(match back {
@@ -707,14 +946,42 @@ pub(super) fn first(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
     if waits(&row.id)?.is_none() {
         return Ok(());
     }
-    let _busy = crate::switch::DbBusy::take(&row.name)
-        .map_err(|_| OpsError::NotReady(format!("a restore or a switch of {} is running: try again when it is done", row.name)))?;
-    try_again(ops, row).map(|_| ())
+    let _busy = crate::switch::DbBusy::hold(&row.name)?;
+    try_again(ops, row)
+}
+
+/// The start of a change to `row`'s content or to who may use it: alone from
+/// here until the answer is dropped, with the record as it is now, and with
+/// what still waited finished.
+pub(crate) fn changing(ops: &dyn SystemOps, row: &DbRow) -> Result<(crate::switch::DbBusy, DbRow), OpsError> {
+    let busy = crate::switch::DbBusy::hold(&row.name)?;
+    let now = active_row_by_name(&row.name)?;
+    if now.id != row.id {
+        return Err(OpsError::NotFound(format!("{} was dropped meanwhile", row.name)));
+    }
+    first(ops, &now)?;
+    Ok((busy, now))
+}
+
+/// A restore this server didn't see the end of may go on in Postgres: every
+/// session in the database ends, the migrator's too, and it is closed again.
+fn stop_restore(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
+    let sql = format!(
+        "SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(s.pid, 5000)) FROM pg_catalog.pg_stat_activity s JOIN pg_catalog.pg_roles r ON r.oid = s.usesysid\n\
+           WHERE s.datname = {} AND s.pid <> pg_catalog.pg_backend_pid() AND NOT r.rolsuper;\n",
+        pg_quote_literal(&row.name)
+    );
+    su_psql(ops, cl, "postgres", &ROWS, Some(sql.as_bytes()))?;
+    close(ops, row, cl)
 }
 
 fn try_again(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
-    let Some((_, dump)) = waits(&row.id)? else { return Ok(()) };
-    finish(ops, row, &cluster_of(&row.name)?, dump)?;
+    let Some((why, dump)) = waits(&row.id)? else { return Ok(()) };
+    let cl = cluster_of(&row.name)?;
+    if why == STOPPED {
+        stop_restore(ops, row, &cl)?;
+    }
+    finish(ops, row, &cl, dump)?;
     let words = format!("{} is open again to the workspaces and Apps it is shared with: who may use it is set as the records say.", row.name);
     crate::host::get().file_owner_notice("A database is shared again", &words);
     crate::host::get().tell_workspace(&row.project_id, &words);

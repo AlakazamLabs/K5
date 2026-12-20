@@ -14,19 +14,25 @@
 
 use super::groups::{create_sql, group_role};
 use super::{
-    caller_can_manage, create_nologin_role_sql, default_agent_role, ensure_role_sql, grants_for,
-    load_grants_sidecar, mint_workspace_agent_secret, normalize_relations, pg_quote_ident,
-    pg_role_exists, project_name, refuse_dangerous_role_sql, refuse_sidecar_role, relations_for,
-    su_psql, validate_level, DbRow, GrantsSidecar, OpsError,
+    caller_can_manage, create_nologin_role_sql, default_agent_role, grants_for, load_grants_sidecar,
+    normalize_relations, pg_quote_ident, pg_quote_literal, pg_role_exists, project_name,
+    refuse_sidecar_role, relations_for, su_psql, turn, validate_level, ws_login, DbRow,
+    GrantsSidecar, OpsError,
 };
 use crate::cluster::Cluster;
 use crate::secrets::SecretStore;
 use crate::sysops::SystemOps;
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 
 const STOP: [&str; 2] = ["-v", "ON_ERROR_STOP=1"];
+
+/// The largest grants file read, and the most workspaces in one: each is two
+/// or three roles to make.
+pub(super) const MAX_FILE: usize = 256 * 1024;
+const MAX_GRANTS: usize = 500;
 
 /// A workspace the grants file names and the records don't.
 struct Without {
@@ -101,8 +107,9 @@ pub(super) fn read(
 }
 
 /// Reads all of the file before anything is made or changed: an entry that
-/// can't be is an error.
-pub(super) fn plan(row: &DbRow, file: Option<GrantsSidecar>) -> Result<Plan, OpsError> {
+/// can't be is an error. `copied_from`: the other database the dump is of, as
+/// the dump itself says.
+pub(super) fn plan(row: &DbRow, file: Option<GrantsSidecar>, copied_from: Option<&str>) -> Result<Plan, OpsError> {
     let may_grant = caller_can_manage(
         crate::host::get().request_principal().map(|p| p.workspace_uuid).as_deref(),
         row,
@@ -114,7 +121,13 @@ pub(super) fn plan(row: &DbRow, file: Option<GrantsSidecar>) -> Result<Plan, Ops
     let mut plan = Plan { without: Vec::new(), recorded, names: Vec::new(), grant_roles: Vec::new() };
     let Some(file) = file else { return Ok(plan) };
     let same = file.database_id.as_deref() == Some(row.id.as_str());
-    let from = file.database_name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&row.name);
+    if file.grants.len() > MAX_GRANTS {
+        return Err(OpsError::Usage(format!("the grants file names {} workspaces; at most {MAX_GRANTS} can be", file.grants.len())));
+    }
+    let from = file.database_name.as_deref().filter(|n| !n.is_empty()).or(copied_from).unwrap_or(&row.name);
+    if from.len() > 63 || !from.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        return Err(OpsError::Usage("the grants file's databaseName isn't a database's name".into()));
+    }
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for g in &file.grants {
         let level = validate_level(&g.level)?;
@@ -177,41 +190,66 @@ pub(super) fn plan(row: &DbRow, file: Option<GrantsSidecar>) -> Result<Plan, Ops
 /// The login of a workspace on record, on this cluster.
 pub(super) fn ensure_login(ops: &dyn SystemOps, secrets: &dyn SecretStore, cl: &Cluster, project_id: &str) -> Result<(), OpsError> {
     let role = default_agent_role(project_id);
-    if pg_role_exists(ops, cl, &role)? {
-        return Ok(());
-    }
+    let _turn = turn::take();
     // A workspace that is gone from this server signs in nowhere: its grant
     // needs the name only.
     let gone = project_name(&k2_core::db::shared().lock(), project_id).is_none();
-    if gone {
-        su_psql(ops, cl, "postgres", &STOP, Some(create_nologin_role_sql(&role).as_bytes()))?;
-        return Ok(());
+    match ws_login::state(ops, cl, &role)? {
+        ws_login::Login::Missing if gone => {
+            su_psql(ops, cl, "postgres", &STOP, Some(create_nologin_role_sql(&role).as_bytes()))?;
+        }
+        ws_login::Login::Missing | ws_login::Login::NameOnly if !gone => {
+            ws_login::mint(ops, secrets, &role, true, cl)?;
+        }
+        _ => {}
     }
-    let (_, pw) = mint_workspace_agent_secret(ops, secrets, &role, true, cl)?;
-    let sql = ensure_role_sql(&role, &pw);
-    refuse_dangerous_role_sql(&sql)?;
-    su_psql(ops, cl, "postgres", &STOP, Some(sql.as_bytes()))?;
     Ok(())
+}
+
+/// Roles made for restores alone, by the cluster's port, and how many
+/// restores need each now: the last of them drops it.
+static LENT: Mutex<BTreeMap<(u16, String), usize>> = Mutex::new(BTreeMap::new());
+
+fn lent() -> std::sync::MutexGuard<'static, BTreeMap<(u16, String), usize>> {
+    LENT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Plan {
     /// Every role the dump may name, made when it is missing. Answers the
-    /// ones made here for the file alone.
+    /// ones made for the file alone, here or by another restore that runs
+    /// now. After an error none of those is
+    /// left.
     pub(super) fn make_roles(&self, ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, cl: &Cluster) -> Result<Vec<String>, OpsError> {
+        let _turn = turn::take();
+        let mut made = Vec::new();
+        match self.make(ops, secrets, row, cl, &mut made) {
+            Ok(()) => Ok(made),
+            Err(e) => {
+                if let Err(b) = unmake_roles(ops, cl, &made) {
+                    eprintln!("[db] {}: roles made for a restore stay: {}", row.name, b.hint());
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn make(&self, ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, cl: &Cluster, made: &mut Vec<String>) -> Result<(), OpsError> {
         for id in &self.recorded {
             ensure_login(ops, secrets, cl, id)?;
             su_psql(ops, cl, "postgres", &STOP, Some(create_sql(&group_role(&row.name, id)).as_bytes()))?;
         }
-        let mut made = Vec::new();
         for role in &self.names {
             // One that is there stays as it is, whoever's it is.
-            if pg_role_exists(ops, cl, role)? {
+            let key = (cl.port, role.clone());
+            if !pg_role_exists(ops, cl, role)? {
+                su_psql(ops, cl, "postgres", &STOP, Some(create_nologin_role_sql(role).as_bytes()))?;
+            } else if !lent().contains_key(&key) {
                 continue;
             }
-            su_psql(ops, cl, "postgres", &STOP, Some(create_nologin_role_sql(role).as_bytes()))?;
+            *lent().entry(key).or_insert(0) += 1;
             made.push(role.clone());
         }
-        Ok(made)
+        Ok(())
     }
 
     /// One line per workspace left without access.
@@ -225,18 +263,40 @@ impl Plan {
     }
 }
 
-/// The roles [`Plan::make_roles`] made, dropped again when nothing names
-/// them. One that stays (a policy is for it) has no login and no right.
+/// The roles [`Plan::make_roles`] answered, dropped again when no other
+/// restore needs them and nothing names them. One that stays (a policy is
+/// for it) has no login and no right; one that has a password by now is
+/// somebody's login and stays too.
 pub(super) fn unmake_roles(ops: &dyn SystemOps, cl: &Cluster, made: &[String]) -> Result<(), OpsError> {
-    if made.is_empty() {
+    let _turn = turn::take();
+    let done: Vec<&String> = made.iter().filter(|r| no_longer_lent(cl.port, r)).collect();
+    if done.is_empty() {
         return Ok(());
     }
-    let sql: String = made
-        .iter()
-        .map(|r| format!("DO $k2$ BEGIN DROP ROLE IF EXISTS {}; EXCEPTION WHEN dependent_objects_still_exist THEN NULL; END $k2$;\n", pg_quote_ident(r)))
+    let sql: String = done
+        .into_iter()
+        .map(|r| {
+            let only_a_name = format!("SELECT 1 FROM pg_catalog.pg_authid WHERE rolname = {} AND NOT rolcanlogin AND rolpassword IS NULL", pg_quote_literal(r));
+            format!("DO $k2$ BEGIN IF EXISTS ({only_a_name}) THEN DROP ROLE {}; END IF; EXCEPTION WHEN dependent_objects_still_exist THEN NULL; END $k2$;\n", pg_quote_ident(r))
+        })
         .collect();
     su_psql(ops, cl, "postgres", &STOP, Some(sql.as_bytes()))?;
     Ok(())
+}
+
+/// One restore less needs `role`: was it the last?
+fn no_longer_lent(port: u16, role: &str) -> bool {
+    let (mut l, key) = (lent(), (port, role.to_string()));
+    match l.get_mut(&key) {
+        Some(n) if *n > 1 => {
+            *n -= 1;
+            false
+        }
+        _ => {
+            l.remove(&key);
+            true
+        }
+    }
 }
 
 /// The tables each grant is limited to, as the grants file records them
@@ -378,6 +438,32 @@ mod tests {
         }
     }
 
+    /// What the file says is a database's name and a list of a sane size, or
+    /// the restore stops before it makes or changes anything.
+    #[test]
+    fn a_grants_file_that_cant_be_one_changes_nothing() {
+        let _g = crate::sql_server_test_lock();
+        let f = fx();
+        std::fs::create_dir_all(std::path::Path::new(&f.path).join(FILE).parent().unwrap()).unwrap();
+        std::fs::write(format!("{}/{FILE}", f.path), b"").unwrap();
+        let grant = json!({"projectId": f.other, "level": "read", "relations": []});
+        let many: Vec<Value> = (0..501).map(|_| json!({"projectId": uuid::Uuid::new_v4().to_string(), "level": "read", "relations": []})).collect();
+        let long = format!("{}\u{e9}", "d".repeat(47));
+        for (what, file) in [
+            ("a name cut inside a letter", json!({"databaseName": long, "grants": [grant]})),
+            ("a name with quotes", json!({"databaseName": "a\"b", "grants": [grant]})),
+            ("too many workspaces", json!({"databaseName": f.db, "grants": many})),
+            ("a file of another kind", json!({"databaseName": f.db, "grants": [grant], "more": "x".repeat(300 * 1024)})),
+        ] {
+            std::fs::write(format!("{}/{FILE}.grants.json", f.path), file.to_string()).unwrap();
+            let before = f.ops.pg.lock().unwrap().helper_sql.len();
+            let e = f.restore().expect_err(what);
+            assert_eq!(e.code(), "usage", "{what}: {}", e.hint());
+            let ran: Vec<String> = f.ops.pg.lock().unwrap().helper_sql[before..].to_vec();
+            assert!(!ran.iter().any(|s| s.contains("CREATE ROLE") || s.contains("REVOKE")), "{what}: {ran:?}");
+        }
+    }
+
     #[test]
     fn a_dump_records_the_tables_a_grant_is_limited_to() {
         let _g = crate::sql_server_test_lock();
@@ -463,7 +549,7 @@ mod tests {
             let p = who.map(|w| crate::host::HookPrincipal { workspace_uuid: w.to_string(), agent_address: String::new() });
             crate::host::with_test_principal(p, || {
                 let file = read(&f.ops, &row, &f.path, FILE, &std::path::Path::new(&f.path).join(FILE)).unwrap();
-                let plan = plan(&row, file).unwrap();
+                let plan = plan(&row, file, None).unwrap();
                 (plan.answer()[0]["by"].as_str().unwrap().to_string(), plan.notes()[0].clone())
             })
         };

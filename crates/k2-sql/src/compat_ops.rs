@@ -83,6 +83,7 @@ pub fn turn_on(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, existin
     ops::require_running()?;
     ops::refuse_if_moving(db)?;
     let login = k2_auth::authenticator_role(db).ok_or_else(|| OpsError::Usage(format!("{db} can't have a door login (name)")))?;
+    let (_busy, _) = ops::settle::changing(ops, &ops::active_row_by_name(db)?)?;
     match auth_schema_owner(ops, db)?.as_str() {
         "none" | k2_auth::AUTH_SCHEMA_OURS => {}
         other => {

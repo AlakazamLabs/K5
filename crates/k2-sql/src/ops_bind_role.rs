@@ -7,6 +7,9 @@
 //! BYPASSRLS, a login K2 made for a database, or a member of any of these,
 //! however far up, reaches further. [`held_by_databases`] lists those; it
 //! changes nothing.
+//!
+//! It also lists a plain role with rights in more than one database: two
+//! databases may have the same one bound. That works and stays.
 
 use super::*;
 
@@ -22,6 +25,9 @@ struct Reached {
     createrole: bool,
     replication: bool,
     bypassrls: bool,
+    /// Where it owns something or has a right.
+    #[serde(default)]
+    databases: Vec<String>,
 }
 
 /// Every role reached from `pairs` (a login and the role recorded for it)
@@ -46,7 +52,9 @@ fn reach_sql(pairs: &[(&str, &str)], logins: &[&str]) -> String {
              JOIN pg_catalog.pg_auth_members m ON m.member = w.id\n\
          )\n\
          SELECT coalesce(json_agg(json_build_object('login', w.login, 'granted', w.granted, 'role', r.rolname::text,\n\
-           'superuser', r.rolsuper, 'createrole', r.rolcreaterole, 'replication', r.rolreplication, 'bypassrls', r.rolbypassrls)\n\
+           'superuser', r.rolsuper, 'createrole', r.rolcreaterole, 'replication', r.rolreplication, 'bypassrls', r.rolbypassrls,\n\
+           'databases', (SELECT coalesce(json_agg(DISTINCT d.datname::text), '[]') FROM pg_catalog.pg_shdepend s JOIN pg_catalog.pg_database d ON d.oid = s.dbid\n\
+             WHERE s.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND s.refobjid = r.oid))\n\
            ORDER BY w.login, w.granted, r.rolname::text <> w.granted, r.rolname::text), '[]')\n\
          FROM k2_role_reach w JOIN pg_catalog.pg_roles r ON r.oid = w.id;",
         values = values.join(", "),
@@ -180,7 +188,19 @@ pub(crate) fn held_by_databases(ops: &dyn SystemOps) -> (Vec<serde_json::Value>,
         for (row, login) in on.iter().zip(&logins) {
             let mut seen: Vec<&str> = Vec::new();
             for r in found.iter().filter(|r| &r.login == login) {
-                let Some(why) = problem(r, &own) else { continue };
+                let Some(why) = problem(r, &own) else {
+                    if r.granted == r.role && r.databases.len() > 1 {
+                        held.push(serde_json::json!({
+                            "database": row.name,
+                            "login": login,
+                            "role": r.granted,
+                            "recorded": row.bind_role.as_deref() == Some(r.granted.as_str()),
+                            "databases": r.databases,
+                            "problem": format!("role {} has rights in {} databases ({})", r.granted, r.databases.len(), r.databases.join(", ")),
+                        }));
+                    }
+                    continue;
+                };
                 if seen.contains(&r.granted.as_str()) {
                     continue;
                 }
@@ -202,6 +222,15 @@ pub(crate) fn held_by_databases(ops: &dyn SystemOps) -> (Vec<serde_json::Value>,
 /// nothing to say.
 pub(crate) fn held_hint(held: &[serde_json::Value], unread: &[String]) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    let (several, held): (Vec<&serde_json::Value>, Vec<&serde_json::Value>) = held.iter().partition(|h| h["databases"].is_array());
+    if !several.is_empty() {
+        let each: Vec<String> = several.iter().map(|h| format!("{}: {}", h["database"].as_str().unwrap_or(""), h["problem"].as_str().unwrap_or(""))).collect();
+        parts.push(format!(
+            "bind roles with rights in more than one database ({}). That works and stays: whoever may act as such a role has its rights in each of those databases they can open, so a change to the role counts in all of them. \
+             For a role of its own: {CLI_NAME} db bind --db <database> --role <new name>",
+            each.join("; ")
+        ));
+    }
     if !held.is_empty() {
         let each: Vec<String> = held
             .iter()

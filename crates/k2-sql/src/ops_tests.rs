@@ -515,12 +515,12 @@ fn a_secret_goes_with_a_workspaces_own_login() {
     let migrator = format!("{}_migrator", pg_ident_for_project(&id));
     for role in ["postgres", "service_role", "shop_migrator", "shop_agent", "shop_authenticator", "ws_shop_agent", &stranger, &migrator] {
         for create in [true, false] {
-            let e = mint_workspace_agent_secret(&ops, &secrets, role, create, &cl).expect_err(role);
+            let e = ws_login::mint(&ops, &secrets, role, create, &cl).map(|_| ()).expect_err(role);
             assert_eq!(e.code(), "usage", "{role}: {}", e.hint());
         }
     }
     assert!(ops.pg.lock().unwrap().helper_sql.is_empty(), "nothing ran");
-    mint_workspace_agent_secret(&ops, &secrets, &own, true, &cl).expect("its own login");
+    ws_login::mint(&ops, &secrets, &own, true, &cl).map(|_| ()).expect("its own login");
     assert!(ops.pg.lock().unwrap().helper_sql.iter().any(|s| s.contains(&own)));
 }
 
@@ -583,6 +583,7 @@ fn without_a_name_only_the_workspaces_own_database_counts() {
         migrate_db(&ops, &secrets, &guest, None, &path, None).err(),
         dump_db(&ops, &secrets, &guest, None, &path, None).err(),
         drop_database_db(&ops, &guest, None).err(),
+        database_status(&ops, &secrets, &guest).err(),
     ];
     for e in none {
         let e = e.expect("no database of its own");

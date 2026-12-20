@@ -68,10 +68,12 @@ fn held_sql(db: &str, own: &Own, recorded: &[String]) -> Result<String, OpsError
                pg_catalog.string_agg(DISTINCT a.privilege_type, ', ' ORDER BY a.privilege_type) AS privs\n\
              FROM ({objects}) o CROSS JOIN LATERAL pg_catalog.aclexplode(o.acl) a JOIN pg_catalog.pg_roles r ON r.oid = a.grantee WHERE {who} GROUP BY 1, 2, 3\n\
              UNION ALL SELECT r.rolname, 'later', coalesce(n.nspname::pg_catalog.text, 'every schema'), pg_catalog.string_agg(DISTINCT a.privilege_type, ', ' ORDER BY a.privilege_type)\n\
-             FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a JOIN pg_catalog.pg_roles r ON r.oid = a.grantee WHERE {who} GROUP BY 1, 2, 3) y\n\
+             FROM pg_catalog.pg_default_acl d LEFT JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a JOIN pg_catalog.pg_roles r ON r.oid = a.grantee WHERE {who} GROUP BY 1, 2, 3\n\
+             UNION ALL SELECT r.rolname, 'own', i.identity, 'OWNER' FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_shdepend s ON {owned} CROSS JOIN LATERAL pg_catalog.pg_identify_object(s.classid, s.objid, 0) i WHERE {who}) y\n\
            GROUP BY 1, 2, 3) x ORDER BY 1;",
         mig = pg_quote_literal(&settle::migrator_of(db)),
         objects = settle::objects_sql(),
+        owned = settle::owned_by("r.oid"),
     ))
 }
 
@@ -90,7 +92,7 @@ fn read_held(out: &str) -> Vec<Held> {
 }
 
 /// The workspace id in `ws_<uuid>_agent`, as this server writes ids.
-fn workspace_of(role: &str) -> Option<String> {
+pub(super) fn workspace_of(role: &str) -> Option<String> {
     let id = role.strip_prefix("ws_")?.strip_suffix("_agent")?.replace('_', "-");
     uuid::Uuid::parse_str(&id).is_ok_and(|u| u.to_string() == id).then_some(id)
 }
@@ -143,10 +145,12 @@ pub(super) fn held(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster, w: &Wanted) -
     Ok(all)
 }
 
-/// The roles a start leaves alone: never granted, as far as K2 can tell.
+/// The roles a start leaves alone: never granted, as far as K2 can tell, or
+/// with a function or view that runs with their rights.
 pub(crate) fn never_granted(ops: &dyn SystemOps, row: &DbRow) -> Result<Vec<String>, OpsError> {
-    let held = held(ops, row, &cluster_of(&row.name)?, &groups::wanted(row, None)?)?;
-    Ok(held.into_iter().filter(|h| !h.granted).map(|h| h.role).collect())
+    let (cl, w) = (cluster_of(&row.name)?, groups::wanted(row, &[])?);
+    let found = super::names::look(ops, row, &cl, &w)?;
+    Ok(held(ops, row, &cl, &w)?.into_iter().filter(|h| !h.granted || !found.runs_as(&h.role).is_empty()).map(|h| h.role).collect())
 }
 
 impl Held {
@@ -168,6 +172,7 @@ impl Held {
                     format!("{verb} {} table{} ({})", r.count, s(r.count), r.some)
                 }
                 "routine" => format!("run {} function{} ({})", r.count, s(r.count), r.some),
+                "own" => format!("change and drop {} of its own ({})", r.count, r.some),
                 "later" => format!("use what is made later in {}", r.some),
                 "schema" if has("CREATE") => format!("make things in schema{} {}", s(r.count), r.some),
                 "database" if has("CREATE") => "make schemas".to_string(),
@@ -184,7 +189,7 @@ impl Held {
 
     /// What to say about it: who, what, and the two ways to settle it.
     fn report(&self, conn: &rusqlite::Connection, row: &DbRow) -> Report {
-        let in_public = self.rights.iter().any(|r| r.in_public && r.kind != "schema");
+        let in_public = self.rights.iter().any(|r| r.in_public && r.kind != "schema" && r.kind != "own");
         if let Some(from) = copy_of(conn, row, &self.role) {
             let again = format!("{CLI_NAME} db dump --db {from} --out copy.dump, then {CLI_NAME} db restore copy.dump --db {}", row.name);
             return Report { role: self.role.clone(), who: format!("the login of database {from}"), can: self.can(), grant: None, take: again, in_public, copy_of: Some(from) };
@@ -299,7 +304,10 @@ pub(crate) fn report(ops: &dyn SystemOps) -> (Vec<serde_json::Value>, Vec<String
     let (mut found, mut unread) = (Vec::new(), Vec::new());
     for name in names {
         let all = super::active_row_by_name(&name).and_then(|row| {
-            let held = held(ops, &row, &cluster_of(&name)?, &groups::wanted(&row, None)?)?;
+            let mut held = held(ops, &row, &cluster_of(&name)?, &groups::wanted(&row, &[])?)?;
+            // A grant's own role beside its workspace's login is one thing.
+            let theirs: Vec<String> = held.iter().filter_map(|h| workspace_of(&h.role)).map(|id| groups::group_role(&row.name, &id)).collect();
+            held.retain(|h| !theirs.contains(&h.role));
             Ok(reports(&row, &held))
         });
         match all {
@@ -308,8 +316,72 @@ pub(crate) fn report(ops: &dyn SystemOps) -> (Vec<serde_json::Value>, Vec<String
             })),
             Err(e) => unread.push(format!("{name}: {}", e.hint())),
         }
+        match super::names::report(ops, &name) {
+            Ok(all) => found.extend(all),
+            Err(e) => unread.push(format!("{name}: {}", e.hint())),
+        }
+        match migrator_acts_as(ops, &name) {
+            Ok(all) => found.extend(all),
+            Err(e) => unread.push(format!("{name}: {}", e.hint())),
+        }
+        match look_alikes(ops, &name) {
+            Ok(all) => found.extend(all),
+            Err(e) => unread.push(format!("{name}: {}", e.hint())),
+        }
     }
     (found, unread)
+}
+
+/// Logins that aren't K2's whose rights the database's migrator has: an
+/// owner may have given them on purpose (migrations that act as an App's
+/// own role), so they stay, and are named.
+fn migrator_acts_as(ops: &dyn SystemOps, name: &str) -> Result<Vec<serde_json::Value>, OpsError> {
+    let mig = settle::migrator_of(name);
+    let sql = format!(
+        "SELECT DISTINCT 'k2acts' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) r.rolname FROM pg_catalog.pg_auth_members x \
+         JOIN pg_catalog.pg_roles r ON r.oid = x.roleid WHERE pg_catalog.pg_get_userbyid(x.member) = {m} AND r.rolcanlogin AND NOT {k2} ORDER BY 1 LIMIT 50;",
+        m = pg_quote_literal(&mig),
+        k2 = settle::k2_role_sql("r.rolname")?,
+    );
+    let out = su_psql(ops, &cluster_of(name)?, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
+    Ok(out
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("k2acts\t"))
+        .map(|role| {
+            let say = format!(
+                "{PRODUCT_NAME}'s migrator {mig} is a member of {role}: it can act as that role. If that isn't on purpose, take it away in Postgres: REVOKE {} FROM {}",
+                pg_quote_ident(role),
+                pg_quote_ident(&mig)
+            );
+            serde_json::json!({"database": name, "role": role, "say": say})
+        })
+        .collect())
+}
+
+/// Roles named like the ones K2 gives a database's Apps, grants or
+/// workspaces, that K2 has no record of making: they are their owner's, and
+/// nothing K2 does changes them. A workspace's login is named when it may
+/// connect to the database.
+fn look_alikes(ops: &dyn SystemOps, name: &str) -> Result<Vec<serde_json::Value>, OpsError> {
+    let sql = format!(
+        "SELECT 'k2alike' OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) CASE WHEN r.rolname LIKE {app} THEN 'app' ELSE 'ws' END OPERATOR(pg_catalog.||) E'\\t' OPERATOR(pg_catalog.||) r.rolname \
+         FROM pg_catalog.pg_roles r WHERE NOT {k2} AND (r.rolname LIKE {app} OR (r.rolname LIKE {grant} AND r.rolname ~ '__ws_[0-9a-f]{{10}}$') \
+         OR (r.rolname ~ '^ws_[0-9a-f]{{8}}(_[0-9a-f]{{4}}){{3}}_[0-9a-f]{{12}}_agent$' AND pg_catalog.has_database_privilege(r.oid, {db}, 'CONNECT'))) ORDER BY 1 LIMIT 50;",
+        app = pg_quote_literal(&groups::app_pattern(name)),
+        grant = pg_quote_literal(&groups::pattern(name)),
+        db = pg_quote_literal(name),
+        k2 = settle::k2_role_sql("r.rolname")?,
+    );
+    let out = su_psql(ops, &cluster_of(name)?, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
+    Ok(out
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("k2alike\t")?.split_once('\t'))
+        .map(|(kind, role)| {
+            let like = if kind == "app" { format!("the ones {PRODUCT_NAME} gives the Apps of {name}") } else { "a workspace's or its grant's".to_string() };
+            let say = format!("{role} has a name like {like}, and {PRODUCT_NAME} has no record of making it: it is left as its owner's; no workspace here uses it");
+            serde_json::json!({"database": name, "role": role, "say": say})
+        })
+        .collect())
 }
 
 /// What `db doctor` says about [`report`]; None when there is nothing.
@@ -320,6 +392,9 @@ pub(crate) fn hint(found: &[serde_json::Value], unread: &[String]) -> Option<Str
         let each: Vec<String> = found
             .iter()
             .map(|v| {
+                if let Some(say) = v["say"].as_str() {
+                    return say.trim_end_matches('.').to_string();
+                }
                 if let Some(from) = v["copyOf"].as_str() {
                     return format!("{} looks like a copy of {from}, and its own login may not see every row (make it again: {})", word(v, "database"), word(v, "takeAway"));
                 }

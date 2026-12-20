@@ -151,6 +151,9 @@ pub trait SqlHost: Send + Sync {
     // ── pg_stale glue ────────────────────────────────────────────────────
     fn sew_enabled(&self) -> bool;
     fn file_owner_notice(&self, title: &str, body: &str);
+    /// Is this version here to stay: nothing can put the one before it back
+    /// by itself any more?
+    fn update_settled(&self) -> bool;
     /// Tell the agent of workspace `project_id` something about a database of
     /// its own (its inbox).
     fn tell_workspace(&self, project_id: &str, text: &str);
@@ -592,5 +595,8 @@ impl SqlHost for DefaultSqlHost {
     }
 
     fn file_owner_notice(&self, _title: &str, _body: &str) {}
+    fn update_settled(&self) -> bool {
+        true
+    }
     fn tell_workspace(&self, _project_id: &str, _text: &str) {}
 }

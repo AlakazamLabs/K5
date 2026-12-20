@@ -415,8 +415,8 @@ pub fn spawn_health_loop() {
     let _ = std::thread::Builder::new()
         .name("sql-health".into())
         .spawn(|| loop {
-            // Before the first minute's wait: an update may have changed how
-            // grants are kept, and Apps are up already.
+            // Before the first minute's wait: databases closed to others
+            // after a restore are opened as soon as they can be.
             let _ = std::panic::catch_unwind(grants_tick);
             std::thread::sleep(std::time::Duration::from_secs(60));
             if enable_running().load(Ordering::SeqCst) {
@@ -474,9 +474,17 @@ struct Grants {
     retry: Option<std::time::Instant>,
 }
 
+/// Is it time to look at the databases? Never while the version before this
+/// one can still come back by itself: it finds them as it left them.
+fn pass_due(again: Option<std::time::Instant>, now: std::time::Instant, settled: bool) -> bool {
+    settled && again.is_none_or(|t| now >= t)
+}
+
 /// Each database's logins' passwords and grants, as this version keeps
-/// them, once per start: at once when Postgres runs, then again for those
-/// that couldn't be set. Databases closed to others after a restore are
+/// them, once per start: when nothing can put the version before this one
+/// back by itself any more (it wouldn't know the grants' own roles), then
+/// again for those that couldn't be set. Until then each grant is served from
+/// where it is. Databases closed to others after a restore are
 /// tried at each start and every hour.
 fn grants_tick() {
     static G: std::sync::Mutex<Option<Grants>> = std::sync::Mutex::new(None);
@@ -494,7 +502,7 @@ fn grants_tick() {
             eprintln!("[db] grants: {line}");
         }
     }
-    if g.again.is_some_and(|(t, _)| now < t) {
+    if !pass_due(g.again.map(|(t, _)| t), now, crate::host::get().update_settled()) {
         return;
     }
     let lines = super::ops::groups::pass(&ops, &crate::secrets::FileSecretStore::default(), &mut g.done);
@@ -1092,6 +1100,15 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_wait_while_the_version_before_can_come_back() {
+        let now = std::time::Instant::now();
+        let later = now + std::time::Duration::from_secs(60);
+        assert!(!pass_due(None, now, false) && !pass_due(Some(now), later, false), "not settled: as they were");
+        assert!(pass_due(None, now, true) && pass_due(Some(now), later, true));
+        assert!(!pass_due(Some(later), now, true), "the wait between two tries");
+    }
     use crate::sysops::FakeSystemOps;
 
     fn db_guard() -> k2_core::test_env::SerialGuard {

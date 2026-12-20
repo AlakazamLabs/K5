@@ -426,7 +426,8 @@ fn real_pg_a_login_is_its_own_workspaces() {
         .unwrap();
     crate::routes::with_test_ops(srv, || ops::groups::boot(srv, &secrets));
 
-    // Grants kept on the logins themselves, at the next start.
+    // Rights kept on the logins themselves, as an older dump has them, of
+    // grants on record on their own roles: the next start sets them so.
     let state = || {
         srv.su(
             &db_a,
@@ -455,13 +456,8 @@ fn real_pg_a_login_is_its_own_workspaces() {
                  GRANT \"{agent_b}\" TO \"{mig}\"; GRANT \"{agent_a}\" TO \"{group}\" WITH SET TRUE; GRANT \"{agent_b}\" TO \"{group_2}\";"
             ),
         );
-        k2_core::db::shared()
-            .lock()
-            .execute(
-                "UPDATE app_db_connections SET inherit_from = ?1 WHERE group_role = ?2",
-                [&agent_b, &group_2],
-            )
-            .unwrap();
+        // The records stay as this version keeps them (the grant moved, its
+        // App on the grant's role): the rights are as an older dump has them.
     };
     older();
     check(

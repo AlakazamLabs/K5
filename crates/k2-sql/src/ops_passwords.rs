@@ -118,7 +118,7 @@ pub(super) fn check(ops: &dyn SystemOps, secrets: &dyn SecretStore, rows: &[DbRo
         if !names.is_empty() {
             lines.push(format!("{} login password(s) on {} aren't the vault's: nothing was changed", names.len(), cl.label()));
         }
-        let new = not_told(&format!("passwords-told-{}-v1.json", cl.port), &checked, &names);
+        let new = not_told(&told_file(&cl), &checked, &names);
         let told: Vec<&Login> = other.iter().filter(|l| new.contains(&l.role)).collect();
         if told.is_empty() {
             continue;
@@ -144,6 +144,11 @@ fn notice(cl: &Cluster, logins: &[&Login]) -> String {
          The command sets {PRODUCT_NAME}'s password again; without --yes it only says what would stop working. The workspace whose login it is may run it.{each}",
         cl.label()
     )
+}
+
+/// The logins told about on `cl`.
+fn told_file(cl: &Cluster) -> String {
+    format!("passwords-told-{}-v1.json", cl.port)
 }
 
 /// Which of `now` weren't told before. `~/.k2/db/<file>` keeps the told
@@ -196,10 +201,11 @@ fn with_another(ops: &dyn SystemOps, cl: &Cluster, logins: Vec<Login>) -> Result
 /// answer says what would stop working. For the workspace whose login it is
 /// (`caller`), or a person who is an Owner or Admin.
 pub fn reset(ops: &dyn SystemOps, secrets: &dyn SecretStore, caller: Option<&str>, login: &str, yes: bool) -> Result<serde_json::Value, OpsError> {
-    super::require_running()?;
     if caller.is_none() && !crate::host::get().person_may_manage() {
         return Err(OpsError::RoleRequired);
     }
+    super::require_running()?;
+    let _turn = super::turn::take();
     let rows: Vec<DbRow> = {
         let h = k2_core::db::shared();
         let conn = h.lock();
@@ -231,7 +237,7 @@ pub fn reset(ops: &dyn SystemOps, secrets: &dyn SecretStore, caller: Option<&str
     let again = if login == migrator_of(&first.db) { format!("{CLI_NAME} db migrate, dump and restore on {}", first.db) } else { format!("Apps and {CLI_NAME} db run that sign in as it") };
     if !yes {
         let open = other.iter().map(|(cl, _)| sessions(ops, cl, login)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect::<Vec<_>>();
-        let open = if open.is_empty() { "none is signed in now".to_string() } else { format!("signed in now: {}", open.join(", ")) };
+        let open = open_words(&open);
         return answer(
             false,
             format!(
@@ -243,21 +249,32 @@ pub fn reset(ops: &dyn SystemOps, secrets: &dyn SecretStore, caller: Option<&str
         );
     }
     for (cl, l) in &other {
-        let sql = format!("ALTER ROLE {} PASSWORD {};", pg_quote_ident(login), pg_quote_literal(&l.password));
+        let sql = format!("ALTER ROLE {} PASSWORD {};", pg_quote_ident(login), pg_quote_literal(&verifier_of(&l.password)));
         // Postgres's own words may have the statement in them.
         su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes())).map_err(|_| OpsError::Engine(format!("Postgres on {} refused the new password for {login}", cl.label())))?;
         if !with_another(ops, cl, vec![l.clone()])?.is_empty() {
             return Err(OpsError::Engine(format!("the password for {login} on {} still isn't {PRODUCT_NAME}'s", cl.label())));
         }
+        // In order again: the next time it differs is told again.
+        not_told(&told_file(cl), &[login.to_string()], &[]);
     }
     answer(true, format!("{login} has {PRODUCT_NAME}'s password again on {place}. Works again: {again}. What signed in with the other password is refused at its next sign-in."))
+}
+
+fn open_words(open: &[String]) -> String {
+    if open.is_empty() { "none is signed in now".to_string() } else { format!("signed in now: {}", open.join(", ")) }
+}
+
+/// Who is signed in as `login` on `cl`, in words.
+pub(super) fn signed_in(ops: &dyn SystemOps, cl: &Cluster, login: &str) -> Result<String, OpsError> {
+    Ok(open_words(&sessions(ops, cl, login)?))
 }
 
 /// Who is signed in as `login` on `cl`: "node (2)", by the name a program
 /// gives itself.
 fn sessions(ops: &dyn SystemOps, cl: &Cluster, login: &str) -> Result<Vec<String>, OpsError> {
     let sql = format!(
-        "SELECT pg_catalog.concat('k2open', E'\\t', coalesce(nullif(application_name, ''), 'a program without a name'), ' (', pg_catalog.count(*), ')') FROM pg_catalog.pg_stat_activity WHERE usename = {} GROUP BY application_name ORDER BY 1 LIMIT 20;",
+        "SELECT pg_catalog.concat('k2open', E'\\t', coalesce(nullif(pg_catalog.translate(application_name, E'\\r\\n\\t', '   '), ''), 'a program without a name'), ' (', pg_catalog.count(*), ')') FROM pg_catalog.pg_stat_activity WHERE usename = {} GROUP BY application_name ORDER BY 1 LIMIT 20;",
         pg_quote_literal(login)
     );
     let out = su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes()))?;
@@ -279,17 +296,33 @@ fn is_password_of(verifier: &str, pw: &str) -> Option<bool> {
     let b64 = base64::engine::general_purpose::STANDARD;
     let (salt, stored) = (b64.decode(salt).ok()?, b64.decode(keys.split_once(':')?.0).ok()?);
     // K2's are Postgres's 4096. Far more isn't K2's, nor worth computing.
-    if rounds > 1_000_000 {
+    if !(1..=1_000_000).contains(&rounds) {
         return Some(false);
     }
-    // PBKDF2's first block (RFC 8018), then RFC 5802's StoredKey.
-    let mut u = hmac(pw.as_bytes(), &[&salt[..], &[0, 0, 0, 1]].concat());
+    Some(keys_of(pw, &salt, rounds).0[..] == stored[..])
+}
+
+/// RFC 5802's StoredKey and ServerKey: PBKDF2's first block (RFC 8018) over
+/// the password, then one HMAC each.
+fn keys_of(pw: &str, salt: &[u8], rounds: u32) -> ([u8; 32], [u8; 32]) {
+    let mut u = hmac(pw.as_bytes(), &[salt, &[0, 0, 0, 1]].concat());
     let mut salted = u;
     for _ in 1..rounds {
         u = hmac(pw.as_bytes(), &u);
         salted.iter_mut().zip(u).for_each(|(s, b)| *s ^= b);
     }
-    Some(Sha256::digest(hmac(&salted, b"Client Key"))[..] == stored[..])
+    (Sha256::digest(hmac(&salted, b"Client Key")).into(), hmac(&salted, b"Server Key"))
+}
+
+/// What Postgres stores for `pw`, with a salt of its own: sent in its place,
+/// the password itself is in no statement, so in no log of statements. `pw`
+/// is one K2 makes (hex digits), which SASLprep leaves as it is.
+fn verifier_of(pw: &str) -> String {
+    use base64::Engine as _;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let salt = uuid::Uuid::new_v4().into_bytes();
+    let (stored, server) = keys_of(pw, &salt, 4096);
+    format!("SCRAM-SHA-256$4096:{}${}:{}", b64(&salt), b64(&stored), b64(&server))
 }
 
 /// HMAC-SHA-256 (RFC 2104).
@@ -316,6 +349,10 @@ mod tests {
         assert_eq!(is_password_of(v, "pencil"), Some(true));
         assert_eq!(is_password_of(v, "Pencil"), Some(false));
         assert_eq!(is_password_of("-", "pencil"), Some(false), "no password at all");
+        assert_eq!(is_password_of(&v.replace("4096", "0"), "pencil"), Some(false), "no rounds");
+        let ours = verifier_of("pencil");
+        assert_eq!((is_password_of(&ours, "pencil"), is_password_of(&ours, "Pencil")), (Some(true), Some(false)));
+        assert!(!ours.contains("pencil") && ours != verifier_of("pencil"), "its own salt each time");
         assert_eq!(is_password_of("SCRAM-SHA-256$2000000000:W22ZaJ0SNY7soEsUEjb6gQ==$AAAA:x", "pencil"), Some(false));
         assert_eq!(is_password_of("md5d41d8cd98f00b204e9800998ecf8427e", "pencil"), None, "asked another way");
     }

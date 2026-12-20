@@ -802,6 +802,22 @@ impl FakePg {
         if trimmed.contains("k2_policy_calls") {
             return Ok(self.policy_calls.pop_front().unwrap_or_else(|| "[]".into()));
         }
+        // A workspace login's state (`ops::ws_login::state`): by the last
+        // statement that made it or gave it a password.
+        if trimmed.contains("THEN 'k2name' WHEN rolcanlogin THEN 'k2on' ELSE 'k2off'") {
+            let name = trimmed.rsplit("rolname = ").next().unwrap_or("").trim_end_matches(';').trim().trim_matches('\'').replace("''", "'");
+            let quoted = format!("\"{name}\"");
+            let last = self.role_sql.iter().rev().find(|s| s.contains(&quoted)).map(|s| s.to_ascii_uppercase());
+            return Ok(match last {
+                _ if !self.roles.iter().any(|r| r == &name) => String::new(),
+                Some(l) if l.contains("NOLOGIN") && !l.contains("PASSWORD") => "k2name".into(),
+                _ => "k2on".into(),
+            });
+        }
+        // Who is signed in as a login: nobody here.
+        if trimmed.contains("FROM pg_catalog.pg_stat_activity WHERE usename = ") {
+            return Ok(String::new());
+        }
         // `pg_role_exists` (role rotation, App handover).
         if let Some(rest) = trimmed.strip_prefix("SELECT rolname FROM pg_roles WHERE rolname = ") {
             let name = rest.trim_end_matches(';').trim().trim_matches('\'').replace("''", "'");

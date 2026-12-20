@@ -193,7 +193,14 @@ fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str, shared: bool) -> 
     for (role, sref) in want {
         match sref.map(|r| secrets.resolve(&r)) {
             Some(Ok(Some(pw))) => {
-                sql.push_str(&super::ops::alter_role_password_sql(&role, &pw));
+                let set = super::ops::alter_role_password_sql(&role, &pw);
+                if shared {
+                    // One an operator switched off there stays off.
+                    let off = format!("SELECT 1 FROM pg_catalog.pg_authid WHERE rolname = {} AND NOT rolcanlogin AND rolpassword IS NOT NULL", super::ops::pg_quote_literal(&role));
+                    sql.push_str(&format!("DO $k2set$ BEGIN IF NOT EXISTS ({off}) THEN {set} END IF; END $k2set$;"));
+                } else {
+                    sql.push_str(&set);
+                }
                 sql.push('\n');
                 done.push(role);
             }
@@ -205,9 +212,10 @@ fn rekey_sql(secrets: &dyn SecretStore, db: &str, db_id: &str, shared: bool) -> 
 
 /// The target of a switch before who may use it is set: the superuser gets
 /// in, nobody else (a limit of 0 doesn't hold for superusers). The limit
-/// first, so there is no moment without either.
+/// first, so there is no moment without either; whoever was in it goes.
 fn own_only_sql(db: &str) -> String {
-    format!("ALTER DATABASE \"{db}\" CONNECTION LIMIT 0;\nALTER DATABASE \"{db}\" ALLOW_CONNECTIONS true;\nSELECT 0;\n")
+    format!("ALTER DATABASE \"{db}\" CONNECTION LIMIT 0;\nALTER DATABASE \"{db}\" ALLOW_CONNECTIONS true;\n\
+         SELECT count(pg_catalog.pg_terminate_backend(s.pid)) FROM pg_catalog.pg_stat_activity s JOIN pg_catalog.pg_roles r ON r.oid = s.usesysid WHERE s.datname = '{db}' AND NOT r.rolsuper;\n")
 }
 
 fn open_sql(db: &str, open: bool) -> String {
@@ -226,21 +234,82 @@ fn switching() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     S.get_or_init(Default::default)
 }
 
-/// Re-review N4: one switch of a database at a time (held for the switch).
-pub(crate) struct DbBusy(String);
+thread_local! {
+    /// What this thread holds: a step inside another one goes on.
+    static HELD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How long a change waits for the one before it.
+#[cfg(not(test))]
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// One change at a time to a database's content as a whole or to who may use
+/// it: a switch, a restore, a migration, a grant, a revoke, a bind, an App's
+/// connect. Held from the first step to the record.
+pub(crate) struct DbBusy {
+    db: String,
+    /// Not the first on this thread: the outer one lets go.
+    inner: bool,
+    /// Dropped on the thread it was taken on.
+    _here: std::marker::PhantomData<*const ()>,
+}
 impl DbBusy {
+    /// At once, or an error.
     pub(crate) fn take(db: &str) -> Result<Self, EnsureError> {
         let mut s = switching().lock().unwrap_or_else(|e| e.into_inner());
         if !s.insert(db.to_string()) {
-            return Err(EnsureError::Refused(format!("busy: a switch of {db} is already running")));
+            return Err(EnsureError::Refused(format!("busy: another change to {db} is running (a switch, a restore, a migration or a grant)")));
         }
-        Ok(Self(db.to_string()))
+        HELD.with(|h| h.borrow_mut().push(db.to_string()));
+        Ok(Self { db: db.to_string(), inner: false, _here: std::marker::PhantomData })
+    }
+    /// At once, or an error for the person who asked: for a step that holds
+    /// something others wait for (`db drop`).
+    pub(crate) fn at_once(db: &str) -> Result<Self, super::ops::OpsError> {
+        Self::take(db).map_err(|_| Self::is_busy(db))
+    }
+    fn is_busy(db: &str) -> super::ops::OpsError {
+        super::ops::OpsError::NotReady(format!(
+            "another change to {db} is running (a switch, a restore, a migration or a grant): try again when it is done; nothing changed"
+        ))
+    }
+    /// After a short wait at most ([`BUSY_WAIT`]); at once inside a step that
+    /// has it. Whoever has the server-wide turn never waits here: a change
+    /// that holds the database may be waiting for the turn.
+    pub(crate) fn hold(db: &str) -> Result<Self, super::ops::OpsError> {
+        if HELD.with(|h| h.borrow().iter().any(|d| d == db)) {
+            return Ok(Self { db: db.to_string(), inner: true, _here: std::marker::PhantomData });
+        }
+        let until = std::time::Instant::now() + if super::ops::turn::held() { std::time::Duration::ZERO } else { BUSY_WAIT };
+        loop {
+            match Self::take(db) {
+                Ok(b) => return Ok(b),
+                Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(_) => return Err(Self::is_busy(db)),
+            }
+        }
     }
 }
 impl Drop for DbBusy {
     fn drop(&mut self) {
-        switching().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        if self.inner {
+            return;
+        }
+        HELD.with(|h| h.borrow_mut().retain(|d| *d != self.db));
+        switching().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.db);
     }
+}
+
+/// A database's lock for a change that goes on outside this crate: an App's
+/// connect makes the roles and then its record, both under one hold. Taken
+/// and dropped on one thread; steps in here on that thread go on inside it.
+pub struct Held(#[allow(dead_code)] DbBusy);
+
+/// [`DbBusy::hold`] for such a change.
+pub fn hold_database(db: &str) -> Result<Held, super::ops::OpsError> {
+    DbBusy::hold(db).map(Held)
 }
 
 /// The target set up while nobody else can connect: K2's logins with their

@@ -270,6 +270,17 @@ fn real_pg_the_doctor_lists_logins_that_reach_past_their_database() {
     let v = supervisor::doctor_with(srv);
     check("plain roles aren't listed", held(&v).is_empty(), &v["heldBindRoles"], &mut fails);
 
+    // One with rights in two databases is, with both names.
+    for name in [db, r.other_db.as_str()] {
+        srv.su(name, "GRANT USAGE ON SCHEMA public TO o_plain;");
+    }
+    let v = supervisor::doctor_with(srv);
+    let both = &v["heldBindRoles"][0]["databases"];
+    check("a role with rights in two databases is listed with both", held(&v) == [(db.to_string(), "o_plain".to_string())] && both.as_array().is_some_and(|b| b.len() == 2), &v["heldBindRoles"], &mut fails);
+    for name in [db, r.other_db.as_str()] {
+        srv.su(name, "REVOKE USAGE ON SCHEMA public FROM o_plain;");
+    }
+
     // Every role that reaches past the database is, whatever way it does.
     // (pg_database_owner can't be granted to anyone.)
     let mut past: Vec<String> = srv.su(

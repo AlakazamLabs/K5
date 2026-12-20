@@ -67,6 +67,15 @@ fn the_doctor_lists_recorded_binds_and_leaves_them() {
     assert!(!sent.contains("GRANT \"") && !sent.contains("REVOKE"), "the doctor only reads: {sent}");
     assert_eq!(recorded(&db).as_deref(), Some("ops_role"));
 
+    // A plain role with rights in two databases: said, with what it means.
+    let mut two = reached(&agent, "ops_role", "ops_role", "");
+    two["databases"] = serde_json::json!([db, "shop"]);
+    ops.pg.lock().expect("pg").role_reach = Some(serde_json::json!([two]).to_string());
+    let v = supervisor::doctor_with(&ops);
+    let (listed, hint) = (&v["heldBindRoles"][0], v["hint"].as_str().expect("hint"));
+    assert!(listed["role"] == "ops_role" && listed["databases"] == serde_json::json!([db, "shop"]), "{v}");
+    assert!(hint.contains("in more than one database") && hint.contains("has its rights in each of those databases") && !hint.contains("REVOKE"), "{hint}");
+
     ops.pg.lock().expect("pg").role_reach = Some("garbage".into());
     let v = supervisor::doctor_with(&ops);
     assert_eq!(v["heldBindRoles"], serde_json::json!([]));

@@ -239,6 +239,42 @@ fn the_switch_route_is_gated() {
     let _ = f;
 }
 
+/// A step inside a change goes on; another thread's waits a little, and then
+/// says what is going on. The inner one's end leaves it held.
+#[test]
+fn a_change_goes_on_inside_itself_and_waits_for_another_ones() {
+    let outer = DbBusy::hold("app_hold").unwrap();
+    drop(DbBusy::hold("app_hold").expect("inside itself"));
+    let other = || std::thread::spawn(|| DbBusy::hold("app_hold").map(|_| ()).map_err(|e| (e.code(), e.hint().to_string()))).join().unwrap();
+    let e = other().unwrap_err();
+    assert_eq!(e.0, crate::ops::OpsError::NotReady(String::new()).code());
+    assert!(e.1.contains("another change to app_hold is running"), "{}", e.1);
+    // A step that others wait for doesn't wait itself.
+    let at_once = || {
+        std::thread::spawn(|| {
+            let t = std::time::Instant::now();
+            (DbBusy::at_once("app_hold").map(|_| ()).map_err(|e| e.hint().to_string()), t.elapsed())
+        })
+        .join()
+        .unwrap()
+    };
+    let (r, took) = at_once();
+    assert!(r.is_err_and(|h| h == e.1) && took < BUSY_WAIT, "the same answer, without the wait: {took:?}");
+    // Nor does whoever has the server-wide turn, however it asks: the one
+    // that holds the database may be waiting for the turn.
+    let (r, took) = std::thread::spawn(|| {
+        let _turn = crate::ops::turn::take();
+        let t = std::time::Instant::now();
+        (DbBusy::hold("app_hold").map(|_| ()).map_err(|e| e.hint().to_string()), t.elapsed())
+    })
+    .join()
+    .unwrap();
+    assert!(r.is_err_and(|h| h == e.1) && took < BUSY_WAIT, "with the turn it doesn't wait: {took:?}");
+    drop(outer);
+    other().expect("free again");
+    at_once().0.expect("free again");
+}
+
 /// Re-review N4: one switch of a database at a time.
 #[test]
 fn a_second_switch_of_the_same_database_is_refused_while_one_runs() {

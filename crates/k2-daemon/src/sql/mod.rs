@@ -495,6 +495,9 @@ impl SqlHost for DaemonSqlHost {
         crate::sew::store::load().is_some_and(|r| r.status != "removed")
     }
 
+    fn update_settled(&self) -> bool {
+        crate::update_routes::confirmed()
+    }
     fn file_owner_notice(&self, title: &str, body: &str) {
         #[cfg(not(test))]
         if let Err(e) = crate::feedback_routes::file_owner_notice(
