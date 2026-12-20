@@ -567,7 +567,8 @@ export function DesktopRailTiles(): React.JSX.Element {
         role="group"
         aria-label="Workspaces"
       >
-        <div className="flex flex-col items-center" style={{ gap, paddingTop: 6, paddingBottom: 18 }}>
+        {/* The list's end clears the bottom fade (desktop-sidebar-tiles.css). */}
+        <div className="dsl-rail-list flex flex-col items-center" style={{ gap, paddingTop: 6 }}>
           {zone('pinned', pinned)}
           {zone('unpinned', rest)}
         </div>
