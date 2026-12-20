@@ -35,6 +35,8 @@ cargo test -q --locked --workspace --doc   # the doc examples: --all-targets lea
 if [ "$FUZZ" = 1 ]; then
   RUSTFLAGS="--cfg fuzzing" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/fuzz-check" cargo check -q --locked --manifest-path fuzz/Cargo.toml --lib --bins
 fi
+# what a plain run leaves out, each test by name and counted apart
+sh scripts/not-run.sh
 sh scripts/check-licences.sh
 sh scripts/oss-check.sh
 sh scripts/check-private.sh

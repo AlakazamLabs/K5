@@ -33,14 +33,14 @@
 //! identity rule within a family, and `placed_id` as a weak ID that only ever suggests a
 //! candidate.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::{self, Read};
 
 use k2_mpc_base::anchor::{AnchorJudgment, AnchorRules, CandidateWhy};
 use k2_mpc_base::errors::ErrorEntry;
 use k2_mpc_base::index::{
-    cut_text, Digest, DigestStream, DraftNode, IndexDraft, IndexLimits, IndexRefused, IndexSpec,
-    IndexVerbs, NodeRect, INDEX_ATTR_VALUE_MAX, INDEX_NAME_MAX, INDEX_TEXT_MAX,
+    cut_text, Attrs, Digest, DigestStream, DraftNode, IndexDraft, IndexLimits, IndexRefused,
+    IndexSpec, IndexVerbs, NodeRect, INDEX_ATTR_VALUE_MAX, INDEX_NAME_MAX, INDEX_TEXT_MAX,
 };
 use k2_mpc_base::index::{Fingerprint, IndexNode};
 use k2_mpc_base::session::{AgentWrites, BlobPack, BlobVerb, HoldReach};
@@ -465,7 +465,7 @@ fn node_of(
     };
     let pixels_irrelevant = record.flags.bit4_useful() && record.flags.pixel_data_irrelevant();
     let vector = has(record, VECTOR_KEYS);
-    let mut attrs = BTreeMap::new();
+    let mut attrs = Attrs::new();
     let mut text = None;
     let mut text_cut = false;
     let kind = match section.as_ref().map(|s| s.kind) {

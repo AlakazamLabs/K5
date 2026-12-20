@@ -114,13 +114,13 @@ fn compare_with_oracle(name: &str, d: &IndexDraft, tsv: &str, tally: &mut Tally)
             chk("bounds", got == want);
         }
         if f[5] != "?" {
-            chk("opacity", n.attrs["opacity"] == f[5]);
+            chk("opacity", &n.attrs["opacity"] == f[5]);
         }
         if f[6] != "?" {
-            chk("blend", n.attrs["blend"] == f[6].trim_end());
+            chk("blend", &n.attrs["blend"] == f[6].trim_end());
         }
         if f[7] != "?" {
-            chk("clipped", (n.attrs["clipped"] == "true") == (f[7] == "1"));
+            chk("clipped", (&n.attrs["clipped"] == "true") == (f[7] == "1"));
         }
         if let Some(want) = unhex(f[8]).filter(|_| f[8] != "?") {
             chk("name", n.name == want);
@@ -129,17 +129,14 @@ fn compare_with_oracle(name: &str, d: &IndexDraft, tsv: &str, tally: &mut Tally)
             chk("text", n.text.as_deref() == unhex(f[9]).as_deref());
         }
         if f[10] != "?" && f[10] != "-" {
-            chk(
-                "placed_id",
-                n.attrs.get("placed_id").map(String::as_str) == Some(f[10]),
-            );
+            chk("placed_id", n.attrs.get("placed_id") == Some(f[10]));
         }
         if f[11] != "?" && f[11] != "-" {
             let want = match f[11] {
                 "data" => Some("embedded"),
                 _ => None,
             };
-            let got = n.attrs.get("smart_source").map(String::as_str);
+            let got = n.attrs.get("smart_source");
             let same = match want {
                 Some(w) => got == Some(w),
                 None => got.is_some_and(|g| g.starts_with("linked:")),
@@ -157,7 +154,7 @@ fn every_public_corpus_file_indexes_and_agrees_with_both_readers() {
         .expect("PSD_PUBLIC_CORPUS: the public corpus's folder (scripts/fetch-corpus.sh)");
     let oracle = std::env::var_os("PSD_TOOLS_ORACLE");
     if oracle.is_none() {
-        eprintln!("public corpus: psd-tools oracle skipped (PSD_TOOLS_ORACLE is not set)");
+        eprintln!("NOT RUN: the comparison with the psd-tools trees: PSD_TOOLS_ORACLE is not set");
     }
     let dir = Path::new(&dir);
     let manifest = std::fs::read_to_string(concat!(

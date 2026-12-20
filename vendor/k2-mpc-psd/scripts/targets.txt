@@ -11,7 +11,7 @@ k2-mpc-psd|doctest|k2_mpc_psd||check
 k2-mpc-psd|feature|differential||check
 k2-mpc-psd|feature|mutants||check
 k2-mpc-psd|example|fuzz_seeds||built-only:check: writes the fuzz seed corpus
-k2-mpc-psd|example|layers||built-only:check: lists a file's layers as the pack indexes them, run by hand
+k2-mpc-psd|example|layers||built-only:check: prints a file's layers as the pack indexes them, for a person to read (the README shows it); it asserts nothing; clippy and the suite build it
 k2-mpc-psd|test|pack||check
 k2-mpc-psd|test|corpus_counts||check
 k2-mpc-psd|test|pack_anchor||check
@@ -34,9 +34,9 @@ photocraft-psd|feature|serde||product: upstream's optional serde derives; no hos
 photocraft-psd|feature|testgen||check
 photocraft-psd|feature|corpus||excluded: upstream's real-file corpus test, replaced by the pack's counts-only corpus row (Steward: no names in logs)
 photocraft-psd|test|corpus|corpus|excluded: replaced by the pack's counts-only corpus row (Steward: no names in logs)
-photocraft-psd|example|atn_dump||built-only:check: upstream's dump tool, run by hand
-photocraft-psd|example|bench_layer_block||built-only:check: upstream's measurement, run by hand
-photocraft-psd|example|big_psb||built-only:check: writes multi-gigabyte files for large-file tests, run by hand
+photocraft-psd|example|atn_dump||built-only:check: upstream's dump tool: prints the actions of .atn files for a person to read and asserts nothing; clippy and the suite build it
+photocraft-psd|example|bench_layer_block||built-only:check: upstream's measurement: prints timings of a release build and asserts nothing; clippy and the suite build it
+photocraft-psd|example|big_psb||built-only:check: upstream's writer of multi-gigabyte fixtures for its own large-file tests, which this repo doesn't carry; it asserts nothing; clippy and the suite build it
 photocraft-psd|test|builder||check
 photocraft-psd|test|layer_block_order||check
 photocraft-psd|test|malformed||check

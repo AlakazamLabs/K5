@@ -163,16 +163,16 @@ fn kinds_and_the_tree_parent_first_top_to_bottom() {
     );
     let by = |name: &str| d.nodes.iter().find(|n| n.name == name).unwrap();
     assert_eq!(by("Title").text.as_deref(), Some("Hello"));
-    assert_eq!(by("Logo").attrs["placed_id"], "uuid-1");
+    assert_eq!(&by("Logo").attrs["placed_id"], "uuid-1");
     assert_eq!(
-        by("Logo").weak["placed_id"],
+        &by("Logo").weak["placed_id"],
         "uuid-1",
         "a weak ID for anchors"
     );
-    assert_eq!(by("Levels").attrs["adjustment_key"], "levl");
-    assert_eq!(by("Solid").attrs["fill_key"], "SoCo");
+    assert_eq!(&by("Levels").attrs["adjustment_key"], "levl");
+    assert_eq!(&by("Solid").attrs["fill_key"], "SoCo");
     assert_eq!(
-        by("Box").attrs["fill_key"],
+        &by("Box").attrs["fill_key"],
         "SoCo",
         "a shape keeps its fill"
     );
@@ -339,14 +339,14 @@ fn visibility_bounds_and_attributes() {
         })
     );
     assert_eq!(flat.bounds, None, "an empty rectangle has no bounds");
-    assert_eq!(clip.attrs["opacity"], "128");
-    assert_eq!(clip.attrs["fill_opacity"], "200");
-    assert_eq!(clip.attrs["clipped"], "true");
-    assert_eq!(clip.attrs["locks"], "transparent,position");
-    assert_eq!(clip.attrs["blend"], "norm");
-    assert_eq!(flat.attrs["fill_opacity"], "255");
-    assert_eq!(flat.attrs["clipped"], "false");
-    assert_eq!(flat.attrs["locks"], "none");
+    assert_eq!(&clip.attrs["opacity"], "128");
+    assert_eq!(&clip.attrs["fill_opacity"], "200");
+    assert_eq!(&clip.attrs["clipped"], "true");
+    assert_eq!(&clip.attrs["locks"], "transparent,position");
+    assert_eq!(&clip.attrs["blend"], "norm");
+    assert_eq!(&flat.attrs["fill_opacity"], "255");
+    assert_eq!(&flat.attrs["clipped"], "false");
+    assert_eq!(&flat.attrs["locks"], "none");
 
     // a group's blend is its divider's
     let mut folder = Lay::new("P");
@@ -359,8 +359,8 @@ fn visibility_bounds_and_attributes() {
         &[],
         &[],
     ));
-    assert_eq!(d.nodes[0].attrs["blend"], "pass");
-    assert_eq!(d.nodes[1].attrs["blend"], "norm");
+    assert_eq!(&d.nodes[0].attrs["blend"], "pass");
+    assert_eq!(&d.nodes[1].attrs["blend"], "norm");
 }
 
 #[test]
@@ -437,13 +437,13 @@ fn a_smart_objects_source_comes_from_the_linked_file_blocks() {
     ];
     let d = draft(&psd_file(false, &layers, &globals, &[]));
     assert_eq!(names(&d), ["Gone", "Out", "In"]);
-    assert_eq!(d.nodes[2].attrs["smart_source"], "embedded");
+    assert_eq!(&d.nodes[2].attrs["smart_source"], "embedded");
     assert_eq!(
-        d.nodes[1].attrs["smart_source"], "linked:pic.png",
+        &d.nodes[1].attrs["smart_source"], "linked:pic.png",
         "the file name, never its path"
     );
     assert!(!d.nodes[0].attrs.contains_key("smart_source"), "not listed");
-    assert_eq!(d.nodes[0].attrs["placed_id"], "uuid-3");
+    assert_eq!(&d.nodes[0].attrs["placed_id"], "uuid-3");
 }
 
 #[test]
@@ -627,7 +627,7 @@ fn the_draft_does_not_depend_on_how_the_stream_is_split() {
     );
     let whole = index_with(&f, &limits()).unwrap();
     assert_eq!(names(&whole), ["g", "s", "a"]);
-    assert_eq!(whole.nodes[1].attrs["smart_source"], "linked:pic.png");
+    assert_eq!(&whole.nodes[1].attrs["smart_source"], "linked:pic.png");
     for step in [1, 2, 7, 64, 4096] {
         let split = index_psd(&mut Stepped { data: &f, step }, &limits()).unwrap();
         assert_eq!(split, whole, "step {step}");
