@@ -235,11 +235,21 @@ pub fn ready_profile(live: &LiveSession, provider: &str) -> InjectionProfile {
 /// The longest a first message waits for an added model's prompt.
 pub(crate) const FIRST_PROMPT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Somebody else waits for the prompt of the just-started session `id`.
-pub(crate) fn start_waited_for(id: &SessionId) {
+/// A wake's own wait for the prompt of the just-started session `id` begins
+/// now, by the same rule, so the next message needn't wait again: when it
+/// began.
+pub(crate) fn waiting_from(id: &SessionId) -> std::time::Instant {
     if let Some(w) = started(id).and_then(|s| s.waited) {
         *w.lock().unwrap_or_else(|p| p.into_inner()) = true;
     }
+    std::time::Instant::now()
+}
+
+/// `then`, once `live` can read ([`wait_for_start`]): what is typed next
+/// comes after the wait.
+pub(crate) fn after_start<T>(live: &LiveSession, then: impl FnOnce() -> T) -> T {
+    wait_for_start(live);
+    then()
 }
 
 /// Before anything is typed into `live`: the first message to an added model

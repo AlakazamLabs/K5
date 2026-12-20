@@ -72,8 +72,8 @@ bite "a size too small for the instructions is offered" crates/k2-core/src/model
 PKG=k2-core build --lib
 
 # ── the real dispatcher, a program that loads for two seconds ──
-bite "the first message is typed while it loads" $D/workspace_msg.rs '    crate::session_preset::wait_for_start(live);
-' '' the_first_message_waits_until_the_model_can_read
+bite "the first message is typed while it loads" $D/session_preset.rs '    wait_for_start(live);
+    then()' '    then()' the_first_message_waits_until_the_model_can_read
 build --test it_chat
 
 echo "add-model bites: $pass caught, $fail not"
