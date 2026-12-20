@@ -1257,6 +1257,9 @@ fn create_database_inner(
     named: Option<&str>,
 ) -> Result<serde_json::Value, OpsError> {
     require_running()?;
+    // The look at the records and what is made from it are one step: no
+    // grant, restore or drop changes a workspace's login in between.
+    let _turn = turn::take();
     if test {
         if name_override.map(str::trim).is_some_and(|s| !s.is_empty()) {
             return Err(OpsError::Usage(
@@ -1299,14 +1302,16 @@ fn create_database_inner(
     }
     let client_id = client_id.map(str::trim).filter(|s| !s.is_empty());
 
-    let (used, existing) = {
+    // A database already there is answered once the records' lock is let
+    // go: its DSN asks Postgres.
+    let (used, there) = 'look: {
         let db = k2_core::db::shared();
         let conn = db.lock();
         if test {
             if let Some(cid) = client_id {
                 if let Some(row) = load_test_by_client(&conn, project_id, cid) {
                     let used = count_active(&conn, project_id);
-                    return test_dsn_json(ops, secrets, &row, true, used, cap);
+                    break 'look (used, Some((row, true)));
                 }
             }
             if load_test_row(&conn, project_id).is_some() {
@@ -1316,7 +1321,7 @@ fn create_database_inner(
                 ));
             }
             let used = count_active(&conn, project_id);
-            (used, false)
+            (used, None)
         } else {
             if let Some(cid) = client_id {
                 if let Some(row) = load_active_by_client(&conn, project_id, cid) {
@@ -1324,16 +1329,7 @@ fn create_database_inner(
                         refuse_other_major(&conn, &row, major, &format!("--id {cid}"))?;
                         refuse_other_cluster(&conn, &row, named, &format!("--id {cid}"))?;
                         let used = count_active(&conn, project_id);
-                        return dsn_json(
-                            ops,
-                            secrets,
-                            &row,
-                            ResolvedVia::Owned,
-                            project_id,
-                            true,
-                            used,
-                            cap,
-                        );
+                        break 'look (used, Some((row, false)));
                     }
                 }
                 // A new --id is a new database (0.46.10, cap 25): without
@@ -1349,16 +1345,7 @@ fn create_database_inner(
                 refuse_other_major(&conn, &row, major, &format!("the name {name}"))?;
                 refuse_other_cluster(&conn, &row, named, &format!("the name {name}"))?;
                 let used = count_active(&conn, project_id);
-                return dsn_json(
-                    ops,
-                    secrets,
-                    &row,
-                    ResolvedVia::Owned,
-                    project_id,
-                    true,
-                    used,
-                    cap,
-                );
+                break 'look (used, Some((row, false)));
             }
             let used = count_active(&conn, project_id);
             if cap != 0 && used >= cap {
@@ -1368,10 +1355,16 @@ fn create_database_inner(
                      or ask your human to raise the cap ('{CLI_NAME} db cap <n>', owner only)."
                 )));
             }
-            (used, false)
+            (used, None)
         }
     };
-    let _ = existing;
+    if let Some((row, test_row)) = there {
+        return if test_row {
+            test_dsn_json(ops, secrets, &row, true, used, cap)
+        } else {
+            dsn_json(ops, secrets, &row, ResolvedVia::Owned, project_id, true, used, cap)
+        };
+    }
 
     refuse_names_in_use(project_id, &name)?;
 
@@ -2302,6 +2295,9 @@ pub fn drop_database_db(
     let row = target_row(project_id, db)?;
     refuse_if_moving(&row.name)?;
     let _busy = crate::switch::DbBusy::at_once(&row.name)?;
+    // Its roles go in the same turn as its records: no grant or create
+    // makes or looks at a workspace's login in between.
+    let _turn = turn::take();
     let sql = format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = {name};\n\
          DROP DATABASE IF EXISTS {ident};",

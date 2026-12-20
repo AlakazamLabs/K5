@@ -1170,3 +1170,49 @@ fn health_keeps_the_four_fields_backups_ship_reads() {
     assert_eq!(at("/archiver/lastFailedAt"), serde_json::Value::Null, "lastFailedAt: null (or a string) at health.archiver");
     assert_eq!(at("/archiver/currentLsn"), serde_json::json!("0/1A2B3C4D"), "currentLsn: text at health.archiver");
 }
+
+/// A create and a drop each wait for the server-wide turn: the look at the
+/// records and the roles they make or take away are one step, never
+/// beside a grant, restore or another create of the same login.
+#[test]
+fn a_create_and_a_drop_wait_for_the_turn() {
+    use std::time::Duration;
+    let _g = crate::sql_server_test_lock();
+    reset(Some(17));
+    record(17, 5432, "k2");
+    let ops = FakeSystemOps::baked();
+    let secrets = MemSecretStore::default();
+    let (pid, _) = insert_project("turn-create-drop");
+    let status = |pid: &str| -> Vec<String> {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mut st = conn.prepare("SELECT status FROM sql_databases WHERE project_id = ?1").unwrap();
+        st.query_map([pid], |r| r.get::<_, String>(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let turn = ops::turn::take();
+        s.spawn(|| {
+            let got = ops::create_database(&ops, &secrets, &pid, 1, None, None).map(|_| ()).map_err(|e| e.hint().to_string());
+            tx.send(got).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "a create waits while another step has the turn");
+        assert!(status(&pid).is_empty(), "and makes nothing meanwhile");
+        drop(turn);
+        rx.recv_timeout(Duration::from_secs(20)).expect("then it goes on").expect("and makes it");
+    });
+    assert_eq!(status(&pid), ["active"]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let turn = ops::turn::take();
+        s.spawn(|| {
+            let got = ops::drop_database_db(&ops, &pid, None).map(|_| ()).map_err(|e| e.hint().to_string());
+            tx.send(got).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "a drop waits while another step has the turn");
+        assert_eq!(status(&pid), ["active"], "and takes nothing away meanwhile");
+        drop(turn);
+        rx.recv_timeout(Duration::from_secs(20)).expect("then it goes on").expect("and drops it");
+    });
+    assert_eq!(status(&pid), ["dropped"]);
+}
