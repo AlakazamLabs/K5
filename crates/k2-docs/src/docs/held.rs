@@ -166,6 +166,26 @@ impl State {
         if gone.agent && last_of_pid {
             self.changed(&key.space, now);
         }
+        self.forget_if_none_held(&key.space);
+    }
+
+    /// The paths of `space` an agent holds now.
+    fn held_paths(&self, space: &str) -> BTreeSet<String> {
+        self.docs
+            .iter()
+            .filter(|(k, recs)| k.space == space && recs.iter().any(|r| r.agent))
+            .map(|(k, _)| k.path.clone())
+            .collect()
+    }
+
+    /// No agent holds a doc of `space` any more: what was kept about its
+    /// layout goes too, so the next hold starts from the layout as it is
+    /// then (a kept tab set would hide the first change after it).
+    fn forget_if_none_held(&mut self, space: &str) {
+        if self.held_paths(space).is_empty() {
+            self.tabs.remove(space);
+            self.layout_dirty.remove(space);
+        }
     }
 
     /// The session of `key` closed (deleted, demoted, promoted, switched,
@@ -176,6 +196,7 @@ impl State {
                 self.changed(&key.space, now);
             }
         }
+        self.forget_if_none_held(&key.space);
     }
 
     /// `k5 doc mv`: the doc's key moved; its holds go with it.
@@ -188,6 +209,7 @@ impl State {
                 self.changed(&new.space, now);
             }
         }
+        self.forget_if_none_held(&old.space);
     }
 
     /// `pid` made a call on `key`: read its state again soon (an edit, a
@@ -237,7 +259,9 @@ impl State {
         };
         let was = r.sig.replace(sig);
         let next = if sig.editing {
-            Some(last_edit.map_or(now + RECHECK_MS, |t| (t + EDITING_MS).max(now + 1)))
+            let until = last_edit.map_or(now + RECHECK_MS, |t| (t + EDITING_MS).max(now + 1));
+            // A claim can lapse before the minute is up: read again sooner.
+            Some(if sig.claims > 0 { until.min(now + RECHECK_MS) } else { until })
         } else if sig.editor || sig.claims > 0 {
             Some(now + RECHECK_MS)
         } else {
@@ -257,8 +281,14 @@ impl State {
     }
 
     /// The files `space`'s layout shows as a tab now: a different set
-    /// than last seen is a change.
+    /// than last seen, among the docs agents hold there, is a change (a
+    /// tab for any other file changes nothing in the list).
     pub fn apply_tabs(&mut self, space: &str, shown: BTreeSet<String>, now: u64) {
+        let held = self.held_paths(space);
+        if held.is_empty() {
+            return;
+        }
+        let shown: BTreeSet<String> = shown.intersection(&held).cloned().collect();
         if self.tabs.get(space) != Some(&shown) {
             self.tabs.insert(space.to_string(), shown);
             self.changed(space, now);
@@ -268,7 +298,11 @@ impl State {
     /// The route saw `space`'s tab set: kept only when none was, so a
     /// layout change the tick hasn't compared yet still goes out.
     pub fn saw_tabs(&mut self, space: &str, shown: &BTreeSet<String>) {
-        self.tabs.entry(space.to_string()).or_insert_with(|| shown.clone());
+        let held = self.held_paths(space);
+        if held.is_empty() {
+            return;
+        }
+        self.tabs.entry(space.to_string()).or_insert_with(|| shown.intersection(&held).cloned().collect());
     }
 
     /// The events due: each workspace whose first unsent change is
@@ -371,6 +405,8 @@ pub fn clear() {
     let mut s = state();
     let spaces: BTreeSet<String> = s.docs.keys().map(|k| k.space.clone()).collect();
     s.docs.clear();
+    s.tabs.clear();
+    s.layout_dirty.clear();
     let now = host::now_ms();
     for sp in spaces {
         s.changed(&sp, now);
@@ -708,6 +744,59 @@ mod tests {
         let r = s.revision_of("ws-a");
         s.apply_tabs("ws-a", set(&["c.md"]), 8_000);
         assert!(s.revision_of("ws-a") > r);
+    }
+
+    /// The last agent leaves while its doc has a tab; the tab is closed
+    /// with nobody holding anything; the agent holds it again (no tab),
+    /// and then it gets a tab: that is a change, never hidden by the tab
+    /// set kept from before the leave.
+    #[test]
+    fn a_tab_after_the_last_agent_left_and_came_back_is_a_change() {
+        let mut s = State::new(0);
+        let k = key("ws-a", "a.md");
+        let c = conns(2);
+        let set = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
+        s.opened(&k, "agent:x", c[0], true, 1_000);
+        s.saw_tabs("ws-a", &set(&["a.md"]));
+        s.on_left(&k, c[0], 2_000);
+        s.layout_saved("ws-a");
+        assert!(s.take_layout_dirty().is_empty(), "nobody holds a doc there: nothing to read");
+        s.opened(&k, "agent:x", c[1], true, 3_000);
+        s.saw_tabs("ws-a", &set(&[]));
+        let _ = s.due_emits(10_000);
+        let r = s.revision_of("ws-a");
+        s.apply_tabs("ws-a", set(&["a.md"]), 11_000);
+        assert!(s.revision_of("ws-a") > r, "a.md got a tab again: a change");
+        assert_eq!(s.due_emits(11_500).len(), 1, "and an event");
+    }
+
+    /// A person opening or closing a tab for a file no agent holds
+    /// changes nothing in the list: no event.
+    #[test]
+    fn a_tab_for_a_file_no_agent_holds_is_no_change() {
+        let mut s = State::new(0);
+        let set = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
+        s.opened(&key("ws-a", "a.md"), "agent:x", conns(1)[0], true, 1_000);
+        s.saw_tabs("ws-a", &set(&["notes.md"]));
+        let _ = s.due_emits(10_000);
+        let r = s.revision_of("ws-a");
+        s.apply_tabs("ws-a", set(&["notes.md", "other.md"]), 11_000);
+        s.apply_tabs("ws-a", set(&[]), 12_000);
+        assert_eq!(s.revision_of("ws-a"), r, "tabs for files nobody holds: no change");
+        assert!(s.due_emits(20_000).is_empty());
+    }
+
+    /// Editing with a claim: read again within the recheck time, not only
+    /// when the editing minute is up (a claim can lapse first).
+    #[test]
+    fn editing_with_a_claim_is_read_again_within_the_recheck_time() {
+        let mut s = State::new(0);
+        let k = key("ws-a", "a.md");
+        let c = conns(1)[0];
+        s.opened(&k, "agent:x", c, true, 1_000);
+        let _ = s.due_checks(1_000 + FIRST_CHECK_MS);
+        s.apply_check(&k, c, Some((Sig { editor: true, editing: true, claims: 1 }, Some(2_000))), 2_000);
+        assert_eq!(s.due_checks(2_000 + RECHECK_MS).len(), 1, "due at the recheck time, before the minute is up");
     }
 
     #[test]

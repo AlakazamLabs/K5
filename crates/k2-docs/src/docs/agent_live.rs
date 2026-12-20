@@ -95,7 +95,7 @@ pub(super) fn other_workspace(named: &str) -> CliResponse {
 /// An agent's workspace, pinned from the query and the body on their own
 /// (the body would otherwise win over the query): each one, when present,
 /// must name the agent's own workspace. People aren't pinned.
-fn pin_own(caller: &DocCaller, params: &HashMap<String, String>, body: &Value) -> Result<(), CliResponse> {
+pub(super) fn pin_own(caller: &DocCaller, params: &HashMap<String, String>, body: &Value) -> Result<(), CliResponse> {
     let DocCaller::Agent { project_id, .. } = caller else { return Ok(()) };
     let from_body = match body.get("workspace") {
         None | Some(Value::Null) => None,

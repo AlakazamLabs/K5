@@ -45,8 +45,9 @@ pub fn file_tab_paths(layout: &Value) -> Vec<String> {
 }
 
 /// `file` (absolute) inside `root`, `/`-separated; `None` outside it. A
-/// path that doesn't start with `root` as written is compared once more
-/// in its canonical form (a symlinked home, `/var` and `/private/var`).
+/// file that exists is compared in its canonical form, the way a doc's own
+/// path is resolved (an in-workspace symlink, a symlinked home, `/var` and
+/// `/private/var` name the file they lead to); one that doesn't, as written.
 pub fn rel_in(root: &Path, file: &str) -> Option<String> {
     let strip = |f: &Path, r: &Path| -> Option<String> {
         let rel = f.strip_prefix(r).ok()?;
@@ -54,12 +55,11 @@ pub fn rel_in(root: &Path, file: &str) -> Option<String> {
         (!s.is_empty()).then_some(s)
     };
     let f = Path::new(file);
-    if let Some(r) = strip(f, root) {
-        return Some(r);
+    if let Ok(cf) = dunce::canonicalize(f) {
+        let cr = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        return strip(&cf, &cr);
     }
-    let cf = dunce::canonicalize(f).ok()?;
-    let cr = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    strip(&cf, &cr)
+    strip(f, root)
 }
 
 /// The workspace-relative files `layout` shows as a tab (any column).
@@ -85,7 +85,7 @@ pub fn shown_files(project_id: &str, root: &Path) -> Result<BTreeSet<String>, St
 /// app's `serializeTab(makeFileTab(file))` writes: unpinned, unlocked.
 pub fn file_tab_json(file: &str) -> Value {
     let pane = uuid::Uuid::new_v4().to_string();
-    let title = file.rsplit('/').find(|s| !s.is_empty()).unwrap_or(file);
+    let title = file.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(file);
     json!({
         "id": uuid::Uuid::new_v4().to_string(),
         "title": title,
@@ -106,28 +106,68 @@ pub fn file_tab_json(file: &str) -> Value {
     })
 }
 
-/// Add a tab for `rel` (inside `root`) to the end of `layout`'s first
-/// column, unless a column shows it already. Returns whether it added one.
-/// Nothing else changes: no selected tab, no focused column.
-pub fn add_file_tab(layout: &mut Value, root: &Path, rel: &str) -> bool {
-    if shown_in(layout, root).contains(rel) {
-        return false;
+/// The most tabs (all columns together) a layout may hold for a tab to be
+/// added to it by [`add_file_tab`]: a runaway `doc open --tab` stops here
+/// instead of growing every client's layout without end.
+pub const TAB_CAP: usize = 100;
+
+/// What [`add_file_tab`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddTab {
+    Added,
+    /// A column shows the file already: nothing changed.
+    Already,
+    /// The layout holds [`TAB_CAP`] tabs or more: nothing changed.
+    Full,
+}
+
+/// `rel` (`/`-separated, inside `root`) as a path under `root`, joined part
+/// by part so the separators are the system's own.
+fn path_under(root: &Path, rel: &str) -> std::path::PathBuf {
+    let mut p = root.to_path_buf();
+    for part in rel.split('/').filter(|s| !s.is_empty()) {
+        p.push(part);
     }
-    let file = root.join(rel).to_string_lossy().into_owned();
+    p
+}
+
+/// Add a tab for `rel` (inside `root`) to the end of `layout`'s first
+/// column, unless a column shows it already or the layout is full.
+/// Nothing else changes: no selected tab, no focused column.
+pub fn add_file_tab(layout: &mut Value, root: &Path, rel: &str) -> AddTab {
+    if shown_in(layout, root).contains(rel) {
+        return AddTab::Already;
+    }
+    if columns(layout).count() >= TAB_CAP {
+        return AddTab::Full;
+    }
+    let file = path_under(root, rel).to_string_lossy().into_owned();
     let tab = file_tab_json(&file);
     match layout.get_mut("tabs").and_then(Value::as_array_mut) {
         Some(tabs) => tabs.push(tab),
         None => layout["tabs"] = Value::Array(vec![tab]),
     }
-    true
+    AddTab::Added
 }
 
 /// [`add_file_tab`] on the workspace's saved layout, through the
 /// revision-checked write ([`crate::sidecar::edit_layout`]: compare and
 /// set, tried again on a concurrent save). `Unchanged` when a tab for the
-/// file is already there.
+/// file is already there; an error when the layout is full.
 pub fn ensure_file_tab(project_id: &str, root: &Path, rel: &str) -> Result<LayoutWrite, String> {
-    crate::sidecar::edit_layout(project_id, |layout| add_file_tab(layout, root, rel))
+    let mut full = false;
+    let r = crate::sidecar::edit_layout(project_id, |layout| match add_file_tab(layout, root, rel) {
+        AddTab::Added => true,
+        AddTab::Already => false,
+        AddTab::Full => {
+            full = true;
+            false
+        }
+    })?;
+    if full && matches!(r, LayoutWrite::Unchanged { .. }) {
+        return Err(format!("the workspace has {TAB_CAP} tabs or more: close some, then ask again"));
+    }
+    Ok(r)
 }
 
 #[cfg(test)]
@@ -176,7 +216,7 @@ mod tests {
             "splitCount": 2,
         });
         let mut layout = before.clone();
-        assert!(add_file_tab(&mut layout, root, "notes/plan.md"), "a new tab");
+        assert_eq!(add_file_tab(&mut layout, root, "notes/plan.md"), AddTab::Added, "a new tab");
         let tabs = layout["tabs"].as_array().expect("tabs");
         assert_eq!(tabs.len(), 3, "{layout}");
         assert_eq!(&tabs[..2], &before["tabs"].as_array().expect("tabs")[..], "the earlier tabs are as they were");
@@ -189,18 +229,58 @@ mod tests {
         }
         // Again: it is there now, in the first column; nothing changes.
         let once = layout.clone();
-        assert!(!add_file_tab(&mut layout, root, "notes/plan.md"), "no second tab");
+        assert_eq!(add_file_tab(&mut layout, root, "notes/plan.md"), AddTab::Already, "no second tab");
         assert_eq!(layout, once);
         // Shown in another column only: no tab is added either.
-        assert!(!add_file_tab(&mut layout, root, "c.md"), "c.md is in the second column");
+        assert_eq!(add_file_tab(&mut layout, root, "c.md"), AddTab::Already, "c.md is in the second column");
         assert_eq!(layout, once);
     }
 
     #[test]
     fn a_layout_with_no_tabs_list_gets_one() {
         let mut layout = json!({ "version": 2 });
-        assert!(add_file_tab(&mut layout, Path::new("/w/acme"), "a.md"));
+        assert_eq!(add_file_tab(&mut layout, Path::new("/w/acme"), "a.md"), AddTab::Added);
         assert_eq!(layout["tabs"].as_array().map(Vec::len), Some(1), "{layout}");
+    }
+
+    #[test]
+    fn a_full_layout_takes_no_more_tabs() {
+        let root = Path::new("/w/acme");
+        let tabs: Vec<Value> = (0..TAB_CAP - 1).map(|i| terminal_tab(&format!("t{i}"))).collect();
+        let mut layout = json!({ "version": 2, "tabs": tabs, "extraGroups": [{ "tabs": [terminal_tab("x")] }] });
+        let before = layout.clone();
+        assert_eq!(add_file_tab(&mut layout, root, "a.md"), AddTab::Full, "{TAB_CAP} tabs over two columns");
+        assert_eq!(layout, before, "nothing added");
+        // One fewer: there is room for one.
+        layout["extraGroups"][0]["tabs"] = json!([]);
+        assert_eq!(add_file_tab(&mut layout, root, "a.md"), AddTab::Added);
+        // A file already shown is Already, full or not.
+        assert_eq!(add_file_tab(&mut layout, root, "a.md"), AddTab::Already);
+    }
+
+    #[test]
+    fn a_windows_path_gets_its_file_name_as_the_title() {
+        assert_eq!(file_tab_json(r"C:\Users\ada\ws\plan.md")["title"], "plan.md");
+        assert_eq!(file_tab_json("/w/acme/notes/plan.md")["title"], "plan.md");
+        assert_eq!(path_under(Path::new("/w/acme"), "notes/plan.md"), Path::new("/w/acme").join("notes").join("plan.md"));
+    }
+
+    /// A tab opened through a symlink inside the workspace shows the file
+    /// it leads to (the doc's own path is resolved the same way): hasTab is
+    /// true for it, and --tab adds no second tab.
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_through_a_symlink_is_the_file_it_leads_to() {
+        let dir = std::env::temp_dir().join(format!("k2-layout-tabs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let root = dunce::canonicalize(&dir).expect("canonical");
+        std::fs::write(root.join("real.md"), "x\n").expect("file");
+        std::os::unix::fs::symlink(root.join("real.md"), root.join("link.md")).expect("symlink");
+        let mut layout = json!({ "version": 2, "tabs": [file_tab("l", &root.join("link.md").to_string_lossy())] });
+        let shown = shown_in(&layout, &root);
+        assert!(shown.contains("real.md") && !shown.contains("link.md"), "{shown:?}");
+        assert_eq!(add_file_tab(&mut layout, &root, "real.md"), AddTab::Already, "no duplicate tab");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

@@ -406,6 +406,22 @@ fn handle_on(
     // Another workspace's file: not connected, or a path no share reaches,
     // is answered from the request before any file metadata or content is
     // read.
+    // `open --tab` changes a workspace's shared layout: an agent, in its
+    // own workspace only. Another workspace is refused from the request
+    // alone, first: before the file, a share or the agent's rights are
+    // looked at (as the agent live-doc verbs do), so the answer is always
+    // `other_workspace`, never a missing file or a share card.
+    if path == OPEN && input.flag("tab") {
+        if let DocCaller::Agent { project_id, .. } = caller {
+            if let Err(r) = super::agent_live::pin_own(caller, params, &input.body) {
+                return r;
+            }
+            let p = input.str("path").unwrap_or_default();
+            if super::cross_gate::owner_without_disk(project_id, input.str("workspace").as_deref(), &p).is_some_and(|o| &o != project_id) {
+                return super::agent_live::other_workspace(p.trim());
+            }
+        }
+    }
     if let Some(r) = early_refusal(caller, input.str("workspace").as_deref(), &input.str("path").unwrap_or_default()) {
         if path == super::export::EXPORT {
             super::export::audit_early_refusal(None, &caller.pid(), &input, &r);

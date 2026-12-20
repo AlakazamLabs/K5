@@ -409,6 +409,16 @@ async fn agents_hold_docs_out_of_sight_and_people_see_them_by_their_rights() {
         (403, Some("other_workspace"), Some(3)),
         "another workspace's --tab: {v}"
     );
+    // Said first, from the request alone: a missing file and one not
+    // shared with B are the same refusal, never a 404 or a share card.
+    for f in ["missing.md", "plan.md"] {
+        let (st, v) = call(port, "POST", "/cli/docs/open", &agent_b, &format!("&workspace={a_id}"), Some(json!({ "path": f, "tab": true })));
+        assert_eq!(
+            (st, v["error"]["code"].as_str(), v["error"]["exit"].as_u64()),
+            (403, Some("other_workspace"), Some(3)),
+            "another workspace's {f} with --tab: {v}"
+        );
+    }
     assert_eq!(layout_of(&a_id), (after, rev_after), "a refused --tab writes nothing");
     let (st, v) = call(port, "POST", "/cli/docs/open-for", &agent_a, "", Some(json!({ "path": "plan.md", "for": "owner", "tab": true })));
     assert_eq!((st, code(&v)), (400, "bad_request"), "--tab with --for: {v}");
