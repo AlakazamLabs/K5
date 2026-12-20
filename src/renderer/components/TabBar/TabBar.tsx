@@ -65,6 +65,7 @@ import { TAB_STRIP_HEIGHT } from '@/lib/tab-strip'
 import { useRoomTabBarDrawerToggle } from '@/components/Layout/drawer-toggles'
 import { useTip } from '@/lib/tip'
 import { showTitleIfCutOff } from '@/lib/cut-off-title'
+import { HeldDocsButton } from '@/components/TabBar/HeldDocsButton'
 
 interface TabBarProps {
   cwd: string
@@ -1532,6 +1533,9 @@ export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element 
             </button>
           )}
 
+          {/* Docs agents hold with no tab: one button per workspace, on this bar (HeldDocsButton.tsx). */}
+          <HeldDocsButton room={room} cwd={cwd} />
+
           {/* Unsplit button — only when split */}
           {splitCount > 1 && (
             <button
@@ -1540,16 +1544,7 @@ export function TabBar({ cwd, groupIndex = 0 }: TabBarProps): React.JSX.Element 
               aria-label="Remove column"
               title={tip('Remove column')}
             >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 12 12"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.3"
-              >
-                <rect x="0.5" y="0.5" width="11" height="11" />
-              </svg>
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3"><rect x="0.5" y="0.5" width="11" height="11" /></svg>
             </button>
           )}
         </>
