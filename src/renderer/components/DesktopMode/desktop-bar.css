@@ -122,7 +122,8 @@ html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style:
    never bites it. A window waiting in the background is the primary
    button's pair (its fill under its label colour, 4.5:1 or more). Its
    corner is the badge radius, set on the element (DesktopDock.tsx), where
-   the shared corner shapes reach it. */
+   the shared corner shapes reach it. Its digit is the hint size, the
+   smallest the app sets for reading, with 2px above and below. */
 [data-dock-badge] {
   position: absolute;
   top: -4px;
@@ -134,7 +135,7 @@ html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style:
   box-sizing: border-box;
   display: grid;
   place-items: center;
-  font-size: 10px;
+  font-size: var(--type-sm);
   font-weight: 600;
   line-height: 1;
   pointer-events: none;
