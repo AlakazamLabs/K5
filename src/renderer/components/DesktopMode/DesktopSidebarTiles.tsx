@@ -41,6 +41,7 @@ import { addWorkspaceWithIngest } from '@/lib/add-workspace'
 import { primaryScope } from '@/kessel/server-scope'
 import { useTip } from '@/lib/tip'
 import { useAgentStatus } from '@/components/AgentStatus/useAgentStatus'
+import { showsNeedsYouRing } from '@/lib/agent-status'
 import { StatusGlyph, WorkingGrid } from '@/components/AgentStatus/StatusGlyphs'
 import ProjectAvatar from '@/components/Sidebar/ProjectAvatar'
 import ResizeHandle from '@/components/Sidebar/ResizeHandle'
@@ -266,20 +267,23 @@ function UnreadDot({ m, muted, count }: { m: TileMetrics; muted: boolean; count:
   )
 }
 
-/** The steady needs-you ring round the picture: Glass a circle, Terminal
- *  the avatar's cut square grown outward. */
+/** The steady needs-you ring round the picture, the sidebar's own ring at
+ *  tile size: Glass a circle; Terminal the avatar's cut square grown
+ *  outward, drawn by the shared chamfer (its border, its cut moved out
+ *  parallel). */
 function NeedsYouRing({ m }: { m: TileMetrics }): React.JSX.Element {
   const cut = cutRing(chamferCutFor(m.picture), m.nyOut, m.nyWidth)
   return (
     <span
       className="dsl-ny-ring"
+      data-k2-chamfer=""
       aria-hidden
       style={
         {
           inset: -m.nyOut,
-          '--dsl-ny-w': `${m.nyWidth}px`,
-          '--dsl-cut-o': `${cut.outer}px`,
-          '--dsl-cut-i': `${cut.inner}px`,
+          borderWidth: m.nyWidth,
+          '--k2-ch-cut': `${cut.outer}px`,
+          '--k2-ch-bw': `${m.nyWidth}px`,
         } as CSSProperties
       }
     />
@@ -349,7 +353,7 @@ function AgentTile({
     >
       <span className="dsl-plate" data-k2-chamfer="surface" aria-hidden />
       <span className="dsl-pic" style={{ width: m.picture, height: m.picture }}>
-        {view.status === 'needs-you' && <NeedsYouRing m={m} />}
+        {showsNeedsYouRing(view) && <NeedsYouRing m={m} />}
         <ProjectAvatar
           projectPath={project.path}
           projectName={project.name}
@@ -412,6 +416,11 @@ function useFocusPicker(): {
 const RAIL_BTN =
   'no-drag flex items-center justify-center w-8 h-8 flex-shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-wash-1)] transition-colors'
 const RAIL_DROP_INSET = { left: 4, right: 4 } as const
+/** The rail is a watch column wide: the shell's rail width for the window
+ *  buttons (`--k2-rail-w`, about 81px, 87px where they are nudged in from
+ *  a rounded corner), else the same rule here (the Windows strip, the web),
+ *  never under today's 48px. */
+const RAIL_WIDTH = 'var(--k2-rail-w, max(48px, calc(var(--k2-stoplight-spacer, 57px) + 24px + var(--dm-lights-dx, 0px))))'
 
 export function DesktopRailTiles(): React.JSX.Element {
   const tip = useTip()
@@ -486,7 +495,7 @@ export function DesktopRailTiles(): React.JSX.Element {
       data-desktop-rail-tiles=""
       data-dsl-metrics={metricsAttr(m, { railWidth, column: colW, nameGap, tileGap: gap, padY, activePicture: am.picture })}
       className="dsl-root flex flex-col items-center h-full bg-[var(--color-bg-surface)] border-r border-[var(--color-border)] flex-shrink-0"
-      style={{ width: 48 }}
+      style={{ width: RAIL_WIDTH }}
     >
       <div
         ref={scrollRef}
@@ -780,8 +789,8 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   )
 }
 
-/** Past the grid: today's row, plus the steady needs-you ring round its
- *  avatar (a row attribute; the CSS draws it). */
+/** Past the grid: today's row as it is (it wears the sidebar's own
+ *  needs-you ring), in a wrapper the drag reads. */
 function OpenRow({
   project,
   zone,
@@ -797,15 +806,8 @@ function OpenRow({
   onContextMenu: (e: React.MouseEvent, projectId: string) => void
   dragProps: React.HTMLAttributes<HTMLDivElement>
 }): React.JSX.Element {
-  const view = useAgentStatus(primaryScope(), { projectId: project.id, path: project.path, heartbeatEnabled: project.heartbeatEnabled })
   return (
-    <div
-      data-project-id={project.id}
-      data-nav-row=""
-      data-dsl-zone-item={zone}
-      data-dsl-needs-you={view.status === 'needs-you' ? '' : undefined}
-      {...dragProps}
-    >
+    <div data-project-id={project.id} data-nav-row="" data-dsl-zone-item={zone} {...dragProps}>
       <SingleProjectItem project={project} isActive={selected} onContextMenu={onContextMenu} />
       {!last && <NavRowDivider />}
     </div>
