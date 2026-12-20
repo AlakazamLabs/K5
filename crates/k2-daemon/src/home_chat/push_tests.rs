@@ -284,6 +284,7 @@ fn chat_push_event(msg: &str) -> PushEvent {
         passive: false,
         attachment_count: 0,
         attachment_kind: String::new(),
+        chat_counts: None,
     })
 }
 

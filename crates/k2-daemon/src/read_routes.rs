@@ -3,8 +3,11 @@
 //! live in [`k2_core::read_state`]; this module is the HTTP face.
 //!
 //! - `GET  /cli/thread/unread[?kind=thread|project]` →
-//!   `{ok, person, badgeKey, total, waitingTotal, byConversation:[State…], muted:[{kind,id,mutedUntil?}…],
+//!   `{ok, person, badgeKey, total, waitingTotal, chats, homeChats, homeScope, byConversation:[State…], muted:[{kind,id,mutedUntil?}…],
 //!   agents:[{projectId, waiting, working, monitoring}…]}`
+//!   (`chats` / `homeChats` / `homeScope`, home-badge-chats-v1 0.47.7: the
+//!   same state counted in chats, the phone's badge; `total` keeps counting
+//!   messages)
 //!   (`byConversation` lists conversations with something unread, a card
 //!   waiting, or a mute; `kind` filters the lists, never the totals).
 //!   `agents` (0.47.7, for a watch's tiles): what each agent's main chat is
@@ -204,6 +207,18 @@ pub fn state_json(item: &ReadItem) -> serde_json::Value {
 fn with_totals(mut v: serde_json::Value, t: Totals) -> serde_json::Value {
     v["total"] = serde_json::json!(t.total);
     v["waitingTotal"] = serde_json::json!(t.waiting_total);
+    v
+}
+
+/// [`with_totals`] for a person, plus the same state in chats
+/// (home-badge-chats-v1): `chats`, `homeChats` (numbers) and `homeScope`
+/// (`"home"`: this server keeps the person's Homes; `"all"`: it doesn't,
+/// and `homeChats` is every chat).
+fn with_person_totals(v: serde_json::Value, t: Totals) -> serde_json::Value {
+    let mut v = with_totals(v, t);
+    v["chats"] = serde_json::json!(t.chats.chats);
+    v["homeChats"] = serde_json::json!(t.chats.home_chats);
+    v["homeScope"] = serde_json::json!(t.chats.home_scope());
     v
 }
 
@@ -782,6 +797,11 @@ fn handle_unread(person: &Person, f: &Fields) -> CliResponse {
             "badgeKey": badge_key,
             "total": summary.totals.total,
             "waitingTotal": summary.totals.waiting_total,
+            // home-badge-chats-v1: the same state in chats (the phone's
+            // badge), never messages.
+            "chats": summary.totals.chats.chats,
+            "homeChats": summary.totals.chats.home_chats,
+            "homeScope": summary.totals.chats.home_scope(),
             "byConversation": items.iter().map(|i| state_json(i)).collect::<Vec<_>>(),
             "muted": muted,
             // 0.47.7: per agent, its main chat waits on you, works, or monitors.
@@ -816,7 +836,7 @@ fn state_after(person: &Person, kind: &str, id: &str, changed: bool, read_to: Op
             None => crate::badge_push::trigger(&person.key),
         }
     }
-    let mut v = with_totals(state_json(&item), totals);
+    let mut v = with_person_totals(state_json(&item), totals);
     v["ok"] = serde_json::json!(true);
     v["changed"] = serde_json::json!(changed);
     CliResponse::ok_json(v.to_string())
@@ -905,7 +925,7 @@ fn handle_read_all(person: &Person, f: &Fields, login: &str) -> CliResponse {
     if changed {
         crate::badge_push::read_moved_many(&person.key, KIND_THREAD, marked);
     }
-    CliResponse::ok_json(with_totals(v, totals).to_string())
+    CliResponse::ok_json(with_person_totals(v, totals).to_string())
 }
 
 fn handle_mute(person: &Person, f: &Fields, login: &str) -> CliResponse {

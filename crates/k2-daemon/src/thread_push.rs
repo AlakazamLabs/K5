@@ -46,6 +46,13 @@
 //! person's `unreadTotal` / `waitingTotal` (strings, read at flush) so the
 //! phone's badge is right; never `aps.badge` (TP27).
 //!
+//! **Home (home-badge-chats-v1, 0.47.7).** On a server that keeps a
+//! person's Homes, an agent's posts push them only when the agent is on
+//! their Home; a person whose Homes live on another server hears every
+//! agent. Every push also carries `chats` / `homeChats` /
+//! `homeScope`: the same state counted in chats, never messages. Project
+//! chat lines and permission or approval cards are not filtered by Home.
+//!
 //! The [`Coalescer`] is pure state + an injected [`PushEnv`], so tests drive
 //! it with a fake clock and a capture sink (no network, no sleeps). The
 //! daemon holds one global instance ticked once a second.
@@ -120,7 +127,9 @@ pub struct PreviewSplit {
 /// What the coalescer needs from the daemon.
 pub trait PushEnv {
     /// Everyone who would get a push for `project_id` right now, ignoring
-    /// who is viewing (§6.2 steps 1–3).
+    /// who is viewing (§6.2 steps 1–3), and (home-badge-chats-v1) only the
+    /// people who have that agent on their Home, where this server keeps
+    /// their Homes.
     fn recipients(&self, project_id: &str) -> Vec<Recipient>;
     /// Everyone who gets a project chat line's push (project-chat-thread-v1):
     /// every person but the author, bell on. Muted people are left out by
@@ -357,6 +366,7 @@ impl Coalescer {
                 waiting_total: totals.waiting_total.to_string(),
                 preview,
                 count: w.pending,
+                chat_counts: Some(totals.chats),
             }),
             None => PushEvent::ThreadPost(ThreadPush {
             agent_name: w.post.agent_name.clone(),
@@ -379,6 +389,7 @@ impl Coalescer {
             // push), whatever the previews switches say.
             msg: w.post.msg.clone(),
             budget: k2_core::push::ThreadBudget::Thread,
+            chat_counts: Some(totals.chats),
         }),
         };
         w.pending = 0;
@@ -419,7 +430,13 @@ impl PushEnv for DaemonEnv {
                 return Vec::new();
             }
         };
-        k2_core::notify_prefs::recipients(&people, &prefs, &devices, project_id, &|_| false)
+        // home-badge-chats-v1 (0.47.7): where this server keeps a person's
+        // Homes, an agent's posts reach them only when it is on their Home;
+        // a person whose Homes live elsewhere hears every agent.
+        let server_id = k2_core::federation::identity::server_id_if_present();
+        let mut out = k2_core::notify_prefs::recipients(&people, &prefs, &devices, project_id, &|_| false);
+        out.retain(|r| k2_core::homes_sync::agent_pushes_to(&conn, &r.person, project_id, server_id.as_deref()));
+        out
     }
 
     fn project_recipients(&self, target: &ProjectTarget) -> Vec<Recipient> {
@@ -874,7 +891,7 @@ mod tests {
             self.read.borrow().get(&(person.to_string(), conversation_id.to_string())).copied().unwrap_or(0)
         }
         fn totals(&self, person: &str) -> k2_core::read_state::Totals {
-            k2_core::read_state::Totals { total: person.len() as i64, waiting_total: 1 }
+            k2_core::read_state::Totals { total: person.len() as i64, waiting_total: 1, ..Default::default() }
         }
         fn stale(&self, person: &str, conversation_id: &str) {
             self.stale.borrow_mut().push((person.into(), conversation_id.into()));

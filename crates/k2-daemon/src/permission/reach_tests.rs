@@ -215,6 +215,7 @@ fn the_card_budget_is_30_an_hour_per_person_and_apart_from_thread_posts() {
         preview: String::new(),
         msg: None,
         budget,
+        chat_counts: None,
     };
     let card = ThreadBudget::Permission { request_id: "pr_abcdef".into(), setting: "Allow compute nodes".into() };
     let mark = test_push_capture::mark();

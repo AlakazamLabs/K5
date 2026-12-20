@@ -562,6 +562,13 @@ pub fn nudge_plaintext_in(b: &BadgePush, ctx: &SealCtx, format: seal::Format) ->
     if format == seal::Format::V2 && !b.home_unread.is_empty() {
         data["homeUnread"] = b.home_unread.clone().into();
     }
+    // home-badge-chats-v1: the chat counts, format 2 only for the same
+    // reason.
+    if let (seal::Format::V2, Some(c)) = (format, b.chat_counts) {
+        data["chats"] = c.chats.to_string().into();
+        data["homeChats"] = c.home_chats.to_string().into();
+        data["homeScope"] = c.home_scope().into();
+    }
     m.insert("data".into(), data);
     serde_json::Value::Object(m)
 }
@@ -721,8 +728,13 @@ pub fn fit_nudge_in(v: &serde_json::Value, format: seal::Format) -> Result<Vec<u
     }
     // The Home unread count is a convenience (the phone keeps its last one):
     // it goes before the nudge would fail (HC-13).
+    // The chat counts too (home-badge-chats-v1): the next push carries
+    // them again.
     if let Some(d) = v.get_mut("data").and_then(|d| d.as_object_mut()) {
         d.remove("homeUnread");
+        for k in super::CHAT_COUNT_KEYS {
+            d.remove(k);
+        }
     }
     let bytes = json_bytes(&v);
     if bytes.len() > max {
@@ -797,7 +809,7 @@ pub fn generic_payload_with(event: &PushEvent, stamp: &PushStamp, badge_key: &st
     if !stamp.instance_id.is_empty() {
         data.insert("instanceId", stamp.instance_id.clone());
     }
-    for k in ["unreadTotal", "waitingTotal", "homeUnread"] {
+    for k in ["unreadTotal", "waitingTotal", "homeUnread"].into_iter().chain(super::CHAT_COUNT_KEYS) {
         if let Some(v) = full.get(k) {
             data.insert(k, v);
         }

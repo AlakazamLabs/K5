@@ -303,6 +303,7 @@ impl Coalescer {
             stale: k2_core::push::StaleHint::of(pairs),
             read,
             home_unread: home.map(|n| n.to_string()).unwrap_or_default(),
+            chat_counts: Some(totals.chats),
         }));
     }
 
@@ -323,7 +324,7 @@ pub struct DaemonEnv;
 pub(crate) fn totals_for(person: &str) -> Option<Totals> {
     let people = k2_core::notify_prefs::People::load().ok()?;
     if is_voice_chat_login(&people, person) {
-        return Some(Totals { total: 0, waiting_total: 0 });
+        return Some(Totals::default());
     }
     let p = k2_core::read_state::Person::of_login(&people, person);
     let db = k2_core::db::shared();
@@ -521,24 +522,28 @@ pub fn note_alert_sent(person: &str, kind: ReadKind, id: &str, seq: i64, totals:
 /// What one alert tells the coalescer: who, which chat, which seq, and the
 /// totals it carried. `None` for an alert that names no read state.
 fn alert_note(event: &PushEvent) -> Option<(String, ReadKind, String, i64, Option<Totals>)> {
-    let totals = |total: &str, waiting: &str| Some(Totals { total: total.parse().ok()?, waiting_total: waiting.parse().ok()? });
+    // The chat counts it carried too (home-badge-chats-v1): a badge with the
+    // same numbers is then skipped.
+    let totals = |total: &str, waiting: &str, chats: Option<k2_core::read_state::ChatCounts>| {
+        Some(Totals { total: total.parse().ok()?, waiting_total: waiting.parse().ok()?, chats: chats.unwrap_or_default() })
+    };
     match event {
         PushEvent::ThreadPost(t) => Some((
             t.principal.clone(),
             ReadKind::Thread,
             t.conversation_id.clone(),
             t.seq,
-            totals(&t.unread_total, &t.waiting_total),
+            totals(&t.unread_total, &t.waiting_total, t.chat_counts),
         )),
         PushEvent::ProjectPost(p) => {
-            Some((p.principal.clone(), ReadKind::Project, p.group_id.clone(), p.seq, totals(&p.unread_total, &p.waiting_total)))
+            Some((p.principal.clone(), ReadKind::Project, p.group_id.clone(), p.seq, totals(&p.unread_total, &p.waiting_total, p.chat_counts)))
         }
         // HC-11: a Home chat alert, at its newest message id (a Sew id fits
         // i64; a non-numeric one is refused). Never `note_stale` for Home
         // conversations: that reads a Thread seq.
         PushEvent::HomeChat(h) => {
             let seq = h.message_id.parse::<i64>().ok()?;
-            Some((h.principal.clone(), ReadKind::Home, h.conversation_id.clone(), seq, totals(&h.unread_total, &h.waiting_total)))
+            Some((h.principal.clone(), ReadKind::Home, h.conversation_id.clone(), seq, totals(&h.unread_total, &h.waiting_total, h.chat_counts)))
         }
         _ => None,
     }
@@ -639,7 +644,7 @@ mod tests {
             f
         }
         fn set(&self, person: &str, total: i64, waiting: i64) {
-            self.totals.borrow_mut().insert(person.into(), Totals { total, waiting_total: waiting });
+            self.totals.borrow_mut().insert(person.into(), Totals { total, waiting_total: waiting, ..Default::default() });
         }
         fn sent(&self) -> Vec<BadgePush> {
             self.sent.borrow().clone()
@@ -691,7 +696,7 @@ mod tests {
         env.home.set(Some(1));
         let mut c = Coalescer::new();
         let t0 = Instant::now();
-        c.note_alert_sent("vc-callee", ReadKind::Home, "901", 880011, Some(Totals { total: 0, waiting_total: 0 }));
+        c.note_alert_sent("vc-callee", ReadKind::Home, "901", 880011, Some(Totals { total: 0, waiting_total: 0, ..Default::default() }));
         c.note_read("vc-callee", ReadKind::Home, "901", 880011);
         c.trigger(&env, "vc-callee", t0);
         let s = env.sent();
@@ -741,6 +746,7 @@ mod tests {
                 passive: false,
                 attachment_count: 0,
                 attachment_kind: String::new(),
+                chat_counts: None,
             })
         };
         let n = alert_note(&push("880011")).expect("noted");
@@ -759,7 +765,7 @@ mod tests {
         env.seqs.borrow_mut().extend([("c-1".to_string(), 40), ("c-2".to_string(), 7), ("c-3".to_string(), 9)]);
         let mut c = Coalescer::new();
         let t0 = Instant::now();
-        c.note_told("gina", Totals { total: 2, waiting_total: 0 });
+        c.note_told("gina", Totals { total: 2, waiting_total: 0, ..Default::default() });
         c.note_stale("gina", "c-1", t0);
         c.note_stale("gina", "c-2", t0 + Duration::from_secs(5));
         c.note_stale("gina", "c-3", t0 + Duration::from_secs(6));
@@ -792,7 +798,7 @@ mod tests {
         // same totals, nothing is sent.
         let env = Fake::with("gina", &["gina"], 4, 0);
         let mut c = Coalescer::new();
-        c.note_told("gina", Totals { total: 4, waiting_total: 0 });
+        c.note_told("gina", Totals { total: 4, waiting_total: 0, ..Default::default() });
         c.note_stale("gina", "c-unknown", t0);
         c.tick(&env, t0 + STALE_WINDOW);
         assert!(env.sent().is_empty());
@@ -852,7 +858,7 @@ mod tests {
         let mut c = Coalescer::new();
         let t0 = Instant::now();
         // A Thread push already told the phone 2/0.
-        c.note_told("gina", Totals { total: 2, waiting_total: 0 });
+        c.note_told("gina", Totals { total: 2, waiting_total: 0, ..Default::default() });
         c.trigger(&env, "gina", t0);
         assert!(env.sent().is_empty(), "same numbers as the phone has: skipped");
         assert_eq!(env.budget.get(), Some(1), "a skip takes no budget");
@@ -895,7 +901,7 @@ mod tests {
     }
 
     fn told(total: i64) -> Totals {
-        Totals { total, waiting_total: 0 }
+        Totals { total, waiting_total: 0, ..Default::default() }
     }
 
     /// What `read_moved` does: the note, then the trigger.
@@ -1192,8 +1198,9 @@ mod tests {
             preview: String::new(),
             msg: None,
             budget: k2_core::push::ThreadBudget::Thread,
+            chat_counts: None,
         };
-        let totals = Some(Totals { total: 6, waiting_total: 1 });
+        let totals = Some(Totals { total: 6, waiting_total: 1, ..Default::default() });
         assert_eq!(
             alert_note(&PushEvent::ThreadPost(thread.clone())),
             Some(("gina".to_string(), ReadKind::Thread, "c-1".to_string(), 41, totals))
@@ -1208,6 +1215,7 @@ mod tests {
             waiting_total: "1".into(),
             preview: String::new(),
             count: 1,
+            chat_counts: None,
         };
         assert_eq!(
             alert_note(&PushEvent::ProjectPost(project)),
@@ -1230,6 +1238,7 @@ mod tests {
             stale: Default::default(),
             read: Default::default(),
             home_unread: String::new(),
+            chat_counts: None,
         });
         assert_eq!(e.budget_class(), k2_core::push::budget::BudgetClass::Badge);
     }

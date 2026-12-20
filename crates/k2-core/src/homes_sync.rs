@@ -152,6 +152,105 @@ pub fn tables_exist(conn: &Connection) -> bool {
     .unwrap_or(false)
 }
 
+// ── Home agents (home-badge-chats-v1, 0.47.7) ──────────────────────────
+
+/// `/boot-status` feature key: phone pushes for agents and the `homeChats`
+/// badge count follow the person's Home on this server.
+pub const HOME_BADGE_FEATURE: &str = "home-badge-chats-v1";
+
+/// The workspaces (`projects.id`) of this server's agents on `person`'s
+/// Home, or `None` when this server keeps no Home for them (no live Home
+/// here: their Homes live on another server, or they never made one).
+///
+/// An agent row counts when it is live and its Home is live, and it names
+/// an agent here: its `workspaceId` is a workspace here, or its handle is
+/// one. A row whose server part is a server id (16 hex) must name THIS
+/// server (`server_id`), so a clone's row on another box never matches by
+/// its copied workspace id; a row still naming a server by its host key
+/// matches by `workspaceId` only.
+pub fn home_workspaces(
+    conn: &Connection,
+    person: &str,
+    server_id: Option<&str>,
+) -> Result<Option<std::collections::HashSet<String>>, String> {
+    if !tables_exist(conn) {
+        return Ok(None);
+    }
+    let homes: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM homes_items WHERE person = ?1 AND kind = 'home' AND deleted = 0",
+            params![person],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("home agents: {e}"))?;
+    if homes == 0 {
+        return Ok(None);
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.address, r.workspace_id FROM homes_items r WHERE r.person = ?1 AND r.kind = 'row' AND r.deleted = 0 \
+             AND EXISTS (SELECT 1 FROM homes_items h WHERE h.person = r.person AND h.kind = 'home' \
+             AND h.deleted = 0 AND h.home_id = r.home_id)",
+        )
+        .map_err(|e| format!("home agents: {e}"))?;
+    let rows: Vec<(String, Option<String>)> = stmt
+        .query_map(params![person], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| format!("home agents: {e}"))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("home agents: {e}"))?;
+    drop(stmt);
+    let mut stmt = conn.prepare("SELECT id, handle FROM projects").map_err(|e| format!("home agents: {e}"))?;
+    let projects: Vec<(String, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| format!("home agents: {e}"))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("home agents: {e}"))?;
+    let by_id: std::collections::HashSet<&str> = projects.iter().map(|(id, _)| id.as_str()).collect();
+    let by_handle: std::collections::HashMap<String, &str> = projects
+        .iter()
+        .filter_map(|(id, h)| h.as_deref().map(|h| (h.trim().to_ascii_lowercase(), id.as_str())))
+        .filter(|(h, _)| !h.is_empty())
+        .collect();
+    let server_id = server_id.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let mut out = std::collections::HashSet::new();
+    for (address, workspace_id) in rows {
+        let Some((handle, host)) = address.split_once("::") else { continue };
+        let names_a_server = host.len() == crate::federation::identity::SERVER_ID_LEN && host.bytes().all(|b| b.is_ascii_hexdigit());
+        let here = names_a_server && server_id.as_deref().is_some_and(|me| host.eq_ignore_ascii_case(me));
+        // The workspace id decides unless the row names another server (a
+        // host key, or no identity key here yet to compare: it decides).
+        let other_server = names_a_server && server_id.is_some() && !here;
+        if let Some(w) = workspace_id.as_deref().map(str::trim).filter(|w| by_id.contains(w)) {
+            if !other_server {
+                out.insert(w.to_string());
+                continue;
+            }
+        }
+        if here {
+            let handle = handle.split('/').next().unwrap_or(handle).trim().to_ascii_lowercase();
+            if let Some(id) = by_handle.get(&handle) {
+                out.insert((*id).to_string());
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Does an agent's Thread push go to `person`? Yes when this server keeps
+/// no Home for them, else only when the agent
+/// (`project_id`) is on their Home. A store error answers yes: a fault
+/// never silences an agent.
+pub fn agent_pushes_to(conn: &Connection, person: &str, project_id: &str, server_id: Option<&str>) -> bool {
+    match home_workspaces(conn, person, server_id) {
+        Ok(Some(set)) => set.contains(project_id),
+        Ok(None) => true,
+        Err(e) => {
+            crate::log_debug!("[homes] home agents for a push: {e}");
+            true
+        }
+    }
+}
+
 // ── Items ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

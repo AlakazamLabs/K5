@@ -1845,7 +1845,7 @@ mod tests {
         let mut notes = crate::badge_push::test_read_capture::alerts_for(&gid);
         notes.sort_by(|a, b| a.0.cmp(&b.0));
         let want = |person: &str, total: i64| {
-            (person.to_string(), k2_core::push::ReadKind::Project, gid.clone(), m.seq, Some(k2_core::read_state::Totals { total, waiting_total: 0 }))
+            (person.to_string(), k2_core::push::ReadKind::Project, gid.clone(), m.seq, Some(k2_core::read_state::Totals { total, waiting_total: 0, ..Default::default() }))
         };
         assert_eq!(notes, vec![want("owner", 1), want("prjnote", 1)]);
         // A ticket push carries no totals to note.
@@ -2457,6 +2457,7 @@ mod tests {
             preview: "ZEBRA-logroute-preview-text".into(),
             msg: None,
             budget: k2_core::push::ThreadBudget::Thread,
+            chat_counts: None,
         });
         cloud
             .dispatch_in_mode(&event, "bk-logroute-0123", std::slice::from_ref(&device), k2_core::push::e2e::PushE2eMode::Off)

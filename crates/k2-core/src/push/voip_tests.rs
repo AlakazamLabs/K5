@@ -127,6 +127,7 @@ fn badge() -> PushEvent {
         stale: Default::default(),
         read: Default::default(),
         home_unread: String::new(),
+        chat_counts: None,
     })
 }
 

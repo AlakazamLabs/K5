@@ -47,6 +47,7 @@ fn thread(preview: &str, agent: &str) -> PushEvent {
         preview: preview.into(),
         msg: None,
         budget: crate::push::ThreadBudget::Thread,
+        chat_counts: None,
     })
 }
 
@@ -110,6 +111,7 @@ pub(crate) fn build() -> serde_json::Value {
                     waiting_total: "2".into(),
                     preview: String::new(),
                     count: 1,
+                    chat_counts: None,
                 }),
                 &ctx(1_760_960_000_126),
             )
@@ -130,6 +132,7 @@ pub(crate) fn build() -> serde_json::Value {
                     waiting_total: "2".into(),
                     preview: String::new(),
                     count: 1,
+                    chat_counts: None,
                 }),
                 &ctx(1_760_960_000_127),
             )
@@ -159,6 +162,7 @@ pub(crate) fn build() -> serde_json::Value {
                     stale: Default::default(),
                     read: Default::default(),
                     home_unread: String::new(),
+                    chat_counts: None,
                 },
                 &ctx(1_760_960_000_128),
             ),
@@ -399,6 +403,7 @@ fn badge(stale: StaleHint) -> BadgePush {
         stale,
         read: Default::default(),
         home_unread: String::new(),
+        chat_counts: None,
     }
 }
 

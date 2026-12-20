@@ -227,6 +227,11 @@ pub struct HomeChatPush {
     /// badge totals, as other alerts carry them.
     pub unread_total: String,
     pub waiting_total: String,
+    /// home-badge-chats-v1 (0.47.7): `data.chats`, `data.homeChats` and
+    /// `data.homeScope`, the person's chats with something new (never
+    /// messages; `unreadTotal` keeps counting messages for shipped phones).
+    /// `None` = not known: the keys are left out.
+    pub chat_counts: Option<crate::read_state::ChatCounts>,
     /// `data.homeUnread`: the person's unread Home conversations (HC-13), or
     /// `""` when no held session knows it (the key is then left out).
     pub home_unread: String,
@@ -351,6 +356,11 @@ pub struct ProjectPush {
     pub unread_total: String,
     /// `data.waitingTotal`: cards waiting on the person.
     pub waiting_total: String,
+    /// home-badge-chats-v1 (0.47.7): `data.chats`, `data.homeChats` and
+    /// `data.homeScope`, the person's chats with something new (never
+    /// messages; `unreadTotal` keeps counting messages for shipped phones).
+    /// `None` = not known: the keys are left out.
+    pub chat_counts: Option<crate::read_state::ChatCounts>,
     /// project-chat-thread-v1: the latest line's preview, under the owner's
     /// previews switch and each phone's choice (the Thread coalescer's
     /// rules); `""` = no text, the body stays "New message in <project>".
@@ -367,6 +377,11 @@ pub struct BadgePush {
     pub device_usernames: Vec<String>,
     pub unread_total: String,
     pub waiting_total: String,
+    /// home-badge-chats-v1 (0.47.7): `data.chats`, `data.homeChats` and
+    /// `data.homeScope`, the person's chats with something new (never
+    /// messages; `unreadTotal` keeps counting messages for shipped phones).
+    /// `None` = not known: the keys are left out.
+    pub chat_counts: Option<crate::read_state::ChatCounts>,
     /// push-content-available-v1 (0.46.7): which of the person's chats
     /// changed without an alert to them. Empty = a plain badge push.
     pub stale: StaleHint,
@@ -593,6 +608,11 @@ pub struct ThreadPush {
     pub unread_total: String,
     /// `data.waitingTotal`: cards waiting on the recipient.
     pub waiting_total: String,
+    /// home-badge-chats-v1 (0.47.7): `data.chats`, `data.homeChats` and
+    /// `data.homeScope`, the person's chats with something new (never
+    /// messages; `unreadTotal` keeps counting messages for shipped phones).
+    /// `None` = not known: the keys are left out.
+    pub chat_counts: Option<crate::read_state::ChatCounts>,
     /// `data.avatarRev`: [`crate::projects_ops::project_icon_rev`] of the
     /// workspace (`projectId`) — the same value its `GET
     /// /cli/projects/list` row carries as `iconRev`. `""` = no avatar
@@ -973,6 +993,12 @@ impl PushEvent {
             Self::HomeChat(h) => h.home_unread.clone(),
             _ => String::new(),
         };
+        let chat_counts = match self {
+            Self::ThreadPost(t) => t.chat_counts,
+            Self::ProjectPost(p) => p.chat_counts,
+            Self::HomeChat(h) => h.chat_counts,
+            _ => None,
+        };
         if unread_total.is_empty() || waiting_total.is_empty() {
             return None;
         }
@@ -984,6 +1010,7 @@ impl PushEvent {
             stale: StaleHint::default(),
             read: ReadHint::default(),
             home_unread,
+            chat_counts,
         }))
     }
 
@@ -1111,13 +1138,17 @@ impl PushEvent {
                 ("kind", PUSH_KIND_PROJECT.to_string()),
                 ("groupId", group_id.clone()),
             ]),
-            Self::ProjectPost(p) => PushData::of(&[
-                ("kind", PUSH_KIND_PROJECT.to_string()),
-                ("groupId", p.group_id.clone()),
-                ("seq", p.seq.to_string()),
-                ("unreadTotal", p.unread_total.clone()),
-                ("waitingTotal", p.waiting_total.clone()),
-            ]),
+            Self::ProjectPost(p) => {
+                let mut d = PushData::of(&[
+                    ("kind", PUSH_KIND_PROJECT.to_string()),
+                    ("groupId", p.group_id.clone()),
+                    ("seq", p.seq.to_string()),
+                    ("unreadTotal", p.unread_total.clone()),
+                    ("waitingTotal", p.waiting_total.clone()),
+                ]);
+                insert_chat_counts(&mut d, p.chat_counts);
+                d
+            }
             Self::Badge(b) => {
                 let mut d = PushData::of(&[
                     ("kind", PUSH_KIND_BADGE.to_string()),
@@ -1127,6 +1158,7 @@ impl PushEvent {
                 if !b.home_unread.is_empty() {
                     d.insert("homeUnread", b.home_unread.clone());
                 }
+                insert_chat_counts(&mut d, b.chat_counts);
                 d
             }
             Self::ThreadPost(t) => {
@@ -1180,6 +1212,7 @@ impl PushEvent {
                 if !h.home_unread.is_empty() {
                     d.insert("homeUnread", h.home_unread.clone());
                 }
+                insert_chat_counts(&mut d, h.chat_counts);
                 if h.passive {
                     d.insert("passive", "1");
                 }
@@ -1197,7 +1230,7 @@ impl PushEvent {
     /// Today's Thread `data` (every Thread push; a permission card adds
     /// two keys on top).
     fn thread_data(t: &ThreadPush) -> PushData {
-        PushData::of(&[
+        let mut d = PushData::of(&[
             ("kind", PUSH_KIND_THREAD.to_string()),
             ("addr", t.addr.clone()),
             ("conversationId", t.conversation_id.clone()),
@@ -1213,7 +1246,21 @@ impl PushEvent {
             // rev, compared with the list's `iconRev`) and colour.
             ("avatarRev", t.avatar_rev.clone()),
             ("agentColor", t.agent_color.clone()),
-        ])
+        ]);
+        insert_chat_counts(&mut d, t.chat_counts);
+        d
+    }
+}
+
+/// The data keys of [`crate::read_state::ChatCounts`] (home-badge-chats-v1):
+/// `chats`, `homeChats` (decimal strings) and `homeScope` (`home` | `all`).
+pub const CHAT_COUNT_KEYS: [&str; 3] = ["chats", "homeChats", "homeScope"];
+
+fn insert_chat_counts(d: &mut PushData, counts: Option<crate::read_state::ChatCounts>) {
+    if let Some(c) = counts {
+        d.insert("chats", c.chats.to_string());
+        d.insert("homeChats", c.home_chats.to_string());
+        d.insert("homeScope", c.home_scope());
     }
 }
 
@@ -3293,6 +3340,7 @@ mod tests {
             preview: String::new(),
             msg: None,
             budget: ThreadBudget::Thread,
+            chat_counts: None,
         })
     }
 
@@ -3307,6 +3355,7 @@ mod tests {
             waiting_total: "2".into(),
             preview: String::new(),
             count: 1,
+            chat_counts: None,
         })
     }
 
@@ -3319,6 +3368,7 @@ mod tests {
             stale: Default::default(),
             read: Default::default(),
             home_unread: String::new(),
+            chat_counts: None,
         })
     }
 

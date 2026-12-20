@@ -1074,6 +1074,16 @@ pub const FEATURE_HOMES_PEOPLE_GROUP: &str = k2_core::homes_sync::PEOPLE_FEATURE
 /// items on the device.
 pub const FEATURE_HOMES_PROJECTS: &str = k2_core::homes_sync::PROJECTS_FEATURE;
 
+/// home-badge-chats-v1 (0.47.7): the phone's badge counts CHATS. Every
+/// unread answer (`GET /cli/thread/unread`, the read, mute and read-all
+/// replies) and every Thread, project, Home chat and badge push carries
+/// `chats`, `homeChats` and `homeScope` (`home` | `all`) beside the message
+/// totals, which keep their meaning. Where this server keeps a person's
+/// Homes (`homeScope: "home"`), agents' Thread pushes reach them only for
+/// agents on their Home, and `homeChats` counts only those. Listed with
+/// `thread-read-v1`.
+pub const FEATURE_HOME_BADGE_CHATS: &str = k2_core::homes_sync::HOME_BADGE_FEATURE;
+
 /// stash-sync-v1 (0.46.7): `/cli/me/stash*` (a person's prompt stash
 /// synced between their devices) and the `stash_changed` frame. On only
 /// when migration 0257's tables (and 0193's device registry) exist.
@@ -1550,6 +1560,7 @@ pub fn features() -> Vec<&'static str> {
         out.push(FEATURE_GARDEN_PERSON_ROWS);
         out.push(FEATURE_AGENT_UNREAD_TICKETS);
         out.push(FEATURE_THREAD_READ_ALL);
+        out.push(FEATURE_HOME_BADGE_CHATS);
     }
     out.push(FEATURE_THREAD_STREAM);
     out.push(FEATURE_THREAD_ACTIVITY_EAR);

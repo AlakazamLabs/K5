@@ -51,7 +51,7 @@
 //!   The push `waitingTotal` reads these totals, so it follows the same
 //!   rule. Every other card is unchanged.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -198,6 +198,14 @@ pub struct ReadItem {
     pub last_seq: i64,
 }
 
+impl ReadItem {
+    /// Unread that isn't muted, or a card waiting: the chat counts in
+    /// [`ChatCounts`].
+    pub fn has_something_new(&self) -> bool {
+        (!self.muted && self.unread > 0) || self.waiting > 0
+    }
+}
+
 /// A person's badge numbers on this server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -206,6 +214,40 @@ pub struct Totals {
     pub total: i64,
     /// Waiting cards across everything, muted or not.
     pub waiting_total: i64,
+    /// The same state counted in chats (home-badge-chats-v1, 0.47.7). Not
+    /// in the live frames: they keep their shape (the desktop's sums).
+    #[serde(skip)]
+    pub chats: ChatCounts,
+}
+
+/// A person's chats with something new on this server (home-badge-chats-v1,
+/// 0.47.7): the phone's badge counts chats, never messages. A chat is one
+/// agent (all of its workspace's Threads together, as its Home row shows
+/// them) or one project chat. It has something new when it holds unread
+/// that isn't muted, or a card waiting on the person.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChatCounts {
+    /// Every chat on this server with something new (`chats`).
+    pub chats: i64,
+    /// `homeChats`: the agents on the person's Home here with something new.
+    /// When this server keeps no Home for the person (`home_known` false)
+    /// it is [`ChatCounts::chats`]: every agent still pushes them, so every
+    /// chat counts.
+    pub home_chats: i64,
+    /// This server keeps the person's Homes (`homeScope: "home"`, else
+    /// `"all"`).
+    pub home_known: bool,
+}
+
+impl ChatCounts {
+    /// `homeScope` on the wire.
+    pub fn home_scope(&self) -> &'static str {
+        if self.home_known {
+            "home"
+        } else {
+            "all"
+        }
+    }
 }
 
 impl Totals {
@@ -661,6 +703,8 @@ pub fn summary_seen(conn: &Connection, person: &Person, now: i64) -> Result<Summ
         *waiting.entry(conv).or_default() += 1;
     }
     let mut out = Summary::default();
+    let mut new_agents: BTreeSet<String> = BTreeSet::new();
+    let mut new_projects: i64 = 0;
 
     // Threads: one catalog pass. A conversation with no catalog row (a
     // removed workspace's, a collected `gb:` one) is not counted, and a
@@ -718,6 +762,9 @@ pub fn summary_seen(conn: &Connection, person: &Person, now: i64) -> Result<Summ
             last_seq: *head,
         };
         out.totals.add(&item);
+        if item.has_something_new() {
+            new_agents.insert(project_id.clone());
+        }
         out.items.push(item);
     }
 
@@ -760,9 +807,40 @@ pub fn summary_seen(conn: &Connection, person: &Person, now: i64) -> Result<Summ
             last_seq: head,
         };
         out.totals.add(&item);
+        if item.has_something_new() {
+            new_projects += 1;
+        }
         out.items.push(item);
     }
+    out.totals.chats = chat_counts(conn, person, &new_agents, new_projects);
     Ok(out)
+}
+
+/// [`ChatCounts`] from the agents (workspaces) and project chats with
+/// something new: `homeChats` keeps the agents on the person's Home here,
+/// when this server keeps their Homes.
+fn chat_counts(conn: &Connection, person: &Person, new_agents: &BTreeSet<String>, new_projects: i64) -> ChatCounts {
+    let chats = new_agents.len() as i64 + new_projects;
+    // An App guest or pass has no Home.
+    let home = if person.guest.is_some() {
+        None
+    } else {
+        match crate::homes_sync::home_workspaces(conn, &person.key, crate::federation::identity::server_id_if_present().as_deref()) {
+            Ok(h) => h,
+            Err(e) => {
+                crate::log_debug!("[read] home agents: {e}");
+                None
+            }
+        }
+    };
+    match home {
+        Some(on_home) => ChatCounts {
+            chats,
+            home_chats: new_agents.iter().filter(|a| on_home.contains(*a)).count() as i64,
+            home_known: true,
+        },
+        None => ChatCounts { chats, home_chats: chats, home_known: false },
+    }
 }
 
 /// One workspace's Threads summed for one person (agent-unread-tickets-v1,
@@ -950,6 +1028,13 @@ pub fn delete_person(conn: &Connection, person: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::overlay::{PostAuthor, SecretProposal};
+
+    /// Totals for one agent (every test workspace here is one) with
+    /// something new, on a server that keeps no Home for the person: one
+    /// chat, and `homeChats` is every chat.
+    fn one_chat(total: i64, waiting_total: i64) -> Totals {
+        Totals { total, waiting_total, chats: ChatCounts { chats: 1, home_chats: 1, home_known: false } }
+    }
 
     fn people() -> People {
         People::default()
@@ -1201,9 +1286,9 @@ mod tests {
             assert_eq!(st(&dana, c), (1, 0));
         }
         // The totals (badge, push `waitingTotal`) follow.
-        assert_eq!(summary(&conn, &owner(), now).expect("s").totals, Totals { total: 3, waiting_total: 3 });
-        assert_eq!(summary(&conn, &maya, now).expect("s").totals, Totals { total: 3, waiting_total: 1 });
-        assert_eq!(summary(&conn, &dana, now).expect("s").totals, Totals { total: 3, waiting_total: 0 });
+        assert_eq!(summary(&conn, &owner(), now).expect("s").totals, one_chat(3, 3));
+        assert_eq!(summary(&conn, &maya, now).expect("s").totals, one_chat(3, 1));
+        assert_eq!(summary(&conn, &dana, now).expect("s").totals, one_chat(3, 0));
 
         // pair.child.v1: on an Admin's or the owner's watch no such card
         // waits, so its badge never counts one it can't show.
@@ -1244,7 +1329,7 @@ mod tests {
         action_card(&conn, &c, &project, "zen.widget.keep", None);
         let it = item(&conn, &guest, KIND_THREAD, &c, now).expect("item");
         assert_eq!((it.unread, it.waiting), (0, 0), "a guest learns nothing: {it:?}");
-        assert_eq!(summary(&conn, &guest, now).expect("s").totals, Totals { total: 0, waiting_total: 0 });
+        assert_eq!(summary(&conn, &guest, now).expect("s").totals, Totals::default());
         // The owner still waits on both.
         assert_eq!(item(&conn, &owner(), KIND_THREAD, &c, now).expect("owner").waiting, 2);
         // Answered: still never unread for the guest; a plain post and a
@@ -1271,12 +1356,12 @@ mod tests {
         let it = item(&conn, &owner(), KIND_THREAD, &c, now).expect("item");
         assert_eq!((it.unread, it.waiting), (1, 1), "the card is waiting, not unread: {it:?}");
         let s = summary(&conn, &owner(), now).expect("summary");
-        assert_eq!(s.totals, Totals { total: 2, waiting_total: 1 });
+        assert_eq!(s.totals, one_chat(2, 1));
         // Reading through the card leaves it waiting.
         ack(&conn, "owner", KIND_THREAD, &c, None).expect("ack");
         let it = item(&conn, &owner(), KIND_THREAD, &c, now).expect("item");
         assert_eq!((it.unread, it.waiting), (0, 1), "reading never clears waiting: {it:?}");
-        assert_eq!(summary(&conn, &owner(), now).expect("summary").totals, Totals { total: 1, waiting_total: 1 });
+        assert_eq!(summary(&conn, &owner(), now).expect("summary").totals, one_chat(1, 1));
         // Another person who never read sees the card as waiting too.
         let b = item(&conn, &bob, KIND_THREAD, &c, now).expect("bob");
         assert_eq!((b.unread, b.waiting), (1, 1), "{b:?}");
@@ -1324,11 +1409,11 @@ mod tests {
         agent_post(&conn, &c, &project, "two");
         ask(&conn, &c, &project);
         let now = now_secs();
-        assert_eq!(summary(&conn, &owner(), now).expect("s").totals, Totals { total: 3, waiting_total: 1 });
+        assert_eq!(summary(&conn, &owner(), now).expect("s").totals, one_chat(3, 1));
         assert!(set_mute(&conn, "owner", KIND_THREAD, &c, true, None).expect("mute"));
         assert!(!set_mute(&conn, "owner", KIND_THREAD, &c, true, None).expect("mute again"), "no change");
         let s = summary(&conn, &owner(), now).expect("s");
-        assert_eq!(s.totals, Totals { total: 1, waiting_total: 1 }, "muted unread leaves the badge, waiting stays");
+        assert_eq!(s.totals, one_chat(1, 1), "muted unread leaves the badge, waiting stays");
         let it = s.items.iter().find(|i| i.id == c).expect("muted item listed");
         assert_eq!((it.unread, it.waiting, it.muted), (2, 1, true), "the grey dot keeps its count: {it:?}");
         assert!(is_muted(&conn, "owner", KIND_THREAD, &c, now).expect("muted"));
@@ -1719,3 +1804,7 @@ mod tests {
 #[cfg(test)]
 #[path = "read_state_index_tests.rs"]
 mod index_tests;
+
+#[cfg(test)]
+#[path = "read_state_home_tests.rs"]
+mod home_tests;

@@ -118,6 +118,12 @@ pub trait Env: Send + Sync {
     fn read_through(&self, ext: &str, conv: &str) -> Option<String>;
     /// The Thread and project badge totals (`unreadTotal`, `waitingTotal`).
     fn totals(&self, principal: &str) -> (String, String);
+    /// The same totals counted in chats (home-badge-chats-v1); `None` =
+    /// not known (the keys are left out).
+    fn chat_counts(&self, principal: &str) -> Option<k2_core::read_state::ChatCounts> {
+        let _ = principal;
+        None
+    }
     /// `homeUnread`, or `""` when no held session knows it.
     fn home_unread(&self, ext: &str) -> String;
     /// Take the gateway calls this push makes from the daemon's budget.
@@ -398,6 +404,7 @@ impl Coalescer {
             passive,
             attachment_count: newest.files.as_ref().map_or(0, |f| f.count),
             attachment_kind: newest.files.as_ref().map(|f| f.kind.clone()).unwrap_or_default(),
+            chat_counts: env.chat_counts(&r.principal),
         });
         env.send(event);
         if !passive {
@@ -727,6 +734,10 @@ impl Env for LiveEnv {
             Some(t) => (t.total.to_string(), t.waiting_total.to_string()),
             None => (String::new(), String::new()),
         }
+    }
+
+    fn chat_counts(&self, principal: &str) -> Option<k2_core::read_state::ChatCounts> {
+        crate::badge_push::totals_for(principal).map(|t| t.chats)
     }
 
     fn home_unread(&self, ext: &str) -> String {

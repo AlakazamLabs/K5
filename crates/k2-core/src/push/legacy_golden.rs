@@ -87,6 +87,7 @@ pub(crate) fn golden_events() -> Vec<(String, PushEvent)> {
             preview: preview.into(),
             msg: None,
             budget: crate::push::ThreadBudget::Thread,
+            chat_counts: None,
         })
     };
     let mut out = vec![
@@ -134,6 +135,7 @@ pub(crate) fn golden_events() -> Vec<(String, PushEvent)> {
                 waiting_total: "2".into(),
                 preview: String::new(),
                 count: 1,
+                chat_counts: None,
             }),
         ),
         (
@@ -146,6 +148,7 @@ pub(crate) fn golden_events() -> Vec<(String, PushEvent)> {
                 stale: Default::default(),
                 read: Default::default(),
                 home_unread: String::new(),
+                chat_counts: None,
             }),
         ),
     ];

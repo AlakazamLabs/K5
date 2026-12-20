@@ -132,6 +132,27 @@ pub fn server_id() -> Result<String, String> {
     fingerprint().map(|fp| server_id_from_fingerprint(&fp))
 }
 
+/// [`server_id`] when this box already has its identity key, `None` when it
+/// has none yet (never creates one: a read path, such as the unread badge,
+/// must not write a key). Kept per identity path after the first read.
+pub fn server_id_if_present() -> Option<String> {
+    static SEEN: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+    let path = identity_path();
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((p, id)) = seen.as_ref() {
+        if *p == path {
+            return Some(id.clone());
+        }
+    }
+    if !path.exists() {
+        return None;
+    }
+    let kp = read_key(&path).ok()?;
+    let id = server_id_from_fingerprint(&super::peers::fingerprint_of_spki_der(&kp.public_key_der()));
+    *seen = Some((path, id.clone()));
+    Some(id)
+}
+
 /// The `serverId` for a full SHA-256 hex fingerprint (a pinned federation
 /// peer's, or this box's).
 pub fn server_id_from_fingerprint(fingerprint: &str) -> String {

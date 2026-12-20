@@ -129,6 +129,7 @@ fn canary_events() -> Vec<PushEvent> {
             preview: "canary-preview-text".into(),
             msg: Some(ThreadMsg::new("item-canary-5", 7, "conv-canary-77", "addr-canary/rev", 1_760_960_000, kind, "canary-msg-fulltext and more")),
             budget: crate::push::ThreadBudget::Thread,
+            chat_counts: None,
         })
     };
     let permission = match thread(ThreadMsgKind::Choice, 1) {
@@ -159,6 +160,7 @@ fn canary_events() -> Vec<PushEvent> {
             waiting_total: "2".into(),
             preview: String::new(),
             count: 1,
+            chat_counts: None,
         }),
         PushEvent::Badge(BadgePush {
             principal: "owner".into(),
@@ -168,6 +170,7 @@ fn canary_events() -> Vec<PushEvent> {
             stale: Default::default(),
             read: ReadHint::of(vec![ReadEntry { kind: ReadKind::Thread, id: "read-canary-31".into(), seq: 7 }]),
             home_unread: String::new(),
+            chat_counts: None,
         }),
         // Sew S30: an agent's chat post waits for approval (no body ever).
         PushEvent::ChatApprovalRequested {
@@ -409,6 +412,7 @@ fn the_stale_hint_carries_ids_and_seqs_only() {
         stale: stale.clone(),
         read: Default::default(),
         home_unread: String::new(),
+        chat_counts: None,
     });
     let (sk2, mut k2) = phone_key(51);
     k2.v = 2;
@@ -476,6 +480,7 @@ fn the_stale_hint_carries_ids_and_seqs_only() {
         stale: StaleHint::of(many),
         read: Default::default(),
         home_unread: String::new(),
+        chat_counts: None,
     };
     let ctx = e2e::SealCtx { kid: "k".into(), ctr: 1, ts: 1, stamp: PushStamp::default(), badge_key: "b".into() };
     let fitted = e2e::fit_nudge_in(&e2e::nudge_plaintext_in(&b, &ctx, seal::Format::V2), seal::Format::V2).expect("fits");
@@ -547,6 +552,7 @@ fn read_badge(read: ReadHint) -> PushEvent {
         stale: StaleHint::of(vec![("c-stale".into(), 11)]),
         read,
         home_unread: String::new(),
+        chat_counts: None,
     })
 }
 
@@ -709,6 +715,7 @@ fn every_badge_and_alert_has_what_the_phone_matches_on() {
         stale: Default::default(),
         read: read.clone(),
         home_unread: String::new(),
+        chat_counts: None,
     });
     cloud.dispatch_in_mode(&zero, "bk-test", &[apns.clone()], PushE2eMode::Off).expect("plain");
     let zeroes = relay.calls()[0].1["payload"]["data"].clone();
@@ -769,6 +776,7 @@ fn the_nudge_fitter_trims_stale_first_then_read() {
         stale: StaleHint { pairs: stale, more: true },
         read: ReadHint { entries: read, more: false },
         home_unread: String::new(),
+        chat_counts: None,
     };
     let ctx = |sub: String| e2e::SealCtx {
         kid: "0011223344556677".into(),
@@ -1196,6 +1204,7 @@ fn alert_truncation_rule() {
         waiting_total: "2".into(),
         preview: String::new(),
         count: 1,
+        chat_counts: None,
     });
     let v = e2e::alert_plaintext(&project, &ctx).expect("v");
     let bytes = e2e::fit_alert(&v).expect("fit");
@@ -1380,7 +1389,7 @@ fn msg_rides_only_inside_sealed_alerts() {
     assert!(!wire.contains(MSG_CANARY) && !wire.contains("\"msg\""), "{wire}");
     // The nudge plaintext never has msg (a badge push has no post).
     let ctx = e2e::SealCtx { kid: "k".into(), ctr: 1, ts: 1, stamp: PushStamp::default(), badge_key: "b".into() };
-    let badge = BadgePush { principal: "o".into(), device_usernames: vec![], unread_total: "1".into(), waiting_total: "0".into(), stale: Default::default(), read: Default::default(), home_unread: String::new() };
+    let badge = BadgePush { principal: "o".into(), device_usernames: vec![], unread_total: "1".into(), waiting_total: "0".into(), stale: Default::default(), read: Default::default(), home_unread: String::new(), chat_counts: None };
     assert!(e2e::nudge_plaintext(&badge, &ctx).get("msg").is_none());
 }
 
@@ -1608,6 +1617,7 @@ fn attempt_lines_and_ring_carry_no_content_or_tokens() {
             "ZEBRA-PREVIEW-distinctive-text",
         )),
         budget: ThreadBudget::Thread,
+        chat_counts: None,
     }));
     let mut recs = Vec::new();
     for event in &events {
@@ -1728,6 +1738,7 @@ fn stale_badge() -> BadgePush {
             more: true,
         },
         home_unread: String::new(),
+        chat_counts: None,
     }
 }
 
@@ -2267,6 +2278,7 @@ fn sealed_alerts_keep_kind_inside_data() {
         waiting_total: "2".into(),
         preview: String::new(),
         count: 1,
+        chat_counts: None,
     });
     let PushEvent::ThreadPost(mut long_thread) = msg_thread(&long) else { unreachable!("a thread push") };
     long_thread.agent_name = long.clone();
@@ -2544,6 +2556,7 @@ fn home_chat_event(text: &str) -> PushEvent {
         passive: false,
         attachment_count: 0,
         attachment_kind: String::new(),
+        chat_counts: None,
     })
 }
 
@@ -2689,6 +2702,7 @@ fn home_read_hints_and_home_unread_on_the_nudge() {
         stale: Default::default(),
         read: Default::default(),
         home_unread: "12".into(),
+        chat_counts: None,
     };
     let ctx = e2e::SealCtx {
         kid: "0123456789abcdef".into(),
@@ -2704,4 +2718,55 @@ fn home_read_hints_and_home_unread_on_the_nudge() {
     let v2: serde_json::Value = serde_json::from_slice(&e2e::fit_nudge_in(&e2e::nudge_plaintext_in(&b, &wide, seal::Format::V2), seal::Format::V2).expect("fits format 2")).expect("json");
     assert_eq!(v2["data"]["homeUnread"], "12", "format 2 carries it, even with the longest server name");
     assert_eq!(PushEvent::Badge(b).data().get("homeUnread"), Some("12"));
+}
+
+/// home-badge-chats-v1 (0.47.7): the chat counts ride every alert's data,
+/// the generic lane and a format-2 nudge (with the longest server name),
+/// never a format-1 nudge (no room); a totals nudge keeps them; `None`
+/// leaves the keys out; `unreadTotal` is untouched.
+#[test]
+fn chat_counts_ride_alerts_generic_and_format_2_nudges() {
+    let counts = crate::read_state::ChatCounts { chats: 45, home_chats: 2, home_known: true };
+    let b = BadgePush {
+        principal: "o".into(),
+        device_usernames: vec![],
+        unread_total: "4529".into(),
+        waiting_total: "3".into(),
+        stale: Default::default(),
+        read: Default::default(),
+        home_unread: "12".into(),
+        chat_counts: Some(counts),
+    };
+    let ctx = e2e::SealCtx {
+        kid: "0123456789abcdef".into(),
+        ctr: 1_800_000_000_000,
+        ts: 1_800_000_000,
+        stamp: PushStamp { subdomain: "s".repeat(63), instance_id: uuid::Uuid::new_v4().to_string() },
+        badge_key: LEAK_BK.into(),
+    };
+    let v2: serde_json::Value =
+        serde_json::from_slice(&e2e::fit_nudge_in(&e2e::nudge_plaintext_in(&b, &ctx, seal::Format::V2), seal::Format::V2).expect("fits format 2"))
+            .expect("json");
+    assert_eq!((v2["data"]["chats"].as_str(), v2["data"]["homeChats"].as_str(), v2["data"]["homeScope"].as_str()), (Some("45"), Some("2"), Some("home")), "{v2}");
+    assert_eq!(v2["data"]["unreadTotal"], "4529", "messages, as shipped phones read it");
+    let v1: serde_json::Value =
+        serde_json::from_slice(&e2e::fit_nudge_in(&e2e::nudge_plaintext(&b, &ctx), seal::Format::V1).expect("fits format 1")).expect("json");
+    assert!(v1["data"].get("homeChats").is_none() && v1["data"].get("chats").is_none(), "format 1: no room: {v1}");
+    let badge = PushEvent::Badge(b.clone());
+    assert_eq!((badge.data().get("homeChats"), badge.data().get("homeScope")), (Some("2"), Some("home")));
+
+    let PushEvent::HomeChat(h) = home_chat_event("hi") else { panic!("a home chat event") };
+    let alert = PushEvent::HomeChat(HomeChatPush { chat_counts: Some(crate::read_state::ChatCounts { home_known: false, ..counts }), ..h });
+    let d = alert.data();
+    assert_eq!((d.get("chats"), d.get("homeChats"), d.get("homeScope")), (Some("45"), Some("2"), Some("all")));
+    let generic = e2e::generic_payload(&alert, &PushStamp::default(), LEAK_BK);
+    assert_eq!(generic["data"]["homeChats"], "2", "{generic}");
+    let PushEvent::Badge(nudge) = alert.totals_nudge().expect("a totals nudge") else { panic!("a badge") };
+    assert_eq!(nudge.chat_counts, Some(crate::read_state::ChatCounts { home_known: false, ..counts }));
+
+    let PushEvent::Badge(plain) = badge else { unreachable!() };
+    let none = PushEvent::Badge(BadgePush { chat_counts: None, ..plain });
+    for k in super::CHAT_COUNT_KEYS {
+        assert!(none.data().get(k).is_none(), "{k}: not known, left out");
+    }
 }

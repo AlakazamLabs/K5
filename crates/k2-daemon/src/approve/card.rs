@@ -106,6 +106,7 @@ fn push(req: &ApprovalRequest, addr: &str, conversation_id: &str, seq: i64) {
         preview: String::new(),
         msg: None,
         budget: ThreadBudget::Approval { request_id: req.id.clone() },
+        chat_counts: None,
     }));
 }
 

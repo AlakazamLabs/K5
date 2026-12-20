@@ -93,6 +93,7 @@ pub(crate) fn push_card(conversation_id: &str, project_id: &str, addr: &str, car
             preview: String::new(),
             msg: None,
             budget: ThreadBudget::Permission { request_id: req.display_id().to_string(), setting: setting.clone() },
+            chat_counts: Some(totals.chats),
         }));
     }
 
