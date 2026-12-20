@@ -578,5 +578,19 @@ fn one_kind(home: &Path, n: usize, stop: Stop, case: &Kind, saved: bool) {
     let want = next(which, &file, "in the damaged one\n");
     write(&d, &damaged, live, &want);
     assert_eq!(read(&d, &damaged), want, "it took the edit");
+    if case.0.contains("sync row") {
+        // Kit v0.29.0 made the row again from the file (`AuditEvent::Rebuilt`):
+        // K2 audits it, naming the document and nothing of its content.
+        let log = std::fs::read_to_string(data_dir(home).join("auth-audit.jsonl")).expect("the Access Audit log");
+        let rebuilt: Vec<String> = log
+            .lines()
+            .map(|l| serde_json::from_str::<J>(l).expect("an audit line"))
+            .filter(|e| e["event"] == "doc-rebuilt")
+            .map(|e| e["outcome"].as_str().expect("its outcome").to_string())
+            .collect();
+        let want = format!("{which} rebuilt from its file what=sync");
+        let named = |o: &String| o.ends_with(&want) && !o[..o.len() - want.len()].contains(char::is_whitespace);
+        assert!(!rebuilt.is_empty() && rebuilt.iter().all(named), "a doc-rebuilt audit entry names {which}, and nothing of its content: {rebuilt:?}");
+    }
     println!("[damaged-store] {stop:?}: the damaged document works");
 }

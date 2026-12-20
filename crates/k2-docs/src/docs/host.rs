@@ -78,6 +78,10 @@ pub const AUDIT_SESSION_CLOSED: &str = "doc-session-closed";
 /// reopened at what was on disk, and each live doc reloaded from it. The
 /// doc and its versions (lost from, kept at), never content.
 pub const AUDIT_ROLLED_BACK: &str = "doc-rolled-back";
+/// Kit v0.29.0: rows of a doc that didn't decode were made again, from its
+/// file (`sync`: the file holds exactly what the doc holds) or from its other
+/// rows, and the doc works. The doc and which rows, never content.
+pub const AUDIT_REBUILT: &str = "doc-rebuilt";
 
 /// What a person reads in the doc's tab after a rollback (grouped commits):
 /// plain words, what happened and what to do. The tab joins again by itself.
@@ -117,6 +121,13 @@ pub fn take_rolled_back_conn(key: &DocKey, conn: ConnId) -> bool {
 /// this daemon started.
 pub fn store_rolled_back_at() -> Option<u64> {
     Some(STORE_ROLLED_BACK_AT.load(Ordering::SeqCst)).filter(|ms| *ms > 0)
+}
+
+/// The audit line of a doc whose rows were made again ([`AUDIT_REBUILT`]):
+/// its key, where they came from and which rows, never content.
+pub fn rebuilt_outcome(key: &DocKey, what: &str) -> String {
+    let from = if what == "sync" { "its file" } else { "its other rows" };
+    format!("{} rebuilt from {from} what={what}", key_label(key))
 }
 
 /// The audit line of a doc's rollback: its key and versions.
@@ -684,6 +695,15 @@ impl Host for K2Host {
             // file was right either way. Should never fire: a kit bug to
             // report (K2 Cores, 11-01). Metadata only.
             AuditEvent::DiskReplicaMismatch { key, version } => log_disk_replica_mismatch(key, *version),
+            // Kit v0.29.0: a row of the doc that didn't decode was made
+            // again (`what`: `sync` from its file, which holds exactly what
+            // the doc holds; `revert counts` and `provenance` from its other
+            // rows), so the doc opens and works. Once per load.
+            AuditEvent::Rebuilt { key, what, .. } => {
+                let outcome = rebuilt_outcome(key, what);
+                log_debug!("[docs] {outcome}");
+                audit(AUDIT_REBUILT, CLI_NAME, outcome);
+            }
             // Kit v0.20.0: a doc holds 80% or more of its writers' room
             // (of K2's cap, [`super::WRITERS_MAX`]). Every writer stays in a
             // doc for good; said once per load. Counts only.
@@ -1098,6 +1118,16 @@ mod tests {
             ],
             "the event must reach its own arm (not the catch-all) and log exactly one line"
         );
+    }
+
+    /// Kit v0.29.0's `Rebuilt`: the audit line names the doc and where its
+    /// rows came from, never content (the daemon test
+    /// `docs_damaged_store_integration` sees the arm fire on a sync row).
+    #[test]
+    fn a_rebuilt_row_names_the_doc_and_where_it_came_from() {
+        let key = DocKey { space: "proj-123".into(), path: "notes/a.md".into() };
+        assert_eq!(rebuilt_outcome(&key, "sync"), "proj-123:notes/a.md rebuilt from its file what=sync");
+        assert_eq!(rebuilt_outcome(&key, "provenance"), "proj-123:notes/a.md rebuilt from its other rows what=provenance");
     }
 
     /// Kit v0.23.0, grouped saves: a store's rollback and each doc's are
