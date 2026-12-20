@@ -8,6 +8,34 @@ fn public_has(srv: &Server, sql_acl: &str) -> bool {
     !srv.su(DB, &format!("SELECT 1 FROM ({sql_acl}) x(acl), aclexplode(x.acl) a WHERE a.grantee = 0;")).is_empty()
 }
 
+/// A session (as postgres, so a restore leaves it open) holding a
+/// temporary table, sequence and view of `login`'s.
+fn temp_session(srv: &Server, login: &str) -> std::process::Child {
+    let child = std::process::Command::new(format!("{}/psql", bin()))
+        .args(["-X", "-q", "-h", &srv.sock(), "-p", &PORT.to_string(), "-U", "postgres", "-d", DB, "-v", "ON_ERROR_STOP=1", "-c"])
+        .arg(format!("SET ROLE \"{login}\""))
+        .args(["-c", "CREATE TEMP TABLE k2tt (id int)", "-c", "CREATE TEMP SEQUENCE k2ts", "-c", "CREATE TEMP VIEW k2tv AS SELECT 1 AS x", "-c", "RESET ROLE", "-c", "SELECT pg_sleep(90)"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("psql");
+    for _ in 0..50 {
+        if temps_of(srv).len() == 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    child
+}
+
+/// The session's temporary objects, with their owners.
+fn temps_of(srv: &Server) -> Vec<String> {
+    srv.su(DB, "SELECT c.relname::text || ' ' || pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname IN ('k2tt', 'k2ts', 'k2tv') AND n.nspname LIKE 'pg\\_temp%' ORDER BY c.relname COLLATE \"C\";")
+}
+fn temps_want(login: &str) -> Vec<String> {
+    ["k2ts", "k2tt", "k2tv"].iter().map(|t| format!("{t} {login}")).collect()
+}
+
 /// The Supabase layer's roles are the database's own only where the
 /// server's records say the layer is on: never by a schema comment, which
 /// the migrator or a dump writes. PUBLIC keeps nothing on K2's relations
@@ -143,30 +171,17 @@ fn real_pg_what_a_login_with_a_database_made_is_the_migrators() {
              ALTER OPERATOR CLASS public.k2ops USING btree OWNER TO \"{l}\"; ALTER OPERATOR FAMILY public.k2ops USING btree OWNER TO \"{l}\";"
         ),
     );
-    // A session that stays across the restore holds a temporary table and
-    // sequence of the login's: they go with that session, never to the
-    // migrator. (A temporary view is in what runs with its owner's rights,
-    // which a step of its own looks at.)
-    let mut session = std::process::Command::new(format!("{}/psql", bin()))
-        .args(["-X", "-q", "-h", &srv.sock(), "-p", &PORT.to_string(), "-U", "postgres", "-d", DB, "-v", "ON_ERROR_STOP=1", "-c"])
-        .arg(format!("SET ROLE \"{l}\""))
-        .args(["-c", "CREATE TEMP TABLE k2tt (id int)", "-c", "CREATE TEMP SEQUENCE k2ts", "-c", "RESET ROLE", "-c", "SELECT pg_sleep(90)"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("psql");
-    let temps = "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname IN ('k2tt', 'k2ts') AND n.nspname LIKE 'pg\\_temp%';";
-    for _ in 0..50 {
-        if srv.su(DB, temps) == ["2"] {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    check("the session's temporary table and sequence are there", srv.su(DB, temps) == ["2"], srv.su(DB, temps), &mut f);
+    // A session that stays across the restore holds a temporary table,
+    // sequence and view of the login's: they go with that session, never to
+    // the migrator, and nothing changes them.
+    let mut session = temp_session(srv, &l);
+    check("the session's temporary objects are there", temps_of(srv).len() == 3, temps_of(srv), &mut f);
     let r = x.restore("own.dump");
+    let left = temps_of(srv);
     let _ = session.kill();
     let _ = session.wait();
     check("the restore answers ok", r.is_ok(), say(&r), &mut f);
+    check("the session's temporary objects are its login's still", left == temps_want(&l), &left, &mut f);
     let mut owners = srv.su(
         DB,
         "SELECT x FROM (\n\
@@ -262,4 +277,79 @@ fn real_pg_what_a_restore_runs_lets_nobody_in() {
     let as_mig = srv.script(&mig, DB, "CREATE TABLE public.after (id int); DROP TABLE public.after;");
     check("the migrator makes tables in public again", as_mig.is_ok(), &as_mig, &mut f);
     done(x, vec![&reader], f);
+}
+
+/// A login that owns only a session's temporary objects here, and a
+/// database elsewhere (so it is done object by object): a restore and a
+/// revoke of its grant both go through, and the objects stay the session's.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_a_login_with_only_temporary_objects_comes_through() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    x.migrate(DB, "0001_init", SCHEMA);
+    let temp = ws("temp");
+    x.grant(DB, &temp, "write", false, &[]).expect("grant");
+    x.dump("temp.dump");
+    let l = role(&temp);
+    srv.su("postgres", &format!("CREATE DATABASE k2drill_temp OWNER \"{l}\";"));
+    let mut session = temp_session(srv, &l);
+    check("the session's temporary objects are there", temps_of(srv) == temps_want(&l), temps_of(srv), &mut f);
+    let r = x.restore("temp.dump");
+    check("a restore answers ok", r.is_ok(), say(&r), &mut f);
+    check("the temporary objects are the session's login's still", temps_of(srv) == temps_want(&l), temps_of(srv), &mut f);
+    let v = x.on(|| ops::revoke_access(x.rig, Some(&x.a.id), DB, &temp.id));
+    check("a revoke of its grant answers ok", v.is_ok(), v.as_ref().map_err(|e| e.hint().to_string()), &mut f);
+    check("and leaves them alone", temps_of(srv) == temps_want(&l), temps_of(srv), &mut f);
+    let _ = session.kill();
+    let _ = session.wait();
+    srv.su("postgres", "DROP DATABASE k2drill_temp;");
+    done(x, vec![&temp], f);
+}
+
+/// The Supabase layer turned off (its record goes, its login is switched
+/// off) and a restore meanwhile: the layer's roles aren't the database's
+/// own then, so K2's open definers close to them. Turned on again, the
+/// layer is all there: its roles run `auth.uid()` and K2's claims, its App
+/// users read what they read, and its login signs in.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_the_layer_off_then_on_again_after_a_restore() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    x.migrate(DB, "0001_init", SCHEMA);
+    let door = k2_root_proto::k2_auth::authenticator_role(DB).expect("a name for the layer's login");
+    let on = || {
+        srv.su("postgres", &k2_root_proto::k2_auth::authenticator_sql(DB, &door, "pw", 5).expect("door sql"));
+        srv.su(DB, &k2_root_proto::k2_auth::auth_schema_sql(DB, &door).expect("auth sql"));
+        layer_on_record(DB);
+    };
+    srv.su("postgres", &crate::import_supabase::standin::roles_sql());
+    on();
+    x.migrate(DB, "0002_notes", "CREATE TABLE notes (id int); INSERT INTO notes VALUES (1); GRANT SELECT ON notes TO authenticated;");
+    let runs = |r: &str, sig: &str| srv.su(DB, &format!("SELECT has_function_privilege('{r}', '{sig}', 'EXECUTE');")) == ["t"];
+    let reads = || srv.script("postgres", DB, "SET ROLE authenticated; SELECT count(*) FROM notes;");
+    let layer_works = |when: &str, f: &mut Vec<String>| {
+        check(&format!("{when}: anon runs auth.uid()"), runs("anon", "auth.uid()"), "", f);
+        check(&format!("{when}: the layer's roles run the claims functions"), ["anon", "authenticated", "service_role"].iter().all(|r| runs(r, "k2.set_claims(text)") && runs(r, "k2.claims()")), "", f);
+        check(&format!("{when}: authenticated reads notes"), reads().as_deref() == Ok(&["1".to_string()][..]), reads(), f);
+        let signs = login(*PORT, &door, "pw", DB, "SELECT 1;");
+        check(&format!("{when}: the layer's login signs in"), signs.as_deref() == Ok("1"), &signs, f);
+    };
+    layer_works("on", &mut f);
+    x.dump("layer.dump");
+    // Off, as `k5 app compat off` does: the record goes, the login is off.
+    k2_core::db::shared().lock().execute("DELETE FROM app_compat", []).expect("app_compat");
+    srv.su("postgres", &k2_root_proto::k2_auth::authenticator_off_sql(&door).expect("off sql"));
+    let r = x.restore("layer.dump");
+    check("off: a restore answers ok", r.is_ok(), say(&r), &mut f);
+    check("off: authenticated still reads notes", reads().as_deref() == Ok(&["1".to_string()][..]), reads(), &mut f);
+    on();
+    layer_works("on again", &mut f);
+    k2_core::db::shared().lock().execute("DELETE FROM app_compat", []).expect("app_compat");
+    done(x, vec![], f);
 }
