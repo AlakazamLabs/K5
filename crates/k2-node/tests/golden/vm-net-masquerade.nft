@@ -41,7 +41,7 @@ table inet k2vf29c4549775c {
 	}
 	chain from_vm {
 		meta nfproto ipv6 drop
-		ct state invalid drop
+		ct state invalid,untracked drop
 		tcp flags & (fin|syn|rst|ack) != syn ct state new drop
 		ip saddr != 10.213.0.22 drop
 		ip daddr @blocked4 drop
