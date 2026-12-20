@@ -28,12 +28,11 @@
 //! Agents never write these files ([`AgentWrites::Refused`]): the shared timeline they will
 //! edit through verbs is later work.
 
-use std::collections::BTreeMap;
 use std::io::Read;
 
 use k2_mpc_base::index::{
-    cut_text, DraftNode, IndexDraft, IndexLimits, IndexRefused, IndexSpec, IndexVerbs, NodeKey,
-    NodeRect, INDEX_ATTR_VALUE_MAX, INDEX_NAME_MAX, INDEX_SOURCE_MAX, INDEX_TEXT_MAX,
+    cut_text, Attrs, DraftNode, IndexDraft, IndexLimits, IndexRefused, IndexSpec, IndexVerbs,
+    NodeKey, NodeRect, INDEX_ATTR_VALUE_MAX, INDEX_NAME_MAX, INDEX_SOURCE_MAX, INDEX_TEXT_MAX,
 };
 use k2_mpc_base::session::{AgentWrites, BlobPack};
 
@@ -253,7 +252,7 @@ impl Builder<'_> {
     fn timeline(&mut self, t: &Timeline) -> Result<(), IndexRefused> {
         let mut d = self.node("sequence", &t.name, &t.key, t.fingerprint());
         d.content = t.payload();
-        let mut a = BTreeMap::new();
+        let mut a = Attrs::new();
         if let Some(r) = t.rate {
             a.insert("rate".into(), format!("{}/{}", r.num(), r.den()));
         }
@@ -314,7 +313,7 @@ impl Builder<'_> {
         d.visible = i.enabled;
         self.text(&mut d, i.text.as_deref());
         let end = i.end().ok();
-        let mut a = BTreeMap::new();
+        let mut a = Attrs::new();
         a.insert("start".into(), i.start.to_string());
         a.insert("duration".into(), i.duration.to_string());
         if let Some(e) = end {
@@ -370,7 +369,7 @@ impl Builder<'_> {
         for m in ms {
             let mut d = self.node("marker", &m.name, &m.key, m.fingerprint());
             self.text(&mut d, m.note.as_deref());
-            let mut a = BTreeMap::new();
+            let mut a = Attrs::new();
             a.insert("marker_kind".into(), m.kind.name().into());
             a.insert("at".into(), m.at.to_string());
             a.insert("duration".into(), m.duration.to_string());

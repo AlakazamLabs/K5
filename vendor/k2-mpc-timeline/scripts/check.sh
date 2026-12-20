@@ -24,6 +24,8 @@ cargo test -q --locked -p k2-mpc-timeline --features mutants --test mutants
 cargo fmt --manifest-path tools/corpus-expected/Cargo.toml -- --check
 cargo clippy -q --locked --manifest-path tools/corpus-expected/Cargo.toml --all-targets -- -D warnings
 cargo test -q --locked --manifest-path tools/corpus-expected/Cargo.toml
+# what a plain run leaves out, each test by name and counted apart
+sh scripts/not-run.sh --ran mutants
 sh scripts/check-licences.sh
 sh scripts/oss-check.sh
 sh scripts/check-private.sh

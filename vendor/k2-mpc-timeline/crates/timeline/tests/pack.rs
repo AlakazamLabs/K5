@@ -47,7 +47,7 @@ fn stacks_last_on_top(d: &IndexDraft) {
         .nodes
         .iter()
         .filter(|n| n.kind == "sequence")
-        .map(|n| n.attrs.get("stacking").map(String::as_str))
+        .map(|n| n.attrs.get("stacking"))
         .collect();
     assert!(!seqs.is_empty(), "control: no sequence");
     assert!(
@@ -84,25 +84,22 @@ fn an_otio_file_indexes_as_a_tree_of_timeline_nodes() {
 
     let seq = &d.nodes[0];
     assert_eq!(seq.key.as_deref(), Some("@d-seq:1"));
-    assert_eq!(seq.attrs["rate"], "24/1");
-    assert_eq!(seq.attrs["bounds_unit"], "frames");
+    assert_eq!(&seq.attrs["rate"], "24/1");
+    assert_eq!(&seq.attrs["bounds_unit"], "frames");
     let clip = &d.nodes[2];
     assert_eq!(
         clip.key.as_deref(),
         Some("@d-seq:1/d-trk:V1/d-clip:a.mov@1_12s")
     );
-    assert_eq!(clip.attrs["start"], "5/24s");
-    assert_eq!(clip.attrs["duration"], "3/8s");
-    assert_eq!(clip.attrs["start_tc"], "00:00:00:05");
-    assert_eq!(clip.attrs["source_in"], "1/12s");
+    assert_eq!(&clip.attrs["start"], "5/24s");
+    assert_eq!(&clip.attrs["duration"], "3/8s");
+    assert_eq!(&clip.attrs["start_tc"], "00:00:00:05");
+    assert_eq!(&clip.attrs["source_in"], "1/12s");
     assert_eq!(
-        (
-            clip.attrs["media"].as_str(),
-            clip.attrs["media_file"].as_str()
-        ),
+        (&clip.attrs["media"], &clip.attrs["media_file"]),
         ("a.mov", "a.mov")
     );
-    assert_eq!(clip.weak["source_in"], "1/12s");
+    assert_eq!(&clip.weak["source_in"], "1/12s");
     assert_eq!(
         clip.bounds,
         Some(NodeRect {
@@ -117,8 +114,8 @@ fn an_otio_file_indexes_as_a_tree_of_timeline_nodes() {
         marker.key.as_deref(),
         Some("@d-seq:1/d-trk:V1/d-clip:a.mov@1_12s/d-mk:m@1_8s")
     );
-    assert_eq!(marker.attrs["media_at"], "1/8s");
-    assert_eq!(d.nodes[4].attrs["cut_offset"], "1/24s");
+    assert_eq!(&marker.attrs["media_at"], "1/8s");
+    assert_eq!(&d.nodes[4].attrs["cut_offset"], "1/24s");
     stacks_last_on_top(&d);
     // the index is a pure function of the bytes
     assert_eq!(d, index(&OtioPack, OTIO.as_bytes(), &limits()).unwrap());
@@ -133,7 +130,7 @@ fn an_fcpxml_file_indexes_its_projects_and_compound_clips() {
         .nodes
         .iter()
         .filter(|n| n.kind == "sequence")
-        .map(|n| (n.key.as_deref().unwrap(), n.attrs["compound"].as_str()))
+        .map(|n| (n.key.as_deref().unwrap(), &n.attrs["compound"]))
         .collect();
     assert_eq!(
         seqs,
@@ -181,7 +178,7 @@ fn a_sequence_ends_at_its_latest_item_end() {
         .iter()
         .filter(|n| n.kind == "sequence")
         .map(|n| {
-            let attr = |k: &str| n.attrs.get(k).map(String::as_str);
+            let attr = |k: &str| n.attrs.get(k);
             [
                 n.key.as_deref(),
                 attr("end"),
@@ -221,7 +218,7 @@ fn a_prproj_file_indexes_with_its_own_ids() {
     );
     let clip = &d.nodes[2];
     assert!(clip.content.is_some(), "its component chain is carried");
-    assert_eq!(d.nodes[0].attrs["rate"], "25/1");
+    assert_eq!(&d.nodes[0].attrs["rate"], "25/1");
     stacks_last_on_top(&d);
 }
 

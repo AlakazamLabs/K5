@@ -33,7 +33,7 @@ pub fn row_df_at_25_fps_is_non_drop() -> Result<(), String> {
         .iter()
         .find(|n| n.kind == "clip" && n.name == "x")
         .ok_or_else(|| format!("{ROW}: control: no clip x"))?;
-    let tc = clip.attrs.get("start_tc").map(String::as_str);
+    let tc = clip.attrs.get("start_tc");
     if tc != Some("00:00:10:00") {
         return Err(format!(
             "{ROW}: at 25 fps, DF: clip x's start_tc is {tc:?}, want \"00:00:10:00\""
@@ -44,7 +44,7 @@ pub fn row_df_at_25_fps_is_non_drop() -> Result<(), String> {
         .iter()
         .find(|n| n.kind == "sequence" && n.key.as_deref() == Some("@project:P1"))
         .ok_or_else(|| format!("{ROW}: control: no sequence @project:P1"))?;
-    let flag = seq.attrs.get("drop_frame").map(String::as_str);
+    let flag = seq.attrs.get("drop_frame");
     if flag != Some("false") {
         return Err(format!(
             "{ROW}: at 25 fps, DF: the sequence's drop_frame is {flag:?}, want \"false\""

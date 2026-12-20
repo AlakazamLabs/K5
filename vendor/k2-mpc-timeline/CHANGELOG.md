@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.1.6: pairs with kit v0.29.1
+
+**Requires `k2-mpc-base` v0.29.1**: the index hands a node's attributes over as the kit's
+`index::Attrs`, new in it (v0.1.5 doesn't build beside kit v0.29.1). A timeline behaves as in v0.1.5.
+
+- **A test that isn't run says so** (tests and tooling; no library change): `scripts/not-run.sh`, in
+  `scripts/check.sh`, names each test a plain run leaves out (`#[ignore]`d, behind a feature, switched
+  off in the manifest) as `NOT RUN:` with its reason and counts them, and fails on a test that returns
+  early when what it needs isn't there.
+- **Requires a kit whose draft nodes hold their attributes as `index::Attrs`** (k2-mpc-base
+  v0.29.1): the index hands them over in that type, so a large file's index takes less memory. The
+  nodes, their attributes and the stored index are the same, and the index format is unchanged.
+- Pairs with kit v0.29.1, and so with kit v0.28.0's changes, for which this pack had no release
+  (its locks moved to k2-mpc-base 0.28.0 with no code change). Kit v0.29.1's other pack additions
+  (`BlobPack::attr_defaults`, `BlobPack::checks_changes`, markup verbs, `VerbCtx::base`) are
+  opt-in, and this pack doesn't take them. The host's changes (`Session::subscribe` sends one shared
+  event) and the native engine's (off) need nothing here.
+- `Cargo.lock` and `fuzz/Cargo.lock`: k2-mpc-base 0.29.1 and the crate version 0.1.6.
+
 ## v0.1.5: pairs with kit v0.27.0
 
 **Requires `k2-mpc-base` v0.27.0**. A timeline behaves as in v0.1.4.
