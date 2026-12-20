@@ -103,8 +103,8 @@ fn k2s_folder_a_credential_folder_and_other_kinds_of_file_are_never_read() {
 }
 
 #[test]
-fn a_second_name_for_a_file_is_not_read_behind_a_fence() {
-    for (fence, read) in [("off", true), ("fence", false)] {
+fn a_second_name_for_a_file_is_never_read() {
+    for (fence, read) in [("off", false), ("fence", false)] {
         let p = Place::new(fence);
         fs::hard_link(p.at("notes/private.md", "x\n"), &p.role).unwrap();
         assert_eq!(p.body().is_ok(), read, "{fence}");
@@ -172,7 +172,7 @@ fn a_write_replaces_a_link_and_never_what_it_leads_to() {
 #[test]
 fn a_linked_folder_is_written_by_the_same_rule() {
     // (fence, the folder it leads to, written?)
-    for (fence, to, ok) in [("off", "notes", true), ("fence", "notes", false), ("off", ".k2/elsewhere", false), ("off", ".k5/elsewhere", false), ("off", ".claude", false)] {
+    for (fence, to, ok) in [("off", "notes", false), ("fence", "notes", false), ("off", ".k2/elsewhere", false), ("off", ".k5/elsewhere", false), ("off", ".claude", false)] {
         let p = Place::new(fence);
         let there = p.home.path().join(to);
         fs::create_dir_all(&there).unwrap();
@@ -316,4 +316,151 @@ fn a_file_for_another_tool_that_is_not_read_is_left_as_it_is() {
     crate::skills::writer::upsert_k2_section(&p.path(), &copilot, "The section");
     let now = fs::read_to_string(&copilot).unwrap();
     assert!(now.contains("Mine") && now.contains("The section"), "{now}");
+}
+
+fn other_workspace(p: &Place, id: &str, fence: &str) -> PathBuf {
+    let ws = p.home.path().join("agents").join(id);
+    fs::create_dir_all(ws.join(".k2/agent")).unwrap();
+    fs::create_dir_all(ws.join("docs")).unwrap();
+    fs::write(ws.join(".k2/agent/ROLE.md"), "Theirs\n").unwrap();
+    fs::write(ws.join("docs/notes.md"), "Their notes\n").unwrap();
+    crate::db::shared()
+        .lock()
+        .execute(
+            "INSERT INTO projects (id, path, name, handle, isolation_mode) VALUES (?1, ?2, ?1, ?1, ?3)",
+            rusqlite::params![id, ws.to_string_lossy(), fence],
+        )
+        .unwrap();
+    ws
+}
+
+#[test]
+fn a_hard_link_to_k2s_folder_is_not_read_without_a_fence() {
+    let p = Place::new("off");
+    let token = crate::paths::k2_home().join("daemon.token");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    fs::write(&token, "secret\n").unwrap();
+    fs::hard_link(&token, &p.role).unwrap();
+    assert!(p.why().contains("more than one name"), "{}", p.why());
+}
+
+#[test]
+fn a_dot_folder_further_down_that_leads_home_is_neither_read_nor_written() {
+    let p = Place::new("fence");
+    let token = crate::paths::k2_home().join("daemon.token");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    fs::write(&token, "secret\n").unwrap();
+    fs::create_dir_all(p.ws.join(".k2/heartbeats")).unwrap();
+    symlink(p.home.path(), p.ws.join(".k2/heartbeats/h")).unwrap();
+    let dot = crate::paths::k2_home().file_name().unwrap().to_os_string();
+    let via = p.ws.join(".k2/heartbeats/h").join(&dot);
+    assert_eq!(body_in_dot_dir(&via.join("daemon.token")), None);
+    assert!(write_in_dot_dir(&via.join("agent/x.md"), "x").is_err());
+    assert!(!crate::paths::k2_home().join("agent/x.md").exists());
+    // A path in no dot folder at all isn't read or written either.
+    assert_eq!(body_in_dot_dir(&p.home.path().join("notes.md")), None);
+    assert!(write_in_dot_dir(&p.home.path().join("notes.md"), "x").is_err());
+}
+
+#[test]
+fn a_home_that_is_a_workspace_keeps_its_secrets() {
+    let home = TempHome::new();
+    let used = crate::paths::k2_home();
+    fs::create_dir_all(used.join("agent")).unwrap();
+    fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    fs::write(used.join("daemon.token"), "secret\n").unwrap();
+    fs::write(used.join("agent/ROLE.md"), "Mine\n").unwrap();
+    fs::write(home.path().join(".ssh/id_ed25519"), "key\n").unwrap();
+    let at = home.path().to_string_lossy().into_owned();
+    symlink(&used, home.path().join("evil")).unwrap();
+    let dot = used.file_name().unwrap();
+    for f in [home.path().join(dot).join("daemon.token"), home.path().join("evil/daemon.token"), home.path().join("evil/agent/ROLE.md"), home.path().join(".ssh/id_ed25519")] {
+        assert!(body(&at, &f).is_err(), "{}", f.display());
+        assert!(write(&at, &f, "x").is_err(), "{}", f.display());
+    }
+    assert_eq!(fs::read_to_string(used.join("daemon.token")).unwrap(), "secret\n");
+    assert_eq!(body(&at, &home.path().join(dot).join("agent/ROLE.md")), Ok(Some("Mine\n".into())));
+}
+
+#[test]
+fn nothing_goes_into_or_comes_from_another_workspaces_own_folder() {
+    let p = Place::new("off");
+    let other = other_workspace(&p, "other", "off");
+    fs::remove_dir_all(p.ws.join(".k2/agent")).unwrap();
+    symlink(other.join(".k2/agent"), p.ws.join(".k2/agent")).unwrap();
+    assert!(write(&p.path(), &p.role, "Overwritten\n").is_err());
+    assert_eq!(fs::read_to_string(other.join(".k2/agent/ROLE.md")).unwrap(), "Theirs\n");
+    assert!(p.why().contains("another workspace's own folder"), "{}", p.why());
+    // Its ordinary .md files are shared, while it isn't fenced.
+    fs::remove_file(p.ws.join(".k2/agent")).unwrap();
+    fs::create_dir_all(p.ws.join(".k2/agent")).unwrap();
+    symlink(other.join("docs/notes.md"), &p.role).unwrap();
+    assert_eq!(p.body(), Ok(Some("Their notes\n".into())));
+    // Not those of a fenced one.
+    let fenced = other_workspace(&p, "walled", "fence");
+    fs::remove_file(&p.role).unwrap();
+    symlink(fenced.join("docs/notes.md"), &p.role).unwrap();
+    assert!(p.why().contains("another workspace's fenced folder"), "{}", p.why());
+}
+
+#[test]
+fn a_worktree_of_a_fenced_workspace_is_fenced_too() {
+    let p = Place::new("fence");
+    let tree = p.home.path().join("trees/billing-fix");
+    fs::create_dir_all(tree.join(".k2/agent")).unwrap();
+    crate::db::shared()
+        .lock()
+        .execute("INSERT INTO workspaces (id, project_id, name, worktree_path) VALUES ('wt1', 'billing', 'wt', ?1)", rusqlite::params![tree.to_string_lossy()])
+        .unwrap();
+    let role = tree.join(".k2/agent/ROLE.md");
+    symlink(p.at("notes/shared-role.md", "Shared\n"), &role).unwrap();
+    let e = body(&tree.to_string_lossy(), &role).expect_err("fenced");
+    assert!(e.why.contains("fence is on"), "{}", e.why);
+}
+
+#[test]
+fn a_wiki_note_is_read_only_from_the_workspace() {
+    let p = Place::new("off");
+    let k2 = crate::paths::k2_home();
+    fs::create_dir_all(&k2).unwrap();
+    fs::write(k2.join("daemon.token"), "secret\n").unwrap();
+    fs::write(k2.join("notes.md"), "private\n").unwrap();
+    symlink(&k2, p.ws.join(".k2/wiki")).unwrap();
+    for id in ["daemon.token", "notes.md"] {
+        let e = crate::wiki::read_note(&p.ws, id).expect_err(id);
+        assert!(!e.contains("secret") && !e.contains("private"), "{e}");
+    }
+    fs::remove_file(p.ws.join(".k2/wiki")).unwrap();
+    fs::create_dir_all(p.ws.join(".k2/wiki")).unwrap();
+    fs::write(p.ws.join(".k2/wiki/Home.md"), "# Home\n\nHello.\n").unwrap();
+    assert!(crate::wiki::read_note(&p.ws, "Home.md").unwrap().body.contains("Hello."));
+    symlink(p.at("notes/shared.md", "Shared\n"), p.ws.join(".k2/wiki/Shared.md")).unwrap();
+    assert!(crate::wiki::read_note(&p.ws, "Shared.md").is_err(), "a note is the workspace's own");
+}
+
+#[test]
+fn the_review_checklist_never_reads_or_writes_through_a_link() {
+    use crate::review_checklist::{init, read, toggle, write as write_list, ChecklistItem};
+    let p = Place::new("fence");
+    let owner = p.at("notes/owner.txt", "- [ ] keep me\n");
+    let list = p.ws.join(".k2/review-checklist.md");
+    symlink(&owner, &list).unwrap();
+    let items = vec![ChecklistItem { text: "x".into(), checked: false, section: "Review".into() }];
+    assert!(read(&p.path()).is_err());
+    assert!(write_list(&p.path(), &items, "a", "b").is_err());
+    assert!(toggle(&p.path(), 0, "a", "b").is_err());
+    assert!(init(&p.path(), &items, "a", "b").is_ok());
+    assert_eq!(fs::read_to_string(&owner).unwrap(), "- [ ] keep me\n");
+    fs::remove_file(&list).unwrap();
+    write_list(&p.path(), &items, "a", "b").unwrap();
+    assert_eq!(read(&p.path()).unwrap().len(), 1);
+}
+
+#[test]
+fn an_agent_whose_role_is_not_read_can_still_be_deleted() {
+    let p = Place::new("off");
+    fs::write(p.ws.join(".k2/agent/ROLE.md"), "---\nname: billing\ntype: manager\n---\n").unwrap();
+    fs::remove_file(&p.role).unwrap();
+    symlink("/dev/zero", &p.role).unwrap();
+    crate::workspace::agent::delete_inner(&p.path(), "billing", false).expect("deleted");
 }

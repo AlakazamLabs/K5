@@ -82,49 +82,121 @@ fn canon(p: &Path) -> PathBuf {
 
 // ── the rule ──────────────────────────────────────────────────────────
 
-/// The fenced workspace `project` is (or lies in): its id and folder.
-/// `Err` when the fences can't be read: that counts as fenced.
-fn fence_over(conn: Option<&Connection>, project: &Path) -> Result<Option<(String, PathBuf)>, ()> {
-    let rows = |c: &Connection| -> rusqlite::Result<Vec<(String, String)>> {
-        c.prepare("SELECT id, path FROM projects WHERE TRIM(isolation_mode) != 'off'")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect()
+/// One registered folder: a workspace or one of its worktrees.
+struct Place {
+    id: String,
+    path: PathBuf,
+    fenced: bool,
+    worktree: bool,
+}
+
+/// Every registered workspace and worktree, links resolved. `Err` when they
+/// can't be read, or one has no absolute folder: then every agent counts as
+/// fenced. A mode that is NULL or anything but `off` is fenced.
+fn places(conn: Option<&Connection>) -> Result<Vec<Place>, ()> {
+    let rows = |c: &Connection| -> rusqlite::Result<Vec<(String, String, String, bool)>> {
+        c.prepare(
+            "SELECT id, path, COALESCE(TRIM(isolation_mode), ''), 0 FROM projects \
+             UNION ALL SELECT w.project_id, w.worktree_path, COALESCE(TRIM(p.isolation_mode), ''), 1 \
+             FROM workspaces w JOIN projects p ON p.id = w.project_id \
+             WHERE w.worktree_path IS NOT NULL AND TRIM(w.worktree_path) != ''",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect()
     };
     let found = match conn {
         Some(c) => rows(c),
         None => crate::db::try_shared().ok_or(())?.read(rows),
     };
-    Ok(found.map_err(|_| ())?.into_iter().map(|(id, p)| (id, canon(Path::new(&p)))).find(|(_, p)| project.starts_with(p)))
+    let mut out = Vec::new();
+    for (id, path, mode, worktree) in found.map_err(|_| ())? {
+        let p = Path::new(path.trim());
+        if !p.is_absolute() {
+            return Err(());
+        }
+        out.push(Place { id, path: canon(p), fenced: mode != "off", worktree });
+    }
+    Ok(out)
+}
+
+/// The fence over the workspace at `ws` (resolved): the nearest registered
+/// folder that holds it decides. Its folder, and the agent's temp dir when
+/// `ws` is that workspace itself. `Err`: counts as fenced.
+fn fence_over(conn: Option<&Connection>, ws: &Path) -> Result<Option<(PathBuf, Option<String>)>, ()> {
+    let all = places(conn)?;
+    let nearest = all.iter().filter(|p| ws.starts_with(&p.path)).max_by_key(|p| p.path.components().count());
+    Ok(nearest.filter(|p| p.fenced).map(|p| (p.path.clone(), (p.path == ws && !p.worktree).then(|| p.id.clone()))))
+}
+
+/// The files a home folder that is itself a workspace keeps in the product's
+/// own folder (its `.k2`): what a workspace keeps there, nothing of K2's.
+const HOME_WORKSPACE_FILES: &[&str] = &[
+    "agent", "PROJECT.md", "AGENTS.md", "CLAUDE.md", "skills", "heartbeats", "context", "inbox", "done", "reviews", "wiki",
+    "review-checklist.md", "reservations.json", "migration",
+];
+
+/// `file` (asked for in workspace `project`, which is the home folder) is
+/// one of the workspace's own files in the product's folder: a workspace
+/// file kind by name, reached only through the dot folder's own name, with no
+/// other link on the way.
+fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Path) -> bool {
+    if home.is_none_or(|h| canon(h) != ws) {
+        return false;
+    }
+    let Ok(rel) = file.strip_prefix(project) else { return false };
+    let mut parts = rel.components();
+    let Some(Component::Normal(dot)) = parts.next() else { return false };
+    if !crate::paths::is_workspace_dot_dir(&dot.to_string_lossy()) {
+        return false;
+    }
+    let rest: Vec<Component> = parts.collect();
+    if rest.iter().any(|c| !matches!(c, Component::Normal(_))) {
+        return false;
+    }
+    let Some(Component::Normal(kind)) = rest.first() else { return false };
+    if !HOME_WORKSPACE_FILES.iter().any(|k| *kind == std::ffi::OsStr::new(k)) {
+        return false;
+    }
+    let folder = canon(&ws.join(dot));
+    let product = std::iter::once(crate::paths::k2_home()).chain(crate::paths::WORKSPACE_DOT_DIR_NAMES.iter().map(|n| ws.join(n)));
+    product.map(|h| canon(&h)).any(|h| h == folder) && folder.join(rest.iter().collect::<PathBuf>()) == real
 }
 
 /// Why the daemon doesn't use the file really at `real` for `project`;
 /// `None`: it does. `file` is the name it was asked by, `links` how many
-/// names the opened file has.
-fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, links: u64) -> Option<String> {
+/// names the opened file has, `write` whether it is about to be written.
+fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, links: u64, write: bool) -> Option<String> {
     const IT: &str = "the file it leads to";
+    // A second name can't be traced to where else the file is (K2's folder,
+    // a credential folder); a file with none is gone.
+    if links != 1 {
+        return Some(match links {
+            0 => "it was removed while it was read".into(),
+            _ => "it has more than one name (a hard link)".into(),
+        });
+    }
+    if cfg!(target_os = "linux") && real.to_string_lossy().ends_with(" (deleted)") {
+        return Some("it was removed while it was read".into());
+    }
     let ws = canon(project);
     let k2_home = crate::paths::k2_home();
     let home = crate::paths::home_dir();
+    // K2's own folder (under every name) and the credential folders, for
+    // every workspace, inside it or not; only a home that is a workspace
+    // keeps its own files in its `.k2`.
+    if let Some(h) = home.as_deref() {
+        let r = AgentReach { home: h, k2_home: &k2_home, workspace: &ws, tmp_dir: None, fenced: false };
+        if let Some(why) = agent_fence::resolved_refusal(&r, real, Path::new(IT)) {
+            if !home_workspace_file(project, &ws, home.as_deref(), file, real) {
+                return Some(why);
+            }
+        }
+    }
     if real.starts_with(&ws) {
-        // A workspace that holds K2's own folder (a home folder added as a
-        // workspace) still doesn't reach into it by a link.
-        // Its own `.k2` is then K2's folder, which may be reached by an older
-        // name that links to it.
-        let by_its_own_name = file.strip_prefix(project).is_ok_and(|rel| {
-            let mut parts = rel.components();
-            let first = parts.next().map(|c| ws.join(c)).unwrap_or_default();
-            ws.join(rel) == real || (home.as_deref().is_some_and(|h| canon(h) == ws) && canon(&first) == canon(&k2_home) && canon(&first).join(parts) == real)
-        });
-        if !by_its_own_name && canon(&k2_home).starts_with(&ws) {
-            let home = home.as_deref().unwrap_or(&ws);
-            let r = AgentReach { home, k2_home: &k2_home, workspace: &ws, tmp_dir: None, fenced: false };
-            return agent_fence::resolved_refusal(&r, real, Path::new(IT));
-        }
-        // A second name may be for a file the fence keeps from the agent.
-        if links > 1 && !matches!(fence_over(conn, &ws), Ok(None)) {
-            return Some("it has more than one name (a hard link), and this agent's folder fence is on".into());
-        }
         return None;
+    }
+    if write {
+        return Some(format!("{IT} is outside the workspace, and {} writes only inside it", crate::brand::PRODUCT_NAME));
     }
     let Some(home) = home else {
         return Some("it leads out of the workspace, and this server has no home folder to check that against".into());
@@ -132,8 +204,8 @@ fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, 
     let fence = fence_over(conn, &ws);
     let (fenced, workspace, tmp) = match &fence {
         Ok(None) => (false, ws.clone(), None),
-        Ok(Some((id, path))) => {
-            (true, path.clone(), crate::agent_cgroup::valid_ws(id).then(|| k2_home.join("agents").join(id).join("tmp")))
+        Ok(Some((path, id))) => {
+            (true, path.clone(), id.as_deref().filter(|id| crate::agent_cgroup::valid_ws(id)).map(|id| k2_home.join("agents").join(id).join("tmp")))
         }
         Err(()) => (true, ws.clone(), None),
     };
@@ -144,6 +216,15 @@ fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, 
     let name = real.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if !(name.ends_with(".md") || name.ends_with(".md.proposed")) {
         return Some(format!("{IT} is outside the workspace and isn't a .md file"));
+    }
+    // Another workspace's own folder, or anything of a fenced one.
+    let Ok(all) = places(conn) else { return Some(format!("{IT} is outside the workspace, and the workspaces can't be read")) };
+    for p in all.iter().filter(|p| !ws.starts_with(&p.path) && real.starts_with(&p.path)) {
+        let inner = real.strip_prefix(&p.path).ok().and_then(|r| r.components().next());
+        let own_folder = inner.is_some_and(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy()));
+        if p.fenced || own_folder {
+            return Some(format!("{IT} is in another workspace's {}", if p.fenced { "fenced folder" } else { "own folder" }));
+        }
     }
     None
 }
@@ -181,7 +262,7 @@ fn open(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result<Op
     if !meta.is_file() {
         return Err(no("it isn't a regular file".into()));
     }
-    match refusal(conn, project, file, &real, links) {
+    match refusal(conn, project, file, &real, links, false) {
         Some(why) => Err(no(why)),
         None => Ok(Some(f)),
     }
@@ -231,6 +312,30 @@ pub fn body(project_path: &str, file: &Path) -> Result<Option<String>, Refused> 
 /// database is open.
 pub fn body_on(conn: &Connection, project_path: &str, file: &Path) -> Result<Option<String>, Refused> {
     body_by(Some(conn), project_path, file)
+}
+
+/// The whole text of `file` (at most `max` bytes), only when it really is in
+/// the workspace (a shared file outside it isn't taken either).
+pub fn text_inside(project_path: &str, file: &Path, max: u64) -> Result<Option<String>, Refused> {
+    let ws = canon(Path::new(project_path));
+    let Some(f) = open(None, project_path, file)? else { return Ok(None) };
+    let real = real_of(&f).unwrap_or_default();
+    let home = crate::paths::home_dir();
+    if !real.starts_with(&ws) && !home_workspace_file(Path::new(project_path), &ws, home.as_deref(), file, &real) {
+        return Err(Refused { file: shown(Path::new(project_path), file), why: "the file it leads to is outside the workspace".into(), writing: false });
+    }
+    drop(f);
+    text_by(None, project_path, file, max)
+}
+
+#[cfg(unix)]
+fn real_of(f: &fs::File) -> Option<PathBuf> {
+    agent_fence::fd_path(f)
+}
+
+#[cfg(not(unix))]
+fn real_of(_: &fs::File) -> Option<PathBuf> {
+    None
 }
 
 fn body_by(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result<Option<String>, Refused> {
@@ -284,29 +389,42 @@ pub fn write_on(conn: &Connection, project_path: &str, file: &Path, text: &str) 
     write_by(Some(conn), project_path, file, text)
 }
 
-/// The workspace whose `.k2` folder holds `file`, from its path alone. Not
-/// the user's home: the `.k2` there is K2's own folder.
+/// The workspace whose `.k2` folder holds `file`, from its path alone: the
+/// folder above its FIRST dot folder (a home folder too: then the rule for a
+/// home that is a workspace applies). `None`: no dot folder in the path.
 fn workspace_of(file: &Path) -> Option<String> {
     let parts: Vec<Component> = file.components().collect();
-    let dot = parts.iter().rposition(|c| matches!(c, Component::Normal(n) if crate::paths::is_workspace_dot_dir(&n.to_string_lossy())))?;
+    let dot = parts.iter().position(|c| matches!(c, Component::Normal(n) if crate::paths::is_workspace_dot_dir(&n.to_string_lossy())))?;
     let ws: PathBuf = parts[..dot].iter().collect();
-    (dot > 0 && crate::paths::home_dir().is_none_or(|h| canon(&h) != canon(&ws))).then(|| ws.to_string_lossy().into_owned())
+    (dot > 0).then(|| ws.to_string_lossy().into_owned())
+}
+
+fn no_workspace(file: &Path, writing: bool) -> Refused {
+    Refused { file: file.display().to_string(), why: "it isn't in a workspace's own folder".into(), writing }
 }
 
 /// [`write`] for a file K2 keeps in a workspace's `.k2` folder (a skill),
-/// when only its path is at hand. Any other path is written as it is.
+/// when only its path is at hand. A path in no such folder isn't written.
 pub fn write_in_dot_dir(file: &Path, text: &str) -> std::io::Result<()> {
     match workspace_of(file) {
         Some(ws) => write(&ws, file, text).map_err(std::io::Error::other),
-        None => crate::fs_atomic::atomic_write_str(file, text),
+        None => Err(std::io::Error::other(String::from(no_workspace(file, true)))),
     }
 }
 
 /// The whole text (at most `max` bytes) of a file in a workspace's `.k2`
-/// folder, when only its path is at hand. `None`: it isn't in one, so this
-/// rule isn't for it.
-pub fn in_dot_dir(file: &Path, max: u64) -> Option<Result<Option<String>, Refused>> {
-    workspace_of(file).map(|ws| text_by(None, &ws, file, max))
+/// folder, when only its path is at hand. A path in no such folder isn't
+/// read.
+pub fn in_dot_dir(file: &Path, max: u64) -> Result<Option<String>, Refused> {
+    match workspace_of(file) {
+        Some(ws) => text_by(None, &ws, file, max),
+        None => Err(no_workspace(file, false)),
+    }
+}
+
+/// [`in_dot_dir`] for a file of the workspace at `project_path`.
+pub fn text(project_path: &str, file: &Path, max: u64) -> Result<Option<String>, Refused> {
+    text_by(None, project_path, file, max)
 }
 
 /// [`body`] for such a file: `None` when there is none, or it isn't read.
@@ -316,7 +434,10 @@ pub fn body_in_dot_dir(file: &Path) -> Option<String> {
             told(&ws, &r);
             None
         }),
-        None => fs::read_to_string(file).ok(),
+        None => {
+            crate::log_debug!("[own-file] {}", no_workspace(file, false));
+            None
+        }
     }
 }
 
@@ -326,17 +447,17 @@ fn write_by(conn: Option<&Connection>, project_path: &str, file: &Path, text: &s
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
         return Err(no("it has no folder".into()));
     };
-    // Missing folders are made only under a folder that passes.
-    if !dir.exists() {
-        let there = dir.ancestors().find(|a| a.exists()).unwrap_or(dir);
-        let missing = dir.strip_prefix(there).unwrap_or(Path::new(""));
-        if let Some(why) = refusal(conn, project, file, &canon(there).join(missing).join(name), 1) {
-            return Err(no(why));
-        }
-        fs::create_dir_all(dir).map_err(|e| no(format!("its folder can't be made ({e})")))?;
+    // The nearest folder that is there, opened and checked; the missing ones
+    // below it are made from that handle, one by one, never through a link.
+    let there = dir.ancestors().find(|a| a.exists()).unwrap_or(dir);
+    let missing = dir.strip_prefix(there).unwrap_or(Path::new(""));
+    let base = folder::Folder::open(there).map_err(|e| no(format!("its folder can't be opened ({})", e.kind())))?;
+    let target = base.real.join(missing).join(name);
+    if let Some(why) = refusal(conn, project, file, &target, 1, true) {
+        return Err(no(why));
     }
-    let opened = folder::Folder::open(dir).map_err(|e| no(format!("its folder can't be opened ({})", e.kind())))?;
-    if let Some(why) = refusal(conn, project, file, &opened.real.join(name), 1) {
+    let opened = base.make(missing).map_err(|e| no(format!("its folder can't be made ({e})")))?;
+    if let Some(why) = refusal(conn, project, file, &opened.real.join(name), 1, true) {
         return Err(no(why));
     }
     opened.replace(name, text.as_bytes()).map_err(|e| no(format!("{e}")))
@@ -366,15 +487,45 @@ mod folder {
 
     impl Folder {
         pub fn open(dir: &Path) -> io::Result<Folder> {
-            let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(dir)?;
+            let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NONBLOCK).open(dir)?;
             let real = crate::agent_fence::fd_path(&dir).ok_or_else(|| io::Error::other("where it is can't be read"))?;
             Ok(Folder { dir, real })
+        }
+
+        /// The folder `rel` below this one, its missing parts made, each
+        /// opened from the one above without following a link.
+        pub fn make(self, rel: &Path) -> io::Result<Folder> {
+            let mut cur = self;
+            for part in rel.components() {
+                let std::path::Component::Normal(name) = part else { return Err(io::Error::other("not a plain folder name")) };
+                let n = c(name)?;
+                let fd = cur.dir.as_raw_fd();
+                // SAFETY: a live fd we own and a NUL-terminated name.
+                if unsafe { libc::mkdirat(fd, n.as_ptr(), 0o777 as libc::mode_t) } != 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(e);
+                    }
+                }
+                let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+                // SAFETY: a live fd we own and a NUL-terminated name.
+                let d = unsafe { libc::openat(fd, n.as_ptr(), flags) };
+                if d < 0 {
+                    return Err(io::Error::other("a part of its folder is a link or not a folder"));
+                }
+                // SAFETY: openat just returned this fd to us.
+                let dir = unsafe { File::from_raw_fd(d) };
+                let real = crate::agent_fence::fd_path(&dir).ok_or_else(|| io::Error::other("where it is can't be read"))?;
+                cur = Folder { dir, real };
+            }
+            Ok(cur)
         }
 
         pub fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let to = c(name)?;
-            let tmp = c(OsStr::new(&format!(".{}.{}.{}.tmp", name.to_string_lossy(), std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))?;
+            let short: String = name.to_string_lossy().chars().take(64).collect();
+            let tmp = c(OsStr::new(&format!(".{short}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))?;
             let fd = self.dir.as_raw_fd();
             let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
             // SAFETY: a live fd we own and a NUL-terminated name.
@@ -413,6 +564,11 @@ mod folder {
     impl Folder {
         pub fn open(dir: &Path) -> io::Result<Folder> {
             Ok(Folder { real: std::fs::canonicalize(dir)? })
+        }
+        pub fn make(self, rel: &Path) -> io::Result<Folder> {
+            let at = self.real.join(rel);
+            std::fs::create_dir_all(&at)?;
+            Folder::open(&at)
         }
         pub fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
             crate::fs_atomic::atomic_write(&self.real.join(name), bytes)

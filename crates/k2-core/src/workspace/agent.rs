@@ -471,11 +471,8 @@ pub fn delete_inner(project_path: &str, name: &str, force: bool) -> Result<(), S
 
     let agent_md = persona_md_in(&dir);
     if agent_md.exists() {
-        // Not read: whether it is a manager isn't known, so only `force` goes on.
-        let content = match own_file::head(project_path, &agent_md) {
-            Err(r) if !force => return Err(r.to_string()),
-            read => read.ok().flatten().unwrap_or_default(),
-        };
+        // Not read: it says nothing, so it isn't a manager's, and it goes.
+        let content = own_file::head(project_path, &agent_md).ok().flatten().unwrap_or_default();
         let fm = parse_frontmatter(&content);
         if fm
             .get("type")

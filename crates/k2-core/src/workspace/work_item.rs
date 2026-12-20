@@ -87,8 +87,8 @@ pub fn read_work_item(path: &Path, folder: &str) -> Option<WorkItem> {
 /// A file in a workspace's `.k2` folder is read by the rule for the
 /// workspace's own files ([`super::own_file`]).
 pub fn safe_read_to_string(path: &Path) -> Result<String, String> {
-    if let Some(read) = super::own_file::in_dot_dir(path, MAX_FILE_SIZE) {
-        return match read {
+    if path.components().any(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy())) {
+        return match super::own_file::in_dot_dir(path, MAX_FILE_SIZE) {
             Ok(text) => text.ok_or_else(|| format!("Cannot read {}: there is no such file", path.display())),
             Err(r) => {
                 super::own_file::told_by_path(path, &r);

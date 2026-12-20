@@ -295,6 +295,11 @@ fn s(p: &Path) -> String {
 
 /// `true` when `inner` is `outer` or under it (lexically).
 fn under(inner: &Path, outer: &Path) -> bool {
+    // Letter case doesn't tell names apart on a Mac's or Windows' disk.
+    if cfg!(any(target_os = "macos", windows)) {
+        let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+        return low(inner).starts_with(low(outer));
+    }
     inner.starts_with(outer)
 }
 
@@ -974,11 +979,11 @@ fn own_homes(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 pub fn resolved_refusal(r: &AgentReach, real: &Path, shown: &Path) -> Option<String> {
     let k2 = canon(r.k2_home);
     // The temp dir counts only where it really is, inside K2's folder.
-    let tmp = r.tmp_dir.map(canon).filter(|t| t.starts_with(&k2));
-    // The same folder of the agent's under another of the names.
-    let tmp_rel = tmp.as_ref().and_then(|t| t.strip_prefix(&k2).ok()).map(Path::to_path_buf);
-    let others: Vec<PathBuf> = own_homes(r.home).map(|h| canon(&h)).filter(|h| *h != k2).collect();
-    let in_tmp = tmp.as_ref().is_some_and(|t| under(real, t)) || tmp_rel.is_some_and(|rel| others.iter().any(|h| under(real, &h.join(&rel))));
+    let tmp = r.tmp_dir.map(canon).filter(|t| t.starts_with(&k2) && *t != k2);
+    let home_c = canon(r.home);
+    let others: Vec<PathBuf> =
+        own_homes(r.home).chain(own_homes(&home_c)).map(|h| canon(&h)).filter(|h| *h != k2).collect();
+    let in_tmp = tmp.as_ref().is_some_and(|t| under(real, t));
     if !in_tmp && (under(real, &k2) || under(real, r.k2_home) || others.iter().any(|h| under(real, h))) {
         return Some(format!("{} is in {p}'s own folder, which {p} never reads for an agent", shown.display(), p = crate::brand::PRODUCT_NAME));
     }
@@ -1022,6 +1027,12 @@ pub fn open_for_agent(r: &AgentReach, path: &Path) -> Result<(std::fs::File, Pat
     if !meta.is_file() {
         return Err(format!("{} isn't a regular file", path.display()));
     }
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() == 0 {
+            return Err(format!("{} was removed while it was opened", path.display()));
+        }
+    }
     // M2 review: a hard link made before the fence went on is a second name
     // for a file the fence may not reach; a fenced agent's file has one.
     {
@@ -1031,6 +1042,9 @@ pub fn open_for_agent(r: &AgentReach, path: &Path) -> Result<(std::fs::File, Pat
         }
     }
     let real = fd_path(&f).ok_or_else(|| format!("{}: can't read where the opened file is", path.display()))?;
+    if cfg!(target_os = "linux") && real.to_string_lossy().ends_with(" (deleted)") {
+        return Err(format!("{} was removed while it was opened", path.display()));
+    }
     if let Some(why) = resolved_refusal(r, &real, path) {
         return Err(why);
     }

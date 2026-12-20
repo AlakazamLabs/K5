@@ -1501,9 +1501,6 @@ fn carry_notes_into_agent_md(project_path: &str, notes: &str) {
         return;
     }
     let dest = dir.join(PERSONA_MD_NAME);
-    if let Some(parent) = dest.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     match own_file::write(project_path, &dest, &new_contents) {
         Ok(()) => {
             backup_sibling_legacy_persona(&dir);

@@ -950,14 +950,6 @@ fn copy_host_user_pack_layer(
             src.display()
         )));
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            ContextError::Db(format!(
-                "cannot create context catalog directory {}: {e}",
-                parent.display()
-            ))
-        })?;
-    }
     let layer = fs::read_to_string(&src).map_err(|e| ContextError::Db(format!("cannot read {}: {e}", src.display())))?;
     own_file::write(project_path, &dest, &layer).map_err(|e| {
         ContextError::Db(format!(
@@ -1976,9 +1968,6 @@ pub fn refresh_shipped_static_packs(project_path: &str) -> bool {
                 continue;
             }
         };
-        if let Some(parent) = abs.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         match own_file::write(project_path, &abs, body) {
             Ok(()) => {
                 wrote = true;

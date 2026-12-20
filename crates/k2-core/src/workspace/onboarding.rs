@@ -728,9 +728,6 @@ pub fn adopt_harness_as_project_md(
     // — onboarding is gated on "fresh PROJECT.md" upstream, but we
     // double-check here for defense-in-depth.
     let project_md = crate::workspace_dot_dir(&project_root).join("PROJECT.md");
-    if let Some(parent) = project_md.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create .k2so/: {e}"))?;
-    }
     if !project_md_has_user_content(project_path, &project_md)? {
         let final_body = format!("# Project Context\n\n{}\n", body);
         crate::workspace::own_file::write(project_path, &project_md, &final_body).map_err(|e| format!("write PROJECT.md: {e}"))?;

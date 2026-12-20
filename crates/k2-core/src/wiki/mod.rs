@@ -768,27 +768,19 @@ pub fn read_note(workspace: &Path, id: &str) -> Result<WikiNoteBody, String> {
     if id.is_empty() || id.contains("..") || id.starts_with("missing:") {
         return Err("invalid note id".into());
     }
-    let root = dunce::canonicalize(&workspace)
-        .map_err(|e| format!("workspace path: {e}"))?;
-    let wiki = root.join(WIKI_REL);
+    // A note is a .md file, read by the rule for a workspace's own files and
+    // only from the workspace itself (`own_file::text_inside`).
+    if Path::new(id).is_absolute() || !id.to_ascii_lowercase().ends_with(".md") {
+        return Err("invalid note id".into());
+    }
+    let wiki = workspace.join(WIKI_REL);
     if !wiki.is_dir() {
         return Err("wiki does not exist".into());
     }
-    let wiki_canon = dunce::canonicalize(&wiki).map_err(|e| format!("wiki path: {e}"))?;
-    let candidate = wiki_canon.join(id);
-    let abs = dunce::canonicalize(&candidate)
-        .map_err(|_| format!("note not found: {id}"))?;
-    if !abs.starts_with(&wiki_canon) {
-        return Err("note path escapes wiki root".into());
-    }
-    if !abs.is_file() {
-        return Err(format!("note not found: {id}"));
-    }
-    let meta = fs::metadata(&abs).map_err(|e| e.to_string())?;
-    if meta.len() > MAX_NOTE_BYTES {
-        return Err("note too large".into());
-    }
-    let raw = fs::read_to_string(&abs).map_err(|e| e.to_string())?;
+    let abs = wiki.join(id);
+    let raw = crate::workspace::own_file::text_inside(&workspace.to_string_lossy(), &abs, MAX_NOTE_BYTES)
+        .map_err(|r| r.to_string())?
+        .ok_or_else(|| format!("note not found: {id}"))?;
     let (fm, body) = split_frontmatter(&raw);
     let stem = abs
         .file_stem()

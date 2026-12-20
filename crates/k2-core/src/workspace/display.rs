@@ -244,10 +244,6 @@ pub fn set_agent_display_name(project_path: &str, name: &str) -> Result<(), Stri
     let content = if live.exists() {
         super::own_file::body(project_path, &live)?.ok_or_else(|| format!("Cannot read persona at {}", live.display()))?
     } else {
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Cannot create {}: {}", parent.display(), e))?;
-        }
         // Empty frontmatter stub. rewrite_frontmatter_field below
         // inserts fields between the fences.
         "---\n---\n\n".to_string()

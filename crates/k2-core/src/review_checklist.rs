@@ -87,11 +87,7 @@ pub fn serialize_checklist(items: &[ChecklistItem], agent_name: &str, branch: &s
 
 pub fn read(workspace_path: &str) -> Result<Vec<ChecklistItem>, String> {
     let path = checklist_path(workspace_path);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let content = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read checklist: {}", e))?;
+    let content = read_own(workspace_path, &path)?;
     Ok(parse_checklist(&content))
 }
 
@@ -102,13 +98,8 @@ pub fn write(
     branch: &str,
 ) -> Result<(), String> {
     let path = checklist_path(workspace_path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create .k2so directory: {}", e))?;
-    }
     let content = serialize_checklist(items, agent_name, branch);
-    fs::write(&path, content).map_err(|e| format!("Failed to write checklist: {}", e))?;
-    Ok(())
+    write_own(workspace_path, &path, &content)
 }
 
 pub fn toggle(
@@ -118,21 +109,13 @@ pub fn toggle(
     branch: &str,
 ) -> Result<Vec<ChecklistItem>, String> {
     let path = checklist_path(workspace_path);
-    let content = if path.exists() {
-        fs::read_to_string(&path).map_err(|e| format!("Failed to read checklist: {}", e))?
-    } else {
-        String::new()
-    };
+    let content = read_own(workspace_path, &path)?;
     let mut items = parse_checklist(&content);
     if index < items.len() {
         items[index].checked = !items[index].checked;
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create .k2so directory: {}", e))?;
-    }
     let out = serialize_checklist(&items, agent_name, branch);
-    fs::write(&path, out).map_err(|e| format!("Failed to write checklist: {}", e))?;
+    write_own(workspace_path, &path, &out)?;
     Ok(items)
 }
 
@@ -143,16 +126,25 @@ pub fn init(
     branch: &str,
 ) -> Result<(), String> {
     let path = checklist_path(workspace_path);
-    if path.exists() {
+    // Anything at that name (a link too) is the checklist already.
+    if fs::symlink_metadata(&path).is_ok() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create .k2so directory: {}", e))?;
-    }
     let content = serialize_checklist(items, agent_name, branch);
-    fs::write(&path, content).map_err(|e| format!("Failed to write checklist: {}", e))?;
-    Ok(())
+    write_own(workspace_path, &path, &content)
+}
+
+/// The checklist's text, only from the workspace itself (`own_file`); none
+/// yet is empty.
+fn read_own(workspace_path: &str, path: &std::path::Path) -> Result<String, String> {
+    crate::workspace::own_file::text_inside(workspace_path, path, crate::workspace::own_file::BODY_BYTES)
+        .map(Option::unwrap_or_default)
+        .map_err(|r| format!("Failed to read checklist: {r}"))
+}
+
+/// Write the checklist in the workspace (`own_file`: never through a link).
+fn write_own(workspace_path: &str, path: &std::path::Path, text: &str) -> Result<(), String> {
+    crate::workspace::own_file::write(workspace_path, path, text).map_err(|e| format!("Failed to write checklist: {e}"))
 }
 
 #[cfg(test)]

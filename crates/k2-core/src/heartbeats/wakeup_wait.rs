@@ -114,18 +114,33 @@ pub(crate) fn read_file(path: &Path) -> std::io::Result<String> {
     // In the workspace's `.k2` folder: by the rule for its own files. A file
     // that isn't read counts as one that can't be: the heartbeat waits, and
     // its notice says why.
-    match crate::workspace::own_file::in_dot_dir(path, crate::workspace::own_file::BODY_BYTES) {
-        Some(Ok(text)) => text.ok_or_else(|| ErrorKind::NotFound.into()),
-        Some(Err(r)) => Err(std::io::Error::other(r.why)),
-        None => std::fs::read_to_string(path),
+    of_read(crate::workspace::own_file::in_dot_dir(path, crate::workspace::own_file::BODY_BYTES))
+}
+
+fn of_read(r: Result<Option<String>, crate::workspace::own_file::Refused>) -> std::io::Result<String> {
+    match r {
+        Ok(text) => text.ok_or_else(|| ErrorKind::NotFound.into()),
+        Err(r) => Err(std::io::Error::other(r.why)),
     }
+}
+
+/// [`read_file`] for a WAKEUP.md of the workspace at `project_path`.
+pub(crate) fn read_file_in(project_path: &Path, path: &Path) -> std::io::Result<String> {
+    #[cfg(test)]
+    {
+        let kind = READ_FAULT.with(|f| f.borrow().as_ref().filter(|(p, _)| p == path).map(|(_, k)| *k));
+        if let Some(kind) = kind {
+            return Err(std::io::Error::new(kind, "injected read fault"));
+        }
+    }
+    of_read(crate::workspace::own_file::text(&project_path.to_string_lossy(), path, crate::workspace::own_file::BODY_BYTES))
 }
 
 /// Read the WAKEUP.md at `rel` under the workspace folder and classify a
 /// failure. Never creates anything.
 pub fn read_wakeup(project_path: &Path, rel: &str) -> WakeupRead {
     let path = project_path.join(rel);
-    let err = match read_file(&path) {
+    let err = match read_file_in(project_path, &path) {
         Ok(text) => return WakeupRead::Readable(text),
         Err(e) => e,
     };
