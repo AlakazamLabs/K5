@@ -3167,6 +3167,59 @@ mod tests {
         fs::remove_dir_all(&proj).ok();
     }
 
+    /// A harness may read only the first part of a long AGENTS.md (Codex
+    /// reads the first `project_doc_max_bytes` of it, 32 KiB by default, and
+    /// drops the rest). The CLI block is first, right after the banner, so a
+    /// large ROLE.md can never push it out; nothing of the role is dropped
+    /// by the compose, and the file ends with one newline.
+    #[test]
+    fn the_cli_block_comes_first_and_survives_a_large_role() {
+        const HARNESS_READ_BYTES: usize = 32 * 1024;
+        let proj = scratch_project();
+        let path = proj.to_str().unwrap();
+        let agent_dir = proj.join(".k2so/agent");
+        fs::create_dir_all(&agent_dir).unwrap();
+        let big = "ROLE-LINE keep the release notes short and the tests loud.\n".repeat(1200);
+        fs::write(
+            agent_dir.join("AGENT.md"),
+            format!("---\nname: agent\ntype: custom\n---\n\nBIG-ROLE-START\n{big}BIG-ROLE-END\n"),
+        )
+        .unwrap();
+        fs::write(proj.join(".k2so/PROJECT.md"), "PROJECT-MARKER body.\n").unwrap();
+
+        let agents_md = compose_agents_md(path);
+        assert!(
+            agents_md.len() > 2 * HARNESS_READ_BYTES,
+            "the role must be far past what a harness reads: {} bytes",
+            agents_md.len()
+        );
+        let tooling = agents_md_tooling_section_as(crate::agent_cli::name());
+        let mut cut = HARNESS_READ_BYTES;
+        while !agents_md.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        assert!(
+            agents_md[..cut].contains(tooling.as_ref()),
+            "the whole CLI block must be in the first {HARNESS_READ_BYTES} bytes:\n{}",
+            &agents_md[..cut.min(4096)]
+        );
+        let banner_end = agents_md.find("-->\n\n").expect("banner") + "-->\n\n".len();
+        assert!(
+            agents_md[banner_end..].starts_with(tooling.as_ref()),
+            "the CLI block comes right after the banner:\n{}",
+            &agents_md[..cut.min(4096)]
+        );
+        let at = |needle: &str| agents_md.find(needle).unwrap_or_else(|| panic!("{needle} missing"));
+        assert!(at("## Tooling") < at("## Role") && at("## Role") < at("## Project"));
+        assert!(at("BIG-ROLE-START") < at("BIG-ROLE-END"), "the whole role is composed");
+        assert!(
+            agents_md.ends_with("PROJECT-MARKER body.\n"),
+            "the last section ends the file with one newline: {:?}",
+            &agents_md[agents_md.len() - 64..]
+        );
+        fs::remove_dir_all(&proj).ok();
+    }
+
     #[test]
     fn compose_source_paths_lists_project_and_agent_not_generated() {
         let proj = scratch_project();
