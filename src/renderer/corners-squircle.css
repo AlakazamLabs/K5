@@ -120,7 +120,8 @@
       [data-drawer-side], [data-tab-group-index], [data-pane-group-id], [data-toast-host],
       [data-home-chat-tile], [data-home-chat-pane],
       .mosaic-window, .mosaic-preview, .k2-tile-clip, .k2-tile-foot, .markdown-content pre,
-      [data-ticket-thread-pane], [data-ticket-thread-pane] :is([class^="thread-footer-blur-"], .thread-footer-tint)
+      [data-ticket-thread-pane], [data-ticket-thread-pane] :is([class^="thread-footer-blur-"], .thread-footer-tint),
+      .dsl-plate
     ):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *)) {
     corner-shape: var(--corner-shape-box);
   }
@@ -138,7 +139,8 @@
       [data-k2-avatar], [data-avatar], [data-sender-avatar], [data-home-chat-avatar], [data-session-avatar], [data-conn-avatar], [data-zen-avatar],
       [data-status-dot], [data-status-pill-dot], [data-recording-dot], [data-app-dot], [data-health-dot],
       [data-org-dot], [data-group-dot], [data-lv-dot], [data-garden-editor-dot], [data-zen-status-dot],
-      [class*="radius-badge"], [class*="radius-status"], [style*="radius-badge"], [style*="radius-status"]
+      [class*="radius-badge"], [class*="radius-status"], [style*="radius-badge"], [style*="radius-status"],
+      .dsl-ny-ring
     ):where(:not([data-zen-root], :is([data-zen-root], .xterm, .cm-editor, .textLayer, .annotationLayer) *)) {
     corner-shape: var(--corner-shape-avatar);
   }

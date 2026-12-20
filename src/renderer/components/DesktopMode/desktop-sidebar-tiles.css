@@ -58,7 +58,6 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
   padding-left: 0;
   padding-right: 0;
 }
-.dsl-tile:focus-visible { outline: none; }
 
 /* The plate behind the selected tile: the rows' selected wash, Glass's box
    corner, Terminal's surface cut. Its own layer under the picture. */
@@ -74,7 +73,6 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
 html[data-style="terminal"] .dsl-plate { border-radius: 0; }
 .dsl-tile:hover > .dsl-plate { background: var(--dsl-plate-hover); }
 .dsl-tile[aria-current="true"] > .dsl-plate { background: var(--dsl-plate); }
-.dsl-tile:focus-visible > .dsl-plate { box-shadow: inset 0 0 0 2px var(--color-focus-ring, var(--color-accent)); }
 
 .dsl-pic {
   position: relative;
@@ -91,31 +89,30 @@ html[data-style="terminal"] .dsl-plate { border-radius: 0; }
   letter-spacing: -0.01em;
 }
 
-/* The ring round marks and the unread dot: the page colour, with the plate
-   over it on the selected tile, so the cut reads the same there. */
-.dsl-ringbg { background: var(--dsl-page); }
-.dsl-tile:hover .dsl-ringbg { background: linear-gradient(var(--dsl-plate-hover), var(--dsl-plate-hover)), var(--dsl-page); }
-.dsl-tile[aria-current="true"] .dsl-ringbg { background: linear-gradient(var(--dsl-plate), var(--dsl-plate)), var(--dsl-page); }
-
+/* The ring round marks and the unread dot: the page colour, with the plate's
+   wash over it on a hovered or selected tile, so the cut reads the same
+   there. Drawn circles (RingedDisc), so a mark stays round whatever the
+   Corner shape. */
 .dsl-mark, .dsl-dot {
   position: absolute;
   z-index: 2;
   display: block;
-  box-sizing: border-box;
-  border-radius: 9999px;
 }
-.dsl-disc {
+.dsl-disc-svg { position: absolute; inset: 0; display: block; overflow: visible; }
+.dsl-ring-page { fill: var(--dsl-page); }
+.dsl-ring-wash { fill: transparent; }
+.dsl-tile:hover .dsl-ring-wash { fill: var(--dsl-plate-hover); }
+.dsl-tile[aria-current="true"] .dsl-ring-wash { fill: var(--dsl-plate); }
+/* The mark's glyph, cut out of its disc: the page colour. */
+.dsl-glyph {
+  position: absolute;
   display: flex;
-  width: 100%;
-  height: 100%;
   align-items: center;
   justify-content: center;
-  border-radius: 9999px;
   color: var(--dsl-page);
 }
-/* The glyph cut out of the disc: the page colour, so it reads as a hole. */
-.dsl-disc svg { display: block; }
-.dsl-disc .agent-working { color: var(--dsl-page); }
+.dsl-glyph svg { display: block; }
+.dsl-glyph .agent-working { color: var(--dsl-page); }
 
 /* Needs-you: the triangle on a page-colour triangle a ring wider. */
 .dsl-tri-back {

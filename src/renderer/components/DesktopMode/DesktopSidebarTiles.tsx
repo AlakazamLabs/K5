@@ -243,11 +243,26 @@ function TileMarkView({ mark, m, title }: { mark: NonNullable<ReturnType<typeof 
     )
   }
   return (
-    <span className="dsl-mark dsl-ringbg" data-tile-mark={mark} role="img" aria-label={title} style={{ ...pos, padding: m.ring }}>
-      <span className="dsl-disc" style={{ background: MARK_FILL[mark] }}>
+    <span className="dsl-mark" data-tile-mark={mark} role="img" aria-label={title} style={pos}>
+      <RingedDisc box={box} disc={m.mark} fill={MARK_FILL[mark]} />
+      <span className="dsl-glyph" style={{ inset: m.ring }}>
         {mark === 'working' ? <WorkingGrid size={m.mark} /> : <StatusGlyph status={mark} size={Math.round(m.mark * 0.92)} />}
       </span>
     </span>
+  )
+}
+
+/** A disc in a ring of the page colour (the plate's wash over it on a
+ *  selected or hovered tile), drawn as circles: a mark stays a true circle
+ *  whatever the Corner shape, as on the phone and the watch. */
+function RingedDisc({ box, disc, fill }: { box: number; disc: number; fill: string }): React.JSX.Element {
+  const c = box / 2
+  return (
+    <svg className="dsl-disc-svg" width={box} height={box} viewBox={`0 0 ${box} ${box}`} aria-hidden>
+      <circle className="dsl-ring-page" cx={c} cy={c} r={c} />
+      <circle className="dsl-ring-wash" cx={c} cy={c} r={c} />
+      <circle cx={c} cy={c} r={disc / 2} fill={fill} />
+    </svg>
   )
 }
 
@@ -256,13 +271,13 @@ function UnreadDot({ m, muted, count }: { m: TileMetrics; muted: boolean; count:
   const box = m.dot + 2 * m.ring
   return (
     <span
-      className="dsl-dot dsl-ringbg"
+      className="dsl-dot"
       data-tile-unread={muted ? 'muted' : 'unread'}
       role="img"
       aria-label={muted ? `${count} unread (muted)` : `${count} unread`}
-      style={{ left: -m.dotPull, top: (m.picture - box) / 2, width: box, height: box, padding: m.ring }}
+      style={{ left: -m.dotPull, top: (m.picture - box) / 2, width: box, height: box }}
     >
-      <span className="dsl-disc" style={{ background: muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)' }} />
+      <RingedDisc box={box} disc={m.dot} fill={muted ? 'var(--dsl-muted)' : 'var(--dsl-unread)'} />
     </span>
   )
 }
@@ -344,6 +359,7 @@ function AgentTile({
       data-sidebar-tile={project.id}
       data-tile-status={mark ?? 'idle'}
       data-row-drag-handle=""
+      data-k2-focus=""
       aria-current={selected ? 'true' : undefined}
       aria-label={label}
       title={shown !== project.name ? project.name : tip(project.name)}
