@@ -178,16 +178,31 @@ impl VmLeaseFile {
     }
 }
 
+/// A VM's unit as root's sweep sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitRun {
+    /// Not loaded.
+    Gone,
+    /// Loaded, but its process is over: exited (`RemainAfterExit` keeps
+    /// it loaded), failed or inactive. It stays loaded until something
+    /// stops it.
+    Ended,
+    /// Loaded and running, starting or stopping.
+    Running,
+}
+
 /// What a lease looks at (the real one is root's; tests fake it).
 pub trait VmProbe {
     /// The unit is loaded, in any state (unknown = live).
     fn unit_live(&self, unit: &str) -> bool;
-    /// The unit is loaded (`Ok(true)`), or root saw it isn't (`Ok(false)`);
-    /// `Err` when root can't read its state. Root's sweep releases a VM
-    /// only on `Ok(false)` for both its units.
-    fn unit_state(&self, unit: &str) -> Result<bool, String> {
-        Ok(self.unit_live(unit))
+    /// The unit as root sees it; `Err` when root can't read its state.
+    /// Root's sweep releases a VM only when neither of its units runs and
+    /// both are read; it stops an ended one first.
+    fn unit_state(&self, unit: &str) -> Result<UnitRun, String> {
+        Ok(if self.unit_live(unit) { UnitRun::Running } else { UnitRun::Gone })
     }
+    /// Tell the units to stop (and forget a failure), without waiting.
+    fn stop(&self, units: &[String]);
     /// Every process running as `uid`.
     fn pids(&self, uid: u32) -> Vec<i32>;
     /// SIGKILL `pid` if it still runs as `uid`.
@@ -391,8 +406,16 @@ impl VmProbe for SystemVmProbe {
         }
     }
 
-    fn unit_state(&self, unit: &str) -> Result<bool, String> {
-        super::jobs::unit_status(unit).map(|s| s.loaded)
+    fn unit_state(&self, unit: &str) -> Result<UnitRun, String> {
+        super::jobs::unit_status(unit).map(|s| match (s.loaded, s.ended()) {
+            (false, _) => UnitRun::Gone,
+            (true, true) => UnitRun::Ended,
+            (true, false) => UnitRun::Running,
+        })
+    }
+
+    fn stop(&self, units: &[String]) {
+        super::vmops::stop_units(units);
     }
 
     fn pids(&self, uid: u32) -> Vec<i32> {
@@ -477,6 +500,7 @@ mod tests {
         fn unit_live(&self, unit: &str) -> bool {
             self.live_units.contains(unit)
         }
+        fn stop(&self, _units: &[String]) {}
         fn pids(&self, uid: u32) -> Vec<i32> {
             self.pids.borrow().get(&uid).cloned().unwrap_or_default()
         }

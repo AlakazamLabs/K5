@@ -26,7 +26,10 @@
 //! uid and gid), unlinks the listener, and starts the frame worker's unit
 //! ([`super::vm::worker_argv`]) with the guest's stream as its stdin and
 //! the node's channel (the one fd `VmStart` carries) as its stdout. Any
-//! failure stops the VM. A release before the dial cancels it.
+//! failure stops the VM, and so does the worker's end (the VM is of no use
+//! without its link, and a stopped unit unloads, so a VM whose node never
+//! comes back is released by root's [`sweep`]). A release before the dial
+//! cancels it.
 //!
 //! **Whose VM** (the Steward's binding): the lease records the grant's
 //! account and ws_key, and `VmStop` and `VmRelease` must name both, or
@@ -71,7 +74,8 @@ use super::vmdisk;
 use super::vmgrant::{read_used, verify_grant, write_used, JobGrant, USED_FILE};
 use super::vmimage::HashMemo;
 use super::vmlease::{
-    lease, read_leases_checked, release, set_kept, set_owner, worker_unit, write_leases, VmLease, VmLeaseFile, VmProbe, LEASE_FILE, VM_KEY_IN_USE,
+    lease, read_leases_checked, release, set_kept, set_owner, worker_unit, write_leases, UnitRun, VmLease, VmLeaseFile, VmProbe, LEASE_FILE,
+    VM_KEY_IN_USE,
 };
 use super::vmnet::name_taken;
 use super::vmnethost::{SystemNet, VmNetHost};
@@ -459,10 +463,17 @@ pub fn run_link(link: GuestLink, launch: LaunchFn, stop: StopFn, within: Duratio
                     stop(&units);
                     format!("frame worker not started: {e}; the VM is stopped")
                 }
-                Ok(mut c) => match c.wait() {
-                    Ok(st) => format!("frame worker {worker_unit} ended: {st}"),
-                    Err(e) => format!("frame worker {worker_unit}: wait: {e}"),
-                },
+                Ok(mut c) => {
+                    let end = match c.wait() {
+                        Ok(st) => format!("frame worker {worker_unit} ended: {st}"),
+                        Err(e) => format!("frame worker {worker_unit}: wait: {e}"),
+                    };
+                    // The link is over, so is the VM. Its unit stops and unloads
+                    // (RemainAfterExit would keep it loaded for good), so root's
+                    // sweep can release it even if the node never asks.
+                    stop(&units);
+                    format!("{end}; the VM is stopped")
+                }
             }
         }
     };
@@ -811,6 +822,27 @@ pub fn recover_if_waiting(h: &VmHost) -> Vec<String> {
     recover(h)
 }
 
+/// Why a VM's units keep it from a release by root's own look.
+enum Left {
+    Running,
+    Unreadable(String),
+}
+
+/// The VM's units that have ended but stay loaded (to stop before its
+/// release), when neither runs and both are read.
+fn ended_units(h: &VmHost, key: &str, unit: &str) -> Result<Vec<String>, Left> {
+    let mut ended = Vec::new();
+    for u in [unit.to_string(), worker_unit(key)] {
+        match h.probe.unit_state(&u) {
+            Ok(UnitRun::Running) => return Err(Left::Running),
+            Ok(UnitRun::Gone) => {}
+            Ok(UnitRun::Ended) => ended.push(u),
+            Err(e) => return Err(Left::Unreadable(format!("the sweep can't read {u}'s state ({e})"))),
+        }
+    }
+    Ok(ended)
+}
+
 /// At root start: release every lease whose VM is gone. Lines to log.
 pub fn recover(h: &VmHost) -> Vec<String> {
     let _held = vm_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -824,9 +856,16 @@ pub fn recover(h: &VmHost) -> Vec<String> {
         Ok(l) => l,
         Err(e) => return vec![format!("VM leases: {e}")],
     };
-    let left: Vec<String> = leases.leases.values().filter(|l| !l.released).map(|l| l.key.clone()).collect();
+    let left: Vec<(String, String)> = leases.leases.values().filter(|l| !l.released).map(|l| (l.key.clone(), l.unit.clone())).collect();
     let mut out = Vec::new();
-    for key in left {
+    for (key, unit) in left {
+        // A VM whose units ended but stay loaded: stopped first.
+        if let Ok(ended) = ended_units(h, &key, &unit) {
+            if !ended.is_empty() {
+                h.probe.stop(&ended);
+                out.push(format!("VM {key}: {} ended but stayed loaded; stopped", ended.join(", ")));
+            }
+        }
         match release_locked(h, &mut leases, &key) {
             Ok(VmRelease::Released { notes }) => {
                 out.push(format!("VM {key}: left over from before this start; released"));
@@ -852,12 +891,13 @@ pub const SWEEP_START_GRACE_SECS: i64 = 300;
 pub const SWEEP_SECS: u64 = 60;
 
 /// Root's timer (the node-restart gap): release every lease whose VM root
-/// itself sees has ended, that is, both its units read as not loaded. No
-/// input from the node: a node that restarted has no record of its VMs,
-/// and one that never comes back never asks. Left alone, each with a line
-/// when it isn't plainly running:
+/// itself sees has ended, that is, neither of its units runs: each is
+/// not loaded, or loaded but over (exited, failed or inactive), and such a
+/// unit is stopped first. No input from the node: a node that restarted has
+/// no record of its VMs, and one that never comes back never asks. Left
+/// alone, each with a line when it isn't plainly running:
 /// - a lease younger than [`SWEEP_START_GRACE_SECS`] (still starting);
-/// - a unit that is loaded (running);
+/// - a unit that runs (or is starting or stopping);
 /// - a unit whose state root can't read (logged);
 /// - a release that fails or can't finish yet (the lease stays; logged).
 ///
@@ -880,15 +920,17 @@ pub fn sweep(h: &VmHost, now: i64) -> Vec<String> {
         if now < leased_at.saturating_add(SWEEP_START_GRACE_SECS) {
             continue;
         }
-        for u in [unit, worker_unit(&key)] {
-            match h.probe.unit_state(&u) {
-                Ok(true) => continue 'each,
-                Ok(false) => {}
-                Err(e) => {
-                    out.push(format!("VM {key}: the sweep can't read {u}'s state ({e}); left alone"));
-                    continue 'each;
-                }
+        match ended_units(h, &key, &unit) {
+            Err(Left::Running) => continue 'each,
+            Err(Left::Unreadable(why)) => {
+                out.push(format!("VM {key}: {why}; left alone"));
+                continue 'each;
             }
+            Ok(ended) if !ended.is_empty() => {
+                h.probe.stop(&ended);
+                out.push(format!("VM {key}: {} ended but stayed loaded; stopped", ended.join(", ")));
+            }
+            Ok(_) => {}
         }
         match release_locked(h, &mut leases, &key) {
             Ok(VmRelease::Released { notes }) => {
@@ -975,7 +1017,7 @@ fn launch_worker(argv: &[String], guest: OwnedFd, node: OwnedFd) -> Result<std::
 }
 
 /// Tell units to stop, without waiting.
-fn stop_units(units: &[String]) {
+pub(crate) fn stop_units(units: &[String]) {
     for u in units {
         let _ = super::jobs::systemctl(&["stop", "--no-block", u]);
         let _ = super::jobs::systemctl(&["reset-failed", u]);
@@ -1304,6 +1346,10 @@ mod tests {
     #[derive(Default)]
     struct Quiet {
         live: RefCell<Vec<String>>,
+        /// Units loaded whose process is over (exited, failed).
+        ended: RefCell<Vec<String>>,
+        /// Units told to stop.
+        stops: RefCell<Vec<String>>,
         /// Units whose state can't be read.
         unreadable: RefCell<Vec<String>>,
         quota: Recorded,
@@ -1312,13 +1358,24 @@ mod tests {
 
     impl VmProbe for Quiet {
         fn unit_live(&self, unit: &str) -> bool {
-            self.live.borrow().iter().any(|u| u == unit) || self.unreadable.borrow().iter().any(|u| u == unit)
+            [&self.live, &self.ended, &self.unreadable].iter().any(|l| l.borrow().iter().any(|u| u == unit))
         }
-        fn unit_state(&self, unit: &str) -> Result<bool, String> {
+        fn unit_state(&self, unit: &str) -> Result<UnitRun, String> {
             if self.unreadable.borrow().iter().any(|u| u == unit) {
                 return Err("planted: systemctl show failed".into());
             }
-            Ok(self.live.borrow().iter().any(|u| u == unit))
+            Ok(if self.live.borrow().iter().any(|u| u == unit) {
+                UnitRun::Running
+            } else if self.ended.borrow().iter().any(|u| u == unit) {
+                UnitRun::Ended
+            } else {
+                UnitRun::Gone
+            })
+        }
+        /// systemd's stop of an ended unit: it unloads.
+        fn stop(&self, units: &[String]) {
+            self.stops.borrow_mut().extend(units.iter().cloned());
+            self.ended.borrow_mut().retain(|u| !units.contains(u));
         }
         fn pids(&self, _uid: u32) -> Vec<i32> {
             vec![]
@@ -1770,6 +1827,45 @@ mod tests {
         assert!(sweep(&h, PAST_GRACE).iter().any(|l| l.contains("released by the sweep")));
         assert!(!leased(&f, &running.start.key));
         assert!(sweep(&h, PAST_GRACE).is_empty());
+    }
+
+    /// A VM whose node is gone leaves its VMM's unit loaded
+    /// once the VMM has exited (RemainAfterExit) or failed. The sweep stops
+    /// such a unit and releases the VM; never while the other unit runs,
+    /// and never inside the start grace. Root start does the same.
+    #[test]
+    fn the_sweep_stops_and_releases_a_vm_whose_units_ended_but_stay_loaded() {
+        let f = fx("sweep-exited");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let o = op(&f, &key(76));
+        let k = &o.start.key;
+        start_vm(&h, &o, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+        let vm_unit = format!("k2vm-{k}.service");
+        q.ended.borrow_mut().push(vm_unit.clone());
+        // Inside the start grace: untouched.
+        assert!(sweep(&h, NOW + 1).is_empty());
+        assert!(q.stops.borrow().is_empty() && leased(&f, k));
+        // Its worker still runs: untouched.
+        q.live.borrow_mut().push(worker_unit(k));
+        sweep(&h, PAST_GRACE);
+        assert!(q.stops.borrow().is_empty() && leased(&f, k), "{:?}", q.stops.borrow());
+        // Only the ended unit, loaded: stopped, then released.
+        q.live.borrow_mut().clear();
+        let lines = sweep(&h, PAST_GRACE);
+        assert_eq!(*q.stops.borrow(), std::slice::from_ref(&vm_unit));
+        assert!(lines.iter().any(|l| l.contains(k) && l.contains("ended but stayed loaded; stopped")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains(k) && l.contains("released by the sweep")), "{lines:?}");
+        assert!(!leased(&f, k));
+        assert!(!f.cfg.data_dir.join("jail/firecracker").join(k).exists());
+        // Root start: an ended (failed) worker unit is stopped and the VM released.
+        let o = op(&f, &key(77));
+        start_vm(&h, &o, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+        q.ended.borrow_mut().push(worker_unit(&o.start.key));
+        let lines = recover(&h);
+        assert!(q.stops.borrow().contains(&worker_unit(&o.start.key)), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains(&o.start.key) && l.contains("released")), "{lines:?}");
+        assert!(!leased(&f, &o.start.key));
     }
 
     /// The Steward: a VM still starting isn't released, whatever its units
@@ -2307,7 +2403,10 @@ mod tests {
         let line = t.join().unwrap();
         assert!(line.contains("frame worker k2vmw-") && line.contains("ended"), "{line}");
         assert!(!path.exists(), "the listener is unlinked after the dial");
-        assert!(!stopped(&o.start.key));
+        // The worker's end stops the VM (its unit unloads, so
+        // root's sweep can release it with no node to ask).
+        assert!(stopped(&o.start.key), "{line}");
+        assert!(line.contains("the VM is stopped"), "{line}");
         let argv = LAUNCHED
             .lock()
             .unwrap()
