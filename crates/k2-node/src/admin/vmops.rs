@@ -80,8 +80,8 @@ use super::vmdisk;
 use super::vmgrant::{read_used, verify_grant, write_used, JobGrant, USED_FILE};
 use super::vmimage::HashMemo;
 use super::vmlease::{
-    lease, read_leases_checked, release, set_kept, set_owner, worker_unit, write_leases, UnitRun, VmLease, VmLeaseFile, VmProbe, LEASE_FILE,
-    VM_KEY_IN_USE,
+    lease, read_leases_checked, release, set_kept, set_owner, take_seat, worker_unit, write_leases, UnitRun, VmLease, VmLeaseFile, VmProbe,
+    LEASE_FILE, VM_KEY_IN_USE,
 };
 use super::vmnet::name_taken;
 use super::vmnethost::{SystemNet, VmNetHost};
@@ -580,11 +580,13 @@ pub fn start_vm(
             return Err(refuse(VM_KEY_IN_USE, "another live VM has this VM's tap and table name"));
         }
     }
-    let (index, uids) = lease(&mut leases, &h.cfg.ids, &h.jail_base(), &key, now, h.probe)?;
+    let (_, uids) = lease(&mut leases, &h.cfg.ids, &h.jail_base(), &key, now, h.probe)?;
+    // Its seat among the VMs running here (its /30), below max_vms.
+    let seat = take_seat(&mut leases, &key, h.cfg.max_vms)?;
     let uids = (h.ids)(uids);
     let mut p = plan(&g, h.cfg, image, uids)?;
     if let (true, Some(net)) = (p.tap.is_some(), &h.cfg.net) {
-        let (_, guest) = super::vmnet::Cidr::parse(&net.vm_range).and_then(|r| super::vmnet::vm_addrs(r, index)).map_err(|e| refuse(code::FAILED, format!("the VM's address: {e}")))?;
+        let (_, guest) = super::vmnet::Cidr::parse(&net.vm_range).and_then(|r| super::vmnet::vm_addrs(r, seat)).map_err(|e| refuse(code::FAILED, format!("the VM's address: {e}")))?;
         p.set_address(guest);
     }
     let (mut kept, mut throwaway) = (Vec::new(), Vec::new());
@@ -609,7 +611,7 @@ pub fn start_vm(
         .and_then(|prep| {
             if public {
                 h.net
-                    .up(&key, index, uids)
+                    .up(&key, seat, uids)
                     .map_err(|e| refuse(code::FAILED, format!("the VM's network: {e}")))?;
             }
             Ok(prep)
@@ -1015,7 +1017,7 @@ pub fn refresh_net(h: &VmHost, net: &SystemNet) -> Vec<String> {
         // Blind: close everything until the leases can be read.
         Err(e) => return super::vmnethost::close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), &format!("the VM leases: {e}")),
     };
-    let live: Vec<(String, u32)> = leases.leases.iter().filter(|(_, l)| !l.released).map(|(i, l)| (l.key.clone(), *i)).collect();
+    let live: Vec<(String, u32)> = leases.leases.iter().filter(|(_, l)| !l.released).map(|(i, l)| (l.key.clone(), l.seat.unwrap_or(*i))).collect();
     super::vmnethost::refresh(net, &live)
 }
 
@@ -1122,7 +1124,7 @@ impl super::exec::Executor {
     /// The VMs' network on this machine, from `[microvm.net]` if it is valid.
     fn system_net(&self, cfg: &MicroVmConfig) -> SystemNet {
         SystemNet {
-            plan: cfg.net.as_ref().and_then(|n| n.check(cfg.ids.slots).ok()),
+            plan: super::vmnethost::plan_for(cfg),
             state_dir: self.paths.state_dir.clone(),
             link: super::vmnethost::tap_argvs,
         }
@@ -1142,7 +1144,7 @@ impl super::exec::Executor {
         if !cfg!(target_os = "linux") {
             return Err("Linux only".into());
         }
-        super::vmnethost::net_ready(cfg.net.as_ref(), cfg.ids.slots, &super::vmnethost::facts_now()).map(|_| ())
+        super::vmnethost::ready_for(cfg, &super::vmnethost::facts_now()).map(|_| ())
     }
 
     fn with_vm_host<T>(&self, cfg: &MicroVmConfig, f: impl FnOnce(&VmHost) -> T) -> T {
@@ -1505,6 +1507,7 @@ mod tests {
             data_dir: data.clone(),
             mem_overhead_mib: 128,
             ids: Default::default(),
+            max_vms: crate::admin::vmlease::DEFAULT_MAX_VMS,
             grant_keys: vec![GrantKey {
                 kid: "g1".into(),
                 public_key: grant_key.spki_pem(),
@@ -1702,6 +1705,41 @@ mod tests {
             start_vm(&h, &op_net(&f, &key(n), VmNetwork::Public), &f.image, NOW, &spawn, node(), &no_link).unwrap();
         }
         assert_eq!(*macs.borrow(), ["06:00:64:40:00:02", "06:00:64:40:00:06"]);
+    }
+
+    /// Root refuses a start past `max_vms`, with its code and
+    /// nothing made; a VM's /30 is its seat, not its id index.
+    #[test]
+    fn a_start_past_max_vms_is_refused_and_seats_set_the_address() {
+        let mut f = fx("max-vms");
+        f.cfg.max_vms = 2;
+        f.cfg.net = Some(serde_json::from_value(serde_json::json!({"uplink": "eno1", "vm_range": "100.64.0.0/29", "infra": ["203.0.113.9"], "pool_home": ["203.0.113.9"]})).unwrap());
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        // The ids' cursor deep in the range: the seats are still 0 and 1.
+        let l = crate::admin::vmlease::VmLeaseFile {
+            cursor: 99_000,
+            ..Default::default()
+        };
+        write_leases(&f.state.join(LEASE_FILE), &l).unwrap();
+        let macs = std::cell::RefCell::new(vec![]);
+        let spawn = |p: &VmPlan| {
+            macs.borrow_mut().push(p.mac.clone().unwrap());
+            Ok(())
+        };
+        for n in [36, 37] {
+            start_vm(&h, &op_net(&f, &key(n), VmNetwork::Public), &f.image, NOW, &spawn, node(), &no_link).unwrap();
+        }
+        assert_eq!(*macs.borrow(), ["06:00:64:40:00:02", "06:00:64:40:00:06"]);
+        let o = op(&f, &key(38));
+        let e = start_vm(&h, &o, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap_err();
+        assert_eq!(e.code, crate::admin::vmlease::VM_HOST_FULL, "{e:?}");
+        assert!(!f.cfg.data_dir.join("jail/firecracker").join(&o.start.key).exists());
+        assert!(!leased(&f, &o.start.key));
+        // One released: its seat (and its /30) comes back.
+        assert!(matches!(rel(&h, &format!("{}-g1", key(36))).unwrap(), VmRelease::Released { .. }));
+        start_vm(&h, &op_net(&f, &key(39), VmNetwork::Public), &f.image, NOW, &spawn, node(), &no_link).unwrap();
+        assert_eq!(macs.borrow()[2], "06:00:64:40:00:02");
     }
 
     #[test]
@@ -2416,6 +2454,7 @@ mod tests {
             kept_sizes: Default::default(),
             account: String::new(),
             ws_key: String::new(),
+            seat: None,
         };
         assert!(!owned_by(&old, "", ""));
         old.account = ACCT.into();

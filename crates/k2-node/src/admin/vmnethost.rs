@@ -128,8 +128,10 @@ pub struct NetPlan {
     pub new_per_sec: u32,
     pub new_burst: u32,
     pub max_flows: u32,
-    /// VMs at once (the id range's slots): the conntrack sizing.
-    pub slots: u32,
+    /// VMs at once (`[microvm] max_vms`): the /30s the range
+    /// must hold and the conntrack sizing. Not the id range's slots, which
+    /// only set how far the ids rotate.
+    pub max_vms: u32,
 }
 
 /// Is `inner` wholly inside `outer`?
@@ -144,8 +146,8 @@ fn v4_blocked(ip: Ipv4Addr) -> bool {
 }
 
 impl VmNetConfig {
-    /// Check it for an id range of `slots` VMs.
-    pub fn check(&self, slots: u32) -> Result<NetPlan, String> {
+    /// Check it for `max_vms` VMs at once.
+    pub fn check(&self, max_vms: u32) -> Result<NetPlan, String> {
         let e = |m: String| format!("[microvm.net] {m}");
         if !valid_ifname(&self.uplink) || self.uplink.starts_with("k2v") {
             return Err(e(format!(
@@ -159,10 +161,10 @@ impl VmNetConfig {
                 "vm_range {vm_range}: inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10"
             )));
         }
-        if slots == 0 {
-            return Err(e("no VM ids".into()));
+        if max_vms == 0 {
+            return Err(e("[microvm] max_vms is 0".into()));
         }
-        vm_addrs(vm_range, slots - 1).map_err(|m| e(format!("{m} (the id range has {slots} slots)")))?;
+        vm_addrs(vm_range, max_vms - 1).map_err(|m| e(format!("{m}: too small for [microvm] max_vms = {max_vms}")))?;
         if self.infra.is_empty() {
             return Err(e(format!("infra: required (the pool home and every {PRODUCT_NAME} server and pool node)")));
         }
@@ -198,7 +200,7 @@ impl VmNetConfig {
             new_per_sec: self.new_per_sec,
             new_burst: self.new_burst,
             max_flows: self.max_flows,
-            slots,
+            max_vms,
         })
     }
 }
@@ -241,7 +243,7 @@ impl NetPlan {
 
     /// Conntrack entries every VM's cap plus the host's reserve need.
     pub fn conntrack_needed(&self) -> u64 {
-        u64::from(self.max_flows) * u64::from(self.slots) + CONNTRACK_RESERVE
+        u64::from(self.max_flows) * u64::from(self.max_vms) + CONNTRACK_RESERVE
     }
 }
 
@@ -264,9 +266,9 @@ pub struct NetFacts {
 }
 
 /// May VMs here get `public`? The checked plan, or why not. Pure.
-pub fn net_ready(net: Option<&VmNetConfig>, slots: u32, f: &NetFacts) -> Result<NetPlan, String> {
+pub fn net_ready(net: Option<&VmNetConfig>, max_vms: u32, f: &NetFacts) -> Result<NetPlan, String> {
     let net = net.ok_or("no [microvm.net]: VMs get network none only")?;
-    let p = net.check(slots)?;
+    let p = net.check(max_vms)?;
     let mut why = Vec::new();
     if !f.links.contains(&p.uplink) {
         why.push(format!("the uplink {} isn't here", p.uplink));
@@ -278,10 +280,10 @@ pub fn net_ready(net: Option<&VmNetConfig>, slots: u32, f: &NetFacts) -> Result<
     }
     match &f.conntrack_max {
         Ok(n) if *n < p.conntrack_needed() => why.push(format!(
-            "nf_conntrack_max {n} is below {} ({} flows x {} VMs + {CONNTRACK_RESERVE} for the host)",
+            "nf_conntrack_max {n} is below {} ({} flows x {} VMs at once ([microvm] max_vms) + {CONNTRACK_RESERVE} for the host)",
             p.conntrack_needed(),
             p.max_flows,
-            p.slots
+            p.max_vms
         )),
         Ok(_) => {}
         Err(e) => why.push(format!("nf_conntrack_max: {e}")),
@@ -314,6 +316,17 @@ pub fn net_ready(net: Option<&VmNetConfig>, slots: u32, f: &NetFacts) -> Result<
     } else {
         Err(why.join("; "))
     }
+}
+
+/// The checked `[microvm.net]` of `cfg`, for its `max_vms` (never the id
+/// range's slots), if it is valid.
+pub fn plan_for(cfg: &super::vm::MicroVmConfig) -> Option<NetPlan> {
+    cfg.net.as_ref().and_then(|n| n.check(cfg.max_vms).ok())
+}
+
+/// [`net_ready`] for `cfg`, sized by its `max_vms`.
+pub fn ready_for(cfg: &super::vm::MicroVmConfig, f: &NetFacts) -> Result<NetPlan, String> {
+    net_ready(cfg.net.as_ref(), cfg.max_vms, f)
 }
 
 /// The forward base chains with policy drop that aren't K2's, from
@@ -1267,8 +1280,8 @@ mod tests {
         let Ok(step) = std::env::var("K2_VMNET_PROOF") else { return };
         let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
         let cfg: VmNetConfig = toml::from_str(&std::fs::read_to_string(env("K2_VMNET_TOML")).unwrap()).unwrap();
-        let slots = 16;
-        let plan = cfg.check(slots).unwrap();
+        let max_vms = 16;
+        let plan = cfg.check(max_vms).unwrap();
         let key = env("K2_VMNET_KEY");
         let index: u32 = env("K2_VMNET_INDEX").parse().unwrap();
         let link: LinkFn = if env("K2_VMNET_LINK") == "tap" { tap_argvs } else { proof_veth };
@@ -1306,7 +1319,7 @@ mod tests {
             }
             "guard-blind" => guard(&SystemNet { plan: None, ..net }),
             "close" => close_all(&net.state_dir, Some(&plan.uplink), "root start"),
-            "ready" => vec![format!("{:?}", net_ready(Some(&cfg), slots, &facts_now()).map(|_| "public offered"))],
+            "ready" => vec![format!("{:?}", net_ready(Some(&cfg), max_vms, &facts_now()).map(|_| "public offered"))],
             "wake" => {
                 let ev = NetEvents::open();
                 let t = std::time::Instant::now();
@@ -1383,7 +1396,7 @@ mod tests {
                     vm_range: "10.213.0.0/29".into(),
                     ..cfg()
                 },
-                "slots",
+                "too small for [microvm] max_vms = 16",
             ),
             (VmNetConfig { infra: vec![], ..cfg() }, "infra: required"),
             (
@@ -1621,6 +1634,32 @@ mod tests {
         assert_eq!(bad_tables(&p, [&a, &b], &fewer, &good), vec![(b.clone(), "gone".to_string())]);
         let unreadable = |_t: &str| -> Result<String, String> { Err("nft: planted".into()) };
         assert_eq!(bad_tables(&p, [&a], &tables, &unreadable).len(), 2);
+    }
+
+    /// With only `[microvm.net]` set, a host with the kernel's usual
+    /// conntrack table offers `public`. `max_vms` sizes the /30s and
+    /// conntrack, never the id range's 100,000 slots (how far the ids
+    /// rotate), and Ready names it when it doesn't fit.
+    #[test]
+    fn the_default_limits_offer_public() {
+        let t = "firecracker = \"/usr/local/libexec/k2-vm/firecracker\"\njailer = \"/usr/local/libexec/k2-vm/jailer\"\n\
+                 data_dir = \"/srv/k2-vm\"\n[net]\nuplink = \"eno1\"\nvm_range = \"10.213.0.0/16\"\n\
+                 infra = [\"198.51.100.10\"]\npool_home = [\"198.51.100.10\"]\n";
+        let m: super::super::vm::MicroVmConfig = toml::from_str(t).unwrap();
+        assert_eq!((m.ids.slots, m.max_vms), (super::super::vmlease::DEFAULT_SLOTS, super::super::vmlease::DEFAULT_MAX_VMS));
+        let p = ready_for(&m, &facts()).unwrap();
+        assert!(p.conntrack_needed() <= 262_144, "{}", p.conntrack_needed());
+        assert_eq!(plan_for(&m), Some(p));
+        // Past what conntrack holds: Ready says max_vms.
+        let many = super::super::vm::MicroVmConfig { max_vms: 64, ..m.clone() };
+        let e = ready_for(&many, &facts()).unwrap_err();
+        assert!(e.contains("x 64 VMs at once ([microvm] max_vms)"), "{e}");
+        // Past what the range holds (a /24 has 64 /30s): no plan, and why.
+        let mut small = many.clone();
+        small.net.as_mut().unwrap().vm_range = "10.213.0.0/24".into();
+        small.max_vms = 65;
+        assert!(plan_for(&small).is_none());
+        assert!(ready_for(&small, &facts()).unwrap_err().contains("too small for [microvm] max_vms = 65"));
     }
 
     #[test]

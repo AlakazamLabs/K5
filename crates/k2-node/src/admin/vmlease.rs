@@ -59,6 +59,13 @@ pub const DEFAULT_FIRST: u32 = 2_000_000_000;
 pub const DEFAULT_SLOTS: u32 = 100_000;
 /// The lowest start root accepts.
 pub const FIRST_MIN: u32 = 1_000_000;
+/// VMs running at once by default (`[microvm] max_vms`).
+/// It fits any vm_range of a /24 or more (64 /30s), and at the default
+/// 4,096 flows a VM plus the host's 65,536 it needs a conntrack table of
+/// 196,608, below the 262,144 a large host has by default.
+pub const DEFAULT_MAX_VMS: u32 = 32;
+/// The most `max_vms` may be: a /16's /30s.
+pub const MAX_VMS_MAX: u32 = 16_384;
 
 /// No index is free (every one is leased or held).
 pub const VM_IDS_EXHAUSTED: &str = "vm_ids_exhausted";
@@ -68,6 +75,8 @@ pub const VM_KEY_IN_USE: &str = "vm_key_in_use";
 pub const VM_IDS_BAD_RANGE: &str = "vm_ids_bad_range";
 /// The lease file is gone while VMs may still run: an operator resets it.
 pub const VM_LEASES_LOST: &str = "vm_leases_lost";
+/// `[microvm] max_vms` VMs already run here.
+pub const VM_HOST_FULL: &str = "vm_host_full";
 
 /// The dedicated id range (root's `[microvm] ids`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +156,11 @@ pub struct VmLease {
     /// so it names the server too.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ws_key: String,
+    /// The VM's seat among the VMs running here, below `[microvm]
+    /// max_vms`: its /30 of `vm_range`. In a lease with none, its index
+    /// stands in ([`VmLeaseFile::seat_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<u32>,
 }
 
 impl VmLease {
@@ -176,6 +190,33 @@ impl VmLeaseFile {
     pub fn live(&self, key: &str) -> Option<(u32, &VmLease)> {
         self.leases.iter().find(|(_, l)| !l.released && l.key == key).map(|(i, l)| (*i, l))
     }
+
+    /// The seat of the lease at `index`.
+    pub fn seat_of(&self, index: u32) -> Option<u32> {
+        self.leases.get(&index).map(|l| l.seat.unwrap_or(index))
+    }
+}
+
+/// Seat `key`'s VM: the lowest seat below `max_vms` no other
+/// live VM holds. Refused ([`VM_HOST_FULL`]) when `max_vms` VMs already
+/// run; the caller writes the file, as for [`lease`].
+pub fn take_seat(f: &mut VmLeaseFile, key: &str, max_vms: u32) -> Result<u32, AdminRefusal> {
+    let Some((me, _)) = f.live(key) else {
+        return Err(AdminRefusal::new(k2_node_proto::admin::code::FAILED, format!("{key} has no lease")));
+    };
+    let taken: std::collections::BTreeSet<u32> = f
+        .leases
+        .iter()
+        .filter(|(i, l)| !l.released && **i != me)
+        .map(|(i, l)| l.seat.unwrap_or(*i))
+        .collect();
+    let full = || AdminRefusal::new(VM_HOST_FULL, format!("{max_vms} VMs already run here ([microvm] max_vms)"));
+    if taken.len() as u64 >= u64::from(max_vms) {
+        return Err(full());
+    }
+    let seat = (0..max_vms).find(|s| !taken.contains(s)).ok_or_else(full)?;
+    f.leases.get_mut(&me).expect("present").seat = Some(seat);
+    Ok(seat)
 }
 
 /// A VM's unit as root's sweep sees it.
@@ -314,6 +355,7 @@ pub fn lease(f: &mut VmLeaseFile, range: &VmIdRange, jail_base: &Path, key: &str
                 kept_sizes: BTreeMap::new(),
                 account: String::new(),
                 ws_key: String::new(),
+                seat: None,
             },
         );
         f.cursor = (i + 1) % range.slots;
@@ -702,6 +744,41 @@ mod tests {
         // Index 2's gid is named in /etc/group: skipped.
         p.named.insert(r.ids(2).gid);
         assert_eq!(lease(&mut f, &r, base(), "c-g1", 3, &p).unwrap().0, 3);
+    }
+
+    /// The ids rotate round the whole range, but a VM's seat
+    /// (its /30) is the lowest free below max_vms, and root refuses a VM
+    /// past max_vms with a stable code.
+    #[test]
+    fn seats_stay_below_max_vms_while_the_ids_rotate() {
+        let r = VmIdRange {
+            first: 2_000_000_000,
+            slots: 100,
+        };
+        let p = Fake::default();
+        let mut f = VmLeaseFile {
+            cursor: 57,
+            ..Default::default()
+        };
+        let (i, _) = lease(&mut f, &r, base(), "a-g1", 1, &p).unwrap();
+        assert_eq!((i, take_seat(&mut f, "a-g1", 2).unwrap()), (57, 0));
+        let (i, _) = lease(&mut f, &r, base(), "b-g1", 2, &p).unwrap();
+        assert_eq!((i, take_seat(&mut f, "b-g1", 2).unwrap()), (58, 1));
+        assert_eq!(f.seat_of(57), Some(0));
+        lease(&mut f, &r, base(), "c-g1", 3, &p).unwrap();
+        assert_eq!(take_seat(&mut f, "c-g1", 2).unwrap_err().code, VM_HOST_FULL);
+        // A released VM gives its seat back.
+        release(&mut f, "c-g1");
+        release(&mut f, "a-g1");
+        lease(&mut f, &r, base(), "d-g1", 4, &p).unwrap();
+        assert_eq!(take_seat(&mut f, "d-g1", 2).unwrap(), 0);
+        // A lease with no seat: its index stands in, and is skipped.
+        let mut old = VmLeaseFile::default();
+        lease(&mut old, &r, base(), "e-g1", 5, &p).unwrap();
+        old.leases.get_mut(&0).unwrap().seat = None;
+        lease(&mut old, &r, base(), "f-g1", 6, &p).unwrap();
+        assert_eq!(old.seat_of(0), Some(0));
+        assert_eq!(take_seat(&mut old, "f-g1", 4).unwrap(), 1);
     }
 
     #[test]

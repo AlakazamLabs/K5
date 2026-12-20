@@ -220,6 +220,13 @@ pub struct MicroVmConfig {
     /// The VMs' own id range ([`super::vmlease`]).
     #[serde(default)]
     pub ids: super::vmlease::VmIdRange,
+    /// VMs running here at once: root refuses a start past
+    /// it ([`super::vmlease::VM_HOST_FULL`]). Each running VM holds a seat
+    /// below it, which is its /30 of `[microvm.net] vm_range`, and its
+    /// flow cap of conntrack. The id range's slots only set how far the
+    /// ids rotate.
+    #[serde(default = "default_max_vms")]
+    pub max_vms: u32,
     /// The pool home's grant keys ([`super::vmgrant`]): the current one
     /// and, during a rotation, the next. None pinned: no VM starts.
     #[serde(default)]
@@ -242,6 +249,10 @@ pub struct MicroVmConfig {
 pub const OVERHEAD_MIB_MIN: u32 = 32;
 pub const OVERHEAD_MIB_MAX: u32 = 1024;
 
+fn default_max_vms() -> u32 {
+    super::vmlease::DEFAULT_MAX_VMS
+}
+
 impl MicroVmConfig {
     /// Absolute paths, a usable id range, a sane overhead.
     pub fn check(&self) -> Result<(), String> {
@@ -260,6 +271,9 @@ impl MicroVmConfig {
         }
         if !(OVERHEAD_MIB_MIN..=OVERHEAD_MIB_MAX).contains(&self.mem_overhead_mib) {
             return Err(format!("[microvm] mem_overhead_mib: {OVERHEAD_MIB_MIN}-{OVERHEAD_MIB_MAX}"));
+        }
+        if !(1..=super::vmlease::MAX_VMS_MAX).contains(&self.max_vms) {
+            return Err(format!("[microvm] max_vms: 1-{}", super::vmlease::MAX_VMS_MAX));
         }
         super::vmgrant::check_keys(&self.grant_keys).map_err(|e| format!("[microvm] {}", e.message))?;
         super::vmimage::check_image_keys(&self.image_keys, &self.grant_keys).map_err(|e| format!("[microvm] {}", e.message))?;
@@ -779,6 +793,7 @@ mod tests {
             data_dir: "/srv/k2-vm".into(),
             mem_overhead_mib: 128,
             ids: Default::default(),
+            max_vms: super::super::vmlease::DEFAULT_MAX_VMS,
             grant_keys: vec![super::super::vmgrant::GrantKey {
                 kid: "g1".into(),
                 public_key: k2_node_proto::crypto::SigningKey::generate().unwrap().spki_pem(),
@@ -837,6 +852,10 @@ mod tests {
             ..cfg()
         };
         assert!(readiness(&bad, true, Ok(true), Ok(()), Ok(()), no_net()).why.unwrap().contains("ids"));
+        for max_vms in [0, super::super::vmlease::MAX_VMS_MAX + 1] {
+            let bad = MicroVmConfig { max_vms, ..cfg() };
+            assert!(readiness(&bad, true, Ok(true), Ok(()), Ok(()), no_net()).why.unwrap().contains("max_vms"), "{max_vms}");
+        }
         // No grant key pinned: nothing could verify a grant, so not ready.
         let none = MicroVmConfig { grant_keys: vec![], ..cfg() };
         assert!(readiness(&none, true, Ok(true), Ok(()), Ok(()), no_net()).why.unwrap().contains("grant key"));
@@ -902,6 +921,7 @@ data_dir = "/srv/k2-vm"
         let f: super::super::jobs::JobsFile = toml::from_str(t).unwrap();
         let m = f.microvm.unwrap();
         assert_eq!((m.mem_overhead_mib, m.ids), (128, super::super::vmlease::VmIdRange::default()));
+        assert_eq!(m.max_vms, super::super::vmlease::DEFAULT_MAX_VMS);
         assert!(m.check().is_ok());
         let with_ids = format!("{t}ids = {{ first = 1500000000, slots = 10 }}\n");
         let f: super::super::jobs::JobsFile = toml::from_str(&with_ids).unwrap();
