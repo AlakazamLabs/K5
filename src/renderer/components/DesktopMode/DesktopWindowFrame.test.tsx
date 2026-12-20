@@ -22,7 +22,7 @@ beforeAll(() => {
 
 afterEach(() => cleanup())
 
-function Harness({ show }: { show: boolean }): React.JSX.Element {
+function Harness({ show, shown = true, filled = false }: { show: boolean; shown?: boolean; filled?: boolean }): React.JSX.Element {
   const outline = useRef<HTMLDivElement>(null)
   return (
     <div>
@@ -34,12 +34,12 @@ function Harness({ show }: { show: boolean }): React.JSX.Element {
           px={{ x: 100, y: 100, w: 400, h: 300 }}
           area={{ w: 1200, h: 800 }}
           z={1}
-          shown
+          shown={shown}
           inert={false}
           freePx={{ x: 100, y: 100, w: 400, h: 300 }}
           slotted={false}
           front
-          filled={false}
+          filled={filled}
           closable
           groupIndex={0}
           onFocus={() => {}}
@@ -128,5 +128,44 @@ describe('DesktopWindowFrame: a drag or resize always ends', () => {
     act(() => void bar.dispatchEvent(new Event('lostpointercapture')))
     r.rerender(<Harness show={false} />)
     expect(overlayClaims().length).toBe(base)
+  })
+
+  it('guard: a resize whose pointer capture fails still follows the pointer and ends on release, both heard on the app window', () => {
+    const capture = HTMLElement.prototype.setPointerCapture
+    HTMLElement.prototype.setPointerCapture = () => {
+      throw new Error('no such pointer')
+    }
+    try {
+      const base = overlayClaims().length
+      render(<Harness show />)
+      const handle = q('[data-desktop-resize="se"]')
+      pointer(handle, 'pointerdown', 500, 400)
+      pointer(document.body, 'pointermove', 560, 450)
+      expect(outline().style.width).toBe('460px')
+      pointer(document.body, 'pointerup', 560, 450)
+      expect(overlayClaims().length).toBe(base)
+      expect(outline().style.display).toBe('none')
+    } finally {
+      HTMLElement.prototype.setPointerCapture = capture
+    }
+  })
+
+  it('guard: the window hidden or filled mid-gesture ends the gesture', () => {
+    const base = overlayClaims().length
+    const r = render(<Harness show />)
+    pointer(q('[data-desktop-resize="se"]'), 'pointerdown', 500, 400)
+    pointer(q('[data-desktop-resize="se"]'), 'pointermove', 560, 450)
+    expect(overlayClaims().length).toBe(base + 1)
+    r.rerender(<Harness show shown={false} />)
+    expect(overlayClaims().length).toBe(base)
+    expect(outline().style.display).toBe('none')
+    r.rerender(<Harness show />)
+    const bar = q('[data-desktop-titlebar]')
+    pointer(bar, 'pointerdown', 200, 110)
+    pointer(bar, 'pointermove', 260, 300)
+    expect(q('[data-desktop-window="t1"]').hasAttribute('data-dragging')).toBe(true)
+    r.rerender(<Harness show filled />)
+    expect(overlayClaims().length).toBe(base)
+    expect(q('[data-desktop-window="t1"]').hasAttribute('data-dragging')).toBe(false)
   })
 })

@@ -14,9 +14,10 @@
 //     the pointer moves; the window takes it on release, once, so a terminal
 //     resizes once and a page's text is never stretched.
 //   - A press anywhere in the window brings it forward and focuses it.
-//   - A drag or a resize always ends: on release, on cancel, when the pointer
-//     capture goes away, or when the window goes away mid-gesture (then
-//     nothing is placed). Each end releases the browser pages and hides the
+//   - A drag or a resize always ends: on release, on cancel (both heard on
+//     the app window, so a failed pointer capture can't strand it), when the
+//     pointer capture goes away, or when the window goes away, is hidden or
+//     fills mid-gesture (then nothing is placed). Each end releases the browser pages and hides the
 //     outline, once.
 //
 // Look: Terminal draws a square frame with a hairline and a mono title, the
@@ -83,18 +84,25 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
   // never left frozen and the outline never stays on screen.
   const endRef = useRef<(() => void) | null>(null)
   useEffect(() => () => endRef.current?.(), [])
+  // Hidden or filled mid-gesture (a hotkey, another client): the gesture ends
+  // without placing (a filled window has no edges left to resize by).
+  useEffect(() => {
+    if (!shown || filled) endRef.current?.()
+  }, [shown, filled])
 
-  /** Listen for the gesture's end on `target`: a release, a cancel or the
-   *  capture going away (the app window lost focus). `finish` runs once. */
+  /** Follow the gesture on the whole app window (so it still follows and
+   *  ends when `target` couldn't capture the pointer) until a release, a
+   *  cancel or the capture going away from `target` (the app window lost
+   *  focus). `finish` runs once. */
   const track = (target: HTMLElement, pointerId: number, onMove: (ev: PointerEvent) => void, finish: (place: boolean) => void): void => {
     endRef.current?.()
     let done = false
     const end = (place: boolean): void => {
       if (done) return
       done = true
-      target.removeEventListener('pointermove', onMove)
-      target.removeEventListener('pointerup', onUp)
-      target.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
       target.removeEventListener('lostpointercapture', onUp)
       if (endRef.current === stop) endRef.current = null
       finish(place)
@@ -105,11 +113,11 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
     try {
       target.setPointerCapture(pointerId)
     } catch {
-      /* no capture (a pointer already gone): the release still ends it */
+      /* no capture (a pointer already gone): the app window still sees the moves and the release */
     }
-    target.addEventListener('pointermove', onMove)
-    target.addEventListener('pointerup', onUp)
-    target.addEventListener('pointercancel', onUp)
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
     target.addEventListener('lostpointercapture', onUp)
   }
 
