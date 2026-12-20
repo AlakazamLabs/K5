@@ -9,10 +9,10 @@
 k2-mpc-board|lib|k2_mpc_board||check
 k2-mpc-board|doctest|k2_mpc_board||check
 k2-mpc-board|example|gen||built-only:check: writes the generated files; the tests check the tree matches what it writes
-k2-mpc-board|example|header_cost||built-only:check: a measurement, run by hand with a release build
-k2-mpc-board|example|merge_cost||built-only:check: a measurement, run by hand with a release build
+k2-mpc-board|example|header_cost||built-only:check: measurements only, it asserts nothing: peak memory per call, which needs a release build on a quiet Linux machine; no gate runs it (owed a home in a quiet-node bar); clippy and the suite build it
+k2-mpc-board|example|merge_cost||built-only:check: measurements (docs/VERBS.md quotes them) up to 100,000 objects a shape, which need a release build on a quiet machine, and one check, that each shape merges without an error; no gate runs it (owed a home in a quiet-node bar); clippy and the suite build it
 k2-mpc-board|example|sample||built-only:check: writes a sample file for stock zip tools to read
-k2-mpc-board|example|save_cost||built-only:check: a measurement, run by hand with a release build
+k2-mpc-board|example|save_cost||built-only:check: measurements only, it asserts nothing: saves on the disk it runs on, which need a release build on a quiet machine; no gate runs it (owed a home in a quiet-node bar); clippy and the suite build it
 k2-mpc-board|test|args||check
 k2-mpc-board|test|arrange||check
 k2-mpc-board|test|decoder_property||check

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.21
+
+Pairs with kit v0.29.1. The bridge's lock moves to it; the pack's code doesn't change, and the
+bridge uses none of the kit's changes.
+
+- Pairs with kit v0.29.1, and so with kit v0.28.0's changes, for which this pack had no release
+  (the bridge's lock moved to k2-mpc-base 0.28.0 with no code change). The kit's change that
+  breaks a pack (a draft node's `attrs` and `weak` are `index::Attrs`) is for packs that build a
+  structure index, which this one doesn't; its other pack additions are opt-in. The host's
+  changes (`Session::subscribe` sends one shared event) and the native engine's (off) need
+  nothing here.
+- `scripts/targets.txt`: the reasons of the three measurement examples (`header_cost`,
+  `merge_cost`, `save_cost`) say why no gate runs them and that they are owed a home in a
+  quiet-node bar; the kit's `check-targets` no longer takes "by hand" as a reason (tooling; no
+  library change).
+- The board crate and the bridge 0.1.21 (`Cargo.lock`, `bridge/Cargo.lock`, `fuzz/Cargo.lock`);
+  `bridge/Cargo.lock`: k2-mpc-base 0.29.1.
+
 ## v0.1.20
 
 Pairs with kit v0.27.0 (its public cut). The bridge's lock moves to it; the pack's code doesn't
