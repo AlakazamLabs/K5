@@ -2682,14 +2682,14 @@ fn validate_level(level: &str) -> Result<&str, OpsError> {
 fn mint_grantee_login(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
-    db_name: &str,
+    row: &DbRow,
     role: &str,
 ) -> Result<ws_login::Minted, OpsError> {
-    let cl = cluster_of(db_name)?;
+    let cl = cluster_of_row(row)?;
     let minted = ws_login::mint(ops, secrets, role, true, &cl)?;
     let connect = format!(
         "GRANT CONNECT ON DATABASE {db} TO {role};",
-        db = pg_quote_ident(db_name),
+        db = pg_quote_ident(&row.name),
         role = pg_quote_ident(role),
     );
     refuse_dangerous_role_sql(&connect)
@@ -2842,12 +2842,12 @@ pub fn grant_access(
     // doesn't go from write to read: then what the App's migrations gave stays.
     let adds = !was_limited && relations.is_empty() && (previous == Some(level) || level == "write");
     let anew = previous_existed && !adds;
-    let cl = cluster_of(&row.name)?;
+    let cl = cluster_of_row(&row)?;
     owner_tables::check_named(ops, &cl, &row.name, &relations)?;
     // Until the password is on record: two grants to one workspace, or a grant
     // and its first database, would each give the login another one.
     let _turn = turn::take();
-    let minted = mint_grantee_login(ops, secrets, &row.name, &login)?;
+    let minted = mint_grantee_login(ops, secrets, &row, &login)?;
     let rights = || -> Result<_, OpsError> {
         let intended = {
             let db = k2_core::db::shared();

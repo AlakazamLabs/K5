@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use super::own_roles::K2Roles;
 use super::settle::{agent_of, migrator_of, own_roles, pg_name, How, Own, PassedOn, Strip};
 use super::{
-    active_row_by_name, cluster_of, default_agent_role, grants_for, pg_quote_ident,
+    active_row_by_name, cluster_of_row, default_agent_role, grants_for, pg_quote_ident,
     pg_quote_literal, refuse_dangerous_role_sql_compat, su_psql, sync_grants_for, DbRow,
     OpsError,
 };
@@ -102,7 +102,7 @@ pub(super) struct App {
     /// The logins on record for it.
     pub logins: Vec<String>,
     /// Other roles the records make its group a member of: left alone
-    /// whenever its memberships are set. None today.
+    /// whenever its memberships are set (`db role join app:<app> <role>`).
     pub also: Vec<String>,
 }
 
@@ -141,6 +141,7 @@ pub(crate) fn login_of(db: &str, project_id: &str) -> String {
 pub(super) fn wanted(row: &DbRow, as_moved: &[String]) -> Result<Wanted, OpsError> {
     // Read before the records' lock is taken here.
     let own = own_roles(row)?;
+    let joined_to = |group: &str| own.joined().iter().filter(|(m, _)| *m == pg_name(group)).map(|(_, r)| r.clone()).collect::<Vec<_>>();
     let h = k2_core::db::shared();
     let conn = h.lock();
     let mut ids: Vec<String> = grants_for(&conn, &row.id)
@@ -187,7 +188,9 @@ pub(super) fn wanted(row: &DbRow, as_moved: &[String]) -> Result<Wanted, OpsErro
                 let role = |p: &str| group_role(&row.name, p);
                 shared.iter().find(|(p, l)| *l == from || role(p) == from).map(|(p, l)| if stays(p) { l.clone() } else { role(p) })
             };
-            App { group, from, logins, also: Vec::new() }
+            // What its agent joined it to (`db role join app:<app> <role>`).
+            let also = joined_to(&group);
+            App { group, from, logins, also }
         })
         .collect();
     Ok(Wanted {
@@ -330,11 +333,13 @@ fn cut_sql(db: &str, w: &Wanted) -> Result<String, OpsError> {
         pairs.extend(a.from.iter().chain(&a.also).chain(b).map(|r| (a.group.clone(), r.clone())));
         pairs.extend(a.logins.iter().map(|l| (l.clone(), a.group.clone())));
     }
+    // What the agent joined to its roles stays.
+    pairs.extend(w.own.joined().iter().cloned());
     let pairs: Vec<String> = [(String::new(), String::new())].iter().chain(&pairs).map(|(m, r)| format!("({}, {})", pg_quote_literal(&pg_name(m)), pg_quote_literal(&pg_name(r)))).collect();
     let (layer_logins, migrators) = super::settle::layer_members()?;
     body.push_str(&format!(
         "FOR m IN WITH RECURSIVE reach(oid) AS (\n\
-           SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = ANY (ARRAY[{reached}]::pg_catalog.text[])\n\
+           SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = ANY (ARRAY[{reached}]::pg_catalog.text[]) OR {made}\n\
              OR (r.rolname IN ('anon', 'authenticated', 'service_role') AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname = 'auth' AND {ours}))\n\
            UNION SELECT x.member FROM pg_catalog.pg_auth_members x JOIN reach ON x.roleid = reach.oid JOIN pg_catalog.pg_roles r ON r.oid = x.member\n\
              WHERE NOT r.rolsuper AND NOT {k2r} AND r.rolname <> ALL (ARRAY[{skip}]::pg_catalog.text[]))\n\
@@ -347,6 +352,7 @@ fn cut_sql(db: &str, w: &Wanted) -> Result<String, OpsError> {
          EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, m.mem, m.gby);\n\
          END LOOP;\n",
         reached = lits(&reached),
+        made = w.own.made_sql("r.rolname"),
         skip = lits(&skip),
         ours = super::settle::k2_schema_sql(),
         k2r = k2("r.rolname")?,
@@ -359,7 +365,8 @@ fn cut_sql(db: &str, w: &Wanted) -> Result<String, OpsError> {
 /// database's own roles, the recorded grants' and roles made by hand.
 pub(super) fn migrator_alone(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), OpsError> {
     let w = wanted(row, &[])?;
-    let mut may = w.own.literals();
+    // Never a role the agent made: those are spared only by what they are.
+    let mut may: Vec<String> = w.own.names().iter().map(|n| pg_quote_literal(n)).collect();
     may.extend(w.acts_as.iter().map(|l| pg_quote_literal(l)));
     may.extend(w.shared.iter().map(|(p, _)| pg_quote_literal(&group_role(&row.name, p))));
     may.extend(["'anon'".into(), "'authenticated'".into()]);
@@ -452,7 +459,7 @@ pub(super) fn bind_app(ops: &dyn SystemOps, row: &DbRow, app_group: &str) -> Res
     );
     su_psql(
         ops,
-        &cluster_of(&row.name)?,
+        &cluster_of_row(row)?,
         "postgres",
         &STOP,
         Some(sql.as_bytes()),
@@ -473,7 +480,7 @@ pub(crate) fn settle_roles(
     if back.is_empty() {
         return Ok(());
     }
-    su_psql(ops, &cluster_of(&row.name)?, "postgres", &STOP, Some(back.as_bytes())).map(|_| ())
+    su_psql(ops, &cluster_of_row(row)?, "postgres", &STOP, Some(back.as_bytes())).map(|_| ())
 }
 
 /// A workspace granted the database (again): the Apps on record that use its
@@ -518,7 +525,7 @@ fn settle_wanted(ops: &dyn SystemOps, row: &DbRow, w: &Wanted) -> Result<(), Ops
     let sql = roles_sql(&row.name, w)?;
     su_psql(
         ops,
-        &cluster_of(&row.name)?,
+        &cluster_of_row(row)?,
         "postgres",
         &STOP,
         Some(sql.as_bytes()),
@@ -822,7 +829,7 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
 /// grant's role's, and that of its Apps there. Answers what it owned there,
 /// the database's own now.
 pub(super) fn take_back(ops: &dyn SystemOps, row: &DbRow, project_id: &str) -> Result<super::settle::Said, OpsError> {
-    shut_out(ops, &cluster_of(&row.name)?, row, &login_of(&row.name, project_id), &group_role(&row.name, project_id))
+    shut_out(ops, &cluster_of_row(row)?, row, &login_of(&row.name, project_id), &group_role(&row.name, project_id))
 }
 
 /// After `db drop`: `DROP ROLE` of the grants' roles named like `db`'s that
@@ -874,7 +881,7 @@ fn power_refusal(row: &DbRow, role: &str, error: &str) -> OpsError {
 /// when it is this database's bind role now, and then only one without
 /// Postgres's own powers ([`power_sql`]).
 pub(super) fn rebind(ops: &dyn SystemOps, row: &DbRow, new: Option<&str>) -> Result<(), OpsError> {
-    let cl = cluster_of(&row.name)?;
+    let cl = cluster_of_row(row)?;
     let agent = agent_of(&row.name);
     let old = row
         .bind_role
@@ -1074,7 +1081,7 @@ pub(super) fn words(e: &OpsError, name: &str) -> String {
 /// a grant that was taken back left behind goes, and what a migration gave a
 /// workspace that never had one stays ([`super::ungranted`]).
 fn boot_one(ops: &dyn SystemOps, row: &DbRow) -> Result<Vec<String>, OpsError> {
-    let cl = cluster_of(&row.name)?;
+    let cl = cluster_of_row(row)?;
     // Grants an earlier start moved whose record was kept beside the records.
     if super::moved::has_pending(&row.id) {
         super::moved::record(row, &[])?;

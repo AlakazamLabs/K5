@@ -25,7 +25,7 @@
 use super::groups::{self, Wanted};
 use super::own_roles::K2Roles;
 use super::{
-    active_row_by_name, cluster_of, pg_quote_ident, pg_quote_literal, privilege_sync_sql_from,
+    cluster_of_row, pg_quote_ident, pg_quote_literal, privilege_sync_sql_from,
     su_psql, sync_grants_for, DbRow, OpsError, SyncGrant,
 };
 use crate::cluster::Cluster;
@@ -74,6 +74,8 @@ pub(super) struct Own {
     /// its agent made, as `(name or "", mark)`. Each is its own only with the
     /// mark on it.
     marked: Vec<(String, String)>,
+    /// What its agent joined to its roles, as `(member, role)`.
+    joined: Vec<(String, String)>,
 }
 
 pub(super) fn own_roles(row: &DbRow) -> Result<Own, OpsError> {
@@ -82,7 +84,8 @@ pub(super) fn own_roles(row: &DbRow) -> Result<Own, OpsError> {
     let names = std::iter::once(agent_of(&row.name)).chain(layer.clone()).collect();
     let mut marked = vec![(String::new(), inspect_mark(&row.name))];
     marked.extend(made_by_agents(Some(&row.id))?);
-    Ok(Own { names, layer, bind: row.bind_role.clone().filter(|b| !k2.keeps(b)), marked })
+    let joined = crate::db_roles::record::joined(&row.id).map_err(|e| OpsError::Engine(e.hint))?;
+    Ok(Own { names, layer, bind: row.bind_role.clone().filter(|b| !k2.keeps(b)), marked, joined })
 }
 
 /// The mark K2 puts on a database's inspect role.
@@ -120,6 +123,14 @@ impl Own {
     /// The logins among them.
     pub(super) fn names(&self) -> &[String] {
         &self.names
+    }
+    /// What its agent joined to its roles, as `(member, role)`.
+    pub(super) fn joined(&self) -> &[(String, String)] {
+        &self.joined
+    }
+    /// SQL: is the role named by `n` one made for it with a mark?
+    pub(super) fn made_sql(&self, n: &str) -> String {
+        marked_sql(n, &self.marked)
     }
     /// By name, as SQL literals: and those its agent made, which are only
     /// ever spared by it.
@@ -959,7 +970,7 @@ pub(super) fn restore_previous_privileges(ops: &dyn SystemOps, row: &DbRow, proj
 /// whatever was there, and a failure leaves what was.
 pub(super) fn set_anew(ops: &dyn SystemOps, row: &DbRow, project_id: &str, grants: &[SyncGrant], joining: &[String]) -> Result<Said, OpsError> {
     let w = groups::wanted(row, joining)?;
-    let cl = cluster_of(&row.name)?;
+    let cl = cluster_of_row(row)?;
     let roles = vec![groups::login_of(&row.name, project_id), groups::group_role(&row.name, project_id)];
     let how = How {
         strip: Strip::Roles(roles.clone()),
@@ -984,7 +995,7 @@ pub(super) fn policy_functions_note(ops: &dyn SystemOps, row: &DbRow, role: &str
         pg_quote_literal(role),
         line = super::names::json_line("k2needs", "'function', y.f", "y.f"),
     );
-    let out = cluster_of(&row.name).and_then(|cl| su_psql(ops, &cl, &row.name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes())));
+    let out = cluster_of_row(row).and_then(|cl| su_psql(ops, &cl, &row.name, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes())));
     let out = out.map_err(|e| eprintln!("[db] {}: policies' functions weren't checked: {}", row.name, e.hint())).ok()?;
     #[derive(serde::Deserialize)]
     struct Needs {
@@ -1130,10 +1141,8 @@ pub(super) fn first(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
 pub(crate) fn changing(ops: &dyn SystemOps, row: &DbRow) -> Result<(crate::switch::DbBusy, DbRow), OpsError> {
     // Its turn, then the database looked at again (`ops::lock_row`).
     let busy = super::lock_row(row)?;
-    let now = active_row_by_name(&row.name)?;
-    if now.id != row.id {
-        return Err(OpsError::NotFound(format!("{} was dropped meanwhile", row.name)));
-    }
+    // By its id: another live database may have its name.
+    let now = super::row_by_id(&row.id)?;
     first(ops, &now)?;
     Ok((busy, now))
 }
@@ -1152,7 +1161,7 @@ fn stop_restore(ops: &dyn SystemOps, row: &DbRow, cl: &Cluster) -> Result<(), Op
 
 fn try_again(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
     let Some((why, dump)) = waits(&row.id)? else { return Ok(()) };
-    let cl = cluster_of(&row.name)?;
+    let cl = cluster_of_row(row)?;
     if why == STOPPED {
         stop_restore(ops, row, &cl)?;
     }
@@ -1172,7 +1181,7 @@ pub fn retry(ops: &dyn SystemOps) -> Vec<String> {
     let mut lines = Vec::new();
     for (id, v) in waiting {
         let name = v["name"].as_str().unwrap_or("").to_string();
-        let Ok(row) = active_row_by_name(&name).map_err(|_| ()).and_then(|r| if r.id == id { Ok(r) } else { Err(()) }) else {
+        let Ok(row) = super::row_by_id(&id) else {
             // Dropped since.
             if let Err(e) = unmark(&id) {
                 lines.push(e.hint().to_string());

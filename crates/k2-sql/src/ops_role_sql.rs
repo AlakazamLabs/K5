@@ -195,7 +195,7 @@ pub fn provision_app_roles(
 ) -> Result<Cluster, OpsError> {
     require_running()?;
     refuse_if_moving(&target.name)?;
-    let (_busy, row) = settle::changing(ops, &active_row_by_name(&target.name)?)?;
+    let (_busy, row) = settle::changing(ops, &row_by_id(&target.id)?)?;
     if row.id != target.id || row.project_id != target.project_id {
         return Err(OpsError::Refused("db_changed", format!("{} changed while this waited for its turn. Nothing was changed. Look again and run it again if it still applies.", target.name)));
     }

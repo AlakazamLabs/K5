@@ -263,6 +263,9 @@ thread_local! {
     static HELD: std::cell::RefCell<Vec<(String, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// How [`DbBusy::hold`]'s refusal begins: the database's name follows.
+pub(crate) const BUSY: &str = "another change to ";
+
 /// How long a change waits for the one before it.
 #[cfg(not(test))]
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -308,7 +311,7 @@ impl DbBusy {
     }
     fn is_busy(db: &str) -> super::ops::OpsError {
         super::ops::OpsError::NotReady(format!(
-            "another change to {db} is running (a switch, a restore, a migration or a grant): try again when it is done; nothing changed"
+            "{BUSY}{db} is running (a switch, a restore, a migration, a grant, a role step or an App's connect): try again when it is done; nothing changed"
         ))
     }
     /// After a short wait at most ([`BUSY_WAIT`]); at once inside a step that

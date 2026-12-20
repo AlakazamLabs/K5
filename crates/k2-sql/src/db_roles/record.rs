@@ -150,6 +150,23 @@ pub fn marked(database_id: Option<&str>) -> Result<Vec<(String, String)>, StepEr
     })
 }
 
+/// The memberships an agent gave in a database's roles that aren't dropped,
+/// as `(member, role)` by real names: what K2's own passes keep. None where
+/// this server has no such record yet.
+pub fn joined(database_id: &str) -> Result<Vec<(String, String)>, StepError> {
+    with(|c| {
+        if c.query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'db_role_members'", [], |_| Ok(())).optional()?.is_none() {
+            return Ok(Vec::new());
+        }
+        c.prepare(
+            "SELECT m.member, m.role FROM db_role_members m WHERE m.database_id = ?1 \
+             AND EXISTS (SELECT 1 FROM db_roles r WHERE r.database_id = m.database_id AND r.pg_role = m.role AND r.state <> 'dropped') ORDER BY m.role, m.member",
+        )?
+        .query_map([database_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect()
+    })
+}
+
 /// The live database of this Postgres name that K2 works on: the newest, as
 /// [`crate::cluster::for_db`] picks it. Only for a caller that has no id:
 /// two workspaces may each have one of the name, on clusters of their own.

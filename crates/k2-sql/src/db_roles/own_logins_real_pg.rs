@@ -14,7 +14,7 @@ use crate::ops::{self, AppDbTarget};
 use crate::secrets::FileSecretStore;
 use crate::test_pg::{check, Server};
 
-static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5489);
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5502);
 
 fn workspace(name: &str) -> String {
     let id = uuid::Uuid::new_v4().to_string();

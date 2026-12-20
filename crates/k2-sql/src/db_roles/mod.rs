@@ -105,7 +105,7 @@ impl From<crate::ops::OpsError> for StepError {
             O::Usage(_) => Self::usage("usage", hint),
             O::NotFound(_) => Self::failed("not_found", hint),
             // The database's change lock ([`crate::switch::DbBusy::hold`]).
-            O::NotReady(h) if h.starts_with("another change to ") => Self::failed("db_busy", hint),
+            O::NotReady(h) if h.starts_with(crate::switch::BUSY) => Self::failed("db_busy", hint),
             O::NotReady(_) => Self::failed("not_ready", hint),
             O::Refused("busy", _) => Self::failed("db_busy", hint),
             O::Refused(code, _) => Self::refused(code, hint),
