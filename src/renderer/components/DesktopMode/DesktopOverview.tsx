@@ -11,7 +11,8 @@ import { createPortal } from 'react-dom'
 import { create, useStore } from 'zustand'
 import { primaryRoom, type Room } from '@/stores/room'
 import { useProjectsStore } from '@/stores/projects'
-import { desktopKey, useDesktopModeStore } from '@/stores/desktop-mode'
+import { desktopKey, desktopStateFromWire, useDesktopModeStore } from '@/stores/desktop-mode'
+import { daemonCliGet } from '@/lib/daemon-cli'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
 import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
 import { DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
@@ -54,6 +55,18 @@ function tabsFor(room: Room, layoutKey: string): OverviewTab[] {
   const saved = s.workspaceLayouts[layoutKey]
   if (saved) return allDesktopTabs(saved.tabs, saved.extraGroups ?? []).map(overviewTabOfSaved)
   return []
+}
+
+/** Every desktop layout on the room's server (`desktop/load-all`), into the
+ *  store, each kept only when newer than the copy there. */
+export async function loadAllDesktops(room: Room): Promise<void> {
+  const rows = await daemonCliGet<Array<{ projectId?: unknown; workspaceId?: unknown; state?: unknown; revision?: unknown }>>(room.scope, 'workspace-layouts/desktop/load-all')
+  if (!Array.isArray(rows)) return
+  const receive = useDesktopModeStore.getState().receive
+  for (const r of rows) {
+    if (typeof r?.projectId !== 'string' || typeof r.workspaceId !== 'string') continue
+    receive(desktopKey(room.scope.id, `${r.projectId}:${r.workspaceId}`), { state: desktopStateFromWire(r.state), revision: typeof r.revision === 'number' ? r.revision : 0 })
+  }
 }
 
 /** How the grid sits in the desktop area: as many across as fit (up to 4;
@@ -141,12 +154,12 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
     return () => ro.disconnect()
   }, [open, shown])
 
-  // Fetch every desktop's layout as it opens.
+  // Fetch every desktop's layout as it opens: the server's whole list in one
+  // read (the shown desktop is also kept live by its own events).
   useEffect(() => {
     if (!open) return
-    const load = useDesktopModeStore.getState().load
-    for (const d of desktops) void load(desktopKey(room.scope.id, d.layoutKey)).catch(() => {})
-  }, [open, desktops, room])
+    void loadAllDesktops(room).catch(() => {})
+  }, [open, room])
 
   // Another workspace from the sidebar: Overview has done its job.
   const openedOn = useRef(shown)

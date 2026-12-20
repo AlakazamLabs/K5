@@ -53,8 +53,10 @@ import {
   snapFocused,
   snapWindow,
   toggleFill,
+  windowDockActions,
   type WindowActionContext,
 } from '@/lib/desktop-mode/window-actions'
+import { setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
 import type { Tab } from '@/stores/tabs-types'
 import { setDesktopDrawers, desktopDrawerHooks, type DesktopDrawerHooks, type PanelTab } from '@/stores/panels'
 import { DESKTOP_APP_IDS, type DesktopAppId } from '@/lib/desktop-mode/types'
@@ -63,6 +65,7 @@ import AgentPanel from '@/components/AgentPanel/AgentPanel'
 import ChatHistory from '@/components/ChatHistory/ChatHistory'
 import WorkspacePanel from '@/components/WorkspacePanel/WorkspacePanel'
 import { DesktopWindowFrame } from './DesktopWindowFrame'
+import { useDesktopNarrow } from './DesktopNarrowFrame'
 
 const NO_TABS: Tab[] = []
 
@@ -123,6 +126,13 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
     return () => ro.disconnect()
   }, [])
   useEffect(() => setDesktopArea(desktopKey, area.w, area.h), [desktopKey, area.w, area.h])
+
+  // The dock (bottom bar) acts through this layer's window actions while it
+  // is drawn: each client's stacking decides "most recent".
+  useEffect(() => {
+    setDesktopDockActions(windowDockActions)
+    return () => setDesktopDockActions(null)
+  }, [])
 
   // The drawer apps that have a place (the dock opens them).
   const apps = useMemo(() => DESKTOP_APP_IDS.filter((id) => !!desktopWindowOf(state, id)), [state])
@@ -201,14 +211,23 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   }, [ctx])
 
   const z = useMemo(() => new Map(stack.order.map((id, i) => [id, i + 1])), [stack.order])
+  // Narrow (DesktopNarrowFrame): the windows are tabs; only the focused one
+  // shows, filling the area. Same elements, style only, so nothing remounts.
+  const narrow = useDesktopNarrow()
+  const narrowFront = stack.focused ?? focusedTab
   const pxOf = useMemo(() => {
     const m = new Map<string, Px>()
     for (const id of [...tabs.map((t) => t.id), ...apps]) {
       const e = desktopWindowOf(state, id)
-      if (e && !e.min && hasArea) m.set(id, windowPx(e, area.w, area.h))
+      if (!e || e.min || !hasArea) continue
+      if (narrow) {
+        if (id === narrowFront) m.set(id, { x: 0, y: 0, w: area.w, h: area.h })
+        continue
+      }
+      m.set(id, windowPx(e, area.w, area.h))
     }
     return m
-  }, [tabs, apps, state, area.w, area.h, hasArea])
+  }, [tabs, apps, state, area.w, area.h, hasArea, narrow, narrowFront])
   // A window wholly behind one window above it can't be seen.
   const visible = useMemo(() => {
     const out = new Set<string>()

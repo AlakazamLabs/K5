@@ -74,10 +74,8 @@ describe('the stylesheets', () => {
   // mode's look reads attributes React sets instead.
   it('guard: no :has() in any Desktop mode stylesheet, and no <style> in its components', () => {
     const dir = __dirname
-    // Changing on another branch; drop it from this list when that lands.
-    const elsewhere = new Set(['desktop-mode.css'])
     for (const f of readdirSync(dir)) {
-      if (/\.css$/.test(f) && !elsewhere.has(f)) expect(readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''), f).not.toMatch(/:has\(/)
+      if (/\.css$/.test(f)) expect(readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''), f).not.toMatch(/:has\(/)
       if (/\.tsx$/.test(f) && !/\.test\./.test(f)) expect(readFileSync(join(dir, f), 'utf8'), f).not.toMatch(/<style[\s>]/)
     }
   })

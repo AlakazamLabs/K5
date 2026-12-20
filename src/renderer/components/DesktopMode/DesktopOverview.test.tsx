@@ -14,6 +14,18 @@ import { HOTKEYS, getDefaultKeybindings } from '@shared/hotkeys'
 const h = vi.hoisted(() => ({ room: null as unknown, setActiveWorkspace: vi.fn() }))
 
 vi.mock('@/stores/room', () => ({ primaryRoom: () => h.room }))
+// The server's whole list of desktop layouts (desktop/load-all), sample.
+vi.mock('@/lib/daemon-cli', () => ({
+  daemonCliGet: vi.fn(async (_scope: unknown, path: string) =>
+    path === 'workspace-layouts/desktop/load-all'
+      ? [
+          { projectId: 'p-website', workspaceId: 'w-website', revision: 2, state: { v: 1, dockPinned: false, windows: { 't-1': { r: [0, 0, 0.5, 0.5] }, 't-2': { r: [0.5, 0, 0.5, 0.5] } } } },
+          { projectId: 'p-atlas', workspaceId: 'w-atlas', revision: 1, state: { v: 1, dockPinned: false, windows: { 't-9': { r: [0.1, 0.1, 0.6, 0.6] } } } },
+        ]
+      : {},
+  ),
+  daemonCliPost: vi.fn(async () => ({})),
+}))
 vi.mock('@/stores/settings', () => {
   const state = { keybindings: {} }
   return { useSettingsStore: Object.assign((sel: (s: typeof state) => unknown) => sel(state), { getState: () => state }) }
@@ -36,7 +48,7 @@ vi.mock('@/lib/desktop-chrome', async () => {
 })
 
 import { DesktopOverviewControl, isOverviewChord, overviewGrid, useDesktopOverviewStore } from './DesktopOverview'
-import { desktopKey, memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
+import { memoryDesktopBackend, setDesktopBackend, useDesktopModeStore } from '@/stores/desktop-mode'
 
 const term = (id: string, title: string) => ({ id, title, isSystemAgent: false, mosaicTree: null, paneGroups: new Map([['g', { items: [{ type: 'terminal', data: {} }], activeItemIndex: 0 }]]) })
 
@@ -56,13 +68,7 @@ beforeEach(async () => {
   }
   useDesktopOverviewStore.setState({ open: false })
   useDesktopModeStore.setState({ desktops: {} })
-  const mem = memoryDesktopBackend()
-  setDesktopBackend(mem)
-  await mem.apply(desktopKey('primary', 'p-website:w-website'), [
-    { op: 'place', id: 't-1', r: [0, 0, 0.5, 0.5] },
-    { op: 'place', id: 't-2', r: [0.5, 0, 0.5, 0.5] },
-  ])
-  await mem.apply(desktopKey('primary', 'p-atlas:w-atlas'), [{ op: 'place', id: 't-9', r: [0.1, 0.1, 0.6, 0.6] }])
+  setDesktopBackend(memoryDesktopBackend())
 })
 
 afterEach(() => cleanup())
