@@ -20,6 +20,7 @@ use support::matrix::{base, make, Op, Who};
 use support::shift2_rows;
 use support::shift_rows;
 use support::splice_rows;
+use support::text_rows;
 use support::*;
 
 type Leg = fn() -> Result<(), String>;
@@ -285,6 +286,8 @@ fn stale_mark_plant_alone() {
 #[test]
 fn every_mutant_is_caught_by_its_leg() {
     let rows: &[(&str, Leg)] = &[
+        ("text_unread_unsaid", text_rows::answers),
+        ("text_numbers_unsaid", text_rows::answers),
         ("xlsx_no_similarity", leg_edited_row_keeps_key),
         ("xlsx_last_writer_wins", leg_person_wins),
         ("xlsx_refs_stay", leg_refs_follow),

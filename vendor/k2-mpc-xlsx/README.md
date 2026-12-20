@@ -156,9 +156,9 @@ case).
 ## Tests and checks
 
 Nothing here builds on a shared workstation: every build and test runs on a build node, with
-`k2-mpc-ooxml` at its v0.1.2 (`306d3938`, its cut) and `k2-mpc-base` at the kit's v0.28.0
-(`bbf8dfaa`, its public cut) checked out beside this repo (a job ships them with
-`--with k2-mpc-ooxml@306d3938 --with k2-mpc-base@bbf8dfaa`). `scripts/check.sh` runs every step: fmt,
+`k2-mpc-ooxml` at its v0.1.3 (`0b16ddcd`, its cut) and `k2-mpc-base` at the kit's v0.29.1
+(`60f852d3`, its public cut) checked out beside this repo (a job ships them with
+`--with k2-mpc-ooxml@0b16ddcd --with k2-mpc-base@60f852d3`). `scripts/check.sh` runs every step: fmt,
 clippy with `-D warnings`, the fuzz crate's check, the tests, the licence gate, the licence files
 and the private-names check.
 
@@ -174,8 +174,9 @@ and the private-names check.
 - **Pass-through** (`tests/passthrough.rs`): generated workbooks byte-exact, stored and deflated.
 - **The rust_xlsxwriter test set** (`corpus/xlsxwriter.tsv`): over a thousand files saved by a
   spreadsheet app, fetched by reference (source, commit, licence and each file's sha256 in the
-  manifest; never committed) with `scripts/fetch-corpus.sh DIR`, then
-  `XLSX_XLSXWRITER_CORPUS=DIR cargo test --test corpus_xlsxwriter`: each file read (byte-exact,
+  manifest; never committed). `scripts/public-corpus.sh [DIR]` fetches them and runs the tests that
+  read them by name (a plain run leaves them out, and `scripts/not-run.sh` says so):
+  each file read (byte-exact,
   keyed, one R1C1 form per shared group, an index the kit accepts) or refused with the code the
   manifest records, and why. Output names files only.
 - **Carry, merge, structure and verbs rows** (`tests/carry.rs`, `merge.rs`, `structure.rs`,
@@ -194,7 +195,10 @@ and the private-names check.
 - **Every written file through the external checkers**: `XLSX_EMIT_DIR=DIR cargo test --test emit`
   writes our generated workbooks, every verb's output and every merged result of the matrix, and
   `CHECKERS_ON_BUILD_NODE=1 sh ../k2-mpc-ooxml/checkers/run.sh DIR` runs the schema validator
-  and the package reader on them, on a build node.
+  and the package reader on them, on a build node. The pass-through rows' workbooks go the same way:
+  `XLSX_FIXTURES_OUT=DIR cargo test --test passthrough
+  generated_workbooks_for_the_external_checkers` (a plain run writes them to a folder of its own,
+  opens each again and checks what it holds).
 - **Fuzz targets** (`fuzz/`, its own workspace, `publish = false`, in this repository's main
   branch only: a release tag is a cut commit that leaves `fuzz/` out, and nothing else here
   needs it): `read_workbook` (any bytes; a workbook that reads writes back byte for byte, is

@@ -4,8 +4,8 @@
 # doc), the mutants, the licence gate at the locks' exact versions, the licence files,
 # and no internal hostnames. Run on a build node, with the package layer (k2-mpc-ooxml) and the
 # kit (k2-mpc-base) checked out beside this repo; only a release's public cut (scripts/release-cut.sh,
-# which writes PUBLIC-CUT) leaves the fuzz crate out. The rust_xlsxwriter corpus test runs only with
-# XLSX_XLSXWRITER_CORPUS set (scripts/fetch-corpus.sh fetches it).
+# which writes PUBLIC-CUT) leaves the fuzz crate out. The rust_xlsxwriter corpus tests are NOT RUN
+# here (scripts/public-corpus.sh fetches the files and runs them).
 set -eu
 cd "$(dirname "$0")/.."
 # The fuzz crate is missing only from a public cut, which the PUBLIC-CUT marker names: missing
@@ -33,6 +33,8 @@ cargo clippy -q --locked -p k2-mpc-xlsx --features mutants --all-targets -- -D w
 cargo test -q --locked -p k2-mpc-xlsx --all-targets
 cargo test -q --locked -p k2-mpc-xlsx --doc
 cargo test -q --locked -p k2-mpc-xlsx --features mutants --test mutants
+# what a plain run leaves out, each test by name and counted apart
+sh scripts/not-run.sh --ran mutants
 sh scripts/check-licences.sh
 sh scripts/oss-check.sh
 sh scripts/check-private.sh

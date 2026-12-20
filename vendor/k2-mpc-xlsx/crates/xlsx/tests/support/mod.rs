@@ -206,6 +206,8 @@ pub struct Book {
     pub sst: Option<Vec<String>>,
     /// The number of cell formats; no styles part when `None`.
     pub styles: Option<usize>,
+    /// The styles part's content, in place of the one [`Book::styles`] makes.
+    pub styles_xml: Option<String>,
     pub date1904: bool,
     /// The workbook part's content type.
     pub main_ct: String,
@@ -227,6 +229,7 @@ impl Book {
             names: Vec::new(),
             sst: None,
             styles: Some(4),
+            styles_xml: None,
             date1904: false,
             main_ct: CT_MAIN.to_owned(),
             office_rel: format!("{REL}officeDocument"),
@@ -362,10 +365,10 @@ impl Book {
             ));
             parts.push((
                 "xl/styles.xml".to_owned(),
-                format!(
+                self.styles_xml.clone().unwrap_or_else(|| format!(
                     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"{MAIN}\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"{n}\">{}</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>",
                     "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>".repeat(n)
-                )
+                ))
                 .into_bytes(),
             ));
         }
@@ -481,3 +484,4 @@ pub mod matrix;
 pub mod shift2_rows;
 pub mod shift_rows;
 pub mod splice_rows;
+pub mod text_rows;

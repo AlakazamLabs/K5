@@ -258,3 +258,34 @@ fn a_stale_save_after_a_kit_write_never_drops_the_kit_write() {
     );
     println!("stale save: W1 kept in {w1_kept:?}");
 }
+
+/// An owner's purge by text reads each kept version's cells: one with the name in a cell is found
+/// and, asked to, goes whole; the one without it is said not to hold it; and a date somebody typed
+/// is said to be possibly there, with the reason.
+#[test]
+fn a_purge_by_text_searches_the_cells() {
+    use k2_mpc_base::session::{PurgeText, TextSearch};
+    use support::text_rows::{date, dated, DATE};
+    let f = fx("purge-text");
+    let with = dated(&[inline("A1", "For Ann Lee"), date("B1")]).bytes();
+    let without = dated(&[inline("A1", "For Bob"), date("B1")]).bytes();
+    let s = f.open(&with);
+    let c = f.join(&s, "owner", Rights::full().with_owner(true));
+    let first = s.status().unwrap().version;
+    indexed(&s);
+    let second = s.write_bytes(c, &without, first).unwrap().version;
+    indexed(&s);
+
+    let ask = PurgeText::new("Ann").whole_versions(true);
+    let out = s.purge_text(c, &ask).unwrap();
+    let said: Vec<_> = out.versions.iter().map(|v| (v.version, v.text)).collect();
+    assert!(matches!(said[0], (v, TextSearch::Found(_)) if v == first));
+    assert_eq!(said[1], (second, TextSearch::Absent));
+    assert_eq!(out.purged, [first], "the version with the name went");
+
+    let out = s.purge_text(c, &PurgeText::new(DATE)).unwrap();
+    assert_eq!(out.not_searched(), [second], "a date may be there");
+    let told = out.describe();
+    let why = "Dates and formatted numbers in cells can't be found by how they look.";
+    assert!(told.iter().any(|l| l == why), "{told:?}");
+}

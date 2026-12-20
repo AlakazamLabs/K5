@@ -30,6 +30,7 @@ pub mod drawing;
 pub mod emit;
 mod error;
 pub mod formula;
+pub mod holds_text;
 pub mod hooks;
 pub mod index;
 pub mod keys;

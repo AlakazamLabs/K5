@@ -1,9 +1,8 @@
 //! A measurement of formula identity through keys over the rust_xlsxwriter test set
 //! (`corpus/xlsxwriter.tsv`, fetched with `scripts/fetch-corpus.sh`): for every cell formula of
 //! every file the live import reads, its A1 text to keys and back to A1 must give the same
-//! bytes, or the formula stays as text and its sheets can't shift live. It runs when
-//! `XLSX_XLSXWRITER_CORPUS` names the folder the files were fetched to, and says it skipped
-//! otherwise. Output names files and counts only, never their contents.
+//! bytes, or the formula stays as text and its sheets can't shift live. `scripts/public-corpus.sh`
+//! runs it. Output names files and counts only, never their contents.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,11 +11,11 @@ use k2_mpc_xlsx::live::{import, KeyStats};
 use k2_mpc_xlsx::XlsxLimits;
 
 #[test]
+#[ignore = "the public corpus: scripts/public-corpus.sh runs it"]
 fn formula_identity_over_the_corpus() {
-    let Ok(dir) = std::env::var("XLSX_XLSXWRITER_CORPUS") else {
-        println!("identity: skipped (XLSX_XLSXWRITER_CORPUS isn't set)");
-        return;
-    };
+    let dir = std::env::var_os("XLSX_XLSXWRITER_CORPUS")
+        .map(PathBuf::from)
+        .expect("XLSX_XLSXWRITER_CORPUS: the test set's folder (scripts/fetch-corpus.sh)");
     let man = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/xlsxwriter.tsv");
     let text = std::fs::read_to_string(man).expect("the manifest");
     let mut files = 0u64;
@@ -29,7 +28,7 @@ fn formula_identity_over_the_corpus() {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let name = line.split('\t').next().expect("a name");
-        let bytes = std::fs::read(PathBuf::from(&dir).join(name)).expect("a fetched file");
+        let bytes = std::fs::read(dir.join(name)).expect("a fetched file");
         files += 1;
         match import(&bytes, &XlsxLimits::default()) {
             Ok(i) => {

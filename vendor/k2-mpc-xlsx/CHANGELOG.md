@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.1.1: pairs with kit v0.29.1 and k2-mpc-ooxml v0.1.3
+
+**Requires `k2-mpc-base` v0.29.1 and `k2-mpc-ooxml` v0.1.3**, each checked out beside this repo:
+the index hands a workbook node's attributes over as the kit's `index::Attrs`, new in kit v0.29.1
+(v0.1.0 doesn't build beside it). The crate version is `0.1.1`; `Cargo.lock` and `fuzz/Cargo.lock`
+record k2-mpc-base 0.29.1 and k2-mpc-opc 0.1.3. As for v0.1.0, the tag is a cut commit that leaves
+out `fuzz/`. Workbooks behave as in v0.1.0, but for an owner's purge by text, which now reads the
+whole workbook (below).
+
+- **An owner's purge by text reads the whole workbook**: `XlsxPack` answers `BlobPack::holds_text`
+  from every string a person could have put in the file, a cell's text, a sheet's name, a formula, a comment, the author, joined where the format cuts it in
+  pieces. With macros, a recording or another program's object in it, the version is told as not
+  searched, never as not holding the text, unless the rest of it does. A text that may be how a
+  cell's date or price looks is told so. **Requires a kit with `TextRead::AllButNumbers`** and a
+  k2-mpc-ooxml with `strings`: kit v0.29.1 and ooxml v0.1.3.
+- **A test that isn't run says so** (tests and tooling; no library change): `scripts/not-run.sh`, in
+  `scripts/check.sh`, names each test a plain run leaves out (`#[ignore]`d, behind a feature, switched
+  off in the manifest) as `NOT RUN:` with its reason and counts them, and fails on a test that returns
+  early when what it needs isn't there.
+  The four tests over the public corpus did that and counted as passed: they are `#[ignore]`d now,
+  fail without their folder, and `scripts/public-corpus.sh` fetches the corpus and runs the four.
+  The one that writes files for the external checkers did too: it runs in every plain run now, in
+  a folder of its own, opens each file again and checks what it holds.
+- **Requires a kit whose draft nodes hold their attributes as `index::Attrs`** (k2-mpc-base
+  v0.29.1): the workbook's node is built in that type. The stored index is the same, and its
+  format is unchanged.
+- Pairs with kit v0.29.1 and k2-mpc-ooxml v0.1.3. The kit's other pack additions
+  (`BlobPack::attr_defaults`, `BlobPack::checks_changes`, markup verbs,
+  `Pack::checks_edit_neighbours`, `VerbCtx::base`) are opt-in, and this pack doesn't take them;
+  `BlobPack::merge3_bytes` may be asked more than once for one save, which its contract (no I/O,
+  from its three arguments) already allowed. It takes `BlobPack::holds_text` and ooxml v0.1.3's
+  `strings::strings` (above). `crates/xlsx/Cargo.toml`'s pins and `README.md` name kit v0.29.1 and ooxml
+  v0.1.3's cut.
+
 ## v0.1.0: the first tag, pairs with kit v0.28.0 and k2-mpc-ooxml v0.1.2
 
 **Requires `k2-mpc-base` v0.28.0 and `k2-mpc-ooxml` v0.1.2** (the shared package layer,

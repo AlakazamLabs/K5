@@ -1,6 +1,6 @@
 //! The rust_xlsxwriter test set (workbooks saved by a spreadsheet app, fetched by reference:
-//! `corpus/xlsxwriter.tsv`, `scripts/fetch-corpus.sh`). It runs when `XLSX_XLSXWRITER_CORPUS`
-//! names the folder the files were fetched to, and says it skipped otherwise. Output names
+//! `corpus/xlsxwriter.tsv`). `scripts/public-corpus.sh` fetches it and runs this test by name: a
+//! plain run leaves it out, and it fails without its folder (`XLSX_XLSXWRITER_CORPUS`). Output names
 //! files and refusal codes only, never their contents.
 //!
 //! On every file: the manifest's outcome (`ok`, or `refuse:<code>`); for a file that reads,
@@ -96,12 +96,11 @@ fn one_file(n: &str, bytes: &[u8], expect: &str) -> Result<&'static str, String>
 }
 
 #[test]
+#[ignore = "the public corpus: scripts/public-corpus.sh runs it"]
 fn every_file_reads_or_is_refused_as_the_manifest_says() {
-    let Some(dir) = std::env::var_os("XLSX_XLSXWRITER_CORPUS") else {
-        println!("corpus: skipped (XLSX_XLSXWRITER_CORPUS is not set)");
-        return;
-    };
-    let dir = PathBuf::from(dir);
+    let dir = std::env::var_os("XLSX_XLSXWRITER_CORPUS")
+        .map(PathBuf::from)
+        .expect("XLSX_XLSXWRITER_CORPUS: the test set's folder (scripts/fetch-corpus.sh)");
     let mut failures = Vec::new();
     let mut count: HashMap<&'static str, usize> = HashMap::new();
     let mut codes: HashMap<String, usize> = HashMap::new();

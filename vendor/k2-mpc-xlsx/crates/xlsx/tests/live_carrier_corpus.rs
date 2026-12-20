@@ -1,8 +1,8 @@
 //! The carrier row over the rust_xlsxwriter test set (`corpus/xlsxwriter.tsv`, fetched with
 //! `scripts/fetch-corpus.sh`): every file the live pack takes writes back byte for byte, through
 //! the paired hook, through the kit and after a restart
-//! (`k2_mpc_base::session::test_support::carrier_judge`). Runs when `XLSX_XLSXWRITER_CORPUS`
-//! names the folder; files and counts only.
+//! (`k2_mpc_base::session::test_support::carrier_judge`). `scripts/public-corpus.sh` runs it; files
+//! and counts only.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,11 +12,11 @@ use k2_mpc_xlsx::live::{import, XlsxLive};
 use k2_mpc_xlsx::XlsxLimits;
 
 #[test]
+#[ignore = "the public corpus: scripts/public-corpus.sh runs it"]
 fn every_corpus_file_writes_back_byte_for_byte() {
-    let Ok(dir) = std::env::var("XLSX_XLSXWRITER_CORPUS") else {
-        println!("carrier corpus: skipped (XLSX_XLSXWRITER_CORPUS isn't set)");
-        return;
-    };
+    let dir = std::env::var_os("XLSX_XLSXWRITER_CORPUS")
+        .map(PathBuf::from)
+        .expect("XLSX_XLSXWRITER_CORPUS: the test set's folder (scripts/fetch-corpus.sh)");
     let man = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/xlsxwriter.tsv");
     let text = std::fs::read_to_string(man).expect("the manifest");
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -26,7 +26,7 @@ fn every_corpus_file_writes_back_byte_for_byte() {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
     {
         let name = line.split('\t').next().expect("a name");
-        let bytes = std::fs::read(PathBuf::from(&dir).join(name)).expect("a fetched file");
+        let bytes = std::fs::read(dir.join(name)).expect("a fetched file");
         if import(&bytes, &XlsxLimits::default()).is_ok() {
             files.push((name.to_owned(), bytes));
         } else {

@@ -41,7 +41,8 @@ use k2_mpc_base::index::{
     cut_text, Digest, DigestStream, DraftNode, IndexDraft, IndexLimits, IndexRefused, IndexSpec,
     IndexVerbs, NodeKey, INDEX_ATTR_VALUE_MAX, INDEX_NAME_MAX, INDEX_TEXT_MAX,
 };
-use k2_mpc_base::session::{BlobMerge, BlobPack};
+use k2_mpc_base::session::{BlobMerge, BlobPack, TextRead};
+use k2_mpc_base::store::TextQuery;
 
 use crate::addr::Area;
 use crate::error::XlsxError;
@@ -106,6 +107,11 @@ impl BlobPack for XlsxPack {
             }
             crate::merge::Outcome::Unsupported(_) => BlobMerge::Unsupported,
         }
+    }
+
+    /// Every string a person could have put in the workbook ([`mod@crate::holds_text`]).
+    fn holds_text(&self, src: &mut dyn Read, size: u64, text: &TextQuery) -> TextRead {
+        crate::holds_text::holds_text(src, size, text, &XlsxLimits::default().package)
     }
 
     fn index_spec(&self) -> Option<IndexSpec> {
@@ -246,7 +252,7 @@ pub fn draft_of(wb: &Workbook, limits: &IndexLimits) -> Result<IndexDraft, Index
         rec.put(s.key.as_str().as_bytes());
     }
     let mut root = DraftNode::new("workbook", "workbook", rec.finish());
-    root.attrs = d.attrs.clone();
+    root.attrs = d.attrs.iter().collect();
     d.nodes.push(root);
 
     for (i, s) in wb.sheets.iter().enumerate() {

@@ -1,6 +1,6 @@
 [package]
 name = "k2-mpc-xlsx"
-version = "0.1.0"
+version = "0.1.1"
 description = "Reads xlsx workbooks: a type pack for the multiplayer kit."
 edition.workspace = true
 rust-version.workspace = true
@@ -17,11 +17,11 @@ mutants = ["k2-mpc-opc/mutants"]
 
 [dependencies]
 # The shared package layer (k2-mpc-ooxml), by path: its checkout sits beside this repo's, as the
-# kit's does, at k2-mpc-ooxml's v0.1.2 (306d3938, its cut): a host vendors it beside this repo,
-# and a build job ships it with `--with k2-mpc-ooxml@306d3938`.
+# kit's does, at k2-mpc-ooxml's v0.1.3 (0b16ddcd, its cut): a host vendors it beside this repo,
+# and a build job ships it with `--with k2-mpc-ooxml@0b16ddcd`.
 k2-mpc-opc = { path = "../../../k2-mpc-ooxml/crates/opc" }
 # The kit (k2-mpc-base), by path, beside this repo, for the structure index (`BlobPack`), at the
-# kit's v0.28.0 (bbf8dfaa, its public cut). Run `cargo update -p k2-mpc-base` and commit both locks
+# kit's v0.29.1 (60f852d3, its public cut). Run `cargo update -p k2-mpc-base` and commit both locks
 # (this one and fuzz/'s) when the pin moves.
 k2-mpc-base = { path = "../../../k2-mpc-base/crates/base" }
 # XML with byte ranges per node (MIT OR Apache-2.0); the version the package layer uses.

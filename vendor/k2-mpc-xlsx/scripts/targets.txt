@@ -13,6 +13,7 @@ k2-mpc-xlsx|test|carry||check
 k2-mpc-xlsx|test|corpus_xlsxwriter||check
 k2-mpc-xlsx|test|emit||check
 k2-mpc-xlsx|test|empty_doc||check
+k2-mpc-xlsx|test|holds_text||check
 k2-mpc-xlsx|test|index||check
 k2-mpc-xlsx|test|live||check
 k2-mpc-xlsx|test|live_carrier_corpus||check

@@ -101,7 +101,7 @@ fn the_tree_is_workbook_sheets_summaries_tables_and_names() {
         ]
     );
     let s = node(&d, "@sheet:3");
-    let attr = |n: &DraftNode, k: &str| n.attrs.get(k).cloned().unwrap_or_default();
+    let attr = |n: &DraftNode, k: &str| n.attrs.get(k).unwrap_or_default().to_owned();
     assert_eq!(attr(s, "rows"), "3");
     assert_eq!(attr(s, "cells"), "5");
     assert_eq!(attr(s, "formulas"), "1");
@@ -131,7 +131,7 @@ fn the_tree_is_workbook_sheets_summaries_tables_and_names() {
     assert_eq!(attr(n, "refers_to"), "'Data'!$B$2");
     assert_eq!(attr(n, "r1c1"), "'Data'!R2C2");
     assert_eq!(d.attrs.get("sheets").map(String::as_str), Some("2"));
-    assert_eq!(d.nodes[0].attrs.get("names").map(String::as_str), Some("2"));
+    assert_eq!(d.nodes[0].attrs.get("names"), Some("2"));
 }
 
 #[test]
