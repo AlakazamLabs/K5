@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "k2-mpc-base"
-version = "0.27.0"
+version = "0.29.1"
 dependencies = [
  "libc",
  "redb",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "k2-mpc-blend"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "flate2",
  "k2-mpc-base",

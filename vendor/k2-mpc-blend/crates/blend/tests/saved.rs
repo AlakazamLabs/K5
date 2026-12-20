@@ -28,7 +28,7 @@ fn node<'a>(d: &'a IndexDraft, key: &str) -> &'a DraftNode {
 }
 
 fn attr<'a>(n: &'a DraftNode, name: &str) -> Option<&'a str> {
-    n.attrs.get(name).map(String::as_str)
+    n.attrs.get(name)
 }
 
 /// `key`'s three states (disabled in viewports, not selectable, disabled in renders), and its

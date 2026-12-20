@@ -31,7 +31,7 @@ fn node<'a>(d: &'a IndexDraft, key: &str) -> &'a k2_mpc_base::index::DraftNode {
 }
 
 fn attr<'a>(d: &'a IndexDraft, key: &str, name: &str) -> Option<&'a str> {
-    node(d, key).attrs.get(name).map(String::as_str)
+    node(d, key).attrs.get(name)
 }
 
 #[test]
@@ -98,10 +98,7 @@ fn scenes_hold_collections_and_objects_and_the_rest_are_roots() {
     assert_eq!(attr(&d, "@li:lib/ma:Shared", "library"), Some("@li:lib"));
     assert!(node(&d, "@li:lib/ma:Shared").flags.contains("linked"));
     // weak IDs: an object's data
-    assert_eq!(
-        node(&d, "@ob:Cube").weak.get("data").map(String::as_str),
-        Some("@me:Cube")
-    );
+    assert_eq!(node(&d, "@ob:Cube").weak.get("data"), Some("@me:Cube"));
     assert!(node(&d, "@ob:Child").weak.is_empty());
     // every node carries a content digest; only the child disabled in viewports is hidden
     assert!(d

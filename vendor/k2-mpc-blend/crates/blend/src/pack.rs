@@ -67,13 +67,13 @@
 //! write ([`AgentWrites::Allowed`]); a write that is more than field changes is the host's to
 //! forbid, and a person's save merged onto one is a whole-file conflict.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 
 use k2_mpc_base::anchor::AnchorRules;
 use k2_mpc_base::index::{
-    cut_text, Digest, DraftNode, IndexDraft, IndexLimits, IndexRefused, IndexSpec, IndexVerbs,
-    NodeKey, INDEX_ATTR_KEY_MAX, INDEX_ATTR_VALUE_MAX, INDEX_NAME_MAX,
+    cut_text, Attrs, Digest, DraftNode, IndexDraft, IndexLimits, IndexRefused, IndexSpec,
+    IndexVerbs, NodeKey, INDEX_ATTR_KEY_MAX, INDEX_ATTR_VALUE_MAX, INDEX_NAME_MAX,
 };
 use k2_mpc_base::session::{AgentWrites, BlobMerge, BlobPack};
 
@@ -395,9 +395,9 @@ pub fn index_model(
 
     for (i, parent, _) in order {
         let id = &ids[i];
-        let mut attrs: BTreeMap<String, String> = BTreeMap::new();
+        let mut attrs = Attrs::new();
         let mut flags = BTreeSet::new();
-        let put = |attrs: &mut BTreeMap<String, String>, k: &str, v: String| {
+        let put = |attrs: &mut Attrs, k: &str, v: String| {
             if attr_name_ok(k) {
                 attrs.insert(k.to_owned(), cut(&v, INDEX_ATTR_VALUE_MAX).0);
             }
@@ -418,7 +418,7 @@ pub fn index_model(
             let hs: Vec<String> = hs.iter().map(|&x| key_or_dash(Some(x))).collect();
             put(&mut attrs, "collections", hs.join(","));
         }
-        let mut weak = BTreeMap::new();
+        let mut weak = Attrs::new();
         match &id.detail {
             Detail::Object { data, parent } => {
                 put(&mut attrs, "data", key_or_dash(*data));
@@ -488,12 +488,7 @@ pub fn index_model(
 }
 
 /// The record digest: the node's kind, name bytes, attributes and flags.
-fn record_digest(
-    kind: &str,
-    name: &[u8],
-    attrs: &BTreeMap<String, String>,
-    flags: &BTreeSet<String>,
-) -> Digest {
+fn record_digest(kind: &str, name: &[u8], attrs: &Attrs, flags: &BTreeSet<String>) -> Digest {
     let mut d = Digest::stream();
     let mut field = |b: &[u8]| {
         d.update(&(b.len() as u64).to_le_bytes());

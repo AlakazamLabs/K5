@@ -71,7 +71,7 @@ fn flush(row: &str, s: &Session, c: ConnId, what: &str) -> Result<(), String> {
     need(out.written, row, || format!("{what}: nothing was written"))
 }
 
-fn drain(rx: &Receiver<ChangeEvent>) -> Vec<ChangeEvent> {
+fn drain(rx: &Receiver<Arc<ChangeEvent>>) -> Vec<Arc<ChangeEvent>> {
     rx.try_iter().collect()
 }
 

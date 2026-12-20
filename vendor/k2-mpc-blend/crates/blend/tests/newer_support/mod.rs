@@ -990,7 +990,7 @@ pub fn row_placeholder_kind() -> Result<(), String> {
                 n.is_some_and(|n| {
                     n.kind == kind
                         && n.flags.contains("linked")
-                        && n.attrs.get("struct").map(String::as_str) == Some("ID")
+                        && n.attrs.get("struct") == Some("ID")
                         && !n.attrs.contains_key("data")
                         && !n.attrs.contains_key("data_type")
                 }),
@@ -1002,8 +1002,8 @@ pub fn row_placeholder_kind() -> Result<(), String> {
         let pot = node_at("@ob:Pot").map(|i| &d.nodes[i]);
         step(
             pot.is_some_and(|n| {
-                n.attrs.get("data_type").map(String::as_str) == Some("mesh")
-                    && n.attrs.get("data").map(String::as_str) == Some("@li:plants/id:Leaf")
+                n.attrs.get("data_type") == Some("mesh")
+                    && n.attrs.get("data") == Some("@li:plants/id:Leaf")
             }),
             ROW,
             &at("Pot's data a mesh in the index"),
