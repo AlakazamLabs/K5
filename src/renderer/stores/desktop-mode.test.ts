@@ -216,6 +216,13 @@ describe('desktop-mode store, cheap checks', () => {
     expect(Object.keys(s.windows)).toEqual(['a'])
   })
 
+  it('guard: a window with a slot this client doesn\'t know keeps its rect without the slot', () => {
+    const s = desktopStateFromWire({ v: 1, windows: { a: { r: [0, 0, 0.5, 0.5], slot: 'zz' }, b: { r: [0, 0, 0.5, 0.5], slot: 'l' }, c: { r: [0, 0, 0.5, 0.5], slot: null, min: true } } })
+    expect(s.windows.a).toEqual({ r: [0, 0, 0.5, 0.5] })
+    expect(s.windows.b).toEqual({ r: [0, 0, 0.5, 0.5], slot: 'l' })
+    expect(s.windows.c).toEqual({ r: [0, 0, 0.5, 0.5], min: true })
+  })
+
   it('guard: attaching loads once: on the socket\'s hello, not also right away', async () => {
     sockets.length = 0
     let loads = 0

@@ -24,7 +24,7 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { subscribeToWorkspaceTabEvents } from '@/stores/session-events'
 import { onActiveHostChange } from '@/stores/connect-host'
 import { applyDesktopOps, isDesktopWindowId } from '@/lib/desktop-mode/apply-ops'
-import { DESKTOP_STATE_VERSION, emptyDesktopState, type DesktopOp, type DesktopState, type DesktopWindow } from '@/lib/desktop-mode/types'
+import { DESKTOP_SLOTS, DESKTOP_STATE_VERSION, emptyDesktopState, type DesktopOp, type DesktopState, type DesktopWindow } from '@/lib/desktop-mode/types'
 
 export interface DesktopSnapshot {
   state: DesktopState
@@ -46,7 +46,8 @@ export interface DesktopBackend {
 
 /** A layout from the wire: a newer version than this client knows, or
  *  anything malformed, reads as empty (nothing drawn rather than a guess).
- *  A window whose rect isn't four finite numbers is left out. */
+ *  A window whose rect isn't four finite numbers is left out; a slot this
+ *  client doesn't know is dropped (the window stays, unsnapped). */
 export function desktopStateFromWire(v: unknown): DesktopState {
   const s = v as Partial<DesktopState> | null
   if (!s || typeof s !== 'object' || s.v !== DESKTOP_STATE_VERSION || typeof s.windows !== 'object' || s.windows === null || Array.isArray(s.windows)) {
@@ -55,7 +56,10 @@ export function desktopStateFromWire(v: unknown): DesktopState {
   const windows: Record<string, DesktopWindow> = {}
   for (const [id, win] of Object.entries(s.windows as Record<string, unknown>)) {
     const r = (win as Partial<DesktopWindow> | null)?.r
-    if (isDesktopWindowId(id) && Array.isArray(r) && r.length === 4 && r.every((n) => typeof n === 'number' && Number.isFinite(n))) windows[id] = win as DesktopWindow
+    if (!isDesktopWindowId(id) || !Array.isArray(r) || r.length !== 4 || !r.every((n) => typeof n === 'number' && Number.isFinite(n))) continue
+    // A slot this client doesn't know is left off: the window keeps its free rect.
+    const { slot, ...rest } = win as DesktopWindow
+    windows[id] = slot === undefined || DESKTOP_SLOTS.includes(slot) ? (win as DesktopWindow) : rest
   }
   return { v: DESKTOP_STATE_VERSION, windows, dockPinned: s.dockPinned === true }
 }

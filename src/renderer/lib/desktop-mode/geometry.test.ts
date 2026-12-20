@@ -98,4 +98,8 @@ describe('desktop geometry', () => {
     expect(movedPx({ x: 0, y: 0, w: 480, h: 300 }, -1000, 0, W, H).x).toBe(80 - 480)
     expect(movedPx({ x: 0, y: 0, w: 480, h: 300 }, 5000, 0, W, H).x).toBe(W - 80)
   })
+
+  it('guard: an unknown slot draws the whole area, never nothing', () => {
+    expect(slotPx('zz' as unknown as Parameters<typeof slotPx>[0], W, H)).toEqual({ x: 0, y: 0, w: W, h: H })
+  })
 })

@@ -40,6 +40,9 @@ export function slotPx(slot: DesktopSlot, w: number, h: number, gap = DESKTOP_SN
     case 'br':
       return { x: hw + gap, y: hh + gap, w: w - hw - gap, h: h - hh - gap }
     case 'max':
+    default:
+      // An unknown slot (a newer client's) fills the area rather than
+      // drawing nothing.
       return { x: 0, y: 0, w, h }
   }
 }
