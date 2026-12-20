@@ -311,11 +311,12 @@ pub(super) fn objects_sql() -> String {
          UNION ALL SELECT pg_catalog.format('TYPE %I.%I', n.nspname, y.typname), y.typowner, y.typacl, NULL\n\
            FROM pg_catalog.pg_type y JOIN pg_catalog.pg_namespace n ON n.oid = y.typnamespace WHERE y.typacl IS NOT NULL AND {user}\n\
          UNION ALL SELECT pg_catalog.format('LANGUAGE %I', l.lanname), l.lanowner, l.lanacl, NULL FROM pg_catalog.pg_language l WHERE l.lanacl IS NOT NULL\n\
-         UNION ALL SELECT pg_catalog.format('FOREIGN DATA WRAPPER %I', w.fdwname), w.fdwowner, w.fdwacl, NULL FROM pg_catalog.pg_foreign_data_wrapper w WHERE w.fdwacl IS NOT NULL\n\
-         UNION ALL SELECT pg_catalog.format('FOREIGN SERVER %I', s.srvname), s.srvowner, s.srvacl, NULL FROM pg_catalog.pg_foreign_server s WHERE s.srvacl IS NOT NULL\n\
+         UNION ALL SELECT pg_catalog.format('FOREIGN DATA WRAPPER %I', w.fdwname), w.fdwowner, w.fdwacl, CASE WHEN {ext_fdw} THEN NULL ELSE 'ALL' END FROM pg_catalog.pg_foreign_data_wrapper w WHERE w.fdwacl IS NOT NULL\n\
+         UNION ALL SELECT pg_catalog.format('FOREIGN SERVER %I', s.srvname), s.srvowner, s.srvacl, 'ALL' FROM pg_catalog.pg_foreign_server s WHERE s.srvacl IS NOT NULL\n\
          UNION ALL SELECT pg_catalog.format('LARGE OBJECT %s', o.oid), o.lomowner, o.lomacl, 'ALL' FROM pg_catalog.pg_largeobject_metadata o WHERE o.lomacl IS NOT NULL\n\
          UNION ALL SELECT pg_catalog.format('DATABASE %I', d.datname), d.datdba, coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba)), 'CREATE, CONNECT' FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()",
         ext_proc = ext("pg_proc", "p.oid"),
+        ext_fdw = ext("pg_foreign_data_wrapper", "w.oid"),
     )
 }
 
@@ -402,6 +403,10 @@ pub(super) fn strip_sql(db: &str, own: &Own, strip: &Strip, passed_on: PassedOn,
                CASE WHEN it.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(it.grantee)) END);\n\
              INSERT INTO pg_temp.k2_taken VALUES (it.grantee);\n\
            END LOOP;\n\
+           SELECT pg_catalog.string_agg(DISTINCT pg_catalog.format('%s for %s', CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END, pg_catalog.pg_get_userbyid(d.defaclrole)), '; ') INTO whom\n\
+             FROM pg_catalog.pg_default_acl d CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) a\n\
+             WHERE a.grantee = ANY (gone) OR ({public} AND a.grantee = 0 AND d.defaclobjtype NOT IN ('f', 'T'));\n\
+           IF whom IS NOT NULL THEN RAISE EXCEPTION 'default rights that could not be taken away: %', whom; END IF;\n\
          {definers}\
            SELECT pg_catalog.string_agg(DISTINCT pg_catalog.format('%s on %s', CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END, o.what), '; ') INTO whom\n\
              FROM ({objects}) o CROSS JOIN LATERAL pg_catalog.aclexplode(o.acl) a\n\

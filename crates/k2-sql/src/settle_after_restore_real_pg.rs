@@ -77,3 +77,38 @@ fn real_pg_the_supabase_layer_is_known_by_the_records() {
     srv.su("postgres", "DROP ROLE k2drill_nobody;");
     done(x, vec![], f);
 }
+
+/// A foreign-data wrapper and a foreign server PUBLIC may use go with the
+/// rest of PUBLIC's rights after a restore, and no default right for PUBLIC
+/// or a role that went is left.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_foreign_servers_and_default_rights_close_to_public() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    let mig = format!("{DB}_migrator");
+    x.migrate(DB, "0001_init", SCHEMA);
+    let reader = ws("reader");
+    x.grant(DB, &reader, "read", false, &[]).expect("grant");
+    x.dump("fdw.dump");
+    srv.su(
+        DB,
+        &format!(
+            "CREATE FOREIGN DATA WRAPPER k2drill_fdw; CREATE SERVER k2drill_srv FOREIGN DATA WRAPPER k2drill_fdw;\n\
+             GRANT USAGE ON FOREIGN DATA WRAPPER k2drill_fdw TO PUBLIC; GRANT USAGE ON FOREIGN SERVER k2drill_srv TO PUBLIC;\n\
+             ALTER DEFAULT PRIVILEGES FOR ROLE \"{mig}\" GRANT SELECT ON TABLES TO PUBLIC;\n\
+             ALTER DEFAULT PRIVILEGES FOR ROLE \"{mig}\" IN SCHEMA app GRANT SELECT ON TABLES TO \"{}\";",
+            role(&reader)
+        ),
+    );
+    let r = x.restore("fdw.dump");
+    check("the restore answers ok", r.is_ok(), say(&r), &mut f);
+    check("PUBLIC may not use the wrapper", !public_has(srv, "SELECT fdwacl FROM pg_foreign_data_wrapper WHERE fdwname = 'k2drill_fdw'"), "", &mut f);
+    check("PUBLIC may not use the server", !public_has(srv, "SELECT srvacl FROM pg_foreign_server WHERE srvname = 'k2drill_srv'"), "", &mut f);
+    let defaults = srv.su(DB, &format!("SELECT d.defaclobjtype::text || ' ' || CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE a.grantee = 0 OR pg_get_userbyid(a.grantee) = '{}' ORDER BY 1;", role(&reader)));
+    check("no default right for PUBLIC or the workspace's login is left", defaults.is_empty(), &defaults, &mut f);
+    srv.su(DB, "DROP SERVER k2drill_srv; DROP FOREIGN DATA WRAPPER k2drill_fdw;");
+    done(x, vec![&reader], f);
+}
