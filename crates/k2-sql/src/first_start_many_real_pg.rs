@@ -48,7 +48,7 @@ fn watch<T>(apps: &[(String, String)], run: impl FnOnce() -> T) -> (T, Seen) {
                 while !stop.load(Ordering::SeqCst) {
                     let (db, l) = &apps[i % apps.len()];
                     let at = Instant::now();
-                    let r = login(PORT, l, "app-pass", db, "INSERT INTO public.docs VALUES (2); SELECT min(id) FROM public.docs;");
+                    let r = login(*PORT, l, "app-pass", db, "INSERT INTO public.docs VALUES (2); SELECT min(id) FROM public.docs;");
                     keep(slow_app, at.elapsed());
                     count.fetch_add(1, Ordering::SeqCst);
                     if r.as_deref() != Ok("1") {

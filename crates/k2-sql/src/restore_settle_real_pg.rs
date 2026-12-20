@@ -19,8 +19,8 @@ mod many;
 #[path = "settle_members_real_pg.rs"]
 mod members;
 
-const PORT: u16 = 5484;
-const COPY_PORT: u16 = 5485;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5484);
+static COPY_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5485);
 /// Two names that start alike for longer than a role's name has room for.
 const DB: &str = "ws_settle_drill_of_a_database_with_a_long_name_xyz_one";
 const DB2: &str = "ws_settle_drill_of_a_database_with_a_long_name_xyz_two";
@@ -182,14 +182,14 @@ fn ws(tag: &str) -> Ws {
 
 fn fx() -> Fx {
     assert_eq!(std::env::var("REALPG_RESTORE").as_deref(), Ok("1"), "REALPG_RESTORE=1 marks the throwaway job");
-    let (srv, stop) = Server::start(PORT, "stl");
+    let (srv, stop) = Server::start(*PORT, "stl");
     let major = srv.major();
     let home = k2_core::test_env::TempHome::new();
     k2_core::db::init_for_tests();
     let _ = crate::host::ensure_standalone_test_vault();
     let rig: &'static Rig = Box::leak(Box::new(Rig {
         main: srv,
-        copy: Server { root: srv.root.join("copy"), port: COPY_PORT },
+        copy: Server { root: srv.root.join("copy"), port: *COPY_PORT },
         hook: Mutex::new(None),
     }));
     {
@@ -205,7 +205,7 @@ fn fx() -> Fx {
         .unwrap();
     }
     let a = ws("a");
-    for (name, port) in [("stmain", PORT), ("stcopy", COPY_PORT)] {
+    for (name, port) in [("stmain", *PORT), ("stcopy", *COPY_PORT)] {
         let mut c = Cluster::layout(major, port, "created");
         c.name = name.into();
         c.state = "online".into();
@@ -577,7 +577,7 @@ fn real_pg_nobody_gets_in_before_the_records_are_set() {
     x.grant(DB, &one, "read", false, &["public.people"]).expect("limit");
     let pw = x.pw(&one);
     let (r1, db) = (role(&one), DB);
-    let tries = move || login(PORT, &r1, &pw, db, "SELECT n FROM public.salaries;");
+    let tries = move || login(*PORT, &r1, &pw, db, "SELECT n FROM public.salaries;");
     check("the narrowed one is refused that table", tries().is_err_and(|e| e.contains("permission denied")), tries(), &mut f);
 
     // A session of its own, open across the restore, and a try in between.
@@ -625,17 +625,17 @@ fn real_pg_nobody_gets_in_before_the_records_are_set() {
     let squat = group(DB, &two);
     srv.su("postgres", &format!("ALTER ROLE \"{squat}\" LOGIN;"));
     let r = x.restore("wide.dump");
-    let (a, b) = (tries(), login(PORT, &role(&two), &x.pw(&two), DB, "SELECT 1;"));
+    let (a, b) = (tries(), login(*PORT, &role(&two), &x.pw(&two), DB, "SELECT 1;"));
     check("it can't be set: an error, with the reason", r.as_ref().is_err_and(|e| e.contains(&squat)), say(&r), &mut f);
     check("nobody it is shared with gets in", [&a, &b].iter().all(|r| r.as_ref().is_err_and(|e| e.contains("permission denied for database"))), format!("{a:?} {b:?}"), &mut f);
-    let own = login(PORT, &format!("{DB}_agent"), &x.own_pw(), DB, "SELECT n FROM public.salaries;");
+    let own = login(*PORT, &format!("{DB}_agent"), &x.own_pw(), DB, "SELECT n FROM public.salaries;");
     check("the database's own login does", own.as_deref() == Ok("100"), &own, &mut f);
     let g = x.grant(DB, &two, "read", false, &[]);
-    let b = login(PORT, &role(&two), &x.pw(&two), DB, "SELECT 1;");
+    let b = login(*PORT, &role(&two), &x.pw(&two), DB, "SELECT 1;");
     check("a grant meanwhile doesn't open it", g.is_err() && b.is_err(), format!("{g:?} {b:?}"), &mut f);
     srv.su("postgres", &format!("ALTER ROLE \"{squat}\" NOLOGIN;"));
     let said = x.on(|| ops::groups::boot(x.rig, &x.secrets));
-    check("once it can be: the next try sets the records and lets them in", may(srv, DB, &role(&one)) == ["CONNECT", "public.people SELECT"] && login(PORT, &role(&two), &x.pw(&two), DB, "SELECT n FROM public.salaries;").as_deref() == Ok("100"), format!("{said:?} {:?}", may(srv, DB, &role(&one))), &mut f);
+    check("once it can be: the next try sets the records and lets them in", may(srv, DB, &role(&one)) == ["CONNECT", "public.people SELECT"] && login(*PORT, &role(&two), &x.pw(&two), DB, "SELECT n FROM public.salaries;").as_deref() == Ok("100"), format!("{said:?} {:?}", may(srv, DB, &role(&one))), &mut f);
     done(x, vec![&one, &two], f);
 }
 
@@ -836,25 +836,25 @@ fn real_pg_a_handed_over_database_keeps_its_own_login() {
         let from: String = k2_core::db::shared().lock().query_row("SELECT inherit_from FROM app_db_connections WHERE app_id = 'shop'", [], |r| r.get(0)).unwrap();
         check(&format!("{what}: the App is on record with it"), from == live, &from, f);
     };
-    unharmed("handed over", srv, PORT, &mut f);
+    unharmed("handed over", srv, *PORT, &mut f);
 
     let said = x.on(|| ops::groups::boot(x.rig, &x.secrets));
-    unharmed("the first start", srv, PORT, &mut f);
+    unharmed("the first start", srv, *PORT, &mut f);
     check("the first start took nothing", !said.iter().any(|s| s.contains("no grant on record")), &said, &mut f);
     // The old owner isn't let in through that grant.
     check("the old owner has no way in by its old name", x.on(|| ops::dsn_for_db(x.rig, &x.secrets, &x.a.id, 1, &db)).is_err(), "", &mut f);
     let r = x.on(|| ops::grant_access(x.rig, &x.secrets, Some(&new_owner.id), &db, &x.a.id, "read", false, &["public.people".to_string()]));
     check("a grant to the old owner is refused", r.as_ref().is_err_and(|e| e.code() == "own_login"), &r, &mut f);
-    unharmed("after that", srv, PORT, &mut f);
+    unharmed("after that", srv, *PORT, &mut f);
 
     let (path, file) = (new_owner.path.clone(), ".k2/db/dumps/h.dump");
     x.on(|| ops::dump_db(x.rig, &x.secrets, &new_owner.id, Some(&db), &path, Some(file))).unwrap_or_else(|e| panic!("dump: {}", e.hint()));
     let r = x.on(|| ops::restore_db(x.rig, &x.secrets, &new_owner.id, Some(&db), &path, file)).map_err(|e| e.hint().to_string());
     check("the restore answers ok", r.is_ok(), say(&r), &mut f);
-    unharmed("a restore", srv, PORT, &mut f);
+    unharmed("a restore", srv, *PORT, &mut f);
 
     let stop_copy = copy_now(&x, true);
-    let shut = login(COPY_PORT, &role(&reader), &x.pw(&reader), &db, "SELECT 1;");
+    let shut = login(*COPY_PORT, &role(&reader), &x.pw(&reader), &db, "SELECT 1;");
     check("a restored copy lets nobody in before the switch", shut.is_err(), &shut, &mut f);
     // Last in a switch, each App is connected again: its login on the new
     // server, with a new password.
@@ -866,19 +866,19 @@ fn real_pg_a_handed_over_database_keeps_its_own_login() {
     let v = switch("stcopy");
     check("the switch answers ok", v.as_ref().is_ok_and(|v| v["ok"] == json!(true)), format!("{v:?}"), &mut f);
     connect_again();
-    unharmed("a switch", &x.rig.copy, COPY_PORT, &mut f);
+    unharmed("a switch", &x.rig.copy, *COPY_PORT, &mut f);
     let v = switch("stmain");
     check("the switch back answers ok", v.as_ref().is_ok_and(|v| v["ok"] == json!(true)), format!("{v:?}"), &mut f);
     connect_again();
-    unharmed("the way back", srv, PORT, &mut f);
+    unharmed("the way back", srv, *PORT, &mut f);
 
     // Taking the old grant back takes it off the record, and nothing else.
     x.on(|| ops::revoke_access(x.rig, Some(&new_owner.id), &db, &x.a.id)).expect("revoke");
-    unharmed("a revoke of the old owner", srv, PORT, &mut f);
+    unharmed("a revoke of the old owner", srv, *PORT, &mut f);
     let left: i64 = k2_core::db::shared().lock().query_row("SELECT count(*) FROM sql_grants WHERE project_id = ?1", [&x.a.id], |r| r.get(0)).unwrap();
     check("and its grant is off the record", left == 0, left, &mut f);
     drop(stop_copy); // before its folder goes with the first server's
-    check("the one it is shared with still reads", login(PORT, &role(&reader), &x.pw(&reader), &db, "SELECT count(*) FROM people;").as_deref() == Ok("1"), "", &mut f);
+    check("the one it is shared with still reads", login(*PORT, &role(&reader), &x.pw(&reader), &db, "SELECT count(*) FROM people;").as_deref() == Ok("1"), "", &mut f);
     done(x, vec![&new_owner, &reader], f);
 }
 
@@ -915,7 +915,7 @@ fn real_pg_a_switch_opens_after_the_records_are_set() {
     let s = seen.clone();
     let (r, p) = (r1.clone(), pw.clone());
     *x.rig.hook.lock().unwrap() = Some(Arc::new(move |at| {
-        if at.starts_with("copy") && login(COPY_PORT, &r, &p, DB, "SELECT n FROM public.salaries;").is_ok() {
+        if at.starts_with("copy") && login(*COPY_PORT, &r, &p, DB, "SELECT n FROM public.salaries;").is_ok() {
             s.lock().unwrap().push(at.to_string());
         }
     }));
@@ -926,7 +926,7 @@ fn real_pg_a_switch_opens_after_the_records_are_set() {
     x.rig.copy.su("postgres", &format!("ALTER ROLE \"{squat}\" LOGIN;"));
     let v = switch("stcopy");
     let at = cluster::for_db(DB).unwrap().name;
-    let (here, there) = (login(PORT, &r1, &pw, DB, "SELECT id FROM public.people;"), login(COPY_PORT, &r1, &pw, DB, "SELECT 1;"));
+    let (here, there) = (login(*PORT, &r1, &pw, DB, "SELECT id FROM public.people;"), login(*COPY_PORT, &r1, &pw, DB, "SELECT 1;"));
     check("the copy can't be set: an error, and the database stays where it was, open", v.is_err() && at == "stmain" && here.as_deref() == Ok("1"), format!("{v:?} {at} {here:?}"), &mut f);
     check("and the copy is closed", there.as_ref().is_err_and(|e| e.contains("not currently accepting connections")), &there, &mut f);
     x.rig.copy.su("postgres", &format!("ALTER ROLE \"{squat}\" NOLOGIN;"));
@@ -946,14 +946,14 @@ fn real_pg_a_switch_opens_after_the_records_are_set() {
     // And back, narrowed again meanwhile. The other database lives there
     // all along: its sharing is its own.
     x.grant(DB, &one, "read", false, &["public.salaries"]).expect("limit");
-    let theirs = login(PORT, &r1, &pw, DB2, "SELECT v FROM theirs;");
+    let theirs = login(*PORT, &r1, &pw, DB2, "SELECT v FROM theirs;");
     check("the other database is read while this one is away", theirs.as_deref() == Ok("two"), &theirs, &mut f);
     // The old server's logins are live: no step there may let it read what
     // the narrowed grant leaves out.
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let (s, r, p) = (seen.clone(), r1.clone(), pw.clone());
     *x.rig.hook.lock().unwrap() = Some(Arc::new(move |at| {
-        if at.starts_with("main") && login(PORT, &r, &p, DB, "SELECT id FROM public.people;").is_ok() {
+        if at.starts_with("main") && login(*PORT, &r, &p, DB, "SELECT id FROM public.people;").is_ok() {
             s.lock().unwrap().push(at.to_string());
         }
     }));
@@ -963,7 +963,7 @@ fn real_pg_a_switch_opens_after_the_records_are_set() {
     check("the switch back answers ok", v.as_ref().is_ok_and(|v| v["ok"] == json!(true)), format!("{v:?}"), &mut f);
     let now = may(srv, DB, &r1);
     check("back there it may what the records say", now == ["CONNECT", "public.salaries SELECT"], &now, &mut f);
-    let theirs = login(PORT, &r1, &pw, DB2, "INSERT INTO theirs VALUES ('x') RETURNING v;");
+    let theirs = login(*PORT, &r1, &pw, DB2, "INSERT INTO theirs VALUES ('x') RETURNING v;");
     check("and still writes the database whose name starts like it", theirs.as_deref() == Ok("x"), &theirs, &mut f);
     *x.rig.hook.lock().unwrap() = None;
     drop(stop_copy);
@@ -1029,7 +1029,7 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
     x.grant(DB, &one, "read", false, &["public.people", "public.docs", "public.gone"]).expect("grant");
     x.grant(DB, &two, "read", false, &[]).expect("grant");
     let ((g1, l1), (g2, _)) = (connect(&x, &one, "one"), connect(&x, &two, "two"));
-    let reads = || login(PORT, &l1, "app-pass", DB, "SELECT id FROM public.people;");
+    let reads = || login(*PORT, &l1, "app-pass", DB, "SELECT id FROM public.people;");
     let start = || x.on(|| ops::groups::boot(x.rig, &x.secrets));
     let mig = format!("{DB}_migrator");
     check("before: the App reads", reads().as_deref() == Ok("1"), reads(), &mut f);
@@ -1060,10 +1060,10 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
     let said = start();
     check("a changed migrator password: the start moves the grant all the same", member_of(srv, &mig).iter().all(|r| r.contains("__ws_") || *r == format!("{DB}_agent")) && reads().as_deref() == Ok("1"), format!("{:?} {said:?}", member_of(srv, &mig)), &mut f);
 
-    check("and the changed password goes on working", login(PORT, &mig, "another", DB, "SELECT 1;").as_deref() == Ok("1") && said.iter().any(|s| s.contains("nothing was changed")), &said, &mut f);
+    check("and the changed password goes on working", login(*PORT, &mig, "another", DB, "SELECT 1;").as_deref() == Ok("1") && said.iter().any(|s| s.contains("nothing was changed")), &said, &mut f);
     let reset = |who: Option<&str>, login: &str, yes: bool| x.on(|| ops::passwords::reset(srv, &x.secrets, who, login, yes)).map_err(|e| format!("{} {}", e.code(), e.hint()));
     let r = reset(Some(&x.a.id), &mig, true);
-    check("the command sets the vault's", r.as_ref().is_ok_and(|v| v["changed"] == true) && login(PORT, &mig, "another", DB, "SELECT 1;").is_err(), &r, &mut f);
+    check("the command sets the vault's", r.as_ref().is_ok_and(|v| v["changed"] == true) && login(*PORT, &mig, "another", DB, "SELECT 1;").is_err(), &r, &mut f);
 
     // A busy table holds the start up for a moment, not the App, and the
     // next try finishes.
@@ -1086,7 +1086,7 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
     let watch = std::thread::spawn(move || {
         let mut bad = Vec::new();
         while !s.load(std::sync::atomic::Ordering::SeqCst) {
-            if let Err(e) = login(PORT, &l, "app-pass", DB, "SELECT id FROM public.people;") {
+            if let Err(e) = login(*PORT, &l, "app-pass", DB, "SELECT id FROM public.people;") {
                 bad.push(e);
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -1122,7 +1122,7 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
     x.migrate(DB, "0003_given", &given);
     srv.su(DB, &format!("GRANT SELECT ON public.salaries TO \"{}\";", role(&never)));
     let one_had = may(srv, DB, &role(&one));
-    let given_read = || login(PORT, &role(&never), "kept", DB, "SELECT s FROM app.secret;");
+    let given_read = || login(*PORT, &role(&never), "kept", DB, "SELECT s FROM app.secret;");
     check("the one a migration let in reads its table", given_read().as_deref() == Ok("s"), given_read(), &mut f);
     k2_core::db::shared().lock().execute("DELETE FROM sql_grants WHERE project_id = ?1", [&two.id]).unwrap();
     let said = start();
@@ -1176,10 +1176,10 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
         srv.su("postgres", &format!("ALTER ROLE \"{l}\" PASSWORD 'theirs';"));
     }
     let said = start();
-    let same = logins.iter().all(|l| login(PORT, l, "theirs", DB, "SELECT 1;").as_deref() == Ok("1"));
+    let same = logins.iter().all(|l| login(*PORT, l, "theirs", DB, "SELECT 1;").as_deref() == Ok("1"));
     check("four passwords at once that aren't the vault's: the same, and it is said", same && said.iter().any(|s| s.contains("nothing was changed")), &said, &mut f);
     let all: Vec<_> = logins.iter().map(|l| reset(None, l, true)).collect();
-    let back = logins.iter().all(|l| login(PORT, l, "theirs", DB, "SELECT 1;").is_err());
+    let back = logins.iter().all(|l| login(*PORT, l, "theirs", DB, "SELECT 1;").is_err());
     check("and the command sets each one, for an Owner too", back && all.iter().all(|r| r.as_ref().is_ok_and(|v| v["changed"] == true)), &all, &mut f);
 
     // A database shared with nobody: its migrator is a member of no one's.
@@ -1252,14 +1252,14 @@ fn real_pg_less_is_less() {
     x.on(|| ops::revoke_access(x.rig, Some(&x.a.id), DB, &one.id)).expect("revoke");
     let (r1, g1) = (role(&one), group(DB, &one));
     check("taken back: no right is written anywhere", written(srv, DB, &[&r1, &g1]).is_empty(), written(srv, DB, &[&r1, &g1]), &mut f);
-    check("taken back before the first start: its App has nothing of it", member_of(srv, &g).is_empty() && login(PORT, &l, "app-pass", DB, "SELECT id FROM public.people;").is_err(), member_of(srv, &g), &mut f);
+    check("taken back before the first start: its App has nothing of it", member_of(srv, &g).is_empty() && login(*PORT, &l, "app-pass", DB, "SELECT id FROM public.people;").is_err(), member_of(srv, &g), &mut f);
     let there = srv.su("postgres", &format!("SELECT 1 FROM pg_roles WHERE rolname = '{g1}';"));
     check("taken back: the grant's role is gone", there.is_empty(), &there, &mut f);
 
     // Bind roles with a name or powers a new one can't have.
     x.grant(DB, &two, "read", false, &[]).expect("grant");
     let (own, own_login) = connect(&x, &x.a, "own");
-    let acts = |r: &str| login(PORT, &own_login, "app-pass", DB, &format!("SET ROLE \"{r}\"; SELECT current_user;"));
+    let acts = |r: &str| login(*PORT, &own_login, "app-pass", DB, &format!("SET ROLE \"{r}\"; SELECT current_user;"));
     srv.su("postgres", &format!("CREATE ROLE old_desk NOLOGIN; GRANT \"{}\" TO old_desk; CREATE ROLE old_maker NOLOGIN CREATEDB;", role(&two)));
     let bound = |r: &str| k2_core::db::shared().lock().execute("UPDATE sql_databases SET bind_role = ?1 WHERE name = ?2", [r, DB]).unwrap();
     for (r, why) in [("old_desk", role(&two)), ("old_maker", "CREATEDB".to_string())] {

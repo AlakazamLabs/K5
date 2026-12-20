@@ -10,7 +10,7 @@ use crate::secrets::{MemSecretStore, SecretStore};
 use crate::test_pg::{bin, check, run, Server};
 use serde_json::Value;
 
-const PORT: u16 = 5483;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5483);
 
 /// A login over TCP with a password, as any client on the server's machine.
 fn login(role: &str, pw: &str, db: &str, sql: &str) -> Result<String, String> {
@@ -47,7 +47,7 @@ fn real_pg_a_login_is_its_own_workspaces() {
         Ok("1"),
         "REALPG_GROUPS=1 marks the throwaway job"
     );
-    let (srv, _stop) = Server::start(PORT, "grp");
+    let (srv, _stop) = Server::start(*PORT, "grp");
     let major = srv.major();
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();

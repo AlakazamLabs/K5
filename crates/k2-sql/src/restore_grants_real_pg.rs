@@ -13,8 +13,8 @@ use crate::sysops::SystemOps;
 use crate::test_pg::{bin, check, run, Server};
 use serde_json::{json, Value};
 
-const PORT: u16 = 5481;
-const COPY_PORT: u16 = 5482;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5481);
+static COPY_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5482);
 
 /// Two clusters, as the helper sees them: `<M>-rgcopy` is the copy a
 /// point-in-time restore made, anything else the first server.
@@ -124,7 +124,7 @@ fn real_pg_grants_stay_what_they_were() {
         Ok("1"),
         "REALPG_RESTORE=1 marks the throwaway job"
     );
-    let (srv, _stop) = Server::start(PORT, "rgr");
+    let (srv, _stop) = Server::start(*PORT, "rgr");
     let major = srv.major();
     let _home = k2_core::test_env::TempHome::new();
     let _g = crate::sql_server_test_lock();
@@ -135,7 +135,7 @@ fn real_pg_grants_stay_what_they_were() {
         main: srv,
         copy: Server {
             root: copy_root.clone(),
-            port: COPY_PORT,
+            port: *COPY_PORT,
         },
     }));
     {
@@ -183,8 +183,8 @@ fn real_pg_grants_stay_what_they_were() {
         c.wal_archive = true;
         cluster::record_in(&k2_core::db::shared().lock(), &c, true).unwrap();
     };
-    record("rgmain", PORT);
-    record("rgcopy", COPY_PORT);
+    record("rgmain", *PORT);
+    record("rgcopy", *COPY_PORT);
     let db = "ws_rgr_app";
     let create = || {
         crate::routes::with_test_ops(two, || {

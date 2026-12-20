@@ -97,7 +97,7 @@ fn real_pg_a_password_is_set_by_its_databases_owner() {
         .unwrap();
     }
     srv.su("postgres", &format!("ALTER ROLE \"{live}\" PASSWORD 'by-hand';"));
-    let by_hand = || login(PORT, &live, "by-hand", &db, "SELECT 1;").as_deref() == Ok("1");
+    let by_hand = || login(*PORT, &live, "by-hand", &db, "SELECT 1;").as_deref() == Ok("1");
     let reset = |who: &Ws| x.on(|| ops::passwords::reset(srv, &x.secrets, Some(&who.id), &live, true)).map_err(|e| format!("{} {}", e.code(), e.hint()));
     let r = reset(&x.a);
     check("the workspace whose name it has can't set it", r.is_err() && by_hand(), &r, &mut f);
@@ -133,7 +133,7 @@ fn real_pg_only_those_on_record_are_members() {
     connect_as(&x, &x.a, "desk", &desk2, &desk, true);
     let (shop, shop1) = app_names(DB, "00000000bb");
     connect_as(&x, &two, "shop", &shop1, &shop, false);
-    let app = |login_: &str, sql: &str| login(PORT, login_, "app-pass", DB, sql);
+    let app = |login_: &str, sql: &str| login(*PORT, login_, "app-pass", DB, sql);
     assert_eq!(app(&shop1, "SELECT count(*) FROM people;").as_deref(), Ok("1"), "it can");
 
     let (g1, rg) = (group(DB, &one), role(&gone));
@@ -193,7 +193,7 @@ fn real_pg_only_those_on_record_are_members() {
     check("the layer's service_role is its login's alone among the server's roles", got == want, &service, &mut f);
     check("and its other roles are as they were", has("authenticated", &layer) && has("authenticated", &mig), members(srv, "authenticated"), &mut f);
     for (w, sql) in [(&one, "INSERT INTO people VALUES (7, 'x') RETURNING id;"), (&two, "SELECT 7;")] {
-        let r = login(PORT, &role(w), &x.pw(w), DB, sql);
+        let r = login(*PORT, &role(w), &x.pw(w), DB, sql);
         check(&format!("{} works as granted", w.name), r.as_deref() == Ok("7"), &r, &mut f);
     }
     done(x, vec![&one, &two, &gone], f);
@@ -259,7 +259,7 @@ fn real_pg_what_a_workspace_made_is_the_databases_once_its_grant_is_gone() {
     let (g, l) = connect(&x, &one, "one");
     older(&x, &one, &g);
     make_things(srv, &r1);
-    let writes = || login(PORT, &l, "app-pass", DB, "INSERT INTO app.theirs (v) VALUES ('a'); SELECT count(*) > 0 FROM app.theirs;");
+    let writes = || login(*PORT, &l, "app-pass", DB, "INSERT INTO app.theirs (v) VALUES ('a'); SELECT count(*) > 0 FROM app.theirs;");
     check("before the start its App writes it", writes().as_deref() == Ok("t"), writes(), &mut f);
     let start = || x.on(|| ops::groups::boot(x.rig, &x.secrets));
     let said = start();
@@ -309,7 +309,7 @@ fn real_pg_the_database_opens_for_those_on_record_only() {
     x.grant(DB, &one, "read", false, &[]).expect("grant");
     srv.su("postgres", "CREATE ROLE stranger LOGIN PASSWORD 'p';");
     let stranger = |port: u16| login(port, "stranger", "p", DB, "SELECT 1;");
-    check("nobody else comes in to begin with", stranger(PORT).is_err(), stranger(PORT), &mut f);
+    check("nobody else comes in to begin with", stranger(*PORT).is_err(), stranger(*PORT), &mut f);
 
     // What came back lets everyone in, and the records can't be set.
     x.dump("d.dump");
@@ -323,9 +323,9 @@ fn real_pg_the_database_opens_for_those_on_record_only() {
     srv.su("postgres", &format!("ALTER ROLE \"{squat}\" LOGIN;"));
     let r = x.restore("d.dump");
     *x.rig.hook.lock().unwrap() = None;
-    let theirs = login(PORT, &role(&one), &x.pw(&one), DB, "SELECT 1;");
+    let theirs = login(*PORT, &role(&one), &x.pw(&one), DB, "SELECT 1;");
     check("it can't be set: those it is shared with stay out, whatever came back", r.is_err() && theirs.is_err(), format!("{theirs:?} {}", say(&r)), &mut f);
-    let own = login(PORT, &format!("{DB}_agent"), &x.own_pw(), DB, "SELECT 1;");
+    let own = login(*PORT, &format!("{DB}_agent"), &x.own_pw(), DB, "SELECT 1;");
     check("its own login comes in", own.as_deref() == Ok("1"), &own, &mut f);
     let everyone = srv.su("postgres", &format!("SELECT count(*) FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = '{DB}' AND a.grantee = 0 AND a.privilege_type = 'CONNECT';"));
     check("and the door isn't everyone's", everyone == ["0"], &everyone, &mut f);
@@ -335,11 +335,11 @@ fn real_pg_the_database_opens_for_those_on_record_only() {
     // A copy with nothing written about who may open it.
     let stop_copy = copy_now(&x, false);
     x.rig.copy.su("postgres", &format!("UPDATE pg_database SET datacl = NULL WHERE datname = '{DB}';"));
-    check("there everyone may open it", stranger(COPY_PORT).is_ok(), stranger(COPY_PORT), &mut f);
+    check("there everyone may open it", stranger(*COPY_PORT).is_ok(), stranger(*COPY_PORT), &mut f);
     let v = x.on(|| crate::switch::switch(x.rig, &x.secrets, DB, "stcopy", true, "owner")).map_err(|e| format!("{e:?}"));
     check("the switch answers ok", v.as_ref().is_ok_and(|v| v["ok"] == json!(true)), format!("{v:?}"), &mut f);
-    check("after it nobody but those on record", stranger(COPY_PORT).is_err(), stranger(COPY_PORT), &mut f);
-    let theirs = login(COPY_PORT, &role(&one), &x.pw(&one), DB, "SELECT count(*) FROM people;");
+    check("after it nobody but those on record", stranger(*COPY_PORT).is_err(), stranger(*COPY_PORT), &mut f);
+    let theirs = login(*COPY_PORT, &role(&one), &x.pw(&one), DB, "SELECT count(*) FROM people;");
     check("and those come in", theirs.as_deref() == Ok("1"), &theirs, &mut f);
     drop(stop_copy);
     done(x, vec![&one], f);
@@ -443,7 +443,7 @@ fn real_pg_an_interrupted_restore_is_over_before_the_database_opens() {
     check("the start ends it", !end.success(), end, &mut f);
     let now = (may(srv, DB, &role(&one)), written(srv, DB, &["PUBLIC"]).into_iter().filter(|l| l.contains("salaries") || l.starts_with("database")).collect::<Vec<_>>());
     check("and what it would have given isn't there", now.0 == ["CONNECT", "public.people SELECT"] && now.1.iter().all(|l| !l.contains("CONNECT") && !l.contains("salaries")), format!("{now:?} {said:?}"), &mut f);
-    let reads = login(PORT, &role(&one), &x.pw(&one), DB, "SELECT id FROM people;");
+    let reads = login(*PORT, &role(&one), &x.pw(&one), DB, "SELECT id FROM people;");
     check("the one on record reads", reads.as_deref() == Ok("1"), &reads, &mut f);
     done(x, vec![&one], f);
 }
@@ -494,8 +494,8 @@ fn real_pg_a_policys_function_finds_the_same_rows_after_a_start() {
     srv.su("postgres", &format!("GRANT \"{}\" TO \"{mig}\";", role(&left)));
     k2_core::db::shared().lock().execute("DELETE FROM sql_grants WHERE project_id = ?1", [&left.id]).unwrap();
     let sees = || {
-        let mut v: Vec<String> = [&ol, &l1, &l2].iter().map(|l| format!("{:?}", login(PORT, l, "app-pass", DB, "SELECT string_agg(id::text, ',') FROM docs;"))).collect();
-        v.push(format!("{:?}", login(PORT, &ol, "app-pass", DB, "SELECT string_agg(id::text, ',') FROM notes;")));
+        let mut v: Vec<String> = [&ol, &l1, &l2].iter().map(|l| format!("{:?}", login(*PORT, l, "app-pass", DB, "SELECT string_agg(id::text, ',') FROM docs;"))).collect();
+        v.push(format!("{:?}", login(*PORT, &ol, "app-pass", DB, "SELECT string_agg(id::text, ',') FROM notes;")));
         v.push(format!("{:?}", guest(&x, &one, "SELECT id FROM docs")));
         v.push(format!("{:?}", guest(&x, &two, "SELECT id FROM docs")));
         v
@@ -566,9 +566,9 @@ fn real_pg_a_grant_stays_on_a_login_that_a_policy_names() {
     older(&x, &two, &a2);
     let sees = || {
         [
-            login(PORT, &l1, "app-pass", DB, "SELECT string_agg(id::text, ',') FROM docs;"),
-            login(PORT, &l1, "app-pass", DB, "INSERT INTO people VALUES (9, 'x') RETURNING id;").and_then(|r| login(PORT, &l1, "app-pass", DB, "DELETE FROM people WHERE id = 9;").map(|_| r)),
-            login(PORT, &l2, "app-pass", DB, "SELECT id FROM theirs;"),
+            login(*PORT, &l1, "app-pass", DB, "SELECT string_agg(id::text, ',') FROM docs;"),
+            login(*PORT, &l1, "app-pass", DB, "INSERT INTO people VALUES (9, 'x') RETURNING id;").and_then(|r| login(*PORT, &l1, "app-pass", DB, "DELETE FROM people WHERE id = 9;").map(|_| r)),
+            login(*PORT, &l2, "app-pass", DB, "SELECT id FROM theirs;"),
             guest(&x, &one, "SELECT id FROM docs"),
             guest(&x, &two, "SELECT id FROM theirs"),
         ]
@@ -625,7 +625,7 @@ fn real_pg_a_database_that_waits_for_its_move_is_served_meanwhile() {
     srv.su(DB, &format!("CREATE POLICY seen ON docs FOR SELECT TO \"{}\" USING (true);", role(&one)));
     let held = srv.su(DB, "SELECT pg_get_userbyid(member) || ' ' || pg_get_userbyid(roleid) FROM pg_auth_members ORDER BY 1;");
     let uses = || {
-        let app = login(PORT, &l1, "app-pass", DB, "INSERT INTO log VALUES (1) RETURNING n;");
+        let app = login(*PORT, &l1, "app-pass", DB, "INSERT INTO log VALUES (1) RETURNING n;");
         let session = guest(&x, &one, "SELECT id FROM people").and_then(|r| guest(&x, &one, "INSERT INTO log VALUES (2)").map(|_| r));
         (app.as_deref() == Ok("1") && session.is_ok(), format!("{app:?} {session:?}"))
     };
@@ -657,7 +657,7 @@ fn real_pg_a_database_that_waits_for_its_move_is_served_meanwhile() {
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let (s, l) = (seen.clone(), l1.clone());
     *x.rig.hook.lock().unwrap() = Some(Arc::new(move |at| {
-        if let Err(e) = login(PORT, &l, "app-pass", DB, "INSERT INTO log VALUES (3) RETURNING n;") {
+        if let Err(e) = login(*PORT, &l, "app-pass", DB, "INSERT INTO log VALUES (3) RETURNING n;") {
             s.lock().unwrap().push(format!("{at}: {e}"));
         }
     }));
@@ -731,13 +731,13 @@ fn real_pg_a_login_left_as_a_name_signs_in_again() {
     let r = x.on(|| ops::create_database_in_cluster(x.rig, &x.secrets, &one.id, 5, None, None, Some(major), &format!("{major}/stmain"))).map_err(|e| e.hint().to_string());
     of_cluster(&x.a);
     let own = ops::pg_ident_for_project(&one.id);
-    let signs_in = login(PORT, &role(&one), &x.pw(&one), &own, "SELECT 1;");
+    let signs_in = login(*PORT, &role(&one), &x.pw(&one), &own, "SELECT 1;");
     check("a new database's own login signs in", r.is_ok() && signs_in.as_deref() == Ok("1"), format!("{r:?} {signs_in:?}"), &mut f);
 
     let stop_copy = copy_now(&x, false);
     x.rig.copy.su("postgres", &format!("ALTER ROLE \"{}\" NOLOGIN PASSWORD NULL;", role(&two)));
     let v = x.on(|| crate::switch::switch(x.rig, &x.secrets, DB, "stcopy", true, "owner")).map_err(|e| format!("{e:?}"));
-    let reads = login(COPY_PORT, &role(&two), &x.pw(&two), DB, "SELECT count(*) FROM people;");
+    let reads = login(*COPY_PORT, &role(&two), &x.pw(&two), DB, "SELECT count(*) FROM people;");
     check("after a switch the one it is shared with signs in", v.is_ok() && reads.as_deref() == Ok("1"), format!("{v:?} {reads:?}"), &mut f);
     drop(stop_copy);
     done(x, vec![&one, &two], f);
@@ -844,10 +844,10 @@ fn real_pg_apps_keep_every_kind_of_object_of_another_role() {
         let short = |r: Result<String, String>| r.unwrap_or_else(|e| format!("refused: {}", if e.contains("permission denied") { "permission denied" } else { e.as_str() }));
         let mut v: Vec<String> = Vec::new();
         for (what, sql) in USES {
-            v.push(format!("App, {what}: {}", short(login(PORT, login_, "app-pass", DB, sql))));
+            v.push(format!("App, {what}: {}", short(login(*PORT, login_, "app-pass", DB, sql))));
             v.push(format!("session, {what}: {}", short(guest(&x, w, sql))));
         }
-        v.push(format!("App, procedure: {}", short(login(PORT, login_, "app-pass", DB, "CALL made.p();"))));
+        v.push(format!("App, procedure: {}", short(login(*PORT, login_, "app-pass", DB, "CALL made.p();"))));
         v
     };
     let before = (uses(&l1, &all), uses(&l2, &limited));
@@ -857,7 +857,7 @@ fn real_pg_apps_keep_every_kind_of_object_of_another_role() {
     check("before the start an App uses each kind, but the column it may not see", refused.len() == 2 && refused.iter().all(|l| l.contains("the other column")), &refused, &mut f);
     let sessions: Vec<&String> = before.0.iter().filter(|l| l.contains("refused") && l.starts_with("session")).collect();
     eprintln!("a session doesn't take: {sessions:#?}");
-    let crews = || (login(PORT, &l3, "app-pass", DB, "SELECT id FROM made.crews;"), guest(&x, &crew, "SELECT id FROM made.crews"));
+    let crews = || (login(*PORT, &l3, "app-pass", DB, "SELECT id FROM made.crews;"), guest(&x, &crew, "SELECT id FROM made.crews"));
     let crews_before = crews();
     // A session takes nothing through a role made by hand; an App does.
     assert!(crews_before.0.as_deref() == Ok("9"), "{crews_before:?}");
@@ -900,7 +900,7 @@ fn real_pg_a_grant_says_what_it_does_to_the_login() {
     let grant = |w: &Ws| x.grant(DB, w, "read", false, &[]).map_err(|e| e.hint().to_string());
     let revoke = |w: &Ws| x.on(|| ops::revoke_access(x.rig, Some(&x.a.id), DB, &w.id)).map(|_| ()).expect("revoke");
     let words = |r: &Result<Value, String>| r.as_ref().map_or_else(|e| e.clone(), |v| v["notes"].to_string());
-    let signs_in = |w: &Ws, pw: &str| login(PORT, &role(w), pw, DB, "SELECT id FROM people;").as_deref() == Ok("1");
+    let signs_in = |w: &Ws, pw: &str| login(*PORT, &role(w), pw, DB, "SELECT id FROM people;").as_deref() == Ok("1");
     let off = |w: &Ws| srv.su("postgres", &format!("SELECT NOT rolcanlogin FROM pg_roles WHERE rolname = '{}';", role(w))) == ["t"];
     let switch_off = |w: &Ws| srv.su("postgres", &format!("ALTER ROLE \"{}\" NOLOGIN;", role(w)));
 
@@ -961,7 +961,7 @@ fn real_pg_a_grant_says_what_it_does_to_the_login() {
     revoke(&three);
     srv.su("postgres", &format!("CREATE ROLE \"{squat}\" LOGIN;"));
     let r = grant(&three);
-    let still = login(PORT, &role(&three), &had, "postgres", "SELECT 1;");
+    let still = login(*PORT, &role(&three), &had, "postgres", "SELECT 1;");
     check("one that fails after it set a new one says so", r.as_ref().is_err_and(|e| e.ends_with(&format!("{} {new_one}", role(&three)))) && still.as_ref().is_err_and(|e| e.contains("password authentication failed")), format!("{r:?} {still:?}"), &mut f);
     // A grant that failed takes back the role it was for: this one too.
     srv.su("postgres", &format!("DROP ROLE IF EXISTS \"{squat}\";"));
@@ -1100,7 +1100,7 @@ fn real_pg_a_role_named_like_k5s_without_a_record_is_the_owners() {
     let differs = |was: &[String], now: &[String]| -> Vec<String> {
         was.iter().filter(|l| !now.contains(l)).map(|l| format!("gone: {l}")).chain(now.iter().filter(|l| !was.contains(l)).map(|l| format!("new: {l}"))).collect()
     };
-    let reads = || login(PORT, &reader, "by-hand", DB, "SELECT count(*) FROM people;");
+    let reads = || login(*PORT, &reader, "by-hand", DB, "SELECT count(*) FROM people;");
     let before = state();
     check("it reads before", reads().as_deref() == Ok("1"), reads(), &mut f);
 
@@ -1199,7 +1199,7 @@ fn real_pg_roles_an_agent_made_are_the_databases_own() {
     let differs = |was: &[String], now: &[String]| -> Vec<String> {
         was.iter().filter(|l| !now.contains(l)).map(|l| format!("gone: {l}")).chain(now.iter().filter(|l| !was.contains(l)).map(|l| format!("new: {l}"))).collect()
     };
-    let reads = || login(PORT, "agent_loader", "made", DB, "SELECT count(*) FROM people;");
+    let reads = || login(*PORT, "agent_loader", "made", DB, "SELECT count(*) FROM people;");
     let before = state();
     check("the agent's login reads before", reads().as_deref() == Ok("1"), reads(), &mut f);
     k2_core::db::shared().lock().execute("DELETE FROM app_settings WHERE key = 'db_grants_moved_v1'", []).unwrap();

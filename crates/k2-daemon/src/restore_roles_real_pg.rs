@@ -21,7 +21,7 @@ use crate::sql::ops;
 use crate::sql::secrets::{FileSecretStore, SecretStore};
 use crate::test_pg::{bin, check, run, Server};
 
-const PORT: u16 = 5452;
+static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5452);
 const OWNER: &str = "owner-token-restore-roles";
 const DUMP: &str = ".k2/db/dumps/own.dump";
 const TRIED: &str = ".k2/db/dumps/tried.dump";
@@ -151,7 +151,7 @@ fn kept(secrets: &FileSecretStore, db: &str) -> Vec<(String, String)> {
 #[ignore = "runs only with REALPG_ROLES=1 and Postgres binaries (a Linux compute job)"]
 fn real_pg_restore_keeps_every_role_as_it_is() {
     assert_eq!(std::env::var("REALPG_ROLES").as_deref(), Ok("1"), "REALPG_ROLES=1 marks the throwaway job");
-    let (srv, _stop) = Server::start(PORT, "rr");
+    let (srv, _stop) = Server::start(*PORT, "rr");
     let major = srv.major();
     eprintln!("server major {major}");
     let _home = crate::test_support::TempHome::new();
@@ -165,7 +165,7 @@ fn real_pg_restore_keeps_every_role_as_it_is() {
         }
         conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', ?1, 'localhost', 1)", [major as i64])
             .unwrap();
-        let mut c = crate::sql::cluster::Cluster::layout(major, PORT, "created");
+        let mut c = crate::sql::cluster::Cluster::layout(major, *PORT, "created");
         c.state = "online".into();
         crate::sql::cluster::record_in(&conn, &c, true).unwrap();
     }
