@@ -37,6 +37,7 @@ pub(crate) struct Runs {
 
 /// SQL: SECURITY DEFINER functions and views that run as their owner, as
 /// `(owner, what, policies, change)`; `change` makes each run as its caller.
+/// A session's temporary ones aren't: they go with it.
 pub(super) fn runs_sql() -> String {
     let used = |class: &str, oid: &str| {
         format!(
@@ -47,10 +48,11 @@ pub(super) fn runs_sql() -> String {
     };
     format!(
         "SELECT p.proowner AS owner, pg_catalog.concat('function ', p.oid::pg_catalog.regprocedure) AS what, {f} AS policies,\n\
-             pg_catalog.format('ALTER ROUTINE %s SECURITY INVOKER', p.oid::pg_catalog.regprocedure) AS change FROM pg_catalog.pg_proc p WHERE p.prosecdef\n\
+             pg_catalog.format('ALTER ROUTINE %s SECURITY INVOKER', p.oid::pg_catalog.regprocedure) AS change FROM pg_catalog.pg_proc p\n\
+             JOIN pg_catalog.pg_namespace fns ON fns.oid = p.pronamespace WHERE p.prosecdef AND fns.nspname NOT LIKE 'pg\\_temp%' AND fns.nspname NOT LIKE 'pg\\_toast%'\n\
          UNION ALL SELECT c.relowner, pg_catalog.format('view %I.%I', n.nspname, c.relname), {v},\n\
              pg_catalog.format('ALTER VIEW %I.%I SET (security_invoker = true)', n.nspname, c.relname)\n\
-           FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'v'\n\
+           FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'v' AND n.nspname NOT LIKE 'pg\\_temp%' AND n.nspname NOT LIKE 'pg\\_toast%'\n\
              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_options_to_table(c.reloptions) o WHERE o.option_name = 'security_invoker' AND o.option_value::pg_catalog.bool)",
         f = used("pg_proc", "p.oid"),
         v = used("pg_class", "c.oid"),

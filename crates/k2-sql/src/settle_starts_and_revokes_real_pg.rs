@@ -9,6 +9,32 @@
 
 use super::*;
 
+/// A session of `role` that stays, after `sql`; back once Postgres shows it.
+fn hold(srv: &Server, role: &str, pw: &str, sql: &str) -> std::process::Child {
+    let child = std::process::Command::new(format!("{}/psql", bin()))
+        .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", role, "-d", DB, "-c", sql, "-c", "SELECT pg_sleep(60);"])
+        .env("PGPASSWORD", pw)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("psql");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while sessions(srv, role) != 1 || srv.su("postgres", &format!("SELECT count(*) FROM pg_stat_activity WHERE usename = '{role}' AND query LIKE '%pg_sleep(60)%';")) != ["1"] {
+        assert!(std::time::Instant::now() < until, "{role} didn't sign in");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child
+}
+
+fn sessions(srv: &Server, role: &str) -> usize {
+    srv.su("postgres", &format!("SELECT count(*) FROM pg_stat_activity WHERE usename = '{role}' AND datname = '{DB}';"))[0].parse().unwrap()
+}
+
+fn stop(mut child: std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// `three`'s grant off the record, with the server's sign that it had one.
 fn gone_from_the_record(x: &Fx, three: &Ws) {
     x.rig.main.su("postgres", &format!("GRANT \"{}\" TO \"{DB}_migrator\";", role(three)));
@@ -54,4 +80,38 @@ fn real_pg_a_name_with_a_tab_or_a_line_break_stays_one_name() {
     let words = serde_json::to_string(&found).unwrap();
     check("the doctor names the view and the function as they are", words.contains("tabbed") && words.contains("view z") && unread.is_empty(), format!("{words} {unread:?}"), &mut f);
     done(x, vec![&one, &two, &three], f);
+}
+
+/// A session's temporary view goes with the session: a revoke and a start
+/// pass over it, and end the session.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_a_sessions_temporary_view_stops_nothing() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    x.migrate(DB, "0001_init", SCHEMA);
+    let (two, three) = (ws("two"), ws("three"));
+    x.grant(DB, &two, "write", false, &[]).expect("grant");
+    x.grant(DB, &three, "write", false, &[]).expect("grant");
+    let temp = "CREATE TEMP VIEW tv AS SELECT id FROM people; CREATE TEMP TABLE tt (id int);";
+
+    let r2 = role(&two);
+    let open = hold(srv, &r2, &x.pw(&two), temp);
+    let r = x.on(|| ops::revoke_access(x.rig, Some(&x.a.id), DB, &two.id));
+    check("a revoke goes through", r.is_ok(), format!("{:?}", r.as_ref().map_err(|e| e.hint().to_string())), &mut f);
+    check("and the session is over", sessions(srv, &r2) == 0, sessions(srv, &r2), &mut f);
+    stop(open);
+
+    let r3 = role(&three);
+    let open = hold(srv, &r3, &x.pw(&three), temp);
+    gone_from_the_record(&x, &three);
+    let left = || written(srv, DB, &[&r3, &group(DB, &three)]);
+    assert!(!left().is_empty(), "the grant taken back left rights");
+    let said = x.on(|| ops::groups::boot(x.rig, &x.secrets));
+    check("a start takes what a grant taken back left, its session's view aside", left().is_empty(), format!("{:?} {said:?}", left()), &mut f);
+    check("and that session is over", sessions(srv, &r3) == 0, sessions(srv, &r3), &mut f);
+    stop(open);
+    done(x, vec![&two, &three], f);
 }

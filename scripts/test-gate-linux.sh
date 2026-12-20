@@ -172,6 +172,7 @@ ALLOWLIST=(
   "ops::restore_settle_real_pg::members::real_pg_a_role_named_like_k5s_without_a_record_is_the_owners" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::members::real_pg_roles_an_agent_made_are_the_databases_own" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::starts_and_revokes::real_pg_a_name_with_a_tab_or_a_line_break_stays_one_name" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::starts_and_revokes::real_pg_a_sessions_temporary_view_stops_nothing" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::real_pg_less_is_less" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::one_query::real_pg::real_pg_database_changes_run_as_one_query" # REALPG_ONEQUERY=1 and Postgres binaries (it makes its own server)
   "pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals" # REALMOVE=1 on a throwaway systemd box where this binary is the daemon

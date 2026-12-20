@@ -700,8 +700,17 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
     let roles = [login.to_string(), group.to_string()];
     let strip = super::settle::strip_sql(db, &own_roles(row), &Strip::Out(roles.to_vec()), PassedOn::Refused, &[])?;
     let (ll, gl, g) = (pg_quote_literal(login), pg_quote_literal(group), pg_quote_ident(group));
+    // Whoever loses the database here. Their sessions end before anything
+    // of theirs changes hands (a temporary object of a session can't), and
+    // again after, for any that came back before the door closed.
+    let gone: Vec<String> = vec![pg_quote_literal(login)];
+    let sessions = format!(
+        "SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(pid, 5000)) FROM pg_catalog.pg_stat_activity WHERE datname = {dl} AND usename = ANY (ARRAY[{gone}]::pg_catalog.text[]) AND pid <> pg_catalog.pg_backend_pid()",
+        dl = pg_quote_literal(db),
+        gone = gone.join(", "),
+    );
     let sql = format!(
-        "BEGIN;\nSET LOCAL lock_timeout = '10s';\n{strip}DO $k2grp$ DECLARE m record; BEGIN\n\
+        "BEGIN;\nSET LOCAL lock_timeout = '10s';\n{sessions};\n{strip}DO $k2grp$ DECLARE m record; BEGIN\n\
          FOR m IN SELECT pg_catalog.pg_get_userbyid(x.roleid) AS grp, pg_catalog.pg_get_userbyid(x.member) AS mem, pg_catalog.pg_get_userbyid(x.grantor) AS gby FROM pg_catalog.pg_auth_members x \
          WHERE pg_catalog.pg_get_userbyid(x.roleid) = {gl} OR (pg_catalog.pg_get_userbyid(x.roleid) = {ll} AND pg_catalog.pg_get_userbyid(x.member) = ANY (ARRAY[{out}]::pg_catalog.text[])) LOOP\n\
          EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, m.mem, m.gby);\n\
@@ -714,8 +723,9 @@ fn shut_out(ops: &dyn SystemOps, cl: &Cluster, row: &DbRow, login: &str, group: 
          END LOOP;\n\
          BEGIN DROP ROLE IF EXISTS {g}; EXCEPTION WHEN dependent_objects_still_exist THEN NULL; END;\n\
          END $k2grp$;\nCOMMIT;\n\
-         SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity WHERE datname = {dl} AND usename = {ll} \
+         SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity WHERE datname = {dl} AND usename = ANY (ARRAY[{gone}]::pg_catalog.text[]) \
          AND NOT pg_catalog.has_database_privilege(usesysid, datid, 'CONNECT');\n{owned}",
+        gone = gone.join(", "),
         out = out.join(", "),
         dl = pg_quote_literal(db),
         owned = super::settle::OWNED_LINES,
@@ -1028,6 +1038,16 @@ fn boot_one(ops: &dyn SystemOps, row: &DbRow) -> Result<Vec<String>, OpsError> {
     let as_it_was: Vec<String> = as_it_was.into_iter().map(|h| h.role).collect();
     w.acts_as.extend(as_it_was.iter().cloned());
     let strip = if left.is_empty() { Strip::Nothing } else { Strip::Out(left.clone()) };
+    // Their sessions end first: what they own changes hands, and a session's
+    // temporary objects can't.
+    if !left.is_empty() {
+        let sql = format!(
+            "SELECT pg_catalog.count(pg_catalog.pg_terminate_backend(pid, 5000)) FROM pg_catalog.pg_stat_activity WHERE datname = {} AND usename = ANY (ARRAY[{}]::pg_catalog.text[]) AND pid <> pg_catalog.pg_backend_pid();",
+            pg_quote_literal(&row.name),
+            left.iter().map(|r| pg_quote_literal(r)).collect::<Vec<_>>().join(", "),
+        );
+        su_psql(ops, &cl, "postgres", &STOP, Some(sql.as_bytes()))?;
+    }
     let how = How { strip, passed_on: PassedOn::Stays, open: false, missing_ok: true, spare: &spare, lock_timeout: "2s" };
     let said = super::settle::set(ops, row, &cl, &w, &grants, &how)?;
     if !projects.is_empty() {
