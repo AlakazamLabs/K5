@@ -121,6 +121,8 @@ fn only_the_leads_post_ends_its_wait_when_the_screen_cannot_tell() {
     let _db = k2_core::db::scoped_for_test();
     let mut rig = at_work();
     rig.scene("other");
+    // Its own command first, as Claude sends it.
+    hook(&rig, r#"{"hook_event_name":"PreToolUse","prompt_id":"p1","tool_name":"Bash","tool_use_id":"tu-a","tool_input":{"command":"make clean"}}"#);
     hook(&rig, LEAD_ASKS);
     let conv = format!("conv-{}", rig.id());
     std::thread::sleep(Duration::from_millis(ROW_GRACE_MS as u64 + 500));
@@ -159,6 +161,22 @@ fn a_subagents_wait_ends_on_a_screen_nobody_can_read() {
         std::thread::sleep(Duration::from_millis(1_500));
         assert_eq!(both(&rig), ("working".into(), "working".into()), "and stays so");
     }
+}
+
+/// The lead asks about its own Thread post on a screen nobody can read, and
+/// a subagent posts meanwhile: the lead's question stays.
+#[test]
+fn a_subagents_post_ends_no_prompt_about_the_leads_own_post() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = at_work();
+    rig.scene("other");
+    let command = [k2_core::brand::CLI_NAME, "thread demo hello"].join(" ");
+    hook(&rig, &format!(r#"{{"hook_event_name":"PreToolUse","prompt_id":"p1","tool_name":"Bash","tool_use_id":"tu-1","tool_input":{{"command":"{command}"}}}}"#));
+    hook(&rig, &format!(r#"{{"hook_event_name":"PermissionRequest","prompt_id":"p1","tool_name":"Bash","tool_input":{{"command":"{command}"}}}}"#));
+    std::thread::sleep(Duration::from_millis(ROW_GRACE_MS as u64 + 500));
+    turns::note_reply(&format!("conv-{}", rig.id()));
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(both(&rig), ("waiting".into(), "needs-you".into()), "its own post hasn't run");
 }
 
 /// A wait of 31 minutes ago, the lead's or a subagent's, that nothing

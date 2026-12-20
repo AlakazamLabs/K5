@@ -93,7 +93,7 @@ pub(crate) fn upsert_child(
     true
 }
 
-fn kind_of(raw_type: &str) -> ChildKind {
+pub(crate) fn kind_of(raw_type: &str) -> ChildKind {
     match raw_type {
         "shell" | "local_bash" | "bash" => ChildKind::Shell,
         "subagent" | "teammate" | "agent" => ChildKind::Subagent,
@@ -105,7 +105,7 @@ fn kind_of(raw_type: &str) -> ChildKind {
 
 /// `Some(true)` running, `Some(false)` finished, `None` unknown (fails
 /// active as an `unknown` child).
-fn status_running(raw: &str) -> Option<bool> {
+pub(crate) fn status_running(raw: &str) -> Option<bool> {
     match raw {
         "running" | "pending" | "in_progress" | "starting" | "queued" => Some(true),
         "completed" | "complete" | "done" | "failed" | "error" | "killed" | "stopped"

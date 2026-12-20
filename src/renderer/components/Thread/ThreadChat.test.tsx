@@ -393,6 +393,21 @@ describe('the activity drawer of the chat’s target session', () => {
     // row says as much).
     const sub = must(sessionTurnFromRow(row({ display: 'waiting', reason: 'waiting_permission' }), 0), 'a subagent asks')
     expect([sub.state, sub.waitingBy]).toEqual(['needs-you', 'subagent'])
+    // The daemon says who: a question recalled after a restart is the
+    // lead's, though the lead is idle.
+    const recalled = must(
+      sessionTurnFromRow(
+        row({
+          display: 'waiting',
+          reason: 'waiting_permission',
+          lead: { state: 'idle', outcome: 'none', since: 1, promptId: null },
+          waitsOnPerson: { by: 'lead', on: 'permission', since: 5, confirmed: true },
+        }),
+        0,
+      ),
+      'a recalled question',
+    )
+    expect(recalled.waitingBy).toBe('lead')
 
     const kids = must(
       sessionTurnFromRow(

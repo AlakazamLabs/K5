@@ -218,7 +218,7 @@ fn effects_for(st: &mut Store, sid: &str, change: Change, now: i64) -> Option<Ef
         row: Some(entry.json()),
         turn_ended: change.turn_ended,
         holds_awake: fold::holds_awake(row, now, KEEP_AWAKE_STALE_MS),
-        evidence_at: row.evidence_at,
+        evidence_at: row.heard_at(),
     });
     let project_id = row.facts.project_id.clone();
     let ended_turn = change.turn_ended.and_then(|te| crate::docs::turn::of_row(row).map(|t| (t, te.at)));
@@ -696,7 +696,7 @@ fn restore_from(session_id: &str, raw: &[u8], now: i64) -> bool {
             row: Some(entry.json()),
             turn_ended: None,
             holds_awake: fold::holds_awake(row, now, KEEP_AWAKE_STALE_MS),
-            evidence_at: row.evidence_at,
+            evidence_at: row.heard_at(),
         }
     };
     let _ = bus().send(event);

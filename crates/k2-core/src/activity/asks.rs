@@ -262,7 +262,8 @@ pub(crate) fn call_ended(row: &mut Row, who: Option<&str>, id: Option<&str>, too
             // Nothing is known about its call, or about the one that ended.
             _ => a.calls.is_empty() && (a.tool.as_deref() == Some(tool) || id.is_none()),
         };
-        unseen_ended |= ended && a.prompt.is_none();
+        // A prompt taken for it on a guess may have been another's.
+        unseen_ended |= ended && (a.prompt.is_none() || a.guessed);
         if ended && (a.named || now - a.since >= LATE_CALL_MS) {
             continue;
         }
@@ -392,7 +393,10 @@ pub(crate) fn went_on(row: &Row, ev: &Evidence<'_>) -> bool {
             "SessionStart" => matches!(env.source_field.as_deref(), Some("startup" | "resume" | "clear")),
             "SessionEnd" => true,
             "Stop" | "StopFailure" => {
-                let listed = env.background_tasks.iter().flatten().any(|t| t.kind == "subagent" && t.status == "running");
+                // As the roster reads them: a teammate is one too, and so is
+                // one that hasn't begun.
+                let subagent = |t: &crate::agent_hooks::envelope::TaskEntry| super::ends::kind_of(&t.kind) == super::row::ChildKind::Subagent;
+                let listed = env.background_tasks.iter().flatten().any(|t| subagent(t) && super::ends::status_running(&t.status) != Some(false));
                 !listed && !subagent_runs()
             }
             _ => false,
@@ -404,7 +408,8 @@ pub(crate) fn went_on(row: &Row, ev: &Evidence<'_>) -> bool {
         Evidence::LegacyHook(bucket) => *bucket == "stop" && !subagent_runs(),
         Evidence::Transcript(TranscriptSignal::TurnStart { .. } | TranscriptSignal::TurnEnd { .. }) => transcript_tells,
         Evidence::TranscriptTurnEnd => transcript_tells,
-        Evidence::TranscriptInterrupt | Evidence::Transcript(TranscriptSignal::Interrupt) => true,
+        // The lead's own interrupt: a subagent's question may stand still.
+        Evidence::TranscriptInterrupt | Evidence::Transcript(TranscriptSignal::Interrupt) => !subagent_runs(),
         Evidence::OwnerReleased | Evidence::PtyExited => true,
         _ => false,
     }
@@ -602,6 +607,12 @@ impl Row {
     pub fn asked_at(&self) -> Option<i64> {
         let children = self.children.keys().filter_map(|id| self.asked(Some(id.as_str())));
         self.asked(None).into_iter().chain(children).map(|(since, _)| since).chain(self.asked_before).max()
+    }
+
+    /// The last time the row heard of what it shows: its last evidence, or a
+    /// question recalled after a restart.
+    pub fn heard_at(&self) -> Option<i64> {
+        self.evidence_at.or(self.asked_before)
     }
 
     /// The daemon should look at this session's screen: something waits, or

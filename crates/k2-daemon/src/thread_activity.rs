@@ -435,6 +435,9 @@ impl Tally {
 struct Steps {
     /// The lead tool in flight: (`tool_use_id`, TW8 line, since).
     tool: Option<(Option<String>, String, i64)>,
+    /// The agent's own call in flight, whatever a process it started runs
+    /// beside it: (`tool_use_id`, TW8 line, since).
+    own: Option<(Option<String>, String, i64)>,
     /// The last prompt or tool result: thinking starts 1.5 s after it.
     last_step_at: Option<i64>,
     /// A transcript reasoning record (Codex, Grok) while no tool runs.
@@ -939,6 +942,7 @@ impl Tracker {
             "Stop" | "StopFailure" | "SessionStart" | "SessionEnd" | "PostCompact" if !took_end => {}
             "UserPromptSubmit" => {
                 steps.tool = None;
+                steps.own = None;
                 steps.thinking_since = None;
                 steps.last_step_at = Some(at);
             }
@@ -949,6 +953,9 @@ impl Tracker {
                     .or_else(|| env.tool_name.as_ref().map(|n| format!("Using {n}")))
                     .unwrap_or_else(|| "Using a tool".to_string());
                 counted = Some(line.clone());
+                if !env.from_descendant {
+                    steps.own = Some((env.tool_use_id.clone(), line.clone(), at));
+                }
                 steps.tool = Some((env.tool_use_id.clone(), line, at));
                 steps.thinking_since = None;
             }
@@ -960,10 +967,14 @@ impl Tracker {
                 if ends_it {
                     steps.tool = None;
                 }
+                if !env.from_descendant && !matches!((&steps.own, &env.tool_use_id), (Some((Some(running), _, _)), Some(done)) if running != done) {
+                    steps.own = None;
+                }
                 steps.last_step_at = Some(at);
             }
             "Stop" | "StopFailure" | "SessionStart" | "SessionEnd" | "PostCompact" => {
                 steps.tool = None;
+                steps.own = None;
                 steps.thinking_since = None;
                 steps.last_step_at = None;
             }
@@ -1002,6 +1013,11 @@ impl Tracker {
         }
         let steps = self.steps.entry(sid.to_string()).or_default();
         let mut counted: Option<String> = None;
+        // A turn that starts, ends or is interrupted ends the call before it,
+        // also in a session with hooks: an interrupt sends no hook.
+        if matches!(signal, TranscriptSignal::TurnStart { .. } | TranscriptSignal::TurnEnd { .. } | TranscriptSignal::Interrupt) && steps.own.as_ref().is_some_and(|(_, _, since)| *since <= at) {
+            steps.own = None;
+        }
         if !steps.hooked {
             match signal {
                 TranscriptSignal::Tool { line, .. } => {
@@ -1058,12 +1074,14 @@ impl Tracker {
     /// The session the conversation's turn runs in, when its lead runs a
     /// Thread command of its own right now: the post is the lead's, not one
     /// of a subagent or a background command, which post under the same
-    /// name.
-    fn lead_posts(&self, conversation_id: &str) -> Option<String> {
+    /// name. With the call's id.
+    fn lead_posts(&self, conversation_id: &str) -> Option<(String, String)> {
         let sid = self.turns.get(conversation_id)?.session.clone()?;
-        let (_, line, _) = self.steps.get(&sid)?.tool.as_ref()?;
+        let (call, line, _) = self.steps.get(&sid)?.own.as_ref()?;
+        let command = line.strip_prefix("Running `")?;
         let mut names = std::iter::once(&k2_core::brand::CLI_NAME).chain(k2_core::brand::CLI_ALIASES);
-        names.any(|name| line.contains(&format!("{name} thread "))).then_some(sid)
+        let posts = names.any(|name| command.starts_with(&format!("{name} thread ")) || command.contains(&format!(" {name} thread ")));
+        posts.then(|| Some((sid, call.clone()?))).flatten()
     }
 
     /// The earliest time [`Tracker::tick`] has something to do.
@@ -1602,9 +1620,13 @@ pub fn conversation_moved(from: &str, to: &str) {
 /// The agent posted into this conversation's Thread (a message inside
 /// its turn; see [`Tracker::reply`]).
 pub fn note_reply(conversation_id: &str) {
-    let session = tracker().lock().lead_posts(conversation_id);
-    if let Some(sid) = session {
-        crate::prompt_watch::moved_on(&sid, None, true);
+    let posted = tracker().lock().lead_posts(conversation_id);
+    if let Some((sid, call)) = posted {
+        // Not a post whose own call waits for a person: it hasn't run.
+        let asked_about = |row: &k2_core::activity::Row| row.asked(None).is_some_and(|(_, calls)| calls.contains(&call.as_str()));
+        if !crate::activity_store::with_row(&sid, asked_about).unwrap_or(true) {
+            crate::prompt_watch::moved_on(&sid, None, true);
+        }
     }
     run(|t, now| t.reply(conversation_id, &snap_of, now));
 }
@@ -2600,9 +2622,32 @@ mod tests {
         t.envelope(&post("", "cargo test"), 2_100, &row.lookup(), 2_100);
         assert_eq!(t.lead_posts(CONV), None, "the lead does something else");
         t.envelope(&post("", &format!("{} thread demo hello", k2_core::brand::CLI_NAME)), 2_200, &row.lookup(), 2_200);
-        assert_eq!(t.lead_posts(CONV).as_deref(), Some(SID));
+        assert_eq!(t.lead_posts(CONV), Some((SID.to_string(), "tu-p".to_string())));
         t.envelope(&hook(r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"tu-p","tool_input":{},"tool_response":{}}"#), 2_300, &row.lookup(), 2_300);
         assert_eq!(t.lead_posts(CONV), None, "it is over");
+        // A search for the words is no post, nor a child process's command.
+        let grep = format!(r#"{{"hook_event_name":"PreToolUse","tool_name":"Grep","tool_use_id":"tu-g","tool_input":{{"pattern":"{} thread demo"}}}}"#, k2_core::brand::CLI_NAME);
+        t.envelope(&hook(&grep), 2_400, &row.lookup(), 2_400);
+        assert_eq!(t.lead_posts(CONV), None, "a search");
+        let mut nested = post("", &format!("{} thread demo hello", k2_core::brand::CLI_NAME));
+        nested.from_descendant = true;
+        t.envelope(&nested, 2_500, &row.lookup(), 2_500);
+        assert_eq!(t.lead_posts(CONV), None, "a child process's");
+        // The lead's own post stays known beside what a child process runs.
+        t.envelope(&post("", &format!("{} thread demo hello", k2_core::brand::CLI_NAME)), 2_600, &row.lookup(), 2_600);
+        let mut beside = hook(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"tu-n","tool_input":{"command":"cargo test"}}"#);
+        beside.from_descendant = true;
+        t.envelope(&beside, 2_700, &row.lookup(), 2_700);
+        assert_eq!(t.lead_posts(CONV), Some((SID.to_string(), "tu-p".to_string())), "beside a child process's call");
+        let mut done = hook(r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"tu-n","tool_input":{},"tool_response":{}}"#);
+        done.from_descendant = true;
+        t.envelope(&done, 2_800, &row.lookup(), 2_800);
+        assert_eq!(t.lead_posts(CONV), Some((SID.to_string(), "tu-p".to_string())), "whose end ends only its own");
+        // An interrupt ends it, with hooks too; one from before the call doesn't.
+        t.transcript(SID, &TranscriptSignal::Interrupt, 2_500, &row.lookup(), 2_850);
+        assert_eq!(t.lead_posts(CONV), Some((SID.to_string(), "tu-p".to_string())), "an interrupt from before it");
+        t.transcript(SID, &TranscriptSignal::Interrupt, 2_900, &row.lookup(), 2_900);
+        assert_eq!(t.lead_posts(CONV), None, "interrupted");
     }
 
     /// T-S6g: Codex (no hooks): a transcript tool call sets the line and

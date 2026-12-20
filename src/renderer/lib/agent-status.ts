@@ -73,7 +73,7 @@ export interface AgentStatusInput {
   daemonLive?: boolean
   /** The row whose display the status names, for its reason in the
    *  tooltip (`activityTitle`). */
-  titleRow?: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason'> | null
+  titleRow?: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason' | 'messagesHeld'> | null
   /** The row that is working, for the working tooltip's reason. */
   workingRow?: Pick<ActivityRow, 'display' | 'evidenceAt' | 'staleSince' | 'reason'> | null
   now?: number

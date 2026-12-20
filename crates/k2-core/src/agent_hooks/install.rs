@@ -175,12 +175,14 @@ pub const CLAUDE_BASE_SET: &[&str] = &[
 pub const CLAUDE_ASYNC_EVENTS: &[&str] =
     &["PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart"];
 
-/// Cursor event → the word passed as `$1` (today's mapping).
+/// Cursor event → the word passed as `$1`, the event's name when its body
+/// names none. A command it runs asks nothing by itself: only its approval
+/// bar on the screen does.
 pub const CURSOR_EVENTS: &[(&str, &str)] = &[
     ("beforeSubmitPrompt", "Start"),
     ("stop", "Stop"),
-    ("beforeShellExecution", "PermissionRequest"),
-    ("beforeMCPExecution", "PermissionRequest"),
+    ("beforeShellExecution", "beforeShellExecution"),
+    ("beforeMCPExecution", "beforeMCPExecution"),
 ];
 
 /// Gemini CLI events.

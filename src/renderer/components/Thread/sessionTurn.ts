@@ -84,7 +84,7 @@ export function sessionTurnFromRow(row: ActivityRow | null, skewMs: number): Thr
       state: 'needs-you',
       phase: 'waiting',
       waitingOn: row.reason === 'waiting_question' ? 'question' : 'permission',
-      waitingBy: row.lead.state === 'waiting' ? 'lead' : 'subagent',
+      waitingBy: row.waitsOnPerson?.by ?? (row.lead.state === 'waiting' ? 'lead' : 'subagent'),
       waitingConfirmed: row.waitsOnPerson?.confirmed ?? null,
       phaseSince: row.waitsOnPerson?.since ?? row.lead.since,
     }

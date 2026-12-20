@@ -551,6 +551,8 @@ fn a_question_of_before_the_daemon_was_away() {
         (r#"{"hook_event_name":"SessionEnd","reason":"other"}"#.into(), true),
         // All of this goes on beside a subagent's open question.
         (stop(r#"{"id":"a-1","type":"subagent","status":"running"}"#), false),
+        (stop(r#"{"id":"a-1","type":"teammate","status":"pending"}"#), false),
+        (stop(r#"{"id":"a-1","type":"subagent","status":"completed"}"#), true),
         (r#"{"hook_event_name":"UserPromptSubmit","prompt_id":"p2","prompt":"<task-notification><task-id>b-1</task-id><status>completed</status></task-notification>"}"#.into(), false),
         (r#"{"hook_event_name":"SessionStart","source":"compact"}"#.into(), false),
         (call("PreToolUse", "", "Read", "tu-1"), false),
@@ -569,6 +571,62 @@ fn a_question_of_before_the_daemon_was_away() {
         r.apply(ev, 710_000);
         assert_eq!(r.waits_on_person(), None, "{ev:?}");
     }
+}
+
+/// Cursor's hooks name their own events: one whose body says none is known
+/// by that name, and a command it runs asks nothing by itself.
+#[test]
+fn a_cursor_hook_without_its_name_asks_nothing() {
+    use crate::agent_hooks::install::CURSOR_EVENTS;
+    for (event, arg) in CURSOR_EVENTS.iter().filter(|(e, _)| e.starts_with("before") && *e != "beforeSubmitPrompt") {
+        let headers = HookHeaders {
+            pane: "s".into(),
+            agent_pid: Some(100),
+            source: HookSource::Cursor,
+            hook_version: Some(2),
+            cli_version: None,
+            truncated: false,
+            event_hint: Some(arg.to_string()),
+        };
+        let env = envelope::parse(&headers, br#"{"conversation_id":"c"}"#).expect("parses");
+        assert_eq!(env.event, *event, "the hint is the event's own name");
+        let mut r = row();
+        r.apply(Evidence::Hook(&env), 1_000);
+        assert_ne!(r.display, Display::Waiting, "{event}");
+    }
+}
+
+/// A question recalled after a restart stays while a subagent runs and the
+/// person interrupts the lead: the question may be the subagent's.
+#[test]
+fn an_interrupted_lead_ends_no_recalled_question_while_a_subagent_runs() {
+    for ev in [Evidence::TranscriptInterrupt] {
+        let mut r = row();
+        r.apply(Evidence::AskedBefore(1_000), 700_000);
+        hook(&mut r, r#"{"hook_event_name":"SubagentStart","agent_id":"a-1","agent_type":"general-purpose"}"#, 700_100);
+        r.apply(ev, 700_200);
+        assert_eq!(r.asked_at(), Some(1_000), "a subagent runs");
+        hook(&mut r, r#"{"hook_event_name":"SubagentStop","agent_id":"a-1"}"#, 700_300);
+        r.apply(Evidence::TranscriptInterrupt, 700_400);
+        assert_eq!(r.asked_at(), None, "none runs");
+    }
+}
+
+/// The second prompt is drawn first and approved; the first, still on the
+/// screen, outlasts the other command by more than the doubt.
+#[test]
+fn a_prompt_drawn_out_of_order_outlasts_the_other_command() {
+    let mut r = two_ask("a-1", "a-2");
+    r.apply(Evidence::Prompt(Some(SECOND)), 11_000);
+    r.apply(Evidence::Prompt(Some(FIRST)), 12_000);
+    assert_eq!(r.display, Display::Waiting);
+    let late = 12_000 + DOUBT_MS + 10_000;
+    hook(&mut r, &call("PostToolUse", "a-2", "Bash", "tu-y"), late);
+    r.apply(Evidence::Prompt(Some(FIRST)), late + 1_000);
+    assert_eq!(r.display, Display::Waiting, "the first prompt still stands");
+    hook(&mut r, &call("PostToolUse", "a-1", "Bash", "tu-x"), late + 2_000);
+    r.apply(Evidence::Prompt(None), late + 3_000);
+    assert_ne!(r.display, Display::Waiting);
 }
 
 /// Requests survive a restart one by one.

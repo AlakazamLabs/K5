@@ -99,7 +99,7 @@ pub fn holds_awake(row: &Row, now: i64, hold_stale_ms: i64) -> bool {
     match row.display {
         Display::Working => true,
         // A prompt nobody answers never keeps a Mac awake for good.
-        Display::Waiting => row.evidence_at.is_none_or(|at| now - at < hold_stale_ms),
+        Display::Waiting => row.heard_at().is_some_and(|at| now - at < hold_stale_ms),
         Display::Monitoring => row.reason != Reason::CronsScheduled,
         Display::Unverifiable => {
             raw_fold(row).1 != Reason::CronsScheduled
@@ -138,6 +138,17 @@ mod tests {
             );
         }
         r
+    }
+
+    /// A question recalled after a restart holds the Mac awake as long as any
+    /// other wait, not for ever.
+    #[test]
+    fn a_recalled_question_keeps_the_mac_awake_for_a_while_only() {
+        let mut r = Row::new(RowFacts::default(), 0);
+        r.apply(crate::activity::Evidence::AskedBefore(1_000), 2_000);
+        assert_eq!((r.display, r.evidence_at), (Display::Waiting, None));
+        assert!(holds_awake(&r, 1_000 + 10, 100));
+        assert!(!holds_awake(&r, 1_000 + 100, 100));
     }
 
     /// T-S2b: §6.2 exhaustively over lead × one child of every kind/state.
