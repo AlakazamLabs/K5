@@ -144,9 +144,12 @@ const KINDS: &[Kind] = &[
     ("the document's own row", TEXT, Refused, |w, id| cut!(w, DOCS, id)),
     ("its snapshot", TEXT, Refused, |w, id| cut!(w, SNAPSHOTS, id)),
     ("one update", TEXT, Refused, |w, id| cut_newest!(w, UPDATES, id)),
-    ("its sync row", TEXT, Refused, |w, id| cut!(w, SYNC, (id, 0))),
+    // Kit v0.29.0: the row of what the file held last is made again where
+    // the file holds exactly what the document holds (here it does); over a
+    // save made meanwhile it still refuses ([`OVER_A_SAVE`]).
+    ("its sync row", TEXT, Works, |w, id| cut!(w, SYNC, (id, 0))),
     ("a blob's head", STORED, Refused, |w, id| cut_newest!(w, BLOB_VERSIONS, id)),
-    ("a blob's sync row", STORED, Refused, |w, id| cut!(w, BLOB_SYNC, (id, 0))),
+    ("a blob's sync row", STORED, Works, |w, id| cut!(w, BLOB_SYNC, (id, 0))),
     ("the version row behind a verb log", IMAGE, Refused, log_then_cut),
     ("a version floor no document can have", TEXT, Refused, |w, id| set_meta(w, &format!("seq_floor/{id:020}"), u64::MAX)),
     ("a blob's version floor no document can have", STORED, Refused, |w, id| set_meta(w, &format!("blob_floor/{id:020}"), u64::MAX)),
@@ -163,6 +166,12 @@ const KINDS: &[Kind] = &[
     ("what takes its last change back", TEXT, Either, |w, id| cut_newest!(w, REVERTS, id)),
     ("a person's writer", TEXT, Either, |w, id| cut_newest!(w, CLIENT_KINDS, id)),
 ];
+
+/// The same damage, after another program saved the document's file while
+/// the daemon was down: nothing says whose the file is now, so the
+/// document refuses and the file stays as that save left it. A kit that
+/// made the row again over the save would take the save for its own.
+const OVER_A_SAVE: &[Kind] = &[("its sync row, over a save made while the daemon was down", TEXT, Refused, |w, id| cut!(w, SYNC, (id, 0)))];
 
 // ── Damage, done ─────────────────────────────────────────────────────
 
@@ -494,11 +503,13 @@ fn one_damaged_document_never_takes_the_others_down() {
     let mut failed: Vec<String> = Vec::new();
     let mut n = 2;
     for (stop, as_left) in [(Stop::Killed, &killed), (Stop::Normal, &stopped)] {
-        for (kind, which, then, how) in KINDS {
+        let cases = KINDS.iter().map(|k| (k, false)).chain(OVER_A_SAVE.iter().map(|k| (k, true)));
+        for (case, saved) in cases {
+            let kind = case.0;
             std::fs::remove_dir_all(&home).expect("clear the home");
             copy_dir(as_left, &home);
             n += 1;
-            match std::panic::catch_unwind(|| one_kind(&home, n, stop, which, *then, *how)) {
+            match std::panic::catch_unwind(|| one_kind(&home, n, stop, case, saved)) {
                 Ok(()) => println!("[damaged-store] {stop:?}, {kind}: ok"),
                 Err(p) => {
                     let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
@@ -507,12 +518,18 @@ fn one_damaged_document_never_takes_the_others_down() {
             }
         }
     }
-    assert!(failed.is_empty(), "{} of {} cases failed:\n- {}", failed.len(), 2 * KINDS.len(), failed.join("\n- "));
+    assert!(failed.is_empty(), "{} of {} cases failed:\n- {}", failed.len(), 2 * (KINDS.len() + OVER_A_SAVE.len()), failed.join("\n- "));
     let _ = std::fs::remove_dir_all(&root);
 }
 
-fn one_kind(home: &Path, n: usize, stop: Stop, which: &str, then: Then, how: fn(&redb::WriteTransaction, u64)) {
+fn one_kind(home: &Path, n: usize, stop: Stop, case: &Kind, saved: bool) {
+    let &(_, which, then, how) = case;
     let damaged = doc(home, which);
+    if saved {
+        // Another program's save while the daemon was down.
+        let was = std::fs::read(&damaged).expect("its file");
+        std::fs::write(&damaged, next(which, &was, "saved while the daemon was down\n")).expect("the outside save");
+    }
     let file = std::fs::read(&damaged).expect("its file");
     damage(&store_path(home), stop, which, how);
     let mut d = Daemon::start(home, n);
