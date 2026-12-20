@@ -527,6 +527,8 @@ fn a_secret_goes_with_a_workspaces_own_login() {
 /// A new database's name and roles are its own.
 #[test]
 fn a_new_database_takes_no_name_in_use() {
+    // Other tests clear the databases' records while they hold this.
+    let _g = crate::sql_server_test_lock();
     k2_core::db::init_for_tests();
     let (own, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
     let name = format!("shop_{}", &own[..8]);
