@@ -16,6 +16,7 @@
 import { useCallback, useMemo, type RefObject } from 'react'
 import { useStore } from 'zustand'
 import type { Room } from '@/stores/room'
+import { useDesktopStack } from '@/stores/desktop-stacking'
 import { usePresetsStore } from '@/stores/presets'
 import { cachedChangesMenuState } from '@/stores/git-changes'
 import { clientToCssPx, useContextMenuStore, type ContextMenuItemDef } from '@/stores/context-menu'
@@ -120,7 +121,9 @@ export function DesktopDock({ room, storeKey, state, shown, motion, dockRef, onP
   const tip = useTip()
   const tabs = useStore(room.tabs, (s) => s.tabs)
   const extraGroups = useStore(room.tabs, (s) => s.extraGroups)
-  const focused = useStore(room.tabs, focusedTabId)
+  // The focused window, a drawer app's included; the active tab before any.
+  const focusedTab = useStore(room.tabs, focusedTabId)
+  const focused = useDesktopStack(storeKey).focused ?? focusedTab
   const apps = useMemo(() => dockModel(allDesktopTabs(tabs, extraGroups), state), [tabs, extraGroups, state])
   const focusedApp = apps.find((a) => a.windows.some((w) => w.id === focused && w.placed && !w.minimised))?.kind ?? null
   const ctx = useMemo<DockActionContext>(() => ({ room, key: storeKey }), [room, storeKey])

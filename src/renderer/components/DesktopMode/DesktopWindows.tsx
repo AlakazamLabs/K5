@@ -214,7 +214,15 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   }, [frameCtx])
 
   const z = useMemo(() => new Map(stack.order.map((id, i) => [id, i + 1])), [stack.order])
-  const narrowFront = stack.focused ?? focusedTab
+  // Narrow shows the focused window; when that one is minimised or has no
+  // place (another client, a tab still waiting), the top open window.
+  const narrowFront = useMemo(() => {
+    const open = new Set(up)
+    const want = stack.focused ?? focusedTab
+    if (want && open.has(want)) return want
+    for (let i = stack.order.length - 1; i >= 0; i--) if (open.has(stack.order[i])) return stack.order[i]
+    return up[0] ?? null
+  }, [up, stack.focused, stack.order, focusedTab])
   const pxOf = useMemo(() => {
     const m = new Map<string, Px>()
     for (const id of [...tabs.map((t) => t.id), ...apps]) {

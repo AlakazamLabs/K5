@@ -3,17 +3,20 @@
 // each window's kind and title, never a live picture. It covers the desktop
 // area only, like the system's own window overview, so the sidebar stays in
 // sight and in use. A click (or Enter) on a thumbnail switches to that
-// workspace; Esc or a press on the empty space closes it. Opened by the
-// bottom bar's button and by ⇧⌘O (Ctrl+Shift+O elsewhere), only while the
-// desktop is on screen (not under Settings, Zen, another page or a dialog);
-// it closes when the desktop leaves the screen.
+// workspace; Esc or a press on the empty space closes it, and focus goes
+// back to what had it. Opened by the bottom bar's button and by ⇧⌘O
+// (Ctrl+Shift+O elsewhere), only while the desktop is on screen (not under
+// Settings, Zen, another page or a dialog); it closes when the desktop
+// leaves the screen or the window's server changes.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { create, useStore } from 'zustand'
 import { primaryRoom, type Room } from '@/stores/room'
 import { useProjectsStore } from '@/stores/projects'
-import { desktopKey, desktopStateFromWire, useDesktopModeStore } from '@/stores/desktop-mode'
+import { desktopKey, desktopStateFromWire, noteWindowScope, useDesktopModeStore } from '@/stores/desktop-mode'
+import { useDesktopStack } from '@/stores/desktop-stacking'
+import { onActiveHostChange } from '@/stores/connect-host'
 import { desktopKeyFree, useDesktopOnScreen } from '@/lib/desktop-mode/on-screen'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
@@ -65,6 +68,8 @@ function tabsFor(room: Room, layoutKey: string): OverviewTab[] {
 export async function loadAllDesktops(room: Room): Promise<void> {
   const rows = await daemonCliGet<Array<{ projectId?: unknown; workspaceId?: unknown; state?: unknown; revision?: unknown }>>(room.scope, 'workspace-layouts/desktop/load-all')
   if (!Array.isArray(rows)) return
+  // So a host switch drops these too, even with no desktop attached yet.
+  noteWindowScope(room.scope)
   const receive = useDesktopModeStore.getState().receive
   for (const r of rows) {
     if (typeof r?.projectId !== 'string' || typeof r.workspaceId !== 'string') continue
@@ -88,9 +93,19 @@ export function overviewGrid(areaW: number, areaH: number, count: number): { col
 function Thumbnail({ room, desktop, current, size, onPick }: { room: Room; desktop: OverviewDesktop; current: boolean; size: ReturnType<typeof overviewGrid>; onPick(): void }): React.JSX.Element {
   const key = desktopKey(room.scope.id, desktop.layoutKey)
   const state = useDesktopModeStore((s) => s.desktops[key]?.state) ?? emptyDesktopState()
-  // Re-read when the room's tabs change (a title, a closed tab).
-  const tabsVersion = useStore(room.tabs, (s) => (s.activeWorkspaceKey === desktop.layoutKey ? s.tabs : s.workspaceLayouts[desktop.layoutKey]))
-  const windows = useMemo(() => overviewWindows(state, tabsFor(room, desktop.layoutKey)), [state, room, desktop.layoutKey, tabsVersion])
+  // This client's stacking, so the thumbnail overlaps as the desktop does.
+  const order = useDesktopStack(key).order
+  // Re-read when the room's tabs change (a title, a closed tab, a split
+  // column), for the shown desktop, one running in the background or a saved one.
+  const tabsVersion = useStore(room.tabs, (s) =>
+    s.activeWorkspaceKey === desktop.layoutKey ? s.tabs : (s.backgroundWorkspaces[desktop.layoutKey] ?? s.workspaceLayouts[desktop.layoutKey]),
+  )
+  const groupsVersion = useStore(room.tabs, (s) => (s.activeWorkspaceKey === desktop.layoutKey ? s.extraGroups : null))
+  const windows = useMemo(
+    () => overviewWindows(state, tabsFor(room, desktop.layoutKey), order),
+    // The versions say when the room's tabs changed; `tabsFor` reads them.
+    [state, room, desktop.layoutKey, order, tabsVersion, groupsVersion],
+  )
   const label = desktop.workspace ? `${desktop.name} / ${desktop.workspace}` : desktop.name
   const count = windows.length
   return (
@@ -146,10 +161,8 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
     const el = document.querySelector<HTMLElement>('[data-desktop-canvas]')
     setHost(el)
     if (!el) return
-    const measure = (): void => {
-      const r = el.getBoundingClientRect()
-      setArea({ w: r.width, h: r.height })
-    }
+    // CSS px (as the window layer measures), so App Zoom doesn't scale it twice.
+    const measure = (): void => setArea({ w: el.clientWidth, h: el.clientHeight })
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(measure)
@@ -164,12 +177,13 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
     void loadAllDesktops(room).catch(() => {})
   }, [open, room])
 
-  // The desktop left the screen (Settings, Zen, another page): Overview
-  // goes with it.
+  // The desktop left the screen (Settings, Zen, another page), or the
+  // window's server changed: Overview goes with it.
   const onScreen = useDesktopOnScreen()
   useEffect(() => {
     if (open && !onScreen) close()
   }, [open, onScreen, close])
+  useEffect(() => (open ? onActiveHostChange(() => close()) : undefined), [open, close])
 
   // Another workspace from the sidebar: Overview has done its job.
   const openedOn = useRef(shown)
@@ -181,19 +195,23 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
     if (openedOn.current !== shown) close()
   }, [open, shown, close])
 
-  // Start on the shown desktop; Esc closes and hands focus back.
+  // Start on the shown desktop (the sheet itself with none); Esc closes
+  // while the desktop is on screen and no other dialog is over it. Closing
+  // hands focus back to what had it at open, when focus was in the sheet
+  // (gone with it by now) or nowhere.
   useEffect(() => {
     if (!open) return
     const back = document.activeElement as HTMLElement | null
+    let sheetSeen: HTMLElement | null = null
     const id = requestAnimationFrame(() => {
       const sheet = sheetRef.current
-      ;(sheet?.querySelector<HTMLElement>('[aria-current="true"]') ?? sheet?.querySelector<HTMLElement>('[data-overview-desktop]'))?.focus()
+      sheetSeen = sheet
+      ;(sheet?.querySelector<HTMLElement>('[aria-current="true"]') ?? sheet?.querySelector<HTMLElement>('[data-overview-desktop]') ?? sheet)?.focus()
     })
-    // Esc is Overview's only while the desktop is on screen and no other
-    // dialog is over it.
     const onKey = (e: KeyboardEvent): void => {
       const sheet = sheetRef.current
       if (e.key !== 'Escape' || !desktopKeyFree(e, sheet, sheet)) return
+      sheetSeen = sheet
       e.preventDefault()
       e.stopPropagation()
       close()
@@ -202,7 +220,9 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
     return () => {
       cancelAnimationFrame(id)
       window.removeEventListener('keydown', onKey, true)
-      if (back?.isConnected && sheetRef.current?.contains(document.activeElement)) back.focus()
+      const now = document.activeElement
+      const lost = !now || now === document.body || !now.isConnected || (sheetSeen?.contains(now) ?? false)
+      if (back?.isConnected && back !== document.body && lost) back.focus()
     }
   }, [open, close])
 
@@ -228,6 +248,8 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
       ref={sheetRef}
       role="dialog"
       aria-label="Desktops"
+      tabIndex={-1}
+      className="outline-none"
       data-desktop-overview=""
       // A press on the empty space around the thumbnails closes it.
       onMouseDown={(e) => {

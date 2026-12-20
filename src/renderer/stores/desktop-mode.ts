@@ -103,6 +103,12 @@ const targets = new Map<string, DesktopTarget>()
  *  host switch). */
 const windowScopeIds = new Set<string>()
 
+/** Layouts read on `scope` stand for the window's own server when it is the
+ *  primary one: they go on a host switch (`dropWindowServerDesktops`). */
+export function noteWindowScope(scope: Pick<ServerScope, 'id' | 'isPrimary'>): void {
+  if (scope.isPrimary) windowScopeIds.add(scope.id)
+}
+
 /** Swap the backend (tests). */
 export function setDesktopBackend(next: DesktopBackend): void {
   backend = next
@@ -240,7 +246,7 @@ export function attachDesktop(scope: ServerScope, projectId: string, workspaceId
   const key = desktopKey(scope.id, `${projectId}:${workspaceId}`)
   const target: DesktopTarget = { scope, projectId, workspaceId }
   targets.set(key, target)
-  if (scope.isPrimary) windowScopeIds.add(scope.id)
+  noteWindowScope(scope)
   const reload = (): void => void useDesktopModeStore.getState().load(key).catch(() => {})
   let fallback: ReturnType<typeof setTimeout> | null = setTimeout(() => {
     fallback = null

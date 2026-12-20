@@ -8,6 +8,7 @@
 import { useMemo } from 'react'
 import { useRoom, useRoomTabs } from '@/components/Room/RoomContext'
 import { desktopKey, useDesktopState } from '@/stores/desktop-mode'
+import { useDesktopStack } from '@/stores/desktop-stacking'
 import { allDesktopTabs, desktopKindOfTab } from '@/lib/desktop-mode/dock-model'
 import { desktopDockActions, focusedTabId } from '@/lib/desktop-mode/dock-actions'
 import { DOCK_DRAWER_APPS, DOCK_KIND_ICONS, DOCK_KIND_LABELS } from '@/lib/desktop-mode/dock-kinds'
@@ -20,9 +21,11 @@ export function DesktopTabStrip(): React.JSX.Element {
   const room = useRoom()
   const tabs = useRoomTabs((s) => s.tabs)
   const extraGroups = useRoomTabs((s) => s.extraGroups)
-  const focused = useRoomTabs(focusedTabId)
+  const focusedTab = useRoomTabs(focusedTabId)
   const layoutKey = useRoomTabs((s) => s.activeWorkspaceKey)
   const key = layoutKey ? desktopKey(room.scope.id, layoutKey) : null
+  // The focused window, a drawer app's included; the active tab before any.
+  const focused = useDesktopStack(key).focused ?? focusedTab
   const state = useDesktopState(key)
   const items = useMemo(() => {
     const out = allDesktopTabs(tabs, extraGroups).map((t) => ({ id: t.id, title: t.title, kind: desktopKindOfTab(t) }))
