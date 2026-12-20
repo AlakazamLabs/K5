@@ -184,7 +184,9 @@ pub fn fresh_sidecar_address(title: &str, aliases: &[String], ws_handle: &str, s
 }
 
 pub fn brief_title(project_path: &str, rel: &str) -> Option<String> {
-    let text = std::fs::read_to_string(std::path::Path::new(project_path).join(rel)).ok()?;
+    // The start is enough; read as the workspace's own file (a link out of
+    // it, or a pipe, gives no title).
+    let text = k2_core::workspace::own_file::head(project_path, &std::path::Path::new(project_path).join(rel)).ok().flatten()?;
     let line = text
         .lines()
         .map(|l| l.trim().trim_start_matches('#').trim())
@@ -654,6 +656,20 @@ mod tests {
             Some("Review the W1 diff, report to k2")
         );
         assert_eq!(brief_title(&dir.to_string_lossy(), ".k2/sidecars/none/BRIEF.md"), None);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// A brief that leads out of the workspace (not a shared .md) gives no
+    /// title; nor does a pipe (it would hang the roster).
+    #[cfg(unix)]
+    #[test]
+    fn a_brief_that_leads_out_gives_no_title() {
+        let dir = std::env::temp_dir().join(format!("k2-roster-brief-{}", uuid::Uuid::new_v4()));
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(ws.join(".k2/sidecars/r")).expect("mkdir");
+        std::fs::write(dir.join("secret.txt"), "secret-brief\n").expect("write");
+        std::os::unix::fs::symlink(dir.join("secret.txt"), ws.join(".k2/sidecars/r/BRIEF.md")).expect("link");
+        assert_eq!(brief_title(&ws.to_string_lossy(), ".k2/sidecars/r/BRIEF.md"), None);
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

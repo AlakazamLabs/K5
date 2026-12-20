@@ -39,7 +39,7 @@ use crate::brand::{CLI_NAME, PRODUCT_NAME};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::fs_atomic::{self, atomic_write_str, log_if_err};
+use crate::fs_atomic::log_if_err;
 use crate::workspace::own_file;
 #[cfg(test)]
 use crate::skills::version::skill_checksum_hex;
@@ -175,8 +175,10 @@ pub fn link_old_cli_skill(dot: &Path) {
                 Err(_) => return,
             };
             let only_skill = names.iter().all(|n| n == "SKILL.md" || n == "SKILL.md.proposed");
-            let untouched = std::fs::read_to_string(old.join("SKILL.md"))
-                .is_ok_and(|c| crate::skills::version::is_untouched_managed(&c));
+            // Read only as the workspace's own file: a link out or a pipe
+            // counts as a person's (it is left).
+            let untouched = own_file::in_dot_dir(&old.join("SKILL.md"), own_file::BODY_BYTES)
+                .is_ok_and(|c| c.is_some_and(|c| crate::skills::version::is_untouched_managed(&c)));
             if !(only_skill && untouched) {
                 crate::log_debug!("[skill_regen] {} holds a person's text; left as it is beside {CLI_SKILL}", old.display());
                 return;
@@ -1533,10 +1535,15 @@ pub(crate) fn reap_old_workspace_skill_shape(project_path: &str) {
     let old_skill = old_skill_dir.join("SKILL.md");
 
     // 1. Preserve USER_NOTES before deleting anything.
-    if let Ok(body) = fs::read_to_string(&old_skill) {
-        if let Some(notes) = extract_legacy_user_notes(&body) {
-            carry_notes_into_agent_md(project_path, &notes);
+    match own_file::body(project_path, &old_skill) {
+        Ok(Some(body)) => {
+            if let Some(notes) = extract_legacy_user_notes(&body) {
+                carry_notes_into_agent_md(project_path, &notes);
+            }
         }
+        Ok(None) => {}
+        // Not the workspace's own text: nothing of it goes into ROLE.md.
+        Err(r) => own_file::told(project_path, &r),
     }
 
     // 2. Reap the old composed skill dir.
@@ -1652,7 +1659,7 @@ fn write_regen_hashes(project_path: &str, hashes: &std::collections::HashMap<Str
     log_if_err(
         "write_regen_hashes",
         &stamp_path,
-        atomic_write_str(&stamp_path, &payload),
+        own_file::write(project_path, &stamp_path, &payload),
     );
 }
 
@@ -1701,7 +1708,6 @@ pub fn apply_leftover_harness_fanout(project_path: &str) {
     crate::workspace::harness::write_workspace_harness_discovery_targets(project_path, &target);
     if let Ok(Some(full)) = own_file::body(project_path, &target) {
         let github_dir = root.join(".github");
-        let _ = fs::create_dir_all(&github_dir);
         upsert_k2_section(project_path, &github_dir.join("copilot-instructions.md"), full.trim());
     }
 }
@@ -1754,7 +1760,7 @@ pub fn write_workspace_skill_file_with_body(project_path: &str, _base_body: Opti
     log_if_err(
         "regen-in-flight stamp",
         &regen_marker,
-        fs_atomic::atomic_write(&regen_marker, b""),
+        own_file::write(project_path, &regen_marker, ""),
     );
 
     // Step 1: Reap the OLD composed-skill shape (USER_NOTES → AGENT.md,
@@ -1935,8 +1941,9 @@ pub fn regenerate_workspace_skill(project_path: String) -> Result<String, String
     // `.k2so/work/inbox/` was retired and the first-boot daemon hook
     // trashes any straggler.
     let k2_dir = crate::workspace_dot_dir(&project_path);
-    let _ = fs::create_dir_all(k2_dir.join("inbox"));
-    let _ = fs::create_dir_all(k2_dir.join("prds"));
+    for dir in ["inbox", "prds"] {
+        log_if_err("scaffold", &k2_dir.join(dir), own_file::make_dir(&project_path, &k2_dir.join(dir)));
+    }
 
     // 0.37.0 unification check: if the workspace has been migrated to
     // the single-agent layout (`.k2so/agent/AGENT.md` exists OR the
@@ -1961,7 +1968,7 @@ pub fn regenerate_workspace_skill(project_path: String) -> Result<String, String
         // `.k2so/agent-templates/<n>/`. Skip straight to PROJECT.md +
         // workspace SKILL writes below.
     } else {
-        let _ = fs::create_dir_all(k2_dir.join("skills"));
+        log_if_err("scaffold", &k2_dir.join("skills"), own_file::make_dir(&project_path, &k2_dir.join("skills")));
     }
 
     // Auto-create manager skill if it doesn't exist (pre-unification only).
@@ -1974,7 +1981,6 @@ pub fn regenerate_workspace_skill(project_path: String) -> Result<String, String
         && !legacy_coordinator_dir.exists()
         && !legacy_pod_leader_dir.exists()
     {
-        let _ = fs::create_dir_all(&manager_dir);
         // 0.39.0: work/ subdirs are workspace-level under `.k2so/inbox/`
         // (the unified `k2_core::inbox::*` primitive) post-Phase-2.1.
         // The legacy per-agent `<dir>/work/{inbox,active,done}/` layout
@@ -1990,7 +1996,7 @@ pub fn regenerate_workspace_skill(project_path: String) -> Result<String, String
         log_if_err(
             "auto-scaffold manager AGENT.md",
             &manager_md_path,
-            atomic_write_str(&manager_md_path, &manager_md),
+            own_file::write(&project_path, &manager_md_path, &manager_md),
         );
         write_agent_skill_file(&project_path, "manager", "manager");
     }
@@ -2000,7 +2006,6 @@ pub fn regenerate_workspace_skill(project_path: String) -> Result<String, String
     // .k2so/skills/k2so-agent/.
     let k2_agent_dir = k2_dir.join("skills").join("k2so-agent");
     if !post_unification && !k2_agent_dir.exists() {
-        let _ = fs::create_dir_all(&k2_agent_dir);
         let k2_role = concat!(product_name!(), " planner — builds PRDs, milestones, and technical plans");
         let k2_body = generate_default_agent_body("k2so", "k2so-agent", k2_role, &project_path);
         let k2_md = format!(
@@ -2011,7 +2016,7 @@ pub fn regenerate_workspace_skill(project_path: String) -> Result<String, String
         log_if_err(
             "auto-scaffold k2so-agent AGENT.md",
             &k2_md_path,
-            atomic_write_str(&k2_md_path, &k2_md),
+            own_file::write(&project_path, &k2_md_path, &k2_md),
         );
         write_agent_skill_file(&project_path, "k2so-agent", "k2so");
     }

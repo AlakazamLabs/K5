@@ -641,7 +641,9 @@ pub fn scan_harness_files(project_path: &str) -> Vec<DetectedHarnessFile> {
         if !sym_meta.file_type().is_file() {
             continue;
         }
-        let Ok(content) = fs::read_to_string(&abs) else {
+        // Only a file really in the workspace (a folder above it may lead
+        // elsewhere): its start is shown as a preview.
+        let Ok(Some(content)) = crate::workspace::own_file::text_inside(project_path, &abs, crate::workspace::own_file::BODY_BYTES) else {
             continue;
         };
 
@@ -705,7 +707,12 @@ pub fn adopt_harness_as_project_md(
         ));
     }
 
-    let raw = fs::read_to_string(source_path).map_err(|e| format!("read source: {e}"))?;
+    // Only a file really in this workspace is taken into its PROJECT.md.
+    let raw = match crate::workspace::own_file::text_inside(project_path, source_path, crate::workspace::own_file::BODY_BYTES) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return Err(format!("source file does not exist: {}", source_path.display())),
+        Err(r) => return Err(format!("read source: {r}")),
+    };
     let body_no_fm = strip_frontmatter(&raw);
     let body = strip_k2_managed_block(body_no_fm);
     let body = body.trim();
@@ -715,14 +722,13 @@ pub fn adopt_harness_as_project_md(
     // subsequent step fails.
     let project_root = PathBuf::from(project_path);
     let archive_dir = crate::workspace_dot_dir(&project_root).join("migration");
-    fs::create_dir_all(&archive_dir).map_err(|e| format!("create archive dir: {e}"))?;
     let leaf = source_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("adopted-harness")
         .to_string();
     let archive_path = unique_archive_path(&archive_dir, &leaf);
-    atomic_write_str(&archive_path, &raw).map_err(|e| format!("archive source: {e}"))?;
+    crate::workspace::own_file::write(project_path, &archive_path, &raw).map_err(|e| format!("archive source: {e}"))?;
 
     // Write PROJECT.md. Don't clobber substantive existing content
     // — onboarding is gated on "fresh PROJECT.md" upstream, but we

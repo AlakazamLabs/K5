@@ -74,8 +74,21 @@ fn find_icon_files(dir: &Path, max_depth: u32, current_depth: u32) -> Vec<std::p
     results
 }
 
-pub fn read_icon_as_data_url(file_path: &Path) -> Option<String> {
+/// The most of an icon file that is read.
+const ICON_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A text file of the workspace (`package.json`, a web manifest), only when
+/// it really is in it.
+fn workspace_text(project_path: &Path, file: &Path) -> Option<String> {
+    crate::workspace::own_file::text_inside(&project_path.to_string_lossy(), file, crate::workspace::own_file::BODY_BYTES).ok().flatten()
+}
+
+/// The icon at `file_path` as a data URL: only a file really in the
+/// workspace at `project_path` is read (a link out of it, or a `..` or an
+/// absolute path named in `package.json`, gives no icon).
+pub fn read_icon_as_data_url(project_path: &Path, file_path: &Path) -> Option<String> {
     use base64::Engine;
+    let data = crate::workspace::own_file::bytes_inside(&project_path.to_string_lossy(), file_path, ICON_BYTES).ok().flatten()?;
 
     let ext = file_path
         .extension()
@@ -83,12 +96,11 @@ pub fn read_icon_as_data_url(file_path: &Path) -> Option<String> {
         .unwrap_or_default();
 
     if ext == "svg" {
-        let svg = std::fs::read_to_string(file_path).ok()?;
+        let svg = String::from_utf8(data).ok()?;
         let encoded = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
         return Some(format!("data:image/svg+xml;base64,{}", encoded));
     }
 
-    let data = std::fs::read(file_path).ok()?;
     let img = image::load_from_memory(&data).ok()?;
     let resized = img.resize_exact(48, 48, image::imageops::FilterType::Lanczos3);
     let mut buf = std::io::Cursor::new(Vec::new());
@@ -102,7 +114,7 @@ fn check_package_json_icon(project_path: &Path) -> Option<std::path::PathBuf> {
     if !pkg_path.exists() {
         return None;
     }
-    let raw = std::fs::read_to_string(&pkg_path).ok()?;
+    let raw = workspace_text(project_path, &pkg_path)?;
     let pkg: serde_json::Value = serde_json::from_str(&raw).ok()?;
     if let Some(icon) = pkg.get("icon").and_then(|v| v.as_str()) {
         let icon_path = project_path.join(icon);
@@ -136,9 +148,8 @@ fn check_manifest_icons(project_path: &Path) -> Option<std::path::PathBuf> {
         if !full_path.exists() {
             continue;
         }
-        let raw = match std::fs::read_to_string(&full_path) {
-            Ok(r) => r,
-            Err(_) => continue,
+        let Some(raw) = workspace_text(project_path, &full_path) else {
+            continue;
         };
         let manifest: serde_json::Value = match serde_json::from_str(&raw) {
             Ok(m) => m,
@@ -186,12 +197,12 @@ pub fn detect_project_icon(project_path: &str) -> Option<String> {
 fn detect_project_icon_file(project_path: &str) -> Option<(std::path::PathBuf, String)> {
     let path = Path::new(project_path);
     if let Some(pkg_icon) = check_package_json_icon(path) {
-        if let Some(data_url) = read_icon_as_data_url(&pkg_icon) {
+        if let Some(data_url) = read_icon_as_data_url(path, &pkg_icon) {
             return Some((pkg_icon, data_url));
         }
     }
     if let Some(manifest_icon) = check_manifest_icons(path) {
-        if let Some(data_url) = read_icon_as_data_url(&manifest_icon) {
+        if let Some(data_url) = read_icon_as_data_url(path, &manifest_icon) {
             return Some((manifest_icon, data_url));
         }
     }
@@ -228,7 +239,7 @@ fn detect_project_icon_file(project_path: &str) -> Option<(std::path::PathBuf, S
     for icon_path in &sorted_static {
         let full_path = path.join(icon_path);
         if full_path.exists() {
-            if let Some(data_url) = read_icon_as_data_url(&full_path) {
+            if let Some(data_url) = read_icon_as_data_url(path, &full_path) {
                 return Some((full_path, data_url));
             }
         }
@@ -246,7 +257,7 @@ fn detect_project_icon_file(project_path: &str) -> Option<(std::path::PathBuf, S
                 .unwrap_or_default();
             extension_priority(&ext_a).cmp(&extension_priority(&ext_b))
         });
-        if let Some(data_url) = read_icon_as_data_url(&found[0]) {
+        if let Some(data_url) = read_icon_as_data_url(path, &found[0]) {
             return Some((found.swap_remove(0), data_url));
         }
     }

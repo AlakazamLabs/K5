@@ -143,7 +143,7 @@ fn fence_over(conn: Option<&Connection>, ws: &Path) -> Result<Option<(PathBuf, O
 /// those names aren't its files.
 const HOME_WORKSPACE_FILES: &[&str] = &[
     "agent", "PROJECT.md", "AGENTS.md", "CLAUDE.md", "skills", "heartbeats", "context", "inbox", "done", "reviews", "wiki",
-    "review-checklist.md", "reservations.json", "migration", "backups",
+    "review-checklist.md", "reservations.json", "migration", "backups", "prds", ".last-skill-regen", ".regen-in-flight",
 ];
 
 /// `file` (asked for in workspace `project`, which is the home folder) is
@@ -293,7 +293,7 @@ fn head_by(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result
     let mut bytes = Vec::new();
     f.take(HEAD_BYTES).read_to_end(&mut bytes).map_err(|e| no(format!("reading it failed ({})", e.kind())))?;
     let cut = bytes.len() as u64 == HEAD_BYTES;
-    match String::from_utf8(bytes) {
+    let out = match String::from_utf8(bytes) {
         Ok(t) => Ok(Some(t)),
         // Cut inside a letter: up to it.
         Err(e) if cut && e.utf8_error().error_len().is_none() => {
@@ -303,7 +303,12 @@ fn head_by(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result
             Ok(Some(String::from_utf8(bytes).expect("valid up to here")))
         }
         Err(_) => Err(no("it isn't UTF-8 text".into())),
+    };
+    // Read again: a notice it wasn't can go out again if it breaks later.
+    if out.is_ok() {
+        read_again(project_path, file);
     }
+    out
 }
 
 /// The start of `file` (at most [`HEAD_BYTES`]), for a single value in it.
@@ -336,6 +341,16 @@ pub fn body_on(conn: &Connection, project_path: &str, file: &Path) -> Result<Opt
 /// The whole text of `file` (at most `max` bytes), only when it really is in
 /// the workspace (a shared file outside it isn't taken either).
 pub fn text_inside(project_path: &str, file: &Path, max: u64) -> Result<Option<String>, Refused> {
+    let no = |why: String| Refused { file: shown(Path::new(project_path), file), why, writing: false };
+    match bytes_inside(project_path, file, max)? {
+        None => Ok(None),
+        Some(b) => String::from_utf8(b).map(Some).map_err(|_| no("it isn't UTF-8 text".into())),
+    }
+}
+
+/// [`text_inside`] for a file that needn't be text (an icon, a backup).
+/// Read from the handle that was checked.
+pub fn bytes_inside(project_path: &str, file: &Path, max: u64) -> Result<Option<Vec<u8>>, Refused> {
     let ws = canon(Path::new(project_path));
     let Some(f) = open(None, project_path, file)? else { return Ok(None) };
     let real = real_of(&f).unwrap_or_default();
@@ -343,8 +358,20 @@ pub fn text_inside(project_path: &str, file: &Path, max: u64) -> Result<Option<S
     if !real.starts_with(&ws) && !home_workspace_file(Path::new(project_path), &ws, home.as_deref(), file, &real, false) {
         return Err(Refused { file: shown(Path::new(project_path), file), why: "the file it leads to is outside the workspace".into(), writing: false });
     }
-    drop(f);
-    text_by(None, project_path, file, max)
+    let bytes = read_capped(f, project_path, file, max)?;
+    read_again(project_path, file);
+    Ok(Some(bytes))
+}
+
+/// At most `max` bytes of `f`; more is refused.
+fn read_capped(f: fs::File, project_path: &str, file: &Path, max: u64) -> Result<Vec<u8>, Refused> {
+    let no = |why: String| Refused { file: shown(Path::new(project_path), file), why, writing: false };
+    let mut bytes = Vec::new();
+    f.take(max + 1).read_to_end(&mut bytes).map_err(|e| no(format!("reading it failed ({})", e.kind())))?;
+    if bytes.len() as u64 > max {
+        return Err(no(if max >= 1024 * 1024 { format!("it is bigger than {} MB", max / (1024 * 1024)) } else { format!("it is bigger than {} KB", max / 1024) }));
+    }
+    Ok(bytes)
 }
 
 #[cfg(unix)]
@@ -364,11 +391,7 @@ fn body_by(conn: Option<&Connection>, project_path: &str, file: &Path) -> Result
 fn text_by(conn: Option<&Connection>, project_path: &str, file: &Path, max: u64) -> Result<Option<String>, Refused> {
     let Some(f) = open(conn, project_path, file)? else { return Ok(None) };
     let no = |why: String| Refused { file: shown(Path::new(project_path), file), why, writing: false };
-    let mut bytes = Vec::new();
-    f.take(max + 1).read_to_end(&mut bytes).map_err(|e| no(format!("reading it failed ({})", e.kind())))?;
-    if bytes.len() as u64 > max {
-        return Err(no(format!("it is bigger than {} MB", max / (1024 * 1024))));
-    }
+    let bytes = read_capped(f, project_path, file, max)?;
     let text = String::from_utf8(bytes).map_err(|_| no("it isn't UTF-8 text".into()))?;
     read_again(project_path, file);
     Ok(Some(text))
@@ -400,12 +423,17 @@ pub fn hash(project_path: &str, file: &Path) -> String {
 /// Put `text` in `file` (its folders are made as needed), replacing the
 /// file there, or a link at that name, in one step.
 pub fn write(project_path: &str, file: &Path, text: &str) -> Result<(), String> {
-    write_by(None, project_path, file, text)
+    write_by(None, project_path, file, text.as_bytes())
+}
+
+/// [`write`] for bytes that needn't be text (a backup put back).
+pub fn write_bytes(project_path: &str, file: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_by(None, project_path, file, bytes)
 }
 
 /// [`write`] with the fences read on `conn` (boot).
 pub fn write_on(conn: &Connection, project_path: &str, file: &Path, text: &str) -> Result<(), String> {
-    write_by(Some(conn), project_path, file, text)
+    write_by(Some(conn), project_path, file, text.as_bytes())
 }
 
 /// The workspace whose `.k2` folder holds `file`, from its path alone: the
@@ -460,7 +488,25 @@ pub fn body_in_dot_dir(file: &Path) -> Option<String> {
     }
 }
 
-fn write_by(conn: Option<&Connection>, project_path: &str, file: &Path, text: &str) -> Result<(), String> {
+/// Make the folder `dir` of the workspace (and the ones above it that are
+/// missing), never through a link and never outside the workspace.
+pub fn make_dir(project_path: &str, dir: &Path) -> Result<(), String> {
+    let project = Path::new(project_path);
+    let no = |why: String| String::from(Refused { file: shown(project, dir), why, writing: true });
+    let there = dir.ancestors().find(|a| a.exists()).unwrap_or(dir);
+    let missing = dir.strip_prefix(there).unwrap_or(Path::new(""));
+    let base = folder::Folder::open(there).map_err(|e| no(format!("its folder can't be opened ({})", e.kind())))?;
+    if let Some(why) = refusal(None, project, dir, &base.real.join(missing), 1, true) {
+        return Err(no(why));
+    }
+    let made = base.make(missing).map_err(|e| no(format!("it can't be made ({e})")))?;
+    match refusal(None, project, dir, &made.real, 1, true) {
+        Some(why) => Err(no(why)),
+        None => Ok(()),
+    }
+}
+
+fn write_by(conn: Option<&Connection>, project_path: &str, file: &Path, bytes: &[u8]) -> Result<(), String> {
     let project = Path::new(project_path);
     let no = |why: String| String::from(Refused { file: shown(project, file), why, writing: true });
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
@@ -479,7 +525,7 @@ fn write_by(conn: Option<&Connection>, project_path: &str, file: &Path, text: &s
     if let Some(why) = refusal(conn, project, file, &opened.real.join(name), 1, true) {
         return Err(no(why));
     }
-    opened.replace(name, text.as_bytes()).map_err(|e| no(format!("{e}")))
+    opened.replace(name, bytes).map_err(|e| no(format!("{e}")))
 }
 
 /// An open folder: files are put in the folder that was opened, whatever
@@ -610,6 +656,12 @@ pub fn set_sink(sink: Sink) {
 /// if it goes wrong later, that is news.
 static TOLD: Mutex<Option<BTreeMap<String, String>>> = Mutex::new(None);
 
+/// At most this many files are remembered as told; past it, a refusal is
+/// only logged (a workspace full of refused files can't flood the Thread).
+const TOLD_MAX: usize = 2_000;
+/// The told file is read only up to this size.
+const TOLD_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
 fn told_file() -> Option<PathBuf> {
     Some(crate::paths::k2_home_opt()?.join("context-files-refused.json"))
 }
@@ -617,12 +669,17 @@ fn told_file() -> Option<PathBuf> {
 fn with_told<R>(f: impl FnOnce(&mut BTreeMap<String, String>) -> (R, bool)) -> R {
     let mut g = TOLD.lock().unwrap_or_else(|p| p.into_inner());
     let map = g.get_or_insert_with(|| {
-        told_file().and_then(|p| fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let read = |p: PathBuf| -> Option<Vec<u8>> {
+            let mut b = Vec::new();
+            fs::File::open(p).ok()?.take(TOLD_FILE_BYTES + 1).read_to_end(&mut b).ok()?;
+            (b.len() as u64 <= TOLD_FILE_BYTES).then_some(b)
+        };
+        told_file().and_then(read).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     });
     let (out, changed) = f(map);
     if changed {
         if let (Some(p), Ok(t)) = (told_file(), serde_json::to_string(map)) {
-            if let Err(e) = crate::fs_atomic::atomic_write_str(&p, &t) {
+            if let Err(e) = crate::fs_atomic::atomic_write_private(&p, t.as_bytes()) {
                 crate::log_debug!("[own-file] {}: {e}", p.display());
             }
         }
@@ -649,29 +706,60 @@ pub fn told(project_path: &str, r: &Refused) {
     };
     let k = key(project_path, &r.file);
     let news = with_told(|m| {
-        let news = m.get(&k) != Some(&r.why);
+        let news = m.get(&k) != Some(&r.why) && (m.contains_key(&k) || m.len() < TOLD_MAX);
         if news {
             m.insert(k.clone(), r.why.clone());
         }
         (news, news)
     });
+    crate::log_debug!("[own-file] {project_path}: {r}");
     if !news {
         return;
     }
-    crate::log_debug!("[own-file] {project_path}: {r}");
-    let (project, text) = (project_path.to_string(), r.notice());
+    let (project, text, why) = (project_path.to_string(), r.notice(), r.why.clone());
     let post = move || {
         if let Err(e) = sink(&project, &text) {
             crate::log_debug!("[own-file] the note for {project} wasn't posted ({e}); it is tried again at the next read");
-            with_told(|m| ((), m.remove(&k).is_some()));
+            // Only this note's mark: a newer one for the file stays.
+            with_told(|m| {
+                let ours = m.get(&k) == Some(&why);
+                if ours {
+                    m.remove(&k);
+                }
+                ((), ours)
+            });
         }
     };
     // Not on this thread: the caller may be in the middle of a database
-    // write. Tests read the Thread right after.
+    // write. One poster thread takes them in turn. Tests read the Thread
+    // right after.
     if cfg!(any(test, feature = "test-util")) {
         post();
     } else {
-        std::thread::spawn(post);
+        poster(Box::new(post));
+    }
+}
+
+type Post = Box<dyn FnOnce() + Send>;
+
+/// The one thread that posts the notes, in order.
+fn poster(post: Post) {
+    static TX: OnceLock<Mutex<std::sync::mpsc::Sender<Post>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Post>();
+        let spawned = std::thread::Builder::new().name("own-file-notes".into()).spawn(move || {
+            for post in rx {
+                post();
+            }
+        });
+        if let Err(e) = spawned {
+            crate::log_debug!("[own-file] the notes thread didn't start ({e}); notes are only logged");
+        }
+        Mutex::new(tx)
+    });
+    let sent = tx.lock().unwrap_or_else(|p| p.into_inner()).send(post);
+    if sent.is_err() {
+        crate::log_debug!("[own-file] a note wasn't posted: the notes thread isn't there");
     }
 }
 

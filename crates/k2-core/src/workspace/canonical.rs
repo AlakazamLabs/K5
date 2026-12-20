@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fs_atomic::atomic_write_str;
+use crate::workspace::own_file;
 use crate::workspace::agent_identity::workspace_agent_md_path;
 use crate::workspace::harness::HARNESS_WORKSPACE_FILES;
 use crate::workspace::scheduler::is_agent_locked;
@@ -141,14 +141,14 @@ pub fn detect_canonical_state(project_path: &str) -> Vec<HarnessProbe> {
         probes.push(HarnessProbe {
             relative_path: (*rel).to_string(),
             label: (*label).to_string(),
-            state: probe_file_state(&root.join(rel)),
+            state: probe_file_state(project_path, &root.join(rel)),
         });
     }
     for (rel, label) in HARNESS_PROBE_TARGETS {
         probes.push(HarnessProbe {
             relative_path: (*rel).to_string(),
             label: (*label).to_string(),
-            state: probe_file_state(&root.join(rel)),
+            state: probe_file_state(project_path, &root.join(rel)),
         });
     }
 
@@ -157,7 +157,7 @@ pub fn detect_canonical_state(project_path: &str) -> Vec<HarnessProbe> {
 
 /// Classify a single path's canonical state (per-file, no directory
 /// recursion).
-fn probe_file_state(abs: &Path) -> HarnessFileState {
+fn probe_file_state(project_path: &str, abs: &Path) -> HarnessFileState {
     let Ok(meta) = fs::symlink_metadata(abs) else {
         // No file (or unreadable) at this path.
         return HarnessFileState::Skipped;
@@ -172,8 +172,9 @@ fn probe_file_state(abs: &Path) -> HarnessFileState {
         // Skipped (we don't manage it).
         return HarnessFileState::Skipped;
     }
-    match fs::read_to_string(abs) {
-        Ok(content)
+    // A file read through a folder that leads elsewhere is not ours.
+    match own_file::text_inside(project_path, abs, own_file::BODY_BYTES) {
+        Ok(Some(content))
             if content.contains(K2_GENERATED_SIGNATURE)
                 || crate::workspace::onboarding::has_agents_md_compose_banner(&content) =>
         {
@@ -301,13 +302,11 @@ pub fn run_canonical_setup(
             .unwrap_or_else(|| ".k2".to_string()),
         timestamp
     );
-    let backups_dir = root.join(&backups_rel_dir);
-
     let mut entries: Vec<ManifestEntry> = Vec::new();
 
     for (rel, body) in &opts.merged_bodies {
         let target = root.join(rel);
-        let prior = read_prior(&target);
+        let prior = read_prior(project_path, &target);
 
         let (action, backup_rel, pre_hash) = match &prior {
             Some(bytes) => {
@@ -326,12 +325,12 @@ pub fn run_canonical_setup(
             // 1. Back up the original BEFORE touching the target.
             if let (Some(bytes), Some(backup_rel)) = (&prior, &backup_rel) {
                 let backup_path = root.join(backup_rel);
-                crate::fs_atomic::atomic_write(&backup_path, bytes)
+                own_file::write_bytes(project_path, &backup_path, bytes)
                     .map_err(|e| format!("backup {rel}: {e}"))?;
             }
             // 2. Write the generated copy (header + signature + body).
             let stamped = format!("{}{}", generated_header(), body);
-            atomic_write_str(&target, &stamped).map_err(|e| format!("write {rel}: {e}"))?;
+            own_file::write(project_path, &target, &stamped).map_err(|e| format!("write {rel}: {e}"))?;
         }
 
         entries.push(ManifestEntry {
@@ -357,8 +356,7 @@ pub fn run_canonical_setup(
     let manifest_rel = format!("{}/manifest.json", backups_rel_dir);
     let manifest_json =
         serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
-    let _ = fs::create_dir_all(&backups_dir);
-    atomic_write_str(&root.join(&manifest_rel), &manifest_json)
+    own_file::write(project_path, &root.join(&manifest_rel), &manifest_json)
         .map_err(|e| format!("write manifest: {e}"))?;
 
     Ok(CanonicalSetupOutcome {
@@ -465,8 +463,7 @@ pub fn persist_agent_md(
     let manifest_rel = format!("{}/manifest.json", backups_rel_dir);
     let manifest_json =
         serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
-    let _ = fs::create_dir_all(root.join(&backups_rel_dir));
-    atomic_write_str(&root.join(&manifest_rel), &manifest_json)
+    own_file::write(project_path, &root.join(&manifest_rel), &manifest_json)
         .map_err(|e| format!("write manifest: {e}"))?;
 
     Ok(CanonicalSetupOutcome {
@@ -520,10 +517,15 @@ pub fn unwind_canonical(
         match &entry.backup_relative_path {
             Some(backup_rel) => {
                 let backup_path = root.join(backup_rel);
-                let bytes =
-                    fs::read(&backup_path).map_err(|e| format!("read backup {backup_rel}: {e}"))?;
+                // The manifest is the workspace's to change: a backup is
+                // taken only from inside the workspace.
+                let bytes = match own_file::bytes_inside(project_path, &backup_path, own_file::BODY_BYTES) {
+                    Ok(Some(b)) => b,
+                    Ok(None) => return Err(format!("read backup {backup_rel}: it is gone")),
+                    Err(r) => return Err(format!("read backup {backup_rel}: {r}")),
+                };
                 if will_write {
-                    atomic_write_str_or_bytes(&target, &bytes)
+                    own_file::write_bytes(project_path, &target, &bytes)
                         .map_err(|e| format!("restore {}: {e}", entry.relative_path))?;
                 }
                 actions.push(UnwindAction {
@@ -581,7 +583,7 @@ pub fn latest_manifest(project_path: &str) -> Option<SetupManifest> {
         }
     }
     let (_, manifest_path) = best?;
-    let raw = fs::read_to_string(&manifest_path).ok()?;
+    let raw = own_file::text_inside(project_path, &manifest_path, own_file::BODY_BYTES).ok().flatten()?;
     serde_json::from_str(&raw).ok()
 }
 
@@ -601,12 +603,13 @@ fn running_agent_name(project_path: &str) -> Option<String> {
 /// Read a file's prior bytes if it exists as a real file (not a symlink
 /// — a managed symlink has no "original" worth backing up; it points at
 /// the canonical SKILL.md). Returns None for symlinks + missing files.
-fn read_prior(target: &Path) -> Option<Vec<u8>> {
+fn read_prior(project_path: &str, target: &Path) -> Option<Vec<u8>> {
     let meta = fs::symlink_metadata(target).ok()?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return None;
     }
-    fs::read(target).ok()
+    // Only a file really in the workspace (no folder above it leads out).
+    own_file::bytes_inside(project_path, target, own_file::BODY_BYTES).ok().flatten()
 }
 
 /// Compute a root-relative path string for a path inside the workspace.
@@ -616,11 +619,6 @@ fn relpath_of(root: &Path, abs: &Path) -> String {
         .unwrap_or_else(|_| abs.to_string_lossy().to_string())
 }
 
-/// Atomic write of raw bytes (the restore path may carry non-UTF-8
-/// originals).
-fn atomic_write_str_or_bytes(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    crate::fs_atomic::atomic_write(target, bytes)
-}
 
 /// Map a known harness root/probe path to its label for the manifest.
 fn harness_label_for(rel: &str) -> String {

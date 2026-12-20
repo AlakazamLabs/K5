@@ -230,7 +230,7 @@ pub fn write_skill_md(project_path: &str, name: &str, body: &str) -> Result<(), 
     if !dir.is_dir() {
         return Err(format!("Skill '{}' does not exist", name));
     }
-    crate::fs_atomic::atomic_write_str(&dir.join("SKILL.md"), body)
+    crate::workspace::own_file::write(project_path, &dir.join("SKILL.md"), body)
         .map_err(|e| format!("Failed to write SKILL.md for '{}': {}", name, e))?;
     refresh_agents_md_if_skills_roster(project_path);
     Ok(())

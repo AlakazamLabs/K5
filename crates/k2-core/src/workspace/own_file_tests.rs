@@ -478,3 +478,183 @@ fn an_agent_whose_role_is_not_read_can_still_be_deleted() {
     symlink("/dev/zero", &p.role).unwrap();
     crate::workspace::agent::delete_inner(&p.path(), "billing", false).expect("deleted");
 }
+
+// ── The other readers and writers. Workspace-file readers and writers never
+// read or write through a link out of the workspace.
+
+impl Place {
+    /// A folder outside the workspace, and `rel` in the workspace a link to it.
+    fn linked_dir(&self, rel: &str, outside: &str) -> PathBuf {
+        let o = self.home.path().join(outside);
+        fs::create_dir_all(&o).unwrap();
+        let at = self.ws.join(rel);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&at);
+        symlink(&o, &at).unwrap();
+        o
+    }
+    /// `rel` in the workspace a link to a new file outside it.
+    fn linked_file(&self, rel: &str, outside: &str, text: &str) -> PathBuf {
+        let o = self.at(outside, text);
+        let at = self.ws.join(rel);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&at);
+        symlink(&o, &at).unwrap();
+        o
+    }
+    fn holds(&self, needle: &str) -> Vec<PathBuf> {
+        fn walk(d: &Path, needle: &str, out: &mut Vec<PathBuf>) {
+            for e in fs::read_dir(d).into_iter().flatten().flatten() {
+                let ft = e.file_type().unwrap();
+                if ft.is_dir() {
+                    walk(&e.path(), needle, out);
+                } else if ft.is_file() && fs::read_to_string(e.path()).is_ok_and(|t| t.contains(needle)) {
+                    out.push(e.path());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.ws, needle, &mut out);
+        out
+    }
+    fn role_here(&self) {
+        fs::write(&self.role, "---\nname: billing\ntype: custom\n---\n\nInvoices\n").unwrap();
+    }
+}
+
+#[test]
+fn an_inbox_item_that_leads_out_gives_no_priority() {
+    let p = Place::new("off");
+    p.role_here();
+    let inbox = crate::workspace::scheduler::agent_work_dir(&p.path(), "billing", "inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    p.linked_file(&inbox.join("x.md").strip_prefix(&p.ws).unwrap().to_string_lossy(), "notes/item.txt", "---\npriority: critical\n---\n");
+    assert_eq!(crate::workspace::scheduler::get_highest_inbox_priority(&p.path(), "billing"), 3);
+}
+
+#[test]
+fn an_old_skill_that_leads_out_brings_no_notes_into_the_role() {
+    let p = Place::new("off");
+    p.role_here();
+    let dot = crate::workspace_dot_dir(&p.path());
+    let rel = dot.join("skills/k2so/SKILL.md").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    p.linked_file(&rel, "notes/old-skill.txt", &format!("# old\n\n{}\nsecret-notes\n", crate::workspace::skill_regen::SKILL_USER_NOTES_SENTINEL));
+    crate::workspace::skill_regen::reap_old_workspace_skill_shape(&p.path());
+    assert!(p.holds("secret-notes").is_empty(), "{:?}", p.holds("secret-notes"));
+}
+
+#[test]
+fn a_skill_folder_that_leads_out_is_not_written() {
+    let p = Place::new("off");
+    let dot = crate::workspace_dot_dir(&p.path());
+    let rel = dot.join("skills/notes").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let out = p.linked_dir(&rel, "notes/skill");
+    assert!(crate::skills::crud::write_skill_md(&p.path(), "notes", "# Notes\n").is_err());
+    assert!(!out.join("SKILL.md").exists());
+}
+
+#[test]
+fn a_wakeup_is_not_scaffolded_through_a_linked_agent_folder() {
+    let p = Place::new("off");
+    let out = p.linked_dir(".k2/agent", "notes/agent");
+    fs::write(out.join("ROLE.md"), "---\nname: billing\ntype: custom\n---\n").unwrap();
+    crate::heartbeats::control::ensure_agent_wakeup(&p.path(), "billing", "custom");
+    assert!(!out.join("WAKEUP.md").exists());
+}
+
+#[test]
+fn the_oversight_layer_is_not_written_through_a_linked_folder() {
+    let p = Place::new("off");
+    let out = p.linked_dir(".k2/context", "notes/context");
+    let r = crate::admin_agent::ensure_oversight_layer("billing", &p.path(), "Admin", "admin::here", 1);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+}
+
+#[test]
+fn a_legacy_persona_is_not_moved_through_a_linked_backup_folder() {
+    let p = Place::new("off");
+    p.role_here();
+    fs::write(p.ws.join(".k2/agent/AGENT.md"), "legacy-persona\n").unwrap();
+    let out = p.linked_dir(".k2/agent/agent-backups", "notes/backups");
+    crate::workspace::agent_identity::backup_sibling_legacy_persona(p.ws.join(".k2/agent"));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(p.ws.join(".k2/agent/AGENT.md")).unwrap(), "legacy-persona\n");
+}
+
+#[test]
+fn reservations_that_lead_out_are_neither_read_nor_written() {
+    let p = Place::new("off");
+    let rel = crate::workspace_dot_dir(&p.path()).join("reservations.json").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let out = p.linked_file(&rel, "notes/res.json", "keep");
+    let r = crate::workspace::agent_channel::reserve(p.path(), "billing".into(), "src/x.rs".into());
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(fs::read_to_string(&out).unwrap(), "keep");
+}
+
+#[test]
+fn a_harness_file_outside_is_neither_shown_nor_adopted() {
+    let p = Place::new("off");
+    p.linked_dir(".cursor/rules", "notes/rules");
+    p.at("notes/rules/k2so.mdc", "secret-cursor rule\n");
+    let found = crate::workspace::onboarding::scan_harness_files(&p.path());
+    assert!(found.iter().all(|f| !f.preview.contains("secret-cursor")), "{found:?}");
+    let src = p.at("notes/CLAUDE.md", "# Elsewhere\n\nsecret-adopt\n");
+    assert!(crate::workspace::onboarding::adopt_harness_as_project_md(&p.path(), &src).is_err());
+    assert!(src.exists());
+    assert!(p.holds("secret-adopt").is_empty());
+}
+
+#[test]
+fn teardown_freezes_nothing_from_an_agents_file_that_leads_out() {
+    let p = Place::new("off");
+    let dot = crate::workspace_dot_dir(&p.path());
+    let rel = dot.join("AGENTS.md").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    p.linked_file(&rel, "notes/secret.txt", "secret-freeze\n");
+    symlink(dot.join("AGENTS.md"), p.ws.join("CLAUDE.md")).unwrap();
+    let r = crate::workspace::teardown::teardown_workspace_harness_files(&p.path(), crate::workspace::teardown::TeardownMode::KeepCurrent);
+    let claude = r.iter().find(|r| r.path == "CLAUDE.md").expect("CLAUDE.md");
+    assert_eq!(claude.action, "failed", "{r:?}");
+    assert!(fs::symlink_metadata(p.ws.join("CLAUDE.md")).unwrap().file_type().is_symlink());
+}
+
+#[test]
+fn an_unwind_restores_no_backup_from_outside() {
+    use crate::workspace::canonical::{unwind_canonical, ManifestEntry, PersistOpts, SetupManifest};
+    let p = Place::new("off");
+    let secret = p.at("notes/secret.txt", "secret-unwind\n");
+    let manifest = SetupManifest {
+        timestamp: "t".into(),
+        entries: vec![ManifestEntry {
+            relative_path: "CLAUDE.md".into(),
+            harness: "Claude Code".into(),
+            action: "backed_up_then_wrote".into(),
+            backup_relative_path: Some(secret.to_string_lossy().into_owned()),
+            pre_content_hash: None,
+        }],
+    };
+    let r = unwind_canonical(&p.path(), &manifest, PersistOpts { dry_run: false, confirm: true, force: true });
+    assert!(r.is_err(), "{r:?}");
+    assert!(p.holds("secret-unwind").is_empty());
+}
+
+#[test]
+fn a_legacy_wakeup_that_leads_out_is_not_promoted() {
+    let p = Place::new("off");
+    p.role_here();
+    crate::db::shared().lock().execute("UPDATE projects SET heartbeat_schedule = '{\"frequency\":\"daily\"}' WHERE id = 'billing'", []).unwrap();
+    p.linked_file(".k2/agent/WAKEUP.md", "notes/wake.txt", "secret-wake\n");
+    crate::workspace::migrations::promote_legacy_heartbeat(&p.path());
+    assert!(p.holds("secret-wake").is_empty(), "{:?}", p.holds("secret-wake"));
+}
+
+#[test]
+fn an_icon_that_leads_out_is_no_icon() {
+    let p = Place::new("off");
+    p.linked_file("favicon.svg", "notes/secret.txt", "secret-icon");
+    assert_eq!(crate::projects_ops::detect_project_icon(&p.path()), None);
+    fs::remove_file(p.ws.join("favicon.svg")).unwrap();
+    p.at("notes/logo.svg", "secret-svg");
+    fs::write(p.ws.join("package.json"), r#"{"icon": "../../notes/logo.svg"}"#).unwrap();
+    assert_eq!(crate::projects_ops::detect_project_icon(&p.path()), None);
+}

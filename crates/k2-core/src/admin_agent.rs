@@ -873,10 +873,7 @@ pub fn ensure_oversight_layer(ws: &str, path: &str, name: &str, address: &str, a
     }
     let abs = std::path::Path::new(path).join(OVERSIGHT_LAYER_PATH);
     if !abs.exists() {
-        if let Some(dir) = abs.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        crate::fs_atomic::atomic_write_str(&abs, &oversight_layer_md(name, address)).map_err(|e| format!("{}: {e}", abs.display()))?;
+        crate::workspace::own_file::write(path, &abs, &oversight_layer_md(name, address))?;
     }
     match crate::workspace::context_layers::add_layer(path, Some(OVERSIGHT_LAYER_PATH), None, Some(OVERSIGHT_LAYER_LABEL)) {
         Ok(_) | Err(crate::workspace::context_layers::ContextError::DuplicateLayer(_)) => Ok(true),

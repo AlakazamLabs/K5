@@ -23,7 +23,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::fs_atomic::{atomic_write_str, log_if_err};
+use crate::fs_atomic::log_if_err;
+use crate::workspace::own_file;
 use crate::workspace::harness::HARNESS_WORKSPACE_FILES;
 use crate::product_name;
 
@@ -80,7 +81,12 @@ pub fn teardown_workspace_harness_files(
 ) -> Vec<TeardownResult> {
     let root = PathBuf::from(project_path);
     let canonical = crate::workspace_dot_dir(project_path).join("AGENTS.md");
-    let current_body = fs::read_to_string(&canonical).unwrap_or_default();
+    // The workspace's own AGENTS.md: one that leads elsewhere freezes
+    // nothing (its text would land in the harness files).
+    let current_body: Result<String, String> = match own_file::body(project_path, &canonical) {
+        Ok(text) => Ok(text.unwrap_or_default()),
+        Err(r) => Err(r.to_string()),
+    };
     let mut results: Vec<TeardownResult> = Vec::new();
 
     // Leftover names only. Cwd AGENTS.md is generate-owned (real file
@@ -101,7 +107,7 @@ pub fn teardown_workspace_harness_files(
         }
 
         match mode {
-            TeardownMode::KeepCurrent => match atomic_write_str(&path, &current_body) {
+            TeardownMode::KeepCurrent => match current_body.clone().and_then(|body| own_file::write(project_path, &path, &body)) {
                 Ok(()) => results.push(TeardownResult {
                     action: "froze".to_string(),
                     path: rel.to_string(),
@@ -117,8 +123,8 @@ pub fn teardown_workspace_harness_files(
                 }),
             },
             TeardownMode::RestoreOriginal => match find_latest_archive(project_path, rel) {
-                Some(archive_path) => match fs::read_to_string(&archive_path) {
-                    Ok(body) => match atomic_write_str(&path, &body) {
+                Some(archive_path) => match read_archive(project_path, &archive_path) {
+                    Ok(body) => match own_file::write(project_path, &path, &body) {
                         Ok(()) => results.push(TeardownResult {
                             action: "restored".to_string(),
                             path: rel.to_string(),
@@ -163,8 +169,8 @@ pub fn teardown_workspace_harness_files(
     if matches!(mode, TeardownMode::RestoreOriginal) {
         let aider_path = root.join(".aider.conf.yml");
         if let Some(archive) = find_latest_archive(project_path, ".aider.conf.yml") {
-            match fs::read_to_string(&archive) {
-                Ok(body) => match atomic_write_str(&aider_path, &body) {
+            match read_archive(project_path, &archive) {
+                Ok(body) => match own_file::write(project_path, &aider_path, &body) {
                     Ok(()) => results.push(TeardownResult {
                         action: "restored".to_string(),
                         path: ".aider.conf.yml".to_string(),
@@ -201,6 +207,16 @@ pub fn teardown_workspace_harness_files(
     }
 
     results
+}
+
+/// An archive in the workspace's own `migration` folder, read only when it
+/// really is there.
+fn read_archive(project_path: &str, archive: &std::path::Path) -> Result<String, String> {
+    match own_file::text_inside(project_path, archive, own_file::BODY_BYTES) {
+        Ok(Some(body)) => Ok(body),
+        Ok(None) => Err("it is gone".into()),
+        Err(r) => Err(r.to_string()),
+    }
 }
 
 /// Walk `.k2so/migration/` looking for the most-recent archive that

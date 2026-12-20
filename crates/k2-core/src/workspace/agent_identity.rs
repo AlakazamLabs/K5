@@ -85,33 +85,38 @@ pub fn persona_present_in(dir: impl AsRef<Path>) -> bool {
 }
 
 /// After a successful write to `ROLE.md`, if sibling `AGENT.md` remains,
-/// move it into `agent-backups/` (do not clobber `ROLE.md`).
+/// move it into `agent-backups/` (do not clobber `ROLE.md`). Only the
+/// workspace's own `AGENT.md` is moved, and only into its own folder: one
+/// that leads elsewhere, or a backup folder that does, is left as it is.
 pub fn backup_sibling_legacy_persona(dir: impl AsRef<Path>) {
     let dir = dir.as_ref();
     let legacy = dir.join(LEGACY_PERSONA_MD_NAME);
-    if !legacy.exists() {
+    if fs::symlink_metadata(&legacy).is_err() {
         return;
     }
     // ROLE.md must already be the live file; otherwise this is a heal/rename.
     if !dir.join(PERSONA_MD_NAME).exists() {
         return;
     }
+    let text = match crate::workspace::own_file::in_dot_dir(&legacy, crate::workspace::own_file::BODY_BYTES) {
+        Ok(Some(t)) => t,
+        Ok(None) => return,
+        Err(r) => return crate::workspace::own_file::told_by_path(&legacy, &r),
+    };
     let backup_dir = dir.join("agent-backups");
-    if fs::create_dir_all(&backup_dir).is_err() {
-        return;
-    }
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut dest = backup_dir.join(format!("agent-{ts}.md"));
-    if dest.exists() {
+    if fs::symlink_metadata(&dest).is_ok() {
         dest = backup_dir.join(format!("agent-{ts}-{}.md", std::process::id()));
     }
-    if fs::rename(&legacy, &dest).is_err() {
-        if fs::copy(&legacy, &dest).is_ok() {
+    match crate::workspace::own_file::write_in_dot_dir(&dest, &text) {
+        Ok(()) => {
             let _ = fs::remove_file(&legacy);
         }
+        Err(e) => crate::log_debug!("[agent-identity] {} left as it is: {e}", legacy.display()),
     }
 }
 

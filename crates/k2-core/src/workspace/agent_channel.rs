@@ -20,7 +20,6 @@
 //! All four land in k2-core so the daemon serves them headlessly.
 //! Tauri keeps its `#[tauri::command]` handlers as thin forwards.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::db::schema::{log_activity, WorkspaceSession};
@@ -150,17 +149,25 @@ fn reservations_path(project_path: &str) -> PathBuf {
     crate::workspace_dot_dir(project_path).join("reservations.json")
 }
 
+/// The reservations, read as the workspace's own file: one that leads
+/// elsewhere (or a pipe) is refused, and then nothing is written over it.
 fn read_reservations(
+    project_path: &str,
     path: &std::path::Path,
-) -> serde_json::Map<String, serde_json::Value> {
-    if path.exists() {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
-    } else {
-        serde_json::Map::new()
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match crate::workspace::own_file::text(project_path, path, crate::workspace::own_file::BODY_BYTES) {
+        Ok(text) => Ok(text.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()),
+        Err(r) => Err(format!("Failed to read reservations: {r}")),
     }
+}
+
+fn write_reservations(
+    project_path: &str,
+    path: &std::path::Path,
+    reservations: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    crate::workspace::own_file::write(project_path, path, &serde_json::to_string_pretty(reservations).unwrap_or_default())
+        .map_err(|e| format!("Failed to write reservations: {}", e))
 }
 
 /// Claim a comma-separated list of paths for exclusive editing.
@@ -177,11 +184,8 @@ pub fn reserve(
     }
     let project_id = open_project(&project_path)?;
 
-    let k2_dir = crate::workspace_dot_dir(&project_path);
-    fs::create_dir_all(&k2_dir).ok();
-
     let path = reservations_path(&project_path);
-    let mut reservations = read_reservations(&path);
+    let mut reservations = read_reservations(&project_path, &path)?;
 
     let now = chrono::Local::now().to_rfc3339();
     let paths: Vec<&str> = paths_str.split(',').map(|s| s.trim()).collect();
@@ -213,11 +217,7 @@ pub fn reserve(
         reserved.push(p.to_string());
     }
 
-    fs::write(
-        &path,
-        serde_json::to_string_pretty(&reservations).unwrap_or_default(),
-    )
-    .map_err(|e| format!("Failed to write reservations: {}", e))?;
+    write_reservations(&project_path, &path, &reservations)?;
 
     let db = crate::db::shared();
     let conn = db.lock();
@@ -257,7 +257,7 @@ pub fn release(
         return Ok(serde_json::json!({"success": true, "released": 0}));
     }
 
-    let mut reservations = read_reservations(&path);
+    let mut reservations = read_reservations(&project_path, &path)?;
 
     let specific_paths: Vec<&str> = if paths_str.is_empty() {
         vec![]
@@ -288,11 +288,7 @@ pub fn release(
         reservations.remove(key);
     }
 
-    fs::write(
-        &path,
-        serde_json::to_string_pretty(&reservations).unwrap_or_default(),
-    )
-    .map_err(|e| format!("Failed to write reservations: {}", e))?;
+    write_reservations(&project_path, &path, &reservations)?;
 
     let db = crate::db::shared();
     let conn = db.lock();
@@ -316,6 +312,7 @@ pub fn release(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -334,7 +331,7 @@ mod tests {
     #[test]
     fn read_reservations_missing_file_returns_empty_map() {
         let tmp = unique_tmp();
-        let map = read_reservations(&tmp.join("no-such-file.json"));
+        let map = read_reservations(&tmp.to_string_lossy(), &reservations_path(&tmp.to_string_lossy())).expect("read");
         assert!(map.is_empty());
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -342,13 +339,14 @@ mod tests {
     #[test]
     fn read_reservations_parses_existing_file() {
         let tmp = unique_tmp();
-        let path = tmp.join("reservations.json");
+        let path = reservations_path(&tmp.to_string_lossy());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(
             &path,
             r#"{"src/foo.rs":{"agent":"backend","reason":"","timestamp":"2026-04-19T00:00:00-07:00"}}"#,
         )
         .unwrap();
-        let map = read_reservations(&path);
+        let map = read_reservations(&tmp.to_string_lossy(), &path).expect("read");
         assert_eq!(map.len(), 1);
         assert!(map.contains_key("src/foo.rs"));
         let _ = fs::remove_dir_all(&tmp);

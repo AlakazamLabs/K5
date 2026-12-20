@@ -140,7 +140,9 @@ pub fn get_highest_inbox_priority(project_path: &str, agent_name: &str) -> u8 {
                 .flatten()
                 .filter(|e| e.path().extension().map_or(false, |ext| ext == "md"))
                 .filter_map(|e| {
-                    let content = fs::read_to_string(e.path()).ok()?;
+                    // The start is enough for the front matter; a link out or a
+                    // pipe isn't read (the tick never waits on one).
+                    let content = crate::workspace::own_file::head_or_told(project_path, &e.path())?;
                     let fm = parse_frontmatter(&content);
                     Some(priority_rank(
                         fm.get("priority").map(|s| s.as_str()).unwrap_or("normal"),

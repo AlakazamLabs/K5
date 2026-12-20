@@ -14,7 +14,7 @@
 //! migrations) remains.
 
 use crate::workspace::wake_prompts::{agent_wakeup_path, wakeup_template_for};
-use crate::fs_atomic::{atomic_write_str, log_if_err};
+use crate::fs_atomic::log_if_err;
 
 // ── Wakeup scaffolding ────────────────────────────────────────────────
 
@@ -45,6 +45,6 @@ pub fn ensure_agent_wakeup(project_path: &str, agent_name: &str, agent_type: &st
     log_if_err(
         "ensure_agent_wakeup",
         &path,
-        atomic_write_str(&path, template),
+        crate::workspace::own_file::write(project_path, &path, template),
     );
 }

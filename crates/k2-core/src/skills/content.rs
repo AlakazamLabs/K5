@@ -33,7 +33,7 @@ use crate::workspace::scheduler::agent_work_dir;
 use crate::workspace::wake_prompts::strip_frontmatter;
 use crate::workspace::own_file;
 use crate::workspace::work_item::WorkItem;
-use crate::fs_atomic::{atomic_write_str, log_if_err};
+use crate::fs_atomic::log_if_err;
 
 // Embedded documentation snippet that's appended to Custom-mode
 // agents' CLAUDE.md when the user hasn't overridden it in AGENT.md.
@@ -1368,7 +1368,7 @@ fn compose_agent_wake_context_held(
             "agent skill write",
             &skill_path,
             // As written: the held names put back, nothing taught.
-            atomic_write_str(&skill_path, &held.put_back(&skill_content)),
+            crate::workspace::own_file::write(project_path, &skill_path, &held.put_back(&skill_content)),
         );
     }
 

@@ -127,8 +127,9 @@ pub fn archive_agent_tree_orphan(orphan_dir: &Path, canonical_wakeup: &Path) -> 
     };
     let orphan_wakeup = orphan_dir.join("WAKEUP.md");
     if canonical_wakeup.exists() && orphan_wakeup.exists() {
-        let canon = fs::read_to_string(canonical_wakeup).unwrap_or_default();
-        let orphan = fs::read_to_string(&orphan_wakeup).unwrap_or_default();
+        // Only to compare, and only as the workspace's own files.
+        let canon = crate::workspace::own_file::body_in_dot_dir(canonical_wakeup).unwrap_or_default();
+        let orphan = crate::workspace::own_file::body_in_dot_dir(&orphan_wakeup).unwrap_or_default();
         if canon != orphan {
             log_debug!(
                 "[heartbeat-repair] WARNING: WAKEUP.md contents DIVERGE — canonical {} kept authoritative; legacy agent-tree copy preserved at {}.orphaned (was {}) — reconcile manually",
@@ -241,7 +242,7 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
         } else if orphan_wakeup.exists() {
             // Invariant 2: ONLY the agent tree has it — move the whole
             // folder to the canonical home.
-            if fs::create_dir_all(&canonical_root).is_err() {
+            if crate::workspace::own_file::make_dir(project_path, &canonical_root).is_err() {
                 continue;
             }
             let moved = if canonical_dir.exists() {
@@ -275,7 +276,9 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
             // Template marker is `<!-- DEFAULT TEMPLATE` (from
             // wakeup_templates/*.md); a template is never a content
             // source — it would shadow the row's real edits.
-            let legacy_content = fs::read_to_string(&legacy_root_wakeup).ok();
+            // Copied into the workspace: only text really in it is taken.
+            let inside = |f: &Path| crate::workspace::own_file::text_inside(project_path, f, crate::workspace::own_file::BODY_BYTES).ok().flatten();
+            let legacy_content = inside(&legacy_root_wakeup);
             let legacy_is_template = legacy_content
                 .as_deref()
                 .map(|s| s.contains("<!-- DEFAULT TEMPLATE"))
@@ -294,7 +297,7 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
                 }
                 continue;
             }
-            if fs::create_dir_all(&canonical_dir).is_err() {
+            if crate::workspace::own_file::make_dir(project_path, &canonical_dir).is_err() {
                 continue;
             }
             // Source priority: legacy agent-root WAKEUP.md (the user's
@@ -303,18 +306,14 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
             let current_abs = Path::new(project_path).join(&hb.wakeup_path);
             let source = if legacy_present {
                 Some(legacy_root_wakeup.clone())
-            } else if current_abs.exists()
-                && fs::read_to_string(&current_abs)
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-            {
+            } else if inside(&current_abs).is_some_and(|s| !s.trim().is_empty()) {
                 Some(current_abs.clone())
             } else {
                 None
             };
             if let Some(src) = source {
-                if let Ok(content) = fs::read_to_string(&src) {
-                    if fs::write(&canonical_wakeup, content).is_ok() {
+                if let Some(content) = inside(&src) {
+                    if crate::workspace::own_file::write(project_path, &canonical_wakeup, &content).is_ok() {
                         // Clean up the legacy agent-root file if we just
                         // used it — avoids dual-source-of-truth next run.
                         if src == legacy_root_wakeup {
@@ -333,7 +332,7 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
                 log_if_err(
                     "heartbeat-repair synth-wakeup",
                     &canonical_wakeup,
-                    atomic_write_str(&canonical_wakeup, &template),
+                    crate::workspace::own_file::write(project_path, &canonical_wakeup, &template),
                 );
             }
         }
@@ -403,14 +402,14 @@ pub fn promote_legacy_heartbeat(project_path: &str) {
     // post-unification resolves to the legacy `.k2/agent/` tree — a
     // boot path must never create rows pointing there.)
     let default_dir = workspace_heartbeats_dir(project_path).join("default");
-    if fs::create_dir_all(&default_dir).is_err() {
+    if crate::workspace::own_file::make_dir(project_path, &default_dir).is_err() {
         return;
     }
     let legacy_wakeup = agent_dir(project_path, &agent_name).join("WAKEUP.md");
     let new_wakeup = default_dir.join("WAKEUP.md");
     if legacy_wakeup.exists() && !new_wakeup.exists() {
-        if let Ok(content) = fs::read_to_string(&legacy_wakeup) {
-            if atomic_write_str(&new_wakeup, &content).is_ok() {
+        if let Ok(Some(content)) = crate::workspace::own_file::text_inside(project_path, &legacy_wakeup, crate::workspace::own_file::BODY_BYTES) {
+            if crate::workspace::own_file::write(project_path, &new_wakeup, &content).is_ok() {
                 log_if_err(
                     "promote_legacy_heartbeat legacy remove",
                     &legacy_wakeup,
@@ -428,7 +427,7 @@ pub fn promote_legacy_heartbeat(project_path: &str) {
         log_if_err(
             "promote_legacy_heartbeat scaffold",
             &new_wakeup,
-            atomic_write_str(&new_wakeup, &template),
+            crate::workspace::own_file::write(project_path, &new_wakeup, &template),
         );
     }
 
@@ -637,8 +636,9 @@ pub fn migrate_or_scaffold_lead_heartbeat(project_path: &str) {
     }
 
     let legacy_path = workspace_wakeup_path(project_path);
-    let migrated_content: Option<String> = fs::read_to_string(&legacy_path)
+    let migrated_content: Option<String> = crate::workspace::own_file::text_inside(project_path, &legacy_path, crate::workspace::own_file::BODY_BYTES)
         .ok()
+        .flatten()
         .filter(|s| !s.trim().is_empty());
 
     let wake_body = if let Some(ref existing) = migrated_content {
@@ -685,7 +685,7 @@ pub fn migrate_or_scaffold_lead_heartbeat(project_path: &str) {
             log_if_err(
                 "migrate lead-heartbeat wakeup",
                 &wake_path,
-                atomic_write_str(&wake_path, &wake_body),
+                crate::workspace::own_file::write(project_path, &wake_path, &wake_body),
             );
 
             if migrated_content.is_some() {
