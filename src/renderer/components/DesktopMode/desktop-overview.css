@@ -45,7 +45,10 @@
   width: 100%;
   overflow: hidden;
   background: var(--color-bg-surface);
-  border: 1px solid var(--color-border);
+  /* The strong border in every look: the plain one (and the tile edge,
+     which is it in Glass light) vanished on a white page, so an empty
+     desktop had no outline. Hover and the shown desktop draw over it. */
+  border: 1px solid var(--color-border-strong);
   box-sizing: border-box;
 }
 /* The shown desktop, hover and focus: on the thumbnail itself, not round its
