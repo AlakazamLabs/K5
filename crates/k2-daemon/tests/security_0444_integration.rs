@@ -254,6 +254,33 @@ fn provision(port: u16, username: &str, role: &str) -> String {
     json(&r.body)["token"].as_str().expect("login token").to_string()
 }
 
+/// A workspace the login `hirer` hired (its hire record names
+/// `user:<hirer>`), in a real folder under the test's home, stored as its
+/// canonical path: that login may change it by id or by the folder.
+fn seed_own_ws(handle: &str, hirer: &str) -> (String, String) {
+    let home = std::env::var("HOME").expect("HOME");
+    let dir = std::path::Path::new(&home).join(format!("sec-0444-{handle}"));
+    std::fs::create_dir_all(&dir).expect("workspace folder");
+    let path = std::fs::canonicalize(&dir).expect("workspace folder").to_string_lossy().into_owned();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let id = uuid::Uuid::new_v4().to_string();
+    conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, ?2, ?3, ?2)", params![id, handle, path])
+        .expect("seed project");
+    let inst = format!("inst-{id}");
+    conn.execute(
+        "INSERT INTO agent_instances (id, request_hash, actor, status) VALUES (?1, 'h', ?2, 'active')",
+        params![inst, format!("user:{hirer}")],
+    )
+    .expect("hire record");
+    conn.execute(
+        "INSERT INTO agent_instance_members (instance_id, workspace_id, role, handle, path) VALUES (?1, ?2, 'agent', ?2, ?3)",
+        params![inst, id, path],
+    )
+    .expect("hire member");
+    (id, path)
+}
+
 fn seed_ws(handle: &str) -> (String, String) {
     let db = k2_core::db::shared();
     let conn = db.lock();
@@ -435,10 +462,12 @@ async fn cookie_only_requests_must_come_from_the_servers_own_origin() {
     with_temp_home(|_| {
         own_tunnel_label("rosita");
         let d = futures_block(test_harness::start(OWNER_TOKEN));
-        let member = provision(d.port, &format!("cm{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
+        let member_name = format!("cm{}", &uuid::Uuid::new_v4().to_string()[..6]);
+        let member = provision(d.port, &member_name, "member");
         let cookie = format!("Cookie: k2_session={member}");
         let handle = format!("c{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let (id, path) = seed_ws(&handle);
+        // The Member's own workspace: a Member changes only its own.
+        let (id, path) = seed_own_ws(&handle, &member_name);
         let pin = |v: &str| format!(r#"{{"project":"{path}","fields":{{"pinned":"{v}"}}}}"#);
         let host = "rosita.k2.dev";
         let xfp = "X-Forwarded-Proto: https";
@@ -591,11 +620,13 @@ async fn member_cannot_flip_agent_switches_admin_can() {
     let _g = lock();
     with_temp_home(|_| {
         let d = futures_block(test_harness::start(OWNER_TOKEN));
-        let member = provision(d.port, &format!("sm{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
+        let member_name = format!("sm{}", &uuid::Uuid::new_v4().to_string()[..6]);
+        let member = provision(d.port, &member_name, "member");
         let admin_name = format!("sa{}", &uuid::Uuid::new_v4().to_string()[..6]);
         let admin = provision(d.port, &admin_name, "admin");
         let handle = format!("s{}", &uuid::Uuid::new_v4().to_string()[..8]);
-        let (id, path) = seed_ws(&handle);
+        // The Member's own workspace: a Member changes only its own.
+        let (id, path) = seed_own_ws(&handle, &member_name);
         let p = enc(&path);
 
         // (field, value, column, the switch's confirm name)
@@ -635,6 +666,13 @@ async fn member_cannot_flip_agent_switches_admin_can() {
         let r = req(d.port, "POST", &format!("/cli/workspace/set?token={member}"), "127.0.0.1", &[], Some(&ok));
         assert_eq!(r.status, 200, "Member pinned: {}", r.body);
         assert_eq!(col_i64(&id, "pinned"), 1);
+        // Another login's workspace, named by its folder: the answer for a
+        // workspace that doesn't exist, and nothing changes.
+        let (other_id, other_path) = seed_own_ws(&format!("{handle}o"), &admin_name);
+        let theirs = format!(r#"{{"project":"{other_path}","fields":{{"pinned":"1"}}}}"#);
+        let r = req(d.port, "POST", &format!("/cli/workspace/set?token={member}"), "127.0.0.1", &[], Some(&theirs));
+        assert_eq!(r.status, 404, "Member on another's workspace by path: {}", r.body);
+        assert_eq!(col_i64(&other_id, "pinned"), 0, "a Member's write landed on another's workspace");
 
         // The dedicated toggle routes: Member → role_required, Admin → 200.
         for (route, col) in [
