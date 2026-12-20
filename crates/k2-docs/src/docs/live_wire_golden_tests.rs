@@ -285,10 +285,10 @@ fn k2s_live_encoder_writes_the_kits_golden_json() {
     errors.push(("history_lost", report("MPC-E206", "nothing to undo: your undo history was lost when the doc reloaded")));
 
     let final_text = f.text(ada);
-    let evs = drain(&changes);
+    let evs: Vec<ChangeEvent> = drain(&changes).into_iter().map(Arc::unwrap_or_clone).collect();
     assert_eq!(evs.len(), 3, "{evs:?}");
     same("change_events.json", CHANGE_EVENTS, &changes_file(&evs, v0, &text0, v_end, &final_text, &mut st));
-    let evs_app = drain(&changes_app);
+    let evs_app: Vec<ChangeEvent> = drain(&changes_app).into_iter().map(Arc::unwrap_or_clone).collect();
     assert_eq!(evs_app.len(), 3);
     same("change_events_app.json", CHANGE_EVENTS_APP, &changes_file(&evs_app, v0, &text0, v_end, &final_text, &mut st));
 
@@ -808,7 +808,7 @@ fn k2s_live_encoder_writes_the_kits_kept_pairs_golden() {
     f.save(ada, &kept.replace("one\n", "one (editor)\n"));
     let final_text = f.text(ada);
     assert_eq!(final_text, "# Notes\n\none (editor)\ntwo (ada)\ntwo (editor)\nthree\n");
-    let evs = drain(&rx);
+    let evs: Vec<ChangeEvent> = drain(&rx).into_iter().map(Arc::unwrap_or_clone).collect();
     assert_eq!(evs.len(), 3, "{evs:?}");
     let pairs = |e: &ChangeEvent| -> Vec<_> { e.kept_pairs.iter().map(|p| (p.live, p.file)).collect() };
     assert_eq!(pairs(&evs[0]), []);

@@ -413,7 +413,7 @@ struct Opened {
     /// The connection's own id (`Joined::wire_id`), as its welcome says it.
     client: u64,
     version: Seq,
-    changes: Receiver<ChangeEvent>,
+    changes: Receiver<Arc<ChangeEvent>>,
     roster: Receiver<RosterEvent>,
     welcome: Value,
     /// What the welcome listed in `features` (`keyed_watch` for a deck the
@@ -1048,7 +1048,7 @@ struct Worker {
     pid: String,
     key: DocKey,
     core: &'static str,
-    changes: Receiver<ChangeEvent>,
+    changes: Receiver<Arc<ChangeEvent>>,
     roster: Receiver<RosterEvent>,
     inbox: Receiver<Inbound>,
     ctl: Receiver<Ctl>,
@@ -1056,7 +1056,7 @@ struct Worker {
     /// Retired by a reconnect (`prev`): no client frame applies any more.
     dead: Arc<AtomicBool>,
     /// One change taken off the kit's queue but not yet sent (a peek).
-    peeked: Option<ChangeEvent>,
+    peeked: Option<Arc<ChangeEvent>>,
     /// The kit's change queue ended (the connection left the session).
     changes_gone: bool,
     /// The roster's last event said K2 closed the session (a core off).
@@ -1250,7 +1250,7 @@ impl Worker {
                 Err(TryRecvError::Disconnected) => self.changes_gone = true,
             }
         }
-        self.peeked.as_ref()
+        self.peeked.as_deref()
     }
 
     /// Wait up to `d` for the next change.
@@ -1262,11 +1262,11 @@ impl Worker {
                 Err(RecvTimeoutError::Disconnected) => self.changes_gone = true,
             }
         }
-        self.peeked.as_ref()
+        self.peeked.as_deref()
     }
 
     /// Send one change on, unless it is this connection's own edit.
-    fn forward(&mut self, e: ChangeEvent) -> Result<(), Stop> {
+    fn forward(&mut self, e: Arc<ChangeEvent>) -> Result<(), Stop> {
         self.seen = self.seen.max(e.version);
         if let Some(t) = &e.turn {
             self.turns.saw(t.as_str());
