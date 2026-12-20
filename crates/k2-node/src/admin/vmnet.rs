@@ -60,8 +60,11 @@ pub const BLOCKED_SET: &str = "blocked4";
 /// Mail ports, closed (G7).
 pub const MAIL_PORTS: [u16; 3] = [25, 465, 587];
 
-/// Always blocked from a guest (T5; the Steward's list, 12-04).
-pub const BLOCKED_V4: [&str; 15] = [
+/// Always blocked from a guest: the special-purpose IPv4 ranges and the
+/// deprecated 6to4 relay anycast range. No IPv6 list is needed: a
+/// guest's IPv6 is dropped whole (`meta nfproto ipv6 drop`, and the tap
+/// has IPv6 off).
+pub const BLOCKED_V4: [&str; 16] = [
     "0.0.0.0/8",
     "10.0.0.0/8",
     "100.64.0.0/10",
@@ -70,6 +73,7 @@ pub const BLOCKED_V4: [&str; 15] = [
     "172.16.0.0/12",
     "192.0.0.0/24",
     "192.0.2.0/24",
+    "192.88.99.0/24",
     "192.168.0.0/16",
     "198.18.0.0/15",
     "198.51.100.0/24",
@@ -546,6 +550,7 @@ mod tests {
             assert!(b.contains(&r.to_string()), "{r}");
         }
         for r in [
+            "192.88.99.0/24",
             "192.0.2.0/24",
             "198.51.100.0/24",
             "203.0.113.0/24",
