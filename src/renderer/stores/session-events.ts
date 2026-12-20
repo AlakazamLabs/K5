@@ -1745,6 +1745,7 @@ type PersonPictureChangedHandler = (e: PersonPictureChangedEvent) => void
 type BoardFileChangedHandler = (e: BoardFileChangedEvent) => void
 type DocConflictCopyHandler = (e: DocConflictCopyEvent) => void
 type DocVersionChangedHandler = (e: DocVersionChangedEvent) => void
+type DocPresenceChangedHandler = (e: DocPresenceChangedEvent) => void
 type DocStructureChangedHandler = (e: DocStructureChangedEvent) => void
 // thread-read-v1 — the unread store's live state (`thread_read` /
 // `project_read`, the whole frame).
@@ -1805,6 +1806,7 @@ interface AppBusHandlers {
   boardFileChanged: Set<BoardFileChangedHandler>
   docConflictCopy: Set<DocConflictCopyHandler>
   docVersionChanged: Set<DocVersionChangedHandler>
+  docPresenceChanged: Set<DocPresenceChangedHandler>
   docStructureChanged: Set<DocStructureChangedHandler>
   gitChanged: Set<GitChangedHandler>
   gitNotesChanged: Set<GitNotesChangedHandler>
@@ -1880,6 +1882,7 @@ function createBusState(scopeId: string): BusState {
       boardFileChanged: new Set(),
       docConflictCopy: new Set(),
       docVersionChanged: new Set(),
+      docPresenceChanged: new Set(),
       docStructureChanged: new Set(),
       gitChanged: new Set(),
       gitNotesChanged: new Set(),
@@ -2224,6 +2227,11 @@ export function onDocVersionChanged(scope: ServerScope, fn: DocVersionChangedHan
   return addHandler(busFor(scope).handlers.docVersionChanged, fn)
 }
 
+/** Which docs agents hold in a workspace changed (filter on `projectId`; refetch the held-docs snapshot). */
+export function onDocPresenceChanged(scope: ServerScope, fn: DocPresenceChangedHandler): UnsubscribeFn {
+  return addHandler(busFor(scope).handlers.docPresenceChanged, fn)
+}
+
 /** A blob doc's structure changed: a node claim taken or ended, an index, a comment (filter on `rel` and `change`). */
 export function onDocStructureChanged(scope: ServerScope, fn: DocStructureChangedHandler): UnsubscribeFn {
   return addHandler(busFor(scope).handlers.docStructureChanged, fn)
@@ -2542,6 +2550,9 @@ const APP_SOCKET_DISPATCH: DispatchTable<'app', AppBusHandlers> = {
   },
   doc_version_changed: (h, m) => {
     for (const fn of h.docVersionChanged) fn(m)
+  },
+  doc_presence_changed: (h, m) => {
+    for (const fn of h.docPresenceChanged) fn(m)
   },
   doc_structure_changed: (h, m) => {
     for (const fn of h.docStructureChanged) fn(m)

@@ -163,12 +163,10 @@ export const SESSION_EVENT_ROUTES = {
   // An any-file doc has a new version: an open preview of it re-reads the
   // bytes (`useDocVersion`). Carried, so a pinned room's tab stays live too.
   doc_version_changed: { class: 'app', app: true, carried: true },
-  // Hidden tabs (0.47.7): the docs agents hold in a workspace changed. The
-  // Agents working list (tab bar) is its consumer, wired with that list.
-  doc_presence_changed: {
-    class: 'app',
-    ignored: 'The Agents working list fetches docs/held on it once it is wired in.',
-  },
+  // Which docs agents hold in a workspace changed: the tab bar's held-docs
+  // feed refetches its snapshot (`stores/held-docs-feed.ts`). Carried, so a
+  // pinned room's count stays live too.
+  doc_presence_changed: { class: 'app', app: true, carried: true },
   // Changes tab v1 (prd-changes-tab-v1): the Changes tab refetches its
   // snapshot on it. Carried, so a pinned room's tab stays live too.
   git_changed: { class: 'app', app: true, carried: true },
