@@ -102,6 +102,12 @@ const CALLS: &[&str] = &[
     "attempt_sidecar_delivery(",
     "attempt_session_delivery(",
     "inject_framed_locked_as(",
+    // An agent pane's doors: a command queued for a pane, the
+    // signals that bypass the chokepoint, a launch's held first prompt.
+    "pane_deliveries::queue(",
+    "commands::queue_for(",
+    "deliver_bypassing(",
+    "hold_first_prompt(",
 ];
 
 const DOORS: &[Door] = &[
@@ -129,9 +135,27 @@ const DOORS: &[Door] = &[
     // A message's three ways to an agent, each called by the deliver funnel
     // and by a held message's release, which both ask first.
     door("workspace_msg.rs", "attempt_delivery(", 4, Ok("match retired_target(&target)")),
-    door("workspace_msg.rs", "attempt_sidecar_delivery(", 3, Ok("and_then(retired_target)")),
-    door("workspace_msg.rs", "attempt_session_delivery(", 3, Ok("and_then(retired_target)")),
+    door("workspace_msg.rs", "attempt_sidecar_delivery(", 3, Ok("if let Some(why) = retired_target(&target)")),
+    door("workspace_msg.rs", "attempt_session_delivery(", 4, Ok("if let Some(why) = retired_target(&target)")),
     door("workspace_msg.rs", "inject_framed_locked_as(", 3, Ok("held_for_retired(why)")),
+    // An agent pane. The branch's half (`pane_branch`) runs under the
+    // inject funnel's check; `as=message` asks itself; a kept text typed,
+    // then queued again, went through the funnel first.
+    door("workspace_msg/pane.rs", "pane_deliveries::queue(", 2, Ok("retired_stop(live)")),
+    door("workspace_msg/pane.rs", "commands::queue_for(", 1, Ok("retired_stop(live)")),
+    // `queue` is the branch's own (its callers ask); the bypass asks itself.
+    door("pane_deliveries/mod.rs", "commands::queue_for(", 2, Ok("retire_guard::session_id_blocked(")),
+    door("pane_deliveries/mod.rs", "deliver_bypassing(", 1, Ok("retire_guard::session_id_blocked(")),
+    door("pane_deliveries/mod.rs", "hold_first_prompt(", 1, Err("its definition: spawns A and B ask before and after register")),
+    // The raw CLI closed before a kept text was typed: queued again.
+    door("pane_deliveries/worker.rs", "commands::queue_for(", 1, Ok("retire_guard::session_id_blocked(")),
+    // Signals drained into a session (the bus, an adoption, a spawn).
+    door("providers.rs", "deliver_bypassing(", 1, Ok("retire_guard::refuse_write(")),
+    door("ptyd_adopt.rs", "deliver_bypassing(", 1, Ok("adopt_blocked(")),
+    door("spawn.rs", "deliver_bypassing(", 1, Ok("retire_guard::recheck_after_register(")),
+    door("spawn.rs", "hold_first_prompt(", 1, Ok("retire_guard::recheck_after_register(")),
+    door("v2_spawn.rs", "deliver_bypassing(", 1, Ok("retire_guard::recheck_registered(")),
+    door("v2_spawn.rs", "hold_first_prompt(", 1, Ok("retire_guard::recheck_registered(")),
 ];
 
 /// A new way to start an agent or type into one fails here until it is in
