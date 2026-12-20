@@ -147,6 +147,8 @@ s.handle_request()
 PY
 stub_pid=$!
 for _ in $(seq 1 50); do [ -s "$stub_port_file" ] && break; sleep 0.1; done
+# The stand-in is another address for this computer's key: allowed first, as a person would.
+HOME="$SANDBOX_HOME" "$K2" daemon allow-host "http://127.0.0.1:$(cat "$stub_port_file")" >/dev/null
 out="$(HOME="$SANDBOX_HOME" K2SO_PORT="$(cat "$stub_port_file")" K2SO_TOKEN="$K2SO_TOKEN" "$K2" users pair-phone --user mobile)"
 wait "$stub_pid" || true
 contains "prints the link" "Link: https://oona.k2.dev/pair#K2P-AAAAA-BBBBB-CCCCC-DDDDD" "$out"
@@ -180,6 +182,8 @@ s.handle_request()
 PY
 stub_pid=$!
 for _ in $(seq 1 50); do [ -s "$stub_port_file" ] && break; sleep 0.1; done
+# The stand-in is another address for this computer's key: allowed first, as a person would.
+HOME="$SANDBOX_HOME" "$K2" daemon allow-host "http://127.0.0.1:$(cat "$stub_port_file")" >/dev/null
 out="$(HOME="$SANDBOX_HOME" K2SO_PORT="$(cat "$stub_port_file")" K2SO_TOKEN="$K2SO_TOKEN" "$K2" users phones)"
 wait "$stub_pid" || true
 contains "the review line counts them" "2 phone(s) paired from the owner token before this update, to review:" "$out"
