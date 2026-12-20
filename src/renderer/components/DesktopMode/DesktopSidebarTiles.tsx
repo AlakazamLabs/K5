@@ -39,6 +39,8 @@ import { useRoomCovered } from '@/lib/room-covered'
 import { pickWorkspaceFolder } from '@/lib/pick-workspace-folder'
 import { addWorkspaceWithIngest } from '@/lib/add-workspace'
 import { primaryScope } from '@/kessel/server-scope'
+import { useFirstRunStore } from '@/stores/first-run'
+import { leadAgentOf, tourAgentRowId } from '@/lib/tours/first-agent'
 import { useTip } from '@/lib/tip'
 import { useAgentStatus } from '@/components/AgentStatus/useAgentStatus'
 import { showsNeedsYouRing } from '@/lib/agent-status'
@@ -96,6 +98,13 @@ function useTileZones(): { pinned: ProjectWithWorkspaces[]; rest: ProjectWithWor
 function useSelectedAgentId(): string | null {
   const active = useProjectsStore((s) => s.activeProjectId)
   return useRoomCovered() ? null : active
+}
+
+/** The tile the workspace tour opens (`data-tour="sidebar-agent"`), as
+ *  today's rows: the lead agent's when it's listed, else the first shown. */
+function useTourAgentId(ids: readonly string[]): string | null {
+  const leadAgentId = useFirstRunStore((s) => leadAgentOf(s.entries[primaryScope().id]?.doc)?.id ?? null)
+  return tourAgentRowId(ids, leadAgentId)
 }
 
 function useOpenAgent(): (p: ProjectWithWorkspaces) => void {
@@ -185,22 +194,52 @@ function measurer(font: string): (t: string) => number {
   }
 }
 
+/** The body's font, read once per style (a style switch can change it). */
+let bodyFont: { style: string | null; family: string } | null = null
+function nameFamily(): string {
+  const style = document.documentElement.getAttribute('data-style')
+  if (!bodyFont || bodyFont.style !== style) bodyFont = { style, family: getComputedStyle(document.body).fontFamily || 'system-ui' }
+  return bodyFont.family
+}
+
+/** Fitted names by font, weight, size, width and name: a tile's render
+ *  (a status or unread change) measures nothing it has measured before. A
+ *  font that finishes loading clears it. */
+const fitted = new Map<string, { text: string; size: number }>()
+let fontsWatched = false
+
 /** The name at its size, else shrunk to 85% (the watch's floor, never
- *  under 11px), else cut in the middle keeping as much of each end. */
+ *  under 11px), else cut in the middle keeping as much of each end. Cut by
+ *  characters, so an emoji is never split. */
 function fittedName(name: string, size: number, weight: number, maxWidth: number): { text: string; size: number } {
   if (typeof document === 'undefined' || maxWidth <= 0) return { text: name, size }
-  const family = getComputedStyle(document.body).fontFamily || 'system-ui'
+  if (!fontsWatched && typeof document.fonts?.addEventListener === 'function') {
+    fontsWatched = true
+    document.fonts.addEventListener('loadingdone', () => fitted.clear())
+  }
+  const family = nameFamily()
+  const key = `${family}|${weight}|${size}|${maxWidth}|${name}`
+  const hit = fitted.get(key)
+  if (hit) return hit
+  if (fitted.size > 512) fitted.clear()
+  const fit = measureName(name, size, weight, maxWidth, family)
+  fitted.set(key, fit)
+  return fit
+}
+
+function measureName(name: string, size: number, weight: number, maxWidth: number, family: string): { text: string; size: number } {
   const at = (px: number): ((t: string) => number) => measurer(`${weight} ${px}px ${family}`)
   if (at(size)(name) <= maxWidth) return { text: name, size }
   const small = Math.max(11, Math.round(size * 0.85 * 2) / 2)
   const m = at(small)
   if (m(name) <= maxWidth) return { text: name, size: small }
-  for (let keep = name.length - 1; keep >= 2; keep--) {
+  const chars = Array.from(name)
+  for (let keep = chars.length - 1; keep >= 2; keep--) {
     const head = Math.ceil(keep / 2)
-    const text = name.slice(0, head) + ELLIPSIS + name.slice(name.length - (keep - head))
+    const text = chars.slice(0, head).join('') + ELLIPSIS + chars.slice(chars.length - (keep - head)).join('')
     if (m(text) <= maxWidth) return { text, size: small }
   }
-  return { text: name.slice(0, 1) + ELLIPSIS, size: small }
+  return { text: (chars[0] ?? '') + ELLIPSIS, size: small }
 }
 
 // ── Marks ────────────────────────────────────────────────────────────────
@@ -447,6 +486,7 @@ export function DesktopRailTiles(): React.JSX.Element {
   const open = useOpenAgent()
   const menu = useAgentMenu()
   const picker = useFocusPicker()
+  const tourId = useTourAgentId([...pinned, ...rest].map((p) => p.id))
   const [ref, measured] = useWidth<HTMLDivElement>()
   const railWidth = measured || 87
   const m = tileMetrics(railPicture(railWidth))
@@ -474,6 +514,7 @@ export function DesktopRailTiles(): React.JSX.Element {
             key={p.id}
             data-project-id={p.id}
             data-dsl-zone-item={z}
+            data-tour={p.id === tourId ? 'sidebar-agent' : undefined}
             style={{ opacity: drag.isDragging(z, index) ? 0.4 : 1 }}
             onMouseDown={(e) =>
               startDrag(e, {
@@ -636,6 +677,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
   const padY = 6
   const nameGap = Math.round((8 * m.picture) / 74)
   const all = useMemo(() => [...pinned.map((p) => ({ p, zone: 'pinned' as Zone })), ...rest.map((p) => ({ p, zone: 'unpinned' as Zone }))], [pinned, rest])
+  const tourId = useTourAgentId(all.map(({ p }) => p.id))
   const grid = all.slice(0, GRID_COUNT)
   const rows = all.slice(GRID_COUNT)
   const indexIn = (zone: Zone, id: string): number => (zone === 'pinned' ? pinned : rest).findIndex((p) => p.id === id)
@@ -691,29 +733,39 @@ export function DesktopSidebarTiles(): React.JSX.Element {
             <div aria-hidden="true" data-row-drop-line="" className="dsl-drop-v" style={{ left: mark.left - 1, top: mark.top, height: mark.height }} />
           )}
           {mark?.kind === 'h' && <RowDropLine top={mark.top} inset={NAV_ROW_TEXT_INSET} />}
-          <div
-            className="grid"
-            data-desktop-sidebar-grid=""
-            role="group"
-            aria-label="Workspaces"
-            style={{ gridTemplateColumns: `repeat(${GRID_COLS}, ${cell}px)`, padding: `8px ${GRID_SIDE}px 10px`, rowGap: 2 }}
-          >
-            {grid.map(({ p, zone }) => (
-              <div key={p.id} className="flex justify-center" data-project-id={p.id} data-dsl-zone-item={zone} data-dsl-grid-cell="" {...dragProps(zone, p)}>
-                <AgentTile
-                  project={p}
-                  m={m}
-                  named
-                  selected={p.id === selectedId}
-                  onOpen={open}
-                  onContextMenu={menu.onContextMenu}
-                  width={cell - 2}
-                  nameGap={nameGap}
-                  padY={padY}
-                />
-              </div>
-            ))}
-          </div>
+          {grid.length > 0 && (
+            <div
+              className="grid"
+              data-desktop-sidebar-grid=""
+              role="group"
+              aria-label="Workspaces"
+              style={{ gridTemplateColumns: `repeat(${GRID_COLS}, ${cell}px)`, padding: `8px ${GRID_SIDE}px 10px`, rowGap: 2 }}
+            >
+              {grid.map(({ p, zone }) => (
+                <div
+                  key={p.id}
+                  className="flex justify-center"
+                  data-project-id={p.id}
+                  data-dsl-zone-item={zone}
+                  data-dsl-grid-cell=""
+                  data-tour={p.id === tourId ? 'sidebar-agent' : undefined}
+                  {...dragProps(zone, p)}
+                >
+                  <AgentTile
+                    project={p}
+                    m={m}
+                    named
+                    selected={p.id === selectedId}
+                    onOpen={open}
+                    onContextMenu={menu.onContextMenu}
+                    width={cell - 2}
+                    nameGap={nameGap}
+                    padY={padY}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
           {rows.length > 0 && <NavRowDivider />}
           <div className="relative" data-nav-rows="">
             {rows.map(({ p, zone }, idx) => (
@@ -723,6 +775,7 @@ export function DesktopSidebarTiles(): React.JSX.Element {
                 zone={zone}
                 selected={p.id === selectedId}
                 last={idx === rows.length - 1}
+                tour={p.id === tourId}
                 onContextMenu={menu.onContextMenu}
                 dragProps={dragProps(zone, p)}
               />
@@ -812,6 +865,7 @@ function OpenRow({
   zone,
   selected,
   last,
+  tour,
   onContextMenu,
   dragProps,
 }: {
@@ -819,11 +873,13 @@ function OpenRow({
   zone: Zone
   selected: boolean
   last: boolean
+  /** The workspace tour's anchor (as today's rows). */
+  tour: boolean
   onContextMenu: (e: React.MouseEvent, projectId: string) => void
   dragProps: React.HTMLAttributes<HTMLDivElement>
 }): React.JSX.Element {
   return (
-    <div data-project-id={project.id} data-nav-row="" data-dsl-zone-item={zone} {...dragProps}>
+    <div data-project-id={project.id} data-nav-row="" data-dsl-zone-item={zone} data-tour={tour ? 'sidebar-agent' : undefined} {...dragProps}>
       <SingleProjectItem project={project} isActive={selected} onContextMenu={onContextMenu} />
       {!last && <NavRowDivider />}
     </div>

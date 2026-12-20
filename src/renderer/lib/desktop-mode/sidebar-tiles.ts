@@ -153,7 +153,11 @@ export function readingOrderGap(items: readonly ZoneItemBox[], x: number, y: num
 
 /** Where the drop mark for gap `gap` goes, in the container's own space:
  *  a vertical bar at a grid cell's edge (before the cell at `gap`, or after
- *  the last cell of the grid), else a horizontal line between rows. */
+ *  the last cell of the grid), else a horizontal line between rows. A line
+ *  at either end of the rows stays half its cap inside them, as the rows'
+ *  own line does (row-drag-reorder's `DROP_LINE_CAP_PX`, 6px). */
+const DROP_CAP_HALF = 3
+
 export type DropMark = { kind: 'v'; left: number; top: number; height: number } | { kind: 'h'; top: number }
 
 export function dropMarkAt(items: readonly ZoneItemBox[], gap: number, origin: { left: number; top: number }): DropMark | null {
@@ -163,6 +167,6 @@ export function dropMarkAt(items: readonly ZoneItemBox[], gap: number, origin: {
   if (at?.grid) return { kind: 'v', left: at.left - origin.left, top: at.top - origin.top + 4, height: at.bottom - at.top - 8 }
   if (before?.grid) return { kind: 'v', left: before.right - origin.left, top: before.top - origin.top + 4, height: before.bottom - before.top - 8 }
   if (at && before) return { kind: 'h', top: (before.bottom + at.top) / 2 - origin.top }
-  if (at) return { kind: 'h', top: at.top - origin.top }
-  return before ? { kind: 'h', top: before.bottom - origin.top } : null
+  if (at) return { kind: 'h', top: Math.max(at.top - origin.top, DROP_CAP_HALF) }
+  return before ? { kind: 'h', top: before.bottom - origin.top - DROP_CAP_HALF } : null
 }
