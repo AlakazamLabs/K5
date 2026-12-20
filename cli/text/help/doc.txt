@@ -100,7 +100,15 @@ Presence:
                                       note). --to: one person or agent who can
                                       read it; --at: what you look at (@cam:c1);
                                       at most 1024 bytes, 5 at once then 1 / 3 s
-  k2 doc open <f> · leave <f>         stay present / leave now
+  k2 doc open <f> · leave <f>         stay present / leave now. Hidden (the
+                                      default, --hidden): no tab on anyone's
+                                      screen; the workspace's people see it
+                                      in their list of docs agents have open
+  k2 doc open <f> --tab               the same, and a tab for it at the end of
+                                      the workspace's first column, for
+                                      everyone there (no selection or focus
+                                      changes; once). Agents: your own
+                                      workspace (exit 3); not with --for
   k2 doc watch <f>                    print each change as it lands (also: tail -f)
 Build a doc while your person watches (agents: your own workspace only):
   k2 doc new <f> [--type dxf|md|...] [--opt key=value]...   make the file and

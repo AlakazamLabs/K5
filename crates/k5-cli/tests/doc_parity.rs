@@ -355,6 +355,36 @@ fn doc_answers_as_the_shell_does() {
         r("open", &["open", "a.md"], vec![ok(&doc(r#""version":3"#))], 0),
         // covers: doc open --json
         r("open --json", &["open", "a.md", "--json"], vec![ok(&doc(r#""version":3"#))], 0),
+        // covers: doc open
+        r("open --tab", &["open", "--tab", "a.md"], vec![ok(&doc(r#""version":3,"tab":{"added":true,"revision":4}"#))], 0),
+        // covers: doc open
+        r("open --tab: its tab was there", &["open", "a.md", "--tab"], vec![ok(&doc(r#""version":3,"tab":{"added":false,"already":true}"#))], 0),
+        // covers: doc open
+        r(
+            "open --tab: no tab (exit 1)",
+            &["open", "a.md", "--tab"],
+            vec![ok(&doc(r#""version":3,"tab":{"added":false,"error":"no saved layout é"}"#))],
+            1,
+        ),
+        // covers: doc open --json
+        r(
+            "open --tab --json: the answer as it came",
+            &["open", "a.md", "--tab", "--json"],
+            vec![ok(&doc(r#""version":3,"tab":{"added":false,"error":"x"}"#))],
+            0,
+        ),
+        // covers: doc open
+        r("open --tab: a tab that isn't an object says nothing", &["open", "a.md", "--tab"], vec![ok(&doc(r#""version":3,"tab":true"#))], 0),
+        // covers: doc open
+        r("open --hidden: the default", &["open", "--hidden", "a.md"], vec![ok(&doc(r#""version":3"#))], 0),
+        // covers: doc open
+        r("open --tab: refused in another workspace", &["open", "-w", "ws2", "a.md", "--tab"], vec![Reply::Answer(403, r#"{"ok":false,"error":{"code":"other_workspace","hint":"'ws2' isn't your workspace","exit":3}}"#.into())], 3),
+        // covers: doc open
+        stop("open --tab --for: usage", &["open", "a.md", "--tab", "--for", "owner"], 2),
+        // covers: doc open
+        stop("open --tab --hidden: usage", &["open", "--hidden", "a.md", "--tab"], 2),
+        // covers: doc open
+        stop("open --tab with two files: usage", &["open", "--tab", "a.md", "b.md"], 2),
         // covers: doc new
         r(
             "new: a drawing from its core's empty doc",

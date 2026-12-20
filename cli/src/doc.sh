@@ -2089,15 +2089,33 @@ if v.get("declined"):
 ' ;;
         flush|open|leave)
             # `open --for <person>` (0.47.2): a tab in that person's app.
+            # `open --tab` (0.47.7): a tab for it in the workspace, for its
+            # people; `--hidden` (the default): no tab anywhere.
+            local tab=""
             if [ "$verb" = open ]; then
-                local a
+                local a has_for="" has_hidden=""
+                local -a kept=()
                 for a in "$@"; do
-                    case "$a" in --for|--for=*) _doc_open_for "$@"; return $? ;; esac
+                    case "$a" in
+                        --tab) tab=1 ;;
+                        --hidden) has_hidden=1 ;;
+                        *) case "$a" in --for|--for=*) has_for=1 ;; esac; kept+=("$a") ;;
+                    esac
                 done
+                [ -z "$tab" ] || [ -z "$has_hidden" ] || _doc_die usage "--tab or --hidden, not both: k2 doc open <file> [--tab | --hidden]"
+                [ -z "$tab" ] || [ -z "$has_for" ] || _doc_die usage "--tab or --for, not both: --tab shows it to everyone in the workspace, --for opens it in one person's app"
+                if [ -n "$has_for" ]; then
+                    _doc_open_for ${kept[@]+"${kept[@]}"}; return $?
+                fi
+                set -- ${kept[@]+"${kept[@]}"}
             fi
             _doc_parse "$@"
             _doc_one_path "$verb"; local path="$_DOC_PATH"
-            _doc_call POST "/cli/docs/$verb" "$(_doc_body "$path")"
+            if [ -n "$tab" ]; then
+                _doc_call POST "/cli/docs/$verb" "$(_doc_body "$path" @tab "@true" </dev/null)"
+            else
+                _doc_call POST "/cli/docs/$verb" "$(_doc_body "$path")"
+            fi
             _doc_print_json_or '
 import json, sys
 v = json.load(sys.stdin)
@@ -2105,7 +2123,16 @@ verb = sys.argv[1]
 if verb == "flush":
     print("%s · disk %s%s" % (v["doc"]["path"], (v.get("disk") or {}).get("state", "-"), " (written)" if v.get("written") else ""))
 elif verb == "open":
-    print("in %s · v%s (stay present until k2 doc leave)" % (v["doc"]["path"], v.get("version")))
+    tab = v.get("tab")
+    shown = ""
+    if isinstance(tab, dict) and tab.get("added"):
+        shown = " · shown as a tab in the workspace"
+    elif isinstance(tab, dict) and tab.get("already"):
+        shown = " · its tab was already in the workspace"
+    print("in %s · v%s (stay present until k2 doc leave)%s" % (v["doc"]["path"], v.get("version"), shown))
+    if isinstance(tab, dict) and tab.get("error"):
+        print("Error: no tab: %s" % tab["error"], file=sys.stderr)
+        sys.exit(1)
 else:
     print("left %s" % v["doc"]["path"])
 ' "$verb" ;;

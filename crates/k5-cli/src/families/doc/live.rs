@@ -94,6 +94,38 @@ pub fn new_doc(ctx: &mut Ctx, words: &[String]) -> Step {
     }))
 }
 
+/// `k5 doc open <file> [--tab | --hidden]` and `--for <person>`, as the
+/// `open` arm of `cmd_doc` sorts them: `--tab` and `--hidden` out of the
+/// words first, then `--for` to [`open_for`], the rest to the plain open.
+pub fn open(ctx: &mut Ctx, words: &[String]) -> Step {
+    let (mut tab, mut hidden, mut has_for) = (false, false, false);
+    let mut kept = Vec::new();
+    for a in words {
+        match a.as_str() {
+            "--tab" => tab = true,
+            "--hidden" => hidden = true,
+            _ => {
+                if a == "--for" || a.starts_with("--for=") {
+                    has_for = true;
+                }
+                kept.push(a.clone());
+            }
+        }
+    }
+    if tab && hidden {
+        return Err(ctx.usage(format!("--tab or --hidden, not both: {CLI_NAME} doc open <file> [--tab | --hidden]")));
+    }
+    if tab && has_for {
+        return Err(ctx.usage(
+            "--tab or --for, not both: --tab shows it to everyone in the workspace, --for opens it in one person's app",
+        ));
+    }
+    if has_for {
+        return open_for(ctx, &kept);
+    }
+    super::print::flush_open_leave(ctx, "open", &kept, tab)
+}
+
 /// `k5 doc open <file> --for <person>`.
 pub fn open_for(ctx: &mut Ctx, words: &[String]) -> Step {
     let mut for_p = String::new();

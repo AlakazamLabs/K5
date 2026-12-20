@@ -884,7 +884,7 @@ impl Ctx {
         }
         match verb {
             "new" => live::new_doc(self, rest),
-            "open" if rest.iter().any(|a| a == "--for" || a.starts_with("--for=")) => live::open_for(self, rest),
+            "open" => live::open(self, rest),
             "view" if rest.iter().any(|a| a == "--out" || a.starts_with("--out=")) => live::view_out(self, rest),
             "diff" => {
                 if rest
@@ -947,7 +947,7 @@ impl Ctx {
             "undo" | "redo" => print::undo_redo(self, verb, rest),
             "log" => print::log(self, rest),
             "status" => print::status(self, rest),
-            "flush" | "open" | "leave" => print::flush_open_leave(self, verb, rest),
+            "flush" | "leave" => print::flush_open_leave(self, verb, rest, false),
             "approvals" => print::approvals(self, rest),
             "approve" | "decline" => print::approve(self, verb, rest),
             "share" | "unshare" => print::share(self, verb, rest),

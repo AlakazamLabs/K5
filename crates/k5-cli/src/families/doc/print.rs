@@ -1060,10 +1060,11 @@ fn pool_lines(pr: &mut Pr, v: &Value) -> R<Exit> {
     Ok(Exit::Ok)
 }
 
-pub fn flush_open_leave(ctx: &mut Ctx, verb: &str, words: &[String]) -> Step {
+/// `flush`, `open` and `leave`; `tab`: `open --tab` (`"tab": true`).
+pub fn flush_open_leave(ctx: &mut Ctx, verb: &str, words: &[String], tab: bool) -> Step {
     let args = ctx.parse(words)?;
     let path = ctx.one_path(verb, &args)?;
-    let body = ctx.body_arg(&path, &[]);
+    let body = if tab { ctx.body_arg(&path, &[("tab", m("@true"))]) } else { ctx.body_arg(&path, &[]) };
     let b = ctx.call(true, &format!("/cli/docs/{verb}"), &body)?;
     let verb = verb.to_string();
     Ok(ctx.json_or(&b, |pr, v| {
@@ -1082,13 +1083,28 @@ pub fn flush_open_leave(ctx: &mut Ctx, verb: &str, words: &[String]) -> Step {
                     dot = py::lit("·")
                 ));
             }
-            "open" => pr.line(&format!(
-                "in {} {dot} v{} (stay present until {CLI_NAME} doc leave)",
-                doc_path(v, 8)?,
-                sg(v, "version", 8)?,
-                dot = py::lit("·")
-            )),
-            _ => pr.line(&format!("left {}", doc_path(v, 10)?)),
+            "open" => {
+                // `isinstance(tab, dict)`: only an object says how the tab went.
+                let tab = gt(v, "tab", 8)?.filter(|t| matches!(t, Value::Object(_)));
+                let shown = match tab {
+                    Some(t) if tr(t, "added", 10)? => format!(" {} shown as a tab in the workspace", py::lit("·")),
+                    Some(t) if tr(t, "already", 12)? => format!(" {} its tab was already in the workspace", py::lit("·")),
+                    _ => String::new(),
+                };
+                pr.line(&format!(
+                    "in {} {dot} v{} (stay present until {CLI_NAME} doc leave){shown}",
+                    doc_path(v, 14)?,
+                    sg(v, "version", 14)?,
+                    dot = py::lit("·")
+                ));
+                if let Some(t) = tab {
+                    if tr(t, "error", 15)? {
+                        pr.eline(&format!("Error: no tab: {}", st(ix(t, "error", 16)?)));
+                        return Ok(Exit::Error);
+                    }
+                }
+            }
+            _ => pr.line(&format!("left {}", doc_path(v, 19)?)),
         }
         Ok(Exit::Ok)
     }))

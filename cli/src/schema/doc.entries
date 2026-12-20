@@ -370,10 +370,12 @@
     },
     {
       "name": "doc open",
-      "usage": "k2 doc open <f> | k2 doc open <f> --for <person>",
-      "description": "Stay present in the doc until k2 doc leave. With --for: open it as a tab in that person's app, in the background (never taking focus), and post a line with its link in your Thread. Agents: your own workspace; your own person (owner) at once, anyone else is a permission card. Exit: 3 refused (another person: the docs.open-for card); 4 no such person or file.",
+      "usage": "k2 doc open <f> [--tab | --hidden] | k2 doc open <f> --for <person>",
+      "description": "Stay present in the doc until k2 doc leave. Hidden by default: no tab on anyone's screen; the people of the doc's workspace see it in their list of docs agents have open. With --tab: also a tab for it at the end of the workspace's first column, for everyone there (nobody's selected tab or focus changes; nothing if a tab for it is there). With --for: open it as a tab in that person's app, in the background (never taking focus), and post a line with its link in your Thread. Agents: --tab and --for in your own workspace only; --for your own person (owner) at once, anyone else is a permission card. Exit: 2 --tab with --for or --hidden; 3 refused (another workspace; another person: the docs.open-for card); 4 no such person or file.",
       "args": [{"name": "f", "required": true, "description": "The doc's path; it is the last argument."}],
       "flags": [
+        {"name": "--tab", "arg": null, "description": "Also show it as a tab in the doc's workspace, for its people."},
+        {"name": "--hidden", "arg": null, "description": "No tab (the default)."},
         {"name": "--for", "arg": "person", "description": "Open it in this person's app (a login, or owner)."},
         {"name": "--json", "arg": null, "description": "The whole answer: opened, for, path, workspace, focus, threadLine."}
       ]
