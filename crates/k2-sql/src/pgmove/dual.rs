@@ -525,6 +525,7 @@ fn setup(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEnv, store: &dy
         return Err(format!("extension_missing: no {to} build of {}", missing.join(", ")));
     }
     // Roles with their verifiers, then memberships (as the copy path).
+    env.roles_in_line(from, to, &db, false).map_err(|e| format!("roles: {e}"))?;
     let out = ops.copy_roles(from, to, &report.roles, false).map_err(|e| format!("copy roles: {e}"))?;
     run.objects.roles_created = out["created"]
         .as_array()
@@ -1146,14 +1147,7 @@ fn switch_steps(run: &mut Run, dops: &dyn DualOps, store: &dyn RunStore, dr: &mu
     run.p.target_created = false;
     run.save()?;
     match run.env.repoint(&db, from_port, to_port) {
-        Ok(done) => {
-            for d in &done {
-                if let Some(w) = d.strip_prefix("skipped: ") {
-                    run.p.warnings.push(format!("not re-pointed: {w}"));
-                }
-            }
-            run.p.repointed = done;
-        }
+        Ok(done) => run.repointed(done),
         Err((done, why)) => {
             let back = run.env.set_major(&db, from).and_then(|_| run.env.unpoint(&db, &done, from_port, to_port));
             return match back {
@@ -1281,7 +1275,7 @@ pub fn recover_switch(ops: &dyn ClusterOps, dops: &dyn DualOps, env: &dyn MoveEn
         };
         if run.p.step <= Step::Switch {
             match env.repoint(&db, from_port, to_port) {
-                Ok(done) => run.p.repointed = done,
+                Ok(done) => run.repointed(done),
                 Err((_, why)) => return run.fail(format!("recover: re-point: {why}")),
             }
         }

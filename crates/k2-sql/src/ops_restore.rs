@@ -102,6 +102,9 @@ pub(super) fn run(
     let tmp = Tmp::new("db-restore")?;
     let keep = tmp.write("keep.list", &list.keep)?;
     let rights_list = tmp.write("rights.list", &rights)?;
+    // The owner role's default rights come back only from one of its
+    // members: the migrator is one for the length of the restore.
+    let _member = OwnerForRestore::take(ops, cl, row, &user)?;
     let port = cl.port_arg();
     let mut args = vec![
         "-h",
@@ -176,6 +179,48 @@ fn with_rights(restored: Result<(), OpsError>, refused: Result<Vec<String>, OpsE
         Err(e) => e.hint().to_string(),
     };
     Err(OpsError::Engine(format!("{first}\n{more}")))
+}
+
+/// The migrator in the database's owner role (one the agent made, with its
+/// mark), until this goes. The setup at a start takes it back too, if K5
+/// stopped in between ([`owner_has_no_members_sql`]).
+struct OwnerForRestore<'a> {
+    ops: &'a dyn SystemOps,
+    cl: &'a Cluster,
+    sql: Option<String>,
+}
+
+impl<'a> OwnerForRestore<'a> {
+    fn take(ops: &'a dyn SystemOps, cl: &'a Cluster, row: &DbRow, migrator: &str) -> Result<Self, OpsError> {
+        let roles = crate::db_roles::record::roles(&row.id).map_err(|e| OpsError::Engine(e.hint))?;
+        let Some(owner) = roles.into_iter().find(|r| r.owner && r.origin == "made" && r.ready()) else { return Ok(Self { ops, cl, sql: None }) };
+        let (o, m, mark) = (super::pg_quote_literal(&owner.pg_role), super::pg_quote_literal(migrator), super::pg_quote_literal(&crate::db_roles::sql::mark(&owner.id)));
+        let give = format!(
+            "DO $k2own$BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = {o} AND coalesce(pg_catalog.shobj_description(r.oid, 'pg_authid'), '') = {mark}) \
+             THEN EXECUTE pg_catalog.format('GRANT %I TO %I WITH INHERIT TRUE, SET TRUE', {o}, {m}); END IF; END$k2own$;\n"
+        );
+        super::su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(give.as_bytes()))?;
+        Ok(Self { ops, cl, sql: Some(owner_has_no_members_sql(&owner.pg_role, migrator)) })
+    }
+}
+
+impl Drop for OwnerForRestore<'_> {
+    fn drop(&mut self) {
+        if let Some(sql) = &self.sql {
+            if let Err(e) = super::su_psql(self.ops, self.cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes())) {
+                eprintln!("[db] restore: the migrator is still in the owner role ({}); the next start takes it out", e.hint());
+            }
+        }
+    }
+}
+
+/// Take `migrator` out of the owner role `owner`, when it is in it.
+pub(super) fn owner_has_no_members_sql(owner: &str, migrator: &str) -> String {
+    let (o, m) = (super::pg_quote_literal(owner), super::pg_quote_literal(migrator));
+    format!(
+        "DO $k2own$BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members am WHERE am.roleid = pg_catalog.to_regrole({o}) AND am.member = pg_catalog.to_regrole({m})) \
+         THEN EXECUTE pg_catalog.format('REVOKE %I FROM %I', {o}, {m}); END IF; END$k2own$;\n"
+    )
 }
 
 /// The restore's answer: every part that failed is in the error. When the

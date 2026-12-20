@@ -168,8 +168,8 @@ pub fn rotate_after_vault_adoption() -> Vec<String> {
 
 /// An App handover: new passwords for database `name`'s roles; the new
 /// agent DSN (`ops::rotate_database_for_handover`).
-pub fn rotate_for_handover(name: &str) -> Result<(Vec<String>, String), String> {
-    ops::rotate_database_for_handover(ops(), name)
+pub fn rotate_for_handover(database_id: &str) -> Result<(Vec<String>, String), String> {
+    ops::rotate_database_for_handover(ops(), database_id)
 }
 
 pub fn ops() -> &'static dyn SystemOps {
@@ -203,8 +203,12 @@ pub fn refresh_platform_roles(database_id: Option<&str>, db: &str) {
         Some(id) => Some(id.to_string()),
         None => crate::db_roles::record::database_of_name(db).unwrap_or_default(),
     };
-    if let (Some(_busy), Some(id)) = (crate::switch::DbBusy::wait(db, ops::REVOKE_WAIT), id) {
-        crate::db_roles::platform::refresh_id(ops(), &id);
+    let Some(id) = id else { return };
+    match crate::switch::DbBusy::wait(db, ops::REVOKE_WAIT) {
+        Some(_busy) => {
+            crate::db_roles::platform::refresh_id(ops(), &id);
+        }
+        None => eprintln!("[db] {db}: the list of its own roles wasn't brought up to date; the change that is running does it, or the next start"),
     }
 }
 

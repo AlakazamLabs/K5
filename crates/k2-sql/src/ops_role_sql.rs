@@ -86,8 +86,11 @@ pub(crate) fn k2_helper_owner_sql(db_name: &str, roles: &[crate::db_roles::recor
     format!(
         "ALTER FUNCTION k2.skin_uid() OWNER TO {migrator};\n\
          ALTER FUNCTION k2.actor_info() OWNER TO {migrator};\n\
-         ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{rights}",
+         ALTER FUNCTION k2.platform_roles() OWNER TO {migrator};\n{SUPERUSER_OWNED_SQL}{rights}{alone}",
         rights = k2_function_rights_sql(db_name, roles),
+        // The owner role has no members; a restore K5 stopped in may have
+        // left the migrator in it.
+        alone = roles.iter().filter(|r| r.owner).map(|r| owner_has_no_members_sql(&r.pg_role, &format!("{db_name}_migrator"))).collect::<String>(),
     )
 }
 
@@ -195,9 +198,11 @@ pub fn provision_app_roles(
 ) -> Result<Cluster, OpsError> {
     require_running()?;
     refuse_if_moving(&target.name)?;
-    let _busy = lock_db(&target.name)?;
-    let cl = cluster_of(&target.name)?;
     let (_busy, row) = settle::changing(ops, &active_row_by_name(&target.name)?)?;
+    if row.id != target.id || row.project_id != target.project_id {
+        return Err(OpsError::Refused("db_changed", format!("{} changed while this waited for its turn. Nothing was changed. Look again and run it again if it still applies.", target.name)));
+    }
+    let cl = cluster::for_database(&target.id, &target.name).map_err(OpsError::NotReady)?;
     groups::settle_roles(ops, &row, &[])?;
     for own in [group, login] {
         refuse_agents_role(own)?;

@@ -221,9 +221,10 @@ pub fn marked_names(roles: &[super::record::Role]) -> Vec<MarkedName> {
 }
 
 /// Is the row `x` of `pg_roles` one of `roles`?
-fn is_ours(x: &str, roles: &[MarkedName]) -> String {
+pub(super) fn is_ours(x: &str, roles: &[MarkedName]) -> String {
     let one = |(name, mark): &MarkedName| match mark {
-        Some(m) => format!("({x}.rolname = {} AND shobj_description({x}.oid, 'pg_authid') = {})", lit(name), lit(m)),
+        // A role with no comment has none of ours: never NULL here.
+        Some(m) => format!("({x}.rolname = {} AND coalesce(shobj_description({x}.oid, 'pg_authid'), '') = {})", lit(name), lit(m)),
         None => format!("{x}.rolname = {}", lit(name)),
     };
     format!("({})", std::iter::once("false".to_string()).chain(roles.iter().map(one)).collect::<Vec<_>>().join(" OR "))

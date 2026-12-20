@@ -51,24 +51,25 @@ pub fn seal_existing_databases(ops: &dyn SystemOps) -> Vec<String> {
     // setup below reads K2's record of the roles.
     let settled = crate::db_roles::settle::at_start(ops, &crate::secrets::FileSecretStore::default());
     let mut lines = settled;
-    lines.extend(live_databases(None).iter().map(|(id, name)| seal_one(ops, id, name)));
+    lines.extend(databases(None).iter().map(|(id, name)| seal_or_later(ops, id, name)));
     lines
 }
 
-/// Each minute after that: the ones that were busy or didn't answer. Only
-/// one that is sealed now is worth a line.
+/// Each minute after that: the ones that were moving, busy or didn't
+/// answer. Only one that is sealed now is worth a line.
 pub fn seal_left_over(ops: &dyn SystemOps) -> Vec<String> {
     let again = not_sealed().clone();
     if again.is_empty() {
         return Vec::new();
     }
-    let live = live_databases(Some(&again));
-    not_sealed().retain(|id| live.iter().any(|(l, _)| l == id));
-    live.iter().map(|(id, name)| seal_one(ops, id, name)).filter(|l| !l.contains(": not sealed")).collect()
+    let there = databases(Some(&again));
+    // A database that was dropped since needs nothing more.
+    not_sealed().retain(|id| there.iter().any(|(l, _)| l == id));
+    there.iter().map(|(id, name)| seal_or_later(ops, id, name)).filter(|l| !l.contains(": not sealed")).collect()
 }
 
-/// Databases that aren't dropped nor moving: id and name.
-fn live_databases(only: Option<&std::collections::BTreeSet<String>>) -> Vec<(String, String)> {
+/// Databases that aren't dropped: id and name.
+fn databases(only: Option<&std::collections::BTreeSet<String>>) -> Vec<(String, String)> {
     let all: Vec<(String, String)> = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -76,10 +77,16 @@ fn live_databases(only: Option<&std::collections::BTreeSet<String>>) -> Vec<(Str
             .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .unwrap_or_default()
     };
-    all.into_iter()
-        .filter(|(id, _)| only.is_none_or(|o| o.contains(id)))
-        .filter(|(_, name)| !crate::pgmove::maint::moving(name) && !crate::pgmove::dual_k2::running(name))
-        .collect()
+    all.into_iter().filter(|(id, _)| only.is_none_or(|o| o.contains(id))).collect()
+}
+
+/// [`seal_one`], or, while the database moves to another Postgres, later.
+fn seal_or_later(ops: &dyn SystemOps, id: &str, name: &str) -> String {
+    if crate::pgmove::maint::moving(name) || crate::pgmove::dual_k2::running(name) {
+        not_sealed().insert(id.to_string());
+        return format!("{name}: not sealed, it is moving to another Postgres; {PRODUCT_NAME} tries again in a minute");
+    }
+    seal_one(ops, id, name)
 }
 
 /// One database's setup, with short limits and only when nothing else runs

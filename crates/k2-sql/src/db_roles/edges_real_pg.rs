@@ -493,7 +493,7 @@ fn real_pg_an_unsettled_role_counts_and_a_handover_waits() {
     steps::add(r.ask(&flaky, &r.a, "jobs"), &Add { bypass_rls: true, ..login("cut") }).expect_err("lost");
     check("it counts as a login", super::recorded_logins(&record::id_of("jobs")).unwrap() == ["cut"], super::recorded_logins(&record::id_of("jobs")), f);
     check("and keeps the database on its major", super::move_stoppers(&record::id_of("jobs")).unwrap() == ["cut"], super::move_stoppers(&record::id_of("jobs")), f);
-    let h = ops::rotate_database_for_handover(srv, "jobs");
+    let h = ops::rotate_database_for_handover(srv, &r.db_id("jobs"));
     check("so the database doesn't change hands", h.is_err(), &h, f);
     let _ = settle::at_start(srv, &r.secrets);
     ok(steps::drop(r.jobs(), "cut", true, false));
@@ -506,12 +506,12 @@ fn real_pg_an_unsettled_role_counts_and_a_handover_waits() {
             let _ = wait.recv();
         });
         rx.recv().unwrap();
-        let h = ops::rotate_database_for_handover(srv, "jobs");
+        let h = ops::rotate_database_for_handover(srv, &r.db_id("jobs"));
         go.send(()).unwrap();
         h
     });
-    check("a handover during another change is refused", h.as_ref().is_err_and(|e| e.contains("busy")), &h, f);
-    check("and goes through after it", ops::rotate_database_for_handover(srv, "jobs").is_ok(), "", f);
+    check("a handover during another change is refused", h.as_ref().is_err_and(|e| e.contains("another change to jobs is running")), &h, f);
+    check("and goes through after it", ops::rotate_database_for_handover(srv, &r.db_id("jobs")).is_ok(), "", f);
 
     // Two live databases of one name: only the one K2 works on counts.
     let twin = uuid::Uuid::new_v4().to_string();

@@ -331,11 +331,6 @@ impl DbBusy {
             }
         }
     }
-    /// For a change somebody asked for: [`DbBusy::hold`]'s wait, then the
-    /// refusal is `busy`.
-    pub(crate) fn turn(db: &str) -> Result<Self, EnsureError> {
-        Self::hold(db).or_else(|_| Self::take(db))
-    }
     /// Wait for the lock, at most `limit`; at once inside a step that has it.
     /// `None`: it never came free.
     pub(crate) fn wait(db: &str, limit: std::time::Duration) -> Option<Self> {
@@ -431,17 +426,22 @@ pub fn hold_database(db: &str) -> Result<Held, super::ops::OpsError> {
 
 /// The target set up while nobody else can connect: K2's logins with their
 /// passwords now, a login for each workspace it was shared with since, K2's
-/// helpers, and every right as the server's records say.
+/// helpers, and every right as the server's records say. The roles its
+/// agent made may do no more there than their record says now; the last
+/// answer has a line for each that was changed for it. `since`: the moment
+/// the target is of.
 fn prepare(
     ops: &dyn SystemOps,
     secrets: &dyn SecretStore,
     db: &str,
     id: &str,
     to: &Cluster,
-) -> Result<(super::ops::settle::Said, Vec<String>, Vec<String>), EnsureError> {
+    since: Option<i64>,
+) -> Result<(super::ops::settle::Said, Vec<String>, Vec<String>, Vec<String>), EnsureError> {
     let there = |what: &str, why: &str| EnsureError::Helper(format!("{what} on {}: {why}; {db} was not switched", to.label()));
     psql(ops, to, "postgres", &own_only_sql(db))?;
     let row = super::ops::active_row_by_name(db).map_err(|e| there("its record", e.hint()))?;
+    let roles = crate::db_roles::as_recorded::no_more_than_recorded(ops, to, &row, since).map_err(|e| there("the roles its agent made", &e.hint))?;
     super::ops::ensure_logins(ops, secrets, &row, to).map_err(|e| there("the logins of those it is shared with", e.hint()))?;
     let (mut done, mut skipped) = (Vec::new(), Vec::new());
     for shared in [false, true] {
@@ -455,17 +455,22 @@ fn prepare(
     }
     super::ops::ensure_k2_helpers_on(ops, &row, to).map_err(|e| there("its setup", e.hint()))?;
     let said = super::ops::settle::settle(ops, &row, to, false, true).map_err(|e| there("who may use it", e.hint()))?;
-    Ok((said, done, skipped))
+    Ok((said, done, skipped, roles))
+}
+
+/// When the database left its older major, while that copy is kept.
+fn moved_at(id: &str) -> Option<i64> {
+    k2_core::db::shared().lock().query_row("SELECT moved_at FROM sql_databases WHERE id = ?1", [id], |r| r.get(0)).ok().flatten()
 }
 
 /// [`prepare`] for a database that goes back to its copy on major `m`
 /// (`db upgrade --rollback`): the same setup, before its record names that
-/// copy.
-pub fn prepare_on_major(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, m: u32) -> Result<(), String> {
-    let run = || -> Result<(), EnsureError> {
+/// copy. What it answers is said with the way back.
+pub fn prepare_on_major(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, m: u32) -> Result<Vec<String>, String> {
+    let run = || -> Result<Vec<String>, EnsureError> {
         let (id, _) = active_row(db)?;
         let to = cluster::for_major(m).ok_or_else(|| EnsureError::NotFound(format!("no cluster of Postgres {m} on record")))?;
-        prepare(ops, secrets, db, &id, &to).map(|_| ())
+        prepare(ops, secrets, db, &id, &to, moved_at(&id)).map(|(_, _, _, roles)| roles)
     };
     run().map_err(|e| e.hint().to_string())
 }
@@ -597,7 +602,7 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     };
     // 3b. There: K2's own setup and logins, and who may use it, from the
     // server's records now. Whatever of it fails, nothing is switched.
-    let (said, rekeyed, not_rekeyed) = prepare(ops, secrets, db, &id, &to).map_err(back)?;
+    let (said, rekeyed, not_rekeyed, roles) = prepare(ops, secrets, db, &id, &to, Some(moment)).map_err(back)?;
     // 4. The row, in one transaction; then the target opens. The people of
     // the moment it goes back to come with it: no removal from before may
     // take them.
@@ -639,6 +644,10 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     v["archive"] = archive;
     v["loginsSet"] = json!(rekeyed);
     let mut notes = said.tell(&active, &mut v);
+    if !roles.is_empty() {
+        v["rolesAsRecorded"] = json!(roles);
+        notes.extend(roles);
+    }
     if let Err(e) = opened {
         notes.push(format!("{db} is on {} now but couldn't be opened there ({e}): the rollback command takes it back", to.label()));
     }

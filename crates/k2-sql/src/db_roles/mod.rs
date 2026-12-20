@@ -20,12 +20,14 @@
 //! K2's own.
 
 pub mod access;
+pub mod as_recorded;
 pub mod list;
 pub mod names;
 pub mod password;
 pub mod platform;
 pub mod record;
 pub mod rights;
+pub mod rights_since;
 pub mod routes;
 pub mod settle;
 pub mod snapshot;
@@ -100,6 +102,8 @@ impl From<crate::ops::OpsError> for StepError {
         match e {
             O::Usage(_) => Self::usage("usage", hint),
             O::NotFound(_) => Self::failed("not_found", hint),
+            // The database's change lock ([`crate::switch::DbBusy::hold`]).
+            O::NotReady(h) if h.starts_with("another change to ") => Self::failed("db_busy", hint),
             O::NotReady(_) => Self::failed("not_ready", hint),
             O::Refused("busy", _) => Self::failed("db_busy", hint),
             O::Refused(code, _) => Self::refused(code, hint),
@@ -206,6 +210,81 @@ pub fn rights_after_restore(ops: &dyn crate::sysops::SystemOps, cl: &crate::clus
     let sql = crate::ops::k2_function_rights_sql(db, &record::roles(database_id)?);
     crate::ops::su_psql(ops, cl, db, &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     Ok(())
+}
+
+/// After a way back between two Postgres versions: each login the agent
+/// made gets, on `cl`, the password K5 keeps for it where Postgres has
+/// another (one changed on the other version). A role that isn't on `cl`
+/// is left out. Answers the ones that were set.
+pub fn logins_again(ops: &dyn crate::sysops::SystemOps, cl: &crate::cluster::Cluster, database_id: &str, secrets: &dyn crate::secrets::SecretStore) -> Result<Vec<String>, StepError> {
+    let mut set = Vec::new();
+    for r in record::roles(database_id)?.into_iter().filter(|r| r.login && r.origin == "made") {
+        let Some(sref) = r.verifier_ref.as_deref() else { continue };
+        let Some(verifier) = secrets.resolve(sref).map_err(|e| StepError::failed("vault", format!("{}'s verifier can't be read: {e}", r.name)))? else { continue };
+        // Read back, never sent: a statement with it could be logged.
+        let q = format!("SELECT 'k2pw|' || coalesce(rolpassword, '') FROM pg_authid WHERE rolname = {};\n", crate::ops::pg_quote_literal(&r.pg_role));
+        let have = sql::tagged(&sql::ask(ops, cl, "postgres", &q)?, "k2pw");
+        let Some(have) = have.first().map(|v| v.join("|")) else { continue };
+        if have == verifier {
+            continue;
+        }
+        let body = sql::mark_guard([(r.pg_role.as_str(), r.id.as_str())].into_iter()) + &sql::password(&r.pg_role, &verifier);
+        sql::run(ops, cl, "postgres", std::slice::from_ref(&r.pg_role), &body, false, None)
+            .map_err(|f| StepError::failed("postgres", format!("{}'s password couldn't be set on {}: {f:?}", r.name, cl.label())))?;
+        set.push(r.name);
+    }
+    Ok(set)
+}
+
+/// Before a move: the roles the agent made that are on `to` already, with
+/// its mark, and differ there from `from` (a password, login or connection
+/// limit changed after an earlier way back). Unless `dry_run`, each gets on
+/// `to` what it has on `from`, so the move finds them the same. Answers
+/// their real names.
+pub fn roles_in_line(
+    ops: &dyn crate::sysops::SystemOps,
+    from: &crate::cluster::Cluster,
+    to: &crate::cluster::Cluster,
+    database_id: &str,
+    dry_run: bool,
+) -> Result<Vec<String>, StepError> {
+    let roles: Vec<record::Role> = record::roles(database_id)?.into_iter().filter(|r| r.origin == "made").collect();
+    if roles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<String> = roles.iter().map(|r| r.pg_role.clone()).collect();
+    // Read back, never sent: a statement with a verifier could be logged.
+    let q = format!(
+        "SELECT 'k2auth|' || a.rolname || '|' || a.rolcanlogin::text || '|' || a.rolconnlimit || '|' || coalesce(shobj_description(a.oid, 'pg_authid'), '') || '|' || coalesce(a.rolpassword, '') \
+         FROM pg_authid a WHERE a.rolname = ANY ({});\n",
+        sql::names_array(&names)
+    );
+    let read = |cl: &crate::cluster::Cluster| -> Result<std::collections::BTreeMap<String, Vec<String>>, StepError> {
+        Ok(sql::tagged(&sql::ask(ops, cl, "postgres", &q)?, "k2auth").into_iter().filter(|r| r.len() >= 5).map(|r| (r[0].clone(), r[1..].to_vec())).collect())
+    };
+    let (src, dst) = (read(from)?, read(to)?);
+    let mut out = Vec::new();
+    for r in &roles {
+        let (Some(s), Some(d)) = (src.get(&r.pg_role), dst.get(&r.pg_role)) else { continue };
+        // [login, limit, mark, password...]: the password may hold no `|`,
+        // but is joined back to be sure.
+        let (s_pw, d_pw) = (s[3..].join("|"), d[3..].join("|"));
+        if d[2] != sql::mark(&r.id) || (s[0] == d[0] && s[1] == d[1] && s_pw == d_pw) {
+            continue;
+        }
+        out.push(r.pg_role.clone());
+        if dry_run {
+            continue;
+        }
+        let it = crate::ops::pg_quote_ident(&r.pg_role);
+        let limit: i64 = s[1].parse().map_err(|_| StepError::failed("postgres", format!("{}'s connection limit can't be read", r.name)))?;
+        let mut body = sql::mark_guard([(r.pg_role.as_str(), r.id.as_str())].into_iter());
+        body.push_str(&format!("ALTER ROLE {it} {} CONNECTION LIMIT {limit};\n", if s[0] == "true" { "LOGIN" } else { "NOLOGIN" }));
+        body.push_str(&if s_pw.is_empty() { format!("ALTER ROLE {it} PASSWORD NULL;\n") } else { sql::password(&r.pg_role, &s_pw) });
+        sql::run(ops, to, "postgres", std::slice::from_ref(&r.pg_role), &body, false, None)
+            .map_err(|f| StepError::failed("postgres", format!("{} couldn't be set the same on {}: {f:?}", r.name, to.label())))?;
+    }
+    Ok(out)
 }
 
 /// The logins of a database an agent made: their passwords are its, so a

@@ -355,7 +355,15 @@ fn pass(ops: &dyn SystemOps, secrets: &dyn SecretStore) -> Result<Vec<Settled>, 
     let mut out = Vec::new();
     let databases: std::collections::BTreeMap<String, String> = record::cut_off()?.into_iter().map(|s| (s.database_id, s.database_name)).collect();
     for (id, db) in databases {
-        let Ok(_busy) = crate::switch::DbBusy::take(&db) else { continue };
+        let Ok(_busy) = crate::switch::DbBusy::take(&db) else {
+            eprintln!("[db] {db}: a step that was cut off is looked at in a minute; another change is running");
+            continue;
+        };
+        // A database that is being copied to another Postgres waits: what is
+        // set here now might not reach the copy.
+        if ops::refuse_if_moving(&db).is_err() {
+            continue;
+        }
         // Again, now that nothing else runs on it.
         for s in record::cut_off()?.iter().filter(|s| s.database_id == id) {
             let what = format!("{db}: {} {}", s.operation, s.role.as_deref().unwrap_or(""));

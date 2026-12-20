@@ -177,6 +177,48 @@ pub fn holders_of(pg_role: &str) -> Result<Vec<(String, String, String)>, StepEr
     })
 }
 
+/// The roles an agent made and dropped, in a database that is still there.
+pub fn dropped(database_id: &str) -> Result<Vec<Role>, StepError> {
+    with(|c| {
+        c.prepare(&format!("SELECT {COLS} FROM db_roles WHERE database_id = ?1 AND state = 'dropped' AND origin = 'made' ORDER BY updated_at, name"))?
+            .query_map([database_id], role_from)?
+            .collect()
+    })
+}
+
+/// Every `db role leave` that was done: the role and the member as the agent
+/// called them, and the member's real names.
+pub fn leaves(database_id: &str) -> Result<Vec<(String, String, Vec<String>)>, StepError> {
+    with(|c| {
+        c.prepare(
+            "SELECT role, coalesce(json_extract(detail, '$.member'), ''), coalesce(json_extract(detail, '$.memberRealNames'), '[]') FROM db_admin_steps \
+             WHERE database_id = ?1 AND operation = 'role.leave' AND outcome = 'done' AND dry_run = 0 AND role IS NOT NULL ORDER BY seq",
+        )?
+        .query_map([database_id], |r| {
+            let names: String = r.get(2)?;
+            let names = serde_json::from_str(&names).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e)))?;
+            Ok((r.get(0)?, r.get(1)?, names))
+        })?
+        .collect()
+    })
+}
+
+/// Every step that asked for rights on tables and was done, oldest first:
+/// the role, when, which step, and what.
+pub fn rights_asked(database_id: &str) -> Result<Vec<(String, i64, String, super::rights::Want)>, StepError> {
+    with(|c| {
+        c.prepare(
+            "SELECT role, at, operation, coalesce(json_extract(detail, '$.tables'), '{}') FROM db_admin_steps \
+             WHERE database_id = ?1 AND operation IN ('role.add', 'role.set') AND outcome = 'done' AND dry_run = 0 AND role IS NOT NULL ORDER BY seq",
+        )?
+        .query_map([database_id], |r| {
+            let v: Value = serde_json::from_str(&r.get::<_, String>(3)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e)))?;
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, super::rights::Want::from_json(&v)))
+        })?
+        .collect()
+    })
+}
+
 pub fn members(database_id: &str) -> Result<Vec<Member>, StepError> {
     with(|c| {
         c.prepare("SELECT role, member, member_label, inherit, can_set FROM db_role_members WHERE database_id = ?1 ORDER BY role, member")?

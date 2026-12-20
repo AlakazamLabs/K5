@@ -80,9 +80,9 @@ pub mod routes {
         k2_sql::routes::rotate_after_vault_adoption()
     }
 
-    pub fn rotate_for_handover(name: &str) -> Result<(Vec<String>, String), String> {
+    pub fn rotate_for_handover(database_id: &str) -> Result<(Vec<String>, String), String> {
         super::init_host();
-        k2_sql::routes::rotate_for_handover(name)
+        k2_sql::routes::rotate_for_handover(database_id)
     }
 
     pub fn handle_doctor_run(body: &[u8]) -> CliResponse {

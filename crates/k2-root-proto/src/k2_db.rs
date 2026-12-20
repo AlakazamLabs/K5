@@ -326,7 +326,8 @@ fn literal(s: &str) -> String {
 fn is_one_of(roles: &[&str], marked: &[MarkedRole]) -> String {
     let mut s = format!("x.rolname = ANY (ARRAY[{}]::text[])", roles.iter().map(|r| literal(r)).collect::<Vec<_>>().join(", "));
     for m in marked.iter().filter(|m| !roles.contains(&m.role.as_str())) {
-        s.push_str(&format!(" OR (x.rolname = {} AND pg_catalog.shobj_description(x.oid, 'pg_authid') = {})", literal(&m.role), literal(&m.mark)));
+        // A role with no comment has no mark: never NULL here.
+        s.push_str(&format!(" OR (x.rolname = {} AND coalesce(pg_catalog.shobj_description(x.oid, 'pg_authid'), '') = {})", literal(&m.role), literal(&m.mark)));
     }
     format!("({s})")
 }
@@ -564,7 +565,7 @@ mod tests {
         // The roles the database's agent gave it to keep it, by their marks.
         let one = |role: &str| MarkedRole { role: role.into(), mark: "k2:dbrole:1".into() };
         let two = server_role_grant_sql("ws_jobs_agent", &[one("ws_jobs__server"), one("ws_jobs_agent")]);
-        let who = "(x.rolname = ANY (ARRAY['ws_jobs_agent']::text[]) OR (x.rolname = 'ws_jobs__server' AND pg_catalog.shobj_description(x.oid, 'pg_authid') = 'k2:dbrole:1'))";
+        let who = "(x.rolname = ANY (ARRAY['ws_jobs_agent']::text[]) OR (x.rolname = 'ws_jobs__server' AND coalesce(pg_catalog.shobj_description(x.oid, 'pg_authid'), '') = 'k2:dbrole:1'))";
         assert_eq!(two.matches(who).count(), 2, "{two}");
         assert!(!g.contains("TO PUBLIC"), "{g}");
         assert!(g.trim_end().ends_with(&format!("THEN '{SERVER_LOGIN_PRESENT}' ELSE '{SERVER_LOGIN_MISSING}' END;")), "{g}");

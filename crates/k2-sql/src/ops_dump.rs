@@ -28,12 +28,17 @@ pub fn dump_mode(whose: For, sandboxed: &[String], project_id: &str) -> u32 {
 }
 
 /// What a dump goes by, read while it has the database, so no change to who
-/// may use it is half done: the database as it is now, and the grants on
-/// record. It is free again when this returns: pg_dump reads one moment of
-/// the database, and nobody has to wait for it.
-pub(super) fn looked_at(project_id: &str, row: &DbRow) -> Result<(DbRow, Vec<serde_json::Value>), OpsError> {
+/// may use it is half done: the database as it is now, that the dump can
+/// read all of it, and the grants on record. It is free again when this
+/// returns: pg_dump reads one moment of the database, and nobody has to
+/// wait for it.
+pub(super) fn looked_at(ops: &dyn SystemOps, project_id: &str, row: &DbRow) -> Result<(DbRow, Vec<serde_json::Value>), OpsError> {
     let _busy = crate::switch::DbBusy::hold(&row.name)?;
     let row = target_row(project_id, Some(&row.id))?;
+    let blocked = unreadable(ops, &row)?;
+    if !blocked.is_empty() {
+        return Err(OpsError::Refused("dump_unreadable", format!("{} Nothing was written.", blocked.join(" "))));
+    }
     let db = k2_core::db::shared();
     let conn = db.lock();
     let mut grants = Vec::new();
@@ -133,7 +138,7 @@ pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, proje
     // keep. One that begins later is refused ([`refuse_if_held`]), so having
     // the database once, for a moment, is enough. A drop that began earlier
     // ends in that moment, so the record is read again.
-    let (row, grants) = looked_at(project_id, &row)?;
+    let (row, grants) = looked_at(ops, project_id, &row)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
     let rel = dump_name("-before-removal");
     let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;

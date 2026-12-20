@@ -242,6 +242,15 @@ impl MoveEnv for K2Env {
         let cl = cluster::for_major(to).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {to} cluster"))?;
         k2_sql::db_roles::mark_moved(ops(), &cl, &row(db)?.id, created).map_err(|e| e.hint)
     }
+    fn roles_in_line(&self, from: Major, to: Major, db: &str, dry_run: bool) -> Result<Vec<String>, String> {
+        let on = |m: Major| cluster::for_major(m).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {m} cluster"));
+        let (Ok(f), Ok(t)) = (on(from), on(to)) else { return Ok(Vec::new()) };
+        k2_sql::db_roles::roles_in_line(ops(), &f, &t, &row(db)?.id, dry_run).map_err(|e| e.hint)
+    }
+    fn logins_again(&self, m: Major, db: &str) -> Result<Vec<String>, String> {
+        let cl = cluster::for_major(m).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {m} cluster"))?;
+        k2_sql::db_roles::logins_again(ops(), &cl, &row(db)?.id, &crate::sql::secrets::FileSecretStore::default()).map_err(|e| e.hint)
+    }
     fn rights_after_restore(&self, to: Major, db: &str) -> Result<(), String> {
         let cl = cluster::for_major(to).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {to} cluster"))?;
         k2_sql::db_roles::rights_after_restore(ops(), &cl, &row(db)?.id, db).map_err(|e| e.hint)
@@ -335,7 +344,7 @@ impl MoveEnv for K2Env {
     fn rerun_k2_setup(&self, _m: Major, db: &str) -> Result<(), String> {
         crate::sql::ops::move_rerun_k2_setup(ops(), db).map_err(|e| e.hint().to_string())
     }
-    fn settle_on(&self, m: Major, db: &str) -> Result<(), String> {
+    fn settle_on(&self, m: Major, db: &str) -> Result<Vec<String>, String> {
         crate::sql::switch::prepare_on_major(ops(), &crate::sql::secrets::FileSecretStore::default(), db, m)
     }
     fn verify_k2(&self, _m: Major, db: &str) -> Result<(), String> {

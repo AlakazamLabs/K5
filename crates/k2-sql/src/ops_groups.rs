@@ -997,7 +997,10 @@ pub fn pass(ops: &dyn SystemOps, secrets: &dyn SecretStore, done: &mut std::coll
         if !matches!(super::settle::waits(&row.id), Ok(None)) {
             continue;
         }
-        let Ok(_busy) = crate::switch::DbBusy::take(&row.name) else { continue };
+        let Ok(_busy) = crate::switch::DbBusy::take(&row.name) else {
+            eprintln!("[db] {}: its grants are looked at at the next try; another change is running", row.name);
+            continue;
+        };
         match boot_one(ops, row) {
             Ok(said) => {
                 done.insert(row.id.clone());

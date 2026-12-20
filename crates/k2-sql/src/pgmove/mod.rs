@@ -168,8 +168,9 @@ pub trait MoveEnv {
     fn rerun_k2_setup(&self, m: Major, db: &str) -> Result<(), String>;
     /// Going back: who may use `db`'s copy on `m`, set from the server's
     /// records while only the superuser gets in, before the record names it.
-    fn settle_on(&self, _m: Major, _db: &str) -> Result<(), String> {
-        Ok(())
+    /// Answers what the owner should hear about the roles there.
+    fn settle_on(&self, _m: Major, _db: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
     /// Extra checks through K2 itself (guest door rows/query) once the
     /// record points at `m`.
@@ -200,6 +201,16 @@ pub trait MoveEnv {
     /// The move just made these roles on `to`: the agent's get their marks.
     fn roles_made(&self, _to: Major, _db: &str, _created: &[String]) -> Result<(), String> {
         Ok(())
+    }
+    /// Before a move: the roles the agent made that are on `to` already and
+    /// differ from `from`; unless `dry_run`, they are set the same first.
+    fn roles_in_line(&self, _from: Major, _to: Major, _db: &str, _dry_run: bool) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// After a way back: the logins the agent made get on `m` the passwords
+    /// the vault has, where Postgres has others. Answers the ones set.
+    fn logins_again(&self, _m: Major, _db: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
     /// The database was just restored on `to`: the rights on K2's own
     /// functions there, which no dump carries, for its roles and K2's.
@@ -435,6 +446,16 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// What a re-point did; an address it couldn't set is a warning.
+    fn repointed(&mut self, done: Vec<String>) {
+        for d in &done {
+            if let Some(w) = d.strip_prefix("skipped: ") {
+                self.p.warnings.push(format!("not re-pointed: {w}"));
+            }
+        }
+        self.p.repointed = done;
+    }
+
     /// Persist the step. A row K2 can't write is a failed step (review #2
     /// F13): recovery trusts these rows.
     fn at(&mut self, step: Step, state: MoveState) -> Result<(), StepFail> {
@@ -703,6 +724,7 @@ fn steps(run: &mut Run, rec: &DbRecord, report: &check::Report, opts: &MoveOpts)
 
     // 4. roles, with their verifiers (refused before any change on a mismatch).
     run.at(Step::Roles, MoveState::Copying)?;
+    run.env.roles_in_line(from, to, &db, false).map_err(|e| format!("roles: {e}"))?;
     let out = run.ops.copy_roles(from, to, &report.roles, false).map_err(|e| format!("copy roles: {e}"))?;
     run.p.roles_created = out["created"]
         .as_array()
@@ -788,14 +810,7 @@ fn steps(run: &mut Run, rec: &DbRecord, report: &check::Report, opts: &MoveOpts)
     run.p.target_created = false;
     run.save()?;
     match run.env.repoint(&db, from_port, to_port) {
-        Ok(done) => {
-            for d in &done {
-                if let Some(w) = d.strip_prefix("skipped: ") {
-                    run.p.warnings.push(format!("not re-pointed: {w}"));
-                }
-            }
-            run.p.repointed = done;
-        }
+        Ok(done) => run.repointed(done),
         Err((done, why)) => {
             // §13 row 8: the record back first, then reverse what was
             // re-pointed from it.
@@ -916,7 +931,7 @@ pub fn recover(ops: &dyn ClusterOps, env: &dyn MoveEnv, p: MoveProgress) -> Move
     if run.p.step <= Step::Switch {
         // Finish the re-point (idempotent: it re-mints from the record).
         match env.repoint(&run.p.db, from_port, to_port) {
-            Ok(done) => run.p.repointed = done,
+            Ok(done) => run.repointed(done),
             Err((_, why)) => return run.fail(format!("recover: re-point: {why}")),
         }
     }
@@ -1028,7 +1043,8 @@ fn rollback_steps(run: &mut Run, now: bool) -> Result<(), StepFail> {
     // The old copy has the rights of its own moment: who may use it is set
     // there from the records while nobody else gets in. When that can't be
     // done nothing has switched, and the newer copy serves again.
-    run.env.settle_on(back_to, &db).map_err(|e| format!("who may use it on {back_to}: {e}"))?;
+    let said = run.env.settle_on(back_to, &db).map_err(|e| format!("who may use it on {back_to}: {e}"))?;
+    run.p.warnings.extend(said);
     // Switch: on record first. The people of that moment come back with it:
     // no removal from before may take them.
     run.at(Step::Switch, MoveState::Switching)?;
@@ -1037,7 +1053,7 @@ fn rollback_steps(run: &mut Run, now: bool) -> Result<(), StepFail> {
     run.p.switched = true;
     run.save()?;
     match run.env.repoint(&db, cur_port, back_port) {
-        Ok(done) => run.p.repointed = done,
+        Ok(done) => run.repointed(done),
         Err((done, why)) => {
             let back = run.env.set_major(&db, cur).and_then(|_| run.env.unpoint(&db, &done, cur_port, back_port));
             return match back {
@@ -1065,6 +1081,15 @@ fn rollback_forward(run: &mut Run) -> Result<(), StepFail> {
     run.ops.allow_conn(back_to, &db, ConnMode::On).map_err(|e| format!("re-open the old copy: {e}"))?;
     crate::ops::went_back(&db);
     run.env.set_moved(&db, None).map_err(|e| format!("clear the move: {e}"))?;
+    // A password changed on the newer version is the vault's now: both
+    // copies get it, and a later move finds the two the same.
+    for m in [back_to, cur] {
+        match run.env.logins_again(m, &db) {
+            Ok(set) if !set.is_empty() => run.p.warnings.push(format!("passwords changed on the newer version set on Postgres {m} too: {}", set.join(", "))),
+            Ok(_) => {}
+            Err(e) => run.p.warnings.push(format!("the passwords of its logins on Postgres {m}: {e}")),
+        }
+    }
     let failed = run.env.rehost_apps(&run.p.stopped_apps, &run.p.id);
     if !failed.is_empty() {
         run.p.warnings.push(format!("Apps that didn't start: {}", failed.join(", ")));

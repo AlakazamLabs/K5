@@ -413,11 +413,11 @@ impl MoveEnv for FakeEnv {
         }
         Ok(())
     }
-    fn settle_on(&self, m: Major, _db: &str) -> Result<(), String> {
+    fn settle_on(&self, m: Major, _db: &str) -> Result<Vec<String>, String> {
         let mut s = self.0.borrow_mut();
         let majors = s.majors.clone();
         s.settled.push((m, majors));
-        if s.settle_fails { Err("a role is in the way (injected)".into()) } else { Ok(()) }
+        if s.settle_fails { Err("a role is in the way (injected)".into()) } else { Ok(vec!["said of a role".into()]) }
     }
     fn verify_k2(&self, _m: Major, _db: &str) -> Result<(), String> {
         Ok(())
@@ -1132,7 +1132,8 @@ fn going_back_sets_the_old_copy_before_the_record_names_it() {
     assert!(ops.pos("allow_conn 16 ws_jobs off") < ops.pos("allow_conn 17 ws_jobs on") && !ops.did("allow_conn 16 ws_jobs on"), "{:?}", ops.log());
 
     let (ops, env) = moved_env();
-    assert_eq!(rollback(&ops, &env, "ws_jobs", &o).unwrap().state, MoveState::Succeeded);
+    let p = rollback(&ops, &env, "ws_jobs", &o).unwrap();
+    assert_eq!((p.state, p.warnings.contains(&"said of a role".to_string())), (MoveState::Succeeded, true), "{:?}", p.warnings);
     assert_eq!(env.0.borrow().settled, [(16, vec![])], "set on 16 while the record names 17");
     assert_eq!((env.0.borrow().majors.clone(), *told.borrow()), (vec![16], 1));
 }

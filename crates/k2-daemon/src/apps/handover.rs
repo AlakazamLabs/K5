@@ -950,13 +950,18 @@ fn commit(id: &str, plan: &Plan, by: &str, raised: bool) -> R<()> {
     if let Some(name) = plan.db.name.as_deref() {
         match plan.db.case {
             "sole" => {
+                let dbid: Option<String> = tx
+                    .query_row("SELECT id FROM sql_databases WHERE name = ?1 AND project_id = ?2 AND status = 'active'", rusqlite::params![name, room_from], |r| r.get(0))
+                    .map(Some)
+                    .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })
+                    .map_err(db_err)?;
                 let n = tx
                     .execute(
                         "UPDATE sql_databases SET project_id = ?3 WHERE name = ?1 AND project_id = ?2 AND status = 'active'",
                         rusqlite::params![name, room_from, to],
                     )
                     .map_err(db_err)?;
-                db_journal = json!({ "case": "sole", "name": name, "moved": n });
+                db_journal = json!({ "case": "sole", "name": name, "moved": n, "databaseId": dbid });
             }
             "shared" if plan.options.db.as_deref() == Some("share") => {
                 let dbid: Option<String> = tx
@@ -1306,7 +1311,15 @@ fn rekey_as(id: &str, by: &str, undo: bool) -> J {
     // The database: new passwords, the App's DSN secret gets the new one.
     if journal["db"]["case"] == "sole" {
         let name = journal["db"]["name"].as_str().unwrap_or_default().to_string();
-        match crate::sql::routes::rotate_for_handover(&name) {
+        // Which database: the one whose id the journal has, else the one of
+        // the name its owner has now.
+        let owner = if undo { journal["roomFrom"].as_str().unwrap_or_default().to_string() } else { row.to_workspace.clone() };
+        let id = match journal["db"]["databaseId"].as_str() {
+            Some(id) => Some(id.to_string()),
+            None => k2_sql::db_roles::record::database_of(&owner, &name).unwrap_or_default(),
+        };
+        let rotated = id.ok_or_else(|| format!("{name}: no database of the name in its workspace")).and_then(|id| crate::sql::routes::rotate_for_handover(&id));
+        match rotated {
             Ok((lines, dsn)) => {
                 out["database"] = json!({ "rotated": lines });
                 let (ws, field) = if undo {

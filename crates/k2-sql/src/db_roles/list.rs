@@ -96,6 +96,10 @@ pub fn list(ask: Ask<'_>, check: bool) -> Result<Value, StepError> {
     if check {
         let mut known = all.clone();
         known.extend(platform::expected(&row.id, &row.name)?.into_iter().map(|(r, _)| r));
+        for r in super::as_recorded::there_though_dropped(ask.ops, &cl, &row)? {
+            say("dropped_but_there", &r.name, super::as_recorded::stays(&row.name, &r));
+            known.push(r.pg_role);
+        }
         let got = sql::ask(ask.ops, &cl, &row.name, &format!("{}{}", sql::reach_query(&row.name, &sql::marked_names(&roles)), sql::stray_query(&known)))?;
         for r in sql::tagged(&got, "k2reach").iter().filter(|r| r.len() == 2 && r[1] != "0") {
             let name = roles.iter().find(|x| x.pg_role == r[0]).map_or(r[0].as_str(), |x| x.name.as_str());
@@ -226,6 +230,15 @@ pub fn doctor(ops: &dyn crate::sysops::SystemOps, secrets: &dyn crate::secrets::
         })();
         if let Err(e) = checked {
             out.push(json!({ "code": "not_checked", "db": db, "text": format!("The roles of {db} couldn't be checked: {}", e.hint) }));
+        }
+    }
+    // Whatever its migration login can't read stops its dumps.
+    let all: Vec<String> = record::with(|c| c.prepare("SELECT id FROM sql_databases WHERE status = 'active' ORDER BY name")?.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
+    for id in all {
+        let Ok(row) = ops::row_by_id(&id) else { continue };
+        match ops::unreadable(ops, &row) {
+            Ok(lines) => out.extend(lines.into_iter().map(|t| json!({ "code": "dump_unreadable", "db": row.name, "text": t }))),
+            Err(e) => out.push(json!({ "code": "not_checked", "db": row.name, "text": format!("Whether {} can be dumped couldn't be checked: {}", row.name, e.hint()) })),
         }
     }
     out

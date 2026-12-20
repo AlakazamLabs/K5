@@ -440,7 +440,7 @@ fn real_pg_each_role_step_and_each_refusal() {
     check("the Access Audit has a line", audit.contains("\"db-step\"") && audit.contains("role.add"), audit.len(), f);
 
     // What can't go along yet.
-    let h = ops::rotate_database_for_handover(srv, "jobs");
+    let h = ops::rotate_database_for_handover(srv, &r.db_id("jobs"));
     check("a database with logins of its agent's doesn't change hands", h.as_ref().is_err_and(|e| e.contains("loader") && e.contains("jobs")), &h, f);
     let stay = super::move_stoppers(&record::id_of("jobs")).unwrap();
     check("an owner role and a bypass keep it on its major", stay == ["bulk", "owner"] || stay == ["owner", "bulk"], &stay, f);

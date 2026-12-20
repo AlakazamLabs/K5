@@ -96,8 +96,9 @@ impl<'a> At<'a> {
         access::may_change(ask.path, &row.id, &row.name, weight)?;
         names::check_database(&row.name)?;
         ops::refuse_if_moving(&row.name)?;
-        let busy = crate::switch::DbBusy::turn(&row.name)
-            .map_err(|_| StepError::failed("db_busy", format!("Another change is running on {}. Try again in a moment.", row.name)))?;
+        let busy = ops::lock_row(&row)?;
+        // It may have waited: whether this caller may still change it.
+        access::may_change(ask.path, &row.id, &row.name, weight)?;
         let cl = ops::cluster_of_row(&row)?;
         // What was cut off comes first: the record below must be right.
         let settle::Settling { open: unsettled, told } = settle::of_database(ask.ops, ask.secrets, &row.id)?;
@@ -1207,8 +1208,7 @@ pub fn drop(ask: Ask<'_>, name: &str, yes: bool, drop_policies: bool) -> Result<
 /// its vault may have a password that Postgres doesn't.
 fn usable(ask: &Ask<'_>, row: &DbRow, name: &str) -> Result<Role, StepError> {
     if record::cut_off()?.iter().any(|s| s.database_id == row.id && s.role.as_deref() == Some(name)) {
-        let _busy = crate::switch::DbBusy::turn(&row.name)
-            .map_err(|_| StepError::failed("db_busy", format!("Another change is running on {}. Try again in a moment.", row.name)))?;
+        let _busy = ops::lock_row(row)?;
         if let Some((_, why)) = settle::of_database(ask.ops, ask.secrets, &row.id)?.open.iter().find(|(n, _)| n == name) {
             return Err(unsettled(name, why));
         }

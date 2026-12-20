@@ -1141,7 +1141,8 @@ pub(super) fn first(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
 /// here until the answer is dropped, with the record as it is now, and with
 /// what still waited finished.
 pub(crate) fn changing(ops: &dyn SystemOps, row: &DbRow) -> Result<(crate::switch::DbBusy, DbRow), OpsError> {
-    let busy = crate::switch::DbBusy::hold(&row.name)?;
+    // Its turn, then the database looked at again (`ops::lock_row`).
+    let busy = super::lock_row(row)?;
     let now = active_row_by_name(&row.name)?;
     if now.id != row.id {
         return Err(OpsError::NotFound(format!("{} was dropped meanwhile", row.name)));
@@ -1194,7 +1195,10 @@ pub fn retry(ops: &dyn SystemOps) -> Vec<String> {
         if crate::pgmove::maint::moving(&name) || crate::pgmove::dual_k2::running(&name) {
             continue;
         }
-        let Ok(_busy) = crate::switch::DbBusy::take(&name) else { continue };
+        let Ok(_busy) = crate::switch::DbBusy::take(&name) else {
+            eprintln!("[db] {name}: who may use it is still to be set; another change is running, so it is tried again later");
+            continue;
+        };
         lines.push(match try_again(ops, &row) {
             Ok(()) => format!("{name}: open again to those it is shared with"),
             Err(e) => format!("{name}: still closed to those it is shared with ({})", e.hint()),

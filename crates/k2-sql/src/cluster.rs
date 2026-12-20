@@ -415,7 +415,7 @@ pub fn for_database(database_id: &str, db_name: &str) -> Result<Cluster, String>
     let db = k2_core::db::shared();
     let conn = db.lock();
     let (major, name): (Option<i64>, Option<String>) = conn
-        .query_row("SELECT cluster_major, cluster_name FROM sql_databases WHERE id = ?1", [database_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT cluster_major, cluster_name FROM sql_databases WHERE id = ?1 AND status <> 'dropped'", [database_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(|e| format!("read where database {db_name} lives: {e}"))?;
     recorded_for(&conn, db_name, major.filter(|m| *m > 0).map(|m| m as u32), name.filter(|n| !n.is_empty() && n != pg_major::CLUSTER_NAME))
 }

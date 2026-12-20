@@ -121,6 +121,12 @@ pub(crate) use seal::seal_k2_internal_tables_sql;
 pub mod one_query;
 #[path = "ops_at_start.rs"]
 mod at_start;
+#[path = "ops_lock.rs"]
+mod lock;
+#[path = "ops_dumpable.rs"]
+mod dumpable;
+pub(crate) use dumpable::unreadable;
+pub(crate) use lock::{lock_db, lock_row, lock_row_at_once};
 pub(crate) use at_start::{seal_left_over, with_short_limits};
 pub use at_start::seal_existing_databases;
 pub use role_sql::{alter_role_password_sql, app_roles_sql, create_nologin_role_sql, create_role_sql, ensure_role_sql, provision_app_roles};
@@ -273,12 +279,6 @@ pub(crate) fn refuse_if_moving(db_name: &str) -> Result<(), OpsError> {
     Ok(())
 }
 
-/// The database's change lock ([`crate::switch::DbBusy`]), held for the
-/// whole change: a second one waits a few seconds for its turn, and is then
-/// refused `busy`.
-pub(crate) fn lock_db(db_name: &str) -> Result<crate::switch::DbBusy, OpsError> {
-    crate::switch::DbBusy::turn(db_name).map_err(|e| OpsError::Refused("busy", e.hint()))
-}
 
 /// SQL as postgres through the helper on `cl` (`psql [--cluster M] -d db`).
 ///
@@ -409,7 +409,7 @@ pub(crate) fn ensure_k2_helpers_sql() -> String {
     [PRINCIPAL_HELPERS_SQL, super::actor::ACTOR_HELPERS_SQL, k2_root_proto::k2_db::PLATFORM_ROLES_SQL].concat()
 }
 
-use restore_run::SUPERUSER_OWNED_SQL;
+use restore_run::{owner_has_no_members_sql, SUPERUSER_OWNED_SQL};
 const PRINCIPAL_HELPERS_SQL: &str = k2_root_proto::k2_db::PRINCIPAL_HELPERS_SQL;
 
 /// One grant in a privilege sync: the role that holds it ([`groups`]) and
@@ -1848,7 +1848,7 @@ pub fn migrate_db_from(
     require_running()?;
     let row = target_row(project_id, db)?;
     refuse_if_moving(&row.name)?;
-    let _busy = lock_db(&row.name)?;
+    let _busy = lock_row(&row)?;
     let (user, pw) = migrator_creds(secrets, &row)?;
     let folder = migrate_dir::folder(ws_path, dir, reach)?;
     // Every file is read before anything runs.
@@ -2124,7 +2124,7 @@ pub fn dump(
 /// `k2 db dump [--db <name|id>]` (see [`migrate_db`]), and the dump's bytes.
 pub fn dump_db(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: Option<&str>, ws_path: &str, out: Option<&str>) -> Result<(serde_json::Value, Option<Vec<u8>>), OpsError> {
     require_running()?;
-    let (row, grants) = dump_to_file::looked_at(project_id, &target_row(project_id, db)?)?;
+    let (row, grants) = dump_to_file::looked_at(ops, project_id, &target_row(project_id, db)?)?;
     let done = dump_file(ops, secrets, &row, &grants, ws_path, out, dump_to_file::For::Asked)?;
     let dest = resolve_out_path(ws_path, done["path"].as_str().unwrap_or_default()).map_err(OpsError::Usage)?;
     let bytes = ops.read_file(&dest.to_string_lossy()).ok();
@@ -2190,7 +2190,7 @@ pub(crate) fn restore_or_make(
         Err(e) => return Err(e),
     };
     refuse_if_moving(&row.name)?;
-    let _busy = lock_db(&row.name)?;
+    let _busy = lock_row(&row)?;
     let cl = cluster_of(&row.name)?;
     // Asked once it is held, as a switch does.
     refuse_if_held(&row.name)?;
@@ -2231,7 +2231,7 @@ pub fn drop_database_db(
     require_running()?;
     let row = drop_target::to_drop(project_id, db)?;
     refuse_if_moving(&row.name)?;
-    let _busy = crate::switch::DbBusy::at_once(&row.name)?;
+    let _busy = lock_row_at_once(&row)?;
     // Its roles go in the same turn as its records: no grant or create
     // makes or looks at a workspace's login in between.
     let _turn = turn::take();
@@ -2283,7 +2283,7 @@ pub fn drop_test_database(
 ) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     let row = test_row(project_id)?;
-    let _busy = crate::switch::DbBusy::at_once(&row.name)?;
+    let _busy = lock_row_at_once(&row)?;
     let _turn = turn::take();
     drop_target::still(&row, test_row(project_id)?)?;
     refuse_if_held(&row.name)?;
@@ -2429,23 +2429,16 @@ pub fn rotate_db_role_passwords(ops: &dyn SystemOps) -> Vec<String> {
 /// then the agent DSN with the new password is returned for the App's
 /// `DATABASE_URL`. `Err` when the database is moving or dual-running, or
 /// the agent role couldn't change.
-pub fn rotate_database_for_handover(ops: &dyn SystemOps, name: &str) -> Result<(Vec<String>, String), String> {
+pub fn rotate_database_for_handover(ops: &dyn SystemOps, database_id: &str) -> Result<(Vec<String>, String), String> {
     let vault = crate::host::get().vault_get().map_err(|(code, _)| format!("vault closed: {code}"))?;
     let store = crate::vault_refstore::VaultRefStore::new(vault, "postgres", "db");
+    let row = row_by_id(database_id).map_err(|e| e.hint().to_string())?;
+    let name = row.name.as_str();
     if crate::pgmove::maint::moving(name) || super::pgmove::dual_k2::running(name) {
         return Err(format!("{name} is moving to another Postgres major; rotate after the move"));
     }
-    let _busy = lock_db(name).map_err(|e| e.hint().to_string())?;
-    let (row_id, agent_ref, mig_ref): (String, Option<String>, Option<String>) = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        conn.query_row(
-            "SELECT id, agent_secret_ref, migrator_secret_ref FROM sql_databases WHERE name = ?1 AND status = 'active' ORDER BY created_at DESC LIMIT 1",
-            rusqlite::params![name],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(|e| format!("{name}: {e}"))?
-    };
+    let _busy = lock_row(&row).map_err(|e| e.hint().to_string())?;
+    let (row_id, agent_ref, mig_ref) = (row.id.clone(), row.agent_secret_ref.clone(), row.migrator_secret_ref.clone());
     let logins = crate::db_roles::recorded_logins(&row_id).map_err(|e| e.hint)?;
     if !logins.is_empty() {
         return Err(crate::db_roles::handover_words(name, &logins));
@@ -2465,7 +2458,8 @@ pub fn rotate_database_for_handover(ops: &dyn SystemOps, name: &str) -> Result<(
         }
     }
     let pw = store.resolve(&agent_ref).map_err(|e| format!("{agent_role}: {e}"))?.ok_or_else(|| format!("{agent_role}: no password kept"))?;
-    Ok((lines, dsn_for(name, &agent_role, &pw).map_err(|e| format!("{name}: {e:?}"))?))
+    let cl = cluster_of_row(&row).map_err(|e| format!("{name}: {}", e.hint()))?;
+    Ok((lines, dsn_on(&cl, name, &agent_role, &pw)))
 }
 
 /// Rotate one role on every cluster holding it. `None` = no cluster holds
@@ -2545,7 +2539,7 @@ fn pg_database_gone(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<
 
 fn ensure_bind_membership(
     ops: &dyn SystemOps,
-    db_name: &str,
+    row: &DbRow,
     bind: &str,
     agent: &str,
 ) -> Result<(), OpsError> {
@@ -2555,7 +2549,7 @@ fn ensure_bind_membership(
         groups::keep_bind_sql(bind, agent),
     );
     refuse_dangerous_role_sql(&create)?;
-    su_psql(ops, &cluster_of(db_name)?, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
+    su_psql(ops, &cluster_of_row(row)?, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
     Ok(())
 }
 
@@ -2578,7 +2572,7 @@ fn ensure_owned_bind(ops: &dyn SystemOps, row: &DbRow) -> Result<(), OpsError> {
     if bind == agent || own_roles::K2Roles::load()?.keeps(&bind) {
         return Ok(());
     }
-    ensure_bind_membership(ops, &row.name, &bind, &agent)
+    ensure_bind_membership(ops, row, &bind, &agent)
 }
 
 fn project_name(conn: &rusqlite::Connection, project_id: &str) -> Option<String> {
@@ -2813,7 +2807,7 @@ pub fn grant_access(
     let row = find_database(db_spec, caller_project)?;
     refuse_if_moving(&row.name)?;
     caller_can_manage(caller_project, &row)?;
-    let _busy = lock_db(&row.name)?;
+    let _busy = lock_row(&row)?;
     if grantee_project_id == row.project_id {
         return Err(OpsError::Usage(
             "that workspace owns this database — it already has manage/write (cross-workspace grants only)"
@@ -2938,7 +2932,7 @@ pub fn revoke_access(
     let row = find_database(db_spec, caller_project)?;
     refuse_if_moving(&row.name)?;
     caller_can_manage(caller_project, &row)?;
-    let _busy = lock_db(&row.name)?;
+    let _busy = lock_row(&row)?;
     if grantee_project_id == row.project_id {
         return Err(OpsError::Usage(
             "cannot revoke the owning workspace — drop the database instead".into(),
@@ -4275,8 +4269,10 @@ pub fn move_roles(db_name: &str) -> Result<(String, String, Vec<String>), OpsErr
     drop(conn);
     // The roles its agent made go along, also a group with no rights of its
     // own: the move looks for roles through what they own and are given.
+    // Also one whose step K5 is still finding out about: if Postgres has
+    // it, it goes; if not, the move finds no role of the name.
     let made = crate::db_roles::record::roles(&row.id).map_err(|e| OpsError::Engine(e.hint))?;
-    roles.extend(made.into_iter().filter(|r| r.ready()).map(|r| r.pg_role));
+    roles.extend(made.into_iter().map(|r| r.pg_role));
     roles.sort();
     roles.dedup();
     Ok((row.id, row.project_id, roles))
