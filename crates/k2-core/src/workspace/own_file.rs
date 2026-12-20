@@ -644,6 +644,83 @@ fn folder_for<'a>(conn: Option<&Connection>, project_path: &str, file: &'a Path)
     Ok((opened, name))
 }
 
+// ── moving, removing and adding to the workspace's own files ─────────
+
+/// The folder holding `path` (an entry of the workspace), opened through
+/// links and checked like a write, and the entry's name. The entry itself
+/// may be anything (a link at that name is moved or removed as a name).
+fn entry_folder(project: &Path, path: &Path) -> Result<(folder::Folder, std::ffi::OsString), Refused> {
+    let no = |why: String| Refused { file: shown(project, path), why, writing: true };
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(no("it has no folder".into()));
+    };
+    let f = folder::Folder::open(dir).map_err(|e| no(format!("its folder can't be opened ({})", e.kind())))?;
+    if let Some(why) = refusal(None, project, path, &f.real.join(name), 1, true) {
+        return Err(no(why));
+    }
+    Ok((f, name.to_os_string()))
+}
+
+/// Rename the workspace's own `from` to `to` (a folder or a file, moved as
+/// it is): both are where the workspace's own files may be written, the
+/// step is taken from the two opened folders, and nothing outside the
+/// workspace is moved or replaced. `to`'s missing folders are made the
+/// same way.
+pub fn rename(project_path: &str, from: &Path, to: &Path) -> Result<(), String> {
+    let project = Path::new(project_path);
+    let (src, src_name) = entry_folder(project, from)?;
+    if let Some(dir) = to.parent() {
+        make_dir(project_path, dir)?;
+    }
+    let (dst, dst_name) = entry_folder(project, to)?;
+    src.rename_to(&src_name, &dst, &dst_name)
+        .map_err(|e| String::from(Refused { file: shown(project, from), why: format!("it can't be moved ({e})"), writing: true }))
+}
+
+/// Remove the workspace's own file (or empty folder) `path`, from its
+/// opened and checked folder. A link at that name is left as it is.
+pub fn remove(project_path: &str, path: &Path) -> Result<(), String> {
+    let project = Path::new(project_path);
+    let (f, name) = entry_folder(project, path)?;
+    if fs::symlink_metadata(f.real.join(&name)).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(String::from(Refused { file: shown(project, path), why: "it is a link".into(), writing: true }));
+    }
+    f.remove(&name)
+        .map_err(|e| String::from(Refused { file: shown(project, path), why: format!("it can't be removed ({e})"), writing: true }))
+}
+
+/// Would [`write`] put a file at `file`? Checked without making anything:
+/// the nearest part of its path that is there (a link counts; one that
+/// leads nowhere is refused) is opened and where it really is checked like
+/// a write, and no folder still to be made may be a link.
+pub fn writable(project_path: &str, file: &Path) -> Result<(), Refused> {
+    let project = Path::new(project_path);
+    let no = |why: String| Refused { file: shown(project, file), why, writing: true };
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Err(no("it has no folder".into()));
+    };
+    let there = dir.ancestors().find(|a| fs::symlink_metadata(a).is_ok()).unwrap_or(dir);
+    let missing = dir.strip_prefix(there).unwrap_or(Path::new(""));
+    let base = folder::Folder::open(there).map_err(|e| no(format!("its folder can't be opened ({})", e.kind())))?;
+    match refusal(None, project, file, &base.real.join(missing).join(name), 1, true) {
+        Some(why) => Err(no(why)),
+        None => Ok(()),
+    }
+}
+
+/// Add `text` at the end of the workspace's own file `file` (made when it
+/// isn't there, with its folders): never through a link at its name, never
+/// waiting on a pipe, only to a plain file with one name.
+pub fn append(project_path: &str, file: &Path, text: &str) -> Result<(), String> {
+    let project = Path::new(project_path);
+    if let Some(dir) = file.parent() {
+        make_dir(project_path, dir)?;
+    }
+    let (f, name) = entry_folder(project, file)?;
+    f.append(&name, text.as_bytes())
+        .map_err(|e| String::from(Refused { file: shown(project, file), why: format!("{e}"), writing: true }))
+}
+
 /// An open folder: files are put in the folder that was opened, whatever
 /// its name leads to by then.
 #[cfg(unix)]
@@ -700,6 +777,58 @@ mod folder {
                 cur = Folder { dir, real };
             }
             Ok(cur)
+        }
+
+        /// Move `name` here to `new` in `to` (both folders opened).
+        pub fn rename_to(&self, name: &OsStr, to: &Folder, new: &OsStr) -> io::Result<()> {
+            let (from, into) = (c(name)?, c(new)?);
+            // SAFETY: live fds we own and NUL-terminated names.
+            match unsafe { libc::renameat(self.dir.as_raw_fd(), from.as_ptr(), to.dir.as_raw_fd(), into.as_ptr()) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+
+        /// Remove the file, link or empty folder `name` here.
+        pub fn remove(&self, name: &OsStr) -> io::Result<()> {
+            let n = c(name)?;
+            let fd = self.dir.as_raw_fd();
+            // SAFETY: a live fd we own and a NUL-terminated name.
+            if unsafe { libc::unlinkat(fd, n.as_ptr(), 0) } == 0 {
+                return Ok(());
+            }
+            let e = io::Error::last_os_error();
+            // A folder: only when it is empty.
+            if matches!(e.raw_os_error(), Some(libc::EISDIR) | Some(libc::EPERM)) {
+                // SAFETY: as above.
+                if unsafe { libc::unlinkat(fd, n.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
+                    return Ok(());
+                }
+                return Err(io::Error::last_os_error());
+            }
+            Err(e)
+        }
+
+        /// Add `bytes` at the end of the plain file `name` here (made when
+        /// missing): not through a link, not waiting on a pipe, and not to a
+        /// file with a second name.
+        pub fn append(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+            use std::io::Write;
+            use std::os::unix::fs::MetadataExt;
+            let n = c(name)?;
+            let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+            // SAFETY: a live fd we own and a NUL-terminated name.
+            let fd = unsafe { libc::openat(self.dir.as_raw_fd(), n.as_ptr(), flags, 0o666 as libc::c_uint) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: openat just returned this fd to us.
+            let mut f = unsafe { File::from_raw_fd(fd) };
+            let meta = f.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 {
+                return Err(io::Error::other("it isn't a plain file with one name"));
+            }
+            f.write_all(bytes)
         }
 
         /// A link named `name` in this folder that leads to `target`,
@@ -794,6 +923,24 @@ mod folder {
                 return Err(io::Error::other(super::too_big(max)));
             }
             self.replace(name, &bytes).map(|_| bytes.len() as u64)
+        }
+        pub fn rename_to(&self, name: &OsStr, to: &Folder, new: &OsStr) -> io::Result<()> {
+            std::fs::rename(self.real.join(name), to.real.join(new))
+        }
+        pub fn remove(&self, name: &OsStr) -> io::Result<()> {
+            let p = self.real.join(name);
+            match std::fs::symlink_metadata(&p)? {
+                m if m.is_dir() => std::fs::remove_dir(&p),
+                _ => std::fs::remove_file(&p),
+            }
+        }
+        pub fn append(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+            use std::io::Write;
+            let p = self.real.join(name);
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| !m.is_file()) {
+                return Err(io::Error::other("it isn't a plain file"));
+            }
+            std::fs::OpenOptions::new().create(true).append(true).open(&p)?.write_all(bytes)
         }
     }
 }

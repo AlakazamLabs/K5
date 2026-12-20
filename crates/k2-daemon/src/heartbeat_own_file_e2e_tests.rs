@@ -291,6 +291,36 @@ async fn edit_writes_only_the_workspaces_own_wakeup() {
     }
 }
 
+/// An edit of the schedule and the instructions together, where the
+/// WAKEUP.md isn't the workspace's own: nothing of it is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_wakeup_leaves_the_whole_edit_undone() {
+    let f = Fx::start().await;
+    let frequency = || {
+        block(|| {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.query_row(
+                "SELECT frequency FROM workspace_heartbeats WHERE project_id = ?1 AND name = 'wake'",
+                rusqlite::params![f.pid],
+                |r| r.get::<_, String>(0),
+            )
+            .expect("the row")
+        })
+    };
+    assert_eq!(frequency(), "hourly");
+    let there = f.make(Shape::LinkOut);
+    let r = f.call(
+        &f.admin,
+        "POST",
+        "/cli/heartbeat/edit",
+        &[("name", "wake"), ("frequency", "daily"), ("spec", r#"{"time":"09:00"}"#), ("instructions", NEW)],
+    );
+    says_why("edit, schedule and instructions", &r);
+    assert_eq!(frequency(), "hourly", "the schedule is as it was");
+    assert_eq!(std::fs::read_to_string(&there).expect("the file there"), ELSEWHERE);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn show_and_edit_answer_at_once_for_a_pipe() {
     let f = Fx::start().await;

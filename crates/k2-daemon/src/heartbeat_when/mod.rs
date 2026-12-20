@@ -19,6 +19,8 @@ pub mod view;
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, unix))]
+mod own_file_tests;
 
 use crate::cli_response::CliResponse;
 

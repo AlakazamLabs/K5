@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::db::schema::{AgentHeartbeat, WorkspaceSession};
-use crate::fs_atomic::{atomic_write_str, log_if_err, unique_archive_path};
+use crate::fs_atomic::{log_if_err, unique_archive_path};
 use crate::workspace::own_file;
 use crate::heartbeats::control::ensure_agent_wakeup;
 use crate::heartbeats::k2_heartbeat_add;
@@ -126,15 +126,18 @@ pub fn archive_orphan_top_tier_agents(project_path: &str) -> Vec<String> {
 /// names both paths — the canonical file stays authoritative and the
 /// diverging copy is preserved under the `.orphaned` name for the user
 /// to reconcile. Returns true when the rename happened.
-pub fn archive_agent_tree_orphan(orphan_dir: &Path, canonical_wakeup: &Path) -> bool {
+/// The step is taken as the workspace's own (`own_file::rename`): an orphan
+/// that leads out of the workspace stays where it is.
+pub fn archive_agent_tree_orphan(project_path: &str, orphan_dir: &Path, canonical_wakeup: &Path) -> bool {
     let Some(name) = orphan_dir.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
     let orphan_wakeup = orphan_dir.join("WAKEUP.md");
     if canonical_wakeup.exists() && orphan_wakeup.exists() {
         // Only to compare, and only as the workspace's own files.
-        let canon = crate::workspace::own_file::body_in_dot_dir(canonical_wakeup).unwrap_or_default();
-        let orphan = crate::workspace::own_file::body_in_dot_dir(&orphan_wakeup).unwrap_or_default();
+        let read = |f: &Path| crate::workspace::own_file::text_inside(project_path, f, crate::workspace::own_file::BODY_BYTES).ok().flatten().unwrap_or_default();
+        let canon = read(canonical_wakeup);
+        let orphan = read(&orphan_wakeup);
         if canon != orphan {
             log_debug!(
                 "[heartbeat-repair] WARNING: WAKEUP.md contents DIVERGE — canonical {} kept authoritative; legacy agent-tree copy preserved at {}.orphaned (was {}) — reconcile manually",
@@ -153,7 +156,7 @@ pub fn archive_agent_tree_orphan(orphan_dir: &Path, canonical_wakeup: &Path) -> 
         );
         return false;
     }
-    match fs::rename(orphan_dir, &archived) {
+    match crate::workspace::own_file::rename(project_path, orphan_dir, &archived) {
         Ok(()) => {
             log_debug!(
                 "[heartbeat-repair] archived legacy agent-tree heartbeat dir {} → {}",
@@ -242,7 +245,7 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
             // agent-tree twin aside (contents preserved, never merged
             // over the canonical file, never deleted).
             if orphan_dir.exists() {
-                archive_agent_tree_orphan(&orphan_dir, &canonical_wakeup);
+                archive_agent_tree_orphan(project_path, &orphan_dir, &canonical_wakeup);
             }
         } else if orphan_wakeup.exists() {
             // Invariant 2: ONLY the agent tree has it — move the whole
@@ -254,13 +257,16 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
                 // Canonical dir exists but is missing its WAKEUP.md —
                 // adopt the orphan's file, then clean up the leftover
                 // dir (rename-aside if it still has other content).
-                let file_moved = fs::rename(&orphan_wakeup, &canonical_wakeup).is_ok();
-                if file_moved && fs::remove_dir(&orphan_dir).is_err() {
-                    archive_agent_tree_orphan(&orphan_dir, &canonical_wakeup);
+                // Each step as the workspace's own: nothing outside it is
+                // moved or removed.
+                let own = crate::workspace::own_file::rename;
+                let file_moved = own(project_path, &orphan_wakeup, &canonical_wakeup).is_ok();
+                if file_moved && crate::workspace::own_file::remove(project_path, &orphan_dir).is_err() {
+                    archive_agent_tree_orphan(project_path, &orphan_dir, &canonical_wakeup);
                 }
                 file_moved
             } else {
-                fs::rename(&orphan_dir, &canonical_dir).is_ok()
+                crate::workspace::own_file::rename(project_path, &orphan_dir, &canonical_dir).is_ok()
             };
             if !moved {
                 log_debug!(
@@ -298,7 +304,7 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
                 // Clean up a stray template scaffold if present — it'll
                 // just trick the repair into work on future runs.
                 if legacy_is_template {
-                    let _ = fs::remove_file(&legacy_root_wakeup);
+                    let _ = crate::workspace::own_file::remove(project_path, &legacy_root_wakeup);
                 }
                 continue;
             }
@@ -322,7 +328,7 @@ pub fn repair_mismigrated_heartbeats(project_path: &str) {
                         // Clean up the legacy agent-root file if we just
                         // used it — avoids dual-source-of-truth next run.
                         if src == legacy_root_wakeup {
-                            let _ = fs::remove_file(&legacy_root_wakeup);
+                            let _ = crate::workspace::own_file::remove(project_path, &legacy_root_wakeup);
                         }
                     }
                 }
@@ -935,18 +941,12 @@ pub(crate) fn inject_first_migration_banner(project_path: &str, archived_paths: 
     if archived_paths.is_empty() {
         return;
     }
+    // The workspace's own file: added to or written only in the workspace,
+    // never through a link or into a pipe.
     let notice_path = crate::workspace_dot_dir(project_path).join("MIGRATION-0.32.7.md");
-    if notice_path.exists() {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&notice_path)
-        {
-            use std::io::Write;
-            for p in archived_paths {
-                let _ = writeln!(f, "- `{}`", p.display());
-            }
-        }
+    if fs::symlink_metadata(&notice_path).is_ok() {
+        let lines: String = archived_paths.iter().map(|p| format!("- `{}`\n", p.display())).collect();
+        log_if_err("migration banner append", &notice_path, crate::workspace::own_file::append(project_path, &notice_path, &lines));
         return;
     }
     let mut archive_list = String::new();
@@ -960,7 +960,7 @@ pub(crate) fn inject_first_migration_banner(project_path: &str, archived_paths: 
     log_if_err(
         "migration banner",
         &notice_path,
-        atomic_write_str(&notice_path, &body),
+        crate::workspace::own_file::write(project_path, &notice_path, &body),
     );
     log_adoption_event(
         project_path,
@@ -973,21 +973,16 @@ pub(crate) fn inject_first_migration_banner(project_path: &str, archived_paths: 
 
 /// Append a drift / conflict note to `.k2so/logs/adoption-conflicts.log`.
 pub(crate) fn log_adoption_event(project_path: &str, line: &str) {
-    let log_dir = crate::workspace_dot_dir(project_path).join("logs");
-    let _ = fs::create_dir_all(&log_dir);
-    let log_path = log_dir.join("adoption-conflicts.log");
+    // The workspace's own file: added to only in the workspace, never
+    // through a link or into a pipe.
+    let log_path = crate::workspace_dot_dir(project_path).join("logs").join("adoption-conflicts.log");
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let entry = format!("[{}] {}\n", ts, line);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-    {
-        use std::io::Write;
-        let _ = f.write_all(entry.as_bytes());
+    if let Err(e) = crate::workspace::own_file::append(project_path, &log_path, &entry) {
+        log_debug!("[adoption-log] {e}");
     }
 }
 
@@ -2408,7 +2403,7 @@ mod heartbeat_canonical_repair_tests {
         let canonical = base.join("canonical-WAKEUP.md");
         write(&canonical, "CANON");
 
-        let archived = archive_agent_tree_orphan(&orphan, &canonical);
+        let archived = archive_agent_tree_orphan(&base.to_string_lossy(), &orphan, &canonical);
 
         assert!(!archived, "occupied archive target must refuse the rename");
         assert_eq!(

@@ -761,8 +761,9 @@ pub fn broadcast_roster(project_path: &str) {
 }
 
 /// AH12/AH32 — the edit verb: schedule, instructions, or both. Returns the
-/// `changed` reason. Instructions are checked before the schedule moves,
-/// so a blank body never leaves a half-applied edit.
+/// `changed` reason. Instructions are checked and written before the
+/// schedule moves, so a blank body or a refused WAKEUP.md never leaves a
+/// half-applied edit.
 pub fn apply_edit(
     project_path: &str,
     name: &str,
@@ -779,19 +780,26 @@ pub fn apply_edit(
             return Err("instructions_required: instructions cannot be blank".to_string());
         }
     }
+    let spec_json = spec_json.unwrap_or_default();
+    // The schedule is checked, then the WAKEUP.md is written (it may be
+    // refused: not the workspace's own file), and only then the schedule
+    // is stored: a refused file leaves the whole edit undone.
     if let Some(freq) = frequency.as_ref() {
-        hb::k2_heartbeat_edit(
-            project_path.to_string(),
-            name.to_string(),
-            freq.clone(),
-            spec_json.unwrap_or_default(),
-        )?;
+        hb::validate_spec_json(freq, &spec_json)?;
     }
     if let Some(text) = instructions.as_ref() {
         hb::k2_heartbeat_set_instructions(
             project_path.to_string(),
             name.to_string(),
             text.clone(),
+        )?;
+    }
+    if let Some(freq) = frequency.as_ref() {
+        hb::k2_heartbeat_edit(
+            project_path.to_string(),
+            name.to_string(),
+            freq.clone(),
+            spec_json,
         )?;
     }
     Ok(match (frequency.is_some(), instructions.is_some()) {

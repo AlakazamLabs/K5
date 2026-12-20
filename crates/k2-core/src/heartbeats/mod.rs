@@ -15,7 +15,6 @@
 //! decisions behind this (per-heartbeat folder + `WAKEUP.md`,
 //! workspace-relative `wakeup_path`, `heartbeat_fires` audit table).
 
-use std::fs;
 
 use serde::Serialize;
 
@@ -75,6 +74,8 @@ mod wakeup_wait_tests;
 // 0.46.15: a repeating heartbeat read in its own zone (`--tz`).
 #[cfg(test)]
 mod schedule_tz_tests;
+#[cfg(all(test, unix))]
+mod own_folder_tests;
 
 /// AH13 — error prefix for a heartbeat name that is not in the workspace.
 /// Routes map an error starting with this to `404 no_such_heartbeat`.
@@ -564,8 +565,15 @@ pub fn k2_heartbeat_remove(project_path: String, name: String) -> Result<(), Str
     // Touch ID prompts during cargo test).
     let hb_dir = crate::workspace::agent_identity::workspace_heartbeats_dir(&project_path)
         .join(&name);
+    // The workspace's own folder only (no link on its way): one that leads
+    // elsewhere is left as it is; the row is gone either way.
     if hb_dir.exists() {
-        let _ = crate::safe_delete_scratch::scratch_safe_trash(&hb_dir);
+        match own_file::own_dir(&project_path, &hb_dir) {
+            Ok(()) => {
+                let _ = crate::safe_delete_scratch::scratch_safe_trash(&hb_dir);
+            }
+            Err(why) => log_debug!("[heartbeat-remove] left as it is: {why}"),
+        }
     }
     drop(conn);
     refresh_agents_md_if_heartbeats_roster(&project_path);
@@ -1597,9 +1605,9 @@ pub fn k2_heartbeat_rename(
     let new_dir = hb_parent.join(&new_name);
 
     // Tolerate already-moved state for reruns.
+    // Only the workspace's own folder, moved within the workspace.
     if old_dir.exists() && !new_dir.exists() {
-        fs::rename(&old_dir, &new_dir)
-            .map_err(|e| format!("Failed to rename heartbeat folder: {}", e))?;
+        own_file::rename(&project_path, &old_dir, &new_dir)?;
     }
 
     let new_wakeup = new_dir.join("WAKEUP.md");

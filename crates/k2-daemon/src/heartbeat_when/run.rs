@@ -48,8 +48,10 @@ impl CheckRun {
     /// `K2_HEARTBEAT`, `K2_CHECK_STATE` (its folder made if missing; the
     /// daemon never reads the file) and `K2_CHECK_LAST_WOKE`.
     pub(crate) fn add_env(&self, env: &mut HashMap<String, String>, root: &Path) {
-        let dir = k2_core::workspace::agent_identity::workspace_heartbeats_dir(&root.display().to_string()).join(&self.heartbeat_name);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
+        let ws = root.display().to_string();
+        let dir = k2_core::workspace::agent_identity::workspace_heartbeats_dir(&ws).join(&self.heartbeat_name);
+        // Made only in the workspace, never through a link.
+        if let Err(e) = k2_core::workspace::own_file::make_dir(&ws, &dir) {
             log_debug!("[heartbeat-when] state folder for {}: {e}", self.heartbeat_name);
         }
         env.insert("K2_HEARTBEAT".into(), self.heartbeat_name.clone());

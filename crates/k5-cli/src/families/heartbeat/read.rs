@@ -814,7 +814,11 @@ pub fn show(raw: &str, w: &Shows) -> Shown {
         when_lines(&mut p, &dget_v(&row, "when")?, "showLines")?;
         p.out("Instructions:");
         let body = or(dget_v(&row, "instructions")?, s(""));
-        if !stripped(&body)?.is_empty() {
+        // A WAKEUP.md the daemon didn't read: why, never "empty".
+        let not_read = dget_v(&row, "instructionsNotRead")?;
+        if py::truthy(&not_read) {
+            p.out(format!("  ({})", py::str_of(&not_read)));
+        } else if !stripped(&body)?.is_empty() {
             for line in crate::out::pylib::ops::splitlines(&py::str_of(&body)) {
                 p.out(format!("  {line}"));
             }

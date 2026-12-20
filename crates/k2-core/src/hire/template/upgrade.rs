@@ -115,23 +115,28 @@ fn read(ws: &str, rel: &str) -> Option<String> {
     own_file::text_inside(ws, &p, own_file::BODY_BYTES).ok().flatten()
 }
 
-/// Why the file at `rel` is left as it is: it isn't read as the workspace's
-/// own, or its folder isn't in the workspace (it is told to the workspace
-/// once). `None`: it is the workspace's.
+/// Why the file at `rel` is left as it is (it is told to the workspace
+/// once): a link, a pipe or a folder at its name; a plain file that isn't
+/// read as the workspace's own; or a place the workspace's own files may
+/// not be written (a folder on the way that leads out of the workspace, or
+/// nowhere). `None`: it is the workspace's.
 fn not_own(ws: &str, rel: &str) -> Option<String> {
     let p = Path::new(ws).join(rel);
-    if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
-        if let Err(r) = own_file::text_inside(ws, &p, own_file::BODY_BYTES) {
+    let why = match std::fs::symlink_metadata(&p) {
+        Ok(m) if m.file_type().is_symlink() => Some("it is a link".to_string()),
+        Ok(m) if !m.is_file() => Some("it isn't a plain file".to_string()),
+        Ok(_) => own_file::text_inside(ws, &p, own_file::BODY_BYTES).err().map(|r| {
             own_file::told(ws, &r);
-            return Some(r.why);
-        }
-    }
-    let there = p.parent()?.ancestors().find(|a| a.exists())?;
-    let inside = match (std::fs::canonicalize(there), std::fs::canonicalize(ws)) {
-        (Ok(t), Ok(w)) => t.starts_with(w),
-        _ => false,
+            r.why
+        }),
+        Err(_) => None,
     };
-    (!inside).then(|| "its folder is outside the workspace".to_string())
+    why.or_else(|| {
+        own_file::writable(ws, &p).err().map(|r| {
+            own_file::told(ws, &r);
+            r.why
+        })
+    })
 }
 
 fn write(ws: &str, rel: &str, text: &str) -> R<()> {
@@ -144,10 +149,11 @@ fn left_alone(step: &'static str, rel: &str, why: &str) -> UpRow {
     up(step, rel, "report", Some(format!("left as it is: {PRODUCT_NAME} didn't read it ({why})")))
 }
 
-/// `<rel>.proposed`, written only when it would change.
+/// `<rel>.proposed`, written only when it would change, and only where it
+/// is the workspace's own (else it is left as it is, and told).
 fn propose(ws: &str, rel: &str, text: &str, dry: bool) -> R<String> {
     let p = format!("{rel}.proposed");
-    if !dry && read(ws, &p).as_deref() != Some(text) {
+    if !dry && read(ws, &p).as_deref() != Some(text) && not_own(ws, &p).is_none() {
         write(ws, &p, text)?;
     }
     Ok(p)
@@ -548,12 +554,33 @@ fn run(ws: &str, lock: TemplateLock, t: Option<&Template>, actor: &str, dry: boo
     let kept: BTreeSet<String> = lock.kept.iter().cloned().collect();
     let mut pass = Pass { ws, dry, with_diff, rows: Vec::new(), lock: lock.clone(), kept, wrote: false };
 
-    if let (Some(t), true) = (t, to > from) {
-        version_steps(&mut pass, t)?;
-    }
-    pass.packs()?;
-    // On every pass: the index lines a hire or an upgrade still owes.
-    let index_wrote = index_lines(&mut pass, &name, to > from)?;
+    // A step that fails after files were written keeps their checksums in
+    // the lock (the version stays), so the lock never disagrees with what
+    // is on disk.
+    let steps = (|| {
+        if let (Some(t), true) = (t, to > from) {
+            version_steps(&mut pass, t)?;
+        }
+        pass.packs()?;
+        // On every pass: the index lines a hire or an upgrade still owes.
+        index_lines(&mut pass, &name, to > from)
+    })();
+    let index_wrote = match steps {
+        Ok(w) => w,
+        Err(e) => {
+            if !dry && pass.wrote {
+                let mut keep = lock.clone();
+                keep.files = pass.lock.files.clone();
+                keep.kept = pass.kept.iter().cloned().collect();
+                keep.applied_at = super::super::now_secs();
+                keep.by = actor.to_string();
+                if let Err(w) = lock::write(ws, &keep) {
+                    crate::log_debug!("[agent-templates] lock after a failed upgrade of {ws}: {}", w.hint);
+                }
+            }
+            return Err(e);
+        }
+    };
 
     let changed = pass.wrote;
     let mut next = pass.lock.clone();

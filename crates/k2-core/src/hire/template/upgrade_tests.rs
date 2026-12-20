@@ -361,3 +361,93 @@ fn an_inline_layer_is_written_only_in_the_workspace() {
     assert!(r.is_err(), "refused");
     assert_eq!(fs::read_dir(&there).unwrap().count(), 0, "nothing is made there");
 }
+
+/// Makes a file's name (a link, a pipe, a folder) for a shape test.
+#[cfg(unix)]
+type Shape = fn(&Path);
+
+/// v1 hired, then a v2 with `v2_extra` files and catalog line `v2_toml`.
+#[cfg(unix)]
+fn hired_then(home: &crate::test_env::TempHome, v2_toml: &str, v2_extra: &[(&str, &str)]) -> String {
+    let id = uniq("own");
+    let v1: &[(&str, &str)] = &[("ROLE.md", "You are {{name}}. Version one.\n"), ("wiki/Notes.md", "# Notes\n"), ("context/style.md", "# Style v1\n")];
+    library(home, &id, 1, V1_TOML, v1);
+    let path = home.path().join("agents").join(uniq("ag")).to_string_lossy().into_owned();
+    let r = ApplyRequest { path: Some(path.clone()), name: Some("Max".into()), ..ApplyRequest::new(&id) };
+    apply(&r, &HireCaller::Owner).expect("hire v1");
+    let mut v2: Vec<(&str, &str)> = vec![("ROLE.md", "You are {{name}}. Version two.\n"), ("wiki/Notes.md", "# Notes v2\n"), ("context/style.md", "# Style v2\n")];
+    v2.extend_from_slice(v2_extra);
+    library(home, &id, 2, v2_toml, &v2);
+    path
+}
+
+/// A link, a pipe or a folder at a file's name, or a folder on the way that
+/// leads nowhere: the file is left as it is and its row says so (never
+/// "deleted", never a failed upgrade); the rest upgrades.
+#[cfg(unix)]
+#[test]
+fn template_upgrade_reports_what_is_not_a_plain_file_of_the_workspace() {
+    let home = setup();
+    let shapes: [(&str, Shape); 3] = [
+        ("a link", |p| {
+            let real = p.with_file_name("real-style.md");
+            fs::write(&real, "# Style v1\n").unwrap();
+            std::os::unix::fs::symlink(&real, p).unwrap();
+        }),
+        ("a pipe", |p| {
+            let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        }),
+        ("a folder", |p| fs::create_dir_all(p).unwrap()),
+    ];
+    for (what, make) in shapes {
+        let path = hired_then(&home, V1_TOML, &[]);
+        let style = Path::new(&path).join(".k2/context/style.md");
+        fs::remove_file(&style).unwrap();
+        make(&style);
+        let start = std::time::Instant::now();
+        let done = upgrade(&path, None, "user:sam", false, false).unwrap_or_else(|e| panic!("{what}: {}", e.hint));
+        assert!(start.elapsed() < std::time::Duration::from_secs(4), "{what}: it waited");
+        assert_eq!(status(&done, "style.md"), Some("report"), "{what}: {:?}", done.rows);
+        assert_eq!(rd(&path, ".k2/wiki/Notes.md"), "# Notes v2\n", "{what}: the rest upgrades");
+    }
+
+    // A folder at the name of a file new in this version.
+    let path = hired_then(&home, V1_TOML, &[("context/extra.md", "# Extra\n")]);
+    fs::create_dir_all(Path::new(&path).join(".k2/context/extra.md")).unwrap();
+    let done = upgrade(&path, None, "user:sam", false, false).unwrap_or_else(|e| panic!("a folder at a new file: {}", e.hint));
+    assert_eq!(status(&done, "extra.md"), Some("report"), "{:?}", done.rows);
+
+    // The context folder is a link that leads nowhere.
+    let path = hired_then(&home, V1_TOML, &[("context/extra.md", "# Extra\n")]);
+    let context = Path::new(&path).join(".k2/context");
+    fs::remove_dir_all(&context).unwrap();
+    std::os::unix::fs::symlink(home.path().join("nowhere"), &context).unwrap();
+    let done = upgrade(&path, None, "user:sam", false, false).unwrap_or_else(|e| panic!("a folder that leads nowhere: {}", e.hint));
+    assert_eq!(status(&done, "style.md"), Some("report"), "{:?}", done.rows);
+    assert_eq!(status(&done, "extra.md"), Some("report"), "{:?}", done.rows);
+    assert!(!home.path().join("nowhere").exists(), "nothing is made where it leads");
+    assert_eq!(rd(&path, ".k2/wiki/Notes.md"), "# Notes v2\n", "the rest upgrades");
+}
+
+/// An upgrade that fails after it wrote files keeps their checksums in the
+/// lock (the version stays): the lock and the files agree.
+#[cfg(unix)]
+#[test]
+fn template_lock_agrees_with_the_files_after_a_failed_upgrade() {
+    let home = setup();
+    let path = hired_then(&home, "\n[context]\ncatalog = [\"wiki:index\", \"manager:pack\", \"browser:pack\"]\n", &[]);
+    // The catalog folder is a plain file: stacking the new pack fails.
+    let catalog = Path::new(&path).join(".k2/context/catalog");
+    if catalog.exists() {
+        fs::remove_dir_all(&catalog).unwrap();
+    }
+    fs::write(&catalog, "not a folder\n").unwrap();
+    let e = upgrade(&path, None, "user:sam", false, false).expect_err("the new pack can't be stacked");
+    assert!(!e.hint.is_empty());
+    assert_eq!(rd(&path, ".k2/context/style.md"), "# Style v2\n", "written before the failure");
+    let l = lock::read(&path).unwrap().unwrap();
+    assert_eq!(l.version, 1, "the version stays");
+    assert_eq!(l.files.get(".k2/context/style.md"), Some(&sha256_text("# Style v2\n")), "the lock knows the file it wrote");
+}

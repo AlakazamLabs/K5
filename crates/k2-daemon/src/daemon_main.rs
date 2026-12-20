@@ -3908,8 +3908,11 @@ fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) 
         if !orphan_root.exists() {
             continue;
         }
+        // Every step as the workspace's own (`own_file`): nothing outside
+        // the workspace is made, moved or removed.
+        let own = &project.path;
         let workspace_hb_root = dot_dir.join("heartbeats");
-        if let Err(e) = fs::create_dir_all(&workspace_hb_root) {
+        if let Err(e) = k2_core::workspace::own_file::make_dir(own, &workspace_hb_root) {
             log_debug!(
                 "[daemon/unification] WARN: create {workspace_hb_root:?}: {e}"
             );
@@ -3936,7 +3939,7 @@ fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) 
                 let canonical_wakeup = to.join("WAKEUP.md");
                 let orphan_wakeup = from.join("WAKEUP.md");
                 if !canonical_wakeup.exists() && orphan_wakeup.exists() {
-                    match fs::rename(&orphan_wakeup, &canonical_wakeup) {
+                    match k2_core::workspace::own_file::rename(own, &orphan_wakeup, &canonical_wakeup) {
                         Ok(_) => {
                             log_debug!(
                                 "[daemon/unification] adopted orphan WAKEUP.md {orphan_wakeup:?} \
@@ -3950,17 +3953,18 @@ fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) 
                         ),
                     }
                 }
-                if fs::remove_dir(&from).is_ok() {
+                if k2_core::workspace::own_file::remove(own, &from).is_ok() {
                     // Orphan was empty (or emptied by the adopt above).
                     continue;
                 }
                 k2_core::workspace::migrations::archive_agent_tree_orphan(
+                    own,
                     &from,
                     &canonical_wakeup,
                 );
                 continue;
             }
-            match fs::rename(&from, &to) {
+            match k2_core::workspace::own_file::rename(own, &from, &to) {
                 Ok(_) => {
                     log_debug!(
                         "[daemon/unification] moved orphan heartbeat: {from:?} → {to:?}"
@@ -3973,7 +3977,7 @@ fn migrate_orphaned_agent_heartbeats(projects: &[k2_core::db::schema::Project]) 
             }
         }
         // Best-effort cleanup of the now-empty .k2so/agent/heartbeats/.
-        let _ = fs::remove_dir(&orphan_root);
+        let _ = k2_core::workspace::own_file::remove(own, &orphan_root);
     }
     if moved > 0 {
         log_debug!(
@@ -4029,6 +4033,10 @@ fn generate_token() -> String {
 #[cfg(test)]
 #[path = "daemon_main_sweep_tests.rs"]
 mod sweep_tests;
+
+#[cfg(all(test, unix))]
+#[path = "daemon_main_orphan_tests.rs"]
+mod orphan_tests;
 
 // All HTTP/dispatch tests now live alongside their code (token_ok,
 // project_param, parse_params under `routes::http::tests`;

@@ -370,6 +370,17 @@ fn heartbeat_show_status_log_answer_as_the_shell_does() {
             1,
         ),
         case(
+            "show: a WAKEUP.md that isn't read",
+            &["show", "daily"],
+            &[],
+            vec![ok(
+                r#"{"name":"daily","specJson":"{}","instructions":"","instructionsNotRead":"not read: the file it leads to is outside the workspace"}"#,
+            )],
+            owner_and_port,
+            0,
+            1,
+        ),
+        case(
             "show --workspace a name",
             &["show", "daily", "--workspace", "w"],
             &[],
