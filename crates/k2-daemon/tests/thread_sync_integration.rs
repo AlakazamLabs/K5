@@ -275,16 +275,18 @@ async fn every_thread_write_reaches_every_live_view() {
         // A compose post wakes the agent; the first wake spawns its Chat
         // (the shim). The wake keeps the seeded pin (0.46.3 smoke: a spawn
         // never moves the pinned Chat), so every write below lands on it.
-        let pinned_after_warmup = |handle: &str| -> String {
-            post_as(port, OWNER_TOKEN, "/cli/thread/post", serde_json::json!({
+        // Returns the pinned Chat and the warm-up message's id.
+        let pinned_after_warmup = |handle: &str| -> (String, String) {
+            let warm = post_as(port, OWNER_TOKEN, "/cli/thread/post", serde_json::json!({
                 "addr": handle, "text": "warm-up", "via": "compose"
             }));
+            let warm_id = warm["id"].as_str().expect("warm-up id").to_string();
             let r = http(port, "GET", &format!("/cli/thread?token={OWNER_TOKEN}&addr={handle}&limit=1"), None);
             assert_eq!(r.status, 200, "{}", r.body);
-            r.json()["conversation_id"].as_str().expect("conversation_id").to_string()
+            (r.json()["conversation_id"].as_str().expect("conversation_id").to_string(), warm_id)
         };
-        let conv = pinned_after_warmup(&sales);
-        let other_conv = pinned_after_warmup(&other);
+        let (conv, _) = pinned_after_warmup(&sales);
+        let (other_conv, other_warm_up) = pinned_after_warmup(&other);
         assert_eq!(conv, seeded, "the wake kept the pinned Chat");
         assert_eq!(other_conv, seeded_other, "the wake kept the pinned Chat");
         let member_tok = login_member(port, &format!("pat{tag}"));
@@ -425,7 +427,7 @@ async fn every_thread_write_reaches_every_live_view() {
 
             // 3 (fail-closed). Another room's socket saw none of it: only its
             // own warm-up's line may change there (it waits for its agent).
-            let own_warm_up = |f: &J| f["doc"]["body"] == "warm-up";
+            let own_warm_up = |f: &J| f["doc"]["id"] == other_warm_up.as_str();
             let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
             while let Ok(m) = timeout(deadline.saturating_duration_since(tokio::time::Instant::now()), elsewhere.next()).await {
                 match m {
