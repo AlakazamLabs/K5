@@ -29,10 +29,34 @@ fn made(conn: &rusqlite::Connection, database_id: &str) -> rusqlite::Result<BTre
         .collect()
 }
 
+/// Grants Postgres has on their own roles whose record couldn't be written
+/// after the move (`{workspace id: when its grant was made}`): a file of the
+/// database's, read with the records until they have it ([`record`]).
+fn pending_path(database_id: &str) -> std::path::PathBuf {
+    k2_core::paths::k2_home().join("db").join(format!("grants-moved-{database_id}.json"))
+}
+
+fn pending(database_id: &str) -> BTreeMap<String, i64> {
+    let p = pending_path(database_id);
+    match std::fs::read_to_string(&p) {
+        Ok(body) => serde_json::from_str(&body).unwrap_or_else(|e| {
+            eprintln!("[db] {}: {e}", p.display());
+            BTreeMap::new()
+        }),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Is there a [`pending`] file for the database?
+pub(super) fn has_pending(database_id: &str) -> bool {
+    pending_path(database_id).exists()
+}
+
 /// The workspaces whose grant on the database is on its own role.
 pub(super) fn of(conn: &rusqlite::Connection, database_id: &str) -> Result<BTreeSet<String>, OpsError> {
     let run = || -> rusqlite::Result<BTreeSet<String>> {
-        let moved = read(conn)?.remove(database_id).unwrap_or_default();
+        let mut moved = read(conn)?.remove(database_id).unwrap_or_default();
+        moved.extend(pending(database_id));
         Ok(made(conn, database_id)?.into_iter().filter(|(p, at)| moved.get(p) == Some(at)).map(|(p, _)| p).collect())
     };
     run().map_err(|e| OpsError::Engine(format!("read {KEY}: {e}")))
@@ -57,18 +81,66 @@ fn record_in(conn: &rusqlite::Connection, database_id: &str, projects: &[String]
 }
 
 /// [`record_in`], with the Apps of those workspaces on record with the
-/// grant's role: both or neither.
+/// grant's role: both or neither. What a [`pending`] file holds goes in too,
+/// and the file goes.
+///
+/// It is called once Postgres has the grants on their own roles: until the
+/// records say so, a migration's rights would go to the logins alone and an
+/// App on the grant's role would miss them. So it is tried a few times, and
+/// if the records still can't be written the grants are kept in the pending
+/// file, which every reading of the records reads too. Only when neither can
+/// be written is it an error.
 pub(super) fn record(row: &super::DbRow, projects: &[String]) -> Result<(), OpsError> {
+    let mut last = String::new();
+    for wait in [0u64, 50, 200, 500, 1000] {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        match record_once(row, projects) {
+            Ok(()) => {
+                let p = pending_path(&row.id);
+                if p.exists() {
+                    if let Err(e) = std::fs::remove_file(&p) {
+                        eprintln!("[db] {}: {e}", p.display());
+                    }
+                }
+                return Ok(());
+            }
+            Err(e) => last = e,
+        }
+    }
+    let keep = || -> Result<(), String> {
+        let made = made(&k2_core::db::shared().lock(), &row.id).map_err(|e| e.to_string())?;
+        let mut all = pending(&row.id);
+        all.extend(made.into_iter().filter(|(p, _)| projects.contains(p)));
+        let p = pending_path(&row.id);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = p.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    };
+    match keep() {
+        Ok(()) => {
+            eprintln!("[db] {}: the records of the moved grants weren't written ({last}); kept beside them until they are", row.name);
+            Ok(())
+        }
+        Err(e) => Err(OpsError::Engine(format!("record where the grants are: {last}; and the file beside the records: {e}"))),
+    }
+}
+
+fn record_once(row: &super::DbRow, projects: &[String]) -> Result<(), String> {
+    let had: Vec<String> = pending(&row.id).into_keys().collect();
     let h = k2_core::db::shared();
     let conn = h.lock();
+    let all: Vec<String> = projects.iter().chain(had.iter()).cloned().collect();
     let write = || -> rusqlite::Result<()> {
-        for p in projects {
+        for p in &all {
             conn.execute(
                 "UPDATE app_db_connections SET inherit_from = ?1 WHERE database_name = ?2 AND inherit_from = ?3",
                 rusqlite::params![groups::group_role(&row.name, p), row.name, default_agent_role(p)],
             )?;
         }
-        record_in(&conn, &row.id, projects)
+        record_in(&conn, &row.id, &all)
     };
     let run = || -> rusqlite::Result<()> {
         conn.execute_batch("SAVEPOINT k2_sql_moved")?;
@@ -80,7 +152,7 @@ pub(super) fn record(row: &super::DbRow, projects: &[String]) -> Result<(), OpsE
             }
         }
     };
-    run().map_err(|e| OpsError::Engine(format!("record where the grants are: {e}")))
+    run().map_err(|e| e.to_string())
 }
 
 pub(super) fn catalog_replace_grant(

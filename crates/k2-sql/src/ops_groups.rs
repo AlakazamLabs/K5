@@ -1066,6 +1066,10 @@ pub(super) fn words(e: &OpsError, name: &str) -> String {
 /// workspace that never had one stays ([`super::ungranted`]).
 fn boot_one(ops: &dyn SystemOps, row: &DbRow) -> Result<Vec<String>, OpsError> {
     let cl = cluster_of(&row.name)?;
+    // Grants an earlier start moved whose record was kept beside the records.
+    if super::moved::has_pending(&row.id) {
+        super::moved::record(row, &[])?;
+    }
     let before = wanted(row, &[])?;
     let found = super::names::look(ops, row, &cl, &before)?;
     let mut grants = {

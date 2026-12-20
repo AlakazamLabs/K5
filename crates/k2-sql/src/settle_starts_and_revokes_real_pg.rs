@@ -144,3 +144,42 @@ fn real_pg_a_revoke_closes_the_database_for_the_grants_apps() {
     check("granted again, its App reads again", reads(&l2).as_deref() == Ok("1"), reads(&l2), &mut f);
     done(x, vec![&two, &other], f);
 }
+
+/// Postgres has a grant on its own role once a start moved it. Its Apps are
+/// served from there also when the records can't say so yet: a migration's
+/// new table and a narrower grant reach them.
+#[test]
+#[ignore = "runs only with REALPG_RESTORE=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_a_move_whose_record_fails_still_serves_its_apps() {
+    let _g = crate::sql_server_test_lock();
+    let x = fx();
+    let srv = x.rig.main;
+    let mut f = Vec::new();
+    x.migrate(DB, "0001_init", SCHEMA);
+    let one = ws("one");
+    x.grant(DB, &one, "write", false, &[]).expect("grant");
+    let (a1, l1) = connect(&x, &one, "one");
+    older(&x, &one, &a1);
+    let id = ops::target_row(&x.a.id, Some(DB)).unwrap().id;
+    let kept = k2_core::paths::k2_home().join("db").join(format!("grants-moved-{id}.json"));
+    let refuse = "CREATE TRIGGER k2_no_moved_i BEFORE INSERT ON app_settings WHEN NEW.key = 'db_grants_moved_v1' BEGIN SELECT RAISE(ABORT, 'refused for the drill'); END;\n\
+                  CREATE TRIGGER k2_no_moved_u BEFORE UPDATE ON app_settings WHEN NEW.key = 'db_grants_moved_v1' BEGIN SELECT RAISE(ABORT, 'refused for the drill'); END;";
+    k2_core::db::shared().lock().execute_batch(refuse).unwrap();
+    let start = || x.on(|| ops::groups::boot(x.rig, &x.secrets));
+    let said = start();
+    check("the start moves the grant in Postgres", member_of(srv, &a1) == [group(DB, &one)], format!("{:?} {said:?}", member_of(srv, &a1)), &mut f);
+    check("and keeps it beside the records", kept.exists(), kept.display(), &mut f);
+    x.migrate(DB, "0002_more", "CREATE TABLE more (id int); INSERT INTO more VALUES (1);");
+    let more = || login(*PORT, &l1, "app-pass", DB, "SELECT count(*) FROM more;");
+    check("a migration's new table reaches the App", more().as_deref() == Ok("1"), more(), &mut f);
+    // A narrower grant is set anew where the records say the grant is.
+    x.grant(DB, &one, "read", false, &[]).expect("grant");
+    let people = || login(*PORT, &l1, "app-pass", DB, "SELECT count(*) FROM people;");
+    check("a narrower grant still reaches the App", people().as_deref() == Ok("1") && more().as_deref() == Ok("1"), format!("{:?} {:?}", people(), more()), &mut f);
+    k2_core::db::shared().lock().execute_batch("DROP TRIGGER k2_no_moved_i; DROP TRIGGER k2_no_moved_u;").unwrap();
+    let said = start();
+    let record: String = k2_core::db::shared().lock().query_row("SELECT value FROM app_settings WHERE key = 'db_grants_moved_v1'", [], |r| r.get(0)).unwrap_or_default();
+    check("the next start writes the record", record.contains(&one.id) && !kept.exists(), format!("{record} {} {said:?}", kept.exists()), &mut f);
+    check("and the App still reads", more().as_deref() == Ok("1") && people().as_deref() == Ok("1"), format!("{:?} {:?}", people(), more()), &mut f);
+    done(x, vec![&one], f);
+}
