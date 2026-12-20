@@ -45,7 +45,7 @@
 4076 crates/k2-daemon/src/daemon_main.rs
 4049 crates/k2-daemon/src/compute_ws.rs
 4021 crates/k2-core/src/app_settings.rs
-4015 crates/k2-daemon/src/workspace_msg.rs
+4021 crates/k2-daemon/src/workspace_msg.rs
 # The k5 transport core, split after 0.46.17: under the limit, kept shrink-only.
 3520 crates/k5-cli/src/transport/client.rs keep
 2260 crates/k2-daemon/src/permission/walls.rs keep
@@ -83,3 +83,4 @@ held crates/k2-core/src/db/mod.rs migrations in flight until migrations come fro
 # compute_ws.rs 4042->4049 (+7), 0.47.5 join: the 100 MB relay cap's refusal beside join links; split in 0.47.6.
 # TabBar.tsx 1578->1581 (+3), 0.47.5 join: the guided tours' anchors; split in 0.47.6.
 # overlay_routes.rs 5703->5722 (+19), skill_regen.rs 4212->4221 (+9) and workspace_msg.rs listed at 4015 (unlisted, over 4000): the retirement lines.
+# workspace_msg.rs 4015->4021 (+6): delivery's hold reason on top of the retirement lines.
