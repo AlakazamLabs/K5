@@ -49,6 +49,13 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - 22px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - 22px), transparent 100%);
 }
+/* Terminal's tiles are square and sit edge to edge, so the last few pixels
+   of a fade still showed the next tile's top as a hard line. Its fade ends
+   in a clear band at each end: the same fade, with nothing under the edge. */
+html[data-style="terminal"] .dsl-root .dsl-rail-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 2px, black 14px, black calc(100% - 26px), transparent calc(100% - 4px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 2px, black 14px, black calc(100% - 26px), transparent calc(100% - 4px), transparent 100%);
+}
 
 /* A tile: picture, then the name. */
 .dsl-root .dsl-tile {
@@ -167,4 +174,41 @@ html[data-style="terminal"] .dsl-root [data-nav-count-tag],
 html[data-style="terminal"] .dsl-root [data-picker-count] {
   background: var(--color-wash-2);
   border-color: transparent;
+}
+
+/* Glass: the same two chips are the Glass badge (the badge radius on the
+   wash, which reads on the dark tile and on white alike), the digit centred
+   in the app's face. */
+html[data-style="glass"] .dsl-root [data-nav-count-tag],
+html[data-style="glass"] .dsl-root [data-picker-count] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: var(--radius-badge);
+  background: var(--color-wash-2);
+  font-family: inherit;
+  line-height: 1;
+}
+
+/* Terminal's open foot: the focus group picker draws Add's edge (the
+   control edge; the cut draws it too), and Add's hover fill. */
+html[data-style="terminal"] .dsl-root [data-dsl-picker-foot] [data-nav-picker] {
+  border-color: var(--color-control-edge);
+}
+html[data-style="terminal"] .dsl-root [data-dsl-picker-foot] [data-nav-picker]:hover {
+  background: var(--color-control-hover-quiet);
+}
+/* ...and « is bare, as search above it and the rail's whole foot are: the
+   glyph only, the wash on hover. */
+html[data-style="terminal"] .dsl-root [data-nav-footer] [data-nav-collapse] {
+  border-color: transparent;
+  color: var(--color-text-muted);
+}
+html[data-style="terminal"] .dsl-root [data-nav-footer] [data-nav-collapse]:hover {
+  color: var(--color-text-secondary);
+  background: var(--color-wash-1);
 }
