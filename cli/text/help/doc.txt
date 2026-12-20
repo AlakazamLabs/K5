@@ -114,8 +114,8 @@ Presence:
                                       you stay present either way. Leaving
                                       doesn't close the tab; it's the
                                       people's now. Agents: --tab in your own
-                                      workspace only (exit 3). Exit 2: --tab
-                                      together with --for or with --hidden
+                                      workspace only (exit 3). Exit 2: two of
+                                      --tab, --hidden and --for together
   k2 doc leave <f>                    leave now
   k2 doc watch <f>                    print each change as it lands (also: tail -f)
 Build a doc while your person watches (agents: your own workspace only):

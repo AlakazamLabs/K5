@@ -385,6 +385,8 @@ fn doc_answers_as_the_shell_does() {
         stop("open --tab --hidden: usage", &["open", "--hidden", "a.md", "--tab"], 2),
         // covers: doc open
         stop("open --tab with two files: usage", &["open", "--tab", "a.md", "b.md"], 2),
+        // covers: doc open
+        stop("open --hidden --for: usage", &["open", "a.md", "--hidden", "--for", "owner"], 2),
         // covers: doc new
         r(
             "new: a drawing from its core's empty doc",

@@ -2104,6 +2104,7 @@ if v.get("declined"):
                 done
                 [ -z "$tab" ] || [ -z "$has_hidden" ] || _doc_die usage "--tab or --hidden, not both: k2 doc open <file> [--tab | --hidden]"
                 [ -z "$tab" ] || [ -z "$has_for" ] || _doc_die usage "--tab or --for, not both: --tab shows it to everyone in the workspace, --for opens it in one person's app"
+                [ -z "$has_hidden" ] || [ -z "$has_for" ] || _doc_die usage "--hidden or --for, not both: --for opens it as a tab in one person's app"
                 if [ -n "$has_for" ]; then
                     _doc_open_for ${kept[@]+"${kept[@]}"}; return $?
                 fi

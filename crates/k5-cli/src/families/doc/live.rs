@@ -120,6 +120,9 @@ pub fn open(ctx: &mut Ctx, words: &[String]) -> Step {
             "--tab or --for, not both: --tab shows it to everyone in the workspace, --for opens it in one person's app",
         ));
     }
+    if hidden && has_for {
+        return Err(ctx.usage("--hidden or --for, not both: --for opens it as a tab in one person's app"));
+    }
     if has_for {
         return open_for(ctx, &kept);
     }
