@@ -171,7 +171,6 @@ pub fn attribs_are_fields() {
         .attrs
         .iter()
         .filter(|(k, _)| k.starts_with("att."))
-        .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     assert_eq!(
         att,
@@ -399,7 +398,7 @@ pub fn bbox_exact_kinds() {
     );
     same_box(bb("line"), [-3.0, 2.0, 1.0, 4.0], "line");
     let arc = node(&d, &b.addr("arc"));
-    let filled = k2_mpc_cad_model::index::with_defaults(&arc.name, &arc.attrs);
+    let filled = k2_mpc_cad_model::index::with_defaults(&arc.name, &arc.attrs.clone().into());
     assert_eq!(filled.get("bbox_q").map(String::as_str), Some("exact"));
     assert_eq!(attr(node(&d, &b.addr("ocs")), "ocs"), "1");
 }
@@ -432,8 +431,8 @@ fn same_reading(name: &str, bytes: &[u8]) -> usize {
             "{name}"
         );
         assert_eq!(
-            with_defaults(&c.name, &c.attrs),
             w.attrs,
+            with_defaults(&c.name, &c.attrs.clone().into()),
             "{name}: {:?} reads back otherwise",
             c.key
         );
@@ -481,7 +480,12 @@ pub fn compact_attrs_read_back_the_same() {
             };
             d.nodes
                 .iter()
-                .map(|n| (n.key.clone(), with_defaults(&n.name, &n.attrs)))
+                .map(|n| {
+                    (
+                        n.key.clone(),
+                        with_defaults(&n.name, &n.attrs.clone().into()),
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let (x, y) = (read(&a.bytes), read(&b.bytes));

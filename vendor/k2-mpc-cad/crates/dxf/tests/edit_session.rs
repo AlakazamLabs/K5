@@ -1422,7 +1422,7 @@ impl BlobPack for Format3 {
                 .attrs
                 .iter()
                 .filter(|(k, _)| k.starts_with("att."))
-                .map(|(k, v)| (k.clone(), v.clone()))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect();
             if att.is_empty() {
                 continue;

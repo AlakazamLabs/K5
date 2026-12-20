@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.6.2: pairs with kit v0.29.1
+
+**Requires `k2-mpc-base` v0.29.1** for the tests (a draft node's attributes are the kit's
+`index::Attrs`, new in it: v0.6.1's tests don't compile beside it); the libraries build with
+v0.28.0 too. Crate versions: `k2-mpc-cad-model`, `k2-mpc-dxf`, `k2-mpc-dwg` and
+`k2-mpc-cad-measure` 0.6.2 (`dwg-format` stays 0.1.0, unchanged). `Cargo.lock` and
+`fuzz/Cargo.lock` record k2-mpc-base 0.29.1 and the crate versions. Drawings behave as in v0.6.1.
+
+- **A test that isn't run says so** (tests and tooling; no library change): `scripts/not-run.sh`, in
+  `scripts/check.sh`, names each test a plain run leaves out (`#[ignore]`d, behind a feature, switched
+  off in the manifest) as `NOT RUN:` with its reason and counts them, and fails on a test that returns
+  early when what it needs isn't there.
+- **The tests build with a kit whose draft nodes hold their attributes as `index::Attrs`**
+  (k2-mpc-base v0.29.1; they read a draft's attributes). No library change: the libraries build with
+  v0.28.0 too.
+- Pairs with kit v0.29.1. Its pack additions (`BlobPack::attr_defaults`,
+  `BlobPack::checks_changes`, markup verbs, `VerbCtx::base`) are opt-in, and this pack doesn't
+  take them; `BlobPack::merge3_bytes` may be asked more than once for one save, which its contract
+  (no I/O, from its three arguments) already allowed. The host's changes (`Session::subscribe`
+  sends one shared event) and the native engine's (off) need nothing here.
+
 ## v0.6.1: pairs with kit v0.28.0
 
 **Requires `k2-mpc-base` v0.28.0**: the finds hand the kit their next page's call

@@ -35,7 +35,7 @@ pub fn node<'d>(d: &'d IndexDraft, key: &str) -> &'d DraftNode {
 
 /// A node's attribute, or "".
 pub fn attr<'n>(n: &'n DraftNode, k: &str) -> &'n str {
-    n.attrs.get(k).map(String::as_str).unwrap_or("")
+    n.attrs.get(k).unwrap_or("")
 }
 
 /// A read verb's output, or the panic naming its refusal.

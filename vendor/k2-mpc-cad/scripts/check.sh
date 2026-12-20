@@ -27,6 +27,8 @@ sh scripts/check-seeds.sh
 RUSTFLAGS="--cfg dwg_format_mutants" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/plants" cargo clippy -q --locked -p dwg-format --test mutants -- -D warnings
 RUSTFLAGS="--cfg dwg_format_mutants" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/plants" cargo test -q --locked -p dwg-format --test mutants
 cargo test -q --locked -p k2-mpc-dwg --features mutants --test mutants
+# what a plain run leaves out, each test by name and counted apart; the planted bugs ran above
+sh scripts/not-run.sh --ran mutants --ran fuzz_seeds
 sh scripts/check-licences.sh
 sh scripts/oss-check.sh
 sh scripts/check-private.sh
