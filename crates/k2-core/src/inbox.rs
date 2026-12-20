@@ -597,8 +597,8 @@ pub fn deliver_files(
         used_names.push(safe_name.clone());
 
         let sidecar = files_dir.join(&safe_name);
-        fs::copy(source_path, &sidecar)
-            .map_err(|e| format!("copy sidecar {}: {e}", source_path.display()))?;
+        crate::workspace::work_item::copy_delivered(source_path, &sidecar)
+            .map_err(|e| format!("copy sidecar: {e}"))?;
         let file_size = fs::metadata(&sidecar).map(|m| m.len()).unwrap_or(0);
         let size_human = human_bytes(file_size);
         let rel_sidecar = format!("{id}.files/{safe_name}");
@@ -843,7 +843,7 @@ fn resolve_multi_title(title_override: Option<&str>, source_paths: &[PathBuf]) -
         })
         .collect();
     if md_paths.len() == 1 {
-        let content = crate::workspace::work_item::read_given_file(md_paths[0]).ok();
+        let content = crate::workspace::work_item::read_delivered(md_paths[0]).ok();
         return resolve_title(None, content.as_deref(), md_paths[0]);
     }
 
@@ -915,7 +915,7 @@ fn deliver_markdown_file(
     source: &str,
     note: Option<&str>,
 ) -> Result<DeliveredPackage, String> {
-    let content = crate::workspace::work_item::read_given_file(source_path)?;
+    let content = crate::workspace::work_item::read_delivered(source_path)?;
     let title = resolve_title(title_override, Some(&content), source_path);
     let body = cover_body_with_note(note, &extract_md_body(&content));
     let filename = allocate_md_filename(root, &title);
@@ -969,8 +969,8 @@ fn deliver_binary_file(
     let sidecar = files_dir.join(&safe_name);
 
     // Copy bytes (not rename — source stays with the caller).
-    fs::copy(source_path, &sidecar)
-        .map_err(|e| format!("copy sidecar {}: {e}", source_path.display()))?;
+    crate::workspace::work_item::copy_delivered(source_path, &sidecar)
+        .map_err(|e| format!("copy sidecar: {e}"))?;
 
     let rel_sidecar = format!("{id}.files/{safe_name}");
     let created = simple_date_now();

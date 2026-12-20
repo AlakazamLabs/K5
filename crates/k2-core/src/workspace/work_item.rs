@@ -7,7 +7,7 @@
 //! short body preview.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -109,31 +109,103 @@ pub fn safe_read_to_string(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))
 }
 
-/// A file handed in to be delivered (`k2 inbox deliver`, a Postal message
-/// staged by the daemon, an agent's file copied out after its fence check):
-/// not one of a workspace's own files, so not [`super::own_file`]'s rule,
-/// which would refuse the daemon's own staging folder. A regular file only,
-/// opened without waiting, at most [`MAX_FILE_SIZE`].
-pub fn read_given_file(path: &Path) -> Result<String, String> {
+/// The text of a file handed in to be delivered, at most
+/// [`MAX_FILE_SIZE`] (see [`open_delivered`]).
+pub fn read_delivered(path: &Path) -> Result<String, String> {
     use std::io::Read;
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY);
-    }
-    let f = opts.open(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
-    let meta = f.metadata().map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
-    if !meta.is_file() {
-        return Err(format!("Cannot read {}: it isn't a regular file", path.display()));
-    }
+    let f = open_delivered(path)?;
     let mut bytes = Vec::new();
     f.take(MAX_FILE_SIZE + 1).read_to_end(&mut bytes).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
     if bytes.len() as u64 > MAX_FILE_SIZE {
         return Err(format!("File too large (max {} bytes): {}", MAX_FILE_SIZE, path.display()));
     }
     String::from_utf8(bytes).map_err(|_| format!("Failed to read {}: it isn't UTF-8 text", path.display()))
+}
+
+/// Copy a file handed in to be delivered to `to` (see [`open_delivered`]).
+pub fn copy_delivered(path: &Path, to: &Path) -> Result<u64, String> {
+    let mut f = open_delivered(path)?;
+    let mut out = fs::File::create(to).map_err(|e| format!("copy {}: {e}", path.display()))?;
+    std::io::copy(&mut f, &mut out).map_err(|e| format!("copy {}: {e}", path.display()))
+}
+
+/// Open a file handed in to be delivered:
+/// - in one of the daemon's own staging folders (an agent's file copied out
+///   after its fence check, a Postal message): as given, but only with no
+///   link anywhere from the daemon's folder down to it, really in that
+///   staging folder, opened without following a link;
+/// - in a dot folder (a workspace's own, or the daemon's): by the rule for a
+///   workspace's own files ([`super::own_file`]), which refuses the daemon's
+///   own folder and the credential folders;
+/// - anywhere else: as 0.47.6 did (the caller named it), a regular file only.
+///
+/// Always opened without waiting.
+pub fn open_delivered(path: &Path) -> Result<fs::File, String> {
+    if let Some(root) = staged_root(path) {
+        return open_staged(&root, path);
+    }
+    if path.components().any(|c| crate::paths::is_workspace_dot_dir(&c.as_os_str().to_string_lossy())) {
+        return match super::own_file::open_in_dot_dir(path) {
+            Ok(Some(f)) => Ok(f),
+            Ok(None) => Err(format!("Cannot read {}: there is no such file", path.display())),
+            Err(r) => Err(r.to_string()),
+        };
+    }
+    open_plain_file(path, false)
+}
+
+fn open_plain_file(path: &Path, no_link: bool) -> Result<fs::File, String> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let link = if no_link { libc::O_NOFOLLOW } else { 0 };
+        opts.custom_flags(link | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY);
+    }
+    #[cfg(not(unix))]
+    let _ = no_link;
+    let f = opts.open(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    let meta = f.metadata().map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    if !meta.is_file() {
+        return Err(format!("Cannot read {}: it isn't a regular file", path.display()));
+    }
+    Ok(f)
+}
+
+/// The daemon's own folders a delivery is staged in.
+fn staging_roots() -> [PathBuf; 2] {
+    [crate::paths::k2_home().join("run").join("agent-reads"), crate::postal::files::inbound_root()]
+}
+
+/// The staging folder `path` is in by name (absolute, plain names only).
+fn staged_root(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+        return None;
+    }
+    staging_roots().into_iter().find(|r| path.starts_with(r) && path != r.as_path())
+}
+
+/// A staged file: no link anywhere from the daemon's folder down to it,
+/// really in that staging folder, opened without following a link.
+fn open_staged(root: &Path, path: &Path) -> Result<fs::File, String> {
+    let no = |why: &str| format!("Cannot read {}: {why}", path.display());
+    let k2 = crate::paths::k2_home();
+    let below = path.strip_prefix(&k2).map_err(|_| no("it isn't in the daemon's folder"))?;
+    let mut at = k2.clone();
+    for part in below.components() {
+        at.push(part);
+        let meta = fs::symlink_metadata(&at).map_err(|e| no(&e.to_string()))?;
+        if meta.file_type().is_symlink() {
+            return Err(no("a part of its path is a link"));
+        }
+    }
+    let real = fs::canonicalize(path).map_err(|e| no(&e.to_string()))?;
+    let real_root = fs::canonicalize(root).map_err(|e| no(&e.to_string()))?;
+    if !real.starts_with(&real_root) {
+        return Err(no("it isn't in the daemon's staging folder"));
+    }
+    open_plain_file(path, true)
 }
 
 /// Thin wrapper around [`crate::fs_atomic::atomic_write_str`]

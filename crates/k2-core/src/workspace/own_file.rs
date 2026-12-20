@@ -469,6 +469,15 @@ pub fn in_dot_dir(file: &Path, max: u64) -> Result<Option<String>, Refused> {
     }
 }
 
+/// A file in a workspace's `.k2` folder, opened after the same check, when
+/// only its path is at hand (to copy it). `Ok(None)`: there is none.
+pub fn open_in_dot_dir(file: &Path) -> Result<Option<fs::File>, Refused> {
+    match workspace_of(file) {
+        Some(ws) => open(None, &ws, file),
+        None => Err(no_workspace(file, false)),
+    }
+}
+
 /// [`in_dot_dir`] for a file of the workspace at `project_path`.
 pub fn text(project_path: &str, file: &Path, max: u64) -> Result<Option<String>, Refused> {
     text_by(None, project_path, file, max)

@@ -673,3 +673,29 @@ fn a_file_staged_in_the_products_folder_is_delivered() {
     assert!(r.is_ok(), "{r:?}");
     assert!(!p.holds("Ship it.").is_empty());
 }
+
+/// Read as given only in the daemon's staging folders: any other path, the
+/// owner token's file for one, goes by the workspace-file rule and is
+/// refused; nor is a link inside a staging folder followed.
+#[test]
+fn only_a_file_in_the_staging_folders_is_read_as_given() {
+    let p = Place::new("off");
+    let k2 = crate::paths::k2_home();
+    fs::create_dir_all(&k2).unwrap();
+    fs::write(k2.join("daemon.token"), "secret-token\n").unwrap();
+    let r = crate::inbox::deliver_files(&p.ws, &[k2.join("daemon.token")], Some("t"), Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    let staged = k2.join("run/agent-reads/y/0/todo.md");
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    symlink(k2.join("daemon.token"), &staged).unwrap();
+    let r = crate::inbox::deliver_files(&p.ws, &[staged], None, Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    // A staging folder that is itself a link.
+    let other = p.home.path().join("elsewhere");
+    fs::create_dir_all(other.join("0")).unwrap();
+    fs::write(other.join("0/todo.md"), "secret-token\n").unwrap();
+    symlink(&other, k2.join("run/agent-reads/z")).unwrap();
+    let r = crate::inbox::deliver_files(&p.ws, &[k2.join("run/agent-reads/z/0/todo.md")], None, Some("agent"), Some("test"), None);
+    assert!(r.is_err(), "{r:?}");
+    assert!(p.holds("secret-token").is_empty());
+}
