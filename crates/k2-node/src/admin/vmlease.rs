@@ -161,6 +161,11 @@ pub struct VmLease {
     /// stands in ([`VmLeaseFile::seat_of`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat: Option<u32>,
+    /// When Release ran (unix seconds): seats rotate by it
+    /// ([`take_seat`]). None until it runs; in a released lease with none,
+    /// the start stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at: Option<i64>,
 }
 
 impl VmLease {
@@ -197,9 +202,13 @@ impl VmLeaseFile {
     }
 }
 
-/// Seat `key`'s VM: the lowest seat below `max_vms` no other
-/// live VM holds. Refused ([`VM_HOST_FULL`]) when `max_vms` VMs already
-/// run; the caller writes the file, as for [`lease`].
+/// Seat `key`'s VM: of the seats below `max_vms` no other
+/// live VM holds, the one whose last VM left longest ago (never used
+/// first, then the lowest). So a seat, and its /30, comes back as late as
+/// the others allow, not to the next start (the VM's conntrack mark and the
+/// flush at its release are what keep an ended VM's flows from the next
+/// one, this only adds time). Refused ([`VM_HOST_FULL`]) when `max_vms` VMs
+/// already run; the caller writes the file, as for [`lease`].
 pub fn take_seat(f: &mut VmLeaseFile, key: &str, max_vms: u32) -> Result<u32, AdminRefusal> {
     let Some((me, _)) = f.live(key) else {
         return Err(AdminRefusal::new(k2_node_proto::admin::code::FAILED, format!("{key} has no lease")));
@@ -214,7 +223,16 @@ pub fn take_seat(f: &mut VmLeaseFile, key: &str, max_vms: u32) -> Result<u32, Ad
     if taken.len() as u64 >= u64::from(max_vms) {
         return Err(full());
     }
-    let seat = (0..max_vms).find(|s| !taken.contains(s)).ok_or_else(full)?;
+    let mut left: BTreeMap<u32, i64> = BTreeMap::new();
+    for (i, l) in f.leases.iter().filter(|(_, l)| l.released) {
+        let at = l.released_at.unwrap_or(l.leased_at);
+        let e = left.entry(l.seat.unwrap_or(*i)).or_insert(at);
+        *e = (*e).max(at);
+    }
+    let seat = (0..max_vms)
+        .filter(|s| !taken.contains(s))
+        .min_by_key(|s| (left.get(s).copied().unwrap_or(i64::MIN), *s))
+        .ok_or_else(full)?;
     f.leases.get_mut(&me).expect("present").seat = Some(seat);
     Ok(seat)
 }
@@ -356,6 +374,7 @@ pub fn lease(f: &mut VmLeaseFile, range: &VmIdRange, jail_base: &Path, key: &str
                 account: String::new(),
                 ws_key: String::new(),
                 seat: None,
+                released_at: None,
             },
         );
         f.cursor = (i + 1) % range.slots;
@@ -369,6 +388,10 @@ pub fn release(f: &mut VmLeaseFile, key: &str) -> Option<u32> {
     let (i, _) = f.live(key)?;
     let l = f.leases.get_mut(&i).expect("present");
     l.released = true;
+    l.released_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok());
     Some(i)
 }
 
@@ -779,6 +802,46 @@ mod tests {
         lease(&mut old, &r, base(), "f-g1", 6, &p).unwrap();
         assert_eq!(old.seat_of(0), Some(0));
         assert_eq!(take_seat(&mut old, "f-g1", 4).unwrap(), 1);
+    }
+
+    /// A seat (its /30) doesn't go to the very next
+    /// start: of the free seats, the one never used, else the one whose
+    /// VM left longest ago.
+    #[test]
+    fn seats_rotate_by_when_their_vm_left() {
+        let r = VmIdRange {
+            first: 2_000_000_000,
+            slots: 100,
+        };
+        let p = Fake::default();
+        let mut f = VmLeaseFile::default();
+        for (k, want) in [("a-g1", 0), ("b-g1", 1), ("c-g1", 2)] {
+            lease(&mut f, &r, base(), k, 1, &p).unwrap();
+            assert_eq!(take_seat(&mut f, k, 4).unwrap(), want);
+        }
+        let left_at = |f: &mut VmLeaseFile, k: &str, at: i64| {
+            let (i, _) = f.live(k).unwrap();
+            release(f, k);
+            assert!(f.leases[&i].released_at.is_some(), "release notes when");
+            f.leases.get_mut(&i).unwrap().released_at = Some(at);
+        };
+        left_at(&mut f, "b-g1", 100);
+        left_at(&mut f, "a-g1", 200);
+        // Seat 3 was never used: it goes first, though 0 is lower.
+        lease(&mut f, &r, base(), "d-g1", 2, &p).unwrap();
+        assert_eq!(take_seat(&mut f, "d-g1", 4).unwrap(), 3);
+        // Then the seat whose VM left first (b's), not the one just left.
+        lease(&mut f, &r, base(), "e-g1", 3, &p).unwrap();
+        assert_eq!(take_seat(&mut f, "e-g1", 4).unwrap(), 1);
+        lease(&mut f, &r, base(), "f-g1", 4, &p).unwrap();
+        assert_eq!(take_seat(&mut f, "f-g1", 4).unwrap(), 0);
+        // A released lease with no released_at: its start stands in.
+        let (i, _) = f.live("c-g1").unwrap();
+        release(&mut f, "c-g1");
+        f.leases.get_mut(&i).unwrap().released_at = None;
+        left_at(&mut f, "d-g1", 300);
+        lease(&mut f, &r, base(), "g-g1", 5, &p).unwrap();
+        assert_eq!(take_seat(&mut f, "g-g1", 4).unwrap(), 2, "c's seat: started at 1, before d left at 300");
     }
 
     #[test]

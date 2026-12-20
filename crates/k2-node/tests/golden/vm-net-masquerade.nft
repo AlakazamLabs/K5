@@ -48,6 +48,8 @@ table inet k2vf29c4549775c {
 		tcp dport { 25, 465, 587 } drop
 		ct state new limit rate over 50/second burst 100 packets jump new_over
 		ct state new ct count over 4096 jump flows_over
+		ct state new ct mark set 0xf29c4549
+		ct mark != 0xf29c4549 drop
 		accept
 	}
 	chain new_over {
@@ -60,7 +62,7 @@ table inet k2vf29c4549775c {
 	}
 	chain to_vm {
 		meta nfproto ipv6 drop
-		ct state established,related accept
+		ct state established,related ct mark 0xf29c4549 accept
 		drop
 	}
 	chain to_host {

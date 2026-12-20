@@ -49,6 +49,13 @@
 //! read). No DNAT, ever: no rule here or in [`super::vmnet`] opens anything
 //! inbound.
 //!
+//! **Flows.** Each VM's table marks its flows with the VM's conntrack
+//! mark and passes only flows with it ([`super::vmnet::ct_mark`]); its
+//! network goes down tap first, then its flows are flushed by that mark
+//! ([`ct_flush_mark`], ctnetlink), then its table. A flow of an ended VM
+//! never reaches the next VM on its /30, and ended VMs'
+//! flows don't fill the conntrack table that `max_vms` sizes.
+//!
 //! Only fixed argv (`ip`, `nft -f -`), never a shell; every name is
 //! checked ([`valid_ifname`], [`is_vm_table`]) before it reaches a command
 //! or a `/proc/sys` path.
@@ -572,7 +579,8 @@ pub trait VmNetHost {
     /// was made.
     fn up(&self, key: &str, index: u32, uids: VmUids) -> Result<(), String>;
     /// Take VM `key`'s network down (fine if it has none): its forwarding,
-    /// its tap, its table; the uplink's forwarding once no VM tap is left.
+    /// its tap, its flows (conntrack, by its mark), its table; the
+    /// uplink's forwarding once no VM tap is left.
     fn down(&self, key: &str) -> Result<(), String>;
     /// Remove every VM table and tap whose key isn't in `live`. Lines to log.
     fn sweep(&self, live: &[String]) -> Vec<String>;
@@ -628,6 +636,123 @@ fn ip(args: &[String]) -> Result<(), String> {
 /// One atomic `nft -f -`.
 pub fn nft_load(script: &str) -> Result<(), String> {
     run("nft", &strs(&["-f", "-"]), Some(script)).map(|_| ())
+}
+
+/// ctnetlink: `NFNL_SUBSYS_CTNETLINK << 8 | IPCTNL_MSG_CT_DELETE`.
+const CT_DELETE: u16 = (1 << 8) | 2;
+/// `CTA_MARK`, `CTA_MARK_MASK`.
+const CTA_MARK: u16 = 8;
+const CTA_MARK_MASK: u16 = 21;
+/// Netlink header flags.
+const NLM_F_REQUEST: u16 = 1;
+const NLM_F_ACK: u16 = 4;
+
+/// The netlink request that deletes every conntrack entry with `mark`
+/// (pure): `IPCTNL_MSG_CT_DELETE` with no tuple is ctnetlink's flush, and
+/// with `CTA_MARK` and `CTA_MARK_MASK` (all 32 bits) the kernel flushes
+/// only the entries whose mark matches (Linux 4.x on; a kernel built
+/// without conntrack marks refuses it, never flushes everything).
+/// nfgenmsg version 0: any address family. Acked.
+pub fn ct_flush_msg(mark: u32, seq: u32) -> Vec<u8> {
+    let mut m = Vec::with_capacity(36);
+    m.extend_from_slice(&36u32.to_ne_bytes());
+    m.extend_from_slice(&CT_DELETE.to_ne_bytes());
+    m.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
+    m.extend_from_slice(&seq.to_ne_bytes());
+    m.extend_from_slice(&0u32.to_ne_bytes());
+    // nfgenmsg: AF_INET, version 0, res_id 0.
+    m.extend_from_slice(&[2, 0, 0, 0]);
+    for (ty, v) in [(CTA_MARK, mark), (CTA_MARK_MASK, u32::MAX)] {
+        m.extend_from_slice(&8u16.to_ne_bytes());
+        m.extend_from_slice(&ty.to_ne_bytes());
+        m.extend_from_slice(&v.to_be_bytes());
+    }
+    m
+}
+
+/// The kernel's answer to [`ct_flush_msg`] `seq`: `Ok` for its ack
+/// (`NLMSG_ERROR` with 0), `Err` for an error, `None` if `buf` holds
+/// neither for `seq` (pure).
+pub fn ct_flush_answer(buf: &[u8], seq: u32) -> Option<Result<(), i32>> {
+    let mut at = 0;
+    while buf.len() >= at + 16 {
+        let h = &buf[at..];
+        let len = u32::from_ne_bytes(h[0..4].try_into().ok()?) as usize;
+        let ty = u16::from_ne_bytes(h[4..6].try_into().ok()?);
+        let s = u32::from_ne_bytes(h[8..12].try_into().ok()?);
+        if len < 16 || at + len > buf.len() {
+            return None;
+        }
+        // NLMSG_ERROR: an i32 error after the header (0 is the ack).
+        if ty == 2 && s == seq && len >= 20 {
+            let e = i32::from_ne_bytes(h[16..20].try_into().ok()?);
+            return Some(if e == 0 { Ok(()) } else { Err(-e) });
+        }
+        at += (len + 3) & !3;
+    }
+    None
+}
+
+/// Delete every conntrack entry carrying `mark` ([`super::vmnet::ct_mark`])
+/// through ctnetlink, and wait for the kernel's ack. No `conntrack` tool:
+/// one netlink message, like [`NetEvents`]' sockets.
+#[cfg(target_os = "linux")]
+pub fn ct_flush_mark(mark: u32) -> Result<(), String> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let msg = ct_flush_msg(mark, seq);
+    let fail = |what: &str| format!("conntrack flush of mark {mark:#010x}: {what}: {}", std::io::Error::last_os_error());
+    // SAFETY: a fresh socket we own; sendto/recv with buffers and a
+    // zeroed sockaddr_nl we own, each alive for the call.
+    unsafe {
+        let fd = libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_NETFILTER);
+        if fd < 0 {
+            return Err(fail("socket"));
+        }
+        let fd = OwnedFd::from_raw_fd(fd);
+        let tv = libc::timeval { tv_sec: 5, tv_usec: 0 };
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&tv as *const libc::timeval).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        );
+        let mut sa: libc::sockaddr_nl = std::mem::zeroed();
+        sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+        let sent = libc::sendto(
+            fd.as_raw_fd(),
+            msg.as_ptr().cast(),
+            msg.len(),
+            0,
+            (&sa as *const libc::sockaddr_nl).cast(),
+            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        );
+        if sent != msg.len() as isize {
+            return Err(fail("send"));
+        }
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = libc::recv(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0);
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(fail("no answer"));
+            }
+            match ct_flush_answer(&buf[..n as usize], seq) {
+                Some(Ok(())) => return Ok(()),
+                Some(Err(e)) => return Err(format!("conntrack flush of mark {mark:#010x}: {}", std::io::Error::from_raw_os_error(e))),
+                None => {}
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn ct_flush_mark(_mark: u32) -> Result<(), String> {
+    Err("conntrack: Linux only".into())
 }
 
 /// The inet tables loaded now.
@@ -868,6 +993,8 @@ impl VmNetHost for SystemNet {
     fn down(&self, key: &str) -> Result<(), String> {
         let tap = tap_name(key);
         let mut errs = Vec::new();
+        // It had a network here if its tap or its table is (unknown: yes).
+        let had = links_now().contains(&tap) || tables_now().map_or(true, |t| t.contains(&tap));
         if links_now().contains(&tap) {
             let _ = write_sysctl(&forwarding_path(&tap), "0");
             if let Err(e) = ip(&del_argv(&tap)) {
@@ -877,7 +1004,12 @@ impl VmNetHost for SystemNet {
             }
         }
         if !links_now().contains(&tap) {
-            if let Err(e) = remove_vm_table(key).and_then(|s| nft_load(&s)) {
+            // Its flows, then its table: a flow it left would reach the next
+            // VM on its /30. A failed flush keeps the table (its to_vm still
+            // wants the mark) and so the lease, and the next try flushes
+            // again.
+            let flushed = if had { flush_flows(&tap) } else { Ok(()) };
+            if let Err(e) = flushed.and_then(|()| remove_vm_table(key).and_then(|s| nft_load(&s))) {
                 errs.push(e);
             }
         }
@@ -907,7 +1039,7 @@ impl VmNetHost for SystemNet {
         }
         for table in &plan.tables {
             let s = format!("add table inet {table}\ndelete table inet {table}\n");
-            match nft_load(&s) {
+            match flush_flows(table).and_then(|()| nft_load(&s)) {
                 Ok(()) => out.push(format!("VM network: table {table} had no live VM; removed")),
                 Err(e) => out.push(format!("VM network: table {table}: {e}")),
             }
@@ -927,6 +1059,12 @@ impl VmNetHost for SystemNet {
         }
         out
     }
+}
+
+/// Flush the conntrack entries of the VM whose tap is `tap` (its mark).
+fn flush_flows(tap: &str) -> Result<(), String> {
+    let mark = super::vmnet::ct_mark(tap).ok_or_else(|| format!("{tap}: not a VM tap"))?;
+    ct_flush_mark(mark)
 }
 
 /// What a sweep removes.
@@ -1681,12 +1819,12 @@ mod tests {
             table_holds(&vm_json(t, hits), t, &vm, &blocks).unwrap();
         }
         let e = |j: String| table_holds(&j, t, &vm, &blocks).unwrap_err();
-        assert!(e(flushed(&vm_json(t, 0), FROM_VM)).contains("chain from_vm: 0 rule(s), root loads 9"));
+        assert!(e(flushed(&vm_json(t, 0), FROM_VM)).contains("chain from_vm: 0 rule(s), root loads 11"));
         assert!(e(flushed(&vm_json(t, 0), "to_host")).contains("chain to_host: 0 rule(s), root loads 1"));
         let one_more = edit(&vm_json(t, 0), |i| {
             i.push(serde_json::json!({"rule": {"family": "inet", "table": t, "chain": FROM_VM, "handle": 999, "expr": [{"accept": null}]}}))
         });
-        assert!(e(one_more).contains("chain from_vm: 10 rule(s)"));
+        assert!(e(one_more).contains("chain from_vm: 12 rule(s)"));
         let gone = edit(&vm_json(t, 0), |i| i.retain(|i| i["chain"]["name"] != "to_vm"));
         assert!(e(gone).contains("chain to_vm is gone"));
         let accept_host = HOST_JSON.replace(r#""policy": "drop""#, r#""policy": "accept""#);
@@ -1842,6 +1980,46 @@ mod tests {
             ]
         );
         assert_eq!(forwarding_path("eno1"), Path::new("/proc/sys/net/ipv4/conf/eno1/forwarding"));
+    }
+
+    /// Root flushes an ended VM's flows by its mark, all 32 bits of it,
+    /// with ctnetlink's filtered flush (no tuple), and waits for the
+    /// kernel's own ack.
+    #[test]
+    fn the_flush_asks_for_one_mark_and_waits_for_the_ack() {
+        let m = ct_flush_msg(0xf29c_4549, 7);
+        assert_eq!(m.len(), 36);
+        assert_eq!(u32::from_ne_bytes(m[0..4].try_into().unwrap()), 36);
+        assert_eq!(u16::from_ne_bytes(m[4..6].try_into().unwrap()), 0x0102, "ctnetlink, IPCTNL_MSG_CT_DELETE");
+        assert_eq!(u16::from_ne_bytes(m[6..8].try_into().unwrap()), 1 | 4, "a request, acked");
+        assert_eq!(u32::from_ne_bytes(m[8..12].try_into().unwrap()), 7);
+        assert_eq!(m[16..20], [2, 0, 0, 0], "nfgenmsg version 0");
+        // CTA_MARK (8) and CTA_MARK_MASK (21), big-endian values; no
+        // CTA_TUPLE_*, so it is the flush, filtered.
+        assert_eq!(u16::from_ne_bytes(m[20..22].try_into().unwrap()), 8);
+        assert_eq!(u16::from_ne_bytes(m[22..24].try_into().unwrap()), 8);
+        assert_eq!(m[24..28], [0xf2, 0x9c, 0x45, 0x49]);
+        assert_eq!(u16::from_ne_bytes(m[28..30].try_into().unwrap()), 8);
+        assert_eq!(u16::from_ne_bytes(m[30..32].try_into().unwrap()), 21);
+        assert_eq!(m[32..36], [0xff; 4], "the mask: every bit");
+        let answer = |seq: u32, err: i32| {
+            let mut a = Vec::new();
+            a.extend_from_slice(&36u32.to_ne_bytes());
+            a.extend_from_slice(&2u16.to_ne_bytes());
+            a.extend_from_slice(&0u16.to_ne_bytes());
+            a.extend_from_slice(&seq.to_ne_bytes());
+            a.extend_from_slice(&0u32.to_ne_bytes());
+            a.extend_from_slice(&err.to_ne_bytes());
+            a.extend_from_slice(&m[..16]);
+            a
+        };
+        assert_eq!(ct_flush_answer(&answer(7, 0), 7), Some(Ok(())));
+        assert_eq!(ct_flush_answer(&answer(7, -95), 7), Some(Err(95)), "EOPNOTSUPP: no conntrack marks here");
+        assert_eq!(ct_flush_answer(&answer(6, 0), 7), None, "another request's");
+        assert_eq!(ct_flush_answer(&answer(7, 0)[..20], 7), None, "cut short");
+        let mut two = answer(6, 0);
+        two.extend(answer(7, -1));
+        assert_eq!(ct_flush_answer(&two, 7), Some(Err(1)));
     }
 
     /// The table loads before the tap exists, so the lock-free guard never

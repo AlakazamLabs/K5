@@ -22,10 +22,12 @@
 //!   address of the host, the infra ranges, the VM range); mail ports
 //!   25/465/587 dropped; new flows (TCP and UDP) over a per-VM rate, and
 //!   more live flows than a per-VM cap, dropped and logged with the tap
-//!   name, which the lease maps back to the job (rate-limited logs); the
-//!   rest accepted.
-//! - `forward`, to the tap: only established and related flows. No
-//!   inbound, no DNAT.
+//!   name, which the lease maps back to the job (rate-limited logs); a
+//!   new flow marked with the VM's conntrack mark ([`ct_mark`]) and a
+//!   flow with another mark dropped; the rest accepted.
+//! - `forward`, to the tap: only established and related flows that carry
+//!   the VM's mark, so a flow an earlier VM on the same /30 left behind
+//!   never reaches this one. No inbound, no DNAT.
 //! - `input`, from the tap: everything dropped (the host, any address of
 //!   it). The host resolver (a later S3 step) will open 53 to the gateway
 //!   only. Until then a guest reaches public resolvers on 53 like any
@@ -253,6 +255,33 @@ impl VmNet {
     }
 }
 
+/// The conntrack mark of the VM whose tap (and table) is `tap`: the
+/// first 32 bits of the tap name's hash, never 0 (the mark
+/// of every flow nobody marked). Its table sets it on each new flow from
+/// the VM and lets through only flows that carry it, both ways; root
+/// flushes the flows that carry it when the VM's network goes
+/// ([`super::vmnethost::ct_flush_mark`]). So a flow of an ended VM never
+/// reaches the next VM on its /30, even if one outlives the flush. A
+/// start whose mark a live VM has is refused ([`mark_taken`]); the name
+/// alone gives it, so the sweep finds it for a table with no lease.
+pub fn ct_mark(tap: &str) -> Option<u32> {
+    if !is_vm_table(tap) {
+        return None;
+    }
+    u32::from_str_radix(&tap[3..11], 16).ok().map(|m| m.max(1))
+}
+
+/// Another live VM with `key`'s conntrack mark ([`ct_mark`]; a tap name
+/// clash is one too): its start is refused.
+pub fn mark_taken<'a>(key: &str, live: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let t = tap_name(key);
+    live.into_iter().find(|k| *k != key && same_mark(&t, &tap_name(k)))
+}
+
+fn same_mark(a: &str, b: &str) -> bool {
+    ct_mark(a) == ct_mark(b)
+}
+
 /// The nft log prefix for a VM's trips (the Steward's point 8): its tap
 /// name, never the key (the kernel log reaches the journal and the `adm`
 /// group, and the key is what VmStatus takes; m_cZJ0Fq1Tfg). The tap name
@@ -308,6 +337,8 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
          \t\ttcp dport {{ {mail} }} drop\n\
          \t\tct state new limit rate over {per}/second burst {burst} packets jump new_over\n\
          \t\tct state new ct count over {flows} jump flows_over\n\
+         \t\tct state new ct mark set {mark}\n\
+         \t\tct mark != {mark} drop\n\
          \t\taccept\n\
          \t}}\n\
          \tchain new_over {{\n\
@@ -320,7 +351,7 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
          \t}}\n\
          \tchain to_vm {{\n\
          \t\tmeta nfproto ipv6 drop\n\
-         \t\tct state established,related accept\n\
+         \t\tct state established,related ct mark {mark} accept\n\
          \t\tdrop\n\
          \t}}\n\
          \tchain to_host {{\n\
@@ -334,6 +365,7 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
         per = n.new_per_sec,
         burst = n.new_burst,
         flows = n.max_flows,
+        mark = format!("{:#010x}", ct_mark(&tap).ok_or("no conntrack mark for the tap")?),
         p_new = log_prefix(&tap, "new flows over"),
         p_flows = log_prefix(&tap, "flows over"),
     ));
@@ -641,7 +673,7 @@ mod tests {
             chains: vec![
                 c("forward", base("filter", "forward", 0, "accept"), 2),
                 c("input", base("filter", "input", 0, "accept"), 1),
-                c(FROM_VM, None, 9),
+                c(FROM_VM, None, 11),
                 c("new_over", None, 2),
                 c("flows_over", None, 2),
                 c("to_vm", None, 3),
@@ -717,6 +749,45 @@ mod tests {
         assert_eq!(Cidr::parse("1.2.3.4").unwrap().to_string(), "1.2.3.4/32");
         assert!(Cidr::parse("10.0.0.0/8").unwrap().contains("10.9.8.7".parse().unwrap()));
         assert!(!Cidr::parse("10.0.0.0/8").unwrap().contains("11.0.0.1".parse().unwrap()));
+    }
+
+    /// Each new flow from the VM carries its conntrack mark, and only flows
+    /// with that mark pass either way, so a flow an ended VM left on the
+    /// same /30 never reaches the next VM there.
+    #[test]
+    fn a_vm_s_flows_carry_its_mark_both_ways() {
+        let t = vm_table(&net()).unwrap();
+        let tap = tap_name(KEY);
+        assert_eq!(tap, "k2vf29c4549775c");
+        assert_eq!(ct_mark(&tap), Some(0xf29c_4549));
+        let chain = |name: &str| -> Vec<String> {
+            let c = t.split(&format!("chain {name} {{\n")).nth(1).unwrap().split("\t}\n").next().unwrap();
+            c.lines().map(|l| l.trim().to_string()).collect()
+        };
+        let from_vm = chain(FROM_VM);
+        let n = from_vm.len();
+        assert_eq!(
+            from_vm[n - 3..],
+            ["ct state new ct mark set 0xf29c4549", "ct mark != 0xf29c4549 drop", "accept"],
+            "marked last, after every drop and cap: {from_vm:?}"
+        );
+        assert_eq!(chain("to_vm"), ["meta nfproto ipv6 drop", "ct state established,related ct mark 0xf29c4549 accept", "drop"]);
+        assert!(!t.contains("ct state established,related accept"), "no reply passes without the mark");
+        // Never 0 (every unmarked flow's), only for our names.
+        assert_eq!(ct_mark("k2v00000000ffff"), Some(1));
+        assert_eq!(ct_mark("k2v00000001ffff"), Some(1));
+        assert_eq!(ct_mark("k2vm_host"), None);
+        assert_eq!(ct_mark("eno1"), None);
+    }
+
+    #[test]
+    fn a_mark_clash_with_a_live_vm_is_found() {
+        assert_eq!(mark_taken(KEY, [KEY]), None, "itself isn't a clash");
+        let other = format!("{}-g2", "bb".repeat(16));
+        assert_eq!(mark_taken(KEY, [other.as_str()]), None);
+        // Two taps whose names differ in the last four digits share a mark.
+        assert!(same_mark("k2vf29c4549775c", "k2vf29c4549aaaa"));
+        assert!(!same_mark("k2vf29c4549775c", "k2vf29c4548775c"));
     }
 
     #[test]

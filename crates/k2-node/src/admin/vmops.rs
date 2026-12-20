@@ -85,7 +85,7 @@ use super::vmlease::{
     lease, read_leases_checked, release, set_kept, set_owner, take_seat, worker_unit, write_leases, UnitRun, VmLease, VmLeaseFile, VmProbe,
     LEASE_FILE, VM_KEY_IN_USE,
 };
-use super::vmnet::name_taken;
+use super::vmnet::{mark_taken, name_taken};
 use super::vmnethost::{SystemNet, VmNetHost};
 use super::vmquota::{FsQuota, NoQuota, QuotaKind, VmQuota};
 
@@ -577,9 +577,10 @@ pub fn start_vm(
     let mut leases = read_leases_checked(&lease_path, &h.jail_base(), h.probe)?;
     if g.start().network == VmNetwork::Public {
         let live = leases.leases.values().filter(|l| !l.released).map(|l| l.key.as_str());
-        if let Some(other) = name_taken(&key, live) {
-            crate::nlog!("admin executor: VM {key}: its tap name is live VM {other}'s; refused");
-            return Err(refuse(VM_KEY_IN_USE, "another live VM has this VM's tap and table name"));
+        // The mark covers the name: a tap name clash is a mark clash.
+        if let Some(other) = mark_taken(&key, live) {
+            crate::nlog!("admin executor: VM {key}: its tap name or conntrack mark is live VM {other}'s; refused");
+            return Err(refuse(VM_KEY_IN_USE, "another live VM has this VM's tap name or conntrack mark"));
         }
     }
     let (_, uids) = lease(&mut leases, &h.cfg.ids, &h.jail_base(), &key, now, h.probe)?;
@@ -2504,6 +2505,7 @@ mod tests {
             account: String::new(),
             ws_key: String::new(),
             seat: None,
+            released_at: None,
         };
         assert!(!owned_by(&old, "", ""));
         old.account = ACCT.into();
