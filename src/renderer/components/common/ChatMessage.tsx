@@ -61,7 +61,9 @@ const CHAT_COMPONENTS_WITH_REFS: Components = {
  *  (`  \\n`). No extra remark plugin — Vite on tauri-dev failed to
  *  resolve `remark-breaks` even after bun install. Lines inside a fenced
  *  code block are left alone: there the two spaces would be part of the
- *  code (and of what its Copy button copies). */
+ *  code (and of what its Copy button copies). A line ending in a backslash
+ *  is CommonMark's own hard break, so it is left to it too: the backslash
+ *  is consumed rather than shown. */
 export function chatHardBreaks(text: string): string {
   const lines = text.split('\n')
   let fence: { char: string; len: number } | null = null
@@ -79,7 +81,11 @@ export function chatHardBreaks(text: string): string {
       fence = { char: m[1][0], len: m[1].length }
       inCode = true
     }
-    if (i < lines.length - 1) out += line + (inCode ? '\n' : '  \n')
+    // A line that already ends in a hard break of its own (a backslash, the
+    // last of an odd run, so not an escaped one) keeps it as is: two spaces
+    // after it would leave the backslash as text before the break.
+    const ownBreak = !inCode && /(?:^|[^\\])(?:\\\\)*\\$/.test(line)
+    if (i < lines.length - 1) out += line + (inCode || ownBreak ? '\n' : '  \n')
     else out += line
   }
   return out

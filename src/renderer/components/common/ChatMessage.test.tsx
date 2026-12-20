@@ -201,6 +201,38 @@ describe('copy buttons in chat markdown', () => {
     expect(chatHardBreaks('````\n```\nx\n````\ny\nz')).toBe('````\n```\nx\n````\ny  \nz')
   })
 
+  it('guard: a line ending in a backslash is a hard break, and the backslash is not shown', () => {
+    expect(chatHardBreaks('First line\\\nsecond line')).toBe('First line\\\nsecond line')
+    const { container } = render(<ChatMessageBody text={'**I.** First line\\\nsecond line after a backslash break.'} />)
+    expect(container.querySelectorAll('br')).toHaveLength(1)
+    expect(container.textContent).not.toContain('\\')
+    expect(container.textContent).toContain('First line')
+    expect(container.textContent).toContain('second line after a backslash break.')
+  })
+
+  it('guard: other backslashes stay: an escaped one at a line end, Windows paths in text and in code', () => {
+    // Two backslashes are one shown backslash, then the chat's own break.
+    expect(chatHardBreaks('ends in \\\\\nnext')).toBe('ends in \\\\  \nnext')
+    const { container } = render(
+      <ChatMessageBody text={'Open C:\\Users\\sample\\notes here\nRun `dir C:\\Users\\sample\\`\nends in \\\\\nlast'} />,
+    )
+    const text = container.textContent ?? ''
+    expect(text).toContain('Open C:\\Users\\sample\\notes here')
+    expect(container.querySelector('code')?.textContent).toBe('dir C:\\Users\\sample\\')
+    expect(text).toContain('ends in \\')
+    expect(container.querySelectorAll('br')).toHaveLength(3)
+    // In a fenced block a trailing backslash is code, left exactly as typed.
+    expect(chatHardBreaks('```\na \\\nb\n```')).toBe('```\na \\\nb\n```')
+    const { container: fenced } = render(<ChatMessageBody text={'```\ncopy C:\\a \\\nb\n```'} />)
+    expect(fenced.querySelector('pre')?.textContent).toContain('copy C:\\a \\\nb')
+  })
+
+  it('guard: two trailing spaces still break, and 1) still renders as a numbered list', () => {
+    const { container } = render(<ChatMessageBody text={'one  \ntwo\n\n1) first\n2) second'} />)
+    expect(container.querySelectorAll('p br')).toHaveLength(1)
+    expect(container.querySelectorAll('ol > li')).toHaveLength(2)
+  })
+
   it('a code block Copy copies the raw code: no fence, no trailing newline, no hard-break spaces', async () => {
     const text = 'Run this:\n```bash\ncargo test -p k2-core\nbun run typecheck\n```\nthen tell me'
     const { container } = render(<ChatMessageBody text={text} />)
