@@ -587,6 +587,11 @@ fn db_answers_as_the_shell_does() {
             &["revoke", "w2", "--db", "d"],
             vec![ok(r#"{"ok":true,"name":"d","projectId":"p2","apps":[]}"#)],
         ),
+        ok_owner(
+            "revoke, with notes",
+            &["revoke", "w2", "--db", "d"],
+            vec![ok(r#"{"ok":true,"name":"d","projectId":"p2","notes":["a view runs as its caller é",null]}"#)],
+        ),
         // covers: db reset-password
         ok_owner(
             "reset-password",

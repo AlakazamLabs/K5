@@ -476,7 +476,7 @@ elif verb == "grant":
     for a in d.get("apps") or []:
         print("app:      %s" % a.get("note"))
 elif verb == "revoke":
-    print("revoked %s from %s" % (d.get("name"), d.get("projectId")))
+    print("revoked %s from %s" % (d.get("name"), d.get("projectId")) + "".join("\nnote: %s" % n for n in d.get("notes") or []))
     for a in d.get("apps") or []:
         print("app:      %s" % a.get("note"))
 elif verb == "bind":

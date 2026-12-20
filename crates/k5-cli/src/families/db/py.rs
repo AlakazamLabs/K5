@@ -1399,11 +1399,14 @@ impl Py<'_> {
                 self.apps(d, line::GRANT_APPS, line::GRANT_APP)
             }
             Verb::Revoke => {
-                let t = format!(
+                let mut t = format!(
                     "revoked {} from {}",
                     gs!(d, "name", line::REVOKE),
                     st(at(d, "projectId"))
                 );
+                for n in py_iter(&or(at(d, "notes"), empty_list()), line::REVOKE)? {
+                    t.push_str(&format!("\nnote: {}", st(Some(&n))));
+                }
                 self.print(t);
                 self.apps(d, line::REVOKE_APPS, line::REVOKE_APP)
             }

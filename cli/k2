@@ -79302,6 +79302,18 @@ BYO BFF (principal helpers)
   as the guest lane's. K2 owns the `k2` helpers and puts them back after
   every migrate: never define them in a migration.
 
+POLICIES ON A SHARED DATABASE
+  A grant's rights are on a role of its own (`policyRole` in the answer of
+  `k2 db grant … --json`); the other workspace's login, its sessions and
+  its Apps all have it. So a policy, view or function names that role and
+  never the login `ws_…_agent`:
+    pg_has_role(current_user, '<policyRole>', 'member')
+  A SECURITY DEFINER function a policy needs belongs in a migration, so
+  that it is the database's own. One that another workspace made runs with
+  its caller's rights once that access is taken away or the database is
+  restored or switched; the answer names each, and `k2 db doctor` lists
+  them before.
+
 POLICIES: ALWAYS WRAP THE CALL IN (SELECT …)
   USING (owner = (SELECT k2.skin_uid())), never USING (owner = k2.skin_uid()).
   Bare, Postgres may call it again for every row it reads; in a (SELECT …)
@@ -116178,7 +116190,7 @@ elif verb == "grant":
     for a in d.get("apps") or []:
         print("app:      %s" % a.get("note"))
 elif verb == "revoke":
-    print("revoked %s from %s" % (d.get("name"), d.get("projectId")))
+    print("revoked %s from %s" % (d.get("name"), d.get("projectId")) + "".join("\nnote: %s" % n for n in d.get("notes") or []))
     for a in d.get("apps") or []:
         print("app:      %s" % a.get("note"))
 elif verb == "bind":
