@@ -4410,3 +4410,7 @@ mod post_rekey_tests;
 // Posts, reads and answers while the Thread store's disk is full, and after.
 #[path = "store_refusal_tests.rs"]
 mod store_refusal;
+
+// home-badge-chats-v1 (0.47.7): agents' pushes follow the person's Home.
+#[path = "home_push_tests.rs"]
+mod home_push;
