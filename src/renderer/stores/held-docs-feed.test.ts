@@ -7,6 +7,10 @@ const h = vi.hoisted(() => ({
   hello: new Set<() => void>(),
   resync: new Set<() => void>(),
   fetch: vi.fn(),
+  host: null as null | (() => void),
+}))
+vi.mock('@/stores/connect-host', () => ({
+  onActiveHostChange: (fn: () => void) => ((h.host = fn), () => {}),
 }))
 vi.mock('@/stores/session-events', () => ({
   onDocPresenceChanged: (_s: unknown, fn: (e: { projectId?: string; workspace: string; revision: number }) => void) => (h.presence.add(fn), () => void h.presence.delete(fn)),
@@ -17,7 +21,7 @@ vi.mock('@/lib/held-docs/held-docs-source', () => ({ fetchHeldDocs: h.fetch }))
 
 import { fakeScope } from '@/test-utils/fake-scope'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { HELD_DOCS_FIRST_READ_MS, HELD_DOCS_LINGER_MS, heldDocsKey, resetHeldDocsFeedForTests, setHeldDocsFirstReadMsForTests, subscribeHeldDocs, useHeldDocsFeed } from './held-docs-feed'
+import { HELD_DOCS_FIRST_READ_MS, HELD_DOCS_LINGER_MS, heldDocsKey, presenceEventIsFor, resetHeldDocsFeedForTests, setHeldDocsFirstReadMsForTests, subscribeHeldDocs, useHeldDocsFeed } from './held-docs-feed'
 
 const scope = fakeScope('studio.example.k2.dev')
 const KEY = heldDocsKey(scope, 'p-website')
@@ -162,6 +166,73 @@ describe('the held-docs feed', () => {
     await vi.advanceTimersByTimeAsync(HELD_DOCS_FIRST_READ_MS * 2)
     expect(h.fetch).toHaveBeenCalledTimes(1)
     stop()
+  })
+
+  it('guard: a host switch drops the primary answers, cancels their reads, and reads again from the new server', async () => {
+    vi.useFakeTimers()
+    setHeldDocsFirstReadMsForTests(HELD_DOCS_FIRST_READ_MS)
+    const primary = { ...fakeScope('studio.example.k2.dev'), id: 'primary', isPrimary: true }
+    // Shown now, answered.
+    const stop = subscribeHeldDocs(primary, 'p-website', ROOT)
+    await vi.advanceTimersByTimeAsync(HELD_DOCS_FIRST_READ_MS)
+    expect(h.fetch).toHaveBeenCalledTimes(1)
+    // Left a moment ago (still lingering), and one never read: its first read is pending.
+    subscribeHeldDocs(primary, 'p-old', '/home/alex/projects/old')()
+    const pending = subscribeHeldDocs(primary, 'p-new', '/home/alex/projects/new')
+    pending()
+    expect(useHeldDocsFeed.getState().entries['primary|p-website']?.status).toBe('ready')
+    h.fetch.mockClear()
+    h.host?.()
+    // Nothing of the old server's is kept: the shown one waits for the new server's answer.
+    expect(Object.keys(useHeldDocsFeed.getState().entries)).toEqual(['primary|p-website'])
+    expect(useHeldDocsFeed.getState().entries['primary|p-website']).toEqual({ status: 'loading', snap: null })
+    await vi.advanceTimersByTimeAsync(HELD_DOCS_LINGER_MS * 2)
+    // Only the shown workspace is read, once; nothing goes out for the others.
+    expect(h.fetch.mock.calls.map((c) => c[1])).toEqual(['p-website'])
+    expect(useHeldDocsFeed.getState().entries['primary|p-website']?.status).toBe('ready')
+    stop()
+  })
+
+  it('guard: a read cut off by a host switch is ignored; workspace_not_found is an error, not "unsupported"', async () => {
+    const cut = Object.assign(new Error('host switched'), { name: 'HostSwitchedError' })
+    h.fetch.mockRejectedValueOnce(cut)
+    let stop = subscribeHeldDocs(scope, 'p-website', ROOT)
+    await flush()
+    expect(useHeldDocsFeed.getState().entries[KEY]?.status).toBe('loading')
+    stop()
+    resetHeldDocsFeedForTests()
+    setHeldDocsFirstReadMsForTests(0)
+    h.fetch.mockRejectedValueOnce(new DaemonHttpError("no workspace 'p-website' on this server", 404, 'workspace_not_found'))
+    stop = subscribeHeldDocs(scope, 'p-website', ROOT)
+    await flush()
+    expect(useHeldDocsFeed.getState().entries[KEY]?.status).toBe('error')
+    stop()
+  })
+
+  it('guard: nobody reading, nothing sent: the first read is cancelled when the last reader goes', async () => {
+    vi.useFakeTimers()
+    setHeldDocsFirstReadMsForTests(HELD_DOCS_FIRST_READ_MS)
+    const stop = subscribeHeldDocs(scope, 'p-website', ROOT)
+    await vi.advanceTimersByTimeAsync(HELD_DOCS_FIRST_READ_MS - 100)
+    stop()
+    await vi.advanceTimersByTimeAsync(HELD_DOCS_LINGER_MS * 2)
+    expect(h.fetch).toHaveBeenCalledTimes(0)
+  })
+
+  it('guard: the entry goes with the listeners, so an old count never flashes on a return', async () => {
+    vi.useFakeTimers()
+    const stop = subscribeHeldDocs(scope, 'p-website', ROOT)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useHeldDocsFeed.getState().entries[KEY]?.status).toBe('ready')
+    stop()
+    await vi.advanceTimersByTimeAsync(HELD_DOCS_LINGER_MS + 1)
+    expect(useHeldDocsFeed.getState().entries[KEY]).toBeUndefined()
+  })
+
+  it('guard: an event names the workspace by its folder whatever the separators (a Windows server)', () => {
+    expect(presenceEventIsFor({ workspace: 'C:\\Users\\alex\\ws\\' }, 'p-ws', 'C:/Users/alex/ws')).toBe(true)
+    expect(presenceEventIsFor({ workspace: 'c:\\users\\alex\\ws' }, 'p-ws', 'C:\\Users\\alex\\ws')).toBe(true)
+    expect(presenceEventIsFor({ workspace: 'C:\\Users\\alex\\other' }, 'p-ws', 'C:\\Users\\alex\\ws')).toBe(false)
   })
 
   it('a server without the route is unsupported (the button hides)', async () => {

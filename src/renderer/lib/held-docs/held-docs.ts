@@ -10,6 +10,8 @@
 //
 // Pure: the parse, the count, the grouping by agent and the words.
 
+import { isWindowsPath } from '@/lib/drop-payload'
+
 /** An agent in a held doc. */
 export interface HeldDocAgent {
   id: string
@@ -158,6 +160,8 @@ export function clockTime(atMs: number): string {
 /** How long, from when it joined: "just now" under a minute, "for 12 min"
  *  under an hour, then "since 1:17 PM" (with the day when it wasn't today). */
 export function sinceLabel(openedAt: number, nowMs: number, clock: (atMs: number) => string = clockTime): string {
+  // No join time from the daemon: say nothing rather than 1970.
+  if (!(openedAt > 0)) return ''
   const ago = Math.max(0, nowMs - openedAt)
   if (ago < 60_000) return 'just now'
   if (ago < 3_600_000) return `for ${Math.floor(ago / 60_000)} min`
@@ -178,9 +182,23 @@ export function splitDocPath(path: string): { name: string; folder: string } {
 /** A workspace-relative path under the workspace's folder: the path a file
  *  tab opens with. */
 export function docAbsPath(root: string, rel: string): string {
-  if (rel.startsWith('/')) return rel
-  return `${root.replace(/\/+$/, '')}/${rel.replace(/^\.\//, '')}`
+  if (rel.startsWith('/') || isWindowsPath(rel)) return rel
+  // A Windows workspace (`C:\…`, `\\server\share`): its file tabs hold
+  // backslash paths, so join with a backslash.
+  const sep = isWindowsPath(root) ? '\\' : '/'
+  const parts = rel.replace(/^\.[\\/]/, '').split(/[\\/]+/).filter(Boolean)
+  return [root.replace(/[\\/]+$/, ''), ...parts].join(sep)
 }
+
+/** One path the same however it is written: forward slashes, no trailing
+ *  separator, and on a Windows path (case-blind there) lower case. */
+export function pathKey(p: string): string {
+  const k = p.replace(/\\/g, '/').replace(/\/+$/, '')
+  return isWindowsPath(p) ? k.toLowerCase() : k
+}
+
+/** Do two paths name the same file? */
+export const samePath = (a: string, b: string): boolean => pathKey(a) === pathKey(b)
 
 /** The button's name and tip: "3 docs agents hold without a tab". */
 export function heldDocsLabel(count: number): string {
@@ -196,9 +214,13 @@ export interface TabsLike {
 
 /** Does the workspace's own layout hold a file tab for `abs`? */
 export function tabsHoldFile(state: TabsLike, abs: string): boolean {
+  const want = pathKey(abs)
   const inTab = (t: TabsLike['tabs'][number]): boolean => {
     for (const pg of t.paneGroups.values()) {
-      for (const it of pg.items) if (it.type === 'file-viewer' && (it.data as { filePath?: unknown } | undefined)?.filePath === abs) return true
+      for (const it of pg.items) {
+        const fp = (it.data as { filePath?: unknown } | undefined)?.filePath
+        if (it.type === 'file-viewer' && typeof fp === 'string' && pathKey(fp) === want) return true
+      }
     }
     return false
   }

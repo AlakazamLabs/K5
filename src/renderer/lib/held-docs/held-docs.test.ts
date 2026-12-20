@@ -113,6 +113,21 @@ describe('the list', () => {
     expect(agentColour('agent:p-gone', projects)).toBeNull()
   })
 
+  it('guard: a Windows workspace joins with backslashes and finds its own tabs', () => {
+    const root = 'C:\\Users\\alex\\ws'
+    expect(docAbsPath(root, 'notes/setup.md')).toBe('C:\\Users\\alex\\ws\\notes\\setup.md')
+    expect(docAbsPath(`${root}\\`, 'README.md')).toBe('C:\\Users\\alex\\ws\\README.md')
+    const state = { tabs: [{ paneGroups: new Map([['pg', { items: [{ type: 'file-viewer', data: { filePath: 'C:\\Users\\alex\\ws\\notes\\setup.md' } }] }]]) }], extraGroups: [] }
+    expect(tabsHoldFile(state, docAbsPath(root, 'notes/setup.md'))).toBe(true)
+    // Case-blind on Windows, and a forward-slash spelling is the same file.
+    expect(tabsHoldFile(state, 'c:/users/alex/ws/notes/setup.md')).toBe(true)
+    expect(tabsHoldFile(state, docAbsPath(root, 'notes/other.md'))).toBe(false)
+  })
+
+  it('says nothing about since without a join time (never 1970)', () => {
+    expect(sinceLabel(0, NOW)).toBe('')
+  })
+
   it('opens a workspace-relative path under the workspace folder', () => {
     expect(docAbsPath('/home/alex/projects/website', 'notes/setup.md')).toBe('/home/alex/projects/website/notes/setup.md')
     expect(docAbsPath('/home/alex/projects/website/', 'README.md')).toBe('/home/alex/projects/website/README.md')

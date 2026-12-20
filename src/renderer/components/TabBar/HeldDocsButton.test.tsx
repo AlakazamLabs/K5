@@ -47,7 +47,7 @@ const projects = create(() => ({ projects: [{ id: 'p-quill', color: '#7c3aed' },
 const room = { scope: fakeScope('studio.example.k2.dev'), tabs, projects } as unknown as Room
 
 async function show(feed: unknown): Promise<HTMLButtonElement> {
-  h.fetch.mockResolvedValue(feed)
+  if (feed !== undefined) h.fetch.mockResolvedValue(feed)
   render(<HeldDocsButtonFor room={room} workspace="p-website" root={ROOT} />)
   await act(async () => {
     for (let i = 0; i < 5; i++) await Promise.resolve()
@@ -195,6 +195,65 @@ describe('the held-docs button', () => {
     expect(row.getAttribute('aria-label')).toMatch(/^Show plan\.md/)
     fireEvent.click(row)
     expect(openFileAsTab).toHaveBeenCalledWith(`${ROOT}/plan.md`)
+  })
+
+  it('guard: Tab leaves the list for the next control, Shift+Tab for the button; never the page body', async () => {
+    h.fetch.mockResolvedValue(FEED)
+    render(
+      <>
+        <HeldDocsButtonFor room={room} workspace="p-website" root={ROOT} />
+        <button type="button" data-next="">next</button>
+      </>,
+    )
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    })
+    const btn = document.querySelector('[data-held-docs-button]') as HTMLButtonElement
+    btn.focus()
+    fireEvent.keyDown(btn, { key: 'ArrowDown' })
+    fireEvent.keyDown(screen.getAllByRole('menuitem')[0], { key: 'Tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('[data-next]'))
+    btn.focus()
+    fireEvent.keyDown(btn, { key: 'ArrowDown' })
+    const items = screen.getAllByRole('menuitem')
+    fireEvent.keyDown(items[items.length - 1], { key: 'Tab', shiftKey: true })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(btn)
+  })
+
+  it('guard: opened before an answer it says it is checking and asks now; never "none"', async () => {
+    h.fetch.mockImplementation(() => new Promise(() => {}))
+    const btn = await show(undefined)
+    h.fetch.mockClear()
+    h.fetch.mockImplementation(() => new Promise(() => {}))
+    fireEvent.click(btn)
+    const box = document.querySelector('[data-held-docs-note]') as HTMLElement
+    expect(box.getAttribute('data-held-docs-note')).toBe('loading')
+    expect(box.textContent).toContain('Checking')
+    expect(box.textContent).not.toContain('No agent has a doc open')
+    // Not named with a count before there is one.
+    expect(btn.getAttribute('aria-label')).toBe('Docs agents have open without a tab')
+  })
+
+  it('guard: a failed read says so and offers Try again, which reads again', async () => {
+    h.fetch.mockRejectedValue(new Error('offline'))
+    const btn = await show(undefined)
+    fireEvent.click(btn)
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    })
+    const box = document.querySelector('[data-held-docs-note]') as HTMLElement
+    expect(box.getAttribute('data-held-docs-note')).toBe('error')
+    expect(box.textContent).not.toContain('No agent has a doc open')
+    h.fetch.mockClear()
+    h.fetch.mockResolvedValue(FEED)
+    fireEvent.click(screen.getByText('Try again'))
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+    })
+    expect(h.fetch).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('menu')).toBeTruthy()
   })
 
   it('an empty list says so plainly', async () => {

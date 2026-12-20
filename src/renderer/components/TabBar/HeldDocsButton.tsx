@@ -23,7 +23,7 @@ import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
 import { useTip } from '@/lib/tip'
 import { badgeText, PAGE_TAB_BADGE_START } from '@/components/TopBar/PageTab'
 import { heldDocsLabel, hiddenSummary, tabsHoldFile } from '@/lib/held-docs/held-docs'
-import { heldDocsKey, subscribeHeldDocs, useHeldDocsFeed } from '@/stores/held-docs-feed'
+import { heldDocsKey, readHeldDocsNow, subscribeHeldDocs, useHeldDocsFeed } from '@/stores/held-docs-feed'
 import { HeldDocsList } from './HeldDocsList'
 
 /** Two stacked pages, the split button's size and weight. */
@@ -52,7 +52,8 @@ export function HeldDocsButtonFor({ room, workspace, root }: { room: Room; works
   const tip = useTip()
   const key = heldDocsKey(room.scope, workspace)
   useEffect(() => subscribeHeldDocs(room.scope, workspace, root), [room.scope, workspace, root])
-  const unsupported = useHeldDocsFeed((s) => s.entries[key]?.status === 'unsupported')
+  const status = useHeldDocsFeed((s) => s.entries[key]?.status ?? 'loading')
+  const unsupported = status === 'unsupported'
   const snap = useHeldDocsFeed((s) => s.entries[key]?.snap ?? null)
   // The daemon's count, less docs this workspace's layout already holds a
   // tab for (a doc just opened leaves at once). With nothing held without a
@@ -63,11 +64,21 @@ export function HeldDocsButtonFor({ room, workspace, root }: { room: Room; works
   const editing = (summary & 1) === 1
   const [open, setOpen] = useState(false)
 
+  // The list never outlives its workspace, or a server without the route.
+  useEffect(() => setOpen(false), [key])
+  useEffect(() => {
+    if (unsupported) setOpen(false)
+  }, [unsupported])
+
   const close = useCallback(() => setOpen(false), [])
-  const menu = useAnchoredMenu<HTMLButtonElement>({ open, onClose: close, width: 'min', minWidth: 320, align: 'end', gap: 2, estimatedHeight: 280, tabOrder: true })
+  // Menu semantics: Tab doesn't walk into the list (Down or Enter does), and
+  // the list itself sends Tab on past the button (HeldDocsList). The list
+  // sizes itself to the window, so no minimum here.
+  const menu = useAnchoredMenu<HTMLButtonElement>({ open, onClose: close, width: 'min', minWidth: 0, align: 'end', gap: 2, estimatedHeight: 280 })
 
   if (unsupported) return null
-  const label = heldDocsLabel(count)
+  // No answer yet: name it without claiming a count.
+  const label = status === 'ready' ? heldDocsLabel(count) : 'Docs agents have open without a tab'
   const text = badgeText(count)
   return (
     <>
@@ -117,7 +128,7 @@ export function HeldDocsButtonFor({ room, workspace, root }: { room: Room; works
           )}
         </span>
       </button>
-      {open && <HeldDocsList menu={menu} room={room} feedKey={key} root={root} onClose={close} />}
+      {open && <HeldDocsList menu={menu} room={room} feedKey={key} root={root} onClose={close} onReadNow={() => readHeldDocsNow(room.scope, workspace)} />}
     </>
   )
 }

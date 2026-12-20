@@ -30,20 +30,45 @@ const LIST_CLOCK_MS = 15_000
 
 const MENU_ITEM = '[role="menuitem"]'
 
+/** What Tab can land on (as useAnchoredMenu counts it). */
+const TABBABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** The first stop after `anchor` in the page's Tab order, outside the list. */
+function stopAfter(anchor: HTMLElement): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>(TABBABLE)) {
+    if (el.tabIndex < 0 || el.closest('[inert]') || el.closest('[data-held-docs-list]') || anchor.contains(el)) continue
+    if (anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) return el
+  }
+  return null
+}
+
 export function HeldDocsList({
   menu,
   room,
   feedKey,
   root,
   onClose,
+  onReadNow,
 }: {
   menu: AnchoredMenu<HTMLButtonElement>
   room: Pick<Room, 'tabs' | 'projects'>
   feedKey: string
   root: string
   onClose: () => void
+  /** Read the daemon's answer now (the list opened without one, or Try again). */
+  onReadNow: () => void
 }): React.JSX.Element | null {
   const feed = useHeldDocsFeed((s) => s.entries[feedKey]?.snap ?? null)
+  const status = useHeldDocsFeed((s) => s.entries[feedKey]?.status ?? 'loading')
+  // No answer yet, or the last read failed: ask now, rather than wait for
+  // the first read's delay. Never say "none" without an answer.
+  const answered = feed !== null
+  useEffect(() => {
+    if (!answered) onReadNow()
+    // Once, as it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // A doc this workspace's layout already holds a tab for counts as having
   // one, as on the button.
   const tabs = useStore(room.tabs, (s) => s.tabs)
@@ -67,12 +92,14 @@ export function HeldDocsList({
   const boxRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const empty = groups.length === 0
-  // Focus goes to the first row, or to the box when there is none, so
-  // Escape always comes back to the button.
+  /** No rows to show: an empty answer, no answer yet, or a failed read. */
+  const note: 'empty' | 'loading' | 'error' | null = !answered ? (status === 'error' ? 'error' : 'loading') : empty ? 'empty' : null
+  // Focus goes to the first row (or Try again), else to the box, so Escape
+  // always comes back to the button.
   useEffect(() => {
-    const first = listRef.current?.querySelector<HTMLElement>(MENU_ITEM)
+    const first = listRef.current?.querySelector<HTMLElement>(MENU_ITEM) ?? boxRef.current?.querySelector<HTMLElement>('[data-held-docs-retry]')
     ;(first ?? boxRef.current)?.focus({ preventScroll: true })
-  }, [empty])
+  }, [empty, note])
 
   const closeToButton = (): void => {
     onClose()
@@ -91,8 +118,14 @@ export function HeldDocsList({
       closeToButton()
       return
     }
+    // Tab leaves the list as it leaves any menu: Shift+Tab back to the
+    // button, Tab on to whatever follows the button. Never to the page body.
     if (e.key === 'Tab') {
+      e.preventDefault()
+      const anchor = menu.anchorRef.current
+      const to = anchor ? (e.shiftKey ? anchor : (stopAfter(anchor) ?? anchor)) : null
       onClose()
+      to?.focus({ preventScroll: true })
       return
     }
     const items = Array.from(listRef.current?.querySelectorAll<HTMLElement>(MENU_ITEM) ?? [])
@@ -117,20 +150,41 @@ export function HeldDocsList({
         {...floatMaterial('popover')}
         // Its rows take the menu rows' shape (MENU_LIST, MENU_ROW).
         data-k2-menu=""
-        role={empty ? 'dialog' : undefined}
-        aria-label={empty ? 'Docs agents have open' : undefined}
+        role={note ? 'dialog' : undefined}
+        aria-label={note ? 'Docs agents have open' : undefined}
+        aria-busy={note === 'loading' ? true : undefined}
+        data-held-docs-note={note ?? undefined}
         tabIndex={-1}
         className="flex max-h-[min(480px,calc(var(--k2-vh)*0.7))] w-[min(360px,calc(var(--k2-vw)-16px))] flex-col border border-[var(--color-border)] bg-[var(--color-bg)] outline-none [box-shadow:var(--shadow-3)]"
         onKeyDown={onKeyDown}
       >
         <div className="px-3 pb-1 pt-2.5">
           <div className="type-name font-semibold text-[var(--color-text-primary)]">Docs agents have open</div>
-          <div className="type-hint text-[var(--color-text-muted)]">
-            {empty ? 'No agent has a doc open right now.' : hidden === 0 ? 'Each one has a tab.' : `${hidden} open without a tab`}
+          <div className="type-hint text-[var(--color-text-muted)]" role={note === 'loading' || note === 'error' ? 'status' : undefined}>
+            {note === 'loading'
+              ? 'Checking…'
+              : note === 'error'
+                ? "Couldn't check which docs agents have open."
+                : note === 'empty'
+                  ? 'No agent has a doc open right now.'
+                  : hidden === 0
+                    ? 'Each one has a tab.'
+                    : `${hidden} open without a tab`}
           </div>
-          {empty ? <div className="type-hint mt-1 text-[var(--color-text-muted)]">When an agent opens a doc without a tab, it shows here.</div> : null}
+          {note === 'empty' ? <div className="type-hint mt-1 text-[var(--color-text-muted)]">When an agent opens a doc without a tab, it shows here.</div> : null}
+          {note === 'error' ? (
+            <button
+              type="button"
+              data-held-docs-retry=""
+              data-k2-focus=""
+              onClick={onReadNow}
+              className="type-hint -ml-2 mt-1 rounded-[var(--radius-control)] px-2 py-1 font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-wash-1)] focus:outline-none"
+            >
+              Try again
+            </button>
+          ) : null}
         </div>
-        {empty ? (
+        {note ? (
           <div className="pb-2" />
         ) : (
           <div ref={listRef} role="menu" aria-label="Docs agents have open" {...MENU_LIST} className="min-h-0 overflow-y-auto">
@@ -183,7 +237,7 @@ function HeldDocRowItem({ row, colour, now, onOpen }: { row: HeldDocRow; colour:
       data-held-doc-row={row.doc.path}
       data-has-tab={row.doc.hasTab ? '' : undefined}
       data-editing={editing ? '' : undefined}
-      aria-label={`${action} ${name}${folder ? ` in ${folder}` : ''}: ${state} ${since}${row.doc.hasTab ? ', has a tab' : ''}`}
+      aria-label={`${action} ${name}${folder ? ` in ${folder}` : ''}: ${state}${since ? ` ${since}` : ''}${row.doc.hasTab ? ', has a tab' : ''}`}
       data-k2-focus=""
       {...MENU_ROW}
       onClick={() => onOpen(row)}
@@ -194,7 +248,8 @@ function HeldDocRowItem({ row, colour, now, onOpen }: { row: HeldDocRow; colour:
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-baseline gap-1.5">
-          <span className="type-control truncate text-[var(--color-text-primary)]">{name}</span>
+          {/* The name keeps its room; a long folder gives way first. */}
+          <span className="type-control max-w-[75%] flex-shrink-0 truncate text-[var(--color-text-primary)]">{name}</span>
           {folder ? <span className="type-hint min-w-0 truncate text-[var(--color-text-muted)]">in {folder}</span> : null}
         </span>
         <span className="type-hint flex items-center gap-1.5 text-[var(--color-text-muted)]">
@@ -206,8 +261,12 @@ function HeldDocRowItem({ row, colour, now, onOpen }: { row: HeldDocRow; colour:
           ) : (
             <span>Viewing</span>
           )}
-          <span aria-hidden="true">·</span>
-          <span data-held-doc-since="">{since}</span>
+          {since ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span data-held-doc-since="">{since}</span>
+            </>
+          ) : null}
           {row.doc.hasTab ? (
             <>
               <span aria-hidden="true">·</span>
