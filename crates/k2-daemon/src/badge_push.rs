@@ -450,6 +450,8 @@ fn ensure_ticker() {
 /// `person` read, muted or answered on some device. Off the caller's
 /// thread: reading totals takes the DB lock, which a route may hold.
 pub fn trigger(person: &str) {
+    #[cfg(test)]
+    test_read_capture::capture_trigger(person);
     let person = person.to_string();
     run_off_thread(move || {
         ensure_ticker();
@@ -603,6 +605,17 @@ pub(crate) mod test_read_capture {
     /// Every alert noted for this chat, in order.
     pub(crate) fn alerts_for(id: &str) -> Vec<AlertNote> {
         ALERTS.lock().expect("alert capture lock").iter().filter(|a| a.2 == id).cloned().collect()
+    }
+
+    static TRIGGERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(crate) fn capture_trigger(person: &str) {
+        TRIGGERS.lock().expect("trigger capture lock").push(person.to_string());
+    }
+
+    /// How many badge triggers `person` has had so far (every test's).
+    pub(crate) fn triggers_for(person: &str) -> usize {
+        TRIGGERS.lock().expect("trigger capture lock").iter().filter(|p| *p == person).count()
     }
 }
 
@@ -1198,9 +1211,10 @@ mod tests {
             preview: String::new(),
             msg: None,
             budget: k2_core::push::ThreadBudget::Thread,
-            chat_counts: None,
+            chat_counts: Some(k2_core::read_state::ChatCounts { chats: 4, home_chats: 2, home_known: true }),
         };
-        let totals = Some(Totals { total: 6, waiting_total: 1, ..Default::default() });
+        let counts = k2_core::read_state::ChatCounts { chats: 4, home_chats: 2, home_known: true };
+        let totals = Some(Totals { total: 6, waiting_total: 1, chats: counts });
         assert_eq!(
             alert_note(&PushEvent::ThreadPost(thread.clone())),
             Some(("gina".to_string(), ReadKind::Thread, "c-1".to_string(), 41, totals))
@@ -1217,10 +1231,15 @@ mod tests {
             count: 1,
             chat_counts: None,
         };
+        // home-badge-chats-v1: an alert without the chat counts told the
+        // phone no chat counts, so nothing is remembered as told (a badge
+        // push with the real ones must not be skipped); the alert counts.
         assert_eq!(
-            alert_note(&PushEvent::ProjectPost(project)),
-            Some(("gina".to_string(), ReadKind::Project, "g-1".to_string(), 8, totals))
+            alert_note(&PushEvent::ProjectPost(project.clone())),
+            Some(("gina".to_string(), ReadKind::Project, "g-1".to_string(), 8, None))
         );
+        let told = k2_core::push::ProjectPush { chat_counts: Some(counts), ..project };
+        assert_eq!(alert_note(&PushEvent::ProjectPost(told)).map(|n| n.4), Some(totals));
         // Totals that aren't numbers aren't told, but the alert still counts.
         let odd = k2_core::push::ThreadPush { unread_total: String::new(), ..thread };
         assert_eq!(alert_note(&PushEvent::ThreadPost(odd)).map(|n| n.4), Some(None));

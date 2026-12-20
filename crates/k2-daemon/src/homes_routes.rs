@@ -437,6 +437,33 @@ mod tests {
         assert!(refuse_outside_person_arm("/cli/thread", false).is_none());
     }
 
+    /// home-badge-chats-v1: a Home edit that changes something can move the
+    /// person's `homeChats` (an agent with unread added or removed), so their
+    /// phones get a badge push; a push that changes nothing sends none.
+    #[test]
+    fn a_home_edit_that_changes_something_triggers_a_badge_push() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        k2_core::connect_users::add_user("hbada", "password123").expect("user");
+        let a = Actor::login("hbada");
+        let call = |path: &str, body: Value| handle(true, path, body.to_string().as_bytes(), &a, &HashMap::new());
+        let r = call(REGISTER_PATH, json!({ "deviceId": "hb-dev", "name": "Ada phone", "platform": "ios" }));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        let triggers = || crate::badge_push::test_read_capture::triggers_for("hbada");
+        let before = triggers();
+        let now = chrono::Utc::now().timestamp_millis();
+        let changes = json!([
+            { "kind": "home", "id": "hb-main", "name": "Main", "order": "V", "updatedAt": now },
+            { "kind": "row", "homeId": "hb-main", "address": "demo::0123456789abcdef", "label": "demo", "order": "V", "updatedAt": now },
+        ]);
+        let r = call(PUSH_PATH, json!({ "deviceId": "hb-dev", "changes": changes }));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(triggers(), before + 1, "a changed Home moves the badge: {}", r.body);
+        let r = call(PUSH_PATH, json!({ "deviceId": "hb-dev", "changes": changes }));
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert_eq!(triggers(), before + 1, "the same items again change nothing: {}", r.body);
+    }
+
     /// The person key, or a loud failure naming the refusal.
     fn person(a: &Actor, what: &str) -> String {
         match person_for(a) {

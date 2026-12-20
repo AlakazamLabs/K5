@@ -786,6 +786,10 @@ pub(crate) mod tests {
         /// Message id → its files; `asked` records each ask's `ask`.
         pub files: Mutex<HashMap<String, super::super::files::FilesSummary>>,
         pub asked: Mutex<Vec<(String, bool)>>,
+        /// Totals that change on every read (`reads` counts them): a push
+        /// that reads twice carries numbers from two moments.
+        pub counting: bool,
+        pub reads: Mutex<i64>,
     }
 
     impl Default for Fake {
@@ -803,6 +807,8 @@ pub(crate) mod tests {
                 badges: Mutex::new(Vec::new()),
                 files: Mutex::new(HashMap::new()),
                 asked: Mutex::new(Vec::new()),
+                counting: false,
+                reads: Mutex::new(0),
             }
         }
     }
@@ -861,7 +867,20 @@ pub(crate) mod tests {
             self.read.lock().unwrap().clone()
         }
         fn totals(&self, _: &str) -> (String, String) {
-            ("3".into(), "1".into())
+            if !self.counting {
+                return ("3".into(), "1".into());
+            }
+            let mut n = self.reads.lock().unwrap();
+            *n += 1;
+            (n.to_string(), "0".into())
+        }
+        fn chat_counts(&self, _: &str) -> Option<k2_core::read_state::ChatCounts> {
+            if !self.counting {
+                return None;
+            }
+            let mut n = self.reads.lock().unwrap();
+            *n += 1;
+            Some(k2_core::read_state::ChatCounts { chats: *n, home_chats: *n, home_known: true })
         }
         fn home_unread(&self, _: &str) -> String {
             "2".into()
@@ -907,6 +926,19 @@ pub(crate) mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    /// home-badge-chats-v1: one totals read per push, so `unreadTotal` and
+    /// the chat counts it carries are from the same moment.
+    #[test]
+    fn a_push_reads_its_totals_and_chat_counts_once() {
+        let env = Fake { counting: true, ..Fake::default() };
+        let mut c = Coalescer::new();
+        assert_eq!(c.on_items(&env, ME, &[dm("1001")], NOW, Instant::now()), 1);
+        let h = env.sent().remove(0);
+        let counts = h.chat_counts.expect("the push carries the chat counts");
+        assert_eq!(h.unread_total, counts.chats.to_string(), "one read: {h:?}");
+        assert_eq!(*env.reads.lock().unwrap(), 1, "one totals read for one push");
     }
 
     /// One DM: one push at once with §5's fields; a second within 45 s is

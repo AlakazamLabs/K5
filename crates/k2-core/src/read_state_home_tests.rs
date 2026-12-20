@@ -163,3 +163,78 @@ fn home_workspaces_match_this_server_only() {
     assert!(!crate::homes_sync::agent_pushes_to(&conn, "owner", &clone, Some(&sid)), "not on the Home");
     assert!(crate::homes_sync::agent_pushes_to(&conn, "ben", &clone, Some(&sid)), "no Home here: as before");
 }
+
+/// A row that names this server by its host key and has no `workspaceId`
+/// (a client that couldn't learn the server id) matches by handle; a row
+/// naming another server's id never matches by a copied workspace id, even
+/// while this server's own id can't be read.
+#[test]
+fn a_host_key_row_matches_by_handle_and_an_unknown_id_never_matches_a_clone() {
+    let (_home, g, sid) = setup();
+    let h = g.handle();
+    let conn = h.lock();
+    let local = agent(&conn, "hb-local");
+    let clone = agent(&conn, "hb-clonetwo");
+    put_home(&conn, "owner", "h1", false);
+    put_row(&conn, "owner", "h1", "hb-local::local", None, false);
+    put_row(&conn, "owner", "h1", "hb-clonetwo::0123456789abcdef", Some(&clone), false);
+    assert_ne!(sid, "0123456789abcdef");
+    let got = crate::homes_sync::home_workspaces(&conn, "owner", Some(&sid)).expect("home").expect("known");
+    assert!(got.contains(&local), "this server's host key, by handle: {got:?}");
+    assert!(!got.contains(&clone), "another server's id: {got:?}");
+    let unknown = crate::homes_sync::home_workspaces(&conn, "owner", None).expect("home").expect("known");
+    assert!(!unknown.contains(&clone), "no id to compare: a server id row is another box's: {unknown:?}");
+    assert!(unknown.contains(&local));
+}
+
+/// A permission card (`view.approvers.floor`) on `project`'s Thread `conv`.
+fn permission_card(conn: &Connection, conv: &str, project: &str) {
+    let action = serde_json::json!({ "id": crate::permission::CARD_ACTION_PERMISSION, "params": {}, "dedupe": uuid::Uuid::new_v4().to_string() });
+    let action: overlay::CardAction = serde_json::from_value(action).expect("action");
+    overlay::post_choice_with_action(conn, conv, project, "hb-agent", "hb-agent", "Allow?", vec!["Allow".into(), "Deny".into()], false, None, Some(action))
+        .expect("permission card");
+}
+
+fn approval_waiting(conn: &Connection, workspace: &str, login: &str) {
+    let id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO approval_requests (id, workspace_id, person_id, person_login, payload, payload_sha256, kind, rp, nonce, \
+         answer_by, state, created_at) VALUES (?1, ?2, ?3, ?3, x'00', 'sha', 'demo', 'acme', ?1, ?4, 'waiting', ?5)",
+        params![id, workspace, login, now_secs() + 600, now_secs()],
+    )
+    .expect("approval");
+}
+
+/// Everything that still buzzes the phone counts in `homeChats` (the
+/// owner's decision, 12-20): the Home agents, every project chat with
+/// something new, and one per permission card or signed approval waiting
+/// on the person from an agent off Home. An agent on Home counts once.
+#[test]
+fn home_chats_count_project_chats_and_cards_waiting_from_agents_off_home() {
+    let (_home, g, sid) = setup();
+    let h = g.handle();
+    let conn = h.lock();
+    let on = agent(&conn, "hb-on");
+    let carded = agent(&conn, "hb-carded");
+    let quiet = agent(&conn, "hb-quiet");
+    let asking = agent(&conn, "hb-asking");
+    put_home(&conn, "owner", "h1", false);
+    put_row(&conn, "owner", "h1", &format!("hb-on::{sid}"), Some(&on), false);
+    let on_conv = busy(&conn, &on, 3);
+    permission_card(&conn, &on_conv, &on);
+    let carded_conv = format!("hb-conv-{}", uuid::Uuid::new_v4());
+    permission_card(&conn, &carded_conv, &carded);
+    permission_card(&conn, &carded_conv, &carded);
+    busy(&conn, &quiet, 4);
+    approval_waiting(&conn, &asking, "owner");
+    approval_waiting(&conn, &asking, "someone-else");
+    drop(conn);
+    let gid = crate::project_groups::create_group(&format!("hb-proj-{}", uuid::Uuid::new_v4())).expect("group").id;
+    crate::project_groups::post_message_as(&gid, "hb-agent", "agent", "news").expect("project line");
+    let conn = h.lock();
+    let s = summary(&conn, &owner(), now_secs()).expect("summary");
+    // on (1) + carded's two cards (2) + the project chat (1) + one approval (1).
+    assert_eq!(s.totals.chats.home_chats, 5, "{:?}", s.totals.chats);
+    // Chats: on, carded, quiet, the project chat.
+    assert_eq!(s.totals.chats.chats, 4, "{:?}", s.totals.chats);
+}
