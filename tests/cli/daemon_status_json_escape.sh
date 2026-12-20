@@ -94,6 +94,9 @@ SPORT="$(cat "$WORK/stub.port")"
 # status <home> <pid> <exit code>: k2 daemon status --json; sets OUT, ERR, RC.
 status() {
     set +e
+    # K2_PORT=1 below is this home's published port: daemon status works
+    # on this computer only.
+    mkdir -p "$1/.k2"; printf '1\n' >"$1/.k2/heartbeat.port"
     OUT="$(env -i PATH="$STUBS:/usr/bin:/bin" HOME="$1" STUB_PID_VALUE="$2" STUB_EXIT_VALUE="$3" \
         K2_PORT=1 K2_HOOK_TOKEN=test-token "$K2" daemon status --json 2>"$WORK/err")"
     RC=$?
