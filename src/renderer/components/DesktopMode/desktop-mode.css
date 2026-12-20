@@ -7,12 +7,15 @@
      │ top strip│                      │  row 1: the window buttons' strip
      ├──────────┤  call band + room    │         (macOS and Linux only)
      │ sidebar  │  (the desktop)       │  row 2
-     │          ├──────────────────────┤
-     │          │  the bottom bar      │  row 3
-     └──────────┴──────────────────────┘
+     ├──────────┴──────────────────────┤
+     │  the bottom bar, end to end     │  row 3
+     └─────────────────────────────────┘
 
    With no strip (Windows, the web) there is no row 1 at all, so no gap
-   sits above the sidebar. Every rule sits under `data-desktop-shell`, which
+   sits above the sidebar. The bottom bar runs the window's full width,
+   under the sidebar too; the sidebar (open, or its collapsed rail) ends
+   above it. The desktop's own area is the same either way, so windows,
+   snapping and Overview keep the space above the bar. Every rule sits under `data-desktop-shell`, which
    only the mode draws, so with it off nothing here matches. Gardens never
    match. */
 [data-desktop-shell] {
@@ -21,16 +24,16 @@
   grid-template-rows: minmax(0, 1fr) auto;
 }
 /* The sidebar or its rail: whatever `Layout` puts first, untouched. */
-[data-desktop-shell] > :first-child { grid-area: 1 / 1 / 3 / 2; min-height: 0; }
+[data-desktop-shell] > :first-child { grid-area: 1 / 1 / 2 / 2; min-height: 0; }
 [data-desktop-shell] > [data-call-tile-area] { grid-area: 1 / 2 / 2 / 3; min-height: 0; }
-[data-desktop-shell] > [data-desktop-bar] { grid-area: 2 / 2 / 3 / 3; }
+[data-desktop-shell] > [data-desktop-bar] { grid-area: 2 / 1 / 3 / 3; }
 
 /* With the strip (`data-sidebar-top`, set by Layout when it draws one; no
    `:has()` on a container this big). */
 [data-desktop-shell][data-sidebar-top] { grid-template-rows: auto minmax(0, 1fr) auto; }
-[data-desktop-shell][data-sidebar-top] > :first-child { grid-area: 2 / 1 / 4 / 2; }
+[data-desktop-shell][data-sidebar-top] > :first-child { grid-area: 2 / 1 / 3 / 2; }
 [data-desktop-shell][data-sidebar-top] > [data-call-tile-area] { grid-area: 1 / 2 / 3 / 3; }
-[data-desktop-shell][data-sidebar-top] > [data-desktop-bar] { grid-area: 3 / 2 / 4 / 3; }
+[data-desktop-shell][data-sidebar-top] > [data-desktop-bar] { grid-area: 3 / 1 / 4 / 3; }
 /* The strip takes the column's width and never sets it, so a collapsed
    rail keeps its own width (the buttons may then reach past the rail; their
    final place beside a collapsed rail is the sidebar slice's). */

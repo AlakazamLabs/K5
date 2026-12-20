@@ -121,9 +121,9 @@ describe('desktop-lights.css', () => {
   const rules = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g), (m) => ({ sel: m[1].trim(), body: m[2] }))
   const rule = (sel: string): string => rules.find((r) => r.sel === sel)?.body ?? ''
 
-  it('guard: the nav runs to the top under the buttons\' strip, which lies over it', () => {
+  it('guard: the nav runs to the top under the buttons\' strip, which lies over it, and ends above the full-width bar', () => {
     const nav = rule('[data-desktop-shell][data-lights="sidebar"] > :first-child:is([data-nav-tile], [data-nav-rail], [data-home-rail])')
-    expect(nav).toMatch(/grid-area:\s*1 \/ 1 \/ 4 \/ 2/)
+    expect(nav).toMatch(/grid-area:\s*1 \/ 1 \/ 3 \/ 2/)
     expect(nav).toMatch(/padding-top:\s*var\(--k2-topbar-height, 38px\)/)
     expect(rule('[data-desktop-shell] > [data-desktop-sidebar-top]')).toMatch(/z-index:\s*1/)
   })
@@ -140,6 +140,9 @@ describe('desktop-lights.css', () => {
   it('guard: Windows: the strip across the top of the desktop column, the desktop under it', () => {
     expect(rule('[data-desktop-shell][data-lights="strip"] > [data-desktop-window-strip]')).toMatch(/grid-area:\s*1 \/ 2 \/ 2 \/ 3/)
     expect(rule('[data-desktop-shell][data-lights="strip"] > [data-call-tile-area]')).toMatch(/grid-area:\s*2 \/ 2 \/ 3 \/ 3/)
+    // The sidebar ends above the bar, which runs the full width.
+    expect(rule('[data-desktop-shell][data-lights="strip"] > :first-child')).toMatch(/grid-area:\s*1 \/ 1 \/ 3 \/ 2/)
+    expect(rule('[data-desktop-shell][data-lights="strip"] > [data-desktop-bar]')).toMatch(/grid-area:\s*3 \/ 1 \/ 4 \/ 3/)
   })
 
   it('every rule is the mode\'s own', () => {
