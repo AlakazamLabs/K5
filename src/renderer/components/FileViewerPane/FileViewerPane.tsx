@@ -871,7 +871,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
             <button data-accent-picked=""
               className={`px-2 py-0.5 text-[10px] font-medium transition-colors ${
                 viewMode === 'rendered'
-                  ? 'bg-[var(--color-accent)] text-[var(--color-on-accent)]'
+                  ? 'bg-[var(--color-accent-fill)] text-[var(--color-on-accent)]'
                   : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
               }`}
               onClick={() => setViewMode('rendered')}
@@ -881,7 +881,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
             <button data-accent-picked=""
               className={`px-2 py-0.5 text-[10px] font-medium transition-colors ${
                 viewMode === 'raw'
-                  ? 'bg-[var(--color-accent)] text-[var(--color-on-accent)]'
+                  ? 'bg-[var(--color-accent-fill)] text-[var(--color-on-accent)]'
                   : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
               }`}
               onClick={() => setViewMode('raw')}
