@@ -87,10 +87,10 @@ export function AgentContextDiagram(): React.JSX.Element {
       <div className="grid gap-3 items-stretch" style={{ gridTemplateColumns: 'minmax(0,1.1fr) auto minmax(0,0.95fr) auto minmax(0,1.15fr)' }}>
         <div className="flex flex-col gap-1.5">
           <StageTitle>What goes in</StageTitle>
+          <Box kind="always" title="Tooling" note={`A pointer to the ${CLI_NAME} CLI, written by ${PRODUCT_NAME}`} />
           <Box kind="always" title="ROLE.md" path=".k2/agent/ROLE.md" note="The agent's role" />
           <Box kind="always" title="PROJECT.md" path=".k2/PROJECT.md" note="About the project" />
           <Box kind="optional" title="Optional layers" note="Wiki index, user docs and packs, in the order you set" />
-          <Box kind="always" title="Tooling" note={`A pointer to the ${CLI_NAME} CLI, written by ${PRODUCT_NAME}`} />
           <p className="type-hint text-[var(--color-text-secondary)] mt-1 leading-snug">Edit these in a workspace&rsquo;s Context tab.</p>
         </div>
 

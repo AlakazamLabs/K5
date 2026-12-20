@@ -46,16 +46,19 @@ fn list_empty_stack_matches_pinned_only() {
     let stack = list_stack(path).expect("list_stack");
     assert!(stack.layers.is_empty(), "no optional layers yet");
     assert_eq!(stack.pinned.len(), 3);
-    assert_eq!(stack.pinned[0].label, "Role (persona)");
+    // Compose's order: Tooling first, then Role and Project.
+    let ids: Vec<&str> = stack.pinned.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["pinned:tooling", "pinned:agent", "pinned:project"]);
+    assert_eq!(stack.pinned[1].label, "Role (persona)");
     assert!(
-        stack.pinned[0].path.ends_with("ROLE.md"),
+        stack.pinned[1].path.ends_with("ROLE.md"),
         "default pinned path is ROLE.md, got {}",
-        stack.pinned[0].path
+        stack.pinned[1].path
     );
-    assert!(stack.pinned[1].label.contains("Project"));
-    assert!(stack.pinned[2].label.contains("Tooling"));
-    assert!(stack.pinned[2].generated);
-    let tooling = stack.pinned[2]
+    assert!(stack.pinned[2].label.contains("Project"));
+    assert!(stack.pinned[0].label.contains("Tooling"));
+    assert!(stack.pinned[0].generated);
+    let tooling = stack.pinned[0]
         .preview
         .as_deref()
         .expect("tooling preview");
@@ -968,28 +971,30 @@ fn pinned_info_persona_old_new_and_both() {
 
     fs::write(dir.join("AGENT.md"), "---\nname: old\n---\nold\n").unwrap();
     let pin = pinned_info(path);
-    assert_eq!(pin[0].id, "pinned:agent");
-    assert_eq!(pin[0].label, "Role (persona)");
+    // Tooling is listed first (compose's order); the role row is next.
+    assert_eq!(pin[0].id, "pinned:tooling");
+    assert_eq!(pin[1].id, "pinned:agent");
+    assert_eq!(pin[1].label, "Role (persona)");
     assert!(
-        pin[0].path.ends_with("agent/AGENT.md"),
+        pin[1].path.ends_with("agent/AGENT.md"),
         "got {}",
-        pin[0].path
+        pin[1].path
     );
-    assert!(pin[0].exists);
+    assert!(pin[1].exists);
 
     fs::write(dir.join("ROLE.md"), "---\nname: neu\n---\nnew\n").unwrap();
     let pin = pinned_info(path);
     assert!(
-        pin[0].path.ends_with("agent/ROLE.md"),
+        pin[1].path.ends_with("agent/ROLE.md"),
         "ROLE.md wins: {}",
-        pin[0].path
+        pin[1].path
     );
-    assert!(pin[0].exists);
+    assert!(pin[1].exists);
 
     fs::remove_file(dir.join("AGENT.md")).unwrap();
     let pin = pinned_info(path);
-    assert!(pin[0].path.ends_with("agent/ROLE.md"));
-    assert!(pin[0].exists);
+    assert!(pin[1].path.ends_with("agent/ROLE.md"));
+    assert!(pin[1].exists);
 
     cleanup_project(path, &pid);
 }

@@ -391,6 +391,9 @@ fn compose_agents_md(project_path: &str) -> String {
         ),
         cli,
     );
+    // Everything after the banner up to the tools block below: ROLE.md,
+    // PROJECT.md and the optional layers, in their order.
+    let banner_len = out.len();
 
     if inc_agent {
         // Match pinned_info / Settings: prefer primary agent path, else the
@@ -438,13 +441,18 @@ fn compose_agents_md(project_path: &str) -> String {
         // Empty-but-present files are skipped silently (no section, no MISSING).
     }
 
+    // The tools block K2 writes (Tooling, then the pointers that go with
+    // it) comes FIRST, right after the banner, so a harness that reads only
+    // the first part of a long file (a large ROLE.md or PROJECT.md) still
+    // has the CLI.
+    let mut tools = String::new();
     if inc_tooling {
-        out.push_str(&agents_md_tooling_section_as(cli));
+        tools.push_str(&agents_md_tooling_section_as(cli));
         // Sew chat (S30 K21): one more sentence only when this workspace
         // can use `k2 chat` / `k2 hostchat`; hidden verbs are never named.
         if let Some(line) = crate::sew_chat::teach::tooling_line(crate::sew_chat::teach::gates_for_path(project_path)) {
-            out.push('\n');
-            out.push_str(&teach(&line));
+            tools.push('\n');
+            tools.push_str(&teach(&line));
         }
     }
     // Permission cards (Beta, PRD rev 3.1 §11.4): only while both switches
@@ -454,8 +462,8 @@ fn compose_agents_md(project_path: &str) -> String {
     let feedback = crate::product_feedback::settings::load();
     let reports = crate::product_feedback::teach::agents_md_section(&feedback);
     if permission_cards_on(project_path) {
-        out.push('\n');
-        out.push_str(&teach(if reports.is_some() {
+        tools.push('\n');
+        tools.push_str(&teach(if reports.is_some() {
             AGENTS_MD_PERMISSIONS_POINTER
         } else {
             AGENTS_MD_PERMISSIONS_POINTER_NO_REPORTS
@@ -465,22 +473,45 @@ fn compose_agents_md(project_path: &str) -> String {
     // the server switch reads on. Off (every server in this build) reads
     // nothing and adds nothing: today's bytes.
     if admin_agent_on_for(project_path) {
-        out.push('\n');
-        out.push_str(&teach(AGENTS_MD_ADMIN_AGENT_POINTER));
+        tools.push('\n');
+        tools.push_str(&teach(AGENTS_MD_ADMIN_AGENT_POINTER));
     }
     // The Org Chart (prd-org-chart-v1 §6.3): only while it is on. Off =
     // no block, today's bytes. It names the verb, never today's text.
     if crate::org_chart::enabled() {
-        out.push('\n');
-        out.push_str(&teach(crate::org_chart::AGENTS_MD_BLOCK));
+        tools.push('\n');
+        tools.push_str(&teach(crate::org_chart::AGENTS_MD_BLOCK));
     }
     // Reporting problems to Alakazam Labs (the agent opt-in, 0.46.17): only
     // while a person allowed agents to report. Off = no section.
     if let Some(section) = reports {
-        out.push('\n');
-        out.push_str(&teach(&section));
+        tools.push('\n');
+        tools.push_str(&teach(&section));
     }
+    let stack = out.split_off(banner_len);
+    put_tools_first(&mut out, &tools, &stack);
     out
+}
+
+/// `out` (the banner) + the tools block + the rest of the stack (ROLE.md,
+/// PROJECT.md, optional layers). With no tools block: the stack as it is.
+/// With both: one blank line between them, and the file ends with one
+/// newline (the stack's last section is no longer the end of the file).
+fn put_tools_first(out: &mut String, tools: &str, stack: &str) {
+    let tools = tools.trim_start_matches('\n');
+    if tools.is_empty() {
+        out.push_str(stack);
+        return;
+    }
+    out.push_str(tools);
+    if stack.is_empty() {
+        return;
+    }
+    if !tools.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(stack.strip_suffix('\n').unwrap_or(stack));
 }
 
 /// Recompose every registered workspace's AGENTS.md (a switch that changes
@@ -3149,7 +3180,7 @@ mod tests {
             agents_md.contains("<!-- GENERATED at "),
             "header must stamp compose time",
         );
-        // Empty optional stack: Role → Project → Tooling, no MISSING markers.
+        // Empty optional stack: Tooling → Role → Project, no MISSING markers.
         assert!(
             !agents_md.contains(&format!("{PRODUCT_NAME} context layer MISSING")),
             "empty optional stack must not emit MISSING markers",
@@ -3433,12 +3464,13 @@ mod tests {
             !agents_md.contains("MISSING: missing.md") && !agents_md.contains("## Gone"),
             "disabled layer must not appear: {agents_md}"
         );
-        // Tooling still last.
-        let tooling_pos = agents_md.find("## Tooling").expect("Tooling section");
-        let extra_pos = agents_md.find("EXTRA-MARKER").expect("extra body");
+        // Tooling first, then Role, Project and the optional layers in order.
+        let at = |needle: &str| agents_md.find(needle).unwrap_or_else(|| panic!("{needle}: {agents_md}"));
+        let (tooling_pos, role_pos, project_pos, extra_pos) =
+            (at("## Tooling"), at("## Role"), at("## Project"), at("EXTRA-MARKER"));
         assert!(
-            extra_pos < tooling_pos,
-            "optional layers must come before Tooling"
+            tooling_pos < role_pos && role_pos < project_pos && project_pos < extra_pos,
+            "order must be Tooling, Role, Project, optional layers: {agents_md}"
         );
 
         // Cleanup
@@ -4028,7 +4060,7 @@ mod tests {
         assert_eq!(strip_agents_md_compose_banner(&compose_agents_md(path)), todays, "the switch off: the same AGENTS.md");
         assert!(!todays.contains("still works and does the same"));
         let pinned = crate::workspace::context_layers::pinned_info(path);
-        assert_eq!(pinned[2].preview.as_deref(), Some(tooling.trim_end()));
+        assert_eq!(pinned[0].preview.as_deref(), Some(tooling.trim_end()));
         unregister(&proj, &id);
     }
 
@@ -4068,7 +4100,7 @@ mod tests {
         let generated: Vec<(&str, String)> = vec![
             ("AGENTS.md", agents_md.clone()),
             ("Tooling", agents_md_tooling_section_as(want).into_owned()),
-            ("Settings' Tooling preview", pinned[2].preview.clone().expect("tooling preview")),
+            ("Settings' Tooling preview", pinned[0].preview.clone().expect("tooling preview")),
             ("k2-cli skill", k2_cli_skill_as(want)),
             ("k2-permissions skill", k2_permissions_skill_as(want)),
             ("k2-chat skill", read("skills/k2-chat/SKILL.md")),

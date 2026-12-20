@@ -4,8 +4,8 @@ exit: 0
 k2 study context — always-on context
 
 ONE GENERATED ENTRYPOINT
-  `.k2/AGENTS.md` is composed (role + project + optional layers + a
-  Tooling pointer). Do not edit it. Edit `.k2/agent/ROLE.md`,
+  `.k2/AGENTS.md` is composed (the Tooling pointer first, then role +
+  project + optional layers). Do not edit it. Edit `.k2/agent/ROLE.md`,
   `.k2/PROJECT.md`, or layers; then `k2 agent context regen` (or let
   the daemon watch).
 

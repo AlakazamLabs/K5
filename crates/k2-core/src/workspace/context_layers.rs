@@ -2303,6 +2303,8 @@ pub fn pinned_info(project_path: &str) -> Vec<PinnedLayer> {
         preview: Some(tooling.trim_end().to_string()),
     });
 
+    // Listed in compose's order: Tooling first, then Role and Project.
+    out.rotate_right(1);
     out
 }
 

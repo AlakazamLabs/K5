@@ -315,8 +315,20 @@ export const FALLBACK_TOOLING_PREVIEW = `## Tooling
 
 This workspace is managed by **${PRODUCT_NAME}**. You have the \`${CLI_NAME}\` CLI — load the **k2-cli** skill (\`.k2/skills/k2-cli/SKILL.md\`) for the full command reference (\`msg\`, \`inbox\`, \`activity\`, \`connections\`, \`heartbeat\`, \`feedback\` to ask your human a durable question, \`project\` for your project group's shared chat — reply to a \`[project:<name>]\`-prefixed message with \`${CLI_NAME} project msg <name> "..."\`, never \`${CLI_NAME} msg\` — and \`mail\` for your agent email: mint/read/wait, send under your human's governance).`
 
-/** Static pinned rows when the daemon is unreachable (UI scaffold). */
+/** Static pinned rows when the daemon is unreachable (UI scaffold), in
+ *  compose's order: Tooling first, then Role and Project. */
 export const FALLBACK_PINNED: PinnedLayer[] = [
+  {
+    id: 'pinned:tooling',
+    path: '',
+    label: 'Tooling (k2-cli pointer)',
+    exists: true,
+    bytes: 0,
+    generated: true,
+    enabled: true,
+    editable: false,
+    preview: FALLBACK_TOOLING_PREVIEW,
+  },
   {
     id: 'pinned:agent',
     path: '.k2/agent/ROLE.md',
@@ -334,17 +346,6 @@ export const FALLBACK_PINNED: PinnedLayer[] = [
     bytes: 0,
     enabled: true,
     editable: true,
-  },
-  {
-    id: 'pinned:tooling',
-    path: '',
-    label: 'Tooling (k2-cli pointer)',
-    exists: true,
-    bytes: 0,
-    generated: true,
-    enabled: true,
-    editable: false,
-    preview: FALLBACK_TOOLING_PREVIEW,
   },
 ]
 
