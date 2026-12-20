@@ -111,6 +111,8 @@ fn older_apps_bell(login: &str, body: &[u8]) -> Option<CliResponse> {
         serde_json::Value::Bool(b) => *b,
         serde_json::Value::String(s) if s == "1" => true,
         serde_json::Value::String(s) if s == "0" => false,
+        serde_json::Value::Number(n) if n.as_u64() == Some(1) => true,
+        serde_json::Value::Number(n) if n.as_u64() == Some(0) => false,
         _ => return Some(CliResponse::bad_request(format!("{SHARED_FIELD} must be '0' or '1', got {sent}"))),
     };
     let path = crate::workspace_msg::resolve_workspace(v.get("project")?.as_str()?)?;

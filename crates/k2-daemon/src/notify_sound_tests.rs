@@ -216,3 +216,30 @@ fn without_the_tables_the_phone_pushes_still_work() {
     let r = handle(true, PREFS_PATH, json!({ "sound": { "all": false } }).to_string().as_bytes(), &mo);
     assert_eq!(r.status, "503 Service Unavailable", "{}", r.body);
 }
+
+/// Older apps may send the bell as `0`/`1` integers, `"0"`/`"1"` strings, or bools.
+#[test]
+fn older_apps_bell_accepts_integers_strings_and_bools() {
+    let f = fixture();
+    let mo = add("mo", Role::Member);
+    let send = |val: Value| {
+        let body = json!({ "project": f.a, "fields": { "completion_sound_enabled": val } });
+        super::older_apps_bell("mo", body.to_string().as_bytes()).expect("bell write")
+    };
+    for (val, expected) in [
+        (json!(0), false),
+        (json!(1), true),
+        (json!("0"), false),
+        (json!("1"), true),
+        (json!(false), false),
+        (json!(true), true),
+    ] {
+        let r = send(val.clone());
+        assert_eq!(r.status, "200 OK", "{val}: {}", r.body);
+        assert_eq!(sound(&get(&mo), &f.a), is(expected, "user"), "{val}");
+    }
+    for bad in [json!(2), json!(-1), json!(1.0), json!("yes"), json!(null)] {
+        let r = send(bad.clone());
+        assert_eq!(r.status, "400 Bad Request", "{bad}: {}", r.body);
+    }
+}
