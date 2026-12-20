@@ -218,12 +218,15 @@ pub(super) fn layer_members() -> Result<(String, String), OpsError> {
 }
 
 /// The databases with the Supabase layer on, by the server's records
-/// (`k2 app compat on` writes one for each): none where it keeps none.
+/// (`k2 app compat on` writes one for each, for a database there now): a
+/// row left by a dropped database doesn't count for a new one of its name.
 fn layer_dbs() -> Vec<String> {
     let h = k2_core::db::shared();
     let conn = h.lock();
     let read = || -> rusqlite::Result<Vec<String>> {
-        conn.prepare("SELECT DISTINCT database_name FROM app_compat")?.query_map([], |r| r.get::<_, String>(0))?.collect()
+        conn.prepare(
+            "SELECT DISTINCT a.database_name FROM app_compat a JOIN sql_databases d ON d.id = a.database_id AND d.name = a.database_name AND d.status = 'active'",
+        )?.query_map([], |r| r.get::<_, String>(0))?.collect()
     };
     read().unwrap_or_else(|e| {
         eprintln!("[db] the databases with the Supabase layer weren't read: {e}");
@@ -545,7 +548,7 @@ fn definers_sql(own: &Own) -> String {
         "  CREATE TEMP TABLE k2_closed (sig pg_catalog.text) ON COMMIT PRESERVE ROWS;\n\
            FOR it IN\n\
              SELECT p.oid::pg_catalog.regprocedure::pg_catalog.text AS sig, p.oid AS id, {schema} AS ours FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n\
-             WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prorettype NOT IN ('pg_catalog.trigger'::pg_catalog.regtype, 'pg_catalog.event_trigger'::pg_catalog.regtype)\n\
+             WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_temp%' AND n.nspname NOT LIKE 'pg\\_toast%' AND p.prorettype NOT IN ('pg_catalog.trigger'::pg_catalog.regtype, 'pg_catalog.event_trigger'::pg_catalog.regtype)\n\
              AND NOT (n.nspname = 'k2' AND ({helpers} OR ({layer_on} AND {layer})))\n\
              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND e.objid = p.oid AND e.deptype = 'e')\n\
              AND EXISTS (SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE a.grantee = 0)\n\
@@ -1034,10 +1037,21 @@ fn waiting(change: impl FnOnce(&mut Waiting) -> bool) -> Result<Waiting, OpsErro
     Ok(m)
 }
 
+/// On record as waiting, and why. What [`hold_db`] keeps there (what the
+/// migrator had on `public`) stays: a later step gives it back.
 fn mark(row: &DbRow, why: &str, dump: bool) -> Result<(), OpsError> {
     let v = serde_json::json!({"name": row.name, "why": why, "dump": dump, "since": super::now_secs()});
     waiting(|m| {
-        m.insert(row.id.clone(), v);
+        match m.get_mut(&row.id).and_then(|e| e.as_object_mut()) {
+            Some(e) => {
+                if let serde_json::Value::Object(new) = v {
+                    e.extend(new);
+                }
+            }
+            None => {
+                m.insert(row.id.clone(), v);
+            }
+        }
         true
     })
     .map(|_| ())
@@ -1183,6 +1197,76 @@ pub fn retry(ops: &dyn SystemOps) -> Vec<String> {
         });
     }
     lines
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    /// A step that marks a database as waiting again keeps what the
+    /// migrator had on `public` on record, for the step that gives it back.
+    #[test]
+    fn a_mark_again_keeps_what_public_had() {
+        let _g = crate::sql_server_test_lock();
+        k2_core::db::init_for_tests();
+        let id = uuid::Uuid::new_v4().to_string();
+        let row = super::super::DbRow {
+            id: id.clone(),
+            name: format!("held_{}", &id[..8]),
+            project_id: "owner".into(),
+            agent_secret_ref: None,
+            migrator_secret_ref: None,
+            status: "active".into(),
+            bind_role: None,
+        };
+        super::mark(&row, super::STOPPED, true).unwrap();
+        super::waiting(|m| {
+            m.get_mut(&id).and_then(|v| v.as_object_mut()).unwrap().insert("publicHad".into(), "USAGE,CREATE".into());
+            true
+        })
+        .unwrap();
+        super::mark(&row, "the records couldn't be set", true).unwrap();
+        let now = super::waiting(|_| false).unwrap();
+        assert_eq!(now[&id]["publicHad"], "USAGE,CREATE", "{now:?}");
+        assert_eq!(now[&id]["why"], "the records couldn't be set", "{now:?}");
+        super::unmark(&id).unwrap();
+    }
+
+    /// The Supabase layer counts for a database there now only: a row left
+    /// by a dropped one doesn't count for a new database of its name.
+    #[test]
+    fn the_layer_counts_for_the_database_there_now() {
+        let _g = crate::sql_server_test_lock();
+        k2_core::db::init_for_tests();
+        let (old, new, on) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let (name, other) = (format!("lay_{}", &old[..8]), format!("lay_{}", &on[..8]));
+        {
+            let h = k2_core::db::shared();
+            let conn = h.lock();
+            for (id, n, status) in [(&old, &name, "dropped"), (&new, &name, "active"), (&on, &other, "active")] {
+                conn.execute(
+                    "INSERT INTO sql_databases (id, project_id, name, status, created_at) VALUES (?1, 'owner', ?2, ?3, 1)",
+                    rusqlite::params![id, n, status],
+                )
+                .unwrap();
+            }
+            for (id, n) in [(&old, &name), (&on, &other)] {
+                conn.execute(
+                    "INSERT INTO app_compat (app_id, database_id, database_name, authenticator_role, authenticator_secret_ref, claims_key_ref, created_by, created_at, updated_at) \
+                     VALUES (?1, ?1, ?2, 'a', 'r', 'c', 'owner', 1, 1)",
+                    rusqlite::params![id, n],
+                )
+                .unwrap();
+            }
+        }
+        let on_now = super::layer_dbs();
+        assert!(on_now.contains(&other), "{on_now:?}");
+        assert!(!on_now.contains(&name), "a dropped database's row counts for its successor: {on_now:?}");
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        for id in [&old, &new, &on] {
+            conn.execute("DELETE FROM app_compat WHERE database_id = ?1", [id]).unwrap();
+            conn.execute("DELETE FROM sql_databases WHERE id = ?1", [id]).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
