@@ -69,6 +69,7 @@ import { ZenChromeCluster, zenClusterSide } from './ZenChromeCluster'
 import { ZenPage } from './ZenPage'
 import { ZenK2ChromeContext, type ZenK2Chrome } from './ZenTemplateControls'
 import { cssViewport } from '@/lib/app-zoom'
+import { MarkdownInGardenContext } from '@/components/Markdown/garden-scope'
 
 // S5: the Zen theme engine (tokens, scheme, type, shape, motion) through the
 // S4 plug-in point. Once per app session.
@@ -473,6 +474,7 @@ export function ZenRoot(): React.JSX.Element {
         />
       )}
       {chrome.stoplights !== 'hidden' && <ZenChromeCluster os={os} onRect={onClusterRect} />}
+      <MarkdownInGardenContext.Provider value={true}>
       <ZenMaterialsContext.Provider value={materialsState}>
       <ZenK2ChromeContext.Provider value={k2Chrome}>
       <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -496,6 +498,7 @@ export function ZenRoot(): React.JSX.Element {
       </ZenMaterialsContext.Provider>
       <ZenShortcutSheet os={os} />
       <ZenAddAgentPicker />
+      </MarkdownInGardenContext.Provider>
     </div>
   )
 }

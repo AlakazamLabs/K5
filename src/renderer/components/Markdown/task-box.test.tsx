@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
+import { MarkdownInGardenContext } from './garden-scope'
 import remarkGfm from 'remark-gfm'
 import Markdown from './Markdown'
 import { ChatMessageBody } from '@/components/common/ChatMessage'
@@ -58,22 +59,53 @@ describe('markdown task boxes', () => {
 
   it('guard: every markdown surface renders through the wrapper, which stamps the boxes', () => {
     const src = readFileSync(join(__dirname, 'Markdown.tsx'), 'utf8')
-    expect(src).toMatch(/const rehypePlugins = \[\.\.\.\(props\.rehypePlugins \?\? \[\]\), markTaskBoxes,/)
+    expect(src).toContain('const rehypePlugins = [...(props.rehypePlugins ?? []), ...(inGarden ? [] : [markTaskBoxes]),')
     expect(readFileSync(join(repo, 'src/renderer/components/FileViewerPane/MarkdownPreview.tsx'), 'utf8')).toContain("import Markdown from '@/components/Markdown/Markdown'")
     expect(readFileSync(join(repo, 'src/renderer/components/common/ChatMessage.tsx'), 'utf8')).toContain("import Markdown from '@/components/Markdown/Markdown'")
+  })
+
+  it('guard: in a Garden a task list is left as it was: the browser\'s own box, unstamped', () => {
+    for (const body of [
+      <Markdown remarkPlugins={[remarkGfm]}>{SAMPLE}</Markdown>,
+      <ChatMessageBody text={SAMPLE} />,
+    ]) {
+      const { container, unmount } = render(
+        <MarkdownInGardenContext.Provider value={true}>
+          <div data-zen-root="">{body}</div>
+        </MarkdownInGardenContext.Provider>,
+      )
+      const list = boxes(container)
+      expect(list.map((b) => b.checked)).toEqual([true, false, true])
+      for (const b of list) {
+        expect(b.className).toBe('')
+        expect(b.hasAttribute('data-k2-task')).toBe(false)
+        expect(b.hasAttribute('data-k2-chamfer')).toBe(false)
+        expect(b.disabled).toBe(true)
+      }
+      unmount()
+    }
+    // ZenRoot (the only [data-zen-root]) says so to everything under it.
+    const zen = readFileSync(join(repo, 'src/renderer/components/Zen/ZenRoot.tsx'), 'utf8')
+    expect(zen).toMatch(/data-zen-root=""[\s\S]*<MarkdownInGardenContext\.Provider value=\{true\}>[\s\S]*<ZenPage /)
+    // The Garden keeps today's rule, and no task-box rule reaches into it.
+    expect(rule(globals, '.markdown-content input[type="checkbox"]:where([data-zen-root] *)')).toMatch(/margin-right: 6px;\s*accent-color: var\(--color-accent\);/)
+    const task = [...globals.matchAll(/([^{}]*)\{/g)].map((m) => m[1].trim()).filter((sel) => sel.includes('[data-k2-task]'))
+    expect(task.length).toBeGreaterThanOrEqual(5)
+    for (const sel of task) expect(sel, sel).toMatch(/:where\(:not\(\[data-zen-root\] \*\)\)$/)
   })
 
   it('guard: the shared box draws its own look (appearance none), and nothing leans on accent-color', () => {
     const base = rule(globals, '.k2-radio,\n.k2-checkbox')
     expect(base).toContain('appearance: none')
-    expect(globals).not.toMatch(/\.markdown-content input\[type="checkbox"\]/)
-    expect(globals).not.toMatch(/(^|[\s;{])accent-color\s*:/)
+    // accent-color is left only on the Garden's own box, which keeps the browser's.
+    const uses = [...globals.matchAll(/([^{}]*)\{[^{}]*(?:^|[\s;{])accent-color\s*:[^{}]*\}/g)].map((m) => m[1].trim())
+    expect(uses).toEqual(['.markdown-content input[type="checkbox"]:where([data-zen-root] *)'])
   })
 
   it('guard: checked fills with the accent Button\'s fill and edge, under the shared on-accent tick', () => {
     const button = readFileSync(join(repo, 'src/renderer/components/ui/Button.tsx'), 'utf8')
     expect(button).toContain("'bg-[var(--color-accent-fill)] border border-[var(--color-accent-edge,var(--color-accent-fill))] text-[var(--color-on-accent)]")
-    const checked = rule(globals, '.k2-checkbox[data-k2-task]:checked')
+    const checked = rule(globals, '.k2-checkbox[data-k2-task]:checked:where(:not([data-zen-root] *))')
     expect(checked).toContain('background-color: var(--color-accent-fill)')
     expect(checked).toContain('border-color: var(--color-accent-edge, var(--color-accent-fill))')
     // One tick: the shared checkbox's, in the on-accent ink.
@@ -83,15 +115,15 @@ describe('markdown task boxes', () => {
   })
 
   it('guard: read-only reads clearly: full strength, no hover, no pointer', () => {
-    expect(rule(globals, '.k2-checkbox[data-k2-task]:disabled')).toContain('opacity: 1')
+    expect(rule(globals, '.k2-checkbox[data-k2-task]:disabled:where(:not([data-zen-root] *))')).toContain('opacity: 1')
     // The shared hover and pointer skip a disabled box.
     expect(globals).toContain('.k2-checkbox:hover:not(:disabled):not(:checked):not(:indeterminate) {')
     expect(rule(globals, '.k2-radio:disabled,\n.k2-checkbox:disabled')).toContain('cursor: default')
   })
 
   it('guard: in a bubble the edge is the bubble\'s text, and on your own bubble the box turns over', () => {
-    expect(rule(globals, '[data-zen-bubble] .k2-checkbox[data-k2-task]')).toContain('--color-control-edge: var(--color-text-muted)')
-    const mine = rule(globals, '[data-zen-bubble="me"] .k2-checkbox[data-k2-task]')
+    expect(rule(globals, '[data-zen-bubble] .k2-checkbox[data-k2-task]:where(:not([data-zen-root] *))')).toContain('--color-control-edge: var(--color-text-muted)')
+    const mine = rule(globals, '[data-zen-bubble="me"] .k2-checkbox[data-k2-task]:where(:not([data-zen-root] *))')
     expect(mine).toContain('--color-control-edge: var(--zen-bubble-me-text)')
     expect(mine).toContain('--color-accent-fill: var(--zen-bubble-me-text)')
     expect(mine).toContain('--color-on-accent: var(--zen-bubble-me)')

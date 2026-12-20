@@ -1,6 +1,8 @@
+import { useContext } from 'react'
 import ReactMarkdown, { type Options } from 'react-markdown'
 import { useTipsShown } from '@/lib/tip'
 import { CHECKBOX_CLASS } from '@/components/ui/Checkbox'
+import { MarkdownInGardenContext } from './garden-scope'
 
 /**
  * Drop-in wrapper around `react-markdown` that bypasses the default
@@ -50,7 +52,8 @@ interface HastNode {
  *  globals.css reads to fill it like the accent Button and keep it at full
  *  strength while read-only. Otherwise the browser draws its own box in the
  *  system's accent colour. The box stays disabled: nothing here can change
- *  the text it came from. */
+ *  the text it came from. Not in a Garden (MarkdownInGardenContext), which
+ *  keeps the box it always had. */
 function markTaskBoxes(): (tree: HastNode) => void {
   const walk = (node: HastNode): void => {
     const p = node.properties
@@ -78,6 +81,7 @@ function dropTitles(): (tree: HastNode) => void {
 
 export default function Markdown(props: Options): React.JSX.Element {
   const tipsShown = useTipsShown()
-  const rehypePlugins = [...(props.rehypePlugins ?? []), markTaskBoxes, ...(tipsShown ? [] : [dropTitles])]
+  const inGarden = useContext(MarkdownInGardenContext)
+  const rehypePlugins = [...(props.rehypePlugins ?? []), ...(inGarden ? [] : [markTaskBoxes]), ...(tipsShown ? [] : [dropTitles])]
   return <ReactMarkdown urlTransform={safeUrlTransform} {...props} rehypePlugins={rehypePlugins} />
 }

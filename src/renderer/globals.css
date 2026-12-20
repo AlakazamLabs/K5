@@ -887,6 +887,13 @@ html[data-style="glass"][data-palette="veil"] [data-chrome="bar"] :is(.hover\:bg
   height: auto;
 }
 
+/* A task box in a Garden keeps the browser's own box, as it always had (the
+   Markdown wrapper stamps the shared checkbox everywhere else). */
+.markdown-content input[type="checkbox"]:where([data-zen-root] *) {
+  margin-right: 6px;
+  accent-color: var(--color-accent);
+}
+
 .markdown-content .contains-task-list {
   list-style: none;
   padding-left: 4px;
@@ -2152,19 +2159,21 @@ html:not([data-style="terminal"]) .k2-radio:checked {
    wrapper. Checked, it takes the accent Button's fill and edge, so the on-accent
    tick reads on it at 4.5:1 in every look and accent (the bright accent under a
    white tick is 3.6:1 in Glass). It is read-only, so it stays at full strength
-   rather than fading like a disabled control, and it has no hover. */
-.k2-checkbox[data-k2-task] { margin-right: 6px; }
-.k2-checkbox[data-k2-task]:checked {
+   rather than fading like a disabled control, and it has no hover. Never in a
+   Garden: it keeps its own box (the wrapper doesn't stamp it there either).
+   :where() keeps these rules' weight as it was. */
+.k2-checkbox[data-k2-task]:where(:not([data-zen-root] *)) { margin-right: 6px; }
+.k2-checkbox[data-k2-task]:checked:where(:not([data-zen-root] *)) {
   background-color: var(--color-accent-fill);
   border-color: var(--color-accent-edge, var(--color-accent-fill));
 }
-.k2-checkbox[data-k2-task]:disabled { opacity: 1; }
+.k2-checkbox[data-k2-task]:disabled:where(:not([data-zen-root] *)) { opacity: 1; }
 /* In a message bubble, whose shield makes the control edge a faint wash of
    the words: the edge is the bubble's quieter text, at 3:1 or more. Your own
    bubble is the accent fill, so there the box turns over: the bubble's words
    draw the edge and the fill, and the tick is the bubble. */
-[data-zen-bubble] .k2-checkbox[data-k2-task] { --color-control-edge: var(--color-text-muted); }
-[data-zen-bubble="me"] .k2-checkbox[data-k2-task] {
+[data-zen-bubble] .k2-checkbox[data-k2-task]:where(:not([data-zen-root] *)) { --color-control-edge: var(--color-text-muted); }
+[data-zen-bubble="me"] .k2-checkbox[data-k2-task]:where(:not([data-zen-root] *)) {
   --color-control-edge: var(--zen-bubble-me-text);
   --color-accent-fill: var(--zen-bubble-me-text);
   --color-accent-edge: var(--zen-bubble-me-text);
