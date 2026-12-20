@@ -251,7 +251,8 @@ const MARK_FILL: Record<'failed' | 'done' | 'working' | 'monitoring', string> = 
   monitoring: 'var(--dsl-mon)',
 }
 
-/** Needs-you's triangle without its "!" (the page-colour backing). */
+/** Needs-you's triangle without its "!" (the page-colour backing, and
+ *  the plate's wash over it as on the discs' rings). */
 const TRIANGLE_SOLID = 'M12 6.349 L19.256 18.3 L4.744 18.3 Z'
 const TRIANGLE_CUT = 'M12 6.349 L19.256 18.3 L4.744 18.3 Z M10.2 10.2 h3.6 v4.2 h-3.6 Z M10.2 14.8 h3.6 v3.2 h-3.6 Z'
 
@@ -276,6 +277,7 @@ function TileMarkView({ mark, m, title }: { mark: NonNullable<ReturnType<typeof 
           style={{ position: 'absolute', left: (box - big) / 2, top: (box - big) / 2 - box * 0.1, overflow: 'visible' }}
         >
           <path className="dsl-tri-back" d={TRIANGLE_SOLID} strokeWidth={units} />
+          <path className="dsl-tri-wash" d={TRIANGLE_SOLID} strokeWidth={units} />
           <path d={TRIANGLE_CUT} fillRule="evenodd" fill="var(--dsl-ny)" />
         </svg>
       </span>

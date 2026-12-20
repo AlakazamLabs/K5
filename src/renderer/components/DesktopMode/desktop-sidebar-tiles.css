@@ -37,14 +37,14 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
 /* The collapsed column scrolls under a soft fade at each end: under the
    window buttons and above the foot's controls. A mask, so whatever is
    under the rail shows through as itself; never a painted bar. */
-.dsl-rail-scroll {
+.dsl-root .dsl-rail-scroll {
   scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - 22px), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, black 12px, black calc(100% - 22px), transparent 100%);
 }
 
 /* A tile: picture, then the name. */
-.dsl-tile {
+.dsl-root .dsl-tile {
   position: relative;
   isolation: isolate;
   display: flex;
@@ -61,7 +61,7 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
 
 /* The plate behind the selected tile: the rows' selected wash, Glass's box
    corner, Terminal's surface cut. Its own layer under the picture. */
-.dsl-plate {
+.dsl-root .dsl-plate {
   position: absolute;
   inset: 0;
   z-index: -1;
@@ -70,18 +70,18 @@ html[data-style="glass"][data-scheme="light"] .dsl-root {
   --k2-ch-bw: 0px;
   pointer-events: none;
 }
-html[data-style="terminal"] .dsl-plate { border-radius: 0; }
-.dsl-tile:hover > .dsl-plate { background: var(--dsl-plate-hover); }
-.dsl-tile[aria-current="true"] > .dsl-plate { background: var(--dsl-plate); }
+html[data-style="terminal"] .dsl-root .dsl-plate { border-radius: 0; }
+.dsl-root .dsl-tile:hover > .dsl-plate { background: var(--dsl-plate-hover); }
+.dsl-root .dsl-tile[aria-current="true"] > .dsl-plate { background: var(--dsl-plate); }
 
-.dsl-pic {
+.dsl-root .dsl-pic {
   position: relative;
   display: block;
   flex: none;
 }
-.dsl-pic > [data-k2-avatar], .dsl-pic > span:not([class^="dsl-"]) { position: relative; z-index: 0; }
+.dsl-root .dsl-pic > [data-k2-avatar], .dsl-root .dsl-pic > span:not([class^="dsl-"]) { position: relative; z-index: 0; }
 
-.dsl-name {
+.dsl-root .dsl-name {
   display: block;
   white-space: nowrap;
   overflow: hidden;
@@ -93,39 +93,40 @@ html[data-style="terminal"] .dsl-plate { border-radius: 0; }
    wash over it on a hovered or selected tile, so the cut reads the same
    there. Drawn circles (RingedDisc), so a mark stays round whatever the
    Corner shape. */
-.dsl-mark, .dsl-dot {
+.dsl-root .dsl-mark, .dsl-root .dsl-dot {
   position: absolute;
   z-index: 2;
   display: block;
 }
-.dsl-disc-svg { position: absolute; inset: 0; display: block; overflow: visible; }
-.dsl-ring-page { fill: var(--dsl-page); }
-.dsl-ring-wash { fill: transparent; }
-.dsl-tile:hover .dsl-ring-wash { fill: var(--dsl-plate-hover); }
-.dsl-tile[aria-current="true"] .dsl-ring-wash { fill: var(--dsl-plate); }
+.dsl-root .dsl-disc-svg { position: absolute; inset: 0; display: block; overflow: visible; }
+.dsl-root .dsl-ring-page { fill: var(--dsl-page); }
+.dsl-root .dsl-ring-wash { fill: transparent; }
+.dsl-root .dsl-tile:hover .dsl-ring-wash { fill: var(--dsl-plate-hover); }
+.dsl-root .dsl-tile[aria-current="true"] .dsl-ring-wash { fill: var(--dsl-plate); }
 /* The mark's glyph, cut out of its disc: the page colour. */
-.dsl-glyph {
+.dsl-root .dsl-glyph {
   position: absolute;
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--dsl-page);
 }
-.dsl-glyph svg { display: block; }
-.dsl-glyph .agent-working { color: var(--dsl-page); }
+.dsl-root .dsl-glyph svg { display: block; }
+.dsl-root .dsl-glyph .agent-working { color: var(--dsl-page); }
 
-/* Needs-you: the triangle on a page-colour triangle a ring wider. */
-.dsl-tri-back {
-  fill: var(--dsl-page);
-  stroke: var(--dsl-page);
-  stroke-linejoin: miter;
-}
-html[data-style="glass"] .dsl-tri-back { stroke-linejoin: round; }
+/* Needs-you: the triangle on a page-colour triangle a ring wider, with the
+   plate's wash over it on a hovered or selected tile, as the discs' rings. */
+.dsl-root .dsl-tri-back, .dsl-root .dsl-tri-wash { stroke-linejoin: miter; }
+html[data-style="glass"] .dsl-root .dsl-tri-back, html[data-style="glass"] .dsl-root .dsl-tri-wash { stroke-linejoin: round; }
+.dsl-root .dsl-tri-back { fill: var(--dsl-page); stroke: var(--dsl-page); }
+.dsl-root .dsl-tri-wash { fill: transparent; stroke: transparent; }
+.dsl-root .dsl-tile:hover .dsl-tri-wash { fill: var(--dsl-plate-hover); stroke: var(--dsl-plate-hover); }
+.dsl-root .dsl-tile[aria-current="true"] .dsl-tri-wash { fill: var(--dsl-plate); stroke: var(--dsl-plate); }
 
 /* The steady needs-you ring round the picture, the sidebar's own ring
    (globals.css) at tile size: Glass a circle, Terminal the avatar's cut
    square grown outward. */
-.dsl-ny-ring {
+.dsl-root .dsl-ny-ring {
   position: absolute;
   z-index: 1;
   pointer-events: none;
@@ -133,7 +134,7 @@ html[data-style="glass"] .dsl-tri-back { stroke-linejoin: round; }
   border-color: var(--dsl-ny);
   border-radius: 9999px;
 }
-html[data-style="terminal"] .dsl-ny-ring { border-radius: 0; }
+html[data-style="terminal"] .dsl-root .dsl-ny-ring { border-radius: 0; }
 
 /* The open grid's drop mark between two cells (the rows keep their line):
    the drop line's colour and width, standing. */
