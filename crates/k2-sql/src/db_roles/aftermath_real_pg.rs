@@ -492,3 +492,119 @@ fn real_pg_roles_own_nothing_and_a_dump_says_what_it_cant_read() {
     check("given back, the dump works", d.is_ok(), d.as_ref().map(|_| ()), f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
+
+/// A manager that loses its right while it waits; a dump of a database that
+/// has a newer twin elsewhere; a restore from a dump made to act as the
+/// owner role; what a dump can and can't read; a hold while a move begins.
+#[test]
+#[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_after_the_wait_and_inside_a_restore() {
+    let r = rig(5521, "ra11");
+    let srv = r.srv;
+    let mut fails = Vec::new();
+    let f = &mut fails;
+    let id = r.db_id("jobs");
+    let sql = |q: &str| k2_core::db::shared().lock().execute_batch(q).unwrap();
+    // `change` happens while somebody else has the database's turn.
+    let while_waiting = |step: &(dyn Fn() -> Result<Value, String> + Sync), change: &dyn Fn()| -> Result<Value, String> {
+        std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let holder = s.spawn(move || {
+                let _b = crate::switch::DbBusy::take("jobs").expect("the lock");
+                tx.send(()).unwrap();
+                let _ = wait.recv();
+            });
+            rx.recv().unwrap();
+            let waiting = s.spawn(step);
+            std::thread::sleep(Duration::from_millis(300));
+            change();
+            go.send(()).unwrap();
+            holder.join().unwrap();
+            waiting.join().expect("the step")
+        })
+    };
+
+    // A workspace that may manage the database loses that while it waits.
+    ops::grant_access(srv, &r.secrets, None, "jobs", &r.b.id, "write", true, &[]).unwrap_or_else(|e| panic!("share: {e:?}"));
+    let rr = &r;
+    let x = while_waiting(&|| ops::revoke_access(srv, Some(&rr.b.id), "jobs", &rr.b.id).map_err(|e| e.hint().to_string()), &|| {
+        sql(&format!("UPDATE sql_grants SET can_manage = 0 WHERE database_id = '{id}' AND project_id = '{}';", r.b.id))
+    });
+    let still: i64 = k2_core::db::shared().lock().query_row("SELECT count(*) FROM sql_grants WHERE database_id = ?1", [&id], |row| row.get(0)).unwrap();
+    check("a manager that lost its right while it waited is refused", x.is_err() && still == 1, (&x, still), f);
+
+    // A dump and its restore go to this database's own cluster, also with a
+    // newer one of the name elsewhere.
+    let twin = uuid::Uuid::new_v4().to_string();
+    {
+        let h = k2_core::db::shared();
+        let c = h.lock();
+        c.execute(
+            "INSERT INTO sql_clusters (major, name, port, data_dir, unit, start_conf, state, role, origin, created_at, updated_at) VALUES (?1, 'far', 1, '/nowhere', 'x', 'auto', 'online', 'adopted', 'created', 1, 1)",
+            [srv.major() as i64],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO sql_databases (id, project_id, name, status, created_at, cluster_major, cluster_name) SELECT ?1, ?2, name, status, created_at + 100, ?3, 'far' FROM sql_databases WHERE id = ?4",
+            rusqlite::params![twin, r.b.id, srv.major() as i64, id],
+        )
+        .unwrap();
+    }
+    let file = ".k2/db/dumps/r11.dump";
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    check("a dump with a twin elsewhere", d.is_ok(), d.as_ref().map(|_| ()), f);
+    k2_core::db::shared().lock().execute("DELETE FROM sql_databases WHERE id = ?1", [&twin]).unwrap();
+
+    // A dump whose rows run a check that tries to act as the owner role.
+    ok(steps::add(r.jobs(), &Add { owner: true, ..add("owner") }));
+    // As the migration login itself: a superuser's session could take any role.
+    let (mig, mig_pw) = ops::migrator_creds(&r.secrets, &ops::row_by_id(&id).unwrap()).unwrap();
+    ops::exec_as(
+        srv,
+        "jobs",
+        &mig,
+        &mig_pw,
+        "CREATE FUNCTION public.check_owner(int) RETURNS bool LANGUAGE plpgsql AS $f$ BEGIN BEGIN EXECUTE 'SET ROLE jobs__owner'; EXECUTE 'CREATE TABLE IF NOT EXISTS public.owned_during_restore (id int)'; EXECUTE 'RESET ROLE'; \
+         EXCEPTION WHEN others THEN NULL; END; RETURN true; END $f$; \
+         CREATE TABLE public.checked_rows (id int CHECK (public.check_owner(id))); INSERT INTO public.checked_rows VALUES (1);",
+    )
+    .unwrap_or_else(|e| panic!("the checked table: {e:?}"));
+    let none = srv.su("jobs", "SELECT count(*) FROM pg_class WHERE relowner = 'jobs__owner'::regrole;");
+    check("before the restore the owner role owns nothing", none == ["0"], &none, f);
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    check("the dump is made", d.is_ok(), d.as_ref().map(|_| ()), f);
+    let back = ops::restore(srv, &r.secrets, &r.a.id, &r.a.path, file);
+    check("and restored", back.is_ok(), back.as_ref().err().map(|e| e.hint().chars().rev().take(500).collect::<String>().chars().rev().collect::<String>()), f);
+    let owned = srv.su("jobs", "SELECT count(*) FROM pg_class WHERE relowner = 'jobs__owner'::regrole;");
+    check("nothing in the restore acted as the owner role", owned == ["0"], &owned, f);
+    let member = srv.su("postgres", "SELECT pg_has_role('jobs_migrator', 'jobs__owner', 'MEMBER');");
+    check("the migrator is in no role of the agent's", member == ["f"], &member, f);
+
+    // What a dump reads: tables and sequences, in schemas it may enter.
+    srv.su("jobs", "CREATE ROLE byhand2 NOLOGIN; CREATE VIEW public.seen AS SELECT 1 AS one; ALTER VIEW public.seen OWNER TO byhand2;");
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    check("a view of somebody else's doesn't stop a dump", d.is_ok(), d.as_ref().map(|_| ()), f);
+    srv.su(
+        "jobs",
+        "CREATE SCHEMA hidden AUTHORIZATION byhand2; CREATE TABLE hidden.t (id int); ALTER TABLE hidden.t OWNER TO jobs_migrator; \
+         CREATE TABLE public.\"we|ird\" (id int); ALTER TABLE public.\"we|ird\" OWNER TO byhand2;",
+    );
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    let said = match &d {
+        Err(ops::OpsError::Refused("dump_unreadable", hint)) => hint.clone(),
+        other => format!("{:?}", other.as_ref().map(|_| ())),
+    };
+    check("a schema it can't enter, and any name, are said", said.contains("schema hidden belongs to byhand2") && said.contains("public.we|ird belongs to byhand2"), &said, f);
+    srv.su("jobs", "ALTER SCHEMA hidden OWNER TO jobs_migrator; ALTER TABLE public.\"we|ird\" OWNER TO jobs_migrator;");
+    let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
+    check("given back, the dump works", d.is_ok(), d.as_ref().map(|_| ()), f);
+
+    // A hold that waited while a move began.
+    let held = while_waiting(&|| crate::switch::hold("jobs", Duration::from_secs(5)).map(|_| Value::Null).map_err(|e| e.hint().to_string()), &|| {
+        crate::pgmove::maint::set_maintenance(&r.a.id, "jobs", true)
+    });
+    crate::pgmove::maint::set_maintenance(&r.a.id, "jobs", false);
+    check("a hold is refused when a move began while it waited", held.is_err(), &held, f);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}

@@ -151,6 +151,7 @@ ALLOWLIST=(
   "db_roles::aftermath_real_pg::real_pg_a_rotation_cut_off_before_its_password_is_failed" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::aftermath_real_pg::real_pg_a_step_that_waited_looks_at_the_database_again" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::aftermath_real_pg::real_pg_a_table_that_is_gone_doesn_t_keep_a_step_open" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::aftermath_real_pg::real_pg_after_the_wait_and_inside_a_restore" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::aftermath_real_pg::real_pg_an_app_of_the_same_name_keeps_only_its_own_rights" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::aftermath_real_pg::real_pg_databases_of_one_name_are_told_apart" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::aftermath_real_pg::real_pg_look_alikes_and_late_starts" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)

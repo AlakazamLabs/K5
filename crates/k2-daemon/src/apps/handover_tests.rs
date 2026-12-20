@@ -1163,6 +1163,23 @@ fn a_sole_database_moves_and_its_passwords_change() {
     let g = crate::vault::publish_env::granted(&f.svc, &f.b, &k2_core::deploy::seed::seed_path(&app_row(&f.app).live_seed.unwrap()));
     let dsn = env_of(&g, "DATABASE_URL").expect("the App's DATABASE_URL resolves in B");
     assert!(dsn.contains(&new_pw) && !dsn.contains("old-agent-pw"), "the DSN carries the new password: {dsn}");
+    // B drops it and makes a new database of the name meanwhile; the undo
+    // gives A back only the one A gave, which is gone.
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        conn.execute("UPDATE sql_databases SET status = 'dropped' WHERE id = 'db-t44'", []).unwrap();
+        conn.execute("INSERT INTO sql_databases (id, project_id, name, status, created_at) VALUES ('db-t44-b', ?1, 'ws_t44', 'active', 2)", params![f.b]).unwrap();
+    }
+    let (st, v) = call("/cli/app/handover/undo", &Who::Owner, json!({ "app": f.app }));
+    assert_eq!((st, v["status"].as_str()), (202, Some("held")), "{v}");
+    let _ = crate::sql::routes::with_test_ops(fake, || approve(&req_id(&v)));
+    let owner_of = |id: &str| -> String {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        conn.query_row("SELECT project_id FROM sql_databases WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(owner_of("db-t44-b"), f.b, "B's new database of the name stays B's");
 }
 
 /// T4.5: a database A's other App uses too is refused unless the owner
