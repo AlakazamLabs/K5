@@ -340,6 +340,16 @@ fn prepare(
     Ok((said, done, skipped))
 }
 
+/// Which way a switch of `db` from `from` to `to` goes, if it is one at all:
+/// to a restore of `from`, or back to where it was switched away from.
+fn direction(db: &str, from: &Cluster, to: &Cluster) -> Option<Direction> {
+    match (restored_of(to), last_switch(db)) {
+        (Some((src, moment)), _) if src == from.name => Some(Direction::Restore { moment }),
+        (_, Some((f, t, at))) if f == to.name && t == from.name => Some(Direction::Rollback { since: at }),
+        _ => None,
+    }
+}
+
 /// `k2 db cluster switch <db> --to <cluster> [--yes]`. Without `confirm`
 /// it changes nothing and answers the moment and what would be lost.
 pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec: &str, confirm: bool, by: &str) -> Result<Value, EnsureError> {
@@ -359,10 +369,9 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     if to.owner_project.as_deref().is_some_and(|o| o != project) {
         return Err(EnsureError::NotYours(format!("{} is another workspace's cluster", to.label())));
     }
-    let dir = match (restored_of(&to), last_switch(db)) {
-        (Some((src, moment)), _) if src == from.name => Direction::Restore { moment },
-        (_, Some((f, t, at))) if f == to.name && t == from.name => Direction::Rollback { since: at },
-        _ => {
+    let dir = match direction(db, &from, &to) {
+        Some(d) => d,
+        None => {
             return Err(EnsureError::Refused(format!(
                 concat!("{} is neither a restore of {} (`", k2_core::cli_name!(), " db cluster restore {} --to <time> --as <new>`) nor the cluster {} was switched away from; nothing changed"),
                 to.label(),
@@ -416,6 +425,19 @@ pub fn switch(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, to_spec:
     if let Some(why) = crate::host::get().db_held(db) {
         return Err(EnsureError::Refused(why));
     }
+    // What was read above may have changed until the database was held:
+    // another switch may have ended meanwhile. Read again, and go on only
+    // when it is still the same; the Apps are read again in any case.
+    let now = cluster::for_db(db).map_err(EnsureError::NotFound)?;
+    if active_row(db)?.0 != id || now.name != from.name || direction(db, &now, &to).as_ref() != Some(&dir) {
+        return Err(EnsureError::Refused(format!(
+            "{db} changed while this switch waited for it (it is on {} now); nothing changed. Look again with `{} db cluster switch {db} --to {}`",
+            now.label(),
+            k2_core::cli_name!(),
+            to.name
+        )));
+    }
+    let apps = crate::host::get().connections_on_db(db);
     let active = super::ops::active_row_by_name(db).map_err(|e| EnsureError::NotFound(e.hint().to_string()))?;
     // 3. The old copy closes; the target's lets the superuser in alone.
     psql(ops, &from, "postgres", &open_sql(db, false))?;

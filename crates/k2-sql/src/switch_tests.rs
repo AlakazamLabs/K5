@@ -289,3 +289,26 @@ fn a_second_switch_of_the_same_database_is_refused_while_one_runs() {
     drop(held);
     assert_eq!(switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap()["switched"], true);
 }
+
+/// What a switch read before it held the database is read again once it
+/// does: another switch that ended meanwhile leaves this one refused, with
+/// nothing closed or set.
+#[test]
+fn a_switch_reads_again_once_it_holds_the_database() {
+    let _g = crate::sql_server_test_lock();
+    let f = fx();
+    let o = ops();
+    // Between the look and the hold, another switch of app_db ends.
+    o.when.lock().unwrap().push((
+        "pg_get_userbyid(datdba)".into(),
+        Box::new(|| {
+            k2_core::db::shared().lock().execute("UPDATE sql_databases SET cluster_name = 'fb_old' WHERE id = 'd-app'", []).unwrap();
+        }),
+    ));
+    let e = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap_err();
+    assert!(matches!(e, EnsureError::Refused(_)) && e.hint().contains("changed while this switch waited"), "{e:?}");
+    assert!(sent(&o, "ALLOW_CONNECTIONS").is_empty() && sent(&o, "CONNECTION LIMIT").is_empty(), "nothing closed or opened: {:?}", o.recorded());
+    assert!(helper_sql(&o).iter().all(|s| !s.contains("ALTER ROLE")), "no login set");
+    assert_eq!(for_db("app_db").unwrap().name, "fb_old", "where the other switch left it");
+    assert_eq!(active_rows_named("app_db"), 1);
+}

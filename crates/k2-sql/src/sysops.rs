@@ -1441,6 +1441,10 @@ pub struct FakeSystemOps {
     pub query_answers: HashMap<String, String>,
     pub files: Mutex<HashMap<String, Vec<u8>>>,
     pub pg: Mutex<FakePg>,
+    /// Run once, the first time a recorded step holds its text: something
+    /// that happens elsewhere at that moment.
+    #[allow(clippy::type_complexity)]
+    pub when: Mutex<Vec<(String, Box<dyn FnOnce() + Send>)>>,
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -1455,6 +1459,7 @@ impl Default for FakeSystemOps {
                 dump_marker: b"FAKE-PG-DUMP".to_vec(),
                 ..FakePg::default()
             }),
+            when: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1462,10 +1467,19 @@ impl Default for FakeSystemOps {
 #[cfg(any(test, feature = "test-util"))]
 impl FakeSystemOps {
     pub fn record(&self, line: String) {
+        let due: Vec<Box<dyn FnOnce() + Send>> = {
+            let mut when = self.when.lock().unwrap_or_else(|p| p.into_inner());
+            let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut *when).into_iter().partition(|(needle, _)| line.contains(needle.as_str()));
+            *when = later;
+            now.into_iter().map(|(_, f)| f).collect()
+        };
         self.ops
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(line);
+        for f in due {
+            f();
+        }
     }
     pub fn recorded(&self) -> Vec<String> {
         self.ops.lock().unwrap_or_else(|p| p.into_inner()).clone()
