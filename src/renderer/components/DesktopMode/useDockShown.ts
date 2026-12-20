@@ -1,11 +1,15 @@
 // Desktop mode: when the dock shows (rules in `lib/desktop-mode/dock-auto-hide.ts`).
 // Pinned: always. Otherwise the pointer at the bar's bottom edge, a dock
-// menu, or the keyboard chord shows it.
+// menu, or the keyboard chord shows it. The pointer and the chord count only
+// while the desktop is on screen (`lib/desktop-mode/on-screen.ts`): under
+// Settings, Zen, another page or a dialog the chord goes on as if the mode
+// weren't here.
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { useSettingsStore } from '@/stores/settings'
 import { isMacPlatform } from '@/lib/desktop-chrome'
 import { atDockEdge, DockAutoHide, dockMotion, isDockToggleChord } from '@/lib/desktop-mode/dock-auto-hide'
+import { desktopKeyFree, useDesktopOnScreen } from '@/lib/desktop-mode/on-screen'
 
 const REDUCE = '(prefers-reduced-motion: reduce)'
 
@@ -53,11 +57,12 @@ export function useDockShown({ pinned, enabled, dockRef }: { pinned: boolean; en
   const reduced = useReducedMotion()
   // Where focus was before the chord moved it into the dock.
   const returnTo = useRef<HTMLElement | null>(null)
+  const onScreen = useDesktopOnScreen()
 
-  // The pointer: only while unpinned.
+  // The pointer: only while unpinned and on screen.
   useEffect(() => {
     const auto = ctl.current!
-    if (!enabled || pinned) {
+    if (!enabled || pinned || !onScreen) {
       auto.force(false)
       return
     }
@@ -77,7 +82,7 @@ export function useDockShown({ pinned, enabled, dockRef }: { pinned: boolean; en
       document.documentElement.removeEventListener('pointerleave', onLeave)
       auto.dispose()
     }
-  }, [enabled, pinned, dockRef])
+  }, [enabled, pinned, onScreen, dockRef])
 
   const giveFocusBack = useCallback(() => {
     const dock = dockRef.current
@@ -94,9 +99,11 @@ export function useDockShown({ pinned, enabled, dockRef }: { pinned: boolean; en
     if (!enabled) return
     const onKey = (e: KeyboardEvent): void => {
       if (e.repeat || !isDockToggleChord(e, useSettingsStore.getState().keybindings, isMacPlatform())) return
+      // The bar, not the dock: a hidden dock is inert itself.
+      const dock = dockRef.current
+      if (!desktopKeyFree(e, dock?.closest('[data-desktop-bar]') ?? dock?.parentElement ?? null)) return
       e.preventDefault()
       e.stopPropagation()
-      const dock = dockRef.current
       const inside = !!dock && dock.contains(document.activeElement)
       if (pinned) {
         if (inside) giveFocusBack()

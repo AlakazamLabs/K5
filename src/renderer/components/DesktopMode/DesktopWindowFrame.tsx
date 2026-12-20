@@ -19,13 +19,17 @@
 //     pointer capture goes away, or when the window goes away, is hidden or
 //     fills mid-gesture (then nothing is placed). Each end releases the browser pages and hides the
 //     outline, once.
+//   - Narrow (`fixed`): the window fills the area as a tab, so it has no
+//     drag, no edges, no Fill button and no double-click fill: nothing it
+//     does writes a place or a slot. Going narrow mid-gesture ends it at
+//     once, before paint, and a release after that commits nothing.
 //
 // Look: Terminal draws a square frame with a hairline and a mono title, the
 // focused one with an accent line along the top; Glass draws a tile
 // (`data-material="tile"`), the focused one with a deeper shadow
 // (`desktop-window.css`).
 
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Maximize2, Minimize2, Minus, X } from 'lucide-react'
 import { beginBrowserMotion } from '@/lib/browser-overlay'
 import { movedPx, pxToRect, rectPx, resizedPx, slotPx, type Px, type ResizeEdge } from '@/lib/desktop-mode/geometry'
@@ -82,14 +86,21 @@ function stylePx(p: Px): React.CSSProperties {
 export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.Element {
   const { id, title, px, area, z, shown, inert, front, filled, closable, groupIndex } = props
   const frameRef = useRef<HTMLDivElement>(null)
+  // What React draws now and whether it is narrow, for a gesture's end: it
+  // runs later than the render that started it.
+  const pxRef = useRef(px)
+  pxRef.current = px
+  const fixedRef = useRef(!!props.fixed)
+  fixedRef.current = !!props.fixed
   // The gesture under way (a drag or a resize): its end, without placing.
   // Run when the window goes away mid-gesture, so the browser pages are
   // never left frozen and the outline never stays on screen.
   const endRef = useRef<(() => void) | null>(null)
   useEffect(() => () => endRef.current?.(), [])
-  // Hidden or filled mid-gesture (a hotkey, another client): the gesture ends
-  // without placing (a filled window has no edges left to resize by).
-  useEffect(() => {
+  // Hidden, filled or narrow mid-gesture (a hotkey, another client, the
+  // window resized): the gesture ends without placing (a filled window has
+  // no edges left to resize by), before paint.
+  useLayoutEffect(() => {
     if (!shown || filled || props.fixed) endRef.current?.()
   }, [shown, filled, props.fixed])
 
@@ -177,10 +188,12 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
       el.style.transform = ''
       el.removeAttribute('data-dragging')
       release?.()
-      if (!place || zone) {
-        // Back to what React drew; a slot's place follows from the layout.
-        Object.assign(el.style, { left: `${px.x}px`, top: `${px.y}px`, width: `${px.w}px`, height: `${px.h}px` })
-        if (place && zone) props.onSnap(zone)
+      if (!place || zone || fixedRef.current) {
+        // Back to what React draws now (never this gesture's stale start);
+        // a slot's place follows from the layout. Narrow: nothing commits.
+        const now = pxRef.current
+        Object.assign(el.style, { left: `${now.x}px`, top: `${now.y}px`, width: `${now.w}px`, height: `${now.h}px` })
+        if (place && zone && !fixedRef.current) props.onSnap(zone)
         return
       }
       // Land in place before React re-renders, so nothing jumps: where the
@@ -192,7 +205,7 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
   }
 
   const startResize = (edge: ResizeEdge) => (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (e.button !== 0) return
+    if (props.fixed || e.button !== 0) return
     const outline = props.outline.current
     if (!outline) return
     e.preventDefault()
@@ -211,7 +224,7 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
     track(e.currentTarget, e.pointerId, onMove, (place) => {
       outline.style.display = 'none'
       release()
-      if (place && (next.x !== start.x || next.y !== start.y || next.w !== start.w || next.h !== start.h)) props.onPlace(next, 'resize')
+      if (place && !fixedRef.current && (next.x !== start.x || next.y !== start.y || next.w !== start.w || next.h !== start.h)) props.onPlace(next, 'resize')
     })
   }
 
@@ -236,7 +249,7 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
         data-desktop-titlebar=""
         onPointerDown={startDrag}
         onDoubleClick={(e) => {
-          if (!(e.target as HTMLElement).closest('button')) props.onToggleFill()
+          if (!props.fixed && !(e.target as HTMLElement).closest('button')) props.onToggleFill()
         }}
       >
         <span className="min-w-0 flex-1 truncate" data-desktop-title="">
@@ -246,9 +259,11 @@ export function DesktopWindowFrame(props: DesktopWindowFrameProps): React.JSX.El
           <button type="button" aria-label="Minimise" data-desktop-control="min" onClick={props.onMinimise}>
             <Minus size={12} aria-hidden />
           </button>
-          <button type="button" aria-label={filled ? 'Restore' : 'Fill the desktop'} data-desktop-control="fill" onClick={props.onToggleFill}>
-            {filled ? <Minimize2 size={12} aria-hidden /> : <Maximize2 size={12} aria-hidden />}
-          </button>
+          {props.fixed ? null : (
+            <button type="button" aria-label={filled ? 'Restore' : 'Fill the desktop'} data-desktop-control="fill" onClick={props.onToggleFill}>
+              {filled ? <Minimize2 size={12} aria-hidden /> : <Maximize2 size={12} aria-hidden />}
+            </button>
+          )}
           {closable ? (
             <button type="button" aria-label="Close" data-desktop-control="close" onClick={props.onClose}>
               <X size={12} aria-hidden />

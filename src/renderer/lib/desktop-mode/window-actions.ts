@@ -20,12 +20,23 @@ import { desktopWindowOf } from './apply-ops'
 import type { DockApp } from './dock-model'
 import { cascadePx, pxToRect, windowPx, type Px } from './geometry'
 import { slotForKey, type DesktopKeyAction } from './snap'
-import { emptyDesktopState, type DesktopOp, type DesktopSlot, type DesktopState } from './types'
+import { emptyDesktopState, type DesktopOp, type DesktopRect, type DesktopSlot, type DesktopState } from './types'
 
 export interface WindowActionContext {
   room: Room
   /** The store key (`desktopKey(scope.id, layoutKey)`). */
   key: string
+  /** The last word on what is sent (narrow: no geometry, `withoutGeometry`). */
+  keep?: (ops: DesktopOp[]) => DesktopOp[]
+}
+
+/** The ops that change where a window sits or how big it is. */
+const GEOMETRY_OPS: ReadonlySet<DesktopOp['op']> = new Set(['place', 'move', 'slot'])
+
+/** Everything but geometry: narrow mode's gate, so a window drawn full size
+ *  there never writes that size (or a slot) into the shared layout. */
+export function withoutGeometry(ops: DesktopOp[]): DesktopOp[] {
+  return ops.filter((o) => !GEOMETRY_OPS.has(o.op))
 }
 
 /** The work area's size per store key, as the canvas last measured it. */
@@ -44,8 +55,9 @@ function stateOf(key: string): DesktopState {
   return useDesktopModeStore.getState().desktops[key]?.state ?? emptyDesktopState()
 }
 
-function send(key: string, ops: DesktopOp[]): void {
-  if (ops.length) void useDesktopModeStore.getState().apply(key, ops).catch(() => {})
+function send(ctx: WindowActionContext, ops: DesktopOp[]): void {
+  const out = ctx.keep ? ctx.keep(ops) : ops
+  if (out.length) void useDesktopModeStore.getState().apply(ctx.key, out).catch(() => {})
 }
 
 /** Which column holds a tab: 0 for the main strip, 1.. for split columns,
@@ -87,7 +99,7 @@ export function openOps(key: string, id: string): DesktopOp[] {
 /** Bring one window up for this person: placed or restored as needed, on
  *  top here, focused. */
 export function showWindow(ctx: WindowActionContext, id: string): void {
-  send(ctx.key, openOps(ctx.key, id))
+  send(ctx, openOps(ctx.key, id))
   useDesktopStackingStore.getState().openOnTop(ctx.key, id)
   if (!id.startsWith('app:')) focusTab(ctx.room, id)
 }
@@ -124,7 +136,7 @@ function passFocus(ctx: WindowActionContext, id: string): void {
 export function minimiseWindow(ctx: WindowActionContext, id: string): void {
   // The copy updates before the send resolves, so focus passes to a window
   // that is still up.
-  send(ctx.key, [{ op: 'min', id, on: true }])
+  send(ctx, [{ op: 'min', id, on: true }])
   passFocus(ctx, id)
 }
 
@@ -132,14 +144,14 @@ export function minimiseWindow(ctx: WindowActionContext, id: string): void {
 export function toggleFill(ctx: WindowActionContext, id: string): void {
   const entry = desktopWindowOf(stateOf(ctx.key), id)
   if (!entry) return
-  send(ctx.key, [{ op: 'slot', id, slot: entry.slot === 'max' ? null : 'max' }])
+  send(ctx, [{ op: 'slot', id, slot: entry.slot === 'max' ? null : 'max' }])
 }
 
 /** Snap into a slot, or back to the free size with `null`. */
 export function snapWindow(ctx: WindowActionContext, id: string, slot: DesktopSlot | null): void {
   const entry = desktopWindowOf(stateOf(ctx.key), id)
   if (!entry || (entry.slot ?? null) === slot) return
-  send(ctx.key, [{ op: 'slot', id, slot }])
+  send(ctx, [{ op: 'slot', id, slot }])
 }
 
 /** A snap key on the focused window: the slot (again: its free size), or
@@ -157,10 +169,15 @@ export function snapFocused(ctx: WindowActionContext, action: DesktopKeyAction):
   return true
 }
 
+/** A drag or a resize ended: the window's new free rect. */
+export function placeWindow(ctx: WindowActionContext, id: string, r: DesktopRect): void {
+  send(ctx, [{ op: 'move', id, r }])
+}
+
 /** Close a tab's window: the tab closes as from its strip, and the layout
  *  forgets the window. */
 export function closeWindow(ctx: WindowActionContext, id: string): void {
-  send(ctx.key, [{ op: 'forget', id }])
+  send(ctx, [{ op: 'forget', id }])
   passFocus(ctx, id)
   const s = ctx.room.tabs.getState()
   const col = columnOf(s, id)
@@ -184,7 +201,7 @@ export function activate(ctx: WindowActionContext, app: DockApp): void {
 /** Every open window of the app goes into its dock icon. */
 export function minimiseAll(ctx: WindowActionContext, app: DockApp): void {
   const ids = app.windows.filter((w) => w.placed && !w.minimised).map((w) => w.id)
-  send(ctx.key, ids.map((id) => ({ op: 'min' as const, id, on: true })))
+  send(ctx, ids.map((id) => ({ op: 'min' as const, id, on: true })))
   for (const id of ids) passFocus(ctx, id)
 }
 

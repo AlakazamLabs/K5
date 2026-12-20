@@ -449,6 +449,8 @@ function KeybindingRow({
           ref={captureRef}
           type="button"
           data-k2-chamfer="chip"
+          // Recording: no other shortcut takes the keys (Desktop mode's look for it).
+          data-keybinding-capture=""
           aria-label={`Recording a new shortcut for ${name}`}
           onClick={() => {
             setRefused(null)

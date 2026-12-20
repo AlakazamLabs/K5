@@ -4,7 +4,9 @@
 // area only, like the system's own window overview, so the sidebar stays in
 // sight and in use. A click (or Enter) on a thumbnail switches to that
 // workspace; Esc or a press on the empty space closes it. Opened by the
-// bottom bar's button and by ⇧⌘O (Ctrl+Shift+O elsewhere).
+// bottom bar's button and by ⇧⌘O (Ctrl+Shift+O elsewhere), only while the
+// desktop is on screen (not under Settings, Zen, another page or a dialog);
+// it closes when the desktop leaves the screen.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -12,6 +14,7 @@ import { create, useStore } from 'zustand'
 import { primaryRoom, type Room } from '@/stores/room'
 import { useProjectsStore } from '@/stores/projects'
 import { desktopKey, desktopStateFromWire, useDesktopModeStore } from '@/stores/desktop-mode'
+import { desktopKeyFree, useDesktopOnScreen } from '@/lib/desktop-mode/on-screen'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
 import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
@@ -161,6 +164,13 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
     void loadAllDesktops(room).catch(() => {})
   }, [open, room])
 
+  // The desktop left the screen (Settings, Zen, another page): Overview
+  // goes with it.
+  const onScreen = useDesktopOnScreen()
+  useEffect(() => {
+    if (open && !onScreen) close()
+  }, [open, onScreen, close])
+
   // Another workspace from the sidebar: Overview has done its job.
   const openedOn = useRef(shown)
   useEffect(() => {
@@ -179,8 +189,11 @@ export function DesktopOverview({ room }: { room: Room }): React.JSX.Element | n
       const sheet = sheetRef.current
       ;(sheet?.querySelector<HTMLElement>('[aria-current="true"]') ?? sheet?.querySelector<HTMLElement>('[data-overview-desktop]'))?.focus()
     })
+    // Esc is Overview's only while the desktop is on screen and no other
+    // dialog is over it.
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
+      const sheet = sheetRef.current
+      if (e.key !== 'Escape' || !desktopKeyFree(e, sheet, sheet)) return
       e.preventDefault()
       e.stopPropagation()
       close()
@@ -254,9 +267,13 @@ export function DesktopOverviewControl(): React.JSX.Element {
   const open = useDesktopOverviewStore((s) => s.open)
   const toggle = useDesktopOverviewStore((s) => s.toggle)
   const combo = useSettingsStore((s) => effectiveKeybinding(s.keybindings, OVERVIEW_HOTKEY, isMacPlatform()))
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  // The chord, only while the desktop is on screen (Overview's own sheet
+  // doesn't count as a dialog over it, so the chord closes it too).
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.repeat || !isOverviewChord(e, useSettingsStore.getState().keybindings, isMacPlatform())) return
+      if (!desktopKeyFree(e, buttonRef.current, document.querySelector('[data-desktop-overview]'))) return
       e.preventDefault()
       e.stopPropagation()
       useDesktopOverviewStore.getState().toggle()
@@ -269,6 +286,7 @@ export function DesktopOverviewControl(): React.JSX.Element {
   return (
     <>
       <button
+        ref={buttonRef}
         type="button"
         data-desktop-overview-button=""
         className="k2-focus no-drag flex h-6 w-6 items-center justify-center rounded-[var(--radius-pill)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"

@@ -39,8 +39,7 @@ import { allDesktopTabs } from '@/lib/desktop-mode/dock-model'
 import { coveredBy, DESKTOP_GL_SLOTS, overlaps, pxToRect, rectPx, windowPx, type Px } from '@/lib/desktop-mode/geometry'
 import { desktopKeyAction, desktopKeysKeptBy } from '@/lib/desktop-mode/snap'
 import { useSettingsStore } from '@/stores/settings'
-import { isRoomPage, usePageViewStore } from '@/stores/page-view'
-import { isModalOpen } from '@/lib/workspace-switch-focus'
+import { desktopKeyFree, desktopOnScreen } from '@/lib/desktop-mode/on-screen'
 import { isMacPlatform } from '@/lib/desktop-chrome'
 import { announceDesktopWindowMoved } from '@/lib/desktop-mode/window-moved'
 import {
@@ -48,12 +47,14 @@ import {
   columnOf,
   focusWindow,
   minimiseWindow,
+  placeWindow,
   setDesktopArea,
   showWindow,
   snapFocused,
   snapWindow,
   toggleFill,
   windowDockActions,
+  withoutGeometry,
   type WindowActionContext,
 } from '@/lib/desktop-mode/window-actions'
 import { setDesktopDockActions } from '@/lib/desktop-mode/dock-actions'
@@ -79,16 +80,6 @@ const APPS: Record<DesktopAppId, { title: string; body: (rootPath: string) => Re
 
 const appIdOf = (tab: PanelTab): DesktopAppId => `app:${tab}` as DesktopAppId
 
-/** The desktop under `layer` is really on screen for the person: not under
- *  a hidden or inert wrapper (another page, a chat, Home's empty state), on
- *  a room page, with no Settings and no dialog over it. */
-function desktopOnScreen(layer: HTMLElement | null): boolean {
-  if (!layer || layer.closest('[aria-hidden="true"], [inert]')) return false
-  if (!isRoomPage(usePageViewStore.getState().page)) return false
-  if (useSettingsStore.getState().settingsOpen) return false
-  return !isModalOpen()
-}
-
 /** The window a person works in now: the active tab of the active column. */
 function useFocusedTabId(): string | null {
   return useRoomTabs((s) => (s.activeGroupIndex === 0 ? s.activeTabId : s.extraGroups[s.activeGroupIndex - 1]?.activeTabId ?? null))
@@ -108,6 +99,18 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
   const outlineRef = useRef<HTMLDivElement>(null)
   const [area, setArea] = useState({ w: 0, h: 0 })
   const ctx: WindowActionContext = useMemo(() => ({ room, key: desktopKey }), [room, desktopKey])
+  // Narrow (DesktopNarrowFrame): the windows are tabs; only the front one
+  // shows, filling the area. Same elements, style only, so nothing remounts.
+  // What the frames and the keys ask goes through one gate there: no
+  // geometry (`place`, `move`, `slot`) reaches the shared layout, whatever
+  // path asked; minimise, close and focus still work.
+  const narrow = useDesktopNarrow()
+  const narrowRef = useRef(narrow)
+  narrowRef.current = narrow
+  const frameCtx: WindowActionContext = useMemo(
+    () => ({ room, key: desktopKey, keep: (ops) => (narrowRef.current ? withoutGeometry(ops) : ops) }),
+    [room, desktopKey],
+  )
 
   // The work area's size. A 0x0 measure is the room hidden (display:none),
   // not a size: the last real one stays, so hiding and showing the room
@@ -194,26 +197,23 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
 
   // The snap keys act on the focused window while this desktop is on
   // screen (window-level, in the capture phase, so a terminal doesn't also
-  // send them to its program; a dialog keeps them). Otherwise the key goes
-  // on as if Desktop mode weren't here.
+  // send them to its program; a dialog keeps them) and not narrow. Otherwise
+  // the key goes on as if Desktop mode weren't here.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.isComposing || !desktopOnScreen(layerRef.current)) return
+      if (narrowRef.current || !desktopKeyFree(e, layerRef.current)) return
       const action = desktopKeyAction(e, useSettingsStore.getState().keybindings, isMacPlatform())
       if (!action || desktopKeysKeptBy(e.target)) return
-      if (snapFocused(ctx, action)) {
+      if (snapFocused(frameCtx, action)) {
         e.preventDefault()
         e.stopPropagation()
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [ctx])
+  }, [frameCtx])
 
   const z = useMemo(() => new Map(stack.order.map((id, i) => [id, i + 1])), [stack.order])
-  // Narrow (DesktopNarrowFrame): the windows are tabs; only the focused one
-  // shows, filling the area. Same elements, style only, so nothing remounts.
-  const narrow = useDesktopNarrow()
   const narrowFront = stack.focused ?? focusedTab
   const pxOf = useMemo(() => {
     const m = new Map<string, Px>()
@@ -286,12 +286,12 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             groupIndex={Math.max(0, columnOf(s, tab.id))}
             outline={outlineRef}
             onFocus={() => focusWindow(ctx, tab.id)}
-            onMinimise={() => minimiseWindow(ctx, tab.id)}
-            onToggleFill={() => toggleFill(ctx, tab.id)}
-            onClose={() => closeWindow(ctx, tab.id)}
-            onSnap={(slot) => snapWindow(ctx, tab.id, slot)}
+            onMinimise={() => minimiseWindow(frameCtx, tab.id)}
+            onToggleFill={() => toggleFill(frameCtx, tab.id)}
+            onClose={() => closeWindow(frameCtx, tab.id)}
+            onSnap={(slot) => snapWindow(frameCtx, tab.id, slot)}
             onPlace={(next, how) => {
-              void useDesktopModeStore.getState().apply(desktopKey, [{ op: 'move', id: tab.id, r: pxToRect(next, area.w, area.h) }]).catch(() => {})
+              placeWindow(frameCtx, tab.id, pxToRect(next, area.w, area.h))
               if (how === 'move') requestAnimationFrame(announceDesktopWindowMoved)
             }}
           >
@@ -330,12 +330,12 @@ export function DesktopWindows({ desktopKey, rootPath, onCount }: { desktopKey: 
             groupIndex={0}
             outline={outlineRef}
             onFocus={() => focusWindow(ctx, id)}
-            onMinimise={() => minimiseWindow(ctx, id)}
-            onToggleFill={() => toggleFill(ctx, id)}
-            onClose={() => closeWindow(ctx, id)}
-            onSnap={(slot) => snapWindow(ctx, id, slot)}
+            onMinimise={() => minimiseWindow(frameCtx, id)}
+            onToggleFill={() => toggleFill(frameCtx, id)}
+            onClose={() => closeWindow(frameCtx, id)}
+            onSnap={(slot) => snapWindow(frameCtx, id, slot)}
             onPlace={(next, how) => {
-              void useDesktopModeStore.getState().apply(desktopKey, [{ op: 'move', id, r: pxToRect(next, area.w, area.h) }]).catch(() => {})
+              placeWindow(frameCtx, id, pxToRect(next, area.w, area.h))
               if (how === 'move') requestAnimationFrame(announceDesktopWindowMoved)
             }}
           >

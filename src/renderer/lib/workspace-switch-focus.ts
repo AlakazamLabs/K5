@@ -132,12 +132,14 @@ const MODAL_SELECTOR =
   '[aria-modal="true"], [role="dialog"], [role="alertdialog"], dialog[open]'
 
 /** A dialog / popover is on screen (they mount only while open), or the
- *  command palette / running-agents overlay is up. */
-export function isModalOpen(): boolean {
+ *  command palette / running-agents overlay is up. `except`: a dialog that
+ *  doesn't count (the asker's own). */
+export function isModalOpen(except?: Element | null): boolean {
   if (useCommandPaletteStore.getState().isOpen) return true
   if (useRunningAgentsStore.getState().isOpen) return true
   if (typeof document === 'undefined') return false
   for (const el of document.querySelectorAll(MODAL_SELECTOR)) {
+    if (except?.contains(el)) continue
     if (!isEffectivelyHidden(el)) return true
   }
   return false
