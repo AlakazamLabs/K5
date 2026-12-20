@@ -239,7 +239,8 @@
 1 value crates/k2-daemon/src/sew/supervisor.rs keeper: wire; the root helper's teardown answer
 1 value crates/k2-daemon/src/skin_routes.rs keeper: stored; a Tickets notice's agent name
 1 value crates/k2-sql/src/sysops.rs keeper: outside; Postgres, the schema's name
-1 value crates/k2-sql/src/ops_settle.rs keeper: stored; the k2 Postgres schema's name, read by every workspace database
+2 value crates/k2-sql/src/ops_settle.rs keeper: stored; the k2 Postgres schema's name, read by every workspace database
+1 value crates/k2-sql/src/settle_after_restore_real_pg.rs keeper: stored; the k2 Postgres schema's name, read by every workspace database
 1 value crates/k2-daemon/src/tool_hook_worker.rs keeper: wire; Sew's status provider
 1 value crates/k2-daemon/src/vault/adopt.rs keeper: stored; an inbox note's from (frontmatter)
 1 value crates/k2-daemon/src/wiki_routes.rs keeper: wire; the wiki index's scope query

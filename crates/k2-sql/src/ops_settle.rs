@@ -144,8 +144,9 @@ impl Own {
             format!(" OR ({n} = {} AND NOT EXISTS ({}))", pg_quote_literal(b), groups::power_sql(b))
         });
         format!(
-            "({n} = ANY ({}){bind} OR ({n} IN ('anon', 'authenticated', 'service_role') AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace lay WHERE lay.nspname = 'auth' AND pg_catalog.obj_description(lay.oid, 'pg_namespace') IN {})) OR {})",
+            "({n} = ANY ({}){bind} OR ({n} IN ('anon', 'authenticated', 'service_role') AND {} AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace lay WHERE lay.nspname = 'auth' AND pg_catalog.obj_description(lay.oid, 'pg_namespace') IN {})) OR {})",
             text_array(&self.names),
+            layer_on_sql(),
             k2_root_proto::k2_auth::auth_schema_marks_sql(),
             marked_sql(n, &self.marked),
         )
@@ -216,48 +217,94 @@ pub(super) fn layer_members() -> Result<(String, String), OpsError> {
     Ok((text_array(&logins), text_array(&migrators)))
 }
 
-/// The functions K2 installs in schemas `k2` and `auth`, by name.
-fn k2_functions() -> Vec<String> {
-    let all = [super::ensure_k2_helpers_sql(), k2_root_proto::k2_auth::auth_schema_sql("x", "x_authenticator").unwrap_or_default()].concat();
-    let mut names: Vec<String> = Vec::new();
-    for at in ["FUNCTION k2.", "FUNCTION auth."] {
-        for rest in all.split(at).skip(1) {
-            let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            names.push(format!("{}{name}", at.trim_start_matches("FUNCTION ")));
+/// The databases with the Supabase layer on, by the server's records
+/// (`k2 app compat on` writes one for each): none where it keeps none.
+fn layer_dbs() -> Vec<String> {
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    let read = || -> rusqlite::Result<Vec<String>> {
+        conn.prepare("SELECT DISTINCT database_name FROM app_compat")?.query_map([], |r| r.get::<_, String>(0))?.collect()
+    };
+    read().unwrap_or_else(|e| {
+        eprintln!("[db] the databases with the Supabase layer weren't read: {e}");
+        Vec::new()
+    })
+}
+
+/// SQL: does this database have the Supabase layer, by the server's records?
+/// Never by anything in the database: its migrator and a dump write there.
+fn layer_on_sql() -> String {
+    format!("pg_catalog.current_database() = ANY ({})", text_array(&layer_dbs()))
+}
+
+/// The SECURITY DEFINER functions K2's own setup `sql` gives PUBLIC, by
+/// exact signature (`k2.set_claims(text)`): those it grants with `GRANT
+/// EXECUTE ON FUNCTION … TO PUBLIC` and makes SECURITY DEFINER.
+fn open_definers(sql: &str) -> Vec<String> {
+    let mut definers: Vec<String> = Vec::new();
+    for rest in sql.split("CREATE OR REPLACE FUNCTION ").skip(1) {
+        let head = rest.split("AS $").next().unwrap_or(rest);
+        if head.contains("SECURITY DEFINER") {
+            definers.push(rest.chars().take_while(|c| *c != '(').collect());
         }
     }
-    names.sort();
-    names.dedup();
-    names
+    let mut sigs: Vec<String> = Vec::new();
+    for rest in sql.split("GRANT EXECUTE ON FUNCTION ").skip(1) {
+        let Some((list, _)) = rest.split_once(" TO PUBLIC;") else { continue };
+        if list.contains(';') {
+            continue;
+        }
+        for sig in list.split("), ") {
+            let sig = if sig.ends_with(')') { sig.trim().to_string() } else { format!("{})", sig.trim()) };
+            if definers.iter().any(|d| sig.split('(').next() == Some(d.as_str())) {
+                sigs.push(sig);
+            }
+        }
+    }
+    sigs.sort();
+    sigs.dedup();
+    sigs
+}
+
+/// K2's helpers' and the Supabase layer's definers that stay PUBLIC's.
+fn k2_open_definers() -> (Vec<String>, Vec<String>) {
+    (
+        open_definers(&super::ensure_k2_helpers_sql()),
+        open_definers(&k2_root_proto::k2_auth::auth_schema_sql("x", "x_authenticator").unwrap_or_default()),
+    )
 }
 
 /// SQL: is the schema `n` one K2 made (its own, or the Supabase layer's
-/// `auth`, by its mark)? Never NULL: one without a comment isn't K2's.
+/// `auth`: on a database the records say has the layer, with its mark)?
+/// Never NULL: one without a comment isn't K2's.
 pub(super) fn k2_schema_sql() -> String {
     format!(
         "(\
-         n.nspname = 'k2' OR (n.nspname = 'auth' AND coalesce(pg_catalog.obj_description(n.oid, 'pg_namespace') IN {}, false)))",
+         n.nspname = 'k2' OR (n.nspname = 'auth' AND {} AND coalesce(pg_catalog.obj_description(n.oid, 'pg_namespace') IN {}, false)))",
+        layer_on_sql(),
         k2_root_proto::k2_auth::auth_schema_marks_sql()
     )
 }
 
 /// SQL: every object of the database with rights written on it, as
 /// `(what, owner, acl, pub)`. `what` is the object as GRANT names it; `pub`
-/// what PUBLIC loses there (NULL: nothing, as in a new database). The
-/// database itself is there without any too: then PUBLIC may connect.
+/// what PUBLIC loses there (NULL: nothing, as in a new database). PUBLIC
+/// keeps nothing on a relation but an extension's, K2's included (none of
+/// K2's is PUBLIC's), and only USAGE on K2's schemas. The database itself
+/// is there without any too: then PUBLIC may connect.
 pub(super) fn objects_sql() -> String {
     let ours = k2_schema_sql();
     let user = "n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp\\_%'";
     let ext = |class: &str, oid: &str| format!("EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = 'pg_catalog.{class}'::pg_catalog.regclass AND e.objid = {oid} AND e.deptype = 'e')");
     let rel = "pg_catalog.format('%s %I.%I', CASE WHEN c.relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, n.nspname, c.relname)";
-    let rel_pub = format!("CASE WHEN {ours} OR {} THEN NULL ELSE 'ALL' END", ext("pg_class", "c.oid"));
+    let rel_pub = format!("CASE WHEN {} THEN NULL ELSE 'ALL' END", ext("pg_class", "c.oid"));
     format!(
         "SELECT {rel} AS what, c.relowner AS owner, c.relacl AS acl, {rel_pub} AS pub\n\
            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relacl IS NOT NULL AND {user}\n\
          UNION ALL SELECT {rel}, c.relowner, t.attacl, {rel_pub}\n\
            FROM pg_catalog.pg_attribute t JOIN pg_catalog.pg_class c ON c.oid = t.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE t.attacl IS NOT NULL AND {user}\n\
          UNION ALL SELECT pg_catalog.format('SCHEMA %I', n.nspname), n.nspowner, n.nspacl,\n\
-             CASE WHEN {ours} THEN NULL WHEN n.nspname = 'public' OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace = n.oid AND {ext_proc}) THEN 'CREATE' ELSE 'ALL' END\n\
+             CASE WHEN {ours} OR n.nspname = 'public' OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace = n.oid AND {ext_proc}) THEN 'CREATE' ELSE 'ALL' END\n\
            FROM pg_catalog.pg_namespace n WHERE n.nspacl IS NOT NULL AND {user}\n\
          UNION ALL SELECT 'ROUTINE ' OPERATOR(pg_catalog.||) p.oid::pg_catalog.regprocedure::pg_catalog.text, p.proowner, p.proacl, NULL\n\
            FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proacl IS NOT NULL AND {user}\n\
@@ -460,14 +507,19 @@ pub(super) fn own_again(ops: &dyn SystemOps, cl: &Cluster, db: &str, roles: &[St
 }
 
 /// Inside [`strip_sql`]'s block: SECURITY DEFINER functions PUBLIC may run,
-/// but K2's, an extension's, and triggers (nobody calls those).
+/// but those K2's setup opens to PUBLIC (by exact signature; the Supabase
+/// layer's only where the records say it is on), an extension's, and
+/// triggers (nobody calls those). One in K2's own schemas closes and is
+/// given to nobody: K2's setup says who runs those.
 fn definers_sql(own: &Own) -> String {
+    let (helpers, layer) = k2_open_definers();
+    let open = |sigs: &[String]| format!("EXISTS (SELECT 1 FROM pg_catalog.unnest({}) k2s(sig) WHERE pg_catalog.to_regprocedure(k2s.sig) = p.oid)", text_array(sigs));
     format!(
         "  CREATE TEMP TABLE k2_closed (sig pg_catalog.text) ON COMMIT PRESERVE ROWS;\n\
            FOR it IN\n\
-             SELECT p.oid::pg_catalog.regprocedure::pg_catalog.text AS sig, p.oid AS id FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n\
+             SELECT p.oid::pg_catalog.regprocedure::pg_catalog.text AS sig, p.oid AS id, {schema} AS ours FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n\
              WHERE p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prorettype NOT IN ('pg_catalog.trigger'::pg_catalog.regtype, 'pg_catalog.event_trigger'::pg_catalog.regtype)\n\
-             AND NOT (pg_catalog.format('%s.%s', n.nspname, p.proname) = ANY ({ours}) AND {schema})\n\
+             AND NOT (n.nspname = 'k2' AND ({helpers} OR ({layer_on} AND {layer})))\n\
              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e WHERE e.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND e.objid = p.oid AND e.deptype = 'e')\n\
              AND EXISTS (SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE a.grantee = 0)\n\
              ORDER BY 1\n\
@@ -478,13 +530,15 @@ fn definers_sql(own: &Own) -> String {
              IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE p.oid = it.id AND a.grantee = 0) THEN\n\
                RAISE EXCEPTION 'a function everyone may run could not be closed: %', it.sig;\n\
              END IF;\n\
-             FOR onto IN SELECT q.rolname FROM pg_catalog.pg_roles q WHERE {own}\n\
+             FOR onto IN SELECT q.rolname FROM pg_catalog.pg_roles q WHERE NOT it.ours AND {own}\n\
              LOOP\n\
                EXECUTE pg_catalog.format('GRANT EXECUTE ON ROUTINE %s TO %I', it.sig, onto);\n\
              END LOOP;\n\
-             INSERT INTO pg_temp.k2_closed VALUES (it.sig);\n\
+             IF NOT it.ours THEN INSERT INTO pg_temp.k2_closed VALUES (it.sig); END IF;\n\
            END LOOP;\n",
-        ours = text_array(&k2_functions()),
+        helpers = open(&helpers),
+        layer_on = layer_on_sql(),
+        layer = open(&layer),
         schema = k2_schema_sql(),
         revoke = as_giver_sql("ob", "EXECUTE pg_catalog.format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC CASCADE', it.sig);"),
         own = own.sql("q.rolname"),
@@ -1041,4 +1095,24 @@ pub fn retry(ops: &dyn SystemOps) -> Vec<String> {
         });
     }
     lines
+}
+
+#[cfg(test)]
+mod definer_tests {
+    /// The definers K2's setup leaves PUBLIC's, read from that setup: by
+    /// exact signature, and none it keeps from PUBLIC.
+    #[test]
+    fn k2s_open_definers_are_named_with_their_arguments() {
+        let (helpers, layer) = super::k2_open_definers();
+        assert_eq!(helpers, ["k2.actor_info()", "k2.skin_uid()"], "{helpers:?}");
+        assert_eq!(layer, ["k2.claims()", "k2.set_claims(text)"], "{layer:?}");
+        for not in ["k2.signout_queue_add(uuid, uuid)", "k2.set_principal(uuid)", "k2.clear_principal()", "k2.sessions_write()"] {
+            assert!(!helpers.iter().chain(&layer).any(|s| s == not), "{not}");
+        }
+        let sql = "CREATE OR REPLACE FUNCTION k2.a(x int) RETURNS int SECURITY DEFINER AS $f$ SELECT 1 $f$;\n\
+                   CREATE OR REPLACE FUNCTION k2.b() RETURNS int AS $f$ SELECT 'SECURITY DEFINER' $f$;\n\
+                   GRANT EXECUTE ON FUNCTION k2.a(integer), k2.b() TO PUBLIC;\n\
+                   GRANT EXECUTE ON FUNCTION k2.a(text) TO someone;\n";
+        assert_eq!(super::open_definers(sql), ["k2.a(integer)"]);
+    }
 }

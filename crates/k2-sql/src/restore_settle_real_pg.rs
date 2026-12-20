@@ -20,6 +20,8 @@ mod many;
 mod members;
 #[path = "settle_starts_and_revokes_real_pg.rs"]
 mod starts_and_revokes;
+#[path = "settle_after_restore_real_pg.rs"]
+mod after_restore;
 
 static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5484);
 static COPY_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5485);
@@ -197,7 +199,7 @@ fn fx() -> Fx {
     {
         let h = k2_core::db::shared();
         let conn = h.lock();
-        for t in ["sql_grants", "sql_databases", "sql_clusters", "sql_server", "pg_cluster_pitr", "pg_db_switches", "app_db_connections"] {
+        for t in ["sql_grants", "sql_databases", "sql_clusters", "sql_server", "pg_cluster_pitr", "pg_db_switches", "app_db_connections", "app_compat"] {
             conn.execute(&format!("DELETE FROM {t}"), []).unwrap();
         }
         conn.execute(
@@ -310,6 +312,18 @@ fn commands(v: &Value) -> Vec<(String, String)> {
 }
 fn say(v: &Result<Value, String>) -> String {
     v.as_ref().map_or_else(Clone::clone, Value::to_string)
+}
+/// The Supabase layer on record for `db`, as `k2 app compat on` keeps it.
+fn layer_on_record(db: &str) {
+    let row = ops::active_row_by_name(db).expect("the database");
+    k2_core::db::shared()
+        .lock()
+        .execute(
+            "INSERT INTO app_compat (app_id, database_id, database_name, authenticator_role, authenticator_secret_ref, claims_key_ref, created_by, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, 'ref', 'ref', 'drill', 1, 1)",
+            [&uuid::Uuid::new_v4().to_string(), &row.id, db, &format!("{db}_authenticator")],
+        )
+        .expect("app_compat");
 }
 
 const SCHEMA: &str = "CREATE SCHEMA app;\n\
@@ -501,6 +515,7 @@ fn real_pg_functions_that_run_as_their_owner() {
         DB,
         &format!("CREATE SCHEMA auth AUTHORIZATION \"{mig}\"; COMMENT ON SCHEMA auth IS '{}'; GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;", k2_root_proto::k2_auth::AUTH_SCHEMA_MARK_K2),
     );
+    layer_on_record(DB);
     x.migrate(
         DB,
         "0001_init",

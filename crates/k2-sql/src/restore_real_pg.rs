@@ -188,7 +188,7 @@ fn real_pg_restore_round_trip() {
     {
         let h = k2_core::db::shared();
         let conn = h.lock();
-        for t in ["sql_grants", "sql_server", "sql_clusters", "sql_databases"] {
+        for t in ["sql_grants", "sql_server", "sql_clusters", "sql_databases", "app_compat"] {
             conn.execute(&format!("DELETE FROM {t}"), []).unwrap();
         }
         conn.execute(
@@ -451,6 +451,15 @@ fn real_pg_restore_round_trip() {
         &db,
         &k2_root_proto::k2_auth::auth_schema_sql(&db, &door).unwrap(),
     );
+    // On record, as `k2 app compat on` keeps it.
+    k2_core::db::shared()
+        .lock()
+        .execute(
+            "INSERT INTO app_compat (app_id, database_id, database_name, authenticator_role, authenticator_secret_ref, claims_key_ref, created_by, created_at, updated_at) \
+             VALUES ('drill', ?1, ?2, ?3, 'ref', 'ref', 'drill', 1, 1)",
+            [&row.id, &db, &door],
+        )
+        .expect("app_compat");
     srv.su(&db, "INSERT INTO auth.users (id, email) VALUES ('00000000-0000-4000-8000-000000000001', 'a@example.com');");
     srv.script(
         &mig,

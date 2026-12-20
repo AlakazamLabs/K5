@@ -156,6 +156,7 @@ fn real_pg_only_those_on_record_are_members() {
         "CREATE SCHEMA auth; DO $$ BEGIN EXECUTE format('COMMENT ON SCHEMA auth IS %L', (SELECT m FROM unnest(ARRAY[{}]) m LIMIT 1)); END $$;",
         k2_root_proto::k2_auth::auth_schema_marks_sql().trim_matches(['(', ')'])
     ));
+    super::layer_on_record(DB);
     let connects = |r: &str| srv.su("postgres", &format!("SELECT has_database_privilege('{r}', '{DB}', 'CONNECT');")) == ["t"];
     assert!(connects(&rg), "through a role made by hand");
 
