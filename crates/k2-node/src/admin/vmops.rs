@@ -23,8 +23,10 @@
 //!    a guest's vsock dial to port [`JOB_PORT`] to `v.sock_<port>` there),
 //!    then the VMM unit is started from the plan.
 //!
-//! A failure after step 2 undoes the jail and releases the lease. The
-//! grant stays used: one grant, one VM attempt.
+//! A failure after step 2 undoes the jail and releases the lease; if the
+//! undo itself fails, the lease stays for the sweep or root's next start
+//! to finish. The grant stays used: one grant, one VM
+//! attempt.
 //!
 //! **The guest link** (step 8e2, [`run_link`]) runs on its own thread
 //! once the VM is up: it waits for the guest's dial (at most
@@ -644,16 +646,24 @@ pub fn start_vm(
             })
         }
         Err(e) => {
+            // Whatever the undo leaves keeps the lease, so a release, the
+            // sweep or root's next start finishes it.
+            let mut stays = false;
             if let Err(t) = vmdisk::teardown(&h.cfg.data_dir, &key, &kept, uids, h.quota) {
-                crate::nlog!("admin executor: VM {key}: undo after a failed start: {t}");
+                // Its jail, a kept cache still the VM's ids',
+                // its quota limits: never released over.
+                crate::nlog!("admin executor: VM {key}: undo after a failed start: {t}; the lease stays");
+                stays = true;
             }
             if public {
                 if let Err(d) = h.net.down(&key) {
-                    // Its tap or table may be left: the lease stays, so a
-                    // release or root's next start takes them down.
+                    // Its tap or table may be left.
                     crate::nlog!("admin executor: VM {key}: undo its network after a failed start: {d}; the lease stays");
-                    return Err(e);
+                    stays = true;
                 }
+            }
+            if stays {
+                return Err(e);
             }
             release(&mut leases, &key);
             if let Err(w) = write_leases(&lease_path, &leases) {
@@ -1241,7 +1251,20 @@ pub fn recover_on_start(e: &super::exec::Executor) {
     for line in super::vmnethost::close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), "root start") {
         crate::nlog!("admin executor: {line}");
     }
-    let Ok(cfg) = cfg else { return };
+    let Ok(cfg) = cfg else {
+        // No [microvm]: what an earlier one left of the VMs'
+        // network goes, but a tap of a VM the lease file still has.
+        match super::vmlease::read_leases(&net.state_dir.join(LEASE_FILE)) {
+            Ok(f) => {
+                let live: Vec<String> = f.leases.values().filter(|l| !l.released).map(|l| l.key.clone()).collect();
+                for line in super::vmnethost::retire(&net.state_dir, &live) {
+                    crate::nlog!("admin executor: {line}");
+                }
+            }
+            Err(e) => crate::nlog!("admin executor: VM network: the VM leases ({e}); nothing of the VMs' network removed"),
+        }
+        return;
+    };
     // The host table before anything could turn forwarding on.
     let uplink = net.plan.as_ref().map(|p| p.uplink.clone());
     if let Some(u) = &uplink {
@@ -2086,6 +2109,32 @@ mod tests {
             let leases = crate::admin::vmlease::read_leases(&f.state.join(LEASE_FILE)).unwrap();
             assert!(leases.live(&o.start.key).is_none(), "{step}");
         }
+    }
+
+    /// A failed start whose undo can't finish (here, a kept
+    /// cache it can't give back) keeps its lease; the sweep finishes it.
+    #[test]
+    fn a_failed_start_whose_undo_fails_keeps_the_lease() {
+        let f = fx("undo-fails");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let o = op(&f, &key(78));
+        let c = cache(&f);
+        let spawn = |_p: &VmPlan| -> Result<(), String> {
+            // Something takes the cache's place: the undo can't give it back.
+            std::fs::remove_file(&c).unwrap();
+            std::fs::create_dir(&c).unwrap();
+            Err("planted unit failure".into())
+        };
+        let e = start_vm(&h, &o, &f.image, NOW, &spawn, node(), &no_link).unwrap_err();
+        assert!(e.message.contains("planted unit failure"), "{e:?}");
+        assert!(leased(&f, &o.start.key), "the undo failed: the lease stays");
+        // Once the cache is back, the sweep finishes the release.
+        std::fs::remove_dir(&c).unwrap();
+        put(&c, &[0u8; 2048], 0o600);
+        let lines = sweep(&h, PAST_GRACE);
+        assert!(lines.iter().any(|l| l.contains(&o.start.key) && l.contains("released by the sweep")), "{lines:?}");
+        assert!(!leased(&f, &o.start.key));
     }
 
     /// The ids stay leased until the volume has freed the VM's blocks.
