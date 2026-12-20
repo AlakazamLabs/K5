@@ -542,6 +542,59 @@ fn an_admin_agent_retires_and_brings_back_only_what_it_manages() {
     assert!(told.iter().any(|t| t.contains("retired")) && told.iter().any(|t| t.contains("back")), "the owner is told: {told:?}");
 }
 
+/// An Admin Agent's retire denies what its target's cards held (the App,
+/// compute and Settings writers refuse an Admin Agent's own Deny: done as
+/// the owner token), and the retired agent is told nothing of it. Bites:
+/// pass the retirer to `on_denied`; drop the retired check in
+/// `apps::alerts::notify`.
+#[test]
+fn an_admin_agents_retire_denies_what_the_cards_held_and_tells_the_agent_nothing() {
+    use k2_core::app_grace::requests as app_reqs;
+    let w = world();
+    crate::permission::actions::held::tests::quiet_apps();
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let t2 = told.clone();
+    crate::apps::alerts::set_sink(Some(Box::new(move |ws: &str, _text: &str| t2.lock().expect("told").push(ws.to_string()))));
+    let ws = crate::permission::actions::held::tests::Ws { id: w.b.clone(), handle: crate::retire_guard::handle_of(&w.b), conv: String::new() };
+    let id = crate::permission::actions::held::tests::app_request(&ws, app_reqs::KIND_DB_RAW);
+    let params: serde_json::Map<String, Value> = [("request".to_string(), json!(id))].into_iter().collect();
+    let now = k2_core::overlay::now_secs();
+    crate::permission::store::insert(&k2_core::permission::request::PermissionRequest {
+        id: k2_core::permission::request::RequestId::new(),
+        workspace_id: w.b.clone(),
+        session_id: Some("sess-bee".into()),
+        conversation_id: None,
+        addr: None,
+        card_id: None,
+        action: "apps.approve".into(),
+        params_hash: k2_core::permission::request::params_hash(&params),
+        params: Value::Object(params),
+        text_hash: "x".into(),
+        why: "needs it".into(),
+        state: k2_core::permission::request::RequestState::Pending,
+        floor: "admin".into(),
+        held_ref: None,
+        batch_id: None,
+        ask_number: 1,
+        asked_for: None,
+        created_at: now,
+        expires_at: now + 3600,
+        answered_at: None,
+        answered_by: None,
+        answered_via: None,
+        reason: None,
+        result_message: None,
+        updated_why: None,
+        updated_at: None,
+    })
+    .expect("its open card");
+    let r = crate::agent_retirement_routes::handle_set(Caller::AdminAgent(w.me.clone()), true, json!({ "q": w.b }).to_string().as_bytes(), "test");
+    assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+    assert_eq!(crate::permission::actions::held::tests::app_status(&id).status, app_reqs::STATUS_DENIED, "what it held is denied, never left waiting");
+    assert!(!told.lock().expect("told").iter().any(|t| t == &w.b), "the retired agent is told nothing");
+    crate::apps::alerts::set_sink(None);
+}
+
 /// §3.1 refresh: a loosening for the notice, so it needs a source; the
 /// note is at most 200 characters; never another admin agent.
 #[test]

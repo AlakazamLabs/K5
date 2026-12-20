@@ -287,6 +287,25 @@ fn smart_launch_inner(
             &format!("WAKEUP.md missing at {}", hb.wakeup_path), name);
     }
 
+    // A retired agent is never woken (prd-retire-agent-v1 S1), checked
+    // first: a refused fire holds no claim and raises no folder-trust card.
+    if let Some(b) = crate::retire_guard::blocked(crate::retire_guard::Subject { project_id: Some(&project_id), cwd: Some(project_path), ..Default::default() }) {
+        let (kind, at) = if hb.kind == k2_core::db::schema::HEARTBEAT_KIND {
+            ("heartbeat", k2_core::agent_retirement::path::HEARTBEAT)
+        } else {
+            ("reminder", k2_core::agent_retirement::path::REMINDER)
+        };
+        b.count(&format!("{kind}:{}", hb.name), at);
+        write_audit(&project_id, &agent_name, &hb, "held_retired", &b.error());
+        return serde_json::json!({
+            "success": false,
+            "decision": "held_retired",
+            "reason": "held: the agent is retired, or whether it is couldn't be read",
+            "error": b.error(),
+            "name": hb.name,
+        });
+    }
+
     // Folder-trust gate (prd-security-sweep-0464-v1 SS11): while the
     // workspace's folder waits for a person to trust it (or after "Don't
     // trust"), heartbeat fires are skipped, not failed: no spawn, no inject
@@ -301,25 +320,6 @@ fn smart_launch_inner(
             "reason": "held: folder trust",
             "error": r.error,
             "decide": r.decide,
-            "name": hb.name,
-        });
-    }
-
-    // A retired agent is never woken (prd-retire-agent-v1 S1), checked
-    // before the lease is claimed: a refused fire holds no claim.
-    if let Some(b) = crate::retire_guard::blocked(crate::retire_guard::Subject { project_id: Some(&project_id), cwd: Some(project_path), ..Default::default() }) {
-        let (kind, at) = if hb.kind == k2_core::db::schema::HEARTBEAT_KIND {
-            ("heartbeat", k2_core::agent_retirement::path::HEARTBEAT)
-        } else {
-            ("reminder", k2_core::agent_retirement::path::REMINDER)
-        };
-        b.count(&format!("{kind}:{}", hb.name), at);
-        write_audit(&project_id, &agent_name, &hb, "held_retired", &b.error());
-        return serde_json::json!({
-            "success": false,
-            "decision": "held_retired",
-            "reason": "held: the agent is retired, or whether it is couldn't be read",
-            "error": b.error(),
             "name": hb.name,
         });
     }

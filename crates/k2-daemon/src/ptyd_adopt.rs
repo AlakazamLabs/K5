@@ -333,6 +333,77 @@ pub(crate) fn adopt_blocked(meta: &Value, key: &str) -> Option<crate::retire_gua
     })
 }
 
+/// One running session left unadopted while nobody could say whether its
+/// workspace is retired.
+#[cfg(unix)]
+struct Waiting {
+    owner: Option<std::sync::Arc<k2_core::terminal::ptyd::client::Owner>>,
+    project_id: Option<String>,
+    cwd: Option<String>,
+    key: String,
+}
+
+#[cfg(unix)]
+static WAITING: std::sync::Mutex<std::collections::BTreeMap<String, Waiting>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// End a session kept over a restart: in the terminal host, its cell
+/// listener, its passport, its saved screen.
+#[cfg(unix)]
+fn end_session(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, sid: &str, why: &str) {
+    use k2_core::terminal::ptyd::{adopt, client};
+    log_debug!("[ptyd] B1: ending session={sid} ({why})");
+    client::end_sessions(owner, &[sid.to_string()]);
+    owner.release_fd(&k2_core::terminal::ptyd::cell_listener_name(sid));
+    if let Some(id) = k2_core::session::SessionId::parse(sid) {
+        crate::session_token::revoke_session(&id);
+    }
+    k2_core::terminal::ptyd::snapshot::remove(sid);
+    adopt::mark_settled(sid);
+    update_report(|r| r.ended += 1);
+}
+
+/// A retire of `project_id` (folder `path`): the sessions of it kept over a
+/// restart but not adopted yet (its standing couldn't be read then) end
+/// now. Their ids.
+pub(crate) fn end_waiting_for(project_id: &str, path: &str) -> Vec<String> {
+    #[cfg(unix)]
+    {
+        let root = path.trim_end_matches('/');
+        let mine = |w: &Waiting| {
+            w.project_id.as_deref() == Some(project_id)
+                || w.key.split([':', '/']).next() == Some(project_id)
+                || (!root.is_empty() && w.cwd.as_deref().is_some_and(|c| c == root || c.starts_with(&format!("{root}/"))))
+        };
+        let gone: Vec<(String, Waiting)> = {
+            let mut g = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = g.iter().filter(|(_, w)| mine(w)).map(|(s, _)| s.clone()).collect();
+            ids.into_iter().filter_map(|s| g.remove(&s).map(|w| (s, w))).collect()
+        };
+        for (sid, w) in &gone {
+            UNREADABLE_TRIES.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+            update_report(|r| r.waiting_retired_state.retain(|s| s != sid));
+            if let Some(owner) = &w.owner {
+                end_session(owner, sid, "its workspace was retired before it could be adopted");
+            }
+        }
+        gone.into_iter().map(|(s, _)| s).collect()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (project_id, path);
+        Vec::new()
+    }
+}
+
+/// Tests: a session left unadopted, with no terminal host behind it.
+#[cfg(all(test, unix))]
+pub(crate) fn wait_for_tests(sid: &str, project_id: Option<&str>, cwd: Option<&str>, key: &str) {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        sid.to_string(),
+        Waiting { owner: None, project_id: project_id.map(str::to_string), cwd: cwd.map(str::to_string), key: key.to_string() },
+    );
+}
+
 /// How long to wait before try `tries + 1` for a session whose workspace's
 /// standing can't be read: 10 s, doubling, at most 10 minutes.
 pub(crate) fn unreadable_retry_after(tries: u32) -> Duration {
@@ -346,20 +417,10 @@ static UNREADABLE_TRIES: std::sync::Mutex<std::collections::BTreeMap<String, u32
 /// daemon may already be ready, so its cell listener is served at once.
 #[cfg(unix)]
 fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, info: &k2_ptyd::proto::SessionInfo, wait: Duration, late: bool) {
-    use k2_core::terminal::ptyd::{adopt, client};
+    use k2_core::terminal::ptyd::adopt;
     use k2_core::terminal::DaemonPtySession;
     let sid = info.sid.clone();
-    let end = |why: &str| {
-        log_debug!("[ptyd] B1: ending session={sid} ({why})");
-        client::end_sessions(owner, std::slice::from_ref(&sid));
-        owner.release_fd(&k2_core::terminal::ptyd::cell_listener_name(&sid));
-        if let Some(id) = k2_core::session::SessionId::parse(&sid) {
-            crate::session_token::revoke_session(&id);
-        }
-        k2_core::terminal::ptyd::snapshot::remove(&sid);
-        adopt::mark_settled(&sid);
-        update_report(|r| r.ended += 1);
-    };
+    let end = |why: &str| end_session(owner, &sid, why);
     let meta = &info.meta;
     let Some(key) = meta.get("key").and_then(Value::as_str).filter(|k| !k.is_empty()).map(str::to_string) else {
         // Spawned by a daemon without adoption (0.46.3): nothing to adopt it
@@ -378,11 +439,11 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     // is never adopted (a retire made while the daemon was down, or a kill
     // that failed): it is ended, and its passport revoked, instead. This
     // check is before `register` and the pending-live drain below.
-    // Whether it is retired can't be read (the database stayed busy): not
-    // adopted either. It ends, as every session did on a restart before
-    // terminals outlived the daemon; nothing of a retired agent's is served.
+    // Retired: ended. Whether it is can't be read (the database stayed
+    // busy): not adopted yet, and never ended for that (below).
     let decided = |sid: &str| {
         UNREADABLE_TRIES.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
+        WAITING.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
         update_report(|r| r.waiting_retired_state.retain(|s| s != sid));
     };
     let blocked = adopt_blocked(meta, &key);
@@ -413,13 +474,28 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
                     r.waiting_retired_state.push(sid.clone());
                 }
             });
+            WAITING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                sid.clone(),
+                Waiting {
+                    owner: Some(std::sync::Arc::clone(owner)),
+                    project_id: meta.get("workspace_uuid").and_then(Value::as_str).map(str::to_string),
+                    cwd: meta.get("cwd").and_then(Value::as_str).map(str::to_string),
+                    key: key.clone(),
+                },
+            );
             let (owner, info) = (std::sync::Arc::clone(owner), info.clone());
             let handle = tokio::runtime::Handle::try_current().ok();
-            let _ = std::thread::Builder::new().name("ptyd-adopt-retry".into()).spawn(move || {
+            let retry = std::thread::Builder::new().name("ptyd-adopt-retry".into()).spawn(move || {
                 let _rt = handle.as_ref().map(|h| h.enter());
                 std::thread::sleep(wait);
-                adopt_one(&owner, &info, REPLAY_WAIT, true);
+                // A retire meanwhile ended it ([`end_waiting_for`]).
+                if WAITING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&info.sid) {
+                    adopt_one(&owner, &info, REPLAY_WAIT, true);
+                }
             });
+            if let Err(e) = retry {
+                log_debug!("[ptyd] B1: session={sid} can't be tried again ({e}); it stays running, not adopted, until the next restart");
+            }
             return;
         }
         None => {}
@@ -451,6 +527,14 @@ fn adopt_one(owner: &std::sync::Arc<k2_core::terminal::ptyd::client::Owner>, inf
     crate::session_preset::record_started(session_id, crate::session_preset::Started::adopted(&key, meta));
     // P34: register under the original key and SessionId.
     crate::v2_session_map::register(key.clone(), std::sync::Arc::clone(&session));
+    // A retire that went in between the check above and here: its stop
+    // didn't see this session yet; it ends now.
+    if let Some(crate::retire_guard::Blocked::Retired(ws)) = adopt_blocked(meta, &key) {
+        crate::v2_session_map::unregister(&key);
+        session.kill();
+        k2_core::agent_retirement::note_refusal(&ws, "ptyd-adopt", k2_core::agent_retirement::path::SPAWN);
+        return end("its workspace was retired while it was being adopted");
+    }
     // 0.47.5: a client's label for this sidecar maps to it again.
     crate::client_label::note_adopted(meta, &key);
     // P37: the row the previous daemon carried (a turn that was running

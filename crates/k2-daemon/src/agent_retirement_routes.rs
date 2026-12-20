@@ -961,8 +961,11 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
             }
         }
     }
+    // Kept over a restart but not adopted yet (whether it was retired
+    // couldn't be read then): ended now.
+    let not_adopted = crate::ptyd_adopt::end_waiting_for(&ws.id, &ws.path);
     steps.push(match &stopped {
-        Ok(keys) => step("close-sessions", "done", json!({ "sessions": keys, "legacyTerminals": legacy_killed })),
+        Ok(keys) => step("close-sessions", "done", json!({ "sessions": keys, "legacyTerminals": legacy_killed, "notAdopted": not_adopted })),
         Err(e) => step("close-sessions", "failed", json!({ "error": e, "legacyTerminals": legacy_killed })),
     });
 
@@ -1011,16 +1014,8 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
     // secret cards whatever the card tiers say (a secret is never sealed to
     // it), and permission cards with what each held denied. Nothing of it
     // is sent to the agent.
-    let who = match &person {
-        Person::Owner => crate::permission::actions::Answerer::OwnerToken,
-        Person::Login { username } => crate::permission::actions::Answerer::Login {
-            user: username.clone(),
-            role: k2_core::connect_users::role_for_user(username).map(|r| r.as_wire().to_string()).unwrap_or_default(),
-        },
-        Person::AdminAgent(me) => crate::permission::actions::Answerer::AdminAgent(me.clone()),
-    };
     let questions = crate::general_cards::close_for_retired(&ws.id, &person.label());
-    let requests = crate::permission::answer::close_for_retired(&ws.id, &who);
+    let requests = crate::permission::answer::close_for_retired(&ws.id);
     steps.push(step("close-cards", "done", json!({ "questions": questions, "permissionCards": requests })));
     let mut off: Vec<String> = Vec::new();
     let mut failed_off: Vec<String> = Vec::new();
@@ -1046,19 +1041,33 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
         let site = conn.execute("DELETE FROM site_open_grants WHERE workspace_id = ?1", [&ws.id]).unwrap_or(0);
         let now = now_ms() / 1000;
         let approvals = k2_core::approve_requests::set_agent(&conn, &ws.id, false, &person.label(), now).is_ok();
-        let admin = k2_core::admin_agent::agent_flag(&conn, &ws.id).unwrap_or(false);
-        if admin {
-            match k2_core::admin_agent::set_agent(&conn, &ws.id, false, &person.label(), now, &[]) {
-                Ok(()) => {
-                    if let Err(e) = ar::mark_admin_agent(&conn, &ws.id) {
-                        failed_off.push(format!("admin_agent (not noted: {e})"));
-                    }
-                    off.push("admin_agent".to_string());
-                }
-                Err(e) => failed_off.push(format!("admin_agent ({e})")),
-            }
+        // The settings beside the switches: sending email ("Let this agent
+        // send email" and its notices) and its databases, explicitly off
+        // (an unset one follows the server's default).
+        match conn.execute("UPDATE projects SET mail_agent_send = 'off', db_agent_access = 'off' WHERE id = ?1", [&ws.id]) {
+            Ok(_) => off.extend(["mail_agent_send".to_string(), "db_agent_access".to_string()]),
+            Err(e) => failed_off.push(format!("mail_agent_send, db_agent_access ({e})")),
         }
-        (site, approvals, admin)
+        match k2_core::email_notify::set_agent_off(&conn, &ws.id, "retired", now) {
+            Ok(_) => off.push("email_notices".to_string()),
+            Err(e) => failed_off.push(format!("email_notices ({e})")),
+        }
+        // A K5 Admin Agent's role, if it has one (what `admin_agent::set_agent`
+        // does to turn it off, counted: a failed read never leaves it on).
+        let was_admin = match conn.execute("DELETE FROM admin_agents WHERE workspace_id = ?1", [ws.id.trim()]) {
+            Ok(n) => n > 0,
+            Err(e) => {
+                failed_off.push(format!("admin_agent ({e})"));
+                false
+            }
+        };
+        if was_admin {
+            if let Err(e) = ar::mark_admin_agent(&conn, &ws.id) {
+                failed_off.push(format!("admin_agent (not noted: {e})"));
+            }
+            off.push("admin_agent".to_string());
+        }
+        (site, approvals, was_admin)
     };
     if admin_agent {
         audit("admin_agent.switch", &person.label(), format!("agent {} off: it was retired", ws.id), ingress);

@@ -45,10 +45,23 @@ fn sink() -> Option<Shared> {
     SINK.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// A retired agent is told nothing (its denied requests among them): it no
+/// longer works here, and a message would only be refused.
+fn to_retired(workspace_id: &str) -> bool {
+    let retired = k2_core::agent_retirement::standing(workspace_id) == k2_core::agent_retirement::Standing::Retired;
+    if retired {
+        k2_core::log_debug!("[apps] {workspace_id} is retired: not told");
+    }
+    retired
+}
+
 /// Leave the workspace's agent an inbox note, **no wake** (its App access
 /// changed, prd-agent-app-permissions-v1 §5). With a test sink installed
 /// the note goes there as `"[note] <title>\n\n<text>"`.
 pub fn note(workspace_id: &str, title: &str, text: &str) {
+    if to_retired(workspace_id) {
+        return;
+    }
     if let Some(s) = sink() {
         s(workspace_id, &format!("[note] {title}\n\n{text}"));
         return;
@@ -67,6 +80,9 @@ pub fn note(workspace_id: &str, title: &str, text: &str) {
 /// Deliver `text` to the App's owning workspace agent. Never blocks the
 /// caller: the real delivery (which may wake the agent) runs on a thread.
 pub fn notify(workspace_id: &str, text: &str) {
+    if to_retired(workspace_id) {
+        return;
+    }
     if let Some(s) = sink() {
         s(workspace_id, text);
         return;

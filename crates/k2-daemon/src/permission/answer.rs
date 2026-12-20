@@ -787,10 +787,13 @@ fn audit_closed(r: &PermissionRequest) {
 }
 
 /// Retired `workspace_id`'s open requests close as `closed`, each card
-/// voided, and what each held is denied as if `who` had pressed Deny (a held
-/// App, compute or Settings request, an incoming secret, a Postal friend).
-/// The agent gets no turn: it no longer works here. Returns how many.
-pub(crate) fn close_for_retired(workspace_id: &str, who: &Answerer) -> usize {
+/// voided, and what each held is denied (a held App, compute or Settings
+/// request, an incoming secret, a Postal friend) as the owner token: the
+/// retire is already allowed, and a Deny by an Admin or an Admin Agent would
+/// be refused by some of them and leave them waiting. The agent gets no
+/// turn: it no longer works here. Returns how many.
+pub(crate) fn close_for_retired(workspace_id: &str) -> usize {
+    let who = &Answerer::OwnerToken;
     let reqs = match store::open(Some(workspace_id)) {
         Ok(r) => r,
         Err(e) => {

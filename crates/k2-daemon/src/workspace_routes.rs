@@ -576,11 +576,12 @@ fn handle_workspace_msg(params: &HashMap<String, String>) -> CliResponse {
     if let Some((_, pid)) = crate::comms::resolve_target_project(&workspace) {
         // State that can't be read is no answer for a live agent: try again
         // (never `agent_retired`, which a sender takes as gone for good).
-        if k2_core::agent_retirement::standing(&pid) == k2_core::agent_retirement::Standing::Unreadable {
+        let standing = k2_core::agent_retirement::standing(&pid);
+        if standing == k2_core::agent_retirement::Standing::Unreadable {
             let resp = crate::workspace_msg::MsgResponse::fail(crate::workspace_msg::MsgReason::AgentStateUnreadable);
             return CliResponse::ok_json(serde_json::to_value(&resp).unwrap_or_default().to_string());
         }
-        if k2_core::agent_retirement::standing(&pid) == k2_core::agent_retirement::Standing::Retired {
+        if standing == k2_core::agent_retirement::Standing::Retired {
             // Who, as the credential says (never the free-text `from`).
             let who = match principal.as_ref() {
                 Some(p) => crate::retire_guard::handle_of(&p.workspace_uuid),

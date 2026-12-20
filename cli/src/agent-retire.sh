@@ -107,7 +107,7 @@ _retire_send() {
 
 cmd_agent_retire() {
     if _wants_help "$@"; then cmd_help_agent_retire; exit 0; fi
-    local name="" note="" successor="" dry_run=false yes=false as_json=false moved=""
+    local name="" note="" successor="" dry_run=false yes=false as_json=false moved="" _dir=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --note) [ $# -ge 2 ] || { _agent_err "bad_usage" "--note takes one line of text"; exit 2; }; note="$2"; shift 2 ;;
@@ -116,7 +116,7 @@ cmd_agent_retire() {
             --yes|-y) yes=true; shift ;;
             --json) as_json=true; shift ;;
             # The old remove flow's flags: that flow is `k2 agent remove` now.
-            --archive-to=*) moved="${moved} --archive-to ${1#--archive-to=}"; shift ;;
+            --archive-to=*) _dir="${1#--archive-to=}"; moved="${moved} --archive-to ${_dir:-<dir>}"; shift ;;
             --archive-to)
                 case "${2:-}" in
                     ""|-*) moved="${moved} --archive-to <dir>"; shift ;;
@@ -166,7 +166,7 @@ cmd_agent_retire() {
         fi
         local answer=""
         printf 'Retire %s? The note and successor are shown to anyone who messages this agent, including agents on paired servers. [y/N] ' "$name" >&2
-        read -r answer </dev/tty || answer=""
+        read -r answer || answer=""
         case "$answer" in
             y|Y|yes|YES) ;;
             *) echo "Not retired." >&2; exit 1 ;;
@@ -305,6 +305,8 @@ import json, os, datetime
 d = json.loads(os.environ["K2_RB"])
 def when(ms):
     try:
+        if int(ms) <= 0:
+            return "-"
         return datetime.datetime.fromtimestamp(int(ms) / 1000, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     except Exception:
         return "-"
@@ -313,12 +315,12 @@ def shown(v):
     # One line of plain text: no control, direction or invisible characters.
     return "".join(c for c in str(v or "") if c.isprintable() and unicodedata.category(c) != "Cf")[:200]
 if not d.get("retired"):
-    print("%s: working (not retired)" % d.get("agent")); raise SystemExit
-print("%s: retired %s%s" % (d.get("agent"), when(d.get("at")), (" by " + d["retiredBy"]) if d.get("retiredBy") else ""))
+    print("%s: working (not retired)" % shown(d.get("agent"))); raise SystemExit
+print("%s: retired %s%s" % (shown(d.get("agent")), when(d.get("at")), (" by " + shown(d["retiredBy"])) if d.get("retiredBy") else ""))
 if d.get("note"):
-    print("Note: %s" % "".join(c for c in d["note"] if c.isprintable()))
+    print("Note: %s" % shown(d["note"]))
 if d.get("successor"):
-    print("Successor: %s" % d["successor"])
+    print("Successor: %s" % shown(d["successor"]))
 rs = d.get("refusals")
 if isinstance(rs, list):
     if not rs:

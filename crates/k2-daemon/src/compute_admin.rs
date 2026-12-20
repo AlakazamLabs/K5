@@ -1953,6 +1953,12 @@ pub fn send_alert(node_id: &str, kind: &str, text: &str) {
 }
 
 fn deliver(ws_id: Option<&str>, session: Option<&str>, title: &str, text: &str) {
+    // A retired agent is told nothing (a request of its denied as it was
+    // retired among them): a message would only be refused, and its inbox
+    // gets no new note.
+    if ws_id.is_some_and(|w| k2_core::agent_retirement::standing(w) == k2_core::agent_retirement::Standing::Retired) {
+        return;
+    }
     #[cfg(test)]
     {
         test_seams::record_message(ws_id.unwrap_or(""), session, text);

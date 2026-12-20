@@ -1170,5 +1170,88 @@ fn a_retired_agents_heartbeat_fire_holds_no_claim() {
     assert_eq!(claim, None, "no claim held");
 }
 
+/// A compute note for a retired agent (a request of its denied as it was
+/// retired among them) reaches nobody. Bite: drop the retired check in
+/// `compute_admin::deliver`.
+#[test]
+fn a_retired_agent_gets_no_compute_note() {
+    let _e = env();
+    let (id, _) = workspace("quietc", "Quiet C");
+    crate::compute_admin::deliver_note(Some(&id), None, "before", "a note");
+    assert_eq!(crate::compute_admin::test_seams::take_messages(&id).len(), 1, "a working agent gets it");
+    retire_as_owner("quietc", "", "");
+    crate::compute_admin::deliver_note(Some(&id), None, "after", "a note");
+    assert!(crate::compute_admin::test_seams::take_messages(&id).is_empty(), "a retired one doesn't");
+}
+
+/// Every Agent-tab switch's writer is covered: the agent-access toggles by
+/// the list, and the others (sending email, its databases, its email
+/// notices) by retire itself, explicitly off. Bite: leave
+/// `mail_agent_send` out of step 3.
+#[test]
+fn every_agent_tab_switch_is_off_after_a_retire() {
+    use crate::permission::actions::switches::{Writer, SWITCHES};
+    let _e = env();
+    let (id, _) = workspace("mailer", "Mailer");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("UPDATE projects SET mail_agent_send = 'on', db_agent_access = 'write' WHERE id = ?1", [&id]).expect("sending on");
+        conn.execute(
+            "INSERT INTO email_agent_senders (project_id, sender_id, enabled, granted_by, granted_at, updated_at) VALUES (?1, 'snd-mailer', 1, 'owner', 1, 1)",
+            [&id],
+        )
+        .expect("notices on");
+    }
+    let names: Vec<String> = switches_off().iter().map(|(t, c)| c.map_or_else(|| t.to_string(), |c| format!("{t}:{c}"))).collect();
+    let v = retire_as_owner("mailer", "", "");
+    let off: Vec<String> = v["steps"].as_array().expect("steps").iter().find(|s| s["step"] == "switches-off").expect("step")["off"]
+        .as_array()
+        .expect("off")
+        .iter()
+        .map(|o| o.as_str().expect("name").to_string())
+        .collect();
+    for sw in SWITCHES.iter() {
+        let covered = match sw.writer {
+            Writer::Access(t) => names.iter().any(|n| n == t) || NOT_PERMISSIONS.contains(&t),
+            Writer::AppCore => names.iter().any(|n| n.starts_with("app_core:")),
+            Writer::Dns => names.iter().any(|n| n == "dns_manage"),
+            Writer::MailManage => names.iter().any(|n| n == "mail_manage"),
+            Writer::MailSendMode => off.iter().any(|n| n == "mail_agent_send"),
+            Writer::DbAccess => off.iter().any(|n| n == "db_agent_access"),
+        };
+        assert!(covered, "{}: not turned off by a retire", sw.on.id);
+    }
+    let (send, dbs, notices): (Option<String>, Option<String>, i64) = k2_core::db::read(|c| {
+        c.query_row(
+            "SELECT p.mail_agent_send, p.db_agent_access, (SELECT enabled FROM email_agent_senders WHERE project_id = p.id) FROM projects p WHERE p.id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("row")
+    });
+    assert_eq!((send.as_deref(), dbs.as_deref(), notices), (Some("off"), Some("off"), 0));
+}
+
+/// A session kept over a restart and not adopted yet (its standing couldn't
+/// be read) ends with the retire, and isn't tried again. Bite: drop
+/// `end_waiting_for` from step 2.
+#[cfg(unix)]
+#[test]
+fn a_session_not_adopted_yet_ends_with_the_retire() {
+    let _e = env();
+    let (id, path) = workspace("waiter", "Waiter");
+    let (other, other_path) = workspace("bystander", "Bystander");
+    let mine = uuid::Uuid::new_v4().to_string();
+    let theirs = uuid::Uuid::new_v4().to_string();
+    crate::ptyd_adopt::wait_for_tests(&mine, None, Some(&format!("{path}/sub")), "tab-w");
+    crate::ptyd_adopt::wait_for_tests(&theirs, Some(&other), Some(&other_path), "tab-b");
+    let v = retire_as_owner("waiter", "", "");
+    let step = v["steps"].as_array().expect("steps").iter().find(|s| s["step"] == "close-sessions").cloned().expect("step");
+    assert_eq!(step["notAdopted"], json!([mine]), "{step}");
+    assert!(crate::ptyd_adopt::end_waiting_for(&other, &other_path) == vec![theirs], "another agent's stays waiting until its own retire");
+    let _ = id;
+}
+
 #[path = "retire_doors_tests.rs"]
 mod doors;
