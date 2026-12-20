@@ -1848,7 +1848,12 @@ mod tests {
         let mut notes = crate::badge_push::test_read_capture::alerts_for(&gid);
         notes.sort_by(|a, b| a.0.cmp(&b.0));
         let want = |person: &str, total: i64| {
-            (person.to_string(), k2_core::push::ReadKind::Project, gid.clone(), m.seq, Some(k2_core::read_state::Totals { total, waiting_total: 0, ..Default::default() }))
+            (person.to_string(), k2_core::push::ReadKind::Project, gid.clone(), m.seq, Some(k2_core::read_state::Totals {
+                total,
+                waiting_total: 0,
+                // One project chat with something new; no Home kept here.
+                chats: k2_core::read_state::ChatCounts { chats: 1, home_chats: 1, home_known: false },
+            }))
         };
         assert_eq!(notes, vec![want("owner", 1), want("prjnote", 1)]);
         // A ticket push carries no totals to note.

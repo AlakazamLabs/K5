@@ -1939,6 +1939,7 @@ mod tests {
                 "garden-person-rows-v1",
                 "agent-unread-tickets-v1",
                 "thread-read-all-v1",
+                "home-badge-chats-v1",
                 "thread-stream-v1",
                 "thread-activity-ear-v1",
                 "thread-activity-rooms-v1",

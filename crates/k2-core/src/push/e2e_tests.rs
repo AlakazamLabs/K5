@@ -2749,8 +2749,10 @@ fn chat_counts_ride_alerts_generic_and_format_2_nudges() {
             .expect("json");
     assert_eq!((v2["data"]["chats"].as_str(), v2["data"]["homeChats"].as_str(), v2["data"]["homeScope"].as_str()), (Some("45"), Some("2"), Some("home")), "{v2}");
     assert_eq!(v2["data"]["unreadTotal"], "4529", "messages, as shipped phones read it");
+    // A format-1 nudge only fits a short server name.
+    let short = e2e::SealCtx { stamp: PushStamp { subdomain: "demo-office".into(), instance_id: uuid::Uuid::new_v4().to_string() }, ..ctx.clone() };
     let v1: serde_json::Value =
-        serde_json::from_slice(&e2e::fit_nudge_in(&e2e::nudge_plaintext(&b, &ctx), seal::Format::V1).expect("fits format 1")).expect("json");
+        serde_json::from_slice(&e2e::fit_nudge_in(&e2e::nudge_plaintext(&b, &short), seal::Format::V1).expect("fits format 1")).expect("json");
     assert!(v1["data"].get("homeChats").is_none() && v1["data"].get("chats").is_none(), "format 1: no room: {v1}");
     let badge = PushEvent::Badge(b.clone());
     assert_eq!((badge.data().get("homeChats"), badge.data().get("homeScope")), (Some("2"), Some("home")));

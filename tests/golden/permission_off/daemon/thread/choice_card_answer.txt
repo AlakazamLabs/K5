@@ -183,6 +183,9 @@ content-type: application/json
   ],
   "badgeKey": "<badgeKey>",
   "byConversation": [],
+  "chats": 0,
+  "homeChats": 0,
+  "homeScope": "all",
   "muted": [],
   "ok": true,
   "person": "owner",
@@ -217,6 +220,9 @@ content-type: application/json
       "waiting": 0
     }
   ],
+  "chats": 1,
+  "homeChats": 1,
+  "homeScope": "all",
   "muted": [],
   "ok": true,
   "person": "pog-member",

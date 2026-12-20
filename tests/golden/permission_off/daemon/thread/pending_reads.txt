@@ -309,6 +309,9 @@ content-type: application/json
       "waiting": 1
     }
   ],
+  "chats": 1,
+  "homeChats": 1,
+  "homeScope": "all",
   "muted": [],
   "ok": true,
   "person": "owner",
@@ -343,6 +346,9 @@ content-type: application/json
       "waiting": 1
     }
   ],
+  "chats": 1,
+  "homeChats": 1,
+  "homeScope": "all",
   "muted": [],
   "ok": true,
   "person": "pog-member",

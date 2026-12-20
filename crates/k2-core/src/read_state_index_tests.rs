@@ -163,6 +163,11 @@ mod old {
             out.totals.add(&item);
             out.items.push(item);
         }
+        // home-badge-chats-v1 (0.47.7): the chat counts, from the items:
+        // one per workspace with something new (no project chats here).
+        let agents: std::collections::BTreeSet<String> =
+            out.items.iter().filter(|i| i.has_something_new()).filter_map(|i| i.project_id.clone()).collect();
+        out.totals.chats = chat_counts(conn, person, &agents, 0);
         out
     }
 }
