@@ -429,13 +429,15 @@ struct Taken {
     body: String,
 }
 
+/// A file the template takes: only one really in the workspace, read once
+/// from the handle that was checked (`own_file::text_inside`): no link at
+/// its name or in a folder above it leads in a file from anywhere else.
 fn read_text(ws: &str, abs: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(abs).ok()?;
     if !meta.is_file() {
-        return None; // a symlink or folder is never followed
+        return None; // a link at its own name is never taken
     }
-    // Nor a folder above it that leads where this workspace's files don't.
-    crate::workspace::own_file::body(ws, abs).unwrap_or_else(|r| {
+    crate::workspace::own_file::text_inside(ws, abs, crate::workspace::own_file::BODY_BYTES).unwrap_or_else(|r| {
         crate::workspace::own_file::told(ws, &r);
         None
     })

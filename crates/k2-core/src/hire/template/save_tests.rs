@@ -230,3 +230,21 @@ fn template_charter_from_role_drops_the_new_yours_line_too() {
     let role = format!("---\nname: max\nrole: developer\n---\n\n{body}\nPrefers tabs.\n");
     assert_eq!(charter_from_role(&role), "You are Max.\n\nPrefers tabs.\n");
 }
+
+/// A skill folder linked to a folder outside the workspace isn't taken into
+/// the template, not even a shared .md file there.
+#[cfg(unix)]
+#[test]
+fn template_save_takes_nothing_through_a_linked_folder() {
+    let home = setup();
+    let path = agent(&home);
+    let outside = home.path().join("notes/elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("SKILL.md"), "---\nname: borrowed\n---\n\n# Borrowed\n\ntext-from-outside\n").unwrap();
+    std::os::unix::fs::symlink(&outside, Path::new(&path).join(".k2/skills/borrowed")).unwrap();
+    let mut inp = input(&path, &uniq("linked"));
+    inp.dry_run = true;
+    let plan = save(&inp).expect("dry run");
+    assert!(!plan.files.iter().any(|f| f.path.contains("borrowed")), "{:?}", plan.files);
+    assert!(plan.files.iter().any(|f| f.path == "skills/release-notes/SKILL.md"), "its own skill is taken: {:?}", plan.files);
+}
