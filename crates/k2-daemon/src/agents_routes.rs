@@ -530,10 +530,11 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
             Err(r) => r,
         },
         "/cli/agents/delete" => match need_project(params) {
-            Ok(p) => respond_unit(k2_core::workspace::agent::delete(
-                p,
-                str_param(params, "name"),
-            )),
+            // `notRead`: deleted, but its role file wasn't read (and why).
+            Ok(p) => respond(k2_core::workspace::agent::delete(p, str_param(params, "name")).map(|note| match note {
+                None => serde_json::json!({ "success": true }),
+                Some(why) => serde_json::json!({ "success": true, "notRead": why }),
+            })),
             Err(r) => r,
         },
         "/cli/agent/update" => match need_project(params) {

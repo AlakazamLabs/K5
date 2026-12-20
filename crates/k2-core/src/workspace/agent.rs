@@ -463,16 +463,27 @@ fn actual_filename_in(dir: &Path, want: &str) -> Option<String> {
 
 /// Delete an agent's dir. Refuses for manager agents or agents with
 /// active work items unless `force` is true.
-pub fn delete_inner(project_path: &str, name: &str, force: bool) -> Result<(), String> {
+/// Delete an agent. `Ok(Some(note))`: deleted, but its role file wasn't
+/// read (so it couldn't be checked for a manager's); the note says why, for
+/// the person who asked.
+pub fn delete_inner(project_path: &str, name: &str, force: bool) -> Result<Option<String>, String> {
     let dir = agent_dir(project_path, name);
     if !dir.exists() {
         return Err(format!("Agent '{}' does not exist", name));
     }
 
     let agent_md = persona_md_in(&dir);
-    if agent_md.exists() {
-        // Not read: it says nothing, so it isn't a manager's, and it goes.
-        let content = own_file::head(project_path, &agent_md).ok().flatten().unwrap_or_default();
+    let mut note = None;
+    if fs::symlink_metadata(&agent_md).is_ok() {
+        // Not read: it says nothing, so it isn't a manager's, and it goes;
+        // the answer says so.
+        let content = match own_file::head(project_path, &agent_md) {
+            Ok(text) => text.unwrap_or_default(),
+            Err(r) => {
+                note = Some(format!("{r} The agent was removed anyway, without checking its role."));
+                String::new()
+            }
+        };
         let fm = parse_frontmatter(&content);
         if fm
             .get("type")
@@ -510,11 +521,11 @@ pub fn delete_inner(project_path: &str, name: &str, force: bool) -> Result<(), S
     // Touch ID prompts during cargo test).
     crate::safe_delete_scratch::scratch_safe_trash(&dir)
         .map_err(|e| format!("Failed to delete agent: {}", e))?;
-    Ok(())
+    Ok(note)
 }
 
 /// Non-forced variant — the Tauri command shape.
-pub fn delete(project_path: String, name: String) -> Result<(), String> {
+pub fn delete(project_path: String, name: String) -> Result<Option<String>, String> {
     delete_inner(&project_path, &name, false)
 }
 

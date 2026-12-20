@@ -476,7 +476,8 @@ fn an_agent_whose_role_is_not_read_can_still_be_deleted() {
     fs::write(p.ws.join(".k2/agent/ROLE.md"), "---\nname: billing\ntype: manager\n---\n").unwrap();
     fs::remove_file(&p.role).unwrap();
     symlink("/dev/zero", &p.role).unwrap();
-    crate::workspace::agent::delete_inner(&p.path(), "billing", false).expect("deleted");
+    let note = crate::workspace::agent::delete_inner(&p.path(), "billing", false).expect("deleted");
+    assert!(note.is_some_and(|n| n.contains("didn't read") && n.contains("removed anyway")));
 }
 
 // ── The other readers and writers. Workspace-file readers and writers never
