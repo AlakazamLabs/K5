@@ -278,7 +278,8 @@ export default function IconRail(): React.JSX.Element {
     <div
       data-material="tile"
       className="flex flex-col items-center h-full bg-[var(--color-bg-surface)] border-r border-[var(--color-border)] pb-2 flex-shrink-0"
-      style={{ width: RAIL_WIDTH }}
+      // Desktop mode's shell may widen it for the window buttons (--k2-rail-w).
+      style={{ width: `var(--k2-rail-w, ${RAIL_WIDTH}px)` }}
       data-nav-rail=""
     >
       {/* Top row: » (open the nav), lined up with the tab strip's ». */}

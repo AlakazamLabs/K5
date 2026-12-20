@@ -72,10 +72,10 @@ describe('the stylesheets', () => {
   // A :has() on a big container makes WebKit recompute styles on every
   // workspace switch, and so does a <style> inside a repeated component: the
   // mode's look reads attributes React sets instead.
-  it('guard: no :has() in any Desktop mode stylesheet, and no <style> in its components', () => {
+  it('guard: no :has() or !important in any Desktop mode stylesheet, and no <style> in its components', () => {
     const dir = __dirname
     for (const f of readdirSync(dir)) {
-      if (/\.css$/.test(f)) expect(readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''), f).not.toMatch(/:has\(/)
+      if (/\.css$/.test(f)) expect(readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''), f).not.toMatch(/:has\(|!important/)
       if (/\.tsx$/.test(f) && !/\.test\./.test(f)) expect(readFileSync(join(dir, f), 'utf8'), f).not.toMatch(/<style[\s>]/)
     }
   })
@@ -94,7 +94,12 @@ describe('desktop-lights.css', () => {
   })
 
   it('guard: a collapsed rail is as wide as the buttons need, never under the rail\'s own 48px', () => {
-    expect(rule('[data-desktop-shell][data-lights="sidebar"] > :is([data-nav-rail], [data-home-rail])')).toMatch(/width:\s*max\(48px,/)
+    expect(rule('[data-desktop-shell][data-lights="sidebar"]')).toMatch(/--k2-rail-w:\s*max\(48px,/)
+    // The rails read it, falling back to their own 48px; nothing forces it.
+    for (const f of ['../Sidebar/IconRail.tsx', '../Home/HomeIconRail.tsx']) {
+      expect(readFileSync(join(__dirname, f), 'utf8'), f).toContain('style={{ width: `var(--k2-rail-w, ${RAIL_WIDTH}px)` }}')
+    }
+    expect(css).not.toContain('!important')
   })
 
   it('guard: Windows: the strip across the top of the desktop column, the desktop under it', () => {

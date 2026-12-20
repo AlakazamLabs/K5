@@ -37,9 +37,11 @@ html[data-style="glass"] [data-desktop-shell] { --dm-lights-dx: 6px; }
 
 /* A collapsed rail is narrower than the buttons: with them in it, it is as
    wide as they need (the room for the buttons and the strip's padding at
-   each end), never narrower than the rail. */
-[data-desktop-shell][data-lights="sidebar"] > :is([data-nav-rail], [data-home-rail]) {
-  width: max(48px, calc(var(--k2-stoplight-spacer, 57px) + 24px + var(--dm-lights-dx))) !important;
+   each end), never narrower than the rail. The shell sets the width the
+   rails read (`--k2-rail-w`; IconRail and Home's rail fall back to their
+   own 48px), so no rule here has to beat their inline width. */
+[data-desktop-shell][data-lights="sidebar"] {
+  --k2-rail-w: max(48px, calc(var(--k2-stoplight-spacer, 57px) + 24px + var(--dm-lights-dx)));
 }
 
 /* Windows: the buttons' strip across the top of the desktop column. */

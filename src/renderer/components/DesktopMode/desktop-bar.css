@@ -144,9 +144,11 @@ html[data-style="terminal"] [data-desktop-dock] [data-dock-plus] { border-style:
 
 [data-dock-sep] { flex: none; width: 1px; height: 22px; margin: 0 2px; background: var(--color-divider); }
 
-/* Reduce motion: nothing moves (the rule above only slides with motion on). */
+/* Reduce motion: nothing moves (the rule above only slides with motion on).
+   As specific as the slide's own rules and after them, so it wins without
+   forcing anything. */
 @media (prefers-reduced-motion: reduce) {
-  [data-desktop-dock] { transition: none !important; }
+  html[data-style] [data-desktop-dock][data-dock-motion][data-dock-state] { transition: none; }
 }
 
 /* ── The strip's menus open upward ────────────────────────────────────────
