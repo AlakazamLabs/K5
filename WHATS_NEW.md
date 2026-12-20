@@ -3,6 +3,11 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.7-rc.1 — Test release
+
+- **The first test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
+- **New since 0.47.6:** your agents' sounds are your own, with the server's switches as everyone's default; a database change no longer stops at a table that belongs to another role, and taking a database away from a workspace reports any failure; Cursor starts without asking before each command; an agent that can't start because K5's terminal host can't be reached says so at once; the command line asks once before it uses this computer's key with another address.
+
 ## 0.47.7
 
 ### Databases
