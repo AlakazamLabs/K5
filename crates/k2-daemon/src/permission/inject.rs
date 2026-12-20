@@ -89,7 +89,7 @@ pub(crate) fn outcome_line(req: &PermissionRequest, now: i64) -> Option<String> 
                     // A share that stays (`vault.grant-server`,
                     // `vault.grant-compute`) is approved once but lasts: its
                     // turn never says "once".
-                    let stays = [super::actions::vault_grant_server::ACTION, super::actions::vault_grant_compute::ACTION];
+                    let stays = [super::actions::vault_grant_server::ACTION, super::actions::vault_grant_compute::ACTION, super::actions::models::APPROVE, super::actions::models::APPROVE_WIDER];
                     let once = if stays.contains(&req.action.as_str()) { "" } else { "once, " };
                     format!("{once}for {scope}.{tail}")
                 }

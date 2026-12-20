@@ -968,6 +968,8 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/migrate/secrets/undo", Owner),
     post("/cli/migrate/secrets/unfreeze", Owner),
     both("/cli/mode", Member),
+    // The handler decides: an agent drafts and asks, a Member looks.
+    post("/cli/models/run", Member),
     // `k2 msg log` / `k2 msg show` (0.47.5): a passport reads its own
     // workspace's messages; a person below Admin is refused in the
     // handler, the owner and Admins name a workspace.

@@ -112,6 +112,7 @@ const DOORS: &[Door] = &[
     // (sessions kept over a restart or a server move).
     door("spawn.rs", "DaemonPtySession::spawn(", 1, Ok("retire_guard::spawn_refusal(")),
     door("v2_spawn.rs", "DaemonPtySession::spawn(", 1, Ok("retire_guard::spawn_refused(")),
+    door("model_test.rs", "DaemonPtySession::spawn(", 1, Ok("retire_guard::spawn_refusal(")),
     door("terminal_lifecycle_routes.rs", ".create_with_env(", 1, Ok("retire_guard::spawn_refused(")),
     door("ptyd_adopt.rs", "DaemonPtySession::adopt(", 1, Ok("adopt_blocked(")),
     door("llm_accounts_runtime.rs", "DaemonPtySession::spawn(", 1, Err("a person's sign-in window, not an agent")),

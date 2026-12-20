@@ -477,6 +477,10 @@ mod shell_floor_e2e_tests;
 mod heartbeat_own_file_e2e_tests;
 pub mod session_fence;
 // Which agent preset a session was started from.
+pub mod model_find;
+pub mod model_routes;
+pub mod model_test;
+pub mod model_words;
 pub mod session_preset;
 /// Voice & Chat only shares (`/cli/shared*`, prd-voice-chat-only-members-v1).
 pub mod shared_routes;

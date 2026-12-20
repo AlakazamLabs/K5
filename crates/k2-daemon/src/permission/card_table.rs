@@ -47,6 +47,7 @@ const COPY_IN: &str = "It works only on files in your workspace, with no card. C
 const CLONE: &str = concat!("A clone has its own way to ask a person: ", cli_name!(), " clone propose.");
 const THREAD_FILE: &str = concat!("A person moves a Thread in or out of this server. Ask yours with ", cli_name!(), " tickets ask, naming the Thread.");
 const MINT: &str = "Ask for the key without showing it: the request waits for the owner by itself, and the key goes to your vault.";
+const MODEL: &str = concat!("Adding or removing a model asks a person by itself, on a card of its own: ", cli_name!(), " model add, or ", cli_name!(), " model remove.");
 const HOST: &str = concat!("It opens a program or a prompt on the server's own screen, so a person does it there. Ask yours with ", cli_name!(), " tickets ask.");
 const REGISTER: &str =
     concat!("It makes a folder a workspace, which a card can't yet. Ask your person with ", cli_name!(), " tickets ask, naming the folder, or hire an agent: it gets a folder of its own.");
@@ -303,6 +304,7 @@ const ROWS: &[Row] = &[
         "server/rotate-admin"]),
     never(SECRET, "/cli/migrate", &["secrets/approve", "secrets/begin", "secrets/import", "secrets/status",
         "secrets/undo", "secrets/unfreeze"]),
+    never(MODEL, "/cli/models", &["run"]),
     never(OWN, "/cli/msg", &["log", "show", "verify", "who"]),
     owner("/cli/notifications", &["email/agent/off", "email/agent/on", "email/relay/test", "email/sender/add",
         "email/sender/check", "email/sender/resume", "email/sender/rm", "email/sender/set", "email/settings",

@@ -55,6 +55,7 @@
 //! | `fed_outbox_drop.rs` | 0.47.1 | `fed.outbox.drop` (a person takes one queued message out of the federation outbox for the agent that asked) |
 //! | `workspace_resources.rs` | 0.47.0 | `resources.add-other`, `resources.remove-other`, `resources.list-other` (a person pins, unpins or lists a file in another workspace's resources for the agent, once) |
 //! | `sudo_run.rs` | 0.47.1 | `sudo.run` (the owner runs one exact root command for an unfenced agent, once) |
+//! | `models.rs` | 0.47.7 | `model.approve`, `model.approve-wider`, `model.remove` (a person puts an agent's tested draft of a model on the server, or takes one off; K2 presents them) |
 //! | `request_once.rs` | 0.47.1 | `request.once` (the generic card: a person runs one exact refused request once, as themselves; `permission::generic`) |
 //!
 //! Rules for every `apply` (§6.4, C15): call the Settings route's **entry**
@@ -97,6 +98,7 @@ pub(crate) mod mail_address_cap;
 pub(crate) mod isolation_layout;
 pub(crate) mod mail_stop;
 pub(crate) mod mail_spam_filter;
+pub(crate) mod models;
 pub(crate) mod password_reset;
 pub(crate) mod permission_approvers;
 pub(crate) mod postal;
@@ -282,6 +284,7 @@ pub(crate) fn all() -> Vec<Registered> {
     out.extend(agent_retirement::actions());
     out.extend(owner_cards::actions());
     out.extend(sudo_run::actions());
+    out.extend(models::actions());
     out.extend(request_once::actions());
     out
 }
@@ -340,6 +343,7 @@ pub(crate) fn not_cardable() -> Vec<&'static NotCardableSpec> {
     out.extend(own_workspace::not_cardable());
     out.extend(owner_cards::not_cardable());
     out.extend(sudo_run::not_cardable());
+    out.extend(models::not_cardable());
     out.extend(request_once::not_cardable());
     out
 }

@@ -1176,6 +1176,13 @@ mod unix_impl {
                 let who = crate::caller_who::who_from_cell(this_session_id, principal);
                 from_cli(crate::postal_routes::handle(p, who, is_post, body, params))
             }
+            p if crate::model_routes::is_route(p) => {
+                if body.len() > crate::model_routes::MAX_BODY {
+                    return from_cli(crate::model_routes::too_large());
+                }
+                let who = crate::caller_who::who_from_cell(this_session_id, principal);
+                from_cli(crate::model_routes::handle(&who, is_post, body))
+            }
             p if crate::hire_routes::is_route(p) => {
                 if body.len() > crate::hire_routes::MAX_BODY {
                     return from_cli(crate::hire_routes::too_large());

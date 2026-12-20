@@ -233,7 +233,13 @@ fn local_entry(key: &str, sandboxed: bool, agent_address: &str) -> bool {
 /// passport ([`local_passport`]) on one of [`ROUTES`] ([`tcp_passport`]),
 /// on a ticket write (POST, [`TICKET_WRITES`]) or reading the ticket rules
 /// (GET `/cli/tickets/settings`). Every other request keeps its route's arm.
+///
+/// Before all of them: a request from inside a model's test, whatever its
+/// route (`model_test`). Its token is no passport and opens none of these.
 pub(crate) fn takes(path: &str, is_post: bool, query: &str, bearer: Option<&str>, owner_token: &str) -> bool {
+    if crate::model_test::takes(query, bearer) {
+        return true;
+    }
     let tickets = if is_post { is_ticket_write(path) } else { path == crate::ticket_settings_routes::PATH };
     if tickets || crate::own_workspace_routes::takes_passport(path) {
         return local_passport(query, bearer, owner_token).is_some();
@@ -255,6 +261,17 @@ pub(crate) async fn serve_tcp(
     bearer: Option<&str>,
     owner_token: &str,
 ) -> bool {
+    if crate::model_test::takes(query, bearer) {
+        let body = if is_post {
+            http::read_post_body(stream, buf).await
+        } else {
+            let _ = http::read_request_params(stream, buf, false, path, query).await;
+            Vec::new()
+        };
+        let r = crate::model_test::answer(path, is_post, query, bearer, &body);
+        http::send_response(stream, r.status, r.content_type, &r.body).await;
+        return true;
+    }
     if crate::own_workspace_routes::takes_passport(path) {
         return serve_own_workspace(stream, buf, is_post, path, query, bearer, owner_token).await;
     }

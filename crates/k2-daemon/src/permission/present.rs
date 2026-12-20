@@ -186,6 +186,7 @@ fn words_raw(spec: &ActionSpec, ctx: &Ctx) -> Words {
         .or_else(|| super::actions::mail_address_cap::with_computed(spec.id, ctx))
         .or_else(|| super::actions::home_groups::with_computed(spec.id, ctx))
         .or_else(|| super::actions::sudo_run::with_computed(spec.id, ctx))
+        .or_else(|| super::actions::models::with_computed(spec.id, ctx))
         .or_else(|| super::actions::request_once::with_computed(spec.id, ctx));
     let ctx = computed.as_ref().unwrap_or(ctx);
     let what = fill(spec.words.what_changes, ctx);
@@ -194,7 +195,11 @@ fn words_raw(spec: &ActionSpec, ctx: &Ctx) -> Words {
     // switch labels has braces, so theirs are unchanged.
     let setting = fill(spec.words.setting, ctx);
     Words {
-        prompt: format!("{} asks: {what_trim} ({setting}).", ctx.workspace_handle),
+        // A model's card names the model in what it does already.
+        prompt: match super::actions::models::is_model_card(spec.id) {
+            true => format!("{} asks: {what_trim}.", ctx.workspace_handle),
+            false => format!("{} asks: {what_trim} ({setting}).", ctx.workspace_handle),
+        },
         setting,
         what_changes: sentence(&what),
         consequences: fill(spec.words.consequences, ctx),
@@ -394,6 +399,8 @@ pub(crate) fn item_view(req: &PermissionRequest, spec: &ActionSpec) -> ItemView 
     values.extend(super::actions::compute_join_links::card_values(spec.id, &ctx));
     // The node a user-namespace card names, and who owns it (0.47.6).
     values.extend(super::actions::compute_userns::card_values(spec.id, &ctx));
+    // A model's test and script, or who uses one that goes (0.47.7).
+    values.extend(super::actions::models::card_values(spec.id, &ctx));
     let why_text = req.updated_why.clone().unwrap_or_else(|| req.why.clone());
     let answer = decision_of(req).map(|d| AnswerView {
         decision: d.to_string(),
