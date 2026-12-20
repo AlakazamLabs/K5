@@ -36,7 +36,12 @@ vi.mock('../../stores/panels', () => ({
 }))
 vi.mock('@/components/Voice/CallPlace', () => ({ RoomCallBand: () => <div data-testid="call-band" /> }))
 vi.mock('@/lib/titlebar-drag', () => ({ titleBarDragOnMouseDown: () => {}, titleBarOnDoubleClick: () => {}, titleBarOnContextMenu: () => {} }))
-vi.mock('@/lib/desktop-chrome', () => ({ getDesktopChrome: () => ({ trafficLightSpacer: true, linuxStoplights: false, windowControls: false }) }))
+// Keeps the module's other exports: the style store reads them as it loads
+// (the bar reads the desktop store, which brings it in).
+vi.mock('@/lib/desktop-chrome', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/desktop-chrome')>()),
+  getDesktopChrome: () => ({ trafficLightSpacer: true, linuxStoplights: false, windowControls: false }),
+}))
 vi.mock('@/components/TopBar/TrafficLightSpacer', () => ({ default: () => <div data-testid="lights" /> }))
 vi.mock('@/components/TopBar/LinuxStoplights', () => ({ default: () => null }))
 vi.mock('@/components/TopBar/DesktopChromeRight', () => ({ default: () => null }))
