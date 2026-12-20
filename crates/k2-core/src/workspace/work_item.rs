@@ -109,6 +109,33 @@ pub fn safe_read_to_string(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {}", path.display(), e))
 }
 
+/// A file handed in to be delivered (`k2 inbox deliver`, a Postal message
+/// staged by the daemon, an agent's file copied out after its fence check):
+/// not one of a workspace's own files, so not [`super::own_file`]'s rule,
+/// which would refuse the daemon's own staging folder. A regular file only,
+/// opened without waiting, at most [`MAX_FILE_SIZE`].
+pub fn read_given_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY);
+    }
+    let f = opts.open(path).map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    let meta = f.metadata().map_err(|e| format!("Cannot read {}: {}", path.display(), e))?;
+    if !meta.is_file() {
+        return Err(format!("Cannot read {}: it isn't a regular file", path.display()));
+    }
+    let mut bytes = Vec::new();
+    f.take(MAX_FILE_SIZE + 1).read_to_end(&mut bytes).map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    if bytes.len() as u64 > MAX_FILE_SIZE {
+        return Err(format!("File too large (max {} bytes): {}", MAX_FILE_SIZE, path.display()));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("Failed to read {}: it isn't UTF-8 text", path.display()))
+}
+
 /// Thin wrapper around [`crate::fs_atomic::atomic_write_str`]
 /// preserving the `Result<(), String>` signature existing callers
 /// propagate with `?` and `.map_err(|e| e.to_string())`. In a workspace's

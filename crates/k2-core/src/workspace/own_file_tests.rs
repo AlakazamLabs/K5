@@ -659,3 +659,17 @@ fn an_icon_that_leads_out_is_no_icon() {
     fs::write(p.ws.join("package.json"), r#"{"icon": "../../notes/logo.svg"}"#).unwrap();
     assert_eq!(crate::projects_ops::detect_project_icon(&p.path()), None);
 }
+
+/// A file the daemon staged in its own folder for a delivery (an agent's
+/// file copied out after its fence check, a Postal message) is delivered:
+/// it is handed in, not one of a workspace's own files.
+#[test]
+fn a_file_staged_in_the_products_folder_is_delivered() {
+    let p = Place::new("off");
+    let staged = crate::paths::k2_home().join("run/agent-reads/x/0/todo.md");
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    fs::write(&staged, "# Todo\n\nShip it.\n").unwrap();
+    let r = crate::inbox::deliver_files(&p.ws, &[staged], None, Some("agent"), Some("test"), None);
+    assert!(r.is_ok(), "{r:?}");
+    assert!(!p.holds("Ship it.").is_empty());
+}

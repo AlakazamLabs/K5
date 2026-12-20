@@ -843,7 +843,7 @@ fn resolve_multi_title(title_override: Option<&str>, source_paths: &[PathBuf]) -
         })
         .collect();
     if md_paths.len() == 1 {
-        let content = safe_read_to_string(md_paths[0]).ok();
+        let content = crate::workspace::work_item::read_given_file(md_paths[0]).ok();
         return resolve_title(None, content.as_deref(), md_paths[0]);
     }
 
@@ -915,7 +915,7 @@ fn deliver_markdown_file(
     source: &str,
     note: Option<&str>,
 ) -> Result<DeliveredPackage, String> {
-    let content = safe_read_to_string(source_path)?;
+    let content = crate::workspace::work_item::read_given_file(source_path)?;
     let title = resolve_title(title_override, Some(&content), source_path);
     let body = cover_body_with_note(note, &extract_md_body(&content));
     let filename = allocate_md_filename(root, &title);
