@@ -387,14 +387,11 @@ function AgentTile({
   // What the tile shows of the name ('' with no name drawn): the tip then
   // carries the whole name whatever the setting, as a cut-off name's does.
   const shown = fit ? fit.text : ''
-  const label = [
-    project.name,
-    mark ? markTitle : '',
-    hasUnread ? `${unread!.unread} unread${unread!.muted ? ' (muted)' : ''}` : '',
-    extraLabel ?? '',
-  ]
-    .filter(Boolean)
-    .join(', ')
+  // The state in the marks' own words (the rows' tips): the tip and the
+  // accessible name both carry it, so a hover says what the mark means.
+  const said = [project.name, mark ? markTitle : '', hasUnread ? `${unread!.unread} unread${unread!.muted ? ' (muted)' : ''}` : ''].filter(Boolean)
+  const label = [...said, extraLabel ?? ''].filter(Boolean).join(', ')
+  const tipText = said.join(' · ')
   return (
     <button
       type="button"
@@ -405,7 +402,7 @@ function AgentTile({
       data-k2-focus=""
       aria-current={selected ? 'true' : undefined}
       aria-label={label}
-      title={shown !== project.name ? project.name : tip(project.name)}
+      title={shown !== project.name ? tipText : tip(tipText)}
       onClick={() => onOpen(project)}
       onContextMenu={(e) => onContextMenu(e, project.id)}
       style={{ width, paddingTop: padY, paddingBottom: padY }}
