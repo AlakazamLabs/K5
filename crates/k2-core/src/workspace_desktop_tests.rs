@@ -391,3 +391,23 @@ fn guard_the_orphan_sweep_clears_desktops() {
         .unwrap();
     assert_eq!(left, vec!["keep".to_string()]);
 }
+
+#[test]
+fn guard_layout_tabs_walks_every_column() {
+    let ids = |v: &serde_json::Value| layout_tabs(v).filter_map(|t| t["id"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    let split = serde_json::json!({
+        "version": 2,
+        "tabs": [{ "id": "a" }],
+        "extraGroups": [{ "tabs": [{ "id": "b" }, { "id": "c" }] }, { "id": "no-tab-list" }, { "tabs": [{ "id": "d" }] }]
+    });
+    assert_eq!(ids(&split), ["a", "b", "c", "d"], "column 0, then every split column");
+    let only_split = serde_json::json!({ "extraGroups": [{ "tabs": [{ "id": "x" }] }, { "tabs": [{ "id": "y" }] }] });
+    assert_eq!(ids(&only_split), ["x", "y"], "no column 0 list: every split column still");
+    for empty in [serde_json::json!({}), serde_json::json!({ "tabs": null, "extraGroups": "no" }), serde_json::json!([]), serde_json::Value::Null] {
+        assert_eq!(layout_tabs(&empty).count(), 0, "{empty}");
+    }
+    // The load's orphan view reads the same walker.
+    let got = tab_ids_of(Some(&split.to_string())).expect("a tab list");
+    assert_eq!(got, ["a", "b", "c", "d"].into_iter().map(String::from).collect::<HashSet<_>>());
+    assert!(tab_ids_of(Some(&only_split.to_string())).is_none(), "no tab list: nothing counts as gone");
+}

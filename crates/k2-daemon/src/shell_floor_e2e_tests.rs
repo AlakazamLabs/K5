@@ -202,23 +202,39 @@ impl Fx {
     /// group (a `workspaces` row first: the layout names one). Its tab id.
     fn save_tab_layout(&self) -> String {
         let tab = format!("t-{}", self.pg);
+        let layout = json!({ "tabs": [{ "id": tab, "title": "x", "paneGroups": self.shell_panes() }] });
+        let wid = self.workspace_row();
+        self.save_layout(&wid, &layout);
+        tab
+    }
+
+    /// A tab's `paneGroups` holding the Admin's shell tab's pane group.
+    fn shell_panes(&self) -> Value {
         let mut panes = serde_json::Map::new();
         panes.insert(self.pg.clone(), json!({}));
-        let layout = json!({ "tabs": [{ "id": tab, "title": "x", "paneGroups": panes }] }).to_string();
+        Value::Object(panes)
+    }
+
+    /// The `workspaces` row a tab layout and a desktop name, with no tab
+    /// layout saved yet. Its id.
+    fn workspace_row(&self) -> String {
         let wid = format!("w-{}", self.pg);
         block(|| {
-            {
-                let db = k2_core::db::shared();
-                let conn = db.lock();
-                conn.execute(
-                    "INSERT INTO workspaces (id, project_id, name) VALUES (?1, ?2, 'floor')",
-                    rusqlite::params![wid, self.pid],
-                )
-                .expect("workspace row");
-            }
-            k2_core::db_ops::workspace_layout_save(&self.pid, &wid, &layout).expect("layout");
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO workspaces (id, project_id, name) VALUES (?1, ?2, 'floor')",
+                rusqlite::params![wid, self.pid],
+            )
+            .expect("workspace row");
         });
-        tab
+        wid
+    }
+
+    /// Save workspace `wid`'s tab layout.
+    fn save_layout(&self, wid: &str, layout: &Value) {
+        let layout = layout.to_string();
+        block(|| k2_core::db_ops::workspace_layout_save(&self.pid, wid, &layout).expect("layout"));
     }
 
     fn admin_tab_alive(&self) -> bool {
@@ -732,4 +748,193 @@ async fn guard_desktop_layout_leaves_anothers_shell_tab_out() {
     let r = op(OWNER, json!([{ "op": "slot", "id": tab, "slot": "l" }]));
     assert_eq!(r.status, 200, "the owner snaps it: {}", r.body);
     assert_eq!(load(&f.admin)["state"]["windows"][&tab]["slot"], "l");
+}
+
+/// A second login at `role`: its session token.
+fn add_login(prefix: &str, role: k2_core::connect_users::Role) -> String {
+    let name = format!("{prefix}{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+    block(|| {
+        use k2_core::connect_users as cu;
+        cu::add_user(&name, "a-long-password-1").expect("add");
+        cu::set_role(&name, role).expect("role");
+        cu::create_session(&name)
+    })
+}
+
+/// The window ids in a desktop state, sorted.
+fn ids(state: &Value) -> Vec<String> {
+    let mut v = window_ids(state);
+    v.sort();
+    v
+}
+
+fn sorted(names: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+impl Fx {
+    /// Desktop mode on for the workspace's project.
+    fn desktop_on(&self) {
+        block(|| {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute("UPDATE projects SET desktop_mode = 1 WHERE id = ?1", rusqlite::params![self.pid]).expect("Desktop mode on");
+        });
+    }
+
+    /// `tok`'s `/cli/sessions/events` socket for the workspace, past its
+    /// hello.
+    async fn events(&self, tok: &str) -> EventsSocket {
+        let url = format!("ws://127.0.0.1:{}/cli/sessions/events?token={}&path={}", self.d.port, enc(tok), enc(&self.ws));
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.expect("events socket");
+        let first = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("hello in time").expect("open").expect("frame");
+        assert!(first.to_text().expect("text").contains("hello"), "{first:?}");
+        ws
+    }
+
+    fn desk_op(&self, tok: &str, wid: &str, ops: Value) -> Resp {
+        self.post(tok, "/cli/workspace-layouts/desktop/op", &[], Some(json!({ "projectId": self.pid, "workspaceId": wid, "ops": ops })))
+    }
+
+    /// `tok`'s `desktop/load` state for workspace `wid`.
+    fn desk_load(&self, tok: &str, wid: &str) -> Value {
+        let r = self.get(tok, "/cli/workspace-layouts/desktop/load", &[("project_id", self.pid.as_str()), ("workspace_id", wid)]);
+        assert_eq!(r.status, 200, "load: {}", r.body);
+        serde_json::from_str::<Value>(&r.body).expect("json")["state"].clone()
+    }
+
+    /// `tok`'s `desktop/load-all` state for workspace `wid`.
+    fn desk_load_all(&self, tok: &str, wid: &str) -> Value {
+        let r = self.get(tok, "/cli/workspace-layouts/desktop/load-all", &[]);
+        assert_eq!(r.status, 200, "load-all: {}", r.body);
+        let v: Value = serde_json::from_str(&r.body).expect("json");
+        v.as_array()
+            .expect("array")
+            .iter()
+            .find(|row| row["projectId"] == self.pid.as_str() && row["workspaceId"] == wid)
+            .expect("this workspace's row")["state"]
+            .clone()
+    }
+}
+
+/// The floor walks every column of the tab layout: another person's shell
+/// tab held in a split column (`extraGroups`) is left out of a Member's
+/// `desktop_changed`, load and load-all, and a Member's op naming it is
+/// refused. A plain tab in column 0 and drawer windows show. The Admin and
+/// the owner see it all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guard_desktop_layout_leaves_anothers_shell_tab_in_a_split_column_out() {
+    let f = Fx::start().await;
+    let wid = f.workspace_row();
+    let (tab, plain) = (format!("t-{}", f.pg), format!("t-plain-{}", f.pg));
+    f.save_layout(&wid, &json!({
+        "version": 2,
+        "tabs": [{ "id": plain, "title": "notes", "paneGroups": {} }],
+        "extraGroups": [{ "tabs": [{ "id": tab, "title": "x", "paneGroups": f.shell_panes() }] }]
+    }));
+    f.desktop_on();
+    let (mut admin_ws, mut member_ws) = (f.events(&f.admin).await, f.events(&f.member).await);
+    let r = f.desk_op(&f.admin, &wid, json!([
+        { "op": "place", "id": tab, "r": [0.1, 0.1, 0.5, 0.5] },
+        { "op": "place", "id": plain, "r": [0.2, 0.2, 0.5, 0.5] },
+        { "op": "place", "id": "app:files", "r": [0.5, 0.5, 0.4, 0.4] }
+    ]));
+    assert_eq!(r.status, 200, "the Admin places them: {}", r.body);
+
+    let all = sorted(&["app:files", plain.as_str(), tab.as_str()]);
+    let seen = sorted(&["app:files", plain.as_str()]);
+    let admin = desktop_frame(&mut admin_ws, 15).await.expect("the Admin's desktop_changed");
+    assert_eq!(ids(&admin["state"]), all, "the Admin's frame: {admin}");
+    let member = desktop_frame(&mut member_ws, 15).await.expect("the Member's desktop_changed");
+    assert_eq!(ids(&member["state"]), seen, "the Member's frame: {member}");
+    for tok in [f.admin.as_str(), OWNER] {
+        assert_eq!(ids(&f.desk_load(tok, &wid)), all, "load sees the split column's tab");
+        assert_eq!(ids(&f.desk_load_all(tok, &wid)), all, "load-all sees the split column's tab");
+    }
+    assert_eq!(ids(&f.desk_load(&f.member, &wid)), seen, "the Member's load");
+    assert_eq!(ids(&f.desk_load_all(&f.member, &wid)), seen, "the Member's load-all");
+
+    for ops in [
+        json!([{ "op": "move", "id": tab, "r": [0, 0, 1, 1] }]),
+        json!([{ "op": "min", "id": tab, "on": true }]),
+        json!([{ "op": "forget", "id": tab }]),
+    ] {
+        let r = f.desk_op(&f.member, &wid, ops.clone());
+        assert_eq!(r.status, 403, "the Member's {ops}: {}", r.body);
+    }
+    let r = f.desk_op(&f.member, &wid, json!([{ "op": "min", "id": plain, "on": true }]));
+    assert_eq!(r.status, 200, "the Member arranges the plain tab: {}", r.body);
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    assert_eq!(ids(&v["state"]), seen, "the Member's op answer: {v}");
+    assert_eq!(ids(&f.desk_load(OWNER, &wid)), all, "the refused ops wrote nothing");
+}
+
+/// A new tab's `place` lands before its tab layout is saved. Until a saved
+/// layout holds it, a window the Admin (or the owner) placed is left out
+/// of a Member's `desktop_changed`, load and load-all (fail closed); the
+/// Admin and the owner see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guard_desktop_hides_a_new_tab_from_members_until_its_layout_is_saved() {
+    let f = Fx::start().await;
+    let wid = f.workspace_row();
+    f.desktop_on();
+    let (mut admin_ws, mut member_ws) = (f.events(&f.admin).await, f.events(&f.member).await);
+    let (fresh, owners) = (format!("t-new-{}", f.pg), format!("t-owner-{}", f.pg));
+    let r = f.desk_op(&f.admin, &wid, json!([
+        { "op": "place", "id": fresh, "r": [0.1, 0.1, 0.5, 0.5] },
+        { "op": "place", "id": "app:files", "r": [0.5, 0.5, 0.4, 0.4] }
+    ]));
+    assert_eq!(r.status, 200, "the Admin places its new tab: {}", r.body);
+    let admin = desktop_frame(&mut admin_ws, 15).await.expect("the Admin's desktop_changed");
+    assert_eq!(ids(&admin["state"]), sorted(&["app:files", fresh.as_str()]), "the Admin's frame: {admin}");
+    let member = desktop_frame(&mut member_ws, 15).await.expect("the Member's desktop_changed");
+    assert_eq!(ids(&member["state"]), sorted(&["app:files"]), "the Member's frame: {member}");
+
+    let r = f.desk_op(OWNER, &wid, json!([{ "op": "place", "id": owners, "r": [0.2, 0.2, 0.5, 0.5] }]));
+    assert_eq!(r.status, 200, "the owner places its new tab: {}", r.body);
+    let all = sorted(&["app:files", fresh.as_str(), owners.as_str()]);
+    let admin = desktop_frame(&mut admin_ws, 15).await.expect("the Admin's second desktop_changed");
+    assert_eq!(ids(&admin["state"]), all, "the Admin's second frame: {admin}");
+    let member = desktop_frame(&mut member_ws, 15).await.expect("the Member's second desktop_changed");
+    assert_eq!(ids(&member["state"]), sorted(&["app:files"]), "the Member's second frame: {member}");
+
+    for tok in [f.admin.as_str(), OWNER] {
+        assert_eq!(ids(&f.desk_load(tok, &wid)), all, "load");
+        assert_eq!(ids(&f.desk_load_all(tok, &wid)), all, "load-all");
+    }
+    assert_eq!(ids(&f.desk_load(&f.member, &wid)), sorted(&["app:files"]), "the Member's load");
+    assert_eq!(ids(&f.desk_load_all(&f.member, &wid)), sorted(&["app:files"]), "the Member's load-all");
+}
+
+/// A Member's own new window shows to it before its tab layout is saved
+/// (its op answer, its load and its `desktop_changed`), and to no other
+/// Member until the saved layout holds it; then the other Member sees it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guard_desktop_shows_a_members_own_new_window_only_to_it_until_saved() {
+    let f = Fx::start().await;
+    let other = add_login("mt", k2_core::connect_users::Role::Member);
+    let wid = f.workspace_row();
+    f.desktop_on();
+    let (mut mine_ws, mut other_ws) = (f.events(&f.member).await, f.events(&other).await);
+    let fresh = format!("t-mine-{}", f.pg);
+    let r = f.desk_op(&f.member, &wid, json!([{ "op": "place", "id": fresh, "r": [0.1, 0.1, 0.5, 0.5] }]));
+    assert_eq!(r.status, 200, "the Member places its new tab: {}", r.body);
+    let v: Value = serde_json::from_str(&r.body).expect("json");
+    let just = sorted(&[fresh.as_str()]);
+    assert_eq!(ids(&v["state"]), just, "its op answer: {v}");
+    let mine = desktop_frame(&mut mine_ws, 15).await.expect("its desktop_changed");
+    assert_eq!(ids(&mine["state"]), just, "its frame: {mine}");
+    let theirs = desktop_frame(&mut other_ws, 15).await.expect("the other Member's desktop_changed");
+    assert_eq!(ids(&theirs["state"]), Vec::<String>::new(), "the other Member's frame: {theirs}");
+    assert_eq!(ids(&f.desk_load(&f.member, &wid)), just, "its load");
+    assert_eq!(ids(&f.desk_load_all(&f.member, &wid)), just, "its load-all");
+    assert_eq!(ids(&f.desk_load(&other, &wid)), Vec::<String>::new(), "the other Member's load");
+    assert_eq!(ids(&f.desk_load_all(&other, &wid)), Vec::<String>::new(), "the other Member's load-all");
+
+    f.save_layout(&wid, &json!({ "version": 2, "tabs": [{ "id": fresh, "title": "mine", "paneGroups": {} }] }));
+    assert_eq!(ids(&f.desk_load(&other, &wid)), just, "saved: the other Member's load");
+    assert_eq!(ids(&f.desk_load_all(&other, &wid)), just, "saved: the other Member's load-all");
+    assert_eq!(ids(&f.desk_load(&f.member, &wid)), just, "saved: its load");
 }

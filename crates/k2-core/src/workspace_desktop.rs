@@ -275,6 +275,11 @@ fn read_row(conn: &Connection, project_id: &str, workspace_id: &str) -> rusqlite
     }
 }
 
+/// Every tab of a tab layout.
+pub fn layout_tabs(v: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    v.get("tabs").and_then(serde_json::Value::as_array).into_iter().flatten()
+}
+
 /// The tab ids in a tab layout (every column), or None when there is no
 /// layout or it has no tab list (then nothing counts as gone).
 fn tab_ids_of(layout_json: Option<&str>) -> Option<HashSet<String>> {
