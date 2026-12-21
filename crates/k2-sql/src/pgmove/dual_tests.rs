@@ -595,6 +595,63 @@ fn a_live_moves_setup_goes_on_inside_the_workers_hold() {
     drop(work);
 }
 
+/// The moves themselves, as the routes run them: the hold is taken on one
+/// thread, the work is done on another and lets go there. Done, refused or
+/// failed, a move, a live move or a way back leaves the database free (the
+/// ways the hold itself can end: [`super::a_database_is_free_whatever_way_a_move_ends`]).
+#[test]
+fn every_kind_of_move_gives_the_database_back() {
+    let _g = crate::sql_server_test_lock();
+    super::worker::reset_for_tests();
+    const DB: &str = "ws_jobs";
+    let free = || std::thread::spawn(|| crate::switch::DbBusy::take(DB).is_ok()).join().unwrap();
+    let back = || RollbackOpts { actor: "o".into(), yes: true, now: true, owner: true };
+    let kinds: [(&str, Option<MoveState>, fn() -> Option<MoveState>); 5] = [
+        ("a move", Some(MoveState::Succeeded), || run_move(&FakeOps::new(), &FakeEnv::new(), DB, &opts()).ok().map(|p| p.state)),
+        ("a move that is refused", Some(MoveState::Aborted), || {
+            let ops = FakeOps::new();
+            {
+                let mut s = ops.0.borrow_mut();
+                s.installed.push(17);
+                s.ext_missing_on_17 = vec!["pg_trgm"];
+            }
+            run_move(&ops, &FakeEnv::new(), DB, &opts()).ok().map(|p| p.state)
+        }),
+        ("a move that is undone", Some(MoveState::Aborted), || {
+            let ops = FakeOps::new();
+            ops.0.borrow_mut().fail.insert("copy_roles");
+            run_move(&ops, &FakeEnv::new(), DB, &opts()).ok().map(|p| p.state)
+        }),
+        ("a live move", Some(MoveState::Succeeded), || {
+            let (ops, dops, store, env) = streaming();
+            dops.statuses(vec![streaming_status(0, "0/16B3748")]);
+            switch(&ops, &dops, &env, &store, DB, &so()).ok().map(|(p, _)| p.state)
+        }),
+        ("the way back", Some(MoveState::Succeeded), || {
+            let (ops, env) = moved_env();
+            rollback(&ops, &env, DB, &RollbackOpts { actor: "o".into(), yes: true, now: true, owner: true }).ok().map(|p| p.state)
+        }),
+    ];
+    for (what, ends, run) in kinds {
+        let hold = super::worker::begin(DB).expect("the worker");
+        assert!(!free(), "{what}: held from the start");
+        let state = std::thread::spawn(move || {
+            let _hold = hold;
+            run()
+        })
+        .join()
+        .expect("the move's thread");
+        assert_eq!((state, free(), super::worker::busy()), (ends, true, None), "{what}");
+    }
+    // A start that another change refuses holds nothing, nor does a way back.
+    let other = crate::switch::DbBusy::take(DB).unwrap();
+    assert!(super::worker::begin(DB).unwrap_err().starts_with("busy"));
+    let (ops, env) = moved_env();
+    assert!(rollback(&ops, &env, DB, &back()).unwrap_err().starts_with("busy"));
+    drop(other);
+    assert_eq!((free(), super::worker::busy()), (true, None), "refused by another change");
+}
+
 /// PA31 step 3: a drain that doesn't catch up undoes the cut-over; the
 /// target stays and the run streams on.
 #[test]
