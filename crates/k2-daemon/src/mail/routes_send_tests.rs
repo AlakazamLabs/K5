@@ -2264,6 +2264,8 @@ fn attach_refusals_record_nothing() {
         (".k2/wiki/note.md", &b"note"[..]),
         ("sub/.k2/x.md", b"note"),
         (".k2so/old.md", b"note"),
+        (".k5/notes.md", b"note"),
+        ("sub/.K5/state.db", b"rows"),
         (".env", b"A=1"),
         ("cfg/.env.local", b"A=1"),
         (".ssh/config", b"Host x"),
@@ -2294,6 +2296,8 @@ fn attach_refusals_record_nothing() {
         (".k2/wiki/note.md", "400 Bad Request", "attachment_secret"),
         ("sub/.k2/x.md", "400 Bad Request", "attachment_secret"),
         (".k2so/old.md", "400 Bad Request", "attachment_secret"),
+        (".k5/notes.md", "400 Bad Request", "attachment_secret"),
+        ("sub/.K5/state.db", "400 Bad Request", "attachment_secret"),
         (".env", "400 Bad Request", "attachment_secret"),
         ("cfg/.env.local", "400 Bad Request", "attachment_secret"),
         (".ssh/config", "400 Bad Request", "attachment_secret"),
@@ -2311,6 +2315,26 @@ fn attach_refusals_record_nothing() {
     assert_eq!(outbound_count(&project_id), 0, "every refusal refuses the whole send");
     let _ = std::fs::remove_dir_all(&outside);
     done(&path, &project_id, &domain);
+}
+
+/// Where the home folder is the workspace, no file of a credential folder is
+/// attached, whatever its name; the person's own files are.
+#[test]
+fn a_home_workspace_attaches_no_credential_folder() {
+    let home = crate::test_support::TempHome::new();
+    let root = home.path().to_string_lossy().into_owned();
+    for (rel, text) in [("Library/Keychains/login.db", "x"), (".local/share/keyrings/login", "x"), (".claude.json", "{}"), ("notes/plan.txt", "fine")] {
+        let p = home.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        let got = read_workspace_attachments(&root, &[rel.to_string()]);
+        if rel == "notes/plan.txt" {
+            assert!(got.is_ok(), "{rel}");
+        } else {
+            let resp = got.err().unwrap_or_else(|| panic!("{rel} was attached"));
+            assert_eq!(body_json(&resp)["error"]["code"], "attachment_secret", "{rel}");
+        }
+    }
 }
 
 /// The same refusals hold for a LINKED sender and `k2 mail draft`: there

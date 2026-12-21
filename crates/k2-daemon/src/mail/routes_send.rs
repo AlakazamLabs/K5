@@ -693,7 +693,7 @@ pub(crate) fn attachment_too_large(what: &str, bytes: u64, per: &str) -> CliResp
 fn attachment_path_refusal(rel: &str) -> Option<&'static str> {
     let in_k2 = rel
         .split(['/', '\\'])
-        .any(|p| p.eq_ignore_ascii_case(".k2") || p.eq_ignore_ascii_case(".k2so"));
+        .any(k2_core::paths::is_workspace_dot_dir);
     if in_k2 {
         return Some(concat!("it is in ", product_name!(), "'s private .k2 folder. Copy what you mean to send out of .k2/ first"));
     }
@@ -746,6 +746,13 @@ fn read_one_attachment(
     let rel = rel_path.to_string_lossy().replace('\\', "/");
     if let Some(why) = attachment_path_refusal(spec).or_else(|| attachment_path_refusal(&rel)) {
         return Err(attachment_refused(spec, why));
+    }
+    // Where the home folder is the workspace, a credential folder is in it.
+    if k2_core::workspace::own_file::in_closed_folder(&root, &path, false) {
+        return Err(attachment_refused(
+            spec,
+            concat!("it is in a folder that holds credentials. Secrets travel through the vault (", cli_name!(), " vault), not email"),
+        ));
     }
     let parts: Vec<String> = rel_path.iter().map(|c| c.to_string_lossy().into_owned()).collect();
     let mut file = crate::apps::data_files::open_nofollow(&root, &parts).map_err(|e| unreadable(&e))?;
