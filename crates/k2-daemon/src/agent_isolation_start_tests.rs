@@ -213,3 +213,27 @@ async fn a_fenced_folder_never_runs_as_another_workspace() {
     .expect_err("refused");
     assert!(e.contains("folder fence is on"), "{e}");
 }
+
+/// A fenced agent's passport on the launch, with an inbox item next: no
+/// worktree is made for it, and the item stays. A person's launch isn't
+/// held to that.
+#[test]
+fn a_fenced_passports_launch_makes_no_worktree() {
+    let home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (held, dir) = workspace(home.path(), "held", "fence");
+    let item = k2_core::workspace::scheduler::agent_work_dir(&s(&dir), "scout", "inbox").join("task.md");
+    std::fs::create_dir_all(item.parent().unwrap()).unwrap();
+    std::fs::write(&item, "---\ntitle: Next\npriority: high\n---\n\nbody\n").unwrap();
+    let mut p: HashMap<String, String> = [("agent", "scout"), ("command", "true")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+    p.insert(crate::caller_workspace::PRINCIPAL_BOUND_KEY.into(), "1".into());
+    p.insert("project_id".into(), held);
+    let r = crate::agents_routes::handle_agents_launch(&p, &s(&dir));
+    assert_eq!(r.status, "403 Forbidden", "{}", r.body);
+    assert!(r.body.contains(FENCED_GIT), "{}", r.body);
+    assert!(item.is_file(), "the item stays");
+    // A person's: it goes on to git, which this folder isn't.
+    p.remove(crate::caller_workspace::PRINCIPAL_BOUND_KEY);
+    let r = crate::agents_routes::handle_agents_launch(&p, &s(&dir));
+    assert!(!r.body.contains(FENCED_GIT) && r.body.contains("orktree"), "{}", r.body);
+}

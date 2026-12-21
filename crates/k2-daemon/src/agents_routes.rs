@@ -92,15 +92,22 @@ pub fn handle_agents_launch(
     let effective_command =
         cli_command.or_else(|| resolved.as_ref().map(|r| r.command.clone()));
 
-    let launch_info = match k2_core::workspace::agent_launch::k2_agents_build_launch(
+    // A fenced agent's worktrees are its own: for its passport the next
+    // inbox item's worktree isn't made here (as in the delegate).
+    let fenced = crate::agent_isolation::fenced_passport_refusal(Some(params), "a worktree for the next inbox item");
+    let launch_info = match k2_core::workspace::agent_launch::build_launch_for(
         project_path.to_string(),
         agent.clone(),
         effective_command,
         None,
         None,
         None, // /cli/agents/launch is a manual launch — use the per-agent global session
+        fenced.is_none(),
     ) {
         Ok(v) => v,
+        Err(e) if e == k2_core::workspace::agent_launch::NEEDS_WORKTREE => {
+            return fenced.unwrap_or_else(|| CliResponse::bad_request(format!("build_launch failed: {e}")));
+        }
         Err(e) => return CliResponse::bad_request(format!("build_launch failed: {e}")),
     };
 

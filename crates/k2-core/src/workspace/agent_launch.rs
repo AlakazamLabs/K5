@@ -82,6 +82,25 @@ pub fn k2_agents_build_launch(
     skip_fork_session: Option<bool>,
     heartbeat_name: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    build_launch_for(project_path, agent_name, agent_cli_command, wakeup_override, skip_fork_session, heartbeat_name, true)
+}
+
+/// The error of [`build_launch_for`] when the next step is a new worktree
+/// and the caller may not have one made.
+pub const NEEDS_WORKTREE: &str = "needs_worktree";
+
+/// [`k2_agents_build_launch`]. `may_make_worktree` false: [`NEEDS_WORKTREE`]
+/// instead of a new worktree for the top inbox item (case 2), with nothing
+/// made or moved.
+pub fn build_launch_for(
+    project_path: String,
+    agent_name: String,
+    agent_cli_command: Option<String>,
+    wakeup_override: Option<String>,
+    skip_fork_session: Option<bool>,
+    heartbeat_name: Option<String>,
+    may_make_worktree: bool,
+) -> Result<serde_json::Value, String> {
     let command = agent_cli_command.unwrap_or_else(|| "claude".to_string());
     let skip_fork = skip_fork_session.unwrap_or(false);
 
@@ -174,6 +193,9 @@ pub fn k2_agents_build_launch(
         items.sort_by(|a, b| priority_rank(&a.1.priority).cmp(&priority_rank(&b.1.priority)));
 
         if let Some((top_path, _)) = items.into_iter().next() {
+            if !may_make_worktree {
+                return Err(NEEDS_WORKTREE.to_string());
+            }
             let source_file = top_path.to_string_lossy().to_string();
             #[allow(deprecated)] // deprecated-but-live delegate seam (Phase 2.1 PRD A23)
             return crate::deprecated::delegate::k2_agents_delegate(
@@ -786,6 +808,23 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    /// A caller that may not have a worktree made: the next inbox item
+    /// stays where it is and nothing is made. With no item it launches.
+    #[test]
+    fn an_inbox_item_waits_when_the_caller_may_not_have_a_worktree_made() {
+        let ws = ws_under_temp_home("scout");
+        let at = ws.root.to_string_lossy().into_owned();
+        let build = || build_launch_for(at.clone(), "scout".into(), Some("claude".into()), None, None, None, false);
+        let inbox = agent_work_dir(&at, "scout", "inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let item = inbox.join("task.md");
+        fs::write(&item, "---\ntitle: Next\npriority: high\n---\n\nbody\n").unwrap();
+        assert_eq!(build().expect_err("a worktree would be made"), NEEDS_WORKTREE);
+        assert!(item.is_file() && !ws.root.join(".worktrees").exists());
+        fs::remove_file(&item).unwrap();
+        assert_eq!(build().expect("no item")["cwd"].as_str(), Some(at.as_str()));
     }
 
     fn launch_in(root: &Path, agent: &str) -> Result<serde_json::Value, String> {
