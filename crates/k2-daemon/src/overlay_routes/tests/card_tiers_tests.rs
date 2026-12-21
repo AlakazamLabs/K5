@@ -427,7 +427,8 @@ fn direct_switch_changes_write_set_directly_then_revoked() {
 /// is refused at the ask.
 #[test]
 fn a_card_for_one_person_is_answered_by_them_only() {
-    let _home_lock = crate::test_support::lock_home();
+    // Logins are added: under a home of this test's own.
+    let _home = crate::test_support::TempHome::new();
     // `--for` is a tier feature, and a preview behind the owner's switch.
     k2_core::permission::gate::set_tiers_switch(true);
     k2_core::permission::gate::set_card_for_switch(true);
@@ -578,7 +579,8 @@ fn a_card_for_one_person_is_refused_while_the_preview_is_off() {
 /// nothing; that login answers. Bite: let any login match a person card.
 #[test]
 fn a_secret_card_for_one_login_is_theirs_only() {
-    let _home_lock = crate::test_support::lock_home();
+    // Logins are added: under a home of this test's own.
+    let _home = crate::test_support::TempHome::new();
     crate::vault::ensure_test_vault();
     k2_core::permission::gate::set_tiers_switch(true);
     k2_core::permission::gate::set_card_for_switch(true);
