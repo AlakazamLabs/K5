@@ -222,7 +222,8 @@ pub(crate) fn rate() -> &'static crate::vault_fetch::RateLimiter {
 }
 
 /// A path inside the workspace folder (no `..` escape, no symlink escape
-/// for the parent). Returns the full path.
+/// for the parent). Returns the full path. Its last name may be a link:
+/// read it with [`read_named`], write it with [`write_inside`].
 pub fn jailed_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, VaultError> {
     let bad = || VaultError::bad_request("path_outside_workspace", "use a path inside your workspace");
     let rel = rel.trim();
@@ -377,11 +378,11 @@ pub(crate) fn fetch_with(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8], 
         (None, Some(f)) => {
             let root = ws_root.as_ref().ok_or_else(|| VaultError::not_found("workspace folder not found"))?;
             let p = jailed_path(root, f)?;
-            let meta = std::fs::metadata(&p).map_err(|_| VaultError::not_found("body file not found"))?;
-            if meta.len() > 10 * 1024 * 1024 {
+            let (body, _) = read_named(root, &p, MAX_BODY_FILE)?.ok_or_else(|| VaultError::not_found("body file not found"))?;
+            if body.len() as u64 > MAX_BODY_FILE {
                 return Err(VaultError::bad_request("body_too_large", "request bodies are at most 10 MiB"));
             }
-            Some(std::fs::read(&p).map_err(|_| VaultError::not_found("body file not readable"))?)
+            Some(body)
         }
         (None, None) => None,
     };
@@ -449,30 +450,49 @@ pub(crate) fn fetch_with(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8], 
     Ok(v)
 }
 
+/// The biggest `--body-file`.
+const MAX_BODY_FILE: u64 = 10 * 1024 * 1024;
+
 /// `p` ([`jailed_path`]'s answer) as a path below the workspace folder: the
 /// folder, resolved, and the names below it.
 fn below(root: &Path, p: &Path) -> Result<(PathBuf, PathBuf), VaultError> {
-    let bad = || VaultError::bad_request("path_outside_workspace", "use a path inside your workspace");
-    let root = dunce::canonicalize(root).map_err(|_| bad())?;
-    let rel = p.strip_prefix(&root).map_err(|_| bad())?.to_path_buf();
-    Ok((root, rel))
+    k2_core::confined_fs::below(root, p).map_err(|_| VaultError::bad_request("path_outside_workspace", "use a path inside your workspace"))
 }
 
-/// Write `bytes` to `p` in the workspace: its folders are opened one at a
-/// time from the workspace folder and the file in the last of them, none
-/// through a link. A new file is owner-only before anything is in it; an
-/// existing one keeps its mode.
-fn write_inside(root: &Path, p: &Path, bytes: &[u8]) -> Result<(), VaultError> {
-    use k2_core::confined_fs::{write_file, write_new_file};
-    let not_writable = |e: std::io::Error| VaultError::bad_request("out_not_writable", format!("can't write the output file ({e})"));
+/// Read `p` in the workspace, one byte past `max` at most (so a caller sees
+/// that it is bigger), and where the file really is. The opened file is what
+/// is checked and read: a plain file with one name, and a link at `p`'s own
+/// name leads only where `own_file::Way::may` lets it (one `.env` people keep
+/// for several folders). `Ok(None)`: nothing is there.
+pub(crate) fn read_named(root: &Path, p: &Path, max: u64) -> Result<Option<(Vec<u8>, PathBuf)>, VaultError> {
+    use k2_core::workspace::own_file::open_linked;
+    use std::io::Read;
     let (root, rel) = below(root, p)?;
-    if write_new_file(&root, &rel, b"").map_err(not_writable)? {
-        write_file(&root, &rel, b"", Some(0o600)).map_err(not_writable)?;
-    }
-    // Windows: owner-only before the secret is written.
-    #[cfg(windows)]
-    k2_core::private_fs::make_private_file(p).map_err(not_writable)?;
-    write_file(&root, &rel, bytes, None).map_err(not_writable)
+    let opened = open_linked(&root.to_string_lossy(), &root.join(rel)).map_err(|r| VaultError::bad_request("file_not_read", r.to_string()))?;
+    let Some((f, real)) = opened else { return Ok(None) };
+    let mut out = Vec::new();
+    f.take(max + 1).read_to_end(&mut out).map_err(|e| VaultError::not_found(format!("the file isn't readable ({})", e.kind())))?;
+    Ok(Some((out, real)))
+}
+
+/// Write `bytes` to `p` in the workspace in one step: they are only ever in
+/// an owner-only file in the opened folder, swapped in at `p`'s name, never
+/// through a link. A new file is 0600; an existing one keeps its mode.
+fn write_inside(root: &Path, p: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    use k2_core::confined_fs::{write_private_file, NewFile};
+    let (root, rel) = writable_below(root, p)?;
+    write_private_file(&root, &rel, bytes, NewFile::PrivateKeepMode)
+        .map_err(|e| VaultError::bad_request("out_not_writable", format!("can't write the output file ({e})")))
+}
+
+/// [`below`] for a file about to be written or removed: one of the
+/// workspace's own, not in the product's folder or a credential folder (a
+/// home folder that is a workspace holds both).
+fn writable_below(root: &Path, p: &Path) -> Result<(PathBuf, PathBuf), VaultError> {
+    let (root, rel) = below(root, p)?;
+    k2_core::workspace::own_file::writable(&root.to_string_lossy(), &root.join(&rel))
+        .map_err(|r| VaultError::bad_request("out_not_writable", r.to_string()))?;
+    Ok((root, rel))
 }
 
 // ── env-file (§10.6) ───────────────────────────────────────────────
@@ -1135,15 +1155,11 @@ fn import(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8]) -> Result<Value
     };
     let root = crate::vault::workspace_path(&ws_id).map(PathBuf::from).ok_or_else(|| VaultError::not_found("workspace folder not found"))?;
     let p = jailed_path(&root, &rel)?;
-    // The file really there, in the workspace: a link inside is followed to
-    // it here, and nothing below goes through a link.
+    // The file really there, and where: nothing below goes through a link.
     let unreadable = || VaultError::not_found("that .env isn't readable");
-    let real = dunce::canonicalize(&p).map_err(|_| unreadable())?;
-    let (root, real) = below(&root, &real)?;
-    let text = k2_core::confined_fs::read_file(&root, &real, MAX_IMPORT_FILE)
-        .ok()
-        .flatten()
-        .and_then(|b| String::from_utf8(b).ok())
+    let (text, found) = read_named(&root, &p, MAX_IMPORT_FILE)?
+        .filter(|(b, _)| b.len() as u64 <= MAX_IMPORT_FILE)
+        .and_then(|(b, at)| Some((String::from_utf8(b).ok()?, at)))
         .ok_or_else(unreadable)?;
     let scope = crate::vault_routes::scope_for(c, b.scope.as_deref().or(Some("workspace")), Some(&ws_id), None)?;
     let delivery = b.delivery.as_deref().map(crate::vault_routes::request_delivery).transpose()?;
@@ -1185,16 +1201,42 @@ fn import(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8]) -> Result<Value
     let mut body_out = out_lines.join("\n");
     body_out.push('\n');
     let not_written = |e: std::io::Error| VaultError::bad_request("out_not_writable", format!("can't write .env.k2 ({e})"));
-    let (_, beside) = below(&root, &envk2)?;
+    let (root, beside) = writable_below(&root, &envk2)?;
     if !k2_core::confined_fs::write_new_file(&root, &beside, body_out.as_bytes()).map_err(not_written)? {
         k2_core::confined_fs::replace_file(&root, &beside, body_out.as_bytes()).map_err(not_written)?;
     }
     if b.remove_original && !moved.is_empty() {
-        // Zeros over the values first, then the name goes.
-        let _ = k2_core::confined_fs::write_file(&root, &real, &vec![0u8; text.len()], None);
-        std::fs::remove_file(&p).map_err(|e| VaultError::internal(format!("remove: {}", e.kind())))?;
+        remove_original(&root, &p, &found, text.as_bytes()).map_err(|why| {
+            VaultError::conflict(
+                "original_not_removed",
+                format!("the secrets are in the vault and .env.k2 is written, but the original isn't removed: {why}. Look at it, then delete it yourself"),
+            )
+        })?;
     }
     Ok(json!({ "ok": true, "moved": moved, "kept": kept, "envK2": envk2.display().to_string(), "originalRemoved": b.remove_original && !moved.is_empty() }))
+}
+
+/// `--remove-original`: the file that was read (`found`, holding `was`)
+/// goes from its own folder with zeros over its values, then the link at
+/// `asked`, when that is what was named. An error leaves what it names.
+fn remove_original(root: &Path, asked: &Path, found: &Path, was: &[u8]) -> Result<(), String> {
+    use k2_core::confined_fs::{remove_file, wipe_file, Wiped};
+    if !dunce::canonicalize(root).is_ok_and(|r| dunce::simplified(found).starts_with(r)) {
+        return Err(format!("it is a link to {}, outside this workspace, where nothing is removed", found.display()));
+    }
+    let (top, file) = writable_below(root, found).map_err(|e| e.hint)?;
+    let (_, name) = writable_below(root, asked).map_err(|e| e.hint)?;
+    match wipe_file(&top, &file, was).map_err(|e| e.to_string())? {
+        Wiped::Gone => {}
+        Wiped::GoneNotZeroed => k2_core::log_debug!("[vault] import: the original is removed; its old bytes on the disk weren't overwritten"),
+        Wiped::Changed => {
+            return Err(format!("{} changed while it was imported, so it was left as it is and the secrets are still in it", file.display()));
+        }
+    }
+    if name != file {
+        remove_file(&top, &name).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 // ── published service env (§10.5) ─────────────────────────────────
@@ -2038,7 +2080,7 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         k2_core::db::shared()
             .lock()
-            .execute("INSERT INTO projects (id, name, path) VALUES (?1, 'import', ?2)", rusqlite::params![id, ws.to_string_lossy()])
+            .execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES (?1, 'import', ?2, 'fence')", rusqlite::params![id, ws.to_string_lossy()])
             .expect("a workspace");
         let c = VaultCaller {
             actor: Actor::Agent(AgentActor { workspace_id: id, session_id: Some("s1".into()), shell: false, vault_manage: false }),
@@ -2070,15 +2112,159 @@ mod tests {
         symlink(away.join("their.env"), ws.join("out.env")).unwrap();
         let r = import("out.env", true);
         assert!(!r.status.starts_with("200"), "a link that leads out: {}", r.body);
+        std::fs::hard_link(away.join("their.env"), ws.join("second.env")).unwrap();
+        let r = import("second.env", true);
+        assert!(!r.status.starts_with("200") && r.body.contains("make a copy of it and use the copy"), "a second name, and the way out: {}", r.body);
+        std::fs::remove_file(ws.join("second.env")).unwrap();
         assert!(!ws.join(".env.k2").exists());
         assert_eq!(std::fs::read(away.join("their.env")).unwrap(), env.as_bytes());
         assert_eq!(std::fs::read(away.join("other")).unwrap(), b"theirs");
         assert_eq!(std::fs::read_dir(&away).unwrap().count(), 2, "nothing new elsewhere");
+        // Without a fence the .env may be one kept elsewhere: it is read, and
+        // stays there, also when the original was to go.
+        k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = 'off'", []).unwrap();
+        assert_eq!(import("out.env", false).status, "200 OK");
+        std::fs::remove_file(ws.join(".env.k2")).unwrap();
+        let r = import("out.env", true);
+        assert!(r.status.starts_with("409") && r.body.contains("original_not_removed"), "{} {}", r.status, r.body);
+        assert_eq!(std::fs::read(away.join("their.env")).unwrap(), env.as_bytes());
+        std::fs::remove_file(ws.join(".env.k2")).unwrap();
 
-        // With the original removed: its own file is empty of the value.
-        let r = import("d/real.env", true);
+        // With the original removed: the link that was named and the file
+        // it led to are both gone, and the value with them.
+        let mut held = std::fs::File::open(ws.join("d/real.env")).unwrap();
+        let r = import(".env", true);
         assert_eq!(r.status, "200 OK", "{}", r.body);
-        assert!(!ws.join("d/real.env").exists());
+        assert!(!ws.join("d/real.env").exists() && std::fs::symlink_metadata(ws.join(".env")).is_err());
+        let mut left = Vec::new();
+        std::io::Read::read_to_end(&mut held, &mut left).unwrap();
+        assert_eq!(left, vec![0u8; env.len()], "zeros over the value");
+        let _ = std::fs::remove_dir_all(ws.parent().unwrap());
+    }
+
+    /// The original goes from its own folder, and only while it is the file
+    /// that was read: with another folder at its name by then, or other text
+    /// in it, it stays as it is and the step says so.
+    #[cfg(unix)]
+    #[test]
+    fn an_original_is_removed_only_from_its_own_folder() {
+        use std::os::unix::fs::symlink;
+        let (ws, away) = folders("original");
+        let f = ws.join("d/.env");
+        std::fs::write(&f, b"KEY=v\n").unwrap();
+        std::fs::write(away.join(".env"), b"KEY=v\n").unwrap();
+        let why = remove_original(&ws, &f, &f, b"KEY=other\n").expect_err("other text");
+        assert!(why.contains("changed") && why.contains("still in it"), "{why}");
+        assert_eq!(std::fs::read(&f).unwrap(), b"KEY=v\n");
+        let kept = std::fs::canonicalize(away.join(".env")).unwrap();
+        let why = remove_original(&ws, &f, &kept, b"KEY=v\n").expect_err("kept outside");
+        assert!(why.contains("outside this workspace"), "{why}");
+        std::fs::rename(ws.join("d"), ws.join("moved")).unwrap();
+        symlink(&away, ws.join("d")).unwrap();
+        assert!(remove_original(&ws, &f, &f, b"KEY=v\n").is_err(), "another folder");
+        assert_eq!(std::fs::read(away.join(".env")).unwrap(), b"KEY=v\n");
+        assert_eq!(std::fs::read(ws.join("moved/.env")).unwrap(), b"KEY=v\n");
+        let _ = std::fs::remove_dir_all(ws.parent().unwrap());
+    }
+
+    /// `--body-file` sends a file of the workspace: a link inside is followed
+    /// to the file it names; one that leads out, a second name, a pipe, and
+    /// (where the workspace is the home folder) the product's own folder and
+    /// a credential folder send nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_body_file_is_sent_only_from_the_workspace() {
+        use k2_vault::{Actor, AgentActor, Kind, PutRequest, SecretBytes};
+        use std::io::{Read, Write};
+        use std::os::unix::fs::symlink;
+        let home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let v = crate::vault::ensure_test_vault();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        let sent: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        std::thread::spawn({
+            let sent = sent.clone();
+            move || {
+                for s in l.incoming() {
+                    let Ok(mut s) = s else { return };
+                    let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+                    while !String::from_utf8_lossy(&got).contains("END") {
+                        match s.read(&mut buf) {
+                            Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                            _ => break,
+                        }
+                    }
+                    sent.lock().unwrap().push(String::from_utf8_lossy(&got).into_owned());
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                }
+            }
+        });
+        let (ws, away) = folders("body");
+        let caller = |path: &Path| {
+            let id = uuid::Uuid::new_v4().to_string();
+            k2_core::db::shared()
+                .lock()
+                .execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES (?1, ?1, ?2, 'fence')", rusqlite::params![id, path.to_string_lossy()])
+                .expect("a workspace");
+            let mut r = PutRequest::new(Namespace::User, Scope::workspace(&id), "SITE_KEY", Kind::ApiKey);
+            r.hosts = vec![format!("http://127.0.0.1:{port}")];
+            v.put(r, SecretBytes::from_slice(b"k2test_BODYFILE_1a2b3c4d5e6f"), &Actor::Owner).expect("put");
+            VaultCaller {
+                actor: Actor::Agent(AgentActor { workspace_id: id, session_id: Some("s1".into()), shell: false, vault_manage: false }),
+                channel: crate::vault::actor::Channel::Plain,
+                session_id: Some("s1".into()),
+            }
+        };
+        let fetch = |c: &VaultCaller, file: &str| {
+            let body = json!({ "secret": "SITE_KEY", "url": format!("http://127.0.0.1:{port}/in"), "bodyFile": file }).to_string();
+            handle(&v, FETCH, c, body.as_bytes(), &HashMap::new(), "test", None)
+        };
+        let c = caller(&ws);
+        std::fs::write(ws.join("d/real"), "mine END").unwrap();
+        symlink(ws.join("d/real"), ws.join("inside")).unwrap();
+        for f in ["d/real", "inside"] {
+            let r = fetch(&c, f);
+            assert_eq!(r.status, "200 OK", "{f}: {}", r.body);
+        }
+        std::fs::write(away.join("other"), "theirs END").unwrap();
+        symlink(away.join("other"), ws.join("link")).unwrap();
+        std::fs::write(away.join("twice"), "theirs END").unwrap();
+        std::fs::hard_link(away.join("twice"), ws.join("second")).unwrap();
+        crate::test_support::mkfifo(&ws.join("pipe"));
+        for f in ["link", "second", "none"] {
+            let r = fetch(&c, f);
+            assert!(!r.status.starts_with("200"), "{f}: {}", r.body);
+            assert_eq!(r.body.contains("make a copy of it and use the copy"), f == "second", "{f} says the way out: {}", r.body);
+        }
+        let r = crate::test_support::at_once(&ws.join("pipe"), || fetch(&c, "pipe"));
+        assert!(!r.status.starts_with("200"), "a pipe: {}", r.body);
+        // Without a fence a link out, or a second name, is the person's own.
+        let mode = |m: &str| {
+            k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1", [m]).expect("mode");
+        };
+        mode("off");
+        assert_eq!(read_named(&ws, &ws.join("link"), 100).expect("read").expect("there").0, b"theirs END");
+        assert!(read_named(&ws, &ws.join("second"), 100).is_err(), "a second name, fence or not");
+        let guest = |f: &dyn Fn()| k2_core::terminal::write_floor::with_acting(Some("mo".into()), f);
+        guest(&|| assert!(read_named(&ws, &ws.join("link"), 100).is_err(), "a login below Admin"));
+        k2_core::workspace::own_file::note_sandboxed(&ws.join("d")).expect("noted");
+        assert!(read_named(&ws, &ws.join("link"), 100).is_err(), "with sandboxed sessions there");
+        mode("fence");
+
+        let c = caller(home.path());
+        let own = k2_core::paths::k2_home();
+        std::fs::create_dir_all(own.join("wiki")).unwrap();
+        std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        for f in [own.join("theirs.db"), home.path().join(".ssh/theirs")] {
+            std::fs::write(&f, "theirs END").unwrap();
+            let r = fetch(&c, &f.to_string_lossy());
+            assert!(!r.status.starts_with("200"), "{}: {}", f.display(), r.body);
+        }
+        std::fs::write(home.path().join("note"), "mine END").unwrap();
+        assert_eq!(fetch(&c, "note").status, "200 OK");
+        let sent = sent.lock().unwrap();
+        assert!(sent.len() == 3 && sent.iter().all(|s| s.contains("mine END") && !s.contains("theirs")), "{sent:?}");
         let _ = std::fs::remove_dir_all(ws.parent().unwrap());
     }
 

@@ -23,7 +23,7 @@ use crate::vault::actor::VaultCaller;
 use crate::vault::oauth_refresh;
 use crate::vault::proxy::{self, ReconnectCard};
 use crate::vault_routes::{not_found_elsewhere, refuse, Sel};
-use crate::vault_use_routes::{jailed_path, refuse_unreachable, use_refusal, use_selector};
+use crate::vault_use_routes::{jailed_path, read_named, refuse_unreachable, use_refusal, use_selector};
 use k2_core::brand::CLI_NAME;
 use k2_core::{cli_name, product_name};
 
@@ -180,22 +180,17 @@ fn plain_name_ok(k: &str) -> bool {
 /// An env file's entries as (key, value-or-reference). It must really be
 /// inside the workspace: a link inside pointing outside is refused too.
 fn read_env_file(root: &Path, rel: &str) -> Result<Vec<(String, String)>, VaultError> {
-    let outside = || VaultError::bad_request("path_outside_workspace", "use a path inside your workspace");
-    let unreadable = || VaultError::not_found("that env file isn't readable from this workspace");
     let p = jailed_path(root, rel)?;
-    let real = dunce::canonicalize(&p).map_err(|_| unreadable())?;
-    let real_root = dunce::canonicalize(root).map_err(|_| outside())?;
-    if !real.starts_with(&real_root) {
-        return Err(outside());
+    let (bytes, real) = read_named(root, &p, MAX_ENV_FILE)
+        .map_err(|e| if e.code == "file_not_read" { VaultError::bad_request("path_outside_workspace", e.hint) } else { e })?
+        .ok_or_else(|| VaultError::not_found("that env file isn't readable from this workspace"))?;
+    if !dunce::canonicalize(root).is_ok_and(|r| dunce::simplified(&real).starts_with(r)) {
+        return Err(VaultError::bad_request("path_outside_workspace", "use a path inside your workspace"));
     }
-    let meta = std::fs::metadata(&real).map_err(|_| unreadable())?;
-    if !meta.is_file() {
-        return Err(unreadable());
-    }
-    if meta.len() > MAX_ENV_FILE {
+    if bytes.len() as u64 > MAX_ENV_FILE {
         return Err(VaultError::bad_request("env_file_too_large", "that env file is over 256 KiB"));
     }
-    let text = std::fs::read_to_string(&real).map_err(|_| VaultError::bad_request("not_text", "that env file isn't text"))?;
+    let text = String::from_utf8(bytes).map_err(|_| VaultError::bad_request("not_text", "that env file isn't text"))?;
     Ok(crate::vault::publish_env::parse_env_k2(&text))
 }
 

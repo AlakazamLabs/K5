@@ -476,6 +476,34 @@ fn a_link_out_of_the_workspace_is_refused() {
     assert_eq!(e.code, "path_outside_workspace");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_env_file_with_a_second_name_is_refused_and_a_link_inside_is_read() {
+    let _db = k2_core::db::scoped_for_test();
+    let t = vault();
+    let outside = t._dir.path().join("outside.env");
+    std::fs::write(&outside, "A=theirs\n").expect("write");
+    let root = t.ctx.workspace_root.as_ref().expect("root");
+    let mode = |m: &str| {
+        k2_core::db::shared()
+            .lock()
+            .execute("INSERT OR REPLACE INTO projects (id, name, path, isolation_mode) VALUES ('ws1', 'ws1', ?1, ?2)", rusqlite::params![root.to_string_lossy(), m])
+            .expect("a workspace");
+    };
+    std::fs::hard_link(&outside, root.join("second.env")).expect("second name");
+    std::fs::write(root.join("own.env"), "A=mine\n").expect("write");
+    std::os::unix::fs::symlink(root.join("own.env"), root.join("inside.env")).expect("link");
+    let ask = |file: &str| run_it(&t, &agent(), json!({ "envFile": file, "cmd": "x" }));
+    mode("fence");
+    let e = ask("second.env").expect_err("a second name");
+    assert!(!e.hint.contains("theirs"), "{}", e.hint);
+    assert!(e.hint.contains("second.env") && e.hint.contains("make a copy of it and use the copy"), "it says the way out: {}", e.hint);
+    ask("inside.env").expect("a link inside");
+    mode("off");
+    ask("second.env").expect_err("a second name, fence or not");
+    ask("inside.env").expect("a link inside");
+}
+
 #[test]
 fn a_run_names_something() {
     let t = vault();
