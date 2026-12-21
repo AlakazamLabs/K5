@@ -348,7 +348,7 @@ fn k2_helper_checks(ops: &dyn ClusterOps, m: Major, db: &str) {
         ops.sql(m, db, owners),
         &format!(
             "k2.actor()=postgres,k2.actor_info()={mig},k2.actor_kind()=postgres,k2.clear_principal()=postgres,\
-             k2.principal_hygiene()=postgres,k2.set_principal(uuid)=postgres,k2.skin_uid()={mig},k2.whoami()={mig}"
+             k2.platform_roles()={mig},k2.principal_hygiene()=postgres,k2.set_principal(uuid)=postgres,k2.skin_uid()={mig},k2.whoami()={mig}"
         ),
         &format!("{m}: K2's helpers canned with K2's owners; the tenant's k2.whoami() the owner's"),
     );
