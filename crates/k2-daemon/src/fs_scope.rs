@@ -534,6 +534,12 @@ impl Reach {
 
     /// Why `real` (already resolved) is out of reach; `None`: in reach.
     pub fn refusal_for(&self, real: &Path) -> Option<Category> {
+        self.refusal_from(real, None)
+    }
+
+    /// [`Reach::refusal_for`], for what is reached from `own`, a workspace's
+    /// own K2 folder that is being read whole: that folder is no reason.
+    fn refusal_from(&self, real: &Path, own: Option<&Path>) -> Option<Category> {
         let fence = k2_core::agent_fence::AgentReach {
             home: &self.home,
             k2_home: &self.k2_home,
@@ -558,7 +564,7 @@ impl Reach {
         // A workspace's own K2 folder (agent role, heartbeats, skills: what
         // its agent reads) is an Admin's or the owner's, under any of its
         // names; and with `write`, so is its `.git/` (settings git runs).
-        let rel = real.strip_prefix(root).unwrap_or(real);
+        let rel = own.and_then(|own| real.strip_prefix(own).ok()).or_else(|| real.strip_prefix(root).ok()).unwrap_or(real);
         for part in rel.components() {
             let name = part.as_os_str().to_string_lossy();
             if k2_core::paths::is_workspace_dot_dir(&name) {
@@ -595,9 +601,18 @@ impl Reach {
         }
     }
 
+    /// The workspace's own K2 folder that `at` (a real path) is in.
+    fn own_folder_of(&self, at: &Path) -> Option<PathBuf> {
+        let root = self.roots.iter().filter(|root| at.starts_with(root)).max_by_key(|root| root.components().count())?;
+        let dot = at.strip_prefix(root).ok()?.components().next()?;
+        k2_core::paths::is_workspace_dot_dir(&dot.as_os_str().to_string_lossy()).then(|| root.join(dot))
+    }
+
     /// A folder a copy follows links in: every link under it (and under a
     /// folder a link leads to) must resolve in reach. Never follows a link
-    /// it hasn't checked; a link loop is walked once.
+    /// it hasn't checked; a link loop is walked once. A link in a
+    /// workspace's own K2 folder may lead to another place in that same
+    /// folder: the copy takes it anyway.
     pub fn check_tree(&self, real: &Path) -> Result<(), Category> {
         if !real.is_dir() {
             return Ok(());
@@ -620,7 +635,7 @@ impl Reach {
                 if ft.is_symlink() {
                     // A dangling link copies nothing (the copy fails on it).
                     let Ok(target) = dunce::canonicalize(&child) else { continue };
-                    if let Some(c) = self.refusal_for(&target) {
+                    if let Some(c) = self.refusal_from(&target, self.own_folder_of(&dir).as_deref()) {
                         return Err(c);
                     }
                     if target.is_dir() {

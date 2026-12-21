@@ -777,6 +777,19 @@ async fn routes_that_name_a_folder_take_only_workspace_folders() {
         assert_outside(&post(port, route, m, &body), "outside_workspace", route);
     }
     assert!(!rig.home.join("other").join(".k2").exists(), "nothing written outside");
+    // A workspace with the skill's older name as this brand leaves it.
+    #[cfg(unix)]
+    {
+        let dot = rig.home.join("skilled/.k2");
+        std::fs::create_dir_all(dot.join("skills/k5-cli")).expect("skill");
+        std::fs::write(dot.join("skills/k5-cli/SKILL.md"), "text").expect("skill");
+        k2_core::workspace::skill_regen::link_old_cli_skill(&dot);
+        register(&rig.home.join("skilled"), "skilled");
+        assert_eq!(dot.join("skills/k2-cli").is_symlink(), k2_core::brand::BRAND_ID == "k5", "brand k5 leaves a link");
+        assert_passed_gate(&post(port, "/cli/clone/bundle", m, &serde_json::json!({ "project_path": rig.p("skilled") })), "clone/bundle of the workspace");
+        std::os::unix::fs::symlink(rig.home.join(".ssh"), dot.join("skills/out")).expect("a link out");
+        assert_outside(&post(port, "/cli/clone/bundle", m, &serde_json::json!({ "project_path": rig.p("skilled") })), "credentials", "clone/bundle with a link out");
+    }
     let r = post(port, "/cli/db/migrate", m, &serde_json::json!({ "workspace": "fsws-sweep", "dir": "../../other" }));
     assert_outside(&r, "outside_workspace", "db/migrate dir climbing out");
     let r = post(port, "/cli/agents/launch", m, &serde_json::json!({ "project": rig.p("ws"), "command": "sh -c id" }));

@@ -248,6 +248,46 @@ fn a_copied_folder_with_a_link_out_is_refused() {
     assert_eq!(r.check_tree(&tree), Err(Category::K2Home), "the link out is under a linked folder");
 }
 
+/// A link in a workspace's own K2 folder to another place in that folder is
+/// part of a copy; any other link into such a folder, or out, is refused.
+#[cfg(unix)]
+#[test]
+fn a_copied_folder_with_a_link_inside_its_own_k2_folder_is_taken() {
+    let rig = Rig::new();
+    let next = rig.home.join("next");
+    for d in [rig.ws.join(".k2/skills/k5-cli"), rig.ws.join(".k2/agent"), next.join(".k2/skills/k5-cli")] {
+        std::fs::create_dir_all(&d).expect("folder");
+        std::fs::write(d.join("SKILL.md"), "text").expect("file");
+    }
+    let r = Reach::with_roots(vec![rig.ws.clone(), next.clone()]);
+    // As the product makes it, and one to a file.
+    let old = rig.ws.join(".k2/skills/k2-cli");
+    link(Path::new("k5-cli"), &old);
+    link(&rig.ws.join(".k2/agent/SKILL.md"), &rig.ws.join(".k2/skills/ROLE.md"));
+    for write in [false, true] {
+        Reach::with_roots(vec![rig.ws.clone(), next.clone()]).writing(write).check_tree(&rig.ws).expect("its own");
+    }
+    let refused = |at: &Path, to: &Path, why: Category| {
+        link(to, at);
+        assert_eq!(r.check_tree(&rig.ws), Err(why), "{} to {}", at.display(), to.display());
+        std::fs::remove_file(at).expect("the link");
+    };
+    let (inside, outside) = (rig.ws.join(".k2/skills/x"), rig.ws.join("sub/x"));
+    refused(&outside, &rig.ws.join(".k2/skills/k5-cli"), Category::WorkspaceConfig);
+    refused(&inside, &next.join(".k2/skills/k5-cli"), Category::WorkspaceConfig);
+    refused(&inside, &rig.home.join(".ssh"), Category::Credentials);
+    refused(&inside, &rig.home.join(".k2/token"), Category::K2Home);
+    refused(&inside, &rig.home.join("other"), Category::OutsideWorkspace);
+    // A second name in it, and a K2 folder further down.
+    std::fs::hard_link(rig.home.join("other/x.txt"), rig.ws.join(".k2/agent/second")).expect("second name");
+    refused(&inside, &rig.ws.join(".k2/agent/second"), Category::HardLink);
+    std::fs::create_dir_all(rig.ws.join(".k2/agent/.k2")).expect("folder");
+    refused(&inside, &rig.ws.join(".k2/agent/.k2"), Category::WorkspaceConfig);
+    r.check_tree(&rig.ws).expect("and its own again");
+    // Asked for by name, it stays an Admin's.
+    assert_eq!(r.check(&rig.s(&old)), Err(Category::WorkspaceConfig));
+}
+
 #[test]
 fn fields_are_read_from_the_query_and_the_body() {
     let rig = Rig::new();
