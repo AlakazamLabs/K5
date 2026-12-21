@@ -480,4 +480,55 @@ mod tests {
         ws.delegate().expect("the same task, handed over");
         assert!(!ws.item.exists() && ws.active().exists());
     }
+
+    /// A branch and a worktree of the task's name, somebody's: the task isn't
+    /// handed over, and they are as they were.
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_branch_or_worktree_stops_it_and_is_left() {
+        let ws = Ws::new("off", None, |_| {});
+        let wt = ws.root.join(".worktrees/agent-helper-fix-widget");
+        ws.git(&["worktree", "add", "-q", "-b", "agent/helper/fix-widget", wt.to_str().unwrap()]);
+        std::fs::write(wt.join("theirs.txt"), "theirs").unwrap();
+        let there = || {
+            assert_eq!(std::fs::read_to_string(&ws.item).unwrap(), ITEM, "the item, unchanged");
+            assert!(!ws.active().exists());
+            assert!(crate::git::list_worktrees(&ws.root.to_string_lossy()).iter().any(|w| w.branch == "agent/helper/fix-widget") && wt.join("theirs.txt").exists());
+        };
+        ws.delegate().expect_err("the branch is somebody's");
+        there();
+        // The folder alone, under another branch.
+        ws.git(&["-C", wt.to_str().unwrap(), "branch", "-m", "theirs"]);
+        ws.delegate().expect_err("the folder is somebody's");
+        assert_eq!(std::fs::read_to_string(wt.join("theirs.txt")).unwrap(), "theirs");
+        assert!(ws.item.exists() && !ws.active().exists());
+    }
+
+    /// The same task twice at once: one hands it over, and the other takes
+    /// nothing of it away.
+    #[cfg(unix)]
+    #[test]
+    fn two_at_once_one_wins_and_keeps_its_worktree() {
+        let ws = Ws::new("off", None, |_| {});
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                let (start, db) = (start.clone(), crate::db::scoped_handle_for_test().expect("this test's"));
+                let (root, item) = (ws.root.to_string_lossy().into_owned(), ws.item.to_string_lossy().into_owned());
+                std::thread::spawn(move || {
+                    crate::db::with_scoped_handle(db, || {
+                        start.wait();
+                        k2_agents_delegate(root, "helper".into(), item)
+                    })
+                })
+            })
+            .collect();
+        let got: Vec<_> = runs.into_iter().map(|r| r.join().expect("no panic")).collect();
+        let won: Vec<_> = got.iter().filter_map(|r| r.as_ref().ok()).collect();
+        assert_eq!(won.len(), 1, "{got:?}");
+        let wt = PathBuf::from(won[0]["worktreePath"].as_str().expect("a worktree"));
+        assert!(std::fs::read_to_string(wt.join("CLAUDE.md")).unwrap().contains("helper"));
+        assert!(!ws.item.exists() && ws.active().exists());
+        assert_eq!((ws.worktree_rows(), crate::git::list_worktrees(&ws.root.to_string_lossy()).len()), (1, 2));
+    }
 }
