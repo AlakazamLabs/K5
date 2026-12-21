@@ -1046,6 +1046,44 @@ fn logs_don_t_grow_into_the_free_space_floor() {
     assert!(!l.contains_key("out") && l["sys"].contains("not kept from here on"), "{l:?}");
 }
 
+/// A revoked or expired token's open stream ends, idle or not, without the
+/// run's end; another token's goes on.
+#[test]
+fn a_stream_ends_when_its_token_does() {
+    let mut tune = quick();
+    tune.ping = Duration::from_millis(50);
+    tune.stream_check = Duration::from_millis(200);
+    let t = start("api-stream-token", 2, "", tune);
+    let acct = t.account_id();
+    let id = t.api.run(&["hang"]);
+    t.api.until_state(&id, "running");
+    let revoked = t.mint(&acct, "read", None, None, VmSize::L);
+    let expires = t.mint(&acct, "read", None, Some(k2_node::util::now() + 3), VmSize::L);
+    let token_id = revoked.get("/v1/me").json()["token"]["id"].as_str().unwrap().to_string();
+    let path = format!("/v1/runs/{id}/logs?follow=1");
+    let streams: Vec<_> = [&revoked, &expires, &t.api].map(|c| c.open("GET", &path, "")).into();
+    let mut ends = streams.into_iter().map(|s| std::thread::spawn(move || Client::finish(s)));
+    let (a, b, c) = (ends.next().unwrap(), ends.next().unwrap(), ends.next().unwrap());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!a.is_finished(), "a good token's stream goes on");
+    // Held: it still reads.
+    t.svc.store.account_hold(&acct, true).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!a.is_finished());
+    t.svc.store.account_hold(&acct, false).unwrap();
+    assert!(t.svc.store.token_revoke(&token_id).unwrap());
+    for (h, who) in [(a, &revoked), (b, &expires)] {
+        wait_for("its stream ends", || h.is_finished());
+        let r = h.join().unwrap();
+        assert_eq!(r.status, 200);
+        assert!(!r.lines().iter().any(|l| l.get("end").is_some()), "{r:?}");
+        assert_eq!(who.get(&path).status, 401);
+    }
+    assert!(!c.is_finished(), "the third one goes on");
+    t.api.call("POST", &format!("/v1/runs/{id}/cancel"), b"");
+    assert!(c.join().unwrap().lines().last().unwrap().get("end").is_some());
+}
+
 // ── Slow and many clients ─────────────────────────────────────────────
 
 #[test]
@@ -1103,6 +1141,117 @@ fn a_reader_that_stops_reading_is_cut_off() {
         split(&raw).is_some_and(|r| r.status == 200)
     });
     drop(s);
+}
+
+/// One account holds at most `streams_per_account` long requests (log
+/// streams, uploads) at once, so it can't take every connection; another
+/// account still gets its own.
+#[test]
+fn one_account_can_t_hold_every_stream() {
+    let mut tune = quick();
+    tune.ping = Duration::from_millis(100);
+    let t = start("api-streams", 2, "[limits]\nstreams_per_account = 2", tune);
+    let id = t.api.run(&["hang"]);
+    t.api.until_state(&id, "running");
+    let follow = format!("/v1/runs/{id}/logs?follow=1");
+    let head = |s: &mut std::net::TcpStream| {
+        let (mut raw, mut b) = (vec![], [0u8; 1024]);
+        while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = s.read(&mut b).unwrap();
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&b[..n]);
+        }
+        String::from_utf8_lossy(&raw).split(' ').nth(1).unwrap_or("-").to_string()
+    };
+    let mut held: Vec<std::net::TcpStream> = (0..2).map(|_| t.api.open("GET", &follow, "")).collect();
+    for s in &mut held {
+        assert_eq!(head(s), "200");
+    }
+    let r = t.api.get(&format!("/v1/runs/{id}/logs"));
+    assert_eq!((r.code(), &r.json()["error"]["retry_after_secs"]), ((429, "rate".into()), &json!(15)));
+    let waits = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{waits}/source"), b"x").code(), (429, "rate".into()), "an upload counts too");
+    assert_eq!(t.api.get("/v1/me").status, 200, "short requests aren't streams");
+    let other = t.account("streams-2");
+    let mine = other.run(&["print", "x\n"]);
+    other.ended(&mine);
+    assert_eq!(other.logs(&mine)["out"], "x\n", "another account's stream");
+    // One ends: room again.
+    drop(held.pop());
+    wait_for("a stream is free", || t.api.get(&format!("/v1/runs/{id}/logs")).status == 200);
+    t.api.call("POST", &format!("/v1/runs/{id}/cancel"), b"");
+}
+
+/// An account's connections are bounded whatever it asks, or never finishes
+/// asking; others still get in.
+#[test]
+fn one_account_can_t_hold_every_connection() {
+    let t = start("api-conns-acct", 2, "[limits]\nconnections_per_account = 3\nmax_connections = 20", quick());
+    let other = t.account("conns-2");
+    // Three that say a body comes and send none, one of them of a token of
+    // its own.
+    let acct = t.account_id();
+    let second = t.mint(&acct, "run", None, None, VmSize::L);
+    let mut held = vec![];
+    wait_for("the last request's connection is closed", || t.svc.connections_used(&acct) == 0);
+    for (i, c) in [&t.api, &t.api, &second].into_iter().enumerate() {
+        held.push(c.open("POST", "/v1/runs", "Content-Length: 100\r\n"));
+        wait_for("it is counted", || t.svc.connections_used(&acct) == i + 1);
+    }
+    let r = t.api.get("/v1/me");
+    assert_eq!((r.code(), &r.json()["error"]["retry_after_secs"]), ((429, "rate".into()), &json!(15)));
+    assert_eq!(t.api.get("/v1/runs").code(), (429, "rate".into()), "every route");
+    for _ in 0..5 {
+        assert_eq!(other.get("/v1/me").status, 200, "another account's");
+    }
+    drop(held.pop());
+    wait_for("room again", || t.api.get("/v1/me").status == 200);
+
+    // One that was answered and stays open counts as well.
+    wait_for("the last request's connection is closed", || t.svc.connections_used(&acct) == 2);
+    let mut b = [0u8; 4096];
+    let mut idle = std::net::TcpStream::connect(t.api.addr).unwrap();
+    write!(idle, "GET /v1/me HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer {}\r\n\r\n", t.api.token).unwrap();
+    let n = idle.read(&mut b).unwrap();
+    assert!(b[..n].starts_with(b"HTTP/1.1 200"));
+    assert_eq!(t.api.get("/v1/me").status, 429, "an idle one");
+    // And moves on with who uses it.
+    write!(idle, "GET /v1/me HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer {}\r\n\r\n", other.token).unwrap();
+    assert!(idle.read(&mut b).unwrap() > 0);
+    assert_eq!(t.api.get("/v1/me").status, 200, "it is the other account's now");
+}
+
+/// Only a few tokens are checked at once; the rest wait their turn, and not
+/// for long.
+#[test]
+fn few_tokens_are_checked_at_once() {
+    let mut tune = quick();
+    tune.auth_wait = Duration::from_millis(500);
+    let t = start("api-auth-many", 1, "", tune);
+    let bad = Client { token: "k5c_0000000000000000_".to_string() + &"0".repeat(64), ..t.api.clone() };
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let svc = &t.svc;
+        s.spawn(move || {
+            svc.store
+                .raw(|_| {
+                    let _ = rx.recv_timeout(Duration::from_secs(20));
+                    Ok(())
+                })
+                .unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let hs: Vec<_> = (0..20).map(|_| s.spawn(|| (bad.get("/v1/me").status, Instant::now()))).collect();
+        std::thread::sleep(Duration::from_millis(2000));
+        let released = Instant::now();
+        tx.send(()).unwrap();
+        let got: Vec<(u16, Instant)> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        let turned_away = got.iter().filter(|(c, at)| *c == 429 && *at < released).count();
+        assert_eq!((turned_away, got.iter().filter(|(c, _)| *c == 401).count()), (12, 8), "{got:?}");
+    });
+    assert_eq!(t.api.get("/v1/me").status, 200);
 }
 
 #[test]

@@ -2,8 +2,11 @@
 //! Unix socket. TLS ends in front of it.
 //!
 //! Bounds: the request head by size and time, every body by size and by how
-//! long it may stand still, a response nobody reads, and the number of
-//! connections (one past it is closed unanswered).
+//! long it may stand still, a response nobody reads, the number of
+//! connections (one past it is closed unanswered), each account's
+//! connections from the first request with its token, and token checks at
+//! once. Connections that never show a token are bounded only by the head's
+//! time and the total: the TLS proxy in front limits those by address.
 //!
 //! One log line per request: the route's name, the status, the token's and
 //! the run's id. Never the raw path, the token, a body or a query.
@@ -11,7 +14,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -32,7 +35,7 @@ use tokio::time::{timeout, Sleep};
 use crate::config::Listen;
 use crate::log;
 use crate::runlog::Reader;
-use crate::service::{err, internal, Api, Service};
+use crate::service::{err, internal, Api, Counted, Service};
 use crate::store::{month_of, Token};
 
 /// A run as JSON: the guest wire takes at most 1 MiB of it.
@@ -87,13 +90,28 @@ pub async fn serve(svc: Arc<Service>, l: Bound) {
             let _permit = permit;
             let io = TokioIo::new(Stall { io: sock, limit: svc.tune.stall, waiting: None });
             let (head, svc) = (svc.tune.header_read, svc);
+            // Whose it is, once a token said so; let go when it closes.
+            let whose: Whose = Arc::default();
             let handler = service_fn(move |req| {
-                let svc = svc.clone();
-                async move { Ok::<_, Infallible>(answer(svc, req).await) }
+                let (svc, whose) = (svc.clone(), whose.clone());
+                async move { Ok::<_, Infallible>(answer(svc, req, &whose).await) }
             });
             let _ = http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(head).max_buf_size(HEAD_MAX).serve_connection(io, handler).await;
         });
     }
+}
+
+/// The account a connection counts for. A proxy may send another account's
+/// request on it next: then it counts for that one.
+type Whose = Arc<Mutex<Option<Counted>>>;
+
+fn count_for(svc: &Service, whose: &Whose, account: &str) -> Api<()> {
+    let mut w = whose.lock().unwrap_or_else(|p| p.into_inner());
+    if !w.as_ref().is_some_and(|c| c.is(account)) {
+        *w = None;
+        *w = Some(svc.connection(account)?);
+    }
+    Ok(())
 }
 
 trait Socket: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -231,13 +249,13 @@ impl Route {
     }
 }
 
-async fn answer(svc: Arc<Service>, req: Request<Incoming>) -> Response<Out> {
+async fn answer(svc: Arc<Service>, req: Request<Incoming>, whose: &Whose) -> Response<Out> {
     let began = Instant::now();
     let route = Route::of(req.method(), req.uri().path());
     let (name, run) = route.as_ref().map_or(("unknown", "-"), |r| r.name());
     let (name, run) = (name, run.to_string());
     let mut token_id = "-".to_string();
-    let r = handle(&svc, req, route, &mut token_id).await.unwrap_or_else(|e| {
+    let r = handle(&svc, req, route, &mut token_id, whose).await.unwrap_or_else(|e| {
         let mut r = reply(e.status(), &e.json());
         if e.status() >= 400 {
             // The body may not have been read: don't parse it as a request.
@@ -263,14 +281,18 @@ fn number(req: &Request<Incoming>, key: &str, default: u64) -> Api<u64> {
     query(req, key).map_or(Ok(default), |v| v.parse().map_err(|_| err("bad_request", format!("{key}: a number"))))
 }
 
-async fn handle(svc: &Arc<Service>, req: Request<Incoming>, route: Option<Route>, token_id: &mut String) -> Api<Response<Out>> {
+async fn handle(svc: &Arc<Service>, req: Request<Incoming>, route: Option<Route>, token_id: &mut String, whose: &Whose) -> Api<Response<Out>> {
     let presented = req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.split_once(' ')).filter(|(s, _)| s.eq_ignore_ascii_case("bearer")).map(|(_, t)| t.trim().to_string()).unwrap_or_default();
     // Our copy is wiped once it's checked.
     let presented = zeroize::Zeroizing::new(presented);
+    // Few at a time, so tokens that are no good can't crowd the database.
+    let turn = timeout(svc.tune.auth_wait, svc.auths.acquire()).await.map_err(|_| svc.too_busy())?.map_err(internal)?;
     let t: Token = blocking(svc, move |s| s.auth(&presented)).await?;
+    drop(turn);
     // Known from here on: a refusal's log line names it too.
     token_id.clone_from(&t.id);
     svc.rate(&t.account_id)?;
+    count_for(svc, whose, &t.account_id)?;
     let route = route.ok_or_else(|| err("not_found", "no such route"))?;
     if !route.scopes().is_empty() && !route.scopes().iter().any(|s| t.may(s)) {
         return Err(err("token_scope", format!("the token needs the scope {}", route.scopes().join(" or "))));
@@ -305,7 +327,7 @@ async fn handle(svc: &Arc<Service>, req: Request<Incoming>, route: Option<Route>
                 Some(_) => return Err(err("bad_request", "follow: 0 or 1")),
             };
             let from = number(&req, "from", 0)?;
-            logs(svc, from, follow, account, id).await
+            logs(svc, from, follow, t, id).await
         }
         Route::Me => {
             let l = &svc.cfg.limits;
@@ -349,6 +371,7 @@ async fn body_json(svc: &Service, req: Request<Incoming>) -> Api<Bytes> {
 
 /// `PUT …/source`: straight to a file of ours (0600), counted as it comes.
 async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String) -> Api<Response<Out>> {
+    let _stream = svc.stream(&t.account_id)?;
     let max = svc.cfg.limits.source_bytes;
     let too_big = || err("source_too_big", format!("the source is over {max} bytes"));
     let said = req.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
@@ -383,15 +406,19 @@ async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String
 
 // ── Logs ──────────────────────────────────────────────────────────────
 
-async fn logs(svc: &Arc<Service>, from: u64, follow: bool, account: String, id: String) -> Api<Response<Out>> {
+async fn logs(svc: &Arc<Service>, from: u64, follow: bool, t: Token, id: String) -> Api<Response<Out>> {
+    let (account, token_id) = (t.account_id, t.id);
+    let stream = svc.stream(&account)?;
     let (a, r) = (account.clone(), id.clone());
     let reader = blocking(svc, move |s| open_log(s, &a, &r, from)).await?;
     let (tx, rx) = mpsc::channel(2);
     let svc = svc.clone();
     tokio::spawn(async move {
+        // Counted until the stream ends.
+        let _stream = stream;
         // An error ends the stream without its `end` line: the client
         // reconnects from its last offset.
-        if let Err(e) = send_log(&svc, &account, &id, follow, from, reader, &tx).await {
+        if let Err(e) = send_log(&svc, (&account, &token_id), &id, follow, from, reader, &tx).await {
             log(&format!("run {id}: send its log: {}", e.message));
         }
     });
@@ -414,8 +441,19 @@ fn open_log(s: &Service, account: &str, id: &str, from: u64) -> Api<Option<Reade
     }
 }
 
-async fn send_log(svc: &Arc<Service>, account: &str, id: &str, follow: bool, from: u64, mut reader: Option<Reader>, tx: &mpsc::Sender<Bytes>) -> Api<()> {
+async fn send_log(svc: &Arc<Service>, (account, token_id): (&str, &str), id: &str, follow: bool, from: u64, mut reader: Option<Reader>, tx: &mpsc::Sender<Bytes>) -> Api<()> {
+    let mut checked = Instant::now();
     loop {
+        // Revoked or expired since: the stream ends here, without its `end`
+        // line, and the client that comes back is told `token_bad`.
+        if checked.elapsed() >= svc.tune.stream_check {
+            checked = Instant::now();
+            let who = token_id.to_string();
+            if !blocking(svc, move |s| s.may_read_on(&who)).await? {
+                log(&format!("run {id}: its log stream ends: token {token_id} is revoked or expired"));
+                return Ok(());
+            }
+        }
         // Whether it has ended comes before the last look at the log: so
         // after the end nothing is missed.
         let news = svc.news(id);

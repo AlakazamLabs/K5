@@ -65,6 +65,9 @@ pub const ARGV_BYTES: usize = 32 * 1024;
 /// Zero retention: a run's source and log are gone at most this long after
 /// its end (seconds), sooner once a follower read the log to its end.
 pub const ZERO_RETENTION_MAX: u64 = 600;
+/// Token checks at once, for requests nobody is known for yet. A check
+/// takes the database's one lock for a moment: more at once only wait.
+const AUTH_AT_ONCE: usize = 8;
 /// How much room a log takes at a time (at most the run's own cap).
 const LOG_STEP: u64 = 1 << 20;
 /// How often the sweeper deletes what is old.
@@ -102,6 +105,10 @@ pub struct Tuning {
     /// still counts as the host's end. Under root's [`vmend::VM_END_SETTLE`]:
     /// after that the unit may show root's own stop of a guest that went on.
     pub end_look: Duration,
+    /// How often an open log stream's token is checked again.
+    pub stream_check: Duration,
+    /// How long a request may wait for its token to be checked.
+    pub auth_wait: Duration,
     /// Taken off what the file system says is free: a test's disk that
     /// fills up.
     pub used_elsewhere: Arc<AtomicU64>,
@@ -124,6 +131,8 @@ impl Default for Tuning {
             stall: s(30),
             ping: s(15),
             end_look: Duration::from_millis(2500),
+            stream_check: s(30),
+            auth_wait: s(5),
             used_elsewhere: Arc::default(),
         }
     }
@@ -391,6 +400,43 @@ fn past_budget(total: u64, mine: u64, n: u64, b: &Budget) -> Option<ApiErr> {
     None
 }
 
+type Counts = Arc<Mutex<HashMap<String, usize>>>;
+
+/// One of what an account may have only so many of at once: a long request
+/// ([`Service::stream`]), a connection ([`Service::connection`]).
+pub struct Counted {
+    counts: Counts,
+    account: String,
+}
+
+impl Counted {
+    /// `None`: the account has `max` already.
+    fn one(counts: &Counts, account: &str, max: usize) -> Option<Self> {
+        let mut m = lock(counts);
+        let n = m.entry(account.to_string()).or_default();
+        if *n >= max {
+            return None;
+        }
+        *n += 1;
+        Some(Counted { counts: counts.clone(), account: account.to_string() })
+    }
+    pub fn is(&self, account: &str) -> bool {
+        self.account == account
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let mut m = lock(&self.counts);
+        if let Some(n) = m.get_mut(&self.account) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                m.remove(&self.account);
+            }
+        }
+    }
+}
+
 /// What sources may hold on disk.
 #[derive(Debug, Clone, Copy)]
 pub struct Budget {
@@ -490,6 +536,12 @@ pub struct Service {
     logs: Mutex<LogDisk>,
     /// Runs whose log was deleted for room, not yet written down.
     evicted: Mutex<Vec<String>>,
+    /// Long requests going on, per account.
+    streams: Counts,
+    /// Connections, per account.
+    connections: Counts,
+    /// Token checks going on.
+    pub auths: tokio::sync::Semaphore,
     /// One service per data dir.
     _lock: std::fs::File,
 }
@@ -528,6 +580,9 @@ impl Service {
             disk: Arc::default(),
             logs: Mutex::default(),
             evicted: Mutex::default(),
+            streams: Arc::default(),
+            connections: Arc::default(),
+            auths: tokio::sync::Semaphore::new(AUTH_AT_ONCE),
             _lock: guard,
             cfg,
             tune,
@@ -766,6 +821,32 @@ impl Service {
         self.store.run(account, id).map_err(internal)?.ok_or_else(|| err("not_found", "no such run"))
     }
 
+    /// One more long request (a log stream, an upload) of `account`'s, if it
+    /// has fewer than `streams_per_account`. It ends when the guard is
+    /// dropped.
+    pub fn stream(&self, account: &str) -> Api<Counted> {
+        let max = self.cfg.limits.streams_per_account;
+        Counted::one(&self.streams, account, max).ok_or_else(|| err("rate", format!("this account has {max} log streams and uploads going on already")).retry(15))
+    }
+
+    /// One more connection of `account`'s, from its first request to its
+    /// close: so slow bodies, unread answers and idle connections of one
+    /// account can't take every connection.
+    pub fn connection(&self, account: &str) -> Api<Counted> {
+        let max = self.cfg.limits.connections_per_account;
+        Counted::one(&self.connections, account, max).ok_or_else(|| err("rate", format!("this account has {max} connections open already")).retry(15))
+    }
+
+    /// `account`'s connections now.
+    pub fn connections_used(&self, account: &str) -> usize {
+        lock(&self.connections).get(account).copied().unwrap_or(0)
+    }
+
+    /// A request found no turn to have its token checked.
+    pub fn too_busy(&self) -> ApiErr {
+        err("rate", "too many requests are waiting to be let in").retry(5)
+    }
+
     /// `account`'s run, for the API.
     pub fn run_json(&self, account: &str, id: &str) -> Api<Value> {
         let r = self.run_row(account, id)?;
@@ -880,6 +961,16 @@ impl Service {
             return Err(err("closed", "the service is closed for now").retry(60));
         }
         self.store.token_recheck(token_id, now()).map_err(|e| self.refused(e))
+    }
+
+    /// May this token's log stream go on? Not once it is revoked or
+    /// expired; a held account still reads.
+    pub fn may_read_on(&self, token_id: &str) -> Api<bool> {
+        match self.store.token_recheck(token_id, now()) {
+            Ok(()) | Err(Refused::Held) => Ok(true),
+            Err(Refused::TokenBad) => Ok(false),
+            Err(e) => Err(self.refused(e)),
+        }
     }
 
     /// Open the upload of a run that waits for its source. `said`: its
@@ -1743,5 +1834,9 @@ mod tests {
         assert!(t.boot + t.grace < Duration::from_secs(k2_node::admin::vm::RUNTIME_SLACK_SECS));
         assert!(t.heartbeat + t.tick <= Duration::from_secs(10));
         assert!(t.end_look < vmend::VM_END_SETTLE && t.end_look > t.tick * 5);
+        // A revoked token's stream ends within a minute: a stream looks at
+        // the clock at least at every ping, and one that can't write is
+        // cut off after `stall`.
+        assert!(t.stream_check + t.ping.max(t.stall) <= Duration::from_secs(60));
     }
 }
