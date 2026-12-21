@@ -254,8 +254,11 @@ fn real_pg_an_upgrade_by_copy() {
     check("it succeeds", p.state == MoveState::Succeeded && p.diff.is_empty() && only_settings, (&p.state, &p.last_error, &p.diff, &p.warnings), &mut f);
     if p.state == MoveState::Succeeded {
         moved_whole(&two, &ROWS, &mut f);
-        let kept = two.new.su(DB, "SHOW statement_timeout;");
-        check("the settings came along", kept.as_deref() == Ok("2ms"), &kept, &mut f);
+        // As they are on record: this drill's own sessions start with the
+        // server's limits, whatever the database has.
+        let own = format!("SELECT cfg FROM pg_db_role_setting s, unnest(s.setconfig) cfg WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = '{DB}') AND s.setrole = 0 ORDER BY 1;");
+        let (had, kept) = (two.old.su("postgres", &own), two.new.su("postgres", &own));
+        check("the settings came along", kept == had && kept.as_ref().is_ok_and(|k| k.lines().count() == 4 && k.lines().any(|l| l == "statement_timeout=2ms")), (&had, &kept), &mut f);
     }
     assert!(f.is_empty(), "{} check(s) failed:\n{}", f.len(), f.join("\n"));
 }
