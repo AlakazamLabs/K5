@@ -237,7 +237,7 @@ fn an_older_client_that_does_not_echo_the_injection_is_refused() {
         .expect_err("no echo");
     assert_eq!(e.code, "card_inject_unseen");
     assert_eq!(e.status, 409);
-    assert!(e.hint.starts_with("Update K2 to answer this card."), "{}", e.hint);
+    assert!(e.hint.starts_with(&format!("Update {} to answer this card.", k2_brand::PRODUCT_NAME)) && e.hint.ends_with(&format!("own {} app.", k2_brand::PRODUCT_NAME)), "{}", e.hint);
     assert!(e.hint.contains("HETZNER_ROBOT") && e.hint.contains("Basic login") && e.hint.contains("robot-ws.your-server.de"), "{}", e.hint);
     assert!(!e.hint.contains(PW));
     // Nothing was saved and the card still waits.

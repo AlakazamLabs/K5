@@ -4261,7 +4261,12 @@ impl LocalVault {
                 let to = if req.proposed_hosts.is_empty() { String::new() } else { format!(" to {}", sites_words(&req.proposed_hosts)) };
                 return Err(VaultError::conflict(
                     "card_inject_unseen",
-                    format!("Update K2 to answer this card. It sends {} {}{to}, and this app can't show that. You can also answer it in the server's own K2 app.", req.name, sealed.words()),
+                    format!(
+                        "Update {p} to answer this card. It sends {} {}{to}, and this app can't show that. You can also answer it in the server's own {p} app.",
+                        req.name,
+                        sealed.words(),
+                        p = k2_brand::PRODUCT_NAME
+                    ),
                 ));
             }
             (Some(sealed), Some(shown)) if shown == sealed => Some(sealed.clone()),

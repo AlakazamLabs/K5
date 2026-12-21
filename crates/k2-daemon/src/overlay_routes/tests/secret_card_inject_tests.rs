@@ -75,7 +75,7 @@ fn a_basic_card_shows_seals_and_needs_the_echo() {
     // An older client (no echo) is refused, fail closed, in words.
     let old = answer(&handle, &id, &format!("u:{PW}"), serde_json::json!({}));
     assert_error_code(&old, "409 Conflict", "card_inject_unseen");
-    assert!(old.body.contains("Update K2 to answer this card"), "{}", old.body);
+    assert!(old.body.contains(&format!("Update {} to answer this card", k2_core::brand::PRODUCT_NAME)), "{}", old.body);
     assert!(!old.body.contains(PW));
     assert_eq!(vault.request_get(&id).expect("request").status, "pending");
 
