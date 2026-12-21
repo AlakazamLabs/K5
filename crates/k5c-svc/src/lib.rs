@@ -9,6 +9,7 @@
 //! Nothing here runs as root.
 //!
 //! - [`config`]: the settings and the two key files.
+//! - [`store`]: accounts, tokens, runs and the usage ledger (SQLite).
 //! - [`sched`]: what may start now (memory, CPU, fair between accounts).
 //! - [`kill`]: the service-wide kill switch.
 //!
@@ -19,6 +20,7 @@
 pub mod config;
 pub mod kill;
 pub mod sched;
+pub mod store;
 
 /// One line to stderr (journald keeps it). Never a token, an env value, a
 /// command or source bytes; control characters are dropped.
