@@ -177,6 +177,7 @@ dns.sh
 domains-certs.sh
 preset.sh
 model.sh
+db-query.sh
 db-store.sh
 garden-data.sh
 board.sh

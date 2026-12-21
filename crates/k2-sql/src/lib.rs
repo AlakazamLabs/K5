@@ -6,6 +6,7 @@
 
 pub mod actor;
 pub mod cluster;
+pub mod db_query;
 pub mod db_roles;
 pub mod host;
 pub mod identity;
@@ -13,8 +14,7 @@ pub mod import_supabase;
 pub mod k2_tables;
 pub mod named_routes;
 pub mod ops;
-/// The Supabase-compatible layer's Postgres work (lane A).
-pub mod compat_ops;
+pub mod compat_ops; // the Supabase-compatible layer's Postgres work
 pub mod paths;
 pub mod pg_stale;
 pub mod pgmove;

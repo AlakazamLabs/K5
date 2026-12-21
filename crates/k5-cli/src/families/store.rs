@@ -238,7 +238,9 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         | Form::Home { .. }
         | Form::Cap { .. }
         | Form::Cp(_)
-        | Form::Run(_) => {
+        | Form::Run(_)
+        | Form::HelpQuery
+        | Form::Query(_) => {
             unreachable!("store has no such form")
         }
     };

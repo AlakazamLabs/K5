@@ -460,6 +460,8 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/db/server/disable", Admin),
     post("/cli/db/server/enable", Admin),
     post("/cli/db/server/uninstall", Admin),
+    // `k2 db query`: as the login `k2 db dsn` gives the caller.
+    post("/cli/db/sql", Member),
     get("/cli/db/status", Member),
     get("/cli/db/tables", Member),
     // `k2 db upgrade` (0.46.3 S5): logins need Admin (check only); the

@@ -1398,6 +1398,14 @@ pub async fn forward_to_tcp(stream: &mut tokio::net::UnixStream, head: &str, bod
             let _ = tcp.shutdown().await;
             let _ = tokio::io::copy(&mut tcp, stream).await;
         }
+    } else if crate::sql::query_door::is_query(head) {
+        // A query stops with its client: the daemon sees this connection
+        // close when the client closes its own.
+        let fd = std::os::fd::AsRawFd::as_raw_fd(stream);
+        tokio::select! {
+            _ = tokio::io::copy(&mut tcp, stream) => {}
+            () = crate::sql::query_door::hung_up(fd) => {}
+        }
     } else {
         // Answers stream (watch / tail -f): copy until the daemon closes.
         let _ = tokio::io::copy(&mut tcp, stream).await;

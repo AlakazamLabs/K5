@@ -42,6 +42,7 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
         | "/cli/db/bind"
         | db_roles::ROLE
         | db_roles::CONNECTION
+        | k2_sql::db_query::ROUTE
         | "/cli/db/rows/update"
         | "/cli/db/rows/delete"
         | "/cli/db/query"
@@ -76,6 +77,7 @@ pub fn dispatch_post(path: &str, body: &[u8]) -> CliResponse {
         "/cli/db/bind" => routes::handle_bind(body),
         db_roles::ROLE => db_roles::handle_role(body),
         db_roles::CONNECTION => db_roles::handle_connection(body),
+        k2_sql::db_query::ROUTE => k2_sql::db_query::handle(body),
         "/cli/store/create" => routes::handle_store_create(body),
         "/cli/store/put" => routes::handle_store_put(body),
         "/cli/store/rm" => routes::handle_store_rm(body),
@@ -161,7 +163,7 @@ pub fn query_requests_test_or_migrator(params: &std::collections::HashMap<String
 }
 
 /// The dispatcher's checks on a signed-in `/cli/db/*` POST body: a `--test`
-/// create or drop (the owner token or the workspace's own agent), then
+/// create, drop or query (the owner token or the workspace's own agent), then
 /// [`db_access_refusal`]. `None`: go on.
 pub fn post_refusal(
     path: &str,
@@ -170,7 +172,9 @@ pub fn post_refusal(
     owner_token: &str,
     agent: bool,
 ) -> Option<CliResponse> {
-    if (path == "/cli/db/create" || path == "/cli/db/drop")
+    // `k2 db query --test` uses the login `k2 db dsn --test` answers: the
+    // same callers (the dispatcher's check on that GET).
+    if (path == "/cli/db/create" || path == "/cli/db/drop" || path == k2_sql::db_query::ROUTE)
         && body_requests_test(body)
         && !crate::routes::http::token_is_owner(query, owner_token)
         && !agent
@@ -515,6 +519,40 @@ mod tests {
                 assert_ne!(code(&r), "role_required", "{what}, {who}: {}", r.body);
             }
         }
+    }
+
+    /// `k2 db query` is a POST, and its `--test` login is the owner token's
+    /// or the workspace's own agent's, as `k2 db dsn --test`'s is.
+    #[test]
+    fn a_query_is_a_post_and_its_test_login_is_the_owners_or_the_agents() {
+        let _home = crate::test_support::TempHome::new();
+        let _g = crate::sql::sql_server_test_lock();
+        k2_core::db::init_for_tests();
+        seed_running_sidecar();
+        let fake = fake();
+        let (id_a, db, id_b) = db_and_grantee(fake, "query");
+        let path = k2_sql::db_query::ROUTE;
+        assert_eq!(dispatch(path, &HashMap::new()).expect("claimed").status, "405 Method Not Allowed");
+        assert!(crate::session_token::is_agent_verb(path), "an agent reads its own databases");
+        let floors = |p: &str| crate::routes::route_policy::lookup(p).map(|r| (r.get, r.post)).unwrap_or_else(|| panic!("{p} is in the route policy"));
+        assert_eq!(floors(path), (None, floors("/cli/db/dsn").0), "whoever may read the login may use it, by POST alone");
+        let code = |r: &CliResponse| json_of(r)["error"]["code"].as_str().unwrap_or_default().to_string();
+        let member = login("quin", k2_core::connect_users::Role::Member);
+        let ask = |ws: &str, more: serde_json::Value| {
+            let mut b = serde_json::json!({ "project": ws, "sql": "SELECT 1" });
+            b.as_object_mut().expect("object").extend(more.as_object().expect("object").clone());
+            b
+        };
+        let r = post_as(path, &member, None, fake, ask(&id_a, serde_json::json!({ "test": true })));
+        assert_eq!((r.status, code(&r).as_str()), ("403 Forbidden", "forbidden"), "{}", r.body);
+        // Another workspace's agent: no such database for it.
+        let agent = |ws: &str| Some(Principal { workspace_uuid: ws.to_string(), agent_address: "a".into() });
+        let r = post_as(path, "token=passport", agent(&id_b), fake, ask(&id_a, serde_json::json!({ "db": db })));
+        assert_eq!(code(&r), "not_found", "{}", r.body);
+        // A usage error is said without a connection; the SQL isn't in it.
+        let r = post_as(path, "token=passport", agent(&id_a), fake, ask(&id_a, serde_json::json!({ "sql": "SELECT 'MARK'; SELECT 2" })));
+        assert_eq!(code(&r), "usage", "{}", r.body);
+        assert!(!r.body.contains("MARK"), "{}", r.body);
     }
 
     fn json_of(r: &CliResponse) -> serde_json::Value {

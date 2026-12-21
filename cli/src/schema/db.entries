@@ -231,6 +231,29 @@
       ]
     },
     {
+      "name": "db query",
+      "usage": "k2 db query '<sql>' | --file <path|-> [--param <value> | --param-null | --param-file <path|->]… [--write [--dry-run]] [--db <name|id> | --test [--actor migrator]] [--json | --csv] [--limit N] [--timeout SECONDS] [--explain | --analyze]",
+      "description": "Run one SQL statement in the workspace's database and read the result, with no psql, as the login k2 db run uses. Only reads (a read-only transaction) unless --write. $1, $2, … are bound from --param, --param-null and --param-file in order, never pasted into the SQL. --file runs one or more statements as one transaction. A table by default (200 rows), --json with typed values, --csv for all rows (exit 1 if it can't print them all). A note on stderr (--json: rowSecurity) says when a table's access rules decided which rows were seen. Exit 0 it ran, 1 PostgreSQL refused it or time ran out, 2 wrong usage or it needs --write, 3 not allowed on this database.",
+      "args": [{"name": "sql", "required": false}],
+      "flags": [
+        {"name": "--param", "arg": "value", "description": "The next $n's value, as it is (repeatable)."},
+        {"name": "--param-null", "arg": null, "description": "The next $n is NULL."},
+        {"name": "--param-file", "arg": "path|-", "description": "The next $n is a file's content, or stdin's."},
+        {"name": "--file", "arg": "path|-", "description": "The SQL is a file's, or stdin's: one or more statements, one transaction."},
+        {"name": "--write", "arg": null, "description": "Allow changes; saved when all of it succeeds."},
+        {"name": "--dry-run", "arg": null, "description": "With --write: run it, show what would change, take it back."},
+        {"name": "--db", "arg": "name|id", "description": "One database by name, id or create --id (default: the workspace's default)."},
+        {"name": "--test", "arg": null, "description": "The test database (--actor migrator: as its migrator)."},
+        {"name": "--actor", "arg": "migrator", "description": "With --test: as the login that owns its tables."},
+        {"name": "--json", "arg": null, "description": "Typed values, columns in order, rowCount, more."},
+        {"name": "--csv", "arg": null, "description": "CSV with a header line, every row."},
+        {"name": "--limit", "arg": "rows", "description": "How many rows to print (default 200, at most 100000)."},
+        {"name": "--timeout", "arg": "seconds", "description": "Stop after this long (default 30, at most 600)."},
+        {"name": "--explain", "arg": null, "description": "PostgreSQL's plan; the statement doesn't run."},
+        {"name": "--analyze", "arg": null, "description": "Runs it and shows the plan with real times."}
+      ]
+    },
+    {
       "name": "db run",
       "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--role <name>] [--as NAME] -- <command…>",
       "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn. --role: as one of the database's own logins (k2 db role add --login) instead.",

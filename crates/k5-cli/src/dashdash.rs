@@ -47,6 +47,8 @@ pub const PAIRS: &[(&str, &str)] = &[
     ("compute", "rightsize"),
     ("vault", "run"),
     ("db", "run"),
+    // A value may be `--` (`--param --`): db query reads its words itself.
+    ("db", "query"),
     ("app", "exec"),
     ("app", "shell"),
     // An App command's names: after `--` every word is a name, even

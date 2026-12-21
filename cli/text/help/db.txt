@@ -125,6 +125,10 @@ AGENT (workspace — identity from token, never body project=)
   run --role <name> [--db <name|id>] [--as NAME] -- <command…>
                                  as one of the database's own logins
                                  (k2 db role --help)
+  query '<sql>' [--param <value>]… [--write] [--db <name|id>] [--json | --csv]
+                                 run one SQL statement and read the result. Only
+                                 reads without --write. No psql needed.
+                                 k2 db query --help
   migrate [--dir .k2/db/migrations] [--db <name|id>]
   migrate --sql <file|-> --version <digits> --name <name> [--db <name|id>]
                                  one migration as SQL text (a CI step): run

@@ -109,6 +109,72 @@ fn a_target_is_a_name() {
     assert!(t.starts_with('…') && t.ends_with("/end.md"), "{t}");
 }
 
+/// A query is on the list when it saved something, and never what it said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_is_a_change_only_once_it_saved_something() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listen");
+    let _client = tokio::net::TcpStream::connect(l.local_addr().expect("addr")).await.expect("connect");
+    let (stream, _) = l.accept().await.expect("accept");
+    let path = k2_sql::db_query::ROUTE;
+    assert!(records("POST", path) && verb(path, "") == "db query");
+    for saved in [false, true] {
+        let kept = scope(async {
+            let names = names(path, r#"{"db":"jobs","sql":"UPDATE t SET a = 'MARKER-9f1c'","params":["MARKER-9f1c"],"write":true}"#);
+            CURRENT.with(|c| *c.borrow_mut() = Some(Noted { path: path.to_string(), who: acting(RIGHTS_OWN, "ada"), names }));
+            crate::sql::query_door::run(&stream, move || {
+                if saved {
+                    k2_sql::db_query::client::note_saved();
+                }
+            })
+            .await
+            .expect("ran");
+            CURRENT.with(|c| c.borrow_mut().take()).map(|n| n.names.settled(path))
+        })
+        .await;
+        assert_eq!(kept.is_some(), saved);
+        if let Some(n) = kept {
+            assert_eq!(n.target(), "jobs");
+            assert!(!format!("{n:?}").contains("MARKER"), "{n:?}");
+        }
+    }
+}
+
+/// One whose COMMIT got no answer may have saved its change: it is on the
+/// list, said so. Whoever left: a saved change is never missing from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_that_saved_or_may_have_is_listed_whoever_left() {
+    let path = k2_sql::db_query::ROUTE;
+    for (gone, maybe, session) in [(false, true, "s-maybe"), (true, true, "s-maybe-gone"), (true, false, "s-saved-gone")] {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listen");
+        let client = tokio::net::TcpStream::connect(l.local_addr().expect("addr")).await.expect("connect");
+        let (stream, _) = l.accept().await.expect("accept");
+        let _client = (!gone).then_some(client);
+        scope(async {
+            let names = names(path, r#"{"db":"jobs","sql":"UPDATE t SET a = 'MARKER-9f1c'","write":true}"#);
+            CURRENT.with(|c| *c.borrow_mut() = Some(Noted { path: path.to_string(), who: Acting { session_id: session.into(), ..acting(RIGHTS_OWN, "ada") }, names }));
+            crate::sql::query_door::run(&stream, move || {
+                if maybe {
+                    k2_sql::db_query::client::note_maybe_saved();
+                } else {
+                    k2_sql::db_query::client::note_saved();
+                }
+            })
+            .await
+            .expect("ran");
+            if maybe {
+                assert!(CURRENT.with(|c| c.borrow().is_none()), "its row is made at the door, whatever the answer says");
+            } else {
+                answered("200 OK", r#"{"ok":true}"#);
+            }
+        })
+        .await;
+        let rows: Vec<Row> = WAITING.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|w| w.who.session_id == session).filter_map(built).collect();
+        let what = if maybe { "db query (may be saved or not)".to_string() } else { "db query".to_string() };
+        assert_eq!(rows.iter().map(|r| (r.what.clone(), r.target.clone())).collect::<Vec<_>>(), [(what, "jobs".to_string())], "{session}");
+        assert!(!format!("{rows:?}").contains("MARKER"), "{rows:?}");
+    }
+}
+
 /// The rule of this record: names, never content. One marker in every key a
 /// request may put content under, as a form, as JSON and nested.
 #[test]
@@ -366,7 +432,7 @@ fn too_much_waiting_drops_the_body_and_a_failed_write_lets_go() {
     let mut n = Names::default();
     n.hold_body("/cli/workspace/msg", json!({"target": "ops"}).to_string().as_bytes());
     let held = PENDING.load(Ordering::Relaxed);
-    let w = Waiting { key: String::new(), path: "/cli/workspace/msg".into(), who: acting(RIGHTS_OWN, "sales"), names: n, answer: Answer::Kept(Held::keep(br#"{"ok":true,"deliveryId":"m_2"}"#).expect("room")), at: 1 };
+    let w = Waiting { key: String::new(), path: "/cli/workspace/msg".into(), who: acting(RIGHTS_OWN, "sales"), names: n, answer: Answer::Kept(Held::keep(br#"{"ok":true,"deliveryId":"m_2"}"#).expect("room")), at: 1, said: "" };
     let before = built(&w).expect("a row");
     let w = w.settled();
     assert_eq!(PENDING.load(Ordering::Relaxed), held - "{\"target\":\"ops\"}".len(), "nothing kept after settling");

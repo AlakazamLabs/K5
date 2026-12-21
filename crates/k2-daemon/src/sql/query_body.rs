@@ -1,5 +1,6 @@
 //! `POST /cli/db/query`'s body: at most [`DB_QUERY_MAX_BODY`] bytes, the
 //! statement and its values with it. A longer one is answered 413 unread.
+//! `POST /cli/db/sql` has its own limit ([`super::query_door`]).
 
 use tokio::io::AsyncRead;
 
@@ -8,28 +9,32 @@ use crate::routes::http::BodyTooLarge;
 use crate::sql::routes::DB_QUERY_MAX_BODY;
 
 /// The body, or the refusal of one that is too long.
-pub(crate) async fn read<R: AsyncRead + Unpin>(stream: &mut R, buf: &mut [u8]) -> Result<Vec<u8>, BodyTooLarge> {
-    crate::routes::http::read_post_body_capped(stream, buf, DB_QUERY_MAX_BODY).await
+pub(crate) async fn read<R: AsyncRead + Unpin>(stream: &mut R, buf: &mut [u8], max: usize) -> Result<Vec<u8>, BodyTooLarge> {
+    crate::routes::http::read_post_body_capped(stream, buf, max).await
 }
 
 /// [`read`], with a refusal answered on `stream` (413, then what the client
 /// still sends is drained); the caller closes the connection.
 pub(crate) async fn read_or_answer(stream: &mut tokio::net::TcpStream, buf: &mut [u8]) -> Option<Vec<u8>> {
-    match read(stream, buf).await {
+    read_up_to(stream, buf, DB_QUERY_MAX_BODY).await
+}
+
+pub(crate) async fn read_up_to(stream: &mut tokio::net::TcpStream, buf: &mut [u8], max: usize) -> Option<Vec<u8>> {
+    match read(stream, buf, max).await {
         Ok(b) => Some(b),
         Err(refused) => {
-            let r = too_large();
+            let r = too_large(max);
             crate::routes::http::refuse_body_too_large(stream, &refused, r.status, r.content_type, &r.body).await;
             None
         }
     }
 }
 
-pub(crate) fn too_large() -> CliResponse {
+pub(crate) fn too_large(max: usize) -> CliResponse {
     CliResponse {
         status: "413 Payload Too Large",
         content_type: "application/json",
-        body: serde_json::json!({ "ok": false, "error": { "code": "too_large", "hint": format!("a query's request carries at most {} KiB", DB_QUERY_MAX_BODY / 1024) } }).to_string(),
+        body: serde_json::json!({ "ok": false, "error": { "code": "too_large", "hint": format!("a query's request carries at most {} KiB", max / 1024) } }).to_string(),
     }
 }
 
@@ -48,8 +53,8 @@ mod tests {
             let _ = client.write_all(&vec![b' '; body_len]).await;
         });
         let mut buf = vec![0u8; 16 * 1024];
-        let r = read(&mut server, &mut buf).await.map(|b| b.len()).map_err(|_| {
-            let r = too_large();
+        let r = read(&mut server, &mut buf, DB_QUERY_MAX_BODY).await.map(|b| b.len()).map_err(|_| {
+            let r = too_large(DB_QUERY_MAX_BODY);
             format!("{} {}", r.status, r.body)
         });
         drop(server);

@@ -746,6 +746,7 @@ fn is_agent_verb_denies_mail_owner_surfaces() {
     for p in ["/cli/db/role", "/cli/db/role/connection", "/cli/db/roles", "/cli/db/history"] {
         assert!(is_agent_verb(p), "an agent runs its own databases: {p}");
     }
+    assert!(is_agent_verb("/cli/db/sql"));
     assert!(is_agent_verb("/cli/store/put"));
     assert!(!is_agent_verb("/cli/db/server/enable"));
     assert!(!is_agent_verb("/cli/db/doctor"));

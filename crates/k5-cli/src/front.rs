@@ -313,11 +313,13 @@ fn native(noun: &'static Noun, args: &[OsString]) -> Route {
     // A family's help is a page or the shell's, never the family's, except
     // `publish`, whose router arm prints help for `-h`/`--help` anywhere
     // after `publish` (`cli/src/router.sh`) and is answered natively when no
-    // exact help form matches.
+    // exact help form matches, and `db query`, where the word may be a value.
     if help_words(&words).any(|w| matches!(*w, "-h" | "--help")) {
         return help_route(args).map_or_else(
             || {
-                if noun.names("publish") {
+                if noun.names("publish")
+                    || crate::families::db::query::asks_for_help(args).is_some()
+                {
                     Route::Family(noun)
                 } else {
                     Route::Fallthrough
@@ -394,6 +396,13 @@ mod tests {
     /// page ([`text::captured_form`]), or `or`.
     fn captured_or(line: &[&str], or: Route) -> Route {
         text::captured_form(line).map_or(or, Route::Help)
+    }
+
+    /// A value of `db query` may be `--help`: its family reads the line.
+    #[test]
+    fn a_query_s_value_may_look_like_a_help_flag() {
+        let line = ["db", "query", "SELECT $1", "--param", "--help"];
+        assert_eq!(route(&args(&line)), family("db"));
     }
 
     #[test]

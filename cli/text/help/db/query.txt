@@ -1,0 +1,141 @@
+k2 db query — run SQL in your workspace's database and read the result
+
+  k2 db query '<sql>' [options]          one statement
+  k2 db query --file <path|-> [options]  SQL from a file, or - for stdin
+
+  k2 db query 'SELECT id, email FROM customers ORDER BY id LIMIT 3'
+
+   id | email
+  ----+-------------------
+    1 | alice@example.com
+    2 | bob@example.com
+    3 | NULL
+  (3 rows)
+
+Put the SQL in single quotes, always: inside double quotes your shell
+replaces $1 before K2 sees it. SQL with quotes of its own goes in a file or
+on stdin (--file -, with <<'SQL' as below), and values go in --param.
+
+WHICH DATABASE, AND AS WHOM
+  Without a flag: your workspace's default database (k2 db dsn shows it: the
+  name is at the end). Else one of:
+  --db <name|id>       another one of yours, or one you were let into
+                       (k2 db list, k2 db browse)
+  --test               your workspace's test database, never a live one; it
+                       has no --db name. --test --actor migrator: as the
+                       login that owns its tables
+  --workspace <ws>     another workspace (the server's owner only)
+  It runs as the login k2 db run uses. That login reads and changes rows. It
+  doesn't own the tables: CREATE, ALTER, DROP and GRANT go in k2 db migrate.
+
+VALUES
+  Never paste a value into the SQL. $1, $2 … take the values in the order
+  you give them, whichever way each is given:
+  --param <value>      the value as it is, no quotes of SQL's around it
+  --param-null         NULL
+  --param-file <path|->  a file's content, or stdin's (one line break at the
+                       end is dropped; 4 MB at most, with the SQL): for long
+                       or secret values, since other programs can see a
+                       command line, and for text someone else typed
+    k2 db query --write 'INSERT INTO notes (title, due, body)
+      VALUES ($1, $2, $3)' --param "Bob's list" --param-null \
+      --param-file - < message.txt
+  PostgreSQL works out each type from its place. If it can't, say it:
+  $1::date. A list: WHERE id = ANY($1::int[]) with --param '{1,2,3}'. A
+  value is never a table or column name.
+
+CHANGING DATA
+  Without --write it only reads. A statement that would change something
+  stops, and nothing changes (exit 2):
+    Error: this would change data, and k2 db query only reads. To change it,
+    add --write (--write --dry-run shows the change first). Nothing was
+    changed.
+  --write              allow changes; saved when all of it succeeds
+  --write --dry-run    run it, show what would change, then take it back.
+                       Numbers a sequence gave out stay used
+    k2 db query --write 'UPDATE orders SET status = $1 WHERE id = $2' \
+      --param paid --param 42
+  prints UPDATE, 1 row. Add RETURNING to see the rows.
+
+OUTPUT
+  (no flag)            a table. Values over 60 characters end in …
+  --json               values whole:
+                       {"database":"shop","columns":[{"name":"id","type":
+                       "bigint"},{"name":"email","type":"text"}],"rows":
+                       [{"id":1,"email":"alice@example.com"}],"rowCount":1,
+                       "more":false}
+                       Numbers keep every digit; json and arrays stay json
+                       and arrays; dates and the rest are text. A second
+                       column id is id_2. A change adds "command":"UPDATE",
+                       "changed":1. "more":true says there are more rows
+                       than it printed: "moreReason" is "limit" (200 unless
+                       you give --limit, here too) or "size" (16 MB)
+  --csv                a header line, then every row: no 200-row limit. NULL
+                       is an empty field, "" is empty text. If it has to
+                       stop (100000 rows, 16 MB) it says NOT COMPLETE on
+                       stderr and exits 1
+  --explain            PostgreSQL's plan; the statement doesn't run, so an
+                       UPDATE needs no --write
+  --analyze            RUNS it and shows the plan with real times (an UPDATE
+                       needs --write, and --dry-run to take it back)
+
+LIMITS
+  LIMIT in the SQL decides what is fetched, --limit what is printed.
+  --limit <rows>       200 unless you say otherwise, at most 100000. A cut
+                       table says so: (200 rows shown, there are more:
+                       --limit 1000). To page through a big table:
+    k2 db query 'SELECT * FROM orders WHERE id > $1 ORDER BY id LIMIT 1000' \
+      --param 0 --limit 1000
+                       then the last id in place of 0
+  --timeout <seconds>  30 unless you say otherwise, at most 600. A statement
+                       it stops changes nothing. It may have waited for a
+                       lock: run it again and, in a second terminal,
+    k2 db query 'SELECT pid, usename, state, pg_blocking_pids(pid)
+      FROM pg_stat_activity WHERE datname = current_database()'
+
+SEVERAL STATEMENTS
+  --file takes one or more, run in order as one transaction: if one fails,
+  none counts. BEGIN and COMMIT are refused, with their line. Each result is
+  printed in turn; --json always answers {"results":[…]} for a file.
+  With --file, --param, --csv, --explain and --analyze work only if the file
+  holds one statement.
+    k2 db query --write --file - <<'SQL'
+    INSERT INTO tags (name) VALUES ('new');
+    UPDATE orders SET tag = 'new' WHERE tag IS NULL;
+    SQL
+
+ACCESS RULES (row security)
+  When a table's rules decide which rows this login sees, a note on stderr
+  says so (--json: "rowSecurity":["customers"]), also after 0 rows:
+    customers has access rules: you see the rows they allow.
+  A count is then a count of those rows, not of the table. A function that
+  reads such a table is named too.
+
+ERRORS
+  PostgreSQL's own words, the place, and what to do next:
+    Error: permission denied for table orders
+    PostgreSQL's code: 42501.
+    orders belongs to shop_migrator, the login of k2 db migrate. To
+    get in, put the GRANT in a migration: (the command, ready to run)
+    Nothing was changed.
+  --json: the same on stderr as {"error":{"code","hint",…}}. What the SQL
+  itself reports (RAISE NOTICE) goes to stderr too.
+  psql's commands (\d, \copy) aren't SQL. With psql: k2 db run -- psql
+  (it reads the login from its environment).
+
+  Exit: 0 it ran, also with no rows · 1 PostgreSQL refused it (permission
+  denied too), time ran out, or the CSV isn't complete · 2 wrong usage, or it
+  needs --write · 3 you may not use this database
+
+SEE WHAT IS THERE
+  k2 db query --file - <<'SQL'
+  SELECT table_schema, table_name FROM information_schema.tables
+  WHERE table_schema NOT IN ('pg_catalog', 'information_schema');
+  SQL
+  k2 db query 'SELECT column_name, data_type FROM information_schema.columns
+    WHERE table_name = $1 ORDER BY ordinal_position' --param orders
+
+K2 writes neither your SQL, your values nor the password to its own logs.
+PostgreSQL's log keeps the text of a statement that fails, without the values
+(its own message can quote one). Stop the command, and the statement stops too;
+a change that isn't saved by then never is.

@@ -25,6 +25,9 @@
 //!    `versions-access`, `cluster`, `upgrade` and `create --cluster`
 //!    through the shell's compute library, `_compute_send` ([`cp`]).
 //!
+//! `query` sends its SQL and values in one request and prints the text
+//! the daemon answers ([`query`]).
+//!
 //! `run` gets the DSN from `_db_py` and runs the command in this
 //! process's place with the DSN in its environment ([`run`]).
 //!
@@ -52,6 +55,7 @@ use std::path::{Path, PathBuf};
 pub mod cp;
 pub mod home;
 pub mod py;
+pub mod query;
 pub mod read;
 pub mod role;
 pub mod run;
@@ -77,6 +81,10 @@ pub enum Form {
     Help,
     /// `role`'s own page, exit 0.
     HelpRole,
+    /// `query`'s own page, exit 0.
+    HelpQuery,
+    /// `query`.
+    Query(Box<query::Query>),
     /// `_db_home`.
     Home { keep: String, json: bool },
     /// `_db_cap`.
@@ -214,6 +222,21 @@ pub fn parse(words: &[&str]) -> Line {
         sels: Vec::new(),
         form,
     };
+    // `query` reads its own words: a value may be `--help` or `--workspace`.
+    if let Some(line) = query::line(words) {
+        if line.help {
+            return plain(Form::HelpQuery);
+        }
+        let taken = take_workspace(&line.workspace);
+        let form = match taken.error {
+            Some(e) => usage(e),
+            None => query::parse(&line.rest),
+        };
+        return Line {
+            sels: taken.sels,
+            form,
+        };
+    }
     // `_wants_help`: a help word before the first bare `--` (after it,
     // `db run`'s command's own).
     let help = crate::dashdash::wants_help(words);
@@ -328,6 +351,7 @@ fn verb(words: &[&str]) -> Result<Form, Form> {
         "run" => run::parse(&mut a)?,
         "role" => role::parse(&mut a)?,
         "history" => role::history(&mut a)?,
+        "query" => query::parse(&words[1..]),
         "versions-access" => cp::versions_access(&mut a)?,
         "cluster" => cp::cluster(&mut a)?,
         "import" => {
@@ -995,6 +1019,15 @@ fn run_with(args: &[OsString], line: Line, settings: Settings) -> Exit {
     let exit = match line.form {
         Form::Help => help_page("db"),
         Form::HelpRole => help_page("db/role"),
+        Form::HelpQuery => help_page("db/query"),
+        Form::Query(q) => query::run(
+            &mut cp::Cp {
+                client: &mut client,
+                closing: &mut closing,
+            },
+            &project,
+            &q,
+        ),
         Form::Usage(hint) => {
             out::stderr_line(&err_line("usage", &hint));
             Exit::Usage

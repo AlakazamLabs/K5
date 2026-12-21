@@ -632,7 +632,7 @@ impl Body {
 }
 
 /// `_compute_ws ""`: this workspace, outside a session.
-fn ws(client: &Client, project: &str) -> String {
+pub(super) fn ws(client: &Client, project: &str) -> String {
     if matches!(client.auth, Auth::Passport { .. }) {
         String::new()
     } else {

@@ -608,6 +608,26 @@ pub fn handle_list(params: &HashMap<String, String>) -> CliResponse {
     }
 }
 
+/// The login `k2 db run` and `k2 db query` use, as `k2 db dsn` answers it
+/// with its password: for a caller in this process, never an answer. `db`:
+/// one the workspace owns or was granted; else its test database, else its
+/// default one.
+pub(crate) fn dsn_value(path: &str, project_id: &str, db: Option<&str>, test: bool, migrator: bool) -> Result<serde_json::Value, CliResponse> {
+    if test || migrator {
+        if grant_path_blocks_test(project_id) {
+            return Err(test_db_forbidden());
+        }
+    } else {
+        interact_for(project_id, "read")?;
+    }
+    let secrets = FileSecretStore::default();
+    match db {
+        Some(spec) => ops::dsn_for_db(ops(), &secrets, project_id, cap_for(path), spec),
+        None => ops::dsn_for_project_opts(ops(), &secrets, project_id, cap_for(path), test, migrator),
+    }
+    .map_err(ops_err)
+}
+
 pub fn handle_dsn(params: &HashMap<String, String>) -> CliResponse {
     let (path, project_id) = match resolve_caller_params(params) {
         Ok(v) => v,

@@ -211,10 +211,11 @@ fn main() {
     // says the hold's line and exits 77, before anything is read or sent,
     // as a line handed to the shell does (fallthrough::held_here). Help
     // (a help word, the help and study pages) and the version still answer.
-    let wants_help = args
-        .iter()
-        .take_while(|a| a.as_os_str() != "--")
-        .any(|a| a == "-h" || a == "--help");
+    let wants_help = k5_cli::families::db::query::asks_for_help(&args).unwrap_or_else(|| {
+        args.iter()
+            .take_while(|a| a.as_os_str() != "--")
+            .any(|a| a == "-h" || a == "--help")
+    });
     // The server's move (`daemon install --from-k2`, `--back-to-k2`) runs as
     // root on the K2 daemon user's home, never the caller's: no hold here.
     if !wants_help

@@ -642,6 +642,10 @@ pub(crate) mod removal_double {
     thread_local! {
         static HELD: RefCell<Option<String>> = const { RefCell::new(None) };
         static HEARS: RefCell<Option<Hears>> = const { RefCell::new(None) };
+        /// Held from the n-th time it is asked on (`from_call`), and how
+        /// many times it was.
+        static FROM: RefCell<Option<(usize, String)>> = const { RefCell::new(None) };
+        static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// Until it is dropped.
@@ -650,6 +654,8 @@ pub(crate) mod removal_double {
         fn drop(&mut self) {
             HELD.set(None);
             HEARS.set(None);
+            FROM.set(None);
+            CALLS.set(0);
         }
     }
     pub(crate) fn set(held: Option<&str>, hears: impl Fn(&str) + 'static) -> Double {
@@ -657,7 +663,18 @@ pub(crate) mod removal_double {
         HEARS.set(Some(Box::new(hears)));
         Double
     }
+    /// Held from the `n`-th question on: a removal that begins while
+    /// something is under way.
+    pub(crate) fn from_call(n: usize, why: &str) -> Double {
+        CALLS.set(0);
+        FROM.set(Some((n, why.to_string())));
+        Double
+    }
     pub(super) fn held() -> Option<String> {
+        if let Some((n, why)) = FROM.with_borrow(Clone::clone) {
+            CALLS.set(CALLS.get() + 1);
+            return (CALLS.get() >= n).then_some(why);
+        }
         HELD.with_borrow(Clone::clone)
     }
     pub(super) fn heard(db: &str) {

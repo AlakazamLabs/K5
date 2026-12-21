@@ -10,9 +10,10 @@
 //!
 //! - **What counts:** a POST to a `/cli/*` route that answered 2xx and whose
 //!   answer doesn't say it failed, was held, changed nothing or was a dry
-//!   run ([`outcome`]). A GET can't change anything here (0.44.4), and the
-//!   POST routes that only read or are the harness's own plumbing are listed
-//!   in [`reads`].
+//!   run ([`outcome`]). A `db query` whose COMMIT got no answer is one too,
+//!   said as one that may be saved or not ([`answered_unknown`]). A GET
+//!   can't change anything here (0.44.4), and the POST routes that only
+//!   read or are the harness's own plumbing are listed in [`reads`].
 //! - **Who:** the passport the request was made with. A request made with
 //!   the owner token may carry the session's passport in [`HEADER`]: the
 //!   row then says the agent did it with the owner's rights. The header is
@@ -226,6 +227,16 @@ pub fn answered(status: &str, body: &str) {
     }
 }
 
+/// The request being served may have changed something or not, whatever
+/// its answer: a row says so in `said`'s words.
+pub fn answered_unknown(said: &'static str) {
+    let noted = CURRENT.try_with(|c| c.borrow_mut().take()).ok().flatten();
+    if let Some(n) = noted {
+        let key = crate::workspace_roster::map_key_for_session(Some(&n.who.session_id)).unwrap_or_default();
+        push(Waiting { key, path: n.path, who: n.who, names: n.names, answer: Answer::Read(Some(String::new())), at: now_ms(), said });
+    }
+}
+
 /// A request on a session's own socket was answered there (one handed on to
 /// TCP is noted there instead).
 pub fn cell_answered(path: &str, names: Names, v: &ValidatedHook, status: &str, body: &str) {
@@ -257,7 +268,7 @@ fn finish(path: &str, who: Acting, names: Names, status: &str, body: &str) {
         Held::keep(body.as_bytes()).map_or(Answer::Read(Some(String::new())), Answer::Kept)
     };
     let key = crate::workspace_roster::map_key_for_session(Some(&who.session_id)).unwrap_or_default();
-    push(Waiting { key, path: path.to_string(), who, names, answer, at: now_ms() });
+    push(Waiting { key, path: path.to_string(), who, names, answer, at: now_ms(), said: "" });
 }
 
 /// A request's answer, for the row's ref and whether it changed something.
@@ -285,7 +296,10 @@ fn built(w: &Waiting) -> Option<Row> {
         at: w.at,
         workspace_id: w.who.workspace_id.clone(),
         session_id: w.who.session_id.clone(),
-        what: verb(&w.path, &names.action),
+        what: match w.said {
+            "" => verb(&w.path, &names.action),
+            said => format!("{} ({said})", verb(&w.path, &names.action)),
+        },
         value: names.switch_value(),
         target: kept(&target),
         acted_for: kept(&acted_for),
@@ -401,6 +415,7 @@ fn verb(path: &str, action: &str) -> String {
     let words = match p {
         "workspace/msg" => "msg".to_string(),
         "project-group/msg" => "project msg".to_string(),
+        "db/sql" => "db query".to_string(),
         _ => p.replace('/', " "),
     };
     let one = !action.is_empty()
@@ -1010,6 +1025,8 @@ struct Waiting {
     names: Names,
     answer: Answer,
     at: i64,
+    /// How it went, when its answer can't say ([`answered_unknown`]).
+    said: &'static str,
 }
 
 impl Waiting {

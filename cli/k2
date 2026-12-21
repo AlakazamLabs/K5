@@ -2918,6 +2918,7 @@ _k2_takes_dashdash() {
         "compute rightsize") return 0 ;;      # compute-jobs.sh cmd_compute_rightsize
         "vault run") return 0 ;;              # migrate.sh _vault_run
         "db run") return 0 ;;                 # db-store.sh cmd_db run
+        "db query") return 0 ;;               # db-query.sh: a value may be --
         "app exec"|"app shell") return 0 ;;   # app-doctor.sh cmd_app_exec, cmd_app_shell
         # A name after `--` is a name, even one that is literally help
         # (0.46.17; the loops' `case "$_dd$1"`, see _app_says_help).
@@ -64565,6 +64566,29 @@ cmd_schema() {
       ]
     },
     {
+      "name": "db query",
+      "usage": "k2 db query '<sql>' | --file <path|-> [--param <value> | --param-null | --param-file <path|->]… [--write [--dry-run]] [--db <name|id> | --test [--actor migrator]] [--json | --csv] [--limit N] [--timeout SECONDS] [--explain | --analyze]",
+      "description": "Run one SQL statement in the workspace's database and read the result, with no psql, as the login k2 db run uses. Only reads (a read-only transaction) unless --write. $1, $2, … are bound from --param, --param-null and --param-file in order, never pasted into the SQL. --file runs one or more statements as one transaction. A table by default (200 rows), --json with typed values, --csv for all rows (exit 1 if it can't print them all). A note on stderr (--json: rowSecurity) says when a table's access rules decided which rows were seen. Exit 0 it ran, 1 PostgreSQL refused it or time ran out, 2 wrong usage or it needs --write, 3 not allowed on this database.",
+      "args": [{"name": "sql", "required": false}],
+      "flags": [
+        {"name": "--param", "arg": "value", "description": "The next $n's value, as it is (repeatable)."},
+        {"name": "--param-null", "arg": null, "description": "The next $n is NULL."},
+        {"name": "--param-file", "arg": "path|-", "description": "The next $n is a file's content, or stdin's."},
+        {"name": "--file", "arg": "path|-", "description": "The SQL is a file's, or stdin's: one or more statements, one transaction."},
+        {"name": "--write", "arg": null, "description": "Allow changes; saved when all of it succeeds."},
+        {"name": "--dry-run", "arg": null, "description": "With --write: run it, show what would change, take it back."},
+        {"name": "--db", "arg": "name|id", "description": "One database by name, id or create --id (default: the workspace's default)."},
+        {"name": "--test", "arg": null, "description": "The test database (--actor migrator: as its migrator)."},
+        {"name": "--actor", "arg": "migrator", "description": "With --test: as the login that owns its tables."},
+        {"name": "--json", "arg": null, "description": "Typed values, columns in order, rowCount, more."},
+        {"name": "--csv", "arg": null, "description": "CSV with a header line, every row."},
+        {"name": "--limit", "arg": "rows", "description": "How many rows to print (default 200, at most 100000)."},
+        {"name": "--timeout", "arg": "seconds", "description": "Stop after this long (default 30, at most 600)."},
+        {"name": "--explain", "arg": null, "description": "PostgreSQL's plan; the statement doesn't run."},
+        {"name": "--analyze", "arg": null, "description": "Runs it and shows the plan with real times."}
+      ]
+    },
+    {
       "name": "db run",
       "usage": "k2 db run [--db <name|id>] [--test [--actor migrator]] [--role <name>] [--as NAME] -- <command…>",
       "description": "Run one command with the connection string, password included, in its environment as DATABASE_URL (or --as NAME), where the command and anything it starts can read it, the way k2 vault run hands a secret: never on argv, never printed or logged. The command runs in the CLI's place (its exit code is the command's). Same database rules as k2 db dsn. --role: as one of the database's own logins (k2 db role add --login) instead.",
@@ -80089,8 +80113,8 @@ HOW MANY (the cap)
   owning-workspace cell only.
   Guest GET dsn is 403; guests never hold a DSN. Grant-path 403.
   `k2 db drop --test --yes` loads status=test only (404 if missing,
-  never the live Skin). No `migrate --test` — apply SQL via psql
-  on the migrator DSN. Do not point destructive tests at the live DB.
+  never the live Skin). No `migrate --test`: apply SQL with
+  `k2 db query --test --actor migrator --write --file <file>`. Do not point destructive tests at the live DB.
 
 PASSPORT VS OWNERSHIP
   `db_agent_access` (off / read / write, default off) only gates
@@ -80107,6 +80131,7 @@ AGENT VERBS (workspace identity from the token)
   k2 db run --role <name> -- <cmd>
   k2 db role add | set | password | join | leave | drop | list
   k2 db history
+  k2 db query '<sql>' [--param <value>]… [--write] [--json | --csv]
   k2 db migrate [--dir .k2/db/migrations] [--db <name>]
   k2 db dump / restore <workspace-relative-file> [--db <name>]
     A restore brings the rows back, never access: who may use the
@@ -80140,6 +80165,12 @@ NAMED CLUSTERS (the owner, or the Postgres-versions switch)
   k2 db clusters --health --json     archiver: archivedCount,
     lastArchivedAt, failedCount, lastFailedAt, currentLsn (text LSN,
     0/1A2B3C4D); all null when the cluster isn't running.
+
+READ A DATABASE (no psql, no script)
+  k2 db query 'SELECT * FROM orders WHERE status = $1' --param open
+  As the login `k2 db run` gives. Only reads; --write to change data,
+  --write --dry-run to see a change first. Values go in --param, never
+  in the SQL. --json for programs. All of it: k2 db query --help.
 
 DSN
   `k2 db dsn` prints it without its password (0.46.11). A command that
@@ -116939,6 +116970,346 @@ YOUR OWN PROGRAM
   A script: make it executable, with a first line like #!/usr/bin/env python3.
 EOF
 }
+# ── k2 db query: one statement, its result, no psql ────────────────────
+#
+# The daemon runs it (POST /cli/db/sql) as the login `k2 db run` uses and
+# answers the text to print; this reads the flags, the files and the values.
+
+cmd_help_db_query() {
+    cat <<'EOF'
+k2 db query — run SQL in your workspace's database and read the result
+
+  k2 db query '<sql>' [options]          one statement
+  k2 db query --file <path|-> [options]  SQL from a file, or - for stdin
+
+  k2 db query 'SELECT id, email FROM customers ORDER BY id LIMIT 3'
+
+   id | email
+  ----+-------------------
+    1 | alice@example.com
+    2 | bob@example.com
+    3 | NULL
+  (3 rows)
+
+Put the SQL in single quotes, always: inside double quotes your shell
+replaces $1 before K2 sees it. SQL with quotes of its own goes in a file or
+on stdin (--file -, with <<'SQL' as below), and values go in --param.
+
+WHICH DATABASE, AND AS WHOM
+  Without a flag: your workspace's default database (k2 db dsn shows it: the
+  name is at the end). Else one of:
+  --db <name|id>       another one of yours, or one you were let into
+                       (k2 db list, k2 db browse)
+  --test               your workspace's test database, never a live one; it
+                       has no --db name. --test --actor migrator: as the
+                       login that owns its tables
+  --workspace <ws>     another workspace (the server's owner only)
+  It runs as the login k2 db run uses. That login reads and changes rows. It
+  doesn't own the tables: CREATE, ALTER, DROP and GRANT go in k2 db migrate.
+
+VALUES
+  Never paste a value into the SQL. $1, $2 … take the values in the order
+  you give them, whichever way each is given:
+  --param <value>      the value as it is, no quotes of SQL's around it
+  --param-null         NULL
+  --param-file <path|->  a file's content, or stdin's (one line break at the
+                       end is dropped; 4 MB at most, with the SQL): for long
+                       or secret values, since other programs can see a
+                       command line, and for text someone else typed
+    k2 db query --write 'INSERT INTO notes (title, due, body)
+      VALUES ($1, $2, $3)' --param "Bob's list" --param-null \
+      --param-file - < message.txt
+  PostgreSQL works out each type from its place. If it can't, say it:
+  $1::date. A list: WHERE id = ANY($1::int[]) with --param '{1,2,3}'. A
+  value is never a table or column name.
+
+CHANGING DATA
+  Without --write it only reads. A statement that would change something
+  stops, and nothing changes (exit 2):
+    Error: this would change data, and k2 db query only reads. To change it,
+    add --write (--write --dry-run shows the change first). Nothing was
+    changed.
+  --write              allow changes; saved when all of it succeeds
+  --write --dry-run    run it, show what would change, then take it back.
+                       Numbers a sequence gave out stay used
+    k2 db query --write 'UPDATE orders SET status = $1 WHERE id = $2' \
+      --param paid --param 42
+  prints UPDATE, 1 row. Add RETURNING to see the rows.
+
+OUTPUT
+  (no flag)            a table. Values over 60 characters end in …
+  --json               values whole:
+                       {"database":"shop","columns":[{"name":"id","type":
+                       "bigint"},{"name":"email","type":"text"}],"rows":
+                       [{"id":1,"email":"alice@example.com"}],"rowCount":1,
+                       "more":false}
+                       Numbers keep every digit; json and arrays stay json
+                       and arrays; dates and the rest are text. A second
+                       column id is id_2. A change adds "command":"UPDATE",
+                       "changed":1. "more":true says there are more rows
+                       than it printed: "moreReason" is "limit" (200 unless
+                       you give --limit, here too) or "size" (16 MB)
+  --csv                a header line, then every row: no 200-row limit. NULL
+                       is an empty field, "" is empty text. If it has to
+                       stop (100000 rows, 16 MB) it says NOT COMPLETE on
+                       stderr and exits 1
+  --explain            PostgreSQL's plan; the statement doesn't run, so an
+                       UPDATE needs no --write
+  --analyze            RUNS it and shows the plan with real times (an UPDATE
+                       needs --write, and --dry-run to take it back)
+
+LIMITS
+  LIMIT in the SQL decides what is fetched, --limit what is printed.
+  --limit <rows>       200 unless you say otherwise, at most 100000. A cut
+                       table says so: (200 rows shown, there are more:
+                       --limit 1000). To page through a big table:
+    k2 db query 'SELECT * FROM orders WHERE id > $1 ORDER BY id LIMIT 1000' \
+      --param 0 --limit 1000
+                       then the last id in place of 0
+  --timeout <seconds>  30 unless you say otherwise, at most 600. A statement
+                       it stops changes nothing. It may have waited for a
+                       lock: run it again and, in a second terminal,
+    k2 db query 'SELECT pid, usename, state, pg_blocking_pids(pid)
+      FROM pg_stat_activity WHERE datname = current_database()'
+
+SEVERAL STATEMENTS
+  --file takes one or more, run in order as one transaction: if one fails,
+  none counts. BEGIN and COMMIT are refused, with their line. Each result is
+  printed in turn; --json always answers {"results":[…]} for a file.
+  With --file, --param, --csv, --explain and --analyze work only if the file
+  holds one statement.
+    k2 db query --write --file - <<'SQL'
+    INSERT INTO tags (name) VALUES ('new');
+    UPDATE orders SET tag = 'new' WHERE tag IS NULL;
+    SQL
+
+ACCESS RULES (row security)
+  When a table's rules decide which rows this login sees, a note on stderr
+  says so (--json: "rowSecurity":["customers"]), also after 0 rows:
+    customers has access rules: you see the rows they allow.
+  A count is then a count of those rows, not of the table. A function that
+  reads such a table is named too.
+
+ERRORS
+  PostgreSQL's own words, the place, and what to do next:
+    Error: permission denied for table orders
+    PostgreSQL's code: 42501.
+    orders belongs to shop_migrator, the login of k2 db migrate. To
+    get in, put the GRANT in a migration: (the command, ready to run)
+    Nothing was changed.
+  --json: the same on stderr as {"error":{"code","hint",…}}. What the SQL
+  itself reports (RAISE NOTICE) goes to stderr too.
+  psql's commands (\d, \copy) aren't SQL. With psql: k2 db run -- psql
+  (it reads the login from its environment).
+
+  Exit: 0 it ran, also with no rows · 1 PostgreSQL refused it (permission
+  denied too), time ran out, or the CSV isn't complete · 2 wrong usage, or it
+  needs --write · 3 you may not use this database
+
+SEE WHAT IS THERE
+  k2 db query --file - <<'SQL'
+  SELECT table_schema, table_name FROM information_schema.tables
+  WHERE table_schema NOT IN ('pg_catalog', 'information_schema');
+  SQL
+  k2 db query 'SELECT column_name, data_type FROM information_schema.columns
+    WHERE table_name = $1 ORDER BY ordinal_position' --param orders
+
+K2 writes neither your SQL, your values nor the password to its own logs.
+PostgreSQL's log keeps the text of a statement that fails, without the values
+(its own message can quote one). Stop the command, and the statement stops too;
+a change that isn't saved by then never is.
+EOF
+}
+
+# The words into the request: line 1 is "<json?> <seconds>", line 2 the
+# body. A usage error is _db_err's line, exit 2.
+IFS= read -r -d '' _DB_QUERY_BODY <<'PY' || true
+import json, os, stat, sys
+
+def stop(code, hint):
+    sys.stderr.write(json.dumps({"error": {"code": code, "hint": hint}}, ensure_ascii=False, separators=(",", ":")) + "\n")
+    sys.exit(2)
+
+project, words = sys.argv[1], sys.argv[2:]
+try:
+    "".join(words).encode("utf-8")
+except UnicodeEncodeError:
+    stop("usage", "the command line isn't UTF-8 text")
+body = {"project": project}
+flags, values = {}, {}
+sql, params, i = None, [], 0
+
+def value(flag):
+    global i
+    if i + 1 >= len(words):
+        stop("usage", "%s needs a value (k2 db query --help)" % flag)
+    i += 1
+    return words[i]
+
+while i < len(words):
+    w = words[i]
+    name, eq, rest = w.partition("=")
+    if w in ("--json", "--csv", "--write", "--dry-run", "--explain", "--analyze", "--test"):
+        flags[w] = True
+    elif w == "--param-null":
+        params.append(("null", None))
+    elif name in ("--param", "--param-file"):
+        params.append((name, rest if eq else value(name)))
+    elif name in ("--db", "--actor", "--file", "--limit", "--timeout"):
+        v = rest if eq else value(name)
+        if not v or (v.startswith("-") and (name, v) != ("--file", "-")):
+            stop("usage", "%s needs a value (k2 db query --help)" % name)
+        values[name] = v
+    elif w.startswith("-") and len(w.split()) == 1:
+        stop("usage", "SQL from stdin: --file -" if w == "-" else "unexpected '%s' (k2 db query --help)" % w)
+    elif sql is not None:
+        stop("usage", "unexpected '%s': the SQL is one word to your shell, in one pair of single quotes" % w)
+    else:
+        sql = w
+    i += 1
+src = values.get("--file")
+if sql is None and src is None:
+    stop("usage", "give the SQL in single quotes, or --file <path|-> (k2 db query --help)")
+if sql is not None and src is not None:
+    stop("usage", "the SQL and --file are two ways to give it: use one")
+if "--json" in flags and "--csv" in flags:
+    stop("usage", "--json and --csv are two outputs: use one")
+numbers = {}
+for name in ("--limit", "--timeout"):
+    if name in values:
+        v = values[name]
+        if not (v.isascii() and v.isdigit()) or len(v) > 9:
+            stop("usage", "%s takes a number" % name)
+        numbers[name] = int(v)
+if [src, *[v for k, v in params if k == "--param-file"]].count("-") > 1:
+    stop("usage", "stdin can be read once: one - only")
+
+MOST = 4 << 20  # what a request may carry
+
+def read(path):
+    if path == "-":
+        raw = sys.stdin.buffer.read(MOST + 1)
+    else:
+        # A file, never a pipe or a device: opening one without waiting,
+        # then asking what it is.
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    stop("usage", "%s is not a file: give a file, or - for stdin" % path)
+                raw = f.read(MOST + 1)
+        except OSError:
+            stop("not_found", "can't read the file: %s" % path)
+    if len(raw) > MOST:
+        stop("usage", "%s is over 4 MB, more than a query can carry. With psql: k2 db run -- psql" % ("stdin" if path == "-" else path))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        stop("usage", "%s isn't UTF-8 text" % ("stdin" if path == "-" else path))
+
+if "--db" in values:
+    body["db"] = values["--db"]
+if "--test" in flags:
+    body["test"] = True
+if "--actor" in values:
+    body["actor"] = values["--actor"]
+body["sql"] = sql if src is None else read(src)
+if src is not None:
+    body["file"] = True
+given = []
+for kind, v in params:
+    if kind == "--param-file":
+        v = read(v)
+        v = v[:-2] if v.endswith("\r\n") else v[:-1] if v.endswith("\n") else v
+    given.append(v)
+if given:
+    body["params"] = given
+for flag, key in (("--write", "write"), ("--dry-run", "dryRun"), ("--explain", "explain"), ("--analyze", "analyze")):
+    if flag in flags:
+        body[key] = True
+body["format"] = "json" if "--json" in flags else "csv" if "--csv" in flags else "table"
+for name, key in (("--limit", "limit"), ("--timeout", "timeout")):
+    if name in numbers:
+        body[key] = numbers[name]
+out = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+if len(out.encode("utf-8")) > MOST:
+    stop("usage", "the SQL and its values together are over 4 MB, more than a query can carry. With psql: k2 db run -- psql")
+print("%d %d" % ("--json" in flags, max(120, min(numbers.get("--timeout", 30), 600) + 30)))
+print(out)
+PY
+
+# The answer: its text on stdout, its notes on stderr, its exit code. An
+# error in words (with --json: one line of JSON), as every db command's exit.
+IFS= read -r -d '' _DB_QUERY_SHOW <<'PY' || true
+import json, sys
+status, as_json = sys.argv[1], sys.argv[2] == "1"
+raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+try:
+    v = json.loads(raw)
+except ValueError:
+    v = None
+if status == "200" and isinstance(v, dict) and isinstance(v.get("text"), str):
+    sys.stdout.buffer.write(v["text"].encode("utf-8"))
+    sys.stdout.buffer.flush()
+    for n in v.get("notes") or []:
+        sys.stderr.buffer.write((n + "\n").encode("utf-8"))
+    sys.exit(v.get("exit") or 0)
+e = v.get("error") if isinstance(v, dict) else None
+if not isinstance(e, dict):
+    e = {"code": "error", "hint": e or (raw[:400] if raw.strip() else "no answer from the K2 daemon")}
+code = e.get("code") or "error"
+text, end = e.pop("text", None), e.pop("exit", None)
+if text and not as_json:
+    sys.stderr.buffer.write((text + "\n").encode("utf-8"))
+else:
+    sys.stderr.buffer.write((json.dumps({"error": e}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+sys.exit(end or (2 if code == "usage" else 3 if status in ("401", "403") else 1))
+PY
+
+# Is this `k2 db`'s line for query? The workspace may come first.
+_db_query_line() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            query) return 0 ;;
+            --workspace|--project) [ $# -ge 2 ] || return 1; shift 2 ;;
+            --workspace=*|--project=*) shift ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+
+# k2 db query '<sql>' | --file <path|-> …
+# One reading of the words: what follows a flag that takes a value is that
+# value, never a flag, a workspace or a call for help.
+_db_query() {
+    local ws=() rest=() seen=0 help=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace|--project)
+                ws+=("$1"); shift
+                [ $# -eq 0 ] || { ws+=("$1"); shift; } ;;
+            --workspace=*|--project=*) ws+=("$1"); shift ;;
+            --param|--param-file|--db|--actor|--file|--limit|--timeout)
+                rest+=("$1"); shift
+                [ $# -eq 0 ] || { rest+=("$1"); shift; } ;;
+            --help|-h) help=1; shift ;;
+            *)
+                if [ "$seen" = 0 ] && [ "$1" = query ]; then seen=1; else rest+=("$1"); fi
+                shift ;;
+        esac
+    done
+    if [ "$help" = 1 ]; then cmd_help_db_query; exit 0; fi
+    _db_take_workspace_flags ${ws[@]+"${ws[@]}"}
+    set -- ${rest[@]+"${rest[@]}"}
+    if [ $# -eq 1 ] && [ "$1" = help ]; then cmd_help_db_query; exit 0; fi
+    local made head
+    made="$(python3 -c "$_DB_QUERY_BODY" "$(_compute_ws "")" "$@")" || exit $?
+    head="${made%%$'\n'*}"
+    _compute_split "$(K2_CP_MAX_TIME="${head#* }" _compute_send POST /cli/db/sql "${made#*$'\n'}" tcp)"
+    printf '%s' "$_CP_BODY" | python3 -c "$_DB_QUERY_SHOW" "$_CP_STATUS" "${head%% *}"
+    exit $?
+}
 # ── k2 db / k2 store (workspace data sidecar) ─────────────────────────
 
 _db_err() {
@@ -117726,6 +118097,10 @@ AGENT (workspace — identity from token, never body project=)
   run --role <name> [--db <name|id>] [--as NAME] -- <command…>
                                  as one of the database's own logins
                                  (k2 db role --help)
+  query '<sql>' [--param <value>]… [--write] [--db <name|id>] [--json | --csv]
+                                 run one SQL statement and read the result. Only
+                                 reads without --write. No psql needed.
+                                 k2 db query --help
   migrate [--dir .k2/db/migrations] [--db <name|id>]
   migrate --sql <file|-> --version <digits> --name <name> [--db <name|id>]
                                  one migration as SQL text (a CI step): run
@@ -118474,6 +118849,7 @@ _db_pg_env() {
 }
 
 cmd_db() {
+    if _db_query_line "$@"; then _db_query "$@"; fi
     if [ "${1:-}" = role ] && { [ $# -eq 1 ] || _wants_help "$@"; }; then cmd_help_db_role; exit 0; fi
     if [ $# -eq 0 ] || _wants_help "$@"; then cmd_help_db; exit 0; fi
     if [ "$1" = "home" ]; then shift; _db_home "$@"; exit $?; fi
@@ -118890,6 +119266,7 @@ else:
                 exit 2
             fi
             D_VERB="dsn" D_JSON="$as_json" D_TEST="$test" D_ACTOR="$actor" D_REF="$vref" D_DB="$db_sel" D_REVEAL="$reveal" D_AS="$ref_as" D_ROLE_REF="$ref_role" _db_py ;;
+        query) _db_query query "$@" ;;
         run)
             # 0.46.11 (F1): `k2 db run [--db X] [--test [--actor migrator]]
             # [--as NAME] -- <cmd…>`: the command gets the DSN as $NAME

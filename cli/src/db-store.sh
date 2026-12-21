@@ -1109,6 +1109,7 @@ _db_pg_env() {
 }
 
 cmd_db() {
+    if _db_query_line "$@"; then _db_query "$@"; fi
     if [ "${1:-}" = role ] && { [ $# -eq 1 ] || _wants_help "$@"; }; then cmd_help_db_role; exit 0; fi
     if [ $# -eq 0 ] || _wants_help "$@"; then cmd_help_db; exit 0; fi
     if [ "$1" = "home" ]; then shift; _db_home "$@"; exit $?; fi
@@ -1525,6 +1526,7 @@ else:
                 exit 2
             fi
             D_VERB="dsn" D_JSON="$as_json" D_TEST="$test" D_ACTOR="$actor" D_REF="$vref" D_DB="$db_sel" D_REVEAL="$reveal" D_AS="$ref_as" D_ROLE_REF="$ref_role" _db_py ;;
+        query) _db_query query "$@" ;;
         run)
             # 0.46.11 (F1): `k2 db run [--db X] [--test [--actor migrator]]
             # [--as NAME] -- <cmd…>`: the command gets the DSN as $NAME

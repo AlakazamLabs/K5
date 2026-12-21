@@ -2233,6 +2233,7 @@ _k2_takes_dashdash() {
         "compute rightsize") return 0 ;;      # compute-jobs.sh cmd_compute_rightsize
         "vault run") return 0 ;;              # migrate.sh _vault_run
         "db run") return 0 ;;                 # db-store.sh cmd_db run
+        "db query") return 0 ;;               # db-query.sh: a value may be --
         "app exec"|"app shell") return 0 ;;   # app-doctor.sh cmd_app_exec, cmd_app_shell
         # A name after `--` is a name, even one that is literally help
         # (0.46.17; the loops' `case "$_dd$1"`, see _app_says_help).

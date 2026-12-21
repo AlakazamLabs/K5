@@ -65,8 +65,8 @@ HOW MANY (the cap)
   owning-workspace cell only.
   Guest GET dsn is 403; guests never hold a DSN. Grant-path 403.
   `k2 db drop --test --yes` loads status=test only (404 if missing,
-  never the live Skin). No `migrate --test` — apply SQL via psql
-  on the migrator DSN. Do not point destructive tests at the live DB.
+  never the live Skin). No `migrate --test`: apply SQL with
+  `k2 db query --test --actor migrator --write --file <file>`. Do not point destructive tests at the live DB.
 
 PASSPORT VS OWNERSHIP
   `db_agent_access` (off / read / write, default off) only gates
@@ -83,6 +83,7 @@ AGENT VERBS (workspace identity from the token)
   k2 db run --role <name> -- <cmd>
   k2 db role add | set | password | join | leave | drop | list
   k2 db history
+  k2 db query '<sql>' [--param <value>]… [--write] [--json | --csv]
   k2 db migrate [--dir .k2/db/migrations] [--db <name>]
   k2 db dump / restore <workspace-relative-file> [--db <name>]
     A restore brings the rows back, never access: who may use the
@@ -116,6 +117,12 @@ NAMED CLUSTERS (the owner, or the Postgres-versions switch)
   k2 db clusters --health --json     archiver: archivedCount,
     lastArchivedAt, failedCount, lastFailedAt, currentLsn (text LSN,
     0/1A2B3C4D); all null when the cluster isn't running.
+
+READ A DATABASE (no psql, no script)
+  k2 db query 'SELECT * FROM orders WHERE status = $1' --param open
+  As the login `k2 db run` gives. Only reads; --write to change data,
+  --write --dry-run to see a change first. Values go in --param, never
+  in the SQL. --json for programs. All of it: k2 db query --help.
 
 DSN
   `k2 db dsn` prints it without its password (0.46.11). A command that

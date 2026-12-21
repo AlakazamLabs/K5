@@ -180,6 +180,7 @@ ALLOWLIST=(
   "db_roles::kept_real_pg::real_pg_k2_s_roles_reach_the_agent_s_roles_only_as_recorded" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::kept_real_pg::real_pg_nobody_waits_for_a_dump" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "sql::pgmove::roles_real_pg::real_pg_a_database_with_roles_moves_there_and_back" # REALPG_ROLEMOVE=1 and both majors' Postgres binaries (it makes its own servers; scripts/test/db-restore-drills.sh rolemove)
+  "db_query::real_pg::real_pg_a_query_reads_changes_and_refuses" # REALPG_DBQUERY=1 and Postgres binaries (it makes its own server; scripts/test/db-query-drills.sh runs it on 16 and 17)
   "import_supabase::real_pg::real_pg_import_supabase_end_to_end" # REALPG_IMPORT=1 and Postgres 17 binaries (it makes its own two servers)
   "sql::import_supabase::trial_real_pg::real_pg_reference_app_trial_end_to_end" # REALPG_TRIAL=1 and Postgres 17 binaries (it makes its own server)
   "ops::migrate_ci::real_pg::real_pg_ci_migrations_settle_deferred_work_before_the_check" # REALPG_CIMIGRATE=1 and Postgres binaries (it makes its own server; a Linux compute job)
