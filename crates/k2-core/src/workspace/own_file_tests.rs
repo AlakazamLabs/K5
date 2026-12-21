@@ -1092,338 +1092,6 @@ fn a_sandboxed_session_is_remembered() {
     }
 }
 
-/// Where a link may lead has four limits, each on its own, for a file (by
-/// [`open_linked`], to read and to edit) and for a folder on the way.
-#[test]
-fn a_link_leads_only_within_the_four_limits() {
-    let p = Place::new("off");
-    for (id, mode, boxed) in [("fenced", "fence", None), ("boxed", "off", Some("overlay")), ("open", "off", None)] {
-        p.at(&format!("{id}/sub/x.env"), "theirs");
-        crate::db::shared()
-            .lock()
-            .execute(
-                "INSERT INTO projects (id, path, name, handle, isolation_mode, sandbox_fs_mode) VALUES (?1, ?2, ?1, ?1, ?3, ?4)",
-                rusqlite::params![id, p.home.path().join(id).to_string_lossy(), mode, boxed],
-            )
-            .unwrap();
-    }
-    p.at("shared/x.env", "shared");
-    let token = p.at(".ssh/x.env", "key");
-    let own = p.at(".k2/x.env", "token");
-    let (file, folder) = (p.ws.join("x.env"), p.ws.join("sub"));
-    let said = |to: &Path| -> [bool; 4] {
-        for l in [&file, &folder] {
-            let _ = fs::remove_file(l);
-        }
-        symlink(to, &file).unwrap();
-        symlink(to.parent().unwrap(), &folder).unwrap();
-        let real = fs::canonicalize(to).unwrap();
-        [
-            open_linked(&p.path(), &file).is_ok_and(|f| f.is_some()),
-            open_linked_to_edit(&p.path(), &real).is_ok_and(|f| f.is_some()),
-            may_follow(&p.path(), &real, true).is_ok(),
-            write(&p.path(), &folder.join("made"), "x").is_ok(),
-        ]
-    };
-    let at = |rel: &str| p.home.path().join(rel);
-    let (yes, no) = ([true; 4], [false; 4]);
-    assert_eq!(said(&at("shared/x.env")), yes, "a file kept elsewhere");
-    assert_eq!(said(&at("open/sub/x.env")), yes, "in a workspace that isn't held");
-    assert_eq!(said(&token), no, "a credential folder");
-    assert_eq!(said(&own), no, "the product's own folder");
-    assert_eq!(said(&at("fenced/sub/x.env")), no, "a fenced workspace");
-    assert_eq!(said(&at("boxed/sub/x.env")), no, "one with sandboxed sessions");
-    // One nested in this workspace is another's too.
-    let inner = p.at("agents/billing/inner/x.env", "theirs");
-    crate::db::shared()
-        .lock()
-        .execute(
-            "INSERT INTO projects (id, path, name, handle, isolation_mode) VALUES ('inner', ?1, 'inner', 'inner', 'fence')",
-            [inner.parent().unwrap().to_string_lossy()],
-        )
-        .unwrap();
-    assert_eq!(said(&inner), no, "a held workspace inside this one");
-    // Somebody who gets no more than the workspaces.
-    crate::terminal::write_floor::with_acting(Some("mo".into()), || {
-        assert!(held(&p.path()));
-        assert_eq!(said(&at("shared/x.env")), no, "a login below Admin");
-    });
-    let guest = crate::terminal::write_floor::Credential::of(&format!("{}x", crate::skin::SKIN_KEY_PREFIX));
-    crate::terminal::write_floor::with_credential(Some(guest), || {
-        assert!(held(&p.path()));
-        assert_eq!(said(&at("shared/x.env")), no, "an App's guest");
-    });
-    // A second name, whatever it is a name for.
-    fs::remove_file(&file).unwrap();
-    for f in [&token, &at("shared/x.env")] {
-        fs::hard_link(f, &file).unwrap();
-        assert!(open_linked(&p.path(), &file).is_err() && open_linked_to_edit(&p.path(), &fs::canonicalize(&file).unwrap()).is_err(), "{}", f.display());
-        fs::remove_file(&file).unwrap();
-    }
-    // Nothing there; a pipe is never waited on; an edit doesn't cut.
-    assert!(open_linked(&p.path(), &file).unwrap().is_none() && open_linked_to_edit(&p.path(), &file).unwrap().is_none());
-    let c = std::ffi::CString::new(file.to_string_lossy().as_bytes()).unwrap();
-    // SAFETY: a NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    assert!(open_linked(&p.path(), &file).is_err() && open_linked_to_edit(&p.path(), &file).is_err());
-    assert_eq!(fs::read_to_string(at("shared/x.env")).unwrap(), "shared");
-}
-
-/// A workspace that has had sandboxed sessions counts as fenced on both
-/// sides of a shared .md file: it reads none outside, and none of its own is
-/// read elsewhere.
-#[test]
-fn a_shared_md_stays_in_a_workspace_with_sandboxed_sessions() {
-    let p = Place::new("sandboxed");
-    p.link(&p.at("notes/shared-role.md", "Shared\n"));
-    assert!(p.body().is_err());
-    drop(p);
-    let p = Place::new("off");
-    let boxed = other_workspace(&p, "boxed", "off");
-    crate::db::shared().lock().execute("UPDATE projects SET sandbox_fs_mode = 'overlay' WHERE id = 'boxed'", []).unwrap();
-    p.link(&boxed.join("docs/notes.md"));
-    assert!(p.body().is_err());
-    crate::db::shared().lock().execute("UPDATE projects SET sandbox_fs_mode = NULL WHERE id = 'boxed'", []).unwrap();
-    assert_eq!(p.body(), Ok(Some("Their notes\n".into())));
-}
-
-/// A login below Admin starts the agent of a workspace whose `.k2` is kept
-/// elsewhere: the agent gets its role and the project's text like when its
-/// owner starts it, whether AGENTS.md is there already or not.
-#[test]
-fn an_agent_started_by_a_login_below_admin_has_its_role() {
-    let started = |owner_first: bool| {
-        let p = Place::new("off");
-        fs::remove_dir_all(p.ws.join(".k2")).unwrap();
-        let out = p.linked_dir(".k2", "sync/billing");
-        fs::create_dir_all(out.join("agent")).unwrap();
-        fs::write(out.join("agent/ROLE.md"), "---\nname: billing\ntype: custom\n---\n\ntext-of-the-role\n").unwrap();
-        fs::write(out.join("PROJECT.md"), "# Project\n\ntext-of-the-project\n").unwrap();
-        if owner_first {
-            crate::workspace::skill_regen::ensure_agents_md_if_missing(&p.path());
-        }
-        crate::terminal::write_floor::with_acting(Some("mo".into()), || {
-            assert!(held(&p.path()), "links out aren't followed for it");
-            let launch = crate::workspace::agent_launch::k2_agents_build_launch(p.path(), "billing".into(), None, None, None, None).expect("a launch");
-            let file = fs::read_to_string(crate::workspace_dot_dir(p.path()).join("AGENTS.md")).unwrap_or_default();
-            let given = format!("{launch}\n{file}");
-            [
-                ("the start's own text has the role", launch.to_string().contains("text-of-the-role")),
-                ("role", given.contains("text-of-the-role")),
-                ("project", given.contains("text-of-the-project")),
-                ("AGENTS.md is there", !file.is_empty()),
-            ]
-        })
-    };
-    for owner_first in [true, false] {
-        let got = started(owner_first);
-        assert!(got.iter().all(|(_, ok)| *ok), "AGENTS.md there before: {owner_first}: {got:?}");
-    }
-}
-
-/// A guest: a login below Admin, then an App's.
-fn as_each_guest(f: impl Fn(&str)) {
-    crate::terminal::write_floor::with_acting(Some("mo".into()), || f("a login below Admin"));
-    let pass = crate::terminal::write_floor::Credential::of(&format!("{}x", crate::skin::SKIN_KEY_PREFIX));
-    crate::terminal::write_floor::with_credential(Some(pass), || f("an App's guest"));
-}
-
-/// Nothing a guest asks for by name comes from outside the workspace: not
-/// through a `.k2` kept elsewhere, not from a shared .md file. The person
-/// whose workspace it is gets it.
-#[test]
-fn a_guest_gets_no_text_from_outside_the_workspace() {
-    let p = Place::new("off");
-    fs::remove_dir_all(p.ws.join(".k2")).unwrap();
-    let out = p.linked_dir(".k2", "sync/billing");
-    for (f, text) in [
-        ("agent/ROLE.md", "---\nname: billing\ntype: custom\n---\n\ntext-outside\n"),
-        ("PROJECT.md", "text-outside\n"),
-        ("AGENTS.md", "text-outside\n"),
-        ("context/house.md", "text-outside\n"),
-        ("skills/helper/SKILL.md", "---\nname: helper\n---\n\ntext-outside\n"),
-        ("wiki/Home.md", "text-outside\n"),
-        ("heartbeats/daily/WAKEUP.md", "text-outside\n"),
-        ("review-checklist.md", "- [ ] text-outside\n"),
-        ("inbox/ONE.md", "text-outside\n"),
-    ] {
-        fs::create_dir_all(out.join(f).parent().unwrap()).unwrap();
-        fs::write(out.join(f), text).unwrap();
-    }
-    symlink(p.at("shared/note.md", "text-outside\n"), p.ws.join("note.md")).unwrap();
-    let path = p.path();
-    let file = |rel: &str| p.ws.join(rel);
-    let asked = || -> Vec<(&'static str, String)> {
-        vec![
-            ("the role", format!("{:?}", body(&path, &file(".k2/agent/ROLE.md")))),
-            ("its first part", format!("{:?}", head(&path, &file(".k2/agent/ROLE.md")))),
-            ("the project's text", format!("{:?}", body_in_dot_dir(&file(".k2/PROJECT.md")))),
-            ("the context", format!("{:?}", text(&path, &file(".k2/context/house.md"), BODY_BYTES))),
-            ("AGENTS.md", format!("{:?}", in_dot_dir(&file(".k2/AGENTS.md"), BODY_BYTES))),
-            ("a skill", format!("{:?}", crate::skills::crud::profile(&path, "helper"))),
-            ("a wiki note", format!("{:?}", crate::wiki::read_note(&p.ws, "Home.md").map(|n| n.body))),
-            ("a wake prompt", format!("{:?}", body(&path, &file(".k2/heartbeats/daily/WAKEUP.md")))),
-            ("a review list", format!("{:?}", crate::review_checklist::read(&path))),
-            ("a named file", format!("{:?}", open_linked(&path, &file("note.md")).map(|f| f.map(|(mut f, _)| { let mut t = String::new(); f.read_to_string(&mut t).unwrap(); t })))),
-            ("a shared file", format!("{:?}", body(&path, &file("note.md")))),
-        ]
-    };
-    for (what, got) in asked() {
-        assert!(got.contains("text-outside"), "{what}, for its own people: {got}");
-    }
-    as_each_guest(|who| {
-        for (what, got) in asked() {
-            assert!(!got.contains("text-outside"), "{what}, {who}: {got}");
-        }
-        assert!(write(&path, &file(".k2/AGENTS.md"), "x").is_err() && make_dir(&path, &file(".k2/context/new")).is_err(), "{who}: nor written");
-    });
-    assert_eq!(fs::read_to_string(out.join("AGENTS.md")).unwrap(), "text-outside\n");
-}
-
-/// The agent's name is one answer for everybody, whoever asks first after
-/// its role file changed; nobody is told about a guest's refusal.
-#[test]
-fn a_guest_who_asks_first_leaves_the_agents_name_right() {
-    use crate::workspace::display::{agent_display_name, invalidate_agent_display_name_cache};
-    let p = Place::new("off");
-    fs::remove_dir_all(p.ws.join(".k2")).unwrap();
-    let out = p.linked_dir(".k2", "sync/billing");
-    fs::create_dir_all(out.join("agent")).unwrap();
-    let name = |n: &str, shared: bool| {
-        let _ = fs::remove_file(out.join("agent/ROLE.md"));
-        let text = format!("---\nname: billing\ndisplay_name: {n}\ntype: custom\n---\n\ntext\n");
-        if shared {
-            symlink(p.at("shared/role.md", &text), out.join("agent/ROLE.md")).unwrap();
-        } else {
-            fs::write(out.join("agent/ROLE.md"), text).unwrap();
-        }
-        invalidate_agent_display_name_cache(&p.path());
-    };
-    for (n, shared) in [("Ada", false), ("Bo", true)] {
-        name(n, shared);
-        as_each_guest(|who| {
-            invalidate_agent_display_name_cache(&p.path());
-            assert_eq!(agent_display_name(&p.path()), n, "{who}");
-            assert_eq!(crate::workspace::agent_identity::find_primary_agent(&p.path()).as_deref(), Some("billing"), "{who}");
-            assert!(body(&p.path(), &p.role).is_err(), "{who}: its text is still refused");
-        });
-        assert_eq!(agent_display_name(&p.path()), n, "its owner, after them");
-    }
-}
-
-/// A role that several workspaces share by a link arrives when a guest
-/// starts the agent, like when its owner does.
-#[test]
-fn a_shared_role_arrives_when_a_guest_starts_the_agent() {
-    let p = Place::new("off");
-    p.link(&p.at("shared/role.md", "---\nname: billing\ntype: custom\n---\n\ntext-of-the-role\n"));
-    as_each_guest(|who| {
-        let launch = crate::workspace::agent_launch::k2_agents_build_launch(p.path(), "billing".into(), None, None, None, None).expect("a launch");
-        assert!(launch.to_string().contains("text-of-the-role"), "{who}: {launch}");
-        assert!(body(&p.path(), &p.role).is_err(), "{who}: only at the start");
-    });
-}
-
-/// The other limits are whole at a start too: K2's own folder, a credential
-/// folder, a held workspace on either side, another workspace's own folder,
-/// a second name. The session is told what is missing.
-#[test]
-fn a_start_for_a_guest_keeps_the_other_limits_and_says_what_is_missing() {
-    for (mode, to) in [("off", ".k2/x"), ("off", ".ssh/x"), ("off", "agents/fenced/sub"), ("off", "agents/open/.k2"), ("fence", "sync/x"), ("sandboxed", "sync/x")] {
-        let p = Place::new(mode);
-        other_workspace(&p, "fenced", "fence");
-        other_workspace(&p, "open", "off");
-        fs::remove_dir_all(p.ws.join(".k2")).unwrap();
-        let out = p.linked_dir(".k2", to);
-        fs::create_dir_all(out.join("agent")).unwrap();
-        fs::write(out.join("agent/ROLE.md"), "---\nname: billing\ntype: custom\n---\n\ntext-of-the-role\n").unwrap();
-        let _ = fs::remove_file(out.join("AGENTS.md"));
-        as_each_guest(|who| {
-            let launch = crate::workspace::agent_launch::k2_agents_build_launch(p.path(), "billing".into(), None, None, None, None);
-            let said = format!("{launch:?}");
-            assert!(!said.contains("text-of-the-role"), "{mode} {to}, {who}: {said}");
-            assert!(said.contains("starts without the project's text") && said.contains("AGENTS.md"), "{mode} {to}, {who} says so: {said}");
-        });
-        assert!(!out.join("AGENTS.md").exists(), "{mode} {to}");
-    }
-    let p = Place::new("off");
-    fs::hard_link(p.at("shared/role.md", "text-of-the-role\n"), &p.role).unwrap();
-    as_each_guest(|who| assert!(persona_head(&p.path(), &p.role).is_err(), "{who}: a second name"));
-}
-
-/// What K2 reads and writes for itself ends with the piece that does it, on
-/// a panic too, stays on its thread, and is only for K2's fixed names.
-#[test]
-fn k2s_own_part_of_a_guests_request_ends_with_it() {
-    let p = Place::new("off");
-    fs::remove_dir_all(p.ws.join(".k2")).unwrap();
-    let out = p.linked_dir(".k2", "sync/billing");
-    fs::create_dir_all(out.join("agent")).unwrap();
-    for f in ["AGENTS.md", "notes.md", "agent/WAKEUP.md"] {
-        fs::write(out.join(f), "text-outside\n").unwrap();
-    }
-    let reads = |f: &str| body(&p.path(), &p.ws.join(".k2").join(f)).is_ok();
-    let writes = |f: &str| write(&p.path(), &p.ws.join(".k2").join(f), "x").is_ok();
-    as_each_guest(|who| {
-        at_start(|| {
-            assert!(reads("AGENTS.md") && writes("AGENTS.md") && writes("context/roster.md"), "{who}");
-            for other in ["notes.md", "agent/WAKEUP.md"] {
-                assert!(!reads(other) && !writes(other), "{who}: {other} isn't K2's");
-            }
-            assert!(!writes("agent/ROLE.md") && !writes("PROJECT.md"), "{who}: a person's text isn't written");
-            let (path, file) = (p.path(), p.ws.join(".k2/AGENTS.md"));
-            let there = std::thread::spawn(move || crate::terminal::write_floor::with_acting(Some("mo".into()), || body(&path, &file).is_ok())).join().unwrap();
-            assert!(!there, "{who}: not on another thread");
-        });
-        assert!(!reads("AGENTS.md") && !writes("AGENTS.md"), "{who}: after it");
-        let quiet = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| at_start(|| panic!("a start that fails"))));
-        assert!(quiet.is_err() && !reads("AGENTS.md"), "{who}: after a panic");
-    });
-}
-
-/// Only the two places enter it.
-#[test]
-fn k2s_own_part_is_entered_in_two_places() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found: Vec<String> = Vec::new();
-    fn walk(d: &Path, out: &mut Vec<String>) {
-        for e in fs::read_dir(d).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") && !p.to_string_lossy().ends_with("own_file_tests.rs") {
-                let text = fs::read_to_string(&p).unwrap();
-                for call in ["at_start(||", "persona_head(project_path", "itself::within("] {
-                    if text.contains(call) {
-                        out.push(format!("{} {call}", p.file_name().unwrap().to_string_lossy()));
-                    }
-                }
-            }
-        }
-    }
-    walk(&src, &mut found);
-    found.sort();
-    assert_eq!(
-        found,
-        ["agent_identity.rs persona_head(project_path", "agent_launch.rs at_start(||", "display.rs persona_head(project_path", "own_file.rs itself::within(", "own_file.rs persona_head(project_path"]
-    );
-}
-
-/// A home folder that is the workspace reads the host's packs and changes
-/// none, by any of the ways a file is made or edited.
-#[test]
-fn a_home_workspace_changes_none_of_the_hosts_packs() {
-    let _db = crate::db::scoped_for_test();
-    let home = TempHome::new();
-    let ws = fs::canonicalize(home.path()).unwrap();
-    let path = ws.to_string_lossy().into_owned();
-    let pack = ws.join(crate::paths::k2_home().file_name().unwrap()).join("context/catalog/packs/x.md");
-    fs::create_dir_all(pack.parent().unwrap()).unwrap();
-    fs::write(&pack, "packs\n").unwrap();
-    assert!(open_linked(&path, &pack).unwrap().is_some() && may_follow(&path, &pack, false).is_ok() && !in_closed_folder(&ws, &pack, false));
-    assert!(open_linked_to_edit(&path, &pack).is_err() && may_follow(&path, &pack, true).is_err() && in_closed_folder(&ws, &pack, true));
-}
-
 /// A rejected review puts its items in the workspace's own inbox: the text
 /// of a file outside isn't copied into it, no folder is made through a link,
 /// and an item leaves `done` only once it is in the inbox.
@@ -1672,35 +1340,6 @@ fn the_wiki_index_takes_a_notes_text_only_from_where_it_may() {
     }
 }
 
-/// The wiki's index goes into no held workspace and no other workspace's own
-/// folder, and an App's guest or a login below Admin gets only what is in the
-/// workspace.
-#[test]
-fn the_wiki_index_goes_into_no_other_workspace_that_keeps_to_itself() {
-    let p = Place::new("off");
-    let wiki = p.ws.join(".k2/wiki");
-    fs::create_dir_all(&wiki).unwrap();
-    for (id, mode) in [("fenced", "fence"), ("open", "off")] {
-        let ws = other_workspace(&p, id, mode);
-        fs::create_dir_all(ws.join(".k2/wiki")).unwrap();
-        for (f, name) in [("docs/D.md", "docs"), (".k2/wiki/W.md", "own")] {
-            fs::write(ws.join(f), format!("---\ntitle: {id}-{name}\n---\n")).unwrap();
-        }
-        symlink(ws.join("docs"), wiki.join(format!("{id}-docs"))).unwrap();
-        symlink(ws.join(".k2/wiki"), wiki.join(format!("{id}-wiki"))).unwrap();
-        symlink(ws.join(".k2/wiki/W.md"), wiki.join(format!("{id}.md"))).unwrap();
-    }
-    p.at("vault/V.md", "---\ntitle: vault\n---\n");
-    symlink(p.home.path().join("vault"), wiki.join("vault")).unwrap();
-    let titles = || {
-        let mut t: Vec<String> = crate::wiki::build_index(&p.ws).expect("the index").nodes.into_iter().map(|n| n.title).collect();
-        t.sort();
-        t
-    };
-    assert_eq!(titles(), ["fenced", "notes", "open", "open-docs", "vault"]);
-    crate::terminal::write_floor::with_acting(Some("mo".into()), || assert_eq!(titles(), ["fenced", "open"]));
-}
-
 /// Folders that link to each other over and over are each walked once, and a
 /// home workspace's wiki doesn't list the product's own folder.
 #[test]
@@ -1765,4 +1404,365 @@ fn a_home_workspace_attaches_only_its_own_files() {
     fs::remove_file(ws.join("notes.md")).unwrap();
     symlink(used.join("state.db"), ws.join("notes.md")).unwrap();
     assert_eq!(resolve_now(&ws, &att), None);
+}
+
+/// Where a link may lead has four limits, each on its own, for a file (by
+/// [`open_linked`], to read and to edit) and for a folder on the way.
+#[test]
+fn a_link_leads_only_within_the_four_limits() {
+    let p = Place::new("off");
+    for (id, mode, boxed) in [("fenced", "fence", None), ("boxed", "off", Some("overlay")), ("open", "off", None)] {
+        p.at(&format!("{id}/sub/x.env"), "theirs");
+        crate::db::shared()
+            .lock()
+            .execute(
+                "INSERT INTO projects (id, path, name, handle, isolation_mode, sandbox_fs_mode) VALUES (?1, ?2, ?1, ?1, ?3, ?4)",
+                rusqlite::params![id, p.home.path().join(id).to_string_lossy(), mode, boxed],
+            )
+            .unwrap();
+    }
+    p.at("shared/x.env", "shared");
+    let token = p.at(".ssh/x.env", "key");
+    let own = p.at(".k2/x.env", "token");
+    let (file, folder) = (p.ws.join("x.env"), p.ws.join("sub"));
+    let said = |to: &Path| -> [bool; 4] {
+        for l in [&file, &folder] {
+            let _ = fs::remove_file(l);
+        }
+        symlink(to, &file).unwrap();
+        symlink(to.parent().unwrap(), &folder).unwrap();
+        let real = fs::canonicalize(to).unwrap();
+        [
+            open_linked(&p.path(), &file).is_ok_and(|f| f.is_some()),
+            open_linked_to_edit(&p.path(), &real).is_ok_and(|f| f.is_some()),
+            may_follow(&p.path(), &real, true).is_ok(),
+            write(&p.path(), &folder.join("made"), "x").is_ok(),
+        ]
+    };
+    let at = |rel: &str| p.home.path().join(rel);
+    let (yes, no) = ([true; 4], [false; 4]);
+    assert_eq!(said(&at("shared/x.env")), yes, "a file kept elsewhere");
+    assert_eq!(said(&at("open/sub/x.env")), yes, "in a workspace that isn't held");
+    assert_eq!(said(&token), no, "a credential folder");
+    assert_eq!(said(&own), no, "the product's own folder");
+    assert_eq!(said(&at("fenced/sub/x.env")), no, "a fenced workspace");
+    assert_eq!(said(&at("boxed/sub/x.env")), no, "one with sandboxed sessions");
+    // One nested in this workspace is another's too.
+    let inner = p.at("agents/billing/inner/x.env", "theirs");
+    crate::db::shared()
+        .lock()
+        .execute(
+            "INSERT INTO projects (id, path, name, handle, isolation_mode) VALUES ('inner', ?1, 'inner', 'inner', 'fence')",
+            [inner.parent().unwrap().to_string_lossy()],
+        )
+        .unwrap();
+    assert_eq!(said(&inner), no, "a held workspace inside this one");
+    // Somebody who gets no more than the workspaces.
+    crate::terminal::write_floor::with_acting(Some("mo".into()), || {
+        assert!(held(&p.path()));
+        assert_eq!(said(&at("shared/x.env")), no, "a login below Admin");
+    });
+    let guest = crate::terminal::write_floor::Credential::of(&format!("{}x", crate::skin::SKIN_KEY_PREFIX));
+    crate::terminal::write_floor::with_credential(Some(guest), || {
+        assert!(held(&p.path()));
+        assert_eq!(said(&at("shared/x.env")), no, "an App's guest");
+    });
+    // A second name, whatever it is a name for.
+    fs::remove_file(&file).unwrap();
+    for f in [&token, &at("shared/x.env")] {
+        fs::hard_link(f, &file).unwrap();
+        assert!(open_linked(&p.path(), &file).is_err() && open_linked_to_edit(&p.path(), &fs::canonicalize(&file).unwrap()).is_err(), "{}", f.display());
+        fs::remove_file(&file).unwrap();
+    }
+    // Nothing there; a pipe is never waited on; an edit doesn't cut.
+    assert!(open_linked(&p.path(), &file).unwrap().is_none() && open_linked_to_edit(&p.path(), &file).unwrap().is_none());
+    let c = std::ffi::CString::new(file.to_string_lossy().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(open_linked(&p.path(), &file).is_err() && open_linked_to_edit(&p.path(), &file).is_err());
+    assert_eq!(fs::read_to_string(at("shared/x.env")).unwrap(), "shared");
+}
+
+/// A workspace that has had sandboxed sessions counts as fenced on both
+/// sides of a shared .md file: it reads none outside, and none of its own is
+/// read elsewhere.
+#[test]
+fn a_shared_md_stays_in_a_workspace_with_sandboxed_sessions() {
+    let p = Place::new("sandboxed");
+    p.link(&p.at("notes/shared-role.md", "Shared\n"));
+    assert!(p.body().is_err());
+    drop(p);
+    let p = Place::new("off");
+    let boxed = other_workspace(&p, "boxed", "off");
+    crate::db::shared().lock().execute("UPDATE projects SET sandbox_fs_mode = 'overlay' WHERE id = 'boxed'", []).unwrap();
+    p.link(&boxed.join("docs/notes.md"));
+    assert!(p.body().is_err());
+    crate::db::shared().lock().execute("UPDATE projects SET sandbox_fs_mode = NULL WHERE id = 'boxed'", []).unwrap();
+    assert_eq!(p.body(), Ok(Some("Their notes\n".into())));
+}
+
+/// The wiki's index goes into no held workspace and no other workspace's own
+/// folder, and an App's guest or a login below Admin gets only what is in the
+/// workspace.
+#[test]
+fn the_wiki_index_goes_into_no_other_workspace_that_keeps_to_itself() {
+    let p = Place::new("off");
+    let wiki = p.ws.join(".k2/wiki");
+    fs::create_dir_all(&wiki).unwrap();
+    for (id, mode) in [("fenced", "fence"), ("open", "off")] {
+        let ws = other_workspace(&p, id, mode);
+        fs::create_dir_all(ws.join(".k2/wiki")).unwrap();
+        for (f, name) in [("docs/D.md", "docs"), (".k2/wiki/W.md", "own")] {
+            fs::write(ws.join(f), format!("---\ntitle: {id}-{name}\n---\n")).unwrap();
+        }
+        symlink(ws.join("docs"), wiki.join(format!("{id}-docs"))).unwrap();
+        symlink(ws.join(".k2/wiki"), wiki.join(format!("{id}-wiki"))).unwrap();
+        symlink(ws.join(".k2/wiki/W.md"), wiki.join(format!("{id}.md"))).unwrap();
+    }
+    p.at("vault/V.md", "---\ntitle: vault\n---\n");
+    symlink(p.home.path().join("vault"), wiki.join("vault")).unwrap();
+    let titles = || {
+        let mut t: Vec<String> = crate::wiki::build_index(&p.ws).expect("the index").nodes.into_iter().map(|n| n.title).collect();
+        t.sort();
+        t
+    };
+    assert_eq!(titles(), ["fenced", "notes", "open", "open-docs", "vault"]);
+    crate::terminal::write_floor::with_acting(Some("mo".into()), || assert_eq!(titles(), ["fenced", "open"]));
+}
+
+/// A login below Admin starts the agent of a workspace whose `.k2` is kept
+/// elsewhere: the agent gets its role and the project's text like when its
+/// owner starts it, whether AGENTS.md is there already or not.
+#[test]
+fn an_agent_started_by_a_login_below_admin_has_its_role() {
+    let started = |owner_first: bool| {
+        let p = Place::new("off");
+        fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+        let out = p.linked_dir(".k2", "sync/billing");
+        fs::create_dir_all(out.join("agent")).unwrap();
+        fs::write(out.join("agent/ROLE.md"), "---\nname: billing\ntype: custom\n---\n\ntext-of-the-role\n").unwrap();
+        fs::write(out.join("PROJECT.md"), "# Project\n\ntext-of-the-project\n").unwrap();
+        if owner_first {
+            crate::workspace::skill_regen::ensure_agents_md_if_missing(&p.path());
+        }
+        crate::terminal::write_floor::with_acting(Some("mo".into()), || {
+            assert!(held(&p.path()), "links out aren't followed for it");
+            let launch = crate::workspace::agent_launch::k2_agents_build_launch(p.path(), "billing".into(), None, None, None, None).expect("a launch");
+            let file = fs::read_to_string(crate::workspace_dot_dir(p.path()).join("AGENTS.md")).unwrap_or_default();
+            let given = format!("{launch}\n{file}");
+            [
+                ("the start's own text has the role", launch.to_string().contains("text-of-the-role")),
+                ("role", given.contains("text-of-the-role")),
+                ("project", given.contains("text-of-the-project")),
+                ("AGENTS.md is there", !file.is_empty()),
+            ]
+        })
+    };
+    for owner_first in [true, false] {
+        let got = started(owner_first);
+        assert!(got.iter().all(|(_, ok)| *ok), "AGENTS.md there before: {owner_first}: {got:?}");
+    }
+}
+
+/// A guest: a login below Admin, then an App's.
+fn as_each_guest(f: impl Fn(&str)) {
+    crate::terminal::write_floor::with_acting(Some("mo".into()), || f("a login below Admin"));
+    let pass = crate::terminal::write_floor::Credential::of(&format!("{}x", crate::skin::SKIN_KEY_PREFIX));
+    crate::terminal::write_floor::with_credential(Some(pass), || f("an App's guest"));
+}
+
+/// Nothing a guest asks for by name comes from outside the workspace: not
+/// through a `.k2` kept elsewhere, not from a shared .md file. The person
+/// whose workspace it is gets it.
+#[test]
+fn a_guest_gets_no_text_from_outside_the_workspace() {
+    let p = Place::new("off");
+    fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+    let out = p.linked_dir(".k2", "sync/billing");
+    for (f, text) in [
+        ("agent/ROLE.md", "---\nname: billing\ntype: custom\n---\n\ntext-outside\n"),
+        ("PROJECT.md", "text-outside\n"),
+        ("AGENTS.md", "text-outside\n"),
+        ("context/house.md", "text-outside\n"),
+        ("skills/helper/SKILL.md", "---\nname: helper\n---\n\ntext-outside\n"),
+        ("wiki/Home.md", "text-outside\n"),
+        ("heartbeats/daily/WAKEUP.md", "text-outside\n"),
+        ("review-checklist.md", "- [ ] text-outside\n"),
+        ("inbox/ONE.md", "text-outside\n"),
+    ] {
+        fs::create_dir_all(out.join(f).parent().unwrap()).unwrap();
+        fs::write(out.join(f), text).unwrap();
+    }
+    symlink(p.at("shared/note.md", "text-outside\n"), p.ws.join("note.md")).unwrap();
+    let path = p.path();
+    let file = |rel: &str| p.ws.join(rel);
+    let asked = || -> Vec<(&'static str, String)> {
+        vec![
+            ("the role", format!("{:?}", body(&path, &file(".k2/agent/ROLE.md")))),
+            ("its first part", format!("{:?}", head(&path, &file(".k2/agent/ROLE.md")))),
+            ("the project's text", format!("{:?}", body_in_dot_dir(&file(".k2/PROJECT.md")))),
+            ("the context", format!("{:?}", text(&path, &file(".k2/context/house.md"), BODY_BYTES))),
+            ("AGENTS.md", format!("{:?}", in_dot_dir(&file(".k2/AGENTS.md"), BODY_BYTES))),
+            ("a skill", format!("{:?}", crate::skills::crud::profile(&path, "helper"))),
+            ("a wiki note", format!("{:?}", crate::wiki::read_note(&p.ws, "Home.md").map(|n| n.body))),
+            ("a wake prompt", format!("{:?}", body(&path, &file(".k2/heartbeats/daily/WAKEUP.md")))),
+            ("a review list", format!("{:?}", crate::review_checklist::read(&path))),
+            ("a named file", format!("{:?}", open_linked(&path, &file("note.md")).map(|f| f.map(|(mut f, _)| { let mut t = String::new(); f.read_to_string(&mut t).unwrap(); t })))),
+            ("a shared file", format!("{:?}", body(&path, &file("note.md")))),
+        ]
+    };
+    for (what, got) in asked() {
+        assert!(got.contains("text-outside"), "{what}, for its own people: {got}");
+    }
+    as_each_guest(|who| {
+        for (what, got) in asked() {
+            assert!(!got.contains("text-outside"), "{what}, {who}: {got}");
+        }
+        assert!(write(&path, &file(".k2/AGENTS.md"), "x").is_err() && make_dir(&path, &file(".k2/context/new")).is_err(), "{who}: nor written");
+    });
+    assert_eq!(fs::read_to_string(out.join("AGENTS.md")).unwrap(), "text-outside\n");
+}
+
+/// The agent's name is one answer for everybody, whoever asks first after
+/// its role file changed; nobody is told about a guest's refusal.
+#[test]
+fn a_guest_who_asks_first_leaves_the_agents_name_right() {
+    use crate::workspace::display::{agent_display_name, invalidate_agent_display_name_cache};
+    let p = Place::new("off");
+    fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+    let out = p.linked_dir(".k2", "sync/billing");
+    fs::create_dir_all(out.join("agent")).unwrap();
+    let name = |n: &str, shared: bool| {
+        let _ = fs::remove_file(out.join("agent/ROLE.md"));
+        let text = format!("---\nname: billing\ndisplay_name: {n}\ntype: custom\n---\n\ntext\n");
+        if shared {
+            symlink(p.at("shared/role.md", &text), out.join("agent/ROLE.md")).unwrap();
+        } else {
+            fs::write(out.join("agent/ROLE.md"), text).unwrap();
+        }
+        invalidate_agent_display_name_cache(&p.path());
+    };
+    for (n, shared) in [("Ada", false), ("Bo", true)] {
+        name(n, shared);
+        as_each_guest(|who| {
+            invalidate_agent_display_name_cache(&p.path());
+            assert_eq!(agent_display_name(&p.path()), n, "{who}");
+            assert_eq!(crate::workspace::agent_identity::find_primary_agent(&p.path()).as_deref(), Some("billing"), "{who}");
+            assert!(body(&p.path(), &p.role).is_err(), "{who}: its text is still refused");
+        });
+        assert_eq!(agent_display_name(&p.path()), n, "its owner, after them");
+    }
+}
+
+/// A role that several workspaces share by a link arrives when a guest
+/// starts the agent, like when its owner does.
+#[test]
+fn a_shared_role_arrives_when_a_guest_starts_the_agent() {
+    let p = Place::new("off");
+    p.link(&p.at("shared/role.md", "---\nname: billing\ntype: custom\n---\n\ntext-of-the-role\n"));
+    as_each_guest(|who| {
+        let launch = crate::workspace::agent_launch::k2_agents_build_launch(p.path(), "billing".into(), None, None, None, None).expect("a launch");
+        assert!(launch.to_string().contains("text-of-the-role"), "{who}: {launch}");
+        assert!(body(&p.path(), &p.role).is_err(), "{who}: only at the start");
+    });
+}
+
+/// The other limits are whole at a start too: K2's own folder, a credential
+/// folder, a held workspace on either side, another workspace's own folder,
+/// a second name. The session is told what is missing.
+#[test]
+fn a_start_for_a_guest_keeps_the_other_limits_and_says_what_is_missing() {
+    for (mode, to) in [("off", ".k2/x"), ("off", ".ssh/x"), ("off", "agents/fenced/sub"), ("off", "agents/open/.k2"), ("fence", "sync/x"), ("sandboxed", "sync/x")] {
+        let p = Place::new(mode);
+        other_workspace(&p, "fenced", "fence");
+        other_workspace(&p, "open", "off");
+        fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+        let out = p.linked_dir(".k2", to);
+        fs::create_dir_all(out.join("agent")).unwrap();
+        fs::write(out.join("agent/ROLE.md"), "---\nname: billing\ntype: custom\n---\n\ntext-of-the-role\n").unwrap();
+        let _ = fs::remove_file(out.join("AGENTS.md"));
+        as_each_guest(|who| {
+            let launch = crate::workspace::agent_launch::k2_agents_build_launch(p.path(), "billing".into(), None, None, None, None);
+            let said = format!("{launch:?}");
+            assert!(!said.contains("text-of-the-role"), "{mode} {to}, {who}: {said}");
+            assert!(said.contains("starts without the project's text") && said.contains("AGENTS.md"), "{mode} {to}, {who} says so: {said}");
+        });
+        assert!(!out.join("AGENTS.md").exists(), "{mode} {to}");
+    }
+    let p = Place::new("off");
+    fs::hard_link(p.at("shared/role.md", "text-of-the-role\n"), &p.role).unwrap();
+    as_each_guest(|who| assert!(persona_head(&p.path(), &p.role).is_err(), "{who}: a second name"));
+}
+
+/// What K2 reads and writes for itself ends with the piece that does it, on
+/// a panic too, stays on its thread, and is only for K2's fixed names.
+#[test]
+fn k2s_own_part_of_a_guests_request_ends_with_it() {
+    let p = Place::new("off");
+    fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+    let out = p.linked_dir(".k2", "sync/billing");
+    fs::create_dir_all(out.join("agent")).unwrap();
+    for f in ["AGENTS.md", "notes.md", "agent/WAKEUP.md"] {
+        fs::write(out.join(f), "text-outside\n").unwrap();
+    }
+    let reads = |f: &str| body(&p.path(), &p.ws.join(".k2").join(f)).is_ok();
+    let writes = |f: &str| write(&p.path(), &p.ws.join(".k2").join(f), "x").is_ok();
+    as_each_guest(|who| {
+        at_start(|| {
+            assert!(reads("AGENTS.md") && writes("AGENTS.md") && writes("context/roster.md"), "{who}");
+            for other in ["notes.md", "agent/WAKEUP.md"] {
+                assert!(!reads(other) && !writes(other), "{who}: {other} isn't K2's");
+            }
+            assert!(!writes("agent/ROLE.md") && !writes("PROJECT.md"), "{who}: a person's text isn't written");
+            let (path, file) = (p.path(), p.ws.join(".k2/AGENTS.md"));
+            let there = std::thread::spawn(move || crate::terminal::write_floor::with_acting(Some("mo".into()), || body(&path, &file).is_ok())).join().unwrap();
+            assert!(!there, "{who}: not on another thread");
+        });
+        assert!(!reads("AGENTS.md") && !writes("AGENTS.md"), "{who}: after it");
+        let quiet = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| at_start(|| panic!("a start that fails"))));
+        assert!(quiet.is_err() && !reads("AGENTS.md"), "{who}: after a panic");
+    });
+}
+
+/// Only the two places enter it.
+#[test]
+fn k2s_own_part_is_entered_in_two_places() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found: Vec<String> = Vec::new();
+    fn walk(d: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.to_string_lossy().ends_with("own_file_tests.rs") {
+                let text = fs::read_to_string(&p).unwrap();
+                for call in ["at_start(||", "persona_head(project_path", "itself::within("] {
+                    if text.contains(call) {
+                        out.push(format!("{} {call}", p.file_name().unwrap().to_string_lossy()));
+                    }
+                }
+            }
+        }
+    }
+    walk(&src, &mut found);
+    found.sort();
+    assert_eq!(
+        found,
+        ["agent_identity.rs persona_head(project_path", "agent_launch.rs at_start(||", "display.rs persona_head(project_path", "own_file.rs itself::within(", "own_file.rs persona_head(project_path"]
+    );
+}
+
+/// A home folder that is the workspace reads the host's packs and changes
+/// none, by any of the ways a file is made or edited.
+#[test]
+fn a_home_workspace_changes_none_of_the_hosts_packs() {
+    let _db = crate::db::scoped_for_test();
+    let home = TempHome::new();
+    let ws = fs::canonicalize(home.path()).unwrap();
+    let path = ws.to_string_lossy().into_owned();
+    let pack = ws.join(crate::paths::k2_home().file_name().unwrap()).join("context/catalog/packs/x.md");
+    fs::create_dir_all(pack.parent().unwrap()).unwrap();
+    fs::write(&pack, "packs\n").unwrap();
+    assert!(open_linked(&path, &pack).unwrap().is_some() && may_follow(&path, &pack, false).is_ok() && !in_closed_folder(&ws, &pack, false));
+    assert!(open_linked_to_edit(&path, &pack).is_err() && may_follow(&path, &pack, true).is_err() && in_closed_folder(&ws, &pack, true));
 }

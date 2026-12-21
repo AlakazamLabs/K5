@@ -48,13 +48,13 @@ pub mod standin;
 pub mod toc;
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{json, Value as J};
 
 use super::cluster::Cluster;
 use super::ops::{self, DbRow, OpsError};
-use super::paths::{resolve_in_path, InPathError};
+use super::paths::{resolve_in_path, write_out, InPathError};
 use super::secrets::{FileSecretStore, SecretStore};
 use super::sysops::SystemOps;
 use k2_daemon_ctx::CliResponse;
@@ -183,18 +183,6 @@ fn forced_in(script: &str) -> Vec<String> {
 const TARGET_EMPTY_SQL: &str = "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
        AND n.nspname NOT LIKE 'pg\\_%' AND NOT (n.nspname = 'public' AND c.relname IN ('_k2_migrations', '_k2_store'));";
-
-/// The numbered migration files already in the workspace's migrations folder.
-fn numbered_files(dir: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<String> = rd
-        .filter_map(|e| e.ok())
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .filter(|n| n.ends_with(".sql") && n.len() > 5 && n.as_bytes()[..4].iter().all(u8::is_ascii_digit) && n.as_bytes()[4] == b'_')
-        .collect();
-    v.sort();
-    v
-}
 
 /// Everything read before writing.
 struct Prepared {
@@ -339,8 +327,7 @@ pub fn import(ops: &dyn SystemOps, secrets: &dyn SecretStore, o: &Opts<'_>) -> R
         )
         .into());
     }
-    let mig_dir = Path::new(o.ws_path).join(MIGRATIONS_DIR);
-    let existing = numbered_files(&mig_dir);
+    let existing = ops::numbered_files(o.ws_path, MIGRATIONS_DIR)?;
     if !p.mapped.is_empty() && !existing.is_empty() {
         return Err(OpsError::Refused(
             "import_migrations_folder",
@@ -467,16 +454,14 @@ fn write(
     // The migration history, renamed.
     ops::ensure_migrations_table(ops, db, mig, pw).map_err(on("the migrations table"))?;
     if !p.mapped.is_empty() {
-        let dir = Path::new(o.ws_path).join(MIGRATIONS_DIR);
-        std::fs::create_dir_all(&dir).map_err(|e| ("migration files", OpsError::Engine(e.to_string())))?;
         let mut rows = Vec::new();
         for m in &p.mapped {
-            std::fs::write(dir.join(format!("{}.sql", m.k2_version)), &m.sql).map_err(|e| ("migration files", OpsError::Engine(e.to_string())))?;
+            write_out(o.ws_path, &format!("{MIGRATIONS_DIR}/{}.sql", m.k2_version), m.sql.as_bytes()).map_err(|e| ("migration files", OpsError::Engine(e)))?;
             rows.push(format!("({}, {})", quote_literal(&m.k2_version), quote_literal(&ops::migration_checksum(m.sql.as_bytes()))));
         }
         as_mig(&format!("INSERT INTO _k2_migrations (version, checksum) VALUES {} ON CONFLICT (version) DO NOTHING;", rows.join(", "))).map_err(on("the migrations table"))?;
         let map = serde_json::to_vec_pretty(&migrations::map_json(&p.mapped)).map_err(|e| ("the migration map", OpsError::Engine(e.to_string())))?;
-        std::fs::write(Path::new(o.ws_path).join(MAP_FILE), map).map_err(|e| ("the migration map", OpsError::Engine(e.to_string())))?;
+        write_out(o.ws_path, MAP_FILE, &map).map_err(|e| ("the migration map", OpsError::Engine(e)))?;
     }
     // Supabase's own ledger, as it was (T4).
     if o.keep_schema_migrations {

@@ -206,6 +206,7 @@ mod migrate_ci;
 #[path = "ops_migrate_dir.rs"]
 mod migrate_dir;
 pub use migrate_dir::{migrate_db, MigrateReach};
+pub(crate) use migrate_dir::numbered_files;
 pub use migrate_ci::{migrate_sql, MIGRATE_SQL_MAX};
 pub(crate) use migrate_ci::supabase_ledger_sql;
 use migrate_ci::{has_supabase_ledger, next_supabase_version};

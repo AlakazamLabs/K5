@@ -915,9 +915,12 @@ fn interact_for_target(project_id: &str, b: &ProjectBody) -> Result<(), CliRespo
 }
 
 /// Whose `--dir` may name a folder outside the workspace: a person's who is
-/// the owner or an Owner or Admin login. An agent and any other login: no.
+/// the owner or an Owner or Admin login. An agent: where its workspace isn't
+/// held to its folder. Any other login: no.
 fn migrate_reach() -> ops::MigrateReach {
-    if host::get().request_principal().is_none() && host::get().person_may_manage() {
+    if host::get().request_principal().is_some() {
+        ops::MigrateReach::Agent
+    } else if host::get().person_may_manage() {
         ops::MigrateReach::Anywhere
     } else {
         ops::MigrateReach::Workspace

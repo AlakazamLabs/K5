@@ -55,6 +55,33 @@ fn folders_inside(root: &Path, rel: &Path, out: &str) -> Result<PathBuf, String>
     Ok(at)
 }
 
+/// Write `bytes` to `out` in the workspace: its folders as
+/// [`resolve_out_path`] walks and makes them, then the file from the
+/// workspace folder down, never through a link. A plain file that is there
+/// is replaced in one step; a link, or a file with a second name, is refused.
+/// Where the workspace isn't held to its folder (`own_file::held`), a folder
+/// it keeps elsewhere takes the file too.
+pub fn write_out(ws_root: &str, out: &str, bytes: &[u8]) -> Result<(), String> {
+    use k2_core::confined_fs::{replace_file, write_new_file};
+    use k2_core::workspace::own_file;
+    // Asked before a folder on the way is made.
+    own_file::writable(ws_root, &Path::new(ws_root).join(out)).map_err(String::from)?;
+    let at = match resolve_out_path(ws_root, out) {
+        Ok(at) => at,
+        // A folder the workspace keeps elsewhere.
+        Err(e) if own_file::held(ws_root) => return Err(e),
+        Err(_) => return own_file::write_bytes(ws_root, &Path::new(ws_root).join(out), bytes),
+    };
+    let root = dunce::canonicalize(Path::new(ws_root)).map_err(|e| format!("workspace root unavailable: {e}"))?;
+    let rel = at.strip_prefix(&root).map_err(|_| format!("'out' escapes the workspace: {out}"))?;
+    own_file::may_follow(ws_root, &at, true).map_err(|why| format!("write {out}: {why}"))?;
+    let failed = |e: std::io::Error| format!("write {out}: {e}");
+    if !write_new_file(&root, rel, bytes).map_err(failed)? {
+        replace_file(&root, rel, bytes).map_err(failed)?;
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub enum InPathError {
     Usage(String),
@@ -141,6 +168,107 @@ mod tests {
             Err(InPathError::Usage(_))
         ));
         let _ = std::fs::remove_dir_all(keep);
+    }
+
+    /// Behind a folder fence a file is written in the workspace only: not through a link at its
+    /// name or on the way out, nor into a file with a second name.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_written_only_in_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let _home = k2_core::test_env::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let (keep, root_s) = temp_root();
+        k2_core::db::shared()
+            .lock()
+            .execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES ('w', 'w', ?1, 'fence')", [root_s.as_str()])
+            .expect("a workspace held to its folder");
+        let away = std::env::temp_dir().join(format!("k2-sql-away-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&away).expect("a folder elsewhere");
+        std::fs::write(away.join("other"), b"theirs").expect("a file elsewhere");
+        let root = Path::new(&root_s);
+        std::fs::create_dir_all(root.join("real")).expect("a folder inside");
+        symlink(root.join("real"), root.join("inside")).expect("a link inside");
+        symlink(&away, root.join("out")).expect("a link outside");
+        symlink(away.join("other"), root.join("real/link.sql")).expect("a link at the name");
+        symlink(away.join("nothing"), root.join("real/dangling.sql")).expect("a link to nothing");
+        std::fs::hard_link(away.join("other"), root.join("real/second.sql")).expect("a second name");
+        for out in ["real/link.sql", "real/dangling.sql", "real/second.sql", "inside/link.sql", "out/new.sql", "out/other"] {
+            assert!(write_out(&root_s, out, b"mine").is_err(), "{out}");
+        }
+        assert_eq!(std::fs::read(away.join("other")).expect("there"), b"theirs");
+        assert_eq!(std::fs::read_dir(&away).expect("there").count(), 1, "nothing new elsewhere");
+        for text in ["a longer first text", "second"] {
+            write_out(&root_s, "inside/db/0001_a.sql", text.as_bytes()).expect("a plain file");
+            assert_eq!(std::fs::read_to_string(root.join("real/db/0001_a.sql")).expect("there"), text);
+        }
+        for d in [keep, away] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A workspace whose `.k2` is a link to a folder kept elsewhere gets its
+    /// files there, unless it is held to its folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_dot_folder_kept_elsewhere_takes_a_file_unless_held() {
+        let _home = k2_core::test_env::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        for (mode, works) in [("off", true), ("fence", false)] {
+            let (keep, root_s) = temp_root();
+            let away = std::env::temp_dir().join(format!("k2-sql-sync-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&away).expect("a folder elsewhere");
+            std::os::unix::fs::symlink(&away, Path::new(&root_s).join(".k2")).expect("link");
+            k2_core::db::shared()
+                .lock()
+                .execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES (?1, ?1, ?2, ?1)", [mode, root_s.as_str()])
+                .expect("a workspace");
+            assert_eq!(write_out(&root_s, ".k2/db/migrations/0001_a.sql", b"mine").is_ok(), works, "{mode}");
+            assert_eq!(away.join("db/migrations/0001_a.sql").exists(), works, "{mode}");
+            for d in [keep, away] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    /// Where the home folder is the workspace, the migrations go in its own
+    /// folder there and never, through a link in it, to a credential folder or
+    /// the product's own files; its folder isn't listed through one either.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_workspaces_migrations_stay_out_of_the_closed_folders() {
+        let home = k2_core::test_env::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let root = dunce::canonicalize(home.path()).expect("home");
+        let root_s = root.to_string_lossy().into_owned();
+        let used = k2_core::paths::k2_home();
+        std::fs::create_dir_all(used.join("agents")).expect("the product's folder");
+        std::fs::create_dir_all(root.join(".ssh")).expect("a credential folder");
+        assert_eq!(crate::ops::numbered_files(&root_s, ".k2/db/migrations").expect("no folder yet"), Vec::<String>::new());
+        // Held to its folder or not, and with nothing made on the way.
+        for (held, closed) in [(false, used.join("agents")), (false, root.join(".ssh")), (true, used.join("agents")), (true, root.join(".ssh"))] {
+            k2_core::db::shared()
+                .lock()
+                .execute(
+                    "INSERT OR REPLACE INTO projects (id, name, path, isolation_mode) VALUES ('h', 'h', ?1, ?2)",
+                    [root_s.as_str(), if held { "fence" } else { "off" }],
+                )
+                .expect("the home folder is a workspace");
+            let dir = closed.strip_prefix(&root).expect("in the home").to_string_lossy().into_owned();
+            assert!(write_out(&root_s, &format!("{dir}/new/sub/0001_a.sql"), b"mine").is_err(), "{dir}");
+            assert!(!closed.join("new").exists(), "{dir}: no folder is made");
+            assert!(crate::ops::numbered_files(&root_s, &dir).is_err(), "{dir}, held: {held}");
+            std::fs::write(closed.join("0009_theirs.sql"), "theirs").expect("a file there");
+            let db = root.join(".k2/db");
+            std::fs::create_dir_all(&db).expect("folder");
+            std::os::unix::fs::symlink(&closed, db.join("migrations")).expect("link");
+            assert!(write_out(&root_s, ".k2/db/migrations/0001_a.sql", b"mine").is_err(), "{}", closed.display());
+            assert_eq!(std::fs::read_dir(&closed).expect("there").count(), 1, "{}", closed.display());
+            assert!(crate::ops::numbered_files(&root_s, ".k2/db/migrations").is_err(), "{}", closed.display());
+            std::fs::remove_file(db.join("migrations")).expect("the link");
+        }
+        write_out(&root_s, ".k2/db/migrations/0001_a.sql", b"mine").expect("its own folder");
+        assert_eq!(crate::ops::numbered_files(&root_s, ".k2/db/migrations").expect("listed"), ["0001_a.sql"]);
     }
 
     /// Folders are made on the way, but none past a link that leads out of

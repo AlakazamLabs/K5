@@ -3,7 +3,11 @@
 //! the workspace's root one name at a time, never through a link, and each
 //! file is opened from the folder it is in, never through a link either, and
 //! read only when it is a plain file of at most [`MIGRATE_SQL_MAX`] bytes. A
-//! full path to a folder in the workspace is fine. The owner (and an Owner or
+//! full path to a folder in the workspace is fine. An agent whose workspace
+//! isn't held to its folder (`own_file::held`) may name a folder elsewhere, by
+//! its path or through a link, and a file in it may be a link: the opened
+//! folder and each opened file are where `own_file::Way::may` lets a link
+//! lead, and in no other workspace's own folder. The owner (and an Owner or
 //! Admin login) may name any folder.
 //!
 //! Every file is read before anything runs: a file that can't be read stops
@@ -11,11 +15,17 @@
 
 use super::*;
 use super::migrate_ci::MIGRATE_SQL_MAX;
+use k2_core::inside::{self, Links};
+use k2_core::workspace::own_file::{self, Way};
 
 /// How far a caller's migrations folder may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MigrateReach {
+    /// Plain folders in the workspace.
     Workspace,
+    /// An agent's: those, and when its workspace isn't held to its folder,
+    /// folders and linked files elsewhere that are closed to nobody.
+    Agent,
     Anywhere,
 }
 
@@ -51,6 +61,20 @@ enum At {
     Path(PathBuf),
     /// In the workspace: its root, and the plain names below it.
     Workspace { root: PathBuf, rel: PathBuf },
+    /// An agent's whose workspace (`ws`) isn't held to its folder: where the
+    /// folder really is, asked again of what is opened ([`elsewhere`]).
+    Elsewhere { ws: String, root: PathBuf, rel: PathBuf },
+}
+
+/// May the migrations of the workspace at `ws`, not held to its folder, be
+/// at the real place `real`?
+fn elsewhere(ws: &str, real: &Path) -> Result<(), String> {
+    let way = Way::of(ws);
+    way.may(real, real, None, false)?;
+    if way.in_anothers_own_folder(real) {
+        return Err("it is in another workspace's own folder".into());
+    }
+    Ok(())
 }
 
 /// The workspace's root on this computer (the root itself may be reached
@@ -93,9 +117,48 @@ pub(super) fn folder(ws_path: &str, dir: Option<&str>, reach: MigrateReach) -> R
         };
     }
     let root = root(ws_path)?;
-    let rel = below_root(ws_path, &root, named).ok_or_else(|| outside(named))?;
+    let below = below_root(ws_path, &root, named);
+    let no = |why: String| OpsError::Usage(format!("migrations folder {named}: {why}"));
+    if reach == MigrateReach::Agent && !own_file::held(ws_path) {
+        let (root, rel) = match below {
+            // The workspace's own folder itself.
+            Some(rel) if rel.as_os_str().is_empty() => (root, rel),
+            _ => inside::place(&root, &root.join(named), Links::Anywhere).map(|at| (at.root, at.rel)).map_err(no)?,
+        };
+        elsewhere(ws_path, &root.join(&rel)).map_err(no)?;
+        walk::check_folder(&root, &rel, named)?;
+        return Ok(Folder { shown, at: At::Elsewhere { ws: ws_path.to_string(), root, rel } });
+    }
+    let rel = below.ok_or_else(|| outside(named))?;
+    // No link on the way is followed; the folder itself may still be one
+    // that is closed to everybody (a home folder that is the workspace).
+    own_file::may_follow(ws_path, &root.join(&rel), false).map_err(no)?;
     walk::check_folder(&root, &rel, named)?;
     Ok(Folder { shown, at: At::Workspace { root, rel } })
+}
+
+/// The names in the folder of an agent whose workspace isn't held to it.
+fn names_elsewhere(ws: &str, root: &Path, rel: &Path, named: &str) -> Result<Vec<std::ffi::OsString>, OpsError> {
+    walk::list(root, rel, named, Some(&|real| elsewhere(ws, real)))
+}
+
+/// The names of the numbered migration files (`NNNN_….sql`) already in the
+/// workspace's folder `dir`, listed from the opened folder like the files
+/// are read. No such folder: none.
+pub(crate) fn numbered_files(ws_path: &str, dir: &str) -> Result<Vec<String>, OpsError> {
+    let at = match folder(ws_path, Some(dir), MigrateReach::Agent) {
+        Ok(Folder { at: At::Workspace { root, rel }, .. }) => walk::list(&root, &rel, dir, None)?,
+        Ok(Folder { at: At::Elsewhere { ws, root, rel }, .. }) => names_elsewhere(&ws, &root, &rel, dir)?,
+        Ok(_) | Err(OpsError::NotFound(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut v: Vec<String> = at
+        .iter()
+        .filter_map(|n| n.to_str().map(str::to_string))
+        .filter(|n| n.ends_with(".sql") && n.len() > 5 && n.as_bytes()[..4].iter().all(u8::is_ascii_digit) && n.as_bytes()[4] == b'_')
+        .collect();
+    v.sort();
+    Ok(v)
 }
 
 /// The folder's `NNNN_name.sql` files in order, each with its text, all read
@@ -111,7 +174,8 @@ pub(super) fn files(f: &Folder) -> Result<Found, OpsError> {
             .map(|e| e.map(|e| e.file_name()))
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|e| OpsError::Engine(format!("read migrations {}: {e}", f.shown)))?,
-        At::Workspace { root, rel } => walk::list(root, rel, &f.shown)?,
+        At::Workspace { root, rel } => walk::list(root, rel, &f.shown, None)?,
+        At::Elsewhere { ws, root, rel } => names_elsewhere(ws, root, rel, &f.shown)?,
     };
     let (mut matching, mut other) = (Vec::new(), Vec::new());
     for name in names {
@@ -139,16 +203,29 @@ pub(super) fn files(f: &Folder) -> Result<Found, OpsError> {
                     .ok_or_else(|| OpsError::NotFound(format!("migration {name} is gone from {}", f.shown)))?;
                 String::from_utf8(bytes).map_err(|_| OpsError::Usage(format!("migration {name} is not UTF-8 text")))?
             }
+            At::Elsewhere { ws, root, rel } => file_elsewhere(ws, &root.join(rel).join(&name), &name)?,
         };
         read.push((name, text));
     }
     Ok((read, other))
 }
 
+/// The text of a file, or of the one it is a link to, for the workspace at
+/// `ws` that isn't held to its folder. It is opened once, never waiting on a
+/// pipe, and what was opened is asked about and read: a plain file with one
+/// name, of at most [`MIGRATE_SQL_MAX`] bytes, where [`elsewhere`] lets it be.
+fn file_elsewhere(ws: &str, file: &Path, name: &str) -> Result<String, OpsError> {
+    let no = |why: String| OpsError::Usage(format!("migration {name}: {why}"));
+    let (f, real) = own_file::open_linked(ws, file)
+        .map_err(|r| no(r.why))?
+        .ok_or_else(|| no("it isn't there, or is a link that leads nowhere".into()))?;
+    elsewhere(ws, &real).map_err(no)?;
+    capped(f, name)
+}
+
 /// The owner's file: still only a plain file, never a pipe that waits for a
 /// writer, and at most [`MIGRATE_SQL_MAX`] bytes.
 fn plain_file(path: &Path, name: &str) -> Result<String, OpsError> {
-    use std::io::Read;
     let failed = |e: std::io::Error| OpsError::Engine(format!("read migration {name}: {e}"));
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
@@ -161,13 +238,22 @@ fn plain_file(path: &Path, name: &str) -> Result<String, OpsError> {
     if !f.metadata().map_err(failed)?.is_file() {
         return Err(OpsError::Usage(format!("migration {name} is not a plain file")));
     }
+    capped(f, name)
+}
+
+/// The text of the opened migration, at most [`MIGRATE_SQL_MAX`] bytes.
+fn capped(f: std::fs::File, name: &str) -> Result<String, OpsError> {
+    use std::io::Read;
     let mut text = String::new();
-    f.take(MIGRATE_SQL_MAX as u64 + 1).read_to_string(&mut text).map_err(failed)?;
+    f.take(MIGRATE_SQL_MAX as u64 + 1).read_to_string(&mut text).map_err(|e| OpsError::Engine(format!("read migration {name}: {e}")))?;
     if text.len() > MIGRATE_SQL_MAX {
         return Err(OpsError::Usage(format!("a migration is at most {} MiB of SQL: {name}", MIGRATE_SQL_MAX / (1024 * 1024))));
     }
     Ok(text)
 }
+
+/// Whether a folder may be where it really is; `Err` says why not.
+type May<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 
 /// The folder below a workspace's root, never through a link.
 #[cfg(unix)]
@@ -246,10 +332,15 @@ mod walk {
     }
 
     /// The names in the folder, listed from the folder that was opened
-    /// (`fdopendir`, on Linux and macOS alike).
-    pub(super) fn list(root: &Path, rel: &Path, named: &str) -> Result<Vec<std::ffi::OsString>, OpsError> {
-        let at = open(root, rel, named)?;
+    /// (`fdopendir`, on Linux and macOS alike). `may` is asked where the
+    /// opened folder is before anything in it is.
+    pub(super) fn list(root: &Path, rel: &Path, named: &str, may: Option<super::May>) -> Result<Vec<std::ffi::OsString>, OpsError> {
+        let at = std::fs::File::from(open(root, rel, named)?);
         let failed = |e: std::io::Error| OpsError::Engine(format!("read migrations {named}: {e}"));
+        if let Some(may) = may {
+            let real = k2_core::agent_fence::fd_path(&at).ok_or_else(|| failed(std::io::Error::other("where it is can't be read")))?;
+            may(&real).map_err(|why| OpsError::Usage(format!("migrations folder {named}: {why}")))?;
+        }
         let fd = at.into_raw_fd();
         // SAFETY: an open folder; the stream owns it from here.
         let stream = unsafe { libc::fdopendir(fd) };
@@ -307,8 +398,11 @@ mod walk {
         check(root, rel, named).map(drop)
     }
 
-    pub(super) fn list(root: &Path, rel: &Path, named: &str) -> Result<Vec<std::ffi::OsString>, OpsError> {
+    pub(super) fn list(root: &Path, rel: &Path, named: &str, may: Option<super::May>) -> Result<Vec<std::ffi::OsString>, OpsError> {
         let at = check(root, rel, named)?;
+        if let Some(may) = may {
+            may(&at).map_err(|why| OpsError::Usage(format!("migrations folder {named}: {why}")))?;
+        }
         let failed = |e: std::io::Error| OpsError::Engine(format!("read migrations {named}: {e}"));
         std::fs::read_dir(at).map_err(failed)?.map(|e| e.map(|e| e.file_name())).collect::<std::io::Result<Vec<_>>>().map_err(failed)
     }
@@ -333,7 +427,7 @@ mod tests {
         std::fs::write(away.join("0009_x.sql"), "SELECT 1;\n").unwrap();
         std::os::unix::fs::symlink(away.join("0009_x.sql"), ws.join("m/0002_link.sql")).unwrap();
         std::os::unix::fs::symlink(&away, ws.join("out")).unwrap();
-        let listed = walk::list(&ws, Path::new("m"), "m").map(|v| {
+        let listed = walk::list(&ws, Path::new("m"), "m", None).map(|v| {
             let mut v: Vec<String> = v.into_iter().map(|n| n.to_string_lossy().into_owned()).collect();
             v.sort();
             v
