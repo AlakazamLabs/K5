@@ -2865,6 +2865,26 @@ fn the_hostmail_lists_lines_are_the_shell_s() {
             "d = call(\"POST\", route, body={\"address\": env",
         ),
         (
+            line::FILTER_SET_CALL,
+            "d = call(\"POST\", \"/cli/mail/spam-filter\", bo",
+        ),
+        (
+            line::FILTER_SHOW_CALL,
+            "d = call(\"GET\", \"/cli/mail/spam-filter\")",
+        ),
+        (
+            line::FILTER_COUNTS,
+            "print(\"  marked by people: %s Not junk, %s Junk",
+        ),
+        (
+            line::FILTER_UNCOUNTED,
+            "c.get(\"earlierHam\", 0) + c.get(\"earlierSpam\"",
+        ),
+        (
+            line::FILTER_BY_HAND,
+            "print(\"  set by hand on the mail server, left",
+        ),
+        (
             line::QUEUE_LIST_CALL,
             "d = call(\"GET\", \"/cli/mail/queue\")",
         ),
@@ -3403,6 +3423,8 @@ mod hostmail_words {
             ("spam", &["x"]),
             ("spam", &["ham"]),
             ("spam", &["quarantine", "list"]),
+            ("spam", &["filter", "x"]),
+            ("spam", &["filter", "on", "off"]),
             ("queue", &["list", "x"]),
             ("acl", &["grant"]),
             ("autoconfig", &["show"]),

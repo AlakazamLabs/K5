@@ -35,6 +35,11 @@ pub mod line {
     pub const QUAR_LIST_FOR: u32 = 3033;
     pub const QUAR_LIST_ROW: u32 = 3034;
     pub const QUAR_ID_CALL: u32 = 3039;
+    pub const FILTER_SET_CALL: u32 = 3374;
+    pub const FILTER_SHOW_CALL: u32 = 3377;
+    pub const FILTER_COUNTS: u32 = 3385;
+    pub const FILTER_UNCOUNTED: u32 = 3387;
+    pub const FILTER_BY_HAND: u32 = 3396;
     pub const QUEUE_LIST_CALL: u32 = 3043;
     pub const QUEUE_LIST_FOR: u32 = 3051;
     pub const QUEUE_LIST_ROW: u32 = 3052;
@@ -293,14 +298,41 @@ fn spam(words: &[&str]) -> Result<Plan, Plan> {
             ))
         }
         "quarantine" => quarantine(rest),
-        // The self-learning filter switch (`cmd_hostmail_spam_filter`):
-        // the shell's, every form (help, words and the answer).
-        "filter" => Ok(Plan::Shell),
+        "filter" => filter(rest),
         "--help" | "-h" => Ok(Plan::Help(HELP)),
         other => Err(usage(format!(
             "unknown spam command '{other}' — usage: {CLI_NAME} hostmail spam <ham|spam|allow|block|quarantine|filter>"
         ))),
     }
+}
+
+/// `cmd_hostmail_spam_filter`: the self-learning filter switch.
+fn filter(words: &[&str]) -> Result<Plan, Plan> {
+    if wants_help(words) {
+        return Ok(Plan::Help("hostmail/spam/filter"));
+    }
+    let line = format!(
+        "usage: {CLI_NAME} hostmail spam filter [off|learning|on|before|start-over --yes] [--json]"
+    );
+    let (mut mode, mut json, mut yes) = ("", false, false);
+    for w in words {
+        match *w {
+            "--json" => json = true,
+            "--yes" => yes = true,
+            "off" | "learning" | "on" | "before" | "start-over" if mode.is_empty() => mode = w,
+            "off" | "learning" | "on" | "before" | "start-over" => {
+                return Err(usage(format!("one mode only — {line}")))
+            }
+            other => return Err(usage(format!("unknown argument '{other}' — {line}"))),
+        }
+    }
+    if mode == "start-over" && !yes {
+        return Err(Plan::Refused(
+            "restart_needs_yes",
+            format!("start-over restarts the mail server: mail can't be reached for some seconds. Run it again with --yes: {CLI_NAME} hostmail spam filter start-over --yes"),
+        ));
+    }
+    Ok(Plan::Run(run_env("spam_filter", json).with("M_MODE", mode)))
 }
 
 /// `cmd_hostmail_spam_quarantine`.
@@ -580,6 +612,7 @@ pub fn exec(py_: &mut Py, verb: &str) -> Option<R<()>> {
         "list_delete" => list_delete_py(py_),
         "spam_train" => train_py(py_),
         "spam_sender" => sender_py(py_),
+        "spam_filter" => filter_py(py_),
         "spam_quarantine_list" => quarantine_list_py(py_),
         "spam_quarantine_id" => quarantine_id_py(py_),
         "queue_list" => queue_list_py(py_),
@@ -692,6 +725,98 @@ fn sender_py(py_: &mut Py) -> R<()> {
     let key = or_env_bare(py_, &d, "key", "M_SENDER", l)?;
     py_.print(&format!("{action} {key}"));
     Ok(())
+}
+
+fn filter_py(py_: &mut Py) -> R<()> {
+    const ROUTE: &str = "/cli/mail/spam-filter";
+    let mode = py_.env("M_MODE").to_string();
+    if mode.is_empty() {
+        return filter_show_py(py_, ROUTE);
+    }
+    let l = line::FILTER_SET_CALL;
+    // A start-over waits for the mail server's restart.
+    let (body, within) = if mode == "start-over" {
+        let yes = ("yes", Value::Bool(true));
+        (obj(vec![("mode", p::sv(&mode)), yes]), Secs::Int(240))
+    } else {
+        (obj(vec![("mode", p::sv(&mode))]), Secs::Int(30))
+    };
+    let d = py_.call_full(Method::Post, ROUTE, &[], Some(&body), within, None, l)?;
+    let set = or_env_bare(py_, &d, "mode", "M_MODE", l + 1)?;
+    pyx::hint_or(py_, &d, &format!("self-learning filter: {set}"), l + 1)
+}
+
+/// `spam filter` with no mode: the mode, its words, what people marked,
+/// whether `on` is allowed, and what is still under way.
+fn filter_show_py(py_: &mut Py, route: &str) -> R<()> {
+    let l = line::FILTER_SHOW_CALL;
+    let d = py_.get(route, &[], l)?;
+    if py_.json {
+        py_.print_json(&d);
+        return Ok(());
+    }
+    // `d` is a dict here: `get` read its `ok`.
+    let on = |key: &str| -> R<bool> { Ok(p::truthy(g(&d, key, l)?.as_ref())) };
+    let mode = or_s(g(&d, "mode", l)?, "?");
+    let nobody = if on("chosen")? {
+        ""
+    } else {
+        " (nobody chose a mode)"
+    };
+    py_.print(&format!("self-learning filter: {mode}{nobody}"));
+    py_.print(&format!("  {}", or_s(g(&d, "words", l)?, "")));
+    if let Some(c) = g(&d, "counts", l)?.filter(py::truthy) {
+        let n = |key: &str, l: u32| p::get_or(&c, key, Value::Int("0".into())).at(l, MODULE);
+        let ham = n("personHam", line::FILTER_COUNTS)?;
+        let spam = n("personSpam", line::FILTER_COUNTS)?;
+        py_.print(&format!(
+            "  marked by people: {} Not junk, {} Junk",
+            py::str_of(&ham),
+            py::str_of(&spam)
+        ));
+        let both = |a: &str, b: &str, l: u32| add(&n(a, l)?, &n(b, l)?).at(l, MODULE);
+        let l = line::FILTER_UNCOUNTED;
+        let earlier = both("earlierHam", "earlierSpam", l)?;
+        let auto = both("autoHam", "autoSpam", l)?;
+        let brought = both("importedHam", "importedSpam", l + 1)?;
+        py_.print(&format!("  not counted: {earlier} from before it learned from marks only, {auto} learned at delivery, {brought} brought in or trained by command"));
+    } else if on("countsError")? {
+        let why = s_of(g(&d, "countsError", l)?);
+        py_.print(&format!("  marked by people: unknown ({why})"));
+    }
+    if on("onAllowed")? {
+        py_.print("  on: allowed");
+    } else {
+        py_.print(&format!("  on: not yet. {}", or_s(g(&d, "onWhy", l)?, "")));
+    }
+    if let Some(v) = g(&d, "setByHand", l)?.filter(py::truthy) {
+        let names = pyx::join(", ", &v, line::FILTER_BY_HAND)?;
+        py_.print(&format!(
+            "  set by hand on the mail server, left alone: {names}"
+        ));
+    }
+    if on("awaitsRestart")? {
+        py_.print("  a start-over waits for the mail server's restart: run start-over --yes again");
+    } else if on("unfinished")? {
+        py_.print("  still being put on the mail server");
+    }
+    py_.print("  the rule checks (DKIM, SPF, DMARC, lists, links) always run");
+    Ok(())
+}
+
+/// `str(a + b)` of two counts, whole numbers from 0 up as the daemon
+/// sends them. Anything else raises.
+fn add(a: &Value, b: &Value) -> Result<String, String> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) if !x.starts_with('-') && !y.starts_with('-') => {
+            Ok(p::big::add(x, y))
+        }
+        _ => Err(format!(
+            "TypeError: unsupported operand type(s) for +: '{}' and '{}'",
+            py::type_name(a),
+            py::type_name(b)
+        )),
+    }
 }
 
 fn quarantine_list_py(py_: &mut Py) -> R<()> {

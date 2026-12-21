@@ -130,51 +130,131 @@ fn hostmail_list_verbs_take_the_words_as_the_shell_does() {
     }
 }
 
-/// `spam filter` (the self-learning filter switch) is the shell's: the
-/// binary hands every form to it, and both sides' requests are bash's.
+/// Every field `spam filter` shows.
+const FILTER: &str = r#"{"ok":true,"mode":"learning","chosen":true,"words":"Learns from what people mark; never moves mail.","counts":{"personHam":203,"personSpam":91,"earlierHam":12,"earlierSpam":4,"autoHam":7,"autoSpam":2,"importedHam":0,"importedSpam":5},"onAllowed":false,"onWhy":"It needs 200 of each; 109 Junk to go.","setByHand":["autoLearnHam","scoreSpam"],"awaitsRestart":true,"unfinished":true}"#;
+
+/// `spam filter`, the self-learning filter switch: every mode, the
+/// status, `--json`, the words and the help.
 #[test]
-fn hostmail_spam_filter_is_the_shell_s() {
+fn hostmail_spam_filter_answers_as_the_shell_does() {
     let rig = Rig::new(VERB, "sfilter");
-    const SHOW: &str = r#"{"ok":true,"mode":"learning","chosen":false,"words":"Learns from what people mark; never moves mail.","counts":{"personHam":3,"personSpam":1,"autoHam":7,"autoSpam":2,"importedHam":0,"importedSpam":5},"onAllowed":false,"onWhy":"needs 200 of each"}"#;
-    let shell = |name: &'static str,
-                 args: &'static [&'static str],
-                 replies: Vec<Reply>,
-                 exit: i32,
-                 sent: usize| {
-        compare(
-            Compare::Shell,
-            case(name, args, &[], replies, owner_and_port, exit, sent),
-        )
-    };
     let v = vec![
-        shell("spam filter", &["spam", "filter"], vec![ok(SHOW)], 0, 1),
-        shell(
-            "spam filter --json",
-            &["spam", "filter", "--json"],
-            vec![ok(SHOW)],
-            0,
-            1,
+        // native: hostmail spam filter
+        ok_case("spam filter", &["spam", "filter"], FILTER),
+        // native: hostmail spam filter --json
+        ok_case("spam filter --json", &["spam", "filter", "--json"], FILTER),
+        ok_case(
+            "spam filter, nothing known",
+            &["spam", "filter"],
+            r#"{"ok":true}"#,
         ),
-        shell(
+        ok_case(
+            "spam filter, on allowed, some counts, still under way",
+            &["spam", "filter"],
+            r#"{"ok":true,"mode":"on","chosen":true,"counts":{"personHam":400},"onAllowed":true,"unfinished":true,"setByHand":[]}"#,
+        ),
+        ok_case(
+            "spam filter, the counts unreadable",
+            &["spam", "filter"],
+            r#"{"ok":true,"mode":"before","chosen":false,"words":"As the mail server had it.","counts":null,"countsError":"no answer from the mail server"}"#,
+        ),
+        // native: hostmail spam filter off
+        ok_case(
             "spam filter off",
             &["spam", "filter", "off"],
-            vec![ok(r#"{"ok":true,"mode":"off"}"#)],
-            0,
+            r#"{"ok":true,"mode":"off"}"#,
+        ),
+        // native: hostmail spam filter learning
+        ok_case(
+            "spam filter learning, the server's hint",
+            &["spam", "filter", "learning"],
+            r#"{"ok":true,"mode":"learning","hint":"It learns from marks now."}"#,
+        ),
+        // native: hostmail spam filter on
+        ok_case(
+            "spam filter on, no mode in the answer",
+            &["spam", "filter", "on"],
+            r#"{"ok":true}"#,
+        ),
+        // native: hostmail spam filter before --json
+        ok_case(
+            "spam filter before --json",
+            &["spam", "filter", "before", "--json"],
+            r#"{"ok":true,"mode":"before"}"#,
+        ),
+        // native: hostmail spam filter before
+        ok_case(
+            "spam filter before, --yes means nothing",
+            &["spam", "filter", "--yes", "before"],
+            r#"{"ok":true,"mode":"before"}"#,
+        ),
+        // native: hostmail spam filter start-over
+        ok_case(
+            "spam filter start-over --yes",
+            &["spam", "filter", "start-over", "--yes"],
+            r#"{"ok":true,"mode":"learning","hint":"Started over."}"#,
+        ),
+        usage_case(
+            "spam filter start-over, no --yes",
+            &["spam", "filter", "start-over", "--json"],
+        ),
+        usage_case("spam filter, two modes", &["spam", "filter", "on", "off"]),
+        usage_case("spam filter, a word", &["spam", "filter", "maybe"]),
+        usage_case("spam filter, an empty word", &["spam", "filter", ""]),
+        usage_case("spam filter, a flag", &["spam", "filter", "--mode", "on"]),
+        // native: hostmail spam filter --help
+        help_case("spam filter --help", &["spam", "filter", "--help"]),
+        help_case("spam filter -h", &["spam", "filter", "-h"]),
+        help_case("spam filter off -h", &["spam", "filter", "off", "-h"]),
+        // native: hostmail spam filter learning --help
+        help_case(
+            "spam filter learning --help",
+            &["spam", "filter", "learning", "--help"],
+        ),
+        // native: hostmail spam filter on --help
+        help_case("spam filter on --help", &["spam", "filter", "on", "--help"]),
+        // native: hostmail spam filter before --help
+        help_case(
+            "spam filter before --help",
+            &["spam", "filter", "before", "--help"],
+        ),
+        // native: hostmail spam filter start-over --help
+        help_case(
+            "spam filter start-over --yes --help",
+            &["spam", "filter", "start-over", "--yes", "--help"],
+        ),
+        case(
+            "spam filter on, refused with a card",
+            &["spam", "filter", "on"],
+            &[],
+            vec![Reply::Answer(403, PERMISSION_ASK.to_string())],
+            owner_and_port,
+            3,
             1,
         ),
-        shell(
-            "spam filter, two modes",
-            &["spam", "filter", "on", "off"],
-            vec![],
-            2,
-            0,
+        case(
+            "spam filter before, no answer",
+            &["spam", "filter", "before"],
+            &[],
+            vec![Reply::Close],
+            owner_and_port,
+            1,
+            1,
         ),
-        shell(
-            "spam filter, a word",
-            &["spam", "filter", "maybe"],
-            vec![],
-            2,
-            0,
+        traceback(
+            "spam filter, the counts not a dict",
+            &["spam", "filter"],
+            r#"{"ok":true,"counts":[1]}"#,
+        ),
+        traceback(
+            "spam filter, a count that isn't a number",
+            &["spam", "filter"],
+            r#"{"ok":true,"counts":{"autoHam":null,"autoSpam":2}}"#,
+        ),
+        traceback(
+            "spam filter, set by hand not strings",
+            &["spam", "filter"],
+            r#"{"ok":true,"setByHand":[1]}"#,
         ),
     ];
     for c in &v {
@@ -441,6 +521,7 @@ fn help_never_acts() {
         &["list", "delete", "t@x", "-h"],
         &["spam", "ham", "m1", "--address", "a@x", "--help"],
         &["spam", "block", "x@y", "-h"],
+        &["spam", "filter", "start-over", "--yes", "-h"],
         &[
             "spam",
             "quarantine",

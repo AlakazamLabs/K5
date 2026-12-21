@@ -244,6 +244,8 @@ pub enum Plan {
     HelpUsage(&'static str),
     /// `_mail_err "usage" <hint>`, exit 2; nothing sent.
     Usage(String),
+    /// `_mail_err <code> <hint>`, exit 2; nothing sent.
+    Refused(&'static str, String),
     /// The shell's.
     Shell,
 }
@@ -1958,6 +1960,10 @@ fn run_with(
         }
         Plan::Usage(hint) => {
             out::stderr_line(&err_line("usage", hint));
+            return Exit::Usage;
+        }
+        Plan::Refused(code, hint) => {
+            out::stderr_line(&err_line(code, hint));
             return Exit::Usage;
         }
         Plan::Shell => unreachable!("handed to the shell in run"),
