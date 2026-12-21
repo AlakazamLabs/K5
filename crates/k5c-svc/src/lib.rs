@@ -13,6 +13,7 @@
 //! - [`grant`]: the grant signer.
 //! - [`sched`]: what may start now (memory, CPU, fair between accounts).
 //! - [`service`]: admission, each run from start to release, recovery.
+//! - [`vmend`]: whose end a VM's end was, from root's word.
 //! - [`runlog`]: a run's output on disk; [`logdisk`]: what all of them may
 //!   hold there.
 //! - [`kill`]: the service-wide kill switch.
@@ -31,6 +32,7 @@ pub mod runlog;
 pub mod sched;
 pub mod service;
 pub mod store;
+pub mod vmend;
 
 /// One line to stderr (journald keeps it). Never a token, an env value, a
 /// command or source bytes; control characters are dropped.

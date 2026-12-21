@@ -459,7 +459,7 @@ pub fn setup(tag: &str, vms: u64, extra: &str) -> Setup {
 /// Clocks for tests.
 pub fn quick() -> Tuning {
     let ms = Duration::from_millis;
-    Tuning { boot: ms(700), grace: ms(300), heartbeat: ms(100), tick: ms(20), release_poll: ms(5), ready_age: ms(0), ..Tuning::default() }
+    Tuning { boot: ms(700), grace: ms(300), heartbeat: ms(100), tick: ms(20), release_poll: ms(5), ready_age: ms(0), end_look: ms(400), ..Tuning::default() }
 }
 
 pub struct Test {

@@ -9,8 +9,9 @@
 //!   and time limits, the heartbeat and the source wait. It never waits on
 //!   root;
 //! - the **sweeper** thread deletes old files and run records;
-//! - the **switch** thread stops every VM once the kill switch says so.
-//!   It waits on neither root nor the database;
+//! - the **switch** thread stops every VM once the kill switch says so, and
+//!   notes which VMs' streams are open. It waits on neither root nor the
+//!   database;
 //! - each started run has a thread of its own ([`Service::run`]): VmStart,
 //!   the guest session, VmStop, the run's end in the ledger, then VmRelease
 //!   until root says released. Only then is its room free.
@@ -51,6 +52,7 @@ use crate::logdisk::{self, LogDisk, Room};
 use crate::runlog;
 use crate::sched::{Item, Sched};
 use crate::store::{self, End, NewRun, Refused, Run, Store, Token, Vm};
+use crate::vmend::{self, VmEnd};
 
 /// The longest a run may take, and the default (the contract).
 pub const TIMEOUT_MAX: u64 = 7200;
@@ -96,6 +98,10 @@ pub struct Tuning {
     /// A request body or a response that stops moving.
     pub stall: Duration,
     pub ping: Duration,
+    /// How long after a VM's stream was last open root's word on the VM
+    /// still counts as the host's end. Under root's [`vmend::VM_END_SETTLE`]:
+    /// after that the unit may show root's own stop of a guest that went on.
+    pub end_look: Duration,
     /// Taken off what the file system says is free: a test's disk that
     /// fills up.
     pub used_elsewhere: Arc<AtomicU64>,
@@ -117,6 +123,7 @@ impl Default for Tuning {
             header_read: s(15),
             stall: s(30),
             ping: s(15),
+            end_look: Duration::from_millis(2500),
             used_elsewhere: Arc::default(),
         }
     }
@@ -181,6 +188,27 @@ pub fn internal(e: impl std::fmt::Display) -> ApiErr {
     err("internal", "something failed on our side")
 }
 
+/// Every reason the service itself gives a run's end.
+pub const REASONS: [&str; 14] = [
+    // Not billed, though it may have been Ready: the host's or ours.
+    "host_fault",
+    "service_closed",
+    "service_restarted",
+    "internal",
+    // Never Ready, so nothing to bill.
+    "vm_start_failed",
+    "no_boot",
+    "source_timeout",
+    "token_bad",
+    // Billed from the Ready, if there was one.
+    "cancelled",
+    "guest_lost",
+    "guest_protocol",
+    "output_too_big",
+    "vm_out_of_memory",
+    "vm_crashed",
+];
+
 // ── One open run ──────────────────────────────────────────────────────
 
 /// Why the service stopped a run (the first reason counts).
@@ -230,6 +258,9 @@ pub struct Live {
     /// Root said the VM started.
     booting: OnceLock<Instant>,
     ready: OnceLock<Instant>,
+    /// Its VM's stream while the session goes on, and when it was last seen
+    /// open (the switch thread looks, whatever the session waits for).
+    stream: Mutex<Option<(UnixStream, Instant)>>,
     timeout: Duration,
     /// A VM was asked for: the kill switch stops it.
     started: AtomicBool,
@@ -244,6 +275,16 @@ impl Live {
     }
     fn stopped(&self) -> Option<(Why, Instant)> {
         self.stop.get().copied()
+    }
+    /// Look at its VM's stream: still open now?
+    fn look(&self) {
+        if let Some((ch, at)) = lock(&self.stream).as_mut() {
+            // The time first: open after it, so open at it.
+            let t = Instant::now();
+            if !hung_up(ch) {
+                *at = t;
+            }
+        }
     }
     fn tell(&self) {
         self.news.send_modify(|_| {});
@@ -798,6 +839,7 @@ impl Service {
             cancel: AtomicBool::new(false),
             booting: OnceLock::new(),
             ready: OnceLock::new(),
+            stream: Mutex::new(None),
             started: AtomicBool::new(false),
             news: tokio::sync::watch::Sender::new(()),
             job: Mutex::new(None),
@@ -1128,6 +1170,7 @@ impl Service {
             Ok(p) => p,
             Err(e) => return Went::End(our_loss(&live.id, &format!("socketpair: {e}"))),
         };
+        let key = op.grant.key.clone();
         // Root copies drives; it may take a while on a busy disk.
         let answer = job_request(&self.cfg.executor_socket, &JobOp::VmStart(op), &[near.as_raw_fd()], VM_START_WAIT);
         // Only root's copy is left, so the guest's end closes ours.
@@ -1162,11 +1205,11 @@ impl Service {
         if let Some((why, _)) = live.stopped() {
             return Went::End(stopped(why, 0));
         }
-        Went::End(self.session(live, &job, far))
+        Went::End(self.session(live, &job, &key, far))
     }
 
     /// The guest session of a VM root started.
-    fn session(&self, live: &Arc<Live>, job: &Job, mut far: UnixStream) -> End {
+    fn session(&self, live: &Arc<Live>, job: &Job, key: &str, mut far: UnixStream) -> End {
         let _ = live.booting.set(Instant::now());
 
         let writer = match runlog::Writer::create(&self.log_path(&live.id), self.cfg.limits.log_bytes) {
@@ -1180,6 +1223,10 @@ impl Service {
             Ok(f) => f,
             Err(e) => return our_loss(&live.id, &format!("dup the channel: {e}")),
         };
+        match far.try_clone() {
+            Ok(f) => *lock(&live.stream) = Some((f, Instant::now())),
+            Err(e) => return our_loss(&live.id, &format!("dup the channel: {e}")),
+        }
         // Read while sending: Ready comes before the source is through, and
         // a guest that gives up says so without taking the rest.
         let (end, at, sent) = std::thread::scope(|scope| {
@@ -1214,6 +1261,7 @@ impl Service {
         if sent && stop.is_some() {
             let _ = send_cancel_until(&far, Instant::now() + Duration::from_secs(1));
         }
+        let open_at = lock(&live.stream).take().map(|(_, t)| t);
         sink.log.finish();
         lock(&self.logs).settle(&live.id, &live.account, sink.log.stored());
         live.tell();
@@ -1224,7 +1272,49 @@ impl Service {
         // Up to the stop when there was one, not to when the session saw it.
         let at = stop.map_or(at, |(_, t)| t);
         let ran_ms = live.ready.get().map_or(0, |r| at.saturating_duration_since(*r).as_millis() as u64);
-        outcome(&live.id, end, stop.map(|(w, _)| w), ran_ms)
+        let lost = match &end {
+            vmguest::End::Broken(e) => stream_ended(e),
+            vmguest::End::Io(_) => true,
+            _ => false,
+        };
+        // A stream that ended without a word, after Ready: root says how
+        // the VM went, asked before it is stopped.
+        let vm_end = match open_at {
+            Some(t) if lost && stop.is_none() && live.ready.get().is_some() => self.vm_end(live, key, t + self.tune.end_look),
+            _ => VmEnd::Guest,
+        };
+        outcome(&live.id, end, stop.map(|(w, _)| w), ran_ms, vm_end)
+    }
+
+    /// How the VM `key` ended, by root's word until `until`. Later, or with
+    /// no clear answer, it is the guest's end: what root says then may be
+    /// what a guest brought about ([`vmend`]).
+    fn vm_end(&self, live: &Live, key: &str, until: Instant) -> VmEnd {
+        let mut said = "it still ran".to_string();
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            // Stopped meanwhile (close --now): don't keep the VM for this.
+            if left.is_zero() || live.stopped().is_some() {
+                break;
+            }
+            let answer = job_request(&self.cfg.executor_socket, &JobOp::VmStatus { key: key.into() }, &[], left);
+            if Instant::now() >= until {
+                break;
+            }
+            match answer {
+                Ok(JobAnswer::Status(s)) => {
+                    if let Some(e) = vmend::of(&s) {
+                        log(&format!("run {}: its VM's unit: loaded {}, result {}, main code {} status {}, {} OOM kill(s): {e:?}", live.id, s.loaded, s.result, s.main_code, s.main_status, s.oom_kills));
+                        return e;
+                    }
+                }
+                Ok(JobAnswer::Refused(r)) | Err(r) => said = format!("{}: {}", r.code, r.message),
+                Ok(_) => said = "unexpected answer".into(),
+            }
+            std::thread::sleep(self.tune.release_poll.min(Duration::from_millis(50)).min(left));
+        }
+        log(&format!("run {}: root didn't say in time that its VM ended: {said}", live.id));
+        VmEnd::Guest
     }
 
     fn send(&self, ch: &UnixStream, live: &Live, job: &Job, last: Instant) -> Result<(), (&'static str, String)> {
@@ -1297,10 +1387,13 @@ impl Service {
     // ── The keeper ────────────────────────────────────────────────────
 
     /// `close --now`, on a thread that never touches the database: a locked
-    /// one holds the keeper's heartbeat.
+    /// one holds the keeper's heartbeat. It also notes which VMs' streams are
+    /// open, for the same reason.
     fn switch(self: Arc<Self>) {
         loop {
             std::thread::sleep(self.tune.tick);
+            let open: Vec<Arc<Live>> = lock(&self.live).values().cloned().collect();
+            open.iter().for_each(|l| l.look());
             if kill::read(&self.cfg.data_dir) == kill::State::ClosedNow {
                 lock(&self.live).values().filter(|l| l.started.load(Ordering::SeqCst)).for_each(|l| l.stop(Why::Closed));
             }
@@ -1455,6 +1548,14 @@ fn fs_bytes(p: &std::path::Path) -> std::io::Result<(u64, u64)> {
     Ok((u64::from(st.f_bavail).saturating_mul(block), u64::from(st.f_blocks).saturating_mul(block)))
 }
 
+/// Is the other end of `s` closed? True also with bytes still to read.
+fn hung_up(s: &UnixStream) -> bool {
+    let mut p = libc::pollfd { fd: s.as_raw_fd(), events: 0, revents: 0 };
+    // SAFETY: one pollfd of ours, and no wait.
+    let n = unsafe { libc::poll(&mut p, 1, 0) };
+    n != 0
+}
+
 /// One start root hasn't answered; uncounted when dropped.
 struct Starting<'a>(&'a AtomicUsize);
 
@@ -1473,10 +1574,11 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), String> {
 // Who ended a run decides its bill: see the README's "Billing". An end is
 // ours only where the service itself, or root, is the cause and the guest
 // can't bring it about: the service failed, restarted or was closed with
-// `--now`, root refused the start, or the VM never got Ready. Everything the
-// guest's side can do after its Ready (power off, kill its PID 1, close or
-// garble its stream, give up with `Fail`, flood past the output cap) is
-// billed from the Ready to the end.
+// `--now`, root refused the start, the VM never got Ready, or the host ended
+// it (`vmend` says which ends are the host's). Everything the guest's side
+// can do after its Ready (power off, kill its PID 1, close or garble its
+// stream, give up with `Fail`, flood past the output cap) is billed from the
+// Ready to the end.
 
 /// `failed`, ours: free.
 fn ours(reason: &str, message: &str) -> End {
@@ -1486,6 +1588,15 @@ fn ours(reason: &str, message: &str) -> End {
 /// `failed`, the guest's side: billed from its Ready (free without one).
 fn guest_failed(reason: &str, message: &str) -> End {
     End { outcome: "failed", reason: Some(reason.into()), message: Some(message.into()), at: now(), ..Default::default() }
+}
+
+/// The guest's own code for why it gave up, as a reason. It is the guest's
+/// word, so it can't be one of the service's: those say who is billed.
+fn guest_reason(code: &str) -> String {
+    if REASONS.contains(&code) {
+        return "guest_fail".into();
+    }
+    clean(code, 64)
 }
 
 /// Our own step failed around the VM: the detail goes to our log.
@@ -1505,13 +1616,29 @@ fn stopped(why: Why, ran_ms: u64) -> End {
     End { ran_ms, ..e }
 }
 
+/// Did the stream just end, rather than break?
+fn stream_ended(e: &ProtoError) -> bool {
+    matches!(e, ProtoError::Truncated | ProtoError::Order("the stream ended before Exit or Fail"))
+}
+
+/// The VM is gone without the guest's word: the guest's side, unless root
+/// says the host ended it.
+fn vm_lost(e: VmEnd) -> End {
+    match e {
+        VmEnd::Guest => guest_failed("guest_lost", "the VM ended without the command's exit"),
+        VmEnd::OutOfMemory => guest_failed("vm_out_of_memory", "the VM was killed for the memory it used"),
+        VmEnd::Crashed => guest_failed("vm_crashed", "the VM crashed"),
+        VmEnd::Host(why) => ours("host_fault", why),
+    }
+}
+
 /// The guest's stream ended without `Exit` or `Fail`, or broke the
 /// protocol. The detail goes to our log only: it may quote the guest.
-fn guest_gone(id: &str, e: &ProtoError) -> End {
+fn guest_gone(id: &str, e: &ProtoError, vm: VmEnd) -> End {
     log(&format!("run {id}: the guest's stream: {e}"));
     match e {
         ProtoError::Cap("output") => guest_failed("output_too_big", "the command's output passed the protocol's cap"),
-        ProtoError::Truncated | ProtoError::Order("the stream ended before Exit or Fail") => guest_failed("guest_lost", "the VM ended without the command's exit"),
+        e if stream_ended(e) => vm_lost(vm),
         _ => guest_failed("guest_protocol", "the VM broke the guest protocol"),
     }
 }
@@ -1519,7 +1646,7 @@ fn guest_gone(id: &str, e: &ProtoError) -> End {
 /// The guest's word decides the outcome and the exit code, never the time. A
 /// stop of ours (the kill switch, a start the ledger didn't take, a job we
 /// couldn't send) comes first, even over an `Exit` read in the same chunk.
-fn outcome(id: &str, end: vmguest::End, stop: Option<Why>, ran_ms: u64) -> End {
+fn outcome(id: &str, end: vmguest::End, stop: Option<Why>, ran_ms: u64, vm: VmEnd) -> End {
     let e = match (end, stop) {
         (_, Some(why @ (Why::Ledger | Why::Closed | Why::Source))) => stopped(why, ran_ms),
         (vmguest::End::Exit(x), _) => {
@@ -1536,11 +1663,11 @@ fn outcome(id: &str, end: vmguest::End, stop: Option<Why>, ran_ms: u64) -> End {
         (_, Some(why)) => stopped(why, ran_ms),
         // The guest couldn't start the command, for example `source_bad`.
         // Its word: the guest's side.
-        (vmguest::End::Fail(f), None) => guest_failed(&clean(&f.code, 64), &clean(&f.message, 500)),
-        (vmguest::End::Broken(e), None) => guest_gone(id, &e),
+        (vmguest::End::Fail(f), None) => guest_failed(&guest_reason(&f.code), &clean(&f.message, 500)),
+        (vmguest::End::Broken(e), None) => guest_gone(id, &e, vm),
         (vmguest::End::Io(e), None) => {
             log(&format!("run {id}: the guest's channel: {e}"));
-            guest_failed("guest_lost", "the VM ended without the command's exit")
+            vm_lost(vm)
         }
         (vmguest::End::TimedOut | vmguest::End::Cancelled, None) => End { outcome: "timeout", at: now(), ..Default::default() },
     };
@@ -1615,5 +1742,6 @@ mod tests {
         let t = Tuning::default();
         assert!(t.boot + t.grace < Duration::from_secs(k2_node::admin::vm::RUNTIME_SLACK_SECS));
         assert!(t.heartbeat + t.tick <= Duration::from_secs(10));
+        assert!(t.end_look < vmend::VM_END_SETTLE && t.end_look > t.tick * 5);
     }
 }
