@@ -93,6 +93,7 @@ TS=(test --locked -p k2-sql --lib)
 I=(-- --ignored --nocapture --test-threads=1)
 # Lane A: identity and row security.
 drill "A compat identity and policy drill (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::real_pg_compat::real_pg_compat_identity_and_policy_drill "${I[@]}"
+drill "A compat on holds the database until its record (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::on_hold_real_pg:: "${I[@]}"
 drill "A queries in an App database end at their limit (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::watcher_real_pg:: "${I[@]}"
 drill "A an App with people moved on, switched off and on (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::cutover_real_pg:: "${I[@]}" --skip real_pg_removal_dump_measured
 drill "A a run ends at its limits (REALPG_ONEQUERY)" REALPG_ONEQUERY=1 -- "${TS[@]}" ops::one_query::limits_real_pg:: "${I[@]}"

@@ -68,6 +68,8 @@ mod cutover_real_pg;
 #[cfg(test)]
 mod last_sign_in_real_pg;
 #[cfg(test)]
+mod on_hold_real_pg;
+#[cfg(test)]
 mod real_pg_compat;
 #[cfg(test)]
 mod watcher_real_pg;

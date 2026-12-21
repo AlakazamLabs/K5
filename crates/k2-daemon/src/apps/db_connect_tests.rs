@@ -665,6 +665,144 @@ fn disconnect_revokes_cuts_open_sessions_and_shuts_the_door() {
     assert_eq!(st, 200, "narrowing never waits: {d}");
 }
 
+/// `k2 db drop` of `db` as its own workspace.
+fn drop_db(f: &Fx, db: &str) -> Result<J, (&'static str, String)> {
+    crate::sql::routes::with_fake_ops(f.fake, || crate::sql::ops::drop_database_db(f.fake, &f.ws_a, Some(db))).map_err(|e| (e.code(), e.hint().to_string()))
+}
+
+/// The drop waits for the App, and its answer has the command. The agent
+/// runs it with no switch on, and the App's next database is another one.
+#[test]
+fn a_database_is_dropped_once_its_app_is_off() {
+    let f = fx("dbc-drop");
+    let (st, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "new": true }));
+    assert_eq!(st, 200, "{v}");
+    let db = v["db"].as_str().unwrap().to_string();
+    let (code, hint) = drop_db(&f, &db).expect_err("the App is on it");
+    assert_eq!(code, "db_in_use", "{hint}");
+    let ask = format!("{CLI_NAME} app db disconnect {} --as DATABASE_URL", f.app);
+    assert_eq!(hint.lines().nth(1).map(str::trim), Some(ask.as_str()), "{hint}");
+    assert!(f.fake.pg.lock().unwrap().dbs.contains(&db), "still there");
+
+    set_switches(&f.ws_a, false, false, false, false);
+    let (st, d) = call(&f, DISCONNECT, &agent(&f.ws_a), json!({ "app": f.app, "as": "DATABASE_URL" }));
+    assert_eq!((st, d["ok"].as_bool()), (200, Some(true)), "{d}");
+    drop_db(&f, &db).expect("dropped");
+    let (st, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "new": true }));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["db"], format!("{db}_2").as_str(), "a new one, under a new name: {v}");
+}
+
+/// A database that went while the App was on it: the App comes off, its
+/// login is shut where the database was, and it can have a new one.
+#[test]
+fn an_app_comes_off_a_database_that_is_gone() {
+    let f = fx("dbc-gone");
+    let (_, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "new": true }));
+    let (db, login) = (v["db"].as_str().unwrap().to_string(), v["roles"][0].as_str().unwrap().to_string());
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        conn.execute("UPDATE sql_databases SET status = 'dropped', dropped_at = 2, cluster_major = 16 WHERE name = ?1", [&db]).unwrap();
+        let mut c = crate::sql::cluster::Cluster::layout(16, 5433, "baked");
+        c.role = "k2".into();
+        c.state = "online".into();
+        crate::sql::cluster::record_in(&conn, &c, true).unwrap();
+    }
+    f.fake.pg.lock().unwrap().dbs.retain(|d| *d != db);
+    let before = f.fake.recorded().len();
+    let (st, d) = call(&f, DISCONNECT, &agent(&f.ws_a), json!({ "app": f.app }));
+    assert_eq!((st, d["ok"].as_bool()), (200, Some(true)), "{d}");
+    assert!(d["note"].as_str().unwrap().contains("was dropped"), "{d}");
+    let sent = f.fake.pg.lock().unwrap().helper_sql.last().cloned().unwrap_or_default();
+    assert!(sent.contains("NOLOGIN") && sent.contains(&login), "{sent}");
+    assert!(sent.contains("IF EXISTS (SELECT 1 FROM pg_database WHERE datname ="), "{sent}");
+    assert!(f.fake.recorded()[before..].iter().any(|c| c.starts_with("helper psql --cluster 16")), "where the database was: {:?}", &f.fake.recorded()[before..]);
+    let (st, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "new": true }));
+    assert_eq!(st, 200, "{v}");
+    assert_ne!(v["db"], db.as_str(), "{v}");
+}
+
+/// The agent takes its own App's compatibility layer off its own database,
+/// or one that is gone, with no switch on. Anything else is changing an App.
+#[test]
+fn an_agent_turns_the_layer_off_so_the_database_can_go() {
+    use super::super::compat::{door::tests::cfg_for, door_config, routes as compat};
+    let f = fx("dbc-layer");
+    let (_, v) = call(&f, CONNECT, &Who::Owner, json!({ "app": f.app, "new": true }));
+    let db = v["db"].as_str().unwrap().to_string();
+    call(&f, DISCONNECT, &Who::Owner, json!({ "app": f.app }));
+    let id_of = |db: &str| -> String {
+        k2_core::db::shared().lock().query_row("SELECT id FROM sql_databases WHERE name = ?1", [db], |r| r.get(0)).expect("its record")
+    };
+    let on = |db: &str| {
+        let s = door_config::Stored {
+            config: door_config::DoorConfig { database_id: id_of(db), ..cfg_for(&f.app, db) },
+            claims_key_ref: "dbsec_missing".into(),
+            users_synced_at: None,
+            created_by: "owner".into(),
+            created_at: 1,
+        };
+        door_config::upsert(&s, 1).expect("the layer's record");
+    };
+    on(&db);
+    let (code, hint) = drop_db(&f, &db).expect_err("the layer is on");
+    assert_eq!(code, "db_in_use", "{hint}");
+    assert!(hint.contains(&format!("{CLI_NAME} app compat off {}", f.app)), "{hint}");
+    // Turning it on waits for the database like a connect: another change
+    // that has it means no change here, and no record.
+    door_config::remove(&f.app).expect("off");
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let name = db.clone();
+    let other = std::thread::spawn(move || {
+        let _turn = k2_sql::switch::hold_database(&name).map_err(|e| e.hint().to_string()).expect("free");
+        held.send(()).unwrap();
+        let _ = ended.recv();
+    });
+    is_held.recv().unwrap();
+    let before = f.fake.pg.lock().unwrap().helper_sql.len();
+    let (st, v) = call(&f, compat::ON, &Who::Owner, json!({ "app": f.app, "db": db }));
+    end.send(()).unwrap();
+    other.join().unwrap();
+    assert_eq!((st == 200, v["error"]["code"].as_str()), (false, Some("not_ready")), "{v}");
+    assert_eq!(f.fake.pg.lock().unwrap().helper_sql.len(), before, "nothing was sent");
+    assert!(door_config::load(&f.app).expect("read").is_none(), "no record");
+    on(&db);
+    set_switches(&f.ws_a, false, false, false, false);
+    let member = Who::Login { username: "mem".into(), role: Role::Member };
+    assert_eq!(call(&f, compat::OFF, &member, json!({ "app": f.app })).0, 403);
+    let (st, d) = call(&f, compat::OFF, &agent(&f.ws_b), json!({ "app": f.app }));
+    assert_eq!((st, d["error"]["code"].as_str()), (404, Some("app_not_found")), "another workspace's App: {d}");
+    assert!(door_config::load(&f.app).expect("read").is_some(), "still on");
+    // On a database of another workspace it takes the switch.
+    let theirs = crate::sql::routes::with_fake_ops(f.fake, || {
+        let secrets = crate::sql::secrets::FileSecretStore::default();
+        crate::sql::ops::create_database(f.fake, &secrets, &f.ws_b, 5, Some("theirs"), None)
+    });
+    let theirs = theirs.unwrap_or_else(|e| panic!("{}", e.hint()))["name"].as_str().unwrap().to_string();
+    on(&theirs);
+    let (st, d) = call(&f, compat::OFF, &agent(&f.ws_a), json!({ "app": f.app }));
+    assert_eq!((st, d["error"]["code"].as_str()), (403, Some("apps_manage_off")), "{d}");
+    assert!(door_config::load(&f.app).expect("read").is_some(), "still on");
+    on(&db);
+    let forget = || {
+        let (st, d) = call(&f, compat::OFF, &agent(&f.ws_a), json!({ "app": f.app, "forget": true }));
+        (st, d["error"]["code"].as_str().unwrap_or_default().to_string())
+    };
+    assert_eq!(forget(), (403, "apps_manage_off".into()), "deleting its settings is changing the App");
+    assert!(door_config::load(&f.app).expect("read").is_some(), "still on");
+    let (st, d) = call(&f, compat::OFF, &agent(&f.ws_a), json!({ "app": f.app }));
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(forget(), (403, "apps_manage_off".into()), "nor once it is off");
+    assert!(door_config::kept(&f.app).expect("read").is_some(), "what it had set is kept");
+    drop_db(&f, &db).expect("dropped");
+    on(&db);
+    let (st, d) = call(&f, compat::OFF, &agent(&f.ws_a), json!({ "app": f.app }));
+    assert_eq!(st, 200, "with its database gone: {d}");
+    assert!(d["note"].as_str().is_some_and(|n| n.contains(&format!("{db} was dropped before this"))), "it says so: {d}");
+}
+
 // ── 6. FAIL says why, with the App's output ──────────────────────────
 
 #[test]

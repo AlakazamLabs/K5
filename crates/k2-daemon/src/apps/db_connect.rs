@@ -1172,6 +1172,11 @@ fn disconnect_route(who: &Who, body: &[u8]) -> R<J> {
         "as": as_name, "db": c.database, "roles": roles_of(&c), "secrets": secrets_gone, "dropRoles": drop_roles,
         "sessionsCut": cut.iter().filter(|x| x.app == app.app_id).count(), "postgres": pg.as_ref().err().map(|e| e.hint()),
     }));
+    let note = if matches!(crate::sql::ops::dropped(&c.database_project, &c.database), Ok(true)) {
+        format!("{} was dropped before this", c.database)
+    } else {
+        format!("{} kept: {PRODUCT_NAME} never drops a database here ({CLI_NAME} db drop --db {} is the owner's)", c.database, c.database)
+    };
     let mut out = json!({
         "ok": pg.is_ok(),
         "app": app.app_id,
@@ -1183,7 +1188,7 @@ fn disconnect_route(who: &Who, body: &[u8]) -> R<J> {
         "doorOpen": door_open_for(&app.app_id, &c.database) && still_used,
         "sessionsCut": cut.iter().filter(|x| x.app == app.app_id).count(),
         "rehost": rehost.to_json(),
-        "note": format!("{} kept: {PRODUCT_NAME} never drops a database here ({CLI_NAME} db drop --db {} is the owner's)", c.database, c.database),
+        "note": note,
     });
     if let Err(e) = pg {
         out["error"] = json!({ "code": codes::FAILED, "hint": format!("Postgres didn't take the App's access away: {}", e.hint()) });

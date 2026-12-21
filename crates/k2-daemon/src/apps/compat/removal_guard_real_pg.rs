@@ -96,6 +96,10 @@ fn real_pg_while_people_are_removed_nobody_comes_back_among_them() {
         let r = crate::sql::routes::with_test_ops(srv, || k2_sql::import_supabase::import(srv, &FileSecretStore::default(), &o));
         check("an import of a Supabase dump: 423", matches!(&r, Err(k2_sql::import_supabase::Refusal::Ops(e)) if e.code() == "removal_running"), format!("{r:?}"), &mut fails);
 
+        let r = crate::sql::routes::with_test_ops(srv, || crate::sql::ops::drop_database_db(srv, &a.ws, Some(&a.db))).map_err(|e| (e.status(), e.code().to_string()));
+        let there = srv.su("postgres", &format!("SELECT count(*) FROM pg_database WHERE datname = '{}';", a.db));
+        check("a drop of the database: 423, and it is there", r == Err(("423 Locked", "removal_running".to_string())) && there == ["1"], (r.map(|_| ()), there), &mut fails);
+
         let r = removing.join().unwrap();
         holder.join().unwrap();
         check("the two are deleted, nobody else", r.as_ref().is_ok_and(|v| v["users"]["deleted"] == 2) && !a.has(STRANGER) && !a.has(OTHER) && PEOPLE.iter().all(|p| a.has(p)), (&r, a.rows()), &mut fails);

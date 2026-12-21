@@ -88,6 +88,7 @@ ALLOWLIST=(
   "agent_activity::tests::measure_what_a_request_pays" # a measurement, run by hand
   "agent_activity_read::tests::measure_reads_on_a_large_table" # a measurement, run by hand
   "apps::compat::drill_http::real_pg::real_pg_the_http_pass_reads_every_table_as_every_identity" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
+  "apps::compat::on_hold_real_pg::real_pg_compat_on_holds_the_database_until_its_record" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_new_password_gets_a_new_pool_and_a_wrong_one_is_unavailable" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_claims_never_choose_the_role" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
@@ -113,6 +114,7 @@ ALLOWLIST=(
   "apps::compat::cutover_real_pg::removal_marks::real_pg_a_removal_is_carried_out_once" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_marks::real_pg_who_may_remove_people_and_who_hears_of_it" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_nobody_is_removed_without_a_whole_dump" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
+  "apps::compat::cutover_real_pg::removal_drop::real_pg_a_drop_beside_a_removal_loses_nobody" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_race::real_pg_what_a_removal_deletes_beside_a_restore_is_in_its_dump" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::going_back::real_pg_going_back_after_an_upgrade" # REALPG_COMPAT=1 and Postgres 16 and 17 binaries (it makes its own two servers)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured" # a measurement: REALPG_DUMP_GB and Postgres binaries, by hand on an idle node

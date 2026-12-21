@@ -57,8 +57,8 @@ impl Removal {
     }
 }
 
-/// Why nothing may add users to `db`, put a dump back into it or change its
-/// layer now: a removal of people is under way in it. The delete runs
+/// Why nothing may add users to `db`, put a dump back into it, change its
+/// layer or drop it now: a removal of people is under way in it. The delete runs
 /// outside the database's turn for as long as an hour, and whoever became a
 /// user meanwhile could be among those it deletes.
 pub(crate) fn held(db: &str) -> Option<String> {
@@ -71,7 +71,7 @@ pub(crate) fn held(db: &str) -> Option<String> {
     };
     Some(format!(
         "a removal of people {PRODUCT_NAME} doesn't know has been running in {db} for {ago}, and nobody becomes a user of an App there, \
-         nor does a dump go back into it, until it is done: try again then ({CLI_NAME} app compat status {} shows how far it is)",
+         nor does a dump go back into it, nor is it dropped, until it is done: try again then ({CLI_NAME} app compat status {} shows how far it is)",
         s.app
     ))
 }

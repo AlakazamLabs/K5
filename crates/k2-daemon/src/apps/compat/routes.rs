@@ -340,7 +340,13 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     super::super::ownership::refuse_if_parked(&app)?;
     let db = s(&v, "db").ok_or_else(|| usage(concat!("name the database: --db <name> (one the App's workspace owns; ", k2_core::cli_name!(), " db list)")))?.to_string();
     let asked = remove_unknown(&v, by_card)?;
-    let (db_id, db_name) = compat_ops::owned_db(&app.owner_workspace, &db).map_err(ops_refusal)?;
+    let (_, db_name) = compat_ops::owned_db(&app.owner_workspace, &db).map_err(ops_refusal)?;
+    // Until the App's record is kept nobody drops the database: it is held
+    // here, or a removal of people is on record there, which refuses a drop
+    // too (a removal may take an hour, too long to hold it).
+    let hold = || crate::sql::switch::hold_database(&db_name).map_err(ops_refusal);
+    let mut db_hold = if asked.is_none() { Some(hold()?) } else { None };
+    let (db_id, db_name) = compat_ops::owned_db(&app.owner_workspace, &db_name).map_err(ops_refusal)?;
     // Nobody becomes a user there while a removal deletes people, and what
     // the App had is not read while it may still change.
     not_while_removing(&db_name)?;
@@ -360,6 +366,10 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     // wasn't asked to.
     let again = format!("on {} --db {db_name}", app.app_id);
     let doomed = dump_and_people(&app, &db_name, Some(&app.service_id), asked, &again)?;
+    if doomed.is_none() && db_hold.is_none() {
+        db_hold = Some(hold()?);
+        compat_ops::owned_db(&app.owner_workspace, &db_name).map_err(ops_refusal)?;
+    }
     // From here to the first write the database's background sync waits.
     let turn = users_sync::turn(&db_name);
     let mut held = turn.lock.lock();
@@ -388,6 +398,7 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         tell_owner(who, &app, &db_name, removed.0, &d.dump);
         held = turn.lock.lock();
     }
+    let failed_after = |e: String| after_delete(failed(e), &app.app_id, &db_name, removed.0, doomed.as_ref());
     let t = now();
     let same_db = |x: &Stored| x.config.database_id == db_id;
     let before = existing.as_ref().or(kept.as_ref().map(|k| &k.stored));
@@ -413,7 +424,7 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     // What opened the App to more callers waits for a person at their own
     // login, and what opened another database waits for `set`.
     let waiting = match (&existing, &kept) {
-        (Some(e), Some(_)) => door_config::kept_off(&e.config).map_err(failed)?.map(|(_, r)| r).unwrap_or_default(),
+        (Some(e), Some(_)) => door_config::kept_off(&e.config).map_err(failed_after)?.map(|(_, r)| r).unwrap_or_default(),
         (None, Some(k)) => Reach::kept_off(k, None),
         (_, None) => Reach::default(),
     };
@@ -438,10 +449,11 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
             ..config
         },
     };
-    let newer = door_config::bring_back(&stored, &opens.issuers, &stays, t).map_err(failed)?;
+    let newer = door_config::bring_back(&stored, &opens.issuers, &stays, t).map_err(failed_after)?;
+    drop(db_hold);
     let back = (kept.is_some() && existing.is_none()) || !opens.is_empty();
     let mut users = users_sync::sync_in_turn(&db_name, &turn)
-        .map_err(|e| failed(format!("the layer is on, but auth.users wasn't written: {e} ({CLI_NAME} app compat sync-users {})", app.app_id)))?;
+        .map_err(|e| failed_after(format!("the layer is on, but auth.users wasn't written: {e} ({CLI_NAME} app compat sync-users {})", app.app_id)))?;
     drop(held);
     users.deleted += removed.0;
     audit(
@@ -450,7 +462,7 @@ fn on(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         who,
         json!({ "db": db_name, "authenticator": made.authenticator, "rolesStripped": made.stripped, "unknownRemoved": removed.0, "dump": doomed.as_ref().map(|d| &d.dump.0), "opened": opens.words(), "leftOff": stays.words() }),
     );
-    let stored = door_config::load(&app.app_id).map_err(failed)?.unwrap_or(stored);
+    let stored = door_config::load(&app.app_id).map_err(failed_after)?.unwrap_or(stored);
     let mut w = warnings(&stored.config);
     if !made.stripped.is_empty() {
         w.push(format!("memberships of the standard roles that weren't {PRODUCT_NAME}'s were revoked: {}", made.stripped));
@@ -510,6 +522,15 @@ fn deleted_note(app_id: &str, db: &str, n: u64, (dump, bytes): &(String, u64)) -
     )
 }
 
+/// An error that comes after people were deleted, with where they still are:
+/// whoever asked for it hears of the dump whatever happens next.
+fn after_delete(r: Refusal, app_id: &str, db: &str, n: u64, d: Option<&Doomed>) -> Refusal {
+    match d {
+        Some(d) => Refusal { hint: format!("{}. {}", r.hint.trim_end_matches('.'), deleted_note(app_id, db, n, &d.dump)), ..r },
+        None => r,
+    }
+}
+
 /// `out` with what a `--remove-unknown` under way is doing.
 fn with_removal(app_id: &str, mut out: J) -> J {
     if let Some(r) = under_way(app_id) {
@@ -528,16 +549,22 @@ fn with_removal(app_id: &str, mut out: J) -> J {
 /// another compat App uses the same database); the `auth` schema and
 /// `auth.users` stay, since the App's foreign keys point at them. The
 /// settings and issuers are kept, out of force, for the next `on`; with
-/// `forget` they go for good, also when the layer is off already.
+/// `forget` they go for good, also when the layer is off already. It changes
+/// an App, so an agent needs "Build and run Apps", except to free its own
+/// database ([`frees_own_database`]); `forget` always needs it.
 fn off(who: &Who, body: &[u8]) -> R<J> {
-    need_build(who)?;
+    need_credential(who)?;
     let v = json_body(body)?;
     let app = app_for(who, s(&v, "app"))?;
     let forget = v.get("forget").is_some_and(|f| f == &J::Bool(true) || f.as_str() == Some("1"));
+    let live = door_config::load(&app.app_id).map_err(failed)?;
+    if forget || !live.as_ref().is_some_and(|s| frees_own_database(who, &app, &s.config)) {
+        need_build(who)?;
+    }
     // Its people may be among those being deleted: the layer stays as it is
     // until the removal has said what it did.
     not_while_removing_from(&app.app_id)?;
-    if forget && door_config::load(&app.app_id).map_err(failed)?.is_none() {
+    if forget && live.is_none() {
         if door_config::kept(&app.app_id).map_err(failed)?.is_none() {
             return Err(layer_off(&app.app_id));
         }
@@ -547,7 +574,7 @@ fn off(who: &Who, body: &[u8]) -> R<J> {
         audit(&app.app_id, "compat.forget", who, json!({}));
         return Ok(json!({ "ok": true, "app": app.app_id, "kept": false, "note": "the settings and issuers kept for this App are gone; the next on starts from the defaults" }));
     }
-    let s0 = loaded(&app.app_id)?;
+    let s0 = live.ok_or_else(|| layer_off(&app.app_id))?;
     let shared = door_config::for_database(&s0.config.database).map_err(failed)?.iter().any(|o| o.config.app_id != app.app_id);
     if !shared {
         compat_ops::turn_off(crate::sql::routes::current_ops(), &s0.config.database, &s0.config.authenticator).map_err(ops_refusal)?;
@@ -565,8 +592,22 @@ fn off(who: &Who, body: &[u8]) -> R<J> {
     } else {
         format!("its settings and issuers are kept, out of force, for the next on ({CLI_NAME} app compat off {} --forget deletes them)", app.app_id)
     };
+    let there = if matches!(crate::sql::ops::dropped(&app.owner_workspace, &s0.config.database), Ok(true)) {
+        format!("{} was dropped before this", s0.config.database)
+    } else {
+        "auth.users and the auth schema stay in the database".to_string()
+    };
     Ok(json!({ "ok": true, "app": app.app_id, "database": s0.config.database, "loginKept": shared, "kept": !forget,
-               "note": format!("auth.users and the auth schema stay in the database; the doors answer 404 for this App; {settings}") }))
+               "note": format!("{there}; the doors answer 404 for this App; {settings}") }))
+}
+
+/// `db drop` waits until no App uses the database, so the agent of the
+/// workspace that owns it may take its own App off without a switch: the
+/// App is that workspace's, and the database is too, or is gone. Like
+/// `k2 app db disconnect`, it only takes access away, and what the App had
+/// set is kept.
+fn frees_own_database(who: &Who, app: &k2_core::deploy::store::AppRow, c: &DoorConfig) -> bool {
+    agent_ws(who).is_some_and(|ws| ws == app.owner_workspace && crate::sql::ops::is_own_or_gone(ws, &c.database, &c.database_id))
 }
 
 /// What `status` says about a switched-off App's kept settings.
@@ -836,7 +877,7 @@ fn sync_users(who: &Who, body: &[u8], by_card: bool) -> R<J> {
     }
     let mut w = {
         let _turn = in_turn();
-        users_sync::sync_in_turn(&db, &turn).map_err(failed)?
+        users_sync::sync_in_turn(&db, &turn).map_err(|e| after_delete(failed(e), &app.app_id, &db, removed.0, doomed.as_ref()))?
     };
     w.deleted += removed.0;
     if w.changed() {

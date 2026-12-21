@@ -38,6 +38,8 @@ mod removal_guard;
 mod removal_race;
 #[path = "going_back_real_pg.rs"]
 mod going_back;
+#[path = "removal_drop_real_pg.rs"]
+mod removal_drop;
 
 const PORT: u16 = 5467;
 const PEOPLE: [&str; 3] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"];
