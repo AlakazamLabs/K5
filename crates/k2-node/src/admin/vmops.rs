@@ -23,10 +23,11 @@
 //!    a guest's vsock dial to port [`JOB_PORT`] to `v.sock_<port>` there),
 //!    then the VMM unit is started from the plan.
 //!
-//! A failure after step 2 undoes the jail and releases the lease; if the
-//! undo itself fails, the lease stays for the sweep or root's next start
-//! to finish. The grant stays used: one grant, one VM
-//! attempt.
+//! A failure after step 2 is undone by the release every VM gets, with
+//! its checks: nothing is given up while a unit is loaded, a process runs
+//! as the VM's ids or the volume shows blocks of theirs. What can't finish
+//! keeps the lease for a release, the sweep or root's next start. The
+//! grant stays used: one grant, one VM attempt.
 //!
 //! **The guest link** (step 8e2, [`run_link`]) runs on its own thread
 //! once the VM is up: it waits for the guest's dial (at most
@@ -650,31 +651,34 @@ pub fn start_vm(
             })
         }
         Err(e) => {
-            // Whatever the undo leaves keeps the lease, so a release, the
-            // sweep or root's next start finishes it.
-            let mut stays = false;
-            if let Err(t) = vmdisk::teardown(&h.cfg.data_dir, &key, &kept, uids, h.quota) {
-                // Its jail, a kept cache still the VM's ids',
-                // its quota limits: never released over.
-                crate::nlog!("admin executor: VM {key}: undo after a failed start: {t}; the lease stays");
-                stays = true;
-            }
-            if public {
-                if let Err(d) = h.net.down(&key) {
-                    // Its tap or table may be left.
-                    crate::nlog!("admin executor: VM {key}: undo its network after a failed start: {d}; the lease stays");
-                    stays = true;
-                }
-            }
-            if stays {
-                return Err(e);
-            }
-            release(&mut leases, &key);
+            undo_start(h, &mut leases, &key, uids, e.code != vmdisk::VM_QUOTA_BUSY);
             if let Err(w) = write_leases(&lease_path, &leases) {
-                crate::nlog!("admin executor: VM {key}: release the lease after a failed start: {w}");
+                crate::nlog!("admin executor: VM {key}: record the lease after a failed start: {w}");
             }
             Err(e)
         }
+    }
+}
+
+/// A start failed: undo it with the release every VM gets
+/// ([`release_locked`]), so its files, its caches, its limits and its ids
+/// are given up only once its unit is gone, no process runs as its ids and
+/// the volume shows nothing held by them. Whatever isn't so yet keeps the
+/// lease, with a line, for a release, the sweep or root's next start.
+/// `settle`: the volume frees the jail's blocks a moment after they are
+/// deleted; wait for that once.
+fn undo_start(h: &VmHost, leases: &mut VmLeaseFile, key: &str, uids: VmUids, settle: bool) {
+    let mut r = release_locked(h, leases, key);
+    if settle && matches!(r, Ok(VmRelease::Stopping { .. })) {
+        for (kind, id) in [(QuotaKind::Project, uids.gid), (QuotaKind::User, uids.vmm)] {
+            let _ = h.quota.held(kind, id);
+        }
+        r = release_locked(h, leases, key);
+    }
+    match r {
+        Ok(VmRelease::Released { .. }) => {}
+        Ok(VmRelease::Stopping { why }) => crate::nlog!("admin executor: VM {key}: undo after a failed start: {why}; the lease stays"),
+        Err(e) => crate::nlog!("admin executor: VM {key}: undo after a failed start: {e}; the lease stays"),
     }
 }
 
@@ -2356,6 +2360,51 @@ mod tests {
     }
 
     /// The ids stay leased until the volume has freed the VM's blocks.
+    /// A failed start gives nothing up while its VMM may still run: its
+    /// unit is loaded or a process has its ids. Its jail, its cache, its
+    /// limits and its lease stay, and the next release takes them.
+    #[test]
+    fn a_failed_start_whose_vmm_still_runs_gives_nothing_up() {
+        let f = fx("undo-live");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let o = op(&f, &key(79));
+        let unit = format!("k2vm-{}.service", o.start.key);
+        let spawn = |_p: &VmPlan| -> Result<(), String> {
+            q.live.borrow_mut().push(unit.clone());
+            Err("planted: started, then timed out".into())
+        };
+        start_vm(&h, &o, &f.image, NOW, &spawn, node(), &no_link).unwrap_err();
+        let ids = own(VmUids { vmm: 0, worker: 0, gid: 0 });
+        assert!(leased(&f, &o.start.key));
+        assert!(f.cfg.data_dir.join("jail/firecracker").join(&o.start.key).exists(), "its jail stays");
+        let ino = std::fs::metadata(cache(&f)).unwrap().ino();
+        assert_eq!(q.quota.project_of(ino), Some(ids.gid), "its cache is still the VM's");
+        assert_ne!(q.quota.limit_of(QuotaKind::User, ids.vmm), Some(0), "its limits stay");
+        q.live.borrow_mut().clear();
+        assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
+        assert_eq!(q.quota.limit_of(QuotaKind::User, ids.vmm), Some(0));
+        assert_eq!(q.quota.project_of(ino), Some(0));
+    }
+
+    /// Ids that already hold blocks are refused at a start, and stay leased
+    /// until they hold none: they never go to another VM.
+    #[test]
+    fn ids_that_hold_blocks_at_a_start_stay_leased() {
+        let f = fx("undo-busy");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let o = op(&f, &key(77));
+        let ids = own(VmUids { vmm: 0, worker: 0, gid: 0 });
+        q.quota.set_usage(QuotaKind::Project, ids.gid, 4096);
+        let e = start_vm(&h, &o, &f.image, NOW, &|_p: &VmPlan| panic!("no unit"), node(), &no_link).unwrap_err();
+        assert_eq!(e.code, vmdisk::VM_QUOTA_BUSY, "{e:?}");
+        assert!(leased(&f, &o.start.key));
+        q.quota.set_usage(QuotaKind::Project, ids.gid, 0);
+        assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
+        assert!(!leased(&f, &o.start.key));
+    }
+
     #[test]
     fn the_lease_is_held_until_the_volume_has_freed_the_vm_s_blocks() {
         let f = fx("freeing");

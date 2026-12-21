@@ -593,7 +593,11 @@ pub fn teardown(data_dir: &Path, key: &str, kept: &[(PathBuf, u64)], uids: VmUid
     // Kept files go back even if the tree didn't: the VM is gone either way.
     for (k, size) in kept {
         let r = (|| -> Result<(), AdminRefusal> {
-            let (dir, name) = split_under(k, &data_dir.join("caches"))?;
+            // Never made (a start that failed first): nothing to give back.
+            let (dir, name) = match split_under(k, &data_dir.join("caches")) {
+                Err(e) if e.code == VM_DISK_MISSING => return Ok(()),
+                r => r?,
+            };
             let f = match open_at(&dir, &name, libc::O_RDONLY, 0) {
                 Err(e) if e.code == VM_DISK_MISSING => return Ok(()),
                 r => r?,
