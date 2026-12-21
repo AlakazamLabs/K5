@@ -545,8 +545,12 @@ fn real_pg_restore_round_trip() {
         let at: Vec<usize> = (0..bytes.len() - was.len())
             .filter(|i| bytes[*i..].starts_with(was))
             .collect();
-        assert_eq!(at.len(), 1, "the setting's name, once in the dump");
-        bytes[at[0]..at[0] + now.len()].copy_from_slice(now);
+        // pg_dump writes its list of contents again at the end of a file it
+        // is given open, as of `pg_dump -Fc > file`: every copy is changed.
+        assert!(!at.is_empty(), "the setting's name is in the dump");
+        for i in at {
+            bytes[i..i + now.len()].copy_from_slice(now);
+        }
         std::fs::write(&file, bytes).unwrap();
         let r = restore("newer.dump");
         let filled = srv.su(
