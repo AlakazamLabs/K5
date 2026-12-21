@@ -481,7 +481,7 @@ fn a_tool_streams_its_output_an_edit_and_a_plan_and_open_items_settle_at_the_end
     let vs = ev.wait_kind("turn_ended", T);
     let deltas: String = vs.iter().filter(|v| v["kind"] == "item_delta" && v["item_id"] == "call-1").map(|v| v["text"].as_str().unwrap()).collect();
     assert_eq!(deltas, "line 1\nline 2\n", "the output streams once, as it extends");
-    let last = |id: &str| vs.iter().filter(|v| v["kind"] == "item" && v["item"]["id"] == id).last().cloned().unwrap();
+    let last = |id: &str| vs.iter().rfind(|v| v["kind"] == "item" && v["item"]["id"] == id).cloned().unwrap();
     assert_eq!(last("call-1")["item"]["status"], "completed");
     assert_eq!(last("call-1")["item"]["body"]["input"]["command"], "make test");
     assert_eq!(last("call-2:edit:0")["item"]["body"]["change"]["kind"], "snippets");
@@ -689,7 +689,7 @@ fn a_cancel_withdraws_open_requests_and_settles_the_tool_cancelled() {
     let closed = vs.iter().find(|v| v["kind"] == "approval_closed").expect("withdrawn");
     assert!(closed.get("answered_by").is_none());
     assert_eq!(turn_ended(&vs).unwrap()["outcome"], "interrupted");
-    let tool = vs.iter().filter(|v| v["kind"] == "item" && v["item"]["id"] == "call-p").last().unwrap();
+    let tool = vs.iter().rfind(|v| v["kind"] == "item" && v["item"]["id"] == "call-p").unwrap();
     assert_eq!(tool["item"]["status"], "cancelled");
     block_on(d.close()).unwrap();
 }
@@ -820,7 +820,7 @@ fn a_crash_mid_turn_ends_the_turn_failed_with_its_items_settled() {
     let end = turn_ended(&vs).unwrap();
     assert_eq!(end["outcome"], "failed");
     assert!(end["stop_reason"].as_str().unwrap().contains("example crash"), "{end}");
-    let tool = vs.iter().filter(|v| v["kind"] == "item" && v["item"]["id"] == "c1").last().unwrap();
+    let tool = vs.iter().rfind(|v| v["kind"] == "item" && v["item"]["id"] == "c1").unwrap();
     assert_eq!(tool["item"]["status"], "failed");
     let vs = ev.wait_kind("error", T);
     assert!(vs.iter().any(|v| v["kind"] == "error" && v["error_kind"] == "process_exited"));

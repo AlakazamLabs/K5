@@ -20,18 +20,21 @@ pub enum Purpose {
     Fallback,
 }
 
+/// A raw command: its command line, whether it opens a new session, and the
+/// environment it adds.
+type RawCommand = (Vec<String>, bool, Vec<(String, String)>);
+
 /// The command line for `purpose`: the raw CLI resumed on the vendor
 /// session when the launch has a template and there is a session, else the
 /// raw CLI on a new session (`new_session` true); or, to sign in, the
 /// agent's own sign-in command when it offered one (with the variables it
-/// named), else the profile's login command. The third value is the extra
-/// environment.
+/// named), else the profile's login command.
 pub fn argv_for(
     spec: &LaunchSpec,
     purpose: Purpose,
     vendor_session_id: Option<&str>,
     sign_in: Option<&SignInCommand>,
-) -> Option<(Vec<String>, bool, Vec<(String, String)>)> {
+) -> Option<RawCommand> {
     match purpose {
         Purpose::SignIn => {
             if let Some(s) = sign_in.filter(|s| !s.argv.is_empty()) {

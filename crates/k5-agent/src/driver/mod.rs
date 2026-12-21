@@ -154,7 +154,7 @@ pub enum Call {
     /// do opens a new session instead (the stop-and-resume of §5.2, which
     /// says so); false for the launch's own resume (S5b), which then fails
     /// with the agent's reason and never starts another vendor session.
-    Open { harness: String, params: OpenParams, resume: Option<String>, new_if_resume_fails: bool },
+    Open { harness: String, params: Box<OpenParams>, resume: Option<String>, new_if_resume_fails: bool },
     StartTurn { text: String, delivery_id: Option<String> },
     Steer(String),
     Interrupt,
@@ -306,7 +306,7 @@ fn run(driver: &mut Option<AnyDriver>, call: Call, out: &Arc<dyn Fn(Out) + Send 
                     format!("this build has no protocol adapter for {harness} yet"),
                 )));
             };
-            let opened = block_on(d.open(params, Box::new(Sink(Arc::clone(out)))));
+            let opened = block_on(d.open(*params, Box::new(Sink(Arc::clone(out)))));
             let r = match opened {
                 Err(e) => Err(e),
                 Ok(info) => match resume {

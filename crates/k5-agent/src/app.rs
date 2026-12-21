@@ -213,6 +213,7 @@ impl Write for Tee {
 }
 
 /// Everything the loop hears.
+#[expect(clippy::large_enum_variant, reason = "a message is moved once, from its channel to its handler, and few wait at a time")]
 enum Msg {
     Key(TermEvent),
     Link(Note),
@@ -472,7 +473,7 @@ impl App {
         }
         let resume = resume.or_else(|| if first { self.spec.resume_vendor_session_id.clone() } else { None });
         self.call(
-            Call::Open { harness: self.harness.clone(), params, resume, new_if_resume_fails: !launch_resume },
+            Call::Open { harness: self.harness.clone(), params: Box::new(params), resume, new_if_resume_fails: !launch_resume },
             Ctx::Open { first, after_stop, launch_resume },
         );
         self.dirty = true;
