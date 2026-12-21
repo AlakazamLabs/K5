@@ -622,14 +622,22 @@ fn the_digest_wakeup_is_the_workspaces_own_file() {
     assert!(d.prompt.contains(&format!("{CLI_NAME} mail read")), "{}", d.prompt);
 
     // Turned on in a workspace whose heartbeats folder leads elsewhere:
-    // nothing is made there.
-    let (path2, _id2) = workspace("ownset");
-    let hbs = std::path::Path::new(&path2).join(".k2/heartbeats");
-    std::fs::create_dir_all(hbs.parent().expect(".k2")).expect(".k2");
-    std::os::unix::fs::symlink(&outside, &hbs).expect("folder link");
-    let body = serde_json::json!({ "project": path2, "on": true }).to_string();
-    let r = routes::handle_set(body.as_bytes());
-    assert_eq!(r.status, "200 OK", "{}", r.body);
-    assert!(!outside.join(digest::DIGEST_NAME).exists(), "nothing made outside the workspace");
+    // nothing is made there when it is held to its folder, or by a login
+    // below Admin; else that folder is the workspace's own.
+    for (name, mode, login, made) in [("ownset", "fence", None, false), ("ownlogin", "off", Some("mo"), false), ("ownfree", "off", None, true)] {
+        let (path2, id2) = workspace(name);
+        k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1 WHERE id = ?2", params![mode, id2]).expect("mode");
+        let there = outside.join(name);
+        std::fs::create_dir_all(&there).expect("a folder there");
+        let hbs = std::path::Path::new(&path2).join(".k2/heartbeats");
+        std::fs::create_dir_all(hbs.parent().expect(".k2")).expect(".k2");
+        std::os::unix::fs::symlink(&there, &hbs).expect("folder link");
+        let body = serde_json::json!({ "project": path2, "on": true }).to_string();
+        let r = k2_core::terminal::write_floor::with_acting(login.map(String::from), || routes::handle_set(body.as_bytes()));
+        assert_eq!(r.status, "200 OK", "{name}: {}", r.body);
+        assert_eq!(there.join(digest::DIGEST_NAME).join("WAKEUP.md").is_file(), made, "{name}");
+        assert_eq!(std::fs::read_dir(&there).expect("there").count(), usize::from(made), "{name}: nothing else made there");
+        let _ = std::fs::remove_dir_all(&path2);
+    }
     let _ = std::fs::remove_dir_all(&outside);
 }

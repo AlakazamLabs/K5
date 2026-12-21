@@ -231,8 +231,8 @@ fn template_charter_from_role_drops_the_new_yours_line_too() {
     assert_eq!(charter_from_role(&role), "You are Max.\n\nPrefers tabs.\n");
 }
 
-/// A skill folder linked to a folder outside the workspace isn't taken into
-/// the template, not even a shared .md file there.
+/// Behind a folder fence, a skill folder linked to a folder outside the
+/// workspace isn't taken into the template, not even a shared .md file there.
 #[cfg(unix)]
 #[test]
 fn template_save_takes_nothing_through_a_linked_folder() {
@@ -242,6 +242,7 @@ fn template_save_takes_nothing_through_a_linked_folder() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("SKILL.md"), "---\nname: borrowed\n---\n\n# Borrowed\n\ntext-from-outside\n").unwrap();
     std::os::unix::fs::symlink(&outside, Path::new(&path).join(".k2/skills/borrowed")).unwrap();
+    crate::workspace::own_file::hold_for_test(&path);
     let mut inp = input(&path, &uniq("linked"));
     inp.dry_run = true;
     let plan = save(&inp).expect("dry run");

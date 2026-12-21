@@ -338,32 +338,52 @@ async fn show_and_edit_answer_at_once_for_a_pipe() {
 async fn add_makes_nothing_outside_the_workspace() {
     let f = Fx::start().await;
     let spec = r#"{"time":"09:00"}"#;
-    let add = |name: &str, instructions: Option<&str>| {
+    let mode = |m: &str| {
+        block(|| {
+            k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1 WHERE id = ?2", rusqlite::params![m, f.pid]).expect("mode");
+        });
+    };
+    let add_as = |who: &str, name: &str, instructions: Option<&str>| {
         let mut q = vec![("name", name), ("frequency", "daily"), ("spec", spec)];
         if let Some(i) = instructions {
             q.push(("instructions", i));
         }
-        f.call(&f.admin, "POST", "/cli/heartbeat/add", &q)
+        f.call(who, "POST", "/cli/heartbeat/add", &q)
     };
+    let add = |name: &str, instructions: Option<&str>| add_as(&f.admin, name, instructions);
     let r = add("plain", Some(NEW));
     assert_eq!(r.status, 200, "a plain workspace: {}", r.body);
     assert!(std::fs::read_to_string(f.ws.join(".k2/heartbeats/plain/WAKEUP.md")).expect("made").contains(NEW));
 
     // The heartbeats folder leads to the product's own folder, then to an
-    // ordinary folder outside the workspace.
+    // ordinary folder outside the workspace: that one with the fence on. A
+    // login below Admin adds no heartbeat anywhere.
     let heartbeats = f.ws.join(".k2/heartbeats");
     for (i, there) in [f.product_home().join("heartbeats-there"), f.home.path().join("elsewhere/heartbeats-there")].into_iter().enumerate() {
         std::fs::create_dir_all(&there).expect("folder there");
         let moved = f.home.path().join(format!("heartbeats-moved-{i}"));
         std::fs::rename(&heartbeats, &moved).expect("move the heartbeats folder away");
         symlink(&there, &heartbeats).expect("folder link");
-        for instructions in [None, Some(NEW)] {
-            let name = format!("new{i}{}", instructions.is_some() as u8);
-            let r = add(&name, instructions);
+        for (who, instructions) in [(&f.admin, None), (&f.admin, Some(NEW)), (&f.member, None)] {
+            mode(if i == 0 || *who == f.member { "off" } else { "fence" });
+            let name = format!("new{i}{}{}", instructions.is_some() as u8, (*who == f.member) as u8);
+            let r = add_as(who, &name, instructions);
             let what = format!("add {name} into {}", there.display());
             assert!(!there.join(&name).exists(), "{what}: nothing made there");
-            says_why(&what, &r);
+            if *who == f.member {
+                assert!(r.status == 403 && r.body.contains("admin_only"), "{what}: {} {}", r.status, r.body);
+            } else {
+                says_why(&what, &r);
+            }
             assert_eq!(f.rows_named(&name), 0, "{what}: no row for a heartbeat whose file isn't made");
+        }
+        // Not held to its folder, the one kept elsewhere is its own.
+        if i == 1 {
+            mode("off");
+            let r = add("kept", Some(NEW));
+            assert_eq!(r.status, 200, "a heartbeats folder kept elsewhere: {}", r.body);
+            assert!(std::fs::read_to_string(there.join("kept/WAKEUP.md")).expect("made there").contains(NEW));
+            assert_eq!(f.rows_named("kept"), 1);
         }
         std::fs::remove_file(&heartbeats).expect("remove the folder link");
         std::fs::rename(&moved, &heartbeats).expect("put the heartbeats folder back");

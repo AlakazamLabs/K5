@@ -1,6 +1,7 @@
 //! The boot move of old heartbeat folders (`<dot>/agent/heartbeats/<name>`
-//! to `<dot>/heartbeats/<name>`) is the workspace's own: nothing is moved
-//! out of a folder that leads elsewhere, and nothing is made there.
+//! to `<dot>/heartbeats/<name>`) is the workspace's own: where it is held to
+//! its folder, nothing is moved out of a folder that leads elsewhere, and
+//! nothing is made there. Where it isn't, a folder kept elsewhere is its own.
 
 use std::os::unix::fs::symlink;
 
@@ -28,8 +29,12 @@ fn the_boot_move_of_old_heartbeat_folders_stays_in_the_workspace() {
         k2_core::db::schema::Project::list(&conn).unwrap().into_iter().filter(|p| p.id == id).collect()
     };
     assert_eq!(projects.len(), 1);
+    let mode = |m: &str| {
+        k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1 WHERE id = ?2", rusqlite::params![m, id]).unwrap();
+    };
 
-    // The old folder leads out of the workspace.
+    // Behind its folder fence. The old folder leads out of the workspace.
+    mode("fence");
     let there = home.path().join("elsewhere-orphans");
     std::fs::create_dir_all(there.join("hb")).unwrap();
     std::fs::write(there.join("hb/WAKEUP.md"), ELSEWHERE).unwrap();
@@ -56,4 +61,19 @@ fn the_boot_move_of_old_heartbeat_folders_stays_in_the_workspace() {
     std::fs::remove_file(ws.join(".k2/heartbeats")).unwrap();
     migrate_orphaned_agent_heartbeats(&projects);
     assert_eq!(std::fs::read_to_string(ws.join(".k2/heartbeats/mine/WAKEUP.md")).unwrap(), "Mine.\n");
+
+    // Not held: out of the old folder kept elsewhere, and into the new one.
+    mode("off");
+    let old = ws.join(".k2/agent/heartbeats");
+    symlink(&there, &old).unwrap();
+    migrate_orphaned_agent_heartbeats(&projects);
+    assert_eq!(std::fs::read_to_string(ws.join(".k2/heartbeats/hb/WAKEUP.md")).unwrap(), ELSEWHERE, "moved to the new place");
+    assert!(!there.join("hb").exists(), "and gone from the old one");
+    let _ = std::fs::remove_file(&old);
+    std::fs::create_dir_all(old.join("next")).unwrap();
+    std::fs::write(old.join("next/WAKEUP.md"), "Next.\n").unwrap();
+    std::fs::rename(ws.join(".k2/heartbeats"), home.path().join("heartbeats-before")).unwrap();
+    symlink(&target, ws.join(".k2/heartbeats")).unwrap();
+    migrate_orphaned_agent_heartbeats(&projects);
+    assert_eq!(std::fs::read_to_string(target.join("next/WAKEUP.md")).unwrap(), "Next.\n", "into the folder kept elsewhere");
 }

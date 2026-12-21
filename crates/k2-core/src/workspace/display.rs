@@ -111,7 +111,11 @@ fn cached_display_name(project_path: &str, project_name: impl FnOnce() -> Option
 }
 
 fn resolve_uncached(project_path: &str, agent_md: &Path, project_name: impl FnOnce() -> Option<String>) -> String {
-    if let Some(content) = super::own_file::head_or_told(project_path, agent_md) {
+    let content = super::own_file::persona_head(project_path, agent_md).unwrap_or_else(|r| {
+        super::own_file::told(project_path, &r);
+        None
+    });
+    if let Some(content) = content {
         let fm = parse_frontmatter(&content);
         if let Some(d) = fm.get("display_name") {
             if !d.is_empty() {

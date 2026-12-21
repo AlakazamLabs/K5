@@ -146,7 +146,7 @@ pub fn k2_agents_save_agent_md(
         }
 
         // Keep only the 20 most recent backups
-        cleanup_agent_backups(&backup_dir, 20);
+        cleanup_agent_backups(&project_path, &backup_dir, 20);
     }
 
     let dest = dir.join(PERSONA_MD_NAME);

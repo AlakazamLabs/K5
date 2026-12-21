@@ -347,7 +347,8 @@ fn template_lock_is_read_only_as_the_workspaces_own_file() {
     opener.join().unwrap();
 }
 
-/// A hire's inline layer is written only in the workspace.
+/// Behind a folder fence, a hire's inline layer is written only in the
+/// workspace.
 #[cfg(unix)]
 #[test]
 fn an_inline_layer_is_written_only_in_the_workspace() {
@@ -357,6 +358,7 @@ fn an_inline_layer_is_written_only_in_the_workspace() {
     let there = home.path().join(uniq("context-elsewhere"));
     fs::create_dir_all(&there).unwrap();
     std::os::unix::fs::symlink(&there, path.join(".k2/context")).unwrap();
+    crate::workspace::own_file::hold_for_test(&path.to_string_lossy());
     let r = crate::hire::steps::add_inline_layer(&path.to_string_lossy(), "style", "# Style\n");
     assert!(r.is_err(), "refused");
     assert_eq!(fs::read_dir(&there).unwrap().count(), 0, "nothing is made there");

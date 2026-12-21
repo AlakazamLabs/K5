@@ -54,8 +54,9 @@ pub struct K2AgentInfo {
 
 /// Prune an agent-backups dir down to the most-recent `keep` files.
 /// Sorts by filename (which embeds the date stamp from `simple_date`)
-/// so "oldest" means lexicographically smallest.
-pub fn cleanup_agent_backups(backup_dir: &Path, keep: usize) {
+/// so "oldest" means lexicographically smallest. Only files really in the
+/// workspace go.
+pub fn cleanup_agent_backups(project_path: &str, backup_dir: &Path, keep: usize) {
     if let Ok(entries) = fs::read_dir(backup_dir) {
         let mut files: Vec<std::path::PathBuf> = entries
             .flatten()
@@ -65,7 +66,9 @@ pub fn cleanup_agent_backups(backup_dir: &Path, keep: usize) {
         files.sort();
         if files.len() > keep {
             for old in &files[..files.len() - keep] {
-                fs::remove_file(old).ok();
+                if let Err(e) = own_file::remove(project_path, old) {
+                    crate::log_debug!("[agent-backups] {e}");
+                }
             }
         }
     }
@@ -76,13 +79,9 @@ pub fn cleanup_agent_backups(backup_dir: &Path, keep: usize) {
 pub fn log_agent_warning(project_path: &str, agent_name: &str, message: &str) {
     let log_path = agent_dir(project_path, agent_name).join("agent.log");
     let entry = format!("[{}] WARN: {}\n", simple_date(), message);
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-    {
-        use std::io::Write;
-        let _ = file.write_all(entry.as_bytes());
+    // Beside a folder that is there; the log makes none.
+    if log_path.parent().is_some_and(Path::is_dir) {
+        let _ = own_file::append(project_path, &log_path, &entry);
     }
 }
 
@@ -252,13 +251,12 @@ pub fn create(
     let agent_type = agent_type.unwrap_or_else(|| "agent-template".to_string());
     let is_manager = agent_type == "manager" || agent_type == "coordinator";
 
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Failed to create agent dir: {}", e))?;
+    own_file::make_dir(&project_path, &dir).map_err(|e| format!("Failed to create agent dir: {e}"))?;
     // Post-Phase-2.1: scaffold the unified workspace inbox at
     // `.k2so/inbox/` (not the retired `.k2so/work/inbox/` nor the legacy
     // per-agent `work/{inbox,active,done}` under `.k2so/agents/`).
     // Best-effort — an existing inbox is fine.
-    let _ = fs::create_dir_all(crate::inbox::inbox_root(std::path::Path::new(&project_path)));
+    let _ = own_file::make_dir(&project_path, &crate::inbox::inbox_root(Path::new(&project_path)));
 
     let agent_md = dir.join(PERSONA_MD_NAME);
     let mut frontmatter = format!("name: {}\nrole: {}\ntype: {}", name, role, agent_type);
@@ -352,7 +350,7 @@ pub fn repoint_stray_legacy_agent(project_path: &str) -> bool {
         return false;
     };
 
-    if let Err(e) = fs::create_dir_all(&canonical) {
+    if let Err(e) = own_file::make_dir(project_path, &canonical) {
         crate::log_debug!(
             "[repoint-legacy-agent] {}: create canonical dir failed: {e}",
             project_path
@@ -373,7 +371,7 @@ pub fn repoint_stray_legacy_agent(project_path: &str) -> bool {
         if dst.exists() {
             continue; // don't clobber an existing canonical file
         }
-        match fs::rename(&src, &dst) {
+        match own_file::rename(project_path, &src, &dst) {
             Ok(()) => moved += 1,
             Err(e) => crate::log_debug!(
                 "[repoint-legacy-agent] {}: move {:?} -> {:?} failed: {e}",
@@ -419,8 +417,8 @@ pub fn heal_persona_role_md(project_path: &str) -> bool {
             let src = dir.join(&actual);
             let tmp = dir.join(".role.md.case-tmp");
             let dest = dir.join(PERSONA_MD_NAME);
-            if fs::rename(&src, &tmp).is_ok() {
-                let _ = fs::rename(&tmp, &dest);
+            if own_file::rename(project_path, &src, &tmp).is_ok() {
+                let _ = own_file::rename(project_path, &tmp, &dest);
             }
         }
     }
@@ -437,7 +435,7 @@ pub fn heal_persona_role_md(project_path: &str) -> bool {
     if !legacy.exists() {
         return false;
     }
-    match fs::rename(&legacy, &role) {
+    match own_file::rename(project_path, &legacy, &role) {
         Ok(()) => true,
         Err(e) => {
             crate::log_debug!(
@@ -642,7 +640,7 @@ pub fn update_field(
         simple_date().replace(' ', "_").replace(':', "-")
     );
     let _ = own_file::write(&project_path, &backup_dir.join(&backup_name), &content);
-    cleanup_agent_backups(&backup_dir, 20);
+    cleanup_agent_backups(&project_path, &backup_dir, 20);
 
     let dest = dir.join(PERSONA_MD_NAME);
     own_file::write(&project_path, &dest, &updated)?;

@@ -264,7 +264,11 @@ pub fn parse_frontmatter(content: &str) -> HashMap<String, String> {
 /// (same default the scheduler uses elsewhere).
 pub fn agent_type_for(project_path: &str, agent_name: &str) -> String {
     let md = persona_md_in(agent_dir(project_path, agent_name));
-    if let Some(content) = super::own_file::head_or_told(project_path, &md) {
+    let content = super::own_file::persona_head(project_path, &md).unwrap_or_else(|r| {
+        super::own_file::told(project_path, &r);
+        None
+    });
+    if let Some(content) = content {
         let fm = parse_frontmatter(&content);
         if let Some(t) = fm.get("type") {
             return t.clone();
@@ -311,7 +315,7 @@ pub fn agent_types_equal(a: &str, b: &str) -> bool {
 pub fn find_primary_agent(project_path: &str) -> Option<String> {
     // Post-0.37.0 unified primary. ROLE.md wins when both exist.
     let unified_md = persona_md_in(workspace_agent_path(project_path));
-    match super::own_file::head(project_path, &unified_md) {
+    match super::own_file::persona_head(project_path, &unified_md) {
         Ok(Some(content)) => {
             let fm = parse_frontmatter(&content);
             if let Some(name) = fm.get("name") {

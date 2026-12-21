@@ -40,10 +40,28 @@ use crate::brand::{CLI_NAME, PRODUCT_NAME};
 use crate::chat_history;
 use crate::db::schema::WorkspaceSession;
 use crate::skills::content::compose_agent_wake_context;
+use crate::workspace::own_file;
 use crate::workspace::agent_identity::{agent_dir, parse_frontmatter, resolve_project_id};
 use crate::workspace::scheduler::{agent_work_dir, priority_rank};
 use crate::workspace::wake_prompts::compose_wake_prompt_for_agent;
 use crate::workspace::work_item::{read_work_item, WorkItem};
+
+/// `context`, saying so when the workspace's AGENTS.md isn't there after K2
+/// made it: the project's text and K2's own basics are missing then. The
+/// workspace's Thread is told the same.
+fn with_missing_context(project_path: &str, context: String) -> String {
+    let canonical = crate::workspace_dot_dir(project_path).join("AGENTS.md");
+    if canonical.is_file() {
+        return context;
+    }
+    let why = own_file::at_start(|| own_file::writable(project_path, &canonical))
+        .err()
+        .map_or_else(|| format!("{PRODUCT_NAME} couldn't write `AGENTS.md` in this workspace's own folder."), |r| r.to_string());
+    let said = format!("{why} This session starts without the project's text and {PRODUCT_NAME}'s own instructions; `{CLI_NAME} --help` lists the commands.");
+    crate::log_debug!("[agent-launch] {project_path}: {said}");
+    own_file::told_missing(project_path, "AGENTS.md", &said);
+    format!("{context}\n\n{said}\n")
+}
 
 /// See module docs. Returns the launch JSON for the chosen wake
 /// branch. Errors only for filesystem / DB failures during the
@@ -69,7 +87,7 @@ pub fn k2_agents_build_launch(
 
     // Stamp-once heal: compose only if `.k2/AGENTS.md` is missing.
     // Must not rewrite the banner on host-session / Chat / cases 1–2.
-    crate::workspace::skill_regen::ensure_agents_md_if_missing(&project_path);
+    own_file::at_start(|| crate::workspace::skill_regen::ensure_agents_md_if_missing(&project_path));
 
     // Case 1: resume active worktree
     let active_dir = agent_work_dir(&project_path, &agent_name, "active");
@@ -88,11 +106,12 @@ pub fn k2_agents_build_launch(
                             // follows no link. Nothing is written yet.
                             let (base, rel) = worktree_rel(&project_path, wt_path)?;
                             let wt_dir = open_worktree(&base, &rel)?;
-                            let claude_md = compose_agent_wake_context(
+                            let claude_md = own_file::at_start(|| compose_agent_wake_context(
                                 &project_path,
                                 &agent_name,
                                 Some(&item),
-                            )?;
+                            ))?;
+                            let claude_md = with_missing_context(&project_path, claude_md);
                             let claude_md_path = PathBuf::from(wt_path).join("CLAUDE.md");
 
                             let resume_context = format!(
@@ -169,7 +188,7 @@ pub fn k2_agents_build_launch(
     // The composed body is passed to --append-system-prompt below; no
     // file write needed (Phase 1a retired per-agent CLAUDE.md side-
     // effects).
-    let claude_md = compose_agent_wake_context(&project_path, &agent_name, None)?;
+    let claude_md = own_file::at_start(|| compose_agent_wake_context(&project_path, &agent_name, None))?;
 
     // Eagerly regen the workspace-root SKILL.md so the Claude session
     // (which launches from the workspace root) picks up the latest
@@ -180,7 +199,8 @@ pub fn k2_agents_build_launch(
     // WorkspaceRegenProvider bridge that used to forward this call
     // back to src-tauri is no longer needed. Both daemon and Tauri
     // contexts hit the same body now.
-    crate::workspace::skill_regen::write_workspace_skill_file(&project_path);
+    own_file::at_start(|| crate::workspace::skill_regen::write_workspace_skill_file(&project_path));
+    let claude_md = with_missing_context(&project_path, claude_md);
 
     // Check for previous session to resume. Lookup order:
     //   1. Heartbeat-scoped: agent_heartbeats.last_session_id (only when

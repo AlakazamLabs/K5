@@ -1,6 +1,7 @@
 //! The Cursor rule file (`.cursor/rules/k2so.mdc`) is the workspace's own
 //! file: a user's file there is moved into `.k2/migration/` and ours written
-//! in its place; one that leads out of the workspace, has a second name, or
+//! in its place; one that leads out of the workspace (through a folder:
+//! behind a folder fence), has a second name, or
 //! is a pipe is left as it is, nothing of it lands in the workspace, and
 //! nothing is written where it leads.
 
@@ -79,6 +80,7 @@ fn a_users_rule_file_is_moved_aside_and_ours_written() {
 #[test]
 fn a_rules_folder_that_leads_out_of_the_workspace_is_left_as_it_is() {
     let w = Ws::new();
+    crate::workspace::own_file::hold_for_test(&w.path());
     let there = w.elsewhere.join("rules");
     fs::create_dir_all(&there).unwrap();
     fs::write(there.join("k2so.mdc"), ELSEWHERE).unwrap();

@@ -293,14 +293,35 @@ fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// `true` when `inner` is `outer` or under it (lexically).
-fn under(inner: &Path, outer: &Path) -> bool {
-    // Letter case doesn't tell names apart on a Mac's or Windows' disk.
-    if cfg!(any(target_os = "macos", windows)) {
-        let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-        return low(inner).starts_with(low(outer));
-    }
-    inner.starts_with(outer)
+/// `true` when `inner` is `outer` or under it (lexically), names compared as
+/// this system's disk does.
+pub(crate) fn under(inner: &Path, outer: &Path) -> bool {
+    // Letter case doesn't tell names apart on a Mac's or Windows' disk, and
+    // Windows drops dots and spaces at a name's end.
+    under_as(inner, outer, cfg!(any(target_os = "macos", windows)), cfg!(windows))
+}
+
+fn under_as(inner: &Path, outer: &Path, any_case: bool, trim_ends: bool) -> bool {
+    let names = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| {
+                // One spelling of a drive on Windows, with `\\?\` or without.
+                if let std::path::Component::Prefix(p) = c {
+                    use std::path::Prefix::*;
+                    return match p.kind() {
+                        Disk(d) | VerbatimDisk(d) => format!("{}:", d.to_ascii_lowercase() as char),
+                        UNC(a, b) | VerbatimUNC(a, b) => format!("//{}/{}", a.to_string_lossy().to_lowercase(), b.to_string_lossy().to_lowercase()),
+                        _ => c.as_os_str().to_string_lossy().to_lowercase(),
+                    };
+                }
+                let full = c.as_os_str().to_string_lossy();
+                let plain = matches!(c, std::path::Component::Normal(_));
+                let name: &str = if trim_ends && plain { full.trim_end_matches(['.', ' ']) } else { &full };
+                if any_case { name.to_lowercase() } else { name.to_string() }
+            })
+            .collect()
+    };
+    if any_case || trim_ends { names(inner).starts_with(&names(outer)) } else { inner.starts_with(outer) }
 }
 
 /// The git dirs a worktree workspace commits into (`<ws>/.git` is a file
@@ -501,7 +522,7 @@ pub fn default_view_in(i: &ViewInputs, secrets: &[PathBuf]) -> Result<FenceView,
 }
 
 fn canon(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// The Cargo config files a build in `ws` reads that exist: `.cargo/config.toml`
@@ -987,7 +1008,7 @@ pub fn resolved_refusal(r: &AgentReach, real: &Path, shown: &Path) -> Option<Str
     if !in_tmp && (under(real, &k2) || under(real, r.k2_home) || others.iter().any(|h| under(real, h))) {
         return Some(format!("{} is in {p}'s own folder, which {p} never reads for an agent", shown.display(), p = crate::brand::PRODUCT_NAME));
     }
-    if k2.starts_with(real) || r.k2_home.starts_with(real) || others.iter().any(|h| h.starts_with(real)) {
+    if under(&k2, real) || under(r.k2_home, real) || others.iter().any(|h| under(h, real)) {
         return Some(format!("{} holds {p}'s own folder, which {p} never reads for an agent", shown.display(), p = crate::brand::PRODUCT_NAME));
     }
     let home = canon(r.home);
@@ -996,7 +1017,7 @@ pub fn resolved_refusal(r: &AgentReach, real: &Path, shown: &Path) -> Option<Str
         if spots.iter().any(|c| under(real, c)) {
             return Some(format!("{} is in ~/{rel}, a credential folder {} never reads for an agent (secrets go through the vault)", shown.display(), crate::brand::PRODUCT_NAME));
         }
-        if spots.iter().any(|c| c.starts_with(real) && c.as_path() != real) {
+        if spots.iter().any(|c| under(c, real) && !under(real, c)) {
             return Some(format!("{} holds ~/{rel}, a credential folder {} never reads for an agent", shown.display(), crate::brand::PRODUCT_NAME));
         }
     }
@@ -1038,7 +1059,7 @@ pub fn open_for_agent(r: &AgentReach, path: &Path) -> Result<(std::fs::File, Pat
     {
         use std::os::unix::fs::MetadataExt;
         if meta.nlink() > 1 {
-            return Err(format!("{} has more than one name (a hard link): copy it first", path.display()));
+            return Err(format!("{} has more than one name (a hard link): make a copy of it and use the copy", path.display()));
         }
     }
     let real = fd_path(&f).ok_or_else(|| format!("{}: can't read where the opened file is", path.display()))?;
@@ -2099,6 +2120,32 @@ pub fn run_from_args(args: &[std::ffi::OsString]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A path and its `\\?\` spelling are one place.
+    #[cfg(windows)]
+    #[test]
+    fn a_long_spelling_of_a_path_is_the_same_place() {
+        let u = |a: &str, b: &str| under(Path::new(a), Path::new(b));
+        assert!(u(r"\\?\C:\Users\me\.ssh\k", r"C:\Users\me\.ssh") && u(r"C:\Users\me\.ssh\k", r"\\?\c:\users\me\.ssh"));
+        assert!(u(r"\\?\UNC\srv\share\ws\a", r"\\srv\share\ws"));
+        assert!(!u(r"\\?\D:\Users\me\.ssh\k", r"C:\Users\me\.ssh"));
+        let dir = std::env::temp_dir();
+        assert_eq!(canon(&dir), dunce::simplified(&canon(&dir)), "the short spelling");
+    }
+
+    /// One folder, however its names are written where the disk doesn't tell
+    /// them apart; two where it does.
+    #[test]
+    fn a_folder_is_the_same_under_every_spelling_the_disk_takes() {
+        let u = |a: &str, b: &str, any_case, trim| under_as(Path::new(a), Path::new(b), any_case, trim);
+        assert!(u("/h/.CONFIG/gh/x", "/h/.config/gh", true, false));
+        assert!(u("/h/.config/gh", "/h/.CONFIG", true, false), "a folder that holds it");
+        assert!(!u("/h/.CONFIG/gh/x", "/h/.config/gh", false, false));
+        assert!(u("/h/.ssh./k", "/h/.ssh", false, true) && u("/h/.ssh /k", "/h/.ssh", false, true));
+        assert!(u("/h/.SSH. ./k", "/h/.ssh", true, true));
+        assert!(!u("/h/.ssh./k", "/h/.ssh", true, false));
+        assert!(!u("/h/.sshx/k", "/h/.ssh", true, true) && !u("/h", "/h/.ssh", true, true));
+    }
 
     /// M2 (S0): what the daemon reads for an agent. A fenced agent: its
     /// workspace and private temp dir only. Any agent: never K2's home or

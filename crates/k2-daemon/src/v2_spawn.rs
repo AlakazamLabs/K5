@@ -2074,6 +2074,16 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
         // ephemeral dir is chowned (never a caller path); a v2-cockpit microVM
         // cell has no ephemeral dir (`ephemeral_cwd` None) → skip, matching
         // pre-H6 (its real workspace is not chowned). Fail-closed.
+        if req.ephemeral_cwd.is_none() {
+            if let Err(e) = k2_core::workspace::own_file::note_sandboxed(std::path::Path::new(&req.cwd)) {
+                crate::cell_uid_pool::free(cell_uid);
+                log_debug!("[sandbox] {}'s workspace can't be noted as sandboxed: {e}; not started", session_id_for_response);
+                return HandlerResult {
+                    status: "500 Internal Server Error",
+                    body: serde_json::json!({ "error": format!("the sandbox wasn't started: its workspace couldn't be noted ({e})") }).to_string(),
+                };
+            }
+        }
         if let Some(ws) = req.ephemeral_cwd.as_ref() {
             if let Err(e) = chown_path_to_uid(ws, cell_uid) {
                 crate::cell_uid_pool::free(cell_uid);

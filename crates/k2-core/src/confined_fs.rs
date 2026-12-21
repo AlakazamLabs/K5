@@ -207,8 +207,8 @@ pub enum Wiped {
 /// Put what `src` gives in a new file `<root>/<rel>`, in one step: written
 /// beside it in the opened folder, then given its name only when nothing has
 /// it. `Ok(false)`: something (a link too) is at that name. The folder must
-/// be there.
-pub fn place_new_file(root: &Path, rel: &Path, src: &mut File) -> io::Result<bool> {
+/// be there. When `src` fails part way, nothing is there.
+pub fn place_new_file(root: &Path, rel: &Path, src: &mut dyn io::Read) -> io::Result<bool> {
     check_rel(rel)?;
     match imp::place_new(root, rel, src) {
         Ok(()) => Ok(true),
@@ -329,7 +329,7 @@ mod by_path {
     /// A new file `name` in `dir` with what `src` gives, or
     /// `AlreadyExists`: a second name for the finished temp, which then goes.
     #[cfg(windows)]
-    pub(super) fn place_new(dir: &Path, name: &OsStr, src: &mut std::fs::File) -> io::Result<()> {
+    pub(super) fn place_new(dir: &Path, name: &OsStr, src: &mut dyn io::Read) -> io::Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -411,8 +411,9 @@ fn check_opened(f: &File, rel: &Path) -> io::Result<()> {
     }
     if crate::private_fs::link_count(f)? > 1 {
         return Err(io::Error::other(format!(
-            "{}: the file has another name (a hard link); not used",
-            rel.display()
+            "{}: {}",
+            rel.display(),
+            crate::workspace::own_file::SECOND_NAME
         )));
     }
     Ok(())
@@ -516,7 +517,7 @@ mod imp {
         Ok(())
     }
 
-    pub(super) fn place_new(root: &Path, rel: &Path, src: &mut File) -> io::Result<()> {
+    pub(super) fn place_new(root: &Path, rel: &Path, src: &mut dyn io::Read) -> io::Result<()> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = open_dirs(root, rel, rel.components().count() - 1, false)?;
@@ -762,7 +763,7 @@ mod imp {
         super::by_path::replace(&dir, name, rel, bytes, new)
     }
 
-    pub(super) fn place_new(root: &Path, rel: &Path, src: &mut File) -> io::Result<()> {
+    pub(super) fn place_new(root: &Path, rel: &Path, src: &mut dyn io::Read) -> io::Result<()> {
         let dir = open_dirs(root, rel, rel.components().count() - 1, false)?;
         let name = rel.components().next_back().expect("check_rel: at least one part").as_os_str();
         super::by_path::place_new(&dir, name, src)
@@ -957,7 +958,7 @@ mod tests {
 
         fs::hard_link(outside.join("target.txt"), root.join("second-name")).expect("hard link");
         let e = write_file(&root, Path::new("second-name"), b"x", None).expect_err("hard link");
-        assert!(e.to_string().contains("another name"), "{e}");
+        assert!(e.to_string().contains(crate::workspace::own_file::SECOND_NAME), "{e}");
 
         assert_eq!(fs::read(outside.join("target.txt")).expect("read"), b"keep");
         assert!(!outside.join("x.txt").exists() && !outside.join("sub").exists());
@@ -1028,7 +1029,7 @@ mod tests {
         assert!(fs::symlink_metadata(root.join("w/link.md")).expect("meta").file_type().is_symlink());
         fs::hard_link(outside.join("t.md"), root.join("w/second.md")).expect("hard link");
         let e = replace_file(&root, Path::new("w/second.md"), b"x").expect_err("a second name");
-        assert!(e.to_string().contains("another name"), "{e}");
+        assert!(e.to_string().contains(crate::workspace::own_file::SECOND_NAME), "{e}");
         assert_eq!(fs::read(outside.join("t.md")).expect("read"), b"keep");
         let names: Vec<String> = fs::read_dir(root.join("w")).expect("ls").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names.len(), 3, "a temp file was left: {names:?}");

@@ -1,7 +1,7 @@
 //! A heartbeat's folder, the boot repair of old heartbeat folders, and the
 //! files a migration adds to (`.k2/logs/adoption-conflicts.log`, the
-//! migration notice) are the workspace's own: what leads out of the
-//! workspace is never renamed, moved, trashed or written to, and nothing
+//! migration notice) are the workspace's own: behind a folder fence, what
+//! leads out of the workspace is never renamed, moved, trashed or written to, and nothing
 //! waits on a pipe.
 
 use std::fs;
@@ -95,6 +95,7 @@ fn at_once<R>(pipe: &Path, f: impl FnOnce() -> R) -> R {
 #[test]
 fn a_heartbeat_folder_outside_the_workspace_is_never_renamed() {
     let w = Ws::new();
+    crate::workspace::own_file::hold_for_test(&w.path);
     let there = w.elsewhere("rename", "old");
     w.link(".k2/heartbeats", &there);
     w.row("old", ".k2/heartbeats/old/WAKEUP.md");
@@ -118,6 +119,7 @@ fn a_heartbeat_folder_in_the_workspace_is_renamed() {
 #[test]
 fn removing_a_heartbeat_never_trashes_a_folder_outside_the_workspace() {
     let w = Ws::new();
+    crate::workspace::own_file::hold_for_test(&w.path);
     let there = w.elsewhere("remove", "gone");
     w.link(".k2/heartbeats", &there);
     w.row("gone", ".k2/heartbeats/gone/WAKEUP.md");
@@ -138,6 +140,7 @@ fn removing_a_heartbeat_never_trashes_a_folder_outside_the_workspace() {
 #[test]
 fn the_boot_repair_moves_nothing_from_outside_the_workspace() {
     let w = Ws::new();
+    crate::workspace::own_file::hold_for_test(&w.path);
     // The old layout's folder leads out of the workspace.
     let there = w.elsewhere("repair", "hb");
     w.link(".k2/agent/heartbeats", &there);
@@ -151,6 +154,7 @@ fn the_boot_repair_moves_nothing_from_outside_the_workspace() {
 #[test]
 fn the_migration_log_and_notice_are_only_the_workspaces_own() {
     let w = Ws::new();
+    crate::workspace::own_file::hold_for_test(&w.path);
     // The log folder leads elsewhere: nothing is added there.
     let there = w.home.path().join("elsewhere-logs");
     fs::create_dir_all(&there).unwrap();

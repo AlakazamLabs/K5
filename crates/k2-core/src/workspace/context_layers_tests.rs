@@ -1575,8 +1575,8 @@ fn a_layer_path_through_a_link_that_leads_nowhere_is_refused() {
     let _ = fs::remove_dir_all(&away);
 }
 
-/// Refreshing K2's built-in packs writes only in the workspace: not through
-/// a context folder swapped for a link, nor through a pack file that is a
+/// Refreshing K2's built-in packs writes only in the workspace: behind a
+/// folder fence not through a context folder swapped for a link, and never through a pack file that is a
 /// link leading nowhere.
 #[cfg(unix)]
 #[test]
@@ -1599,6 +1599,7 @@ fn refreshing_the_built_in_packs_writes_nothing_outside() {
     // The whole context folder: a link to a folder outside.
     fs::remove_dir_all(root.join(".k2/context")).unwrap();
     std::os::unix::fs::symlink(&away, root.join(".k2/context")).unwrap();
+    crate::workspace::own_file::hold_for_test(path);
     let _ = refresh_shipped_static_packs(path);
     assert!(files_under(&away).is_empty(), "through the folder's link: {:?}", files_under(&away));
 
