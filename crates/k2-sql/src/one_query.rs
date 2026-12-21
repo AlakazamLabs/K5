@@ -273,7 +273,7 @@ pub(crate) fn scan(sql: &str, standard: bool) -> Option<(usize, String)> {
                 i += 1;
             }
             b'-' if b.get(i + 1) == Some(&b'-') => {
-                while i < b.len() && b[i] != b'\n' {
+                while i < b.len() && !ends_line(b[i]) {
                     i += 1;
                 }
             }
@@ -460,6 +460,11 @@ pub(crate) enum Tok {
     Other,
 }
 
+/// What ends a `--` comment, for psql and Postgres alike.
+fn ends_line(c: u8) -> bool {
+    matches!(c, b'\n' | b'\r')
+}
+
 /// `sql` in pieces, all of it, in order. Reads as [`scan`] does, with
 /// standard strings on, as a dump sets them.
 pub(crate) fn tokens(sql: &str) -> Vec<(Tok, &str)> {
@@ -484,7 +489,7 @@ pub(crate) fn tokens(sql: &str) -> Vec<(Tok, &str)> {
             b'\'' => (Tok::Text, until(i + 1, b'\'', false)),
             b'E' | b'e' if b.get(i + 1) == Some(&b'\'') => (Tok::Text, until(i + 2, b'\'', true)),
             b'"' => (Tok::Name, until(i + 1, b'"', false)),
-            b'-' if b.get(i + 1) == Some(&b'-') => (Tok::Comment, sql[i..].find('\n').map_or(b.len(), |e| i + e)),
+            b'-' if b.get(i + 1) == Some(&b'-') => (Tok::Comment, (i..b.len()).find(|j| ends_line(b[*j])).unwrap_or(b.len())),
             b'/' if b.get(i + 1) == Some(&b'*') => {
                 let (mut depth, mut j) = (1, i + 2);
                 while j < b.len() && depth > 0 {
@@ -524,7 +529,7 @@ pub(crate) fn strip_comments(sql: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'-' if b.get(i + 1) == Some(&b'-') => {
-                while i < b.len() && b[i] != b'\n' {
+                while i < b.len() && !ends_line(b[i]) {
                     i += 1;
                 }
             }
@@ -957,6 +962,15 @@ mod tests {
         assert_eq!(at("SELECT $a$ x $a$ \\! y $a$"), Some((1, "\\!".into())));
         assert_eq!(at("SELECT $1 \\! x $1"), Some((1, "\\!".into())));
         assert_eq!(at("SELECT a$b$ \\! x $b$"), Some((1, "\\!".into())));
+        // A line comment ends at a line feed or a carriage return.
+        for end in ["\n", "\r", "\r\n"] {
+            let sql = format!("SELECT 1 -- a \\! 'b{end}+ 2 \\g");
+            assert_eq!(at(&sql).map(|(_, c)| c), Some("\\g".into()), "{end:?}");
+            assert_eq!(super::strip_comments(&sql), format!("SELECT 1 {end}+ 2 \\g"));
+            let t = super::tokens(&sql);
+            assert_eq!(t.iter().filter(|(k, _)| *k == super::Tok::Comment).map(|(_, s)| *s).collect::<Vec<_>>(), ["-- a \\! 'b"]);
+            assert_eq!(t.iter().map(|(_, s)| *s).collect::<String>(), sql);
+        }
         // Nested comments end at their own depth, not the last `*/`.
         assert_eq!(at("/* a /* b */ \\! c */ SELECT 1;"), None);
         assert_eq!(at("/* a /* b */ */ \\! c"), Some((1, "\\!".into())));

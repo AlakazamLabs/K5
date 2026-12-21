@@ -203,6 +203,12 @@ fn real_pg_database_changes_run_as_one_query() {
         "/* a /* b */ */ \\! touch {M}\n",
         "SELECT \"a\"\"b\" \\! touch {M}\n",
         "-- \\! touch {M}\nSELECT 1;",
+        // A line comment ends at a carriage return too.
+        "-- a\r\\! touch {M}\n",
+        "SELECT 1 +-- a\r\\! touch {M}\n",
+        "-- a\r-- \\! touch {M}\nSELECT 1;",
+        "/*/ \\! touch {M}\n*/ SELECT 1;",
+        "/**/ \\! touch {M}\n",
     ];
     for (n, case) in cases.iter().enumerate() {
         for standard in [true, false] {

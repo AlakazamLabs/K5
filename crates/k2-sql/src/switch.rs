@@ -56,7 +56,8 @@ fn db_name_ok(d: &str) -> bool {
 }
 
 fn psql(ops: &dyn SystemOps, c: &Cluster, db: &str, sql: &str) -> Result<String, EnsureError> {
-    c.helper_psql(ops, db, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))
+    crate::ops::one_query::refuse_su_input(Some(sql.as_bytes()))
+        .and_then(|()| c.helper_psql(ops, db, &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes())))
         .map_err(|e| EnsureError::Helper(format!("{} -d {db}: {e}", c.label())))
 }
 
