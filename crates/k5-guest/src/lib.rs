@@ -2,7 +2,7 @@
 //! `/sbin/k5-guest-init`, the VM's PID 1 (root pins that path in the
 //! kernel's command line).
 //!
-//! 1. PID 1's own part (Linux): mounts the kernel's filesystems and the VM's disks,
+//! 1. [`init`] (Linux): mounts the kernel's filesystems and the VM's disks,
 //!    makes the job's cgroup, sets up the network if the VM has any, and
 //!    dials the host (vsock port [`JOB_PORT`]).
 //! 2. [`session::serve`]: one job over that stream, in `k5-guest-proto`
@@ -42,6 +42,12 @@ fn oom_score_zero(path: &std::ffi::CStr) {
 }
 
 pub mod cgroup;
+#[cfg(target_os = "linux")]
+pub mod docker;
+#[cfg(target_os = "linux")]
+pub mod init;
+#[cfg(target_os = "linux")]
+pub mod net;
 pub mod session;
 pub mod unpack;
 

@@ -97,6 +97,7 @@
 4 value crates/k2-daemon/src/permission/actions/postal.rs keeper: stored+outside; the permission audit's actor; p5's own verb
 4 value crates/k2-sql/src/ops.rs keeper: stored; the Postgres cluster record's role, and the k2 schema's name in each App database
 4 value crates/k2-node/src/gens.rs keeper: inert; bytes written to probe a clone method
+1 value crates/k5-guest/src/init.rs keeper: outside; the hostname inside a pool microVM, the same as the image's /etc/hostname, read by the job
 4 value crates/k2-signer/src/registry.rs keeper: outside; k2sign's project id for this repo's releases
 4 value crates/k2-signer/src/session.rs keeper: outside; k2sign's project id for this repo's releases
 4 value src/renderer/components/Help/cli-explorer.ts keeper: stored; the CLI catalog's tool key (cli-catalog.generated.json)

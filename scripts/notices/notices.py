@@ -746,6 +746,7 @@ PROGRAM_ROLES = {
     "k5-guest-proto": "the pool guest's start-up program",
     "k5-agent": "the agent pane",
     "k5c": "the compute service's client",
+    "k5-guest": "the program that runs a pool guest's job",
 }
 
 

@@ -11,6 +11,10 @@ description = "The program inside a compute pool microVM: PID 1 (/sbin/k5-guest-
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "k5-guest-init"
+path = "src/main.rs"
+
 [dependencies]
 k5-guest-proto = { path = "../k5-guest-proto" }
 libc = "0.2"

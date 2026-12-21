@@ -101,6 +101,8 @@ SHIPPED=(
     "crates/k5-agent:k5-agent"
     # The compute service's client.
     "crates/k5c:k5c"
+    # The program inside the VM, in the guest image.
+    "crates/k5-guest:k5-guest"
 )
 
 # The K2-owned trees with their own Cargo.lock, as <lock dir>[|<copy dir>]:
