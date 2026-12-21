@@ -77,7 +77,7 @@ for w in ${*:-rules own roles edges aftermath kept}; do
         roles) t=db_roles::real_pg n=6 ;;
         aftermath) t=db_roles::aftermath_real_pg n=11 ;;
         edges) t=db_roles::edges_real_pg n=9 ;;
-        kept) t=db_roles::kept_real_pg n=4 ;;
+        kept) t=db_roles::kept_real_pg n=5 ;;
         *) echo "unknown drill: $w" >&2; exit 2 ;;
     esac
     for m in 16 17; do

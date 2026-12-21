@@ -39,6 +39,7 @@ pub(super) fn files(dir: &Path) -> Vec<String> {
 }
 
 /// `then`, with `script` in place of pg_dump (`$REAL`: the real ones' folder).
+/// The dump goes to its stdout.
 fn with_pg_dump<T>(home: &Path, script: &str, then: impl FnOnce() -> T) -> T {
     let (real, fake) = (crate::test_pg::bin(), home.join(format!("bin-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir_all(&fake).unwrap();
@@ -72,7 +73,7 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
     let kept = |r: &Result<J, String>, why: &str| r.as_ref().err().is_some_and(|e| e.contains("nobody was deleted") && e.contains(why)) && a.has(STRANGER) && a.rows() == before;
 
     // ── the disk gets full while pg_dump writes: every write is refused ──
-    let r = with_pg_dump(home.path(), "args=(\"$@\"); args[-1]=/dev/full; exec \"$REAL/pg_dump\" \"${args[@]}\"", remove);
+    let r = with_pg_dump(home.path(), "exec \"$REAL/pg_dump\" \"$@\" > /dev/full", remove);
     check("the disk full during the dump: nobody is deleted, and it says why", kept(&r, "No space left"), (&r, a.rows()), &mut fails);
     check("and nothing of it is left", files(&dir).is_empty(), files(&dir), &mut fails);
 
@@ -85,7 +86,7 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
     }
 
     // ── a pg_dump that says all is well and leaves half a file ──
-    let r = with_pg_dump(home.path(), "\"$REAL/pg_dump\" \"$@\" || exit $?; f=\"${@: -1}\"; truncate -s $(( $(stat -c %s \"$f\") / 2 )) \"$f\"", remove);
+    let r = with_pg_dump(home.path(), "f=$(mktemp) || exit 9; \"$REAL/pg_dump\" \"$@\" > \"$f\" || exit 9; head -c $(( $(stat -c %s \"$f\") / 2 )) \"$f\"; rm \"$f\"", remove);
     check("half a dump: nobody is deleted, and the half is gone", kept(&r, "can't be read back") && files(&dir).is_empty(), (&r, files(&dir)), &mut fails);
 
     // ── a whole one ──
@@ -232,7 +233,8 @@ fn real_pg_nobody_is_removed_without_a_whole_dump() {
         crate::sql::routes::with_test_ops(srv, || crate::sql::ops::dump_reads_back(srv, &a.db, &p)).map_err(|e| e.hint().to_string())
     };
     check("the whole file reads back", reads(&whole).is_ok(), reads(&whole), &mut fails);
-    for (what, len) in [("half of it", whole.len() / 2), ("all but the last byte", whole.len() - 1), ("nothing", 0)] {
+    // Every place it can be cut: `real_pg_a_cut_dump_is_refused_or_restores_the_same`.
+    for (what, len) in [("half of it", whole.len() / 2), ("four fifths of it", whole.len() * 4 / 5), ("nothing", 0)] {
         let r = reads(&whole[..len]);
         check(&format!("{what} doesn't"), r.is_err(), &r, &mut fails);
     }

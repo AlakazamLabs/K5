@@ -171,6 +171,7 @@ ALLOWLIST=(
   "db_roles::edges_real_pg::real_pg_only_a_step_that_was_cut_off_is_settled" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::edges_real_pg::real_pg_rights_go_to_the_tables_that_were_meant" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::edges_real_pg::real_pg_the_list_of_platform_roles_is_read_from_the_catalog" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
+  "db_roles::kept_real_pg::real_pg_a_cut_dump_is_refused_or_restores_the_same" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::kept_real_pg::real_pg_an_apps_joined_role_stays_joined" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::kept_real_pg::real_pg_an_older_database_of_a_shared_name_is_changed_by_its_id" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)
   "db_roles::kept_real_pg::real_pg_k2_s_roles_reach_the_agent_s_roles_only_as_recorded" # REALPG_DBROLES=1 and Postgres binaries (it makes its own server; scripts/test/db-role-drills.sh runs it)

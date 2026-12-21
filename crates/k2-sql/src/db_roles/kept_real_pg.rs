@@ -340,3 +340,151 @@ fn real_pg_nobody_waits_for_a_dump() {
     let _ = std::fs::remove_file(&away);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
+
+/// Where each block of rows (or of large objects) ends in a `-Fc` dump, from
+/// `from` on: a kind byte (1 or 3), the entry's number, then pieces, each
+/// with its length, up to one of length 0; a large object's pieces follow
+/// its own number, up to a number 0. A number is a sign byte and four bytes.
+/// `None`: what is there isn't blocks up to `to`.
+fn blocks(bytes: &[u8], from: usize, to: usize) -> Option<Vec<usize>> {
+    let number = |at: &mut usize| -> Option<usize> {
+        let b = bytes.get(*at..*at + 5)?;
+        *at += 5;
+        (b[0] == 0).then(|| u32::from_le_bytes([b[1], b[2], b[3], b[4]]) as usize)
+    };
+    let pieces = |at: &mut usize| -> Option<()> {
+        loop {
+            match number(at)? {
+                0 => return Some(()),
+                n => *at = at.checked_add(n).filter(|a| *a <= to)?,
+            }
+        }
+    };
+    let (mut at, mut ends) = (from, Vec::new());
+    while at < to {
+        let kind = bytes[at];
+        at += 1;
+        number(&mut at).filter(|id| *id > 0)?;
+        match kind {
+            1 => pieces(&mut at)?,
+            3 => while number(&mut at)? != 0 { pieces(&mut at)? },
+            _ => return None,
+        }
+        ends.push(at);
+    }
+    (at == to).then_some(ends)
+}
+
+/// A dump K2 may delete people after is read back to its last row, not by its
+/// list alone. pg_dump writes into an open file, and repeats the list after
+/// the rows; one written by path has it once. Cut anywhere, either is refused
+/// or restores the very same, and one that lacks a byte of its rows is
+/// refused, also where the file ends cleanly after one table's rows. Reading
+/// goes by the first list, never the second.
+#[test]
+#[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_a_cut_dump_is_refused_or_restores_the_same() {
+    let r = rig(5526, "rk5");
+    let srv = r.srv;
+    let mut fails = Vec::new();
+    let f = &mut fails;
+    srv.su(
+        "jobs",
+        "SET ROLE jobs_migrator; CREATE TABLE public.first (id int, t text); CREATE TABLE public.last (id int, t text); \
+         INSERT INTO public.first SELECT i, md5(i::text) || md5((i * 7)::text) FROM generate_series(1, 30000) i; \
+         INSERT INTO public.last SELECT i, md5((i * 3)::text) FROM generate_series(1, 5000) i; \
+         CREATE TABLE public.empty (id int); CREATE TABLE public.one (t text); INSERT INTO public.one VALUES ('only'); \
+         SELECT lo_from_bytea(0, decode(repeat('00ff17', 50000), 'hex'));",
+    );
+    let at = |file: &str| std::path::Path::new(&r.a.path).join(file);
+    let opened = ".k2/db/dumps/rk5a.dump";
+    ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(opened)).unwrap_or_else(|e| panic!("dump: {e:?}"));
+    // The same, with the file's path given to pg_dump.
+    let (mig, pw) = ops::migrator_creds(&r.secrets, &ops::row_by_id(&r.db_id("jobs")).unwrap()).unwrap();
+    let by_path = at(".k2/db/dumps/rk5b.dump");
+    srv.run_cmd("pg_dump", &["-Fc", "-h", "127.0.0.1", "-p", "0", "-U", &mig, "-d", "jobs", "-f", &by_path.to_string_lossy()], &[("PGPASSWORD", pw.as_str())], None).expect("a dump by path");
+
+    let tried = at(".k2/db/dumps/rk5c.dump");
+    let tool = |args: &[&str]| {
+        let tried = tried.to_string_lossy();
+        let mut args = args.to_vec();
+        args.push(&tried);
+        srv.run_cmd("pg_restore", &args, &[("LC_ALL", "C")], None).map(|out| {
+            // A key of its own each time.
+            String::from_utf8_lossy(&out).lines().filter(|l| !l.starts_with("\\restrict ") && !l.starts_with("\\unrestrict ")).collect::<Vec<_>>().join("\n")
+        })
+    };
+    let reads = |bytes: &[u8]| {
+        std::fs::write(&tried, bytes).unwrap();
+        ops::dump_reads_back(srv, "jobs", &tried).is_ok()
+    };
+    let restores = |bytes: &[u8]| {
+        std::fs::write(&tried, bytes).unwrap();
+        tool(&["-f", "-"])
+    };
+    let lists = |bytes: &[u8]| {
+        std::fs::write(&tried, bytes).unwrap();
+        tool(&["-l"])
+    };
+    let mut wholes = Vec::new();
+    for (how, file, times) in [("into an open file", at(opened), 2), ("by path", by_path.clone(), 1)] {
+        let whole = std::fs::read(&file).unwrap();
+        let all = restores(&whole).unwrap_or_else(|e| panic!("{how}: {e}"));
+        check(&format!("{how}: whole, it reads back, with every row"), reads(&whole) && all.lines().filter(|l| l.len() > 32 && l.contains('\t')).count() == 35000, all.lines().count(), f);
+        // Every list has the encoding first.
+        let mark = b"SET client_encoding";
+        let marks: Vec<usize> = whole.windows(mark.len()).enumerate().filter(|(_, w)| w == mark).map(|(i, _)| i).collect();
+        check(&format!("{how}: the list is there {times} time(s)"), marks.len() == times, &marks, f);
+        // The shortest that reads back: all of the rows, and nothing after.
+        let (mut no, mut end) = (0, whole.len());
+        while end - no > 1 {
+            let mid = (no + end) / 2;
+            if reads(&whole[..mid]) { end = mid } else { no = mid }
+        }
+        match marks.get(1) {
+            Some(second) => check(&format!("{how}: the rows end where the second list begins"), end <= *second && second - end < 200, (end, second), f),
+            None => check(&format!("{how}: the rows end with the file"), end == whole.len(), (end, whole.len()), f),
+        }
+        let mut cuts: Vec<usize> = (0..=80).map(|i| whole.len() * i / 80).collect();
+        cuts.extend((1..=40).map(|i| end - i));
+        cuts.extend([1000, 10_000, 100_000].map(|i| end - i));
+        cuts.extend([end, end + 1, (end + whole.len()) / 2, whole.len() - 1].into_iter().filter(|c| *c <= whole.len()));
+        let (mut refused, mut same, mut wrong) = (0, 0, Vec::new());
+        for cut in cuts {
+            match (reads(&whole[..cut]), restores(&whole[..cut])) {
+                (false, _) if cut < end => refused += 1,
+                (true, Ok(got)) if cut >= end && got == all => same += 1,
+                (passed, got) => wrong.push((cut, passed, got.map(|g| g.len()))),
+            }
+        }
+        check(&format!("{how}: without its last row's end it is refused, after that it restores the very same"), wrong.is_empty() && refused > 100 && same > 0, (refused, same, end, whole.len(), &wrong), f);
+        eprintln!("NOTE {how}: {} bytes, the rows end at {end}; {refused} cuts refused, {same} restore the very same", whole.len());
+        // Cut where one table's rows end and the next one's would begin.
+        let list = lists(&whole).unwrap_or_else(|e| panic!("{how}: {e}"));
+        let entries = list.lines().filter(|l| !l.starts_with(';') && (l.contains(" TABLE DATA ") || l.contains(" BLOBS "))).count();
+        let ends = (marks[0]..end).find_map(|from| blocks(&whole, from, end).filter(|b| b.len() == entries)).unwrap_or_else(|| panic!("{how}: no {entries} blocks up to {end}:\n{list}"));
+        let large = ["public first ", "public last ", "public empty ", "public one "].iter().all(|t| list.contains(t)) && list.contains(" BLOBS ");
+        let passed: Vec<usize> = ends[..entries - 1].iter().copied().filter(|e| lists(&whole[..*e]).is_err() || reads(&whole[..*e])).collect();
+        check(&format!("{how}: cut right after any table's rows but the last, the list still reads, and the dump is refused"), large && entries >= 5 && passed.is_empty(), (entries, &ends, &passed, &list), f);
+        eprintln!("NOTE {how}: {entries} blocks, ending at {ends:?}");
+        // The list alone reads as if nothing were missing.
+        let half = &whole[..end * 2 / 3];
+        check(&format!("{how}: a third of the rows gone, the list still reads, and the dump is refused"), lists(half).is_ok() && !reads(half), "", f);
+        // A byte among the rows that isn't what was written.
+        let mut bad = whole.clone();
+        bad[end * 2 / 3] ^= 0xff;
+        check(&format!("{how}: a damaged row is refused"), !reads(&bad), "", f);
+        // Which list is read.
+        if let Some(second) = marks.get(1) {
+            let mut bad = whole.clone();
+            bad[*second..].fill(0xff);
+            check(&format!("{how}: a damaged second list changes nothing"), reads(&bad) && restores(&bad).as_ref() == Ok(&all), "", f);
+        }
+        let mut bad = whole.clone();
+        bad[marks[0] - 40..marks[0]].fill(0xff);
+        check(&format!("{how}: a damaged first list is refused"), !reads(&bad), "", f);
+        wholes.push(all);
+    }
+    check("both ways restore the very same", wholes[0] == wholes[1], (wholes[0].len(), wholes[1].len()), f);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}
