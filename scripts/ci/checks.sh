@@ -450,6 +450,11 @@ part_rust_check() {
     RUSTFLAGS="-D warnings" cargo check -p k5-agent-profiles --all-targets
     RUSTFLAGS="-D warnings" cargo check -p k5-agent-acp --all-targets
     RUSTFLAGS="-D warnings" cargo check -p k5-agent --all-targets
+    # k5c on its own too: it takes rustls and rcgen with ring, and one
+    # invocation with the crates above would build k2-core's rcgen with both
+    # providers.
+    step "cargo check k5c, on its own"
+    RUSTFLAGS="-D warnings" cargo check -p k5c --all-targets
     step "cargo check airgap feature"
     RUSTFLAGS="-D warnings" cargo check -p k2-core -p k2-daemon --features airgap --all-targets
     # Clippy's deny-level lints only: clippy exits non-zero on an error, not
@@ -562,6 +567,10 @@ part_rust_test() {
     cargo nextest run --profile ci -p k5-agent-profiles ${shard_args[@]+"${shard_args[@]}"}
     cargo nextest run --profile ci -p k5-agent-acp ${shard_args[@]+"${shard_args[@]}"}
     cargo nextest run --profile ci -p k5-agent ${shard_args[@]+"${shard_args[@]}"}
+
+    # k5c on its own (see rust-check: rustls and rcgen with ring).
+    step "cargo nextest k5c, on its own"
+    cargo nextest run --profile ci -p k5c ${shard_args[@]+"${shard_args[@]}"}
 
     # k2-root-proto's test-signer feature pulls test-only crypto deps; keep it
     # isolated from the default-feature batch.
