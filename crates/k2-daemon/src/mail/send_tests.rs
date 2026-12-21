@@ -831,7 +831,10 @@ fn bcc_rides_the_envelope_and_never_the_email_headers() {
     let v = submission_email_json(&m);
     assert!(v.get("bcc").is_none(), "no bcc field on the Email object: {v}");
     let wire = v.to_string();
-    assert!(!wire.to_ascii_lowercase().contains("bcc"), "no Bcc header anywhere: {wire}");
+    // Without the message id: its random letters may spell anything.
+    let mut named = v.clone();
+    named.as_object_mut().expect("an object").remove("messageId").expect("a message id");
+    assert!(!named.to_string().to_ascii_lowercase().contains("bcc"), "no Bcc header anywhere: {wire}");
     assert!(!wire.contains("boss@shop.example"), "agent bcc leaked into headers: {wire}");
     assert!(!wire.contains("owner@shop.example"), "policy bcc leaked into headers: {wire}");
     assert_eq!(v["cc"][0]["email"], "cc@example.com");
