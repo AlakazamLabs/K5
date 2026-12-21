@@ -395,6 +395,25 @@ mod os {
 mod tests {
     use super::*;
 
+    /// The starts under way are the process's, and `cargo test` runs the
+    /// tests of one process side by side. A test that sets one, or needs that
+    /// there is none, holds this: one such test at a time. Dropped, it ends a
+    /// boot the test left under way.
+    struct OwnStarts(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl OwnStarts {
+        fn hold() -> Self {
+            static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            Self(ONE.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+    }
+
+    impl Drop for OwnStarts {
+        fn drop(&mut self) {
+            crate::publish_runtime::boot_reattach_ends();
+        }
+    }
+
     #[test]
     fn nothing_is_attributed_without_live_services_or_off_loopback() {
         let lan: SocketAddr = "192.168.1.9:50000".parse().unwrap();
@@ -496,6 +515,7 @@ mod tests {
     /// an address is looked up anew.
     #[test]
     fn the_database_address_is_never_judged_from_an_earlier_answer() {
+        let _starts = OwnStarts::hold();
         let _db = k2_core::db::scoped_for_test();
         // Port 1: no test process listens or connects there.
         let (peer, local): (SocketAddr, SocketAddr) = ("127.0.0.1:1".parse().unwrap(), "127.0.0.1:4000".parse().unwrap());
@@ -555,6 +575,7 @@ mod tests {
                 s.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
                 s
             };
+            let _starts = OwnStarts::hold();
             crate::publish_runtime::boot_reattach_begins();
             let mut small = connect();
             small.write_all(post(r#"{"project":"no-such-workspace"}"#).as_bytes()).expect("write");
@@ -579,6 +600,7 @@ mod tests {
     /// the last one, it hears try_again.
     #[test]
     fn an_unsettled_answer_is_not_kept_and_a_call_during_the_boot_hears_try_again() {
+        let _starts = OwnStarts::hold();
         let (peer, local): (SocketAddr, SocketAddr) = ("127.0.0.1:1".parse().unwrap(), "127.0.0.1:4000".parse().unwrap());
         let short = Duration::from_millis(100);
         assert_eq!(attribute_within(peer, local, "/cli/app/keys", None, short), (Verdict::NotAnApp, Some(None)), "nothing under way");
@@ -600,6 +622,7 @@ mod tests {
     #[test]
     fn a_service_that_asks_while_it_is_being_started_is_found() {
         use std::os::unix::process::CommandExt;
+        let _starts = OwnStarts::hold();
         let _db = k2_core::db::scoped_for_test();
         let row = {
             let h = k2_core::db::shared();
