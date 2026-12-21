@@ -367,7 +367,7 @@ enum Place {
     /// Beside the source (`dir_rel` is its folder, `""` at the root).
     Beside { project_id: String, root: PathBuf, dir_rel: String },
     /// An explicit `out` inside a workspace: exactly this name.
-    Out { project_id: String, rel: String, abs: PathBuf },
+    Out { project_id: String, root: PathBuf, rel: String, abs: PathBuf },
     /// Kept in the job; the CLI fetches it and writes it itself.
     Fetch,
 }
@@ -469,7 +469,7 @@ fn place_out(out: &str, src: &Target, pid: &str) -> Result<Place, CliResponse> {
     if !may_create(pid, &project_id, &rel) {
         return Err(place_forbidden(&rel));
     }
-    Ok(Place::Out { project_id, rel, abs })
+    Ok(Place::Out { project_id, root, rel, abs })
 }
 
 fn beside(src: &Target) -> Place {
@@ -485,35 +485,18 @@ fn join_rel(dir: &str, name: &str) -> String {
     }
 }
 
-/// Rename `from` to `to` only if `to` doesn't exist (X5): `renameat2`
-/// (`RENAME_NOREPLACE`) on Linux, `renamex_np` (`RENAME_EXCL`) on macOS,
-/// else (or when the filesystem refuses those) `link` + `unlink`, which
-/// fails on an existing name too. Never `std::fs::rename` (it replaces).
-pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let f = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(io::Error::other)?;
-        let t = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(io::Error::other)?;
-        #[cfg(target_os = "linux")]
-        // SAFETY: two NUL-terminated paths; renameat2 reads them only.
-        let rc = unsafe {
-            libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) as libc::c_int
-        };
-        #[cfg(target_os = "macos")]
-        // SAFETY: as above.
-        let rc = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let e = io::Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::ENOTSUP) => {}
-            _ => return Err(e),
-        }
+/// Put the job's finished output `from` at `rel` in the workspace at `root`
+/// as a new file (X5): never over a name that is there (`Ok(false)`), never
+/// through a link.
+fn put_new(root: &Path, rel: &str, from: &Path) -> io::Result<bool> {
+    let rel: PathBuf = rel.split('/').collect();
+    // Where the home folder is the workspace: not in the product's own folder
+    // or a credential folder.
+    let root = &dunce::canonicalize(root)?;
+    if k2_core::workspace::own_file::in_closed_folder(root, &root.join(&rel), true) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "an export isn't put in this folder"));
     }
-    std::fs::hard_link(from, to)?;
-    std::fs::remove_file(from)
+    k2_core::confined_fs::place_new_file(root, &rel, &mut std::fs::File::open(from)?)
 }
 
 // ── jobs ────────────────────────────────────────────────────────────────
@@ -1163,23 +1146,21 @@ fn create_private_dir(d: &Path) -> io::Result<()> {
     }
 }
 
-/// A new file that must not exist; `private`: 0600 (job files), else the
-/// umask's default (a placed export).
-fn create_new(p: &Path, private: bool) -> io::Result<std::fs::File> {
+/// A new file of the job's, 0600; it must not exist.
+fn create_new(p: &Path) -> io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
-    if private {
+    {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    #[cfg(not(unix))]
-    let _ = private;
     o.open(p)
 }
 
 fn run_job(job: &Job, s: &JobSpec) -> Result<Value, CliResponse> {
     let fail = |r: CliResponse, bytes: u64| -> Result<Value, CliResponse> {
+        let _ = std::fs::remove_file(job.dir.join("out"));
         let code = serde_json::from_str::<Value>(&r.body)
             .ok()
             .and_then(|v| v["error"]["code"].as_str().map(str::to_string))
@@ -1196,7 +1177,7 @@ fn run_job(job: &Job, s: &JobSpec) -> Result<Value, CliResponse> {
     let input = job.dir.join("in");
     let copied = (|| -> Result<FileCopy, CliResponse> {
         for attempt in 0..2 {
-            let f = create_new(&input, true).map_err(|e| export_error(&ExportError::Io(e)))?;
+            let f = create_new(&input).map_err(|e| export_error(&ExportError::Io(e)))?;
             let mut w = CancelWriter { w: io::BufWriter::with_capacity(256 << 10, f), cancel: &job.cancel };
             let doc = if attempt == 0 {
                 s.doc.clone()
@@ -1232,31 +1213,21 @@ fn run_job(job: &Job, s: &JobSpec) -> Result<Value, CliResponse> {
     let size = copy.bytes;
     job.progress(0, size);
 
-    // 2. The output's final name and its temp file beside it.
+    // 2. The output's final name; the output itself is made in the job's
+    // folder.
     let src_file = file_name(&s.target.rel).to_string();
     let first = output_name(&src_file, copy.version, &s.target_ext, 1);
-    let (part, out_dir) = match &s.place {
-        Place::Beside { project_id, root, dir_rel } => {
-            let rel = join_rel(dir_rel, &first);
-            if let Err(r) = deny_output(&rel) {
-                return fail(target_refusal(r), 0);
-            }
-            if !may_create(&s.pid, project_id, &rel) {
-                return fail(place_forbidden(&rel), 0);
-            }
-            let dir = if dir_rel.is_empty() { root.clone() } else { root.join(dir_rel) };
-            (dir.join(format!(".{first}{PART_TAG}{}.part", job.id)), Some(dir))
+    if let Place::Beside { project_id, dir_rel, .. } = &s.place {
+        let rel = join_rel(dir_rel, &first);
+        if let Err(r) = deny_output(&rel) {
+            return fail(target_refusal(r), 0);
         }
-        Place::Out { abs, .. } => {
-            let dir = abs.parent().map(Path::to_path_buf).unwrap_or_default();
-            let name = abs.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            (dir.join(format!(".{name}{PART_TAG}{}.part", job.id)), Some(dir))
+        if !may_create(&s.pid, project_id, &rel) {
+            return fail(place_forbidden(&rel), 0);
         }
-        Place::Fetch => (job.dir.join("out"), None),
-    };
-    // The boot sweep finds a crashed job's temp output by this.
-    let _ = std::fs::write(job.dir.join("dest"), part.to_string_lossy().as_bytes());
-    let mut out = match create_new(&part, out_dir.is_none()) {
+    }
+    let part = job.dir.join("out");
+    let mut out = match create_new(&part) {
         Ok(f) => f,
         Err(e) => return fail(export_error(&ExportError::Io(e)), 0),
     };
@@ -1281,39 +1252,36 @@ fn run_job(job: &Job, s: &JobSpec) -> Result<Value, CliResponse> {
     drop(out);
     let _ = std::fs::remove_file(&input);
 
-    // 4. Place it: a no-replace rename, only now.
+    // 4. Place it, only now.
     let placed: Option<(String, String, PathBuf)> = match &s.place {
-        Place::Beside { project_id, dir_rel, .. } => {
-            let dir = out_dir.clone().unwrap_or_default();
+        Place::Beside { project_id, root, dir_rel } => {
             let mut n = 1u32;
             loop {
-                let name = output_name(&src_file, copy.version, &s.target_ext, n);
-                match rename_noreplace(&part, &dir.join(&name)) {
-                    Ok(()) => break Some((project_id.clone(), join_rel(dir_rel, &name), dir.join(&name))),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&part);
-                        return fail(export_error(&ExportError::Io(e)), bytes);
-                    }
+                let rel = join_rel(dir_rel, &output_name(&src_file, copy.version, &s.target_ext, n));
+                let abs: PathBuf = root.join(rel.split('/').collect::<PathBuf>());
+                // A name that is taken is passed over before anything is copied.
+                let put = if std::fs::symlink_metadata(&abs).is_ok() { Ok(false) } else { put_new(root, &rel, &part) };
+                match put {
+                    Ok(true) => break Some((project_id.clone(), rel, abs)),
+                    Ok(false) if n < 1000 => n += 1,
+                    Ok(false) => return fail(export_error(&ExportError::Io(io::ErrorKind::AlreadyExists.into())), bytes),
+                    Err(e) => return fail(export_error(&ExportError::Io(e)), bytes),
                 }
             }
         }
-        Place::Out { project_id, rel, abs } => match rename_noreplace(&part, abs) {
-            Ok(()) => Some((project_id.clone(), rel.clone(), abs.clone())),
-            Err(e) => {
-                let _ = std::fs::remove_file(&part);
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    return fail(
-                        target_refusal(target::Refusal {
-                            status: "409 Conflict",
-                            code: "exists",
-                            message: format!("{rel} appeared while exporting; an export never overwrites (name another file)"),
-                        }),
-                        bytes,
-                    );
-                }
-                return fail(export_error(&ExportError::Io(e)), bytes);
+        Place::Out { project_id, root, rel, abs } => match put_new(root, rel, &part) {
+            Ok(true) => Some((project_id.clone(), rel.clone(), abs.clone())),
+            Ok(false) => {
+                return fail(
+                    target_refusal(target::Refusal {
+                        status: "409 Conflict",
+                        code: "exists",
+                        message: format!("{rel} appeared while exporting; an export never overwrites (name another file)"),
+                    }),
+                    bytes,
+                );
             }
+            Err(e) => return fail(export_error(&ExportError::Io(e)), bytes),
         },
         Place::Fetch => {
             *job.fetch.lock().expect("job fetch") = Some((part.clone(), bytes));
@@ -1519,21 +1487,51 @@ mod tests {
         }
     }
 
+    /// An export lands in the workspace's own folder, as a new file: not over
+    /// one that is there, and not where a link put at its folder's name since
+    /// leads.
     #[test]
-    fn a_no_replace_rename_never_overwrites() {
-        let d = std::env::temp_dir().join(format!("k2-export-rn-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).expect("dir");
-        let (a, b) = (d.join("a.part"), d.join("b"));
-        std::fs::write(&a, b"new").expect("a");
-        std::fs::write(&b, b"old").expect("b");
-        let e = rename_noreplace(&a, &b).expect_err("b exists");
-        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
-        assert_eq!(std::fs::read(&b).expect("b"), b"old", "the existing file is untouched");
-        assert!(a.exists(), "the temp file is still there to delete");
-        rename_noreplace(&a, &d.join("c")).expect("c is free");
-        assert_eq!(std::fs::read(d.join("c")).expect("c"), b"new");
-        assert!(!a.exists());
+    fn an_export_is_placed_only_as_a_new_file_in_the_workspace() {
+        let d = std::env::temp_dir().join(format!("k2-export-put-{}", uuid::Uuid::new_v4()));
+        for f in ["ws/d", "away"] {
+            std::fs::create_dir_all(d.join(f)).expect("folders");
+        }
+        let (ws, out) = (d.join("ws"), d.join("out"));
+        std::fs::write(&out, b"new").expect("output");
+        std::fs::write(ws.join("d/b"), b"old").expect("b");
+        assert!(!put_new(&ws, "d/b", &out).expect("taken"));
+        assert_eq!(std::fs::read(ws.join("d/b")).expect("b"), b"old", "the existing file is untouched");
+        assert!(put_new(&ws, "d/c", &out).expect("c is free"));
+        assert!(put_new(&ws, "top", &out).expect("at the root"));
+        assert_eq!(std::fs::read(ws.join("d/c")).expect("c"), b"new");
+        assert_eq!(std::fs::read_dir(ws.join("d")).expect("list").count(), 2, "nothing left beside them");
+        #[cfg(unix)]
+        {
+            std::fs::rename(ws.join("d"), ws.join("moved")).expect("move");
+            std::os::unix::fs::symlink(d.join("away"), ws.join("d")).expect("link");
+            assert!(put_new(&ws, "d/e", &out).is_err());
+            assert_eq!(std::fs::read_dir(d.join("away")).expect("list").count(), 0);
+        }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Where the home folder is the workspace, an export goes to neither the
+    /// product's own folder nor a credential folder.
+    #[test]
+    fn a_home_workspaces_export_stays_out_of_the_closed_folders() {
+        let home = crate::test_support::TempHome::new();
+        let used = k2_core::paths::k2_home();
+        let dot = used.file_name().expect("a name").to_string_lossy().into_owned();
+        for d in [used.join("bin"), home.path().join(".config/gh"), home.path().join("docs")] {
+            std::fs::create_dir_all(d).expect("folder");
+        }
+        let out = home.path().join("docs/out");
+        std::fs::write(&out, b"new").expect("output");
+        for rel in [format!("{dot}/bin/x"), ".config/gh/x".to_string()] {
+            assert!(put_new(home.path(), &rel, &out).is_err(), "{rel}");
+            assert!(!home.path().join(&rel).exists(), "{rel}");
+        }
+        assert!(put_new(home.path(), "docs/x", &out).expect("its own folder"));
     }
 
     #[test]

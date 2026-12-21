@@ -71,6 +71,7 @@
 //! newer kit's data answers 409 `store_newer` with exit 6.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -1863,6 +1864,13 @@ fn write(s: &Arc<Session>, c: &Call) -> Result<CliResponse, VerbError> {
     }
 }
 
+/// Rename the workspace's file `from` to `to`, both from their opened
+/// folders in the workspace at `root` itself: a document is keyed by its
+/// place there, so no link out is followed for anybody.
+fn move_in(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
+    k2_core::workspace::own_file::rename_inside(&root.to_string_lossy(), from, to)
+}
+
 /// `mv` (P21): rename the doc's file within its workspace, keeping the doc
 /// (history, presence, undo). Needs edit on the doc and at the new name.
 /// The rename itself, the store record, the session and the file shares
@@ -1887,7 +1895,7 @@ pub(super) fn mv(store: Option<&DocStore>, c: &Call) -> CliResponse {
             k2_mpc_base::tools::exit::REFUSED,
         );
     }
-    match super::carry::rename(c.caller, &t.abs, &new_abs, || std::fs::rename(&t.abs, &new_abs).map_err(|e| e.to_string())) {
+    match super::carry::rename(c.caller, &t.abs, &new_abs, || move_in(&t.root, &t.abs, &new_abs)) {
         Ok(moved_shares) => ok(json!({
             "doc": { "workspace": t.project_id, "path": new_rel },
             "from": t.rel,
@@ -2601,6 +2609,39 @@ mod tests {
     fn apply(text: &str, ops: Value) -> Result<String, String> {
         let ops = ops.as_array().expect("array").clone();
         hunks_for(text, &ops).map(|h| splice(text, &h))
+    }
+
+    /// A rename stays in the workspace's folder, fence or not, also when a
+    /// link is at one of its folders' names by then.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_moves_only_files_of_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        let top = std::env::temp_dir().join(format!("k2-docs-mv-{}", uuid::Uuid::new_v4()));
+        for f in ["ws/d", "ws/e", "away"] {
+            std::fs::create_dir_all(top.join(f)).expect("folders");
+        }
+        let top = dunce::canonicalize(&top).expect("the folder");
+        let (ws, away) = (top.join("ws"), top.join("away"));
+        k2_core::db::shared()
+            .lock()
+            .execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES ('w', 'w', ?1, 'off')", [ws.to_string_lossy()])
+            .expect("a workspace without a fence");
+        assert!(!k2_core::workspace::own_file::held(&ws.to_string_lossy()), "links out are followed elsewhere");
+        std::fs::write(ws.join("d/a.md"), "mine").expect("a");
+        move_in(&ws, &ws.join("d/a.md"), &ws.join("e/b.md")).expect("inside");
+        assert_eq!(std::fs::read_to_string(ws.join("e/b.md")).expect("b"), "mine");
+        std::fs::write(away.join("t.md"), "theirs").expect("t");
+        std::fs::remove_dir(ws.join("d")).expect("empty");
+        symlink(&away, ws.join("d")).expect("link");
+        assert!(move_in(&ws, &ws.join("e/b.md"), &ws.join("d/b.md")).is_err(), "out of the workspace");
+        assert!(move_in(&ws, &ws.join("d/t.md"), &ws.join("e/t.md")).is_err(), "into the workspace");
+        assert_eq!(std::fs::read_to_string(ws.join("e/b.md")).expect("b stays"), "mine");
+        assert_eq!(std::fs::read_to_string(away.join("t.md")).expect("t stays"), "theirs");
+        assert!(!away.join("b.md").exists() && !ws.join("e/t.md").exists());
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]
