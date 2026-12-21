@@ -537,7 +537,7 @@ fn real_pg_a_login_is_its_own_workspaces() {
     let reset = |who: Option<&str>, yes: bool| {
         crate::routes::with_test_ops(srv, || ops::passwords::reset(srv, &secrets, who, &agent_b, yes)).map_err(|e| e.code().to_string())
     };
-    let open = std::process::Command::new(format!("{}/psql", bin()))
+    let open = k2_core::bg_proc::command(format!("{}/psql", bin()))
         .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", &agent_b, "-d", &db_b, "-c", "SELECT pg_sleep(30);"])
         .env("PGPASSWORD", "another")
         .env("PGAPPNAME", "nightly report")

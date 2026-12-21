@@ -11,7 +11,7 @@ fn public_has(srv: &Server, sql_acl: &str) -> bool {
 /// A session (as postgres, so a restore leaves it open) holding a
 /// temporary table, sequence and view of `login`'s.
 fn temp_session(srv: &Server, login: &str) -> std::process::Child {
-    let child = std::process::Command::new(format!("{}/psql", bin()))
+    let child = k2_core::bg_proc::command(format!("{}/psql", bin()))
         .args(["-X", "-q", "-h", &srv.sock(), "-p", &PORT.to_string(), "-U", "postgres", "-d", DB, "-v", "ON_ERROR_STOP=1", "-c"])
         .arg(format!("SET ROLE \"{login}\""))
         .args(["-c", "CREATE TEMP TABLE k2tt (id int)", "-c", "CREATE TEMP SEQUENCE k2ts", "-c", "CREATE TEMP VIEW k2tv AS SELECT 1 AS x", "-c", "RESET ROLE", "-c", "SELECT pg_sleep(90)"])
@@ -228,7 +228,7 @@ fn real_pg_what_a_restore_runs_lets_nobody_in() {
         if at == "restored" {
             // However it came in: a session open when the records are set.
             srv.su("postgres", &format!("GRANT CONNECT ON DATABASE \"{DB}\" TO PUBLIC;"));
-            let child = std::process::Command::new(format!("{}/psql", bin()))
+            let child = k2_core::bg_proc::command(format!("{}/psql", bin()))
                 .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", &r2, "-d", DB, "-c", "SELECT pg_sleep(90);"])
                 .env("PGPASSWORD", &pw2)
                 .stdout(std::process::Stdio::null())

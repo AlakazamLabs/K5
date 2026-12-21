@@ -423,7 +423,7 @@ fn real_pg_an_interrupted_restore_is_over_before_the_database_opens() {
     k2_core::db::shared().lock().execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('db_grants_pending_v1', ?1)", [waiting.to_string()]).unwrap();
     let mig = format!("{DB}_migrator");
     let pw = x.on(|| ops::migrator_creds(&x.secrets, &row)).map(|(_, p)| p).unwrap_or_else(|e| panic!("{}", e.hint()));
-    let mut left = std::process::Command::new(format!("{}/psql", bin()))
+    let mut left = k2_core::bg_proc::command(format!("{}/psql", bin()))
         .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", &mig, "-d", DB, "-c", "SELECT pg_sleep(6);", "-c"])
         .arg(format!("GRANT SELECT ON public.salaries TO PUBLIC, \"{}\"; GRANT CONNECT ON DATABASE \"{DB}\" TO PUBLIC;", role(&one)))
         .env("PGPASSWORD", pw)
@@ -631,7 +631,7 @@ fn real_pg_a_database_that_waits_for_its_move_is_served_meanwhile() {
         (app.as_deref() == Ok("1") && session.is_ok(), format!("{app:?} {session:?}"))
     };
     check("before: its App and its sessions read and write", uses().0, uses().1, &mut f);
-    let mut busy = std::process::Command::new(format!("{}/psql", bin()))
+    let mut busy = k2_core::bg_proc::command(format!("{}/psql", bin()))
         .args(["-X", "-h", &srv.sock(), "-p", &PORT.to_string(), "-U", "postgres", "-d", DB, "-c", "BEGIN; LOCK TABLE docs IN ACCESS SHARE MODE; SELECT pg_sleep(60);"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -909,7 +909,7 @@ fn real_pg_a_grant_says_what_it_does_to_the_login() {
     check("a first grant has nothing to say about the login", r.is_ok() && !words(&r).contains(&role(&one)), &r, &mut f);
     let before = x.pw(&one);
     revoke(&one);
-    let mut open = std::process::Command::new(format!("{}/psql", bin()))
+    let mut open = k2_core::bg_proc::command(format!("{}/psql", bin()))
         .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", &role(&one), "-d", "postgres", "-c", "SELECT pg_sleep(90);"])
         .env("PGPASSWORD", &before)
         .env("PGAPPNAME", "nightly report")

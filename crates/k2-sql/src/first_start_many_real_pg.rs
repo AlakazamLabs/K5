@@ -137,7 +137,7 @@ fn real_pg_a_start_with_many_databases() {
     let mut holds: Vec<std::process::Child> = all[..BUSY]
         .iter()
         .map(|(db, ..)| {
-            std::process::Command::new(format!("{}/psql", bin()))
+            k2_core::bg_proc::command(format!("{}/psql", bin()))
                 .args(["-X", "-h", &srv.sock(), "-p", &PORT.to_string(), "-U", "postgres", "-d", db, "-c", "BEGIN; LOCK TABLE docs IN ACCESS SHARE MODE; SELECT pg_sleep(900);"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())

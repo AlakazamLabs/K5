@@ -11,7 +11,7 @@ use super::*;
 
 /// A session of `role` that stays, after `sql`; back once Postgres shows it.
 fn hold(srv: &Server, role: &str, pw: &str, sql: &str) -> std::process::Child {
-    let child = std::process::Command::new(format!("{}/psql", bin()))
+    let child = k2_core::bg_proc::command(format!("{}/psql", bin()))
         .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", role, "-d", DB, "-c", sql, "-c", "SELECT pg_sleep(60);"])
         .env("PGPASSWORD", pw)
         .stdout(std::process::Stdio::null())

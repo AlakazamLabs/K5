@@ -603,7 +603,7 @@ fn real_pg_nobody_gets_in_before_the_records_are_set() {
 
     // A session of its own, open across the restore, and a try in between.
     let spawn = || {
-        std::process::Command::new(format!("{}/psql", bin()))
+        k2_core::bg_proc::command(format!("{}/psql", bin()))
             .args(["-X", "-h", "127.0.0.1", "-p", &PORT.to_string(), "-U", &role(&one), "-d", DB, "-c", "SELECT pg_sleep(90);"])
             .env("PGPASSWORD", x.pw(&one))
             .stdout(std::process::Stdio::null())
@@ -1090,7 +1090,7 @@ fn real_pg_the_first_start_moves_grants_and_no_app_is_locked_out() {
     // next try finishes.
     older(&x, &one, &g1);
     srv.su(DB, &format!("CREATE POLICY seen ON docs FOR SELECT TO \"{}\" USING (true);", role(&one)));
-    let mut busy = std::process::Command::new(format!("{}/psql", bin()))
+    let mut busy = k2_core::bg_proc::command(format!("{}/psql", bin()))
         .args(["-X", "-h", &srv.sock(), "-p", &PORT.to_string(), "-U", "postgres", "-d", DB, "-c", "BEGIN; LOCK TABLE docs IN ACCESS SHARE MODE; SELECT pg_sleep(25);"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
