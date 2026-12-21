@@ -155,6 +155,22 @@ pub const SYSTEM_RO: &[&str] = &[
 /// a service adds later.
 pub const RUN_RO: &[&str] = &["/run/systemd/resolve", "/run/NetworkManager", "/run/resolvconf", "/run/connman"];
 
+/// The folders of [`SYSTEM_RO`] where people keep workspaces too: another
+/// workspace's folder in one of them is left out of it. Never the others
+/// (`/usr`, `/etc`): their files are replaced while sessions run, and a
+/// folder opened entry by entry misses the new ones.
+const SHARED_SYSTEM_RO: &[&str] = &["/var", "/opt", "/tmp"];
+
+/// Every other registered folder (a workspace's or a worktree's) that lies
+/// in one of [`SHARED_SYSTEM_RO`], resolved. `ws`: this one's folder. A
+/// session's start always knows them (`agent_cgroup::wrap_with` doesn't
+/// start without); `None` is a view looked at for something else.
+fn others_in_system_folders(i: &ViewInputs, ws: &Path) -> Vec<PathBuf> {
+    let shared: Vec<PathBuf> = SHARED_SYSTEM_RO.iter().map(|p| canon(Path::new(p))).collect();
+    let known = i.workspaces.unwrap_or_default().iter().map(|w| canon(w));
+    known.filter(|w| w != ws && shared.iter().any(|p| w != p && w.starts_with(p))).collect()
+}
+
 /// Devices a terminal program writes.
 pub const DEVICES_RW: &[&str] = &[
     "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/pts", "/dev/ptmx", "/dev/shm",
@@ -461,6 +477,11 @@ pub fn default_view_in(i: &ViewInputs, secrets: &[PathBuf]) -> Result<FenceView,
     if under(ws, i.k2_home) || under(ws, &k2_c) || under(i.workspace, i.k2_home) || under(i.workspace, &k2_c) {
         return Err(format!("the workspace {} is inside ~/.k2", ws.display()));
     }
+    // A home that is itself a folder every fenced session reads can't be
+    // left out of it.
+    if let Some(sys) = SYSTEM_RO.iter().chain(RUN_RO).find(|p| [&home_c, &k2_c].contains(&&canon(Path::new(p)))) {
+        return Err(format!("this server's home folder is {sys}, a system folder every fenced session reads: give the user it runs as a home of its own"));
+    }
     let mut v = FenceView { required: vec![s(ws)], ..FenceView::default() };
     v.ro.extend(SYSTEM_RO.iter().chain(RUN_RO).map(|p| p.to_string()));
     v.rw.extend(DEVICES_RW.iter().map(|p| p.to_string()));
@@ -523,7 +544,10 @@ pub fn default_view_in(i: &ViewInputs, secrets: &[PathBuf]) -> Result<FenceView,
     // resolved, BEFORE the carve, so the helper can open each with no link
     // followed; a carved folder's children stay as listed (never resolved
     // again: one swapped for a link after the listing opens nothing).
-    v.ro = resolve_then_carve(&v.ro, &avoid);
+    // Read-only, nor another workspace's folder that lies in a system one.
+    let mut closed = avoid.clone();
+    closed.extend(others_in_system_folders(i, ws));
+    v.ro = resolve_then_carve(&v.ro, &closed);
     v.rw = resolve_then_carve(&v.rw, &avoid);
     // Program folders: read-only, and never reached by a read-write rule.
     let programs = program_dirs(i, &roots);
@@ -2800,6 +2824,50 @@ mod tests {
             assert!(!canon(&home).starts_with(&c), "a rule covers the home: {p}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Another workspace in a folder every session reads (`/tmp` here) is
+    /// left out of it, by its real place; this one and the rest stay open.
+    #[cfg(unix)]
+    #[test]
+    fn a_system_folder_never_opens_another_workspace_in_it() {
+        let name = uuid::Uuid::new_v4().simple().to_string();
+        let shared = canon(Path::new("/tmp")).join(format!("k2-shared-{name}"));
+        let root = canon(&std::env::temp_dir()).join(format!("k2-shared-home-{name}"));
+        let (home, tmp) = (root.join("home"), root.join("tmp"));
+        let (mine, theirs, plain) = (shared.join("mine"), shared.join("theirs"), shared.join("plain"));
+        for d in [&home.join(".k2"), &tmp, &mine, &theirs.join("src"), &plain] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let link = root.join("theirs-by-another-name");
+        std::os::unix::fs::symlink(&theirs, &link).unwrap();
+        let (env, k2) = (BTreeMap::new(), home.join(".k2"));
+        let view = |rows: &[PathBuf]| default_view(&ViewInputs { workspaces: Some(rows), ..inputs(&home, &k2, &mine, &tmp, &env) }).unwrap();
+        let opens = |v: &FenceView, p: &Path| v.ro.iter().chain(&v.rw).any(|r| p.starts_with(r));
+        for named in [&theirs, &link] {
+            let v = view(&[mine.clone(), named.clone(), shared.join("gone"), PathBuf::from("/tmp")]);
+            assert!(!opens(&v, &theirs) && !opens(&v, &theirs.join("src")), "{:?}", v.ro);
+            assert!(opens(&v, &plain) && v.rw.contains(&s(&mine)), "{:?}", v.ro);
+        }
+        assert!(opens(&view(std::slice::from_ref(&mine)), &theirs), "a folder that is no workspace is the system's");
+        // A workspace around this one: closed but for this one.
+        let v = view(&[shared.clone(), mine.clone()]);
+        assert!(!opens(&v, &plain) && !opens(&v, &theirs) && opens(&v, &mine), "{:?}", v.ro);
+        let _ = std::fs::remove_dir_all(&shared);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The home (or K2's own folder) is one of the folders every session
+    /// reads: no fence, and it says why.
+    #[test]
+    fn a_home_that_is_a_system_folder_is_refused() {
+        let env = BTreeMap::new();
+        let tmp = PathBuf::from("/srv/t");
+        for (home, k2) in [("/opt", "/opt/.k2"), ("/tmp", "/srv/k2"), ("/srv/h", "/var")] {
+            let e = default_view(&inputs(Path::new(home), Path::new(k2), Path::new("/srv/ws/A"), &tmp, &env)).unwrap_err();
+            assert!(e.contains("a home of its own"), "{home}: {e}");
+        }
+        assert!(default_view(&inputs(Path::new("/var/lib/k2"), Path::new("/var/lib/k2/.k2"), Path::new("/srv/ws/A"), &tmp, &env)).is_ok());
     }
 
     /// Review F2: a link the agent plants in its own (read-write) slot, a
