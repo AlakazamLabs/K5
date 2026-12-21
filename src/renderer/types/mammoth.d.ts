@@ -10,7 +10,12 @@ declare module 'mammoth' {
     path?: string
   }
 
-  function convertToHtml(options: ConvertOptions): Promise<ConvertResult>
+  interface HtmlOptions {
+    /** Read the style map embedded in the file (mammoth's default: true). */
+    includeEmbeddedStyleMap?: boolean
+  }
+
+  function convertToHtml(options: ConvertOptions, html?: HtmlOptions): Promise<ConvertResult>
   function convertToMarkdown(options: ConvertOptions): Promise<ConvertResult>
   function extractRawText(options: ConvertOptions): Promise<ConvertResult>
 

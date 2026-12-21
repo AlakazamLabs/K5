@@ -45,8 +45,10 @@ export function DocxViewer({ filePath }: DocxViewerProps): React.JSX.Element {
         for (let i = 0; i < binary.length; i++) uint8[i] = binary.charCodeAt(i)
         const arrayBuffer = uint8.buffer
 
-        // Convert DOCX to HTML using mammoth
-        const result = await mammoth.convertToHtml({ arrayBuffer })
+        // Convert DOCX to HTML using mammoth, with its own style map only: one
+        // a file brings along (mammoth's tools can embed one; Word writes
+        // none) isn't read.
+        const result = await mammoth.convertToHtml({ arrayBuffer }, { includeEmbeddedStyleMap: false })
 
         if (cancelled) return
 
