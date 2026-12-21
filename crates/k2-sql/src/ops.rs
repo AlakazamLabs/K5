@@ -4292,6 +4292,13 @@ pub fn move_logins(db_name: &str) -> Result<Vec<(String, String)>, OpsError> {
     Ok(vec![(agent_login_for(&row), agent), (mig, mig_pw)])
 }
 
+/// Before a move from `from` to `to`: K2's own logins of the database that
+/// are on both with the password K2 keeps are made the same there
+/// ([`passwords::in_line`]). Answers their names; `dry_run` changes nothing.
+pub fn move_logins_in_line(ops: &dyn SystemOps, db_name: &str, from: &Cluster, to: &Cluster, dry_run: bool) -> Result<Vec<String>, OpsError> {
+    passwords::in_line(ops, &super::secrets::FileSecretStore::default(), &active_row_by_name(db_name)?, from, to, dry_run)
+}
+
 /// A database is back on an older copy that is set from the records: what a
 /// restore of the newer one left waiting is off the list.
 pub(crate) fn went_back(db_name: &str) {

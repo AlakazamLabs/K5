@@ -203,7 +203,9 @@ pub trait MoveEnv {
         Ok(())
     }
     /// Before a move: the roles the agent made that are on `to` already and
-    /// differ from `from`; unless `dry_run`, they are set the same first.
+    /// differ from `from`, and K2's own logins that have the same password on
+    /// both, stored in another way; unless `dry_run`, they are set the same
+    /// first.
     fn roles_in_line(&self, _from: Major, _to: Major, _db: &str, _dry_run: bool) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }

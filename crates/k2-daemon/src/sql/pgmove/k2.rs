@@ -245,7 +245,9 @@ impl MoveEnv for K2Env {
     fn roles_in_line(&self, from: Major, to: Major, db: &str, dry_run: bool) -> Result<Vec<String>, String> {
         let on = |m: Major| cluster::for_major(m).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {m} cluster"));
         let (Ok(f), Ok(t)) = (on(from), on(to)) else { return Ok(Vec::new()) };
-        k2_sql::db_roles::roles_in_line(ops(), &f, &t, &row(db)?.id, dry_run).map_err(|e| e.hint)
+        let mut same = k2_sql::db_roles::roles_in_line(ops(), &f, &t, &row(db)?.id, dry_run).map_err(|e| e.hint)?;
+        same.extend(crate::sql::ops::move_logins_in_line(ops(), db, &f, &t, dry_run).map_err(|e| e.hint().to_string())?);
+        Ok(same)
     }
     fn logins_again(&self, m: Major, db: &str) -> Result<Vec<String>, String> {
         let cl = cluster::for_major(m).ok_or_else(|| format!("{PRODUCT_NAME} has no record of a Postgres {m} cluster"))?;

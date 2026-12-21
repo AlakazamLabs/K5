@@ -313,12 +313,13 @@ pub fn run(ops: &dyn ClusterOps, env: &dyn MoveEnv, rec: &DbRecord, opts: &MoveO
                 for r in list("wouldCreate") {
                     l.ok("roles", format!("{r}: in target: no; created with the same verifier"));
                 }
-                // The agent's own roles, left there by an earlier way back, are
-                // set the same at the move.
+                // The agent's own roles, and K2's logins with the same
+                // password, left there by an earlier way back, are set the
+                // same at the move.
                 let ours = env.roles_in_line(from, to, db, true)?;
                 for r in list("mismatch") {
                     if ours.contains(&r) {
-                        l.ok("roles", format!("{r}: in target with other settings; the database's own, set the same at the move"));
+                        l.ok("roles", format!("{r}: in target with other settings; known to the database, set the same at the move"));
                     } else {
                         l.refuse("roles", format!("{r}: in target with another password"), "one login can't hold two passwords; rotate it on both clusters first");
                     }

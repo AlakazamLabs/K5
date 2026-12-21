@@ -11,7 +11,7 @@ use super::groups::words;
 use super::settle::{agent_of, migrator_of};
 use super::{
     active_row_by_name, cluster_of, default_agent_role, exec_as, grants_for, migrator_creds,
-    owner_agent_password, pg_quote_ident, pg_quote_literal, refuse_if_moving, su_psql,
+    owner_agent_password, pg_quote_ident, pg_quote_literal, refuse_if_moving, su_psql, su_role_sql,
     vaulted_secret_for_role, DbRow, OpsError,
 };
 use crate::cluster::Cluster;
@@ -196,6 +196,58 @@ fn with_another(ops: &dyn SystemOps, cl: &Cluster, logins: Vec<Login>) -> Result
         .collect())
 }
 
+/// Before a move of `row`'s database: its logins that are on both clusters
+/// with the password K2 keeps, and with another verifier on each (one that
+/// was set again has a salt of its own). Unless `dry_run`, each gets on `to`
+/// the verifier it has on `from`, so the move finds them the same, and what
+/// signs in there goes on. One with another password is left out. Answers
+/// their names.
+pub(super) fn in_line(ops: &dyn SystemOps, secrets: &dyn SecretStore, row: &DbRow, from: &Cluster, to: &Cluster, dry_run: bool) -> Result<Vec<String>, OpsError> {
+    let mut names = vec![agent_of(&row.name), migrator_of(&row.name)];
+    {
+        let h = k2_core::db::shared();
+        names.extend(grants_for(&h.lock(), &row.id).iter().map(|g| default_agent_role(&g.project_id)));
+    }
+    // Read back, never sent: a statement with a verifier could be logged.
+    let sql = format!(
+        "SELECT {} FROM pg_catalog.pg_authid WHERE rolname = ANY (ARRAY[{}]::pg_catalog.text[]);",
+        json_line(
+            "k2both",
+            "'role', rolname, 'stored', coalesce(rolpassword, '-'), 'rest', pg_catalog.concat_ws(' ', rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit)",
+            "rolname"
+        ),
+        names.iter().map(|n| pg_quote_literal(n)).collect::<Vec<_>>().join(", ")
+    );
+    #[derive(serde::Deserialize)]
+    struct Stored {
+        role: String,
+        stored: String,
+        rest: String,
+    }
+    let read = |cl: &Cluster| json_rows::<Stored>(&su_psql(ops, cl, "postgres", &READ, Some(sql.as_bytes()))?, "k2both");
+    let there = read(to)?;
+    let differ: Vec<(Stored, &Stored)> = read(from)?
+        .into_iter()
+        .filter_map(|f| there.iter().find(|t| t.role == f.role && t.rest == f.rest && t.stored != f.stored).map(|t| (f, t)))
+        .collect();
+    if differ.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for l in logins(secrets, row, &owners()?)? {
+        let Some((f, t)) = differ.iter().find(|(f, _)| f.role == l.role && !out.contains(&f.role)) else { continue };
+        if [&f.stored, &t.stored].iter().any(|v| is_password_of(v, &l.password) != Some(true)) {
+            continue;
+        }
+        if !dry_run {
+            su_role_sql(ops, to, &format!("ALTER ROLE {} PASSWORD {};", pg_quote_ident(&l.role), pg_quote_literal(&f.stored)))
+                .map_err(|_| OpsError::Engine(format!("Postgres on {} refused the password of {}", to.label(), l.role)))?;
+        }
+        out.push(l.role);
+    }
+    Ok(out)
+}
+
 /// `k2 db reset-password <login> [--yes]`: the password K2 keeps for
 /// `login`, set in Postgres again. Without `yes` nothing is changed, and the
 /// answer says what would stop working. For the workspace whose login it is
@@ -273,7 +325,7 @@ pub fn reset(ops: &dyn SystemOps, secrets: &dyn SecretStore, caller: Option<&str
     for (cl, l) in &other {
         let sql = format!("ALTER ROLE {} PASSWORD {};", pg_quote_ident(login), pg_quote_literal(&verifier_of(&l.password)));
         // Postgres's own words may have the statement in them.
-        super::su_role_sql(ops, cl, &sql).map_err(|_| OpsError::Engine(format!("Postgres on {} refused the new password for {login}", cl.label())))?;
+        su_role_sql(ops, cl, &sql).map_err(|_| OpsError::Engine(format!("Postgres on {} refused the new password for {login}", cl.label())))?;
         if !with_another(ops, cl, vec![l.clone()])?.is_empty() {
             return Err(OpsError::Engine(format!("the password for {login} on {} still isn't {PRODUCT_NAME}'s", cl.label())));
         }

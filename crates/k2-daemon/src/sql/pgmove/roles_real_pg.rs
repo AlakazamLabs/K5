@@ -412,8 +412,26 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
         // What the way back left on the new version doesn't stop the next
         // move: the owner deletes the old copy, its roles stay there.
         forget_old(two, &env, "jobs", &ForgetOpts { actor: "test".into(), owner: true, force_now: true }).expect("the old copy deleted");
+        // The two logins of the database have the same password on both, and
+        // the way back set it again on the old version.
+        let stored = |m: Major, role: &str| two.su(m, "postgres", &format!("SELECT rolpassword FROM pg_authid WHERE rolname = '{role}';")).unwrap();
+        let its = ["jobs_agent", "jobs_migrator"];
+        assert!(its.iter().all(|r| stored(16, r) != stored(17, r)), "stored in another way on each");
+        // One somebody gave another password on the new version stops it, and
+        // keeps that password.
+        let was = stored(17, "jobs_agent");
+        two.su(17, "postgres", "ALTER ROLE jobs_agent PASSWORD 'by-hand';").unwrap();
+        let by_hand = stored(17, "jobs_agent");
+        let refused = run_move(two, &env, "jobs", &opts).expect("the move that is refused ran");
+        let why = refused.last_error.clone().unwrap_or_default();
+        assert_eq!(refused.state, MoveState::Aborted, "{why}");
+        assert!(why.contains("jobs_agent: in target with another password") && !why.contains("jobs_migrator"), "only that one: {why}");
+        assert_eq!(stored(17, "jobs_agent"), by_hand, "left as it is");
+        two.su(17, "postgres", &format!("ALTER ROLE jobs_agent PASSWORD '{was}';")).unwrap();
+        all_there(16, P16, "after the refused move");
         let again = run_move(two, &env, "jobs", &opts).expect("the second move ran");
         assert_eq!(again.state, MoveState::Succeeded, "{:?} {:?} {:?}", again.last_error, again.diff, again.warnings);
+        assert!(its.iter().all(|r| stored(16, r) == stored(17, r)), "the same on both now");
         all_there(17, P17, "moved again");
         eprintln!("PASS there again");
     }));

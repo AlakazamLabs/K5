@@ -100,6 +100,7 @@ catalog  crates/k2-sql/src/ops_names.rs look 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs check_named 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs not_reached 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs passed_on 1
+server   crates/k2-sql/src/ops_passwords.rs in_line 2
 server   crates/k2-sql/src/ops_passwords.rs reset 1
 server   crates/k2-sql/src/ops_passwords.rs sessions 1
 server   crates/k2-sql/src/ops_passwords.rs with_another 1
