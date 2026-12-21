@@ -15,4 +15,6 @@ mod imp;
 #[cfg(windows)]
 pub mod job;
 #[cfg(windows)]
-pub use imp::{is_owner_only, owned_by_current_user, set_owner_only, set_owner_only_handle};
+pub use imp::{
+    file_is_owner_only, file_owned_by_current_user, is_owner_only, owned_by_current_user, set_owner_only, set_owner_only_handle,
+};

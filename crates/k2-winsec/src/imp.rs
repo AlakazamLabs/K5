@@ -4,7 +4,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE};
-use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::Authorization::{
+    GetNamedSecurityInfoW, GetSecurityInfo, SetNamedSecurityInfoW, SetSecurityInfo, SE_FILE_OBJECT,
+};
 use windows_sys::Win32::Security::{
     AddAccessAllowedAceEx, AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetLengthSid, GetTokenInformation,
     InitializeAcl, TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
@@ -141,30 +143,63 @@ impl Drop for Descriptor {
     }
 }
 
-/// True when every entry of `path`'s DACL allows only the current user (and
-/// there is at least one): no other user or group can open it.
-pub fn is_owner_only(path: &Path) -> io::Result<bool> {
+/// What security is read of: a path, or a file already open (so it's the
+/// one that is read, whatever the path names by then).
+#[derive(Clone, Copy)]
+enum Of<'a> {
+    Path(&'a Path),
+    File(&'a std::fs::File),
+}
+
+/// `what`'s security descriptor, with the owner and/or DACL pointers asked
+/// for filled in (they point into the descriptor).
+///
+/// # Safety
+/// `owner` and `dacl` are null or valid out-pointers; what they get is
+/// valid only while the returned `Descriptor` lives.
+unsafe fn security(of: Of, info: u32, owner: *mut PSID, dacl: *mut *mut ACL) -> io::Result<Descriptor> {
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let rc = match of {
+        Of::Path(path) => {
+            let name = wide(path);
+            GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                info,
+                owner,
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        }
+        Of::File(f) => {
+            use std::os::windows::io::AsRawHandle;
+            GetSecurityInfo(
+                f.as_raw_handle() as HANDLE,
+                SE_FILE_OBJECT,
+                info,
+                owner,
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        }
+    };
+    if rc != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(rc as i32));
+    }
+    Ok(Descriptor(sd))
+}
+
+fn owner_only(of: Of) -> io::Result<bool> {
     let user = token_sid(TokenUser)?;
-    let name = wide(path);
-    // SAFETY: out-pointers are filled by GetNamedSecurityInfoW and point into
-    // the descriptor it allocates, freed by `Descriptor` after we are done.
+    // SAFETY: out-pointers are filled by `security` and point into the
+    // descriptor it returns, freed by `Descriptor` after we are done.
     unsafe {
         let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        let rc = GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut dacl,
-            std::ptr::null_mut(),
-            &mut sd,
-        );
-        if rc != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(rc as i32));
-        }
-        let _sd = Descriptor(sd);
+        let _sd = security(of, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), &mut dacl)?;
         if dacl.is_null() {
             // A NULL DACL grants everyone everything.
             return Ok(false);
@@ -200,35 +235,42 @@ pub fn is_owner_only(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// True when `path`'s owner is the current user (or the token's default
-/// owner, which an elevated administrator's new files get).
-pub fn owned_by_current_user(path: &Path) -> io::Result<bool> {
+fn owned_by_me(of: Of) -> io::Result<bool> {
     let user = token_sid(TokenUser)?;
     let default_owner = token_sid(TokenOwner)?;
-    let name = wide(path);
-    // SAFETY: as in is_owner_only.
+    // SAFETY: as in owner_only.
     unsafe {
         let mut owner: PSID = std::ptr::null_mut();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        let rc = GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut sd,
-        );
-        if rc != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(rc as i32));
-        }
-        let _sd = Descriptor(sd);
+        let _sd = security(of, OWNER_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut())?;
         if owner.is_null() {
             return Ok(false);
         }
         Ok(EqualSid(owner, user.sid()) != 0 || EqualSid(owner, default_owner.sid()) != 0)
     }
+}
+
+/// True when every entry of `path`'s DACL allows only the current user (and
+/// there is at least one): no other user or group can open it.
+pub fn is_owner_only(path: &Path) -> io::Result<bool> {
+    owner_only(Of::Path(path))
+}
+
+/// True when `path`'s owner is the current user (or the token's default
+/// owner, which an elevated administrator's new files get).
+pub fn owned_by_current_user(path: &Path) -> io::Result<bool> {
+    owned_by_me(Of::Path(path))
+}
+
+/// [`is_owner_only`] of a file already open: what is checked is what is
+/// read, even if its path is swapped for another file in between. The
+/// handle needs READ_CONTROL, which any read access has.
+pub fn file_is_owner_only(f: &std::fs::File) -> io::Result<bool> {
+    owner_only(Of::File(f))
+}
+
+/// [`owned_by_current_user`] of a file already open.
+pub fn file_owned_by_current_user(f: &std::fs::File) -> io::Result<bool> {
+    owned_by_me(Of::File(f))
 }
 
 #[cfg(test)]
@@ -277,6 +319,20 @@ mod tests {
         set_owner_only_handle(&f).expect("set");
         assert!(is_owner_only(&p).expect("read dacl"));
         drop(f);
+        std::fs::remove_dir_all(&d).expect("cleanup");
+    }
+
+    #[test]
+    fn an_open_file_is_checked_by_its_handle() {
+        let d = temp("open-handle");
+        let f = d.join("f");
+        std::fs::write(&f, b"x").expect("write");
+        let open = std::fs::File::open(&f).expect("open");
+        assert!(!file_is_owner_only(&open).expect("read dacl"));
+        assert!(file_owned_by_current_user(&open).expect("owner"));
+        set_owner_only(&f).expect("set");
+        assert!(file_is_owner_only(&open).expect("read dacl"));
+        drop(open);
         std::fs::remove_dir_all(&d).expect("cleanup");
     }
 
