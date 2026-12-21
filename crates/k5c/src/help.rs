@@ -3,7 +3,7 @@
 pub const ALL: &str = "\
 k5c: run commands on the K5 Compute service, each in a fresh microVM
 
-  k5c run -- CMD...     run CMD, get its output and exit code
+  k5c run -- CMD...     push this folder, run CMD in it, get its output and exit code
   k5c logs ID           a run's output (--follow: until it ends)
   k5c get ID            one run
   k5c list              the account's newest runs
@@ -20,7 +20,7 @@ Setup (the token is never an argument):
 Examples:
   k5c run -- npm test
   k5c run --size l --timeout 1h -- cargo test
-  k5c run --network none -- python3 -c 'print(1)'
+  k5c run --no-push --network none -- python3 -c 'print(1)'
 
 Exit codes: the command's own (128+n for signal n); 124 it ran out of time; 137 out of
 memory; 130 cancelled (Ctrl-C too); 125 a refusal, or a failure that isn't the command's.
@@ -42,6 +42,19 @@ come back as they are; k5c's own lines go to stderr behind [k5c]. The last one:
   --detach               print the run's id and leave it going (a run that was cancelled
                          or failed by then: no id, and its exit code)
   --json                 the last line is the run as JSON; with --detach, stdout is
+
+What is pushed:
+  In a git repository, from its top: the tracked files as they are now, and the untracked
+  ones git doesn't ignore. CMD starts in the folder you're in. Outside git: this folder,
+  less what .k5cignore names (.gitignore's rules).
+  --push DIR             push from DIR instead of this folder
+  --no-push              push nothing
+  --cwd SUB              start in SUB, below the folder you push from
+  --with-git             the .git folder too (its history, config and hooks)
+  --push-secrets         also files that look like secrets (.env*, *.pem, id_rsa, …) and
+                         aren't tracked by git; without it they stay here, with a line
+                         that names them. k5c's own token file is never pushed
+  Links go in as links. Nothing outside the folder is read. At most 2 GiB.
 
 Ctrl-C cancels the run (exit 130); a second one leaves at once. If k5c itself is killed,
 the run goes on: k5c logs ID --follow picks it up, k5c cancel ID stops it.

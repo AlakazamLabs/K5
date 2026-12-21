@@ -1,10 +1,12 @@
-//! `k5c run`: ask for a run, follow it to its end.
+//! `k5c run`: ask for a run, push the folder, follow it to its end.
 
 use crate::api::{Client, Error, Run};
 use crate::args::{duration, shown, Args};
+use crate::config::Own;
 use crate::interrupt::Watch;
-use crate::out;
+use crate::{out, push};
 use serde_json::{json, Map, Value};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The longest a run may take (the API's `timeout_secs`).
@@ -12,8 +14,26 @@ pub const TIMEOUT_MAX: u64 = 7200;
 
 pub struct Job {
     spec: Value,
+    /// What to push, as asked: the folder, where to start in it, and how.
+    asked: Option<(String, Option<String>, push::Options)>,
+    push: Option<push::Plan>,
     detach: bool,
     json: bool,
+}
+
+impl Job {
+    /// Looks through the folder to push. After [`read`], once the service's
+    /// address and token are known to be there.
+    pub fn plan(mut self) -> Result<Job, String> {
+        if let Some((dir, cwd, opt)) = self.asked.take() {
+            let p = push::plan(Path::new(&dir), cwd.as_deref(), &opt, Own::find())?;
+            if !p.cwd.is_empty() {
+                self.spec["cwd"] = p.cwd.as_str().into();
+            }
+            self.push = Some(p);
+        }
+        Ok(self)
+    }
 }
 
 /// `--env K=V`, or `--env K` for this computer's own value.
@@ -42,7 +62,8 @@ fn choice<'a>(a: &'a Args, name: &'static str, from: &[&str]) -> Result<Option<&
     }
 }
 
-/// The command line, checked before anything else is.
+/// The command line, checked before anything else is (the folder is looked
+/// through by [`Job::plan`]).
 pub fn read(a: &Args) -> Result<Job, String> {
     let argv = match &a.rest {
         Some(r) if !r.is_empty() => r,
@@ -51,7 +72,13 @@ pub fn read(a: &Args) -> Result<Job, String> {
     if let Some(n) = a.names.first() {
         return Err(format!("what is {}? The command goes after --: k5c run -- npm test", shown(n)));
     }
-    let mut spec = json!({"argv": argv, "env": env(a)?, "source": false});
+    let no_push = a.flag("no-push");
+    let (dir, cwd) = (a.one("push")?, a.one("cwd")?);
+    let opt = push::Options { with_git: a.flag("with-git"), secrets: a.flag("push-secrets") };
+    if no_push && (dir.is_some() || cwd.is_some() || opt.with_git || opt.secrets) {
+        return Err("--no-push sends no folder, so it doesn't go with --push, --cwd, --with-git or --push-secrets".into());
+    }
+    let mut spec = json!({"argv": argv, "env": env(a)?, "source": !no_push});
     if let Some(s) = choice(a, "size", &["s", "m", "l"])? {
         spec["size"] = s.into();
     }
@@ -69,12 +96,16 @@ pub fn read(a: &Args) -> Result<Job, String> {
     if let Some(s) = a.one("label")? {
         spec["label"] = s.into();
     }
-    Ok(Job { spec, detach: a.flag("detach"), json: a.flag("json") })
+    let asked = (!no_push).then(|| (dir.unwrap_or(".").to_string(), cwd.map(str::to_string), opt));
+    Ok(Job { spec, asked, push: None, detach: a.flag("detach"), json: a.flag("json") })
 }
 
 pub fn run(client: Client, job: Job) -> i32 {
     let client = Arc::new(client);
     let watch = Watch::start(client.clone(), job.json);
+    for n in job.push.iter().flat_map(|p| &p.notes) {
+        out::say(n);
+    }
     watch.asking();
     let made = match client.create(&job.spec) {
         Ok(run) => run,
@@ -121,6 +152,10 @@ pub fn run(client: Client, job: Job) -> i32 {
                         if c.lines() != e.why.lines() {
                             tell(&c);
                         }
+                        if e.why.no_source() {
+                            out::say_last(&format!("{0} never got its folder, so it won't start: the service drops it after 15 minutes. Cancel it now with: k5c cancel {0}", e.id));
+                            return 125;
+                        }
                         out::say_last(&format!("{0} may still be going. Cancel it with: k5c cancel {0}", e.id));
                     }
                 }
@@ -139,11 +174,18 @@ struct Broken {
     stop: bool,
 }
 
-/// From a run that exists to its end, or with `--detach` to where it is.
-fn go(client: &Client, job: &Job, run: Run, watch: &Watch) -> Result<Run, Broken> {
+/// From a run that exists to its end, or with `--detach` to its source.
+fn go(client: &Client, job: &Job, mut run: Run, watch: &Watch) -> Result<Run, Broken> {
     let id = run.id.clone();
     let broken = |why: Error, stop| Broken { id: id.clone(), why, stop };
-    out::say(&format!("{id} · {}", out::clean(&run.size).to_uppercase()));
+    let size = out::clean(&run.size).to_uppercase();
+    match &job.push {
+        None => out::say(&format!("{id} · {size}")),
+        Some(p) => {
+            out::say(&format!("{id} · {size} · pushing {}, {}", out::count(p.files(), "file"), out::bytes(p.bytes())));
+            run = client.push(&id, p.len, &mut |w| p.tar(w)).map_err(|e| broken(e, true))?;
+        }
+    }
     if let Some(n) = run.queue_position.filter(|n| *n > 0) {
         out::say(&format!("queued: number {n} in the account's line"));
     }

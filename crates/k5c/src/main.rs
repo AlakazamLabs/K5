@@ -11,6 +11,7 @@ mod help;
 mod http;
 mod interrupt;
 mod out;
+mod push;
 mod run;
 
 use api::{Client, Error, Run};
@@ -21,8 +22,8 @@ use std::time::Duration;
 fn shape(verb: &str) -> Shape {
     let (values, flags): (&[_], &[_]) = match verb {
         "run" => (
-            &["size", "env", "timeout", "network", "label"],
-            &["detach", "json"],
+            &["size", "push", "cwd", "env", "timeout", "network", "label"],
+            &["no-push", "with-git", "push-secrets", "detach", "json"],
         ),
         "logs" => (&[], &["follow"]),
         "usage" => (&["month"], &["json"]),
@@ -87,7 +88,7 @@ fn ask(verb: &str, a: &Args) -> Result<i32, String> {
         "run" => {
             let job = run::read(a)?;
             let client = client()?;
-            return Ok(run::run(client, job));
+            return Ok(run::run(client, job.plan()?));
         }
         "logs" => {
             let id = a.id()?;

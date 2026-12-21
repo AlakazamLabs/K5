@@ -28,6 +28,60 @@ impl Token {
     }
 }
 
+/// The tokens k5c could use from here and the files they are in: what a
+/// push never holds, whatever its options say.
+#[derive(Default)]
+pub struct Own {
+    tokens: Vec<Token>,
+    /// Each file's real path and its size.
+    files: Vec<(PathBuf, u64)>,
+}
+
+impl Own {
+    /// All of them, not only the one in use: a token file is no less one
+    /// while K5C_TOKEN is set.
+    pub fn find() -> Own {
+        let mut own = Own::default();
+        own.tokens.extend(std::env::var("K5C_TOKEN").ok().and_then(|t| Token::parse(&t, "K5C_TOKEN").ok()));
+        let named = std::env::var_os("K5C_TOKEN_FILE").filter(|f| !f.is_empty()).map(PathBuf::from);
+        for f in [named, default_file()].into_iter().flatten() {
+            let Ok(real) = f.canonicalize() else { continue };
+            // Even one that others can read, which k5c wouldn't use.
+            let size = match open_file(&real) {
+                Ok((file, meta)) => {
+                    own.tokens.extend(read_token(file, "").ok());
+                    meta.len()
+                }
+                Err(_) => 0,
+            };
+            own.files.push((real, size));
+        }
+        own
+    }
+
+    /// Is the file with this real path one of them?
+    pub fn is(&self, real: &Path) -> bool {
+        self.files.iter().any(|(f, _)| f == real)
+    }
+
+    /// Could a file of this size be a copy of one, or another name for it?
+    pub fn may_be(&self, size: u64) -> bool {
+        // With a line's end or without.
+        size > 0 && (self.tokens.iter().any(|t| (0..=2).contains(&(size as i128 - t.0.len() as i128))) || self.files.iter().any(|(_, n)| *n == size))
+    }
+
+    /// Does `file` hold one of the tokens and nothing else?
+    pub fn holds(&self, file: std::fs::File) -> std::io::Result<bool> {
+        use std::io::Read;
+        let mut b = Vec::with_capacity(4097);
+        file.take(4096).read_to_end(&mut b)?;
+        let mut s = String::from_utf8(b).unwrap_or_default();
+        let is = self.tokens.iter().any(|t| t.0 == s.trim());
+        wipe(&mut s);
+        Ok(is)
+    }
+}
+
 impl Drop for Token {
     fn drop(&mut self) {
         wipe(&mut self.0);

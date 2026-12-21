@@ -205,6 +205,22 @@ pub fn money(microusd: u64) -> String {
     format!("${}.{}", microusd / 1_000_000, &frac[..kept])
 }
 
+/// `3.4 MB`.
+pub fn bytes(n: u64) -> String {
+    let (mut v, mut unit) = (n as f64, "bytes");
+    for u in ["KB", "MB", "GB"] {
+        if v < 1000.0 {
+            break;
+        }
+        (v, unit) = (v / 1000.0, u);
+    }
+    if unit == "bytes" {
+        format!("{n} bytes")
+    } else {
+        format!("{v:.1} {unit}")
+    }
+}
+
 /// `1 file`, `3 files`.
 pub fn count(n: u64, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
@@ -238,6 +254,9 @@ mod tests {
         assert_eq!(money(1), "$0.000001");
         assert_eq!(money(1_500_000), "$1.50");
         assert_eq!(money(36_000), "$0.036");
+        assert_eq!(bytes(999), "999 bytes");
+        assert_eq!(bytes(3_400_000), "3.4 MB");
+        assert_eq!(bytes(2 << 30), "2.1 GB");
         assert_eq!(utc(0), "1970-01-01 00:00:00Z");
         assert_eq!(utc(951_782_399), "2000-02-28 23:59:59Z");
         assert_eq!(utc(951_782_400), "2000-02-29 00:00:00Z");

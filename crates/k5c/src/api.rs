@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 /// How long an answer may take. An idle log stream pings every 15 s, so a
 /// quieter one than this is dead too.
 const QUIET: Duration = Duration::from_secs(45);
+/// The service looks through the whole source before it answers.
+const PUSH_QUIET: Duration = Duration::from_secs(180);
 
 /// A log stream open this long has shown it's alive (an idle one pings
 /// every 15 s): only then does a ping start the time to get back afresh.
@@ -43,6 +45,23 @@ impl Error {
             Error::Refused { status, code, .. } => code == "rate" || (*status >= 500 && code != "closed"),
             Error::Local(_) | Error::Output(_) => false,
         }
+    }
+
+    /// A push refused for now: the run still waits for its source, and the
+    /// service takes it once there's room or it's open again.
+    fn later(&self) -> bool {
+        matches!(self, Error::Refused { code, .. } if ["source_quota", "no_space", "closed", "rate"].contains(&code.as_str()))
+    }
+
+    /// A refusal that says the run never got its source, so it can't start.
+    pub fn no_source(&self) -> bool {
+        self.later() || matches!(self, Error::Refused { code, .. } if ["token_bad", "account_held", "source_too_big"].contains(&code.as_str()))
+    }
+
+    /// How long a push that ended so is tried again, from its first end so.
+    /// A run waits 15 minutes for its source.
+    fn push_again_for(&self) -> Duration {
+        if self.later() { LONG } else { Duration::from_secs(60) }
     }
 
     /// What to tell the person: the failure, and what they can do about it.
@@ -313,6 +332,39 @@ impl Client {
     pub fn cancel(&self, id: &str) -> Result<Run, Error> {
         let path = format!("/v1/runs/{id}/cancel");
         retry(SHORT, || Run::from(self.json("POST", &path, Send::Nothing, QUIET)?))
+    }
+
+    /// Sends the source. When the connection breaks, the run itself says
+    /// whether it arrived, so it's only sent again while it's still wanted.
+    /// So is one the service refuses for now.
+    pub fn push(&self, id: &str, len: u64, write: http::BodyWriter) -> Result<Run, Error> {
+        let path = format!("/v1/runs/{id}/source");
+        // From the first failure of each kind: the push itself can take long.
+        let (mut broken, mut refused) = (None, None);
+        let mut again = false;
+        loop {
+            let e = match self.json("PUT", &path, Send::Tar(len, write), PUSH_QUIET) {
+                Ok(v) => return Run::from(v),
+                Err(e) => e,
+            };
+            let unsure = e.passes() || e.later() || (again && matches!(&e, Error::Refused { code, .. } if code == "run_state"));
+            if !unsure {
+                return Err(e);
+            }
+            again = true;
+            let run = retry(LONG, || self.run(id))?;
+            if run.state != "awaiting_source" {
+                return Ok(run);
+            }
+            let tries = if e.later() { &mut refused } else { &mut broken };
+            let tries = tries.get_or_insert_with(|| Backoff::new(e.push_again_for()));
+            if e.later() && tries.n == 1 {
+                out::say(&format!("{}; trying again for up to {}", e.lines()[0], out::duration(LONG.as_secs())));
+            }
+            if !tries.wait(e.after()) {
+                return Err(e);
+            }
+        }
     }
 
     fn logs(&self, id: &str, from: u64, follow: bool) -> Result<Lines, Error> {
@@ -653,6 +705,17 @@ mod tests {
             let e = rx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("still following after 20 s ({after:?})")).expect("an error");
             assert!(e[0].starts_with("lost the service"), "{e:?}");
         }
+    }
+
+    #[test]
+    fn how_long_a_push_is_tried_again() {
+        let r = |status, code: &str| Error::Refused { status, code: code.into(), message: String::new(), retry_after: Some(60) };
+        for e in [r(429, "source_quota"), r(503, "no_space"), r(503, "closed"), r(429, "rate")] {
+            // The service asks for 60 s: the time has to hold that wait.
+            assert!(e.push_again_for() > Duration::from_secs(120) && e.push_again_for() < Duration::from_secs(900) && e.no_source());
+        }
+        assert!(!r(401, "token_bad").later() && !r(403, "account_held").later() && !Error::Lost(String::new()).later());
+        assert!(r(401, "token_bad").no_source() && r(403, "account_held").no_source() && !Error::Lost(String::new()).no_source());
     }
 
     #[test]

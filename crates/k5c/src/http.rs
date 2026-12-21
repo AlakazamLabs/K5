@@ -16,7 +16,7 @@ const HEAD_MAX: u64 = 64 << 10;
 const LINE_MAX: u64 = 16 << 20;
 
 pub enum Fail {
-    /// What came isn't an answer, and would come again.
+    /// A file here couldn't be read for the body.
     Local(String),
     /// No byte of the request went out.
     NotSent(String),
@@ -195,9 +195,13 @@ fn connect(url: &Url) -> Result<Stream, String> {
     }
 }
 
-pub enum Send {
+/// Writes a body of a length known before.
+pub type BodyWriter<'a> = &'a mut dyn FnMut(&mut dyn Write) -> io::Result<()>;
+
+pub enum Send<'a> {
     Nothing,
     Json(String),
+    Tar(u64, BodyWriter<'a>),
 }
 
 pub struct Answer {
@@ -223,6 +227,7 @@ pub fn request(cfg: &Config, method: &str, path: &str, send: Send, quiet: Durati
         Send::Nothing if method == "GET" => {}
         Send::Nothing => head.push_str("Content-Length: 0\r\n"),
         Send::Json(s) => head.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", s.len())),
+        Send::Tar(n, _) => head.push_str(&format!("Content-Type: application/x-tar\r\nContent-Length: {n}\r\n")),
     }
     head.push_str("\r\n");
     let mut w = BufWriter::with_capacity(64 << 10, stream);
@@ -233,14 +238,19 @@ pub fn request(cfg: &Config, method: &str, path: &str, send: Send, quiet: Durati
     let sent = sent.and_then(|()| match send {
         Send::Nothing => Ok(()),
         Send::Json(s) => w.write_all(s.as_bytes()),
+        Send::Tar(_, f) => f(&mut w),
     });
     let sent = sent.and_then(|()| w.flush());
+    if let Some(h) = sent.as_ref().err().and_then(|e| e.get_ref()).and_then(|i| i.downcast_ref::<crate::push::Here>()) {
+        return Err(Fail::Local(h.0.clone()));
+    }
     // Not flushed again: what's left unsent after a failure stays unsent.
     let stream = w.into_parts().0;
     if sent.is_err() {
         let _ = stream.timeouts(Duration::from_secs(5));
     }
     let mut r = BufReader::new(stream);
+    // A service that refuses an upload may answer before the whole of it.
     match (read_head(&mut r), sent) {
         (Ok((status, framing)), _) => Ok(Answer { status, body: Body { r, framing } }),
         (Err(_), Err(e)) | (Err(e), Ok(())) => Err(Fail::Lost(words(&e))),
