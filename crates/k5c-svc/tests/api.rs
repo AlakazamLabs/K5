@@ -1,0 +1,590 @@
+//! The API end to end: real HTTP, the real store and queue, and a stand-in
+//! for root that checks every grant as root does.
+#![cfg(unix)]
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+use common::*;
+use k2_node::admin::vm::{VmNetwork, VmSize};
+use k5c_svc::kill;
+use serde_json::{json, Value};
+
+const RUN_FIELDS: [&str; 17] = [
+    "id", "state", "outcome", "exit_code", "signal", "reason", "message", "size", "network", "label", "argv", "created_at", "ready_at", "ended_at", "billed_secs", "cost_microusd", "queue_position",
+];
+
+#[test]
+fn a_run_from_the_ask_to_the_release() {
+    let t = start("api-run", 4, "[prices]\ns = 36000", quick());
+    let r = t.api.post(&json!({ "argv": ["print", "hello\n", "warn\n"], "env": { "CI": "1" }, "size": "s", "network": "none", "timeout_secs": 5, "label": "first" }));
+    assert_eq!(r.status, 201, "{r:?}");
+    let new = r.json();
+    assert_eq!(new["state"], "queued");
+    let fields: BTreeSet<&str> = new.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(fields, BTreeSet::from(RUN_FIELDS), "the contract's Run, exactly");
+    let id = new["id"].as_str().unwrap();
+    assert!(id.len() == 18 && id.starts_with("r_"), "{id}");
+    let e = t.api.ended(id);
+    assert_eq!((&e["outcome"], &e["exit_code"], &e["signal"], &e["reason"]), (&json!("exit"), &json!(0), &Value::Null, &Value::Null));
+    assert_eq!((&e["billed_secs"], &e["cost_microusd"]), (&json!(60), &json!(600)), "the one-minute minimum");
+    assert_eq!((&e["size"], &e["network"], &e["label"], &e["argv"][0]), (&json!("s"), &json!("none"), &json!("first"), &json!("print")));
+    let at = |k: &str| e[k].as_i64().unwrap();
+    assert!(at("created_at") <= at("ready_at") && at("ready_at") <= at("ended_at"));
+    let logs = t.api.logs(id);
+    assert_eq!((logs["out"].as_str(), logs["err"].as_str(), logs.len()), ("hello\n", "warn\n", 2));
+    // Root: the grant passed its real check, then a stop and a release.
+    t.until("the release", |s| s.vms.is_empty());
+    let st = t.root.st();
+    let ops: Vec<&str> = st.ops.iter().map(|o| o.split(' ').next().unwrap()).collect();
+    assert_eq!(ops, ["VmStart", "VmStop", "VmRelease"]);
+    let vm = &st.starts[0];
+    assert_eq!((vm.size, vm.network, vm.max_secs, vm.secrets, vm.image.as_str()), (VmSize::S, VmNetwork::None, 60, false, "2026.12.17-1"));
+    assert!(st.bad_grants.is_empty());
+}
+
+#[test]
+fn the_defaults_are_m_public_two_hours() {
+    let t = start("api-defaults", 4, "", quick());
+    let r = t.api.post(&json!({ "argv": ["exit", "0"] })).json();
+    assert_eq!((&r["size"], &r["network"], &r["label"]), (&json!("m"), &json!("public"), &json!("")));
+    t.api.ended(r["id"].as_str().unwrap());
+    assert_eq!(t.root.st().starts[0].max_secs, 7200);
+}
+
+#[test]
+fn a_run_without_its_source_is_dropped() {
+    let mut tune = quick();
+    tune.source_wait = Duration::from_millis(200);
+    let t = start("api-nosource", 4, "", tune);
+    let id = t.api.post(&json!({ "argv": ["source"], "source": true })).json()["id"].as_str().unwrap().to_string();
+    let e = t.api.ended(&id);
+    assert_eq!((&e["outcome"], &e["reason"], &e["billed_secs"]), (&json!("cancelled"), &json!("source_timeout"), &json!(0)));
+    assert!(t.root.st().starts.is_empty());
+}
+
+/// Every way a run ends, and what each costs.
+#[test]
+fn outcomes_and_their_bills() {
+    let t = start("api-outcomes", 8, "[prices]\ns = 3600", quick());
+    let case = |argv: &[&str], timeout: u64| {
+        let id = t.api.post(&json!({ "argv": argv, "size": "s", "timeout_secs": timeout })).json()["id"].as_str().unwrap().to_string();
+        let e = t.api.ended(&id);
+        let s = |k: &str| e[k].as_str().unwrap_or("-").to_string();
+        (s("outcome"), e["exit_code"].as_i64(), e["signal"].as_i64(), s("reason"), e["billed_secs"].as_u64().unwrap(), e["cost_microusd"].as_u64().unwrap())
+    };
+    let want = |o: &str, c: Option<i64>, s: Option<i64>, r: &str, b: u64| (o.to_string(), c, s, r.to_string(), b, b);
+    assert_eq!(case(&["exit", "3"], 60), want("exit", Some(3), None, "-", 60));
+    assert_eq!(case(&["signal", "9"], 60), want("exit", None, Some(9), "-", 60));
+    assert_eq!(case(&["oom"], 60), want("oom", Some(137), None, "-", 60));
+    assert_eq!(case(&["selftimeout"], 60), want("timeout", None, Some(15), "-", 60));
+    // The guest never reports: the service's own limit.
+    assert_eq!(case(&["hang"], 1), want("timeout", None, None, "-", 60));
+    assert!(t.root.st().cancels >= 1, "the guest was asked to stop");
+    // Never Ready, or our side: no bill.
+    assert_eq!(case(&["noready"], 60), want("failed", None, None, "guest_lost", 0));
+    assert_eq!(case(&["mute"], 60), want("failed", None, None, "no_boot", 0));
+    // The guest's side after its Ready, whatever it does: billed (power off,
+    // PID 1 killed, a stream that breaks, a Fail).
+    assert_eq!(case(&["die"], 60), want("failed", None, None, "guest_lost", 60));
+    assert_eq!(case(&["garbage"], 60), want("failed", None, None, "guest_protocol", 60));
+    assert_eq!(case(&["badsource"], 60), want("failed", None, None, "source_bad", 60));
+    t.root.st().refuse = Some("vm_key_in_use");
+    assert_eq!(case(&["exit", "0"], 60), want("failed", None, None, "vm_start_failed", 0));
+    let runs = t.api.get("/v1/runs").json();
+    let last = &runs["runs"][0];
+    assert_eq!(last["message"], "the VM didn't start (vm_key_in_use)", "root's text stays here");
+    assert!(!runs.to_string().contains("/srv/jailer") && !runs.to_string().contains("\\u001b"));
+    t.until("every VM is released", |s| s.vms.is_empty());
+
+    let month = k5c_svc::store::month_of(k2_node::util::now());
+    let u = t.api.get("/v1/usage").json();
+    assert_eq!(u, json!({ "month": month, "runs": 8, "billed_secs": { "s": 480, "m": 0, "l": 0 }, "cost_microusd": 480 }));
+    assert_eq!(t.api.get("/v1/usage?month=2020-01").json()["runs"], 0);
+}
+
+#[test]
+fn cancel_at_every_stage() {
+    let t = start("api-cancel", 1, "", quick());
+    let cancel = |id: &str| t.api.call("POST", &format!("/v1/runs/{id}/cancel"), b"");
+    let a = t.api.run(&["hang"]);
+    t.api.until_state(&a, "running");
+    let b = t.api.run(&["exit", "0"]);
+    let c = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    assert_eq!(t.api.see(&b)["queue_position"], 1);
+    for id in [&b, &c] {
+        let r = cancel(id);
+        assert_eq!((r.status, &r.json()["state"], &r.json()["outcome"]), (202, &json!("ended"), &json!("cancelled")));
+    }
+    assert_eq!(cancel(&a).status, 202);
+    let e = t.api.ended(&a);
+    assert_eq!((&e["outcome"], &e["reason"], &e["billed_secs"]), (&json!("cancelled"), &json!("cancelled"), &json!(60)));
+    let again = cancel(&a);
+    assert_eq!((again.status, again.json()), (200, e), "an ended run is unchanged");
+    t.until("the release", |s| s.vms.is_empty());
+    assert_eq!(t.root.st().starts.len(), 1, "the queued ones never started");
+}
+
+// ── Refusals ──────────────────────────────────────────────────────────
+
+#[test]
+fn another_account_s_run_is_not_found() {
+    let t = start("api-other", 4, "", quick());
+    let id = t.api.run(&["print", "mine\n"]);
+    t.api.ended(&id);
+    let waiting = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let other = t.account("u2");
+    for id in [&id, &waiting] {
+        for (m, p) in [("GET", ""), ("GET", "/logs"), ("GET", "/logs?follow=1"), ("POST", "/cancel"), ("PUT", "/source")] {
+            let r = other.call(m, &format!("/v1/runs/{id}{p}"), b"");
+            let unknown = other.call(m, &format!("/v1/runs/r_0000000000000000{p}"), b"");
+            assert_eq!(r.code(), (404, "not_found".into()), "{m} {p}");
+            assert_eq!(r.body, unknown.body, "the same as a run that never was: {m} {p}");
+        }
+    }
+    assert_eq!(other.get("/v1/runs").json(), json!({ "runs": [], "more": false }));
+    assert_eq!(other.get(&format!("/v1/runs?before={waiting}")).json(), json!({ "runs": [], "more": false }));
+    assert_eq!(t.api.see(&waiting)["state"], "awaiting_source", "untouched");
+}
+
+/// A list holds at most about 1 MiB of argv and says when there is more;
+/// `before` goes on from there.
+#[test]
+fn a_list_of_long_runs_stops_early_and_says_so() {
+    let t = start("api-list-long", 1, "[limits]\nqueued = 100", quick());
+    let ids: Vec<String> = (0..50)
+        .map(|_| t.api.post(&json!({ "argv": ["source", "x".repeat(32_000)], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string())
+        .collect();
+    let mut seen: Vec<String> = vec![];
+    let mut pages = 0;
+    loop {
+        let q = seen.last().map_or(String::new(), |id| format!("&before={id}"));
+        let r = t.api.get(&format!("/v1/runs?limit=200{q}"));
+        assert!(r.body.len() < 1_200_000, "{}", r.body.len());
+        let v = r.json();
+        seen.extend(v["runs"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()));
+        pages += 1;
+        if v["more"] == false {
+            break;
+        }
+    }
+    assert_eq!((pages, seen), (2, ids.into_iter().rev().collect::<Vec<_>>()));
+}
+
+#[test]
+fn every_bad_token_gets_one_answer() {
+    let t = start("api-token", 1, "", quick());
+    let acct = t.account_id();
+    let good = t.api.token.clone();
+    let gone = t.mint(&acct, "read", None, None, VmSize::L);
+    let r = gone.call("DELETE", "/v1/tokens/self", b"");
+    assert_eq!(r.status, 200);
+    let expired = t.mint(&acct, "read", None, Some(k2_node::util::now() - 1), VmSize::L);
+    let wrong = format!("{}{}", &good[..good.len() - 1], if good.ends_with('0') { '1' } else { '0' });
+    let unknown = format!("k5c_{}{}", "0".repeat(16), &good[20..]);
+    let mut answers = BTreeSet::new();
+    for bad in [gone.token.clone(), expired.token.clone(), wrong, unknown, "".into(), "x".into()] {
+        let r = Client { token: bad, ..t.api.clone() }.get("/v1/me");
+        assert_eq!(r.status, 401);
+        answers.insert(r.body);
+    }
+    assert_eq!(answers.len(), 1);
+    // No token, no route: still 401.
+    assert_eq!(Client { token: "x".into(), ..t.api.clone() }.get("/v1/nope").status, 401);
+    let me = t.api.get("/v1/me").json();
+    assert_eq!(me["limits"], json!({ "running": 7, "queued": 50 }));
+    assert_eq!((&me["token"]["scopes"], &me["token"]["max_size"], &me["token"]["cap_microusd"], &me["token"]["expires_at"]), (&json!(["run", "read", "usage"]), &json!("l"), &Value::Null, &Value::Null));
+    // Each scope opens its own.
+    let read = t.mint(&acct, "read", None, None, VmSize::L);
+    let usage = t.mint(&acct, "usage", None, None, VmSize::L);
+    assert_eq!((read.get("/v1/runs").status, read.get("/v1/usage").status), (200, 403));
+    assert_eq!((usage.get("/v1/runs").status, usage.get("/v1/usage").status, usage.get("/v1/me").status), (403, 200, 200));
+}
+
+// ── The queue ─────────────────────────────────────────────────────────
+
+/// 40 runs at once from 4 accounts on room for 3 VMs, with releases that
+/// take a while: root never sees more memory than the cap, and all of them
+/// run.
+#[test]
+fn a_burst_never_oversells_memory() {
+    let t = start("api-burst", 3, "[limits]\nqueued = 100\nrequests_per_min = 100000", quick());
+    t.root.st().stopping = 3;
+    let clients: Vec<Client> = (0..4).map(|i| t.account(&format!("burst-{i}"))).collect();
+    let ids: Vec<(Client, String)> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..40).map(|i| (clients[i % 4].clone(), i)).map(|(c, i)| s.spawn(move || (c.clone(), c.run(&["sleep", &(i % 7 * 5).to_string()])))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (c, id) in &ids {
+        assert_eq!(c.ended(id)["outcome"], "exit");
+    }
+    t.until("all released", |s| s.vms.is_empty());
+    let st = t.root.st();
+    assert_eq!(st.starts.len(), 40);
+    assert_eq!(st.max_vms, 3, "and it uses the room it has");
+    assert!(st.max_mem <= 3 * (4096 + OVERHEAD), "{}", st.max_mem);
+    assert!(st.bad_grants.is_empty(), "{:?}", st.bad_grants);
+}
+
+#[test]
+fn accounts_take_turns_and_each_is_first_in_first_out() {
+    let t = start("api-fair", 1, "", quick());
+    let (a, b) = (t.account("fair-a"), t.account("fair-b"));
+    let first = t.api.run(&["hang"]);
+    t.api.until_state(&first, "running");
+    let a_ids: Vec<String> = (0..3).map(|_| a.run(&["exit", "0"])).collect();
+    let b_ids: Vec<String> = (0..2).map(|_| b.run(&["exit", "0"])).collect();
+    let position = |c: &Client, id: &String| c.see(id)["queue_position"].as_u64().unwrap();
+    assert_eq!(a_ids.iter().map(|i| position(&a, i)).collect::<Vec<_>>(), [1, 3, 5]);
+    assert_eq!(b_ids.iter().map(|i| position(&b, i)).collect::<Vec<_>>(), [2, 4]);
+    t.api.call("POST", &format!("/v1/runs/{first}/cancel"), b"");
+    for (c, id) in a_ids.iter().map(|i| (&a, i)).chain(b_ids.iter().map(|i| (&b, i))) {
+        c.ended(id);
+    }
+    let acct = |c: &Client| c.get("/v1/me").json()["account"].as_str().unwrap().replace('_', "-");
+    let (aa, bb) = (acct(&a), acct(&b));
+    let order: Vec<String> = t.root.st().starts[1..].iter().map(|s| s.account.clone()).collect();
+    assert_eq!(order, [&aa, &bb, &aa, &bb, &aa].map(String::clone));
+    // First in, first out: by the time each was ready.
+    let started: Vec<String> = t.svc.store.raw(|x| x.prepare("SELECT run_id FROM ledger WHERE kind = 'start' ORDER BY seq")?.query_map([], |r| r.get(0))?.collect()).unwrap();
+    assert_eq!(started.iter().filter(|i| a_ids.contains(i)).cloned().collect::<Vec<_>>(), a_ids);
+}
+
+#[test]
+fn an_account_s_running_limit_leaves_room_to_others() {
+    let t = start("api-limit", 10, "[limits]\nrunning = 2", quick());
+    let ids: Vec<String> = (0..3).map(|_| t.api.run(&["hang"])).collect();
+    t.api.until_state(&ids[1], "running");
+    let other = t.account("limit-2");
+    let o = other.run(&["exit", "0"]);
+    other.ended(&o);
+    assert_eq!(t.api.see(&ids[2])["state"], "queued");
+    t.api.call("POST", &format!("/v1/runs/{}/cancel", ids[0]), b"");
+    t.api.until_state(&ids[2], "running");
+}
+
+/// What was admitted waits while root isn't ready, doesn't offer its
+/// network, or its account is held.
+#[test]
+fn nothing_starts_without_root_s_ready() {
+    let t = start("api-ready", 4, "", quick());
+    let first: Vec<String> = (0..4).map(|_| t.api.run(&["hang"])).collect();
+    t.api.until_state(&first[3], "running");
+    let id = t.api.run(&["exit", "0"]);
+    let cancel_all = || first.iter().for_each(|i| drop(t.api.call("POST", &format!("/v1/runs/{i}/cancel"), b"")));
+    t.root.st().ready.as_mut().unwrap().ready = false;
+    cancel_all();
+    t.until("released", |s| s.vms.is_empty());
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(t.api.see(&id)["state"], "queued");
+    *t.root.st().ready.as_mut().unwrap() = k2_node::admin::vm::ReadyMicroVm { networks: vec![VmNetwork::None], ..ready_vm() };
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(t.api.see(&id)["state"], "queued", "its network isn't offered");
+    *t.root.st().ready.as_mut().unwrap() = k2_node::admin::vm::ReadyMicroVm { sizes: vec![VmSize::M], ..ready_vm() };
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(t.api.see(&id)["state"], "queued", "its size isn't offered");
+    let acct = t.account_id();
+    t.svc.store.account_hold(&acct, true).unwrap();
+    t.root.st().ready = Some(ready_vm());
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(t.api.see(&id)["state"], "queued", "its account is held");
+    assert_eq!(t.root.st().starts.len(), 4);
+    t.svc.store.account_hold(&acct, false).unwrap();
+    assert_eq!(t.api.ended(&id)["outcome"], "exit");
+}
+
+/// A run asked for just before the switch closed isn't taken after it,
+/// however long root took to answer.
+#[test]
+fn a_run_isn_t_taken_after_the_switch_closed() {
+    let t = start("api-close-create", 1, "", quick());
+    t.root.st().ready_delay = Duration::from_millis(1000);
+    let c = t.api.clone();
+    let asked = std::thread::spawn(move || c.post(&json!({ "argv": ["exit", "0"], "size": "s" })));
+    std::thread::sleep(Duration::from_millis(400));
+    kill::write(&t.dir, kill::State::Closed).unwrap();
+    assert_eq!(asked.join().unwrap().code(), (503, "closed".into()));
+    assert_eq!(t.api.get("/v1/runs").json()["runs"], json!([]));
+}
+
+/// A root slow to answer the starter doesn't hold up runs that may use its
+/// last answer.
+#[test]
+fn a_young_answer_of_root_s_is_used_while_it_is_asked_again() {
+    let mut tune = quick();
+    tune.ready_age = Duration::from_secs(60);
+    let t = start("api-ready-slow", 1, "", tune);
+    let blocker = t.api.run(&["hang"]);
+    t.api.until_state(&blocker, "running");
+    // One that waits: the starter asks root about every second.
+    let waits = t.api.run(&["exit", "0"]);
+    t.root.st().ready_delay = Duration::from_secs(4);
+    std::thread::sleep(Duration::from_millis(1500));
+    for _ in 0..3 {
+        let began = Instant::now();
+        assert_eq!(t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).status, 201);
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+    }
+    t.root.st().ready_delay = Duration::ZERO;
+    t.api.call("POST", &format!("/v1/runs/{blocker}/cancel"), b"");
+    t.api.ended(&waits);
+}
+
+#[test]
+fn the_kill_switch_closes_holds_and_stops() {
+    let t = start("api-kill", 1, "", quick());
+    let a = t.api.run(&["hang"]);
+    t.api.until_state(&a, "running");
+    let b = t.api.run(&["exit", "0"]);
+    kill::write(&t.dir, kill::State::Closed).unwrap();
+    assert_eq!(t.api.post(&json!({ "argv": ["x"], "size": "s" })).code(), (503, "closed".into()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(t.api.see(&a)["state"], "running", "closed lets it go on");
+    kill::write(&t.dir, kill::State::ClosedNow).unwrap();
+    let e = t.api.ended(&a);
+    assert_eq!((&e["outcome"], &e["reason"], &e["billed_secs"]), (&json!("failed"), &json!("service_closed"), &json!(0)));
+    t.until("every VM is gone", |s| s.vms.is_empty());
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(t.api.see(&b)["state"], "queued", "the queue is held");
+    // Anything unreadable is closed.
+    std::fs::write(kill::path(&t.dir), "maybe").unwrap();
+    assert_eq!(t.api.post(&json!({ "argv": ["x"], "size": "s" })).code(), (503, "closed".into()));
+    kill::write(&t.dir, kill::State::Open).unwrap();
+    assert_eq!(t.api.ended(&b)["outcome"], "exit");
+}
+
+/// The spend cap holds whatever the guest does. A guest that powers off after
+/// its Ready is billed, so its run counts against the cap as any other.
+#[test]
+fn a_guest_that_ends_its_own_run_still_fills_the_cap() {
+    // 6000 micro-dollars an hour: a minute is 100, a 120 s run at most 200.
+    let t = start("api-cap-guest", 4, "[prices]\ns = 6000", quick());
+    let capped = t.mint(&t.account_id(), "run,read", Some(400), None, k2_node::admin::vm::VmSize::S);
+    let ask = |argv: &[&str]| capped.post(&json!({ "argv": argv, "size": "s", "timeout_secs": 120 }));
+    for _ in 0..2 {
+        let r = ask(&["die"]);
+        assert_eq!(r.status, 201, "{r:?}");
+        let e = capped.ended(r.json()["id"].as_str().unwrap());
+        assert_eq!((&e["reason"], &e["billed_secs"], &e["cost_microusd"]), (&json!("guest_lost"), &json!(60), &json!(100)), "{e}");
+    }
+    // 200 spent: one more 120 s run may cost 200, and that is the cap.
+    let r = ask(&["garbage"]);
+    assert_eq!(r.status, 201, "{r:?}");
+    assert_eq!(capped.ended(r.json()["id"].as_str().unwrap())["cost_microusd"], 100);
+    assert_eq!(ask(&["exit", "0"]).code(), (402, "cap_reached".into()), "300 spent, 200 more could pass 400");
+}
+
+/// A database someone holds doesn't hold the kill switch.
+#[test]
+fn close_now_stops_the_vm_while_the_database_is_held() {
+    let t = start("api-kill-held", 1, "", quick());
+    let a = t.api.run(&["hang"]);
+    t.api.until_state(&a, "running");
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let svc = &t.svc;
+        s.spawn(move || {
+            let hold = |_: &rusqlite::Transaction| {
+                let _ = rx.recv_timeout(Duration::from_secs(25));
+                Ok(())
+            };
+            svc.store.raw(hold).unwrap();
+        });
+        // The keeper's next heartbeat (100 ms) waits for it now.
+        std::thread::sleep(Duration::from_millis(400));
+        kill::write(&t.dir, kill::State::ClosedNow).unwrap();
+        t.until("the VM is stopped", |s| s.ops.iter().any(|o| o.starts_with("VmStop")));
+        tx.send(()).unwrap();
+    });
+    assert_eq!(t.api.ended(&a)["reason"], "service_closed");
+}
+
+/// `close --now` stops a VM even while the database won't take the run's end;
+/// the end is written once it will.
+#[test]
+fn close_now_stops_the_vm_while_the_database_fails() {
+    let t = start("api-kill-db", 1, "", quick());
+    let a = t.api.run(&["hang"]);
+    t.api.until_state(&a, "running");
+    t.svc.store.raw(|x| x.execute_batch("CREATE TRIGGER planted BEFORE UPDATE OF state ON runs WHEN NEW.state = 'ended' BEGIN SELECT RAISE(ABORT, 'planted'); END;")).unwrap();
+    kill::write(&t.dir, kill::State::ClosedNow).unwrap();
+    t.until("the VM is stopped", |s| s.ops.iter().any(|o| o.starts_with("VmStop")));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(t.api.see(&a)["state"], "running", "its end isn't written yet");
+    t.svc.store.raw(|x| x.execute_batch("DROP TRIGGER planted")).unwrap();
+    let e = t.api.ended(&a);
+    assert_eq!((&e["reason"], &e["billed_secs"]), (&json!("service_closed"), &json!(0)));
+    t.until("released", |s| s.vms.is_empty());
+}
+
+/// A run whose token is revoked while it waits never starts.
+#[test]
+fn a_run_whose_token_was_revoked_while_it_waited_does_not_start() {
+    let t = start("api-revoked-waits", 1, "", quick());
+    let blocker = t.api.run(&["hang"]);
+    t.api.until_state(&blocker, "running");
+    let other = t.mint(&t.account_id(), "run,read", None, None, VmSize::L);
+    let id = other.run(&["exit", "0"]);
+    let token_id = other.get("/v1/me").json()["token"]["id"].as_str().unwrap().to_string();
+    assert!(t.svc.store.token_revoke(&token_id).unwrap());
+    t.api.call("POST", &format!("/v1/runs/{blocker}/cancel"), b"");
+    let e = t.api.ended(&id);
+    assert_eq!((&e["outcome"], &e["reason"], &e["billed_secs"]), (&json!("cancelled"), &json!("token_bad"), &json!(0)));
+    t.until("released", |s| s.vms.is_empty());
+    assert_eq!(t.root.st().starts.len(), 1, "only the blocker started");
+}
+
+/// A start that can't be written to the ledger doesn't go on unrecorded.
+#[test]
+fn a_run_whose_start_can_t_be_recorded_is_stopped() {
+    let t = start("api-ledger", 2, "", quick());
+    t.svc.store.raw(|x| x.execute_batch("CREATE TRIGGER planted BEFORE INSERT ON ledger BEGIN SELECT RAISE(ABORT, 'planted'); END;")).unwrap();
+    // Also when the guest's Exit comes in the same read as its Ready: the
+    // stop of ours wins over the guest's word.
+    for argv in [["hang"], ["readyexit"]] {
+        let id = t.api.run(&argv);
+        let e = t.api.ended(&id);
+        assert_eq!((&e["outcome"], &e["reason"], &e["ready_at"], &e["billed_secs"]), (&json!("failed"), &json!("internal"), &Value::Null, &json!(0)), "{argv:?}");
+    }
+    t.until("the release", |s| s.vms.is_empty());
+}
+
+// ── Lists and logs ────────────────────────────────────────────────────
+
+#[test]
+fn the_list_is_newest_first_and_pages() {
+    let t = start("api-list", 4, "", quick());
+    let ids: Vec<String> = (0..5).map(|_| t.api.run(&["exit", "0"])).collect();
+    let page = |q: &str| t.api.get(&format!("/v1/runs{q}")).json()["runs"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let newest: Vec<String> = ids.iter().rev().cloned().collect();
+    assert_eq!(page(""), newest);
+    assert_eq!(page("?limit=2"), newest[..2]);
+    assert_eq!(page(&format!("?limit=2&before={}", newest[1])), newest[2..4]);
+}
+
+#[test]
+fn logs_go_on_from_any_offset_and_follow_to_the_end() {
+    let mut tune = quick();
+    tune.ping = Duration::from_millis(100);
+    let t = start("api-logs", 4, "", tune);
+    let id = t.api.run(&["slow", "600"]);
+    let path = format!("/v1/runs/{id}/logs?follow=1");
+    // The first line comes long before the run ends.
+    let mut s = t.api.open("GET", &path, "");
+    let (mut raw, began) = (vec![], Instant::now());
+    let mut first = None;
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = s.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        let seen = split(&raw).is_some_and(|r| r.lines().iter().any(|l| l["s"] == "out"));
+        if seen && first.is_none() {
+            first = Some(began.elapsed());
+        }
+    }
+    assert!(began.elapsed() - first.unwrap() > Duration::from_millis(400), "{first:?} of {:?}", began.elapsed());
+    let r = split(&raw).unwrap();
+    assert!(r.head.contains("application/x-ndjson"), "{}", r.head);
+    let lines = r.lines();
+    assert!(lines.contains(&json!({ "ping": 1 })), "an idle stream pings");
+    let end = &lines.last().unwrap()["end"];
+    assert_eq!((&end["id"], &end["state"], &end["exit_code"]), (&json!(id), &json!("ended"), &json!(0)));
+    let out: Vec<&Value> = lines.iter().filter(|l| l["s"] == "out").collect();
+    assert_eq!((out.len(), &out[0]["o"], &out[1]["o"]), (2, &json!(6), &json!(13)));
+    // On from the last `o`, and from inside a line.
+    let from = |n: u64| t.api.get(&format!("/v1/runs/{id}/logs?from={n}"));
+    assert_eq!(from(6).lines(), [out[1].clone()]);
+    assert_eq!(k2_node_proto::crypto::unb64(from(3).lines()[0]["d"].as_str().unwrap()).unwrap(), b"st\n");
+    assert!(from(13).lines().is_empty());
+    assert_eq!(from(14).code(), (400, "bad_request".into()));
+    let done = t.api.get(&format!("{path}&from=13")).lines();
+    assert_eq!((done.len(), &done[0]["end"]["id"]), (1, &json!(id)), "a followed, ended run: its end at once");
+}
+
+#[test]
+fn a_flood_is_cut_at_the_cap_and_the_run_keeps_its_exit() {
+    let t = start("api-flood", 4, "[limits]\nlog_bytes = 50000", quick());
+    let id = t.api.run(&["flood", "500"]);
+    let e = t.api.ended(&id);
+    assert_eq!((&e["outcome"], &e["exit_code"]), (&json!("exit"), &json!(3)));
+    let logs = t.api.logs(&id);
+    let kept = logs["out"].len();
+    assert!(kept > 40_000 && kept < 50_000, "{kept}");
+    assert!(logs["sys"].contains(&format!("{} bytes dropped", 500_000 - kept)), "{}", logs["sys"]);
+}
+
+// ── Slow and many clients ─────────────────────────────────────────────
+
+#[test]
+fn slow_clients_are_cut_off() {
+    let mut tune = quick();
+    tune.header_read = Duration::from_millis(300);
+    tune.stall = Duration::from_millis(300);
+    let t = start("api-slow", 4, "", tune);
+    let closes = |mut s: std::net::TcpStream| {
+        let began = Instant::now();
+        let mut raw = vec![];
+        let _ = s.read_to_end(&mut raw);
+        assert!(began.elapsed() < Duration::from_secs(5), "cut off after {:?}", began.elapsed());
+        split(&raw)
+    };
+    // Half a head.
+    let mut s = std::net::TcpStream::connect(t.api.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(b"GET /v1/me HTTP/1.1\r\nHost:").unwrap();
+    assert!(closes(s).is_none_or(|r| r.status == 408));
+    // Nothing at all, and nothing more after a first request.
+    closes(std::net::TcpStream::connect(t.api.addr).unwrap());
+    let mut s = std::net::TcpStream::connect(t.api.addr).unwrap();
+    write!(s, "GET /v1/me HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer {}\r\n\r\n", t.api.token).unwrap();
+    assert_eq!(closes(s).unwrap().status, 200);
+    // Half a body.
+    let mut s = t.api.open("POST", "/v1/runs", "Content-Length: 50\r\n");
+    s.write_all(b"{").unwrap();
+    assert_eq!(closes(s).unwrap().code(), (400, "bad_request".into()));
+}
+
+/// A client that asks for a big log and reads none of it loses its
+/// connection, so it can't hold one of the service's.
+#[test]
+fn a_reader_that_stops_reading_is_cut_off() {
+    let mut tune = quick();
+    tune.stall = Duration::from_millis(300);
+    let t = start("api-noread", 4, "[limits]\nmax_connections = 1", tune);
+    let id = t.api.run(&["flood", "30000"]);
+    t.api.ended(&id);
+    let s = t.api.open("GET", &format!("/v1/runs/{id}/logs?follow=1"), "");
+    std::thread::sleep(Duration::from_millis(100));
+    wait_for("the one connection is free again", || {
+        let mut c = std::net::TcpStream::connect(t.api.addr).unwrap();
+        let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = write!(c, "GET /v1/me HTTP/1.1\r\nHost: t\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\r\n", t.api.token);
+        let mut raw = vec![];
+        let _ = c.read_to_end(&mut raw);
+        split(&raw).is_some_and(|r| r.status == 200)
+    });
+    drop(s);
+}
+
+#[test]
+fn connections_past_the_limit_are_closed() {
+    let t = start("api-conns", 4, "[limits]\nmax_connections = 2", quick());
+    let hold: Vec<_> = (0..2).map(|_| std::net::TcpStream::connect(t.api.addr).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut s = t.api.open("GET", "/v1/me", "");
+    let mut raw = vec![];
+    let _ = s.read_to_end(&mut raw);
+    assert!(raw.is_empty(), "{:?}", String::from_utf8_lossy(&raw));
+    drop(hold);
+    wait_for("room again", || {
+        let mut s = t.api.open("GET", "/v1/me", "");
+        let mut raw = vec![];
+        let _ = s.read_to_end(&mut raw);
+        split(&raw).is_some_and(|r| r.status == 200)
+    });
+}

@@ -1,0 +1,446 @@
+//! The HTTP API (`k5c service API, v1`): HTTP/1.1 and JSON on loopback or a
+//! Unix socket. TLS ends in front of it.
+//!
+//! Bounds: the request head by size and time, every body by size and by how
+//! long it may stand still, a response nobody reads, and the number of
+//! connections (one past it is closed unanswered).
+//!
+//! One log line per request: the route's name, the status, the token's and
+//! the run's id. Never the raw path, the token, a body or a query.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use http_body_util::{BodyExt, Limited};
+use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use k2_node::util::now;
+use k2_node_proto::crypto::b64;
+use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{mpsc, Semaphore};
+use tokio::time::{timeout, Sleep};
+
+use crate::config::Listen;
+use crate::log;
+use crate::runlog::Reader;
+use crate::service::{err, internal, Api, Service};
+use crate::store::{month_of, Token};
+
+/// A run as JSON: the guest wire takes at most 1 MiB of it.
+const JSON_MAX: usize = 1 << 20;
+/// The request head; also what one read of a body takes.
+const HEAD_MAX: usize = 64 * 1024;
+/// Log bytes per response chunk.
+const LOG_CHUNK: usize = 256 * 1024;
+const LIST_MAX: usize = 200;
+
+// ── The listener ──────────────────────────────────────────────────────
+
+pub enum Bound {
+    Tcp(tokio::net::TcpListener),
+    Unix(tokio::net::UnixListener),
+}
+
+/// Bind `listen` (call inside a tokio runtime).
+pub fn bind(listen: &Listen) -> Result<Bound, String> {
+    match listen {
+        Listen::Tcp(a) => {
+            let l = std::net::TcpListener::bind(a).map_err(|e| format!("listen on {a}: {e}"))?;
+            l.set_nonblocking(true).map_err(|e| e.to_string())?;
+            tokio::net::TcpListener::from_std(l).map(Bound::Tcp).map_err(|e| e.to_string())
+        }
+        // 0660: the TLS proxy in front joins our group. It replaces a stale
+        // socket only.
+        Listen::Unix(p) => {
+            let l = k2_node::admin::server::bind(p, None)?;
+            l.set_nonblocking(true).map_err(|e| e.to_string())?;
+            tokio::net::UnixListener::from_std(l).map(Bound::Unix).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Serve until the process ends.
+pub async fn serve(svc: Arc<Service>, l: Bound) {
+    let room = Arc::new(Semaphore::new(svc.cfg.limits.max_connections));
+    loop {
+        let sock: std::io::Result<Box<dyn Socket>> = match &l {
+            Bound::Tcp(l) => l.accept().await.map(|(s, _)| Box::new(s) as Box<dyn Socket>),
+            Bound::Unix(l) => l.accept().await.map(|(s, _)| Box::new(s) as Box<dyn Socket>),
+        };
+        let Ok(sock) = sock else {
+            // Out of descriptors, most likely: don't spin.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let Ok(permit) = room.clone().try_acquire_owned() else { continue };
+        let svc = svc.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let io = TokioIo::new(Stall { io: sock, limit: svc.tune.stall, waiting: None });
+            let (head, svc) = (svc.tune.header_read, svc);
+            let handler = service_fn(move |req| {
+                let svc = svc.clone();
+                async move { Ok::<_, Infallible>(answer(svc, req).await) }
+            });
+            let _ = http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(head).max_buf_size(HEAD_MAX).serve_connection(io, handler).await;
+        });
+    }
+}
+
+trait Socket: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Socket for T {}
+
+/// A socket whose writes fail once the client has read nothing for `limit`.
+struct Stall {
+    io: Box<dyn Socket>,
+    limit: Duration,
+    waiting: Option<Pin<Box<Sleep>>>,
+}
+
+impl Stall {
+    fn watch<T>(&mut self, cx: &mut Context<'_>, p: Poll<std::io::Result<T>>) -> Poll<std::io::Result<T>> {
+        if p.is_ready() {
+            self.waiting = None;
+            return p;
+        }
+        let limit = self.limit;
+        let sleep = self.waiting.get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        sleep.as_mut().poll(cx).map(|_| Err(std::io::ErrorKind::TimedOut.into()))
+    }
+}
+
+impl AsyncRead for Stall {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, b)
+    }
+}
+
+impl AsyncWrite for Stall {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<std::io::Result<usize>> {
+        let p = Pin::new(&mut self.io).poll_write(cx, b);
+        self.watch(cx, p)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let p = Pin::new(&mut self.io).poll_flush(cx);
+        self.watch(cx, p)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A response body: whole, or chunks as they come.
+pub enum Out {
+    Full(Option<Bytes>),
+    Stream(mpsc::Receiver<Bytes>),
+}
+
+impl Body for Out {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        match &mut *self {
+            Out::Full(b) => Poll::Ready(b.take().map(|b| Ok(Frame::data(b)))),
+            Out::Stream(rx) => rx.poll_recv(cx).map(|b| b.map(|b| Ok(Frame::data(b)))),
+        }
+    }
+    fn is_end_stream(&self) -> bool {
+        matches!(self, Out::Full(None))
+    }
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Out::Full(b) => SizeHint::with_exact(b.as_ref().map_or(0, |b| b.len() as u64)),
+            Out::Stream(_) => SizeHint::default(),
+        }
+    }
+}
+
+// ── One request ───────────────────────────────────────────────────────
+
+fn reply(status: u16, v: &Value) -> Response<Out> {
+    let mut r = Response::new(Out::Full(Some(v.to_string().into())));
+    *r.status_mut() = hyper::StatusCode::from_u16(status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
+    r.headers_mut().insert(CONTENT_TYPE, hyper::header::HeaderValue::from_static("application/json"));
+    r
+}
+
+/// What a request asks for, with the name its log line gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Route {
+    Create,
+    List,
+    Get(String),
+    Cancel(String),
+    Logs(String),
+    Me,
+    Usage,
+    RevokeSelf,
+}
+
+impl Route {
+    fn of(method: &Method, path: &str) -> Option<Route> {
+        let parts: Vec<&str> = path.strip_prefix("/v1/")?.split('/').collect();
+        let id = |s: &str| (s.len() == 18 && s.starts_with("r_") && s[2..].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))).then(|| s.to_string());
+        Some(match (method.as_str(), parts.as_slice()) {
+            ("POST", ["runs"]) => Route::Create,
+            ("GET", ["runs"]) => Route::List,
+            ("GET", ["runs", r]) => Route::Get(id(r)?),
+            ("POST", ["runs", r, "cancel"]) => Route::Cancel(id(r)?),
+            ("GET", ["runs", r, "logs"]) => Route::Logs(id(r)?),
+            ("GET", ["me"]) => Route::Me,
+            ("GET", ["usage"]) => Route::Usage,
+            ("DELETE", ["tokens", "self"]) => Route::RevokeSelf,
+            _ => return None,
+        })
+    }
+
+    fn name(&self) -> (&'static str, &str) {
+        match self {
+            Route::Create => ("runs.create", "-"),
+            Route::List => ("runs.list", "-"),
+            Route::Get(r) => ("runs.get", r),
+            Route::Cancel(r) => ("runs.cancel", r),
+            Route::Logs(r) => ("runs.logs", r),
+            Route::Me => ("me", "-"),
+            Route::Usage => ("usage", "-"),
+            Route::RevokeSelf => ("tokens.revoke_self", "-"),
+        }
+    }
+
+    /// Any one of these.
+    fn scopes(&self) -> &'static [&'static str] {
+        match self {
+            Route::Create | Route::Cancel(_) => &["run"],
+            Route::List | Route::Get(_) | Route::Logs(_) => &["read", "run"],
+            Route::Usage => &["usage"],
+            Route::Me | Route::RevokeSelf => &[],
+        }
+    }
+}
+
+async fn answer(svc: Arc<Service>, req: Request<Incoming>) -> Response<Out> {
+    let began = Instant::now();
+    let route = Route::of(req.method(), req.uri().path());
+    let (name, run) = route.as_ref().map_or(("unknown", "-"), |r| r.name());
+    let (name, run) = (name, run.to_string());
+    let mut token_id = "-".to_string();
+    let r = handle(&svc, req, route, &mut token_id).await.unwrap_or_else(|e| {
+        let mut r = reply(e.status(), &e.json());
+        if e.status() >= 400 {
+            // The body may not have been read: don't parse it as a request.
+            r.headers_mut().insert(CONNECTION, hyper::header::HeaderValue::from_static("close"));
+        }
+        r
+    });
+    log(&format!("{name} {} token {token_id} run {run} {} ms", r.status().as_u16(), began.elapsed().as_millis()));
+    r
+}
+
+/// The service's calls block (SQLite, root's socket).
+async fn blocking<T: Send + 'static>(svc: &Arc<Service>, f: impl FnOnce(&Service) -> Api<T> + Send + 'static) -> Api<T> {
+    let svc = svc.clone();
+    tokio::task::spawn_blocking(move || f(&svc)).await.map_err(internal)?
+}
+
+fn query<'a>(req: &'a Request<Incoming>, key: &str) -> Option<&'a str> {
+    req.uri().query()?.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+fn number(req: &Request<Incoming>, key: &str, default: u64) -> Api<u64> {
+    query(req, key).map_or(Ok(default), |v| v.parse().map_err(|_| err("bad_request", format!("{key}: a number"))))
+}
+
+async fn handle(svc: &Arc<Service>, req: Request<Incoming>, route: Option<Route>, token_id: &mut String) -> Api<Response<Out>> {
+    let presented = req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.split_once(' ')).filter(|(s, _)| s.eq_ignore_ascii_case("bearer")).map(|(_, t)| t.trim().to_string()).unwrap_or_default();
+    // Our copy is wiped once it's checked.
+    let presented = zeroize::Zeroizing::new(presented);
+    let t: Token = blocking(svc, move |s| s.auth(&presented)).await?;
+    // Known from here on: a refusal's log line names it too.
+    token_id.clone_from(&t.id);
+    svc.rate(&t.account_id)?;
+    let route = route.ok_or_else(|| err("not_found", "no such route"))?;
+    if !route.scopes().is_empty() && !route.scopes().iter().any(|s| t.may(s)) {
+        return Err(err("token_scope", format!("the token needs the scope {}", route.scopes().join(" or "))));
+    }
+    let account = t.account_id.clone();
+    match route {
+        Route::Create => {
+            let body = body_json(svc, req).await?;
+            Ok(reply(201, &blocking(svc, move |s| s.create(&t, &body)).await?))
+        }
+        Route::List => {
+            let limit = number(&req, "limit", 50)?;
+            if !(1..=LIST_MAX as u64).contains(&limit) {
+                return Err(err("bad_request", format!("limit: 1-{LIST_MAX}")));
+            }
+            let before = query(&req, "before").map(str::to_string);
+            if before.as_deref() == Some("") {
+                return Err(err("bad_request", "before: a run's id"));
+            }
+            Ok(reply(200, &blocking(svc, move |s| s.runs_json(&account, limit as usize, before.as_deref())).await?))
+        }
+        Route::Get(id) => Ok(reply(200, &blocking(svc, move |s| s.run_json(&account, &id)).await?)),
+        Route::Cancel(id) => {
+            let (open, run) = blocking(svc, move |s| s.cancel(&account, &id)).await?;
+            Ok(reply(if open { 202 } else { 200 }, &run))
+        }
+        Route::Logs(id) => {
+            let follow = match query(&req, "follow") {
+                None | Some("0") => false,
+                Some("1") => true,
+                Some(_) => return Err(err("bad_request", "follow: 0 or 1")),
+            };
+            let from = number(&req, "from", 0)?;
+            logs(svc, from, follow, account, id).await
+        }
+        Route::Me => {
+            let l = &svc.cfg.limits;
+            Ok(reply(
+                200,
+                &json!({
+                    "account": t.account_id,
+                    "token": { "id": t.id, "scopes": t.scopes, "expires_at": t.expires_at, "max_size": t.max_size.label(), "cap_microusd": t.cap_microusd },
+                    "limits": { "running": l.running, "queued": l.queued },
+                }),
+            ))
+        }
+        Route::Usage => {
+            let month = query(&req, "month").map_or_else(|| month_of(now()), str::to_string);
+            if !valid_month(&month) {
+                return Err(err("bad_request", "month: like 2026-12"));
+            }
+            let m = month.clone();
+            let u = blocking(svc, move |s| s.store.usage(&account, &m).map_err(internal)).await?;
+            Ok(reply(200, &json!({ "month": month, "runs": u.runs, "billed_secs": { "s": u.secs[0], "m": u.secs[1], "l": u.secs[2] }, "cost_microusd": u.cost_microusd })))
+        }
+        Route::RevokeSelf => {
+            blocking(svc, move |s| s.store.token_revoke(&t.id).map_err(internal)).await?;
+            Ok(reply(200, &json!({ "revoked": true })))
+        }
+    }
+}
+
+pub fn valid_month(m: &str) -> bool {
+    let b = m.as_bytes();
+    b.len() == 7 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit()) && ("01"..="12").contains(&&m[5..])
+}
+
+async fn body_json(svc: &Service, req: Request<Incoming>) -> Api<Bytes> {
+    match timeout(svc.tune.stall, Limited::new(req.into_body(), JSON_MAX).collect()).await {
+        Ok(Ok(b)) => Ok(b.to_bytes()),
+        Ok(Err(_)) => Err(err("bad_request", format!("the body broke off or is over {JSON_MAX} bytes"))),
+        Err(_) => Err(err("bad_request", "the body came too slowly")),
+    }
+}
+
+// ── Logs ──────────────────────────────────────────────────────────────
+
+async fn logs(svc: &Arc<Service>, from: u64, follow: bool, account: String, id: String) -> Api<Response<Out>> {
+    let (a, r) = (account.clone(), id.clone());
+    let reader = blocking(svc, move |s| open_log(s, &a, &r, from)).await?;
+    let (tx, rx) = mpsc::channel(2);
+    let svc = svc.clone();
+    tokio::spawn(async move {
+        // An error ends the stream without its `end` line: the client
+        // reconnects from its last offset.
+        if let Err(e) = send_log(&svc, &account, &id, follow, from, reader, &tx).await {
+            log(&format!("run {id}: send its log: {}", e.message));
+        }
+    });
+    let mut r = Response::new(Out::Stream(rx));
+    r.headers_mut().insert(CONTENT_TYPE, hyper::header::HeaderValue::from_static("application/x-ndjson"));
+    Ok(r)
+}
+
+/// `None`: there is no log file (yet, or it is deleted).
+fn open_log(s: &Service, account: &str, id: &str, from: u64) -> Api<Option<Reader>> {
+    // Is it this account's? Before anything is said about its log.
+    let run = s.run_row(account, id)?;
+    let past = || err("bad_request", "from: past the end of the log");
+    match Reader::open(&s.log_path(id), from) {
+        Ok(Some(r)) => Ok(Some(r)),
+        Ok(None) => Err(past()),
+        // An ended run's log may just have gone to make room.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (from == 0 || run.state == "ended").then_some(None).ok_or_else(past),
+        Err(e) => Err(internal(e)),
+    }
+}
+
+async fn send_log(svc: &Arc<Service>, account: &str, id: &str, follow: bool, from: u64, mut reader: Option<Reader>, tx: &mpsc::Sender<Bytes>) -> Api<()> {
+    loop {
+        // Whether it has ended comes before the last look at the log: so
+        // after the end nothing is missed.
+        let news = svc.news(id);
+        let (a, r) = (account.to_string(), id.to_string());
+        let (back, lines, run) = blocking(svc, move |s| {
+            let read = |reader: &mut Option<Reader>| {
+                if reader.is_none() {
+                    *reader = open_log(s, &a, &r, from)?;
+                }
+                reader.as_mut().map_or(Ok(vec![]), |x| x.read(LOG_CHUNK).map_err(internal))
+            };
+            let mut recs = read(&mut reader)?;
+            // The run is looked up only once the log has nothing new, not for
+            // every chunk.
+            let mut run = Value::Null;
+            if recs.is_empty() && follow {
+                run = s.run_json(&a, &r)?;
+                recs = read(&mut reader)?;
+            }
+            let lines: String = recs.iter().map(|x| format!("{{\"o\":{},\"s\":\"{}\",\"d\":\"{}\"}}\n", x.next, x.stream, b64(&x.data))).collect();
+            Ok((reader, lines, run))
+        })
+        .await?;
+        reader = back;
+        if !lines.is_empty() {
+            if tx.send(lines.into()).await.is_err() {
+                return Ok(());
+            }
+            continue;
+        }
+        if !follow {
+            return Ok(());
+        }
+        if run["state"] == "ended" {
+            let _ = tx.send(format!("{}\n", json!({ "end": run })).into()).await;
+            return Ok(());
+        }
+        let Some(mut news) = news else { continue };
+        tokio::select! {
+            _ = tx.closed() => return Ok(()),
+            _ = news.changed() => {}
+            _ = tokio::time::sleep(svc.tune.ping) => {
+                if tx.send(Bytes::from_static(b"{\"ping\":1}\n")).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_are_exact() {
+        let of = |m: &str, p: &str| Route::of(&m.parse().unwrap(), p);
+        let id = "r_0123456789abcdef".to_string();
+        assert_eq!(of("POST", "/v1/runs"), Some(Route::Create));
+        assert_eq!(of("GET", &format!("/v1/runs/{id}/logs")), Some(Route::Logs(id.clone())));
+        for (m, p) in [("GET", "/v1/runs/"), ("GET", "/v1/runs/r_x"), ("GET", "/v1/runs/../../etc"), ("GET", "/v1/runs/r_0123456789ABCDEF"), ("DELETE", "/v1/runs"), ("GET", "/"), ("GET", "/v1/me/")] {
+            assert_eq!(of(m, p), None, "{m} {p}");
+        }
+        assert!(valid_month("2026-12") && !valid_month("2026-13") && !valid_month("2026-00") && !valid_month("2026/12") && !valid_month("26-12"));
+    }
+}
