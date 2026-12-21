@@ -6762,6 +6762,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "k5c"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ignore",
+ "k2-winsec",
+ "libc",
+ "rcgen 0.13.2",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "kasuari"
 version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
