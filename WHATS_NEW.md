@@ -3,12 +3,19 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.7-rc.2 — Test release
+
+- **The second test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
+- **New since 0.47.7-rc.1:** agents can add AI models that run on your own computer, and manage the roles of their own databases; one list shows what an agent did; a question an agent asks stays marked until it's answered, and nothing is typed into it; a button shows the documents agents have open; an optional folder fence for each agent on Linux; a workspace can show its tabs as windows (experimental); hosted mail's spam filter learns from what people mark.
+
 ## 0.47.7-rc.1 — Test release
 
 - **The first test release of 0.47.7,** for trying it before everyone else. It has everything listed under 0.47.7 below. It isn't offered as an update; it's installed by hand.
 - **New since 0.47.6:** your agents' sounds are your own, with the server's switches as everyone's default; a database change no longer stops at a table that belongs to another role, and taking a database away from a workspace reports any failure; Cursor starts without asking before each command; an agent that can't start because K5's terminal host can't be reached says so at once; the command line asks once before it uses this computer's key with another address.
 
 ## 0.47.7
+
+This version contains security fixes for agents. Updating is recommended.
 
 ### Databases
 - **Taking a database away from a workspace reports any failure and keeps the grant record until PostgreSQL confirms revocation.**
@@ -18,6 +25,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **`k5 db history` shows each of these steps** and what it changed.
 - **One change to a database at a time:** a second one waits a few seconds for its turn, and is then told to try again.
 - **`k5 db run` leaves `PGSERVICE` and `PGHOSTADDR` out of the command's environment,** so the command always reaches the server its URL names.
+- **Known issue: after going back from a database upgrade,** an App connected since that upgrade can't sign in to the database until you connect it once more: `k5 app db connect <app> --db <db>`. A role an agent added since the upgrade isn't there either: remove it with `k5 db role drop <name> --yes` and add it again.
 
 ### Sounds
 - **Your sounds are your own now.** Turn an agent's sound on or off without changing it for anyone else: in Settings → Notifications → Your agents, with the agent's bell, or from its right-click menu.
@@ -27,18 +35,39 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ### Agents
 - **Cursor now starts without asking before each command, like the other tools:** to have it ask again, take `--force` out of its command in Settings → Language Models → Providers / Models → Launch presets → Cursor Agent → Edit. It doesn't ask about a project's own MCP servers either: the ones you approved stay on, and a new one stays off until you run `cursor-agent mcp enable <name>` in that project's folder.
-- Heartbeat sessions now know which agent they are: k5 whoami answers, and Claude, Pi and Grok heartbeats get their identity brief. Both say it is that heartbeat's scheduled run, not the agent's main session: messages to the agent's address reach the main session, and what only the main session may do is refused in the run (`k5 whoami --json` adds `heartbeat`, the heartbeat's name). A ticket a heartbeat's run opens is marked as the heartbeat's, and with agent names in Activity Monitor on, a run shows as `<agent>.hb-<name>`.
+- **Heartbeat sessions now know which agent they are:** `k5 whoami` answers, and Claude, Pi and Grok heartbeats get their identity brief. Both say it is that heartbeat's scheduled run, not the agent's main session: messages to the agent's address reach the main session, and what only the main session may do is refused in the run (`k5 whoami --json` adds `heartbeat`, the heartbeat's name). A ticket a heartbeat's run opens is marked as the heartbeat's, and with agent names in Activity Monitor on, a run shows as `<agent>.hb-<name>`.
+- **Agents can add AI models that run on your own computer.** `k5 model find` lists the programs K5 can run and the models in Ollama, LM Studio, llama.cpp and vLLM; `draft` and `test` try one, and `add` puts it on the server for everyone. When an agent adds one, a card asks you first and names exactly what will run. None of the local models we tried has passed K5's own test yet, so test yours before you rely on it. More: `k5 model --help`.
+- **An agent's question stays marked until it's answered.** It's cleared as soon as you answer, also in the terminal, and it no longer runs out by itself. A second question in a row and a subagent's question count too.
+- **Nothing is typed where a question may still be open.** Messages, wake-ups and heartbeats wait until it's answered, also after a restart, and the sender is told why.
+- **`k5 activity --agent <name>` shows what one agent did, newest first:** the changes it made with `k5` commands, who it messaged, the permission cards it asked for and the vault secrets it used. Names only, never what was said. An agent reads its own; the Owner and Admins read any agent's. It's kept for 90 days.
+- **Folder fence (Beta), for one agent at a time, on Linux.** A fenced agent sees only its own workspace and temp folder, not other agents' folders. It's off unless you turn it on in the agent's Permissions, and turning it on ends what the agent runs now.
+- **A program of yours that says it waits for a person** stays shown as waiting until it goes on.
+- **An agent's instructions start with K5's command line,** so an agent whose tool reads only the start of `AGENTS.md` still knows it.
 
 ### Servers and agents
 - **An agent that can't start because K5's terminal host can't be reached says so at once,** and names what's missing. It used to wait two seconds and blame the agent's output.
+- **Hosted mail's spam filter learns from what people mark as Junk or Not junk.** While it learns it never moves mail, and its verdict alone never sends a message to Junk. A mail server that already runs keeps its filter as it is until the Owner or an Admin chooses: `k5 hostmail spam filter`.
+
+### Files
+- **K5 reads a service's env file, a `.env` for an import and `--body-file` only if the file has one name.** If it has a second one (a hard link), K5 says so: make a copy and use that.
+
+### Documents
+- **A button in the tab bar shows the documents agents have open without a tab.** An agent can also add its document as a tab: `k5 doc open --tab`.
+- **A new Untitled document stays in the plain editor until you save it for the first time.**
+- **Opening a file that's already open under another spelling of its name** says so, instead of opening it twice.
+- **The first version of a text document is kept** and called Original.
+- **Checkboxes and lists in Markdown** look the same in documents and chats.
 
 ### Command line
 - **The command line asks once before it uses this computer's key with another address.**
-- **The switch for the agent pane (Beta) is here, and no provider can be turned on yet:** `k2 llm pane` lists the providers.
+- **The agent pane (Beta) is included, but switched off:** no provider can be turned on yet. `k5 llm pane` lists the providers.
+- **`k5 db` commands refused because people are being removed** end with exit code 3.
 
 ### Settings
 - **The licences of the open-source code K2 is built with are in the app and every download.** Settings → General → Third-party notices shows the list read-only: every third-party crate in K2's programs and every JavaScript package its interface bundles, once each, with its licence and where its source is, every licence, copyright and NOTICE file they ship, and the licences of the C code some of them build in. The app carries it as `third-party-notices.txt` in its resources (`_up_/resources/` in the Mac app's Resources and in the Windows install folder), and the Linux packages as `THIRD-PARTY-NOTICES.txt` in their `/usr/share/doc` folder, and each release has it beside its downloads. `k2 --third-party-notices` (and `k5`), `k2-daemon --third-party-notices` and `k2-node --third-party-notices` print the same list with no running daemon and no network.
 - **One third-party notices file.** `THIRD-PARTY-NOTICES.txt` now also carries what the separate `THIRD-PARTY-NOTICES.md` held (NOTICE.md, the libgit2 source offer for earlier releases, the fonts' licence and authors' files, Mermaid's bundled list), and it is the one file every download ships: the app, the server `.deb` (`/usr/share/doc/k2-daemon/`), the Arch package (`/usr/share/licenses/`) and the hosted web app's notices page. It names each MPL-2.0 crate's exact source (its crates.io page, upstream repository and commit), carries the licence notices of the C files the PostgreSQL parser builds in and SQLite's dedication to the public domain, and prints each licence text once.
+- **Desktop mode (experimental): a workspace's tabs and drawers as windows on a desktop,** for everyone who uses that workspace. It's off by default; the Owner and Admins turn it on in the workspace's settings.
+- **A paired watch shows under its phone in the list of paired phones,** and either can be ended there. `k5 users phones` lists them, and `k5 users unpair-phone` ends one.
 
 ### Messages
 - **Messages pause, and say so, if the message log can't be upgraded.** 0.47.7 upgrades the table behind `k2 msg log` once, at its first start. If that fails (a full disk, for one), K2 still starts: sends answer `msg_log_upgrading` with what is wrong and what to check, messages from other servers wait with their senders, the log still reads, and the owner gets a notice. K2 tries again every minute, and messages work again the moment it succeeds, with no restart; the notice then closes itself.
@@ -46,6 +75,8 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **A project's dashboard and chat name the agent as its own Thread does.** An agent tile on a project dashboard, and the project chat's point of contact, show the agent's name as the header of its own Thread shows it, and follow a rename at once.
 - **`k2 msg show` says when a message from another server went to the inbox or a Thread:** it reads `landed`. If a restart ends a held message from another server, it goes to the inbox with a note that it may already be typed at the agent's prompt, so check the terminal before acting on it.
 - **`k2 msg verify` says when a held message is still waiting.** A message held because a permission prompt is open on the agent's screen reads "typed in  not yet: waiting for a permission prompt to be answered", not "typed in  no".
+- **The number on the app's icon counts chats, not messages:** one for each agent and one for each project chat with something new.
+- **An agent's Thread messages reach your phone only when that agent is on your Home,** on a server that keeps your Homes. Project chats and permission cards always reach it.
 
 ## 0.47.6 — Agents share documents, and servers can move to K5
 
