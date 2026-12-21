@@ -996,4 +996,76 @@ mod tests {
             assert_eq!(e.hint, "session-bearer-public: not available yet");
         }
     }
+
+    /// An App on record, its layer on with one trusted issuer. All of them on
+    /// one database, so the door login is shared and no Postgres is needed.
+    fn app_with_an_issuer(app: &str) {
+        {
+            let h = k2_core::db::shared();
+            let c = h.lock();
+            c.execute(
+                "INSERT INTO apps (app_id, service_id, owner_workspace, state, created_by, created_at, updated_at) VALUES (?1, ?2, 'ws-demo', 'running', 'test', 1, 1)",
+                rusqlite::params![app, format!("svc-{app}")],
+            )
+            .expect("the App's row");
+        }
+        let layer = Stored {
+            config: DoorConfig {
+                app_id: app.into(),
+                database: "ws_demo_main".into(),
+                database_id: "db-1".into(),
+                authenticator: "ws_demo_main_authenticator".into(),
+                authenticator_secret_ref: "ref-pw".into(),
+                anon: false,
+                service_key_public: false,
+                origins: vec![],
+                schemas: vec!["public".into()],
+                limits: Limits::default(),
+                sub_mode: SubMode::Token,
+                unknown_email: UnknownEmail::Refuse,
+                session_bearer_public: false,
+            },
+            claims_key_ref: "ref-key".into(),
+            users_synced_at: None,
+            created_by: "owner".into(),
+            created_at: 5,
+        };
+        door_config::upsert(&layer, 5).expect("the layer's row");
+        let issuer = json!({ "app": app, "key": "phone", "issuer": "https://issuer.example/demo", "audience": "demo", "jwks": "https://keys.example/jwks.json" });
+        handle(ISSUER_ADD, &Who::Owner, issuer.to_string().as_bytes(), &HashMap::new()).expect("issuer add");
+    }
+
+    /// The App's rows in each table the layer writes: live, issuers, kept.
+    fn rows(app: &str) -> [i64; 3] {
+        let h = k2_core::db::shared();
+        let c = h.lock();
+        ["app_compat", "app_identity_issuers", "app_compat_kept"].map(|t| {
+            c.query_row(&format!("SELECT COUNT(*) FROM {t} WHERE app_id = ?1"), rusqlite::params![app], |r| r.get(0)).expect(t)
+        })
+    }
+
+    /// Uninstalling an App clears its layer and the issuers it trusts, with
+    /// the layer on and with it already off (`off` keeps them, out of force);
+    /// another App's stay.
+    #[test]
+    fn uninstall_clears_the_issuers_on_or_off() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        for app in ["crm", "shop", "desk"] {
+            app_with_an_issuer(app);
+            assert_eq!(rows(app), [1, 1, 0], "{app}: on, with its issuer");
+        }
+        forget_for_uninstall("crm", "svc-crm");
+        assert_eq!(rows("crm"), [0, 0, 0], "uninstalled with the layer on");
+
+        let off = handle(OFF, &Who::Owner, json!({ "app": "shop" }).to_string().as_bytes(), &HashMap::new()).expect("off");
+        assert_eq!(off["kept"], json!(true), "{off}");
+        assert_eq!(rows("shop"), [0, 0, 1], "off keeps the settings and issuers out of force");
+        let kept = door_config::kept("shop").expect("read").expect("kept");
+        assert_eq!(kept.issuers.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["phone"], "the issuer is among what off kept");
+        forget_for_uninstall("shop", "svc-shop");
+        assert_eq!(rows("shop"), [0, 0, 0], "uninstalled with the layer already off");
+
+        assert_eq!(rows("desk"), [1, 1, 0], "another App's stay");
+    }
 }
