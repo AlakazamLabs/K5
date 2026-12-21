@@ -11,6 +11,8 @@
 //! - [`config`]: the settings and the two key files.
 //! - [`store`]: accounts, tokens, runs and the usage ledger (SQLite).
 //! - [`sched`]: what may start now (memory, CPU, fair between accounts).
+//! - [`runlog`]: a run's output on disk; [`logdisk`]: what all of them may
+//!   hold there.
 //! - [`kill`]: the service-wide kill switch.
 //!
 //! A run's env is held in memory only. It is never written to the database,
@@ -19,6 +21,8 @@
 
 pub mod config;
 pub mod kill;
+pub mod logdisk;
+pub mod runlog;
 pub mod sched;
 pub mod store;
 
