@@ -32,10 +32,12 @@
 //! set, and its blocked set with every range root always blocks; and,
 //! since root notes what nft lists for each table right after loading it
 //! ([`load_noted`]), exactly that listing, so a rule changed in place or
-//! a host address taken out of the set counts too. A flushed chain or an
-//! emptied set closes everything just as a lost table does. Then
-//! [`refresh`] under the lock reloads and reopens (an unreadable lease
-//! file closes everything too). Root start closes
+//! a host address taken out of the set counts too, and so does a host
+//! table loaded for another uplink. A replaced nft may list a table in its
+//! own way: every table is then loaded and noted again, and nothing closes.
+//! A flushed chain or an emptied set closes everything just as a lost
+//! table does. Then [`refresh`] under the lock reloads and reopens (an
+//! unreadable lease file closes everything too). Root start closes
 //! everything before its recovery, then reopens each live VM. A VM tap
 //! with no live lease stays down until the sweep. A changed host address
 //! re-renders every VM table (each an atomic replace). The VM range's own
@@ -76,8 +78,8 @@ use serde_json::Value;
 
 use super::vm::{tap_name, VmUids};
 use super::vmnet::{
-    drop_vm_table, host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, VmNetNames, BLOCKED_SET,
-    BLOCKED_V4, FLOWS_MAX, FLOWS_MIN, HOST_TABLE, NEW_BURST_MAX, NEW_PER_SEC_MAX,
+    drop_vm_table, host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, VmNetNames,
+    BLOCKED_SET, BLOCKED_V4, FLOWS_MAX, FLOWS_MIN, HOST_TABLE, NEW_BURST_MAX, NEW_PER_SEC_MAX,
 };
 
 /// Conntrack entries kept for the host itself beside every VM's cap.
@@ -271,6 +273,8 @@ pub struct NetFacts {
     pub foreign_forward: Result<Vec<String>, String>,
     /// The host table as `nft -j` lists it (`None`: not loaded).
     pub host_table: Result<Option<String>, String>,
+    /// What root noted when it loaded it.
+    pub host_note: Option<Note>,
     /// The interfaces.
     pub links: BTreeSet<String>,
     pub host_addrs: Vec<IpAddr>,
@@ -316,7 +320,11 @@ pub fn net_ready(net: Option<&VmNetConfig>, max_vms: u32, f: &NetFacts) -> Resul
     }
     match &f.host_table {
         Ok(Some(j)) => {
-            if let Err(e) = p.host_shape().and_then(|s| table_holds(j, HOST_TABLE, &s, &[])) {
+            let noted = || match (&f.host_note, host_table(&p.uplink)) {
+                (Some(n), Ok(s)) => n.differs(j, Some(&s)).map_or(Ok(()), Err),
+                _ => Ok(()),
+            };
+            if let Err(e) = p.host_shape().and_then(|s| table_holds(j, HOST_TABLE, &s, &[])).and_then(|()| noted()) {
                 why.push(format!(
                     "the {HOST_TABLE} table isn't as root loads it ({e}); root reloads it before any forwarding"
                 ));
@@ -502,9 +510,10 @@ pub fn bad_tables<'a>(
     taps: impl IntoIterator<Item = &'a String>,
     tables: &BTreeSet<String>,
     list: &dyn Fn(&str) -> Result<String, String>,
-    noted: &BTreeMap<String, String>,
+    noted: &BTreeMap<String, Note>,
 ) -> Vec<(String, String)> {
     let (host, vm, blocks) = (p.host_shape(), p.vm_shape(), p.must_block());
+    let host_script = host_table(&p.uplink);
     let check = |t: &str, shape: &Result<TableShape, String>, blocks: &[Cidr]| -> Option<String> {
         if !tables.contains(t) {
             return Some("gone".into());
@@ -520,10 +529,8 @@ pub fn bad_tables<'a>(
         if let Err(e) = table_holds(&j, t, shape, blocks) {
             return Some(e);
         }
-        match noted.get(t) {
-            Some(n) if *n != j => Some(format!("not what root loaded: {}", listing_diff(n, &j))),
-            _ => None,
-        }
+        let n = noted.get(t)?;
+        n.differs(&j, if t == HOST_TABLE { host_script.as_deref().ok() } else { None })
     };
     let mut out: Vec<(String, String)> = std::iter::once(HOST_TABLE.to_string())
         .filter_map(|t| check(&t, &host, &[]).map(|w| (t, w)))
@@ -533,12 +540,55 @@ pub fn bad_tables<'a>(
     out
 }
 
-/// What differs between two `nft -j` listings of a table, briefly: the
-/// first item only one of them has (a rule, a set with its elements, a
-/// chain). Pure.
-pub fn listing_diff(noted: &str, now: &str) -> String {
-    let items = |j: &str| -> Vec<Value> { serde_json::from_str::<Value>(j).ok().and_then(|v| v["nftables"].as_array().cloned()).unwrap_or_default() };
-    let (a, b) = (items(noted), items(now));
+/// A table as `nft -j` lists it: its items (chains, rules, sets), apart
+/// from nft's word about itself (its version).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listing {
+    pub nft: Value,
+    pub items: Vec<Value>,
+}
+
+impl Listing {
+    pub fn parse(json: &str) -> Result<Self, String> {
+        let v: Value = serde_json::from_str(json).map_err(|e| format!("nft -j: {e}"))?;
+        let all = v["nftables"].as_array().ok_or("nft -j: no nftables array")?;
+        Ok(Listing {
+            nft: all.iter().find_map(|i| i.get("metainfo")).cloned().unwrap_or(Value::Null),
+            items: all.iter().filter(|i| i.get("metainfo").is_none()).cloned().collect(),
+        })
+    }
+}
+
+/// What root loaded into a table: the script, and what nft listed for it
+/// right after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub script: String,
+    pub listing: Listing,
+}
+
+impl Note {
+    /// Why `json`, the table as nft lists it now, isn't what root loaded.
+    /// `script`: what root would load now, if that must be the same too
+    /// (the host table names the uplink). Values are compared, not text.
+    /// Another nft than the one that made the note may list the same table
+    /// in its own way, so its listing decides nothing here:
+    /// [`refresh`] loads every table again and notes it anew. Pure.
+    pub fn differs(&self, json: &str, script: Option<&str>) -> Option<String> {
+        if script.is_some_and(|s| s != self.script) {
+            return Some("loaded for another uplink".into());
+        }
+        match Listing::parse(json) {
+            Err(e) => Some(e),
+            Ok(now) if now.items == self.listing.items || now.nft != self.listing.nft => None,
+            Ok(now) => Some(format!("not what root loaded: {}", listing_diff(&self.listing.items, &now.items))),
+        }
+    }
+}
+
+/// What differs between two listings of a table, briefly: the first item
+/// only one of them has (a rule, a set with its elements, a chain). Pure.
+pub fn listing_diff(a: &[Value], b: &[Value]) -> String {
     let short = |v: &Value| {
         let s = v.to_string();
         if s.len() > 240 {
@@ -667,9 +717,13 @@ fn find_prog(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// How [`run`]'s error starts when the program never ran: not there, not
+/// startable, or without a library it needs (the loader's exit 127).
+const CANT_RUN: &str = "can't run ";
+
 fn run(name: &str, args: &[String], stdin: Option<&str>) -> Result<String, String> {
     use std::io::Write;
-    let prog = find_prog(name).ok_or_else(|| format!("{name} not found"))?;
+    let prog = find_prog(name).ok_or_else(|| format!("{CANT_RUN}{name}: not found"))?;
     let mut child = std::process::Command::new(prog)
         .args(args)
         .env_clear()
@@ -679,7 +733,7 @@ fn run(name: &str, args: &[String], stdin: Option<&str>) -> Result<String, Strin
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{name}: {e}"))?;
+        .map_err(|e| format!("{CANT_RUN}{name}: {e}"))?;
     if let Some(s) = stdin {
         child.stdin.take().expect("piped").write_all(s.as_bytes()).map_err(|e| format!("{name}: {e}"))?;
     }
@@ -687,7 +741,8 @@ fn run(name: &str, args: &[String], stdin: Option<&str>) -> Result<String, Strin
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(format!("{name} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        let cant = if out.status.code() == Some(127) { CANT_RUN } else { "" };
+        Err(format!("{cant}{name} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
     }
 }
 
@@ -703,26 +758,48 @@ pub fn nft_load(script: &str) -> Result<(), String> {
 /// What nft listed for each table of ours right after root loaded it
 /// ([`load_noted`]); the watch's look holds this lock too, so it never
 /// compares a table half way through a load.
-fn noted() -> &'static Mutex<BTreeMap<String, String>> {
-    static N: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+fn noted() -> &'static Mutex<BTreeMap<String, Note>> {
+    static N: OnceLock<Mutex<BTreeMap<String, Note>>> = OnceLock::new();
     N.get_or_init(Default::default)
 }
 
-fn noted_lock() -> std::sync::MutexGuard<'static, BTreeMap<String, String>> {
+fn noted_lock() -> std::sync::MutexGuard<'static, BTreeMap<String, Note>> {
     noted().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Load `script` (one atomic `nft -f -`) into `table`, then note what nft
-/// lists for it, both under the notes' lock ([`bad_tables`]). If it can't
-/// be listed, no note: the shape check alone holds for it.
+/// lists for it, both under the notes' lock ([`bad_tables`]).
 pub fn load_noted(table: &str, script: &str) -> Result<(), String> {
-    let mut n = noted_lock();
-    let r = nft_load(script);
-    match r.as_ref().ok().and_then(|()| table_json(table).ok()) {
-        Some(j) => n.insert(table.to_string(), j),
-        None => n.remove(table),
-    };
-    r
+    load_noted_with(&mut noted_lock(), table, script, &nft_load, &table_json)
+}
+
+/// [`load_noted`] with its two steps given. A load that fails leaves the
+/// table as it was, and so its note. A table that loads but can't be
+/// listed is an error: nothing opens on a table no one can vouch for.
+fn load_noted_with(
+    n: &mut BTreeMap<String, Note>,
+    table: &str,
+    script: &str,
+    load: &dyn Fn(&str) -> Result<(), String>,
+    list: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    load(script)?;
+    match list(table).and_then(|j| Listing::parse(&j)) {
+        Ok(listing) => {
+            let script = script.to_string();
+            n.insert(table.to_string(), Note { script, listing });
+            Ok(())
+        }
+        Err(e) => {
+            n.remove(table);
+            Err(format!("{table} is loaded, but can't be listed: {e}"))
+        }
+    }
+}
+
+/// Was any of `tables` noted by another nft than `nft`?
+fn noted_by_another(n: &BTreeMap<String, Note>, tables: &[&str], nft: &Value) -> bool {
+    tables.iter().any(|t| n.get(*t).is_some_and(|n| n.listing.nft != *nft))
 }
 
 /// A table of ours is gone: its note too.
@@ -865,15 +942,36 @@ pub fn ct_flush_mark(_mark: u32) -> Result<(), String> {
     Err("conntrack: Linux only".into())
 }
 
+/// How long a read waits for an nft that can't run at all (its package is
+/// being replaced): that says nothing about the tables.
+const NFT_AWAY: Duration = Duration::from_secs(2);
+
+/// `nft -j <args>`, a read. An nft that can't start is tried again for
+/// [`NFT_AWAY`]; one that runs and fails isn't.
+fn nft_read(args: &[&str]) -> Result<String, String> {
+    let args: Vec<String> = std::iter::once("-j").chain(args.iter().copied()).map(String::from).collect();
+    again_while_away(NFT_AWAY, &|| run("nft", &args, None))
+}
+
+fn again_while_away(max: Duration, read: &dyn Fn() -> Result<String, String>) -> Result<String, String> {
+    let end = std::time::Instant::now() + max;
+    loop {
+        match read() {
+            Err(e) if e.starts_with(CANT_RUN) && std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(100)),
+            r => return r,
+        }
+    }
+}
+
 /// The inet tables loaded now.
 pub fn tables_now() -> Result<BTreeSet<String>, String> {
-    inet_tables(&run("nft", &strs(&["-j", "list", "tables"]), None)?)
+    inet_tables(&nft_read(&["list", "tables"])?)
 }
 
 /// `nft -j list table inet <t>`; for a VM's table its arp half too, as one
 /// list.
 pub fn table_json(t: &str) -> Result<String, String> {
-    let list = |family: &str| run("nft", &strs(&["-j", "list", "table", family, t]), None);
+    let list = |family: &str| nft_read(&["list", "table", family, t]);
     let inet = list("inet")?;
     if is_vm_table(t) {
         join_listings(&inet, &list("arp")?)
@@ -896,7 +994,7 @@ pub fn join_listings(a: &str, b: &str) -> Result<String, String> {
 /// The forward drops K2 doesn't own: nft's, and a legacy iptables
 /// `filter` table if one is loaded (its policy isn't read here).
 pub fn foreign_forward_now() -> Result<Vec<String>, String> {
-    let mut d = foreign_forward_drops(&run("nft", &strs(&["-j", "list", "chains"]), None)?)?;
+    let mut d = foreign_forward_drops(&nft_read(&["list", "chains"])?)?;
     if let Ok(t) = std::fs::read_to_string("/proc/net/ip_tables_names") {
         if t.lines().any(|l| l.trim() == "filter") {
             d.push("a legacy iptables filter table is loaded (its FORWARD policy isn't read here)".into());
@@ -1008,6 +1106,7 @@ pub fn facts_now(net: bool) -> NetFacts {
             }),
         ipv6_forwarding: read_sysctl(Path::new("/proc/sys/net/ipv6/conf/all/forwarding")).map(|s| s != "0"),
         foreign_forward: foreign_forward_now(),
+        host_note: noted_lock().get(HOST_TABLE).cloned(),
         host_table: tables_now().and_then(|t| if t.contains(HOST_TABLE) { table_json(HOST_TABLE).map(Some) } else { Ok(None) }),
         links: links_now(),
         host_addrs: host_addrs_now(),
@@ -1048,13 +1147,17 @@ impl SystemNet {
     }
 
     /// The uplink's forwarding on: noted first, so a restart can turn it
-    /// off. Only after the host table is there as root renders it
-    /// (reloaded if it isn't).
+    /// off. Only after the host table is there as root loaded it for this
+    /// uplink (loaded again if it isn't).
     fn uplink_on(&self, uplink: &str) -> Result<(), String> {
-        let shape = shape_of(&host_table(uplink)?)?;
-        let holds = tables_now()?.contains(HOST_TABLE) && table_json(HOST_TABLE).and_then(|j| table_holds(&j, HOST_TABLE, &shape, &[])).is_ok();
+        let script = host_table(uplink)?;
+        let holds = tables_now()?.contains(HOST_TABLE) && {
+            let n = noted_lock();
+            n.get(HOST_TABLE)
+                .is_some_and(|n| n.script == script && table_json(HOST_TABLE).and_then(|j| Listing::parse(&j)).is_ok_and(|l| l == n.listing))
+        };
         if !holds {
-            load_noted(HOST_TABLE, &host_table(uplink)?)?;
+            load_noted(HOST_TABLE, &script)?;
         }
         std::fs::write(self.uplink_file(), uplink).map_err(|e| format!("{}: {e}", self.uplink_file().display()))?;
         write_sysctl(&forwarding_path(uplink), "1")
@@ -1503,8 +1606,13 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
         }
     };
     let addrs = blockable_addrs(p);
-    let changed = rendered().lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&addrs);
-    let bad = bad_tables(p, vms.iter().map(|v| &v.2), &tables, &table_json, &noted_lock());
+    let (bad, another_nft) = {
+        let n = noted_lock();
+        let of: Vec<&str> = std::iter::once(HOST_TABLE).chain(vms.iter().map(|v| v.2.as_str())).collect();
+        let nft = table_json(HOST_TABLE).and_then(|j| Listing::parse(&j)).map(|l| l.nft);
+        (bad_tables(p, vms.iter().map(|v| &v.2), &tables, &table_json, &n), nft.is_ok_and(|v| noted_by_another(&n, &of, &v)))
+    };
+    let changed = another_nft || rendered().lock().unwrap_or_else(|e| e.into_inner()).as_ref() != Some(&addrs);
     let holds = |t: &str| !bad.iter().any(|(b, _)| b == t);
     let states: Vec<TapState> = vms
         .iter()
@@ -1553,9 +1661,14 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
     match fix_for(&states, holds(HOST_TABLE), forwarding_on(&p.uplink), changed) {
         Fix::Nothing => {}
         Fix::Rerender => {
-            if load_all(&mut out) {
+            let host = host_table(&p.uplink).and_then(|s| load_noted(HOST_TABLE, &s)).map_err(|e| out.push(format!("VM network: reload {HOST_TABLE}: {e}")));
+            if host.is_ok() && load_all(&mut out) {
                 *rendered().lock().unwrap_or_else(|e| e.into_inner()) = Some(addrs.clone());
-                out.push(format!("VM network: the host's addresses changed; {} VM table(s) re-rendered", vms.len()));
+                let why = if another_nft { "nft changed" } else { "the host's addresses changed" };
+                out.push(format!("VM network: {why}; {} VM table(s) re-rendered", vms.len()));
+            } else {
+                // Tables with the old addresses let a guest reach the new ones.
+                out.extend(close_all(&net.state_dir, Some(&p.uplink), "a reload failed"));
             }
         }
         Fix::CloseAndReload { missing } => {
@@ -1791,6 +1904,7 @@ mod tests {
             ipv6_forwarding: Ok(false),
             foreign_forward: Ok(vec![]),
             host_table: Ok(Some(HOST_JSON.into())),
+            host_note: None,
             links: ["lo", "eno1"].iter().map(|s| s.to_string()).collect(),
             host_addrs: vec!["203.0.113.154".parse().unwrap()],
             ct_flush: Ok(()),
@@ -1888,6 +2002,20 @@ mod tests {
                     ..facts()
                 },
                 "isn't loaded",
+            ),
+            (
+                NetFacts {
+                    host_note: Some(note(&host_table("eno2").unwrap(), HOST_JSON)),
+                    ..facts()
+                },
+                "k2vm_host table isn't as root loads it (loaded for another uplink)",
+            ),
+            (
+                NetFacts {
+                    host_note: Some(note(&host_table("eno1").unwrap(), &HOST_JSON.replace("\"handle\": 2", "\"handle\": 9"))),
+                    ..facts()
+                },
+                "k2vm_host table isn't as root loads it (not what root loaded",
             ),
             (
                 NetFacts {
@@ -2103,7 +2231,7 @@ mod tests {
         let t = "k2vf29c4549775c".to_string();
         let tables: BTreeSet<String> = [HOST_TABLE, t.as_str()].iter().map(|s| s.to_string()).collect();
         let loaded = vm_json(&t, 0);
-        let notes: BTreeMap<String, String> = [(t.clone(), loaded.clone()), (HOST_TABLE.to_string(), HOST_JSON.to_string())].into_iter().collect();
+        let notes: BTreeMap<String, Note> = [(t.clone(), note("", &loaded)), (HOST_TABLE.to_string(), note(&host_table("eno1").unwrap(), HOST_JSON))].into_iter().collect();
         let listing = |j: String| move |x: &str| -> Result<String, String> { Ok(if x == HOST_TABLE { HOST_JSON.to_string() } else { j.clone() }) };
         assert_eq!(bad_tables(&p, [&t], &tables, &listing(loaded.clone()), &notes), vec![]);
         // One rule of from_vm replaced in place: same count.
@@ -2124,7 +2252,7 @@ mod tests {
             }
         });
         table_holds(&loaded, &t, &p.vm_shape().unwrap(), &p.must_block()).expect("the must-block ranges alone see nothing");
-        let noted_host: BTreeMap<String, String> = [(t.clone(), with_host)].into_iter().collect();
+        let noted_host: BTreeMap<String, Note> = [(t.clone(), note("", &with_host))].into_iter().collect();
         let bad = bad_tables(&p, [&t], &tables, &listing(loaded.clone()), &noted_host);
         assert_eq!(bad.len(), 1, "{bad:?}");
         assert!(bad[0].1.contains("\"set\""), "{bad:?}");
@@ -2133,7 +2261,81 @@ mod tests {
         assert!(bad_tables(&p, [&t], &tables, &listing(extra.clone()), &BTreeMap::new())[0].1.contains("chain sneak isn't root's"));
         let set = edit(&loaded, |i| i.push(serde_json::json!({"set": {"family": "inet", "table": t, "name": "sneak", "type": "ipv4_addr", "handle": 998}})));
         assert!(table_holds(&set, &t, &p.vm_shape().unwrap(), &[]).unwrap_err().contains("set sneak isn't root's"));
-        assert!(listing_diff(&loaded, &loaded).contains("order"));
+        // The host table loaded for another uplink.
+        let other = net_plan_with_uplink("eno2");
+        let bad = bad_tables(&other, [&t], &tables, &listing(loaded.clone()), &notes);
+        assert_eq!(bad, vec![(HOST_TABLE.to_string(), "loaded for another uplink".to_string())]);
+    }
+
+    fn note(script: &str, json: &str) -> Note {
+        Note {
+            script: script.into(),
+            listing: Listing::parse(json).unwrap(),
+        }
+    }
+
+    fn net_plan_with_uplink(uplink: &str) -> NetPlan {
+        VmNetConfig { uplink: uplink.into(), ..cfg() }.check(16).unwrap()
+    }
+
+    /// Tables are compared as values, apart from what nft says of itself:
+    /// a replaced nft closes nothing, and every table it didn't note is
+    /// loaded and noted again.
+    #[test]
+    fn a_replaced_nft_closes_no_vm() {
+        let host = |j: &str| note(&host_table("eno1").unwrap(), HOST_JSON).differs(j, Some(&host_table("eno1").unwrap()));
+        assert_eq!(host(HOST_JSON), None);
+        // The same values, written another way.
+        let same = serde_json::to_string(&serde_json::from_str::<Value>(HOST_JSON).unwrap()).unwrap();
+        assert_ne!(same, HOST_JSON);
+        assert_eq!(host(&same), None);
+        // Another nft, the same listing or its own form of it.
+        let newer = HOST_JSON.replace("1.0.9", "1.1.3");
+        assert_ne!(newer, HOST_JSON);
+        assert_eq!(host(&newer), None);
+        assert_eq!(host(&newer.replace("\"handle\": 2", "\"handle\": 2, \"comment\": \"x\"")), None);
+        // The same nft and another listing is a changed table.
+        assert!(host(&HOST_JSON.replace("\"handle\": 2", "\"handle\": 9")).unwrap().starts_with("not what root loaded"));
+        let n: BTreeMap<String, Note> = [(HOST_TABLE.to_string(), note("", HOST_JSON))].into_iter().collect();
+        let nft = |j: &str| Listing::parse(j).unwrap().nft;
+        assert!(!noted_by_another(&n, &[HOST_TABLE, "k2v0123456789ab"], &nft(HOST_JSON)));
+        assert!(noted_by_another(&n, &[HOST_TABLE], &nft(&newer)));
+    }
+
+    /// A read waits for an nft that can't run at all, not for one that ran
+    /// and failed.
+    #[test]
+    fn a_read_waits_only_for_an_nft_that_cannot_run() {
+        let calls = std::cell::Cell::new(0);
+        let read = |fail: &'static str, times: u32| {
+            calls.set(0);
+            again_while_away(Duration::from_secs(2), &|| {
+                calls.set(calls.get() + 1);
+                if calls.get() <= times { Err(fail.to_string()) } else { Ok("{}".into()) }
+            })
+        };
+        assert_eq!(read("can't run nft: not found", 2).unwrap(), "{}");
+        assert_eq!(calls.get(), 3);
+        assert!(read("nft -j list tables: Operation not permitted", 2).is_err());
+        assert_eq!(calls.get(), 1);
+        assert!(again_while_away(Duration::ZERO, &|| Err("can't run nft: not found".into())).is_err());
+        assert!(run("no-such-program-here", &[], None).unwrap_err().starts_with(CANT_RUN));
+    }
+
+    /// A load that fails keeps the table's note (the table is as it was);
+    /// one that can't be listed is an error, so nothing opens on it.
+    #[test]
+    fn a_table_is_noted_only_when_it_is_loaded_and_listed() {
+        let ok = |_: &str| -> Result<(), String> { Ok(()) };
+        let list = |_: &str| -> Result<String, String> { Ok(HOST_JSON.into()) };
+        let mut n = BTreeMap::new();
+        load_noted_with(&mut n, HOST_TABLE, "one", &ok, &list).unwrap();
+        assert_eq!(n[HOST_TABLE], note("one", HOST_JSON));
+        assert!(load_noted_with(&mut n, HOST_TABLE, "two", &|_| Err("nft: planted".into()), &list).is_err());
+        assert_eq!(n[HOST_TABLE].script, "one");
+        let e = load_noted_with(&mut n, HOST_TABLE, "two", &ok, &|_| Err("nft: planted".into())).unwrap_err();
+        assert!(e.contains("can't be listed"), "{e}");
+        assert!(n.is_empty());
     }
 
     /// With only `[microvm.net]` set, a host with the kernel's usual
