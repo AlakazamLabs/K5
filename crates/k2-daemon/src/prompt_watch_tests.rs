@@ -98,6 +98,27 @@ fn cursors_question_about_a_tool_needs_you() {
     }
 }
 
+/// A question read from Cursor's screen right after it reported a command
+/// makes the row wait, and the row waits until Cursor's next word: so does a
+/// message, whatever the screen shows meanwhile.
+#[test]
+fn a_message_held_by_cursors_row_goes_in_at_its_next_word() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("cursor-agent");
+    let says = |rig: &Rig, event: &str| hook_of(HookSource::Cursor, rig, &format!(r#"{{"hook_event_name":"{event}"}}"#), chrono::Utc::now().timestamp_millis());
+    says(&rig, "beforeSubmitPrompt");
+    says(&rig, "beforeShellExecution");
+    rig.scene("sandbox");
+    wait_until(&rig, "its question never showed", |r| row(r)["display"] == "waiting");
+    let answer = crate::workspace_msg::deliver_live(&rig.id(), "good morning", "sales", "", false, crate::workspace_msg::DEFAULT_WAKE_TIMEOUT);
+    assert_eq!(serde_json::to_value(&answer).expect("answer")["state"], "held_at_prompt");
+    rig.scene("quoted");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(rig.received(), Vec::<String>::new(), "the row still waits");
+    says(&rig, "stop");
+    assert_eq!(rig.wait_received(1), vec!["[from sales] good morning".to_string()]);
+}
+
 /// The field case. A subagent's prompt is answered in the terminal and its
 /// command runs on: no hook comes. The held message goes in, and the row
 /// and the strip say the agent works, all within a moment.

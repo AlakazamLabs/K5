@@ -94,7 +94,7 @@ impl Rig {
     /// dialog), `trap` (idle until text lands in the input box, then a
     /// prompt opens), `other` (a view with neither), `menu` (one K2 doesn't know), `prose` (an agent's text that reads like
     /// a question); Cursor's `tool` and `sandbox` (an MCP tool, a command
-    /// outside the sandbox).
+    /// outside the sandbox) and `lookalike` (text that draws one).
     pub fn scene(&mut self, scene: &str) {
         self.n += 1;
         let tmp = self.dir.join("scene.new");

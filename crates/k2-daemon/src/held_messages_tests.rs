@@ -79,6 +79,27 @@ fn cursors_questions_are_never_answered_by_a_message() {
     }
 }
 
+/// A hold ends with the screen that shows no question, whether one was open
+/// or an agent's text only looked like one: the list is transcript by then,
+/// over the input box, and the message goes in within moments.
+#[test]
+fn a_hold_on_cursor_ends_with_the_next_screen() {
+    let _db = k2_core::db::scoped_for_test();
+    for first in ["tool", "lookalike"] {
+        let mut rig = Rig::start("cursor-agent");
+        rig.scene(first);
+        assert_held(&send(&rig, "good morning"));
+        assert_untouched(&rig, first);
+        rig.scene("quoted");
+        let since = std::time::Instant::now();
+        assert_eq!(rig.wait_received(1), vec!["[from sales] good morning".to_string()], "{first}");
+        assert!(since.elapsed() < Duration::from_secs(15), "{first}: it waited {:?} for a screen that asks nothing", since.elapsed());
+        // The next one isn't held at all.
+        let next = send(&rig, "and another");
+        assert_eq!((next["success"].as_bool(), next.get("state")), (Some(true), None), "{first}: {next}");
+    }
+}
+
 #[test]
 fn two_held_messages_keep_their_order() {
     let _db = k2_core::db::scoped_for_test();
