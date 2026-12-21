@@ -729,10 +729,14 @@ fn release_locked(h: &VmHost, leases: &mut VmLeaseFile, key: &str) -> Result<VmR
     }
     let ids = (h.ids)(h.cfg.ids.ids(i));
     for uid in [ids.vmm, ids.worker] {
-        for p in h.probe.pids(uid) {
-            h.probe.kill(p, uid);
-        }
-        let left = h.probe.pids(uid);
+        let left = h.probe.pids(uid).and_then(|pids| {
+            pids.into_iter().for_each(|p| h.probe.kill(p, uid));
+            h.probe.pids(uid)
+        });
+        let left = match left {
+            Ok(l) => l,
+            Err(why) => return Ok(VmRelease::Stopping { why }),
+        };
         if !left.is_empty() {
             return Ok(VmRelease::Stopping {
                 why: format!("uid {uid} still runs {left:?}"),
@@ -1603,6 +1607,8 @@ mod tests {
         stops: RefCell<Vec<String>>,
         /// Units whose state can't be read.
         unreadable: RefCell<Vec<String>>,
+        /// `/proc` can't be read.
+        no_proc: RefCell<bool>,
         quota: Recorded,
         net: RecordedNet,
     }
@@ -1628,8 +1634,11 @@ mod tests {
             self.stops.borrow_mut().extend(units.iter().cloned());
             self.ended.borrow_mut().retain(|u| !units.contains(u));
         }
-        fn pids(&self, _uid: u32) -> Vec<i32> {
-            vec![]
+        fn pids(&self, uid: u32) -> Result<Vec<i32>, String> {
+            if *self.no_proc.borrow() {
+                return Err(format!("the processes of uid {uid} can't be read: planted"));
+            }
+            Ok(vec![])
         }
         fn kill(&self, _pid: i32, _uid: u32) {}
         fn exists(&self, path: &Path) -> bool {
@@ -1638,8 +1647,8 @@ mod tests {
         fn id_named(&self, _id: u32) -> bool {
             false
         }
-        fn owner(&self, _path: &Path) -> Option<(u32, u32)> {
-            None
+        fn owner(&self, _path: &Path) -> Result<Option<(u32, u32)>, String> {
+            Ok(None)
         }
         fn any_vm_unit_loaded(&self) -> bool {
             !self.live.borrow().is_empty()
@@ -2496,6 +2505,25 @@ mod tests {
         assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
         assert_eq!(q.quota.limit_of(QuotaKind::User, ids.vmm), Some(0));
         assert_eq!(q.quota.project_of(ino), Some(0));
+    }
+
+    /// Processes that can't be read are not none: a release takes nothing,
+    /// says why and keeps the lease until they can be.
+    #[test]
+    fn a_release_waits_while_the_processes_can_t_be_read() {
+        let f = fx("no-proc");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let o = op_net(&f, &key(91), VmNetwork::Public);
+        start_vm(&h, &o, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+        *q.no_proc.borrow_mut() = true;
+        let VmRelease::Stopping { why } = rel(&h, &o.start.key).unwrap() else { panic!("released on no proof") };
+        assert!(why.contains("can't be read"), "{why}");
+        assert!(leased(&f, &o.start.key));
+        assert!(f.cfg.data_dir.join("jail/firecracker").join(&o.start.key).exists(), "its jail stays");
+        assert_eq!(q.net.log.borrow().len(), 1, "its network stays: {:?}", q.net.log.borrow());
+        *q.no_proc.borrow_mut() = false;
+        assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
     }
 
     /// The undo of a failed start holds the VM lock only as long as it must:

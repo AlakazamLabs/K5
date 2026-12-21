@@ -232,17 +232,53 @@ fn kill_orphan_if_still(_pid: i32, _uid: u32) {}
 
 /// Every process of `uid` (from /proc; Linux).
 pub(crate) fn pids_of(uid: u32) -> Vec<i32> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
-    for e in rd.flatten() {
+    scan(Path::new("/proc"), uid).0
+}
+
+/// [`pids_of`] for a caller that takes "none" as proof: an error if any of
+/// `/proc` can't be read, apart from a process that ended meanwhile.
+pub(crate) fn pids_checked(uid: u32) -> Result<Vec<i32>, String> {
+    pids_in(Path::new("/proc"), uid)
+}
+
+fn pids_in(proc: &Path, uid: u32) -> Result<Vec<i32>, String> {
+    match scan(proc, uid) {
+        (pids, None) => Ok(pids),
+        (_, Some(e)) => Err(format!("the processes of uid {uid} can't be read: {e}")),
+    }
+}
+
+/// The processes of `uid` under `proc`, and what couldn't be read.
+fn scan(proc: &Path, uid: u32) -> (Vec<i32>, Option<String>) {
+    let (mut out, mut bad) = (Vec::new(), None);
+    let rd = match std::fs::read_dir(proc) {
+        Ok(rd) => rd,
+        Err(e) => return (out, Some(format!("{}: {e}", proc.display()))),
+    };
+    for e in rd {
+        let e = match e {
+            Ok(e) => e,
+            Err(e) => {
+                bad = Some(format!("{}: {e}", proc.display()));
+                continue;
+            }
+        };
         let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        let Ok(st) = std::fs::read_to_string(e.path().join("status")) else { continue };
-        let real = st.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_whitespace().next()?.parse::<u32>().ok());
-        if real == Some(uid) {
-            out.push(pid);
+        let real = match std::fs::read_to_string(e.path().join("status")) {
+            Ok(st) => st.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_whitespace().next()?.parse::<u32>().ok()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(e) => {
+                bad = Some(format!("{pid}: {e}"));
+                continue;
+            }
+        };
+        match real {
+            Some(u) if u == uid => out.push(pid),
+            Some(_) => {}
+            None => bad = Some(format!("{pid}: no uid in its status")),
         }
     }
-    out
+    (out, bad)
 }
 
 impl Executor {
@@ -644,6 +680,31 @@ impl Executor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "No process of this uid" needs every process read: only one that is
+    /// gone may be missing.
+    #[test]
+    fn processes_that_can_t_be_read_are_not_none() {
+        let d = std::env::temp_dir().join(format!("k2-pids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(pids_in(&d, 7).unwrap_err().starts_with("the processes of uid 7 can't be read"));
+        for (pid, status) in [("12", "Name:\tx\nUid:\t7\t7\t7\t7\n"), ("13", "Uid:\t8\t8\t8\t8\n"), ("self", "")] {
+            std::fs::create_dir_all(d.join(pid)).unwrap();
+            std::fs::write(d.join(pid).join("status"), status).unwrap();
+        }
+        // Gone between the listing and the read.
+        std::fs::create_dir_all(d.join("14")).unwrap();
+        assert_eq!(pids_in(&d, 7), Ok(vec![12]));
+        assert_eq!(pids_in(&d, 9), Ok(vec![]));
+        // One that can't be read, and one with no uid.
+        std::fs::create_dir_all(d.join("15/status")).unwrap();
+        assert!(pids_in(&d, 9).unwrap_err().contains("15: "));
+        assert_eq!(scan(&d, 7).0, [12], "what was read is still told");
+        std::fs::remove_dir_all(d.join("15")).unwrap();
+        std::fs::write(d.join("13/status"), "Name:\tx\n").unwrap();
+        assert!(pids_in(&d, 9).unwrap_err().contains("no uid"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn ids_file_round_trips_and_starts_at_the_first_id() {

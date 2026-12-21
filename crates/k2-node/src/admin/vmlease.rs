@@ -239,16 +239,18 @@ pub trait VmProbe {
     }
     /// Tell the units to stop (and forget a failure), without waiting.
     fn stop(&self, units: &[String]);
-    /// Every process running as `uid`.
-    fn pids(&self, uid: u32) -> Vec<i32>;
+    /// Every process running as `uid`; an error if they can't be read:
+    /// never none, which would prove a VM gone.
+    fn pids(&self, uid: u32) -> Result<Vec<i32>, String>;
     /// SIGKILL `pid` if it still runs as `uid`.
     fn kill(&self, pid: i32, uid: u32);
     /// The path exists (no link followed; unknown = exists).
     fn exists(&self, path: &Path) -> bool;
     /// The passwd or group database names this id.
     fn id_named(&self, id: u32) -> bool;
-    /// The path's owner and group, not following a link (`None`: missing).
-    fn owner(&self, path: &Path) -> Option<(u32, u32)>;
+    /// The path's owner and group, not following a link (`None`: missing;
+    /// an error if they can't be read).
+    fn owner(&self, path: &Path) -> Result<Option<(u32, u32)>, String>;
     /// Any `k2vm-*` unit is loaded, in any state (unknown = yes).
     fn any_vm_unit_loaded(&self) -> bool;
     /// The directory has any entry (missing = no; unknown = yes).
@@ -267,12 +269,12 @@ pub fn prove_free(range: &VmIdRange, index: u32, l: &VmLease, probe: &dyn VmProb
     }
     let ids = range.ids(index);
     for uid in [ids.vmm, ids.worker] {
-        let pids = probe.pids(uid);
+        let pids = probe.pids(uid)?;
         if !pids.is_empty() {
             for p in &pids {
                 probe.kill(*p, uid);
             }
-            let left = probe.pids(uid);
+            let left = probe.pids(uid)?;
             if !left.is_empty() {
                 return Err(format!("uid {uid} still runs process(es) {left:?}"));
             }
@@ -282,7 +284,7 @@ pub fn prove_free(range: &VmIdRange, index: u32, l: &VmLease, probe: &dyn VmProb
         return Err(format!("its last jail {} is still there", l.jail.display()));
     }
     for k in &l.kept {
-        if let Some((uid, gid)) = probe.owner(k) {
+        if let Some((uid, gid)) = probe.owner(k)? {
             if [ids.vmm, ids.worker].contains(&uid) || gid == ids.gid {
                 return Err(format!("kept file {} is still owned by its ids", k.display()));
             }
@@ -317,6 +319,9 @@ pub fn lease(f: &mut VmLeaseFile, range: &VmIdRange, jail_base: &Path, key: &str
         return Err(AdminRefusal::new(VM_KEY_IN_USE, format!("{} exists", jail.display())));
     }
     let start = f.cursor % range.slots;
+    // While nobody can say what runs, no index is free: said once, not
+    // found out for each.
+    probe.pids(range.ids(start).vmm).map_err(|e| AdminRefusal::new(k2_node_proto::admin::code::FAILED, e))?;
     for step in 0..range.slots {
         let i = (start + step) % range.slots;
         let ids = range.ids(i);
@@ -330,7 +335,7 @@ pub fn lease(f: &mut VmLeaseFile, range: &VmIdRange, jail_base: &Path, key: &str
                     continue;
                 }
             }
-        } else if !probe.pids(ids.vmm).is_empty() || !probe.pids(ids.worker).is_empty() {
+        } else if [ids.vmm, ids.worker].iter().any(|u| probe.pids(*u).map_or(true, |p| !p.is_empty())) {
             // Not in the file, yet something runs as it: the file lost it.
             continue;
         }
@@ -465,14 +470,14 @@ impl VmProbe for SystemVmProbe {
         super::vmops::stop_units(units);
     }
 
-    fn pids(&self, uid: u32) -> Vec<i32> {
-        super::tenants::pids_of(uid)
+    fn pids(&self, uid: u32) -> Result<Vec<i32>, String> {
+        super::tenants::pids_checked(uid)
     }
 
     fn kill(&self, pid: i32, uid: u32) {
         super::tenants::kill_if_still(pid, uid);
         for _ in 0..20 {
-            if !super::tenants::pids_of(uid).contains(&pid) {
+            if super::tenants::pids_checked(uid).is_ok_and(|p| !p.contains(&pid)) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -486,9 +491,13 @@ impl VmProbe for SystemVmProbe {
         }
     }
 
-    fn owner(&self, path: &Path) -> Option<(u32, u32)> {
+    fn owner(&self, path: &Path) -> Result<Option<(u32, u32)>, String> {
         use std::os::unix::fs::MetadataExt;
-        std::fs::symlink_metadata(path).ok().map(|m| (m.uid(), m.gid()))
+        match std::fs::symlink_metadata(path) {
+            Ok(m) => Ok(Some((m.uid(), m.gid()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
     }
 
     fn any_vm_unit_loaded(&self) -> bool {
@@ -541,6 +550,10 @@ mod tests {
         owners: HashMap<PathBuf, (u32, u32)>,
         any_unit: bool,
         jail_entries: bool,
+        /// `/proc` can't be read.
+        no_proc: bool,
+        /// Paths whose owner can't be read.
+        no_owner: BTreeSet<PathBuf>,
     }
 
     impl VmProbe for Fake {
@@ -548,8 +561,11 @@ mod tests {
             self.live_units.contains(unit)
         }
         fn stop(&self, _units: &[String]) {}
-        fn pids(&self, uid: u32) -> Vec<i32> {
-            self.pids.borrow().get(&uid).cloned().unwrap_or_default()
+        fn pids(&self, uid: u32) -> Result<Vec<i32>, String> {
+            if self.no_proc {
+                return Err("planted: /proc".into());
+            }
+            Ok(self.pids.borrow().get(&uid).cloned().unwrap_or_default())
         }
         fn kill(&self, _pid: i32, uid: u32) {
             if !self.unkillable.contains(&uid) {
@@ -562,8 +578,11 @@ mod tests {
         fn id_named(&self, id: u32) -> bool {
             self.named.contains(&id)
         }
-        fn owner(&self, path: &Path) -> Option<(u32, u32)> {
-            self.owners.get(path).copied()
+        fn owner(&self, path: &Path) -> Result<Option<(u32, u32)>, String> {
+            if self.no_owner.contains(path) {
+                return Err("planted: owner".into());
+            }
+            Ok(self.owners.get(path).copied())
         }
         fn any_vm_unit_loaded(&self) -> bool {
             self.any_unit
@@ -571,6 +590,38 @@ mod tests {
         fn has_entries(&self, _dir: &Path) -> bool {
             self.jail_entries
         }
+    }
+
+    /// What can't be read proves nothing free: no index goes out while the
+    /// processes can't be read, and one whose kept file's owner can't be
+    /// read stays held.
+    #[test]
+    fn what_can_t_be_read_never_proves_an_index_free() {
+        let r = small();
+        let mut p = Fake::default();
+        let mut f = VmLeaseFile::default();
+        let (i, _) = lease(&mut f, &r, base(), "a-g1", 1, &p).unwrap();
+        let k = PathBuf::from("/srv/k2-vm/caches/a");
+        set_kept(&mut f, "a-g1", vec![(k.clone(), 1)]);
+        release(&mut f, "a-g1");
+        let l = f.leases[&i].clone();
+        assert_eq!(prove_free(&r, i, &l, &p), Ok(()));
+        p.no_proc = true;
+        assert!(prove_free(&r, i, &l, &p).unwrap_err().contains("/proc"));
+        let before = f.clone();
+        let e = lease(&mut f, &r, base(), "b-g1", 2, &p).unwrap_err();
+        assert!(e.message.contains("/proc"), "{e:?}");
+        assert_eq!(f, before, "no lease is made");
+        p.no_proc = false;
+        p.no_owner.insert(k);
+        assert!(prove_free(&r, i, &l, &p).unwrap_err().contains("owner"));
+        // The machine's own probe: a path that is there and can't be read.
+        let f = std::env::temp_dir().join(format!("k2-vmlease-owner-{}", std::process::id()));
+        std::fs::write(&f, "").unwrap();
+        assert!(SystemVmProbe.owner(&f).unwrap().is_some());
+        assert!(SystemVmProbe.owner(&f.join("x")).is_err(), "not a folder");
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(SystemVmProbe.owner(&f), Ok(None));
     }
 
     #[test]
@@ -759,7 +810,7 @@ mod tests {
         p.unkillable.clear();
         let (i, ids) = lease(&mut f, &r, base(), "e-g1", 7, &p).unwrap();
         assert_eq!((i, ids), (0, ids0));
-        assert!(p.pids(ids0.vmm).is_empty());
+        assert!(p.pids(ids0.vmm).unwrap().is_empty());
         assert_eq!(f.leases[&0].key, "e-g1");
         assert_eq!(f.leases[&0].held, None);
     }
