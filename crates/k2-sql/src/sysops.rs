@@ -766,6 +766,9 @@ impl FakePg {
         if let Some(no) = self.refuse_sql.as_ref().filter(|no| trimmed.contains(no.as_str())) {
             return Err(format!("ERROR:  refused by the test ({no})"));
         }
+        if trimmed.contains("pg_catalog.pg_database_size(pg_catalog.current_database())") {
+            return Ok("8192".into());
+        }
         // Who may use a database, set in one transaction: the emulation
         // keeps the roles it makes and what it runs as the migrator; the
         // rest is the real-Postgres drills'.

@@ -132,6 +132,11 @@ const LOCK_WAIT: &str = "--lock-wait-timeout=300000";
 /// no part of one left on the disk. `step` hears what is being done.
 pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str, db: &str, ws_path: &str, step: &dyn Fn(&str)) -> Result<(String, u64), OpsError> {
     let row = target_row(project_id, Some(db))?;
+    // A restore, an import or a switch that began before the removal was on
+    // record may still run: a dump taken now could lack what it is there to
+    // keep. One that begins later is refused ([`refuse_if_held`]), so having
+    // the database once, for a moment, is enough.
+    drop(crate::switch::DbBusy::hold(&row.name)?);
     let (user, pw) = migrator_creds(secrets, &row)?;
     let rel = dump_name("-before-removal");
     let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;

@@ -91,3 +91,75 @@ fn a_restore_is_told_right_before_the_dump_goes_in() {
     assert_eq!(*heard.lock().unwrap(), [(f.db.clone(), 0, true)], "once, with the database closed and before the dump");
     assert_eq!(Fx::went_in(&f.ops), 1);
 }
+
+/// `db` held on another thread, as a restore or a switch at work has it,
+/// until the answer is dropped.
+struct AtWork(Option<std::sync::mpsc::Sender<()>>, Option<std::thread::JoinHandle<()>>);
+
+fn at_work(db: &str) -> AtWork {
+    let (db, (has, had), (over, wait)) = (db.to_string(), std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let t = std::thread::spawn(move || {
+        let _busy = crate::switch::DbBusy::take(&db).expect("it has the database");
+        has.send(()).unwrap();
+        let _ = wait.recv();
+    });
+    had.recv().unwrap();
+    AtWork(Some(over), Some(t))
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        let _ = self.1.take().map(std::thread::JoinHandle::join);
+    }
+}
+
+/// A restore that began before the removal goes on, and no dump is taken
+/// while it does: it could lack what the removal deletes. A second restore
+/// waits for it the same way.
+#[test]
+fn a_removals_dump_waits_for_a_restore_under_way() {
+    let _g = sql_server_test_lock();
+    let f = fx("holds-busy");
+    let dump = || ops::dump_before_removal(&*f.ops, &f.secrets, &f.id, &f.db, &f.path, &|_| {});
+    let restoring = at_work(&f.db);
+    let e = dump().expect_err("a restore runs");
+    assert!(e.hint().contains(&format!("another change to {} is running", f.db)) && e.hint().contains("try again"), "{}: {}", e.code(), e.hint());
+    assert!(!f.ops.recorded().iter().any(|l| l.contains("pg_dump")), "no dump of what is half there: {:?}", f.ops.recorded());
+    let e = f.restore().expect_err("another one runs");
+    assert!(e.hint().contains("another change to") && Fx::went_in(&f.ops) == 0, "{}", e.hint());
+    drop(restoring);
+    dump().expect("the dump, once it is done");
+}
+
+/// The dump has the database for a moment only: while it is taken nothing
+/// waits for it, and a restore that starts meanwhile hears of the removal.
+/// Nor do the two wait for each other when both wait for a third.
+#[test]
+fn a_restore_and_a_removals_dump_never_wait_for_each_other() {
+    let _g = sql_server_test_lock();
+    let f = fx("holds-both");
+    let free = Arc::new(Mutex::new(None));
+    let (db, seen) = (f.db.clone(), free.clone());
+    f.ops.when.lock().unwrap().push((
+        "pg_dump".into(),
+        Box::new(move || *seen.lock().unwrap() = Some(crate::switch::DbBusy::take(&db).is_ok())),
+    ));
+    ops::dump_before_removal(&*f.ops, &f.secrets, &f.id, &f.db, &f.path, &|_| {}).expect("the dump");
+    assert_eq!(*free.lock().unwrap(), Some(true), "nobody waits for the dump itself");
+
+    let third = at_work(&f.db);
+    let t = std::time::Instant::now();
+    std::thread::scope(|s| {
+        let dumping = s.spawn(|| ops::dump_before_removal(&*f.ops, &f.secrets, &f.id, &f.db, &f.path, &|_| {}).map_err(|e| e.hint().to_string()));
+        let restoring = s.spawn(|| {
+            let _double = removal_double::set(Some("people are being removed"), |_| panic!("no dump goes in"));
+            f.restore().map_err(|e| e.code().to_string())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(third);
+        assert_eq!(restoring.join().unwrap().expect_err("a removal is on"), "removal_running");
+        dumping.join().unwrap().expect("the removal's dump");
+    });
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+}

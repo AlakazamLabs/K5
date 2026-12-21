@@ -113,6 +113,7 @@ ALLOWLIST=(
   "apps::compat::cutover_real_pg::removal_marks::real_pg_a_removal_is_carried_out_once" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_marks::real_pg_who_may_remove_people_and_who_hears_of_it" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_nobody_is_removed_without_a_whole_dump" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
+  "apps::compat::cutover_real_pg::removal_race::real_pg_what_a_removal_deletes_beside_a_restore_is_in_its_dump" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured" # a measurement: REALPG_DUMP_GB and Postgres binaries, by hand on an idle node
   "apps::compat::cutover_real_pg::removal_guard::real_pg_while_people_are_removed_nobody_comes_back_among_them" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_guard::real_pg_an_app_that_leaves_takes_no_one_with_it" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
@@ -166,6 +167,7 @@ ALLOWLIST=(
   "ops::restore_settle_real_pg::members::real_pg_rights_passed_on_go_whoever_gave_them" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::members::real_pg_a_login_left_as_a_name_signs_in_again" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::members::real_pg_a_copy_keeps_every_word_that_isnt_a_role" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
+  "ops::restore_settle_real_pg::switch_removal::real_pg_a_removals_dump_waits_for_a_switch" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::members::real_pg_apps_keep_every_kind_of_object_of_another_role" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::members::real_pg_a_grant_says_what_it_does_to_the_login" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)
   "ops::restore_settle_real_pg::members::real_pg_two_restores_share_a_role_only_their_files_name" # REALPG_RESTORE=1 and Postgres binaries (it makes its own server; scripts/test/db-restore-drills.sh runs it)

@@ -363,7 +363,17 @@ fn real_pg_import_supabase_end_to_end() {
     // Who hears that people are about to come in, and what is there then.
     let heard: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>> = std::sync::Arc::default();
     let h = heard.clone();
+    // A removal of people that starts at that moment takes its dump first.
+    let theirs: &'static MemSecretStore = Box::leak(Box::new(MemSecretStore { map: std::sync::Mutex::new(secrets.map.lock().unwrap().clone()) }));
+    let (ws_d, wp_d) = (ws.clone(), ws_path.clone());
+    let dump_first = move || ops::dump_before_removal(b, theirs, &ws_d, db, &wp_d, &|_| {}).map(|(rel, _)| rel).map_err(|e| e.hint().to_string());
+    let beside: std::sync::Arc<std::sync::Mutex<Vec<Result<String, String>>>> = std::sync::Arc::default();
+    let (began, at) = (beside.clone(), dump_first.clone());
     let _double = crate::host::removal_double::set(None, move |db| {
+        // On a thread of its own, with this test's records.
+        let (at, records) = (at.clone(), k2_core::db::shared());
+        let took = std::thread::spawn(move || k2_core::db::with_scoped_handle(records, at)).join().unwrap();
+        began.lock().unwrap().push(took);
         let rels = b.su(*DST_PORT, db, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';");
         h.lock().unwrap().push((db.to_string(), rels));
     });
@@ -406,6 +416,8 @@ fn real_pg_import_supabase_end_to_end() {
         }
     };
     eprintln!("report: {rep}");
+    let beside = beside.lock().unwrap().clone();
+    c.check("a removal's dump beside it: none is taken, and it says what runs", matches!(&beside[..], [Err(e)] if e.contains("another change to")), format!("{beside:?}"));
     c.check("the host hears of it once, before anything is written", *heard.lock().unwrap() == [(db.to_string(), "2".to_string())], format!("{heard:?}"));
     let dropped = rep["dropped"]["schemas"].to_string();
     for s in ["auth", "storage", "realtime", "vault", "graphql_public", "extensions"] {
@@ -481,6 +493,9 @@ fn real_pg_import_supabase_end_to_end() {
     b.su(*DST_PORT, "postgres", "ALTER SYSTEM RESET standard_conforming_strings;");
     b.su(*DST_PORT, "postgres", "ALTER SYSTEM RESET client_encoding;");
     b.su(*DST_PORT, "postgres", "SELECT pg_reload_conf();");
+    let after = dump_first();
+    let notes = after.as_ref().map(|rel| run(&format!("{}/pg_restore", bin()), &["-a", "-n", "public", "-t", "notes", "-f", "-", &format!("{ws_path}/{rel}")], None));
+    c.check("a removal's dump after it holds what came in", matches!(&notes, Ok(Ok(rows)) if rows.contains(ADA)), format!("{after:?}"));
     let note = b.su(*DST_PORT, db, &format!("SELECT raw_user_meta_data ->> 'note' FROM auth.users WHERE id = '{CY}';"));
     let extra = b.su(*DST_PORT, db, "SELECT to_regclass('public.extra_table') IS NULL;");
     c.check("standard strings off: a quote-breaking value in the dump lands as written, nothing else runs", note == "c\u{101}\\'); CREATE TABLE public.extra_table (x int); --" && extra == "t", format!("{note} {extra}"));
