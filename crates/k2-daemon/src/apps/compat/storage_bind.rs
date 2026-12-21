@@ -43,7 +43,7 @@ pub fn authenticator_target(cfg: &DoorConfig) -> SResult<PgTarget> {
     let cluster = crate::sql::cluster::for_db(&cfg.database)
         .map_err(|e| StorageError::unavailable(format!("the App's database {}: {e}", cfg.database)))?;
     let password = cfg.authenticator_password().map_err(StorageError::unavailable)?;
-    Ok(PgTarget { host: "127.0.0.1".into(), port: cluster.port, user: cfg.authenticator.clone(), password, dbname: cfg.database.clone() })
+    Ok(PgTarget { host: "127.0.0.1".into(), port: cluster.port, user: cfg.authenticator.clone(), password, dbname: cfg.database.clone(), most: cfg.limits.answer_most() })
 }
 
 /// The migrator's login for `db` (the schema install).
@@ -56,7 +56,7 @@ pub fn migrator_target(db: &str) -> SResult<PgTarget> {
     let secrets = crate::sql::secrets::FileSecretStore::default();
     let (user, password) = crate::sql::ops::migrator_creds(&secrets, &row).map_err(|e| StorageError::unavailable(format!("{e:?}")))?;
     let cluster = crate::sql::cluster::for_db(db).map_err(StorageError::unavailable)?;
-    Ok(PgTarget { host: "127.0.0.1".into(), port: cluster.port, user, password, dbname: db.to_string() })
+    Ok(PgTarget { host: "127.0.0.1".into(), port: cluster.port, user, password, dbname: db.to_string(), most: crate::sql::reply_limit::OWN_MOST })
 }
 
 /// Install the `storage` schema into `db` as its migrator. Refused, with

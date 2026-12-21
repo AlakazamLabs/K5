@@ -802,6 +802,9 @@ pub async fn serve_app<S: AsyncRead + AsyncWrite + Unpin>(client: &mut S, head: 
             let _ = client.flush().await;
         }
         Err(e) => {
+            if e.code == StorageError::TOO_LARGE {
+                super::pool::log_too_large(&app.cfg.app_id, &format!("the answer is over {} MiB", app.cfg.limits.answer_most() >> 20));
+            }
             let mut a = Answer::err(&e);
             a.headers.extend(cors(&req, &app.cfg, open));
             send(client, a, head_only).await

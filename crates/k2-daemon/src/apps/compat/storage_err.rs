@@ -125,8 +125,16 @@ impl StorageError {
         Self::new(400, "NotSupported", "k2_unsupported", format!("{part} is not supported by {PRODUCT_NAME}'s storage door in v1"))
     }
 
+    /// The code of an answer over the App's limit for one answer.
+    pub const TOO_LARGE: &'static str = "AnswerTooLarge";
+
     /// Map a Postgres error the way Supabase Storage does.
     pub fn from_pg(e: &tokio_postgres::Error) -> Self {
+        // The door logs the App's limit and what raises it, for its owner
+        // ([`Self::TOO_LARGE`]); the caller hears neither.
+        if crate::sql::reply_limit::is_over(e) {
+            return Self::new(413, Self::TOO_LARGE, Self::TOO_LARGE, super::pool::TOO_LARGE).with_http(413);
+        }
         let Some(db) = e.as_db_error() else {
             return Self::unavailable(format!("database error: {e}"));
         };

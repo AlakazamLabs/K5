@@ -16,6 +16,10 @@ pub struct Limits {
     pub anon_timeout_ms: u32,
     pub service_timeout_ms: Option<u32>,
     pub max_body_bytes: u64,
+    /// The most one answer of the data and storage doors may hold, in MiB
+    /// (`max-answer`): a longer one is refused (413). An older row reads as
+    /// the default.
+    pub max_answer_mib: u32,
     /// `k2 app compat set <app> admin-password as-given`: a password the
     /// server key sets (`auth.admin.createUser` / `updateUserById`) is
     /// usable as set, as on Supabase. Off (the default): the person must
@@ -32,8 +36,16 @@ impl Default for Limits {
             anon_timeout_ms: 3000,
             service_timeout_ms: None,
             max_body_bytes: 10 * 1024 * 1024,
+            max_answer_mib: (crate::sql::reply_limit::DOOR_MOST >> 20) as u32,
             admin_password_as_given: false,
         }
+    }
+}
+
+impl Limits {
+    /// [`Limits::max_answer_mib`] in bytes, within the ceiling.
+    pub fn answer_most(&self) -> usize {
+        (self.max_answer_mib as usize).clamp(1, crate::sql::reply_limit::DOOR_CEILING >> 20) << 20
     }
 }
 

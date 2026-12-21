@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 
+use crate::reply_limit;
+
 /// One role-level run: where it connects and as whom. `psql` is the
 /// client binary the test double records (the real run doesn't use it).
 pub struct RoleSql<'a> {
@@ -49,6 +51,9 @@ pub struct Guest<'a> {
 
 /// The most a guest's answer may hold: a longer one is not sent.
 pub const GUEST_ANSWER_MOST: usize = 16 << 20;
+/// The most one message of it may hold: [`GUEST_ANSWER_MOST`] and what the
+/// message adds to the values of its most columns.
+const GUEST_MESSAGE_MOST: usize = GUEST_ANSWER_MOST + (64 << 10);
 /// What a run whose answer was longer says first.
 pub const GUEST_ANSWER_CUT: &str = "the answer is over 16 MiB";
 
@@ -784,7 +789,7 @@ pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
                     .connect_timeout(Duration::from_secs(10));
                 let until = tokio::time::Instant::now() + c.limits.total;
                 let stopped = || format!("stopped after {} with no answer from the database", span(c.limits.total));
-                let (client, conn) = tokio::time::timeout_at(until, cfg.connect(tokio_postgres::NoTls))
+                let (client, conn) = tokio::time::timeout_at(until, reply_limit::connect(&cfg, if c.guest.is_some() { GUEST_MESSAGE_MOST } else { reply_limit::OWN_MOST }))
                     .await
                     .map_err(|_| stopped())?
                     .map_err(|e| if c.guest.is_some() { psql_report(&e) } else { error_text(&e) })?;
@@ -820,20 +825,25 @@ pub(crate) fn run(c: &RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
                     Ok(Some(out))
                 };
                 let Ok(ran) = tokio::time::timeout_at(until, run).await else {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), cancel.cancel_query(tokio_postgres::NoTls)).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), reply_limit::cancel(&cancel, &cfg)).await;
                     driver.abort();
                     *c.left.lock().unwrap_or_else(|e| e.into_inner()) = Some(me);
                     return Err(stopped());
                 };
+                let over = match &ran {
+                    Ok(None) => Some(GUEST_ANSWER_CUT.to_string()),
+                    Err(e) if reply_limit::is_over(e) => Some(if c.guest.is_some() { GUEST_ANSWER_CUT.to_string() } else { error_text(e) }),
+                    _ => None,
+                };
+                if let Some(said) = over {
+                    // Not one more row: the server process is ended, as at
+                    // the outer limit.
+                    driver.abort();
+                    *c.left.lock().unwrap_or_else(|e| e.into_inner()) = Some(me);
+                    return Err(said);
+                }
                 let ran = match ran {
-                    Ok(Some(out)) => Ok(out),
-                    Ok(None) => {
-                        // Not one more row: the server process is ended, as at
-                        // the outer limit.
-                        driver.abort();
-                        *c.left.lock().unwrap_or_else(|e| e.into_inner()) = Some(me);
-                        return Err(GUEST_ANSWER_CUT.to_string());
-                    }
+                    Ok(out) => Ok(out.unwrap_or_default()),
                     Err(e) if c.guest.is_some() => Err(psql_report(&e)),
                     Err(e) => Err(error_text(&e) + &limit_hint(&client, &e, sql, c.limits, began.elapsed()).await),
                 };

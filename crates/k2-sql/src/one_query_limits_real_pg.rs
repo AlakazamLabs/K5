@@ -118,6 +118,14 @@ fn real_pg_a_run_ends_at_its_limits() {
     let mut fails = Vec::new();
     let tight = Limits { lock: s(1), statement: s(3), total: s(5) };
 
+    // A reply's limit is over one row, not over all of them.
+    let (r, _) = ask(Limits::ORDINARY, "SELECT repeat('x', 60000000);");
+    check("a row of 60 MB comes whole", r.as_ref().is_ok_and(|t| t.len() == 60_000_000), r.as_ref().map(String::len), &mut fails);
+    let (r, _) = ask(Limits::ORDINARY, "SELECT repeat('x', 1000000) FROM generate_series(1, 200);");
+    check("200 MB in rows of 1 MB comes whole", r.as_ref().is_ok_and(|t| t.len() == 200_000_199), r.as_ref().map(String::len), &mut fails);
+    let (r, _) = ask(Limits::ORDINARY, "SELECT repeat('x', 70000000);");
+    check("a longer row is refused, and nothing is left", r.as_ref().is_err_and(|e| e.starts_with("ERROR:  the answer is over 64 MiB")) && connections(srv) == "0", (r.as_ref().map(String::len), connections(srv)), &mut fails);
+
     let (r, _) = ask(tight, "SHOW lock_timeout; SHOW statement_timeout; SHOW standard_conforming_strings;");
     check("the limits reach the server, strings stay standard", r.as_deref() == Ok("1s\n3s\non"), &r, &mut fails);
     srv.su("postgres", "ALTER DATABASE app SET lock_timeout = 0; ALTER ROLE app SET statement_timeout = 0;");

@@ -37,7 +37,7 @@ pub fn meta_of(req: &DoorRequest, schema: &str) -> RequestMeta {
 }
 
 /// The App's pool, or the 503 that says why there is none.
-pub async fn pool_of(ctx: &Ctx) -> Result<deadpool_postgres::Pool, DoorAnswer> {
+pub async fn pool_of(ctx: &Ctx) -> Result<pool::Pool, DoorAnswer> {
     let cfg = ctx.cfg.clone();
     let t = super::door::blocking(move || pool::target_for(&cfg)).await;
     match t {
@@ -66,7 +66,7 @@ pub fn reload(db: &str) {
     caches().lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k.0 != db);
 }
 
-async fn cache_for(pool: &deadpool_postgres::Pool, db: &str, schemas: &[String], fresher_than: Option<Duration>) -> Result<Arc<k2_rest::SchemaCache>, String> {
+async fn cache_for(pool: &pool::Pool, db: &str, schemas: &[String], fresher_than: Option<Duration>) -> Result<Arc<k2_rest::SchemaCache>, String> {
     let key = (db.to_string(), schemas.to_vec());
     {
         let g = caches().lock().unwrap_or_else(|e| e.into_inner());
@@ -175,6 +175,12 @@ pub async fn handle(req: &DoorRequest, ctx: &Ctx, who: &Resolved) -> DoorAnswer 
             DoorAnswer::json(status, &serde_json::json!({ "code": p.code, "message": p.message, "details": p.details, "hint": p.hint }))
         }
         Err(RunError::Unavailable(why)) => refuse(503, "db_unavailable", why, None),
+        // What the limit is and what raises it go to the log, for the App's
+        // owner; the caller hears neither.
+        Err(RunError::TooLarge(said)) => {
+            pool::log_too_large(&ctx.cfg.app_id, &said);
+            DoorAnswer::json(413, &serde_json::json!({ "code": "54000", "message": pool::TOO_LARGE, "details": null, "hint": null }))
+        }
     }
 }
 

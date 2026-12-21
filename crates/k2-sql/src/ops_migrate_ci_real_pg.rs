@@ -100,6 +100,19 @@ fn real_pg_ci_migrations_settle_deferred_work_before_the_check() {
         format!("{r:?} {rows:?}"),
         &mut fails,
     );
+    // What a migration's own SELECT answers isn't kept, so only one row of
+    // it has a limit.
+    let r = run("20261130000050", "answers", "CREATE TABLE public.ci_answers (id int);\nSELECT repeat('x', 1000000) FROM generate_series(1, 200);\n");
+    check("a migration that answers 200 MB in rows applies", r.is_ok() && recorded("20261130000050", "answers") == vec!["1"], format!("{r:?}"), &mut fails);
+    refused(
+        "one row over the limit stops the migration, nothing applied",
+        "20261130000051",
+        "large",
+        "CREATE TABLE public.ci_large (id int);\nSELECT repeat('x', 70000000);\n",
+        "ci_large",
+        "the answer is over 64 MiB",
+        &mut fails,
+    );
     // A deferrable foreign key still checks: IMMEDIATE raises it inside the
     // migration.
     refused(

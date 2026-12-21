@@ -16,8 +16,8 @@ use k2_sql::host::{
 use serde_json::Value;
 
 pub use k2_sql::{
-    actor, cluster, compat_ops, identity, named_routes, ops, paths, pitr, query, secrets,
-    sql_supported, supervisor, switch, SKIN_RLS_TEMPLATE, SKIN_RLS_TEMPLATE_HINT,
+    actor, cluster, compat_ops, identity, named_routes, ops, paths, pitr, query, reply_limit,
+    secrets, sql_supported, supervisor, switch, SKIN_RLS_TEMPLATE, SKIN_RLS_TEMPLATE_HINT,
 };
 
 pub fn start_health_loop() {

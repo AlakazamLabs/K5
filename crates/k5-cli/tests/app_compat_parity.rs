@@ -59,7 +59,7 @@ fn stop(name: &'static str, args: &'static [&'static str], code: i32) -> Case {
     case(name, args, &[], vec![], owner_and_port, code, 0)
 }
 
-const ON: &str = r#"{"ok":true,"app":"acme","compat":{"app":"acme","database":"acme_main","authenticator":"acme_auth","anon":true,"serviceKeyPublic":false,"sub":"uuid","unknownEmail":"refuse","schemas":["public","api é"],"origins":["https://a.example","https://b.example"],"limits":{"maxRows":1000}},"users":{"inserted":3,"updated":1,"deleted":0},"issuers":[{"key":"firebase","issuer":"https://securetoken.example/acme","audience":"acme","keys":{"fetched":true}},{"key":"auth0","issuer":"https://acme.example/","audience":"api","keys":{}}],"warnings":["the anon role reads public é"],"note":"restart the App"}"#;
+const ON: &str = r#"{"ok":true,"app":"acme","compat":{"app":"acme","database":"acme_main","authenticator":"acme_auth","anon":true,"serviceKeyPublic":false,"sub":"uuid","unknownEmail":"refuse","schemas":["public","api é"],"origins":["https://a.example","https://b.example"],"limits":{"maxRows":1000,"maxAnswerMib":64}},"users":{"inserted":3,"updated":1,"deleted":0},"issuers":[{"key":"firebase","issuer":"https://securetoken.example/acme","audience":"acme","keys":{"fetched":true}},{"key":"auth0","issuer":"https://acme.example/","audience":"api","keys":{}}],"warnings":["the anon role reads public é"],"note":"restart the App"}"#;
 
 const REMOVING: &str = r#"{"ok":true,"app":"acme","on":true,"removing":{"says":"waiting for a lock on public.memberships that session 7 (acme, active) holds","seconds":4}}"#;
 

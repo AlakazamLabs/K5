@@ -775,7 +775,7 @@ fn set(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         return Err(usage(format!("{k}: not available yet")));
     }
     let app = app_for(who, s(&v, "app"))?;
-    let key = s(&v, "key").ok_or_else(|| usage("name the setting: anon, service-key-public, origins, schemas, max-rows, sub, unknown-email, admin-password"))?;
+    let key = s(&v, "key").ok_or_else(|| usage("name the setting: anon, service-key-public, origins, schemas, max-rows, max-answer, sub, unknown-email, admin-password"))?;
     let value = s(&v, "value").ok_or_else(|| usage(format!("give {key} a value")))?;
     let existing = door_config::load(&app.app_id).map_err(failed)?;
     // An agent's passport or a K2 shell tab never widens who reaches the
@@ -808,6 +808,31 @@ fn set(who: &Who, body: &[u8], by_card: bool) -> R<J> {
         "max-rows" => {
             c.limits.max_rows = value.parse::<u32>().ok().filter(|n| (1..=100_000).contains(n)).ok_or_else(|| usage("max-rows: 1 to 100000"))?;
         }
+        "max-answer" => {
+            let most = crate::sql::reply_limit::DOOR_CEILING >> 20;
+            let n = value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=most as u32).contains(n))
+                .ok_or_else(|| usage(format!("max-answer: the most one answer may hold, in MiB: 1 to {most} (32 by default)")))?;
+            // Past the default and past what it is, a raise is a person's
+            // (Owner, Admin) or a switch-2 agent's; lowering stays open.
+            let open = (crate::sql::reply_limit::DOOR_MOST >> 20) as u32;
+            if n > open.max(c.limits.max_answer_mib) && (by_card || (agent_ws(who).is_some() && !crate::apps::access::self_widens(who))) {
+                return Err(no(
+                    k2_core::deploy::codes::OWNER_ONLY,
+                    403,
+                    for_caller(
+                        who,
+                        format!(
+                            "max-answer {n}: raising this App's limit for one answer past {open} MiB is for an Owner or Admin, or an agent \
+                             that manages its Apps end to end: ask your person. Lowering it, or setting it up to {open}, stays open to you"
+                        ),
+                    ),
+                ));
+            }
+            c.limits.max_answer_mib = n;
+        }
         "sub" => {
             c.sub_mode = match value {
                 "token" => SubMode::Token,
@@ -829,7 +854,7 @@ fn set(who: &Who, body: &[u8], by_card: bool) -> R<J> {
                 _ => return Err(usage("admin-password: must-change (the person chooses their own first, the default) or as-given (Supabase's: it works as the server key set it)")),
             }
         }
-        other => return Err(usage(format!("{other}: not a setting (anon, service-key-public, origins, schemas, max-rows, sub, unknown-email, admin-password)"))),
+        other => return Err(usage(format!("{other}: not a setting (anon, service-key-public, origins, schemas, max-rows, max-answer, sub, unknown-email, admin-password)"))),
     }
     door_config::upsert(&st, now()).map_err(failed)?;
     door_config::decided(&app.app_id, |r| match key {
@@ -1039,6 +1064,65 @@ mod tests {
             assert_eq!((e.code, e.status), (codes::USAGE, 400), "{}", e.hint);
             assert_eq!(e.hint, "session-bearer-public: not available yet");
         }
+    }
+
+    /// `max-answer` raises an App's limit for one answer and lowers it
+    /// again, within 1 to 256 MiB; the doors' login takes it.
+    #[test]
+    fn the_limit_for_one_answer_goes_up_and_down() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        app_with_an_issuer("crm");
+        let most = || door_config::load("crm").expect("read").expect("on").config.limits;
+        assert_eq!((most().max_answer_mib, most().answer_most()), (32, 32 << 20), "the default");
+        let set = |value: &str| handle(SET, &Who::Owner, json!({ "app": "crm", "key": "max-answer", "value": value }).to_string().as_bytes(), &HashMap::new());
+        let up = set("256").expect("raised");
+        assert_eq!(up["compat"]["limits"]["maxAnswerMib"], json!(256), "{up}");
+        assert_eq!(most().answer_most(), 256 << 20);
+        set("8").expect("lowered");
+        assert_eq!(most().answer_most(), 8 << 20);
+        for bad in ["0", "257", "1.5", "big"] {
+            let e = set(bad).expect_err(bad);
+            assert_eq!((e.code, e.status), (codes::USAGE, 400), "{bad}: {}", e.hint);
+            assert!(e.hint.contains("1 to 256"), "{}", e.hint);
+        }
+        assert_eq!(most().max_answer_mib, 8, "a refused value changes nothing");
+    }
+
+    /// An agent with "Build and run Apps" raises the limit only up to 32
+    /// MiB (or what it is); with "…end to end" too, as far as the ceiling.
+    /// Lowering stays open to it.
+    #[test]
+    fn an_agent_raises_the_limit_past_the_default_only_end_to_end() {
+        let _home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        app_with_an_issuer("crm");
+        let switches = |build: i64, full: i64| {
+            let h = k2_core::db::shared();
+            let c = h.lock();
+            c.execute(
+                "INSERT INTO projects (id, name, path, handle, agents_can_manage_skin, agents_can_manage_apps_full) VALUES ('ws-demo', 'ws-demo', '/tmp/ws-demo', 'ws-demo', ?1, ?2) \
+                 ON CONFLICT(id) DO UPDATE SET agents_can_manage_skin = ?1, agents_can_manage_apps_full = ?2",
+                rusqlite::params![build, full],
+            )
+            .expect("the workspace's switches");
+        };
+        let agent = Who::Agent { project_id: "ws-demo".into(), session_id: "sess-demo".into() };
+        let set = |value: &str| handle(SET, &agent, json!({ "app": "crm", "key": "max-answer", "value": value }).to_string().as_bytes(), &HashMap::new());
+        let most = || door_config::load("crm").expect("read").expect("on").config.limits.max_answer_mib;
+        switches(1, 0);
+        let e = set("64").expect_err("switch 1: not past 32");
+        assert_eq!(e.status, 403, "{}", e.hint);
+        assert!(e.hint.contains("Lowering it, or setting it up to 32, stays open to you"), "{}", e.hint);
+        assert_eq!(most(), 32);
+        set("16").expect("lowering");
+        set("32").expect("up to the default");
+        switches(1, 1);
+        set("128").expect("switch 2: past it");
+        switches(1, 0);
+        set("64").expect("lowering from 128 stays open");
+        assert!(set("65").is_err(), "a raise past what it is");
+        assert_eq!(most(), 64);
     }
 
     /// An App on record, its layer on with one trusted issuer. All of them on

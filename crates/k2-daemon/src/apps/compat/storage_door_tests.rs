@@ -197,7 +197,7 @@ async fn answered_as(stored_type: &str, name: &str, types: Option<&[&str]>, byte
     let path = store.object_path(&id, &version).expect("a path");
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("folders");
     std::fs::write(&path, bytes).expect("the bytes");
-    let target_db = super::super::storage_pg::PgTarget { host: "127.0.0.1".into(), port: 1, user: "x".into(), password: "x".into(), dbname: "x".into() };
+    let target_db = super::super::storage_pg::PgTarget { host: "127.0.0.1".into(), port: 1, user: "x".into(), password: "x".into(), dbname: "x".into(), most: 1 << 20 };
     let ctx = Ctx { app_id: "a".into(), target: target_db, bytes: store };
     let found = ops::Found {
         id,

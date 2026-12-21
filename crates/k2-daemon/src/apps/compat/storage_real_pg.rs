@@ -69,7 +69,7 @@ impl Server {
     }
 
     pub fn target(&self, user: &str, db: &str) -> PgTarget {
-        PgTarget { host: "127.0.0.1".into(), port: self.port, user: user.into(), password: "unused-trust".into(), dbname: db.into() }
+        PgTarget { host: "127.0.0.1".into(), port: self.port, user: user.into(), password: "unused-trust".into(), dbname: db.into(), most: crate::sql::reply_limit::DOOR_MOST }
     }
 
     pub async fn su(&self, db: &str, sql: &str) {
@@ -269,6 +269,54 @@ pub async fn storage_app(srv: &Server, app_id: &str, db: &str, anon: bool) -> Do
     test_seams::set_config(app_id, Some(cfg.clone()));
     storage_door::set_test_service(app_id, &format!("svc-{app_id}"));
     cfg
+}
+
+/// After a refused answer the next request has a connection that works
+/// (the one that refused is never kept), and changing the limit five times,
+/// six requests at once each time, keeps no more idle connections than the
+/// pool keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "runs only with REALPG_STORAGE=1 and Postgres binaries (a Linux compute job)"]
+async fn real_pg_storage_connections_after_a_refusal_and_new_limits() {
+    let srv = Server::start();
+    let t = PgTarget { most: 1 << 20, ..srv.target("postgres", "postgres") };
+    let mut c = super::storage_pg::connect(&t).await.expect("connect");
+    let e = c.client().simple_query("SELECT repeat('x', 2000000)").await.expect_err("over 1 MiB");
+    let refused = super::storage_err::StorageError::from_pg(&e);
+    assert_eq!((refused.http_status(), refused.code, refused.message.as_str()), (413, "AnswerTooLarge", super::pool::TOO_LARGE));
+    drop(c);
+    assert_eq!(super::storage_pg::idle_count(&t), 0, "the refusing connection is not kept");
+    let mut next = super::storage_pg::connect(&t).await.expect("connect again");
+    let one = next.client().simple_query("SELECT 1").await.expect("the next request answers");
+    assert!(!one.is_empty());
+    drop(next);
+    let mut seen = Vec::new();
+    for mib in [1, 4, 2, 8, 3] {
+        let t = PgTarget { most: mib << 20, ..srv.target("postgres", "postgres") };
+        let runs: Vec<_> = (0..6)
+            .map(|_| {
+                let t = t.clone();
+                tokio::spawn(async move {
+                    let mut c = super::storage_pg::connect(&t).await.expect("connect");
+                    c.client().simple_query("SELECT pg_sleep(0.05)").await.expect("answers");
+                })
+            })
+            .collect();
+        for r in runs {
+            r.await.expect("a request");
+        }
+        let idle = super::storage_pg::idle_count(&t);
+        let mut c = super::storage_pg::connect(&t).await.expect("count");
+        let open: i64 = c
+            .client()
+            .query_one("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'k2-storage-door' AND pid <> pg_backend_pid()", &[])
+            .await
+            .expect("count")
+            .get(0);
+        seen.push((mib, idle, open as usize));
+    }
+    let most = super::storage_pg::MAX_IDLE;
+    assert!(seen.iter().all(|(_, idle, open)| *idle <= most && *open <= most), "{seen:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

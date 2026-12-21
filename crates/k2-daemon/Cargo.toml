@@ -351,9 +351,12 @@ zeroize = "1"
 # a pooled Postgres connection per compat database instead of one psql
 # process per call. tokio-postgres (MIT OR Apache-2.0) speaks the protocol;
 # deadpool-postgres (MIT OR Apache-2.0) keeps the pool. The grammar and SQL
-# builder are K2's own crate, k2-rest.
+# builder are K2's own crate, k2-rest. deadpool (MIT OR Apache-2.0, the
+# pool under deadpool-postgres, already in the tree) for the doors' own
+# manager: each connection carries the App's limit for one answer.
 tokio-postgres = "0.7"
 deadpool-postgres = "0.14"
+deadpool = { version = "0.13", default-features = false, features = ["managed"] }
 k2-rest = { path = "../k2-rest" }
 # Storage image transforms (/storage/v1/render/image, storage_render.rs),
 # and the Thread image tests' fixtures. Same version/features k2-core

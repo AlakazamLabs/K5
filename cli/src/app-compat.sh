@@ -39,7 +39,9 @@ if c:
     print("%s → %s  door login %s" % (c.get("app"), c.get("database"), c.get("authenticator")))
     print("anon %s · server key on the public host %s · sub %s · unknown email %s" % (
         "on" if c.get("anon") else "off", "on" if c.get("serviceKeyPublic") else "off", c.get("sub"), c.get("unknownEmail")))
-    print("schemas %s · origins %s · max rows %s" % (",".join(c.get("schemas") or []), ",".join(c.get("origins") or []) or "same origin only", (c.get("limits") or {}).get("maxRows")))
+    lim = c.get("limits") or {}
+    print("schemas %s · origins %s · max rows %s%s" % (",".join(c.get("schemas") or []), ",".join(c.get("origins") or []) or "same origin only", lim.get("maxRows"),
+        "" if lim.get("maxAnswerMib") is None else " · max answer %s MiB" % lim.get("maxAnswerMib")))
 u = v.get("users")
 if isinstance(u, dict):
     print("auth.users: %s added, %s changed, %s removed" % (u.get("inserted"), u.get("updated"), u.get("deleted")))

@@ -93,7 +93,7 @@ fn rig(tag: &str) -> Rig {
     set_test_config(&f.app, Some((cfg, f.svc.clone())));
     set_test_target(
         &f.app,
-        Target { host: "127.0.0.1".into(), port: s.port, db: db.clone(), user: format!("{db}_authenticator"), password: testkit::AUTHENTICATOR_PASSWORD.into(), size: 4 },
+        Target { host: "127.0.0.1".into(), port: s.port, db: db.clone(), user: format!("{db}_authenticator"), password: testkit::AUTHENTICATOR_PASSWORD.into(), size: 4, most: crate::sql::reply_limit::DOOR_MOST },
     );
     let pk = publishable_key(&f.svc);
     let cookie = format!("{SESSION_COOKIE}={}", f.web);

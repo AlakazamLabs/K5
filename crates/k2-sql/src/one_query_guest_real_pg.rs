@@ -259,6 +259,16 @@ fn real_pg_a_guest_s_statements_answer_as_through_psql() {
     let r = big(20);
     let said = r.as_ref().err().map(|e| (e.code().to_string(), e.hint().to_string()));
     check("20 MB is not, and says why", said.as_ref().is_some_and(|(code, hint)| code == "row_cap" && hint.contains("over 16 MiB")) && open_now() == "0", (&said, open_now()), &mut fails);
+    let one = |bytes: usize| run_guest_psql(srv, &g, &query_args(&g, &format!("SELECT repeat('x', {bytes}) AS x"), none));
+    let most = crate::ops::one_query::GUEST_ANSWER_MOST;
+    // The answer is `{"x":"…"}` and its line end.
+    let around = one(1).expect("a short one").len() - 1;
+    let r = one(most - around);
+    check("one row up to 16 MiB is answered", r.as_ref().is_ok_and(|t| t.len() == most), r.as_ref().map(|t| t.len()), &mut fails);
+    for bytes in [most - around + 1, most + (64 << 10), 2 * most] {
+        let again = one(bytes).err().map(|e| (e.code().to_string(), e.hint().to_string()));
+        check("a longer one is refused in the same words", said.is_some() && again == said && open_now() == "0", (bytes, &again, open_now()), &mut fails);
+    }
     srv.script(&mig_user, &db, ROWS).expect("the rows");
     let r = run_guest_psql(srv, &g, &query_args(&g, "WITH u AS (UPDATE kinds SET name = 'cut' WHERE id = 1 RETURNING id) SELECT repeat('x', 9000000) AS x FROM u, generate_series(1, 3) g", none));
     let name = srv.su(&db, "SELECT name FROM kinds WHERE id = 1;");

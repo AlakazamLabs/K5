@@ -668,8 +668,10 @@ pub fn print_lines(body: &[u8], o: &mut Out) -> Result<Exit, Raise> {
         }
         let limits = py::or(py::dget(&c, "limits", 12)?, empty_dict());
         let rows = py::dget(&limits, "maxRows", 12)?;
+        let answer = py::dget(&limits, "maxAnswerMib", 12)?;
+        let answer = if matches!(answer, Value::Null) { String::new() } else { format!(" \u{b7} max answer {} MiB", py::s(&answer)) };
         o.line(&format!(
-            "schemas {schemas} \u{b7} origins {origins} \u{b7} max rows {}",
+            "schemas {schemas} \u{b7} origins {origins} \u{b7} max rows {}{answer}",
             py::s(&rows)
         ));
     }
@@ -810,6 +812,14 @@ mod tests {
         };
         assert_eq!(stop.exit, Exit::Error);
         assert_eq!(parse_meta(&["meta", "acme", "-h"]), None);
+    }
+
+    #[test]
+    fn the_limit_for_one_answer_prints_when_the_server_says_it() {
+        let mut o = Out::default();
+        let r = print_lines(br#"{"compat":{"app":"a","database":"d","authenticator":"x","schemas":["public"],"limits":{"maxRows":5,"maxAnswerMib":64}}}"#, &mut o);
+        assert_eq!(r.unwrap(), Exit::Ok);
+        assert!(o.stdout.contains("max rows 5 \u{b7} max answer 64 MiB\n"), "{}", o.stdout);
     }
 
     #[test]

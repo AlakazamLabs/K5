@@ -24,6 +24,7 @@ fn target(s: &testkit::Server, db: &str, size: u32) -> Target {
         user: format!("{db}_authenticator"),
         password: testkit::AUTHENTICATOR_PASSWORD.into(),
         size,
+        most: crate::sql::reply_limit::DOOR_MOST,
     }
 }
 
@@ -186,6 +187,72 @@ async fn real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold() {
     // And the connection is fine afterwards.
     let ok = one::<()>(&pool, &service(), 0, "SELECT 1").await.expect("after a timeout");
     assert_eq!(ok[0].get::<_, i32>(0), 1);
+}
+
+/// A page is one value; one over the App's limit is refused, saying which
+/// setting raises it, and the next request has a connection. A raised limit
+/// answers it; lowered again, it is refused again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real Postgres: REALPG_COMPAT=1 on a compute node"]
+async fn real_pg_a_reply_over_the_limit_is_refused_and_the_next_one_answers() {
+    let s = guard();
+    let db = s.fresh_db("pool_most");
+    notes_fixture(s, &db);
+    let pool = pool_for(&target(s, &db, 1)).expect("pool");
+    // 1000 rows of `bytes` each, as one value: how long it is.
+    async fn get(pool: &Pool, bytes: u32) -> Result<usize, RunError<()>> {
+        let page = [k2_rest::Stmt::Rows(format!("SELECT json_agg(repeat('x', {bytes}))::text FROM generate_series(1, 1000)"))];
+        let (who, m) = (service(), meta());
+        run_stmts(pool, &who, &m, 60_000, true, &page, |o| match &o[0] {
+            k2_rest::Out::Rows(r) => Ok(r[0][0].as_ref().expect("a page").len()),
+            other => panic!("{other:?}"),
+        })
+        .await
+    }
+    for _ in 0..2 {
+        assert_eq!(get(&pool, 30_000).await.expect("1000 rows of 30 KB"), 1000 * (30_000 + 4));
+        match get(&pool, 40_000).await {
+            Err(RunError::TooLarge(said)) => assert_eq!(said, "the answer is over 32 MiB"),
+            other => panic!("40 MB: {other:?}"),
+        }
+    }
+    let raised = pool_for(&Target { most: 64 << 20, ..target(s, &db, 1) }).expect("a pool with the raised limit");
+    assert_eq!(get(&raised, 40_000).await.expect("raised: 1000 rows of 40 KB"), 1000 * (40_000 + 4));
+    let lowered = pool_for(&target(s, &db, 1)).expect("the default again");
+    assert!(matches!(get(&lowered, 40_000).await, Err(RunError::TooLarge(_))), "lowered again");
+    // A write whose reply is refused is not kept.
+    let write = format!("INSERT INTO public.notes (owner, body) SELECT '{ALICE}', 'large' FROM generate_series(1, 2) RETURNING repeat('x', 40000000)");
+    assert!(matches!(one::<()>(&pool, &service(), 60_000, &write).await, Err(RunError::TooLarge(_))));
+    let count = one::<()>(&pool, &service(), 0, "SELECT count(*) FROM public.notes WHERE body = 'large'").await.expect("the next one");
+    assert_eq!(count[0].get::<_, i64>(0), 0);
+}
+
+/// Apps with other limits share a database's one pool: changing the limit
+/// five times, ten requests at once each time, leaves the pool and the
+/// server's connections at the pool's size.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real Postgres: REALPG_COMPAT=1 on a compute node"]
+async fn real_pg_limits_share_one_pool() {
+    let s = guard();
+    let db = s.fresh_db("pool_share");
+    notes_fixture(s, &db);
+    let open = || s.su("postgres", &[&format!("SELECT count(*) FROM pg_stat_activity WHERE usename = '{db}_authenticator'")]).trim().parse::<usize>().expect("a count");
+    let mut seen = Vec::new();
+    for mib in [32, 64, 40, 256, 33] {
+        let pool = pool_for(&Target { most: mib << 20, ..target(s, &db, POOL_SIZE) }).expect("pool");
+        let runs: Vec<_> = (0..10)
+            .map(|_| {
+                let pool = pool.clone();
+                tokio::spawn(async move { one::<()>(&pool, &service(), 8000, "SELECT count(*) FROM generate_series(1, 300000)").await.map(|_| ()) })
+            })
+            .collect();
+        for r in runs {
+            r.await.expect("a request").expect("it answers");
+        }
+        seen.push((mib, pool.size(), open()));
+    }
+    assert!(seen.iter().all(|(_, size, open)| *size <= POOL_SIZE as usize && *open <= POOL_SIZE as usize), "{seen:?}");
+    forget_db(&db);
 }
 
 #[tokio::test(flavor = "multi_thread")]

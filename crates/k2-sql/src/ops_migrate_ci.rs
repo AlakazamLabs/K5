@@ -5,6 +5,7 @@
 
 use super::*;
 use super::one_query::DEFERRABLE_TRIGGERS_SQL;
+use crate::reply_limit;
 
 // ── Supabase's migration ledger (T4) ─────────────────────────────────
 
@@ -239,7 +240,7 @@ fn exec_on_server(db: &str, user: &str, password: &str, script: &str) -> Result<
                     .options(migrate_options(cap, lock_wait))
                     .application_name(&format!("{} migrate", k2_core::brand::CLI_NAME))
                     .connect_timeout(std::time::Duration::from_secs(10));
-                let (client, conn) = cfg.connect(tokio_postgres::NoTls).await.map_err(|e| pg_engine(&e))?;
+                let (client, conn) = reply_limit::connect(&cfg, reply_limit::OWN_MOST).await.map_err(|e| pg_engine(&e))?;
                 let driver = tokio::spawn(conn);
                 let cancel = client.cancel_token();
                 let ran = {
@@ -257,7 +258,7 @@ fn exec_on_server(db: &str, user: &str, password: &str, script: &str) -> Result<
                         () = tokio::time::sleep(cap) => {
                             // Cancel on the server, then take its answer: a
                             // migration that finished just now keeps its Ok.
-                            let _ = cancel.cancel_query(tokio_postgres::NoTls).await;
+                            let _ = reply_limit::cancel(&cancel, &cfg).await;
                             match tokio::time::timeout(CANCEL_GRACE, &mut run).await {
                                 Ok(Ok(())) => Ok(()),
                                 Ok(Err(e)) => Err(OpsError::Engine(format!(

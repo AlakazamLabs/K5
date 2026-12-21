@@ -37,13 +37,15 @@
 //! changed password (a rotation) gets a new pool on the next request.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use deadpool::managed;
+use deadpool_postgres::{ClientWrapper, RecyclingMethod, Runtime};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio_postgres::{NoTls, Row};
+use crate::sql::reply_limit;
+use tokio_postgres::Row;
 
 use super::door_config::DoorConfig;
 
@@ -121,6 +123,10 @@ pub struct Target {
     pub user: String,
     pub password: String,
     pub size: u32,
+    /// The most one answer may hold ([`super::door_config::Limits::answer_most`]):
+    /// set on the connection at each checkout, so it is no part of which
+    /// pool serves the request.
+    pub most: usize,
 }
 
 impl std::fmt::Debug for Target {
@@ -132,6 +138,7 @@ impl std::fmt::Debug for Target {
             .field("user", &self.user)
             .field("password", &"<redacted>")
             .field("size", &self.size)
+            .field("most", &self.most)
             .finish()
     }
 }
@@ -148,6 +155,10 @@ pub struct PgFail {
 /// Why [`run`] didn't commit.
 #[derive(Debug)]
 pub enum RunError<E> {
+    /// An answer over the App's limit for one answer, in Postgres's words
+    /// (the limit in MiB): for the daemon's log and the App's owner. The
+    /// door answers 413 in words that name neither ([`TOO_LARGE`]).
+    TooLarge(String),
     /// Postgres refused a statement (the transaction rolled back).
     Pg(PgFail),
     /// No connection: the pool is exhausted, the cluster is down, or the
@@ -167,6 +178,18 @@ fn pg_fail(e: &tokio_postgres::Error) -> Option<PgFail> {
     })
 }
 
+/// What a caller of the doors hears for an answer over the App's limit.
+pub const TOO_LARGE: &str = "the answer is too large to send; ask for fewer rows or smaller values";
+
+/// For the daemon's log: an answer over `app`'s limit, and what raises it.
+pub fn log_too_large(app: &str, said: &str) {
+    k2_core::log_debug!(
+        "[compat] {app}: {said}, this App's limit for one answer; its owner or its agent can raise it, up to {} MiB: {} app compat set {app} max-answer <MiB>",
+        reply_limit::DOOR_CEILING >> 20,
+        k2_core::brand::CLI_NAME
+    );
+}
+
 /// A pool checkout's failure in words (the server's own message when it
 /// sent one: a failed login says which).
 fn checkout(e: deadpool_postgres::PoolError) -> String {
@@ -180,9 +203,96 @@ fn checkout(e: deadpool_postgres::PoolError) -> String {
 }
 
 fn classify<E>(e: tokio_postgres::Error) -> RunError<E> {
+    if reply_limit::is_over(&e) {
+        return RunError::TooLarge(e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_string()));
+    }
     match pg_fail(&e) {
         Some(p) => RunError::Pg(p),
         None => RunError::Unavailable(format!("database connection: {e}")),
+    }
+}
+
+// ── the pool ─────────────────────────────────────────────────────────
+
+/// A pooled connection and its limit ([`reply_limit::Limit`]), which each
+/// checkout sets to the App's.
+pub struct Conn {
+    client: ClientWrapper,
+    limit: Arc<reply_limit::Limit>,
+}
+
+impl std::ops::Deref for Conn {
+    type Target = ClientWrapper;
+    fn deref(&self) -> &ClientWrapper {
+        &self.client
+    }
+}
+
+impl std::ops::DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut ClientWrapper {
+        &mut self.client
+    }
+}
+
+/// deadpool's manager for the doors' connections: [`reply_limit`]'s, and
+/// recycled as deadpool-postgres's `Clean` does.
+pub struct Doors {
+    pg: tokio_postgres::Config,
+}
+
+impl managed::Manager for Doors {
+    type Type = Conn;
+    type Error = tokio_postgres::Error;
+
+    async fn create(&self) -> Result<Conn, tokio_postgres::Error> {
+        let limit = reply_limit::Limit::new(reply_limit::DOOR_MOST);
+        let (client, driver) = reply_limit::connect_with(&self.pg, limit.clone()).await?;
+        let task = tokio::spawn(async move {
+            if let Err(e) = driver.await {
+                k2_core::log_debug!("[compat] a database connection ended: {e}");
+            }
+        });
+        Ok(Conn { client: ClientWrapper::new(client, task), limit })
+    }
+
+    async fn recycle(&self, c: &mut Conn, _: &managed::Metrics) -> managed::RecycleResult<tokio_postgres::Error> {
+        // One that refused an answer is ending: never handed out again.
+        if c.limit.refused() || c.is_closed() {
+            return Err(managed::RecycleError::message("the connection ended"));
+        }
+        let clean = RecyclingMethod::Clean;
+        c.simple_query(clean.query().unwrap_or_default()).await?;
+        Ok(())
+    }
+}
+
+/// The pool of one (host, port, database, login), handing out connections
+/// with one App's limit for an answer.
+#[derive(Clone)]
+pub struct Pool {
+    inner: managed::Pool<Doors>,
+    most: usize,
+}
+
+impl Pool {
+    /// A connection, its answers within the App's limit.
+    pub async fn get(&self) -> Result<managed::Object<Doors>, deadpool_postgres::PoolError> {
+        self.checkout(self.most).await
+    }
+
+    async fn checkout(&self, most: usize) -> Result<managed::Object<Doors>, deadpool_postgres::PoolError> {
+        let c = self.inner.get().await?;
+        c.limit.set(most);
+        Ok(c)
+    }
+
+    /// How many connections it holds now, in use or idle.
+    pub fn size(&self) -> usize {
+        self.inner.status().size
+    }
+
+    pub fn close(&self) {
+        self.inner.close();
     }
 }
 
@@ -192,11 +302,15 @@ struct Held {
     /// A digest of the password the pool logs in with.
     pw: [u8; 32],
     size: u32,
-    pool: Pool,
+    pool: managed::Pool<Doors>,
 }
 
-fn registry() -> &'static Mutex<HashMap<(String, u16, String, String), Held>> {
-    static R: OnceLock<Mutex<HashMap<(String, u16, String, String), Held>>> = OnceLock::new();
+/// Host, port, database and login: one pool each, whatever the limits of
+/// the Apps it serves.
+type Key = (String, u16, String, String);
+
+fn registry() -> &'static Mutex<HashMap<Key, Held>> {
+    static R: OnceLock<Mutex<HashMap<Key, Held>>> = OnceLock::new();
     R.get_or_init(Default::default)
 }
 
@@ -204,7 +318,7 @@ fn digest(s: &str) -> [u8; 32] {
     Sha256::digest(s.as_bytes()).into()
 }
 
-fn build(t: &Target) -> Result<Pool, String> {
+fn build(t: &Target) -> Result<managed::Pool<Doors>, String> {
     let mut pg = tokio_postgres::Config::new();
     pg.host(&t.host)
         .port(t.port)
@@ -216,8 +330,7 @@ fn build(t: &Target) -> Result<Pool, String> {
         // startup option): the door quotes values by doubling `'` only.
         .options(crate::sql::ops::STANDARD_STRINGS)
         .connect_timeout(CONNECT);
-    let mgr = Manager::from_config(pg, NoTls, ManagerConfig { recycling_method: RecyclingMethod::Clean });
-    Pool::builder(mgr)
+    managed::Pool::builder(Doors { pg })
         .max_size(t.size.max(1) as usize)
         .runtime(Runtime::Tokio1)
         .wait_timeout(Some(WAIT))
@@ -229,21 +342,21 @@ fn build(t: &Target) -> Result<Pool, String> {
 
 /// The pool for `t`: the one held, or a new one when there is none or the
 /// password or size changed (the old pool's connections close as their
-/// requests end).
+/// requests end). Its connections answer within `t.most`.
 pub fn pool_for(t: &Target) -> Result<Pool, String> {
     let key = (t.host.clone(), t.port, t.db.clone(), t.user.clone());
     let pw = digest(&t.password);
     let mut g = registry().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(h) = g.get(&key) {
         if h.pw == pw && h.size == t.size {
-            return Ok(h.pool.clone());
+            return Ok(Pool { inner: h.pool.clone(), most: t.most });
         }
     }
     let pool = build(t)?;
     if let Some(old) = g.insert(key, Held { pw, size: t.size, pool: pool.clone() }) {
         old.pool.close();
     }
-    Ok(pool)
+    Ok(Pool { inner: pool, most: t.most })
 }
 
 /// Close and forget every pool for database `db` (compat turned off, the
@@ -271,7 +384,7 @@ pub fn target_for(cfg: &DoorConfig) -> Result<Target, String> {
     }
     let cluster = crate::sql::cluster::for_db(&cfg.database)?;
     let password = cfg.authenticator_password()?;
-    Ok(Target { host: "127.0.0.1".into(), port: cluster.port, db: cfg.database.clone(), user: cfg.authenticator.clone(), password, size: POOL_SIZE })
+    Ok(Target { host: "127.0.0.1".into(), port: cluster.port, db: cfg.database.clone(), user: cfg.authenticator.clone(), password, size: POOL_SIZE, most: cfg.limits.answer_most() })
 }
 
 #[cfg(test)]
@@ -430,7 +543,8 @@ pub async fn run_stmts<T, E>(
 /// The schema cache's one statement, on a bare connection (the catalogs are
 /// readable by the authenticator itself).
 pub async fn introspect(pool: &Pool, schemas: &[String]) -> Result<k2_rest::SchemaCache, String> {
-    let client = pool.get().await.map_err(checkout)?;
+    // K2's own statement: K2's limit, whatever the App's.
+    let client = pool.checkout(reply_limit::OWN_MOST).await.map_err(checkout)?;
     let row = client
         .query_one(k2_rest::introspect_sql(schemas).as_str(), &[])
         .await

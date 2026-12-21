@@ -21,6 +21,7 @@ pub mod pgmove;
 pub mod pitr;
 pub mod switch;
 pub mod query;
+pub mod reply_limit;
 pub mod routes;
 pub mod secrets;
 pub mod stale_sweep;

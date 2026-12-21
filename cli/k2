@@ -19834,6 +19834,9 @@ k2 app compat — the Supabase-compatible data layer for one App (off by default
       origins <a,b|none>          other origins the doors answer
       schemas <a,b>               schemas the data door exposes (public)
       max-rows <n>                rows per answer (1000)
+      max-answer <MiB>            the most one answer of the data and
+                                  storage doors may hold, 1 to 256 (32);
+                                  a longer one is refused (413)
       sub token|user              a third-party token's sub: the issuer's
                                   id (token, the cut-over setting) or the App
                                   user's id (user; the issuer's id moves to
@@ -19923,7 +19926,9 @@ if c:
     print("%s → %s  door login %s" % (c.get("app"), c.get("database"), c.get("authenticator")))
     print("anon %s · server key on the public host %s · sub %s · unknown email %s" % (
         "on" if c.get("anon") else "off", "on" if c.get("serviceKeyPublic") else "off", c.get("sub"), c.get("unknownEmail")))
-    print("schemas %s · origins %s · max rows %s" % (",".join(c.get("schemas") or []), ",".join(c.get("origins") or []) or "same origin only", (c.get("limits") or {}).get("maxRows")))
+    lim = c.get("limits") or {}
+    print("schemas %s · origins %s · max rows %s%s" % (",".join(c.get("schemas") or []), ",".join(c.get("origins") or []) or "same origin only", lim.get("maxRows"),
+        "" if lim.get("maxAnswerMib") is None else " · max answer %s MiB" % lim.get("maxAnswerMib")))
 u = v.get("users")
 if isinstance(u, dict):
     print("auth.users: %s added, %s changed, %s removed" % (u.get("inserted"), u.get("updated"), u.get("deleted")))
@@ -79954,6 +79959,7 @@ PHONE APPS (third-party tokens)
 
 SETTINGS AND WARNINGS (k2 app compat set <app> …)
   anon on|off · service-key-public on|off · origins · schemas · max-rows ·
+  max-answer <MiB> (1 to 256, 32 by default; a longer answer is 413) ·
   sub token|user ·
   unknown-email refuse|authenticated · admin-password must-change|as-given.
   Turning a risky one on answers with a warning, not a refusal (counts of

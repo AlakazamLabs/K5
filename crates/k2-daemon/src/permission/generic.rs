@@ -374,6 +374,12 @@ pub(crate) const NEVER: &[Never] = &[
         matches: NeverMatch::RouteWith { prefix: "/cli/app/compat/set", method: POST, key: "key", value: "origins" },
         reason: "Turning this on widens who reaches the App, and needs a person present to confirm it.",
     },
+    Never {
+        audit: "S-P",
+        kind: PersonsOwn,
+        matches: NeverMatch::RouteWith { prefix: "/cli/app/compat/set", method: POST, key: "key", value: "max-answer" },
+        reason: "Raising an App's limit for one answer is for an Owner or Admin, or an agent that manages its Apps end to end.",
+    },
     // ── the verb list's K and N rows not covered above (Steward 12-08) ─
     route("C-125", AtMachine, "/cli/root-helper/rollback", ANY, "Rolling the root helper back puts root onto an older build: a person does it at the machine."),
     code("TC-1", AtMachine, "no_root_fenced", "This workspace is fenced, and root never crosses the fence."),

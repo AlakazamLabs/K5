@@ -27,11 +27,12 @@
 //! end with the transaction.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio_postgres::{Client, NoTls, Transaction};
+use crate::sql::reply_limit;
+use tokio_postgres::{Client, Transaction};
 
 use super::storage_err::{SResult, StorageError};
 
@@ -47,6 +48,9 @@ pub struct PgTarget {
     pub user: String,
     pub password: String,
     pub dbname: String,
+    /// The most one answer may hold: set on the connection each time it is
+    /// handed out, so it is no part of which idle ones serve.
+    pub most: usize,
 }
 
 impl std::fmt::Debug for PgTarget {
@@ -122,27 +126,32 @@ impl Caller {
 
 // ── the pool ─────────────────────────────────────────────────────────
 
-fn idle() -> &'static Mutex<HashMap<String, Vec<Client>>> {
-    static P: OnceLock<Mutex<HashMap<String, Vec<Client>>>> = OnceLock::new();
+/// An idle client and its limit for one answer.
+type Idle = (Client, Arc<reply_limit::Limit>);
+
+fn idle() -> &'static Mutex<HashMap<String, Vec<Idle>>> {
+    static P: OnceLock<Mutex<HashMap<String, Vec<Idle>>>> = OnceLock::new();
     P.get_or_init(Default::default)
 }
 
-/// A pooled client; back to the pool on drop unless it closed.
+/// A pooled client; back to the pool on drop unless it closed or refused
+/// an answer (then it is ending).
 pub struct Conn {
     client: Option<Client>,
+    limit: Arc<reply_limit::Limit>,
     key: String,
 }
 
 impl Drop for Conn {
     fn drop(&mut self) {
         if let Some(c) = self.client.take() {
-            if c.is_closed() {
+            if c.is_closed() || self.limit.refused() {
                 return;
             }
             let mut g = idle().lock().unwrap_or_else(|e| e.into_inner());
             let v = g.entry(self.key.clone()).or_default();
             if v.len() < MAX_IDLE {
-                v.push(c);
+                v.push((c, self.limit.clone()));
             }
         }
     }
@@ -166,7 +175,10 @@ pub async fn connect(t: &PgTarget) -> SResult<Conn> {
     loop {
         let c = idle().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key).and_then(Vec::pop);
         match c {
-            Some(c) if !c.is_closed() => return Ok(Conn { client: Some(c), key }),
+            Some((c, limit)) if !c.is_closed() && !limit.refused() => {
+                limit.set(t.most);
+                return Ok(Conn { client: Some(c), limit, key });
+            }
             Some(_) => continue,
             None => break,
         }
@@ -180,8 +192,8 @@ pub async fn connect(t: &PgTarget) -> SResult<Conn> {
         .application_name("k2-storage-door")
         .options(crate::sql::ops::STANDARD_STRINGS)
         .connect_timeout(CONNECT_TIMEOUT);
-    let (client, connection) = cfg
-        .connect(NoTls)
+    let limit = reply_limit::Limit::new(t.most);
+    let (client, connection) = reply_limit::connect_with(&cfg, limit.clone())
         .await
         .map_err(|e| StorageError::unavailable(format!("can't reach the App's database: {}", short(&e))))?;
     tokio::spawn(async move {
@@ -189,7 +201,13 @@ pub async fn connect(t: &PgTarget) -> SResult<Conn> {
             k2_core::log_debug!("[storage] postgres connection ended: {e}");
         }
     });
-    Ok(Conn { client: Some(client), key })
+    Ok(Conn { client: Some(client), limit, key })
+}
+
+/// How many idle clients are kept for `t` (tests).
+#[cfg(test)]
+pub fn idle_count(t: &PgTarget) -> usize {
+    idle().lock().unwrap_or_else(|e| e.into_inner()).get(&t.key()).map_or(0, Vec::len)
 }
 
 /// A connection error without the login's details.
@@ -259,7 +277,7 @@ mod tests {
 
     #[test]
     fn a_target_never_prints_its_password() {
-        let t = PgTarget { host: "127.0.0.1".into(), port: 5432, user: "db_authenticator".into(), password: "hunter2".into(), dbname: "db".into() };
+        let t = PgTarget { host: "127.0.0.1".into(), port: 5432, user: "db_authenticator".into(), password: "hunter2".into(), dbname: "db".into(), most: 1 << 20 };
         assert!(!format!("{t:?}").contains("hunter2"));
     }
 }

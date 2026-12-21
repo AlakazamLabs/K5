@@ -94,6 +94,7 @@ PHONE APPS (third-party tokens)
 
 SETTINGS AND WARNINGS (k2 app compat set <app> …)
   anon on|off · service-key-public on|off · origins · schemas · max-rows ·
+  max-answer <MiB> (1 to 256, 32 by default; a longer answer is 413) ·
   sub token|user ·
   unknown-email refuse|authenticated · admin-password must-change|as-given.
   Turning a risky one on answers with a warning, not a refusal (counts of

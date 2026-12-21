@@ -131,6 +131,7 @@ pub async fn k2_side(cfg: &DoorConfig, identities: &[Identity]) -> Result<Vec<Pr
                 }
                 Err(pool::RunError::Check(e)) => out.push(probe(&label, &who.label, e.status, None, &e.body())),
                 Err(pool::RunError::Unavailable(why)) => return Err(why),
+                Err(pool::RunError::TooLarge(said)) => out.push(probe(&label, &who.label, 413, None, &json!({ "code": "54000", "message": said }))),
             }
         }
     }

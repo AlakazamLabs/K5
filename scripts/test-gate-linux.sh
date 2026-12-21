@@ -93,6 +93,8 @@ ALLOWLIST=(
   "apps::compat::on_hold_real_pg::real_pg_compat_on_holds_the_database_until_its_record" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_a_new_password_gets_a_new_pool_and_a_wrong_one_is_unavailable" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
+  "apps::compat::pool::real_pg::real_pg_a_reply_over_the_limit_is_refused_and_the_next_one_answers" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
+  "apps::compat::pool::real_pg::real_pg_limits_share_one_pool" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_claims_never_choose_the_role" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_nothing_outlives_its_request_on_a_pooled_connection" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::pool::real_pg::real_pg_pool_sets_role_and_claims_per_request" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
@@ -105,6 +107,7 @@ ALLOWLIST=(
   "apps::compat::rest_door::real_pg::real_pg_the_public_host_serves_supabase_js_shapes_as_the_caller" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server)
   "apps::compat::storage_oracle::oracle_render_diff" # Postgres + storage-api + imgproxy; run only by scripts/test/storage-oracle.sh
   "apps::compat::storage_oracle::oracle_storage_diff" # Postgres + storage-api; run only by scripts/test/storage-oracle.sh
+  "apps::compat::storage_real_pg::real_pg_storage_connections_after_a_refusal_and_new_limits" # REALPG_STORAGE=1 and Postgres binaries (it makes its own server)
   "apps::compat::storage_real_pg::real_pg_storage_door" # REALPG_STORAGE=1 and Postgres binaries (it makes its own server)
   "apps::compat::storage_real_pg::real_pg_storage_import" # REALPG_STORAGE=1 and Postgres binaries (it makes its own server)
   "apps::compat::storage_real_pg::real_pg_storage_render" # REALPG_STORAGE=1 and Postgres binaries (it makes its own server)

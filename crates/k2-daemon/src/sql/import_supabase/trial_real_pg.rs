@@ -592,7 +592,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     let authn_pw = cfg.authenticator_password().expect("the door login's password");
     // The doors' pool reaches the copy as the door login (spawned work
     // doesn't see this test's scoped records, so name the target).
-    pool::set_test_target(APP, pool::Target { host: "127.0.0.1".into(), port: *DST_PORT, db: DB.into(), user: authn.clone(), password: authn_pw.clone(), size: 4 });
+    pool::set_test_target(APP, pool::Target { host: "127.0.0.1".into(), port: *DST_PORT, db: DB.into(), user: authn.clone(), password: authn_pw.clone(), size: 4, most: crate::sql::reply_limit::DOOR_MOST });
     let users = b.su(*DST_PORT, DB, "SELECT string_agg(id::text, ',' ORDER BY id) FROM auth.users;");
     c.check("auth.users: the App's people, with their ids", users == format!("{ADA},{BO},{CY}"), &users);
 
@@ -659,7 +659,7 @@ async fn real_pg_reference_app_trial_end_to_end() {
     src_cfg.database = SRC_DB.into();
     pool::set_test_target(
         &src_cfg.app_id,
-        pool::Target { host: "127.0.0.1".into(), port: *SRC_PORT, db: SRC_DB.into(), user: "authenticator".into(), password: SRC_AUTH_PW.into(), size: 2 },
+        pool::Target { host: "127.0.0.1".into(), port: *SRC_PORT, db: SRC_DB.into(), user: "authenticator".into(), password: SRC_AUTH_PW.into(), size: 2, most: crate::sql::reply_limit::DOOR_MOST },
     );
     let ours = drill_http::k2_side(&cfg, &identities).await;
     let theirs = drill_http::k2_side(&src_cfg, &identities).await;

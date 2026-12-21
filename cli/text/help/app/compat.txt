@@ -43,6 +43,9 @@ k2 app compat — the Supabase-compatible data layer for one App (off by default
       origins <a,b|none>          other origins the doors answer
       schemas <a,b>               schemas the data door exposes (public)
       max-rows <n>                rows per answer (1000)
+      max-answer <MiB>            the most one answer of the data and
+                                  storage doors may hold, 1 to 256 (32);
+                                  a longer one is refused (413)
       sub token|user              a third-party token's sub: the issuer's
                                   id (token, the cut-over setting) or the App
                                   user's id (user; the issuer's id moves to

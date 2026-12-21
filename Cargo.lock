@@ -6031,6 +6031,7 @@ dependencies = [
  "block2",
  "chrono",
  "chrono-tz",
+ "deadpool",
  "deadpool-postgres",
  "dirs 5.0.1",
  "dunce",

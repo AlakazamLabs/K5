@@ -21,7 +21,7 @@ fn side(tag: &str) -> DoorConfig {
     let db = s.fresh_db(tag);
     s.su(&db, &[include_str!("../../../../k2-rest/src/fixture.sql"), POLICIES]);
     let app = format!("drill-{db}");
-    set_test_target(&app, Target { host: "127.0.0.1".into(), port: s.port, db: db.clone(), user: format!("{db}_authenticator"), password: testkit::AUTHENTICATOR_PASSWORD.into(), size: 2 });
+    set_test_target(&app, Target { host: "127.0.0.1".into(), port: s.port, db: db.clone(), user: format!("{db}_authenticator"), password: testkit::AUTHENTICATOR_PASSWORD.into(), size: 2, most: crate::sql::reply_limit::DOOR_MOST });
     cfg_for(&app, &db)
 }
 
