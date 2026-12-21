@@ -238,8 +238,9 @@ impl SystemOps for Swaps {
 
 /// While pg_dump reads the database, nobody waits for it: a grant, a
 /// revoke and an App's connect go through. The dump is of the moment it
-/// began, with the grants of that moment, and is restored whatever changed
-/// since; what the records say then counts. A dump that fails leaves no
+/// began, with the grants of that moment, and comes back whatever changed
+/// since; what the records say then counts. Where a role went meanwhile, the
+/// restore names the rights it couldn't give. A dump that fails leaves no
 /// file, and one of that name from before as it was.
 #[test]
 #[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
@@ -305,8 +306,13 @@ fn real_pg_nobody_waits_for_a_dump() {
     let dumped = during(two, &mut || got = ops::revoke_access(srv, Some(&r.a.id), "jobs", &r.b.id).map(|_| ()).map_err(|e| format!("{e:?}")));
     check("a revoke goes through too", got.is_ok() && !may("SELECT"), &got, f);
     check("the dump is made, with that grant", dumped.is_ok() && level(two) == ["write"], (&dumped, level(two)), f);
+    // The grant's role went while pg_dump read who has which rights, so the
+    // dump names it by a number no role has.
     let back = restore(two);
-    check("it is restored without an error too", back.is_ok(), &back, f);
+    let named = back.as_ref().is_err_and(|e| e.contains("Postgres refused part of this dump") && e.contains("the rest of it is restored") && e.contains("does not exist") && e.contains("Command was: ALTER DEFAULT PRIVILEGES"));
+    check("the restore names the part it refused", named, &back, f);
+    let there = srv.su("jobs", "SELECT count(*) FROM public.notes; SELECT count(*) FROM public.slow; SELECT has_table_privilege('jobs_agent', 'public.notes', 'INSERT');");
+    check("everything else is there", there == ["1", "0", "t"], &there, f);
     check("and nobody gets back in with it", !may("SELECT"), "", f);
 
     // pg_dump is ended half way.
