@@ -158,6 +158,9 @@ pub const EXIT_IO: u8 = 7;
 pub const READ_MAX: usize = 64 * 1024;
 /// The worker stops reading the guest while this much waits for the node.
 pub const TO_NODE_HIGH: usize = PUSH_MAX;
+/// How long the checked frames still queued may take to reach the node
+/// once the guest's stream has ended or broken.
+pub const DRAIN_MAX: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Guest bytes in, checked and re-encoded frames out. Pure (no I/O).
 pub struct Relay {
@@ -227,7 +230,12 @@ fn proto_exit(e: &ProtoError) -> u8 {
 }
 
 /// Relay between the two streams until the guest's last frame reaches the
-/// node, or something ends it; returns the exit code. Both streams must
+/// node, or something ends it; returns the exit code. A guest's stream
+/// that ends early or breaks ends the relay only once the frames checked
+/// before that have reached the node (at most [`DRAIN_MAX`]): a Ready
+/// followed by a broken frame is still a Ready. The node's channel is
+/// watched whatever waits for either side, so a node that goes away ends
+/// it even while the guest reads nothing. Both streams must
 /// be non-blocking. No sandbox here ([`worker_main`] adds it), so it runs
 /// in tests too.
 pub fn relay_loop<G, N>(guest: &mut G, node: &mut N, caps: Caps) -> u8
@@ -242,7 +250,14 @@ where
     let mut down = vec![0u8; READ_MAX];
     let (mut down_lo, mut down_hi) = (0usize, 0usize);
     let mut guest_open = true;
+    // The guest's stream is over, and why: what's queued goes out first.
+    let mut over: Option<(u8, std::time::Instant)> = None;
     let code = loop {
+        if let Some((code, until)) = over {
+            if relay.to_node().is_empty() || std::time::Instant::now() >= until {
+                break code;
+            }
+        }
         if relay.ended() && relay.to_node().is_empty() {
             break EXIT_OK;
         }
@@ -254,14 +269,15 @@ where
         if guest_open && down_lo < down_hi {
             g_ev |= libc::POLLOUT;
         }
-        if down_lo == down_hi {
+        if down_lo == down_hi && over.is_none() {
             n_ev |= libc::POLLIN;
         }
         if !relay.to_node().is_empty() {
             n_ev |= libc::POLLOUT;
         }
-        // A side with nothing to wait for is left out (fd -1), so a hung-up
-        // peer can't make poll return at once forever.
+        // A guest with nothing to wait for is left out (fd -1), so a hung-up
+        // one can't make poll return at once forever. The node never is:
+        // its hangup ends the loop.
         let fd_or_skip = |fd: i32, ev: libc::c_short| if ev == 0 { -1 } else { fd };
         let mut fds = [
             libc::pollfd {
@@ -270,13 +286,17 @@ where
                 revents: 0,
             },
             libc::pollfd {
-                fd: fd_or_skip(node.as_raw_fd(), n_ev),
+                fd: node.as_raw_fd(),
                 events: n_ev,
                 revents: 0,
             },
         ];
+        let wait = match over {
+            Some((_, until)) => until.saturating_duration_since(std::time::Instant::now()).as_millis() as libc::c_int + 1,
+            None => -1,
+        };
         // SAFETY: `fds` is a live array of two pollfds for the call.
-        let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) };
         if r < 0 {
             if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
                 continue;
@@ -285,9 +305,14 @@ where
         }
         let (g_re, n_re) = (fds[0].revents, fds[1].revents);
         let bad = libc::POLLERR | libc::POLLNVAL;
+        // The node is gone: nothing can reach it, and what it sent last
+        // waits for a guest that is over or isn't reading.
+        if n_re & (libc::POLLHUP | bad) != 0 && (over.is_some() || down_lo < down_hi) {
+            break over.map_or(EXIT_NODE_GONE, |(code, _)| code);
+        }
 
         // Node → guest.
-        if n_re & (libc::POLLIN | libc::POLLHUP | bad) != 0 && down_lo == down_hi {
+        if over.is_none() && n_re & (libc::POLLIN | libc::POLLHUP | bad) != 0 && down_lo == down_hi {
             match node.read(&mut down) {
                 Ok(0) => break EXIT_NODE_GONE,
                 Ok(n) => (down_lo, down_hi) = (0, n),
@@ -320,19 +345,20 @@ where
                 Ok(0) => {
                     guest_open = false;
                     if let Err(e) = relay.on_guest_eof() {
-                        break proto_exit(&e);
+                        over = Some((proto_exit(&e), std::time::Instant::now() + DRAIN_MAX));
                     }
                 }
                 Ok(n) => {
                     if let Err(e) = relay.on_guest(&rbuf[..n]) {
-                        break proto_exit(&e);
+                        guest_open = false;
+                        over = Some((proto_exit(&e), std::time::Instant::now() + DRAIN_MAX));
                     }
                 }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                 Err(_) => {
                     guest_open = false;
                     if let Err(e) = relay.on_guest_eof() {
-                        break proto_exit(&e);
+                        over = Some((proto_exit(&e), std::time::Instant::now() + DRAIN_MAX));
                     }
                 }
             }
@@ -341,7 +367,7 @@ where
             match node.write(relay.to_node()) {
                 Ok(n) => relay.sent(n),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
-                Err(_) => break EXIT_NODE_GONE,
+                Err(_) => break over.map_or(EXIT_NODE_GONE, |(code, _)| code),
             }
         }
     };
@@ -823,6 +849,61 @@ CapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\n";
         n_far.set_nonblocking(true).unwrap();
         let _ = n_far.read_to_end(&mut rest);
         assert!(rest.len() <= 20);
+    }
+
+    /// What the guest sent before its stream broke, or ended early, reaches
+    /// the node first, however slowly the node reads: a Ready in the same
+    /// read as a broken frame is never lost.
+    #[test]
+    fn what_came_before_a_broken_or_short_stream_reaches_the_node() {
+        let mut before = Vec::new();
+        for f in [
+            GuestFrame::Ready(Ready {
+                proto: PROTO,
+                guest_version: "0.1.0".into(),
+            }),
+            GuestFrame::Out(k5_guest_proto::STDOUT, vec![b'x'; 600 * 1024]),
+        ] {
+            before.extend(f.encode().unwrap());
+        }
+        let broken = [&u32::MAX.to_be_bytes()[..], &[0x42]].concat();
+        for (tail, want) in [(broken, EXIT_GUEST_PROTOCOL), (vec![], EXIT_GUEST_TRUNCATED)] {
+            let (mut g_w, mut g_far) = pair();
+            let (mut n_w, mut n_far) = pair();
+            let t = std::thread::spawn(move || relay_loop(&mut g_w, &mut n_w, Caps::default()));
+            let sent = [before.clone(), tail].concat();
+            let w = std::thread::spawn(move || g_far.write_all(&sent));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let mut got = Vec::new();
+            n_far.read_to_end(&mut got).unwrap();
+            assert_eq!(t.join().unwrap(), want);
+            assert!(got == before, "{} of {} bytes reached the node", got.len(), before.len());
+            let _ = w.join();
+        }
+    }
+
+    /// A node that goes away ends the relay even while its last bytes wait
+    /// for a guest that reads nothing.
+    #[test]
+    fn the_loop_ends_when_the_node_goes_and_the_guest_reads_nothing() {
+        let (mut g_w, _g_far) = pair();
+        let (mut n_w, mut n_far) = pair();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(relay_loop(&mut g_w, &mut n_w, Caps::default())));
+        n_far.set_nonblocking(true).unwrap();
+        // Until both the guest's socket and the worker's buffer are full.
+        let mut idle = 0;
+        while idle < 20 {
+            match n_far.write(&[7u8; 4096]) {
+                Ok(n) if n > 0 => idle = 0,
+                _ => {
+                    idle += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        drop(n_far);
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the relay ended"), EXIT_NODE_GONE);
     }
 
     #[test]
