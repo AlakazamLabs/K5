@@ -28,6 +28,14 @@ fn k5c(url: &str, args: &[&str]) -> Command {
     }
     home(&mut c, Path::new("/nonexistent"));
     c.env("K5C_URL", url).env("K5C_TOKEN", TOKEN).stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+        // For `interrupt`: a group of its own, on a console it shares with us.
+        console();
+        c.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
     // SAFETY: signal(2) between fork and exec. A test runner started in the
     // background hands down an ignored SIGINT, which k5c rightly respects.
     #[cfg(unix)]
@@ -515,11 +523,42 @@ fn interrupt(c: &Child) {
     unsafe { libc::kill(c.id() as i32, libc::SIGINT) };
 }
 
+/// Ctrl-Break, which k5c's console handler takes as it takes Ctrl-C. Windows
+/// sends a real Ctrl-C to everyone on the console, this test too, and only
+/// Ctrl-Break to one group.
+#[cfg(windows)]
+fn interrupt(c: &Child) {
+    use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
+    // SAFETY: a plain call; the group is the child's own.
+    let ok = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, c.id()) };
+    assert!(ok != 0, "Ctrl-Break: {}", std::io::Error::last_os_error());
+}
+
+/// A console for this process if it has none (a service's hasn't), with its
+/// output left where it was.
+#[cfg(windows)]
+fn console() {
+    use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleCP, GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: plain calls; the handles put back are the ones just read.
+        unsafe {
+            if GetConsoleCP() != 0 {
+                return;
+            }
+            let kept = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|h| (h, GetStdHandle(h)));
+            assert!(AllocConsole() != 0, "no console: {}", std::io::Error::last_os_error());
+            for (h, was) in kept {
+                SetStdHandle(h, was);
+            }
+        }
+    });
+}
+
 fn spawn(f: &Fake, args: &[&str]) -> Child {
     k5c(&f.url, args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
 }
 
-#[cfg(unix)] // SIGINT
 #[test]
 fn ctrl_c_cancels_shows_the_last_output_and_exits_130() {
     let f = Fake::new(&[("out", b"going\n")], None);
@@ -534,7 +573,6 @@ fn ctrl_c_cancels_shows_the_last_output_and_exits_130() {
     assert!(last.starts_with("[k5c] cancelled · "), "{last}");
 }
 
-#[cfg(unix)] // SIGINT
 #[test]
 fn ctrl_c_before_the_run_has_an_id_cancels_it_when_it_has() {
     let f = Fake::new(&[], None).trip("POST", "/v1/runs", Trip::Stall(Duration::from_secs(3)));
@@ -547,7 +585,6 @@ fn ctrl_c_before_the_run_has_an_id_cancels_it_when_it_has() {
     assert_eq!((f.count("POST", "/cancel"), f.count("PUT", "/source")), (1, 0), "{}", err(&o));
 }
 
-#[cfg(unix)] // SIGINT
 #[test]
 fn ctrl_c_during_the_push_cancels() {
     let d = tempfile::tempdir().unwrap();
@@ -562,7 +599,6 @@ fn ctrl_c_during_the_push_cancels() {
     assert!(t.elapsed() < Duration::from_secs(5), "a stuck push doesn't hold it");
 }
 
-#[cfg(unix)] // SIGINT
 #[test]
 fn a_second_ctrl_c_leaves_at_once_and_says_how_to_cancel() {
     let f = Fake::new(&[], None).trip("POST", "/cancel", Trip::Stall(Duration::from_secs(30)));
@@ -578,7 +614,6 @@ fn a_second_ctrl_c_leaves_at_once_and_says_how_to_cancel() {
     assert!(err(&o).ends_with(&format!("{ID} may still be going. Cancel it with: k5c cancel {ID}\n")), "{}", err(&o));
 }
 
-#[cfg(unix)] // SIGINT
 #[test]
 fn json_stays_json_when_ctrl_c_cant_wait_for_the_last_output() {
     // The output never comes: after 10 s the cancel's answer ends it.
@@ -593,7 +628,6 @@ fn json_stays_json_when_ctrl_c_cant_wait_for_the_last_output() {
     assert_eq!(v["id"], ID);
 }
 
-#[cfg(unix)] // SIGINT
 #[test]
 fn a_cancel_that_fails_says_so() {
     let f = Fake::new(&[], None).trip("POST", "/cancel", Trip::Say(403, refusal("token_scope", "no")));

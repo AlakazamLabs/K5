@@ -221,27 +221,31 @@ fn signal_pipe() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)> 
     if ok { Ok((r, w)) } else { Err(std::io::Error::last_os_error()) }
 }
 
+/// Where a press goes, once [`hits`] waits for one.
+#[cfg(windows)]
+static PRESS: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+
+/// The console's handler: 1 when the event is taken (Ctrl-C, Ctrl-Break), 0
+/// when it's left to the system (the window closed, a log-off). Windows calls
+/// it on a thread of its own, so it may lock.
+#[cfg(windows)]
+unsafe extern "system" fn on_event(kind: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if kind != CTRL_C_EVENT && kind != CTRL_BREAK_EVENT {
+        return 0;
+    }
+    if let Some(tx) = PRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = tx.send(());
+    }
+    1
+}
+
 #[cfg(windows)]
 fn hits() -> Option<impl FnMut() + Send> {
-    use std::sync::mpsc::{channel, Sender};
-    use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
-    static TX: Mutex<Option<Sender<()>>> = Mutex::new(None);
-
-    // Windows calls this on a thread of its own, so it may lock.
-    unsafe extern "system" fn on_event(kind: u32) -> i32 {
-        if kind != CTRL_C_EVENT && kind != CTRL_BREAK_EVENT {
-            return 0;
-        }
-        if let Some(tx) = TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let _ = tx.send(());
-        }
-        1
-    }
-
-    let (tx, rx) = channel();
-    *TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    let (tx, rx) = std::sync::mpsc::channel();
+    *PRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     // SAFETY: the handler is a function that lives as long as the process.
-    if unsafe { SetConsoleCtrlHandler(Some(on_event), 1) } == 0 {
+    if unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_event), 1) } == 0 {
         return None;
     }
     Some(move || {
@@ -276,5 +280,29 @@ mod tests {
             assert!(n < 1 << 24, "never full");
         }
         assert!(n > 0);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT};
+
+    /// The handler as the console would call it. That Windows calls it is
+    /// shown by tests/client.rs with a real Ctrl-Break; a real Ctrl-C can't
+    /// be sent to one process, so a key press isn't tested.
+    #[test]
+    fn the_console_handler_takes_ctrl_c_and_leaves_the_rest() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *super::PRESS.lock().unwrap() = Some(tx);
+        for kind in [CTRL_C_EVENT, CTRL_BREAK_EVENT] {
+            // SAFETY: the handler takes any number.
+            assert_eq!(unsafe { super::on_event(kind) }, 1, "{kind}");
+            assert!(rx.try_recv().is_ok(), "{kind}: one press");
+        }
+        for kind in [CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT] {
+            // SAFETY: as above.
+            assert_eq!(unsafe { super::on_event(kind) }, 0, "{kind}");
+        }
+        assert!(rx.try_recv().is_err(), "no other press");
     }
 }
