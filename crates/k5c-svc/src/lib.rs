@@ -4,13 +4,15 @@
 //!
 //! It takes the place k2-node's own process has on an ordinary machine: it
 //! runs as the node user and talks to root's executor socket. **Root stays
-//! the only judge**: every VM needs a one-use grant this service signs,
-//! and root checks the grant, the image and the limits itself.
+//! the only judge**: every VM needs a one-use grant this service signs
+//! ([`grant`]), and root checks the grant, the image and the limits itself.
 //! Nothing here runs as root.
 //!
 //! - [`config`]: the settings and the two key files.
 //! - [`store`]: accounts, tokens, runs and the usage ledger (SQLite).
+//! - [`grant`]: the grant signer.
 //! - [`sched`]: what may start now (memory, CPU, fair between accounts).
+//! - [`service`]: admission, each run from start to release, recovery.
 //! - [`runlog`]: a run's output on disk; [`logdisk`]: what all of them may
 //!   hold there.
 //! - [`kill`]: the service-wide kill switch.
@@ -20,10 +22,12 @@
 #![cfg(unix)]
 
 pub mod config;
+pub mod grant;
 pub mod kill;
 pub mod logdisk;
 pub mod runlog;
 pub mod sched;
+pub mod service;
 pub mod store;
 
 /// One line to stderr (journald keeps it). Never a token, an env value, a

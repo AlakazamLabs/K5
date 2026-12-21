@@ -1,0 +1,1121 @@
+//! Admission, each run from its start to its release, and recovery.
+//!
+//! Plain threads and blocking calls: the HTTP side calls in from its
+//! blocking pool.
+//! - the **starter** thread starts what [`Sched`] lets start, after asking
+//!   root's Ready again each time (nothing starts while root isn't ready, or
+//!   doesn't offer the run's network and size);
+//! - the **keeper** thread holds every limit that depends on time: the boot
+//!   and time limits, the heartbeat and the source wait. It never waits on
+//!   root;
+//! - the **switch** thread stops every VM once the kill switch says so.
+//!   It waits on neither root nor the database;
+//! - each started run has a thread of its own ([`Service::run`]): VmStart,
+//!   the guest session, VmStop, the run's end in the ledger, then VmRelease
+//!   until root says released. Only then is its room free.
+//!
+//! **Lock order.** `sched` first, then `live` or the store. Every change of
+//! a run's state from waiting to queued, queued to starting, or waiting to
+//! ended is made under the `sched` lock, so a cancel and a start never both
+//! take one run.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use k2_node::admin::jobs::{JobAnswer, JobOp};
+use k2_node::admin::server::job_request;
+use k2_node::admin::vm::{VmNetwork, VmSize};
+use k2_node::admin::vmlease::VM_HOST_FULL;
+use k2_node::admin::vmops::{VmRelease, VmStartOp};
+use k2_node::node::vmexec::clean;
+use k2_node::node::vmguest::{self, read_guest, send_cancel_until, send_job_until, Sink};
+use k2_node::util::now;
+use k2_node_proto::crypto::{hex, random_bytes};
+use k5_guest_proto::{Caps, Check, HostFrame, ProtoError, Start, Stats, Untrusted};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::config::{Config, Pepper};
+use crate::grant::Signer;
+use crate::kill;
+use crate::log;
+use crate::runlog;
+use crate::sched::{Item, Sched};
+use crate::store::{self, End, NewRun, Refused, Run, Store, Token, Vm};
+
+/// The longest a run may take, and the default (the contract).
+pub const TIMEOUT_MAX: u64 = 7200;
+/// How long root may take to start a VM (it copies drives).
+pub const VM_START_WAIT: Duration = Duration::from_secs(300);
+pub const LABEL_MAX: usize = 120;
+/// A run's argv as JSON, in bytes: it is kept with the run's record (the
+/// contract). Longer input goes in the source or the env.
+pub const ARGV_BYTES: usize = 32 * 1024;
+
+/// The service's clocks. Tests shorten them; the config doesn't.
+#[derive(Debug, Clone)]
+pub struct Tuning {
+    /// From root's "started" to the guest's Ready.
+    pub boot: Duration,
+    /// What the guest gets past the time limit to report its own timeout
+    /// (SIGTERM, 5 s, SIGKILL). `boot` + `grace` stays under root's own
+    /// slack for the VM's unit (60 s).
+    pub grace: Duration,
+    /// How long a run waits for its source.
+    pub source_wait: Duration,
+    /// At most 10 s: what a crash can leave out of the ledger.
+    pub heartbeat: Duration,
+    pub tick: Duration,
+    pub release_poll: Duration,
+    /// How old a Ready an admission may use.
+    pub ready_age: Duration,
+    /// After root said its host is full: no start for this long, or until
+    /// a VM is released.
+    pub host_full: Duration,
+    // HTTP.
+    pub header_read: Duration,
+    /// A request body or a response that stops moving.
+    pub stall: Duration,
+    pub ping: Duration,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        let s = Duration::from_secs;
+        Tuning {
+            boot: s(45),
+            grace: s(10),
+            source_wait: s(900),
+            heartbeat: s(5),
+            tick: Duration::from_millis(200),
+            release_poll: Duration::from_millis(250),
+            ready_age: s(2),
+            host_full: s(2),
+            header_read: s(15),
+            stall: s(30),
+            ping: s(15),
+        }
+    }
+}
+
+// ── Refusals ──────────────────────────────────────────────────────────
+
+/// Every error code and its status: the contract's, and `internal`.
+pub const CODES: [(&str, u16); 16] = [
+    ("bad_request", 400),
+    ("token_bad", 401),
+    ("cap_reached", 402),
+    ("token_scope", 403),
+    ("size_too_big", 403),
+    ("account_held", 403),
+    ("not_found", 404),
+    ("run_state", 409),
+    ("source_too_big", 413),
+    ("queue_full", 429),
+    ("rate", 429),
+    ("source_quota", 429),
+    ("closed", 503),
+    ("not_ready", 503),
+    ("no_space", 503),
+    ("internal", 500),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiErr {
+    pub code: &'static str,
+    pub message: String,
+    pub retry_after_secs: Option<u64>,
+}
+
+pub type Api<T> = Result<T, ApiErr>;
+
+/// `code` is one of [`CODES`].
+pub fn err(code: &'static str, message: impl Into<String>) -> ApiErr {
+    ApiErr { code, message: message.into(), retry_after_secs: None }
+}
+
+impl ApiErr {
+    fn retry(mut self, secs: u64) -> Self {
+        self.retry_after_secs = Some(secs);
+        self
+    }
+    pub fn status(&self) -> u16 {
+        CODES.iter().find(|(c, _)| *c == self.code).map_or(500, |(_, s)| *s)
+    }
+    pub fn json(&self) -> Value {
+        let mut e = json!({ "code": self.code, "message": self.message });
+        if let Some(s) = self.retry_after_secs {
+            e["retry_after_secs"] = json!(s);
+        }
+        json!({ "error": e })
+    }
+}
+
+/// Our own failure: the detail goes to the service's log, not the client.
+pub fn internal(e: impl std::fmt::Display) -> ApiErr {
+    log(&format!("internal: {e}"));
+    err("internal", "something failed on our side")
+}
+
+// ── One open run ──────────────────────────────────────────────────────
+
+/// Why the service stopped a run (the first reason counts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    User,
+    /// The kill switch.
+    Closed,
+    Timeout,
+    NoBoot,
+    /// Its start couldn't be written to the ledger: it must not run on
+    /// unrecorded.
+    Ledger,
+    /// The job couldn't be sent.
+    Source,
+}
+
+/// How a started run's VM went.
+enum Went<'a> {
+    /// To an end: it is closed and its VM let go.
+    End(End),
+    /// Root's host had no seat (`vm_host_full`): nothing was made, and the
+    /// run goes back to the front of its line with its job. Its start counts
+    /// as going on until it is back there.
+    Full(Job, Starting<'a>),
+}
+
+/// What the guest gets. No `Debug`: `env` is the client's secret.
+struct Job {
+    start: Start,
+    source: bool,
+}
+
+/// A run that hasn't ended.
+pub struct Live {
+    id: String,
+    job: Mutex<Option<Job>>,
+    created: Instant,
+    awaiting: AtomicBool,
+    stop: OnceLock<(Why, Instant)>,
+    /// Interrupts the guest session.
+    cancel: AtomicBool,
+    /// Root said the VM started.
+    booting: OnceLock<Instant>,
+    ready: OnceLock<Instant>,
+    timeout: Duration,
+    /// A VM was asked for: the kill switch stops it.
+    started: AtomicBool,
+    /// Changes when the log grows or the run ends.
+    news: tokio::sync::watch::Sender<()>,
+}
+
+impl Live {
+    fn stop(&self, why: Why) {
+        let _ = self.stop.set((why, Instant::now()));
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+    fn stopped(&self) -> Option<(Why, Instant)> {
+        self.stop.get().copied()
+    }
+    fn tell(&self) {
+        self.news.send_modify(|_| {});
+    }
+}
+
+/// The body of `POST /v1/runs`. No `Debug`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ask {
+    argv: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default = "default_size")]
+    size: String,
+    #[serde(default = "default_timeout")]
+    timeout_secs: u64,
+    #[serde(default = "default_network")]
+    network: String,
+    #[serde(default)]
+    source: bool,
+    #[serde(default)]
+    label: String,
+}
+
+fn default_size() -> String {
+    "m".into()
+}
+fn default_timeout() -> u64 {
+    TIMEOUT_MAX
+}
+fn default_network() -> String {
+    "public".into()
+}
+
+/// A body that doesn't parse, without quoting a value from it (serde's
+/// message for a wrong type holds the value, which may be a secret).
+fn parse_error(e: &serde_json::Error) -> String {
+    let text = e.to_string();
+    if text.starts_with("unknown field") || text.starts_with("missing field") {
+        return clean(&text, 300);
+    }
+    format!("the body isn't a run (line {}, column {})", e.line(), e.column())
+}
+
+// ── The service ───────────────────────────────────────────────────────
+
+/// What root's Ready offers: networks and sizes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub networks: Vec<VmNetwork>,
+    pub sizes: Vec<VmSize>,
+}
+
+impl Offer {
+    fn has(&self, network: VmNetwork, size: VmSize) -> bool {
+        self.networks.contains(&network) && self.sizes.contains(&size)
+    }
+}
+
+type Offered = Result<Offer, String>;
+
+pub struct Service {
+    pub cfg: Config,
+    pub tune: Tuning,
+    pub store: Store,
+    pepper: Pepper,
+    signer: Signer,
+    sched: Mutex<Sched>,
+    live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Something may start now.
+    wake: (Mutex<bool>, Condvar),
+    ready: Mutex<Option<(Instant, Offered)>>,
+    /// Held while asking root for the next one, never while reading the
+    /// last.
+    asking: Mutex<()>,
+    /// Root said its host is full: no start before this.
+    full_until: Mutex<Option<Instant>>,
+    /// Root said its host is full, and hasn't taken a start since: one
+    /// start at a time.
+    probe: AtomicBool,
+    /// Starts taken by the starter that root hasn't answered yet.
+    starting: AtomicUsize,
+    /// Account to this minute and its requests.
+    rate: Mutex<HashMap<String, (i64, u32)>>,
+    /// One service per data dir.
+    _lock: std::fs::File,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn retry_until_ok(what: &str, mut f: impl FnMut() -> Result<(), String>) {
+    while let Err(e) = f() {
+        log(&format!("{what}: {e}; trying again"));
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+impl Service {
+    /// Open the data, end what a restart left open, and start working.
+    pub fn start(cfg: Config, tune: Tuning) -> Result<Arc<Self>, String> {
+        cfg.open_data_dir()?;
+        let guard = std::fs::File::create(cfg.data_dir.join("lock")).map_err(|e| format!("lock file: {e}"))?;
+        guard.try_lock().map_err(|e| format!("{}: another k5c-svc runs on it ({e})", cfg.data_dir.display()))?;
+        let signer = Signer::new(cfg.grant_key()?, &cfg.grant_kid, &cfg.host_id, &cfg.image)?;
+        let s = Arc::new(Service {
+            store: Store::open(&cfg.db())?,
+            pepper: cfg.pepper()?,
+            signer,
+            sched: Mutex::new(Sched::new(cfg.cap(), cfg.limits.running)),
+            live: Mutex::default(),
+            wake: (Mutex::new(true), Condvar::new()),
+            ready: Mutex::default(),
+            asking: Mutex::default(),
+            full_until: Mutex::default(),
+            probe: AtomicBool::new(false),
+            starting: AtomicUsize::new(0),
+            rate: Mutex::default(),
+            _lock: guard,
+            cfg,
+            tune,
+        });
+        s.recover()?;
+        let (a, b) = (s.clone(), s.clone());
+        spawn("k5c-starter", move || a.starter())?;
+        spawn("k5c-keeper", move || b.keeper())?;
+        let c = s.clone();
+        spawn("k5c-switch", move || c.switch())?;
+        Ok(s)
+    }
+
+    /// After a crash or a restart: every open run is over (its env and its
+    /// guest's channel went with the old process). Its ledger closes at the
+    /// last moment it is known to have run, and its VM keeps its room until
+    /// root released it.
+    fn recover(self: &Arc<Self>) -> Result<(), String> {
+        for r in self.store.open_runs()? {
+            let at = r.ready_at.map_or_else(now, |t| t + (r.ran_ms / 1000) as i64);
+            let end = End { ran_ms: r.ran_ms, at, ..ours("service_restarted", "the service restarted during the run") };
+            self.store.run_end(&r.id, &end)?;
+            log(&format!("run {}: ended, the service restarted", r.id));
+        }
+        for r in self.store.unreleased()? {
+            let Some(vm) = r.vm else { continue };
+            lock(&self.sched).reserve(&r.id, &r.account_id, r.size);
+            let s = self.clone();
+            spawn("k5c-release", move || s.let_go(&r.id, &vm))?;
+        }
+        Ok(())
+    }
+
+    fn src_path(&self, id: &str) -> PathBuf {
+        self.cfg.data_dir.join("src").join(format!("{id}.tar"))
+    }
+    pub fn log_path(&self, id: &str) -> PathBuf {
+        self.cfg.data_dir.join("logs").join(id)
+    }
+
+    fn live(&self, id: &str) -> Option<Arc<Live>> {
+        lock(&self.live).get(id).cloned()
+    }
+
+    fn wake(&self) {
+        *lock(&self.wake.0) = true;
+        self.wake.1.notify_all();
+    }
+
+    // ── Root ──────────────────────────────────────────────────────────
+
+    /// The networks and sizes a VM may have now, from root's Ready at most
+    /// `age` old.
+    /// An error: no VM may start (fail closed on anything but a clear yes).
+    pub fn offer(&self, age: Duration) -> Offered {
+        let fresh = || lock(&self.ready).as_ref().filter(|(at, _)| at.elapsed() <= age).map(|(_, r)| r.clone());
+        // An answer young enough never waits for a question going on (the
+        // starter asks before every start).
+        if let Some(r) = fresh() {
+            return r;
+        }
+        // One question at a time, and the others take its answer.
+        let _asking = lock(&self.asking);
+        if let Some(r) = fresh() {
+            return r;
+        }
+        let r = match job_request(&self.cfg.executor_socket, &JobOp::Ready, &[], Duration::from_secs(10)) {
+            Ok(JobAnswer::Ready { microvm: Some(m), .. }) if !m.ready => Err(m.why.unwrap_or_else(|| "no reason given".into())),
+            Ok(JobAnswer::Ready { microvm: Some(m), .. }) if !m.grant_kids.iter().any(|k| k == self.signer.kid()) => Err(format!("our grant key {} isn't pinned", self.signer.kid())),
+            Ok(JobAnswer::Ready { microvm: Some(m), .. }) => Ok(Offer { networks: m.networks, sizes: m.sizes }),
+            Ok(JobAnswer::Ready { microvm: None, .. }) => Err("root has no [microvm] section".into()),
+            Ok(_) => Err("root's answer isn't Ready".into()),
+            Err(e) => Err(format!("{}: {}", e.code, e.message)),
+        };
+        let mut last = lock(&self.ready);
+        if last.as_ref().is_none_or(|(_, old)| *old != r) {
+            log(&match &r {
+                Ok(o) => format!("root is ready; networks {:?}, sizes {:?}", o.networks, o.sizes),
+                Err(e) => format!("root isn't ready: {e}"),
+            });
+        }
+        *last = Some((Instant::now(), r.clone()));
+        r
+    }
+
+    // ── Admission ─────────────────────────────────────────────────────
+
+    /// The caller's token.
+    pub fn auth(&self, presented: &str) -> Api<Token> {
+        self.store.auth(&self.pepper, presented, now()).map_err(internal)?.ok_or_else(|| err("token_bad", "the token isn't valid"))
+    }
+
+    /// One more request of `account`'s this minute.
+    pub fn rate(&self, account: &str) -> Api<()> {
+        let minute = now() / 60;
+        let mut rate = lock(&self.rate);
+        rate.retain(|_, (m, _)| *m == minute);
+        let n = &mut rate.entry(account.to_string()).or_insert((minute, 0)).1;
+        *n += 1;
+        if *n > self.cfg.limits.requests_per_min {
+            return Err(err("rate", "too many requests").retry((60 - now() % 60) as u64));
+        }
+        Ok(())
+    }
+
+    pub fn run_row(&self, account: &str, id: &str) -> Api<Run> {
+        self.store.run(account, id).map_err(internal)?.ok_or_else(|| err("not_found", "no such run"))
+    }
+
+    /// `account`'s run, for the API.
+    pub fn run_json(&self, account: &str, id: &str) -> Api<Value> {
+        let r = self.run_row(account, id)?;
+        // Only a queued run has a place in line, and working it out takes the
+        // starter's lock.
+        let position = if r.state == "queued" { lock(&self.sched).position(id) } else { None };
+        Ok(r.json(position))
+    }
+
+    /// The answer to a request that just changed the run, under the lock it
+    /// was changed under: `queued`, not what the starter did next.
+    fn run_json_now(&self, sched: &Sched, account: &str, id: &str) -> Api<Value> {
+        Ok(self.run_row(account, id)?.json(sched.position(id)))
+    }
+
+    pub fn runs_json(&self, account: &str, limit: usize, before: Option<&str>) -> Api<Value> {
+        let (rows, more) = self.store.runs(account, limit, before).map_err(internal)?;
+        let at = if rows.iter().any(|r| r.state == "queued") { lock(&self.sched).positions() } else { HashMap::new() };
+        Ok(json!({ "runs": rows.iter().map(|r| r.json(at.get(&r.id).copied())).collect::<Vec<_>>(), "more": more }))
+    }
+
+    /// `POST /v1/runs`.
+    pub fn create(&self, t: &Token, body: &[u8]) -> Api<Value> {
+        if kill::read(&self.cfg.data_dir) != kill::State::Open {
+            return Err(err("closed", "the service is closed for now").retry(60));
+        }
+        let ask: Ask = serde_json::from_slice(body).map_err(|e| err("bad_request", parse_error(&e)))?;
+        let size = store::parse_size(&ask.size).ok_or_else(|| err("bad_request", "size: s, m or l"))?;
+        let network = store::parse_network(&ask.network).ok_or_else(|| err("bad_request", "network: public or none"))?;
+        if !(1..=TIMEOUT_MAX).contains(&ask.timeout_secs) {
+            return Err(err("bad_request", format!("timeout_secs: 1-{TIMEOUT_MAX}")));
+        }
+        if ask.label.chars().count() > LABEL_MAX || ask.label.chars().any(char::is_control) {
+            return Err(err("bad_request", format!("label: at most {LABEL_MAX} characters, no control characters")));
+        }
+        // As it is stored: escapes count.
+        let argv_bytes = json!(ask.argv).to_string().len();
+        if argv_bytes > ARGV_BYTES {
+            return Err(err("bad_request", format!("argv: {argv_bytes} bytes as JSON, at most {ARGV_BYTES}; put long input in the source")));
+        }
+        let start = Start { argv: ask.argv, env: ask.env.into_iter().collect(), cwd: ask.cwd, timeout_secs: ask.timeout_secs, secrets: false };
+        // The guest wire's own bounds, its frame size included. Its errors
+        // name the field only.
+        start.check().and_then(|_| HostFrame::Start(start.clone()).encode()).map_err(|e| err("bad_request", e.to_string()))?;
+
+        if t.held {
+            return Err(err("account_held", "the account is on hold"));
+        }
+        if size.vcpus() > t.max_size.vcpus() {
+            return Err(err("size_too_big", format!("the token's largest size is {}", t.max_size.label())));
+        }
+        if !lock(&self.sched).ever_fits(size) {
+            return Err(err("size_too_big", "this host has no room for that size"));
+        }
+        let offered = self.offer(self.tune.ready_age).is_ok_and(|o| o.has(network, size));
+        if !offered {
+            return Err(err("not_ready", "no VM of that size with that network can start here now").retry(30));
+        }
+
+        let id = format!("r_{}", hex(&random_bytes(8).map_err(internal)?));
+        let live = Live {
+            id: id.clone(),
+            timeout: Duration::from_secs(start.timeout_secs),
+            created: Instant::now(),
+            awaiting: AtomicBool::new(ask.source),
+            stop: OnceLock::new(),
+            cancel: AtomicBool::new(false),
+            booting: OnceLock::new(),
+            ready: OnceLock::new(),
+            started: AtomicBool::new(false),
+            news: tokio::sync::watch::Sender::new(()),
+            job: Mutex::new(None),
+        };
+        let answer = {
+            let mut sched = lock(&self.sched);
+            // Root may have taken a while to answer.
+            if kill::read(&self.cfg.data_dir) != kill::State::Open {
+                return Err(err("closed", "the service is closed for now").retry(60));
+            }
+            let new = NewRun { id: &id, token: t, awaiting_source: ask.source, size, network, label: &ask.label, argv: &start.argv, timeout_secs: start.timeout_secs, price: self.cfg.prices.of(size) };
+            self.store.run_create(&new, self.cfg.limits.queued, now()).map_err(|e| self.refused(e))?;
+            *lock(&live.job) = Some(Job { start, source: ask.source });
+            lock(&self.live).insert(id.clone(), Arc::new(live));
+            if !ask.source {
+                sched.push(&t.account_id, Item { id: id.clone(), size, network });
+            }
+            self.run_json_now(&sched, &t.account_id, &id)
+        };
+        self.wake();
+        answer
+    }
+
+    fn refused(&self, e: Refused) -> ApiErr {
+        match e {
+            Refused::Cap => err("cap_reached", "the token's monthly spend cap doesn't cover this run's time limit (a shorter timeout_secs may fit)"),
+            Refused::QueueFull => err("queue_full", format!("{} runs of this account wait already", self.cfg.limits.queued)).retry(30),
+            Refused::TokenBad => err("token_bad", "the token isn't valid"),
+            Refused::Held => err("account_held", "the account is on hold"),
+            Refused::Db(e) => internal(e),
+        }
+    }
+
+    /// True: it was still open (202).
+    pub fn cancel(&self, account: &str, id: &str) -> Api<(bool, Value)> {
+        let open = {
+            let mut sched = lock(&self.sched);
+            match self.run_row(account, id)?.state.as_str() {
+                "ended" => false,
+                "awaiting_source" | "queued" => {
+                    sched.remove(id);
+                    self.end_waiting(id, "cancelled").map_err(internal)?;
+                    true
+                }
+                _ => {
+                    if let Some(l) = self.live(id) {
+                        l.stop(Why::User);
+                    }
+                    true
+                }
+            }
+        };
+        Ok((open, self.run_json(account, id)?))
+    }
+
+    /// End a run that never started. Under the `sched` lock.
+    fn end_waiting(&self, id: &str, reason: &str) -> Result<(), String> {
+        self.store.run_end(id, &End { outcome: "cancelled", reason: Some(reason.into()), at: now(), ..Default::default() })?;
+        self.forget(id);
+        Ok(())
+    }
+
+    /// The run ended in the store: wake its readers.
+    fn forget(&self, id: &str) {
+        if let Some(l) = lock(&self.live).remove(id) {
+            l.tell();
+        }
+    }
+
+    /// Wakes when the run's log grows or it ends; `None` once it ended.
+    pub fn news(&self, id: &str) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.live(id).map(|l| l.news.subscribe())
+    }
+
+    // ── The starter ───────────────────────────────────────────────────
+
+    fn starter(self: Arc<Self>) {
+        loop {
+            {
+                let mut go = lock(&self.wake.0);
+                if !*go {
+                    // Root may have come back, or an account been released.
+                    go = self.wake.1.wait_timeout(go, Duration::from_secs(1)).unwrap_or_else(|p| p.into_inner()).0;
+                }
+                *go = false;
+            }
+            while self.start_next() {}
+        }
+    }
+
+    /// Start one run, if one may start now.
+    fn start_next(self: &Arc<Self>) -> bool {
+        if lock(&self.sched).is_empty() {
+            return false;
+        }
+        if lock(&self.full_until).is_some_and(|t| Instant::now() < t) {
+            return false;
+        }
+        // After root said its host is full: one start at a time, until one is
+        // taken, not every run that fits at once.
+        if self.probe.load(Ordering::SeqCst) && self.starting.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        // Root's word now, for every start.
+        let Ok(offer) = self.offer(Duration::ZERO) else { return false };
+        let mut sched = lock(&self.sched);
+        // The switch and the holds as they are now, under the lock right
+        // before the start: not as they were before root's answer.
+        if kill::read(&self.cfg.data_dir) != kill::State::Open {
+            return false;
+        }
+        let held: HashSet<String> = match self.store.accounts() {
+            Ok(v) => v.into_iter().filter(|a| a.held).map(|a| a.id).collect(),
+            Err(e) => {
+                log(&format!("read the accounts: {e}"));
+                return false;
+            }
+        };
+        let Some((account, item)) = sched.next(|a, i| !held.contains(a) && offer.has(i.network, i.size)) else { return false };
+        // A run whose token was revoked or expired while it waited doesn't
+        // start.
+        match self.store.run_token_good(&item.id, now()) {
+            Ok(true) => {}
+            Ok(false) => {
+                log(&format!("run {}: its token was revoked or expired before it started", item.id));
+                if let Err(e) = self.end_waiting(&item.id, "token_bad") {
+                    log(&format!("run {}: end it: {e}", item.id));
+                    sched.put_back(&account, item);
+                    return false;
+                }
+                sched.release(&item.id);
+                return true;
+            }
+            Err(e) => {
+                log(&format!("run {}: read its token: {e}", item.id));
+                sched.put_back(&account, item);
+                return false;
+            }
+        }
+        match self.begin(&account, &item) {
+            Ok((live, op, vm)) => {
+                drop(sched);
+                let s = self.clone();
+                let id = item.id.clone();
+                // The run's thread takes it over (vm()).
+                self.starting.fetch_add(1, Ordering::SeqCst);
+                if let Err(e) = spawn("k5c-run", move || s.run(&live, op, &vm, &account, item)) {
+                    self.starting.fetch_sub(1, Ordering::SeqCst);
+                    log(&format!("run {id}: {e}"));
+                    self.close(&id, ours("internal", "the run couldn't start"));
+                    // Root was never asked.
+                    let _ = self.store.run_released(&id);
+                    lock(&self.sched).release(&id);
+                }
+            }
+            Err(e) => {
+                // Root was never asked: nothing holds the room.
+                sched.release(&item.id);
+                drop(sched);
+                log(&format!("run {}: {e}", item.id));
+                self.close(&item.id, ours("internal", "the run couldn't start"));
+            }
+        }
+        true
+    }
+
+    /// Sign the grant and write the VM's name down. Under the `sched` lock.
+    fn begin(&self, account: &str, item: &Item) -> Result<(Arc<Live>, VmStartOp, Vm), String> {
+        let live = self.live(&item.id).ok_or("no record of it")?;
+        let op = self.signer.grant(account, item.size, item.network, live.timeout.as_secs(), now())?;
+        let vm = Vm { key: op.grant.key.clone(), account: op.grant.account.clone(), ws_key: op.grant.ws_key.clone() };
+        if !self.store.run_starting(&item.id, &vm)? {
+            return Err("it isn't queued".into());
+        }
+        live.started.store(true, Ordering::SeqCst);
+        Ok((live, op, vm))
+    }
+
+    // ── One run ───────────────────────────────────────────────────────
+
+    /// A started run, to its VM's release, or back in line.
+    fn run(&self, live: &Arc<Live>, op: VmStartOp, vm: &Vm, account: &str, item: Item) {
+        log(&format!("run {}: starting VM {}", live.id, vm.key));
+        // A bug in the session must not leave the VM or the run open.
+        match catch_unwind(AssertUnwindSafe(|| self.vm(live, op))).unwrap_or_else(|_| Went::End(ours("internal", "the run failed on our side"))) {
+            Went::End(end) => {
+                // The VM stops first: a database that won't take the end
+                // (full, locked) must not keep it running.
+                self.stop_vm(&live.id, vm);
+                self.close(&live.id, end);
+                self.release_vm(&live.id, vm);
+            }
+            Went::Full(job, starting) => self.requeue(live, job, starting, account, item),
+        }
+    }
+
+    /// Root had no seat for the VM, so nothing of it exists: the run is
+    /// first in its account's line again (its next start signs a fresh
+    /// grant), and nothing starts until a VM is released or `host_full`
+    /// has passed. A run stopped meanwhile ends as it would have.
+    fn requeue(&self, live: &Arc<Live>, job: Job, starting: Starting, account: &str, item: Item) {
+        let id = live.id.clone();
+        let end = {
+            let mut sched = lock(&self.sched);
+            let end = match live.stopped() {
+                Some((why, _)) => Some(stopped(why, 0)),
+                None => match self.store.run_requeued(&id) {
+                    Ok(true) => {
+                        *lock(&live.job) = Some(job);
+                        live.started.store(false, Ordering::SeqCst);
+                        sched.put_back(account, item);
+                        None
+                    }
+                    Ok(false) => Some(ours("internal", "the run couldn't start")),
+                    Err(e) => {
+                        log(&format!("run {id}: put it back in line: {e}"));
+                        Some(ours("internal", "the run couldn't start"))
+                    }
+                },
+            };
+            sched.release(&id);
+            end
+        };
+        // Back in line: only now may the next one ask, or it would be
+        // another run.
+        drop(starting);
+        match end {
+            None => log(&format!("run {id}: root's host is full; first in line again")),
+            Some(end) => {
+                self.close(&id, end);
+                // Root made nothing: there is no VM to release.
+                let _ = self.store.run_released(&id);
+            }
+        }
+        self.wake();
+    }
+
+    /// Write the end down, however long that takes, and tell the readers.
+    fn close(&self, id: &str, end: End) {
+        log(&format!("run {id}: {}{} after {} ms", end.outcome, end.reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default(), end.ran_ms));
+        retry_until_ok(&format!("run {id}: write its end"), || self.store.run_end(id, &end));
+        self.forget(id);
+    }
+
+    /// The VM and the guest session, to the command's end.
+    fn vm(&self, live: &Arc<Live>, op: VmStartOp) -> Went<'_> {
+        // Counted from the starter's take until root's answer, or until it
+        // is back in line.
+        let starting = Starting(&self.starting);
+        let Some(job) = lock(&live.job).take() else { return Went::End(ours("internal", "the run's command is gone")) };
+        if let Some((why, _)) = live.stopped() {
+            return Went::End(stopped(why, 0));
+        }
+        let (near, far) = match UnixStream::pair() {
+            Ok(p) => p,
+            Err(e) => return Went::End(our_loss(&live.id, &format!("socketpair: {e}"))),
+        };
+        // Root copies drives; it may take a while on a busy disk.
+        let answer = job_request(&self.cfg.executor_socket, &JobOp::VmStart(op), &[near.as_raw_fd()], VM_START_WAIT);
+        // Only root's copy is left, so the guest's end closes ours.
+        drop(near);
+        let refusal = match answer {
+            Ok(JobAnswer::VmStarted(_)) => None,
+            Ok(JobAnswer::Refused(r)) | Err(r) => Some(r),
+            Ok(_) => Some(k2_node_proto::admin::AdminRefusal::new("unexpected_answer", "")),
+        };
+        // Before this start stops counting: the starter then sees both.
+        let paused = lock(&self.full_until).is_some_and(|t| Instant::now() < t);
+        if refusal.as_ref().is_some_and(|r| r.code == VM_HOST_FULL) {
+            *lock(&self.full_until) = Some(Instant::now() + self.tune.host_full);
+            // One start at a time until root takes one again.
+            self.probe.store(true, Ordering::SeqCst);
+        } else if refusal.is_none() && !paused {
+            // Root has a seat again: starts needn't wait for each other. (In
+            // the pause this one was asked for before root was full.)
+            self.probe.store(false, Ordering::SeqCst);
+        }
+        if refusal.as_ref().is_some_and(|r| r.code == VM_HOST_FULL) {
+            return Went::Full(job, starting);
+        }
+        drop(starting);
+        self.wake();
+        if let Some(r) = refusal {
+            // Root's text may name the host's paths: it stays in our log.
+            log(&format!("run {}: the VM didn't start: {}: {}", live.id, r.code, r.message));
+            return Went::End(ours("vm_start_failed", &format!("the VM didn't start ({})", clean(&r.code, 64))));
+        }
+        // Stopped while root started it (a cancel, close --now): no session.
+        if let Some((why, _)) = live.stopped() {
+            return Went::End(stopped(why, 0));
+        }
+        Went::End(self.session(live, &job, far))
+    }
+
+    /// The guest session of a VM root started.
+    fn session(&self, live: &Arc<Live>, job: &Job, mut far: UnixStream) -> End {
+        let _ = live.booting.set(Instant::now());
+
+        let writer = match runlog::Writer::create(&self.log_path(&live.id), self.cfg.limits.log_bytes) {
+            Ok(w) => w,
+            Err(e) => return our_loss(&live.id, &format!("make the log: {e}")),
+        };
+        let mut sink = RunSink { svc: self, live, log: writer };
+        // The keeper's limits come first; this is the last resort.
+        let last = Instant::now() + self.tune.boot + live.timeout + self.tune.grace * 2;
+        let to_guest = match far.try_clone() {
+            Ok(f) => f,
+            Err(e) => return our_loss(&live.id, &format!("dup the channel: {e}")),
+        };
+        // Read while sending: Ready comes before the source is through, and
+        // a guest that gives up says so without taking the rest.
+        let (end, at, sent) = std::thread::scope(|scope| {
+            let sender = std::thread::Builder::new().name("k5c-send".into()).spawn_scoped(scope, || {
+                let r = self.send(&to_guest, live, job, last);
+                if let Err((code, why)) = &r {
+                    log(&format!("run {}: send the job: {code}: {why}", live.id));
+                    // Only our own side of the send stops the run as ours.
+                    // A guest that stops reading or breaks the channel is
+                    // the reader's to report, and its run is billed.
+                    if matches!(*code, "vm_source" | vmguest::codes::VM_START_BAD | vmguest::codes::VM_SECRETS_UNSUPPORTED) {
+                        live.stop(Why::Source);
+                    }
+                }
+                r.is_ok()
+            });
+            let sender = match sender {
+                Ok(s) => s,
+                Err(e) => {
+                    log(&format!("run {}: no thread to send the job: {e}", live.id));
+                    live.stop(Why::Source);
+                    return (vmguest::End::Cancelled, Instant::now(), false);
+                }
+            };
+            let end = read_guest(&mut far, vmguest::node_caps(Caps::default().out_bytes), last, &live.cancel, &mut sink);
+            let at = Instant::now();
+            // Frees a sender the guest doesn't read from.
+            live.cancel.store(true, Ordering::SeqCst);
+            (end, at, sender.join().unwrap_or(false))
+        });
+        let stop = live.stopped();
+        if sent && stop.is_some() {
+            let _ = send_cancel_until(&far, Instant::now() + Duration::from_secs(1));
+        }
+        sink.log.finish();
+        live.tell();
+        // A stop counts if it came before the session's end, even when the
+        // guest's end was in the same read; one after it is too late to
+        // change how the run went.
+        let stop = stop.filter(|(_, t)| *t <= at);
+        // Up to the stop when there was one, not to when the session saw it.
+        let at = stop.map_or(at, |(_, t)| t);
+        let ran_ms = live.ready.get().map_or(0, |r| at.saturating_duration_since(*r).as_millis() as u64);
+        outcome(&live.id, end, stop.map(|(w, _)| w), ran_ms)
+    }
+
+    fn send(&self, ch: &UnixStream, live: &Live, job: &Job, last: Instant) -> Result<(), (&'static str, String)> {
+        // No source: an empty archive.
+        let mut src: Box<dyn Read> = if job.source {
+            let path = self.src_path(&live.id);
+            let f = std::fs::File::open(&path).map_err(|e| ("vm_source", format!("open the source: {e}")))?;
+            Box::new(f)
+        } else {
+            Box::new(&[0u8; 1024][..])
+        };
+        send_job_until(ch, last, &live.cancel, &job.start, &mut src)
+    }
+
+    /// VmStop always, then VmRelease until root says released. Only then is
+    /// the VM's room free: a VM root can't release keeps its memory here.
+    fn let_go(&self, id: &str, vm: &Vm) {
+        self.stop_vm(id, vm);
+        self.release_vm(id, vm);
+    }
+
+    fn ask_root(&self, op: JobOp) -> Result<JobAnswer, k2_node_proto::admin::AdminRefusal> {
+        job_request(&self.cfg.executor_socket, &op, &[], Duration::from_secs(30))
+    }
+
+    fn stop_vm(&self, id: &str, vm: &Vm) {
+        let stop = self.ask_root(JobOp::VmStop { key: vm.key.clone(), account: vm.account.clone(), ws_key: vm.ws_key.clone() });
+        if let Ok(JobAnswer::Refused(r)) | Err(r) = stop {
+            log(&format!("run {id}: VM stop: {}: {}", r.code, r.message));
+        }
+    }
+
+    /// VmRelease until root says released, then the VM's room is free.
+    fn release_vm(&self, id: &str, vm: &Vm) {
+        let ask = |op: JobOp| self.ask_root(op);
+        let mut wait = self.tune.release_poll;
+        let mut said = String::new();
+        loop {
+            let why = match ask(JobOp::VmRelease { key: vm.key.clone(), account: vm.account.clone(), ws_key: vm.ws_key.clone() }) {
+                Ok(JobAnswer::VmRelease(VmRelease::Released { .. })) => break,
+                Ok(JobAnswer::VmRelease(VmRelease::Stopping { why })) => why,
+                Ok(JobAnswer::Refused(r)) | Err(r) => format!("{}: {}", r.code, r.message),
+                Ok(_) => "unexpected answer".into(),
+            };
+            if why != said {
+                log(&format!("run {id}: the VM isn't released yet: {why}"));
+                said = why;
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_secs(5));
+        }
+        // Not written: the next start asks root again, which is harmless.
+        if let Err(e) = self.store.run_released(id) {
+            log(&format!("run {id}: write its release: {e}"));
+        }
+        lock(&self.sched).release(id);
+        // A seat is free on root's host too.
+        *lock(&self.full_until) = None;
+        self.wake();
+    }
+
+    // ── The keeper ────────────────────────────────────────────────────
+
+    /// `close --now`, on a thread that never touches the database: a locked
+    /// one holds the keeper's heartbeat.
+    fn switch(self: Arc<Self>) {
+        loop {
+            std::thread::sleep(self.tune.tick);
+            if kill::read(&self.cfg.data_dir) == kill::State::ClosedNow {
+                lock(&self.live).values().filter(|l| l.started.load(Ordering::SeqCst)).for_each(|l| l.stop(Why::Closed));
+            }
+        }
+    }
+
+    fn keeper(self: Arc<Self>) {
+        let mut beat = Instant::now();
+        loop {
+            std::thread::sleep(self.tune.tick);
+            let open: Vec<Arc<Live>> = lock(&self.live).values().cloned().collect();
+            for l in &open {
+                match (l.ready.get(), l.booting.get()) {
+                    (Some(r), _) if r.elapsed() >= l.timeout + self.tune.grace => l.stop(Why::Timeout),
+                    (None, Some(b)) if b.elapsed() >= self.tune.boot => l.stop(Why::NoBoot),
+                    _ => {}
+                }
+                if l.awaiting.load(Ordering::SeqCst) && l.created.elapsed() >= self.tune.source_wait {
+                    let _sched = lock(&self.sched);
+                    // Under the lock: it may have ended meanwhile.
+                    if l.awaiting.load(Ordering::SeqCst) && self.live(&l.id).is_some() {
+                        if let Err(e) = self.end_waiting(&l.id, "source_timeout") {
+                            log(&format!("run {}: drop it: {e}", l.id));
+                        }
+                    }
+                }
+            }
+            if beat.elapsed() >= self.tune.heartbeat {
+                beat = Instant::now();
+                let ran: Vec<(String, u64)> = open.iter().filter_map(|l| l.ready.get().map(|r| (l.id.clone(), r.elapsed().as_millis() as u64))).collect();
+                if !ran.is_empty() {
+                    if let Err(e) = self.store.heartbeat(&ran) {
+                        log(&format!("heartbeat: {e}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One start root hasn't answered; uncounted when dropped.
+struct Starting<'a>(&'a AtomicUsize);
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new().name(name.into()).spawn(f).map(|_| ()).map_err(|e| format!("no thread: {e}"))
+}
+
+// ── How a run ended ───────────────────────────────────────────────────
+
+// Who ended a run decides its bill: see the README's "Billing". An end is
+// ours only where the service itself, or root, is the cause and the guest
+// can't bring it about: the service failed, restarted or was closed with
+// `--now`, root refused the start, or the VM never got Ready. Everything the
+// guest's side can do after its Ready (power off, kill its PID 1, close or
+// garble its stream, give up with `Fail`, flood past the output cap) is
+// billed from the Ready to the end.
+
+/// `failed`, ours: free.
+fn ours(reason: &str, message: &str) -> End {
+    End { outcome: "failed", reason: Some(reason.into()), message: Some(message.into()), at: now(), ours: true, ..Default::default() }
+}
+
+/// `failed`, the guest's side: billed from its Ready (free without one).
+fn guest_failed(reason: &str, message: &str) -> End {
+    End { outcome: "failed", reason: Some(reason.into()), message: Some(message.into()), at: now(), ..Default::default() }
+}
+
+/// Our own step failed around the VM: the detail goes to our log.
+fn our_loss(id: &str, detail: &str) -> End {
+    log(&format!("run {id}: {detail}"));
+    ours("internal", "the run failed on our side")
+}
+
+fn stopped(why: Why, ran_ms: u64) -> End {
+    let e = match why {
+        Why::User => End { outcome: "cancelled", reason: Some("cancelled".into()), at: now(), ..Default::default() },
+        Why::Timeout => End { outcome: "timeout", at: now(), ..Default::default() },
+        Why::Closed => ours("service_closed", "the service was closed and stopped the run"),
+        Why::NoBoot => ours("no_boot", "the VM didn't come up in time"),
+        Why::Ledger | Why::Source => ours("internal", "the run couldn't start"),
+    };
+    End { ran_ms, ..e }
+}
+
+/// The guest's stream ended without `Exit` or `Fail`, or broke the
+/// protocol. The detail goes to our log only: it may quote the guest.
+fn guest_gone(id: &str, e: &ProtoError) -> End {
+    log(&format!("run {id}: the guest's stream: {e}"));
+    match e {
+        ProtoError::Cap("output") => guest_failed("output_too_big", "the command's output passed the protocol's cap"),
+        ProtoError::Truncated | ProtoError::Order("the stream ended before Exit or Fail") => guest_failed("guest_lost", "the VM ended without the command's exit"),
+        _ => guest_failed("guest_protocol", "the VM broke the guest protocol"),
+    }
+}
+
+/// The guest's word decides the outcome and the exit code, never the time. A
+/// stop of ours (the kill switch, a start the ledger didn't take, a job we
+/// couldn't send) comes first, even over an `Exit` read in the same chunk.
+fn outcome(id: &str, end: vmguest::End, stop: Option<Why>, ran_ms: u64) -> End {
+    let e = match (end, stop) {
+        (_, Some(why @ (Why::Ledger | Why::Closed | Why::Source))) => stopped(why, ran_ms),
+        (vmguest::End::Exit(x), _) => {
+            let c = x.guest_claims();
+            let outcome = if c.timed_out {
+                "timeout"
+            } else if c.oom_in_guest {
+                "oom"
+            } else {
+                "exit"
+            };
+            End { outcome, exit_code: c.code, signal: c.signal, at: now(), ..Default::default() }
+        }
+        (_, Some(why)) => stopped(why, ran_ms),
+        // The guest couldn't start the command, for example `source_bad`.
+        // Its word: the guest's side.
+        (vmguest::End::Fail(f), None) => guest_failed(&clean(&f.code, 64), &clean(&f.message, 500)),
+        (vmguest::End::Broken(e), None) => guest_gone(id, &e),
+        (vmguest::End::Io(e), None) => {
+            log(&format!("run {id}: the guest's channel: {e}"));
+            guest_failed("guest_lost", "the VM ended without the command's exit")
+        }
+        (vmguest::End::TimedOut | vmguest::End::Cancelled, None) => End { outcome: "timeout", at: now(), ..Default::default() },
+    };
+    End { ran_ms, ..e }
+}
+
+/// The session's events: Ready starts the bill, output goes to the log.
+struct RunSink<'a> {
+    svc: &'a Service,
+    live: &'a Live,
+    log: runlog::Writer,
+}
+
+impl Sink for RunSink<'_> {
+    fn ready(&mut self, _guest_version: &str) {
+        let _ = self.live.ready.set(Instant::now());
+        if let Err(e) = self.svc.store.run_ready(&self.live.id, now()) {
+            log(&format!("run {}: write its start: {e}", self.live.id));
+            self.live.stop(Why::Ledger);
+        }
+    }
+    fn out(&mut self, stream: u8, bytes: &[u8]) {
+        self.log.out(stream, bytes);
+        self.live.tell();
+    }
+    fn stats(&mut self, _: &Untrusted<Stats>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_body_that_doesn_t_parse_is_never_quoted() {
+        for body in [r#"{"argv":["x"],"env":"hunter2"}"#, r#"{"argv":["x"],"env":{"A":["hunter2"]}}"#, r#"{"argv":"hunter2"}"#, r#"{"argv":["x"],"timeout_secs":"hunter2"}"#, "hunter2"] {
+            let e = serde_json::from_str::<Ask>(body).err().unwrap();
+            assert!(!parse_error(&e).contains("hunter2"), "{}", parse_error(&e));
+        }
+        let e = serde_json::from_str::<Ask>(r#"{"argv":["x"],"surprise":1}"#).err().unwrap();
+        assert!(parse_error(&e).contains("surprise"), "an unknown field is named");
+    }
+
+    #[test]
+    fn the_clocks_stay_within_root_s_and_the_ledger_s_bounds() {
+        let t = Tuning::default();
+        assert!(t.boot + t.grace < Duration::from_secs(k2_node::admin::vm::RUNTIME_SLACK_SECS));
+        assert!(t.heartbeat + t.tick <= Duration::from_secs(10));
+    }
+}
