@@ -2123,7 +2123,7 @@ _cli_help_skips_passport_probe() {
     done
     if [ $# -eq 2 ] && [ "$v2" = "help" ]; then
         case "$v1" in
-            app|board|browser|cal|calendar|changes|chat|ci|compute|connect|connections|doc|docs|firewall|front|heartbeat|hostchat|job|jobs|llm|migrate|publish|remind|remote|remote-session|sessions|sidecar|sim|source|sources|usage|users|vault|voice)
+            app|board|browser|cal|calendar|changes|chat|ci|compute|connect|connections|doc|docs|firewall|front|heartbeat|hostchat|job|jobs|llm|migrate|model|publish|remind|remote|remote-session|sessions|sidecar|sim|source|sources|usage|users|vault|voice)
                 return 0 ;;
         esac
     fi

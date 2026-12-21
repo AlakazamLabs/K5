@@ -285,6 +285,7 @@ pub fn help_skips_passport_probe(args: &[OsString], sudo_shim: bool) -> bool {
                 | "jobs"
                 | "llm"
                 | "migrate"
+                | "model"
                 | "publish"
                 | "remind"
                 | "remote"
