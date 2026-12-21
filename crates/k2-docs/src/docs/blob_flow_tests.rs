@@ -298,6 +298,9 @@ fn every_new_kit_refusal_maps_to_its_id_name_and_exit() {
         ),
         (SessionError::IndexPending { version: 4, retry_after_ms: 500 }, "MPC-E713", "index_pending", 1, "409"),
         (SessionError::AgentWriteRefused, "MPC-E715", "agent_write_refused", 2, "400"),
+        (SessionError::NamedByPerson { version: 3 }, "MPC-E209", "named_by_person", 3, "403"),
+        (SessionError::AlreadyOpen { doc: DocKey { space: "ws".into(), path: "private/plan.md".into() } }, "MPC-E416", "already_open", 4, "404"),
+        (SessionError::FileBusy { doc: DocKey { space: "ws".into(), path: "private/plan.md".into() } }, "MPC-E417", "file_busy", 1, "409"),
         // Kit v0.18.0: the native engine's four refusals (none reachable
         // with it off) keep the kit's id, name and exit.
         (
@@ -320,6 +323,10 @@ fn every_new_kit_refusal_maps_to_its_id_name_and_exit() {
         assert_ne!(err["code"], json!("docs_failed"), "{e:?}");
         assert_eq!(err["id"], json!(id), "{e:?}: {err}");
         assert!(err["hint"].as_str().is_some_and(|h| h.len() > 20), "{e:?}: {err}");
+        assert!(!r.body.contains("private/plan.md"), "{e:?}: the other doc is never named: {}", r.body);
+        if matches!(code, "already_open" | "file_busy") {
+            assert!(err["hint"].as_str().is_some_and(|h| h.starts_with("this file is ") && !h.contains(code)), "{e:?}: a sentence, no bare code: {err}");
+        }
     }
     let pending = error_of(&routes::session_error(&SessionError::IndexPending { version: 4, retry_after_ms: 500 }));
     assert_eq!(pending["retryAfterMs"], json!(500), "{pending}");

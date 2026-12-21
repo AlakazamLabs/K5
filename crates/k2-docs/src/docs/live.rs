@@ -473,6 +473,18 @@ fn open_error(e: &SessionError) -> Closed {
             message: Some(super::routes::native_engine_missing_hint(e)),
             ..Closed::kit(CloseReason::Declined, e)
         },
+        // One file opens as one doc (MPC-E416, MPC-E417): K2's sentence, and
+        // the tab opens the file the usual way with Reload beside it.
+        SessionError::AlreadyOpen { .. } => Closed {
+            code: Some("already_open".into()),
+            message: Some(super::routes::ALREADY_OPEN_HINT.to_string()),
+            ..Closed::kit(CloseReason::Declined, e)
+        },
+        SessionError::FileBusy { .. } => Closed {
+            code: Some("file_busy".into()),
+            message: Some(super::routes::FILE_BUSY_HINT.to_string()),
+            ..Closed::kit(CloseReason::Declined, e)
+        },
         SessionError::NotFound(_) =>Closed::kit(CloseReason::NotFound, e),
         SessionError::Forbidden { .. } => Closed::kit(CloseReason::Auth, e),
         SessionError::Released => restart(),
@@ -1757,6 +1769,23 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file open under another spelling of its name: one `closed` frame
+    /// with a sentence to act on, no retry, and never the other doc's name.
+    #[test]
+    fn a_file_open_under_another_name_closes_with_a_sentence() {
+        let doc = || DocKey { space: "ws".into(), path: "private/plan.md".into() };
+        for (e, code, says) in [
+            (SessionError::AlreadyOpen { doc: doc() }, "already_open", "close it there first and try again"),
+            (SessionError::FileBusy { doc: doc() }, "file_busy", "Try again in a moment"),
+        ] {
+            let frame = open_error(&e).value().to_json();
+            let v: serde_json::Value = serde_json::from_str(&frame).expect("a frame");
+            assert_eq!((&v["reason"], &v["retry"], &v["code"]), (&"declined".into(), &false.into(), &code.into()), "{frame}");
+            assert!(v["message"].as_str().is_some_and(|m| m.ends_with(says) && !m.contains(code)), "{frame}");
+            assert!(!frame.contains("private/plan.md"), "{frame}");
+        }
+    }
 
     /// The Live socket keys on the settings' own registry (one `core_of`).
     #[test]

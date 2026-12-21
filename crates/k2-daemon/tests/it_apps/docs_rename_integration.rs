@@ -96,8 +96,9 @@ impl Rig {
         r.json()
     }
 
-    /// What a person sees of the document's past: its changes, its named
-    /// versions, its approvals and (an any-file document) its comments.
+    /// What a person sees of the document's past: its changes, the versions
+    /// somebody named (`kitName` marks the kit's own name for the original),
+    /// its approvals and (an any-file document) its comments.
     async fn history(&self, rel: &str) -> Value {
         let log = self.ask("log", rel).await;
         let blob = self.ask("status", rel).await["tier"] == json!(0);
@@ -113,7 +114,7 @@ impl Rig {
             .as_array()
             .unwrap_or_else(|| panic!("versions: {versions}"))
             .iter()
-            .filter(|v| !v["name"].is_null())
+            .filter(|v| !v["name"].is_null() && v["kitName"] != json!(true))
             .map(|v| json!([v["id"], v["name"]]))
             .collect();
         let comments = match blob {
@@ -188,14 +189,14 @@ impl Rig {
     }
 }
 
-/// Every document in the store, by walking its ids: `(key, names of its versions)`.
+/// Every document in the store, by walking its ids: `(key, the names somebody gave its versions)`.
 fn stored() -> Vec<(DocKey, Vec<String>)> {
     let rt = k2_daemon::docs::runtime().expect("the docs runtime");
     let store: std::sync::Arc<DocStore> = rt.store().expect("the store");
     (1..200u64)
         .filter_map(|id| store.meta(id).ok().map(|m| (id, m.key)))
         .map(|(id, key)| {
-            let names = store.version_infos(id).expect("versions").into_iter().filter_map(|v| v.name).collect();
+            let names = store.version_infos(id).expect("versions").into_iter().filter(|v| !v.kit_name).filter_map(|v| v.name).collect();
             (key, names)
         })
         .collect()
@@ -670,6 +671,30 @@ async fn h_a_rename_onto_a_reused_path_starts_fresh() {
     let h = rig.history("gamma.md").await;
     assert_eq!((&h["named"], &h["approvals"]), (&json!([]), &json!([])), "a new file starts its own history: {h}");
     assert!(stored().iter().any(|(_, n)| n.contains(&"draft of gamma.md".to_string())), "gamma's prior entry is kept: {:?}", stored());
+}
+
+/// The original's name is the kit's own (`kitName`), in `versions` and in
+/// `log`; an agent can change neither that one nor a person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h_the_originals_name_is_nobodys_and_an_agent_changes_no_persons() {
+    let rig = Rig::new().await;
+    rig.text_doc("plan.md").await;
+    let named = |v: &Value| -> Vec<Value> { v.as_array().expect("a list").iter().filter(|v| !v["name"].is_null()).cloned().collect() };
+    let versions = named(&rig.ask("versions", "plan.md").await["versions"]);
+    let marks: Vec<Value> = versions.iter().map(|v| json!([v["name"], v["kitName"], v["original"]])).collect();
+    assert_eq!(marks, [json!(["Original", true, true]), json!(["draft of plan.md", false, false])], "{versions:?}");
+    let mut logged: Vec<Value> = named(&rig.ask("log", "plan.md").await["log"]).iter().map(|v| json!([v["name"], v["kitName"], v["original"]])).collect();
+    logged.sort_by_key(|v| v[1] == json!(false));
+    assert_eq!(logged, marks, "the log says the same");
+
+    for v in &versions {
+        let r = post(rig.port, "/cli/docs/name", &passport(&rig.ws), json!({ "path": "plan.md", "name": "theirs", "version": v["id"] })).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+        let e = r.json()["error"].clone();
+        assert_eq!((&e["id"], &e["code"], &e["exit"]), (&json!("MPC-E209"), &json!("named_by_person"), &json!(3)), "{e}");
+        assert!(e["hint"].as_str().is_some_and(|h| h.contains("nothing changed") && h.contains("give another version the name")), "it says what to do: {e}");
+    }
+    assert_eq!(named(&rig.ask("versions", "plan.md").await["versions"]), versions, "both names stay");
 }
 
 /// All docs answers for one document, joined: every read route and every version.

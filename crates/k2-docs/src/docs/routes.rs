@@ -1275,6 +1275,9 @@ fn session_error_body(e: &SessionError) -> CliResponse {
         SessionError::OpenedUnknown { version } => kit_report(e, Some(&opened_unknown_hint(*version))),
         SessionError::OpenedGone { version } => kit_report(e, Some(&opened_gone_hint(*version))),
         SessionError::OpenedNoFile => kit_report(e, Some(OPENED_NO_FILE_HINT)),
+        // One file opens as one doc (MPC-E416, MPC-E417).
+        SessionError::AlreadyOpen { .. } => kit_report(e, Some(ALREADY_OPEN_HINT)),
+        SessionError::FileBusy { .. } => kit_report(e, Some(FILE_BUSY_HINT)),
         // Every other kit refusal (the structure index, comments, claims by
         // node, annotation limits, and any a later kit adds): the kit's
         // report, its name as the code, with what to do next.
@@ -1308,6 +1311,14 @@ pub(super) fn opened_gone_hint(version: u64) -> String {
 /// What `MPC-E182` (`opened_no_file`) says.
 pub(super) const OPENED_NO_FILE_HINT: &str = concat!("this doc has no file on disk (or its file is missing), so no other app \
      saves it: nothing was noted. Nothing to do; edit it with ", cli_name!(), " doc");
+
+/// What `MPC-E416` (`already_open`) says. The other doc's name stays out: it
+/// can be a file the caller has no right to.
+pub(super) const ALREADY_OPEN_HINT: &str = "this file is already open under another spelling of its name (its old one, if it was \
+     just renamed). Use that name, or close it there first and try again";
+
+/// What `MPC-E417` (`file_busy`) says.
+pub(super) const FILE_BUSY_HINT: &str = "this file is just being opened or closed under another name. Try again in a moment";
 
 /// What `MPC-E822` (`keyed_at_limit`) tells the person or agent: the limit,
 /// and which one applied (this server's for the file type, the file type's
@@ -2211,6 +2222,8 @@ pub(super) fn lower<T: std::fmt::Debug>(v: &T) -> String {
     out
 }
 
+/// `kitName`: the name is the kit's own for the original ("Original"),
+/// nobody's; `original`: the version the import made.
 fn version_json(v: &VersionInfo) -> Value {
     json!({
         "id": v.id,
@@ -2218,6 +2231,8 @@ fn version_json(v: &VersionInfo) -> Value {
         "atMs": v.at_ms,
         "reason": lower(&v.reason),
         "name": v.name,
+        "kitName": v.kit_name,
+        "original": v.original,
         "authors": v.authors,
         "bytes": v.bytes,
     })

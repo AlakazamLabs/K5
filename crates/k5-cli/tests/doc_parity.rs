@@ -61,6 +61,11 @@ fn doc(rest: &str) -> String {
     format!("{{{DOC},{rest}}}")
 }
 
+/// The kit's refusals as the daemon sends them (`kit_report`).
+const NAMED_BY_PERSON: &str = r#"{"ok":false,"error":{"code":"named_by_person","id":"MPC-E209","hint":"version 1 has a name that isn't a program's to change; nothing changed. Don't retry: give another version the name, or ask a person.","next":"Don't retry.","nextStep":{"verb":"log","args":[],"why":"That name isn't yours to change."},"details":{"version":1},"exit":3}}"#;
+const ALREADY_OPEN: &str = r#"{"ok":false,"error":{"code":"already_open","id":"MPC-E416","hint":"this file is already open under another spelling of its name (its old one, if it was just renamed). Use that name, or close it there first and try again","details":{},"exit":4}}"#;
+const FILE_BUSY: &str = r#"{"ok":false,"error":{"code":"file_busy","id":"MPC-E417","hint":"this file is just being opened or closed under another name. Try again in a moment","details":{},"exit":1}}"#;
+
 fn big_log() -> String {
     let rows: Vec<String> = (0..5000)
         .map(|i| {
@@ -431,6 +436,11 @@ fn doc_answers_as_the_shell_does() {
         stop("log -n x", &["log", "-n", "x", "a.md"], 2),
         // covers: doc versions
         r("versions", &["versions", "a.md"], vec![ok(r#"{"versions":[{"id":3,"atMs":5000,"version":12,"reason":"named","name":"draft","authors":["ada","bob"]},{"id":1,"reason":"open"}]}"#)], 0),
+        r("versions: the kit's own name for the original", &["versions", "a.md"], vec![ok(r#"{"versions":[{"id":1,"atMs":5000,"version":0,"reason":"import","name":"Original","kitName":true,"original":true,"authors":[]}]}"#)], 0),
+        r("version --name: a person's name stays", &["version", "--name", "theirs", "--version", "1", "a.md"], vec![Reply::Answer(403, NAMED_BY_PERSON.into())], 3),
+        r("version --name --json: a person's name stays", &["version", "--json", "--name", "theirs", "a.md"], vec![Reply::Answer(403, NAMED_BY_PERSON.into())], 3),
+        r("cat: open under another spelling", &["cat", "A.md"], vec![Reply::Answer(404, ALREADY_OPEN.into())], 4),
+        r("cat: opened or closed right now", &["cat", "A.md"], vec![Reply::Answer(409, FILE_BUSY.into())], 1),
         r("versions of any file", &["versions", "a.bin"], vec![ok(r#"{"tier":0,"versions":[{"id":2,"atMs":0,"reason":"restore","size":2097152,"author":"p1","via":"cli","restoredFrom":1,"conflictCopy":"c.bin","redacted":true,"current":true},{"id":1,"reason":"write","size":1500,"authorLabel":"Ada","via":"app"}]}"#)], 0),
         // covers: doc show
         r("show", &["show", "--version", "3", "a.md"], vec![ok(&doc(r#""text":"hello é\n","version":3"#))], 0),
