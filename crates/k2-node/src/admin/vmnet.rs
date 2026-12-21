@@ -402,14 +402,8 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
          \t\t{nat}\n\
          \t}}\n\
          }}\n\
-         add table arp {table}\n\
-         delete table arp {table}\n\
-         table arp {table} {{\n\
-         \tchain {FROM_TAP_ARP} {{\n\
-         \t\ttype filter hook input priority filter; policy accept;\n\
-         \t\tiifname \"{tap}\" arp saddr ip != {guest} drop\n\
-         \t}}\n\
-         }}\n",
+         {arp}",
+        arp = arp_table(&table, &tap, guest),
         per = n.new_per_sec,
         burst = n.new_burst,
         flows = n.max_flows,
@@ -510,17 +504,40 @@ pub fn shape_of(script: &str) -> Result<TableShape, String> {
     Ok(t)
 }
 
-/// The script that removes VM `key`'s table (fine if it's gone).
-pub fn remove_vm_table(key: &str) -> Result<String, String> {
-    if !valid_fresh_key(key) {
-        return Err("not a VM key".into());
-    }
-    Ok(drop_vm_table(&tap_name(key)))
+/// A VM table's arp half: the host learns no neighbour from the VM but the
+/// one it has.
+fn arp_table(table: &str, tap: &str, guest: Ipv4Addr) -> String {
+    format!(
+        "add table arp {table}\n\
+         delete table arp {table}\n\
+         table arp {table} {{\n\
+         \tchain {FROM_TAP_ARP} {{\n\
+         \t\ttype filter hook input priority filter; policy accept;\n\
+         \t\tiifname \"{tap}\" arp saddr ip != {guest} drop\n\
+         \t}}\n\
+         }}\n"
+    )
 }
 
-/// The script that removes table `t`, both halves (fine if either's gone).
-pub fn drop_vm_table(t: &str) -> String {
-    format!("add table inet {t}\ndelete table inet {t}\nadd table arp {t}\ndelete table arp {t}\n")
+/// The table [`arp_probe`] loads and removes: no VM's name.
+pub const ARP_PROBE_TABLE: &str = "k2vm_probe";
+
+/// The script that loads a VM table's arp half and removes it, in one
+/// transaction: it fails on a kernel that can't. The whole half, not just
+/// `add table arp`, which a kernel with no arp chains can accept.
+pub fn arp_probe() -> String {
+    let t = ARP_PROBE_TABLE;
+    format!("{}delete table arp {t}\n", arp_table(t, t, Ipv4Addr::new(192, 0, 2, 1)))
+}
+
+/// The families a VM's table has a half in.
+pub const FAMILIES: [&str; 2] = ["inet", "arp"];
+
+/// The script that removes table `t`'s halves in `families` (fine if
+/// they're gone). Only those that are there: a kernel with no arp tables
+/// refuses a script that names one.
+pub fn drop_vm_table(t: &str, families: &[&str]) -> String {
+    families.iter().map(|f| format!("add table {f} {t}\ndelete table {f} {t}\n")).collect()
 }
 
 /// Is `name` an interface name the rules can carry as is: 1 to 15 of
@@ -616,7 +633,7 @@ mod tests {
         };
         check_golden("vm-net-snat.nft", &vm_table(&snat).unwrap());
         check_golden("vm-net-host.nft", &host_table("eno1").unwrap());
-        check_golden("vm-net-remove.nft", &remove_vm_table(KEY).unwrap());
+        check_golden("vm-net-remove.nft", &drop_vm_table(&tap_name(KEY), &FAMILIES));
     }
 
     #[test]
@@ -747,7 +764,7 @@ mod tests {
                 sets: vec![],
             }
         );
-        assert!(shape_of(&remove_vm_table(KEY).unwrap()).is_err(), "no chains");
+        assert!(shape_of(&drop_vm_table(&tap_name(KEY), &FAMILIES)).is_err(), "no chains");
         assert!(shape_of("table inet x {\n\tchain c {\n\t\ttype filter hook input priority mangle; policy accept;\n\t}\n}\n").is_err());
     }
 
@@ -781,7 +798,6 @@ mod tests {
         .is_err());
         assert!(VmNet { new_per_sec: 0, ..net() }.names().is_err());
         assert!(VmNet { max_flows: 1 << 20, ..net() }.names().is_err());
-        assert!(remove_vm_table("../x").is_err());
         for bad in [
             "",
             "k2v*",

@@ -75,7 +75,7 @@ use serde_json::Value;
 
 use super::vm::{tap_name, VmUids};
 use super::vmnet::{
-    drop_vm_table, host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, VmNetNames,
+    arp_probe, drop_vm_table, host_table, is_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, VmNetNames, FAMILIES,
     BLOCKED_SET, BLOCKED_V4, FLOWS_MAX, FLOWS_MIN, HOST_TABLE, NEW_BURST_MAX, NEW_PER_SEC_MAX,
 };
 
@@ -277,6 +277,8 @@ pub struct NetFacts {
     pub host_addrs: Vec<IpAddr>,
     /// Can the kernel flush conntrack by mark ([`ct_flush_ready`])?
     pub ct_flush: Result<(), String>,
+    /// Can it load a VM table's arp half ([`arp_ready`])?
+    pub arp: Result<(), String>,
 }
 
 /// May VMs here get `public`? The checked plan, or why not. Pure.
@@ -304,6 +306,9 @@ pub fn net_ready(net: Option<&VmNetConfig>, max_vms: u32, f: &NetFacts) -> Resul
     }
     if let Err(e) = &f.ct_flush {
         why.push(format!("a VM's flows couldn't be removed at its release ({e})"));
+    }
+    if let Err(e) = &f.arp {
+        why.push(format!("nft can't load an arp table here, which each VM's table needs ({e})"));
     }
     match &f.ipv6_forwarding {
         Ok(false) => {}
@@ -611,16 +616,40 @@ fn bad_why(bad: &[(String, String)]) -> String {
     format!("LOST: table(s) {}{hint}", list.join(", "))
 }
 
-/// The inet tables in `nft -j list tables`. Pure.
-pub fn inet_tables(json: &str) -> Result<BTreeSet<String>, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("nft -j: {e}"))?;
-    let items = v["nftables"].as_array().ok_or("nft -j: no nftables array")?;
-    Ok(items
-        .iter()
-        .filter_map(|i| i.get("table"))
-        .filter(|t| t["family"] == "inet")
-        .filter_map(|t| t["name"].as_str().map(str::to_string))
-        .collect())
+/// The tables in `nft -j list tables`, by name: the families each is in,
+/// of those ours are in ([`FAMILIES`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tables(BTreeMap<String, Vec<&'static str>>);
+
+impl Tables {
+    /// Pure.
+    pub fn parse(json: &str) -> Result<Self, String> {
+        let v: Value = serde_json::from_str(json).map_err(|e| format!("nft -j: {e}"))?;
+        let items = v["nftables"].as_array().ok_or("nft -j: no nftables array")?;
+        let mut t = Self::default();
+        for i in items.iter().filter_map(|i| i.get("table")) {
+            let family = FAMILIES.into_iter().find(|f| i["family"] == *f);
+            if let (Some(f), Some(name)) = (family, i["name"].as_str()) {
+                t.0.entry(name.to_string()).or_default().push(f);
+            }
+        }
+        Ok(t)
+    }
+
+    /// The tables with an inet half: every whole table of ours has one.
+    pub fn inet(&self) -> BTreeSet<String> {
+        self.0.iter().filter(|(_, f)| f.contains(&"inet")).map(|(n, _)| n.clone()).collect()
+    }
+
+    /// Every VM table with either half here, a lone one too.
+    pub fn vm(&self) -> BTreeSet<String> {
+        self.0.keys().filter(|n| is_vm_table(n)).cloned().collect()
+    }
+
+    /// The families `table` is in (none: it isn't here).
+    pub fn families(&self, table: &str) -> &[&'static str] {
+        self.0.get(table).map_or(&[], Vec::as_slice)
+    }
 }
 
 fn strs(a: &[&str]) -> Vec<String> {
@@ -682,9 +711,11 @@ pub trait VmNetHost {
     /// module doc for the order). All or nothing: a failure takes down what
     /// was made.
     fn up(&self, key: &str, index: u32, uids: VmUids) -> Result<(), String>;
-    /// Take VM `key`'s network down (fine if it has none): its forwarding,
-    /// its tap, its flows (conntrack, by its mark), its table; the
-    /// uplink's forwarding once no VM tap is left.
+    /// Take VM `key`'s network down: its forwarding, its tap, its flows
+    /// (conntrack, by its mark), its table; the uplink's forwarding once no
+    /// VM tap is left. Nothing to do for a VM that has none, on a host with
+    /// no nft or whose nft can't list tables too: its release never waits
+    /// for a network it hasn't.
     fn down(&self, key: &str) -> Result<(), String>;
     /// Remove every VM table and tap whose key isn't in `live`. Lines to log.
     fn sweep(&self, live: &[String]) -> Vec<String>;
@@ -707,6 +738,10 @@ pub struct SystemNet {
 }
 
 fn find_prog(name: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(d) = planted::progs() {
+        return Some(d.join(name)).filter(|p| p.is_file());
+    }
     ["/usr/sbin", "/sbin", "/usr/bin", "/bin"]
         .iter()
         .map(|d| Path::new(d).join(name))
@@ -959,9 +994,20 @@ fn again_while_away(max: Duration, read: &dyn Fn() -> Result<String, String>) ->
     }
 }
 
-/// The inet tables loaded now.
-pub fn tables_now() -> Result<BTreeSet<String>, String> {
-    inet_tables(&nft_read(&["list", "tables"])?)
+/// The tables loaded now.
+pub fn tables_now() -> Result<Tables, String> {
+    Tables::parse(&nft_read(&["list", "tables"])?)
+}
+
+/// Can this kernel load a VM table's arp half? Without it no VM could
+/// start with a network, so Ready doesn't offer `public`. A yes is kept:
+/// a load wakes the watch.
+pub fn arp_ready() -> Result<(), String> {
+    static YES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if YES.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    nft_load(&arp_probe()).inspect(|()| YES.store(true, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// `nft -j list table inet <t>`; for a VM's table its arp half too, as one
@@ -1086,11 +1132,12 @@ pub fn seats_in(range: Cidr, addrs: &[(String, IpAddr)]) -> BTreeMap<String, u32
 }
 
 /// Ready's facts, read now. `net`: VMs here may get a network at all (a
-/// `[microvm.net]` is set); without one the flush isn't tried, so a host
-/// with no VM network never loads ctnetlink.
+/// `[microvm.net]` is set); without one the flush and the arp table aren't
+/// tried, so a host with no VM network never loads ctnetlink.
 pub fn facts_now(net: bool) -> NetFacts {
     NetFacts {
         ct_flush: if net { ct_flush_ready() } else { Ok(()) },
+        arp: if net { arp_ready() } else { Ok(()) },
         conntrack_max: read_sysctl(Path::new("/proc/sys/net/netfilter/nf_conntrack_max"))
             .and_then(|s| s.parse().map_err(|_| format!("nf_conntrack_max: {s:?}")))
             .map_err(|e| {
@@ -1103,7 +1150,7 @@ pub fn facts_now(net: bool) -> NetFacts {
         ipv6_forwarding: read_sysctl(Path::new("/proc/sys/net/ipv6/conf/all/forwarding")).map(|s| s != "0"),
         foreign_forward: foreign_forward_now(),
         host_note: noted_lock().get(HOST_TABLE).cloned(),
-        host_table: tables_now().and_then(|t| if t.contains(HOST_TABLE) { table_json(HOST_TABLE).map(Some) } else { Ok(None) }),
+        host_table: tables_now().and_then(|t| if t.inet().contains(HOST_TABLE) { table_json(HOST_TABLE).map(Some) } else { Ok(None) }),
         links: links_now(),
         host_addrs: host_addrs_now(),
     }
@@ -1133,7 +1180,24 @@ pub fn at_root_start(uplink: &str) -> Vec<String> {
     }
 }
 
+/// The VMs, by tap, whose network this root brought up or found, until
+/// their tap, flows and table are all gone: a release that has taken the
+/// tap may find no other sign of it when the tables can't be listed.
+fn networked() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+    static U: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    U.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl SystemNet {
+    /// The tables here, waiting up to `max` for an nft that can't run. A
+    /// host with neither a valid `[microvm.net]` nor nft has none.
+    fn tables_here(&self, max: Duration) -> Result<Tables, String> {
+        if self.plan.is_none() && find_prog("nft").is_none() {
+            return Ok(Tables::default());
+        }
+        Tables::parse(&again_while_away(max, &|| run("nft", &strs(&["-j", "list", "tables"]), None))?)
+    }
+
     fn uplink_file(&self) -> PathBuf {
         self.state_dir.join(UPLINK_FILE)
     }
@@ -1147,7 +1211,7 @@ impl SystemNet {
     /// uplink (loaded again if it isn't).
     fn uplink_on(&self, uplink: &str) -> Result<(), String> {
         let script = host_table(uplink)?;
-        let holds = tables_now()?.contains(HOST_TABLE) && {
+        let holds = tables_now()?.inet().contains(HOST_TABLE) && {
             let n = noted_lock();
             n.get(HOST_TABLE)
                 .is_some_and(|n| n.script == script && table_json(HOST_TABLE).and_then(|j| Listing::parse(&j)).is_ok_and(|l| l == n.listing))
@@ -1190,6 +1254,7 @@ impl SystemNet {
         if links_now().contains(&names.tap) {
             return Err(format!("{} already exists", names.tap));
         }
+        networked().insert(names.tap.clone());
         for step in up_plan(&names, script, (self.link)(&names.tap, uids)) {
             match step {
                 UpStep::Table(s) => load_noted(&names.table, &s)?,
@@ -1247,9 +1312,15 @@ impl VmNetHost for SystemNet {
     fn down(&self, key: &str) -> Result<(), String> {
         let tap = tap_name(key);
         let mut errs = Vec::new();
-        // It had a network here if its tap or its table is (unknown: yes).
-        let had = links_now().contains(&tap) || tables_now().map_or(true, |t| t.contains(&tap));
+        // It has a network here if its tap is, or half of its table, or
+        // this root brought it up and hasn't taken all of it. Tables that
+        // can't be listed don't hold up any other VM: a table one left from
+        // before this root's start matches no traffic, and the sweep at its
+        // next start takes it. Nor is nft waited for: the VM lock is held.
+        let known = links_now().contains(&tap) || networked().contains(&tap);
+        let tables = self.tables_here(if known { NFT_AWAY } else { Duration::ZERO });
         if links_now().contains(&tap) {
+            networked().insert(tap.clone());
             let _ = write_sysctl(&forwarding_path(&tap), "0");
             if let Err(e) = ip(&del_argv(&tap)) {
                 // The tap stays, so its table stays too (and its link down).
@@ -1257,14 +1328,23 @@ impl VmNetHost for SystemNet {
                 errs.push(e);
             }
         }
-        if !links_now().contains(&tap) {
+        let halves = tables.as_ref().map_or(&[][..], |t| t.families(&tap));
+        let had = networked().contains(&tap) || !halves.is_empty();
+        if had && !links_now().contains(&tap) {
             // Its flows, then its table: a flow it left would reach the next
             // VM on its /30. A failed flush keeps the table (its to_vm still
             // wants the mark) and so the lease, and the next try flushes
             // again.
-            let flushed = if had { flush_flows(&tap) } else { Ok(()) };
-            match flushed.and_then(|()| remove_vm_table(key).and_then(|s| nft_load(&s))) {
-                Ok(()) => forget_noted(&tap),
+            let gone = flush_flows(&tap).and_then(|()| match &tables {
+                Err(e) => Err(e.clone()),
+                Ok(_) if halves.is_empty() => Ok(()),
+                Ok(_) => nft_load(&drop_vm_table(&tap, halves)),
+            });
+            match gone {
+                Ok(()) => {
+                    networked().remove(&tap);
+                    forget_noted(&tap);
+                }
                 Err(e) => errs.push(e),
             }
         }
@@ -1282,8 +1362,8 @@ impl VmNetHost for SystemNet {
     }
 
     fn sweep(&self, live: &[String]) -> Vec<String> {
-        let tables = tables_now();
-        let plan = sweep_plan(&vm_taps_now(), tables.as_ref().ok(), live);
+        let tables = self.tables_here(NFT_AWAY);
+        let plan = sweep_plan(&vm_taps_now(), tables.as_ref().ok().map(Tables::vm).as_ref(), live);
         let mut out = Vec::new();
         for tap in &plan.taps {
             let _ = write_sysctl(&forwarding_path(tap), "0");
@@ -1313,8 +1393,8 @@ impl VmNetHost for SystemNet {
             }
         }
         for table in drop.iter().filter(|t| !left.contains(*t)) {
-            let s = drop_vm_table(table);
-            match nft_load(&s) {
+            let halves = tables.as_ref().map_or(&[][..], |t| t.families(table));
+            match nft_load(&drop_vm_table(table, halves)) {
                 Ok(()) => {
                     forget_noted(table);
                     out.push(format!("VM network: table {table} had no live VM; removed"))
@@ -1369,8 +1449,10 @@ impl SystemNet {
     /// at root start. A line to log if it went or couldn't.
     fn retire_host_if_idle(&self) -> Option<String> {
         let ups = uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str()));
-        let loaded = tables_now().is_ok_and(|t| t.contains(HOST_TABLE));
-        if !retire_host(self.plan.is_some(), !vm_taps_now().is_empty(), ups.iter().any(|u| forwarding_on(u)), loaded) {
+        // Listed only if it may go, and not waited for: the next release or
+        // root's next start looks again.
+        let may = retire_host(self.plan.is_some(), !vm_taps_now().is_empty(), ups.iter().any(|u| forwarding_on(u)), true);
+        if !may || !self.tables_here(Duration::ZERO).is_ok_and(|t| t.inet().contains(HOST_TABLE)) {
             return None;
         }
         let s = format!("add table inet {HOST_TABLE}\ndelete table inet {HOST_TABLE}\n");
@@ -1386,6 +1468,10 @@ impl SystemNet {
 
 /// Flush the conntrack entries of the VM whose tap is `tap` (its mark).
 fn flush_flows(tap: &str) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(r) = planted::flush(tap) {
+        return r;
+    }
     let mark = super::vmnet::ct_mark(tap).ok_or_else(|| format!("{tap}: not a VM tap"))?;
     ct_flush_mark(mark)
 }
@@ -1414,15 +1500,15 @@ pub fn sweep_plan(taps: &BTreeSet<String>, tables: Option<&BTreeSet<String>>, li
 /// quiet on a box that has none of it (no nft, no VM tap, no table of
 /// ours). Lines to log.
 pub fn retire(state_dir: &Path, live: &[String]) -> Vec<String> {
-    let ours = find_prog("nft").is_some() && tables_now().is_ok_and(|t| t.iter().any(|t| t == HOST_TABLE || is_vm_table(t)));
-    if vm_taps_now().is_empty() && !ours {
-        return vec![];
-    }
     let net = SystemNet {
         plan: None,
         state_dir: state_dir.to_path_buf(),
         link: tap_argvs,
     };
+    let ours = net.tables_here(NFT_AWAY).is_ok_and(|t| t.inet().contains(HOST_TABLE) || !t.vm().is_empty());
+    if vm_taps_now().is_empty() && !ours {
+        return vec![];
+    }
     net.sweep(live)
 }
 
@@ -1514,7 +1600,7 @@ pub fn guard(net: &SystemNet) -> Vec<String> {
             (None, _) => Some("no valid [microvm.net]".to_string()),
             (_, Err(e)) => Some(format!("the tables can't be read: {e}")),
             (Some(p), Ok(t)) => {
-                let bad = still_bad(bad_tables(p, &taps, &t, &table_json, &n), &vm_taps_now());
+                let bad = still_bad(bad_tables(p, &taps, &t.inet(), &table_json, &n), &vm_taps_now());
                 (!bad.is_empty()).then(|| bad_why(&bad))
             }
         }
@@ -1620,7 +1706,7 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
         return out;
     }
     let tables = match tables_now() {
-        Ok(t) => t,
+        Ok(t) => t.inet(),
         Err(e) => {
             out.extend(close_all(&net.state_dir, Some(&p.uplink), &format!("the tables can't be read: {e}")));
             return out;
@@ -1833,10 +1919,238 @@ pub mod testing {
     }
 }
 
+/// A host planted for one test thread: its programs, and the flows it
+/// flushes. A fake `nft` keeps its tables as files, `<family>.<name>`.
+#[cfg(test)]
+pub(crate) mod planted {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct State {
+        progs: Option<PathBuf>,
+        flushed: Vec<String>,
+        flush_fails: bool,
+    }
+
+    thread_local!(static S: RefCell<State> = RefCell::default());
+
+    pub fn progs() -> Option<PathBuf> {
+        S.with_borrow(|s| s.progs.clone())
+    }
+
+    pub fn flush(tap: &str) -> Option<Result<(), String>> {
+        S.with_borrow_mut(|s| {
+            s.progs.as_ref()?;
+            s.flushed.push(tap.to_string());
+            Some(if s.flush_fails { Err("planted flush failure".into()) } else { Ok(()) })
+        })
+    }
+
+    pub struct Host {
+        pub dir: PathBuf,
+    }
+
+    /// `no_arp`: a kernel that takes no arp table.
+    const NFT: &str = r#"#!/bin/sh
+cd "$(dirname "$0")/tables" || exit 1
+[ -e ../no_list ] && { echo "Error: planted list failure" >&2; exit 1; }
+case "$*" in
+hello) ;;
+"-j list tables")
+  printf '{"nftables": [{"metainfo": {"version": "1.0.9"}}'
+  for f in *.*; do [ -e "$f" ] && printf ', {"table": {"family": "%s", "name": "%s"}}' "${f%%.*}" "${f#*.}"; done
+  echo ']}' ;;
+"-f -")
+  s=$(cat); echo "$s" >> ../loads
+  if [ -e ../no_arp ] && echo "$s" | grep -q 'table arp'; then echo "Error: Could not process rule: Operation not supported" >&2; exit 1; fi
+  echo "$s" | while read -r a b c d _; do case "$a $b" in
+    "delete table") rm -f "$c.$d" ;;
+    "table inet"|"table arp") : > "$b.$c" ;;
+  esac; done
+  [ ! -e ../load_breaks_list ] || : > ../no_list ;;
+*) echo "Error: planted nft: $*" >&2; exit 1 ;;
+esac
+"#;
+
+    impl Host {
+        /// With no program at all.
+        pub fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("k2-planted-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("tables")).unwrap();
+            S.set(State { progs: Some(dir.clone()), ..State::default() });
+            Self { dir }
+        }
+        /// With the fake nft and `tables` loaded.
+        pub fn with_nft(name: &str, tables: &[&str]) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let h = Self::new(name);
+            let nft = h.dir.join("nft");
+            std::fs::write(&nft, NFT).unwrap();
+            std::fs::set_permissions(&nft, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Another test's fork may still hold it open for writing.
+            again_while_away(Duration::from_secs(5), &|| run("nft", &strs(&["hello"]), None)).unwrap();
+            for t in tables {
+                h.flag(&format!("tables/{t}"));
+            }
+            h
+        }
+        pub fn flag(&self, name: &str) {
+            std::fs::write(self.dir.join(name), "").unwrap();
+        }
+        pub fn unflag(&self, name: &str) {
+            std::fs::remove_file(self.dir.join(name)).unwrap();
+        }
+        pub fn flush_fails(&self, yes: bool) {
+            S.with_borrow_mut(|s| s.flush_fails = yes);
+        }
+        pub fn flushed(&self) -> Vec<String> {
+            S.with_borrow_mut(|s| std::mem::take(&mut s.flushed))
+        }
+        /// The tables loaded now.
+        pub fn tables(&self) -> Vec<String> {
+            let mut t: Vec<String> = std::fs::read_dir(self.dir.join("tables")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            t.sort();
+            t
+        }
+        /// Every script loaded.
+        pub fn loads(&self) -> String {
+            std::fs::read_to_string(self.dir.join("loads")).unwrap_or_default()
+        }
+        pub fn net(&self, plan: Option<NetPlan>) -> SystemNet {
+            SystemNet { plan, state_dir: self.dir.clone(), link: tap_argvs }
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            S.set(State::default());
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::admin::vmnet::{FROM_TAP_ARP, FROM_VM};
+
+    /// A VM with no network is released on any host: with no nft, with an
+    /// nft that lists nothing, and on a kernel with no arp tables. Nothing
+    /// is loaded, flushed or waited for.
+    #[test]
+    fn a_vm_with_no_network_goes_on_a_host_with_no_nft_or_no_arp_tables() {
+        let key = format!("{}-g1", "0a".repeat(16));
+        let quick = Duration::from_millis(1500);
+        let t = std::time::Instant::now();
+        let h = planted::Host::new("no-nft");
+        assert_eq!(h.net(None).down(&key), Ok(()));
+        assert!(h.net(None).sweep(&[]).is_empty());
+        assert!(retire(&h.dir, &[]).is_empty());
+        // `[microvm.net]` is set and its nft is gone: still released.
+        assert_eq!(h.net(Some(net_plan_with_uplink("eno1"))).down(&key), Ok(()));
+        assert!(t.elapsed() < quick, "waited {:?} for an nft no VM here needs", t.elapsed());
+        assert!(h.flushed().is_empty());
+        drop(h);
+        let h = planted::Host::with_nft("no-list", &[]);
+        h.flag("no_list");
+        assert_eq!(h.net(None).down(&key), Ok(()));
+        drop(h);
+        let h = planted::Host::with_nft("no-arp", &[]);
+        h.flag("no_arp");
+        assert_eq!(h.net(None).down(&key), Ok(()));
+        assert_eq!(h.net(Some(net_plan_with_uplink("eno1"))).down(&key), Ok(()));
+        assert_eq!((h.loads(), h.flushed()), (String::new(), vec![]));
+        // Only the half that is there goes.
+        let tap = tap_name(&key);
+        h.flag(&format!("tables/inet.{tap}"));
+        assert_eq!(h.net(None).down(&key), Ok(()));
+        assert_eq!((h.tables(), h.flushed()), (vec![], vec![tap]));
+    }
+
+    /// A start whose table loads but can't be listed is undone like any VM
+    /// with a network: not until its table can be found and removed.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_table_that_loads_and_can_t_be_listed_is_not_forgotten() {
+        let key = format!("{}-g1", "0f".repeat(16));
+        let h = planted::Host::with_nft("no-relist", &[]);
+        let net = h.net(Some(net_plan_with_uplink("planted0")));
+        let uids = VmUids { vmm: 2_000_000_001, worker: 2_000_000_002, gid: 2_000_000_000 };
+        h.flag("load_breaks_list");
+        assert!(net.up(&key, 0, uids).unwrap_err().contains("can't be listed"));
+        assert_eq!(h.tables().len(), 2, "its table is loaded");
+        assert!(net.down(&key).is_err(), "it isn't gone");
+        h.unflag("load_breaks_list");
+        h.unflag("no_list");
+        assert_eq!(net.down(&key), Ok(()));
+        assert!(h.tables().is_empty() && !networked().contains(&tap_name(&key)));
+    }
+
+    /// The arp probe needs the kernel to take a whole arp chain, and leaves
+    /// nothing.
+    #[test]
+    fn the_arp_probe_fails_on_a_kernel_with_no_arp_tables() {
+        assert!(arp_probe().contains("type filter hook input priority filter; policy accept;"));
+        assert!(!is_vm_table(crate::admin::vmnet::ARP_PROBE_TABLE));
+        let h = planted::Host::with_nft("arp-probe", &[]);
+        h.flag("no_arp");
+        assert!(arp_ready().unwrap_err().contains("Operation not supported"));
+        h.unflag("no_arp");
+        assert_eq!(arp_ready(), Ok(()));
+        assert!(h.tables().is_empty(), "the probe stays: {:?}", h.tables());
+    }
+
+    /// A lone half of a VM's table is found and removed by a release, by
+    /// the sweep and at a root start without `[microvm]`; a live VM's and
+    /// another owner's stay.
+    #[test]
+    fn a_lone_half_of_a_vm_table_is_removed() {
+        let key = |n: u8| format!("{}-g1", format!("{n:02x}").repeat(16));
+        let (tap, live) = (tap_name(&key(11)), tap_name(&key(12)));
+        for half in FAMILIES {
+            let left = format!("{half}.{tap}");
+            let others = [format!("arp.{live}"), "arp.other".to_string(), format!("inet.{live}")];
+            let all: Vec<&str> = std::iter::once(left.as_str()).chain(others.iter().map(String::as_str)).collect();
+            let h = planted::Host::with_nft(&format!("half-{half}"), &all);
+            assert_eq!(h.net(None).down(&key(11)), Ok(()));
+            assert_eq!((h.tables(), h.flushed()), (others.to_vec(), vec![tap.clone()]), "a release");
+            h.flag(&format!("tables/{left}"));
+            assert!(h.net(None).sweep(&[key(12)]).concat().contains("removed"));
+            assert_eq!((h.tables(), h.flushed()), (others.to_vec(), vec![tap.clone()]), "the sweep");
+            h.flag(&format!("tables/{left}"));
+            for o in [&others[0], &others[2]] {
+                h.unflag(&format!("tables/{o}"));
+            }
+            assert!(retire(&h.dir, &[]).concat().contains("removed"));
+            assert_eq!(h.tables(), others[1..2], "a root start without [microvm]");
+        }
+    }
+
+    /// A release that took the tap and couldn't finish isn't done until its
+    /// flows and its table are gone, though the next try finds no tap and
+    /// may not be able to list the tables.
+    #[test]
+    fn a_release_that_took_the_tap_finishes() {
+        let key = format!("{}-g1", "0d".repeat(16));
+        let tap = tap_name(&key);
+        let h = planted::Host::with_nft("unfinished", &[&format!("inet.{tap}"), &format!("arp.{tap}")]);
+        let net = h.net(None);
+        networked().insert(tap.clone());
+        h.flag("no_list");
+        assert!(net.down(&key).unwrap_err().contains("planted list failure"));
+        h.unflag("no_list");
+        h.flush_fails(true);
+        assert!(net.down(&key).unwrap_err().contains("planted flush failure"));
+        assert_eq!(h.tables().len(), 2, "a failed flush keeps the table");
+        h.flush_fails(false);
+        assert_eq!(net.down(&key), Ok(()));
+        assert!(h.tables().is_empty() && !networked().contains(&tap));
+        assert_eq!(h.flushed().len(), 3);
+        assert_eq!(net.down(&key), Ok(()));
+        assert!(h.flushed().is_empty(), "nothing is left to do");
+    }
 
     /// The guest's namespace in the root proof (the veth's far end).
     const PROOF_GUEST_NS: &str = "k2vproofg";
@@ -1884,7 +2198,7 @@ mod tests {
             // what root loads).
             "holds" => {
                 let taps: Vec<String> = vm_taps_now().into_iter().collect();
-                let tables = tables_now().unwrap();
+                let tables = tables_now().unwrap().inet();
                 bad_tables(&plan, &taps, &tables, &table_json, &BTreeMap::new())
                     .into_iter()
                     .map(|(t, w)| format!("{t}: {w}"))
@@ -1929,6 +2243,7 @@ mod tests {
             links: ["lo", "eno1"].iter().map(|s| s.to_string()).collect(),
             host_addrs: vec!["203.0.113.154".parse().unwrap()],
             ct_flush: Ok(()),
+            arp: Ok(()),
         }
     }
 
@@ -2044,6 +2359,13 @@ mod tests {
                     ..facts()
                 },
                 "a VM's flows couldn't be removed at its release (Operation not supported)",
+            ),
+            (
+                NetFacts {
+                    arp: Err("nft -f -: Operation not supported".into()),
+                    ..facts()
+                },
+                "nft can't load an arp table here, which each VM's table needs (nft -f -: Operation not supported)",
             ),
             (
                 NetFacts {
@@ -2450,7 +2772,7 @@ mod tests {
         assert_eq!(foreign_forward_drops(j).unwrap(), vec!["ip filter chain FORWARD (policy drop)".to_string()]);
         assert!(foreign_forward_drops("nope").is_err());
         let t = r#"{"nftables":[{"metainfo":{}},{"table":{"family":"inet","name":"k2_host_fw"}},{"table":{"family":"ip","name":"filter"}},{"table":{"family":"inet","name":"k2vm_host"}}]}"#;
-        assert_eq!(inet_tables(t).unwrap(), ["k2_host_fw", "k2vm_host"].iter().map(|s| s.to_string()).collect());
+        assert_eq!(Tables::parse(t).unwrap().inet(), ["k2_host_fw", "k2vm_host"].iter().map(|s| s.to_string()).collect());
     }
 
     /// A VM's table is two for nft, inet and arp, and one for the watch.
