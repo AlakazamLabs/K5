@@ -631,7 +631,7 @@ pub(crate) fn sanitize_filename(filename: &str) -> String {
 pub const MAX_NAME_TRIES: usize = 10_000;
 
 /// The `i`-th candidate name for `filename` (0 = the name itself).
-fn numbered_name(filename: &str, i: usize) -> String {
+pub fn numbered_name(filename: &str, i: usize) -> String {
     if i == 0 {
         return filename.to_string();
     }
