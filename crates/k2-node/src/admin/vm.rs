@@ -671,6 +671,12 @@ pub fn plan(g: &VerifiedGrant, cfg: &MicroVmConfig, image: &VerifiedImage, uids:
         argv.push("-p".into());
         argv.push(p);
     }
+    // A VM with no network: its VMM has none either, not even the host's
+    // loopback. Its vsock is a socket in the jail.
+    if s.network == VmNetwork::None {
+        argv.push("-p".into());
+        argv.push("PrivateNetwork=yes".into());
+    }
     argv.extend([
         cfg.jailer.display().to_string(),
         "--id".into(),
@@ -1371,6 +1377,17 @@ data_dir = "/srv/k2-vm"
         assert!(has("RemainAfterExit=yes"), "its end stays readable");
         assert!(has("GuessMainPID=no"), "the pid file alone says so");
         assert!(has("TimeoutStartSec=15") && has("TimeoutStopSec=5"), "a stalled jailer is given up, then killed");
+    }
+
+    /// The VMM of a VM with no network runs in an empty network namespace;
+    /// one with a network needs the host's, where its tap is.
+    #[test]
+    fn a_vm_with_no_network_has_a_vmm_with_none() {
+        for (network, private) in [(VmNetwork::None, true), (VmNetwork::Public, false)] {
+            let p = plan(&granted(VmStart { network, ..start() }), &cfg(), &image(), uids()).unwrap();
+            assert_eq!(p.argv.windows(2).any(|w| w == ["-p", "PrivateNetwork=yes"]), private, "{network:?}");
+            assert_eq!(p.tap.is_none(), private);
+        }
     }
 
     #[test]
