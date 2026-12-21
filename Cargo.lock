@@ -6325,14 +6325,14 @@ dependencies = [
 
 [[package]]
 name = "k2-mpc-cad-model"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "k2-mpc-base",
 ]
 
 [[package]]
 name = "k2-mpc-dwg"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "dwg-format",
  "k2-mpc-base",
@@ -6341,7 +6341,7 @@ dependencies = [
 
 [[package]]
 name = "k2-mpc-dxf"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "k2-mpc-base",
  "k2-mpc-cad-model",
