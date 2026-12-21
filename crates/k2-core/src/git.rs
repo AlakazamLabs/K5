@@ -517,6 +517,14 @@ fn checked_linked_worktree(project_path: &str, worktree_path: &str) -> Result<Op
     if entry.is_main || entry.is_bare {
         return Err(not_ours("is the repository's main worktree"));
     }
+    if keeps_what_is_not_a_worktrees(&project, &wt) {
+        return Err(format!(
+            "{}: {worktree_path} is really {}, which is or holds {}'s own folder or a credential folder, so it isn't removed. Nothing was changed",
+            refusal::NOT_A_WORKTREE_OF_PROJECT,
+            wt.display(),
+            crate::brand::PRODUCT_NAME
+        ));
+    }
     // In the workspace the list is enough: whoever works there may remove the
     // folder anyway. Outside it the folder has to say so itself.
     if !wt.starts_with(&project) && !names_this_repository(&project, &wt) {
@@ -533,6 +541,21 @@ fn checked_linked_worktree(project_path: &str, worktree_path: &str) -> Result<Op
         ));
     }
     Ok(Some(wt))
+}
+
+/// Is `wt` (resolved) in the product's own folder, under any of its names, or
+/// in a credential folder, or does it hold one? Not when the workspace at
+/// `project` is itself in such a folder and `wt` is in the workspace.
+fn keeps_what_is_not_a_worktrees(project: &Path, wt: &Path) -> bool {
+    let k2_home = crate::paths::k2_home();
+    let home = crate::paths::home_dir().unwrap_or_else(|| k2_home.clone());
+    let closed = |p: &Path| {
+        let reach = crate::agent_fence::AgentReach { home: &home, k2_home: &k2_home, workspace: p, tmp_dir: None, fenced: false };
+        crate::agent_fence::resolved_refusal(&reach, p, p).is_some()
+    };
+    // A name in `project` that isn't there is closed only when `project` is in
+    // such a folder, not when it holds one (a home that is the workspace).
+    closed(wt) && !(wt.starts_with(project) && closed(&project.join("no such name")))
 }
 
 /// The folder's own side of a linked worktree: its `.git` is a plain file
@@ -556,6 +579,12 @@ fn names_this_repository(project: &Path, wt: &Path) -> bool {
     entry.parent() == Some(common.join("worktrees").as_path()) && std::fs::canonicalize(wt.join(".git")).is_ok_and(|own| own == back)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// On this test thread a worktree's folder can't be renamed.
+    static NO_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn remove_worktree(
     project_path: &str,
     worktree_path: &str,
@@ -566,16 +595,22 @@ pub fn remove_worktree(
     let checked = checked_linked_worktree(project_path, worktree_path)?;
     let wt_buf = checked.clone().unwrap_or_else(|| std::path::PathBuf::from(worktree_path));
     let wt = wt_buf.as_path();
-    // The workspace, when the worktree is really in it: its folder is then
-    // moved from the opened folder it is in, and only while that is still in
-    // the workspace.
-    let within = dunce::canonicalize(project_path).ok().filter(|p| wt.starts_with(p)).map(|p| p.to_string_lossy().into_owned());
+    // The workspace, when it is held to its folder and the worktree is really
+    // in it: its folder is then moved from the opened folder it is in, and
+    // only while that is still in the workspace. In any other workspace the
+    // folder is renamed as it is.
+    let within = dunce::canonicalize(project_path)
+        .ok()
+        .filter(|p| wt.starts_with(p) && crate::workspace::own_file::held(project_path))
+        .map(|p| p.to_string_lossy().into_owned());
 
     if checked.is_some() && wt.exists() {
         // Rename to a temp name so the UI path disappears instantly
         let temp_name = format!(".k2so-delete-{}", uuid::Uuid::new_v4().simple());
         let temp_path = wt.parent().unwrap_or(wt).join(&temp_name);
         let moved = match &within {
+            #[cfg(test)]
+            _ if NO_RENAME.with(|n| n.get()) => false,
             Some(ws) => crate::workspace::own_file::rename(ws, wt, &temp_path).is_ok(),
             None => std::fs::rename(wt, &temp_path).is_ok(),
         };
@@ -632,6 +667,11 @@ pub fn remove_worktree(
                 wt.display()
             )
         })?;
+        // The folder is gone only now: its entry goes too, or git still
+        // counts the branch as checked out there.
+        let _ = crate::git_safe::git(project_path)
+            .args(["worktree", "prune"])
+            .output();
     }
     let _ = force; // explicitly unused in trash path; kept on signature for back-compat
 

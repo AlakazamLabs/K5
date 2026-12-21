@@ -228,3 +228,119 @@ fn an_entry_that_names_another_folder_does_not_count() {
     assert!(names_this_repository(&r, &out), "the worktree");
     assert!(!names_this_repository(&r, &other), "a folder with the same file");
 }
+
+/// Where the folder can't be renamed it goes to the Trash as it is, with what
+/// wasn't committed; git then knows it is gone, and its branch is free. The
+/// branch itself stays until it is deleted.
+#[test]
+fn a_worktree_that_cannot_be_renamed_goes_to_the_trash_and_frees_its_branch() {
+    let home = crate::test_env::TempHome::new();
+    let trash = PathBuf::from(std::env::var_os(crate::safe_delete::TEST_TRASH_DIR_ENV).expect("the test's Trash"));
+    assert!(trash.starts_with(home.path()), "{}", trash.display());
+    let r = repo("no-rename");
+    let inside = create_worktree(&s(&r), "feature/inside").expect("worktree").path;
+    let outside = temp("no-rename-out").join("outside");
+    git(&r, &["worktree", "add", "-q", "-b", "outside", &s(&outside)]);
+    for (branch, wt) in [("feature/inside", PathBuf::from(inside)), ("outside", outside)] {
+        std::fs::write(wt.join("unsaved.txt"), branch).expect("a file nobody committed");
+        NO_RENAME.with(|n| n.set(true));
+        let removed = remove_worktree(&s(&r), &s(&wt), false);
+        NO_RENAME.with(|n| n.set(false));
+        removed.expect(branch);
+        assert!(!wt.exists(), "{branch}: gone from its place");
+        let kept = std::fs::read_dir(&trash).expect("Trash").flatten().any(|e| std::fs::read_to_string(e.path().join("unsaved.txt")).is_ok_and(|t| t == branch));
+        assert!(kept, "{branch}: in the Trash, with what wasn't committed");
+        let listed: Vec<String> = list_worktrees(&s(&r)).into_iter().map(|w| w.branch).collect();
+        assert!(listed.iter().any(|b| b == "main") && !listed.iter().any(|b| b == branch), "{branch}: git knows it is gone: {listed:?}");
+        assert!(list_branches(&s(&r)).local.iter().any(|b| b == branch), "{branch}: the branch stays");
+        delete_branch(&s(&r), branch).expect("and can be deleted now");
+    }
+}
+
+/// Only a workspace held to its folder has its worktrees moved the strict
+/// way, asked anew each time and for whoever acts: in the product's own folder
+/// that way refuses. An ordinary one there loses its worktree as anywhere.
+#[test]
+fn only_a_held_workspace_removes_its_worktrees_the_strict_way() {
+    use crate::terminal::write_floor::with_acting;
+    let _home = crate::test_env::TempHome::new();
+    let _db = crate::db::scoped_for_test();
+    let mode = |id: &str, at: &Path, m: &str| {
+        crate::db::shared()
+            .lock()
+            .execute(
+                "INSERT INTO projects (id, path, name, handle, isolation_mode) VALUES (?1, ?2, ?1, ?1, ?3) \
+                 ON CONFLICT(id) DO UPDATE SET isolation_mode = ?3",
+                rusqlite::params![id, s(at), m],
+            )
+            .expect("workspace row");
+    };
+    let own = crate::paths::k2_home().join("room");
+    std::fs::create_dir_all(own.parent().expect("parent")).expect("folder");
+    std::fs::rename(repo("held-own"), &own).expect("a workspace in the product's folder");
+    let own = dunce::canonicalize(&own).expect("canonical");
+    let wt = create_worktree(&s(&own), "feature/x").expect("worktree").path;
+    let stays = |why: &str, r: Result<(), String>| {
+        let e = r.expect_err(why);
+        assert!(e.contains("NOT removed"), "{why}: {e}");
+        assert!(Path::new(&wt).join("a.txt").is_file(), "{why}: intact");
+    };
+    mode("own", &own, "fence");
+    stays("fenced", remove_worktree(&s(&own), &wt, false));
+    mode("own", &own, "off");
+    stays("a login's", with_acting(Some("ada".into()), || remove_worktree(&s(&own), &wt, false)));
+    remove_worktree(&s(&own), &wt, false).expect("an ordinary workspace");
+    assert!(!Path::new(&wt).exists());
+    delete_branch(&s(&own), "feature/x").expect("its branch is free");
+    // Held, in a folder of its own: the strict way removes it too.
+    let r = repo("held-plain");
+    mode("plain", &r, "fence");
+    let wt = create_worktree(&s(&r), "feature/y").expect("worktree").path;
+    remove_worktree(&s(&r), &wt, false).expect("held");
+    assert!(!Path::new(&wt).exists());
+}
+
+/// Whatever git's list says, the product's own folder (under each of its
+/// names) and the credential folders are never removed as a worktree, by
+/// their own path or through a link in `.worktrees`.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_ours_or_holds_credentials_is_no_worktree() {
+    let home = crate::test_env::TempHome::new();
+    let _db = crate::db::scoped_for_test();
+    let ws = dunce::canonicalize(home.path()).expect("canonical");
+    git(&ws, &["init", "-q"]);
+    std::fs::write(ws.join("a.txt"), "one\n").expect("a");
+    git(&ws, &["add", "a.txt"]);
+    git(&ws, &["commit", "-q", "-m", "init"]);
+    let head = ws.join(".git").join("HEAD");
+    std::fs::create_dir_all(ws.join(".worktrees")).expect("worktrees");
+    let listed = |name: &str, at: &Path| {
+        let entry = ws.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&entry).expect("entry");
+        std::fs::copy(&head, entry.join("HEAD")).expect("HEAD");
+        std::fs::write(entry.join("commondir"), "../..\n").expect("commondir");
+        std::fs::write(entry.join("gitdir"), format!("{}/.git\n", at.display())).expect("gitdir");
+    };
+    let mut places: Vec<PathBuf> = vec![ws.join(".ssh"), ws.join(".ssh/keys")];
+    for dot in crate::paths::WORKSPACE_DOT_DIR_NAMES {
+        places.extend([ws.join(dot), ws.join(dot).join("agents"), ws.join(dot).join("inbox")]);
+    }
+    for (n, place) in places.iter().enumerate() {
+        let keep = precious(place);
+        let link = ws.join(".worktrees").join(format!("link{n}"));
+        std::os::unix::fs::symlink(place, &link).expect("link");
+        for (name, at) in [(format!("own{n}"), place), (format!("link{n}"), &link)] {
+            listed(&name, at);
+            let e = remove_worktree(&s(&ws), &s(at), true).expect_err(&s(at));
+            assert!(e.starts_with("not_a_worktree_of_project:") && e.contains(&s(place)) && e.contains("Nothing was changed"), "{e}");
+            assert_eq!(std::fs::read_to_string(&keep).expect("kept"), "precious\n", "{}", at.display());
+            std::fs::remove_dir_all(ws.join(".git/worktrees").join(&name)).expect("the next one");
+        }
+        assert!(std::fs::symlink_metadata(&link).is_ok(), "the link stays too");
+    }
+    // A worktree of its own is still removed.
+    let wt = create_worktree(&s(&ws), "feature/own").expect("worktree").path;
+    remove_worktree(&s(&ws), &wt, false).expect("removed");
+    assert!(!Path::new(&wt).exists());
+}
