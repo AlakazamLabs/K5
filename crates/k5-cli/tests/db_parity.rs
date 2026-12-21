@@ -600,7 +600,7 @@ fn db_answers_as_the_shell_does() {
                 r#"{"ok":true,"changed":false,"note":"Nothing was changed é.\nTwo lines"}"#,
             )],
         ),
-        // covers: db reset-password --yes --json
+        // covers: db reset-password --json
         ok_owner(
             "reset-password --yes --json",
             &["reset-password", "--yes", "ws_x_agent", "--json"],

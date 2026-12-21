@@ -44,6 +44,7 @@ fn model_prints_what_the_daemon_says() {
         // covers: model
         ("the bare noun", &[][..], vec![ok(LIST)], 0),
         ("list", &["list"], vec![ok(LIST)], 0),
+        // covers: model --json
         ("list --json", &["list", "--json"], vec![ok(LIST)], 0),
         ("add, asked", &["add", "qwen-local", "--why", "you asked: \"it\" \u{2026}"], vec![ok(ASKED)], 0),
         ("settings with quotes and spaces", &["draft", "q", "args=--a \"b c\"", "send-keys=paste return"], vec![ok(LIST)], 0),
