@@ -27,7 +27,8 @@
 //! `sign_domain`/`verify_domain`), and used for grants only.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use k2_node_proto::admin::AdminRefusal;
 use serde::{Deserialize, Serialize};
@@ -175,7 +176,8 @@ pub struct UsedGrants {
     #[serde(default)]
     pub used: BTreeMap<String, i64>,
     /// Set when root came up without its file: grants issued before this
-    /// are refused (never written; a read sets it).
+    /// are refused, for as long as this root runs (never written; a read
+    /// sets it).
     #[serde(skip)]
     pub since: Option<i64>,
 }
@@ -188,16 +190,51 @@ impl UsedGrants {
     }
 }
 
-/// The used set, or (missing or unreadable) an empty one that refuses
-/// every grant issued before `root_started_at`.
-pub fn read_used(path: &Path, root_started_at: i64) -> UsedGrants {
-    match std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<UsedGrants>(&b).ok()) {
-        Some(u) => u,
-        None => UsedGrants {
-            used: BTreeMap::new(),
-            since: Some(root_started_at),
-        },
-    }
+/// What this root knows of a used-grant file.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    /// It has been there: read, or written by this root.
+    there: bool,
+    /// Grants issued before this are refused: this root came up without it.
+    since: Option<i64>,
+}
+
+fn known() -> &'static Mutex<BTreeMap<PathBuf, Known>> {
+    static K: OnceLock<Mutex<BTreeMap<PathBuf, Known>>> = OnceLock::new();
+    K.get_or_init(Default::default)
+}
+
+/// The used set. A root that comes up without the file, or with one it
+/// can't read, starts an empty set that refuses every grant issued before
+/// `root_started_at`: those may have been used. Once the file has been
+/// there for this root, one that is gone or can't be read is an error:
+/// grants it saw used could be used again, so no VM starts until root is
+/// restarted.
+pub fn read_used(path: &Path, root_started_at: i64) -> Result<UsedGrants, String> {
+    let mut known = known().lock().unwrap_or_else(|e| e.into_inner());
+    let k = known.entry(path.to_path_buf()).or_default();
+    let r = std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice::<UsedGrants>(&b).map_err(|e| e.to_string()));
+    let mut u = match r {
+        Ok(u) => {
+            k.there = true;
+            u
+        }
+        Err(e) if k.there => return Err(format!("{}, the record of used grants: {e}; restart root's service to start it anew", path.display())),
+        Err(_) => {
+            k.since.get_or_insert(root_started_at);
+            UsedGrants::default()
+        }
+    };
+    u.since = k.since;
+    Ok(u)
+}
+
+/// What a restart of root forgets.
+#[cfg(test)]
+pub(crate) fn root_restarts(path: &Path) {
+    known().lock().unwrap_or_else(|e| e.into_inner()).remove(path);
 }
 
 /// 0600, the file fsynced before the rename and the directory after.
@@ -205,6 +242,7 @@ pub fn write_used(path: &Path, u: &UsedGrants) -> Result<(), String> {
     let b = serde_json::to_vec_pretty(u).map_err(|e| e.to_string())?;
     crate::util::atomic_write(path, &b, 0o600)?;
     let dir = path.parent().ok_or_else(|| format!("{} has no parent", path.display()))?;
+    known().lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_default().there = true;
     std::fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| format!("sync {}: {e}", dir.display()))
@@ -522,30 +560,43 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(USED_FILE);
         // First use: recorded and written before the VM would start.
-        let mut used = read_used(&path, NOW - 1000);
+        let mut used = read_used(&path, NOW - 1000).unwrap();
         assert_eq!(used.since, Some(NOW - 1000), "no file: grants from before root came up are refused");
+        assert_eq!(read_used(&path, NOW - 990).unwrap(), used, "a file never written isn't a lost one");
         verify_grant(&start(), &g, &keys, HOST, NOW, &used).unwrap();
         used.record(&g.key, g.expires_at, NOW);
         write_used(&path, &used).unwrap();
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // While this root runs, the time it came up still counts: the file
+        // doesn't hold what was used before that.
+        assert_eq!(read_used(&path, NOW + 10).unwrap().since, Some(NOW - 1000));
         // Root restarts: the file says it was used.
-        let after = read_used(&path, NOW + 10);
+        root_restarts(&path);
+        let after = read_used(&path, NOW + 10).unwrap();
         assert_eq!(after.since, None);
         assert_eq!(code(verify_grant(&start(), &g, &keys, HOST, NOW + 20, &after)), GRANT_REPLAYED);
-        // The file is lost: anything issued before the restart is refused,
-        // a fresh grant isn't.
+        // The file goes, or breaks, while root runs: no set at all, so no
+        // grant this root saw used is taken again.
         std::fs::remove_file(&path).unwrap();
-        let lost = read_used(&path, NOW + 10);
+        assert!(read_used(&path, NOW + 10).unwrap_err().contains("restart root"));
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(read_used(&path, NOW + 10).is_err());
+        std::fs::remove_file(&path).unwrap();
+        // Root restarts without it: anything issued before that is refused,
+        // a fresh grant isn't.
+        root_restarts(&path);
+        let lost = read_used(&path, NOW + 10).unwrap();
         assert_eq!(code(verify_grant(&start(), &g, &keys, HOST, NOW + 20, &lost)), GRANT_REPLAYED);
         let mut fresh = grant_for(&start(), &k, "g1");
         fresh.issued_at = NOW + 15;
         fresh.expires_at = NOW + 300;
         fresh.sign(&k).unwrap();
         assert!(verify_grant(&start(), &fresh, &keys, HOST, NOW + 20, &lost).is_ok());
-        // An unreadable file reads like a lost one.
+        // A root that comes up with an unreadable file starts the same way.
+        root_restarts(&path);
         std::fs::write(&path, b"{not json").unwrap();
-        assert_eq!(read_used(&path, NOW + 10).since, Some(NOW + 10));
+        assert_eq!(read_used(&path, NOW + 10).unwrap().since, Some(NOW + 10));
         // Expired keys are forgotten as new ones are recorded.
         let mut u = UsedGrants::default();
         u.record("old", NOW - 100, NOW - 200);

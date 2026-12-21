@@ -150,11 +150,18 @@ fn memo() -> &'static HashMemo {
     M.get_or_init(Default::default)
 }
 
-/// When this root came up (the used-grant record's fallback, PRD §7.2):
-/// set by [`recover_on_start`], or by the first VM op.
+/// When this root came up, by the clock as it is at `now` (the used-grant
+/// record's fallback): counted back from `now`, so a clock that was slow
+/// at boot and has been set since doesn't make it earlier than it was. Set
+/// by [`recover_on_start`], or by the first VM op.
 fn root_started_at(now: i64) -> i64 {
-    static T: OnceLock<i64> = OnceLock::new();
-    *T.get_or_init(|| now)
+    static T: OnceLock<Instant> = OnceLock::new();
+    started_at(now, T.get_or_init(Instant::now).elapsed())
+}
+
+/// `up` ago (a part of a second counts as none, so never too early).
+fn started_at(now: i64, up: Duration) -> i64 {
+    now - up.as_secs() as i64
 }
 
 /// Can each VM's disks be held to its quotas on `data_dir`? Read from the
@@ -530,7 +537,7 @@ fn cache_free(p: &Path, data_dir: &Path) -> Option<u64> {
 /// recorded, and no lock is held. [`start_vm`] checks the grant again
 /// under the VM lock and records it there.
 pub fn precheck(h: &VmHost, op: &VmStartOp, now: i64) -> Result<(), AdminRefusal> {
-    let used = read_used(&h.state_dir.join(USED_FILE), h.root_started_at);
+    let used = read_used(&h.state_dir.join(USED_FILE), h.root_started_at).map_err(|e| refuse(code::FAILED, e))?;
     verify_grant(&op.start, &op.grant, &h.cfg.grant_keys, &h.cfg.host, now, &used).map(|_| ())
 }
 
@@ -571,7 +578,7 @@ pub fn start_vm(
     (h.volume)(&h.cfg.data_dir).map_err(|e| refuse(VM_NOT_READY, e))?;
     // 1. The grant: checked, then recorded before anything else happens.
     let used_path = h.state_dir.join(USED_FILE);
-    let mut used = read_used(&used_path, h.root_started_at);
+    let mut used = read_used(&used_path, h.root_started_at).map_err(|e| refuse(code::FAILED, e))?;
     let g = verify_grant(&op.start, &op.grant, &h.cfg.grant_keys, &h.cfg.host, now, &used)?;
     used.record(&op.grant.key, op.grant.expires_at, now);
     write_used(&used_path, &used).map_err(|e| refuse(code::FAILED, format!("record the grant: {e}")))?;
@@ -1958,12 +1965,38 @@ mod tests {
         assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
     }
 
+    /// The time root came up follows the clock it is asked by: one an hour
+    /// slow at boot, set right since, still gives the real time.
+    #[test]
+    fn root_s_start_is_counted_back_from_now() {
+        assert_eq!(started_at(NOW, Duration::from_millis(90_900)), NOW - 90);
+        assert_eq!(started_at(NOW + 3600, Duration::from_secs(90)), NOW + 3510);
+        assert!(root_started_at(NOW) <= NOW);
+    }
+
+    /// A record of used grants that goes while root runs stops every
+    /// start, before the image is read, until root is restarted.
+    #[test]
+    fn a_lost_grant_record_stops_every_start() {
+        let f = fx("used-lost");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        start_vm(&h, &op(&f, &key(81)), &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+        std::fs::remove_file(f.state.join(USED_FILE)).unwrap();
+        let o = op(&f, &key(82));
+        assert!(precheck(&h, &o, NOW).unwrap_err().message.contains("used grants"));
+        assert!(start_vm(&h, &o, &f.image, NOW, &ok_spawn, node(), &no_link).is_err());
+        crate::admin::vmgrant::root_restarts(&f.state.join(USED_FILE));
+        start_vm(&h, &o, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+    }
+
     #[test]
     fn two_starts_with_one_grant_at_once_make_one_vm() {
         let f = Arc::new(fx("race-grant"));
         let o = Arc::new(op(&f, &key(3)));
         for _round in 0..5 {
             let _ = std::fs::remove_file(f.state.join(USED_FILE));
+            crate::admin::vmgrant::root_restarts(&f.state.join(USED_FILE));
             let barrier = Arc::new(std::sync::Barrier::new(2));
             let handles: Vec<_> = (0..2)
                 .map(|_| {
