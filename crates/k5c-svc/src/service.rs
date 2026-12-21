@@ -1693,11 +1693,13 @@ fn fs_bytes(p: &std::path::Path) -> std::io::Result<(u64, u64)> {
 }
 
 /// Is the other end of `s` closed? True also with bytes still to read.
+/// Asks for input: macOS reports a hang-up only on a descriptor polled for
+/// something, and input alone isn't an answer.
 fn hung_up(s: &UnixStream) -> bool {
-    let mut p = libc::pollfd { fd: s.as_raw_fd(), events: 0, revents: 0 };
+    let mut p = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     // SAFETY: one pollfd of ours, and no wait.
     let n = unsafe { libc::poll(&mut p, 1, 0) };
-    n != 0
+    n > 0 && p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
 }
 
 /// One start root hasn't answered; uncounted when dropped.
@@ -1916,6 +1918,20 @@ mod tests {
         assert!(too_much_for(256 * gib - 1, &l).unwrap().contains("set them for this disk"));
         let (free, total) = fs_bytes(&std::env::temp_dir()).unwrap();
         assert!(free <= total && total > 0);
+    }
+
+    #[test]
+    fn a_closed_stream_is_seen_with_or_without_bytes_left_to_read() {
+        use std::io::Write;
+        let (mut a, b) = UnixStream::pair().unwrap();
+        assert!(!hung_up(&b), "open, nothing to read");
+        a.write_all(b"x").unwrap();
+        assert!(!hung_up(&b), "open, something to read");
+        drop(a);
+        assert!(hung_up(&b), "closed, something left to read");
+        let (a, b) = UnixStream::pair().unwrap();
+        a.shutdown(std::net::Shutdown::Both).unwrap();
+        assert!(hung_up(&b), "shut down, the other end still open");
     }
 
     #[test]
