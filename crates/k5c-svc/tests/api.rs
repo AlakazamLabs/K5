@@ -150,6 +150,71 @@ fn another_account_s_run_is_not_found() {
     assert_eq!(t.api.see(&waiting)["state"], "awaiting_source", "untouched");
 }
 
+/// A run's record goes 30 days after its end, and then it is a run that never
+/// was. The bill stays as it was.
+#[test]
+fn a_run_record_goes_after_keep_run_days_and_its_bill_stays() {
+    let t = start("api-forget", 4, "[prices]\ns = 3600", quick());
+    let id = t.api.run(&["print", "mine\n"]);
+    t.api.ended(&id);
+    t.until("the release", |s| s.vms.is_empty());
+    let open = t.api.run(&["hang"]);
+    t.api.until_state(&open, "running");
+    let usage = t.api.get("/v1/usage").json();
+    assert_eq!(usage["runs"], 1);
+    let ledger = || t.svc.store.raw(|x| x.query_row("SELECT COUNT(*) FROM ledger", [], |r| r.get::<_, u64>(0))).unwrap();
+    let rows = ledger();
+    let days = 30 * 86_400;
+    t.svc.sweep(k2_node::util::now() + days - 100).unwrap();
+    assert_eq!(t.api.see(&id)["exit_code"], 0, "not 30 days yet");
+    t.svc.sweep(k2_node::util::now() + days + 100).unwrap();
+    for (m, p) in [("GET", ""), ("GET", "/logs"), ("GET", "/logs?follow=1"), ("POST", "/cancel"), ("PUT", "/source")] {
+        let r = t.api.call(m, &format!("/v1/runs/{id}{p}"), b"");
+        let unknown = t.api.call(m, &format!("/v1/runs/r_0000000000000000{p}"), b"");
+        assert_eq!(r.code(), (404, "not_found".into()), "{m} {p}");
+        assert_eq!(r.body, unknown.body, "the same as a run that never was: {m} {p}");
+    }
+    let listed: Vec<Value> = t.api.get("/v1/runs").json()["runs"].as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(listed, [json!(open)], "an open run is never old");
+    assert!(!t.dir.join("logs").join(&id).exists(), "its files went first");
+    assert_eq!(t.api.get("/v1/usage").json(), usage, "usage comes from the ledger alone");
+    assert_eq!(ledger(), rows, "the ledger is never deleted");
+    t.api.call("POST", &format!("/v1/runs/{open}/cancel"), b"");
+    t.api.ended(&open);
+}
+
+/// An account keeps its `keep_runs` newest ended runs, so runs that cost
+/// nothing (created and cancelled) can't fill the database; what goes takes
+/// its log with it, and the bill stays.
+#[test]
+fn an_account_keeps_its_newest_run_records_only() {
+    let t = start("api-keep-runs", 4, "[limits]\nkeep_runs = 3\n[prices]\ns = 3600", quick());
+    let ran = t.api.run(&["print", "mine\n"]);
+    t.api.ended(&ran);
+    t.until("the release", |s| s.vms.is_empty());
+    let other = t.account("keep-2");
+    let theirs = other.run(&["print", "theirs\n"]);
+    other.ended(&theirs);
+    let open = t.api.run(&["hang"]);
+    t.api.until_state(&open, "running");
+    let free: Vec<String> = (0..5)
+        .map(|_| {
+            let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+            assert_eq!(t.api.call("POST", &format!("/v1/runs/{id}/cancel"), b"").status, 202);
+            id
+        })
+        .collect();
+    let usage = t.api.get("/v1/usage").json();
+    t.svc.sweep(k2_node::util::now()).unwrap();
+    let left: Vec<String> = t.api.get("/v1/runs").json()["runs"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(left, [&free[4], &free[3], &free[2], &open].map(String::clone), "the 3 newest, and what is open");
+    assert_eq!(t.api.get(&format!("/v1/runs/{ran}")).status, 404);
+    assert!(!t.dir.join("logs").join(&ran).exists(), "its log went with it");
+    assert_eq!(t.api.get("/v1/usage").json(), usage, "billed all the same");
+    assert_eq!(other.see(&theirs)["state"], "ended", "each account has its own");
+    t.api.call("POST", &format!("/v1/runs/{open}/cancel"), b"");
+}
+
 /// A list holds at most about 1 MiB of argv and says when there is more;
 /// `before` goes on from there.
 #[test]
@@ -172,6 +237,46 @@ fn a_list_of_long_runs_stops_early_and_says_so() {
         }
     }
     assert_eq!((pages, seen), (2, ids.into_iter().rev().collect::<Vec<_>>()));
+}
+
+/// Zero retention: the source and log go once a follower read the log to
+/// its end, or 10 minutes after the run's end; the record stays.
+#[test]
+fn zero_retention_deletes_the_files_once_the_log_is_followed_to_the_end() {
+    let t = start("api-zero", 4, "", quick());
+    let normal = t.api.run(&["print", "kept\n"]);
+    let z = t.account("u2");
+    let zid = z.get("/v1/me").json()["account"].as_str().unwrap().to_string();
+    assert!(t.svc.store.account_zero_retention(&zid, true).unwrap());
+    let files = |id: &str| [t.dir.join("logs").join(id), t.dir.join("src").join(format!("{id}.tar"))];
+    let gone = |id: &str| files(id).iter().all(|p| !p.exists());
+
+    // Followed to the end: gone at once, after the follower got it all.
+    let id = z.run(&["print", "all\n"]);
+    let lines = z.get(&format!("/v1/runs/{id}/logs?follow=1")).lines();
+    let out: Vec<&Value> = lines.iter().filter(|l| l["s"] == "out").collect();
+    assert_eq!((out.len(), &lines.last().unwrap()["end"]["exit_code"]), (1, &json!(0)), "{lines:?}");
+    wait_for("its files are deleted", || gone(&id));
+    assert_eq!(z.see(&id)["exit_code"], 0, "the record stays");
+    assert!(z.get(&format!("/v1/runs/{id}/logs")).lines().is_empty(), "an empty log, not an error");
+    let again = z.get(&format!("/v1/runs/{id}/logs?follow=1")).lines();
+    assert_eq!((again.len(), &again[0]["end"]["id"]), (1, &json!(id)));
+
+    // Read without follow: nothing happens until the 10 minutes are up.
+    let id2 = z.run(&["print", "x\n"]);
+    z.ended(&id2);
+    assert_eq!(z.logs(&id2)["out"], "x\n");
+    t.api.ended(&normal);
+    assert_eq!(t.api.get(&format!("/v1/runs/{normal}/logs?follow=1")).lines().len(), 2, "out and end");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(files(&id2)[0].exists() && files(&normal)[0].exists(), "not followed / not zero retention");
+    let now = k2_node::util::now();
+    t.svc.sweep(now + 500).unwrap();
+    assert!(files(&id2)[0].exists(), "not 10 minutes yet");
+    t.svc.sweep(now + 600).unwrap();
+    assert!(gone(&id2), "10 minutes after its end at most");
+    assert!(files(&normal)[0].exists(), "another account keeps keep_hours");
+    assert_eq!(z.see(&id2)["exit_code"], 0);
 }
 
 #[test]

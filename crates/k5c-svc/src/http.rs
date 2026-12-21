@@ -412,7 +412,11 @@ async fn send_log(svc: &Arc<Service>, account: &str, id: &str, follow: bool, fro
             return Ok(());
         }
         if run["state"] == "ended" {
-            let _ = tx.send(format!("{}\n", json!({ "end": run })).into()).await;
+            if tx.send(format!("{}\n", json!({ "end": run })).into()).await.is_ok() {
+                // Read to the end: zero retention deletes the files now.
+                let (a, r) = (account.to_string(), id.to_string());
+                blocking(svc, move |s| s.read_to_end(&a, &r)).await?;
+            }
             return Ok(());
         }
         let Some(mut news) = news else { continue };

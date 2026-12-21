@@ -8,6 +8,7 @@
 //! - the **keeper** thread holds every limit that depends on time: the boot
 //!   and time limits, the heartbeat and the source wait. It never waits on
 //!   root;
+//! - the **sweeper** thread deletes old files and run records;
 //! - the **switch** thread stops every VM once the kill switch says so.
 //!   It waits on neither root nor the database;
 //! - each started run has a thread of its own ([`Service::run`]): VmStart,
@@ -58,6 +59,13 @@ pub const LABEL_MAX: usize = 120;
 /// A run's argv as JSON, in bytes: it is kept with the run's record (the
 /// contract). Longer input goes in the source or the env.
 pub const ARGV_BYTES: usize = 32 * 1024;
+/// Zero retention: a run's source and log are gone at most this long after
+/// its end (seconds), sooner once a follower read the log to its end.
+pub const ZERO_RETENTION_MAX: u64 = 600;
+/// How often the sweeper deletes what is old.
+pub const SWEEP_EVERY: Duration = Duration::from_secs(60);
+// Zero retention's bound holds only if a sweep comes inside it.
+const _: () = assert!(SWEEP_EVERY.as_secs() < ZERO_RETENTION_MAX);
 
 /// The service's clocks. Tests shorten them; the config doesn't.
 #[derive(Debug, Clone)]
@@ -349,12 +357,18 @@ impl Service {
             cfg,
             tune,
         });
+        // Not worth staying down for: the next start tries again.
+        if let Err(e) = s.store.shrinkable() {
+            log(&format!("make the database shrinkable: {e}"));
+        }
         s.recover()?;
         let (a, b) = (s.clone(), s.clone());
         spawn("k5c-starter", move || a.starter())?;
         spawn("k5c-keeper", move || b.keeper())?;
         let c = s.clone();
         spawn("k5c-switch", move || c.switch())?;
+        let d = s.clone();
+        spawn("k5c-sweeper", move || d.sweeper())?;
         Ok(s)
     }
 
@@ -950,6 +964,17 @@ impl Service {
         }
     }
 
+    /// Deletes what is old. A sweep may have much to do: nothing with a
+    /// time limit waits for it.
+    fn sweeper(self: Arc<Self>) {
+        loop {
+            if let Err(e) = self.sweep(now()) {
+                log(&format!("delete old files and runs: {e}"));
+            }
+            std::thread::sleep(SWEEP_EVERY);
+        }
+    }
+
     fn keeper(self: Arc<Self>) {
         let mut beat = Instant::now();
         loop {
@@ -981,6 +1006,77 @@ impl Service {
                 }
             }
         }
+    }
+
+    /// Housekeeping as of `now`: the source and log of runs that ended
+    /// `keep_hours` ago (or, under zero retention, nearly
+    /// [`ZERO_RETENTION_MAX`] ago: the next sweep would be past it), then
+    /// the records of runs that ended `keep_run_days` ago or are past their
+    /// account's `keep_runs` newest, and their space goes back to the file
+    /// system. The ledger is never deleted.
+    pub fn sweep(&self, now: i64) -> Result<(), String> {
+        let l = &self.cfg.limits;
+        let ago = |secs: u64| now.saturating_sub(i64::try_from(secs).unwrap_or(i64::MAX));
+        let runs_before = ago(l.keep_run_days.saturating_mul(86_400));
+        // A run's files never outlive its record.
+        let files_before = ago(l.keep_hours.saturating_mul(3600)).max(runs_before);
+        let zero_before = ago(ZERO_RETENTION_MAX - SWEEP_EVERY.as_secs()).max(files_before);
+        for id in self.store.old_files(files_before, zero_before)? {
+            self.drop_files(&id)?;
+        }
+        let mut n = 0;
+        loop {
+            let some = self.store.runs_forget(runs_before)?;
+            n += some;
+            if some == 0 {
+                break;
+            }
+        }
+        if n > 0 {
+            log(&format!("deleted {n} run records over {} days old", l.keep_run_days));
+        }
+        for a in self.store.accounts()? {
+            loop {
+                let ids = self.store.runs_past(&a.id, l.keep_runs)?;
+                if ids.is_empty() {
+                    break;
+                }
+                for id in &ids {
+                    self.unlink(id)?;
+                }
+                self.store.runs_delete(&ids)?;
+                log(&format!("account {}: deleted {} run records past its {} newest", a.id, ids.len(), l.keep_runs));
+            }
+        }
+        self.store.give_back()
+    }
+
+    /// A follower got `id`'s log to its end, the end line included: under
+    /// zero retention its source and log go now.
+    pub fn read_to_end(&self, account: &str, id: &str) -> Api<()> {
+        let r = self.run_row(account, id)?;
+        if r.state != "ended" || r.files_gone || !self.store.zero_retention(account).map_err(internal)? {
+            return Ok(());
+        }
+        self.drop_files(id).map_err(internal)?;
+        log(&format!("run {id}: its log was read to the end; zero retention deleted its files"));
+        Ok(())
+    }
+
+    /// Delete a run's source and log, and write down that they are gone.
+    fn drop_files(&self, id: &str) -> Result<(), String> {
+        self.unlink(id)?;
+        self.store.files_gone(id)
+    }
+
+    fn unlink(&self, id: &str) -> Result<(), String> {
+        for p in [self.src_path(id), self.log_path(id)] {
+            match std::fs::remove_file(&p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", p.display())),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
