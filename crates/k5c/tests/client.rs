@@ -700,7 +700,7 @@ fn a_token_that_isnt_the_configured_one_is_never_repeated() {
     assert!(err(&o).contains("a run k5c can't read"), "{}", err(&o));
 }
 
-#[cfg(unix)] // modes and pipes; on Windows a_token_file_others_can_read_is_refused
+#[cfg(unix)] // modes and pipes; on Windows the two tests below
 #[test]
 fn the_token_file_must_be_private() {
     let f = Fake::new(&[], exit(0));
@@ -758,6 +758,53 @@ fn the_token_file_must_be_private() {
     let o = go(&mut named());
     assert!(o.status.code() == Some(125) && err(&o).contains("isn't a file"), "{}", err(&o));
     assert!(f.get().seen.len() == 2, "only the two good tries reached the service");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_token_file_others_can_read_is_refused() {
+    let f = Fake::new(&[], exit(0));
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join(".config/k5c/token");
+    write(&file, &format!("{TOKEN}\r\n"));
+    // The user's own, but its folder's entries let the system and the
+    // administrators in too.
+    assert!(!k2_winsec::is_owner_only(&file).unwrap(), "the folder for temporary files gives others no access here");
+    let at_home = || {
+        let mut c = k5c(&f.url, &["whoami"]);
+        home(&mut c, d.path()).env_remove("K5C_TOKEN");
+        c
+    };
+    let named = || {
+        let mut c = k5c(&f.url, &["whoami"]);
+        c.env_remove("K5C_TOKEN").env("K5C_TOKEN_FILE", &file);
+        c
+    };
+    for mut c in [at_home(), named()] {
+        let o = go(&mut c);
+        assert_eq!(o.status.code(), Some(125), "{}", err(&o));
+        assert!(err(&o).contains("can be read by others") && err(&o).contains("icacls"), "{}", err(&o));
+    }
+    assert!(f.get().seen.is_empty(), "nothing was asked of the service");
+    make_private(&file);
+    for mut c in [at_home(), named()] {
+        let o = go(&mut c);
+        assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_token_file_of_another_user_is_refused() {
+    let f = Fake::new(&[], exit(0));
+    // Windows' own: everyone may read it, and it's the system's installer's,
+    // whoever runs this.
+    let file = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("kernel32.dll");
+    assert!(!k2_winsec::owned_by_current_user(&file).unwrap(), "{} is this user's", file.display());
+    let o = go(k5c(&f.url, &["whoami"]).env_remove("K5C_TOKEN").env("K5C_TOKEN_FILE", &file));
+    assert_eq!(o.status.code(), Some(125), "{}", err(&o));
+    assert!(err(&o).contains("belongs to another user"), "{}", err(&o));
+    assert!(f.get().seen.is_empty(), "nothing was asked of the service");
 }
 
 #[cfg(unix)] // Unix sockets
