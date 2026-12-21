@@ -414,11 +414,16 @@ fn nothing_goes_into_or_comes_from_another_workspaces_own_folder() {
     symlink(other.join(".k2/agent"), p.ws.join(".k2/agent")).unwrap();
     assert!(write(&p.path(), &p.role, "Overwritten\n").is_err());
     assert_eq!(fs::read_to_string(other.join(".k2/agent/ROLE.md")).unwrap(), "Theirs\n");
-    assert!(p.why().contains("another workspace's own folder"), "{}", p.why());
-    // Its ordinary .md files are shared, while neither is held.
+    // Held to its folder, it gets nothing outside, whoever's it is.
+    assert!(p.why().contains("outside this agent's workspace"), "{}", p.why());
+    // Not held, a file of its own that is a link there isn't read either.
     crate::db::shared().lock().execute("DELETE FROM sandbox_sessions", []).unwrap();
     fs::remove_file(p.ws.join(".k2/agent")).unwrap();
     fs::create_dir_all(p.ws.join(".k2/agent")).unwrap();
+    symlink(other.join(".k2/agent/ROLE.md"), &p.role).unwrap();
+    assert!(p.why().contains("another workspace's own folder"), "{}", p.why());
+    // Its ordinary .md files are shared, while neither is held.
+    fs::remove_file(&p.role).unwrap();
     symlink(other.join("docs/notes.md"), &p.role).unwrap();
     assert_eq!(p.body(), Ok(Some("Their notes\n".into())));
     // Not those of a fenced one.
@@ -1157,20 +1162,30 @@ fn a_brief_is_written_only_in_the_workspace() {
 
 /// A home folder that is the workspace: its own files in the product's
 /// folder are written and moved as in any workspace, and what the product
-/// keeps there (`agents`) isn't an agent of it to delete.
+/// keeps there (`agents`) isn't an agent of it to delete, under the name of
+/// the folder in use and under the one the workspace keeps its files in.
 #[test]
 fn a_home_workspace_never_deletes_the_products_own_folders() {
     let home = TempHome::new();
     let used = crate::paths::k2_home();
     let at = fs::canonicalize(home.path()).unwrap();
     let path = at.to_string_lossy().into_owned();
-    let kept = used.join("agents/billing/tmp");
-    fs::create_dir_all(&kept).unwrap();
-    fs::write(used.join("agents/billing/AGENT.md"), "theirs\n").unwrap();
-    let dot = at.join(used.file_name().unwrap());
-    assert!(own_dir(&path, &dot.join("agents/billing")).is_err());
-    assert!(crate::workspace::agent::delete_inner(&path, "billing", true).is_err());
-    assert!(kept.is_dir());
+    let dot = crate::workspace_dot_dir(&at);
+    let folders = [at.join(used.file_name().unwrap()), dot.clone()];
+    for f in &folders {
+        fs::create_dir_all(f.join("agents/billing/tmp")).unwrap();
+        fs::write(f.join("agents/billing/AGENT.md"), "theirs\n").unwrap();
+    }
+    for f in &folders {
+        let no = own_dir(&path, &f.join("agents/billing")).expect_err("the product's");
+        assert!(no.contains("own folder"), "{no}");
+    }
+    let no = crate::workspace::agent::delete_inner(&path, "billing", true).expect_err("no agent of it");
+    assert!(no.contains("own folder"), "{no}");
+    for f in &folders {
+        assert_eq!(fs::read_to_string(f.join("agents/billing/AGENT.md")).unwrap(), "theirs\n");
+        assert!(f.join("agents/billing/tmp").is_dir());
+    }
 
     fs::create_dir_all(dot.join("skills/helper")).unwrap();
     own_dir(&path, &dot.join("skills/helper")).expect("a skill of its own");
