@@ -117,6 +117,7 @@ ALLOWLIST=(
   "apps::compat::cutover_real_pg::removal_drop::real_pg_a_drop_beside_a_removal_loses_nobody" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_race::real_pg_what_a_removal_deletes_beside_a_restore_is_in_its_dump" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::going_back::real_pg_going_back_after_an_upgrade" # REALPG_COMPAT=1 and Postgres 16 and 17 binaries (it makes its own two servers)
+  "apps::compat::cutover_real_pg::going_back::real_pg_the_older_copy_follows_what_changed_since" # REALPG_COMPAT=1 and Postgres 16 and 17 binaries (it makes its own two servers)
   "apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured" # a measurement: REALPG_DUMP_GB and Postgres binaries, by hand on an idle node
   "apps::compat::cutover_real_pg::removal_guard::real_pg_while_people_are_removed_nobody_comes_back_among_them" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "apps::compat::cutover_real_pg::removal_guard::real_pg_an_app_that_leaves_takes_no_one_with_it" # REALPG_COMPAT=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)

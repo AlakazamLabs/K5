@@ -316,3 +316,91 @@ fn real_pg_going_back_after_an_upgrade() {
     check("and after Postgres's", uses(old).as_deref() == Ok("t"), uses(old), &mut fails);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
+
+/// Who may use the older copy is what the records say now, not what it was
+/// when the database left it: a workspace revoked since stays out, one it
+/// was shared with since gets in, a password changed since is the one that
+/// works, and the next change leaves the others their rights.
+#[test]
+#[ignore = "runs only with REALPG_COMPAT=1 and Postgres 16 and 17 binaries (a Linux compute job)"]
+fn real_pg_the_older_copy_follows_what_changed_since() {
+    assert_eq!(std::env::var("REALPG_COMPAT").as_deref(), Ok("1"), "REALPG_COMPAT=1 marks the throwaway job");
+    let bins = |m: u32| std::env::var(format!("REALPG_BIN{m}")).unwrap_or_else(|_| format!("/usr/lib/postgresql/{m}/bin"));
+    let _old_bin = k2_core::test_env::EnvVar::set("REALPG_BIN", bins(16));
+    let (old, _stop_old) = Server::start(*OLD_PORT, "gco");
+    let home = crate::test_support::TempHome::new();
+    let _g = crate::sql::sql_server_test_lock();
+    k2_core::db::init_for_tests();
+    crate::vault::ensure_test_vault();
+    k2_core::db::shared().lock().execute_batch("DELETE FROM app_db_connections; DELETE FROM projects WHERE handle LIKE 'gbk-%';").unwrap();
+    let mut fails = Vec::new();
+    let a = in_use(old, home.path(), "gbk-c");
+    let online = |m: u32, port: u16| {
+        let mut cl = cluster::Cluster::layout(m, port, "created");
+        cl.state = "online".into();
+        cluster::record_in(&k2_core::db::shared().lock(), &cl, true).unwrap();
+    };
+    online(16, *OLD_PORT);
+    let env = K2Env { actor: "owner".into() };
+    env.set_major(&a.db, 16).expect("the record");
+    a.mig("CREATE TABLE public.shared_notes (id serial PRIMARY KEY, v text);");
+    let app = shared_app(&a, home.path());
+
+    let workspace = |name: &str| {
+        let (id, path) = (uuid::Uuid::new_v4().to_string(), home.path().join(name));
+        std::fs::create_dir_all(&path).unwrap();
+        k2_core::db::shared().lock().execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, ?2, ?3, ?2)", [&id, name, &path.to_string_lossy()]).unwrap();
+        id
+    };
+    let share = |ops: &'static dyn SystemOps, w: &str| {
+        crate::sql::routes::with_test_ops(ops, || ops::grant_access(ops, &FileSecretStore::default(), Some(&a.ws), &a.db, w, "read", false, &[]).map(|_| ()).map_err(|e| e.hint().to_string())).expect("sharing")
+    };
+    // A workspace's own address of the database, where it is on record now.
+    let address = |ops: &'static dyn SystemOps, w: &str| -> String {
+        let v = crate::sql::routes::with_test_ops(ops, || ops::dsn_for_project_opts(ops, &FileSecretStore::default(), w, 1, false, false).map_err(|e| e.hint().to_string())).expect("its address");
+        v["dsn"].as_str().expect("a dsn").to_string()
+    };
+    let reads = |dsn: &str| run(&format!("{}/psql", bin()), &["-X", "-q", "-w", "-d", dsn, "-v", "ON_ERROR_STOP=1", "-tA"], &[], Some(b"SELECT count(*) >= 0 FROM public.shared_notes;"));
+    let yes = |r: &Result<String, String>| r.as_deref() == Ok("t");
+
+    let gone = workspace("gbk-gone");
+    share(old, &gone);
+    let gone_at = address(old, &gone);
+    check("before the upgrade the workspace reads", yes(&reads(&gone_at)), reads(&gone_at), &mut fails);
+
+    let _new_bin = k2_core::test_env::EnvVar::set("REALPG_BIN", bins(17));
+    let (new, _stop_new) = Server::start(*NEW_PORT, "gcn");
+    let both: &'static Both = Box::leak(Box::new(Both { old, new }));
+    online(17, *NEW_PORT);
+    upgrade(both, &env, &a.db);
+    crate::sql::routes::with_test_ops(both, || ops::groups::boot(both, &FileSecretStore::default()));
+
+    // ── what changes on 17 ──
+    crate::sql::routes::with_test_ops(both, || ops::revoke_access(both, Some(&a.ws), &a.db, &gone).map_err(|e| e.hint().to_string())).expect("the revoke");
+    let since = workspace("gbk-since");
+    share(both, &since);
+    check("on 17: shared since, it reads", yes(&reads(&address(both, &since))), reads(&address(both, &since)), &mut fails);
+    let changed = crate::sql::routes::with_test_ops(both, || ops::rotate_database_for_handover(both, &a.db));
+    check("the database's own logins have new passwords", changed.is_ok(), changed.as_ref().map(|c| &c.0), &mut fails);
+
+    let p = crate::sql::routes::with_test_ops(both, || rollback(both, &env, &a.db, &RollbackOpts { actor: "owner".into(), yes: true, now: true, owner: true }));
+    check("back on 16", p.as_ref().is_ok_and(|p| p.state == MoveState::Succeeded), p.as_ref().map(|p| (p.state, p.last_error.clone())), &mut fails);
+    let r = reads(&gone_at);
+    check("1: the workspace revoked since the upgrade doesn't get in", r.as_ref().is_err_and(|e| e.contains("permission denied") || e.contains("not permitted")), &r, &mut fails);
+    let r = reads(&address(both, &since));
+    check("2: the one it was shared with since the upgrade reads", yes(&r), &r, &mut fails);
+    let own = crate::sql::routes::with_test_ops(both, || ops::move_logins(&a.db)).map_err(|e| e.hint().to_string()).expect("the logins");
+    for (role, pw) in &own {
+        let p = old.port.to_string();
+        let r = run(&format!("{}/psql", bin()), &["-X", "-q", "-w", "-h", "127.0.0.1", "-p", &p, "-U", role, "-d", &a.db, "-tA"], &[("PGPASSWORD", pw)], Some(b"SELECT 't';"));
+        check(&format!("3: the password changed since the upgrade works for {}", role.trim_start_matches(a.db.as_str())), yes(&r), &r, &mut fails);
+    }
+    let writes = || {
+        let p = old.port.to_string();
+        run(&format!("{}/psql", bin()), &["-X", "-q", "-w", "-h", "127.0.0.1", "-p", &p, "-U", &app, "-d", &a.db, "-v", "ON_ERROR_STOP=1", "-tA"], &[("PGPASSWORD", "app-pass")], Some(b"INSERT INTO shared_notes (v) VALUES ('x'); SELECT count(*) > 0 FROM shared_notes;"))
+    };
+    check("the App reads and writes", yes(&writes()), writes(), &mut fails);
+    share(both, &workspace("gbk-next"));
+    check("4: and still does after the database is shared once more", yes(&writes()), writes(), &mut fails);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}
