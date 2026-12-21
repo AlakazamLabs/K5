@@ -12,7 +12,9 @@
 //!    record is written first, module `vmrun`), the guest session on the
 //!    far end (module `vmguest`), bounded by the job's deadline and
 //!    interrupted by a stop.
-//! 5. The end: a stop or timeout sends `Cancel` and root's `VmStop`; every
+//! 5. The end: a VM whose session is over gets a moment to end by itself,
+//!    and how it ended is logged if that wasn't well; a stop or timeout
+//!    sends `Cancel` and root's `VmStop`; every
 //!    end asks root's `VmRelease` until it says released (or leaves it to
 //!    root's sweep); `finish_job` reports it like any job.
 //!
@@ -242,6 +244,9 @@ pub fn tar_tree(src: Option<&Path>, out: &Path, max: u64) -> Result<u64, String>
 
 /// How long a cancel frame may take to go out.
 const CANCEL_SEND: Duration = Duration::from_secs(5);
+/// How long the VM of a session that is over may take to end by itself
+/// before it is stopped.
+const VM_END_WAIT: Duration = Duration::from_secs(1);
 /// How many times the end asks root's `VmRelease` (every `unit_poll`)
 /// before it leaves the VM to root's sweep.
 const RELEASE_TRIES: u32 = 200;
@@ -314,6 +319,23 @@ impl Node {
             tokio::time::sleep(self.opts.unit_poll).await;
         }
         let _ = journal.append(LogStream::Sys, format!("[k2-node] the VM isn't released yet ({last}); root's sweep frees it once its units end\n").as_bytes());
+    }
+
+    /// Wait for the VM to end by itself, at most [`VM_END_WAIT`]. What to
+    /// log if it didn't end well.
+    async fn vm_end(&self, t: &Tenant, job: &str) -> Option<String> {
+        let until = Instant::now() + VM_END_WAIT;
+        while let Ok(s) = self.vm_status(t, job).await {
+            if s.ended() {
+                let bad = s.loaded && s.result != "success";
+                return bad.then(|| format!("the VM ended: {}", clean(&s.result, 32)));
+            }
+            if Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(self.opts.unit_poll.min(Duration::from_millis(50))).await;
+        }
+        None
     }
 
     /// The run of an assigned plan carrying `vm` (module doc).
@@ -476,6 +498,13 @@ impl Node {
             }
         };
         watcher.abort();
+        // A guest that is done powers off, and one that was lost has ended:
+        // root keeps how, once it has.
+        if !matches!(&end, Ok(End::TimedOut | End::Cancelled) | Err(_)) {
+            if let Some(how) = self.vm_end(&t, &job).await {
+                sys(&mut journal, &how);
+            }
+        }
         // Every end stops the VM's units, then releases it.
         if let Err((code, detail)) = self.vm_stop(&t, &job).await {
             sys(&mut journal, &format!("VM stop: {code}: {detail}"));
@@ -618,6 +647,13 @@ mod tests {
                             }
                         }
                         JobOp::VmStop { .. } => JobAnswer::Done { detail: serde_json::json!({}) },
+                        JobOp::VmStatus { .. } => JobAnswer::Status(crate::admin::jobs::UnitStatus {
+                            loaded: true,
+                            active_state: "failed".into(),
+                            sub_state: "failed".into(),
+                            result: "oom-kill".into(),
+                            ..Default::default()
+                        }),
                         JobOp::VmRelease { .. } => {
                             let mut n = releases.lock().unwrap();
                             *n += 1;
@@ -739,7 +775,8 @@ mod tests {
         let s = r.start.lock().unwrap().clone().unwrap();
         assert_eq!((s.argv, s.timeout_secs, s.secrets), (vec!["make".to_string(), "test".to_string()], 120, false));
         // Root: Ready again at the start, then the start, a stop and the release.
-        assert_eq!(ops(&r), ["Ready", "VmStart", "VmStop", "VmRelease"]);
+        assert_eq!(ops(&r), ["Ready", "VmStart", "VmStatus", "VmStop", "VmRelease"]);
+        assert!(sys.contains("the VM ended: oom-kill"), "root says how it ended: {sys}");
         assert!(n.vm.is_empty(), "the start record went with the release");
     }
 
@@ -806,7 +843,7 @@ mod tests {
         let (n, _d) = node("vmexec-release", &r).await;
         let ran = run(&n, plan_for(&n, "vmrel", "none", 60, 1 << 20), None).await;
         assert_eq!(ran.row.state, JobState::Done);
-        assert_eq!(ops(&r), ["Ready", "VmStart", "VmStop", "VmRelease", "VmRelease", "VmRelease"]);
+        assert_eq!(ops(&r), ["Ready", "VmStart", "VmStatus", "VmStop", "VmRelease", "VmRelease", "VmRelease"]);
         assert!(n.vm.is_empty());
     }
 
@@ -907,7 +944,7 @@ mod tests {
         let (n, _d) = node("vmexec-broken", &r).await;
         let ran = run(&n, plan_for(&n, "vmbroken", "none", 60, 1 << 20), None).await;
         assert_eq!((ran.row.state, ran.row.reason.as_deref()), (JobState::Failed, Some(codes::VM_GUEST_PROTOCOL)), "{:?}", ran.row);
-        assert_eq!(ops(&r), ["Ready", "VmStart", "VmStop", "VmRelease"]);
+        assert_eq!(ops(&r), ["Ready", "VmStart", "VmStatus", "VmStop", "VmRelease"]);
     }
 
     #[test]

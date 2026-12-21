@@ -1160,7 +1160,7 @@ impl VmEnds {
     fn note(&self, unit: &str, s: super::jobs::UnitStatus, now: Instant) {
         let mut m = self.m.lock().unwrap_or_else(|e| e.into_inner());
         m.retain(|_, (_, at)| now.saturating_duration_since(*at) < VM_END_KEEP);
-        while m.len() >= VM_ENDS_MAX {
+        while m.len() >= VM_ENDS_MAX && !m.contains_key(unit) {
             let Some(oldest) = m.iter().min_by_key(|(_, (_, at))| *at).map(|(u, _)| u.clone()) else { break };
             m.remove(&oldest);
         }
@@ -1205,7 +1205,11 @@ pub fn stop_keeping(
             s.main_status,
             s.oom_kills
         );
-        // Its cgroup goes with it.
+        // The VMM's is what VmStatus answers with; the worker's is only
+        // logged. Its cgroup goes with it.
+        if !u.starts_with(VM_UNIT_PREFIX) {
+            return;
+        }
         ends.note(u, super::jobs::UnitStatus { control_group: None, ..s }, now);
     };
     for u in units {
@@ -2167,7 +2171,7 @@ mod tests {
         let s = status_of(vm, &read, &ends, t0 + Duration::from_secs(5)).unwrap();
         assert!(s.oom() && s.ended() && s.result == "oom-kill" && (s.main_code, s.main_status) == (2, 9), "{s:?}");
         assert_eq!(s.control_group, None, "its cgroup went with it");
-        assert_eq!(status_of(worker, &read, &ends, t0).unwrap().result, "success");
+        assert_eq!(status_of(worker, &read, &ends, t0).unwrap(), UnitStatus::default(), "the worker's end is only logged");
         assert_eq!(status_of(running, &read, &ends, t0).unwrap(), UnitStatus::default(), "a running unit's stop is root's, not kept");
         // Still ending at the stop (its runtime limit's SIGTERM is out), it
         // fails just after: nothing forgets that before it is read, by the
@@ -2203,6 +2207,9 @@ mod tests {
         assert!(many.get("k2vm-0-g1.service", at).is_none(), "the oldest went");
         assert!(many.get("k2vm-1-g1.service", at).is_some());
         assert!(many.get(&format!("k2vm-{VM_ENDS_MAX}-g1.service"), at).is_some());
+        // One kept again takes its own place.
+        many.note("k2vm-2-g1.service", exited.clone(), at);
+        assert!(many.get("k2vm-1-g1.service", at).is_some());
     }
 
     /// A VM whose node is gone leaves its VMM's unit loaded
