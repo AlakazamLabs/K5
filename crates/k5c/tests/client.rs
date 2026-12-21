@@ -918,25 +918,59 @@ fn a_git_repository_is_pushed_by_gits_rules() {
     assert!(err(&o).contains("--cwd: moved isn't a folder"), "{}", err(&o));
 }
 
+/// A git to put first on PATH, that notes its environment and arguments in
+/// `seen` and does as git does.
+fn noting_git(d: &Path, seen: &Path) -> String {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|p| p.join("git")).find(|p| p.is_file()).unwrap();
+    let bin = d.join("bin/git");
+    write(&bin, &format!("#!/bin/sh\nenv >> '{0}'\necho \"RAN $*\" >> '{0}'\nexec '{1}' \"$@\"\n", seen.display(), real.display()));
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{path}", bin.parent().unwrap().display())
+}
+
+/// Two bytes of a repository's index changed, `xx` to `..`, as a crafted
+/// archive could have it: git itself adds no such path.
+fn lead_out(repo: &Path, from: &[u8]) {
+    let index = repo.join(".git/index");
+    let mut b = std::fs::read(&index).unwrap();
+    let at = b.windows(from.len()).position(|w| w == from).unwrap();
+    b[at..at + 2].copy_from_slice(b"..");
+    std::fs::write(&index, b).unwrap();
+}
+
 #[test]
 fn an_index_that_leads_out_of_the_repository_is_refused() {
     let d = tempfile::tempdir().unwrap();
     write(&d.path().join("out/private"), "not yours");
+    git(&d.path().join("out"), &["init", "-q"]);
+    let seen = d.path().join("seen");
+    let path = noting_git(d.path(), &seen);
+    let f = Fake::new(&[], exit(0));
+    let says = |r: &Path, what: &str| {
+        let o = go(k5c(&f.url, &["run", "--", "x"]).current_dir(r).env("PATH", &path));
+        assert_eq!(o.status.code(), Some(125), "{}", err(&o));
+        assert!(err(&o).contains(&format!("git lists {what}, which isn't in the folder")), "{}", err(&o));
+        assert!(!std::fs::read_to_string(&seen).unwrap().lines().any(|l| l.starts_with("RAN ") && l.contains("../")), "git was started outside");
+    };
+    // A file out there.
     let r = d.path().join("r");
     write(&r.join("xx/out/private"), "x");
     git(&r, &["init", "-q"]);
     git(&r, &["add", "."]);
     std::fs::remove_dir_all(r.join("xx")).unwrap();
-    // As a crafted archive could have it: git itself won't add such a path.
-    let index = r.join(".git/index");
-    let mut b = std::fs::read(&index).unwrap();
-    let at = b.windows(6).position(|w| w == b"xx/out").unwrap();
-    b[at..at + 2].copy_from_slice(b"..");
-    std::fs::write(&index, b).unwrap();
-    let f = Fake::new(&[], exit(0));
-    let o = go(k5c(&f.url, &["run", "--", "x"]).current_dir(&r));
-    assert_eq!(o.status.code(), Some(125), "{}", err(&o));
-    assert!(err(&o).contains("git lists ../out/private, which isn't in the folder") && f.get().seen.is_empty(), "{}", err(&o));
+    lead_out(&r, b"xx/out");
+    says(&r, "../out/private");
+    // A submodule that is another repository, and a path with nothing there.
+    for (name, at) in [("s", "xx/out"), ("n", "xx/none")] {
+        let r = d.path().join(name);
+        write(&r.join("a"), "a");
+        git(&r, &["init", "-q"]);
+        git(&r, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{at}", "1".repeat(40))]);
+        lead_out(&r, at.as_bytes());
+        says(&r, &at.replace("xx", ".."));
+    }
+    assert!(f.get().seen.is_empty(), "nothing was asked of the service");
 }
 
 #[test]
@@ -1114,19 +1148,15 @@ fn k5cs_own_token_is_never_pushed() {
 
 #[test]
 fn git_isnt_told_of_the_token() {
-    // A git of ours that notes its environment and does as git does.
     let d = tempfile::tempdir().unwrap();
-    let path = std::env::var("PATH").unwrap();
-    let real = std::env::split_paths(&path).map(|p| p.join("git")).find(|p| p.is_file()).unwrap();
-    let (bin, seen) = (d.path().join("bin/git"), d.path().join("seen"));
-    write(&bin, &format!("#!/bin/sh\nenv >> '{}'\nexec '{}' \"$@\"\n", seen.display(), real.display()));
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let seen = d.path().join("seen");
+    let path = noting_git(d.path(), &seen);
     let r = d.path().join("r");
     write(&r.join("a"), "a");
     git(&r, &["init", "-q"]);
     let f = Fake::new(&[], exit(0));
     let mut c = k5c(&f.url, &["run", "--", "x"]);
-    c.current_dir(&r).env("PATH", format!("{}:{path}", bin.parent().unwrap().display())).env("K5C_TOKEN_FILE", "/some/where");
+    c.current_dir(&r).env("PATH", path).env("K5C_TOKEN_FILE", "/some/where");
     let o = go(&mut c);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let seen = std::fs::read_to_string(seen).unwrap();

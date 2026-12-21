@@ -248,13 +248,20 @@ enum Keep {
 }
 
 impl Plan {
+    /// Refuses a path git lists that leads out of the folder: git reads any
+    /// path out of an index someone made by hand. Asked before anything is
+    /// done with the path, so nothing out there is looked at and no git is
+    /// started there.
+    fn within(rel: &Path) -> Result<(), String> {
+        if rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Ok(());
+        }
+        Err(format!("git lists {}, which isn't in the folder: k5c pushes nothing from outside it", show(rel)))
+    }
+
     /// Adds what is at `rel`, as it is on disk. Something that's gone, or
     /// that is neither a file, a folder nor a link, isn't pushed.
     fn add(&mut self, rel: PathBuf, index_exec: bool) -> Result<(), String> {
-        // Git reads any path out of an index someone made by hand.
-        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-            return Err(format!("git lists {}, which isn't in the folder: k5c pushes nothing from outside it", show(&rel)));
-        }
         let full = self.root.join(&rel);
         let m = match fs::symlink_metadata(&full) {
             Ok(m) => m,
@@ -332,6 +339,7 @@ impl Plan {
             // `<mode> <object> <stage>\t<path>`
             let tab = e.iter().position(|b| *b == b'\t').ok_or("git ls-files: an answer k5c can't read")?;
             let rel = at.join(path(&e[tab + 1..]));
+            Plan::within(&rel)?;
             if !self.real_parents(&rel) {
                 continue;
             }
@@ -346,6 +354,7 @@ impl Plan {
         let untracked = git_says(dir, &["ls-files", "-z", "--others", "--exclude-standard"])?;
         for e in untracked.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let rel: PathBuf = at.join(path(e)).components().collect();
+            Plan::within(&rel)?;
             if e.ends_with(b"/") {
                 self.notes.push(format!("left out {}/: a git repository of its own", show(&rel)));
             } else if !opt.secrets && looks_secret(&rel) {
