@@ -209,6 +209,70 @@ fn real_pg_database_changes_run_as_one_query() {
         "-- a\r-- \\! touch {M}\nSELECT 1;",
         "/*/ \\! touch {M}\n*/ SELECT 1;",
         "/**/ \\! touch {M}\n",
+        // A string goes on in the next quotes when a line ends between them.
+        "SELECT E'a'\n'\\'' \\! touch {M}\n';",
+        "SELECT E'a'\r'\\'' \\! touch {M}\n';",
+        "SELECT E'a' -- c\r'\\'' \\! touch {M}\n';",
+        "SELECT E'a' '\\'' \\! touch {M}\n';",
+        "SELECT 'a'\r'\\'' \\! touch {M}\n';",
+        // `$` after a number or a parameter opens a tag, inside a name it doesn't.
+        "SELECT 1$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT 1.5$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT $1$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT x1$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT 1E-5$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT 1e5$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT 0x1F$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT 1_000$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT $1x$a$ ' $a$ \\! touch {M}\n';",
+        "SELECT E'a' -- c\r '\\'' \\! touch {M}\n';",
+        "CREATE TEMP TABLE t (x text); copy t (x) from /* c */ stdin;\n'\n\\.\n\\! touch {M}\n",
+        "SELECT 1E'\\'' \\! touch {M}\n';",
+        "SELECT 1.E'\\' \\! touch {M}\n';",
+        "SELECT 1_0.E'\\' \\! touch {M}\n';",
+        "SELECT 1_0.e'\\' \\! touch {M}\n';",
+        "SELECT 1_.E'\\' \\! touch {M}\n';",
+        "SELECT 1_0.5E'\\' \\! touch {M}\n';",
+        "SELECT 1_0.B'0\\' \\! touch {M}\n';",
+        "SELECT 1e--\\! touch {M}\n",
+        "SELECT 99e--\\! touch {M}\n",
+        "SELECT 1E+-\\! touch {M}\n",
+        "SELECT 1.e--\\! touch {M}\n",
+        "SELECT .5e--\\! touch {M}\n",
+        "SELECT 1_0e--\\! touch {M}\n",
+        "SELECT 1e5--\\! touch {M}\n",
+        "SELECT $1e--\\! touch {M}\n",
+        "SELECT 1e-/*\\! touch {M}\n*/",
+        "SELECT 1/*\\! touch {M}\n*/",
+        "SELECT e'B'99e--\\! touch {M}\n",
+        "SELECT .9.U&'\\' \\! touch {M}\n';",
+        "SELECT ..5.E'\\' \\! touch {M}\n';",
+        "SELECT 9E--_.e'\n\\! touch {M}\n';",
+        "SELECT B'1''\\' \\! touch {M}\n';",
+        "SELECT X'1''\\' \\! touch {M}\n';",
+        "SELECT B'1''' \\! touch {M}\n';",
+        "SELECT N'1''\\' \\! touch {M}\n';",
+        "SELECT U&'1''\\' \\! touch {M}\n';",
+        "SELECT B'1'\r'\\' \\! touch {M}\n';",
+        "SELECT X'1'\n'\\' \\! touch {M}\n';",
+        "SELECT 'a' UESCAPE '\\' \\! touch {M}\n';",
+        "SELECT U&\"a\"\"\\\" \\! touch {M}\n\";",
+        "SELECT \"a\"\"\\\" \\! touch {M}\n\";",
+        "SELECT B'''_\\'E'xE'N'''\n\\! touch {M}\n_''\n",
+        "SELECT E.X'.\n\\! touch {M}\n$$_.--''\n_\\'00$$e'--\n",
+        "SELECT 1290'1'B' \n.0''\\'X'9\n\\! touch {M}\n",
+        "SELECT 12.--\rB'_\ne0 \n '' .*/\n\\'B'- \n\\! touch {M}\n",
+        "SELECT  '0\"B'B'$$ \ne_''\n\\' _'''0\n\\! touch {M}\n",
+        "SELECT 1.e'\\' \\! touch {M}\n';",
+        "SELECT 12.5E'\\' \\! touch {M}\n';",
+        "SELECT B'0\\' \\! touch {M}\n';",
+        "SELECT X'0\\' \\! touch {M}\n';",
+        "SELECT U&'\\' \\! touch {M}\n';",
+        "SELECT E'a\\\n' \\! touch {M}\n';",
+        "CREATE TEMP TABLE t (x text); COPY (SELECT * FROM t) TO STDOUT;\n'\n\\! touch {M}\n';",
+        "SELECT x1E'\\'' \\! touch {M}\n';",
+        // What COPY reads isn't SQL.
+        "CREATE TEMP TABLE t (x text); COPY t FROM STDIN;\n'\n\\.\n\\! touch {M}\n",
     ];
     for (n, case) in cases.iter().enumerate() {
         for standard in [true, false] {
@@ -227,6 +291,101 @@ fn real_pg_database_changes_run_as_one_query() {
             check(&format!("lexer case {n} ({}): psql ran a meta-command = {ran}, the finder found one = {found}", if standard { "on" } else { "off" }), ran == found, &text, &mut fails);
         }
     }
+
+    // ── 6b. Generated texts: short mixes of the pieces where psql's lexer
+    // and the finder could part (numbers, `_`, `.`, exponents, signs,
+    // quotes, string prefixes, `$`, comments, now and then a backslash),
+    // each run through psql with both string settings. psql's first
+    // backslash command is the line of its first `\! echo` (each on a line
+    // of its own) or of the first one it calls invalid. The finder may never
+    // miss one psql runs or place it later; one it finds earlier (it refuses
+    // more than it has to) is counted and shown. LEXFUZZ_N texts (300), from
+    // LEXFUZZ_SEED.
+    let n: usize = std::env::var("LEXFUZZ_N").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let mut seed: u64 = std::env::var("LEXFUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x005e_ed0f_1e4e);
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    const PIECES: &[&str] = &[
+        "1", "0", "9", "12", "_", "_", ".", ".", "e", "E", "+", "-", "'", "'", "''", "\"", "E'", "e'", "B'", "X'", "U&'", "N'", "x", "a", "$", "$a$",
+        "$$", "--", "/*", "*/", " ", " ", "\n", "\r",
+    ];
+    // One text in three is made of what sits at the borders of numbers and
+    // comments (an exponent and its signs, `-`, `/`, `*`, `$1`), with a
+    // backslash more often.
+    const BORDERS: &[&str] = &[
+        "1", "9", "12", "1_0", "1.", ".5", "0x1", "$1", "e", "E", "e-", "e+", "E-", "-", "+", "--", "/", "*", "/*", "*/", "'", "E'", " ", "\n", "\r",
+    ];
+    let log = marker("lexfuzz-log");
+    let (mut missed, mut early) = (Vec::new(), Vec::new());
+    for case in 0..n {
+        let mut text = String::from("SELECT ");
+        let mut lines = Vec::new();
+        let borders = next() % 3 == 0;
+        for m in 1..=3 {
+            for _ in 0..(1 + next() % 10) {
+                // A backslash in one piece of 40 (of 8 at the borders): most
+                // texts test the quotes.
+                let piece = match borders {
+                    true if next() % 8 == 0 => "\\'",
+                    true => BORDERS[(next() % BORDERS.len() as u64) as usize],
+                    false if next() % 40 == 0 => "\\'",
+                    false => PIECES[(next() % PIECES.len() as u64) as usize],
+                };
+                text.push_str(piece);
+            }
+            text.push('\n');
+            lines.push(text.matches('\n').count() + 1);
+            text.push_str(&format!("\\! echo {m} >> {}\n", log.display()));
+        }
+        for standard in [true, false] {
+            let _ = std::fs::remove_file(&log);
+            let p = srv.port.to_string();
+            // `-f -`: psql names the line of what it calls invalid.
+            let mut child = k2_core::bg_proc::command(format!("{}/psql", bin()))
+                .args(["-X", "-h", "127.0.0.1", "-p", &p, "-U", &mig, "-d", &db, "-q", "-f", "-"])
+                .env("PGPASSWORD", &mig_pw)
+                .env("PGOPTIONS", if standard { "-c standard_conforming_strings=on" } else { "-c standard_conforming_strings=off" })
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("psql");
+            {
+                use std::io::Write;
+                child.stdin.take().expect("stdin").write_all(text.as_bytes()).expect("the text");
+            }
+            let out = child.wait_with_output().expect("psql's answer");
+            let err = String::from_utf8_lossy(&out.stderr);
+            // `psql:<stdin>:3: error: invalid command \'` names its line.
+            let invalid = err
+                .lines()
+                .filter(|l| l.contains("invalid command"))
+                .filter_map(|l| l.strip_prefix("psql:<stdin>:")?.split(':').next()?.parse::<usize>().ok())
+                .min();
+            let echoed = std::fs::read_to_string(&log).unwrap_or_default().lines().filter_map(|l| l.trim().parse::<usize>().ok()).map(|m| lines[m - 1]).min();
+            let psql = [invalid, echoed].into_iter().flatten().min();
+            let finder = crate::ops::one_query::scan(&text, standard).map(|(line, _)| line);
+            let said = || format!("case {case} ({}): psql {psql:?}, the finder {finder:?}: {text:?}", if standard { "on" } else { "off" });
+            match (psql, finder) {
+                (Some(p), Some(f)) if f < p => early.push(said()),
+                (None, Some(_)) => early.push(said()),
+                (Some(p), f) if f != Some(p) => missed.push(said()),
+                _ => {}
+            }
+        }
+    }
+    eprintln!("LEXFUZZ {n} texts: {} where psql ran a command the finder missed or placed later, {} where the finder found one earlier", missed.len(), early.len());
+    for d in &missed {
+        eprintln!("LEXFUZZ MISSED {d}");
+    }
+    for d in early.iter().take(60) {
+        eprintln!("LEXFUZZ EARLIER {d}");
+    }
+    check(&format!("{n} generated texts: the finder misses no command psql runs"), missed.is_empty(), missed.len(), &mut fails);
 
     // ── 7. The App-session lane: the migrator's session can't come back ──
     srv.su("postgres", &format!("CREATE ROLE lane_login NOLOGIN; GRANT lane_login TO \"{mig}\";"));

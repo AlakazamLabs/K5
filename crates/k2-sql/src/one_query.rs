@@ -219,10 +219,9 @@ pub(crate) fn meta_command_at(sql: &str) -> Option<(usize, String)> {
 /// One reading of `sql` (`standard`: `standard_conforming_strings` on).
 pub(crate) fn scan(sql: &str, standard: bool) -> Option<(usize, String)> {
     let b = sql.as_bytes();
-    let mut i = 0;
-    let mut line = 1;
-    // psql: a name continues with letters, digits, `_` and `$`.
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    let (mut i, mut line, mut stmt) = (0, 1, 0);
+    // The last name or number read whole: where it began and ended.
+    let mut word = (0, 0);
     while i < b.len() {
         match b[i] {
             b'\n' => {
@@ -238,13 +237,31 @@ pub(crate) fn scan(sql: &str, standard: bool) -> Option<(usize, String)> {
             }
             b'\'' => {
                 // In E'…' a backslash starts a sequence (\n, \'); in '…' (standard strings) it is a character.
-                let e_string = !standard || (i > 0 && matches!(b[i - 1], b'E' | b'e') && (i < 2 || !ident(b[i - 2])));
+                let kind = prefix(b, i, word);
+                let e_string = match kind {
+                    Some(b'E') => true,
+                    Some(_) => false,
+                    None => !standard,
+                };
+                // In a bit or hex string (B'…', X'…') a doubled quote is no
+                // quote of its own: the first ends it, the second opens a
+                // plain string.
+                let doubles = !matches!(kind, Some(b'B' | b'X'));
                 i += 1;
                 while i < b.len() {
                     match b[i] {
-                        b'\\' if e_string => i += 2,
-                        b'\'' if i + 1 < b.len() && b[i + 1] == b'\'' => i += 2,
-                        b'\'' => break,
+                        b'\\' if e_string => {
+                            if b.get(i + 1) == Some(&b'\n') {
+                                line += 1;
+                            }
+                            i += 2
+                        }
+                        b'\'' if doubles && i + 1 < b.len() && b[i + 1] == b'\'' => i += 2,
+                        // It goes on in the next quotes, read the same way.
+                        b'\'' => match continues(b, i + 1, b"\r") {
+                            Some(q) => i = q + 1,
+                            None => break,
+                        },
                         c => {
                             if c == b'\n' {
                                 line += 1;
@@ -295,27 +312,193 @@ pub(crate) fn scan(sql: &str, standard: bool) -> Option<(usize, String)> {
                     }
                 }
             }
-            b'$' if i == 0 || !ident(b[i - 1]) => {
-                // `$tag$ … $tag$`: a tag is letters, digits and _, not
-                // starting with a digit (`$1` is a parameter).
-                let mut j = i + 1;
-                while j < b.len() && ident(b[j]) && b[j] != b'$' {
-                    j += 1;
-                }
-                if j < b.len() && b[j] == b'$' && !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
-                    let tag = &sql[i..=j];
-                    let body = j + 1;
-                    let end = sql[body..].find(tag).map_or(b.len(), |e| body + e + tag.len());
+            // `$tag$ … $tag$` where a piece begins; `$1` and the rest of
+            // a name or a number are read whole below.
+            b'$' => match dollar_quote(sql, i) {
+                Some(end) => {
                     line += sql[i..end].bytes().filter(|c| *c == b'\n').count();
                     i = end;
-                } else {
-                    i += 1;
                 }
+                None => {
+                    word = (i, word_end(b, i));
+                    i = word.1;
+                }
+            },
+            c if c.is_ascii_digit() || name_start(c) || c == b'.' => {
+                word = (i, word_end(b, i));
+                i = word.1;
+            }
+            b';' => {
+                i += 1;
+                // psql reads what follows `COPY … FROM STDIN;` as its data,
+                // up to a line `\.`, which is refused here.
+                if copies_in(&sql[stmt..i - 1]) {
+                    let rest = sql[i..].split_inclusive('\n').collect::<Vec<_>>();
+                    let at = rest.iter().position(|l| l.trim_end_matches(['\n', '\r']) == "\\.").unwrap_or(1.min(rest.len()));
+                    return Some((line + at, "\\.".into()));
+                }
+                stmt = i;
             }
             _ => i += 1,
         }
     }
+    copies_in(&sql[stmt..]).then(|| (line, "\\.".into()))
+}
+
+/// Where the text after a quote at `from` goes on in another `'`: past
+/// spaces and `--` comments with a line end (one of `ends`) among them.
+/// psql reads a line at a time, so for it only `\r` is one.
+fn continues(b: &[u8], from: usize, ends: &[u8]) -> Option<usize> {
+    let (mut k, mut ended) = (from, false);
+    while k < b.len() {
+        match b[k] {
+            b' ' | b'\t' | 0x0b | 0x0c => k += 1,
+            c if ends.contains(&c) => (k, ended) = (k + 1, true),
+            b'-' if b.get(k + 1) == Some(&b'-') => {
+                while k < b.len() && !ends_line(b[k]) {
+                    k += 1;
+                }
+            }
+            b'\'' if ended => return Some(k),
+            _ => return None,
+        }
+    }
     None
+}
+
+/// A name begins with a letter, `_` or a byte of a longer character.
+fn name_start(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_' || c >= 0x80
+}
+
+/// What goes on a name: those, digits and `$`.
+fn name_part(c: u8) -> bool {
+    name_start(c) || c.is_ascii_digit() || c == b'$'
+}
+
+/// The end of the name, number or parameter (`$1`) at `i`, as psql's lexer
+/// reads one ([`number_end`]).
+fn word_end(b: &[u8], i: usize) -> usize {
+    match b[i] {
+        c if name_start(c) => name_end(b, i),
+        b'$' if b.get(i + 1).is_some_and(u8::is_ascii_digit) => number_end(b, i + 1, false),
+        b'$' => i + 1,
+        // `..` is a piece of its own; a point and digits begin a number.
+        b'.' if b.get(i + 1) == Some(&b'.') => i + 2,
+        b'.' if b.get(i + 1).is_some_and(u8::is_ascii_digit) => number_end(b, i, true),
+        b'.' => i + 1,
+        _ => number_end(b, i, true),
+    }
+}
+
+fn name_end(b: &[u8], i: usize) -> usize {
+    (i..b.len()).find(|k| !name_part(b[*k])).unwrap_or(b.len())
+}
+
+/// Where a number at `i` ends for psql (`psqlscan.l`), which takes the
+/// longest piece any of its rules gives there:
+/// - `decinteger`: digits, with one `_` between two of them;
+/// - with `fractions`: `numeric`, a point and maybe more digits (not
+///   `1..`, which is the number and then `..`), and `real`, an exponent
+///   (`1e5`, `1.5E-5`), and `realfail`, an exponent's sign with no digits
+///   after it (`1e-`, `1.5E+`), which is one piece with the sign;
+/// - each of those with a name right after it is one piece with that name
+///   (`1x`, `1_0.E`, `1e5$a$`, `0x1F`), so a `$` or a quote after such a
+///   piece starts nothing of its own.
+///
+/// `fractions` off: a parameter's digits (`$1`, `$1x`).
+fn number_end(b: &[u8], i: usize, fractions: bool) -> usize {
+    // Where a decinteger from `j` may end: after each of its digits.
+    let ints = |j: usize| {
+        let (mut out, mut k) = (Vec::new(), j);
+        while b.get(k).is_some_and(u8::is_ascii_digit) {
+            out.push(k + 1);
+            k += 1;
+            if b.get(k) == Some(&b'_') && b.get(k + 1).is_some_and(u8::is_ascii_digit) {
+                k += 1;
+            }
+        }
+        out
+    };
+    // (how much a rule takes, where the piece then ends)
+    let mut rules: Vec<(usize, usize)> = Vec::new();
+    // `.5`: the number begins at its point, and has no other.
+    let point = b.get(i) == Some(&b'.');
+    let mut bases = if point { ints(i + 1) } else { ints(i) };
+    if fractions {
+        let ints_end = bases.last().copied().unwrap_or(i);
+        match (b.get(ints_end), b.get(ints_end + 1)) {
+            _ if point => {}
+            (Some(b'.'), Some(b'.')) => rules.push((ints_end + 2, ints_end)),
+            (Some(b'.'), _) => {
+                bases.push(ints_end + 1);
+                bases.extend(ints(ints_end + 1));
+            }
+            _ => {}
+        }
+        for base in bases.clone() {
+            if !matches!(b.get(base), Some(b'e' | b'E')) {
+                continue;
+            }
+            let signed = matches!(b.get(base + 1), Some(b'+' | b'-'));
+            let from = base + 1 + usize::from(signed);
+            match ints(from) {
+                reals if !reals.is_empty() => bases.extend(reals),
+                _ if signed => rules.push((from, from)),
+                _ => {}
+            }
+        }
+    }
+    for e in bases {
+        rules.push((e, e));
+        if b.get(e).copied().is_some_and(name_start) {
+            let end = name_end(b, e);
+            rules.push((end, end));
+        }
+    }
+    rules.into_iter().max_by_key(|(took, _)| *took).map_or(i + 1, |(_, end)| end)
+}
+
+/// The letter that makes the string at `i` (a quote) a kind of its own:
+/// `E'…'`, `B'…'`, `X'…'` or `U&'…'`, each a piece of its own (`word`:
+/// the last name read whole, so `xE'…'` and `1.E'…'` are not). `E` for
+/// an escape string, else the letter of one whose backslashes are
+/// characters whatever the setting.
+fn prefix(b: &[u8], i: usize, word: (usize, usize)) -> Option<u8> {
+    let lone = |at: usize| at > 0 && word == (at - 1, at);
+    match b.get(i.wrapping_sub(1)).copied() {
+        Some(c @ (b'E' | b'e' | b'B' | b'b' | b'X' | b'x')) if lone(i) => Some(c.to_ascii_uppercase()),
+        Some(b'&') if i >= 2 && matches!(b[i - 2], b'U' | b'u') && lone(i - 1) => Some(b'U'),
+        _ => None,
+    }
+}
+
+/// The end of the dollar quote that begins at `i`, if one does there:
+/// `$` and a tag of letters, digits and `_` not starting with a digit.
+fn dollar_quote(sql: &str, i: usize) -> Option<usize> {
+    let b = sql.as_bytes();
+    let j = (i + 1..b.len()).find(|k| !(name_start(b[*k]) || b[*k].is_ascii_digit()))?;
+    if b[j] != b'$' || b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    let tag = &sql[i..=j];
+    Some(sql[j + 1..].find(tag).map_or(b.len(), |e| j + 1 + e + tag.len()))
+}
+
+/// Is `stmt` a `COPY … FROM STDIN`?
+fn copies_in(stmt: &str) -> bool {
+    let mut depth = 0i32;
+    let mut words = Vec::new();
+    for (k, w) in tokens(stmt) {
+        match (k, w) {
+            (Tok::Other, "(") => depth += 1,
+            (Tok::Other, ")") => depth -= 1,
+            // Outside parentheses: `COPY (SELECT … FROM stdin) TO …` reads a table.
+            (Tok::Word, w) if depth == 0 => words.push(w.to_ascii_uppercase()),
+            _ => {}
+        }
+    }
+    words.first().is_some_and(|w| w == "COPY") && words.windows(2).any(|w| w[0] == "FROM" && w[1] == "STDIN")
 }
 
 /// A migration file (`label`, workspace-relative) with a psql
@@ -469,26 +652,35 @@ fn ends_line(c: u8) -> bool {
 /// standard strings on, as a dump sets them.
 pub(crate) fn tokens(sql: &str) -> Vec<(Tok, &str)> {
     let b = sql.as_bytes();
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
-    let until = |from: usize, q: u8, escapes: bool| {
+    let until = |from: usize, q: u8, escapes: bool, doubles: bool| {
         let mut i = from;
         while i < b.len() {
             match b[i] {
                 b'\\' if escapes => i += 2,
-                c if c == q && b.get(i + 1) == Some(&q) => i += 2,
+                c if doubles && c == q && b.get(i + 1) == Some(&q) => i += 2,
                 c if c == q => return i + 1,
                 _ => i += 1,
             }
         }
         b.len()
     };
+    // A string goes on in the next quotes after a line end, as Postgres
+    // reads it ([`continues`]).
+    let text = |from: usize, escapes: bool, doubles: bool| {
+        let mut end = until(from, b'\'', escapes, doubles);
+        while let Some(q) = (b.get(end - 1) == Some(&b'\'')).then(|| continues(b, end, b"\r\n")).flatten() {
+            end = until(q + 1, b'\'', escapes, doubles);
+        }
+        end
+    };
     let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {
         let (kind, end) = match b[i] {
             c if c.is_ascii_whitespace() => (Tok::Space, (i..b.len()).find(|j| !b[*j].is_ascii_whitespace()).unwrap_or(b.len())),
-            b'\'' => (Tok::Text, until(i + 1, b'\'', false)),
-            b'E' | b'e' if b.get(i + 1) == Some(&b'\'') => (Tok::Text, until(i + 2, b'\'', true)),
-            b'"' => (Tok::Name, until(i + 1, b'"', false)),
+            // A doubled quote ends a bit or hex string (`B` or `X` before it).
+            b'\'' => (Tok::Text, text(i + 1, false, !matches!(out.last(), Some((Tok::Word, "B" | "b" | "X" | "x"))))),
+            b'E' | b'e' if b.get(i + 1) == Some(&b'\'') => (Tok::Text, text(i + 2, true, true)),
+            b'"' => (Tok::Name, until(i + 1, b'"', false, true)),
             b'-' if b.get(i + 1) == Some(&b'-') => (Tok::Comment, (i..b.len()).find(|j| ends_line(b[*j])).unwrap_or(b.len())),
             b'/' if b.get(i + 1) == Some(&b'*') => {
                 let (mut depth, mut j) = (1, i + 2);
@@ -501,14 +693,14 @@ pub(crate) fn tokens(sql: &str) -> Vec<(Tok, &str)> {
                 }
                 (Tok::Comment, j)
             }
-            b'$' => {
-                let tag = (i + 1..b.len()).find(|j| b[*j] == b'$' || !ident(b[*j])).filter(|j| b[*j] == b'$' && !b[i + 1].is_ascii_digit());
-                match tag {
-                    Some(t) => (Tok::Text, sql[t + 1..].find(&sql[i..=t]).map_or(b.len(), |e| t + 1 + e + t + 1 - i)),
-                    None => (Tok::Other, i + 1),
-                }
-            }
-            c if ident(c) => (Tok::Word, (i..b.len()).find(|j| !ident(b[*j])).unwrap_or(b.len())),
+            b'$' => match dollar_quote(sql, i) {
+                Some(end) => (Tok::Text, end),
+                None if b.get(i + 1).is_some_and(u8::is_ascii_digit) => (Tok::Word, word_end(b, i)),
+                None => (Tok::Other, i + 1),
+            },
+            c if c.is_ascii_digit() || name_start(c) => (Tok::Word, word_end(b, i)),
+            b'.' if b.get(i + 1).is_some_and(u8::is_ascii_digit) => (Tok::Word, word_end(b, i)),
+            b'.' if b.get(i + 1) == Some(&b'.') => (Tok::Other, i + 2),
             _ => (Tok::Other, i + 1),
         };
         let end = end.min(b.len());
@@ -524,8 +716,7 @@ pub(crate) fn tokens(sql: &str) -> Vec<(Tok, &str)> {
 pub(crate) fn strip_comments(sql: &str) -> String {
     let b = sql.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
-    let mut i = 0;
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    let (mut i, mut word) = (0, (0, 0));
     while i < b.len() {
         match b[i] {
             b'-' if b.get(i + 1) == Some(&b'-') => {
@@ -551,7 +742,9 @@ pub(crate) fn strip_comments(sql: &str) -> String {
             }
             b'\'' | b'"' => {
                 let q = b[i];
-                let e_string = q == b'\'' && i > 0 && matches!(b[i - 1], b'E' | b'e') && (i < 2 || !ident(b[i - 2]));
+                let kind = if q == b'\'' { prefix(b, i, word) } else { None };
+                let e_string = kind == Some(b'E');
+                let doubles = !matches!(kind, Some(b'B' | b'X'));
                 let start = i;
                 i += 1;
                 while i < b.len() {
@@ -560,8 +753,13 @@ pub(crate) fn strip_comments(sql: &str) -> String {
                         continue;
                     }
                     if b[i] == q {
-                        if b.get(i + 1) == Some(&q) {
+                        if doubles && b.get(i + 1) == Some(&q) {
                             i += 2;
+                            continue;
+                        }
+                        // Postgres goes on in the next quotes after a line end.
+                        if let Some(k) = (q == b'\'').then(|| continues(b, i + 1, b"\r\n")).flatten() {
+                            i = k + 1;
                             continue;
                         }
                         break;
@@ -571,20 +769,16 @@ pub(crate) fn strip_comments(sql: &str) -> String {
                 i = (i + 1).min(b.len());
                 out.extend_from_slice(&b[start..i]);
             }
-            b'$' if i == 0 || !ident(b[i - 1]) => {
-                let mut j = i + 1;
-                while j < b.len() && ident(b[j]) && b[j] != b'$' {
-                    j += 1;
-                }
-                if j < b.len() && b[j] == b'$' && !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
-                    let tag = &sql[i..=j];
-                    let end = sql[j + 1..].find(tag).map_or(b.len(), |e| j + 1 + e + tag.len());
-                    out.extend_from_slice(&b[i..end]);
-                    i = end;
-                } else {
-                    out.push(b[i]);
-                    i += 1;
-                }
+            c if c == b'$' || c == b'.' || c.is_ascii_digit() || name_start(c) => {
+                let end = match dollar_quote(sql, i).filter(|_| c == b'$') {
+                    Some(end) => end,
+                    None => {
+                        word = (i, word_end(b, i));
+                        word.1
+                    }
+                };
+                out.extend_from_slice(&b[i..end]);
+                i = end;
             }
             c => {
                 out.push(c);
@@ -889,7 +1083,7 @@ mod tests {
             assert_eq!(backslash, at(sql).is_some(), "{sql}: {t:?}");
         }
         let kinds: Vec<_> = tokens("a 'b' \"c\" E'd\\'' $$e$$ $1").into_iter().filter(|(k, _)| *k != Tok::Space).collect();
-        assert_eq!(kinds, [(Tok::Word, "a"), (Tok::Text, "'b'"), (Tok::Name, "\"c\""), (Tok::Text, "E'd\\''"), (Tok::Text, "$$e$$"), (Tok::Other, "$"), (Tok::Word, "1")]);
+        assert_eq!(kinds, [(Tok::Word, "a"), (Tok::Text, "'b'"), (Tok::Name, "\"c\""), (Tok::Text, "E'd\\''"), (Tok::Text, "$$e$$"), (Tok::Word, "$1")]);
     }
 
     /// The App-session lane still uses psql (`-c` only, parsed SQL): it
@@ -971,6 +1165,74 @@ mod tests {
             assert_eq!(t.iter().filter(|(k, _)| *k == super::Tok::Comment).map(|(_, s)| *s).collect::<Vec<_>>(), ["-- a \\! 'b"]);
             assert_eq!(t.iter().map(|(_, s)| *s).collect::<String>(), sql);
         }
+        // A string goes on in the next quotes, read the same way, when a
+        // line end is between them: for psql only a carriage return, as
+        // it reads a line at a time.
+        assert_eq!(at("SELECT E'a'\r'\\'' \\! x\n';"), Some((1, "\\!".into())));
+        assert_eq!(at("SELECT E'a' -- c\r '\\'' \\! x\n';"), Some((1, "\\!".into())));
+        assert_eq!(at("SELECT E'a'\n'\\'' \\! x\n';"), None);
+        assert_eq!(at("SELECT E'a' '\\'' \\! x\n';"), None);
+        let joined = super::tokens("SELECT E'a'\r'\\'' x");
+        assert!(joined.contains(&(super::Tok::Text, "E'a'\r'\\''")), "{joined:?}");
+        assert_eq!(super::strip_comments("SELECT E'a' -- c\n'\\'--' -- x"), "SELECT E'a' -- c\n'\\'--' ");
+        // After a number or a parameter, `$` opens a dollar quote; after a
+        // name, or letters that go on from a number, it doesn't.
+        for open in ["1", "12", "1.5", "$1", "1E-5"] {
+            assert_eq!(at(&format!("SELECT {open}$a$ ' $a$ \\! x\n';")), Some((1, "\\!".into())), "{open}");
+            assert_eq!(super::strip_comments(&format!("SELECT {open}$a$ -- $a$")), format!("SELECT {open}$a$ -- $a$"), "{open}");
+        }
+        for name in ["x1", "1e", "1x", "$1x", "1e5", "0x1F", "1_000"] {
+            assert_eq!(at(&format!("SELECT {name}$a$ ' $a$ \\! x\n';")), None, "{name}");
+        }
+        // A number, a point and a letter are one piece for psql (`1.E`): the
+        // quote after it starts a plain string.
+        for n in ["1.E", "1.e", "12.5E", "1.5e", "1_0.E", "1_0.e", "1_0.5E"] {
+            assert_eq!(at(&format!("SELECT {n}'\\' \\! x\n';")), Some((1, "\\!".into())), "{n}");
+        }
+        assert_eq!(super::strip_comments("SELECT 1.E'\\' -- x"), "SELECT 1.E'\\' ");
+        // A `_` stays in a number only between two digits: `1_.E` is `1_`, a
+        // point and an `E` of its own.
+        assert_eq!(at("SELECT 1_.E'\\' \\! x\n';"), None);
+        assert_eq!(at("SELECT 1..2 \\! x"), Some((1, "\\!".into())));
+        // B'…', X'…' and U&'…' read a backslash as a character, whatever the
+        // setting; E'…' as a sequence.
+        for p in ["B", "b", "X", "x", "U&", "u&"] {
+            assert_eq!(super::scan(&format!("SELECT {p}'0\\' \\! x\n';"), false), Some((1, "\\!".into())), "{p}");
+        }
+        assert_eq!(super::scan("SELECT E'0\\' \\! x\n';", false), None);
+        // In B'…' and X'…' a doubled quote ends the string and opens a plain
+        // one; in '…', N'…', E'…' and U&'…' it is a quote inside.
+        for p in ["B", "b", "X", "x"] {
+            assert_eq!(super::scan(&format!("SELECT {p}'1''\\' \\! x\n';"), false), None, "{p}, off: the plain string reads \\'");
+            assert_eq!(super::scan(&format!("SELECT {p}'1''' \\! x\n';"), true), Some((1, "\\!".into())), "{p}, on");
+        }
+        for p in ["", "N", "U&"] {
+            assert_eq!(super::scan(&format!("SELECT {p}'1'' \\! x\n';"), true), None, "{p:?}");
+        }
+        let t = super::tokens("SELECT B'1''2'");
+        assert!(t.contains(&(super::Tok::Text, "'1'")) && t.contains(&(super::Tok::Text, "'2'")), "{t:?}");
+        // An exponent's sign with no digits after it stays in the number
+        // (`1e-`, psql's realfail): a `-` after it is no comment.
+        for n in ["1e-", "99e-", "1E+", "1.e-", "1.5e-", "1_0e-"] {
+            assert_eq!(at(&format!("SELECT {n}-\\! x")), Some((1, "\\!".into())), "{n}");
+        }
+        assert_eq!(at("SELECT .5e--\\! x"), Some((1, "\\!".into())));
+        assert_eq!(at("SELECT 1e5--\\! x"), None, "a whole exponent, then a comment");
+        assert_eq!(at("SELECT $1e--\\! x"), None, "a parameter takes the name e, then a comment");
+        // A number may begin at its point (`.9`); then it has no other point,
+        // and `..` is a piece of its own.
+        assert_eq!(super::scan("SELECT .9.U&'\\' \\! x\n';", false), Some((1, "\\!".into())), ".9 then . then U&'…'");
+        assert_eq!(at("SELECT ..5.E'\\' \\! x\n';"), Some((1, "\\!".into())), ".. then 5.E");
+        assert_eq!(at("SELECT .5E'\\' \\! x\n';"), Some((1, "\\!".into())));
+        // A backslash before a line end in E'…' still counts the line.
+        assert_eq!(at("SELECT E'a\\\nb';\n\\! x"), Some((3, "\\!".into())));
+        // What follows COPY … FROM STDIN is its data, up to a line `\.`.
+        assert_eq!(at("COPY t FROM STDIN;\n'\n\\.\n"), Some((3, "\\.".into())));
+        assert_eq!(at("copy t (x) from /* c */ stdin with (format text);\nx\n"), Some((2, "\\.".into())));
+        assert_eq!(at("COPY t FROM STDIN"), Some((1, "\\.".into())));
+        assert_eq!(at("SELECT 'COPY t FROM STDIN;'; COPY t TO STDOUT;"), None);
+        assert_eq!(at("COPY (SELECT * FROM stdin) TO STDOUT;\n'\n\\! x\n';"), None, "a table named stdin, read");
+        assert_eq!(at("COPY t FROM \"stdin\";\nx\n"), None, "a quoted name is no STDIN");
         // Nested comments end at their own depth, not the last `*/`.
         assert_eq!(at("/* a /* b */ \\! c */ SELECT 1;"), None);
         assert_eq!(at("/* a /* b */ */ \\! c"), Some((1, "\\!".into())));
