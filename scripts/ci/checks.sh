@@ -428,7 +428,7 @@ part_rust_check() {
     step "cargo check -D warnings, all targets"
     RUSTFLAGS="-D warnings" cargo check -p k2-core -p k2-client -p k2-daemon-ctx -p k2-docs -p k2-sql -p k2-desktop -p k2-daemon -p k2-embed -p k2-node-proto -p k2-node \
         -p k2-root-proto -p k2-root-helper -p k2-app-engine -p kessel-pty -p k2-ptyd -p kessel-grid -p kessel-wire -p k2-release-keys -p k2-export \
-        -p k2-deskd-proto -p k2-deskd -p k2-deckrender -p k2-scenerender -p k5-agent-proto -p k5-agent-link --all-targets
+        -p k2-deskd-proto -p k2-deskd -p k2-deckrender -p k2-scenerender -p k5-agent-proto -p k5-agent-link -p k5-guest-proto -p k5-guest --all-targets
     # The pane's crates, each in its own cargo invocation: agent-client-protocol
     # (k5-agent-acp's dependency) turns on serde_json's preserve_order, and one
     # invocation with the daemon's crates would unify it into them (every
@@ -542,9 +542,11 @@ part_rust_test() {
     cargo build -p k2-ptyd --bin k2-ptyd
 
     # Whole-crate suites with default features: one cargo build graph and one
-    # unified nextest pool across all 21 crates.
+    # unified nextest pool across all 23 crates. Not here, as no job
+    # can run it: k5-guest-init as PID 1 of a VM, which needs root and KVM
+    # (scripts/pool-image/test-in-vm.sh and scripts/pool-image/proof).
     step "cargo nextest workspace crates (default features)"
-    cargo nextest run --profile ci -p k2-client -p k2-brand -p k2-daemon-ctx -p k2-docs -p k2-sql -p k2-desktop -p k2-embed -p kessel-pty -p k2-ptyd -p kessel-grid -p kessel-wire -p k2-deskd-proto -p k2-deskd -p k2-release-keys -p k2-root-helper -p k2-node-proto -p k2-node -p k2-redact -p k2-app-engine -p k5-agent-proto -p k5-agent-link ${shard_args[@]+"${shard_args[@]}"}
+    cargo nextest run --profile ci -p k2-client -p k2-brand -p k2-daemon-ctx -p k2-docs -p k2-sql -p k2-desktop -p k2-embed -p kessel-pty -p k2-ptyd -p kessel-grid -p kessel-wire -p k2-deskd-proto -p k2-deskd -p k2-release-keys -p k2-root-helper -p k2-node-proto -p k2-node -p k2-redact -p k2-app-engine -p k5-agent-proto -p k5-agent-link -p k5-guest-proto -p k5-guest ${shard_args[@]+"${shard_args[@]}"}
 
     # nextest runs no doc tests: the pane's published crate's own, once.
     if [ "$SHARD_INDEX" -eq 1 ]; then

@@ -7,7 +7,8 @@
 #
 # Three stages, each with its own `mac-tests:` summary line:
 #
-#   core     all of k2-core and k2-ptyd, and k2-node without the test
+#   core     all of k2-core, k2-ptyd, k5-guest-proto and k5-guest (what of
+#            it isn't for Linux only), and k2-node without the test
 #            files that apply a macOS sandbox themselves (a compute job
 #            already runs inside one; see scripts/ci/k2-node-mac-tests.sh,
 #            whose `filter walled` is used and whose `check` runs first).
@@ -140,11 +141,11 @@ stage_core() {
     echo "mac-tests: checking the k2-node Mac wall list"
     bash scripts/ci/k2-node-mac-tests.sh check || return 1
     listed="$(bash scripts/ci/k2-node-mac-tests.sh filter unwalled)" || return 1
-    # Everything in the four crates, but not k2-node's listed test files.
+    # Everything in the six crates, but not k2-node's listed test files.
     # kessel-pty is the PTY host k2-ptyd wraps (its tests build kessel-ptyd).
     filter="not (package(k2-node) & ($listed))"
-    echo "mac-tests: core: cargo nextest run -p k2-core -p kessel-pty -p k2-ptyd -p k2-node -E '$filter'"
-    one_run "core" "$log" -p k2-core -p kessel-pty -p k2-ptyd -p k2-node -E "$filter"
+    echo "mac-tests: core: cargo nextest run -p k2-core -p kessel-pty -p k2-ptyd -p k5-guest-proto -p k5-guest -p k2-node -E '$filter'"
+    one_run "core" "$log" -p k2-core -p kessel-pty -p k2-ptyd -p k5-guest-proto -p k5-guest -p k2-node -E "$filter"
 }
 
 stage_daemon() {
