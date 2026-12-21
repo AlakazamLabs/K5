@@ -5,6 +5,10 @@ systemd-run
 --quiet
 --slice=k2vm.slice
 -p
+Type=forking
+-p
+PIDFile=/srv/k2-vm/jail/firecracker/4f2a9c1d0e7b4a55c3d8e9f0a1b2c3d4-g1/root/firecracker.pid
+-p
 RemainAfterExit=yes
 -p
 KillMode=control-group

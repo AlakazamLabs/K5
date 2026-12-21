@@ -635,7 +635,15 @@ pub fn plan(g: &VerifiedGrant, cfg: &MicroVmConfig, image: &VerifiedImage, uids:
         format!("--slice={VM_SLICE}"),
     ];
     for p in [
-        "RemainAfterExit=yes".to_string(),
+        // The unit follows the VMM, not the jailer: with --new-pid-ns the
+        // jailer forks Firecracker, writes its pid into the jail and exits
+        // 0 at once. A plain service would follow that exit: the unit
+        // would read "exited, success" for the VM's whole life,
+        // RuntimeMaxSec would never fire, and how the VMM ends would show
+        // nowhere.
+        "Type=forking".to_string(),
+        format!("PIDFile={}", jail_root.join("firecracker.pid").display()),
+        "RemainAfterExit=yes".into(),
         "KillMode=control-group".into(),
         "OOMPolicy=stop".into(),
         "Delegate=yes".into(),
@@ -1336,6 +1344,20 @@ data_dir = "/srv/k2-vm"
         let mut none = plan(&granted(VmStart { network: VmNetwork::None, ..start() }), &cfg(), &image(), uids()).unwrap();
         none.set_address(ip);
         assert!(none.mac.is_none() && none.vm_config.get("network-interfaces").is_none());
+    }
+
+    /// The unit's main process is the VMM: the
+    /// jailer forks it and exits, so systemd is told to follow the pid
+    /// the jailer leaves in the jail. Without it, the unit's state, result
+    /// and runtime limit are the jailer's.
+    #[test]
+    fn the_vm_s_unit_follows_the_vmm_not_the_jailer() {
+        let p = plan(&granted(start()), &cfg(), &image(), uids()).unwrap();
+        let has = |prop: &str| p.argv.windows(2).any(|w| w == ["-p", prop]);
+        assert!(p.argv.contains(&"--new-pid-ns".to_string()), "the jailer forks");
+        assert!(has("Type=forking"), "{:?}", p.argv);
+        assert!(has(&format!("PIDFile={}/firecracker.pid", p.jail_root.display())), "{:?}", p.argv);
+        assert!(has("RemainAfterExit=yes"), "its end stays readable");
     }
 
     #[test]
