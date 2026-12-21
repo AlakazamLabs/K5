@@ -200,6 +200,25 @@ pub(super) fn hook_refusal(e: HookError, what: &str) -> CliResponse {
         HookError::Bad { code, message } => routes::with_exit(refusal("400 Bad Request", &code, message), exit::USAGE),
         HookError::Unreadable { message } => routes::with_exit(refusal("422 Unprocessable Entity", "unreadable", message), exit::NOT_FOUND),
         HookError::UnsupportedFile { message } => routes::with_exit(refusal("422 Unprocessable Entity", "unsupported", message), exit::NOT_FOUND),
+        HookError::Stopped { limit } => {
+            let hint = match limit {
+                "size" => "the picture of this drawing got too large, so it was stopped; a --region, fewer --layers or a smaller --max-px draws less",
+                "time" => "this drawing takes too long to make a picture of, so it was stopped",
+                _ => "this drawing needs too much memory to make a picture of, so it was stopped",
+            };
+            routes::with_exit(refusal("413 Payload Too Large", "render_limit", hint), exit::USAGE)
+        }
+        HookError::Busy => {
+            routes::with_exit(CliResponse::busy("render_busy", "other pictures are being drawn on this server; try again shortly", 5), exit::USAGE)
+        }
+        HookError::NoWorker => routes::with_exit(
+            refusal("503 Service Unavailable", "export_worker_unavailable", "this server has no program to draw pictures with; reading and editing work"),
+            exit::NO,
+        ),
+        HookError::Failed => routes::with_exit(
+            refusal("500 Internal Server Error", "draw_failed", format!("the picture couldn't be drawn; {CLI_NAME} doc cat reads the file")),
+            exit::NO,
+        ),
     }
 }
 
@@ -656,12 +675,17 @@ fn render(caller: &DocCaller, input: &Input<'_>) -> CliResponse {
             }
         }
     };
+    // The turn first, then the doc: the ones waiting hold none in memory.
+    let ready = match hook.ready() {
+        Ok(r) => r,
+        Err(e) => return hook_refusal(e, "renderer"),
+    };
     let (version, bytes) = match current(&rt, &call) {
         Ok(x) => x,
         Err(r) => return r,
     };
     let opts = RenderOpts { format, region: region.clone(), layers: layers.clone(), max_px, version };
-    let out = match hook.render(&bytes, &opts) {
+    let out = match hook.render_ready(&ready, &bytes, &opts) {
         Ok(o) => o,
         // A format the core can't draw after all: the same plain words.
         Err(HookError::Unsupported) => {
@@ -673,6 +697,7 @@ fn render(caller: &DocCaller, input: &Input<'_>) -> CliResponse {
         }
         Err(e) => return hook_refusal(e, "renderer"),
     };
+    drop(ready);
     if let Err(why) = core_hooks::check_rendered(&out) {
         return refusal("500 Internal Server Error", "bad_render", why);
     }

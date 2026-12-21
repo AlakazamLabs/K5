@@ -18,15 +18,16 @@
 //! | output | the host counts `D` bytes: past the cap → kill | same | same |
 //!
 //! A cancel is a kill. How it ended maps to an error: our watchdog's kill →
-//! [`RunError::Limit`] (memory, time, output bytes); SIGXCPU → time; a
+//! [`RunError::Limit`] (memory, time, output bytes); SIGXCPU → time; an
+//! allocation the system refused, and Linux's out-of-memory SIGKILL → memory; a
 //! cancel → [`RunError::Cancelled`]; any other signal, an abort, an exit
 //! without a final frame or a protocol breach → [`RunError::Internal`].
 
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::proto::{self, Frame, FrameError, Header, Kind};
@@ -115,6 +116,75 @@ const WHY_IO: u8 = 6;
 /// Windows: the Job Object ended the worker at its user-mode CPU time.
 const WHY_CPU: u8 = 7;
 
+/// The worker's process, and why the host ended it (the first reason stands).
+///
+/// One lock for both: once the process is collected its pid may be another's,
+/// and it is past every limit, so from then on nobody measures it, ends it or
+/// says it was stopped.
+struct Running(Mutex<Watched>);
+
+struct Watched {
+    /// `None` once collected.
+    child: Option<Child>,
+    why: u8,
+}
+
+impl Watched {
+    fn stop(&mut self, reason: u8) {
+        if let Some(c) = self.child.as_mut() {
+            if self.why == WHY_NONE {
+                self.why = reason;
+            }
+            let _ = c.kill();
+        }
+    }
+}
+
+impl Running {
+    fn new(child: Child) -> Running {
+        Running(Mutex::new(Watched { child: Some(child), why: WHY_NONE }))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Watched> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// End it for `reason`, unless it is already collected.
+    fn stop(&self, reason: u8) {
+        self.lock().stop(reason);
+    }
+
+    /// Ask `limit` whether it must end now. `false` once it is collected.
+    fn look(&self, limit: impl FnOnce() -> Option<u8>) -> bool {
+        let mut w = self.lock();
+        if w.child.is_none() {
+            return false;
+        }
+        if let Some(reason) = limit() {
+            w.stop(reason);
+        }
+        true
+    }
+
+    /// Its status, when it has ended.
+    fn collected(&self) -> Option<ExitStatus> {
+        let mut w = self.lock();
+        let st = w.child.as_mut()?.try_wait().ok().flatten()?;
+        w.child = None;
+        Some(st)
+    }
+
+    fn why(&self) -> u8 {
+        self.lock().why
+    }
+
+    /// Windows: its job object says it ended it.
+    #[cfg(windows)]
+    fn ended_by(&self, reason: u8) {
+        self.lock().why = reason;
+    }
+}
+
 /// `describe`: the targets the worker offers for `kind` (its `R` payload's
 /// `targets`), with its hello.
 pub fn describe(s: &Spawn, kind: &Kind, bounds: Bounds) -> Result<(Hello, Vec<serde_json::Value>), Failed> {
@@ -193,19 +263,12 @@ pub fn run_input(
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let child = Mutex::new(child);
-    let why = AtomicU8::new(WHY_NONE);
-    let finished = AtomicBool::new(false);
+    let worker = Running::new(child);
     let mut header_line = header.json().to_string().into_bytes();
     header_line.push(b'\n');
     let deadline = Instant::now() + bounds.wall;
 
-    let kill = |reason: u8| {
-        let _ = why.compare_exchange(WHY_NONE, reason, Ordering::AcqRel, Ordering::Acquire);
-        if let Ok(mut c) = child.lock() {
-            let _ = c.kill();
-        }
-    };
+    let kill = |reason: u8| worker.stop(reason);
 
     std::thread::scope(|scope| {
         // stdin: the header, then exactly `size` input bytes, then EOF. A
@@ -251,17 +314,19 @@ pub fn run_input(
         });
         // The watchdog: cancel, the wall deadline, the memory footprint.
         scope.spawn(|| {
-            while !finished.load(Ordering::Acquire) {
+            loop {
                 std::thread::sleep(WATCH_EVERY.min(Duration::from_millis(50)));
-                if finished.load(Ordering::Acquire) {
+                let runs = worker.look(|| {
+                    if cancel.load(Ordering::Acquire) {
+                        Some(WHY_CANCEL)
+                    } else if Instant::now() >= deadline {
+                        Some(WHY_TIME)
+                    } else {
+                        over_memory(pid, bounds.memory_bytes).then_some(WHY_MEMORY)
+                    }
+                });
+                if !runs {
                     break;
-                }
-                if cancel.load(Ordering::Acquire) {
-                    kill(WHY_CANCEL);
-                } else if Instant::now() >= deadline {
-                    kill(WHY_TIME);
-                } else if over_memory(pid, bounds.memory_bytes) {
-                    kill(WHY_MEMORY);
                 }
                 // Windows: a commit the job refused (native allocations too).
                 #[cfg(windows)]
@@ -340,25 +405,23 @@ pub fn run_input(
         // Wait for the exit (the watchdog still bounds a worker that closed
         // stdout and kept running).
         let status = loop {
-            let st = child.lock().ok().and_then(|mut c| c.try_wait().ok().flatten());
-            if let Some(st) = st {
+            if let Some(st) = worker.collected() {
                 break st;
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        finished.store(true, Ordering::Release);
         // Windows: the job's own limits, when nothing else said why.
         #[cfg(windows)]
-        if why.load(Ordering::Acquire) == WHY_NONE {
+        if worker.why() == WHY_NONE {
             job.settle();
             if job.hit_memory() {
-                why.store(WHY_MEMORY, Ordering::Release);
+                worker.ended_by(WHY_MEMORY);
             } else if job.hit_cpu() {
-                why.store(WHY_CPU, Ordering::Release);
+                worker.ended_by(WHY_CPU);
             }
         }
         let stderr = err_thread.join().unwrap_or_default();
-        decide(why.load(Ordering::Acquire), status, hello, fin, bytes, breach, io_err, stderr)
+        decide(worker.why(), status, hello, fin, bytes, breach, io_err, stderr)
     })
 }
 
@@ -404,6 +467,8 @@ fn decide(
         },
         Some(Ok(_)) => fail(RunError::Internal { worker: ended(&status), message: "it failed after its report".into() }),
         None if is_sigxcpu(&status) => fail(RunError::Limit("time")),
+        // It ran into the system's own memory limit before its allocator's.
+        None if stderr.contains(NO_MEMORY) || killed_by_the_system(&status) => fail(RunError::Limit("memory")),
         None => fail(RunError::Internal { worker: ended(&status), message: "it ended without a final frame".into() }),
     }
 }
@@ -447,6 +512,24 @@ fn is_sigxcpu(st: &ExitStatus) -> bool {
         st.signal() == Some(libc::SIGXCPU)
     }
     #[cfg(not(unix))]
+    {
+        let _ = st;
+        false
+    }
+}
+
+/// What Rust's runtime prints before it aborts on a failed allocation.
+const NO_MEMORY: &str = "memory allocation of ";
+
+/// Linux: SIGKILL that the host didn't send ([`decide`] asks after `why`):
+/// the kernel's, out of memory.
+fn killed_by_the_system(st: &ExitStatus) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        st.signal() == Some(libc::SIGKILL)
+    }
+    #[cfg(not(target_os = "linux"))]
     {
         let _ = st;
         false
@@ -544,6 +627,44 @@ unsafe fn child_limits(cpu_secs: u64, memory: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn short_lived() -> Child {
+        let mut c = if cfg!(windows) { Command::new("cmd") } else { Command::new("true") };
+        if cfg!(windows) {
+            c.args(["/C", "exit 0"]);
+        }
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("a program that ends")
+    }
+
+    /// One that ended by itself was not stopped, however late the watchdog
+    /// looks: it isn't measured any more either.
+    #[test]
+    fn a_collected_worker_is_never_called_stopped() {
+        let w = Running::new(short_lived());
+        let until = Instant::now() + Duration::from_secs(30);
+        let st = loop {
+            if let Some(st) = w.collected() {
+                break st;
+            }
+            assert!(Instant::now() < until, "it ends");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(st.success());
+        assert!(!w.look(|| panic!("a collected worker is not measured")), "the watchdog is done");
+        w.stop(WHY_TIME);
+        assert_eq!(w.why(), WHY_NONE);
+    }
+
+    #[test]
+    fn the_first_reason_to_stop_a_worker_stands() {
+        let w = Running::new(short_lived());
+        w.stop(WHY_MEMORY);
+        assert!(w.look(|| Some(WHY_TIME)));
+        assert_eq!(w.why(), WHY_MEMORY);
+        while w.collected().is_none() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
 
     #[test]
     fn a_hello_with_another_proto_is_a_mismatch() {

@@ -4,11 +4,12 @@
 //! A core that wants either verb implements [`CoreHooks`] and is listed in
 //! [`BUILT_IN`]. K2 Cores gives std-only functions (the CAD pack's
 //! `k2_mpc_dxf::hooks`) and K2 writes the adapter ([`cad`]); this file has
-//! the hook point and, under `cfg(test)`, a test core. Both hooks are **pure**: bytes in,
-//! bytes out, no I/O, no clock, no randomness, and the same input gives the
-//! same output (the daemon may cache by input). They run on the daemon's
-//! request thread under [`RENDER_BUDGET`]-sized inputs; a hook that needs
-//! more than a second on a big drawing should say so in its own docs.
+//! the hook point and, under `cfg(test)`, a test core. Both hooks are **pure**: the same
+//! input gives the same output, no clock, no randomness (the daemon may
+//! cache by input). `empty_doc` runs on the daemon's request thread. `render`
+//! reads a whole file somebody else may have made ([`RENDER_BUDGET`] at
+//! most), so a core draws in the worker program, never in the daemon
+//! ([`draw`]): one at a time, with a memory and a time limit.
 //!
 //! | Hook | Called by | When the type has none |
 //! |---|---|---|
@@ -102,6 +103,24 @@ pub enum HookError {
     /// The bytes are a kind of the file type the core doesn't draw (a
     /// binary DXF): `422 unsupported`, exit 4 (0.47.6).
     UnsupportedFile { message: String },
+    /// The picture passed its `memory`, `time` or `size` and was stopped: `413
+    /// render_limit`, exit 2.
+    Stopped { limit: &'static str },
+    /// Enough pictures are being drawn or waiting: `429 render_busy`, exit 2.
+    Busy,
+    /// This install has no program that draws: `503
+    /// export_worker_unavailable`, exit 1.
+    NoWorker,
+    /// The program that draws ended without a picture: `500 draw_failed`,
+    /// exit 1.
+    Failed,
+}
+
+/// What [`CoreHooks::ready`] gave; dropped when the render is done.
+pub enum Ready {
+    Nothing,
+    #[cfg(any(test, feature = "cad-hooks"))]
+    Draw(draw::Ready),
 }
 
 /// One core's hooks.
@@ -124,6 +143,18 @@ pub trait CoreHooks: Send + Sync {
     fn render(&self, doc: &[u8], opts: &RenderOpts) -> Result<Rendered, HookError> {
         let _ = (doc, opts);
         Err(HookError::Unsupported)
+    }
+
+    /// What a render needs first (a turn to draw). K2 asks before it reads the
+    /// doc, so a call that waits, or is refused here, holds no doc in memory.
+    fn ready(&self) -> Result<Ready, HookError> {
+        Ok(Ready::Nothing)
+    }
+
+    /// [`CoreHooks::render`] with what [`CoreHooks::ready`] gave.
+    fn render_ready(&self, ready: &Ready, doc: &[u8], opts: &RenderOpts) -> Result<Rendered, HookError> {
+        let _ = ready;
+        self.render(doc, opts)
     }
 
     /// Whether [`CoreHooks::render`] is implemented (for the `no_renderer`
@@ -160,6 +191,8 @@ pub const VIEWPORT_BOX: &str = "box:";
 /// same functions.
 #[cfg(any(test, feature = "cad-hooks"))]
 pub mod cad;
+#[cfg(any(test, feature = "cad-hooks"))]
+pub mod draw;
 
 /// The cores K2 ships hooks for.
 #[cfg(feature = "cad-hooks")]

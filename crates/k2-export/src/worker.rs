@@ -1,6 +1,7 @@
 //! The worker process (`k2-export`): hello, read one header, run one
-//! `describe` or `export` through the kit's `ExportRegistry`, or one
-//! `index` (a pack's structure indexer on hostile bytes), send exactly one
+//! `describe` or `export` through the kit's `ExportRegistry`, one
+//! `index` (a pack's structure indexer on hostile bytes) or one `draw` (a
+//! drawing's picture), send exactly one
 //! final frame, exit. It never opens a file, a socket or a database:
 //! its input is stdin, its output stdout, its errors stderr (the host keeps
 //! a ring of them for its log, never for callers).
@@ -62,6 +63,44 @@ pub fn indexer(pack: &str) -> Option<Box<dyn k2_mpc_base::session::BlobPack>> {
         _ => return None,
     };
     Some(p)
+}
+
+/// `pack`'s picture of the drawing `bytes`: the picture, or the pack's refusal
+/// as [`proto::Header::Draw`] reports it. `None`: this worker doesn't draw
+/// that pack.
+fn picture(pack: &str, bytes: &[u8], ask: &proto::DrawAsk, max_bytes: usize) -> Option<Result<Vec<u8>, serde_json::Value>> {
+    use k2_mpc_dxf::hooks::{render_within, HookError, RenderFormat, RenderRequest};
+    if pack != "dxf" {
+        return None;
+    }
+    let req = RenderRequest {
+        format: if ask.svg { RenderFormat::Svg } else { RenderFormat::Png },
+        region: ask.region.clone(),
+        layers: ask.layers.clone(),
+        max_px: ask.max_px,
+        version: ask.version,
+    };
+    Some(render_within(bytes, &req, max_bytes).map_err(|e| {
+        let (kind, code, message) = match e {
+            HookError::Bad { code, message } => ("bad", code, message),
+            HookError::Unreadable { message } => ("unreadable", "unreadable".into(), message),
+            HookError::Unsupported { message } => ("unsupported", "unsupported".into(), message),
+        };
+        serde_json::json!({ "refused": { "kind": kind, "code": code, "message": message } })
+    }))
+}
+
+/// `data` as `D` frames, then the report `r`.
+fn send(output: &mut dyn Write, data: &[u8], r: &serde_json::Value) -> i32 {
+    for chunk in data.chunks(proto::MAX_FRAME) {
+        if proto::write_frame(output, proto::TAG_DATA, chunk).is_err() {
+            return proto::EXIT_ERROR;
+        }
+    }
+    match proto::write_frame(output, proto::TAG_REPORT, r.to_string().as_bytes()) {
+        Ok(()) => proto::EXIT_OK,
+        Err(_) => proto::EXIT_ERROR,
+    }
 }
 
 /// The hello payload.
@@ -159,24 +198,30 @@ pub fn run(input: &mut dyn BufRead, output: &mut dyn Write, set_memory_cap: &dyn
             };
             let mut stdin = (&mut *input).take(size);
             match k2_mpc_base::index::index_to_wire(p.as_ref(), &mut stdin, size, &index) {
-                Ok(wire) => {
-                    for chunk in wire.chunks(proto::MAX_FRAME) {
-                        if proto::write_frame(output, proto::TAG_DATA, chunk).is_err() {
-                            return proto::EXIT_ERROR;
-                        }
-                    }
-                    let body = serde_json::json!({ "bytes": wire.len() }).to_string();
-                    match proto::write_frame(output, proto::TAG_REPORT, body.as_bytes()) {
-                        Ok(()) => proto::EXIT_OK,
-                        Err(_) => proto::EXIT_ERROR,
-                    }
-                }
+                Ok(wire) => send(output, &wire, &serde_json::json!({ "bytes": wire.len() })),
                 // The kit's own report (MPC-E714 for a draft it refuses).
                 Err(e) => {
                     let _ = output.write_all(&proto::frame(proto::TAG_ERROR, e.report().to_json().as_bytes()));
                     let _ = output.flush();
                     proto::EXIT_ERROR
                 }
+            }
+        }
+        Header::Draw { pack, limits, ask, size, .. } => {
+            set_memory_cap(limits.memory_bytes, error_frame(&ExportError::Limit("memory")));
+            if size > limits.max_input_bytes {
+                return fail(output, &ExportError::Limit("input bytes"));
+            }
+            let mut bytes = Vec::new();
+            match (&mut *input).take(size).read_to_end(&mut bytes) {
+                Ok(n) if n as u64 == size => {}
+                Ok(n) => return fail(output, &ExportError::Internal { exporter: "k2-export".into(), message: format!("{n} of {size} bytes came") }),
+                Err(e) => return fail(output, &ExportError::Io(e)),
+            }
+            match picture(&pack, &bytes, &ask, limits.max_output_bytes as usize) {
+                Some(Ok(p)) => send(output, &p, &serde_json::json!({ "bytes": p.len() })),
+                Some(Err(refused)) => send(output, &[], &refused),
+                None => fail(output, &ExportError::Internal { exporter: "k2-export".into(), message: format!("no renderer for pack {pack:?}") }),
             }
         }
         Header::Export { kind, target, options, limits, name, size, .. } => {

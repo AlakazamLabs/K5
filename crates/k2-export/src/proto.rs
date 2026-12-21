@@ -262,6 +262,42 @@ pub enum Header {
         index: k2_mpc_base::index::IndexLimits,
         size: u64,
     },
+    /// Draw a picture of the drawing in the `size` bytes that follow, with
+    /// `pack`'s renderer (`dxf`). The picture goes out as `D` frames (at most
+    /// `limits.max_output_bytes`), then `R` `{bytes}`; a drawing or a request
+    /// the pack refuses is `R` `{refused: {kind, code, message}}`, `kind` one
+    /// of `bad`, `unreadable`, `unsupported`.
+    Draw { job: String, pack: String, limits: Limits, ask: DrawAsk, size: u64 },
+}
+
+/// What picture a [`Header::Draw`] asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrawAsk {
+    pub svg: bool,
+    pub region: Option<String>,
+    pub layers: Vec<String>,
+    pub max_px: u32,
+    /// The doc's version, for the caption.
+    pub version: u64,
+}
+
+impl DrawAsk {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "svg": self.svg, "region": self.region, "layers": self.layers, "maxPx": self.max_px, "version": self.version })
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<DrawAsk> {
+        Some(DrawAsk {
+            svg: v.get("svg")?.as_bool()?,
+            region: match v.get("region")? {
+                serde_json::Value::Null => None,
+                r => Some(r.as_str()?.to_string()),
+            },
+            layers: v.get("layers")?.as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect::<Option<_>>()?,
+            max_px: u32::try_from(v.get("maxPx")?.as_u64()?).ok()?,
+            version: v.get("version")?.as_u64()?,
+        })
+    }
 }
 
 impl Header {
@@ -291,6 +327,15 @@ impl Header {
                 "index": index_limits_json(index),
                 "source": { "size": size },
             }),
+            Header::Draw { job, pack, limits, ask, size } => serde_json::json!({
+                "proto": PROTO,
+                "op": "draw",
+                "job": job,
+                "kind": { "pack": pack },
+                "limits": limits.json(),
+                "draw": ask.json(),
+                "source": { "size": size },
+            }),
         }
     }
 
@@ -311,6 +356,16 @@ impl Header {
                     pack,
                     limits: v.get("limits").and_then(Limits::from_json).ok_or("header has no limits")?,
                     index: v.get("index").and_then(index_limits_from_json).ok_or("header has no index limits")?,
+                    size: v.get("source").and_then(|s| s.get("size")).and_then(|n| n.as_u64()).ok_or("source has no size")?,
+                })
+            }
+            Some("draw") => {
+                let Kind::Pack(pack) = kind else { return Err("a draw header names a pack".into()) };
+                Ok(Header::Draw {
+                    job: v.get("job").and_then(|x| x.as_str()).ok_or("header has no job")?.to_string(),
+                    pack,
+                    limits: v.get("limits").and_then(Limits::from_json).ok_or("header has no limits")?,
+                    ask: v.get("draw").and_then(DrawAsk::from_json).ok_or("header has no draw request")?,
                     size: v.get("source").and_then(|s| s.get("size")).and_then(|n| n.as_u64()).ok_or("source has no size")?,
                 })
             }

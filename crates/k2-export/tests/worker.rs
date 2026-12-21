@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use k2_export::host::{self, Bounds, RunError, Spawn};
-use k2_export::proto::{Header, Kind, Limits};
+use k2_export::proto::{DrawAsk, Header, Kind, Limits};
 
 fn tmp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("k2-export-{tag}-{}", std::process::id()));
@@ -114,4 +114,46 @@ fn a_missing_worker_binary_is_a_spawn_error() {
     let s = Spawn { bin: d.join("no-such-worker"), cwd: d.clone() };
     let err = host::describe(&s, &Kind::Format("png".into()), bounds()).expect_err("no binary");
     assert!(matches!(err.error, RunError::Spawn(_)), "{err:?}");
+}
+
+/// The `draw` job: a drawing's picture, the pack's refusal by name, and the
+/// worker's memory limit, each from the real program.
+#[test]
+fn draw_gives_the_picture_the_refusal_or_the_limit() {
+    let d = tmp("draw");
+    let doc = k2_mpc_dxf::hooks::empty_doc("dxf", "a.dxf", &Default::default()).expect("a drawing");
+    let run = |bytes: &[u8], region: Option<&str>, svg: bool, memory: u64| {
+        let l = Limits { memory_bytes: memory, ..limits(bytes.len() as u64) };
+        let header = Header::Draw {
+            job: "j".into(),
+            pack: "dxf".into(),
+            limits: l,
+            ask: DrawAsk { svg, region: region.map(str::to_string), layers: vec![], max_px: 300, version: 2 },
+            size: bytes.len() as u64,
+        };
+        let (mut input, mut out) = (bytes, Vec::new());
+        let size = bytes.len() as u64;
+        let res = host::run_input(
+            &spawn(&d),
+            &header,
+            Some(host::Input::Reader(&mut input, size)),
+            Bounds { memory_bytes: memory, ..bounds() },
+            &AtomicBool::new(false),
+            &|_, _| {},
+            &mut out,
+        );
+        res.map(|done| (done.report, out)).map_err(|f| f.error)
+    };
+    let (r, png) = run(&doc, None, false, 512 << 20).expect("a PNG");
+    assert!(png.starts_with(b"\x89PNG") && r["bytes"] == png.len(), "{r}");
+    let (_, svg) = run(&doc, Some("box:0,0,10,5"), true, 512 << 20).expect("an SVG");
+    assert!(svg.starts_with(b"<svg"));
+    let (r, none) = run(&doc, Some("page 3"), true, 512 << 20).expect("a refusal is a report");
+    assert!(none.is_empty() && r["refused"]["kind"] == "bad" && r["refused"]["code"] == "bad_region", "{r}");
+    let (r, _) = run(b"not a drawing", None, false, 512 << 20).expect("a refusal is a report");
+    assert_eq!(r["refused"]["kind"], "unreadable", "{r}");
+    match run(&doc, None, false, 64 << 10) {
+        Err(RunError::Kit(v)) => assert_eq!(v["details"]["limit"], "memory", "{v}"),
+        other => panic!("over its memory: {other:?}"),
+    }
 }

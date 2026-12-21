@@ -126,4 +126,11 @@ fn doc_view_dxf_draws_png_and_svg_and_names_its_refusals() {
     // core_hooks/cad.rs's past_the_cap_is_a_clear_too_large).
     let big = core_hooks::HookError::Bad { code: "too_large".into(), message: "m".into() };
     assert_eq!(named(big), ("400 Bad Request", "too_large".into(), 2));
+    // How a picture that isn't drawn is answered.
+    use core_hooks::HookError as E;
+    assert_eq!(named(E::Stopped { limit: "memory" }), ("413 Payload Too Large", "render_limit".into(), 2));
+    assert_eq!(named(E::Stopped { limit: "time" }), ("413 Payload Too Large", "render_limit".into(), 2));
+    assert_eq!(named(E::Busy), ("429 Too Many Requests", "render_busy".into(), 2));
+    assert_eq!(named(E::NoWorker), ("503 Service Unavailable", "export_worker_unavailable".into(), 1));
+    assert_eq!(named(E::Failed), ("500 Internal Server Error", "draw_failed".into(), 1));
 }
