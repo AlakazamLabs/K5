@@ -136,8 +136,9 @@ class Stalwart:
     """A fresh server, set up as `hostmail enable` does it, over JMAP."""
 
     def __init__(self, name):
-        self.dir = os.path.join(WORK, name)
-        os.makedirs(self.dir + "/etc")
+        # A folder of its own each time: several parts make a server of the same name.
+        self.dir = tempfile.mkdtemp(prefix=name + ".", dir=WORK)
+        os.mkdir(self.dir + "/etc")
         self.proc, self.starts = None, 0
         recovery = secrets.token_urlsafe(24)
         self.start(recovery)
