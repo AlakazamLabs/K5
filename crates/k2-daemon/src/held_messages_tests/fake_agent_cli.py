@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """A stand-in for an agent's CLI, for held_prompt_tests.
 
-It draws the screens of Claude Code and Codex (an input box, a permission
-prompt, a question menu), takes typed input the way they do, and writes what
+It draws the screens of Claude Code, Codex and Cursor (an input box, a
+permission prompt, a question menu), takes typed input the way they do, and writes what
 it received to a log, one JSON object a line:
 
   {"ev": "key", "hex": "..."}       bytes typed while a prompt was open
   {"ev": "answered", "by": "enter"} an Enter that picked the open prompt's option
   {"ev": "submit", "text": "..."}   the text in its input box, sent with Enter
 
-argv: <claude|codex> <scene file> <log file>. A test changes the scene by
+argv: <claude|codex|cursor-agent> <scene file> <log file>. A test changes the scene by
 writing "<number> <scene>" to the scene file. Every byte it reads, whatever
 the scene, goes to "<log file>.bytes" too (hex).
 """
@@ -67,6 +67,25 @@ CODEX_RM = [
     "",
     "  Press enter to confirm or esc to cancel",
 ]
+CURSOR_TOOL = [
+    RULE,
+    " notes: add_note",
+    "",
+    " Run this MCP tool?",
+    "  → Run (once) (y)",
+    "    Allowlist MCP Tool (tab)",
+    "    Reject & propose changes (p)",
+    "    Skip (esc or n)",
+]
+CURSOR_SANDBOX = [
+    RULE,
+    " $ npm install",
+    "",
+    " Run this command outside the sandbox?",
+    "  → Run outside sandbox (once) (y)",
+    "    Run in Sandbox (shift+tab)",
+    "    Skip & tell the agent what to do instead (esc or n)",
+]
 CLAUDE_TRUST = [
     RULE,
     " Do you trust the files in this folder?",
@@ -115,6 +134,8 @@ def prompt():
         return UNKNOWN_MENU
     if KIND == "codex":
         return CODEX_RM
+    if KIND == "cursor-agent":
+        return CURSOR_SANDBOX if scene == "sandbox" else CURSOR_TOOL
     if scene == "trust":
         return CLAUDE_TRUST
     return {"question": CLAUDE_QUESTION, "rm2": CLAUDE_RM2}.get(scene, CLAUDE_RM)
@@ -127,6 +148,9 @@ def input_box():
     if KIND == "codex":
         first = lines[0] if box else "Ask Codex to do anything"
         return ["", "› " + first] + ["  " + l for l in lines[1:]] + ["", "  gpt-5, high" if new else "  gpt-5 · 97% context left"]
+    if KIND == "cursor-agent":
+        rows = [("  → " if i == 0 else "    ") + l for i, l in enumerate(lines if box else ["Add a follow-up"])]
+        return ["  " + "▄" * 96] + rows + ["  " + "▀" * 96, "  Composer 2 · 12%"]
     # Claude Code puts a no-break space after its glyph.
     rows = [RULE, ("» " if new else "❯\u00a0") + lines[0]] + ["  " + l for l in lines[1:]] + [RULE]
     if scene == "status":

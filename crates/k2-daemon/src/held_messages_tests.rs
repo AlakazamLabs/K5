@@ -70,6 +70,15 @@ fn codexs_approval_prompt_is_never_answered_by_a_message() {
     holds_then_delivers_once("codex", "rm");
 }
 
+/// Enter picks Cursor's highlighted choice, and it is the one that runs the
+/// tool or leaves the sandbox.
+#[test]
+fn cursors_questions_are_never_answered_by_a_message() {
+    for scene in ["tool", "sandbox"] {
+        holds_then_delivers_once("cursor-agent", scene);
+    }
+}
+
 #[test]
 fn two_held_messages_keep_their_order() {
     let _db = k2_core::db::scoped_for_test();

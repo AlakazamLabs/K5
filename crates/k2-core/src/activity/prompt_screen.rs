@@ -17,9 +17,12 @@
 //!
 //! Pure: rows in, a word out. The words and glyphs are from each CLI's
 //! current build (Claude Code 2.1.346, Codex 0.171, Gemini CLI 0.70,
-//! Antigravity, Grok Build 1.0.106) and the 2026-07 terminal studies.
+//! Antigravity, Grok Build 1.0.106, Cursor CLI 2026.12.15) and the 2026-07 terminal studies.
 
 use super::{input_box, start_prompt};
+
+#[path = "cursor_prompt.rs"]
+mod cursor_prompt;
 
 /// What the bottom of a screen shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +96,7 @@ pub fn read(harness: &str, rows: &[String]) -> ScreenSays {
         "grok" => grok(&view),
         // Its sign-in's QR code, on a terminal too short for the words.
         "cursor" | "cursor-agent" if view.rows.iter().rev().take(8).filter(|r| start_prompt::is_qr(r)).count() == 8 => ScreenSays::Prompt,
-        "cursor" | "cursor-agent" => cursor(&view),
+        "cursor" | "cursor-agent" => cursor_prompt::read(&view, true),
         "hermes" => hermes(&view),
         "pi" => ScreenSays::Unknown,
         _ => any(&view, shell),
@@ -150,7 +153,7 @@ pub fn prompt_key(rows: &[String]) -> u64 {
 fn any(v: &View<'_>, shell: bool) -> ScreenSays {
     let grok = if shell { grok(v) } else { ScreenSays::Unknown };
     let said = [claude(v), codex(v), gemini(v), antigravity(v), hermes(v)];
-    if grok == ScreenSays::Prompt || cursor(v) == ScreenSays::Prompt || said.contains(&ScreenSays::Prompt) && menu_is_last(v) {
+    if grok == ScreenSays::Prompt || cursor_prompt::read(v, false) == ScreenSays::Prompt || said.contains(&ScreenSays::Prompt) && menu_is_last(v) {
         return ScreenSays::Prompt;
     }
     // Whose input box that would be nobody can say: a shell's own prompt
@@ -407,15 +410,6 @@ fn grok(v: &View<'_>) -> ScreenSays {
     let Some(last) = v.rows.iter().rposition(radio) else { return ScreenSays::Unknown };
     let picked = v.rows[..=last].iter().rev().take(12).any(|r| radio(r) && r.contains("(●)"));
     if picked && v.rows[last + 1..].iter().filter(|r| !bare(r).is_empty()).count() <= FOOTER_ROWS {
-        return ScreenSays::Prompt;
-    }
-    ScreenSays::Unknown
-}
-
-/// cursor-agent: its approval bar.
-fn cursor(v: &View<'_>) -> ScreenSays {
-    let asks = v.says(0, &["run this command?", "not in allowlist:"]);
-    if asks && v.foot_says(0, &["waiting for approval", "skip (esc or n)", "press the key shown"]) {
         return ScreenSays::Prompt;
     }
     ScreenSays::Unknown

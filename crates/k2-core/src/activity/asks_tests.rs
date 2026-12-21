@@ -438,6 +438,10 @@ fn a_cursor_command_is_not_a_question() {
     }
     let mut r = Row::new(RowFacts { session_id: "s".into(), harness: "cursor".into(), ..Default::default() }, 0);
     cursor(&mut r, "beforeSubmitPrompt", 100);
+    cursor(&mut r, "beforeMCPExecution", 150);
+    assert!(r.watch_screen(), "its bar may come up for a tool too");
+    r.apply(Evidence::Prompt(Some(SECOND)), 180);
+    assert_eq!(r.waits_on_person().map(|w| (w.by(), w.on())), Some(("lead", "permission")));
     cursor(&mut r, "beforeShellExecution", 200);
     assert!(r.watch_screen(), "its bar may come up");
     r.apply(Evidence::Prompt(Some(FIRST)), 900);

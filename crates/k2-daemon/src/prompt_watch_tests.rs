@@ -15,10 +15,14 @@ fn hook(rig: &Rig, body: &str) {
 }
 
 fn hook_at(rig: &Rig, body: &str, now: i64) {
+    hook_of(HookSource::Claude, rig, body, now);
+}
+
+fn hook_of(source: HookSource, rig: &Rig, body: &str, now: i64) {
     let headers = HookHeaders {
         pane: rig.id(),
         agent_pid: Some(100),
-        source: HookSource::Claude,
+        source,
         hook_version: Some(2),
         cli_version: None,
         truncated: false,
@@ -70,6 +74,29 @@ fn at_work() -> Rig {
 
 const SUBAGENT_ASKS: &str = r#"{"hook_event_name":"PermissionRequest","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"make clean"}}"#;
 const LEAD_ASKS: &str = r#"{"hook_event_name":"PermissionRequest","prompt_id":"p1","tool_name":"Bash","tool_input":{"command":"make clean"}}"#;
+
+/// Cursor says it calls a tool, never that it asks: its question on the
+/// screen does, and the row says so until its next word.
+#[test]
+fn cursors_question_about_a_tool_needs_you() {
+    let _db = k2_core::db::scoped_for_test();
+    for (event, scene) in [("beforeMCPExecution", "tool"), ("beforeShellExecution", "sandbox")] {
+        let mut rig = Rig::start("cursor-agent");
+        let says = |rig: &Rig, event: &str| hook_of(HookSource::Cursor, rig, &format!(r#"{{"hook_event_name":"{event}"}}"#), chrono::Utc::now().timestamp_millis());
+        let display = |rig: &Rig| row(rig)["display"].clone();
+        says(&rig, "beforeSubmitPrompt");
+        says(&rig, event);
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(display(&rig), "working", "{event}: it runs, and asks nothing");
+        says(&rig, event);
+        rig.scene(scene);
+        wait_until(&rig, "its question never showed", |r| display(r) == "waiting");
+        assert_eq!(row(&rig)["waitsOnPerson"]["on"], "permission", "{event}");
+        rig.scene("idle");
+        says(&rig, "stop");
+        assert_eq!(display(&rig), "idle", "{event}");
+    }
+}
 
 /// The field case. A subagent's prompt is answered in the terminal and its
 /// command runs on: no hook comes. The held message goes in, and the row

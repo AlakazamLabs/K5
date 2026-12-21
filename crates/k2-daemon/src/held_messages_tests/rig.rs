@@ -33,7 +33,7 @@ pub(crate) enum Event {
 }
 
 impl Rig {
-    /// `kind` is `claude` or `codex`: the program's own name, which is how
+    /// `kind` is `claude`, `codex` or `cursor-agent`: the program's own name, which is how
     /// K2 knows whose screen it is.
     pub fn start(kind: &str) -> Self {
         Self::start_in(kind, &format!("held-{}", uuid::Uuid::new_v4().simple()), None)
@@ -93,7 +93,8 @@ impl Rig {
     /// transcript that quotes a prompt), `trust` (Claude's folder trust
     /// dialog), `trap` (idle until text lands in the input box, then a
     /// prompt opens), `other` (a view with neither), `menu` (one K2 doesn't know), `prose` (an agent's text that reads like
-    /// a question).
+    /// a question); Cursor's `tool` and `sandbox` (an MCP tool, a command
+    /// outside the sandbox).
     pub fn scene(&mut self, scene: &str) {
         self.n += 1;
         let tmp = self.dir.join("scene.new");
