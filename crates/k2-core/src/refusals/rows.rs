@@ -85,6 +85,8 @@ pub(super) const ROWS: &[Refusal] = &[
         concat!("The owner opens the vault (", cli_name!(), " vault status says how), then run the command again.")),
     r("app_db_failed", "database", 502, Who::K2, "Postgres or the vault refused a step of connecting. The hint says which and why.",
         concat!("Read the hint; check ", cli_name!(), " db status and ", cli_name!(), " vault status, then run the command again. If it repeats, report it.")),
+    r("busy", "database", 409, Who::Agent, "Another change of the App's database (a restore, a move, a change of who may use it) was still running after a short wait. Nothing was changed. App commands end with exit 3.",
+        "Wait for it to end, then run the command again."),
     // A crashloop is a deployment's result: `_app_rt_deployment_exit` in
     // cli/k2 exits 1 for any result that isn't live, pending or stalled.
     r("crashlooping", "runtime", 409, Who::Agent, concat!("The App crashed 6 times in an hour, so ", product_name!(), " stopped restarting it."),
@@ -470,6 +472,8 @@ pub(super) const ROWS: &[Refusal] = &[
         concat!("The App's owner adds or enables them: ", cli_name!(), " app user add <name> --app <app>, or ", cli_name!(), " app guests <app>")),
     r("person_pass_required", "compat", 403, Who::Agent, "The identity token takes the person's own session pass, not an App key or another kind of pass.",
         "Send the pass the person's sign-in gave the App as the bearer."),
+    r("removal_running", "compat", 423, Who::Agent, concat!("People ", product_name!(), " doesn't know are being removed from the App's database. Until that is done nobody becomes a user of an App on it, no dump goes back into it, it isn't dropped, and no App's layer there changes. Nothing was changed."),
+        concat!("Wait until it's done: ", cli_name!(), " app compat status <app> shows how far.")),
     r("storage_failed", "compat", 500, Who::K2, "A storage step failed. The message says which, with its storage code.",
         concat!("Run it again; ", cli_name!(), " app storage status <app> and ", cli_name!(), " app storage verify <app> show where things stand.")),
     r("user_not_found", "compat", 404, Who::Agent, "No user of this App by that name or id.",
@@ -527,6 +531,8 @@ pub(super) const ROWS: &[Refusal] = &[
         "Run it again in a moment. If it repeats, report it."),
     r("too_large", "general", 413, Who::Agent, "The request body is over this route's limit.",
         "Send a smaller body (the hint says the limit)."),
+    r("try_again", "general", 503, Who::K2, concat!(product_name!(), " is still taking up its published services after its start, so it can't tell yet where this call came from. Nothing was done. App commands end with exit 3."),
+        "Run the command again in a moment."),
     r("usage", "general", 400, Who::Agent, "The request has the wrong shape. The hint names what is expected.",
         "Fix what the hint names; the command's --help shows the shape."),
     r("vault_closed", "general", 503, Who::K2, "The vault isn't open yet.",

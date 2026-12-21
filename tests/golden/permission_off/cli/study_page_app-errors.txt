@@ -10,7 +10,7 @@ changes, so a script or an agent can match on it. Look one up:
   k2 explain               every id, by area
 An App command that is refused prints fix: <the fix> before K2's own
 Ask with: line, and its --json error object carries next (the fix) and
-explain ("k2 explain <id>"). The exit code each id gives is beside it:
+explain ("k2 explain <id>"). Its exit code is beside each id:
 3 refused; 2 a bad request (fix the call); 1 a build or deploy that
 failed (read its report or the deployment's error). k2 explain itself
 exits 4 for an id it doesn't know.
@@ -313,6 +313,8 @@ DATABASE (an App's own database: k2 app db connect, check, disconnect)
   app_db_failed (exit 3)
       fix: Read the hint; check k2 db status and k2 vault status, then run
       the command again. If it repeats, report it.
+  busy (exit 3)
+      fix: Wait for it to end, then run the command again.
 
 COMPAT (the Supabase-compatible layer: k2 app compat, identity, storage, user meta and import)
   compat_failed (exit 3)
@@ -347,6 +349,8 @@ COMPAT (the Supabase-compatible layer: k2 app compat, identity, storage, user me
       --app <app>, or k2 app guests <app>
   person_pass_required (exit 3)
       fix: Send the pass the person's sign-in gave the App as the bearer.
+  removal_running (exit 3)
+      fix: Wait until it's done: k2 app compat status <app> shows how far.
   storage_failed (exit 3)
       fix: Run it again; k2 app storage status <app> and k2 app storage
       verify <app> show where things stand.
@@ -728,6 +732,8 @@ GENERAL (any App route)
       fix: Run it again in a moment. If it repeats, report it.
   too_large (exit 2)
       fix: Send a smaller body (the hint says the limit).
+  try_again (exit 3)
+      fix: Run the command again in a moment.
   usage (exit 2)
       fix: Fix what the hint names; the command's --help shows the shape.
   vault_closed (exit 3)

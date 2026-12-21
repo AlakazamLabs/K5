@@ -294,7 +294,7 @@ pub fn study_page() -> String {
         concat!("  ", cli_name!(), " explain               every id, by area"),
         concat!("An App command that is refused prints fix: <the fix> before ", product_name!(), "'s own"),
         "Ask with: line, and its --json error object carries next (the fix) and",
-        concat!("explain (\"", cli_name!(), " explain <id>\"). The exit code each id gives is beside it:"),
+        concat!("explain (\"", cli_name!(), " explain <id>\"). Its exit code is beside each id:"),
         "3 refused; 2 a bad request (fix the call); 1 a build or deploy that",
         concat!("failed (read its report or the deployment's error). ", cli_name!(), " explain itself"),
         "exits 4 for an id it doesn't know.",
