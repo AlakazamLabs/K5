@@ -675,18 +675,26 @@ pub fn start_vm(
     }
 }
 
+/// How long the undo of a failed start waits, under the VM lock, for the
+/// volume to free the jail's blocks (it takes milliseconds). Past it the
+/// lease stays, and the sweep or a release finishes.
+pub(crate) const UNDO_SETTLE: Duration = Duration::from_millis(500);
+
 /// A start failed: undo it with the release every VM gets
 /// ([`release_locked`]), so its files, its caches, its limits and its ids
 /// are given up only once its unit is gone, no process runs as its ids and
 /// the volume shows nothing held by them. Whatever isn't so yet keeps the
 /// lease, with a line, for a release, the sweep or root's next start.
 /// `settle`: the volume frees the jail's blocks a moment after they are
-/// deleted; wait for that once.
+/// deleted; wait for that once, for [`UNDO_SETTLE`] in all. Only if the
+/// jail went: nothing is freed while a unit or a process holds it.
 fn undo_start(h: &VmHost, leases: &mut VmLeaseFile, key: &str, uids: VmUids, settle: bool) {
     let mut r = release_locked(h, leases, key);
-    if settle && matches!(r, Ok(VmRelease::Stopping { .. })) {
-        for (kind, id) in [(QuotaKind::Project, uids.gid), (QuotaKind::User, uids.vmm)] {
-            let _ = h.quota.held(kind, id);
+    if settle && is_freeing(key) {
+        let end = Instant::now() + UNDO_SETTLE;
+        let ids = [(QuotaKind::Project, uids.gid), (QuotaKind::User, uids.vmm)];
+        while Instant::now() < end && ids.iter().any(|(kind, id)| h.quota.used(*kind, *id).is_ok_and(|n| n != 0)) {
+            std::thread::sleep(Duration::from_millis(5));
         }
         r = release_locked(h, leases, key);
     }
@@ -790,6 +798,11 @@ pub const FREEING_LOUD_SECS: u64 = 60;
 fn freeing() -> &'static Mutex<std::collections::BTreeMap<String, (Instant, bool)>> {
     static F: OnceLock<Mutex<std::collections::BTreeMap<String, (Instant, bool)>>> = OnceLock::new();
     F.get_or_init(Default::default)
+}
+
+/// Is `key`'s jail gone and its blocks not yet freed?
+fn is_freeing(key: &str) -> bool {
+    freeing().lock().unwrap_or_else(|e| e.into_inner()).contains_key(key)
 }
 
 /// `key`'s ids still hold `held` at `now`: seconds since that was first
@@ -2483,6 +2496,53 @@ mod tests {
         assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
         assert_eq!(q.quota.limit_of(QuotaKind::User, ids.vmm), Some(0));
         assert_eq!(q.quota.project_of(ino), Some(0));
+    }
+
+    /// The undo of a failed start holds the VM lock only as long as it must:
+    /// no wait for blocks its live VMM still holds, one short wait for blocks
+    /// being freed, and the lease stays if they aren't.
+    #[test]
+    fn an_undo_waits_only_for_blocks_being_freed_and_not_for_long() {
+        let f = fx("undo-wait");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let ids = own(VmUids { vmm: 0, worker: 0, gid: 0 });
+        let reads = || *q.quota.reads.borrow();
+        let at_spawn = std::cell::Cell::new(0);
+        // Its unit is still loaded.
+        let live = op(&f, &key(86));
+        let spawn = |_p: &VmPlan| -> Result<(), String> {
+            q.live.borrow_mut().push(format!("k2vm-{}.service", live.start.key));
+            q.quota.set_usage(QuotaKind::User, ids.vmm, 4096);
+            at_spawn.set(reads());
+            Err("planted: started, then timed out".into())
+        };
+        start_vm(&h, &live, &f.image, NOW, &spawn, node(), &no_link).unwrap_err();
+        assert_eq!(reads(), at_spawn.get(), "nothing to wait for while the unit is there");
+        assert!(leased(&f, &live.start.key));
+        q.live.borrow_mut().clear();
+        q.quota.set_usage(QuotaKind::User, ids.vmm, 0);
+        assert!(matches!(rel(&h, &live.start.key).unwrap(), VmRelease::Released { .. }));
+        // Freed a few reads after the jail goes: the undo finishes.
+        let fail = |_p: &VmPlan| -> Result<(), String> {
+            q.quota.set_usage(QuotaKind::User, ids.vmm, 4096);
+            *q.quota.frees_at.borrow_mut() = Some(reads() + 8);
+            Err("planted unit failure".into())
+        };
+        let soon = op(&f, &key(87));
+        start_vm(&h, &soon, &f.image, NOW, &fail, node(), &no_link).unwrap_err();
+        assert!(!leased(&f, &soon.start.key), "its blocks were freed while the undo waited");
+        // Never freed: one bounded wait.
+        let stuck = |_p: &VmPlan| -> Result<(), String> {
+            q.quota.set_usage(QuotaKind::Project, ids.gid, 4096);
+            q.quota.set_usage(QuotaKind::User, ids.vmm, 4096);
+            Err("planted unit failure".into())
+        };
+        let never = op(&f, &key(88));
+        let t = Instant::now();
+        start_vm(&h, &never, &f.image, NOW, &stuck, node(), &no_link).unwrap_err();
+        assert!(t.elapsed() >= UNDO_SETTLE && t.elapsed() < UNDO_SETTLE * 3, "{:?}", t.elapsed());
+        assert!(leased(&f, &never.start.key));
     }
 
     /// Ids that already hold blocks are refused at a start, and stay leased

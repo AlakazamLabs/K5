@@ -382,6 +382,10 @@ pub mod testing {
         pub inode_limits: RefCell<Vec<(QuotaKind, u32, u64)>>,
         /// Usage to report (else 0).
         pub usage: RefCell<BTreeMap<(u8, u32), u64>>,
+        /// How often a usage was read.
+        pub reads: RefCell<u32>,
+        /// The read from which every usage is 0 (the blocks are freed).
+        pub frees_at: RefCell<Option<u32>>,
         /// `set_project` fails (a filesystem without projects).
         pub fail_project: bool,
     }
@@ -424,6 +428,11 @@ pub mod testing {
             Ok(())
         }
         fn used(&self, kind: QuotaKind, id: u32) -> Result<u64, String> {
+            *self.reads.borrow_mut() += 1;
+            if self.frees_at.borrow().is_some_and(|n| *self.reads.borrow() >= n) {
+                *self.frees_at.borrow_mut() = None;
+                self.usage.borrow_mut().clear();
+            }
             Ok(self.usage.borrow().get(&(k(kind), id)).copied().unwrap_or(0))
         }
         /// No background frees here: no wait.

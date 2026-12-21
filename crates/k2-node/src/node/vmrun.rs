@@ -260,12 +260,13 @@ mod tests {
     }
 
     /// Root holds its VM lock while a VM's unit starts, so the longest
-    /// start (a stalled jailer, stopped, then killed) ends before another
-    /// op of the node's gives up.
+    /// start (a stalled jailer, stopped, then killed, then undone with nft
+    /// away) ends before another op of the node's gives up.
     #[test]
     fn a_stalled_start_ends_inside_an_op_s_time_limit() {
         use crate::admin::vm::{START_SECS, STOP_SECS};
-        assert!(START_SECS + STOP_SECS + 5 <= OP_TIMEOUT.as_secs());
+        let undo = crate::admin::vmnethost::NFT_AWAY + crate::admin::vmops::UNDO_SETTLE;
+        assert!(Duration::from_secs(START_SECS + STOP_SECS + 5) + undo <= OP_TIMEOUT);
     }
 
     #[test]

@@ -978,7 +978,7 @@ pub fn ct_flush_mark(_mark: u32) -> Result<(), String> {
 
 /// How long a read waits for an nft that can't run at all (its package is
 /// being replaced): that says nothing about the tables.
-const NFT_AWAY: Duration = Duration::from_secs(2);
+pub(crate) const NFT_AWAY: Duration = Duration::from_secs(2);
 
 /// `nft -j <args>`, a read. An nft that can't start is tried again for
 /// [`NFT_AWAY`]; one that runs and fails isn't.
