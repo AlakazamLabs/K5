@@ -218,6 +218,7 @@ const URL: &str = "DATABASE_URL";
 
 /// `_db_pg_env`: what libpq reads, from the DSN as the daemon writes it
 /// (`postgres://user:password@host:port/db`); nothing for any other form.
+#[cfg(unix)]
 fn pg_env(url: &str) -> Option<[(&'static str, &str); 5]> {
     let rest = url
         .strip_prefix("postgres://")
@@ -291,6 +292,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn libpq_gets_the_dsn_in_parts() {
         let got = pg_env("postgres://jobs_agent:p:w%40@127.0.0.1:5433/jobs").unwrap();
