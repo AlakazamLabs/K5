@@ -303,7 +303,7 @@ pub fn review_reject(
                     if let Err(e) = atomic_write(&target, &cleaned) {
                         crate::log_debug!("[review-reject] Failed to write cleaned work item: {}", e);
                     }
-                } else if let Err(e) = fs::rename(&path, &target) {
+                } else if let Err(e) = own_file::rename(&project_path, &path, &target) {
                     crate::log_debug!("[review-reject] Failed to move work item: {}", e);
                 }
                 let _ = fs::remove_file(&path);
@@ -392,10 +392,9 @@ pub fn agent_complete(
     let fm = parse_frontmatter(&content);
     let branch = fm.get("branch").cloned().unwrap_or_default();
 
-    let done_dir = agent_work_dir(&project_path, &agent_name, "done");
-    fs::create_dir_all(&done_dir).ok();
-    let dest = done_dir.join(&filename);
-    fs::rename(&item_path, &dest).map_err(|e| format!("Failed to move to done: {}", e))?;
+    // Both ends in the workspace's own folder, the folder made there.
+    let dest = agent_work_dir(&project_path, &agent_name, "done").join(&filename);
+    own_file::rename(&project_path, &item_path, &dest).map_err(|e| format!("Failed to move to done: {}", e))?;
 
     Ok(serde_json::json!({
         "mode": "gated",

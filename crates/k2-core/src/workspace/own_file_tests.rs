@@ -882,3 +882,36 @@ fn a_tray_bundle_in_the_daemons_folder_is_refused() {
     assert!(r.is_err(), "{r:?}");
     assert!(p.holds("secret-bundle").is_empty());
 }
+
+/// An item moved in the inbox, or to `done` by its agent, stays in the
+/// workspace: a folder that is a link out of it takes nothing, and a file
+/// there stays as it is. A plain folder is made and takes it.
+#[test]
+fn a_moved_item_stays_in_the_workspace() {
+    for fence in ["off", "fence"] {
+        let p = Place::new(fence);
+        p.role_here();
+        let dot = crate::workspace_dot_dir(p.path());
+        let in_ws = |d: &Path| d.strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+        fs::create_dir_all(dot.join("inbox")).unwrap();
+        fs::write(dot.join("inbox/NOTES.md"), "# Mine\n").unwrap();
+        let out = p.linked_dir(&in_ws(&dot.join("inbox/away")), "notes/inbox");
+        fs::write(out.join("NOTES.md"), "theirs").unwrap();
+        assert!(crate::inbox::move_item(&p.ws, "NOTES", "away").is_err(), "{fence}");
+        assert_eq!(fs::read_to_string(out.join("NOTES.md")).unwrap(), "theirs");
+        let at = crate::inbox::move_item(&p.ws, "NOTES", "projects").expect("a plain folder");
+        assert_eq!(fs::read_to_string(at).unwrap(), "# Mine\n");
+
+        let work = |f: &str| crate::workspace::scheduler::agent_work_dir(&p.path(), "billing", f);
+        fs::create_dir_all(work("active")).unwrap();
+        fs::write(work("active").join("task"), "mine\n").unwrap();
+        let out = p.linked_dir(&in_ws(&work("done")), "notes/done");
+        fs::write(out.join("task"), "theirs").unwrap();
+        let done = || crate::workspace::reviews::agent_complete(p.path(), "billing".into(), "task".into());
+        assert!(done().is_err(), "{fence}");
+        assert_eq!(fs::read_to_string(out.join("task")).unwrap(), "theirs");
+        fs::remove_file(work("done")).unwrap();
+        done().expect("a plain folder");
+        assert_eq!(fs::read_to_string(work("done").join("task")).unwrap(), "mine\n");
+    }
+}

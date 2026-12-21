@@ -1124,10 +1124,9 @@ pub fn move_item(workspace: &Path, id: &str, to_folder: &str) -> Result<PathBuf,
     if current_folder == to_folder {
         return Ok(src);
     }
-    let dst_dir = folder_path(workspace, to_folder);
-    fs::create_dir_all(&dst_dir).map_err(|e| format!("create folder {to_folder}: {e}"))?;
-    let dst = dst_dir.join(format!("{}.md", id));
-    fs::rename(&src, &dst).map_err(|e| format!("move {id} → {to_folder}: {e}"))?;
+    // Both ends in the workspace's own folder, the folder made there.
+    let dst = folder_path(workspace, to_folder).join(format!("{}.md", id));
+    crate::workspace::own_file::rename(&workspace.to_string_lossy(), &src, &dst).map_err(|e| format!("move {id} → {to_folder}: {e}"))?;
     Ok(dst)
 }
 
