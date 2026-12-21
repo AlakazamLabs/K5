@@ -273,7 +273,7 @@ pub struct NetFacts {
     /// What root noted when it loaded it.
     pub host_note: Option<Note>,
     /// The interfaces.
-    pub links: BTreeSet<String>,
+    pub links: Result<BTreeSet<String>, String>,
     pub host_addrs: Result<Vec<IpAddr>, String>,
     /// Can the kernel flush conntrack by mark ([`ct_flush_ready`])?
     pub ct_flush: Result<(), String>,
@@ -286,8 +286,10 @@ pub fn net_ready(net: Option<&VmNetConfig>, max_vms: u32, f: &NetFacts) -> Resul
     let net = net.ok_or("no [microvm.net]: VMs get network none only")?;
     let p = net.check(max_vms)?;
     let mut why = Vec::new();
-    if !f.links.contains(&p.uplink) {
-        why.push(format!("the uplink {} isn't here", p.uplink));
+    match &f.links {
+        Ok(l) if l.contains(&p.uplink) => {}
+        Ok(_) => why.push(format!("the uplink {} isn't here", p.uplink)),
+        Err(e) => why.push(e.clone()),
     }
     match (&f.host_addrs, &p.egress) {
         // Each VM's table blocks them all.
@@ -690,6 +692,10 @@ pub fn del_argv(tap: &str) -> Vec<String> {
 
 /// `/proc/sys` path of an interface's setting.
 fn conf(v: &str, ifname: &str, what: &str) -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = planted::progs() {
+        return d.join("net").join(v).join("conf").join(ifname).join(what);
+    }
     Path::new("/proc/sys/net").join(v).join("conf").join(ifname).join(what)
 }
 
@@ -725,7 +731,8 @@ pub trait VmNetHost {
     /// (conntrack, by its mark), its table; the uplink's forwarding once no
     /// VM tap is left. Nothing to do for a VM that has none, on a host with
     /// no nft or whose nft can't list tables too: its release never waits
-    /// for a network it hasn't.
+    /// for a network it hasn't. An error, and nothing taken, while the
+    /// interfaces can't be read.
     fn down(&self, key: &str) -> Result<(), String>;
     /// Remove every VM table and tap whose key isn't in `live`. Lines to log.
     fn sweep(&self, live: &[String]) -> Vec<String>;
@@ -790,6 +797,10 @@ fn run(name: &str, args: &[String], stdin: Option<&str>) -> Result<String, Strin
 }
 
 fn ip(args: &[String]) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(r) = planted::ip(args) {
+        return r;
+    }
     run("ip", args, None).map(|_| ())
 }
 
@@ -1066,15 +1077,28 @@ fn read_sysctl(p: &Path) -> Result<String, String> {
         .map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// The interfaces now.
-pub fn links_now() -> BTreeSet<String> {
-    std::fs::read_dir("/sys/class/net")
-        .map(|d| d.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).collect())
-        .unwrap_or_default()
+/// The interfaces now. One that can't be listed is an error, never an
+/// interface that isn't there: a table goes only once its VM's tap is
+/// gone, and the watch closes every tap it sees.
+pub fn links_now() -> Result<BTreeSet<String>, String> {
+    #[cfg(test)]
+    if let Some(r) = planted::links() {
+        return r;
+    }
+    links_in(Path::new("/sys/class/net"))
 }
 
-fn vm_taps_now() -> BTreeSet<String> {
-    links_now().into_iter().filter(|l| is_vm_table(l)).collect()
+fn links_in(dir: &Path) -> Result<BTreeSet<String>, String> {
+    let bad = |e: std::io::Error| format!("the interfaces can't be read: {}: {e}", dir.display());
+    let mut out = BTreeSet::new();
+    for e in std::fs::read_dir(dir).map_err(bad)? {
+        out.insert(e.map_err(bad)?.file_name().to_string_lossy().into_owned());
+    }
+    Ok(out)
+}
+
+fn vm_taps_now() -> Result<BTreeSet<String>, String> {
+    Ok(links_now()?.into_iter().filter(|l| is_vm_table(l)).collect())
 }
 
 /// Every address on every interface now, with its interface. An error is
@@ -1243,7 +1267,7 @@ impl SystemNet {
     /// The uplink's forwarding off (the noted one and the config's), once
     /// no VM tap is left.
     fn uplink_off_if_idle(&self) -> Result<(), String> {
-        if !vm_taps_now().is_empty() {
+        if !vm_taps_now()?.is_empty() {
             return Ok(());
         }
         let ups = uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str()));
@@ -1268,7 +1292,7 @@ impl SystemNet {
         let n = p.vm(key, index, blockable_addrs(p)?);
         let names = n.names()?;
         let script = vm_table(&n)?;
-        if links_now().contains(&names.tap) {
+        if links_now()?.contains(&names.tap) {
             return Err(format!("{} already exists", names.tap));
         }
         networked().insert(names.tap.clone());
@@ -1334,9 +1358,10 @@ impl VmNetHost for SystemNet {
         // can't be listed don't hold up any other VM: a table one left from
         // before this root's start matches no traffic, and the sweep at its
         // next start takes it. Nor is nft waited for: the VM lock is held.
-        let known = links_now().contains(&tap) || networked().contains(&tap);
+        let mut there = links_now()?.contains(&tap);
+        let known = there || networked().contains(&tap);
         let tables = self.tables_here(if known { NFT_AWAY } else { Duration::ZERO });
-        if links_now().contains(&tap) {
+        if there {
             networked().insert(tap.clone());
             let _ = write_sysctl(&forwarding_path(&tap), "0");
             if let Err(e) = ip(&del_argv(&tap)) {
@@ -1344,10 +1369,14 @@ impl VmNetHost for SystemNet {
                 let _ = ip(&link_argv(&tap, false));
                 errs.push(e);
             }
+            there = links_now().map(|l| l.contains(&tap)).unwrap_or_else(|e| {
+                errs.push(e);
+                true
+            });
         }
         let halves = tables.as_ref().map_or(&[][..], |t| t.families(&tap));
         let had = networked().contains(&tap) || !halves.is_empty();
-        if had && !links_now().contains(&tap) {
+        if had && !there {
             // Its flows, then its table: a flow it left would reach the next
             // VM on its /30. A failed flush keeps the table (its to_vm still
             // wants the mark) and so the lease, and the next try flushes
@@ -1379,8 +1408,12 @@ impl VmNetHost for SystemNet {
     }
 
     fn sweep(&self, live: &[String]) -> Vec<String> {
+        let taps = match vm_taps_now() {
+            Ok(t) => t,
+            Err(e) => return vec![format!("VM network: {e}; nothing swept")],
+        };
         let tables = self.tables_here(NFT_AWAY);
-        let plan = sweep_plan(&vm_taps_now(), tables.as_ref().ok().map(Tables::vm).as_ref(), live);
+        let plan = sweep_plan(&taps, tables.as_ref().ok().map(Tables::vm).as_ref(), live);
         let mut out = Vec::new();
         for tap in &plan.taps {
             let _ = write_sysctl(&forwarding_path(tap), "0");
@@ -1395,7 +1428,13 @@ impl VmNetHost for SystemNet {
         if let Err(e) = &tables {
             out.push(format!("VM network: {e}"));
         }
-        let links = links_now();
+        let links = match links_now() {
+            Ok(l) => l,
+            Err(e) => {
+                out.push(format!("VM network: {e}; every table stays"));
+                return out;
+            }
+        };
         let (drop, keep) = tables_to_drop(&plan.tables, &links);
         for table in &keep {
             out.push(format!("VM network: table {table} stays: its tap is still there"));
@@ -1468,7 +1507,11 @@ impl SystemNet {
         let ups = uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str()));
         // Listed only if it may go, and not waited for: the next release or
         // root's next start looks again.
-        let may = retire_host(self.plan.is_some(), !vm_taps_now().is_empty(), ups.iter().any(|u| forwarding_on(u)), true);
+        let taps_left = match vm_taps_now() {
+            Ok(t) => !t.is_empty(),
+            Err(e) => return Some(format!("VM network: {e}; {HOST_TABLE} stays")),
+        };
+        let may = retire_host(self.plan.is_some(), taps_left, ups.iter().any(|u| forwarding_on(u)), true);
         if !may || !self.tables_here(Duration::ZERO).is_ok_and(|t| t.inet().contains(HOST_TABLE)) {
             return None;
         }
@@ -1523,7 +1566,7 @@ pub fn retire(state_dir: &Path, live: &[String]) -> Vec<String> {
         link: tap_argvs,
     };
     let ours = net.tables_here(NFT_AWAY).is_ok_and(|t| t.inet().contains(HOST_TABLE) || !t.vm().is_empty());
-    if vm_taps_now().is_empty() && !ours {
+    if vm_taps_now().is_ok_and(|t| t.is_empty()) && !ours {
         return vec![];
     }
     net.sweep(live)
@@ -1564,9 +1607,10 @@ fn uplinks(state_dir: &Path, plan_uplink: Option<&str>) -> BTreeSet<String> {
 /// Fail closed: forwarding off on the uplink and every VM tap, and every VM
 /// tap's link down, so a guest reaches nothing, not even the host by its
 /// gateway, while its table can't be vouched for. Lines to log, only if
-/// something was open.
+/// something was open. While the interfaces can't be read, the taps are
+/// those root knows of: the uplink closes in any case.
 pub fn close_all(state_dir: &Path, plan_uplink: Option<&str>, why: &str) -> Vec<String> {
-    let taps = vm_taps_now();
+    let taps = vm_taps_now().unwrap_or_else(|_| networked().iter().cloned().chain(noted_lock().keys().filter(|t| is_vm_table(t)).cloned()).collect());
     let ups = uplinks(state_dir, plan_uplink);
     let was_open = taps.iter().any(|t| link_up_now(t) || forwarding_on(t)) || ups.iter().any(|u| forwarding_on(u));
     let mut errs = Vec::new();
@@ -1606,10 +1650,12 @@ pub fn close_all(state_dir: &Path, plan_uplink: Option<&str>, why: &str) -> Vec<
 /// table, each holding what root loads ([`bad_tables`])? If that can't be
 /// checked or isn't so, close everything.
 pub fn guard(net: &SystemNet) -> Vec<String> {
-    let taps = vm_taps_now();
-    if taps.is_empty() {
-        return vec![];
-    }
+    let close = |why: &str| close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), why);
+    let taps = match vm_taps_now() {
+        Ok(t) if t.is_empty() => return vec![],
+        Ok(t) => t,
+        Err(e) => return close(&e),
+    };
     // Under the notes' lock: never a table half way through root's load.
     let why = {
         let n = noted_lock();
@@ -1617,13 +1663,18 @@ pub fn guard(net: &SystemNet) -> Vec<String> {
             (None, _) => Some("no valid [microvm.net]".to_string()),
             (_, Err(e)) => Some(format!("the tables can't be read: {e}")),
             (Some(p), Ok(t)) => {
-                let bad = still_bad(bad_tables(p, &taps, &t.inet(), &table_json, &n), &vm_taps_now());
+                let bad = bad_tables(p, &taps, &t.inet(), &table_json, &n);
+                // Taps that can't be listed again haven't gone.
+                let bad = match vm_taps_now() {
+                    Ok(after) => still_bad(bad, &after),
+                    Err(_) => bad,
+                };
                 (!bad.is_empty()).then(|| bad_why(&bad))
             }
         }
     };
     match why {
-        Some(w) => close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), &w),
+        Some(w) => close(&w),
         None => vec![],
     }
 }
@@ -1697,14 +1748,17 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
         return close_all(&net.state_dir, None, "no valid [microvm.net]");
     };
     let mut out = Vec::new();
-    let links = links_now();
+    let links = match links_now() {
+        Ok(l) => l,
+        Err(e) => return close_all(&net.state_dir, Some(&p.uplink), &e),
+    };
     let vms: Vec<(String, u32, String)> = live
         .iter()
         .map(|(k, i)| (k.clone(), *i, tap_name(k)))
         .filter(|(_, _, t)| links.contains(t))
         .collect();
     // A VM tap with no live lease routes nothing until the sweep takes it.
-    for t in vm_taps_now().iter().filter(|t| !vms.iter().any(|v| &v.2 == *t)) {
+    for t in links.iter().filter(|l| is_vm_table(l) && !vms.iter().any(|v| &v.2 == *l)) {
         if link_up_now(t) || forwarding_on(t) {
             let _ = write_sysctl(&forwarding_path(t), "0");
             let _ = ip(&link_argv(t, false));
@@ -1970,6 +2024,10 @@ pub(crate) mod planted {
         flushed: Vec<String>,
         flush_fails: bool,
         addrs_fail: bool,
+        /// The interfaces, and how many reads of them still work.
+        links: Option<(BTreeSet<String>, u32)>,
+        ips: Vec<String>,
+        ip_fails: bool,
     }
 
     thread_local!(static S: RefCell<State> = RefCell::default());
@@ -1983,6 +2041,33 @@ pub(crate) mod planted {
             s.progs.as_ref()?;
             s.flushed.push(tap.to_string());
             Some(if s.flush_fails { Err("planted flush failure".into()) } else { Ok(()) })
+        })
+    }
+
+    pub fn links() -> Option<Result<BTreeSet<String>, String>> {
+        S.with_borrow_mut(|s| {
+            let (l, reads) = s.links.as_mut()?;
+            if *reads == 0 {
+                return Some(Err("the interfaces can't be read: planted".into()));
+            }
+            *reads -= 1;
+            Some(Ok(l.clone()))
+        })
+    }
+
+    /// `ip` on the planted interfaces: a link deleted is gone from them.
+    pub fn ip(args: &[String]) -> Option<Result<(), String>> {
+        S.with_borrow_mut(|s| {
+            let fails = s.ip_fails;
+            let (l, _) = s.links.as_mut()?;
+            s.ips.push(args.join(" "));
+            if fails {
+                return Some(Err("planted ip failure".into()));
+            }
+            if args[..3] == ["link", "del", "dev"] {
+                l.remove(&args[3]);
+            }
+            Some(Ok(()))
         })
     }
 
@@ -2049,6 +2134,25 @@ esac
         }
         pub fn flush_fails(&self, yes: bool) {
             S.with_borrow_mut(|s| s.flush_fails = yes);
+        }
+        /// These interfaces, for `reads` reads; then they can't be read.
+        pub fn links(&self, names: &[&str], reads: u32) {
+            S.with_borrow_mut(|s| s.links = Some((names.iter().map(|n| n.to_string()).collect(), reads)));
+            for n in names {
+                let d = self.dir.join("net/ipv4/conf").join(n);
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(d.join("forwarding"), "1").unwrap();
+            }
+        }
+        pub fn ip_fails(&self, yes: bool) {
+            S.with_borrow_mut(|s| s.ip_fails = yes);
+        }
+        /// The `ip` commands since the last look.
+        pub fn ips(&self) -> Vec<String> {
+            S.with_borrow_mut(|s| std::mem::take(&mut s.ips))
+        }
+        pub fn forwards(&self, link: &str) -> bool {
+            std::fs::read_to_string(self.dir.join("net/ipv4/conf").join(link).join("forwarding")).unwrap() == "1"
         }
         pub fn no_addrs(&self) {
             S.with_borrow_mut(|s| s.addrs_fail = true);
@@ -2171,6 +2275,97 @@ mod tests {
         let uids = VmUids { vmm: 2_000_000_001, worker: 2_000_000_002, gid: 2_000_000_000 };
         assert!(net.up_steps(&format!("{}-g1", "0e".repeat(16)), 0, uids).unwrap_err().contains("getifaddrs"));
         assert_eq!(h.loads(), "");
+    }
+
+    /// Interfaces that can't be read are an error, and every caller fails
+    /// closed: a release takes nothing and keeps its lease, no table goes
+    /// whose tap may still be there, no VM starts with a network, and the
+    /// watch closes the uplink and every tap root knows of.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn interfaces_that_can_t_be_read_close_everything() {
+        assert!(links_in(Path::new("/no/such/folder")).unwrap_err().starts_with("the interfaces can't be read: /no/such/folder"));
+        assert!(links_in(Path::new("/sys/class/net")).unwrap().contains("lo"));
+        let key = format!("{}-g1", "1a".repeat(16));
+        let tap = tap_name(&key);
+        let both = [format!("arp.{tap}"), format!("inet.{tap}")];
+        let halves: Vec<&str> = both.iter().map(String::as_str).collect();
+        let h = planted::Host::with_nft("no-links", &halves);
+        let net = h.net(Some(net_plan_with_uplink("planted0")));
+        let known = ["lo", "planted0", tap.as_str()];
+        // The release: before it takes anything, and after the tap went.
+        h.links(&known, 0);
+        assert!(net.down(&key).unwrap_err().contains("the interfaces can't be read"));
+        assert!(h.ips().is_empty() && h.flushed().is_empty() && h.loads().is_empty() && h.forwards("planted0"));
+        h.links(&known, 1);
+        assert!(net.down(&key).unwrap_err().contains("the interfaces can't be read"));
+        assert_eq!((h.tables(), h.flushed()), (both.to_vec(), vec![]), "its tap may still be there");
+        assert!(networked().contains(&tap));
+        h.links(&["lo", "planted0"], 9);
+        assert_eq!(net.down(&key), Ok(()));
+        assert_eq!((h.tables(), h.flushed()), (vec![], vec![tap.clone()]));
+        // The sweep, the same two moments.
+        for reads in [0, 1] {
+            halves.iter().for_each(|t| h.flag(&format!("tables/{t}")));
+            h.links(&known, reads);
+            h.ips();
+            let l = net.sweep(&[]).concat();
+            assert!(l.contains(["the interfaces can't be read: planted; nothing swept", "every table stays"][reads as usize]), "{l}");
+            assert_eq!((h.tables(), h.flushed()), (both.to_vec(), vec![]));
+            assert_eq!(h.ips().len(), reads as usize);
+        }
+        // A root start with no `[microvm]` says so, with no table of ours to
+        // see too, and removes nothing.
+        halves.iter().for_each(|t| h.unflag(&format!("tables/{t}")));
+        h.links(&known, 0);
+        assert!(retire(&h.dir, &[]).concat().contains("nothing swept"));
+        halves.iter().for_each(|t| h.flag(&format!("tables/{t}")));
+        h.flag(&format!("tables/inet.{HOST_TABLE}"));
+        h.links(&known, 0);
+        assert!(retire(&h.dir, &[]).concat().contains("the interfaces can't be read"));
+        assert!(h.net(None).retire_host_if_idle().unwrap().contains(&format!("{HOST_TABLE} stays")));
+        assert_eq!(h.tables().len(), 3);
+        // A start.
+        let uids = VmUids { vmm: 2_000_000_001, worker: 2_000_000_002, gid: 2_000_000_000 };
+        assert!(net.up_steps(&key, 0, uids).unwrap_err().contains("the interfaces can't be read"));
+        assert!(facts_now(false).links.is_err());
+        // The watch: both looks close the uplink and the tap root brought up.
+        networked().insert(tap.clone());
+        let off = |n: &SystemNet, look: &dyn Fn(&SystemNet) -> Vec<String>| {
+            h.links(&known, 0);
+            h.ips();
+            let l = look(n).concat();
+            assert!(l.contains("CLOSED (the interfaces can't be read"), "{l}");
+            assert!(!h.forwards("planted0") && !h.forwards(&tap));
+            assert!(h.ips().contains(&format!("link set dev {tap} down")));
+        };
+        off(&net, &guard);
+        off(&net, &|n| refresh(n, &[(key.clone(), 0)]));
+        // A second look at the taps that fails doesn't excuse a lost table.
+        h.unflag(&format!("tables/{}", both[1]));
+        h.links(&known, 1);
+        let l = guard(&net).concat();
+        assert!(l.contains(&format!("{tap} (gone)")), "{l}");
+        networked().remove(&tap);
+    }
+
+    /// A tap that can't be deleted keeps its table and its lease.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_tap_that_stays_keeps_its_table() {
+        let key = format!("{}-g1", "1b".repeat(16));
+        let tap = tap_name(&key);
+        let both = [format!("arp.{tap}"), format!("inet.{tap}")];
+        let h = planted::Host::with_nft("tap-stays", &[&both[0], &both[1]]);
+        let net = h.net(None);
+        h.links(&["lo", &tap], 99);
+        h.ip_fails(true);
+        assert!(net.down(&key).unwrap_err().contains("planted ip failure"));
+        assert_eq!((h.tables(), h.flushed()), (both.to_vec(), vec![]));
+        assert!(!h.forwards(&tap) && h.ips().contains(&format!("link set dev {tap} down")));
+        h.ip_fails(false);
+        assert_eq!(net.down(&key), Ok(()));
+        assert_eq!((h.tables(), h.flushed()), (vec![], vec![tap]));
     }
 
     /// A start whose table loads but can't be listed is undone like any VM
@@ -2301,7 +2496,7 @@ mod tests {
             // Each table of ours as the watch judges it (empty: all hold
             // what root loads).
             "holds" => {
-                let taps: Vec<String> = vm_taps_now().into_iter().collect();
+                let taps: Vec<String> = vm_taps_now().unwrap().into_iter().collect();
                 let tables = tables_now().unwrap().inet();
                 bad_tables(&plan, &taps, &tables, &table_json, &BTreeMap::new())
                     .into_iter()
@@ -2344,7 +2539,7 @@ mod tests {
             foreign_forward: Ok(vec![]),
             host_table: Ok(Some(HOST_JSON.into())),
             host_note: None,
-            links: ["lo", "eno1"].iter().map(|s| s.to_string()).collect(),
+            links: Ok(["lo", "eno1"].iter().map(|s| s.to_string()).collect()),
             host_addrs: Ok(vec!["203.0.113.154".parse().unwrap()]),
             ct_flush: Ok(()),
             arp: Ok(()),
@@ -2515,10 +2710,17 @@ mod tests {
             ),
             (
                 NetFacts {
-                    links: BTreeSet::new(),
+                    links: Ok(BTreeSet::new()),
                     ..facts()
                 },
                 "uplink eno1 isn't here",
+            ),
+            (
+                NetFacts {
+                    links: Err("the interfaces can't be read: /sys/class/net: Too many open files".into()),
+                    ..facts()
+                },
+                "the interfaces can't be read: /sys/class/net",
             ),
         ];
         for (f, want) in cases {
