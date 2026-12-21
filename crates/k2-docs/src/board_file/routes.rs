@@ -6,12 +6,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{BufReader, Seek as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use base64::Engine as _;
-use k2_mpc_board::{json as fj, package_guard_of, Blob, Board, Id, Limits, Mode, On, Package, Person, Refusal, RefusalCode, Sha256, MIN_READER};
+use k2_mpc_board::{json as fj, package_guard_of, read_header, Blob, Board, Id, Limits, Mode, On, Package, Person, Refusal, RefusalCode, Sha256, MIN_READER};
 use k2_mpc_board_bridge::json::{answer_json, refused_json};
 use k2_mpc_board_bridge::kit::errors::Value as KValue;
 use k2_mpc_board_bridge::parse::CallKind;
@@ -25,6 +26,7 @@ use crate::docs::caller::{refusal, DocCaller};
 use crate::docs::host::DocRights;
 use crate::docs::target::{self, Target};
 use save::{Me, SaveFail, SaveInput};
+use k2_core::turns::{Turn, Turns};
 use k2_core::{cli_name, product_name};
 
 pub const PREFIX: &str = "/cli/board/file/";
@@ -53,9 +55,14 @@ const MAX_BODY: usize = 12 * 1024 * 1024;
 const MAX_RESCUE_BODY: usize = 300 * 1024 * 1024;
 /// The largest `board.json` a `read` opens without `allowLarge`.
 const TAB_BOARD_BYTES: u64 = 32 * 1024 * 1024;
-/// How many bytes of boards may be open at once, so a hostile file or a saving
-/// agent can't starve the daemon. One file over this still runs, alone.
+/// How many bytes of boards may be open at once, counted unzipped ([`unzipped`]),
+/// so one file or a saving agent can't starve the daemon. One file over this
+/// still runs, alone.
 const OPEN_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
+/// How many calls wait for room in it, and how long: past either the answer is
+/// `429 boards_busy`.
+const BUDGET_LINE: usize = 32;
+const BUDGET_WAIT: Duration = Duration::from_secs(60);
 
 /// The body cap for one request.
 pub fn max_body(path: &str) -> usize {
@@ -118,37 +125,76 @@ fn failed(f: &SaveFail) -> CliResponse {
 
 // ---------- the budget ----------
 
-struct Budget {
-    used: Mutex<u64>,
-    freed: Condvar,
+static BUDGET: Turns = Turns::new(OPEN_BUDGET_BYTES, BUDGET_LINE);
+
+/// Room for `bytes` in the budget, in the order the calls came. A call takes
+/// one charge for everything it opens, and no other while it holds it.
+fn spent(bytes: u64) -> Result<Turn<'static>, CliResponse> {
+    BUDGET
+        .take(bytes, BUDGET_WAIT)
+        .ok_or_else(|| CliResponse::busy("boards_busy", "other boards are being read or saved on this server; try again shortly", 5))
 }
 
-struct Spent(u64);
-
-fn budget() -> &'static Budget {
-    static B: OnceLock<Budget> = OnceLock::new();
-    B.get_or_init(|| Budget { used: Mutex::new(0), freed: Condvar::new() })
+/// What reading a file's manifest may take: held only while it is read, never
+/// with another charge, so two readers can't wait for each other.
+fn manifest_spent() -> Result<Turn<'static>, CliResponse> {
+    spent(Limits::V1.manifest_bytes)
 }
 
-impl Spent {
-    fn take(bytes: u64) -> Spent {
-        let want = bytes.min(OPEN_BUDGET_BYTES);
-        let b = budget();
-        let mut used = b.used.lock().unwrap_or_else(|p| p.into_inner());
-        while *used + want > OPEN_BUDGET_BYTES {
-            used = b.freed.wait(used).unwrap_or_else(|p| p.into_inner());
+/// A board's size unzipped, as its zip's directory and manifest give it (both
+/// checked against each other's sizes when a part is read), the manifest
+/// itself included. A file that doesn't read as a board is its size on disk:
+/// what opens it next says why.
+fn unzipped(path: &Path) -> Result<u64, CliResponse> {
+    let on_disk = fs::metadata(path).map_err(|e| io_refusal(&e))?.len();
+    let mut f = File::open(path).map_err(|e| io_refusal(&e))?;
+    let _spent = manifest_spent()?;
+    // Its own size from the zip's directory, else the most a manifest may be.
+    let manifest = zip_entry_size(&mut f, "manifest.json").unwrap_or(Limits::V1.manifest_bytes);
+    f.rewind().map_err(|e| io_refusal(&e))?;
+    let parts = read_header(BufReader::new(f), &Limits::V1).map_or(0, |h| h.parts.iter().map(|p| p.bytes).fold(manifest, u64::saturating_add));
+    Ok(on_disk.max(parts))
+}
+
+/// The unzipped size of `name` as the zip's central directory states it. `None`
+/// when the directory doesn't read (the open that follows says why).
+fn zip_entry_size(f: &mut File, name: &str) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    const END: u32 = 0x0605_4b50;
+    const ENTRY: u32 = 0x0201_4b50;
+    let len = f.seek(SeekFrom::End(0)).ok()?;
+    let tail = len.min(22 + 0xFFFF);
+    f.seek(SeekFrom::Start(len - tail)).ok()?;
+    let mut t = vec![0u8; tail as usize];
+    f.read_exact(&mut t).ok()?;
+    let u16_at = |b: &[u8], i: usize| b.get(i..i + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+    let u32_at = |b: &[u8], i: usize| b.get(i..i + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let end = (0..t.len().saturating_sub(21)).rev().find(|&i| u32_at(&t, i) == Some(END))?;
+    let (size, at) = (u32_at(&t, end + 12)?, u32_at(&t, end + 16)?);
+    // A directory past this is no board's (its manifest alone is smaller).
+    if size > 16 << 20 {
+        return None;
+    }
+    f.seek(SeekFrom::Start(u64::from(at))).ok()?;
+    let mut d = vec![0u8; size as usize];
+    f.read_exact(&mut d).ok()?;
+    let mut i = 0;
+    while u32_at(&d, i) == Some(ENTRY) {
+        let usize_ = u32_at(&d, i + 24)?;
+        let (n, x, c) = (usize::from(u16_at(&d, i + 28)?), usize::from(u16_at(&d, i + 30)?), usize::from(u16_at(&d, i + 32)?));
+        if d.get(i + 46..i + 46 + n)? == name.as_bytes() {
+            return (usize_ != u32::MAX).then_some(u64::from(usize_));
         }
-        *used += want;
-        Spent(want)
+        i += 46 + n + x + c;
     }
+    None
 }
 
-impl Drop for Spent {
-    fn drop(&mut self) {
-        let b = budget();
-        *b.used.lock().unwrap_or_else(|p| p.into_inner()) -= self.0;
-        b.freed.notify_all();
-    }
+/// The save guard of the file at `path`, its manifest charged to the budget.
+fn guard_at(path: &Path) -> Result<Sha256, CliResponse> {
+    let f = File::open(path).map_err(|e| io_refusal(&e))?;
+    let _spent = manifest_spent()?;
+    package_guard_of(BufReader::new(f), &Limits::V1).map_err(|e| refused(&e))
 }
 
 // ---------- the caller ----------
@@ -293,6 +339,12 @@ pub fn handle(method: &str, path: &str, params: &HashMap<String, String>, body: 
     if !is_post && !method.eq_ignore_ascii_case("GET") {
         return CliResponse { status: "405 Method Not Allowed", content_type: "application/json", body: r#"{"error":"GET or POST only"}"#.to_string() };
     }
+    // A rescue's body is a whole board: charged before it is parsed, until the
+    // copy is written.
+    let _spent = match (path == COPY_RESCUE).then(|| spent(body.len() as u64)).transpose() {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let parsed = if body.is_empty() {
         Value::Object(Map::new())
     } else {
@@ -366,8 +418,7 @@ fn info(input: &Input, caller: &DocCaller) -> Result<CliResponse, CliResponse> {
     if meta.len() == 0 {
         return Ok(ok(json!({ "empty": true, "bytes": 0, "mtimeMs": mtime_ms(&meta), "canWrite": write })));
     }
-    let f = File::open(&t.abs).map_err(|e| io_refusal(&e))?;
-    let guard = package_guard_of(BufReader::new(f), &Limits::V1).map_err(|e| refused(&e))?;
+    let guard = guard_at(&t.abs)?;
     Ok(ok(json!({ "hash": guard.to_string(), "bytes": meta.len(), "mtimeMs": mtime_ms(&meta), "canWrite": write })))
 }
 
@@ -384,14 +435,12 @@ fn read(input: &Input, caller: &DocCaller) -> Result<CliResponse, CliResponse> {
         return Ok(ok(json!({ "empty": true })));
     }
     if let Some(have) = input.str("ifHash").filter(|h| !h.is_empty()) {
-        let f = File::open(&t.abs).map_err(|e| io_refusal(&e))?;
-        let guard = package_guard_of(BufReader::new(f), &Limits::V1).map_err(|e| refused(&e))?;
-        if guard.to_string() == have {
+        if guard_at(&t.abs)?.to_string() == have {
             return Ok(ok(json!({ "same": true, "hash": have })));
         }
     }
     sweep_once(&t.abs);
-    let _spent = Spent::take(meta.len());
+    let _spent = spent(unzipped(&t.abs)?)?;
     let limits = if input.flag("allowLarge") { Limits::V1 } else { Limits { board_json_bytes: TAB_BOARD_BYTES, ..Limits::V1 } };
     let f = File::open(&t.abs).map_err(|e| io_refusal(&e))?;
     let pkg = match Package::open(BufReader::new(f), &limits) {
@@ -526,8 +575,7 @@ fn save_route(input: &Input, caller: &DocCaller) -> Result<CliResponse, CliRespo
     if ops > MAX_OPS {
         return Err(refusal("400 Bad Request", "too_many", format!("one save is at most {MAX_OPS} ops")));
     }
-    let bytes = fs::metadata(&t.abs).map_err(|e| io_refusal(&e))?.len();
-    let _spent = Spent::take(bytes);
+    let _spent = spent(unzipped(&t.abs)?)?;
     let me = me_for_write(&t.abs, caller)?;
     let owner = stage::owner_of(&caller.pid());
     let staged = |h: &Sha256| stage::get(&owner, h);
@@ -701,8 +749,7 @@ fn verb(input: &Input, caller: &DocCaller) -> Result<CliResponse, CliResponse> {
     if change {
         need_edit(r)?;
     }
-    let bytes = fs::metadata(&t.abs).map_err(|e| io_refusal(&e))?.len();
-    let _spent = Spent::take(bytes);
+    let _spent = spent(unzipped(&t.abs)?)?;
     let who = |p: &Path| -> Option<k2_mpc_board::verbs::Me> {
         let pkg = Package::open(BufReader::new(File::open(p).ok()?), &Limits::V1).ok()?;
         let me = me_of(caller, pkg.board(), &pkg.manifest().lineage.to_hex()).ok()?;
@@ -751,6 +798,9 @@ fn merge(input: &Input, caller: &DocCaller) -> Result<CliResponse, CliResponse> 
     if base.abs == t.abs || copy.abs == t.abs {
         return Err(bad("the base and the copy are other files than the one merged into"));
     }
+    // Three boards are open at once: one charge for all of them.
+    let all = unzipped(&t.abs)?.saturating_add(unzipped(&base.abs)?).saturating_add(unzipped(&copy.abs)?);
+    let _spent = spent(all)?;
     let a = save::merge_into(&t.abs, &base.abs, &copy.abs).map_err(|f| failed(&f))?;
     let hash = a.get("hash").and_then(Value::as_str).unwrap_or("").to_string();
     if a.get("wrote") == Some(&json!(true)) {
@@ -895,14 +945,12 @@ fn blob(input: &Input, caller: &DocCaller) -> Result<CliResponse, CliResponse> {
     need_read(rights(caller, &t, input.str("workspace").as_deref())?)?;
     let text = input.str("hash").ok_or_else(|| bad("hash is required"))?;
     let hash = Sha256::parse(&text).map_err(|_| bad(format!("{text} isn't a blob's hash")))?;
-    let f = File::open(&t.abs).map_err(|e| io_refusal(&e))?;
-    let guard = package_guard_of(BufReader::new(f), &Limits::V1).map_err(|e| refused(&e))?;
+    let guard = guard_at(&t.abs)?;
     let cached = blob_cache().lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|c| c.0 == t.abs && c.1 == guard && c.2 == hash).map(|c| c.3.clone());
     let b = match cached {
         Some(b) => b,
         None => {
-            let meta = fs::metadata(&t.abs).map_err(|e| io_refusal(&e))?;
-            let _spent = Spent::take(meta.len());
+            let _spent = spent(unzipped(&t.abs)?)?;
             let f = File::open(&t.abs).map_err(|e| io_refusal(&e))?;
             let mut pkg = Package::open(BufReader::new(f), &Limits::V1).map_err(|e| refused(&e))?;
             let b = Arc::new(pkg.read_blob(&hash).map_err(|e| refused(&e))?);
@@ -981,6 +1029,7 @@ fn copy(input: &Input, caller: &DocCaller) -> Result<CliResponse, CliResponse> {
     let to = PathBuf::from(input.str("to").ok_or_else(|| bad("to is required"))?);
     copy_folder(input, caller, &to)?;
     let groups = groups_of(input)?;
+    let _spent = spent(unzipped(&t.abs)?)?;
     let me = me_for_write(&t.abs, caller)?;
     let owner = stage::owner_of(&caller.pid());
     let staged = |h: &Sha256| stage::get(&owner, h);
@@ -1053,6 +1102,68 @@ mod list_tests {
             found(&root),
             [".k2/prds/Flow.k5board", ".k2/wiki/Map.k5board", "Plan.k5board", "a/b/c/d/e/f/Six.k5board", "docs/Roadmap.K5BOARD"]
         );
+        fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    /// A board is charged what it unzips to, not what it weighs on disk; a file
+    /// that is no board is charged as it lies there.
+    #[test]
+    fn a_board_is_charged_its_unzipped_size() {
+        use k2_mpc_board::{write, Lineage, MemParts, WriteMeta};
+        let root = scratch("charge");
+        let mut board = Board::empty();
+        let text: String = (0..400_000u32).map(|n| format!("{n} ")).collect();
+        board.settings.insert("note".into(), fj::Value::Str(text.clone()));
+        let mut out = Vec::new();
+        write(&mut out, &WriteMeta::new(Lineage::from_bytes([3; 16])), &board, &mut MemParts::new(), &Limits::V1).expect("a board");
+        let p = root.join("a.k5board");
+        fs::write(&p, &out).expect("write");
+        let n = unzipped(&p).unwrap_or_else(|r| panic!("{}", r.body));
+        assert!(n >= text.len() as u64 && n > 2 * out.len() as u64, "{n} for {} bytes on disk", out.len());
+        let manifest = zip_entry_size(&mut File::open(&p).expect("open"), "manifest.json").expect("the manifest's size");
+        let parts: u64 = read_header(BufReader::new(File::open(&p).expect("open")), &Limits::V1).expect("a header").parts.iter().map(|x| x.bytes).sum();
+        assert!(manifest > 0 && n == parts + manifest, "the manifest counts too: {n} = {parts} + {manifest}");
+        let other = root.join("b.k5board");
+        fs::write(&other, b"not a board").expect("write");
+        assert_eq!(unzipped(&other).unwrap_or_else(|r| panic!("{}", r.body)), 11);
+        fs::remove_dir_all(&root).expect("clean up");
+    }
+
+    /// Merging, copying and rescuing open whole boards, so they wait for room in
+    /// the budget as a read does.
+    #[test]
+    fn merge_copy_and_rescue_are_charged_too() {
+        use k2_mpc_board::{write, Lineage, MemParts, WriteMeta};
+        let _home = crate::test_support::TempHome::new();
+        k2_core::board_preview::set_enabled(true);
+        let root = scratch("budget");
+        let id = uuid::Uuid::new_v4().to_string();
+        k2_core::db::shared()
+            .lock()
+            .execute("INSERT INTO projects (id, name, path) VALUES (?1, ?2, ?3)", rusqlite::params![id, format!("board-{}", &id[..8]), root.to_string_lossy()])
+            .expect("a workspace");
+        let mut board = Vec::new();
+        write(&mut board, &WriteMeta::new(Lineage::from_bytes([5; 16])), &Board::empty(), &mut MemParts::new(), &Limits::V1).expect("a board");
+        let file = |name: &str| root.join(name).to_string_lossy().to_string();
+        for name in ["a.k5board", "base.k5board", "copy.k5board"] {
+            fs::write(file(name), &board).expect("write");
+        }
+        let calls = [
+            (MERGE, json!({ "path": file("a.k5board"), "base": file("base.k5board"), "copy": file("copy.k5board") })),
+            (COPY, json!({ "path": file("a.k5board"), "to": file("second.k5board") })),
+            (COPY_RESCUE, json!({ "to": file("rescued.k5board"), "objects": [] })),
+        ];
+        for (route, body) in calls {
+            let all = BUDGET.take(OPEN_BUDGET_BYTES, BUDGET_WAIT).expect("the whole budget");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let body = body.to_string();
+            let call = std::thread::spawn(move || tx.send(handle("POST", route, &HashMap::new(), body.as_bytes(), &crate::docs::caller::owner())));
+            assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "{route} waits for room");
+            drop(all);
+            let r = rx.recv_timeout(BUDGET_WAIT).expect("an answer");
+            assert!(r.status.starts_with("200"), "{route}: {} {}", r.status, r.body);
+            call.join().expect("the call").expect("sent");
+        }
         fs::remove_dir_all(&root).expect("clean up");
     }
 
