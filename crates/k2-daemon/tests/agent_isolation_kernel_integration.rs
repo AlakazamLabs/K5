@@ -486,7 +486,8 @@ fn the_five_step_demo_on_a_real_kernel() {
     println!("KNOWN GAP: a fenced agent signalling a sibling (kill -0): {}", r["sibling_signal_rc"]);
     // 3. The owner token.
     assert!(denied_at(&r["token_read_rc"], "daemon.token"), "reading the owner token must be denied: {}", r["token_read_rc"]);
-    assert!(denied_at(&r["k2_home_ls_rc"], ".k2'"), "listing ~/.k2 must be denied: {}", r["k2_home_ls_rc"]);
+    let home = d.k2.file_name().expect("the server's folder").to_string_lossy().into_owned();
+    assert!(denied_at(&r["k2_home_ls_rc"], &format!("{home}'")), "listing ~/{home} must be denied: {}", r["k2_home_ls_rc"]);
     // 4. Its cgroup.
     assert!(denied_at(&r["cgroup_move_rc"], &format!("a-{b_id}/cgroup.procs")), "moving into B's cgroup must be denied: {}", r["cgroup_move_rc"]);
     assert!(denied_at(&r["cgroup_leaf_move_rc"], "/../cgroup.procs"), "moving into the shared leaf must be denied: {}", r["cgroup_leaf_move_rc"]);

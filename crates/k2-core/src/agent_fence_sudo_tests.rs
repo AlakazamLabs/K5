@@ -121,7 +121,9 @@ fn a_fenced_process_cannot_sudo_even_with_a_nopasswd_rule() {
         let view: FenceView = serde_json::from_str(&view).expect("the view");
         let mut f = std::fs::File::create(&out).expect("the results file");
         apply_fence(&view).expect("the fence applies");
-        let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+        // This thread's: the fence is set on it, and `/proc/self` is the first
+        // thread of the process, which a test needn't run on.
+        let status = std::fs::read_to_string("/proc/thread-self/status").expect("/proc/thread-self/status");
         let nnp = status.lines().find(|l| l.starts_with("NoNewPrivs:")).unwrap_or("NoNewPrivs: missing").split_whitespace().last().unwrap_or("?").to_string();
         let t = run("/bin/true", &[]);
         let s = run("sudo", &["-n", "true"]);
