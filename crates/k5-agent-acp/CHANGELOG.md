@@ -17,7 +17,7 @@ First version.
   and bounded as untrusted input: `META_MODEL_STATE` (a model list) and
   `META_AGENT_VERSION` (a version).
 - `rust-version = "1.88"` (agent-client-protocol's minimum).
-- S8b: the identity brief in ACP's `systemPrompt` slot (mode `append`, one
+- The identity brief goes in ACP's `systemPrompt` slot (mode `append`, one
   text block) on `session/new`, `session/load` and `session/resume`, when
   `OpenParams::identity_brief` is set and the agent's `initialize` reply
   advertises `sessionCapabilities.systemPrompt`. Set but not advertised:

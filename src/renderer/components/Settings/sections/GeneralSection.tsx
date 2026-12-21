@@ -302,8 +302,8 @@ function GeneralTab({ isRemote }: { isRemote: boolean }): React.JSX.Element {
         <AppVersionRow isRemote={isRemote} />
         {/* Re-open the "What's new" popup (0.38.7: it shows itself once after an update). */}
         <WhatsNewRow />
-        {/* The third-party notices (K5 Design: beside Release notes, in this
-            card in every build): the one notices file, read-only, as plain text. */}
+        {/* The third-party notices, beside Release notes in this card in every
+            build: the one notices file, read-only, as plain text. */}
         <ThirdPartyNoticesRow />
         {webFeatures.appUpdater && <AutoUpdateChecksRow />}
         {/* Brand k5: only an "Add to PATH" row, and only when it's missing. */}

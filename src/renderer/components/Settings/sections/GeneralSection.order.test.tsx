@@ -131,7 +131,7 @@ describe('Settings → General order (0.47.6)', () => {
     expect(headings()).toEqual([PRODUCT_NAME, 'Text', 'This computer', 'You', 'Send feedback', 'Troubleshooting'])
     const cli = K5_CLI_IS_DEFAULT ? [] : ['general.cli-version']
     inOrder(['general.app-version', 'general.release-notes', 'general.third-party-notices', 'general.auto-update-checks', ...cli, 'general.font-family'])
-    // Third-party notices sits right after Release notes, in the app card (K5 Design).
+    // Third-party notices sits right after Release notes, in the app card.
     const all = rows()
     expect(all.indexOf('general.third-party-notices')).toBe(all.indexOf('general.release-notes') + 1)
     expect(document.querySelector('[data-testid="general-app-card"] [data-settings-id="general.third-party-notices"]')).toBeTruthy()

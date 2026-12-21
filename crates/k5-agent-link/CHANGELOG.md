@@ -4,7 +4,7 @@
 contract version, the version a pane and the daemon say in hello
 (`CONTRACT_VERSION`).
 
-## Contract 3 (S4a)
+## Contract 3
 
 - `raw_open` carries an optional `purpose` (`raw_cli` or `sign_in`,
   `k5_agent_proto::RawPurpose`). Absent reads as the raw CLI, so an older
@@ -20,7 +20,7 @@ contract version, the version a pane and the daemon say in hello
   (`RAW_PURPOSE_SINCE`). A pane below 3 is asked to restart after its turn
   (`restart_requested`), as for every older pane.
 
-## Contract 2 (S8b)
+## Contract 2
 
 - `LaunchSpec::identity_brief`: the identity brief for the protocol's own
   system-prompt slot (route a). Serde default; never printed by `Debug`.
@@ -40,4 +40,4 @@ contract version, the version a pane and the daemon say in hello
 ## Contract 1
 
 The first version: hello, events, commands and acks over the session
-socket, the claim and the link secret (S0.5, S1).
+socket, the claim and the link secret.

@@ -4,12 +4,12 @@
 
 First version.
 
-- S4a: `RawOpen::purpose`, an optional `RawPurpose` (`raw_cli` or
+- `RawOpen::purpose`: an optional `RawPurpose` (`raw_cli` or
   `sign_in`), so a host can tell the vendor's own app from its login
   command. Absent reads as the raw CLI (`RawOpen::purpose()`); an older
   reader ignores it. Adding the field is a minor change while 0.x.
 
-- S8b (the identity brief): `OpenParams::identity_brief`, an optional
+- `OpenParams::identity_brief`: an optional
   `IdentityBrief` the driver sends in the protocol's own system-prompt slot
   (ACP `systemPrompt`, mode `append`), and only when the agent advertises
   the slot; otherwise `open` fails with `handshake_failed` and sends
@@ -18,7 +18,7 @@ First version.
   hand-written `Debug` impls that print a command line as its program and
   argument count only (`ArgvSummary`, `OptArgvSummary`), since a command
   line may carry the brief. Adding the field is a minor change while 0.x.
-- S8b: `DriverProfile::sign_in_argv`, the command an agent's
+- `DriverProfile::sign_in_argv`: the command an agent's
   terminal sign-in method runs under, so a sign-in command never carries
   what the protocol line does (the brief on the vendor's own flag).
   `SignInCommand`'s `Debug` prints its program, argument count and

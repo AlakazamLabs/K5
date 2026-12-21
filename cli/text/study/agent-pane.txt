@@ -7,7 +7,8 @@ WHAT
   the agent takes it, not when the keys were typed. The CLI is still the
   harness: its own model calls, tools and sign-in.
   This release has the switch only. No provider is supported yet, so
-  nothing can be turned on; the next release supports Grok first.
+  nothing can be turned on. Grok is first once provider support is
+  enabled.
 
 THE SWITCHES
   k2 llm pane                          the server's switch per provider:
