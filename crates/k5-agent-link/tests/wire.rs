@@ -717,7 +717,7 @@ fn a_log_line_and_an_audit_record_round_trip_beside_events() {
 /// launch under the version the daemon answered with.
 #[test]
 fn a_launch_with_a_brief_needs_contract_2_and_a_v1_reply_drops_it() {
-    assert!(CONTRACT_VERSION >= 2);
+    const { assert!(CONTRACT_VERSION >= 2) };
     let full: HelloResponse = serde_json::from_value(read("route_hello_response_full_launch.json")).expect("parses");
     assert!(full.launch.identity_brief.is_some());
     assert_eq!(full.launch.needs_contract(), 2, "the brief in its own field (route a)");
