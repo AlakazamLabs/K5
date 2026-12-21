@@ -1,0 +1,11 @@
+# buildtools.lock: written by lock.py from snapshot 20261217T000000Z.
+9d75084d1293f68f3c1a2ee677dea5baa4e010bac2d4c455d8e23177e97aa353  pool/main/b/bison/bison_3.8.2%2bdfsg-1ubuntu0.24.04.1_amd64.deb
+fddd7d143ef90c8d146019828d328936f253f363cb0671f5ea0dccd90fb05c11  pool/main/e/elfutils/libelf-dev_0.190-1.1ubuntu0.2_amd64.deb
+5c801e4dcaa377b8d122f55551d9a1b846c75f126608ab053636c1472b44a008  pool/main/e/elfutils/libelf1t64_0.190-1.1ubuntu0.2_amd64.deb
+c5604f55827b50e3f568b4731b7799f86b147454c867be02bc141d9d8ce561ff  pool/main/f/flex/flex_2.6.4-8.2build1_amd64.deb
+098db71e672ded6e8194eec7132a2ca31dee49022848c7b0f77ce912d99cb445  pool/main/f/flex/libfl2_2.6.4-8.2build1_amd64.deb
+d9d9c49b4250347feb56120d28ac5954f694173f2ed83561c41fd3273fa1838a  pool/main/liba/libarchive/libarchive-dev_3.7.2-2ubuntu0.10_amd64.deb
+a72ed17980ef67644446b9766052afaaec6b4972d29dd50032ed0263574cad5a  pool/main/liba/libarchive/libarchive13t64_3.7.2-2ubuntu0.10_amd64.deb
+9c5d4428904e88e691e82ee4a810161c1ded1037a139b7c4aabeeb6742ad6faa  pool/main/libz/libzstd/libzstd-dev_1.5.5%2bdfsg2-2ubuntu0.1_amd64.deb
+30ea715845a1863abd55d11e47ab91513130bf347852d4cdeae69e9d98fa795c  pool/main/m/m4/m4_1.4.19-4build1_amd64.deb
+419902a649e1078f24596cdf31ced9c839519828790f59888056fcdcd58e8a28  pool/main/z/zlib/zlib1g-dev_1.3.dfsg-3.1ubuntu2.3_amd64.deb
