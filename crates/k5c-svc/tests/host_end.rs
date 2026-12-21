@@ -50,6 +50,94 @@ fn a_vm_the_host_ended_is_not_billed_and_one_a_guest_can_end_is() {
     assert!(free.len() == 5 && free.iter().all(|r| r["ready_at"].is_i64() && r["message"].as_str().is_some_and(|m| m.contains("host"))), "{free:?}");
 }
 
+/// Start `argv` with a time limit of `secs`.
+fn limited(t: &Test, argv: &[&str], secs: u64) -> String {
+    let r = t.api.post(&json!({ "argv": argv, "size": "s", "timeout_secs": secs }));
+    assert_eq!(r.status, 201, "{r:?}");
+    r.json()["id"].as_str().unwrap().to_string()
+}
+
+/// Its outcome, reason and billed seconds.
+fn how(e: &Value) -> (&str, &str, u64) {
+    (e["outcome"].as_str().unwrap(), e["reason"].as_str().unwrap_or("-"), e["billed_secs"].as_u64().unwrap())
+}
+
+/// A guest that doesn't end at its time limit is ended for it by someone,
+/// and that may be root's own limit. A run that had its whole time is its
+/// timeout, whatever the unit says; the same end before that is the host's.
+#[test]
+fn a_run_that_had_its_whole_time_is_its_timeout_whoever_ends_it() {
+    let mut tune = quick();
+    tune.grace = Duration::from_secs(8);
+    let t = start("host-full", 2, "[prices]\ns = 3600", tune);
+    for (what, u) in [
+        ("root's time limit", unit("failed", "failed", "timeout", 1, 0)),
+        ("root's time limit, its VMM still there", unit("deactivating", "stop-sigterm", "timeout", 0, 0)),
+        ("killed", unit("failed", "failed", "signal", 2, 9)),
+        ("gone, no end kept", UnitStatus::default()),
+    ] {
+        t.root.st().unit = u;
+        let (whole, part) = (limited(&t, &["dieafter", "1600"], 1), limited(&t, &["dieafter", "300"], 1));
+        assert_eq!(how(&t.api.ended(&part)), ("failed", "host_fault", 0), "{what}, before the time was up");
+        assert_eq!(how(&t.api.ended(&whole)), ("timeout", "-", 60), "{what}, after it");
+    }
+    // The kill switch the same.
+    let id = limited(&t, &["hang"], 1);
+    t.api.until_state(&id, "running");
+    std::thread::sleep(Duration::from_millis(1600));
+    k5c_svc::kill::write(&t.dir, k5c_svc::kill::State::ClosedNow).unwrap();
+    assert_eq!(how(&t.api.ended(&id)), ("timeout", "-", 60), "closed after its time");
+}
+
+/// And so is a restart.
+#[test]
+fn a_restart_after_a_run_had_its_whole_time_leaves_it_its_timeout() {
+    let t = start_on("host-restart", 1, "", quick(), |cfg| {
+        left_running(cfg, "r_00000000000000aa", 100).heartbeat(&[("r_00000000000000aa".into(), 100_000)]).unwrap();
+        left_running(cfg, "r_00000000000000bb", 100).heartbeat(&[("r_00000000000000bb".into(), 99_999)]).unwrap();
+    });
+    let of = |id: &str| {
+        let row = |x: &rusqlite::Transaction| x.query_row("SELECT outcome, coalesce(reason, '-'), billed_secs FROM ledger WHERE kind = 'end' AND run_id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        t.svc.store.raw(row).unwrap()
+    };
+    assert_eq!(of("r_00000000000000aa"), ("timeout".to_string(), "-".to_string(), 100));
+    assert_eq!(of("r_00000000000000bb"), ("failed".to_string(), "service_restarted".to_string(), 0));
+}
+
+/// The boot and time limits hold while the database is locked and the
+/// heartbeat waits for it, with a guest that does nothing for itself (its
+/// PID 1 frozen): they come long before the session's own last resort.
+#[test]
+fn the_time_limits_don_t_wait_for_the_database() {
+    let t = start("host-frozen", 2, "", quick());
+    for (guest, want) in [("hang", ("timeout", "-", 60)), ("mute", ("failed", "no_boot", 0))] {
+        t.root.st().ops.clear();
+        let id = limited(&t, &[guest], 1);
+        t.until("root started its VM", |s| s.ops.iter().any(|o| o.starts_with("VmStart")));
+        if guest == "hang" {
+            t.api.until_state(&id, "running");
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let svc = &t.svc;
+            s.spawn(move || {
+                let hold = |_: &rusqlite::Transaction| {
+                    let _ = rx.recv_timeout(Duration::from_secs(25));
+                    Ok(())
+                };
+                svc.store.raw(hold).unwrap();
+            });
+            let began = Instant::now();
+            t.until("the VM is stopped", |s| s.ops.iter().any(|o| o.starts_with("VmStop")));
+            let took = began.elapsed();
+            tx.send(()).unwrap();
+            assert!(took < Duration::from_secs(4), "{guest}: {took:?}");
+        });
+        assert_eq!(how(&t.api.ended(&id)), want, "{guest}");
+        t.until("released", |s| s.vms.is_empty());
+    }
+}
+
 /// Root is asked before its VM is stopped, and only when the guest said
 /// nothing.
 #[test]

@@ -75,7 +75,10 @@ A run is billed from its guest's Ready to its end: whole seconds, rounded
 up, at least 60, at most its `timeout_secs`, at its size's price. A run
 whose guest never got Ready costs nothing. **Billing never depends on the
 guest's help**: user code runs as root in the VM, so it can end its VM any
-way it likes, and every way after Ready is billed.
+way it likes, and every way after Ready is billed. **A run that has had its
+whole time limit is billed for it as its `timeout`, whoever ends it then**:
+the service, root's own time limit, the host, `close --now` or a restart.
+What is free below is free only before that.
 
 | How it ended | `outcome` / `reason` | Billed |
 |---|---|---|
@@ -208,7 +211,8 @@ Run them as the service's user, with the service running or not.
   open log streams end within a minute.
 - `close` and `open` need no working database, and work on a full disk.
 - `close` refuses new runs and holds the queue; running VMs go on. `close
-  --now` also stops every VM; those runs end as `failed` and cost nothing.
+  --now` also stops every VM; those runs end as `failed` and cost nothing
+  (see "Billing" for one that had its whole time limit already).
   Both last over a restart. If the switch can't be read, the service is
   closed.
 - Never more VMs at once than `max_vms`; root's Ready doesn't say its own, so
@@ -217,4 +221,5 @@ Run them as the service's user, with the service running or not.
   and nothing starts until a VM is released or 2 s have passed. Then runs ask
   root one at a time until it takes one, in the order they were first taken.
 - A restart ends every open run as `failed` (`service_restarted`), queued ones
-  too: a run's env is never written to disk.
+  too: a run's env is never written to disk. One that had its whole time limit
+  ends as its `timeout`.

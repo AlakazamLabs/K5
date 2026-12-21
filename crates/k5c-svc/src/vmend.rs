@@ -8,7 +8,7 @@
 //! |---|---|
 //! | `success` | the guest's: it powered off, rebooted or panicked |
 //! | still running | the guest's: it ended its stream and went on |
-//! | `timeout` | the host's: root's own limit, which is later than every limit of this service's; or a stop that had to kill the VMM |
+//! | `timeout` | the host's: root's own limit, which is later than every limit of this service's; or a stop that had to kill the VMM. (A run that had its whole time isn't asked about: that is its timeout) |
 //! | killed by SIGKILL or SIGTERM | the host's: a VMM doesn't send itself either, and a guest can't reach a process of the host |
 //! | gone, and root kept no end of it | the host's: someone else stopped it (root keeps how a VM ended before it stops it) |
 //! | being stopped, its VMM still running | the host's: a guest that is slow to power off is stopped all the same |

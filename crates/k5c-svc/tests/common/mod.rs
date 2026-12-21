@@ -24,7 +24,7 @@ use k5c_svc::config::{Config, Listen};
 use k5c_svc::http::{bind, serve, Bound};
 use k5c_svc::kill;
 use k5c_svc::service::{Service, Tuning};
-use k5c_svc::store::{Mint, Store};
+use k5c_svc::store::{Mint, NewRun, Store, Vm};
 use serde_json::Value;
 
 pub const HOST: &str = "host-test";
@@ -381,11 +381,13 @@ impl Root {
                 }
                 say!(exit(Some(3), None, false, false));
             }
+            // Gone without a word after a while.
+            "dieafter" => std::thread::sleep(ms(1)),
             "die" | "hang" | "mute" => {}
             other => panic!("an unknown test command {other}"),
         }
         // Keep the channel until the VM is stopped, as a worker would.
-        if !matches!(s.argv[0].as_str(), "die" | "garbage") {
+        if !matches!(s.argv[0].as_str(), "die" | "dieafter" | "garbage") {
             let _ = ch.set_read_timeout(Some(Duration::from_secs(20)));
             let _ = ch.read(&mut buf);
             let _ = ch.shutdown(std::net::Shutdown::Both);
@@ -437,14 +439,10 @@ pub fn setup(tag: &str, vms: u64, extra: &str) -> Setup {
     write_0600(&dir.join("pepper"), &pepper);
     let config = dir.join("k5c.toml");
     let d = dir.display();
-    // A test's machine needn't keep the default's 64 GiB free.
-    let extra = if extra.contains("min_free_bytes") {
-        extra.to_string()
-    } else if extra.contains("[limits]\n") {
-        extra.replacen("[limits]\n", "[limits]\nmin_free_bytes = 0\n", 1)
-    } else {
-        format!("{extra}\n[limits]\nmin_free_bytes = 0\n")
-    };
+    // A test's machine needn't keep the default's 64 GiB free, and a test
+    // that waits asks far more often than a client may.
+    let limits: String = [("min_free_bytes", 0), ("requests_per_min", 100_000)].iter().filter(|(k, _)| !extra.contains(k)).map(|(k, v)| format!("{k} = {v}\n")).collect();
+    let extra = if extra.contains("[limits]\n") { extra.replacen("[limits]\n", &format!("[limits]\n{limits}"), 1) } else { format!("{extra}\n[limits]\n{limits}") };
     write_0600(
         &config,
         &format!(
@@ -470,11 +468,18 @@ pub struct Test {
 }
 
 pub fn start(tag: &str, vms: u64, extra: &str, tune: Tuning) -> Test {
+    start_on(tag, vms, extra, tune, |_| {})
+}
+
+/// `before` finds the data dir made and the service not yet started: what an
+/// earlier one left there.
+pub fn start_on(tag: &str, vms: u64, extra: &str, tune: Tuning, before: impl FnOnce(&Config)) -> Test {
     let s = setup(tag, vms, extra);
     let cfg = Config::load(&s.config).unwrap();
     let listen = Listen::parse(&cfg.listen).unwrap();
     cfg.open_data_dir().unwrap();
     kill::write(&cfg.data_dir, kill::State::Open).unwrap();
+    before(&cfg);
     let svc = Service::start(cfg, tune).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let on = svc.clone();
@@ -499,6 +504,19 @@ pub fn start(tag: &str, vms: u64, extra: &str, tune: Tuning) -> Test {
 pub fn mint_with(store: &Store, cfg: &Config, account: &str, scopes: &str, cap: Option<u64>, expires_at: Option<i64>, max: VmSize) -> String {
     let scopes: Vec<String> = scopes.split(',').map(String::from).collect();
     store.token_mint(&cfg.pepper().unwrap(), &Mint { account_id: account, scopes: &scopes, expires_at, cap_microusd: cap, max_size: max }, k2_node::util::now()).unwrap()
+}
+
+/// A run in the data dir of a service that isn't running, started and Ready.
+pub fn left_running(cfg: &Config, id: &str, timeout_secs: u64) -> Store {
+    let (store, now) = (Store::open(&cfg.db()).unwrap(), k2_node::util::now());
+    let account = store.account_add("k5.dev", id, now).unwrap().id;
+    let text = mint_with(&store, cfg, &account, "run,read", None, None, VmSize::L);
+    let token = store.auth(&cfg.pepper().unwrap(), &text, now).unwrap().unwrap();
+    let new = NewRun { id, token: &token, awaiting_source: false, size: VmSize::S, network: VmNetwork::None, label: "", argv: &["x".to_string()], timeout_secs, price: 0 };
+    assert!(store.run_create(&new, 5, now).is_ok());
+    assert!(store.run_starting(id, &Vm { key: id.into(), account: "a".into(), ws_key: "w".into() }).unwrap());
+    store.run_ready(id, now).unwrap();
+    store
 }
 
 impl Test {

@@ -5,13 +5,12 @@
 //! - the **starter** thread starts what [`Sched`] lets start, after asking
 //!   root's Ready again each time (nothing starts while root isn't ready, or
 //!   doesn't offer the run's network and size);
-//! - the **keeper** thread holds every limit that depends on time: the boot
-//!   and time limits, the heartbeat and the source wait. It never waits on
-//!   root;
+//! - the **keeper** thread writes the heartbeat and holds the source wait.
+//!   It never waits on root;
 //! - the **sweeper** thread deletes old files and run records;
-//! - the **switch** thread stops every VM once the kill switch says so, and
-//!   notes which VMs' streams are open. It waits on neither root nor the
-//!   database;
+//! - the **switch** thread stops a VM at its boot or time limit, stops every
+//!   VM once the kill switch says so, and notes which VMs' streams are open.
+//!   It waits on neither root, the database nor the queue;
 //! - each started run has a thread of its own ([`Service::run`]): VmStart,
 //!   the guest session, VmStop, the run's end in the ledger, then VmRelease
 //!   until root says released. Only then is its room free.
@@ -33,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use k2_node::admin::jobs::{JobAnswer, JobOp};
 use k2_node::admin::server::job_request;
-use k2_node::admin::vm::{VmNetwork, VmSize};
+use k2_node::admin::vm::{VmNetwork, VmSize, RUNTIME_SLACK_SECS};
 use k2_node::admin::vmlease::VM_HOST_FULL;
 use k2_node::admin::vmops::{VmRelease, VmStartOp};
 use k2_node::node::vmexec::clean;
@@ -75,14 +74,27 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(60);
 // Zero retention's bound holds only if a sweep comes inside it.
 const _: () = assert!(SWEEP_EVERY.as_secs() < ZERO_RETENTION_MAX);
 
+/// From root's "started" to the guest's Ready.
+const BOOT: Duration = Duration::from_secs(30);
+/// What the guest gets past the time limit to report its own timeout
+/// (SIGTERM, 5 s, SIGKILL).
+const GRACE: Duration = Duration::from_secs(10);
+/// The session gives up by itself this long after the switch thread should
+/// have stopped it.
+const LAST: Duration = Duration::from_secs(5);
+/// What is left of root's own slack after all of these. Root's clock starts
+/// with the VM's unit, a little before this service hears of it, and a busy
+/// host's threads run late.
+const HEADROOM: Duration = Duration::from_secs(15);
+// Every limit here comes before root stops the VM's unit for its time.
+const _: () = assert!(BOOT.as_secs() + GRACE.as_secs() + LAST.as_secs() + HEADROOM.as_secs() <= RUNTIME_SLACK_SECS);
+
 /// The service's clocks. Tests shorten them; the config doesn't.
 #[derive(Debug, Clone)]
 pub struct Tuning {
-    /// From root's "started" to the guest's Ready.
+    /// [`BOOT`].
     pub boot: Duration,
-    /// What the guest gets past the time limit to report its own timeout
-    /// (SIGTERM, 5 s, SIGKILL). `boot` + `grace` stays under root's own
-    /// slack for the VM's unit (60 s).
+    /// [`GRACE`].
     pub grace: Duration,
     /// How long a run waits for its source, and one upload may take.
     pub source_wait: Duration,
@@ -118,8 +130,8 @@ impl Default for Tuning {
     fn default() -> Self {
         let s = Duration::from_secs;
         Tuning {
-            boot: s(45),
-            grace: s(10),
+            boot: BOOT,
+            grace: GRACE,
             source_wait: s(900),
             upload_max: s(3600),
             heartbeat: s(5),
@@ -608,13 +620,18 @@ impl Service {
 
     /// After a crash or a restart: every open run is over (its env and its
     /// guest's channel went with the old process). Its ledger closes at the
-    /// last moment it is known to have run, and its VM keeps its room until
-    /// root released it. No run is open now, so no source or half upload
+    /// last moment it is known to have run (one that had its whole time by
+    /// then ends as its `timeout`), and its VM keeps its room until root
+    /// released it. No run is open now, so no source or half upload
     /// is of use: all of them go.
     fn recover(self: &Arc<Self>) -> Result<(), String> {
         for r in self.store.open_runs()? {
             let at = r.ready_at.map_or_else(now, |t| t + (r.ran_ms / 1000) as i64);
-            let end = End { ran_ms: r.ran_ms, at, ..ours("service_restarted", "the service restarted during the run") };
+            let end = if r.ready_at.is_some() && r.ran_ms >= r.timeout_secs.saturating_mul(1000) {
+                End { at, ..stopped(Why::Timeout, r.ran_ms) }
+            } else {
+                End { ran_ms: r.ran_ms, at, ..ours("service_restarted", "the service restarted during the run") }
+            };
             self.store.run_end(&r.id, &end)?;
             log(&format!("run {}: ended, the service restarted", r.id));
         }
@@ -1308,8 +1325,8 @@ impl Service {
             Err(e) => return our_loss(&live.id, &format!("make the log: {e}")),
         };
         let mut sink = RunSink { svc: self, live, log: writer, room: 0, full: false };
-        // The keeper's limits come first; this is the last resort.
-        let last = Instant::now() + self.tune.boot + live.timeout + self.tune.grace * 2;
+        // The switch thread's limits come first; this is the last resort.
+        let last = Instant::now() + self.tune.boot + live.timeout + self.tune.grace + LAST;
         let to_guest = match far.try_clone() {
             Ok(f) => f,
             Err(e) => return our_loss(&live.id, &format!("dup the channel: {e}")),
@@ -1368,13 +1385,18 @@ impl Service {
             vmguest::End::Io(_) => true,
             _ => false,
         };
-        // A stream that ended without a word, after Ready: root says how
-        // the VM went, asked before it is stopped.
-        let vm_end = match open_at {
-            Some(t) if lost && stop.is_none() && live.ready.get().is_some() => self.vm_end(live, key, t + self.tune.end_look),
+        // Did it have its whole time? By when it was stopped, or when its
+        // stream was last seen open: a read may come late.
+        let had_until = stop.map(|(_, t)| t).or(open_at).unwrap_or(at);
+        let full = live.ready.get().is_some_and(|r| had_until.saturating_duration_since(*r) >= live.timeout);
+        // A stream that ended without a word, after Ready and before the
+        // time was up: root says how the VM went, asked before it is
+        // stopped.
+        let vm = match open_at {
+            Some(t) if lost && stop.is_none() && !full && live.ready.get().is_some() => self.vm_end(live, key, t + self.tune.end_look),
             _ => VmEnd::Guest,
         };
-        outcome(&live.id, end, stop.map(|(w, _)| w), ran_ms, vm_end)
+        outcome(&live.id, end, &Around { stop: stop.map(|(w, _)| w), ran_ms, ready: live.ready.get().is_some(), full, vm })
     }
 
     /// How the VM `key` ended, by root's word until `until`. Later, or with
@@ -1477,14 +1499,23 @@ impl Service {
 
     // ── The keeper ────────────────────────────────────────────────────
 
-    /// `close --now`, on a thread that never touches the database: a locked
-    /// one holds the keeper's heartbeat. It also notes which VMs' streams are
-    /// open, for the same reason.
+    /// The boot and time limits and `close --now`, on a thread that never
+    /// touches the database or the queue: a locked database holds the
+    /// keeper's heartbeat, and a time limit that comes late may come after
+    /// root's own. It also notes which VMs' streams are open, for the same
+    /// reason.
     fn switch(self: Arc<Self>) {
         loop {
             std::thread::sleep(self.tune.tick);
             let open: Vec<Arc<Live>> = lock(&self.live).values().cloned().collect();
-            open.iter().for_each(|l| l.look());
+            for l in &open {
+                l.look();
+                match (l.ready.get(), l.booting.get()) {
+                    (Some(r), _) if r.elapsed() >= l.timeout + self.tune.grace => l.stop(Why::Timeout),
+                    (None, Some(b)) if b.elapsed() >= self.tune.boot => l.stop(Why::NoBoot),
+                    _ => {}
+                }
+            }
             if kill::read(&self.cfg.data_dir) == kill::State::ClosedNow {
                 lock(&self.live).values().filter(|l| l.started.load(Ordering::SeqCst)).for_each(|l| l.stop(Why::Closed));
             }
@@ -1508,11 +1539,6 @@ impl Service {
             std::thread::sleep(self.tune.tick);
             let open: Vec<Arc<Live>> = lock(&self.live).values().cloned().collect();
             for l in &open {
-                match (l.ready.get(), l.booting.get()) {
-                    (Some(r), _) if r.elapsed() >= l.timeout + self.tune.grace => l.stop(Why::Timeout),
-                    (None, Some(b)) if b.elapsed() >= self.tune.boot => l.stop(Why::NoBoot),
-                    _ => {}
-                }
                 if l.awaiting.load(Ordering::SeqCst) && l.created.elapsed() >= self.tune.source_wait {
                     let _sched = lock(&self.sched);
                     // Under the lock an upload is taken under: it may just
@@ -1670,6 +1696,10 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), String> {
 // can do after its Ready (power off, kill its PID 1, close or garble its
 // stream, give up with `Fail`, flood past the output cap) is billed from the
 // Ready to the end.
+//
+// A run that had its whole time is billed for it, whoever ends it then: root's
+// own time limit, the host, `close --now` or a restart. The guest can sit out
+// its time and wait for one of them.
 
 /// `failed`, ours: free.
 fn ours(reason: &str, message: &str) -> End {
@@ -1734,10 +1764,29 @@ fn guest_gone(id: &str, e: &ProtoError, vm: VmEnd) -> End {
     }
 }
 
+/// What else decides how a run ended, beside the guest's word.
+struct Around {
+    /// Why it was stopped, if it was.
+    stop: Option<Why>,
+    ran_ms: u64,
+    /// The guest was ever Ready.
+    ready: bool,
+    /// It had its whole time limit.
+    full: bool,
+    /// How its VM ended, if it did without a word before that.
+    vm: VmEnd,
+}
+
 /// The guest's word decides the outcome and the exit code, never the time. A
 /// stop of ours (the kill switch, a start the ledger didn't take, a job we
-/// couldn't send) comes first, even over an `Exit` read in the same chunk.
-fn outcome(id: &str, end: vmguest::End, stop: Option<Why>, ran_ms: u64, vm: VmEnd) -> End {
+/// couldn't send) comes first, even over an `Exit` read in the same chunk;
+/// the kill switch only while the run had time left.
+fn outcome(id: &str, end: vmguest::End, a: &Around) -> End {
+    let (ran_ms, vm) = (a.ran_ms, a.vm);
+    let stop = match a.stop {
+        Some(Why::Closed) if a.full => Some(Why::Timeout),
+        s => s,
+    };
     let e = match (end, stop) {
         (_, Some(why @ (Why::Ledger | Why::Closed | Why::Source))) => stopped(why, ran_ms),
         (vmguest::End::Exit(x), _) => {
@@ -1755,12 +1804,17 @@ fn outcome(id: &str, end: vmguest::End, stop: Option<Why>, ran_ms: u64, vm: VmEn
         // The guest couldn't start the command, for example `source_bad`.
         // Its word: the guest's side.
         (vmguest::End::Fail(f), None) => guest_failed(&guest_reason(&f.code), &clean(&f.message, 500)),
+        (vmguest::End::Broken(e), None) if a.full && stream_ended(&e) => stopped(Why::Timeout, ran_ms),
+        (vmguest::End::Io(_), None) if a.full => stopped(Why::Timeout, ran_ms),
         (vmguest::End::Broken(e), None) => guest_gone(id, &e, vm),
         (vmguest::End::Io(e), None) => {
             log(&format!("run {id}: the guest's channel: {e}"));
             vm_lost(vm)
         }
-        (vmguest::End::TimedOut | vmguest::End::Cancelled, None) => End { outcome: "timeout", at: now(), ..Default::default() },
+        // The last resort, which the switch thread's limits come before.
+        (vmguest::End::TimedOut, None) => stopped(if a.ready { Why::Timeout } else { Why::NoBoot }, ran_ms),
+        // Only a stop of ours interrupts the session.
+        (vmguest::End::Cancelled, None) => our_loss(id, "the session was interrupted with no stop"),
     };
     End { ran_ms, ..e }
 }
@@ -1831,7 +1885,7 @@ mod tests {
     #[test]
     fn the_clocks_stay_within_root_s_and_the_ledger_s_bounds() {
         let t = Tuning::default();
-        assert!(t.boot + t.grace < Duration::from_secs(k2_node::admin::vm::RUNTIME_SLACK_SECS));
+        assert!(t.boot + t.grace + LAST + HEADROOM <= Duration::from_secs(RUNTIME_SLACK_SECS));
         assert!(t.heartbeat + t.tick <= Duration::from_secs(10));
         assert!(t.end_look < vmend::VM_END_SETTLE && t.end_look > t.tick * 5);
         // A revoked token's stream ends within a minute: a stream looks at

@@ -280,7 +280,7 @@ fn the_admin_commands() {
 #[test]
 fn a_refusal_for_the_rate_names_its_token_in_the_log() {
     let (s, mut c) = fixed("proc-rate", 1);
-    let text = std::fs::read_to_string(&s.config).unwrap().replace("[limits]\n", "[limits]\nrequests_per_min = 1\n");
+    let text = std::fs::read_to_string(&s.config).unwrap().replace("requests_per_min = 100000\n", "requests_per_min = 1\n");
     write_0600(&s.config, &text);
     let acct = ok(&s, &["account", "add", "--issuer", "k5.dev", "--id", "u1"]).trim().to_string();
     c.token = ok(&s, &["token", "mint", "--account", &acct]).trim().to_string();
