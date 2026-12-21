@@ -85,6 +85,7 @@ fn the_daemon_never_wraps_a_fenced_session_without_landlock() {
         root_placed: false,
         fence,
         workspace: Some(std::env::temp_dir()),
+        start: None,
         scope: None,
         secrets_dir: None,
         profile_reads: Vec::new(),

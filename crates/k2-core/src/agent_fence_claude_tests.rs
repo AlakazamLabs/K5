@@ -437,3 +437,150 @@ fn fenced_claude_code_runs_turns_on_a_real_kernel() {
     eprintln!("──── refused file operations Claude Code reported ({}) ────\n{}", refused.len(), refused.join("\n"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A session that starts in a worktree of its workspace: Claude Code's
+/// project folder for that worktree is made and opened beside the
+/// workspace's own, and no other.
+#[test]
+fn a_session_in_a_worktree_has_the_worktrees_own_claude_project_folder() {
+    let (root, home, k2, a, b, tmp) = scratch_in(&std::env::temp_dir(), "start");
+    let env = BTreeMap::new();
+    let both = vec![a.clone(), b.clone()];
+    let i = ViewInputs { home: &home, k2_home: &k2, workspace: &a, tmp_dir: &tmp, given: &env, own_secrets: None, launchers: &[], workspaces: Some(both.as_slice()) };
+    let started = |start: &Path| {
+        prepare_claude_home(&i);
+        let mut v = default_view_in(&i, &[]).expect("the fenced view");
+        let before = v.rw.len();
+        open_start_folder(&i, start, &mut v).map(|()| {
+            let added = v.rw.split_off(before);
+            (v, added)
+        })
+    };
+    let projects = home.join(".claude/projects");
+    claude_dir(&home.join(".claude"), &[&a, &b]);
+
+    let wt = a.join(".worktrees/k2-side");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::create_dir_all(a.join(".git/worktrees/k2-side")).unwrap();
+    std::fs::write(a.join(".git/worktrees/k2-side/commondir"), "../..\n").unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", a.join(".git/worktrees/k2-side").display())).unwrap();
+    let own = projects.join(name_of(&wt));
+    let (v, added) = started(&wt).expect("a worktree of its own repository");
+    assert_eq!(added, vec![s(&canon(&own))]);
+    assert!(own.is_dir(), "made before the view names it");
+    assert!(opens(&v, &projects.join(name_of(&a))) && opens(&v, &wt) && opens(&v, &a.join(".git")), "its workspace's own stay open");
+    assert!(!opens(&v, &projects.join(name_of(&b))) && !opens(&v, &projects));
+
+    // The workspace itself, and a folder outside it (by a link too): nothing.
+    symlink(&b, a.join("away")).unwrap();
+    for start in [a.clone(), b.clone(), a.join("away")] {
+        assert_eq!(started(&start).expect("nothing to open").1, Vec::<String>::new(), "{}", start.display());
+    }
+    // Its `.git` names git data elsewhere: refused, from a folder in it too.
+    let far = a.join(".worktrees/far");
+    std::fs::create_dir_all(far.join("src")).unwrap();
+    std::fs::create_dir_all(b.join(".git")).unwrap();
+    std::fs::write(far.join(".git"), format!("gitdir: {}\n", b.join(".git").display())).unwrap();
+    for start in [&far, &far.join("src")] {
+        assert!(started(start).unwrap_err().contains("outside the workspace"));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The worktree's project folder isn't opened when its name could be one
+/// of another workspace's folders, nor through a link.
+#[test]
+fn a_worktrees_claude_project_folder_is_never_another_workspaces() {
+    let (root, home, k2, a, _b, tmp) = scratch_in(&std::env::temp_dir(), "start-name");
+    let env = BTreeMap::new();
+    // `ws/A/x/y` and `ws/A-x/y` have one name.
+    let other = home.join("ws/A-x");
+    std::fs::create_dir_all(other.join("y")).unwrap();
+    std::fs::create_dir_all(a.join("x/y")).unwrap();
+    std::fs::create_dir_all(a.join("w")).unwrap();
+    assert_eq!(name_of(&a.join("x/y")), name_of(&other.join("y")));
+    // A workspace that holds this one doesn't count.
+    let rows = vec![a.clone(), other.clone(), home.join("ws")];
+    let i = ViewInputs { home: &home, k2_home: &k2, workspace: &a, tmp_dir: &tmp, given: &env, own_secrets: None, launchers: &[], workspaces: Some(rows.as_slice()) };
+    let added = |start: &Path| {
+        let mut v = FenceView::default();
+        open_start_folder(&i, start, &mut v).expect("it starts");
+        v.rw
+    };
+    let projects = home.join(".claude/projects");
+    assert_eq!(added(&a.join("x/y")), Vec::<String>::new());
+    assert!(!projects.join(name_of(&other.join("y"))).exists());
+    assert_eq!(added(&a.join("w")).len(), 1);
+    // Another workspace registered in the start folder: its own.
+    let rows = vec![a.clone(), a.join("w")];
+    let i = ViewInputs { workspaces: Some(rows.as_slice()), ..i };
+    let mut v = FenceView::default();
+    open_start_folder(&i, &a.join("w"), &mut v).unwrap();
+    assert!(v.rw.is_empty());
+    // A link at its place.
+    let (rows, l) = (vec![a.clone()], a.join("l"));
+    std::fs::create_dir_all(&l).unwrap();
+    std::fs::create_dir_all(home.join("target")).unwrap();
+    symlink(home.join("target"), projects.join(name_of(&l))).unwrap();
+    let i = ViewInputs { workspaces: Some(rows.as_slice()), ..i };
+    open_start_folder(&i, &l, &mut v).unwrap();
+    assert!(v.rw.is_empty(), "{:?}", v.rw);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A fenced workspace inside a registered one (a home workspace, a
+/// monorepo): a folder of the outer one beside it with the same Claude Code
+/// project name closes the worktree's own; a name that only begins like
+/// another workspace's, with nothing there, doesn't.
+#[test]
+fn a_chat_folder_name_is_checked_against_the_folders_that_are_there() {
+    let (root, home, k2, a, _b, tmp) = scratch_in(&std::env::temp_dir(), "start-near");
+    let env = BTreeMap::new();
+    let ws_root = home.join("ws");
+    let child = a.clone();
+    let secret = child.join("secret");
+    std::fs::create_dir_all(&secret).unwrap();
+    let beside = ws_root.join("A-secret");
+    std::fs::create_dir_all(&beside).unwrap();
+    assert_eq!(name_of(&secret), name_of(&beside));
+    let rows = vec![ws_root.clone(), child.clone()];
+    let i = ViewInputs { home: &home, k2_home: &k2, workspace: &child, tmp_dir: &tmp, given: &env, own_secrets: None, launchers: &[], workspaces: Some(rows.as_slice()) };
+    let added = |start: &Path| {
+        let mut v = FenceView::default();
+        open_start_folder(&i, start, &mut v).expect("it starts");
+        v.rw
+    };
+    assert_eq!(added(&secret), Vec::<String>::new(), "the outer workspace's folder beside it has that name");
+    std::fs::remove_dir(&beside).unwrap();
+    assert_eq!(added(&secret).len(), 1, "once it is gone");
+    // A folder on the way that can't be looked in: none opened.
+    let deep = secret.join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let shut = ws_root.join("A-secret");
+    std::fs::create_dir_all(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let got = added(&deep);
+    std::fs::set_permissions(&shut, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(got, Vec::<String>::new(), "it might hold one");
+    std::fs::remove_dir(&shut).unwrap();
+    assert_eq!(added(&deep).len(), 1);
+    // `/ws/app` beside `/ws/app-web`: only a folder that is there counts.
+    let (app, web) = (home.join("ws2/app"), home.join("ws2/app-web"));
+    std::fs::create_dir_all(web.join(".worktrees/x")).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    let rows = vec![app.clone(), web.clone()];
+    let i = ViewInputs { workspace: &web, workspaces: Some(rows.as_slice()), ..i };
+    let mut v = FenceView::default();
+    open_start_folder(&i, &web.join(".worktrees/x"), &mut v).unwrap();
+    assert_eq!(v.rw.len(), 1, "nothing in the other one has the name");
+    std::fs::create_dir_all(app.join("web/.worktrees/x")).unwrap();
+    let mut v = FenceView::default();
+    open_start_folder(&i, &web.join(".worktrees/x"), &mut v).unwrap();
+    assert!(v.rw.is_empty(), "now a folder of the other one has it");
+    // The registered folders unknown: none opened.
+    let i = ViewInputs { workspaces: None, ..i };
+    let mut v = FenceView::default();
+    open_start_folder(&i, &web.join(".worktrees/y"), &mut v).unwrap();
+    assert!(v.rw.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

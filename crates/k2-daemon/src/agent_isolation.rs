@@ -297,7 +297,9 @@ pub fn for_spawn(sid: &SessionId, ws: &str, cwd: &str, passthrough: bool, minted
     }
     let (path, fence) = workspace_and_fence(ws);
     let workspace = path.unwrap_or_else(|| PathBuf::from(cwd));
-    let iso = agent_cgroup::intent(ws, passthrough, fence, Some(Path::new(&workspace)))?;
+    let mut iso = agent_cgroup::intent(ws, passthrough, fence, Some(Path::new(&workspace)))?;
+    // The view opens what a session needs in the folder it starts in.
+    iso.start = Some(PathBuf::from(cwd)).filter(|c| c.is_absolute());
     // The agents table: a session start checks it, at most once a minute
     // (review F1).
     crate::agent_isolation_nft::poke_limited("a session started");
@@ -1664,6 +1666,10 @@ pub fn end_unfenced_later(ws_id: String, path: String, by: String) {
         log_debug!("[agents] fence on for the agent: no later pass ({e})");
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "agent_isolation_start_tests.rs"]
+mod start_tests;
 
 #[cfg(test)]
 #[path = "agent_isolation_fence_on_tests.rs"]

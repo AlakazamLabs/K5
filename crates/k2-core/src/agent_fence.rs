@@ -327,17 +327,40 @@ fn under_as(inner: &Path, outer: &Path, any_case: bool, trim_ends: bool) -> bool
 /// The git dirs a worktree workspace commits into (`<ws>/.git` is a file
 /// `gitdir: X`; X's `commondir` names the main `.git`).
 pub fn git_dirs(workspace: &Path) -> Vec<PathBuf> {
-    let dot = workspace.join(".git");
-    let Ok(text) = std::fs::read_to_string(&dot) else { return Vec::new() };
+    let Some(text) = small_plain_file(&workspace.join(".git")) else { return Vec::new() };
     let Some(gd) = text.lines().find_map(|l| l.strip_prefix("gitdir:")).map(str::trim) else { return Vec::new() };
     let gd = if Path::new(gd).is_absolute() { PathBuf::from(gd) } else { workspace.join(gd) };
     let mut out = vec![gd.clone()];
-    if let Ok(c) = std::fs::read_to_string(gd.join("commondir")) {
+    if let Some(c) = small_plain_file(&gd.join("commondir")) {
         let c = c.trim();
         let common = if Path::new(c).is_absolute() { PathBuf::from(c) } else { gd.join(c) };
         out.push(common);
     }
     out
+}
+
+/// The most of a git pointer file (`.git`, `commondir`) that is read.
+const GIT_POINTER_MAX: u64 = 8 * 1024;
+
+/// The text of `p` when it is a plain file, opened without following a link
+/// and without waiting (an agent can put a pipe or a device at the name),
+/// at most [`GIT_POINTER_MAX`] bytes. `None` for anything else.
+fn small_plain_file(p: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = o.open(p).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    f.take(GIT_POINTER_MAX).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// The fence for one agent session. Refuses a workspace the fence can't
@@ -1173,6 +1196,125 @@ pub fn claude_project_dir(i: &ViewInputs, dir: &Path) -> Result<PathBuf, String>
     Ok(own)
 }
 
+/// How many folder entries [`same_name_elsewhere`] looks at, at most.
+const SAME_NAME_ENTRIES_MAX: usize = 20_000;
+
+/// One name of a path as Claude Code writes it in a project folder's name
+/// (each character but a letter, a digit or `-` is `-`), after a `-`.
+fn claude_part(name: &std::ffi::OsStr) -> String {
+    std::iter::once('-').chain(name.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })).collect()
+}
+
+/// A folder whose Claude Code project name is `name` and that isn't this
+/// workspace's own (the folder a session starts in may be one: a
+/// registered folder of another workspace): in a registered folder of another workspace (`others`,
+/// resolved, its own worktrees not among them), or in one around this one
+/// outside it.
+/// Folders are followed down only where their names still fit `name`; a
+/// link is no folder. `Err`: too many to look at.
+fn same_name_elsewhere(name: &str, ws: &Path, others: &[PathBuf]) -> Result<Option<PathBuf>, String> {
+    // Whose a found folder is: the nearest registered folder that holds it.
+    let theirs = |p: &Path| {
+        let holder = others.iter().chain(std::iter::once(&ws.to_path_buf())).filter(|o| p.starts_with(o)).max_by_key(|o| o.components().count()).cloned();
+        holder.is_some_and(|h| h != ws)
+    };
+    let mut seen = 0usize;
+    let mut stack: Vec<(PathBuf, String)> = Vec::new();
+    for o in others.iter().filter(|o| o.as_path() != ws) {
+        let h = crate::chat_history::claude_project_hash(&s(o));
+        if let Some(rest) = name.strip_prefix(h.as_str()).filter(|r| r.is_empty() || r.starts_with('-')) {
+            stack.push((o.clone(), rest.to_string()));
+        }
+    }
+    while let Some((dir, rest)) = stack.pop() {
+        if rest.is_empty() {
+            if theirs(&dir) {
+                return Ok(Some(dir));
+            }
+            continue;
+        }
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{} can't be looked in ({})", dir.display(), e.kind())),
+        };
+        for e in rd.flatten() {
+            seen += 1;
+            if seen > SAME_NAME_ENTRIES_MAX {
+                return Err(format!("more than {SAME_NAME_ENTRIES_MAX} folders would have to be looked at"));
+            }
+            let part = claude_part(&e.file_name());
+            let fits = rest.strip_prefix(part.as_str()).filter(|r| r.is_empty() || r.starts_with('-'));
+            if let (Some(r), Ok(t)) = (fits, e.file_type()) {
+                // This workspace's own folders are its own (one inside it
+                // registered for another is looked at from there).
+                if t.is_dir() && !e.path().starts_with(ws) {
+                    stack.push((e.path(), r.to_string()));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The Claude Code project folder of a session that starts in `start`, a
+/// folder inside the workspace (one of its worktrees): Claude Code names it
+/// after the folder it runs in. Only beside the workspace's own
+/// ([`claude_project_dir`], whose rules hold here too), and refused while a
+/// folder of another workspace has the same name ([`same_name_elsewhere`]),
+/// or the registered folders aren't known.
+fn claude_start_dir(i: &ViewInputs, dir: &Path, start: &Path) -> Result<PathBuf, String> {
+    let own = claude_project_dir(i, dir)?;
+    let name = crate::chat_history::claude_project_hash(&s(start));
+    if name.len() > CLAUDE_PROJECT_NAME_MAX {
+        return Err(format!("the folder's Claude Code project name is longer than {CLAUDE_PROJECT_NAME_MAX} characters"));
+    }
+    let Some(others) = i.workspaces else { return Err("the server's registered folders aren't known".into()) };
+    let others: Vec<PathBuf> = others.iter().map(|o| canon(o)).collect();
+    if let Some(p) = same_name_elsewhere(&name, &canon(i.workspace), &others)? {
+        return Err(format!("another workspace's folder {} has the same Claude Code project name ({name})", p.display()));
+    }
+    let at = own.with_file_name(&name);
+    if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{} is a link", at.display()));
+    }
+    Ok(at)
+}
+
+/// Add to a fenced session's view what it needs in the folder it starts in,
+/// when that is a folder inside its workspace (a worktree, or one in it):
+/// its Claude Code project folder, made first ([`claude_start_dir`]), so its
+/// chat is saved and can be resumed. The folder itself and the git data of a
+/// worktree of the workspace's own repository are in the workspace, which is
+/// open. A worktree whose git data lies outside the workspace is refused, as
+/// for the workspace itself: nothing its `.git` names is ever opened.
+pub fn open_start_folder(i: &ViewInputs, start: &Path, v: &mut FenceView) -> Result<(), String> {
+    let (ws, start) = (canon(i.workspace), canon(start));
+    if start == ws || !start.starts_with(&ws) {
+        return Ok(());
+    }
+    for folder in start.ancestors().take_while(|f| *f != ws) {
+        if let Some(d) = git_dirs(folder).iter().find(|d| !canon(d).starts_with(&ws)) {
+            return Err(format!(
+                "the .git in {} names a git folder outside the workspace ({}); a fence opens only the workspace, \
+                 so make the worktree from a repository inside it",
+                folder.display(),
+                d.display()
+            ));
+        }
+    }
+    let made = claude_home(i).and_then(|dir| claude_start_dir(i, &dir, &start)).and_then(|p| {
+        std::fs::create_dir_all(&p).map_err(|e| format!("can't make {}: {e}", p.display()))?;
+        Ok(s(&p))
+    });
+    match made {
+        Ok(p) if !v.rw.contains(&p) => v.rw.push(p),
+        Ok(_) => {}
+        Err(why) => crate::log_debug!("[agents] fence view: no Claude Code project folder opened for {}: {why}", start.display()),
+    }
+    Ok(())
+}
+
 /// The rules for a Claude Code config folder: each of its entries but
 /// `projects`, read-write as they are except [`CLAUDE_READ_ONLY_ENTRIES`],
 /// read-only (a link is never a rule: a slot's
@@ -1397,6 +1539,23 @@ fn home_rules(i: &ViewInputs, var: &str, dir: &Path, v: &mut FenceView) {
     } else {
         v.rw.push(s(dir));
     }
+}
+
+/// Every folder registered on this server: each workspace's, and each
+/// worktree's but those of workspace `own` (they are its own folders).
+/// `None`: no database, or it can't be read.
+pub fn registered_folders(own: &str) -> Option<Vec<PathBuf>> {
+    let db = crate::db::try_shared()?;
+    db.read(|c| -> rusqlite::Result<Vec<PathBuf>> {
+        let mut st = c.prepare(
+            "SELECT path FROM projects WHERE TRIM(COALESCE(path, '')) != '' \
+             UNION SELECT worktree_path FROM workspaces WHERE TRIM(COALESCE(worktree_path, '')) != '' AND project_id != ?1",
+        )?;
+        let rows = st.query_map([own], |r| r.get::<_, String>(0))?;
+        rows.map(|r| r.map(|p| PathBuf::from(p.trim()))).collect()
+    })
+    .map_err(|e| crate::log_debug!("[agents] fence view: the registered folders can't be read: {e}"))
+    .ok()
 }
 
 /// The workspace folders registered on this server (`None`: no database,
@@ -2738,6 +2897,75 @@ mod tests {
         let j = serde_json::to_string(&spec).unwrap();
         assert_eq!(serde_json::from_str::<ExecSpec>(&j).unwrap(), spec);
         assert!(!j.contains("fence") && !j.contains("unset"), "no fence keys when off: {j}");
+    }
+
+    /// A `.git` the agent can change is read as a small plain file only:
+    /// a pipe, a link (to a device or anywhere) or a huge file gives nothing,
+    /// at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_pointer_that_is_no_small_plain_file_gives_nothing_at_once() {
+        let root = std::env::temp_dir().join(format!("k2-gitptr-{}", uuid::Uuid::new_v4().simple()));
+        let at = |n: &str| {
+            let d = root.join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let (pipe, link, big, ok) = (at("pipe"), at("link"), at("big"), at("ok"));
+        let c = std::ffi::CString::new(pipe.join(".git").to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        std::os::unix::fs::symlink("/dev/zero", link.join(".git")).unwrap();
+        std::fs::write(big.join(".git"), format!("{}gitdir: /elsewhere\n", "x".repeat(GIT_POINTER_MAX as usize))).unwrap();
+        std::fs::write(ok.join(".git"), "gitdir: /elsewhere/wt\n").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dirs = [pipe, link, big, ok.clone()];
+        std::thread::spawn(move || {
+            let _ = tx.send(dirs.iter().map(|d| git_dirs(d)).collect::<Vec<_>>());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("git_dirs waited on a pipe or a device");
+        assert_eq!(got, vec![vec![], vec![], vec![], vec![PathBuf::from("/elsewhere/wt")]]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The registered folders are worktrees too, those of the workspace that
+    /// starts left out; unreadable, no fenced start.
+    #[test]
+    fn the_registered_folders_are_worktrees_too_and_a_start_needs_them() {
+        let _home = crate::test_env::TempHome::new();
+        let _db = crate::db::scoped_for_test();
+        {
+            let db = crate::db::shared();
+            let conn = db.lock();
+            conn.execute("INSERT INTO projects (id, path, name) VALUES ('w-a', '/srv/a', 'a'), ('w-b', '/srv/b', 'b')", []).unwrap();
+            conn.execute("INSERT INTO workspaces (id, project_id, name, worktree_path) VALUES ('t1', 'w-a', 't', '/var/a-tree'), ('t2', 'w-b', 't', '/var/b-tree')", []).unwrap();
+        }
+        let mut got = registered_folders("w-b").expect("readable");
+        got.sort();
+        assert!(got.contains(&PathBuf::from("/var/a-tree")) && !got.contains(&PathBuf::from("/var/b-tree")), "{got:?}");
+        assert!(got.contains(&PathBuf::from("/srv/a")) && got.contains(&PathBuf::from("/srv/b")), "{got:?}");
+        crate::db::shared().lock().execute("ALTER TABLE workspaces RENAME TO workspaces_away", []).unwrap();
+        assert_eq!(registered_folders("w-b"), None);
+        #[cfg(target_os = "linux")]
+        {
+            landlock_abi().expect("this kernel has Landlock");
+            crate::agent_cgroup::set_exec_helper(std::env::current_exe().unwrap());
+            let iso = crate::agent_cgroup::SessionIsolation {
+                ws: "w-b".into(),
+                identity: false,
+                root_placed: false,
+                fence: true,
+                workspace: Some(std::env::temp_dir()),
+                start: None,
+                scope: None,
+                secrets_dir: None,
+                given: Default::default(),
+                record: false,
+            };
+            let e = crate::agent_cgroup::wrap(&iso, "/bin/sh".into(), Vec::new(), &Default::default()).expect_err("no fenced start");
+            assert!(e.contains("registered folders"), "{e}");
+        }
+        crate::db::shared().lock().execute("ALTER TABLE workspaces_away RENAME TO workspaces", []).unwrap();
     }
 }
 

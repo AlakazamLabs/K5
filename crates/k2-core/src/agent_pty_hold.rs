@@ -1280,6 +1280,7 @@ mod tests {
             root_placed: true,
             fence: true,
             workspace: None,
+            start: None,
             scope: Some(plan.clone()),
             secrets_dir: None,
             profile_reads: Vec::new(),

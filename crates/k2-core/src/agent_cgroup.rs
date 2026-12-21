@@ -597,6 +597,9 @@ pub struct SessionIsolation {
     pub fence: bool,
     /// The agent's workspace folder (the fence opens it).
     pub workspace: Option<PathBuf>,
+    /// The folder the session starts in, when it isn't known to be the
+    /// workspace's own ([`crate::agent_fence::open_start_folder`]).
+    pub start: Option<PathBuf>,
     /// B4: the root helper places this process in its own scope
     /// (`k2-agent-<ws>:<id>.scope`); `None` for the M1b and M1 layouts.
     pub scope: Option<crate::agent_scope::ScopePlan>,
@@ -718,6 +721,7 @@ pub fn intent(ws: &str, passthrough: bool, fence_on: bool, workspace: Option<&Pa
         root_placed: identity && (root_placement() || scoped),
         fence: fence_on,
         workspace: workspace.map(Path::to_path_buf),
+        start: None,
         scope,
         secrets_dir: None,
         profile_reads: Vec::new(),
@@ -866,7 +870,9 @@ pub fn wrap_with(
         // without a scope): no device rule appears with record mode.
         let scoped = device_ok && !iso.record && iso.identity && crate::agent_scope::scope_placement() && iso.scope.is_some();
         spec.terminals = Some(crate::agent_terminals::TerminalsSpec::new(crate::agent_terminals::box_mode(scoped)));
-        let workspaces = crate::agent_fence::registered_workspaces();
+        // Which folders are other workspaces' decides what the view leaves
+        // out: unknown, no fenced start.
+        let workspaces = crate::agent_fence::registered_folders(&iso.ws).ok_or("the folder fence needs the server's registered folders, and they can't be read")?;
         let inputs = ViewInputs {
             home: &home,
             k2_home: &k2_home,
@@ -875,13 +881,16 @@ pub fn wrap_with(
             given: &given,
             own_secrets: iso.secrets_dir.as_deref(),
             launchers: &launchers,
-            workspaces: workspaces.as_deref(),
+            workspaces: Some(&workspaces),
         };
         // What a harness home opened entry by entry needs (its own Claude
         // Code project folder, Codex's folders) exists before the view names it.
         crate::agent_fence::prepare_harness_homes(&inputs);
         let mut view = default_view(&inputs)?;
         add_profile_reads(&mut view, &iso.profile_reads, &home, &k2_home, ws, &tmp, workspaces.as_deref());
+        if let Some(start) = iso.start.as_deref() {
+            crate::agent_fence::open_start_folder(&inputs, start, &mut view)?;
+        }
         spec.fence = Some(view);
         fence_env(&mut spec, &tmp);
         // M2: the Unix-socket block (enforce where supported, `K2_AGENT_SOCKBLOCK`).

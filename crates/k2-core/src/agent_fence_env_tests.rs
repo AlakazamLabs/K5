@@ -58,6 +58,7 @@ fn the_helpers_environment_holds_only_these_names() {
         root_placed: false,
         fence: false,
         workspace: Some(std::env::temp_dir()),
+        start: None,
         scope: None,
         secrets_dir: None,
         profile_reads: Vec::new(),
