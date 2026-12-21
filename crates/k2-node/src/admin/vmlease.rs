@@ -123,9 +123,12 @@ impl VmIdRange {
     }
 }
 
-/// One index as root keeps it.
+/// One index as root keeps it. A field here is a promise to every k2-node
+/// a host may be put back to: readers that refuse a field they don't know
+/// are in use, so what this one adds is kept elsewhere (a VM's seat is on
+/// its tap, [`super::vmnethost::VmNetHost::seats`]). This reader takes
+/// fields it doesn't know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct VmLease {
     /// The VM's key, its unit and its jail tree.
     pub key: String,
@@ -156,16 +159,6 @@ pub struct VmLease {
     /// so it names the server too.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ws_key: String,
-    /// The VM's seat among the VMs running here, below `[microvm]
-    /// max_vms`: its /30 of `vm_range`. In a lease with none, its index
-    /// stands in ([`VmLeaseFile::seat_of`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seat: Option<u32>,
-    /// When Release ran (unix seconds): seats rotate by it
-    /// ([`take_seat`]). None until it runs; in a released lease with none,
-    /// the start stands in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub released_at: Option<i64>,
 }
 
 impl VmLease {
@@ -180,7 +173,6 @@ impl VmLease {
 
 /// [`LEASE_FILE`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct VmLeaseFile {
     /// Where the next search starts.
     #[serde(default)]
@@ -195,46 +187,34 @@ impl VmLeaseFile {
     pub fn live(&self, key: &str) -> Option<(u32, &VmLease)> {
         self.leases.iter().find(|(_, l)| !l.released && l.key == key).map(|(i, l)| (*i, l))
     }
-
-    /// The seat of the lease at `index`.
-    pub fn seat_of(&self, index: u32) -> Option<u32> {
-        self.leases.get(&index).map(|l| l.seat.unwrap_or(index))
-    }
 }
 
-/// Seat `key`'s VM: of the seats below `max_vms` no other
-/// live VM holds, the one whose last VM left longest ago (never used
-/// first, then the lowest). So a seat, and its /30, comes back as late as
-/// the others allow, not to the next start (the VM's conntrack mark and the
-/// flush at its release are what keep an ended VM's flows from the next
-/// one, this only adds time). Refused ([`VM_HOST_FULL`]) when `max_vms` VMs
-/// already run; the caller writes the file, as for [`lease`].
-pub fn take_seat(f: &mut VmLeaseFile, key: &str, max_vms: u32) -> Result<u32, AdminRefusal> {
-    let Some((me, _)) = f.live(key) else {
-        return Err(AdminRefusal::new(k2_node_proto::admin::code::FAILED, format!("{key} has no lease")));
-    };
-    let taken: std::collections::BTreeSet<u32> = f
-        .leases
-        .iter()
-        .filter(|(i, l)| !l.released && **i != me)
-        .map(|(i, l)| l.seat.unwrap_or(*i))
-        .collect();
-    let full = || AdminRefusal::new(VM_HOST_FULL, format!("{max_vms} VMs already run here ([microvm] max_vms)"));
-    if taken.len() as u64 >= u64::from(max_vms) {
-        return Err(full());
+/// May another VM run here? Refused ([`VM_HOST_FULL`]) when `max_vms`
+/// live VMs hold a lease besides `key`'s.
+pub fn room_for(f: &VmLeaseFile, key: &str, max_vms: u32) -> Result<(), AdminRefusal> {
+    let others = f.leases.values().filter(|l| !l.released && l.key != key).count();
+    if others as u64 >= u64::from(max_vms) {
+        return Err(full(max_vms));
     }
-    let mut left: BTreeMap<u32, i64> = BTreeMap::new();
-    for (i, l) in f.leases.iter().filter(|(_, l)| l.released) {
-        let at = l.released_at.unwrap_or(l.leased_at);
-        let e = left.entry(l.seat.unwrap_or(*i)).or_insert(at);
-        *e = (*e).max(at);
-    }
-    let seat = (0..max_vms)
-        .filter(|s| !taken.contains(s))
-        .min_by_key(|s| (left.get(s).copied().unwrap_or(i64::MIN), *s))
-        .ok_or_else(full)?;
-    f.leases.get_mut(&me).expect("present").seat = Some(seat);
-    Ok(seat)
+    Ok(())
+}
+
+fn full(max_vms: u32) -> AdminRefusal {
+    AdminRefusal::new(VM_HOST_FULL, format!("{max_vms} VMs already run here ([microvm] max_vms)"))
+}
+
+/// A seat (its /30 of `vm_range`) for a VM with a network: of the seats
+/// below `max_vms` that no VM tap has (`up`), the one whose last VM left
+/// longest ago (never used first, then the lowest). So a seat comes back
+/// as late as the others allow, not to the next start (the VM's conntrack
+/// mark and the flush at its release are what keep an ended VM's flows
+/// from the next one, this only adds time). `left`: when each seat's last
+/// VM left, as far as this process knows.
+pub fn free_seat(max_vms: u32, up: &std::collections::BTreeSet<u32>, left: &BTreeMap<u32, std::time::Instant>) -> Result<u32, AdminRefusal> {
+    (0..max_vms)
+        .filter(|s| !up.contains(s))
+        .min_by_key(|s| (left.get(s).copied(), *s))
+        .ok_or_else(|| full(max_vms))
 }
 
 /// A VM's unit as root's sweep sees it.
@@ -373,8 +353,6 @@ pub fn lease(f: &mut VmLeaseFile, range: &VmIdRange, jail_base: &Path, key: &str
                 kept_sizes: BTreeMap::new(),
                 account: String::new(),
                 ws_key: String::new(),
-                seat: None,
-                released_at: None,
             },
         );
         f.cursor = (i + 1) % range.slots;
@@ -388,10 +366,6 @@ pub fn release(f: &mut VmLeaseFile, key: &str) -> Option<u32> {
     let (i, _) = f.live(key)?;
     let l = f.leases.get_mut(&i).expect("present");
     l.released = true;
-    l.released_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok());
     Some(i)
 }
 
@@ -808,11 +782,10 @@ mod tests {
         assert_eq!(lease(&mut f, &r, base(), "c-g1", 3, &p).unwrap().0, 3);
     }
 
-    /// The ids rotate round the whole range, but a VM's seat
-    /// (its /30) is the lowest free below max_vms, and root refuses a VM
-    /// past max_vms with a stable code.
+    /// A VM past max_vms is refused with a stable code; a released VM
+    /// makes room.
     #[test]
-    fn seats_stay_below_max_vms_while_the_ids_rotate() {
+    fn a_vm_past_max_vms_has_no_room() {
         let r = VmIdRange {
             first: 2_000_000_000,
             slots: 100,
@@ -822,65 +795,55 @@ mod tests {
             cursor: 57,
             ..Default::default()
         };
-        let (i, _) = lease(&mut f, &r, base(), "a-g1", 1, &p).unwrap();
-        assert_eq!((i, take_seat(&mut f, "a-g1", 2).unwrap()), (57, 0));
-        let (i, _) = lease(&mut f, &r, base(), "b-g1", 2, &p).unwrap();
-        assert_eq!((i, take_seat(&mut f, "b-g1", 2).unwrap()), (58, 1));
-        assert_eq!(f.seat_of(57), Some(0));
+        for k in ["a-g1", "b-g1"] {
+            lease(&mut f, &r, base(), k, 1, &p).unwrap();
+            room_for(&f, k, 2).unwrap();
+        }
         lease(&mut f, &r, base(), "c-g1", 3, &p).unwrap();
-        assert_eq!(take_seat(&mut f, "c-g1", 2).unwrap_err().code, VM_HOST_FULL);
-        // A released VM gives its seat back.
-        release(&mut f, "c-g1");
+        assert_eq!(room_for(&f, "c-g1", 2).unwrap_err().code, VM_HOST_FULL);
         release(&mut f, "a-g1");
-        lease(&mut f, &r, base(), "d-g1", 4, &p).unwrap();
-        assert_eq!(take_seat(&mut f, "d-g1", 2).unwrap(), 0);
-        // A lease with no seat: its index stands in, and is skipped.
-        let mut old = VmLeaseFile::default();
-        lease(&mut old, &r, base(), "e-g1", 5, &p).unwrap();
-        old.leases.get_mut(&0).unwrap().seat = None;
-        lease(&mut old, &r, base(), "f-g1", 6, &p).unwrap();
-        assert_eq!(old.seat_of(0), Some(0));
-        assert_eq!(take_seat(&mut old, "f-g1", 4).unwrap(), 1);
+        room_for(&f, "c-g1", 2).unwrap();
     }
 
-    /// A seat (its /30) doesn't go to the very next
-    /// start: of the free seats, the one never used, else the one whose
-    /// VM left longest ago.
+    /// A seat (its /30) doesn't go to the very next start: of the seats no
+    /// tap has, the one never used, else the one whose VM left longest ago.
     #[test]
     fn seats_rotate_by_when_their_vm_left() {
-        let r = VmIdRange {
-            first: 2_000_000_000,
-            slots: 100,
-        };
-        let p = Fake::default();
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let up = |v: &[u32]| v.iter().copied().collect::<std::collections::BTreeSet<u32>>();
+        let mut left = BTreeMap::new();
+        assert_eq!(free_seat(4, &up(&[]), &left).unwrap(), 0);
+        left.insert(1, at(100));
+        left.insert(0, at(200));
+        assert_eq!(free_seat(4, &up(&[2]), &left).unwrap(), 3, "never used, though 0 is lower");
+        assert_eq!(free_seat(4, &up(&[2, 3]), &left).unwrap(), 1, "left first, not the one just left");
+        assert_eq!(free_seat(4, &up(&[1, 2, 3]), &left).unwrap(), 0);
+        assert_eq!(free_seat(4, &up(&[0, 1, 2, 3, 900]), &left).unwrap_err().code, VM_HOST_FULL);
+    }
+
+    /// The lease file holds only the fields every k2-node reads that a host
+    /// may be put back to (some refuse any other), and this reader takes a
+    /// file with fields it doesn't know.
+    #[test]
+    fn the_lease_file_reads_both_ways_across_versions() {
+        const FIELDS: [&str; 10] = ["key", "unit", "jail", "leased_at", "released", "held", "kept", "kept_sizes", "account", "ws_key"];
         let mut f = VmLeaseFile::default();
-        for (k, want) in [("a-g1", 0), ("b-g1", 1), ("c-g1", 2)] {
-            lease(&mut f, &r, base(), k, 1, &p).unwrap();
-            assert_eq!(take_seat(&mut f, k, 4).unwrap(), want);
-        }
-        let left_at = |f: &mut VmLeaseFile, k: &str, at: i64| {
-            let (i, _) = f.live(k).unwrap();
-            release(f, k);
-            assert!(f.leases[&i].released_at.is_some(), "release notes when");
-            f.leases.get_mut(&i).unwrap().released_at = Some(at);
-        };
-        left_at(&mut f, "b-g1", 100);
-        left_at(&mut f, "a-g1", 200);
-        // Seat 3 was never used: it goes first, though 0 is lower.
-        lease(&mut f, &r, base(), "d-g1", 2, &p).unwrap();
-        assert_eq!(take_seat(&mut f, "d-g1", 4).unwrap(), 3);
-        // Then the seat whose VM left first (b's), not the one just left.
-        lease(&mut f, &r, base(), "e-g1", 3, &p).unwrap();
-        assert_eq!(take_seat(&mut f, "e-g1", 4).unwrap(), 1);
-        lease(&mut f, &r, base(), "f-g1", 4, &p).unwrap();
-        assert_eq!(take_seat(&mut f, "f-g1", 4).unwrap(), 0);
-        // A released lease with no released_at: its start stands in.
-        let (i, _) = f.live("c-g1").unwrap();
-        release(&mut f, "c-g1");
-        f.leases.get_mut(&i).unwrap().released_at = None;
-        left_at(&mut f, "d-g1", 300);
-        lease(&mut f, &r, base(), "g-g1", 5, &p).unwrap();
-        assert_eq!(take_seat(&mut f, "g-g1", 4).unwrap(), 2, "c's seat: started at 1, before d left at 300");
+        let (i, _) = lease(&mut f, &small(), base(), "a-g1", 1, &Fake::default()).unwrap();
+        set_kept(&mut f, "a-g1", vec![("/srv/c.ext4".into(), 7)]);
+        set_owner(&mut f, "a-g1", "acct", "ws");
+        release(&mut f, "a-g1");
+        f.leases.get_mut(&i).unwrap().held = Some("why".into());
+        let mut v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), ["cursor", "leases"]);
+        let mut keys: Vec<&str> = v["leases"]["0"].as_object().unwrap().keys().map(String::as_str).collect();
+        let mut want = FIELDS;
+        keys.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(keys, want, "a new field would strand a host that is put back");
+        v["leases"]["0"]["seat"] = serde_json::json!(3);
+        v["later"] = serde_json::json!({"x": 1});
+        assert_eq!(serde_json::from_value::<VmLeaseFile>(v).unwrap(), f);
     }
 
     #[test]
@@ -903,10 +866,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(read_leases(&p).unwrap(), f);
-        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        v["leases"]["0"]["uid"] = serde_json::json!(0);
-        std::fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
-        assert!(read_leases(&p).is_err(), "unknown fields refused");
+        std::fs::write(&p, b"{\"leases\": {\"0\": {}}}").unwrap();
+        assert!(read_leases(&p).is_err(), "a lease without its key");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

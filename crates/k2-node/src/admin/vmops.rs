@@ -85,7 +85,7 @@ use super::vmdisk;
 use super::vmgrant::{read_used, verify_grant, write_used, JobGrant, USED_FILE};
 use super::vmimage::HashMemo;
 use super::vmlease::{
-    lease, read_leases_checked, release, set_kept, set_owner, take_seat, worker_unit, write_leases, UnitRun, VmLease, VmLeaseFile, VmProbe,
+    free_seat, lease, read_leases_checked, release, room_for, set_kept, set_owner, worker_unit, write_leases, UnitRun, VmLease, VmLeaseFile, VmProbe,
     LEASE_FILE, VM_KEY_IN_USE,
 };
 use super::vmnet::{mark_taken, name_taken};
@@ -588,8 +588,13 @@ pub fn start_vm(
         }
     }
     let (_, uids) = lease(&mut leases, &h.cfg.ids, &h.jail_base(), &key, now, h.probe)?;
-    // Its seat among the VMs running here (its /30), below max_vms.
-    let seat = take_seat(&mut leases, &key, h.cfg.max_vms)?;
+    // Its room among the VMs running here, and, with a network, its seat
+    // (its /30).
+    room_for(&leases, &key, h.cfg.max_vms)?;
+    let seat = match g.start().network {
+        VmNetwork::Public => free_seat(h.cfg.max_vms, &h.net.seats().into_values().collect(), &seats_left(h.state_dir))?,
+        VmNetwork::None => 0,
+    };
     let uids = (h.ids)(uids);
     let mut p = plan(&g, h.cfg, image, uids)?;
     if let (true, Some(net)) = (p.tap.is_some(), &h.cfg.net) {
@@ -716,6 +721,9 @@ fn release_locked(h: &VmHost, leases: &mut VmLeaseFile, key: &str) -> Result<VmR
             });
         }
     }
+    if let Some(seat) = h.net.seats().get(&super::vm::tap_name(key)) {
+        note_left(h.state_dir, *seat);
+    }
     if !shared {
         h.net.down(key).map_err(|e| refuse(code::FAILED, format!("the VM's network: {e}")))?;
     }
@@ -743,6 +751,22 @@ fn release_locked(h: &VmHost, leases: &mut VmLeaseFile, key: &str) -> Result<VmR
     freeing_done(key);
     release(leases, key);
     Ok(VmRelease::Released { notes })
+}
+
+/// When each seat's last VM left, by root's state dir, in this process:
+/// it only orders the seats ([`free_seat`]), so a restart may forget it.
+fn left() -> &'static Mutex<std::collections::BTreeMap<(PathBuf, u32), Instant>> {
+    static L: OnceLock<Mutex<std::collections::BTreeMap<(PathBuf, u32), Instant>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+fn note_left(state_dir: &Path, seat: u32) {
+    left().lock().unwrap_or_else(|e| e.into_inner()).insert((state_dir.to_path_buf(), seat), Instant::now());
+}
+
+fn seats_left(state_dir: &Path) -> std::collections::BTreeMap<u32, Instant> {
+    let l = left().lock().unwrap_or_else(|e| e.into_inner());
+    l.iter().filter(|((d, _), _)| d == state_dir).map(|((_, s), t)| (*s, *t)).collect()
 }
 
 /// How long a torn-down VM's ids may still hold blocks before root says
@@ -1035,7 +1059,13 @@ pub fn refresh_net(h: &VmHost, net: &SystemNet) -> Vec<String> {
         // Blind: close everything until the leases can be read.
         Err(e) => return super::vmnethost::close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), &format!("the VM leases: {e}")),
     };
-    let live: Vec<(String, u32)> = leases.leases.iter().filter(|(_, l)| !l.released).map(|(i, l)| (l.key.clone(), l.seat.unwrap_or(*i))).collect();
+    let seats = net.seats();
+    let live: Vec<(String, u32)> = leases
+        .leases
+        .values()
+        .filter(|l| !l.released)
+        .filter_map(|l| seats.get(&super::vm::tap_name(&l.key)).map(|s| (l.key.clone(), *s)))
+        .collect();
     super::vmnethost::refresh(net, &live)
 }
 
@@ -2770,8 +2800,6 @@ mod tests {
             kept_sizes: Default::default(),
             account: String::new(),
             ws_key: String::new(),
-            seat: None,
-            released_at: None,
         };
         assert!(!owned_by(&old, "", ""));
         old.account = ACCT.into();

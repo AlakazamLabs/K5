@@ -642,6 +642,10 @@ pub trait VmNetHost {
     fn down(&self, key: &str) -> Result<(), String>;
     /// Remove every VM table and tap whose key isn't in `live`. Lines to log.
     fn sweep(&self, live: &[String]) -> Vec<String>;
+    /// The seat (the /30 of `vm_range`) of each VM tap here, by the tap's
+    /// name, read off its address. A tap has one from its start to its
+    /// end, link up or down, so nothing else needs to record it.
+    fn seats(&self) -> BTreeMap<String, u32>;
 }
 
 /// Makes a VM's link: a tap in root; a veth in the root proof.
@@ -922,13 +926,13 @@ fn vm_taps_now() -> BTreeSet<String> {
     links_now().into_iter().filter(|l| is_vm_table(l)).collect()
 }
 
-/// Every address on every interface now.
+/// Every address on every interface now, with its interface.
 #[cfg(target_os = "linux")]
-pub fn host_addrs_now() -> Vec<IpAddr> {
+fn if_addrs_now() -> Vec<(String, IpAddr)> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills a list we free with freeifaddrs; we only
-    // read each node's address as the family it says it is.
+    // read each node's name, and its address as the family it says it is.
     unsafe {
         if libc::getifaddrs(&mut head) != 0 {
             return out;
@@ -937,30 +941,54 @@ pub fn host_addrs_now() -> Vec<IpAddr> {
         while !p.is_null() {
             let a = (*p).ifa_addr;
             if !a.is_null() {
-                match i32::from((*a).sa_family) {
+                let ip = match i32::from((*a).sa_family) {
                     libc::AF_INET => {
                         let s = &*(a as *const libc::sockaddr_in);
-                        out.push(IpAddr::V4(Ipv4Addr::from(u32::from_be(s.sin_addr.s_addr))));
+                        Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(s.sin_addr.s_addr))))
                     }
                     libc::AF_INET6 => {
                         let s = &*(a as *const libc::sockaddr_in6);
-                        out.push(IpAddr::V6(s.sin6_addr.s6_addr.into()));
+                        Some(IpAddr::V6(s.sin6_addr.s6_addr.into()))
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(ip) = ip {
+                    out.push((std::ffi::CStr::from_ptr((*p).ifa_name).to_string_lossy().into_owned(), ip));
                 }
             }
             p = (*p).ifa_next;
         }
         libc::freeifaddrs(head);
     }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn if_addrs_now() -> Vec<(String, IpAddr)> {
+    vec![]
+}
+
+/// Every address on every interface now.
+pub fn host_addrs_now() -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = if_addrs_now().into_iter().map(|(_, a)| a).collect();
     out.sort();
     out.dedup();
     out
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn host_addrs_now() -> Vec<IpAddr> {
-    vec![]
+/// The seat of each VM tap among `addrs`: which /30 of `range` its address
+/// is the gateway of. Pure.
+pub fn seats_in(range: Cidr, addrs: &[(String, IpAddr)]) -> BTreeMap<String, u32> {
+    let IpAddr::V4(base) = range.addr else { return BTreeMap::new() };
+    addrs
+        .iter()
+        .filter(|(n, a)| is_vm_table(n) && range.contains(*a))
+        .filter_map(|(n, a)| {
+            let IpAddr::V4(a) = a else { return None };
+            let seat = (u32::from(*a) - u32::from(base)) / 4;
+            (vm_addrs(range, seat).ok()?.0 == *a).then(|| (n.clone(), seat))
+        })
+        .collect()
 }
 
 /// Ready's facts, read now. `net`: VMs here may get a network at all (a
@@ -1190,6 +1218,10 @@ impl VmNetHost for SystemNet {
         }
         out.extend(self.retire_host_if_idle());
         out
+    }
+
+    fn seats(&self) -> BTreeMap<String, u32> {
+        self.plan.as_ref().map(|p| seats_in(p.vm_range, &if_addrs_now())).unwrap_or_default()
     }
 }
 
@@ -1431,8 +1463,8 @@ fn blockable_addrs(p: &NetPlan) -> Vec<IpAddr> {
     host_addrs_now().into_iter().filter(|a| !p.vm_range.contains(*a)).collect()
 }
 
-/// The watch's tick under the VM lock: `live` is every live lease's key
-/// and index. Lines to log.
+/// The watch's tick under the VM lock: `live` is the key and seat of every
+/// live VM whose tap has an address. Lines to log.
 pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
     let Some(p) = &net.plan else {
         return close_all(&net.state_dir, None, "no valid [microvm.net]");
@@ -1634,6 +1666,8 @@ pub mod testing {
         pub log: RefCell<Vec<String>>,
         pub fail_up: RefCell<bool>,
         pub fail_down: RefCell<bool>,
+        /// The taps that are up and their seats.
+        pub seats: RefCell<BTreeMap<String, u32>>,
     }
 
     impl VmNetHost for RecordedNet {
@@ -1642,6 +1676,7 @@ pub mod testing {
             if *self.fail_up.borrow() {
                 return Err("planted up failure".into());
             }
+            self.seats.borrow_mut().insert(tap_name(key), index);
             Ok(())
         }
         fn down(&self, key: &str) -> Result<(), String> {
@@ -1649,7 +1684,11 @@ pub mod testing {
             if *self.fail_down.borrow() {
                 return Err("planted down failure".into());
             }
+            self.seats.borrow_mut().remove(&tap_name(key));
             Ok(())
+        }
+        fn seats(&self) -> BTreeMap<String, u32> {
+            self.seats.borrow().clone()
         }
         fn sweep(&self, live: &[String]) -> Vec<String> {
             self.log
@@ -2193,6 +2232,22 @@ mod tests {
         assert_eq!(joined.matches("metainfo").count(), 1);
         table_holds(&joined, t, &p.vm_shape().unwrap(), &p.must_block()).unwrap();
         assert!(table_holds(&half(false), t, &p.vm_shape().unwrap(), &p.must_block()).unwrap_err().contains("chain from_tap_arp is gone"));
+    }
+
+    /// A VM's seat is read off its tap's address: only a VM tap's, only a
+    /// gateway in the VM range.
+    #[test]
+    fn a_seat_is_read_off_the_tap_s_address() {
+        let a = |n: &str, ip: &str| (n.to_string(), ip.parse::<IpAddr>().unwrap());
+        let addrs = [
+            a("eno1", "10.213.0.9"),
+            a("k2vf29c4549775c", "10.213.0.21"),
+            a("k2v0123456789ab", "10.213.0.1"),
+            a("k2v00000000000a", "10.213.0.6"),
+            a("k2v00000000000b", "203.0.113.5"),
+        ];
+        let seats = seats_in(Cidr::parse("10.213.0.0/16").unwrap(), &addrs);
+        assert_eq!(seats.into_iter().collect::<Vec<_>>(), [("k2v0123456789ab".to_string(), 0), ("k2vf29c4549775c".to_string(), 5)]);
     }
 
     #[test]
