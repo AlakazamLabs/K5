@@ -1,2 +1,4 @@
 add table inet k2vf29c4549775c
 delete table inet k2vf29c4549775c
+add table arp k2vf29c4549775c
+delete table arp k2vf29c4549775c

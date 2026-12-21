@@ -30,6 +30,16 @@ table inet k2vf29c4549775c {
 			255.255.255.255/32
 		}
 	}
+	chain prerouting {
+		type filter hook prerouting priority -450; policy accept;
+		iifname "k2vf29c4549775c" jump from_tap
+	}
+	chain from_tap {
+		meta nfproto ipv6 drop
+		ip saddr != 10.213.0.22 drop
+		ip frag-off & 0x3fff != 0 drop
+		ip daddr @blocked4 drop
+	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;
 		iifname "k2vf29c4549775c" jump from_vm
@@ -71,5 +81,13 @@ table inet k2vf29c4549775c {
 	chain postrouting {
 		type nat hook postrouting priority srcnat; policy accept;
 		iifname "k2vf29c4549775c" oifname "eno1" ip saddr 10.213.0.22 masquerade
+	}
+}
+add table arp k2vf29c4549775c
+delete table arp k2vf29c4549775c
+table arp k2vf29c4549775c {
+	chain from_tap_arp {
+		type filter hook input priority filter; policy accept;
+		iifname "k2vf29c4549775c" arp saddr ip != 10.213.0.22 drop
 	}
 }

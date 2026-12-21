@@ -8,6 +8,16 @@
 //! `vm_range` by its lease index (gateway .1, guest .2), so it has no L2
 //! neighbours. One table per VM, named as its tap (`k2v` + 12 hex, 15
 //! characters, IFNAMSIZ):
+//! - `prerouting`, from the tap ([`FROM_TAP`], at [`EARLY_PRIO`]): before
+//!   the kernel reassembles fragments or looks a packet up in conntrack,
+//!   both shared by the whole host, only a whole IPv4 packet from the
+//!   guest's own address to a destination it may reach goes on. So a
+//!   packet with another VM's or the host's address never touches their
+//!   conntrack entries, and no fragment of a VM's takes the reassembly
+//!   memory.
+//! - its arp half's `input`, from the tap ([`FROM_TAP_ARP`]): only ARP from
+//!   the guest's own address. The host remembers whoever asks it, in one
+//!   table for every interface.
 //! - `forward`, from the tap ([`FROM_VM`]): all IPv6 dropped (T5: v6 isn't
 //!   offered); conntrack's `invalid` (and `untracked`, [`INVALID_DROP`])
 //!   dropped before anything else (such a packet would pass the new-flow
@@ -61,6 +71,18 @@ pub const HOST_TABLE: &str = "k2vm_host";
 pub const IFNAME_MAX: usize = 15;
 /// The VM's chain for what its tap sends.
 pub const FROM_VM: &str = "from_vm";
+/// The VM's chain for what its tap sends, before anything shared sees it.
+pub const FROM_TAP: &str = "from_tap";
+/// Its hook's priority: before the kernel's defragmentation (-400) and
+/// conntrack (-200).
+pub const EARLY_PRIO: i32 = -450;
+/// An IPv4 fragment: more to come, or not the first. Every one of a VM's
+/// is dropped. Reassembly memory is one pool for the host, and incomplete
+/// packets hold it for their timeout, so any rate that lets fragments
+/// through lets enough VMs fill it.
+pub const FRAGMENT_DROP: &str = "ip frag-off & 0x3fff != 0 drop";
+/// The VM's chain for the ARP its tap sends, in the table's arp half.
+pub const FROM_TAP_ARP: &str = "from_tap_arp";
 /// The VM table's set of blocked destinations.
 pub const BLOCKED_SET: &str = "blocked4";
 /// Mail ports, closed (G7).
@@ -324,7 +346,17 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
     let mut s = format!("add table inet {table}\ndelete table inet {table}\ntable inet {table} {{\n");
     s.push_str(&set_lines(BLOCKED_SET, "ipv4_addr", &n.blocked_v4()));
     s.push_str(&format!(
-        "\tchain forward {{\n\
+        "\tchain prerouting {{\n\
+         \t\ttype filter hook prerouting priority {EARLY_PRIO}; policy accept;\n\
+         \t\tiifname \"{tap}\" jump {FROM_TAP}\n\
+         \t}}\n\
+         \tchain {FROM_TAP} {{\n\
+         \t\tmeta nfproto ipv6 drop\n\
+         \t\tip saddr != {guest} drop\n\
+         \t\t{FRAGMENT_DROP}\n\
+         \t\tip daddr @{BLOCKED_SET} drop\n\
+         \t}}\n\
+         \tchain forward {{\n\
          \t\ttype filter hook forward priority filter; policy accept;\n\
          \t\tiifname \"{tap}\" jump {FROM_VM}\n\
          \t\toifname \"{tap}\" jump to_vm\n\
@@ -365,6 +397,14 @@ pub fn vm_table(n: &VmNet) -> Result<String, String> {
          \tchain postrouting {{\n\
          \t\ttype nat hook postrouting priority srcnat; policy accept;\n\
          \t\t{nat}\n\
+         \t}}\n\
+         }}\n\
+         add table arp {table}\n\
+         delete table arp {table}\n\
+         table arp {table} {{\n\
+         \tchain {FROM_TAP_ARP} {{\n\
+         \t\ttype filter hook input priority filter; policy accept;\n\
+         \t\tiifname \"{tap}\" arp saddr ip != {guest} drop\n\
          \t}}\n\
          }}\n",
         per = n.new_per_sec,
@@ -472,8 +512,12 @@ pub fn remove_vm_table(key: &str) -> Result<String, String> {
     if !valid_fresh_key(key) {
         return Err("not a VM key".into());
     }
-    let t = tap_name(key);
-    Ok(format!("add table inet {t}\ndelete table inet {t}\n"))
+    Ok(drop_vm_table(&tap_name(key)))
+}
+
+/// The script that removes table `t`, both halves (fine if either's gone).
+pub fn drop_vm_table(t: &str) -> String {
+    format!("add table inet {t}\ndelete table inet {t}\nadd table arp {t}\ndelete table arp {t}\n")
 }
 
 /// Is `name` an interface name the rules can carry as is: 1 to 15 of
@@ -677,6 +721,8 @@ mod tests {
         };
         let want = TableShape {
             chains: vec![
+                c("prerouting", base("filter", "prerouting", -450, "accept"), 1),
+                c(FROM_TAP, None, 4),
                 c("forward", base("filter", "forward", 0, "accept"), 2),
                 c("input", base("filter", "input", 0, "accept"), 1),
                 c(FROM_VM, None, 11),
@@ -685,6 +731,7 @@ mod tests {
                 c("to_vm", None, 3),
                 c("to_host", None, 1),
                 c("postrouting", base("nat", "postrouting", 100, "accept"), 1),
+                c(FROM_TAP_ARP, base("filter", "input", 0, "accept"), 1),
             ],
             sets: vec![BLOCKED_SET.into()],
         };
@@ -784,6 +831,34 @@ mod tests {
         assert_eq!(ct_mark("k2v00000001ffff"), Some(1));
         assert_eq!(ct_mark("k2vm_host"), None);
         assert_eq!(ct_mark("eno1"), None);
+    }
+
+    /// What a VM sends is checked before the host's shared reassembly and
+    /// conntrack see it: its own address, no IPv6, no fragment, no blocked
+    /// destination; only what its own tap sends.
+    #[test]
+    fn a_vm_s_packets_are_checked_before_reassembly_and_conntrack() {
+        let t = vm_table(&net()).unwrap();
+        let tap = tap_name(KEY);
+        let chain = |name: &str| -> Vec<String> {
+            let c = t.split(&format!("chain {name} {{\n")).nth(1).unwrap().split("\t}\n").next().unwrap();
+            c.lines().map(|l| l.trim().to_string()).collect()
+        };
+        // Before NF_IP_PRI_CONNTRACK_DEFRAG (-400).
+        assert_eq!(
+            chain("prerouting"),
+            ["type filter hook prerouting priority -450; policy accept;".to_string(), format!("iifname \"{tap}\" jump from_tap")],
+            "nothing but the VM's tap"
+        );
+        assert_eq!(
+            chain(FROM_TAP),
+            ["meta nfproto ipv6 drop", "ip saddr != 10.213.0.22 drop", "ip frag-off & 0x3fff != 0 drop", "ip daddr @blocked4 drop"]
+        );
+        assert_eq!(
+            chain(FROM_TAP_ARP),
+            ["type filter hook input priority filter; policy accept;".to_string(), format!("iifname \"{tap}\" arp saddr ip != 10.213.0.22 drop")]
+        );
+        assert!(t.contains(&format!("table arp {tap} {{\n\tchain from_tap_arp")));
     }
 
     #[test]

@@ -76,7 +76,7 @@ use serde_json::Value;
 
 use super::vm::{tap_name, VmUids};
 use super::vmnet::{
-    host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, VmNetNames, BLOCKED_SET,
+    drop_vm_table, host_table, is_vm_table, remove_vm_table, shape_of, valid_ifname, vm_addrs, vm_table, Cidr, Egress, TableShape, VmNet, VmNetNames, BLOCKED_SET,
     BLOCKED_V4, FLOWS_MAX, FLOWS_MIN, HOST_TABLE, NEW_BURST_MAX, NEW_PER_SEC_MAX,
 };
 
@@ -405,7 +405,7 @@ fn cidr_range(c: &Cidr) -> Option<(u32, u32)> {
 pub fn table_holds(json: &str, table: &str, want: &TableShape, blocks: &[Cidr]) -> Result<(), String> {
     let v: Value = serde_json::from_str(json).map_err(|e| format!("nft -j: {e}"))?;
     let items = v["nftables"].as_array().ok_or("nft -j: no nftables array")?;
-    let ours = |o: &&Value| o["family"] == "inet" && o["table"] == table;
+    let ours = |o: &&Value| (o["family"] == "inet" || o["family"] == "arp") && o["table"] == table;
     let of = |kind: &'static str| items.iter().filter_map(move |i| i.get(kind)).filter(ours);
     let mut why = Vec::new();
     for c in &want.chains {
@@ -843,9 +843,27 @@ pub fn tables_now() -> Result<BTreeSet<String>, String> {
     inet_tables(&run("nft", &strs(&["-j", "list", "tables"]), None)?)
 }
 
-/// `nft -j list table inet <t>`, as is.
+/// `nft -j list table inet <t>`; for a VM's table its arp half too, as one
+/// list.
 pub fn table_json(t: &str) -> Result<String, String> {
-    run("nft", &strs(&["-j", "list", "table", "inet", t]), None)
+    let list = |family: &str| run("nft", &strs(&["-j", "list", "table", family, t]), None);
+    let inet = list("inet")?;
+    if is_vm_table(t) {
+        join_listings(&inet, &list("arp")?)
+    } else {
+        Ok(inet)
+    }
+}
+
+/// Two `nft -j` listings as one: `a`, then `b`'s items (not its word about
+/// nft itself, which `a` has). Pure.
+pub fn join_listings(a: &str, b: &str) -> Result<String, String> {
+    let parse = |j: &str| serde_json::from_str::<Value>(j).map_err(|e| format!("nft -j: {e}"));
+    let (mut a, mut b) = (parse(a)?, parse(b)?);
+    let more = b["nftables"].as_array_mut().ok_or("nft -j: no nftables array")?;
+    more.retain(|i| i.get("metainfo").is_none());
+    a["nftables"].as_array_mut().ok_or("nft -j: no nftables array")?.append(more);
+    Ok(a.to_string())
 }
 
 /// The forward drops K2 doesn't own: nft's, and a legacy iptables
@@ -1129,7 +1147,7 @@ impl VmNetHost for SystemNet {
             out.push(format!("VM network: table {table} stays: its tap is still there (down until the next sweep)"));
         }
         for table in &drop {
-            let s = format!("add table inet {table}\ndelete table inet {table}\n");
+            let s = drop_vm_table(table);
             match flush_flows(table).and_then(|()| nft_load(&s)) {
                 Ok(()) => {
                     forget_noted(table);
@@ -1619,7 +1637,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admin::vmnet::FROM_VM;
+    use crate::admin::vmnet::{FROM_TAP_ARP, FROM_VM};
 
     /// The guest's namespace in the root proof (the veth's far end).
     const PROOF_GUEST_NS: &str = "k2vproofg";
@@ -1897,7 +1915,8 @@ mod tests {
         ];
         let mut handle = 10;
         for c in &shape.chains {
-            let mut chain = serde_json::json!({"family": "inet", "table": table, "name": c.name, "handle": handle});
+            let family = if c.name == FROM_TAP_ARP { "arp" } else { "inet" };
+            let mut chain = serde_json::json!({"family": family, "table": table, "name": c.name, "handle": handle});
             if let Some(h) = &c.hook {
                 chain["type"] = h.kind.clone().into();
                 chain["hook"] = h.hook.clone().into();
@@ -1907,7 +1926,7 @@ mod tests {
             items.push(serde_json::json!({ "chain": chain }));
             for _ in 0..c.rules {
                 handle += 1;
-                items.push(serde_json::json!({"rule": {"family": "inet", "table": table, "chain": c.name, "handle": handle,
+                items.push(serde_json::json!({"rule": {"family": family, "table": table, "chain": c.name, "handle": handle,
                     "expr": [{"counter": {"packets": hits, "bytes": hits * 60}}, {"drop": null}]}}));
             }
             handle += 1;
@@ -2123,6 +2142,23 @@ mod tests {
         assert!(foreign_forward_drops("nope").is_err());
         let t = r#"{"nftables":[{"metainfo":{}},{"table":{"family":"inet","name":"k2_host_fw"}},{"table":{"family":"ip","name":"filter"}},{"table":{"family":"inet","name":"k2vm_host"}}]}"#;
         assert_eq!(inet_tables(t).unwrap(), ["k2_host_fw", "k2vm_host"].iter().map(|s| s.to_string()).collect());
+    }
+
+    /// A VM's table is two for nft, inet and arp, and one for the watch.
+    #[test]
+    fn a_vm_table_s_two_halves_are_checked_as_one() {
+        let p = cfg().check(16).unwrap();
+        let t = "k2vf29c4549775c";
+        let whole = vm_json(t, 0);
+        let half = |arp: bool| {
+            edit(&whole, |i| {
+                i.retain(|x| x.get("metainfo").is_some() || ["chain", "rule", "set"].iter().any(|k| x.get(k).is_some_and(|o| (o["name"] == FROM_TAP_ARP || o["chain"] == FROM_TAP_ARP) == arp)))
+            })
+        };
+        let joined = join_listings(&half(false), &half(true)).unwrap();
+        assert_eq!(joined.matches("metainfo").count(), 1);
+        table_holds(&joined, t, &p.vm_shape().unwrap(), &p.must_block()).unwrap();
+        assert!(table_holds(&half(false), t, &p.vm_shape().unwrap(), &p.must_block()).unwrap_err().contains("chain from_tap_arp is gone"));
     }
 
     #[test]
