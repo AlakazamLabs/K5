@@ -3,6 +3,7 @@
 pub const ALL: &str = "\
 k5c: run commands on the K5 Compute service, each in a fresh microVM
 
+  k5c logs ID           a run's output (--follow: until it ends)
   k5c get ID            one run
   k5c list              the account's newest runs
   k5c wait ID...        wait for runs to end
@@ -19,6 +20,15 @@ Exit codes: the command's own (128+n for signal n); 124 it ran out of time; 137 
 memory; 130 cancelled (Ctrl-C too); 125 a refusal, or a failure that isn't the command's.
 
 k5c COMMAND --help has more.";
+
+const LOGS: &str = "\
+k5c logs ID [--follow]
+
+A run's output from its start: its stdout on stdout, its stderr on stderr, as they are.
+--follow goes on until the run ends and exits with its code, as the command did.
+
+  k5c logs r_00112233aabbccdd
+  k5c logs r_00112233aabbccdd --follow";
 
 const GET: &str = "\
 k5c get ID [--json]
@@ -72,6 +82,7 @@ The account, the token's id (never its secret), what it may do, and the limits.
 
 pub fn page(verb: &str) -> Option<&'static str> {
     Some(match verb {
+        "logs" => LOGS,
         "get" => GET,
         "list" => LIST,
         "wait" => WAIT,

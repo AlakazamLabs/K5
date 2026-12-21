@@ -1,7 +1,7 @@
 //! The service's API: its calls, its runs and its refusals.
 
 use crate::config::Config;
-use crate::http::{self, Answer, Body, Fail, Send};
+use crate::http::{self, Answer, Body, Fail, Lines, Send};
 use crate::out;
 use serde::Deserialize;
 use serde_json::Value;
@@ -9,11 +9,16 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-/// How long an answer may take.
+/// How long an answer may take. An idle log stream pings every 15 s, so a
+/// quieter one than this is dead too.
 const QUIET: Duration = Duration::from_secs(45);
 
-/// How long a one-off read is tried again, and how long `wait` tries to get
-/// back to a service that went away.
+/// A log stream open this long has shown it's alive (an idle one pings
+/// every 15 s): only then does a ping start the time to get back afresh.
+const LIVE: Duration = Duration::from_secs(15);
+
+/// How long a one-off read is tried again, and how long `run`, `logs
+/// --follow` and `wait` try to get back to a service that went away.
 pub const SHORT: Duration = Duration::from_secs(5);
 pub const LONG: Duration = Duration::from_secs(600);
 
@@ -26,6 +31,8 @@ pub enum Error {
     Lost(String),
     /// The service said no, or said something that isn't an answer.
     Refused { status: u16, code: String, message: String, retry_after: Option<u64> },
+    /// The job's output has nowhere to go.
+    Output(std::io::Error),
 }
 
 impl Error {
@@ -34,7 +41,7 @@ impl Error {
         match self {
             Error::NotSent(_) | Error::Lost(_) => true,
             Error::Refused { status, code, .. } => code == "rate" || (*status >= 500 && code != "closed"),
-            Error::Local(_) => false,
+            Error::Local(_) | Error::Output(_) => false,
         }
     }
 
@@ -44,6 +51,7 @@ impl Error {
             Error::Local(m) => vec![m.clone()],
             Error::NotSent(m) => vec![format!("can't reach the service: {m}")],
             Error::Lost(m) => vec![format!("lost the service: {m}")],
+            Error::Output(e) => vec![format!("can't write the job's output: {e}")],
             Error::Refused { status, code, message, retry_after } => {
                 if code.is_empty() {
                     let why = if (300..400).contains(status) { "a redirect, which k5c never follows" } else { "no reason" };
@@ -231,6 +239,7 @@ impl Client {
 
     fn call(&self, method: &str, path: &str, send: Send, quiet: Duration) -> Result<Answer, Error> {
         let a = http::request(&self.cfg, method, path, send, quiet).map_err(|f| match f {
+            Fail::Local(m) => Error::Local(m),
             Fail::NotSent(m) => Error::NotSent(m),
             Fail::Lost(m) => Error::Lost(m),
         })?;
@@ -294,6 +303,86 @@ impl Client {
         retry(SHORT, || Run::from(self.json("POST", &path, Send::Nothing, QUIET)?))
     }
 
+    fn logs(&self, id: &str, from: u64, follow: bool) -> Result<Lines, Error> {
+        let follow = if follow { "&follow=1" } else { "" };
+        let path = format!("/v1/runs/{id}/logs?from={from}{follow}");
+        Ok(Lines::new(self.call("GET", &path, Send::Nothing, QUIET)?.body))
+    }
+
+    /// Writes a run's output as it arrives. With `follow`, until the run has
+    /// ended, which it returns. A broken connection goes on from the last
+    /// offset: the offset moves only when its output is written, so nothing
+    /// is lost and nothing comes twice.
+    pub fn stream(&self, id: &str, follow: bool) -> Result<Option<Run>, Error> {
+        self.stream_for(id, follow, if follow { LONG } else { SHORT }, LIVE)
+    }
+
+    /// [`Client::stream`], getting back to the service for `budget` since
+    /// the stream last moved on (or last stayed up as a live one does): a
+    /// service that only pings and hangs up isn't followed for ever. `live`
+    /// is [`LIVE`], but for a test.
+    fn stream_for(&self, id: &str, follow: bool, budget: Duration, live: Duration) -> Result<Option<Run>, Error> {
+        let mut at = 0;
+        let mut sys = Sys::default();
+        let mut tries = Backoff::new(budget);
+        loop {
+            let answer = self.logs(id, at, follow);
+            // From the answer on: a service that was slow to give one hasn't
+            // shown that its stream stays up.
+            let opened = Instant::now();
+            let e = match answer {
+                Err(e) => e,
+                Ok(mut lines) => loop {
+                    let l = match lines.next() {
+                        Err(Fail::Lost(m)) => break Error::Lost(m),
+                        Err(Fail::Local(m) | Fail::NotSent(m)) => return Err(Error::Local(m)),
+                        Ok(None) if follow => break Error::Lost("the stream ended before the run did".into()),
+                        Ok(None) => {
+                            sys.end();
+                            return Ok(None);
+                        }
+                        Ok(Some(l)) => l,
+                    };
+                    let stayed = opened.elapsed() >= live;
+                    match Event::read(&l)? {
+                        Event::Other => {}
+                        Event::End(run) => {
+                            sys.end();
+                            return Ok(Some(*run));
+                        }
+                        // Offsets only grow: output from before what was
+                        // shown would be shown twice.
+                        Event::Data { next, bytes, .. } if next < at || (next == at && !bytes.is_empty()) => {
+                            return Err(odd("output from before what k5c has shown"));
+                        }
+                        Event::Data { next, to, bytes } => {
+                            match to {
+                                To::Out => out::job_out(&bytes).map_err(Error::Output)?,
+                                To::Err => out::job_err(&bytes).map_err(Error::Output)?,
+                                To::Sys => sys.text(&bytes),
+                            }
+                            if next > at {
+                                tries = Backoff::new(budget);
+                            }
+                            at = next;
+                        }
+                    }
+                    if stayed {
+                        tries = Backoff::new(budget);
+                    }
+                },
+            };
+            if !e.passes() {
+                return Err(e);
+            }
+            if tries.n == 1 {
+                out::say(&format!("{}; trying again", e.lines()[0]));
+            }
+            if !tries.wait(e.after()) {
+                return Err(e);
+            }
+        }
+    }
 }
 
 impl Error {
@@ -329,6 +418,73 @@ fn refusal(mut a: Answer) -> Error {
     let (code, message, retry_after) =
         doc.map(|d| (out::clean(&d.error.code), out::clean(&d.error.message), d.error.retry_after_secs)).unwrap_or_default();
     Error::Refused { status: a.status, code, message, retry_after }
+}
+
+enum To {
+    Out,
+    Err,
+    Sys,
+}
+
+enum Event {
+    Data { next: u64, to: To, bytes: Vec<u8> },
+    End(Box<Run>),
+    /// A ping, or a kind from a later version.
+    Other,
+}
+
+impl Event {
+    fn read(line: &[u8]) -> Result<Event, Error> {
+        use base64::Engine;
+        let unread = || odd("a log line k5c can't read");
+        let mut v: Value = serde_json::from_slice(line).map_err(|_| unread())?;
+        if let Some(run) = v.get_mut("end") {
+            return Ok(Event::End(Box::new(Run::from(run.take())?)));
+        }
+        let Some(next) = v.get("o") else { return Ok(Event::Other) };
+        let next = next.as_u64().ok_or_else(unread)?;
+        let to = match v["s"].as_str() {
+            Some("out") => To::Out,
+            Some("err") => To::Err,
+            Some("sys") => To::Sys,
+            _ => return Err(unread()),
+        };
+        let d = v["d"].as_str().ok_or_else(unread)?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(d).map_err(|_| unread())?;
+        Ok(Event::Data { next, to, bytes })
+    }
+}
+
+/// The longest line of the service's own words: past it, what came is shown
+/// as a line, so a line that never ends can't fill the memory.
+const SYS_MAX: usize = 64 << 10;
+
+/// The service's own words in the log, shown as lines of ours.
+#[derive(Default)]
+struct Sys(Vec<u8>);
+
+impl Sys {
+    fn text(&mut self, b: &[u8]) {
+        self.0.extend_from_slice(b);
+        let mut at = 0;
+        loop {
+            let rest = &self.0[at..];
+            let (end, skip) = match rest.iter().take(SYS_MAX + 1).position(|c| *c == b'\n') {
+                Some(i) => (i, 1),
+                None if rest.len() > SYS_MAX => (SYS_MAX, 0),
+                None => break,
+            };
+            out::say(&out::clean(String::from_utf8_lossy(&rest[..end]).as_ref()));
+            at += end + skip;
+        }
+        self.0.drain(..at);
+    }
+
+    fn end(&mut self) {
+        if !self.0.is_empty() {
+            self.text(b"\n");
+        }
+    }
 }
 
 /// Waits between tries: 0.2 s, doubling up to 10 s, for `budget` in all.
@@ -436,6 +592,54 @@ mod tests {
     fn an_id_from_the_service_cant_change_the_address() {
         for id in ["", "r_", "../me", "r_1?x", "r_1/cancel", "r 1", "r_1\r\n", "k5c_tok1_s3cretS3CRETs3cret", "x_1"] {
             assert!(Run::from(json!({"id": id, "state": "queued"})).is_err(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn the_services_words_are_kept_a_line_at_most() {
+        let mut s = Sys::default();
+        s.text(&vec![b'a'; 3 * SYS_MAX + 10]);
+        assert_eq!(s.0.len(), 10, "whole lines' worth went out");
+        s.text(b"b\nc");
+        assert_eq!(s.0, b"c");
+        s.text(&vec![b'd'; SYS_MAX - 1]);
+        assert_eq!(s.0.len(), SYS_MAX, "a line of 64 KiB waits for its end");
+        s.text(b"d");
+        assert_eq!(s.0.len(), 1);
+        s.text(b"\n");
+        assert!(s.0.is_empty());
+    }
+
+    /// A service on loopback that answers every request with `body`, after
+    /// a while.
+    fn service(body: &'static str, after: Duration) -> Client {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { continue };
+                std::thread::spawn(move || {
+                    use std::io::Write;
+                    let _ = c.read(&mut [0u8; 4096]);
+                    std::thread::sleep(after);
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        let url = crate::config::Url::Loopback { host: "127.0.0.1".into(), port };
+        let token = crate::config::Token::parse("k5c_t_testtesttest", "test").ok().unwrap();
+        Client::new(Config { url, token })
+    }
+
+    #[test]
+    fn a_service_that_only_pings_and_hangs_up_isnt_followed_for_ever() {
+        // At once, and slow to answer: longer than a stream has to stay up.
+        for (after, live) in [(Duration::ZERO, LIVE), (Duration::from_millis(400), Duration::from_millis(300))] {
+            let c = service("{\"ping\":1}\n", after);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(c.stream_for("r_00112233aabbccdd", true, Duration::from_secs(2), live).err().map(|e| e.lines())));
+            let e = rx.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("still following after 20 s ({after:?})")).expect("an error");
+            assert!(e[0].starts_with("lost the service"), "{e:?}");
         }
     }
 

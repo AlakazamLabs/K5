@@ -1,8 +1,8 @@
 //! `k5c`: run commands on the K5 Compute service.
 //!
-//! The answer of a verb that asks for one (`get`, `list`, `usage`,
-//! `whoami`) goes to stdout. Everything else of ours goes to stderr behind
-//! `[k5c]`.
+//! The job's output goes to stdout and stderr as it is. Everything of ours
+//! goes to stderr behind `[k5c]`, but for the answer of a verb that asks for
+//! one (`get`, `list`, `usage`, `whoami`, an id), which goes to stdout.
 
 mod api;
 mod args;
@@ -19,6 +19,7 @@ use std::time::Duration;
 
 fn shape(verb: &str) -> Shape {
     let (values, flags): (&[_], &[_]) = match verb {
+        "logs" => (&[], &["follow"]),
         "usage" => (&["month"], &["json"]),
         "list" => (&["limit"], &["json"]),
         "get" | "whoami" => (&[], &["json"]),
@@ -78,6 +79,10 @@ fn ask(verb: &str, a: &Args) -> Result<i32, String> {
     }
     let client = || config::Config::load().map(Client::new);
     let done = match verb {
+        "logs" => {
+            let id = a.id()?;
+            logs(&client()?, id, a.flag("follow"))
+        }
         "wait" => {
             let ids = a.ids()?;
             wait(&client()?, ids)
@@ -109,6 +114,9 @@ fn ask(verb: &str, a: &Args) -> Result<i32, String> {
         _ => return Err("no such command".into()),
     };
     Ok(done.unwrap_or_else(|e| {
+        if matches!(&e, Error::Output(io) if io.kind() == std::io::ErrorKind::BrokenPipe) {
+            return 141;
+        }
         run::tell(&e);
         125
     }))
@@ -141,6 +149,13 @@ fn show(c: &Client, path: &str, json: bool, words: impl FnOnce(Value) -> Result<
     let v = api::retry(api::SHORT, || c.get(path))?;
     out::answer(&if json { out::json(&v) } else { words(v)? });
     Ok(0)
+}
+
+fn logs(c: &Client, id: &str, follow: bool) -> Result<i32, Error> {
+    Ok(match c.stream(id, follow)? {
+        Some(run) => run::ended(&run, false),
+        None => 0,
+    })
 }
 
 /// Waits for each in turn. The exit code is the first one's that isn't 0.

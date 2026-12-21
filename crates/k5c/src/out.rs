@@ -1,8 +1,11 @@
-//! What the person reads: answers on stdout, our own lines on stderr behind
-//! `[k5c]`, and the words for sizes, times and money.
+//! What the person reads: the job's output byte for byte, our own lines on
+//! stderr behind `[k5c]`, and the words for sizes, times and money.
+//!
+//! Our lines never land inside a line of the job's: while its stderr is in
+//! the middle of one, they wait for its end.
 
-use std::io::{self, Write};
-use std::sync::OnceLock;
+use std::io::{self, IsTerminal, Write};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// The token, so no line of ours can carry it ([`redact`]).
 static SECRET: OnceLock<String> = OnceLock::new();
@@ -73,18 +76,108 @@ pub fn json(v: &serde_json::Value) -> String {
     redact(&s)
 }
 
+/// The most of our lines that wait for the end of a line of the job's: past
+/// it, the job's line is ended for them.
+const HELD_MAX: usize = 64 << 10;
+/// What a waiting line costs besides its text, so empty ones count too.
+const HELD_EACH: usize = 64;
+
+struct Screen {
+    /// The job's stderr (on a terminal, its stdout too) is at a line's start.
+    at_start: bool,
+    /// Our lines that wait for that, and what they take up.
+    held: Vec<String>,
+    held_bytes: usize,
+}
+
+impl Screen {
+    /// Ends the job's unfinished line, then shows what waited.
+    fn end_line(&mut self) {
+        if !self.at_start {
+            let _ = io::stderr().write_all(b"\n");
+            self.at_start = true;
+        }
+        self.show_held();
+    }
+
+    fn show_held(&mut self) {
+        for h in std::mem::take(&mut self.held) {
+            line(&h);
+        }
+        self.held_bytes = 0;
+    }
+}
+
+fn screen() -> MutexGuard<'static, Screen> {
+    static SCREEN: Mutex<Screen> = Mutex::new(Screen { at_start: true, held: Vec::new(), held_bytes: 0 });
+    SCREEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn line(s: &str) {
     let _ = writeln!(io::stderr(), "[k5c] {}", redact(s));
 }
 
-/// A line of ours.
+/// A line of ours. It waits while the job is in the middle of a line, but
+/// not for ever: past [`HELD_MAX`] the job's line is ended for it.
 pub fn say(s: &str) {
+    let mut scr = screen();
+    if scr.at_start {
+        line(s);
+        return;
+    }
+    scr.held_bytes += s.len() + HELD_EACH;
+    scr.held.push(s.to_string());
+    if scr.held_bytes > HELD_MAX {
+        scr.end_line();
+    }
+}
+
+/// A line of ours, now, with what waited before it. An unfinished line of
+/// the job's is ended first. For when nothing more of the job's will follow.
+pub fn say_last(s: &str) {
+    let mut scr = screen();
+    scr.end_line();
     line(s);
 }
 
-/// A line of ours, for when nothing more will follow.
-pub fn say_last(s: &str) {
-    line(s);
+/// Bytes as they are. A Windows console takes text only, so there (never in
+/// a pipe or a file) what isn't UTF-8 is replaced.
+fn raw(w: &mut (impl Write + IsTerminal), b: &[u8]) -> io::Result<()> {
+    if cfg!(windows) && w.is_terminal() {
+        w.write_all(String::from_utf8_lossy(b).as_bytes())?;
+    } else {
+        w.write_all(b)?;
+    }
+    w.flush()
+}
+
+/// The job's stdout, as it is.
+pub fn job_out(b: &[u8]) -> io::Result<()> {
+    static SHARED: OnceLock<bool> = OnceLock::new();
+    let shared = *SHARED.get_or_init(|| io::stdout().is_terminal() && io::stderr().is_terminal());
+    let mut scr = screen();
+    raw(&mut io::stdout().lock(), b)?;
+    if let (true, Some(last)) = (shared, b.last()) {
+        scr.at_start = *last == b'\n';
+        // On a shared screen a line of stdout's ends the wait too.
+        if scr.at_start {
+            scr.show_held();
+        }
+    }
+    Ok(())
+}
+
+/// The job's stderr, as it is.
+pub fn job_err(b: &[u8]) -> io::Result<()> {
+    let mut scr = screen();
+    raw(&mut io::stderr(), b)?;
+    if let Some(last) = b.last() {
+        scr.at_start = *last == b'\n';
+    }
+    if scr.at_start {
+        scr.show_held();
+    }
+    Ok(())
 }
 
 /// An answer of ours on stdout (`get`, `list`), with a newline. A

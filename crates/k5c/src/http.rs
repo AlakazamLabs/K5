@@ -10,10 +10,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const CONNECT: Duration = Duration::from_secs(10);
-/// The longest answer head.
+/// The longest answer head, and the longest line of a body (the service's
+/// output chunks are far smaller).
 const HEAD_MAX: u64 = 64 << 10;
+const LINE_MAX: u64 = 16 << 20;
 
 pub enum Fail {
+    /// What came isn't an answer, and would come again.
+    Local(String),
     /// No byte of the request went out.
     NotSent(String),
     /// The service may have had the request.
@@ -351,6 +355,31 @@ impl Read for Body {
                 *left -= n as u64;
             }
             return Ok(n);
+        }
+    }
+}
+
+/// A body read line by line (NDJSON).
+pub struct Lines(BufReader<Body>);
+
+impl Lines {
+    pub fn new(b: Body) -> Lines {
+        Lines(BufReader::new(b))
+    }
+
+    /// The next whole line, or `None` at the end. A line that was cut is an
+    /// error, never half an answer: `Lost`, worth trying again. A line
+    /// longer than any the service sends is `Local`: it would come again.
+    pub fn next(&mut self) -> Result<Option<Vec<u8>>, Fail> {
+        let mut b = Vec::new();
+        self.0.by_ref().take(LINE_MAX).read_until(b'\n', &mut b).map_err(|e| Fail::Lost(words(&e)))?;
+        match b.pop() {
+            Some(b'\n') => Ok(Some(b)),
+            None => Ok(None),
+            Some(_) if b.len() as u64 + 1 >= LINE_MAX => {
+                Err(Fail::Local(format!("the service sent a line longer than {} MiB (is this k5c too old?)", LINE_MAX >> 20)))
+            }
+            Some(_) => Err(Fail::Lost("the connection was cut".into())),
         }
     }
 }
