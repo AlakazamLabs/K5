@@ -2109,8 +2109,13 @@ pub(crate) mod planted {
         S.with_borrow(|s| s.addrs_fail)
     }
 
+    /// One planted host at a time: what root notes of its tables and taps
+    /// is the process's, and one test's would be another's.
+    static ONE: Mutex<()> = Mutex::new(());
+
     pub struct Host {
         pub dir: PathBuf,
+        _one: std::sync::MutexGuard<'static, ()>,
     }
 
     /// `no_arp`: a kernel that takes no arp table.
@@ -2138,13 +2143,18 @@ esac
 "#;
 
     impl Host {
-        /// With no program at all.
+        /// With no program at all, no interface but `lo`, and nothing noted.
         pub fn new(name: &str) -> Self {
+            let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            noted_lock().clear();
+            networked().clear();
             let dir = std::env::temp_dir().join(format!("k2-planted-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("tables")).unwrap();
             S.set(State { progs: Some(dir.clone()), ..State::default() });
-            Self { dir }
+            let h = Self { dir, _one: one };
+            h.links(&["lo"], u32::MAX);
+            h
         }
         /// With the fake nft and `tables` loaded.
         pub fn with_nft(name: &str, tables: &[&str]) -> Self {
@@ -2229,8 +2239,8 @@ mod tests {
     fn a_vm_with_no_network_goes_on_a_host_with_no_nft_or_no_arp_tables() {
         let key = format!("{}-g1", "0a".repeat(16));
         let quick = Duration::from_millis(1500);
-        let t = std::time::Instant::now();
         let h = planted::Host::new("no-nft");
+        let t = std::time::Instant::now();
         assert_eq!(h.net(None).down(&key), Ok(()));
         assert!(h.net(None).sweep(&[]).is_empty());
         assert!(retire(&h.dir, &[]).is_empty());
@@ -2269,7 +2279,6 @@ mod tests {
         assert_eq!(l, [format!("VM network: the uplink is planted1 now; {HOST_TABLE} loaded for it")]);
         assert!(h.loads().trim_end().ends_with(host_table("planted1").unwrap().trim_end()));
         assert!(refresh(&h.net(Some(two)), &[]).is_empty(), "once");
-        forget_noted(HOST_TABLE);
     }
 
     /// An nft that can't run is waited for once, however many VMs run.
