@@ -1392,25 +1392,29 @@ fn a_home_workspace_attaches_only_its_own_files() {
     let home = TempHome::new();
     let ws = fs::canonicalize(home.path()).unwrap();
     let used = crate::paths::k2_home();
-    let dot = used.file_name().unwrap().to_string_lossy().into_owned();
-    for (f, text) in [
-        (used.join("wiki/Home.md"), "Mine\n"), (used.join("downloads/plan.pdf"), "Mine\n"),
-        (used.join("downloads/projects/g1/b.png"), "Mine\n"), (used.join("k2.db"), "theirs"), (used.join("vault/items"), "theirs"),
-        (used.join("daemon.token"), "theirs"), (used.join("exports/jobs/x/out"), "theirs"), (used.join("state.db"), "theirs"), (used.join("agents/a/notes.md"), "theirs"),
-        (ws.join(".config/gh/config.yml"), "theirs"), (ws.join("notes.md"), "Mine\n"),
-    ] {
+    // The product's folder in use, and the one the workspace's files go in.
+    let name = |d: PathBuf| d.file_name().unwrap().to_string_lossy().into_owned();
+    let dots = [name(used.clone()), name(crate::workspace_dot_dir(&ws))];
+    let (own, theirs) = (["wiki/Home.md", "downloads/plan.pdf", "downloads/projects/g1/b.png"], ["state.db", "k2.db", "vault/items", "daemon.token", "exports/jobs/x/out", "agents/a/notes.md"]);
+    let put = |f: PathBuf, text: &str| {
         fs::create_dir_all(f.parent().unwrap()).unwrap();
         fs::write(f, text).unwrap();
+    };
+    for dot in &dots {
+        own.iter().for_each(|n| put(ws.join(dot).join(n), "Mine\n"));
+        theirs.iter().for_each(|n| put(ws.join(dot).join(n), "theirs"));
     }
+    put(ws.join(".config/gh/config.yml"), "theirs");
+    put(ws.join("notes.md"), "Mine\n");
     symlink(used.join("state.db"), ws.join("linked.db")).unwrap();
     let ask = |rel: &str| snapshot_all(&ws, Some(&ws), &[AttachmentRequest { path: rel.into(), line: None, line_end: None }]);
-    for name in ["state.db", "k2.db", "vault/items", "daemon.token", "exports/jobs/x/out", "agents/a/notes.md"] {
-        assert!(ask(&format!("{dot}/{name}")).is_err(), "{name}");
+    for rel in dots.iter().flat_map(|dot| theirs.map(|n| format!("{dot}/{n}"))) {
+        assert!(ask(&rel).is_err(), "{rel}");
     }
     for rel in ["linked.db", ".config/gh/config.yml"] {
         assert!(ask(rel).is_err(), "{rel}");
     }
-    for rel in [format!("{dot}/wiki/Home.md"), format!("{dot}/downloads/plan.pdf"), format!("{dot}/downloads/projects/g1/b.png"), "notes.md".into()] {
+    for rel in dots.iter().flat_map(|dot| own.map(|n| format!("{dot}/{n}"))).chain(["notes.md".into()]) {
         let att = ask(&rel).unwrap_or_else(|e| panic!("{rel}: {e:?}")).remove(0);
         assert!(resolve_now(&ws, &att).is_some(), "{rel}: opened from the message");
     }
@@ -1439,6 +1443,8 @@ fn a_link_leads_only_within_the_four_limits() {
     p.at("shared/x.env", "shared");
     let token = p.at(".ssh/x.env", "key");
     let own = p.at(".k2/x.env", "token");
+    let used = crate::paths::k2_home().join("x.env");
+    fs::write(&used, "token").unwrap();
     let (file, folder) = (p.ws.join("x.env"), p.ws.join("sub"));
     let said = |to: &Path| -> [bool; 4] {
         for l in [&file, &folder] {
@@ -1460,6 +1466,7 @@ fn a_link_leads_only_within_the_four_limits() {
     assert_eq!(said(&at("open/sub/x.env")), yes, "in a workspace that isn't held");
     assert_eq!(said(&token), no, "a credential folder");
     assert_eq!(said(&own), no, "the product's own folder");
+    assert_eq!(said(&used), no, "the one in use");
     assert_eq!(said(&at("fenced/sub/x.env")), no, "a fenced workspace");
     assert_eq!(said(&at("boxed/sub/x.env")), no, "one with sandboxed sessions");
     // One nested in this workspace is another's too.
