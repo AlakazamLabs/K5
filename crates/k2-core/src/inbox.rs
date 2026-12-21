@@ -314,27 +314,16 @@ pub fn list_folders(workspace: &Path) -> Vec<String> {
     out
 }
 
-/// Read full text of one item by id (filename stem). Searches the
-/// root first, then every folder. Returns the file contents on hit.
+/// Read full text of one item by id (filename stem), found like
+/// [`locate_item`] finds it. Returns the file contents on hit.
 pub fn read_by_id(workspace: &Path, id: &str) -> Result<String, String> {
-    check_item_id(id)?;
-    let target = format!("{}.md", id);
-    let root = inbox_root(workspace);
-    let root_path = root.join(&target);
-    if root_path.exists() {
-        return safe_read_to_string(&root_path);
-    }
-    for folder in list_folders(workspace) {
-        let p = root.join(&folder).join(&target);
-        if p.exists() {
-            return safe_read_to_string(&p);
-        }
-    }
-    Err(format!("inbox item not found: {id}"))
+    let (_, path) = locate_item(workspace, id)?;
+    safe_read_to_string(&path)
 }
 
 /// Locate the on-disk path of an item by id. Returns `(folder, path)`
-/// where folder is "" for root-level items.
+/// where folder is "" for root-level items. A package's own files aren't
+/// items: one with that name is only found when no item has it.
 pub fn locate_item(workspace: &Path, id: &str) -> Result<(String, PathBuf), String> {
     check_item_id(id)?;
     let target = format!("{}.md", id);
@@ -343,7 +332,8 @@ pub fn locate_item(workspace: &Path, id: &str) -> Result<(String, PathBuf), Stri
     if root_path.exists() {
         return Ok((String::new(), root_path));
     }
-    for folder in list_folders(workspace) {
+    let (files, folders): (Vec<_>, Vec<_>) = list_folders(workspace).into_iter().partition(|f| f.ends_with(FILES));
+    for folder in folders.into_iter().chain(files) {
         let p = root.join(&folder).join(&target);
         if p.exists() {
             return Ok((folder, p));
@@ -575,7 +565,7 @@ pub fn deliver_files(
     let title = resolve_multi_title(title_override, source_paths);
     let package = PackageBegun::new(workspace, &root, &title, &source_tag, &from_tag)?;
     let id = package.id.clone();
-    let files_dir = root.join(format!("{id}.files"));
+    let files_dir = root.join(format!("{id}{FILES}"));
     crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &files_dir).map_err(|e| format!("create sidecar dir: {e}"))?;
 
     let mut sidecar_paths: Vec<String> = Vec::with_capacity(source_paths.len());
@@ -956,7 +946,7 @@ fn deliver_binary_file(
     let safe_name = sanitize_sidecar_filename(original_name);
     let package = PackageBegun::new(workspace, root, &title, source, from)?;
     let id = package.id.clone();
-    let files_dir = root.join(format!("{id}.files"));
+    let files_dir = root.join(format!("{id}{FILES}"));
     let sidecar = files_dir.join(&safe_name);
 
     // Copy bytes (not rename — source stays with the caller), into the
@@ -990,24 +980,95 @@ fn deliver_binary_file(
     })
 }
 
-/// File a new item under `root`: `text` as `<slug>.md`, or as the first
-/// `<slug>-N.md` that is free. Finding the name and making the file are one
-/// step, so of any number filed at once each keeps its own. Every new item is
-/// filed here. Returns its id (the name without `.md`).
-fn file_new(root: &Path, title: &str, text: &str) -> Result<String, String> {
+/// The end of the name of a package's folder: `<id>.files`.
+const FILES: &str = ".files";
+
+/// The names `<stem>`, `<stem>-2`, `<stem>-3` … that no item has, in the
+/// inbox or in a folder of it: an id is one item's, wherever it is moved.
+struct FreeNames {
+    root: PathBuf,
+    folders: Vec<String>,
+    stem: String,
+    /// Which of them are taken (`<stem>` is 1), read once.
+    taken: std::collections::HashSet<u64>,
+    last: u64,
+}
+
+impl FreeNames {
+    fn read(root: &Path, stem: &str) -> Self {
+        // Letter case doesn't tell two names apart on every disk.
+        let low = stem.to_lowercase();
+        let number = |name: &str| -> Option<u64> {
+            let name = name.to_lowercase();
+            let id = name.strip_suffix(".md").or_else(|| name.strip_suffix(FILES))?;
+            match id.strip_prefix(&low)? {
+                "" => Some(1),
+                rest => rest.strip_prefix('-')?.parse().ok(),
+            }
+        };
+        let mut taken = std::collections::HashSet::new();
+        let mut folders = Vec::new();
+        for e in fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            taken.extend(number(&name));
+            // A link to a folder counts as one.
+            let dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && e.path().is_dir()));
+            if dir && !name.ends_with(FILES) && !name.starts_with('.') {
+                folders.push(name);
+            }
+        }
+        for f in &folders {
+            let there = fs::read_dir(root.join(f)).into_iter().flatten().flatten();
+            taken.extend(there.filter_map(|e| number(&e.file_name().to_string_lossy())));
+        }
+        FreeNames { root: root.to_path_buf(), folders, stem: stem.to_string(), taken, last: 0 }
+    }
+
+    /// The next one. The disk itself is asked too: what it takes for the same
+    /// name is taken.
+    fn next(&mut self) -> String {
+        loop {
+            self.last += 1;
+            if self.taken.contains(&self.last) {
+                continue;
+            }
+            let id = if self.last == 1 { self.stem.clone() } else { format!("{}-{}", self.stem, self.last) };
+            let there = |p: PathBuf| fs::symlink_metadata(p).is_ok();
+            let item = format!("{id}.md");
+            if !there(self.root.join(&item))
+                && !there(self.root.join(format!("{id}{FILES}")))
+                && !self.folders.iter().any(|f| there(self.root.join(f).join(&item)))
+            {
+                return id;
+            }
+        }
+    }
+}
+
+/// The name a title gives, one that is free to use on every system: Windows
+/// keeps a few for itself, whatever comes after the dot.
+fn stem_for_title(title: &str) -> String {
     let stem = slug_for_title(title);
-    let there = |name: String| fs::symlink_metadata(root.join(name)).is_ok();
-    let mut n = 1;
+    let kept = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if kept {
+        format!("{stem}-item")
+    } else {
+        stem
+    }
+}
+
+/// File a new item under `root`: `text`, under the first of [`FreeNames`].
+/// Finding the name and making the file are one step, so of any number filed
+/// at once each keeps its own. Every new item is filed here. Returns its id
+/// (the name without `.md`).
+fn file_new(root: &Path, title: &str, text: &str) -> Result<String, String> {
+    let mut names = FreeNames::read(root, &stem_for_title(title));
     loop {
-        let id = if n == 1 { stem.clone() } else { format!("{stem}-{n}") };
-        // `<id>.files`: an earlier package's files, whose cover was filed away.
-        if !there(format!("{id}.md"))
-            && !there(format!("{id}.files"))
-            && create_in_dot_dir(&root.join(format!("{id}.md")), text).map_err(|e| format!("file an inbox item: {e}"))?
-        {
+        let id = names.next();
+        if create_in_dot_dir(&root.join(format!("{id}.md")), text).map_err(|e| format!("file an inbox item: {e}"))? {
             return Ok(id);
         }
-        n += 1;
     }
 }
 
@@ -1149,16 +1210,44 @@ fn human_bytes(n: u64) -> String {
 
 /// Move an item by id into the target folder. Creates the folder if
 /// it doesn't exist. `to_folder` of "" moves back to the inbox root.
+/// Returns where the item is: it keeps its id, but where something else has
+/// that name in the target folder it gets the first of [`FreeNames`]
+/// ([`id_at`]), and what is there stays.
 pub fn move_item(workspace: &Path, id: &str, to_folder: &str) -> Result<PathBuf, String> {
     check_folder(to_folder)?;
+    // One move at a time: of two for one item, the second finds it moved.
+    static MOVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _moving = MOVING.lock().unwrap_or_else(|e| e.into_inner());
     let (current_folder, src) = locate_item(workspace, id)?;
     if current_folder == to_folder {
         return Ok(src);
     }
+    let failed = |e: String| format!("move {id} → {to_folder}: {e}");
+    let ws = workspace.to_string_lossy();
     // Both ends in the workspace's own folder, the folder made there.
-    let dst = folder_path(workspace, to_folder).join(format!("{}.md", id));
-    crate::workspace::own_file::rename(&workspace.to_string_lossy(), &src, &dst).map_err(|e| format!("move {id} → {to_folder}: {e}"))?;
+    let folder = folder_path(workspace, to_folder);
+    if !folder.is_dir() {
+        crate::workspace::own_file::make_dir(&ws, &folder).map_err(failed)?;
+    }
+    // The name is taken first, by an empty file the item then replaces.
+    let mut dst = folder.join(format!("{id}.md"));
+    let mut names = None;
+    while !create_in_dot_dir(&dst, "").map_err(|e| failed(e.to_string()))? {
+        let free = names.get_or_insert_with(|| FreeNames::read(&inbox_root(workspace), id)).next();
+        dst = folder.join(format!("{free}.md"));
+    }
+    if let Err(e) = crate::workspace::own_file::rename(&ws, &src, &dst) {
+        if let Err(why) = crate::workspace::own_file::remove(&ws, &dst) {
+            crate::log_debug!("[inbox] {}: the name taken for {id} stays: {why}", dst.display());
+        }
+        return Err(failed(e));
+    }
     Ok(dst)
+}
+
+/// The id of the item at `path` (its name without `.md`).
+pub fn id_at(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Move an item to the standard `done/` folder (archive convention).

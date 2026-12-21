@@ -105,7 +105,7 @@ pub fn done_by(
             // (summary = "no active task") so the caller can see the
             // session flipped to sleeping but nothing was archived.
             match crate::inbox::archive(workspace, &item.id) {
-                Ok(_) => Some(item.filename),
+                Ok(at) => at.file_name().map(|n| n.to_string_lossy().into_owned()),
                 Err(_) => None,
             }
         }

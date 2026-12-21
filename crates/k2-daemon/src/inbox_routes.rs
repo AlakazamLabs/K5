@@ -386,6 +386,13 @@ pub fn handle_compose_post(params: &HashMap<String, String>) -> CliResponse {
     }
 }
 
+/// Where a moved item is, and its id there.
+fn moved(path: &std::path::Path) -> CliResponse {
+    CliResponse::ok_json(
+        serde_json::json!({"success": true, "id": k2_core::inbox::id_at(path), "path": path.display().to_string()}).to_string(),
+    )
+}
+
 pub fn handle_move_post(params: &HashMap<String, String>) -> CliResponse {
     let workspace = match need_project_path(params) {
         Ok(p) => p,
@@ -397,10 +404,7 @@ pub fn handle_move_post(params: &HashMap<String, String>) -> CliResponse {
         return CliResponse::bad_request("Missing id");
     }
     match k2_core::inbox::move_item(&workspace, &id, &folder) {
-        Ok(path) => CliResponse::ok_json(
-            serde_json::json!({"success": true, "path": path.display().to_string()})
-                .to_string(),
-        ),
+        Ok(path) => moved(&path),
         Err(e) => CliResponse::bad_request(e),
     }
 }
@@ -415,10 +419,7 @@ pub fn handle_archive_post(params: &HashMap<String, String>) -> CliResponse {
         return CliResponse::bad_request("Missing id");
     }
     match k2_core::inbox::archive(&workspace, &id) {
-        Ok(path) => CliResponse::ok_json(
-            serde_json::json!({"success": true, "path": path.display().to_string()})
-                .to_string(),
-        ),
+        Ok(path) => moved(&path),
         Err(e) => CliResponse::bad_request(e),
     }
 }
@@ -1301,6 +1302,32 @@ mod tests {
         let db = k2_core::db::shared();
         let conn = db.lock();
         let _ = conn.execute("DELETE FROM projects WHERE id = ?1", rusqlite::params![id]);
+    }
+
+    /// `inbox move` and `inbox archive` answer with the id the item has then:
+    /// the one it had, or another where its name was taken.
+    #[test]
+    fn a_moved_items_answer_has_its_id() {
+        let ws = seed_list_workspace();
+        let project = ws.to_string_lossy().into_owned();
+        let post = |route: &str, words: &[(&str, &str)]| -> serde_json::Value {
+            let mut p: HashMap<String, String> = words.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            p.insert("project_path".into(), project.clone());
+            let r = dispatch_post(route, &p);
+            assert_eq!(r.status, "200 OK", "{}", r.body);
+            serde_json::from_str(&r.body).expect("json")
+        };
+        let root = k2_core::inbox::inbox_root(&ws);
+        let at = |v: &serde_json::Value| std::fs::read_to_string(v["path"].as_str().expect("path")).expect("there");
+        let v = post("/cli/inbox/move", &[("id", "in-flight"), ("folder", "projects")]);
+        assert_eq!(v["id"], "in-flight");
+        assert!(at(&v).contains("Active leftover"));
+        std::fs::write(root.join("done").join("root.md"), "earlier").unwrap();
+        let v = post("/cli/inbox/archive", &[("id", "root")]);
+        assert_eq!((v["success"].as_bool(), v["id"].as_str()), (Some(true), Some("root-2")));
+        assert!(at(&v).contains("title: Root"));
+        assert_eq!(std::fs::read_to_string(root.join("done").join("root.md")).unwrap(), "earlier");
+        let _ = std::fs::remove_dir_all(&ws);
     }
 
     fn seed_list_workspace() -> std::path::PathBuf {

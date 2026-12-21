@@ -1,5 +1,6 @@
-//! Every new inbox item has a name of its own ([`file_new`]): an item that
-//! is there is never written over, however many are filed at once.
+//! Every inbox item has a name of its own ([`file_new`], [`move_item`]): an
+//! item that is there is never written over, however many are filed or moved
+//! at once.
 
 use super::*;
 use std::sync::Barrier;
@@ -137,4 +138,156 @@ fn a_package_that_fails_leaves_no_item() {
     let e = deliver_files(&ws.0, &[other, file], Some("Report"), None, None, None).expect_err("not copied");
     assert!(e.contains("second name"), "{e}");
     assert_eq!(filed(&ws.0).len(), 0);
+}
+
+/// The text of the item `id` leads to.
+fn read(ws: &Ws, id: &str) -> String {
+    read_by_id(&ws.0, id).expect("an item with that id")
+}
+
+/// Archived one after the other, items of one title are all there, and each
+/// id still leads to its own item, as in the line that announced it.
+#[test]
+fn an_id_leads_to_its_own_item_after_it_is_archived() {
+    let ws = Ws::new();
+    let ids: Vec<String> = (0..4)
+        .map(|i| {
+            let item = compose(&ws.0, "Message from sales", &format!("text-{i}-end"), None, None, None).expect("filed");
+            let at = archive(&ws.0, &item.id).expect("archived");
+            assert_eq!(id_at(&at), item.id, "it keeps its id");
+            item.id
+        })
+        .collect();
+    assert_eq!(ids, ["message-from-sales", "message-from-sales-2", "message-from-sales-3", "message-from-sales-4"]);
+    for (i, id) in ids.iter().enumerate() {
+        assert!(read(&ws, id).contains(&format!("text-{i}-end")), "{id}");
+    }
+    let back = move_item(&ws.0, &ids[1], "").expect("put back");
+    assert_eq!(id_at(&back), ids[1]);
+    assert_eq!((list_root(&ws.0).len(), list_folder(&ws.0, "done").len()), (1, 3));
+}
+
+/// Two items that share a name already: filing the one away leaves both, and
+/// the answer names the one that was moved.
+#[test]
+fn a_move_leaves_what_has_the_name() {
+    let ws = Ws::new();
+    ws.put(".k2/inbox/plan.md", "new");
+    ws.put(".k2/inbox/done/plan.md", "old");
+    ws.put(".k2/inbox/later/plan-2.md", "other");
+    let at = archive(&ws.0, "plan").expect("archived");
+    assert_eq!((id_at(&at).as_str(), fs::read_to_string(&at).expect("it").as_str()), ("plan-3", "new"));
+    assert_eq!((read(&ws, "plan").as_str(), read(&ws, "plan-2").as_str(), read(&ws, "plan-3").as_str()), ("old", "other", "new"));
+
+    // Put back where another has its name: the inbox's own is the one meant.
+    ws.put(".k2/inbox/plan.md", "newest");
+    let at = move_item(&ws.0, "plan", "").expect("there already");
+    assert_eq!((id_at(&at).as_str(), read(&ws, "plan").as_str()), ("plan", "newest"));
+    let done = fs::read_to_string(inbox_root(&ws.0).join("done/plan.md")).expect("the archived one");
+    assert_eq!(done, "old");
+}
+
+/// One item archived by several at once is there once, with its id, and each
+/// is told so.
+#[test]
+fn an_item_archived_by_several_at_once_is_there_once() {
+    for _ in 0..20 {
+        let ws = Ws::new();
+        ws.put(".k2/inbox/plan.md", "text");
+        let start = Barrier::new(8);
+        let done: Vec<Result<PathBuf, String>> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        archive(&ws.0, "plan")
+                    })
+                })
+                .collect();
+            all.into_iter().map(|t| t.join().expect("a mover")).collect()
+        });
+        assert!(done.iter().all(|r| r.as_ref().is_ok_and(|at| id_at(at) == "plan")), "{done:?}");
+        assert_eq!((list_root(&ws.0).len(), list_folder(&ws.0, "done").len()), (0, 1), "{done:?}");
+        assert_eq!(read(&ws, "plan"), "text");
+    }
+}
+
+/// A move that can't be made leaves nothing under the name it had taken.
+#[cfg(unix)]
+#[test]
+fn a_move_that_fails_leaves_nothing_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = Ws::new();
+    ws.put(".k2/inbox/a/plan.md", "text");
+    let from = inbox_root(&ws.0).join("a");
+    let mode = |m: u32| fs::set_permissions(&from, fs::Permissions::from_mode(m)).expect("its mode");
+    mode(0o555);
+    let moved = move_item(&ws.0, "plan", "done");
+    mode(0o755);
+    assert!(moved.is_err(), "{moved:?}: this test needs a user who can't write there");
+    assert_eq!(list_folder(&ws.0, "done").len(), 0);
+    assert_eq!(read(&ws, "plan"), "text");
+}
+
+/// A name in other letters is taken, in the inbox and in its folders, and so
+/// is one this disk takes for the same.
+#[test]
+fn a_name_in_other_letters_is_taken() {
+    let ws = Ws::new();
+    ws.put(".k2/inbox/Plan.md", "a");
+    ws.put(".k2/inbox/done/PLAN-2.md", "b");
+    ws.put(".k2/inbox/done/plan-3.md", "c");
+    assert_eq!(compose(&ws.0, "Plan", "text", None, None, None).expect("filed").id, "plan-4");
+    // A Kelvin sign: for a Mac's disk the letter K.
+    ws.put(".k2/inbox/done/\u{212a}ey.md", "d");
+    assert_eq!(compose(&ws.0, "Key", "text", None, None, None).expect("filed").id, "key-2");
+    // Letters only the disk itself joins (a Mac's: a long s is an s).
+    ws.put(".k2/inbox/done/\u{17f}ale.md", "e");
+    let same = inbox_root(&ws.0).join("done/sale.md").exists();
+    assert_eq!(compose(&ws.0, "Sale", "text", None, None, None).expect("filed").id, if same { "sale-2" } else { "sale" });
+}
+
+/// No item gets one of the names Windows keeps for itself.
+#[test]
+fn a_name_windows_keeps_is_not_used() {
+    let ws = Ws::new();
+    let id = |t: &str| compose(&ws.0, t, "text", None, None, None).expect("filed").id;
+    let got: Vec<String> = ["Con", "NUL", "aux", "prn", "COM1", "lpt9", "con", "Console", "com10", "comx"].iter().map(|t| id(t)).collect();
+    assert_eq!(got, ["con-item", "nul-item", "aux-item", "prn-item", "com1-item", "lpt9-item", "con-item-2", "console", "com10", "comx"]);
+}
+
+/// A package's own file with an item's name doesn't stand in for the item.
+#[test]
+fn a_packages_file_does_not_stand_in_for_an_item() {
+    let ws = Ws::new();
+    ws.put(".k2/inbox/a.files/note.md", "a file");
+    ws.put(".k2/inbox/done/note.md", "the item");
+    assert_eq!(read(&ws, "note"), "the item");
+    assert_eq!(locate_item(&ws.0, "note").expect("there").0, "done");
+}
+
+/// The next name in an inbox of five thousand, most of them of one title.
+#[test]
+fn the_next_name_in_an_inbox_of_five_thousand() {
+    let ws = Ws::new();
+    for (dir, from, to) in [("", 1, 1500), ("done", 1500, 4500), ("projects", 4500, 5001)] {
+        fs::create_dir_all(inbox_root(&ws.0).join(dir)).expect("a folder");
+        for n in from..to {
+            let name = if n == 1 { "message-from-sales.md".into() } else { format!("message-from-sales-{n}.md") };
+            fs::write(inbox_root(&ws.0).join(dir).join(name), "text").expect("an item");
+        }
+    }
+    let took = |what: &str, f: &dyn Fn() -> String| {
+        let t = std::time::Instant::now();
+        let id = f();
+        println!("NAMES {what} in an inbox of 5000: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        id
+    };
+    let filed = took("one filed", &|| compose(&ws.0, "Message from sales", "text", None, None, None).expect("filed").id);
+    assert_eq!(filed, "message-from-sales-5001");
+    let moved = took("one archived", &|| id_at(&archive(&ws.0, "message-from-sales-2").expect("archived")));
+    assert_eq!(moved, "message-from-sales-2");
+    ws.put(".k2/inbox/done/message-from-sales-3.md", "there before");
+    let moved = took("one archived, its name taken", &|| id_at(&archive(&ws.0, "message-from-sales-3").expect("archived")));
+    assert_eq!(moved, "message-from-sales-3-2");
 }
