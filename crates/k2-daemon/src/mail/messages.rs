@@ -1184,10 +1184,10 @@ pub enum ReadError {
 
 /// Resolve the agent-supplied `--out` path against the calling
 /// workspace's root. SECURITY (§10): absolute paths and any `..`
-/// traversal are refused; after creating the parent, both sides are
-/// canonicalized and the target must still sit under the root (symlink
-/// escapes die here too). The daemon only ever WRITES the bytes —
-/// never executes or opens them.
+/// traversal are refused, and its folders are walked and made by
+/// [`folders_inside`]. The last part is only a name here: [`write_out`]
+/// puts the bytes there. The daemon only ever WRITES the bytes — never
+/// executes or opens them.
 pub fn resolve_out_path(ws_root: &str, out: &str) -> Result<PathBuf, String> {
     let out = out.trim();
     if out.is_empty() {
@@ -1207,20 +1207,65 @@ pub fn resolve_out_path(ws_root: &str, out: &str) -> Result<PathBuf, String> {
     }
     let root = dunce::canonicalize(&Path::new(ws_root))
         .map_err(|e| format!("workspace root unavailable: {e}"))?;
-    let target = root.join(rel);
-    let parent = target
-        .parent()
-        .ok_or_else(|| "'out' has no parent directory".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("create '{out}' parent: {e}"))?;
-    let parent = dunce::canonicalize(&parent)
-        .map_err(|e| format!("resolve '{out}' parent: {e}"))?;
-    if !parent.starts_with(&root) {
-        return Err(format!("'out' escapes the workspace: {out}"));
-    }
-    let file_name = target
+    let file_name = rel
         .file_name()
         .ok_or_else(|| format!("'out' has no file name: {out}"))?;
+    let parent = folders_inside(&root, rel.parent().unwrap_or(Path::new("")), out)?;
     Ok(parent.join(file_name))
+}
+
+/// The folder `folders` names below `root` (resolved), walked one part at a
+/// time: where a part leads is checked before the next one is looked at or
+/// made. A link to a folder in the workspace is a folder; one that leads out
+/// of it, or to nothing, is refused and nothing is made there.
+fn folders_inside(root: &Path, folders: &Path, out: &str) -> Result<PathBuf, String> {
+    let not_made = |e: std::io::Error| {
+        format!("'{out}' names a folder, but it could not be created ({e}) — is part of it a file?")
+    };
+    let mut at = root.to_path_buf();
+    for part in folders.components() {
+        let Component::Normal(name) = part else { continue };
+        let next = at.join(name);
+        if std::fs::symlink_metadata(&next).is_err() {
+            let rel = next
+                .strip_prefix(root)
+                .map_err(|_| format!("'out' escapes the workspace: {out}"))?;
+            k2_core::confined_fs::create_dir_all(root, rel).map_err(not_made)?;
+        }
+        at = dunce::canonicalize(&next).map_err(|e| format!("resolve '{out}': {e}"))?;
+        if !at.starts_with(root) {
+            return Err(format!("'out' escapes the workspace: {out}"));
+        }
+        if !at.is_dir() {
+            return Err(format!("'{out}' names a folder, but part of it is a file"));
+        }
+    }
+    Ok(at)
+}
+
+/// Put `bytes` at `dest`, a path [`resolve_out_target`] gave. Its folders are
+/// opened one at a time from the workspace root and the file in the last of
+/// them, none through a link, whatever changed since `dest` was resolved.
+/// An existing file is replaced in one step, or with `keep` left as it is
+/// (`Ok(false)`). A link, a file with a second name and anything that isn't a
+/// regular file are refused.
+pub fn write_out(ws_root: &str, dest: &Path, bytes: &[u8], keep: bool) -> std::io::Result<bool> {
+    let root = dunce::canonicalize(Path::new(ws_root))?;
+    let rel = dest
+        .strip_prefix(&root)
+        .map_err(|_| std::io::Error::other("it isn't in the workspace"))?;
+    // A folder that went away in the meantime isn't made again.
+    if !dest.parent().is_some_and(Path::is_dir) {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "its folder is gone"));
+    }
+    if k2_core::confined_fs::write_new_file(&root, rel, bytes)? {
+        return Ok(true);
+    }
+    if keep {
+        return Ok(false);
+    }
+    k2_core::confined_fs::replace_file(&root, rel, bytes)?;
+    Ok(true)
 }
 
 /// Where `attachments --get --out` lands: a FILE the caller named, or a
@@ -1237,10 +1282,9 @@ pub enum OutTarget {
 ///   the way the file form creates its parent;
 /// - a path naming an existing directory is that directory.
 ///
-/// Everything else is a file path, unchanged. The directory itself is
-/// canonicalized and must sit under the root (a symlinked dir that
-/// points outside is refused). Runs BEFORE any engine dial, so a bad
-/// path answers at once.
+/// Everything else is a file path; a link to a file (or to nothing) is
+/// refused. A directory is walked by [`folders_inside`]. Runs BEFORE any
+/// engine dial, so a bad path answers at once.
 pub fn resolve_out_target(ws_root: &str, out: &str) -> Result<OutTarget, String> {
     let out = out.trim();
     if out.is_empty() {
@@ -1250,6 +1294,9 @@ pub fn resolve_out_target(ws_root: &str, out: &str) -> Result<OutTarget, String>
     if !dir_form {
         let file = resolve_out_path(ws_root, out)?;
         if !file.is_dir() {
+            if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!("'out' is a link, and a link is not written through: {out} — name the file itself"));
+            }
             return Ok(OutTarget::File(file));
         }
     }
@@ -1267,16 +1314,7 @@ pub fn resolve_out_target(ws_root: &str, out: &str) -> Result<OutTarget, String>
     }
     let root = dunce::canonicalize(&Path::new(ws_root))
         .map_err(|e| format!("workspace root unavailable: {e}"))?;
-    let dir = root.join(rel);
-    std::fs::create_dir_all(&dir).map_err(|e| {
-        format!("'{out}' names a folder, but it could not be created ({e}) — is part of it a file?")
-    })?;
-    let dir = dunce::canonicalize(&dir)
-        .map_err(|e| format!("resolve '{out}': {e}"))?;
-    if !dir.starts_with(&root) {
-        return Err(format!("'out' escapes the workspace: {out}"));
-    }
-    Ok(OutTarget::Dir(dir))
+    Ok(OutTarget::Dir(folders_inside(&root, rel, out)?))
 }
 
 /// The file name the daemon writes inside a directory `--out`: the
@@ -2176,6 +2214,48 @@ pub(crate) mod tests {
             let _ = std::fs::remove_dir_all(&outside);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Folders are made on the way, but none where a link leads out of the
+    /// workspace or to nothing; a link that stays inside is a folder. A link
+    /// at the end that isn't a folder is refused at once.
+    #[cfg(unix)]
+    #[test]
+    fn out_folders_are_made_only_inside_and_a_link_is_no_file() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("mail-out-links-{}", uuid::Uuid::new_v4()));
+        let (root, away) = (base.join("ws"), base.join("away"));
+        std::fs::create_dir_all(root.join("in/real")).unwrap();
+        std::fs::create_dir_all(&away).unwrap();
+        std::fs::write(base.join("file"), b"theirs").unwrap();
+        symlink(&away, root.join("out")).unwrap();
+        symlink(&away, root.join("in/out")).unwrap();
+        symlink(away.join("nothing"), root.join("dangling")).unwrap();
+        symlink(root.join("in/real"), root.join("in/link")).unwrap();
+        symlink(base.join("file"), root.join("to-file")).unwrap();
+        std::fs::write(root.join("plain"), b"x").unwrap();
+        symlink(root.join("plain"), root.join("to-plain")).unwrap();
+        let root_s = root.to_string_lossy().to_string();
+        let canon = dunce::canonicalize(&root).unwrap();
+        for out in ["out/new/x", "out/new/er/x", "out/new/", "in/out/new/x", "in/out/new/"] {
+            let e = resolve_out_target(&root_s, out).expect_err(out);
+            assert!(e.contains("escapes the workspace"), "{out}: {e}");
+        }
+        for out in ["dangling/x", "dangling/", "dangling/new/x", "plain/x"] {
+            assert!(resolve_out_target(&root_s, out).is_err(), "{out}");
+        }
+        for out in ["dangling", "to-file", "to-plain"] {
+            let e = resolve_out_target(&root_s, out).expect_err(out);
+            assert!(e.contains("is a link"), "{out}: {e}");
+        }
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 0, "nothing is made outside");
+        assert_eq!(
+            resolve_out_target(&root_s, "in/link/new/x").expect("a link that stays inside"),
+            OutTarget::File(canon.join("in/real/new/x"))
+        );
+        assert_eq!(resolve_out_target(&root_s, "in/link").expect("the same as a folder"), OutTarget::Dir(canon.join("in/real")));
+        assert!(root.join("in/real/new").is_dir(), "its folders are made");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

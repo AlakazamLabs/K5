@@ -869,7 +869,7 @@ pub fn handle_attachments(params: &HashMap<String, String>) -> CliResponse {
         Err(resp) => return resp,
     };
     let get = get_n.zip(target);
-    attachments_with_backend(backend.as_ref(), &account_id, &email_id, token, get)
+    attachments_with_backend(backend.as_ref(), &path, &account_id, &email_id, token, get)
 }
 
 /// Max attachment downloads running at once for one workspace.
@@ -935,9 +935,11 @@ impl Drop for AttachmentFetchSlot {
 }
 
 /// The engine half of [`handle_attachments`], over any backend (tests
-/// pass a fake). `get` = the 1-based index and the resolved target.
+/// pass a fake). `get` = the 1-based index and the target resolved in the
+/// workspace at `ws_root`.
 fn attachments_with_backend(
     backend: &dyn ReadBackend,
+    ws_root: &str,
     account_id: &str,
     email_id: &str,
     token: &str,
@@ -1003,28 +1005,20 @@ fn attachments_with_backend(
         Ok(b) => b,
         Err(hint) => return attachment_fetch_error(hint),
     };
-    let written = if daemon_named {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&dest)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))
-    } else {
-        std::fs::write(&dest, &bytes)
-    };
-    if let Err(e) = written {
-        if daemon_named && e.kind() == std::io::ErrorKind::AlreadyExists {
-            return exists_response(n, &dest);
+    match messages::write_out(ws_root, &dest, &bytes, daemon_named) {
+        Ok(true) => {}
+        Ok(false) => return exists_response(n, &dest),
+        Err(e) => {
+            return error_response(
+                "500 Internal Server Error",
+                "write_failed",
+                &format!(
+                    "downloaded attachment #{n} but could not write it to {}: {e} — nothing was \
+                     saved; pick another --out path",
+                    dest.display()
+                ),
+            )
         }
-        return error_response(
-            "500 Internal Server Error",
-            "write_failed",
-            &format!(
-                "downloaded attachment #{n} but could not write it to {}: {e} — nothing was \
-                 saved; pick another --out path",
-                dest.display()
-            ),
-        );
     }
     ok_json(serde_json::json!({
         "ok": true,
@@ -2105,6 +2099,8 @@ mod tests {
     struct AttachFake {
         names: Vec<Option<String>>,
         blob_fetches: std::sync::atomic::AtomicUsize,
+        /// What happens in the workspace while a blob is downloaded.
+        during: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
     impl AttachFake {
@@ -2112,7 +2108,13 @@ mod tests {
             Self {
                 names: names.iter().map(|n| n.map(str::to_string)).collect(),
                 blob_fetches: std::sync::atomic::AtomicUsize::new(0),
+                during: None,
             }
+        }
+        #[cfg(unix)]
+        fn during(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
+            self.during = Some(Box::new(f));
+            self
         }
         fn fetches(&self) -> usize {
             self.blob_fetches.load(std::sync::atomic::Ordering::SeqCst)
@@ -2159,6 +2161,9 @@ mod tests {
             _mime: &str,
         ) -> Result<Vec<u8>, String> {
             self.blob_fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(f) = &self.during {
+                f();
+            }
             Ok(format!("bytes-of-{blob_id}").into_bytes())
         }
     }
@@ -2181,7 +2186,7 @@ mod tests {
     ) -> CliResponse {
         let target = messages::resolve_out_target(&root.to_string_lossy(), out)
             .unwrap_or_else(|e| panic!("resolve {out}: {e}"));
-        attachments_with_backend(fake, "acc-1", "M1", "tok", Some((n, target)))
+        attachments_with_backend(fake, &root.to_string_lossy(), "acc-1", "M1", "tok", Some((n, target)))
     }
 
     #[test]
@@ -2242,7 +2247,7 @@ mod tests {
         // turns that into folder mode, so force the raw file form here to
         // prove a failed write answers with a real error.
         let target = messages::OutTarget::File(root.join("folder"));
-        let resp = attachments_with_backend(&fake, "acc-1", "M1", "tok", Some((1, target)));
+        let resp = attachments_with_backend(&fake, &root.to_string_lossy(), "acc-1", "M1", "tok", Some((1, target)));
         assert_eq!(resp.status, "500 Internal Server Error", "{}", resp.body);
         let err = &body_json(&resp)["error"];
         assert_eq!(err["code"], "write_failed");
@@ -2250,9 +2255,83 @@ mod tests {
         assert!(hint.contains("could not write") && hint.contains("folder"), "{hint}");
         // A missing parent (removed after resolving) is an error too.
         let target = messages::OutTarget::File(root.join("gone/call.m4a"));
-        let resp = attachments_with_backend(&fake, "acc-1", "M1", "tok", Some((1, target)));
+        let resp = attachments_with_backend(&fake, &root.to_string_lossy(), "acc-1", "M1", "tok", Some((1, target)));
         assert_eq!(resp.status, "500 Internal Server Error", "{}", resp.body);
         assert_eq!(body_json(&resp)["error"]["code"], "write_failed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Both forms of `--out`: the folder that takes the file is opened from
+    /// the workspace root after the download, never through a link.
+    #[cfg(unix)]
+    #[test]
+    fn an_attachment_stays_in_the_workspace_when_its_folder_becomes_a_link() {
+        for (out, folder) in [("calls/", "calls"), ("calls", "calls"), ("calls/x.bin", "calls"), ("a/b/", "a"), ("a/b/x.bin", "a")] {
+            let (root, away) = (temp_root("swap"), temp_root("swap-away"));
+            std::fs::create_dir_all(root.join("calls")).unwrap();
+            std::fs::create_dir_all(root.join("a/b")).unwrap();
+            std::fs::create_dir_all(away.join("b")).unwrap();
+            let (at, to) = (root.join(folder), away.clone());
+            let fake = AttachFake::new(&[Some("call.m4a")]).during(move || {
+                std::fs::rename(&at, at.with_extension("moved")).unwrap();
+                std::os::unix::fs::symlink(&to, &at).unwrap();
+            });
+            let resp = get_into(&fake, &root, out, 1);
+            assert_eq!(resp.status, "500 Internal Server Error", "out={out}: {}", resp.body);
+            assert_eq!(body_json(&resp)["error"]["code"], "write_failed", "out={out}");
+            assert_eq!(fake.fetches(), 1, "out={out}: the folder changed during the download");
+            assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1, "out={out}: only its own folder b");
+            assert_eq!(std::fs::read_dir(away.join("b")).unwrap().count(), 0, "out={out}: nothing outside");
+            for d in [root, away] {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+    }
+
+    /// A link that appears at the file's own name is not written through.
+    #[cfg(unix)]
+    #[test]
+    fn an_attachment_is_not_written_through_a_link_at_its_name() {
+        for (out, name, status) in [("in/x.bin", "x.bin", "500 Internal Server Error"), ("in/", "call.m4a", "409 Conflict")] {
+            for there in [true, false] {
+                let (root, away) = (temp_root("end"), temp_root("end-away"));
+                std::fs::create_dir_all(root.join("in")).unwrap();
+                let other = away.join("other");
+                if there {
+                    std::fs::write(&other, b"theirs").unwrap();
+                }
+                let (at, to) = (root.join("in").join(name), other.clone());
+                let fake = AttachFake::new(&[Some("call.m4a")]).during(move || std::os::unix::fs::symlink(&to, &at).unwrap());
+                let resp = get_into(&fake, &root, out, 1);
+                assert_eq!(resp.status, status, "out={out}: {}", resp.body);
+                assert_eq!(std::fs::read(&other).ok(), there.then(|| b"theirs".to_vec()), "out={out}: the other file is as it was");
+                for d in [root, away] {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }
+        }
+    }
+
+    /// An existing file is replaced and keeps its mode; one that has a
+    /// second name is left as it is.
+    #[cfg(unix)]
+    #[test]
+    fn an_attachment_replaces_a_plain_file_and_not_one_with_a_second_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("names2");
+        std::fs::write(root.join("mine.bin"), b"a longer old text than the new one").unwrap();
+        std::fs::set_permissions(root.join("mine.bin"), std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::fs::write(root.join("other"), b"theirs").unwrap();
+        std::fs::hard_link(root.join("other"), root.join("second.bin")).unwrap();
+        let fake = AttachFake::new(&[Some("call.m4a")]);
+        let resp = get_into(&fake, &root, "mine.bin", 1);
+        assert_eq!(resp.status, "200 OK", "{}", resp.body);
+        assert_eq!(std::fs::read(root.join("mine.bin")).unwrap(), b"bytes-of-B1");
+        assert_eq!(std::fs::metadata(root.join("mine.bin")).unwrap().permissions().mode() & 0o777, 0o640);
+        let resp = get_into(&fake, &root, "second.bin", 1);
+        assert_eq!(resp.status, "500 Internal Server Error", "{}", resp.body);
+        assert!(resp.body.contains("hard link"), "{}", resp.body);
+        assert_eq!(std::fs::read(root.join("other")).unwrap(), b"theirs");
         let _ = std::fs::remove_dir_all(&root);
     }
 
