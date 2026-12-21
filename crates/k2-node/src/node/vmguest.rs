@@ -760,6 +760,9 @@ mod tests {
         let w = std::thread::spawn(move || worker.write_all(&b).map(|_| worker));
         let mut log = Log::default();
         let end = read_guest(&mut node, node_caps(1000), soon(), &AtomicBool::new(false), &mut log);
+        // The rest of the stream, more than a socket holds on some systems,
+        // is never read: its writer ends with the reader.
+        drop(node);
         let _ = w.join();
         assert!(matches!(&end, End::Broken(ProtoError::BadPayload(_, m)) if m == k5_guest_proto::EMPTY_OUT), "{end:?}");
         // What came before it in the same read reaches the sink; nothing

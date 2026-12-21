@@ -882,7 +882,10 @@ CapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\n";
 
     /// A node that goes away ends the relay even while its last bytes wait
     /// for a guest that reads nothing.
+    // The worker runs on Linux only, whose poll tells a hangup when nothing
+    // is asked of a descriptor; not every system's does.
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_loop_ends_when_the_node_goes_and_the_guest_reads_nothing() {
         let (mut g_w, _g_far) = pair();
         let (mut n_w, mut n_far) = pair();
