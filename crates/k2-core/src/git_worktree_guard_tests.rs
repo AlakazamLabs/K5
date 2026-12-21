@@ -143,3 +143,25 @@ fn refusal_codes_read_back() {
     assert_eq!(refusal::code_of("Merge failed: not_a_repo: x"), None);
     assert_eq!(refusal::code_of("not_a_repository"), None);
 }
+
+/// A folder counts as a worktree only when it says so itself: an entry in
+/// the repository that names it is not enough.
+#[test]
+fn refuses_a_folder_only_the_repository_calls_a_worktree() {
+    let r = repo("entry");
+    let elsewhere = temp("entry-elsewhere");
+    let keep = precious(&elsewhere);
+    let wt = create_worktree(&s(&r), "feature/entry").expect("create worktree");
+    let entries = r.join(".git/worktrees");
+    let entry = std::fs::read_dir(&entries).expect("entries").next().expect("one").expect("entry").path();
+    std::fs::write(entry.join("gitdir"), format!("{}\n", elsewhere.join(".git").display())).expect("rename the entry's folder");
+    assert!(list_worktrees(&s(&r)).iter().any(|w| dunce::canonicalize(&w.path).is_ok_and(|p| p == elsewhere)), "git lists it");
+    assert_refused(remove_worktree(&s(&r), &s(&elsewhere), true), "not_a_worktree_of_project");
+    // A worktree of another repository isn't this one's either.
+    let other = repo("entry-other");
+    let theirs = create_worktree(&s(&other), "feature/theirs").expect("another repository's worktree");
+    std::fs::write(entry.join("gitdir"), format!("{}\n", Path::new(&theirs.path).join(".git").display())).expect("again");
+    assert_refused(remove_worktree(&s(&r), &theirs.path, true), "not_a_worktree_of_project");
+    assert_eq!(std::fs::read_to_string(&keep).expect("still there"), "precious\n");
+    assert!(Path::new(&theirs.path).join("a.txt").is_file() && Path::new(&wt.path).join("a.txt").is_file());
+}

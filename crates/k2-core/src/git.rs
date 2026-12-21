@@ -517,7 +517,31 @@ fn checked_linked_worktree(project_path: &str, worktree_path: &str) -> Result<Op
     if entry.is_main || entry.is_bare {
         return Err(not_ours("is the repository's main worktree"));
     }
+    if !names_this_repository(&project, &wt) {
+        return Err(not_ours("doesn't name this repository in a .git file of its own"));
+    }
     Ok(Some(wt))
+}
+
+/// The folder's own side of a linked worktree: its `.git` is a file that
+/// names an entry in `project`'s repository. The list alone is only what
+/// the repository says about the folder.
+fn names_this_repository(project: &Path, wt: &Path) -> bool {
+    let dot = wt.join(".git");
+    if !std::fs::symlink_metadata(&dot).is_ok_and(|m| m.is_file() && m.len() <= 8192) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&dot) else { return false };
+    let Some(entry) = text.strip_prefix("gitdir:").map(str::trim).filter(|e| !e.is_empty()) else { return false };
+    let Ok(out) = crate::git_safe::git(project).args(["rev-parse", "--git-common-dir"]).output() else { return false };
+    let common = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || common.is_empty() {
+        return false;
+    }
+    match (dunce::canonicalize(wt.join(entry)), dunce::canonicalize(project.join(common))) {
+        (Ok(entry), Ok(common)) => entry.parent() == Some(common.join("worktrees").as_path()),
+        _ => false,
+    }
 }
 
 pub fn remove_worktree(

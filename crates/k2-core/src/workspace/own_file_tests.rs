@@ -943,3 +943,40 @@ fn an_agents_lock_stays_in_the_workspace() {
         assert_eq!(fs::read_to_string(out.join(".lock")).unwrap(), "theirs");
     }
 }
+
+/// Rejecting a review, deleting an inbox item and deleting an agent take
+/// away only what is in the workspace: nothing goes from a folder that is a
+/// link out of it.
+#[test]
+fn a_delete_takes_nothing_through_a_linked_folder() {
+    for fence in ["off", "fence"] {
+        let p = Place::new(fence);
+        let dot = crate::workspace_dot_dir(p.path());
+        let in_ws = |d: &Path| d.strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+
+        let skills = p.linked_dir(&in_ws(&dot.join("skills")), "notes/skills");
+        fs::create_dir_all(skills.join("helper")).unwrap();
+        fs::write(skills.join("helper/AGENT.md"), "theirs").unwrap();
+        assert!(crate::workspace::agent::delete_inner(&p.path(), "helper", true).is_err(), "{fence}");
+        assert_eq!(fs::read_to_string(skills.join("helper/AGENT.md")).unwrap(), "theirs");
+
+        let inbox = p.linked_dir(&in_ws(&dot.join("inbox/away")), "notes/inbox");
+        fs::write(inbox.join("NOTES.md"), "theirs").unwrap();
+        assert!(crate::inbox::delete(&p.ws, "NOTES").is_err(), "{fence}");
+        assert_eq!(fs::read_to_string(inbox.join("NOTES.md")).unwrap(), "theirs");
+
+        p.role_here();
+        let work = |f: &str| crate::workspace::scheduler::agent_work_dir(&p.path(), "billing", f);
+        let reject = || crate::workspace::reviews::review_reject(p.path(), "billing".into(), None, "ada");
+        let done = p.linked_dir(&in_ws(&work("done")), "notes/done");
+        fs::write(done.join("plan.md"), "theirs").unwrap();
+        reject().expect("nothing of its own to take back");
+        assert_eq!(fs::read_to_string(done.join("plan.md")).unwrap(), "theirs", "{fence}");
+        // Its own finished item goes back to the inbox.
+        fs::remove_file(work("done")).unwrap();
+        fs::create_dir_all(work("done")).unwrap();
+        fs::write(work("done").join("task.md"), "---\ntitle: Task\n---\n\nmine\n").unwrap();
+        reject().expect("rejected");
+        assert!(!work("done").join("task.md").exists() && work("inbox").join("task.md").exists());
+    }
+}

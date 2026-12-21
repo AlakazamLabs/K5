@@ -237,7 +237,7 @@ pub fn review_approve(
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().map_or(false, |ext| ext == "md") {
-                    let _ = fs::remove_file(&path);
+                    let _ = own_file::remove(&project_path, &path);
                 }
             }
         }
@@ -306,7 +306,7 @@ pub fn review_reject(
                 } else if let Err(e) = own_file::rename(&project_path, &path, &target) {
                     crate::log_debug!("[review-reject] Failed to move work item: {}", e);
                 }
-                let _ = fs::remove_file(&path);
+                let _ = own_file::remove(&project_path, &path);
             }
         }
     }

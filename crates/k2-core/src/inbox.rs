@@ -1141,7 +1141,9 @@ pub fn archive(workspace: &Path, id: &str) -> Result<PathBuf, String> {
 /// under std::env::temp_dir() skip the trash crate (avoids macOS
 /// Touch ID prompts). Production paths still go to recycle bin.
 pub fn delete(workspace: &Path, id: &str) -> Result<(), String> {
-    let (_, src) = locate_item(workspace, id)?;
+    let (folder, src) = locate_item(workspace, id)?;
+    // Only an item in the workspace's own folder.
+    crate::workspace::own_file::own_dir(&workspace.to_string_lossy(), &folder_path(workspace, &folder))?;
     crate::safe_delete_scratch::scratch_safe_trash(&src)
 }
 

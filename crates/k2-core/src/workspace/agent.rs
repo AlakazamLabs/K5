@@ -519,6 +519,9 @@ pub fn delete_inner(project_path: &str, name: &str, force: bool) -> Result<Optio
     // SAFETY: routes through `scratch_safe_trash` so test scratch
     // paths under temp_dir() skip the trash crate (avoids macOS
     // Touch ID prompts during cargo test).
+    //
+    // Only a folder really in the workspace, with no link on its way.
+    own_file::own_dir(project_path, &dir).map_err(|e| format!("Failed to delete agent: {e}"))?;
     crate::safe_delete_scratch::scratch_safe_trash(&dir)
         .map_err(|e| format!("Failed to delete agent: {}", e))?;
     Ok(note)
