@@ -1293,19 +1293,32 @@ impl VmNetHost for SystemNet {
             let _ = write_sysctl(&forwarding_path(tap), "0");
             match ip(&del_argv(tap)) {
                 Ok(()) => out.push(format!("VM network: tap {tap} had no live VM; removed")),
-                Err(e) => out.push(format!("VM network: tap {tap}: {e}")),
+                Err(e) => {
+                    let down = ip(&link_argv(tap, false)).err().map_or("down until the next sweep".to_string(), |d| format!("and still up: {d}"));
+                    out.push(format!("VM network: tap {tap}: {e}; {down}"));
+                }
             }
         }
         if let Err(e) = &tables {
             out.push(format!("VM network: {e}"));
         }
-        let (drop, keep) = tables_to_drop(&plan.tables, &links_now());
+        let links = links_now();
+        let (drop, keep) = tables_to_drop(&plan.tables, &links);
         for table in &keep {
-            out.push(format!("VM network: table {table} stays: its tap is still there (down until the next sweep)"));
+            out.push(format!("VM network: table {table} stays: its tap is still there"));
         }
-        for table in &drop {
+        // The flows of every VM whose tap is gone, whether its table was
+        // left or not; then its table, once they are.
+        let mut left = BTreeSet::new();
+        for t in to_flush(&plan.taps, &drop, &links, live) {
+            if let Err(e) = flush_flows(&t) {
+                out.push(format!("VM network: the flows of {t}: {e}"));
+                left.insert(t);
+            }
+        }
+        for table in drop.iter().filter(|t| !left.contains(*t)) {
             let s = drop_vm_table(table);
-            match flush_flows(table).and_then(|()| nft_load(&s)) {
+            match nft_load(&s) {
                 Ok(()) => {
                     forget_noted(table);
                     out.push(format!("VM network: table {table} had no live VM; removed"))
@@ -1334,6 +1347,18 @@ impl VmNetHost for SystemNet {
 /// without its `to_host` drop. Pure.
 pub fn tables_to_drop(tables: &[String], links_after: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
     tables.iter().cloned().partition(|t| !links_after.contains(t))
+}
+
+/// Whose flows a sweep flushes: each VM whose tap it took (`taps`) or whose
+/// table it may remove (`drop`), unless the tap is still there or a live VM
+/// has the same conntrack mark, whose flows those would be. Pure.
+pub fn to_flush(taps: &[String], drop: &[String], links_after: &BTreeSet<String>, live: &[String]) -> BTreeSet<String> {
+    let marks: BTreeSet<Option<u32>> = live.iter().map(|k| super::vmnet::ct_mark(&tap_name(k))).collect();
+    taps.iter()
+        .chain(drop)
+        .filter(|t| !links_after.contains(*t) && !marks.contains(&super::vmnet::ct_mark(t)))
+        .cloned()
+        .collect()
 }
 
 /// May the host table go: no valid `[microvm.net]`, no VM
@@ -2397,6 +2422,19 @@ mod tests {
         let (drop, keep) = tables_to_drop(&tables, &set(&["eno1", "k2v000000000002"]));
         assert_eq!((drop, keep), (vec![tables[0].clone()], vec![tables[1].clone()]));
         assert_eq!(tables_to_drop(&tables, &set(&["eno1"])).0, tables);
+        // Flows go for a tap taken and a table left, each alone, but not
+        // for a tap still there nor for a mark a live VM has.
+        let flush = |taps: &[&str], drop: &[&str], links: &[&str], live: &[String]| -> Vec<String> {
+            let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            to_flush(&v(taps), &v(drop), &set(links), live).into_iter().collect()
+        };
+        assert_eq!(flush(&["k2v000000010001"], &["k2v000000020002"], &["eno1"], &[]), ["k2v000000010001", "k2v000000020002"]);
+        assert!(flush(&["k2v000000010001"], &[], &["k2v000000010001"], &[]).is_empty());
+        let key = format!("{}-g1", "ab".repeat(16));
+        let live_tap = tap_name(&key);
+        let same_mark = format!("{}{}", &live_tap[..11], if live_tap.ends_with("ffff") { "0000" } else { "ffff" });
+        assert!(flush(&[], &[&same_mark], &["eno1"], std::slice::from_ref(&key)).is_empty());
+        assert_eq!(flush(&[], &[&same_mark], &["eno1"], &[]), std::slice::from_ref(&same_mark));
         assert!(retire_host(false, false, false, true));
         assert!(!retire_host(true, false, false, true), "a valid config keeps it");
         assert!(!retire_host(false, true, false, true), "a VM tap keeps it");

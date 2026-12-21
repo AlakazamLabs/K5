@@ -586,13 +586,13 @@ pub fn start_vm(
     let key = g.start().key.clone();
     let lease_path = h.state_dir.join(LEASE_FILE);
     let mut leases = read_leases_checked(&lease_path, &h.jail_base(), h.probe)?;
-    if g.start().network == VmNetwork::Public {
-        let live = leases.leases.values().filter(|l| !l.released).map(|l| l.key.as_str());
-        // The mark covers the name: a tap name clash is a mark clash.
-        if let Some(other) = mark_taken(&key, live) {
-            crate::nlog!("admin executor: VM {key}: its tap name or conntrack mark is live VM {other}'s; refused");
-            return Err(refuse(VM_KEY_IN_USE, "another live VM has this VM's tap name or conntrack mark"));
-        }
+    // Every VM's, with a network or not: no two live VMs share a tap name
+    // or a conntrack mark (the mark covers the name), so a release or the
+    // sweep never touches another VM's.
+    let live = leases.leases.values().filter(|l| !l.released).map(|l| l.key.as_str());
+    if let Some(other) = mark_taken(&key, live) {
+        crate::nlog!("admin executor: VM {key}: its tap name or conntrack mark is live VM {other}'s; refused");
+        return Err(refuse(VM_KEY_IN_USE, "another live VM has this VM's tap name or conntrack mark"));
     }
     let (_, uids) = lease(&mut leases, &h.cfg.ids, &h.jail_base(), &key, now, h.probe)?;
     // Its room among the VMs running here, and, with a network, its seat
