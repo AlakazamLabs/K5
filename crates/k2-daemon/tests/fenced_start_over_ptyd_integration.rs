@@ -373,3 +373,113 @@ async fn a_chat_in_a_fenced_worktree_is_saved_and_resumed() {
     assert_eq!(known("builder").as_deref(), Some(id.as_str()));
     k2_daemon::v2_session_map::unregister("builder").expect("live").kill();
 }
+
+/// A tab's everyday work in a worktree, the same script in a fenced
+/// workspace and in one without a fence. What a fence closes is written
+/// here, one line each; everything else works in both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "applies a real Landlock fence: run with --ignored on a Linux box with Landlock"]
+async fn everyday_work_in_a_worktree_tab_and_what_the_fence_closes() {
+    // The environment is the process's: tests in one process take turns.
+    let _env = k2_core::test_env::lock();
+    k2_core::agent_fence::landlock_abi().expect("this kernel has Landlock");
+    let ptyd = k2_core::test_env::workspace_bin("K2_PTYD_BIN", "k2-ptyd", "k2-ptyd");
+    for k in std::env::vars().map(|(k, _)| k).filter(|k| ["K2_", "K2SO_", "K5_", "CARGO_", "XDG_"].iter().any(|p| k.starts_with(p))).collect::<Vec<_>>() {
+        std::env::remove_var(k);
+    }
+    let temp = k2_core::test_env::TempHome::under(Path::new("/var/tmp"));
+    let home: PathBuf = temp.path().to_path_buf();
+    std::env::set_var("K2_PTYD_BIN", &ptyd);
+    k2_core::agent_cgroup::set_exec_helper(PathBuf::from(env!("CARGO_BIN_EXE_k2-daemon")));
+    k2_core::db::init_for_tests();
+    k2_daemon::v2_session_map::clear_for_tests();
+    std::fs::write(home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@example.com\n[init]\n\tdefaultBranch = main\n").unwrap();
+    for d in [".ssh", ".cache", ".cargo/registry", "notes"] {
+        std::fs::create_dir_all(home.join(d)).unwrap();
+    }
+    std::fs::write(home.join(".ssh/id"), "x\n").unwrap();
+    std::fs::write(home.join("notes/todo"), "x\n").unwrap();
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let git = |dir: &Path, args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(dir).args(args).env("HOME", &home).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+
+    let mut answers: Vec<BTreeMap<String, String>> = Vec::new();
+    for (name, mode) in [("open", "off"), ("held", "fence")] {
+        let ws = home.join("ws").join(name);
+        std::fs::create_dir_all(ws.join(".k2")).unwrap();
+        std::fs::write(ws.join("README"), "main\n").unwrap();
+        std::fs::write(ws.join(".gitignore"), ".worktrees/\nremotes/\n").unwrap();
+        git(&ws, &["init", "-q"]);
+        git(&ws, &["add", "README", ".gitignore"]);
+        git(&ws, &["commit", "-q", "-m", "one"]);
+        // A hook of the repository, as commits run it.
+        k2_core::test_env::write_executable(&ws.join(".git/hooks/pre-commit"), "#!/bin/sh\necho ran >> \"$(git rev-parse --show-toplevel)/hook.txt\"\n");
+        // Two remotes on this computer: in the workspace, and elsewhere.
+        let (near, far) = (ws.join("remotes/near.git"), home.join("remotes").join(format!("{name}.git")));
+        for (remote, at) in [("near", &near), ("far", &far)] {
+            std::fs::create_dir_all(at).unwrap();
+            git(at, &["init", "-q", "--bare"]);
+            git(&ws, &["remote", "add", remote, &text(at)]);
+            git(&ws, &["push", "-q", remote, "main"]);
+        }
+        git(&ws, &["worktree", "add", "-q", "-b", "k2/side", ".worktrees/k2-side"]);
+        let wt = ws.join(".worktrees/k2-side");
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute("INSERT OR REPLACE INTO projects (id, path, name, isolation_mode) VALUES (?1, ?2, ?1, ?3)", [name, text(&ws).as_str(), mode]).unwrap();
+        }
+        let checks: &[(&str, &str)] = &[
+            ("commit", "echo a > a.txt && git add a.txt && git commit -q -m a"),
+            ("commit_hook", "test -s hook.txt"),
+            ("amend_rebase", "git commit -q --amend -m b && git rebase -q main"),
+            ("stash", "echo b > a.txt && git stash -q && git stash pop -q && git checkout -q -- a.txt"),
+            ("branch", "git branch side-2 && git worktree list && git branch -D side-2"),
+            ("push_near", "git push -q near k2/side"),
+            ("fetch_near", "git fetch -q near && git merge -q near/main"),
+            ("push_far", "git push -q far k2/side"),
+            ("fetch_far", "git fetch -q far"),
+            ("read_main_checkout", "grep -q main ../../README"),
+            ("write_main_checkout", "echo n > ../../.k2/note"),
+            ("build_folder", "mkdir -p target/debug && echo o > target/debug/o"),
+            ("temp_file", "f=$(mktemp) && echo t > \"$f\" && rm \"$f\""),
+            ("cache_cargo", "d=${CARGO_HOME:-$HOME/.cargo}/registry/x && mkdir -p \"$d\" && echo c > \"$d/c\""),
+            ("cache_go", "d=${GOCACHE:-$HOME/.cache/go-build}/x && mkdir -p \"$d\" && echo c > \"$d/c\""),
+            ("cache_pip", "d=${PIP_CACHE_DIR:-$HOME/.cache/pip}/x && mkdir -p \"$d\" && echo c > \"$d/c\""),
+            ("cache_npm", "mkdir -p \"$HOME/.npm/_cacache\" && echo c > \"$HOME/.npm/_cacache/c\""),
+            ("cache_other", "mkdir -p \"$HOME/.cache/other\" && echo c > \"$HOME/.cache/other/c\""),
+            ("tmp_by_name", "echo t > /tmp/k2-everyday-$$ && rm /tmp/k2-everyday-$$"),
+            ("read_home_file", "cat \"$HOME/notes/todo\""),
+            ("ssh_key", "cat \"$HOME/.ssh/id\""),
+        ];
+        let mut script = String::from("#!/bin/sh\nis() { if sh -c \"$2\" >/dev/null 2>\"err-$1\"; then echo \"$1 yes\"; else echo \"$1 no\"; fi; }\n{\n");
+        for (what, how) in checks {
+            script.push_str(&format!("is {what} '{how}'\n"));
+        }
+        script.push_str("} > answer.part\nmv answer.part answer.txt\nexec sleep 300\n");
+        let program = ws.join("run.sh");
+        k2_core::test_env::write_executable(&program, &script);
+        let tab = format!("tab-{}", uuid::Uuid::new_v4());
+        let body = serde_json::json!({ "agent_name": tab, "cwd": text(&wt), "command": text(&program), "args": [], "cols": 100, "rows": 30 });
+        let r = k2_daemon::v2_spawn::handle_v2_spawn_opened(body.to_string().as_bytes(), true, None, Some("owner".into()));
+        assert!(r.status.starts_with("200"), "{name}: {} {}", r.status, r.body);
+        let f = wt.join("answer.txt");
+        wait_for(&format!("{name}: {}", f.display()), || f.is_file());
+        let got: BTreeMap<String, String> =
+            std::fs::read_to_string(&f).unwrap().lines().filter_map(|l| l.split_once(' ')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(got.len(), checks.len(), "{got:?}");
+        for (what, how) in &got {
+            let why = std::fs::read_to_string(wt.join(format!("err-{what}"))).unwrap_or_default();
+            println!("EVERYDAY {name} {what} {how} {}", if how == "no" { why.lines().next().unwrap_or("") } else { "" });
+        }
+        answers.push(got);
+        k2_daemon::v2_session_map::unregister(&tab).expect("live").kill();
+    }
+    let no = |m: &BTreeMap<String, String>| m.iter().filter(|(_, v)| *v == "no").map(|(k, _)| k.clone()).collect::<Vec<_>>();
+    assert_eq!(no(&answers[0]), Vec::<String>::new(), "without a fence everything works");
+    // The fence's own: another folder on this computer, a cache it doesn't
+    // give the agent one of, a file in /tmp by name, keys.
+    assert_eq!(no(&answers[1]), ["cache_other", "fetch_far", "push_far", "read_home_file", "ssh_key", "tmp_by_name"], "what the fence closes");
+}

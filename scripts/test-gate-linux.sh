@@ -283,6 +283,9 @@ ALLOWLIST=(
   "the_bites_each_guarantee_fails_without_its_mechanism" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
   "the_five_step_demo_on_a_real_kernel" # agent_isolation_kernel_integration: a delegated cgroup v2 unit
   "a_fenced_session_gets_its_environment_and_nothing_of_the_helpers" # fenced_start_over_ptyd_integration: a real Landlock fence on Linux
+  "a_session_in_a_worktree_is_fenced_and_works_however_it_starts" # fenced_start_over_ptyd_integration: a real Landlock fence
+  "a_chat_in_a_fenced_worktree_is_saved_and_resumed" # fenced_start_over_ptyd_integration: a real Landlock fence
+  "everyday_work_in_a_worktree_tab_and_what_the_fence_closes" # fenced_start_over_ptyd_integration: a real Landlock fence
   "docs_rename_integration::z_how_long_a_folder_of_100_000_files_takes" # it_apps: a 100,000-file rename measurement, run by hand
   "email_notify_live::email_notify_live" # it_mail: a live Stalwart in a test network namespace
   "a_write_loop_leaves_memory_flat" # live_access_fanout: a night-run benchmark
