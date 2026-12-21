@@ -410,6 +410,8 @@ fn started() -> (FakeOps, FakeDual, FakeStore, FakeEnv, DualRun) {
 
 #[test]
 fn the_watch_loop_moves_a_run_to_streaming_and_tells_once() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, dops, store, env, run) = started();
     let mut syncing = streaming_status(1 << 20, "0/16B3748");
     syncing["target"]["tablesReady"] = json!(1);
@@ -523,6 +525,8 @@ fn so() -> SwitchOpts {
 
 #[test]
 fn the_switch_runs_every_step_in_order() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, dops, store, env) = streaming();
     dops.statuses(vec![streaming_status(0, "0/16B3748")]);
     // 0.46.4 drill: the source's ACL still grants the run's role CONNECT at
@@ -595,6 +599,8 @@ fn a_live_moves_setup_goes_on_inside_the_workers_hold() {
 /// target stays and the run streams on.
 #[test]
 fn a_drain_timeout_undoes_the_cutover_and_the_run_streams_on() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, dops, store, env) = streaming();
     let mut behind = streaming_status(4096, "0/2000");
     behind["source"]["slot"]["confirmedFlushLsn"] = json!("0/1000");
@@ -621,6 +627,8 @@ fn a_drain_timeout_undoes_the_cutover_and_the_run_streams_on() {
 /// the source, ends the run aborted and leaves nothing of it.
 #[test]
 fn a_failure_after_the_detach_is_the_copy_paths_undo() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     for what in ["force_rls", "refresh", "verify", "sequences"] {
         let (ops, dops, store, env) = streaming();
         dops.statuses(vec![streaming_status(0, "0/16B3748")]);
@@ -646,6 +654,8 @@ fn a_failure_after_the_detach_is_the_copy_paths_undo() {
 
 #[test]
 fn the_switch_refuses_before_anything_changes() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     // Not streaming yet.
     let (ops, dops, store, env, _run) = started();
     let e = switch(&ops, &dops, &env, &store, "ws_jobs", &so()).unwrap_err();
@@ -689,6 +699,8 @@ fn interrupted(step: Step, detached: bool, switched: bool) -> (FakeOps, FakeDual
 
 #[test]
 fn a_restart_mid_switch_undoes_before_and_finishes_after() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     // At the drain (not detached, still subscribed): undone, streams on.
     let (ops, dops, store, env, p) = interrupted(Step::Copy, false, false);
     dops.statuses(vec![streaming_status(0, "0/1")]);
@@ -806,6 +818,8 @@ fn prepare_live_restarts_once_and_only_when_needed() {
 /// stays disabled, the run ends failed and everything goes.
 #[test]
 fn an_undone_switch_enables_a_disabled_subscription_or_fails_the_run() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let mut gone = streaming_status(0, "0/2000");
     gone["source"]["walsenders"] = json!(0);
     let mut disabled = streaming_status(0, "0/2000");
@@ -835,6 +849,8 @@ fn an_undone_switch_enables_a_disabled_subscription_or_fails_the_run() {
 /// position): a slot that only reached the write position never switches.
 #[test]
 fn the_drain_waits_for_the_insert_position() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let at = |confirmed: &str| {
         let mut s = streaming_status(0, "0/1000");
         s["source"]["insertLsn"] = json!("0/2000");
@@ -870,6 +886,8 @@ fn the_drain_waits_for_the_insert_position() {
 /// cut-over before the detach; the run streams on and says why.
 #[test]
 fn a_large_object_made_during_the_run_undoes_the_switch() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, dops, store, env) = streaming();
     ops.0.borrow_mut().answers.insert(0, ("pg_catalog.pg_largeobject_metadata".into(), "2".into()));
     dops.statuses(vec![streaming_status(0, "0/16B3748")]);
@@ -892,6 +910,8 @@ fn a_large_object_made_during_the_run_undoes_the_switch() {
 /// that fails (its timeout) undoes the cut-over (the copy path's undo).
 #[test]
 fn the_refresh_is_bounded_and_its_timeout_undoes() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     assert_eq!(refresh_timeout_secs(None), REFRESH_TIMEOUT_SECS, "K2_DB_LIVE_REFRESH_TIMEOUT_SECS must be unset in tests");
     assert_eq!((refresh_timeout_secs(Some(5)), refresh_timeout_secs(Some(1_000_000)), refresh_timeout_secs(Some(45))), (30, 86_400, 45));
     let (ops, dops, store, env) = streaming();
@@ -909,6 +929,8 @@ fn the_refresh_is_bounded_and_its_timeout_undoes() {
 /// can't be read drops nothing and the run streams on.
 #[test]
 fn a_restart_before_the_detach_drops_only_what_it_knows_is_gone() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, dops, store, env, p) = interrupted(Step::Copy, false, false);
     let mut gone = streaming_status(0, "0/1");
     gone["target"]["subscription"] = json!(false);
@@ -1094,6 +1116,8 @@ fn an_open_runs_subscription_is_handed_over_until_it_is_done() {
 /// Out of a switch that didn't happen: handed over before it runs again.
 #[test]
 fn a_subscription_is_handed_over_before_it_is_enabled_again() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let mut gone = streaming_status(0, "0/2000");
     gone["source"]["walsenders"] = json!(0);
     let mut disabled = streaming_status(0, "0/2000");

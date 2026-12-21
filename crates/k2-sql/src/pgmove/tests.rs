@@ -543,6 +543,8 @@ fn tag_is_utc_compact() {
 
 #[test]
 fn a_move_runs_every_step_in_order() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
     assert_eq!(p.state, MoveState::Succeeded, "{:?}", p.last_error);
@@ -607,6 +609,8 @@ fn a_move_runs_every_step_in_order() {
 /// move before anything changes.
 #[test]
 fn the_target_s_own_roles_are_never_taken_for_the_database_s() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
     assert_eq!(p.state, MoveState::Succeeded, "{:?}", p.last_error);
@@ -629,6 +633,8 @@ fn the_target_s_own_roles_are_never_taken_for_the_database_s() {
 
 #[test]
 fn the_owner_may_skip_the_notice_and_an_existing_cluster_is_reused() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     {
         let mut s = ops.0.borrow_mut();
@@ -648,6 +654,8 @@ fn the_owner_may_skip_the_notice_and_an_existing_cluster_is_reused() {
 /// Brief: a refused move (a missing extension) changes nothing.
 #[test]
 fn a_missing_extension_refuses_before_anything_changes() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     {
         let mut s = ops.0.borrow_mut();
@@ -670,6 +678,8 @@ fn a_missing_extension_refuses_before_anything_changes() {
 /// Brief: low disk refuses (2 × size + 1 GiB).
 #[test]
 fn low_disk_refuses_before_anything_changes() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     {
         let mut s = ops.0.borrow_mut();
@@ -690,6 +700,8 @@ fn low_disk_refuses_before_anything_changes() {
 
 #[test]
 fn check_refusals() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     // Old helper, downward move, adopted source, event triggers, band full,
     // a kept source, a verifier mismatch in an existing target.
     let cases: Vec<(&str, Box<dyn Fn(&FakeOps, &FakeEnv, &mut MoveOpts)>)> = vec![
@@ -747,6 +759,8 @@ fn check_refusals() {
 
 #[test]
 fn verify_mismatch_aborts_and_undoes_everything() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     {
         let mut s = ops.0.borrow_mut();
@@ -767,6 +781,8 @@ fn verify_mismatch_aborts_and_undoes_everything() {
 
 #[test]
 fn a_failed_login_on_the_target_is_a_verify_failure() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     ops.0.borrow_mut().fail.insert("login");
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
@@ -777,6 +793,8 @@ fn a_failed_login_on_the_target_is_a_verify_failure() {
 
 #[test]
 fn dump_or_restore_failure_aborts_and_undoes() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     for (op, created) in [("dump", false), ("restore", true)] {
         let (ops, env) = (FakeOps::new(), FakeEnv::new());
         ops.0.borrow_mut().fail.insert(op);
@@ -807,6 +825,8 @@ fn dump_or_restore_failure_aborts_and_undoes() {
 
 #[test]
 fn an_app_that_wont_stop_aborts_before_the_lock() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     env.0.borrow_mut().stop_fails = true;
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
@@ -818,6 +838,8 @@ fn an_app_that_wont_stop_aborts_before_the_lock() {
 
 #[test]
 fn a_role_copy_refusal_aborts_with_the_source_serving() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     ops.0.borrow_mut().fail.insert("copy_roles");
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
@@ -828,6 +850,8 @@ fn a_role_copy_refusal_aborts_with_the_source_serving() {
 
 #[test]
 fn a_repoint_failure_is_reversed_and_rolled_back() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     env.0.borrow_mut().repoint_fail_at = Some(1);
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
@@ -842,6 +866,8 @@ fn a_repoint_failure_is_reversed_and_rolled_back() {
 
 #[test]
 fn a_failed_reversal_latches_failed_and_tells_the_owner() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     {
         let mut s = env.0.borrow_mut();
@@ -858,6 +884,8 @@ fn a_failed_reversal_latches_failed_and_tells_the_owner() {
 
 #[test]
 fn an_incomplete_undo_latches_failed() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     {
         let mut s = ops.0.borrow_mut();
@@ -871,6 +899,8 @@ fn an_incomplete_undo_latches_failed() {
 
 #[test]
 fn recovery_undoes_before_the_switch_and_finishes_after_it() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let base = |step: Step, switched: bool| MoveProgress {
         method: "copy".into(),
         id: "mv".into(),
@@ -950,6 +980,8 @@ fn recovery_undoes_before_the_switch_and_finishes_after_it() {
 /// never undoes; the move finishes `failed` and latches.
 #[test]
 fn a_failure_after_the_switch_never_undoes() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     env.0.borrow_mut().set_moved_fails = true;
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
@@ -973,6 +1005,8 @@ fn a_failure_after_the_switch_never_undoes() {
 /// switch (recovery trusts those rows).
 #[test]
 fn a_progress_write_failure_aborts_before_the_switch() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     for step in [Step::Target, Step::Quiesce, Step::Copy, Step::Verify, Step::Switch] {
         let (ops, env) = (FakeOps::new(), FakeEnv::new());
         env.0.borrow_mut().progress_fail_at = Some(step);
@@ -1068,6 +1102,8 @@ fn rollback_goes_back_to_the_kept_source() {
 /// on the move.
 #[test]
 fn a_rollback_says_which_addresses_it_left() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = moved_env();
     env.0.borrow_mut().repoint_steps = vec!["vault DATABASE_URL", "skipped: vault LOADER_DATABASE_URL (no password)"];
     env.0.borrow_mut().now = NOW + 3600;
@@ -1081,6 +1117,8 @@ fn a_rollback_says_which_addresses_it_left() {
 /// switch and finished after it.
 #[test]
 fn rollback_recovery() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let rb = |step: Step, switched: bool| {
         let mut p = new_progress("rollback", "ws_jobs", 17, 16, "owner", NOW);
         p.step = step;
@@ -1179,6 +1217,71 @@ fn a_moves_setup_goes_on_inside_the_workers_hold() {
     let p = recover(&ops, &env, MoveProgress { step: Step::Resume, switched: true, ..p });
     assert_eq!((p.state, env.0.borrow().setup_got_in.clone()), (MoveState::Succeeded, Some(vec![true])), "a start: {:?}", p.last_error);
     drop(work);
+}
+
+/// Whatever way a move or a way back ends, the database is free after it,
+/// and so is the worker: a second start is refused, it ends on another
+/// thread, it panics in a step, it is refused or undone, or a batch can't
+/// have its next database.
+#[test]
+fn a_database_is_free_whatever_way_a_move_ends() {
+    use super::worker;
+    use crate::switch::DbBusy;
+    let _g = crate::sql_server_test_lock();
+    worker::reset_for_tests();
+    // Asked on a thread of its own: nothing this one holds counts.
+    let free = |db: &'static str| std::thread::spawn(move || DbBusy::take(db).is_ok()).join().unwrap();
+    let all_free = |after: &str| assert!(free("ws_jobs") && free("ws_c") && worker::busy().is_none(), "after {after}");
+    let o = || RollbackOpts { actor: "o".into(), yes: true, now: true, owner: true };
+
+    let work = worker::begin("ws_jobs").expect("the worker");
+    assert!(worker::begin("ws_jobs").is_err() && worker::begin("ws_c").is_err() && !free("ws_jobs"));
+    drop(work);
+    all_free("a second start that was refused");
+
+    let work = worker::begin("ws_jobs").expect("the worker");
+    std::thread::spawn(move || {
+        let inside = worker::entered("ws_jobs");
+        assert!(inside.is_some() && DbBusy::hold("ws_jobs").is_ok());
+        drop(inside);
+        drop(work);
+    })
+    .join()
+    .expect("the move's thread");
+    all_free("an end on another thread");
+
+    let work = worker::begin("ws_jobs").expect("the worker");
+    let r = std::thread::spawn(move || {
+        let _work = work;
+        let _in = worker::inside("ws_jobs").expect("inside");
+        let _step = DbBusy::hold("ws_jobs").expect("a step");
+        panic!("in the middle of a step, as this test wants");
+    })
+    .join();
+    assert!(r.is_err());
+    all_free("a panic under the worker");
+    let r = std::thread::spawn(|| {
+        let _in = worker::inside("ws_jobs").expect("its own");
+        let _step = DbBusy::hold("ws_jobs").expect("a step");
+        panic!("in the middle of a step, as this test wants");
+    })
+    .join();
+    assert!(r.is_err());
+    all_free("a panic under its own hold");
+
+    let (ops, env) = moved_env();
+    assert!(rollback(&ops, &env, "ws_jobs", &RollbackOpts { yes: false, ..o() }).is_err());
+    all_free("a way back that was refused");
+    env.0.borrow_mut().settle_fails = true;
+    assert_eq!(rollback(&ops, &env, "ws_jobs", &o()).unwrap().state, MoveState::Aborted);
+    all_free("a way back that was undone");
+
+    let mut batch = worker::begin("ws_jobs").expect("the worker");
+    let other = DbBusy::take("ws_c").expect("another change");
+    assert!(batch.next("ws_c", std::time::Duration::ZERO).is_err());
+    drop(batch);
+    drop(other);
+    all_free("a batch that couldn't go on");
 }
 
 /// As the route runs it: the worker has the database for the whole of it,
@@ -1352,6 +1455,8 @@ fn free_band_port_skips_clusters_and_listeners() {
 /// the move, naming it; nothing changes.
 #[test]
 fn an_app_whose_range_excludes_the_target_refuses_the_move() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     env.0.borrow_mut().ranges = vec![("jobs".into(), Some(">=16".into())), ("legacy".into(), Some("16".into())), ("notes".into(), None)];
     let r = check_only(&ops, &env, "ws_jobs", &opts()).unwrap();
@@ -1406,6 +1511,8 @@ fn a_second_cluster_on_a_small_box_warns() {
 /// PA12: a move never starts beside an App's re-host; nothing changes.
 #[test]
 fn a_rehost_in_flight_refuses_the_move() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     env.0.borrow_mut().rehost_running = Some("jobs".into());
     let r = check_only(&ops, &env, "ws_jobs", &opts()).unwrap();
@@ -1422,6 +1529,8 @@ fn a_rehost_in_flight_refuses_the_move() {
 /// plain start), never a database-switch re-host.
 #[test]
 fn an_undo_before_the_switch_is_a_plain_start() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = (FakeOps::new(), FakeEnv::new());
     ops.0.borrow_mut().fail.insert("restore");
     let p = run_move(&ops, &env, "ws_jobs", &opts()).unwrap();
