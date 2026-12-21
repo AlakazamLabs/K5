@@ -13,7 +13,7 @@
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const LINUX_INSTALL: &str = include_str!("../../../scripts/node/install-node-linux.sh");
 pub const MACOS_INSTALL: &str = include_str!("../../../scripts/node/install-node-macos.sh");
@@ -71,6 +71,25 @@ pub fn sim_preflight(macos: bool, open_homes: &[(PathBuf, u32)], private_home: b
     Ok(())
 }
 
+/// The last line of an install on a host that runs VMs (`[microvm]` in its
+/// `jobs.toml`), or is being set up to (`--vm-data-dir`), while `nested`
+/// ([`crate::admin::vm::nested_off`]) says that none may start there. Any
+/// other host isn't asked. It only says so, and the install stands: jobs
+/// that need no VM run here too, a node that has VMs still has to release
+/// them, and root refuses every start until the setting is off.
+pub fn vm_host_line(config_dir: &Path, args: &[String], nested: &dyn Fn() -> Result<(), String>) -> Option<String> {
+    let has = match crate::admin::jobs::read_jobs_file(config_dir) {
+        Ok(f) => f.is_some_and(|f| f.microvm.is_some()),
+        Err(e) => return Some(format!("  VMs:         {e}")),
+    };
+    if !has && !args.iter().any(|a| a == "--vm-data-dir") {
+        return None;
+    }
+    // An initramfs can load the module before /etc/modprobe.d is read.
+    let early = |e: &str| if e.contains("/etc/modprobe.d/") { " (Debian and Ubuntu: run update-initramfs -u before the reboot)" } else { "" };
+    nested().err().map(|e| format!("  VMs:         none starts here: {e}{}", early(&e)))
+}
+
 /// Run the embedded installer as root. Returns its exit code.
 pub fn run(kind: Kind, user_args: &[String]) -> Result<i32, String> {
     let sim = kind == Kind::Install && user_args.iter().any(|a| a == "--sim");
@@ -117,6 +136,12 @@ pub fn run(kind: Kind, user_args: &[String]) -> Result<i32, String> {
         .status();
     let _ = std::fs::remove_file(&path);
     let st = st.map_err(|e| format!("run installer: {e}"))?;
+    if st.success() && kind == Kind::Install && os == "linux" {
+        let nested = &crate::admin::vm::nested_off_here;
+        if let Some(l) = vm_host_line(Path::new(crate::paths::DEFAULT_CONFIG_DIR), user_args, nested) {
+            println!("{l}");
+        }
+    }
     Ok(st.code().unwrap_or(1))
 }
 
@@ -127,6 +152,37 @@ fn self_exe_display() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An install says that no VM starts here on a host with `[microvm]`, or
+    /// set up for VMs, while nested virtualisation isn't known to be off, in
+    /// one line with the setting to change. A node with no VMs isn't even
+    /// asked.
+    #[test]
+    fn an_install_on_a_vm_host_says_when_nested_virtualisation_is_on() {
+        let d = crate::util::temp_dir("setup-vm-host");
+        let asked = std::cell::Cell::new(0);
+        let on = || {
+            asked.set(asked.get() + 1);
+            Err("nested virtualisation is on: put the line `options kvm_intel nested=0` in /etc/modprobe.d/kvm_intel.conf".to_string())
+        };
+        let vm_args = ["--vm-data-dir".to_string(), "/srv/jailer".to_string()];
+        assert_eq!(vm_host_line(&d, &[], &on), None, "no jobs.toml");
+        std::fs::write(d.join("jobs.toml"), "job_user = \"k2job\"\n").unwrap();
+        assert_eq!(vm_host_line(&d, &[], &on), None, "no [microvm]");
+        assert_eq!(asked.get(), 0);
+        let vms = "job_user = \"k2job\"\n[microvm]\nfirecracker = \"/f\"\njailer = \"/j\"\ndata_dir = \"/srv/jailer\"\n";
+        for (toml, args) in [(vms, &[][..]), ("job_user = \"k2job\"\n", &vm_args[..])] {
+            std::fs::write(d.join("jobs.toml"), toml).unwrap();
+            let l = vm_host_line(&d, args, &on).unwrap();
+            assert!(l.contains("none starts here") && l.contains("`options kvm_intel nested=0`") && l.contains("update-initramfs -u") && !l.contains('\n'), "{l}");
+            assert_eq!(vm_host_line(&d, args, &|| Ok(())), None, "off: nothing to say");
+            let built_in = vm_host_line(&d, args, &|| Err("put kvm_intel.nested=0 on the kernel's command line".into())).unwrap();
+            assert!(!built_in.contains("initramfs"), "{built_in}");
+        }
+        std::fs::write(d.join("jobs.toml"), "[microvm").unwrap();
+        assert!(vm_host_line(&d, &[], &|| Ok(())).unwrap().contains("jobs.toml"), "a file nobody can read isn't a host without VMs");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// IR-4: Simulator apps run outside Seatbelt, so `setup --sim` refuses
     /// while a person's home is open to others (a node set up with
