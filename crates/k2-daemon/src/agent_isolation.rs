@@ -1660,6 +1660,16 @@ pub fn end_unfenced(ws_id: &str, path: &str, by: &str, jobs: bool, nnp: &dyn Fn(
         }
         out.sessions.push(key);
     }
+    // The older kind of terminal never runs fenced: each one in the folder
+    // ends, and its tab opens again as one of the current kind.
+    for id in crate::terminal_lifecycle_routes::older_terminals_in(path) {
+        let r = crate::terminal_lifecycle_routes::handle_kill(serde_json::json!({ "id": id }).to_string().as_bytes());
+        if r.status.starts_with("200") {
+            out.sessions.push(format!("terminal {id}"));
+        } else {
+            out.failed.push(format!("terminal {id}: it didn't end ({})", r.body));
+        }
+    }
     if jobs {
         for job in crate::jobs::live_jobs_of(ws_id) {
             match crate::jobs::kill(&job, by) {

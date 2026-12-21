@@ -15,6 +15,7 @@ import { type ActiveAgent } from '@/stores/active-agents'
 import AgentCloseDialog from '@/components/AgentCloseDialog/AgentCloseDialog'
 import { PaneTabBar } from './PaneTabBar'
 import { TabVisibilityContext } from '@/contexts/TabVisibilityContext'
+import { reopenAsNewKind } from '@/stores/old-tab'
 import { isAgentPtyTerminalItem, conversationIdFromTerminal, isHarnessTabLabel } from '@/lib/chat-session-tab'
 import {
   AgentSessionChrome,
@@ -318,6 +319,7 @@ export function PaneGroupView({ tabId, paneGroupId }: PaneGroupViewProps): React
                   command={td.command}
                   args={td.args}
                   spawnedAt={td.spawnedAt}
+                  onNeedsNewTab={() => reopenAsNewKind(room.tabs, item.id)}
                   onExit={(exitCode) => {
                     const hadCommand = raw.command
                     if (hadCommand && !isFallback) {

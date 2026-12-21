@@ -131,3 +131,28 @@ describe('AlacrittyTerminalView: files dropped or pasted', () => {
     expect(toasts()).toEqual([[CMD_PERCENT_REFUSAL, 'warning']])
   })
 })
+
+describe('AlacrittyTerminalView: a folder where only the current kind of tab starts', () => {
+  it('asks for one, once, and says nothing for any other refusal', async () => {
+    const { terminalCreate, terminalExists } = await import('@/lib/terminal-daemon')
+    const refuse = async (code: string): Promise<number> => {
+      vi.mocked(terminalCreate).mockClear()
+      vi.mocked(terminalExists).mockResolvedValueOnce(false)
+      vi.mocked(terminalCreate).mockRejectedValueOnce(Object.assign(new Error('refused'), { code }))
+      const onNeedsNewTab = vi.fn()
+      renderInRoom(room, <AlacrittyTerminalView terminalId="term-old" cwd="/tmp/ws" onNeedsNewTab={onNeedsNewTab} />)
+      await waitFor(() => expect(terminalCreate).toHaveBeenCalledTimes(1))
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      cleanup()
+      return onNeedsNewTab.mock.calls.length
+    }
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(await refuse('fence_needs_new_tab')).toBe(1)
+    expect(said).not.toHaveBeenCalled()
+    expect(await refuse('other')).toBe(0)
+    expect(said).toHaveBeenCalled()
+    said.mockRestore()
+  })
+})

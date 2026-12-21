@@ -237,3 +237,45 @@ fn a_fenced_passports_launch_makes_no_worktree() {
     let r = crate::agents_routes::handle_agents_launch(&p, &s(&dir));
     assert!(!r.body.contains(FENCED_GIT) && r.body.contains("orktree"), "{}", r.body);
 }
+
+/// The older terminal has no fence to run in: none in a fenced workspace's
+/// folder or its worktrees. In any other folder it goes on.
+#[test]
+fn no_older_terminal_starts_in_a_fenced_workspace() {
+    let home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let (_, held) = workspace(home.path(), "held", "fence");
+    let (_, open) = workspace(home.path(), "open", "off");
+    let create = |dir: &Path| {
+        let body = serde_json::json!({ "id": uuid::Uuid::new_v4().to_string(), "cwd": s(dir), "command": "true" });
+        crate::terminal_lifecycle_routes::handle_create(body.to_string().as_bytes())
+    };
+    // By `~` too: the home is expanded before anything is checked.
+    for dir in [held.clone(), held.join(".worktrees/k2-side/src"), PathBuf::from("~/held"), PathBuf::from("~/held/.worktrees/k2-side")] {
+        let r = create(&dir);
+        assert_eq!(r.status, "409 Conflict", "{}", r.body);
+        assert!(r.body.contains("fence_needs_new_tab"), "{}", r.body);
+    }
+    for dir in [open.clone(), open.join(".worktrees/k2-side/src")] {
+        assert!(!create(&dir).body.contains("fence_needs_new_tab"));
+    }
+}
+
+/// Which older terminals are in a folder: by its name or where it really
+/// is, never a folder whose name only begins the same.
+#[test]
+fn an_older_terminal_is_in_a_folder_by_either_name() {
+    let home = crate::test_support::TempHome::new();
+    let ws = home.path().join("ws");
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::create_dir_all(home.path().join("ws-x")).unwrap();
+    let alias = home.path().join("alias");
+    std::os::unix::fs::symlink(&ws, &alias).unwrap();
+    let in_folder = crate::terminal_lifecycle_routes::in_folder;
+    for cwd in [ws.clone(), ws.join("sub"), alias.clone(), alias.join("sub")] {
+        assert!(in_folder(&s(&cwd), &s(&ws)) && in_folder(&s(&cwd), &s(&alias)), "{}", cwd.display());
+        assert!(in_folder(&format!("{}/", s(&cwd)), &format!("{}/", s(&ws))), "{}", cwd.display());
+    }
+    assert!(!in_folder(&s(&home.path().join("ws-x")), &s(&ws)));
+    assert!(!in_folder(&s(&ws), ""));
+}

@@ -96,6 +96,37 @@ struct SetFocusBody {
     focused: bool,
 }
 
+/// The terminals of this kind that run in the folder `path` or below it.
+pub(crate) fn older_terminals_in(path: &str) -> Vec<String> {
+    let manager = k2_core::terminal::shared();
+    let ids = manager.lock().list_terminal_ids();
+    ids.into_iter().filter(|(_, cwd)| in_folder(cwd, path)).map(|(id, _)| id).collect()
+}
+
+/// Is `cwd` the folder `path` or one in it, as named or where either
+/// really is?
+pub(crate) fn in_folder(cwd: &str, path: &str) -> bool {
+    let forms = |p: &str| {
+        let p = std::path::PathBuf::from(p.trim_end_matches('/'));
+        let real = dunce::canonicalize(&p).ok();
+        [Some(p), real]
+    };
+    let roots = forms(path);
+    !path.trim_end_matches('/').is_empty()
+        && forms(cwd).iter().flatten().any(|c| roots.iter().flatten().any(|r| !r.as_os_str().is_empty() && c.starts_with(r)))
+}
+
+/// Why no terminal of this kind starts in `cwd`, if so.
+fn fence_refusal(cwd: &str) -> Option<String> {
+    match crate::agent_isolation::start_workspace(cwd) {
+        Err(why) => Some(why),
+        Ok(ws) if !ws.is_empty() && crate::agent_isolation::is_fenced(&ws) => {
+            Some("this workspace's folder fence is on, and this older kind of terminal can't run inside it: open a new tab instead".into())
+        }
+        Ok(_) => None,
+    }
+}
+
 /// POST /cli/terminal/create — spawn a PTY managed by the
 /// process-wide `TerminalManager`. Returns `{"id": "<id>"}`
 /// (matches the Tauri command's response shape).
@@ -113,10 +144,22 @@ pub fn handle_create(body_bytes: &[u8]) -> CliResponse {
         Err(e) => return CliResponse::bad_request(format!("invalid body: {e}")),
     };
 
+    // Where it really starts (`~` is the home, a missing folder the home):
+    // what is checked below.
+    let at = k2_core::terminal::resolve_cwd(&body.cwd);
     // prd-retire-agent-v1 S1 (route C): nothing starts in a retired
     // workspace's folder.
-    if let Some(refused) = crate::retire_guard::spawn_refused(None, &body.cwd, &body.id) {
+    if let Some(refused) = crate::retire_guard::spawn_refused(None, &at, &body.id) {
         return refused.response();
+    }
+    // This terminal can't run inside a folder fence: none starts in a fenced
+    // workspace's folder, or in one whose workspace can't be told.
+    if let Some(why) = fence_refusal(&at) {
+        return CliResponse {
+            status: "409 Conflict",
+            content_type: "application/json",
+            body: serde_json::json!({ "error": why, "code": "fence_needs_new_tab" }).to_string(),
+        };
     }
 
     let sink = match terminal_event_sink::build_sink() {
@@ -137,7 +180,7 @@ pub fn handle_create(body_bytes: &[u8]) -> CliResponse {
         let workspace_uuid = {
             let db = k2_core::db::shared();
             let conn = db.lock();
-            k2_core::workspace::agent_identity::resolve_project_id(&conn, &body.cwd)
+            k2_core::workspace::agent_identity::resolve_project_id(&conn, &at)
                 .unwrap_or_default()
         };
         let principal = crate::session_token::HookPrincipal {
@@ -185,7 +228,7 @@ pub fn handle_create(body_bytes: &[u8]) -> CliResponse {
                     &spawn_args,
                 );
                 k2_core::workspace::model_splice::splice_model_for_workspace_spawn(
-                    &body.cwd,
+                    &at,
                     cmd,
                     &mut spawn_args,
                     resume,
@@ -206,7 +249,7 @@ pub fn handle_create(body_bytes: &[u8]) -> CliResponse {
         let mut manager = manager.lock();
         manager.create_with_env(
             body.id.clone(),
-            body.cwd,
+            at,
             body.command,
             body.args,
             body.cols,

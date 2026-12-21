@@ -12,6 +12,7 @@ import {
 } from '@/lib/terminal-daemon'
 import { useTerminalSettingsStore } from '@/stores/terminal-settings'
 import { useSettingsStore } from '@/stores/settings'
+import { needsNewTab } from '@/stores/old-tab'
 import { keyEventToSequence, naturalTextEditingSequence } from '@/lib/key-mapping'
 import { isFileDragActive } from '@/lib/file-drag'
 import { detectLinks, type DetectedLink } from './terminalLinkDetector'
@@ -80,6 +81,8 @@ interface AlacrittyTerminalViewProps {
   command?: string
   args?: string[]
   onExit?: (exitCode: number) => void
+  /** The daemon starts only the current kind of tab in this folder. */
+  onNeedsNewTab?: () => void
   /** performance.now() at Cmd+T / Cmd+Shift+T press. Used to log
    *  end-to-end spawn→visible latency for parity comparison with
    *  Kessel. See tabs-types.ts TerminalItemData.spawnedAt. */
@@ -170,6 +173,7 @@ export function AlacrittyTerminalView({
   command,
   args,
   onExit,
+  onNeedsNewTab,
   spawnedAt,
 }: AlacrittyTerminalViewProps): React.JSX.Element {
   // Home M3 — the legacy pane's room: its server, tabs and activity sink.
@@ -351,14 +355,20 @@ export function AlacrittyTerminalView({
           'color:#ff0;font-weight:bold',
           { cwd, command, args, cols, rows },
         )
-        await terminalCreate(room.scope, {
-          id: terminalId,
-          cwd,
-          command: command ?? null,
-          args: args ?? null,
-          cols,
-          rows,
-        })
+        try {
+          await terminalCreate(room.scope, {
+            id: terminalId,
+            cwd,
+            command: command ?? null,
+            args: args ?? null,
+            cols,
+            rows,
+          })
+        } catch (err) {
+          if (!onNeedsNewTab || !needsNewTab(err)) throw err
+          if (mounted) onNeedsNewTab()
+          return
+        }
       }
 
       // Reattach: get current grid state
