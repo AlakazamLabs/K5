@@ -49,6 +49,14 @@ fn serialized<T: serde::Serialize>(r: Result<T, String>) -> CliResponse {
     }
 }
 
+/// An icon command's error: busy is a `429`, the rest a `400`.
+pub(crate) fn icon_error(e: pops::IconError) -> CliResponse {
+    match e {
+        pops::IconError::Busy => CliResponse::busy("icons_busy", e.to_string(), 5),
+        pops::IconError::Failed(m) => CliResponse::bad_request(m),
+    }
+}
+
 fn parse_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, CliResponse> {
     serde_json::from_slice(body).map_err(|e| CliResponse::bad_request(format!("invalid JSON: {e}")))
 }
@@ -1334,11 +1342,13 @@ pub fn handle_projects_detect_icon(body: &[u8]) -> CliResponse {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let result = pops::projects_detect_icon(&b.project_id);
-    if result.is_ok() {
-        emit_image_changed(&b.project_id);
+    match pops::projects_detect_icon(&b.project_id) {
+        Ok(found) => {
+            emit_image_changed(&b.project_id);
+            ok_serialized(found)
+        }
+        Err(e) => icon_error(e),
     }
-    serialized(result)
 }
 
 /// An agent's picture changed (set / clear / detect): peers refetch.
@@ -1460,10 +1470,20 @@ pub(crate) async fn serve_unit4_post(stream: &mut tokio::net::TcpStream, buf: &m
     let token = crate::routes::http::extract_token(query);
     let result = match crate::member_workspace::gate(path, token, &body_bytes) {
         Some(refused) => refused,
-        None => dispatch_unit4_post_as(path, &body_bytes, crate::retire_guard::is_owner(token.filter(|t| !t.is_empty()).or(bearer))),
+        None => run_unit4_post(path, body_bytes, crate::retire_guard::is_owner(token.filter(|t| !t.is_empty()).or(bearer))).await,
     };
     crate::routes::http::send_response(stream, result.status, result.content_type, &result.body).await;
     false
+}
+
+/// [`dispatch_unit4_post_as`] on the blocking pool: these routes wait on the
+/// database's lock, and an icon on its turn, which must never hold up the
+/// threads that serve every other request.
+pub(crate) async fn run_unit4_post(path: &str, body: Vec<u8>, owner: bool) -> CliResponse {
+    let path = path.to_string();
+    crate::rt::spawn_blocking(move || dispatch_unit4_post_as(&path, &body, owner))
+        .await
+        .unwrap_or_else(CliResponse::internal_error)
 }
 
 /// Phase 2 Unit 4 POST dispatch. Unknown paths return 404.
@@ -1992,5 +2012,43 @@ mod projects_mutate_broadcast_tests {
         );
 
         expect_projects_changed(&mut rx);
+    }
+}
+
+#[cfg(test)]
+mod blocking_tests {
+    use super::*;
+
+    /// A route here that waits (an icon for its turn) never holds up the
+    /// thread that serves the other requests.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_unit4_post_waits_off_the_async_thread() {
+        let d = std::env::temp_dir().join(format!("k2-unit4-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).expect("mkdir");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255])).save(d.join("icon.png")).expect("a png");
+        let id = uuid::Uuid::new_v4().to_string();
+        k2_core::db::shared()
+            .lock()
+            .execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![id, d.to_string_lossy()])
+            .expect("a workspace");
+        let held: Vec<_> = (0..k2_core::skin::guard::MAX_CONCURRENT_ICONS).map(|_| k2_core::skin::guard::icon_slot().expect("a slot")).collect();
+        let body = serde_json::json!({ "projectId": id }).to_string().into_bytes();
+        let detect = tokio::spawn(async move { run_unit4_post("/cli/projects/detect-icon", body, false).await });
+        let t = std::time::Instant::now();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "the thread stayed free: {:?}", t.elapsed());
+        drop(held);
+        let r = detect.await.expect("the call");
+        assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn busy_icons_are_a_429_that_says_when() {
+        let r = icon_error(pops::IconError::Busy);
+        assert_eq!(r.status, "429 Too Many Requests");
+        let v: serde_json::Value = serde_json::from_str(&r.body).expect("json");
+        assert_eq!((v["error"]["code"].as_str(), v["error"]["retryAfterSecs"].as_u64()), (Some("icons_busy"), Some(5)), "{v}");
+        assert!(icon_error(pops::IconError::Failed("no such workspace".into())).status.starts_with("400"));
     }
 }

@@ -257,3 +257,20 @@ fn the_clear_path_is_post_only() {
     assert!(crate::routes::route_policy::get_refused(PICTURE_CLEAR_PATH, ""), "the wire answers 405 before auth");
     assert!(!crate::routes::route_policy::get_refused(PICTURE_PATH, ""), "the picture path reads with GET");
 }
+
+/// Past its writes a picture is refused before it is decoded: with every decode
+/// slot taken it still answers at once.
+#[test]
+fn past_its_writes_a_picture_is_never_decoded() {
+    let _f = fixture();
+    add("lu", Role::Member);
+    let lu = person("lu");
+    for n in 0..k2_core::skin::profile::WRITES_PER_WINDOW {
+        ok(post(PICTURE_PATH, json!({ "image": png(4, 4, n as u8) }), &lu));
+    }
+    let held: Vec<_> = (0..k2_core::skin::guard::MAX_CONCURRENT_DECODES).map(|_| k2_core::skin::guard::decode_slot().expect("a slot")).collect();
+    let t = std::time::Instant::now();
+    refused(post(PICTURE_PATH, json!({ "image": png(4, 4, 99) }), &lu), "429 Too Many Requests", "rate_limited");
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "answered without waiting for a decode: {:?}", t.elapsed());
+    drop(held);
+}

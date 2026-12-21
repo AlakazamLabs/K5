@@ -24,8 +24,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
+
+use crate::turns::{Turn, Turns};
 
 /// Box-wide concurrent argon2 runs (each about 19 MiB).
 pub const MAX_CONCURRENT_HASHES: usize = 4;
@@ -51,8 +54,17 @@ fn now_secs() -> i64 {
 // ── hash and decode slots ───────────────────────────────────────────
 
 /// Picture decodes at once, box-wide (vs-live U17 a: each may hold up
-/// to 64 MiB while it decodes and shrinks).
+/// to 64 MiB while it decodes and shrinks, a workspace's own picture 256).
 pub const MAX_CONCURRENT_DECODES: usize = 2;
+/// Workspace icon decodes at once, box-wide: their own slots, so a list of
+/// workspaces never holds up a profile picture.
+pub const MAX_CONCURRENT_ICONS: usize = 2;
+/// How many wait for a decode, and for an icon's, and how long: past either
+/// the caller says busy.
+const DECODE_LINE: usize = 32;
+const DECODE_WAIT: Duration = Duration::from_secs(30);
+const ICON_LINE: usize = 64;
+const ICON_WAIT: Duration = Duration::from_secs(10);
 
 struct Slots {
     cap: usize,
@@ -83,7 +95,8 @@ impl Slots {
 }
 
 static HASHES: Slots = Slots::new(MAX_CONCURRENT_HASHES);
-static DECODES: Slots = Slots::new(MAX_CONCURRENT_DECODES);
+static DECODES: Turns = Turns::new(MAX_CONCURRENT_DECODES as u64, DECODE_LINE);
+static ICONS: Turns = Turns::new(MAX_CONCURRENT_ICONS as u64, ICON_LINE);
 
 /// One held slot; dropping it frees the slot.
 pub struct Slot(&'static Slots);
@@ -102,9 +115,36 @@ pub fn hash_slot() -> Slot {
     HASHES.take()
 }
 
-/// Wait for a free picture-decode slot (blocking thread only).
-pub fn decode_slot() -> Slot {
-    DECODES.take()
+/// Wait for a free picture-decode slot (blocking thread only). `None`: too
+/// many wait, or this one waited [`DECODE_WAIT`].
+pub fn decode_slot() -> Option<Turn<'static>> {
+    DECODES.take(1, DECODE_WAIT)
+}
+
+/// Wait for a free workspace-icon slot (blocking thread only, never while
+/// holding a lock). The holder only reads and decodes the icon. `None`: too
+/// many wait, or this one waited [`ICON_WAIT`].
+pub fn icon_slot() -> Option<Turn<'static>> {
+    #[cfg(test)]
+    if let Some((line, wait)) = OWN_ICONS.with(std::cell::Cell::get) {
+        return line.take(1, wait);
+    }
+    ICONS.take(1, ICON_WAIT)
+}
+
+#[cfg(test)]
+thread_local! {
+    static OWN_ICONS: std::cell::Cell<Option<(&'static Turns, Duration)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests: `f` reads its icons through `line`, waiting at most `wait`, never
+/// through this process's own line (other tests read icons at the same time).
+#[cfg(test)]
+pub(crate) fn with_icon_line<T>(line: &'static Turns, wait: Duration, f: impl FnOnce() -> T) -> T {
+    let before = OWN_ICONS.with(|c| c.replace(Some((line, wait))));
+    let out = f();
+    OWN_ICONS.with(|c| c.set(before));
+    out
 }
 
 /// The most hash slots ever held at once in this process (tests).
@@ -116,7 +156,7 @@ pub fn hash_slots_peak() -> usize {
 /// The most decode slots ever held at once in this process (tests).
 #[doc(hidden)]
 pub fn decode_slots_peak() -> usize {
-    *DECODES.peak.lock()
+    DECODES.peak() as usize
 }
 
 // ── a bounded sliding-window table ───────────────────────────────────

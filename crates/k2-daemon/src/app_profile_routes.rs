@@ -381,6 +381,21 @@ fn image_refused(p: &SkinPrincipal, app: &str) -> Option<CliResponse> {
     }
 }
 
+/// A picture its checks refuse.
+fn image_error(e: k2_core::workspace::agent_look::LookError) -> CliResponse {
+    use k2_core::workspace::agent_look::LookError;
+    let status = match e {
+        LookError::TypeRefused(_) => "415 Unsupported Media Type",
+        LookError::TooLarge(_) => "413 Payload Too Large",
+        _ => "400 Bad Request",
+    };
+    let code = match e {
+        LookError::NotDataUrl => "usage",
+        _ => e.code(),
+    };
+    refusal(status, code, &e.to_string())
+}
+
 /// `POST /cli/skin/profile/image {image}`.
 pub fn handle_set_image(pass: &SkinPass, body: &[u8]) -> CliResponse {
     let p = match person(pass) {
@@ -397,24 +412,22 @@ pub fn handle_set_image(pass: &SkinPass, body: &[u8]) -> CliResponse {
     if let Some(r) = image_refused(&p, &pass.app) {
         return r;
     }
+    use k2_core::workspace::agent_look::{check_profile_image, LookError};
+    // The cheap checks cost no write; the write is counted before the decode.
+    let checked = match check_profile_image(raw) {
+        Ok(c) => c,
+        Err(e) => return image_error(e),
+    };
     if let Err(retry) = profile::take_write(&p.id) {
         return rate_limited(retry);
     }
-    use k2_core::workspace::agent_look::{normalize_profile_image, LookError};
-    let jpeg = match normalize_profile_image(raw) {
+    let jpeg = match checked.normalize() {
         Ok(b) => b,
-        Err(e) => {
-            let status = match e {
-                LookError::TypeRefused(_) => "415 Unsupported Media Type",
-                LookError::TooLarge(_) => "413 Payload Too Large",
-                _ => "400 Bad Request",
-            };
-            let code = match e {
-                LookError::NotDataUrl => "usage",
-                _ => e.code(),
-            };
-            return refusal(status, code, &e.to_string());
+        Err(e @ LookError::Busy) => {
+            profile::give_back_write(&p.id);
+            return CliResponse::busy("rate_limited", e.to_string(), 5);
         }
+        Err(e) => return image_error(e),
     };
     let hash = match profile::set_image(&p.id, &jpeg) {
         Ok(h) => h,

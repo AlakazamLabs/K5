@@ -63,13 +63,17 @@ pub enum ShotError {
     TooWide { width: u32, height: u32 },
     Animated,
     Unreadable(String),
+    /// Too many pictures are being decoded; try again shortly.
+    Busy,
 }
 
 impl ShotError {
-    /// The refusal code: `screenshot_too_large` (413) or `bad_screenshot` (400).
+    /// The refusal code: `screenshot_too_large` (413), `busy` (429) or
+    /// `bad_screenshot` (400).
     pub fn code(&self) -> &'static str {
         match self {
             ShotError::TooLarge(_) => "screenshot_too_large",
+            ShotError::Busy => "busy",
             _ => "bad_screenshot",
         }
     }
@@ -88,6 +92,7 @@ impl ShotError {
             }
             ShotError::Animated => "Animated PNGs can't be attached.".into(),
             ShotError::Unreadable(_) => concat!(product_name!(), " can't read that PNG.").into(),
+            ShotError::Busy => "Too many pictures are being read right now. Try again shortly.".into(),
         }
     }
 }
@@ -268,7 +273,7 @@ pub fn normalize(b: &[u8]) -> Result<Normalized, ShotError> {
 
 /// Decode under limits (one of the box-wide decode slots).
 fn decode_check(png: &[u8], width: u32, height: u32) -> Result<(), ShotError> {
-    let _slot = crate::skin::guard::decode_slot();
+    let _slot = crate::skin::guard::decode_slot().ok_or(ShotError::Busy)?;
     let mut reader = image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);

@@ -113,6 +113,26 @@ fn png(w: u32, h: u32) -> String {
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(out.into_inner()))
 }
 
+/// A picture its cheap checks refuse spends no write of the person's budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_its_checks_refuse_costs_no_write() {
+    let env = setup(&[]);
+    let d = k2_daemon::test_harness::start(OWNER).await;
+    let port = d.port;
+    let tag = &uuid::Uuid::new_v4().to_string()[..6];
+    let shop = seed_ws(&env, &format!("pic{tag}"));
+    let jobs = service(&shop, "jobs", 47_403);
+    let eve = format!("eve{tag}");
+    app_guest(port, &eve, &jobs).await;
+    let a = login_pass(port, &eve, &jobs, SAFARI).await;
+    for _ in 0..=k2_core::skin::profile::WRITES_PER_WINDOW {
+        let r = call(port, "POST", "/cli/skin/profile/image", Some(&a), Some(json!({ "image": "data:image/svg+xml;base64,PHN2Zy8+" })), "").await;
+        assert_eq!((r.status, r.code()), (415, "type_refused".to_string()), "{}", r.body);
+    }
+    let r = call(port, "POST", "/cli/skin/profile/image", Some(&a), Some(json!({ "image": png(8, 8) })), "").await;
+    assert_eq!(r.status, 200, "the budget is whole: {}", r.body);
+}
+
 // ── P2 + P5 + P6 ─────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

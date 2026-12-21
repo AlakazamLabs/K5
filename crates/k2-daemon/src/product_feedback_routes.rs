@@ -1304,7 +1304,11 @@ struct ShotBody {
 }
 
 fn shot_refusal(e: &pf::screenshot::ShotError) -> CliResponse {
-    let status = if e.code() == "screenshot_too_large" { "413 Payload Too Large" } else { "400 Bad Request" };
+    let status = match e.code() {
+        "screenshot_too_large" => "413 Payload Too Large",
+        "busy" => "429 Too Many Requests",
+        _ => "400 Bad Request",
+    };
     refuse(status, e.code(), e.message())
 }
 

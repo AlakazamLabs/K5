@@ -675,11 +675,11 @@ fn a_legacy_wakeup_that_leads_out_is_not_promoted() {
 fn an_icon_that_leads_out_is_no_icon() {
     let p = Place::new("off");
     p.linked_file("favicon.svg", "notes/secret.txt", "secret-icon");
-    assert_eq!(crate::projects_ops::detect_project_icon(&p.path()), None);
+    assert_eq!(crate::projects_ops::detect_project_icon(&p.path()), Ok(None));
     fs::remove_file(p.ws.join("favicon.svg")).unwrap();
     p.at("notes/logo.svg", "secret-svg");
     fs::write(p.ws.join("package.json"), r#"{"icon": "../../notes/logo.svg"}"#).unwrap();
-    assert_eq!(crate::projects_ops::detect_project_icon(&p.path()), None);
+    assert_eq!(crate::projects_ops::detect_project_icon(&p.path()), Ok(None));
 }
 
 /// A file the daemon staged in its own folder for a delivery (an agent's

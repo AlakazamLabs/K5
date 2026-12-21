@@ -54,6 +54,8 @@ pub enum LookError {
     TooLarge(usize),
     /// The picture could not be decoded, or is too big in pixels.
     BadImage(String),
+    /// Too many pictures are being decoded; try again shortly.
+    Busy,
 }
 
 impl LookError {
@@ -65,6 +67,7 @@ impl LookError {
             LookError::TypeMismatch(_) => "type_mismatch",
             LookError::TooLarge(_) => "too_large",
             LookError::BadImage(_) => "bad_image",
+            LookError::Busy => "busy",
         }
     }
 }
@@ -87,6 +90,7 @@ impl std::fmt::Display for LookError {
                 "image is {n} bytes; the limit is {MAX_INPUT_IMAGE_BYTES} bytes"
             ),
             LookError::BadImage(e) => write!(f, "image could not be read: {e}"),
+            LookError::Busy => write!(f, "too many pictures are being read right now; try again shortly"),
         }
     }
 }
@@ -153,9 +157,23 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// Check, decode, shrink and re-encode a guest's picture. Returns the
-/// data URL to store (`data:image/png|jpeg;base64,…`).
+/// Check, decode, shrink and re-encode a guest's picture, inside a box-wide
+/// decode slot ([`crate::skin::guard::decode_slot`]). Returns the data URL to
+/// store (`data:image/png|jpeg;base64,…`).
 pub fn normalize_image_data_url(raw: &str) -> Result<String, LookError> {
+    check_image_data_url(raw)?.normalize()
+}
+
+/// A picture whose type, size and bytes were checked, not decoded yet.
+pub struct CheckedImage {
+    bytes: Vec<u8>,
+    format: image::ImageFormat,
+    jpeg: bool,
+}
+
+/// The checks of [`normalize_image_data_url`] that cost little, without
+/// decoding: a caller can count a write only for a picture that passes them.
+pub fn check_image_data_url(raw: &str) -> Result<CheckedImage, LookError> {
     let (mime, payload) = split_data_url(raw).ok_or(LookError::NotDataUrl)?;
     let (want, format) = match mime.as_str() {
         "image/png" => (Sniffed::Png, image::ImageFormat::Png),
@@ -174,7 +192,20 @@ pub fn normalize_image_data_url(raw: &str) -> Result<String, LookError> {
     if sniff(&bytes) != Some(want) {
         return Err(LookError::TypeMismatch(mime));
     }
-    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), format);
+    Ok(CheckedImage { bytes, format, jpeg: want == Sniffed::Jpeg })
+}
+
+impl CheckedImage {
+    /// Decode, shrink and re-encode it ([`normalize_image_data_url`]).
+    pub fn normalize(self) -> Result<String, LookError> {
+        let CheckedImage { bytes, format, jpeg } = self;
+        normalize_checked(&bytes, format, jpeg)
+    }
+}
+
+fn normalize_checked(bytes: &[u8], format: image::ImageFormat, jpeg: bool) -> Result<String, LookError> {
+    let _slot = crate::skin::guard::decode_slot().ok_or(LookError::Busy)?;
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SOURCE_SIDE);
     limits.max_image_height = Some(MAX_SOURCE_SIDE);
@@ -196,7 +227,7 @@ pub fn normalize_image_data_url(raw: &str) -> Result<String, LookError> {
         img
     };
     let mut out = Cursor::new(Vec::new());
-    let out_mime = if want == Sniffed::Jpeg {
+    let out_mime = if jpeg {
         let rgb = img.to_rgb8();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
             .encode_image(&rgb)
@@ -231,6 +262,25 @@ pub const PROFILE_MAX_BYTES: usize = 64 * 1024;
 ///
 /// Returns the JPEG bytes (K2's own encoding; nothing the person sent).
 pub fn normalize_profile_image(raw: &str) -> Result<Vec<u8>, LookError> {
+    check_profile_image(raw)?.normalize()
+}
+
+/// A profile picture whose type, size and bytes were checked, not decoded yet.
+pub struct CheckedProfileImage {
+    bytes: Vec<u8>,
+    format: image::ImageFormat,
+}
+
+impl CheckedProfileImage {
+    /// Decode, turn upright, shrink and re-encode it ([`normalize_profile_image`]).
+    pub fn normalize(self) -> Result<Vec<u8>, LookError> {
+        reencode_jpeg(&self.bytes, self.format, &PROFILE_JPEG).map(|j| j.bytes)
+    }
+}
+
+/// The checks of [`normalize_profile_image`] that cost little, without
+/// decoding: a caller can count a write only for a picture that passes them.
+pub fn check_profile_image(raw: &str) -> Result<CheckedProfileImage, LookError> {
     let (mime, payload) = split_data_url(raw).ok_or(LookError::NotDataUrl)?;
     let (want, format) = match mime.as_str() {
         "image/png" => (Sniffed::Png, image::ImageFormat::Png),
@@ -248,7 +298,7 @@ pub fn normalize_profile_image(raw: &str) -> Result<Vec<u8>, LookError> {
     if sniff(&bytes) != Some(want) {
         return Err(LookError::TypeMismatch(mime));
     }
-    reencode_jpeg(&bytes, format, &PROFILE_JPEG).map(|j| j.bytes)
+    Ok(CheckedProfileImage { bytes, format })
 }
 
 /// How [`reencode_jpeg`] decodes and re-encodes one picture.
@@ -305,7 +355,7 @@ pub fn sniff_raster(bytes: &[u8]) -> Option<image::ImageFormat> {
 /// that `format` matches the bytes ([`sniff_raster`]).
 pub fn reencode_jpeg(bytes: &[u8], format: image::ImageFormat, spec: &JpegSpec) -> Result<Jpeg, LookError> {
     use image::ImageDecoder as _;
-    let _slot = crate::skin::guard::decode_slot();
+    let _slot = crate::skin::guard::decode_slot().ok_or(LookError::Busy)?;
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(spec.source_side);

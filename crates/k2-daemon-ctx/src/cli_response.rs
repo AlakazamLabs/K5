@@ -42,6 +42,15 @@ impl CliResponse {
             body: serde_json::json!({ "error": err.to_string() }).to_string(),
         }
     }
+    /// `429`: too much at once on this server; try again in `retry_after_secs`
+    /// (the daemon sends it as `Retry-After` too).
+    pub fn busy(code: &str, hint: impl Into<String>, retry_after_secs: u64) -> Self {
+        Self {
+            status: "429 Too Many Requests",
+            content_type: "application/json",
+            body: serde_json::json!({ "ok": false, "error": { "code": code, "hint": hint.into(), "retryAfterSecs": retry_after_secs } }).to_string(),
+        }
+    }
     pub fn not_found() -> Self {
         Self {
             status: "404 Not Found",

@@ -290,6 +290,13 @@ fn take_write_slot(pass_id: &str, project_id: &str) -> Result<(), u64> {
     Ok(())
 }
 
+/// Give back the write [`take_write_slot`] just counted.
+fn give_back_write_slot(pass_id: &str, project_id: &str) {
+    if let Some(q) = write_log().lock().get_mut(&(pass_id.to_string(), project_id.to_string())) {
+        q.pop_back();
+    }
+}
+
 // ── Room resolution ────────────────────────────────────────────────────
 
 fn workspace_token(params: &HashMap<String, String>, body: Option<&Value>) -> String {
@@ -554,27 +561,47 @@ fn post_identity(params: &HashMap<String, String>, body: &[u8], caller: &Caller)
         Some(Err(e)) => return look_error(&e),
         None => None,
     };
-    // `Some(None)` clears the picture; `""` clears it too.
-    let image: Option<Option<String>> = match image {
+    // A picture's cheap checks first: a refusal costs no write. Then the write
+    // is counted before the picture is decoded, so a caller past its writes
+    // can't make this server decode one.
+    let image = match image {
         Some(Some(s)) if s.trim().is_empty() => Some(None),
-        Some(Some(s)) => match agent_look::normalize_image_data_url(&s) {
-            Ok(url) => Some(Some(url)),
+        Some(Some(s)) => match agent_look::check_image_data_url(&s) {
+            Ok(checked) => Some(Some(checked)),
             Err(e) => return look_error(&e),
         },
         Some(None) => Some(None),
         None => None,
     };
-
     let budget = match caller {
         Caller::App(pass) => Some(pass.id.clone()),
         Caller::Agent { project_id, .. } => Some(format!("agent:{project_id}")),
         Caller::Owner { .. } => None,
     };
-    if let Some(key) = budget {
-        if let Err(secs) = take_write_slot(&key, &ws.project_id) {
+    if let Some(key) = &budget {
+        if let Err(secs) = take_write_slot(key, &ws.project_id) {
             return rate_limited(secs);
         }
     }
+
+    // `Some(None)` clears the picture; `""` clears it too.
+    let image: Option<Option<String>> = match image {
+        Some(Some(checked)) => match checked.normalize() {
+            Ok(url) => Some(Some(url)),
+            // Too many pictures at once on this server, not too many writes:
+            // the write is given back.
+            Err(e @ LookError::Busy) => {
+                if let Some(key) = &budget {
+                    give_back_write_slot(key, &ws.project_id);
+                }
+                let _ = e;
+                return rate_limited(5);
+            }
+            Err(e) => return look_error(&e),
+        },
+        Some(None) => Some(None),
+        None => None,
+    };
 
     let old_name = k2_core::workspace::display::agent_display_name(&ws.path);
     let (old_color, old_icon) = agent_look::stored_look(&ws.project_id).unwrap_or_default();

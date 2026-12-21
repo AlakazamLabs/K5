@@ -60,6 +60,22 @@ fn error(status: &'static str, code: &str, hint: impl std::fmt::Display) -> CliR
     }
 }
 
+/// A picture refused: by its checks, or because too many are being decoded.
+fn picture_refused(e: k2_core::workspace::agent_look::LookError) -> CliResponse {
+    use k2_core::workspace::agent_look::LookError;
+    let status = match e {
+        LookError::Busy => return CliResponse::busy("busy", e.to_string(), 5),
+        LookError::TypeRefused(_) => "415 Unsupported Media Type",
+        LookError::TooLarge(_) => "413 Payload Too Large",
+        _ => "400 Bad Request",
+    };
+    let code = match e {
+        LookError::NotDataUrl => "usage",
+        _ => e.code(),
+    };
+    error(status, code, e)
+}
+
 fn usage(hint: impl std::fmt::Display) -> CliResponse {
     error("400 Bad Request", "usage", hint)
 }
@@ -239,24 +255,13 @@ fn write(path: &str, body: &[u8], actor: &Actor) -> CliResponse {
         let Some(raw) = v.get("image").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
             return usage("send {\"image\": \"data:image/png|jpeg|webp;base64,…\"} (POST /cli/people/picture/clear removes it)");
         };
-        use k2_core::workspace::agent_look::{normalize_profile_image, LookError};
-        match normalize_profile_image(raw) {
+        match k2_core::workspace::agent_look::check_profile_image(raw) {
             Ok(b) => Some(b),
-            Err(e) => {
-                let status = match e {
-                    LookError::TypeRefused(_) => "415 Unsupported Media Type",
-                    LookError::TooLarge(_) => "413 Payload Too Large",
-                    _ => "400 Bad Request",
-                };
-                let code = match e {
-                    LookError::NotDataUrl => "usage",
-                    _ => e.code(),
-                };
-                return error(status, code, e);
-            }
+            Err(e) => return picture_refused(e),
         }
     };
-    if let Err(retry) = k2_core::skin::profile::take_write(&format!("k2-person:{key}")) {
+    let writer = format!("k2-person:{key}");
+    if let Err(retry) = k2_core::skin::profile::take_write(&writer) {
         return CliResponse {
             status: "429 Too Many Requests",
             content_type: "application/json",
@@ -264,6 +269,17 @@ fn write(path: &str, body: &[u8], actor: &Actor) -> CliResponse {
                 .to_string(),
         };
     }
+    // Decoded once the write is counted: past its writes nobody makes this
+    // server decode a picture.
+    let jpeg = match jpeg.map(|c| c.normalize()).transpose() {
+        Ok(j) => j,
+        Err(e) => {
+            if e == k2_core::workspace::agent_look::LookError::Busy {
+                k2_core::skin::profile::give_back_write(&writer);
+            }
+            return picture_refused(e);
+        }
+    };
     let db = k2_core::db::shared();
     let conn = db.lock();
     let hash = match &jpeg {

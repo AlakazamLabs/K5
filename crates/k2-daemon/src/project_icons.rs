@@ -185,7 +185,7 @@ pub fn project_icon(params: &HashMap<String, String>) -> CliResponse {
                 Err(e) => CliResponse::internal_error(format!("serialize response: {e}")),
             }
         }
-        Err(e) => CliResponse::bad_request(e),
+        Err(e) => crate::db_routes::icon_error(e),
     }
 }
 

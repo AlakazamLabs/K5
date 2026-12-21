@@ -85,23 +85,83 @@ fn workspace_text(project_path: &Path, file: &Path) -> Option<String> {
 
 /// The icon at `file_path` as a data URL: only a file really in the
 /// workspace at `project_path` is read (a link out of it, or a `..` or an
-/// absolute path named in `package.json`, gives no icon).
-pub fn read_icon_as_data_url(project_path: &Path, file_path: &Path) -> Option<String> {
-    use base64::Engine;
-    let data = crate::workspace::own_file::bytes_inside(&project_path.to_string_lossy(), file_path, ICON_BYTES).ok().flatten()?;
-
+/// absolute path named in `package.json`, gives no icon). At most
+/// [`crate::skin::guard::MAX_CONCURRENT_ICONS`] pictures are read and decoded
+/// at once; the rest wait their turn, [`IconsBusy`] when it doesn't come.
+/// Never call it while holding the database's lock.
+pub fn read_icon_as_data_url(project_path: &Path, file_path: &Path) -> Result<Option<String>, IconsBusy> {
     let ext = file_path
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-
+    let read = || crate::workspace::own_file::bytes_inside(&project_path.to_string_lossy(), file_path, ICON_BYTES).ok().flatten();
     if ext == "svg" {
-        let svg = String::from_utf8(data).ok()?;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
-        return Some(format!("data:image/svg+xml;base64,{}", encoded));
+        return Ok(read().and_then(svg_data_url));
     }
+    let _slot = crate::skin::guard::icon_slot().ok_or(IconsBusy)?;
+    Ok(read().and_then(|data| raster_data_url(&data)))
+}
 
-    let img = image::load_from_memory(&data).ok()?;
+/// Too many icons are being read: this one's answer isn't "no icon".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IconsBusy;
+
+/// Why an icon command gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IconError {
+    /// [`IconsBusy`]: ask again shortly.
+    Busy,
+    Failed(String),
+}
+
+impl std::fmt::Display for IconError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IconError::Busy => IconsBusy.fmt(f),
+            IconError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl From<IconsBusy> for IconError {
+    fn from(_: IconsBusy) -> Self {
+        IconError::Busy
+    }
+}
+
+impl From<String> for IconError {
+    fn from(e: String) -> Self {
+        IconError::Failed(e)
+    }
+}
+
+impl std::fmt::Display for IconsBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "too many icons are being read right now; try again shortly")
+    }
+}
+
+/// The largest side an icon's picture may have, and the most memory decoding
+/// one may take.
+const ICON_SIDE: u32 = 8192;
+const ICON_MAX_ALLOC: u64 = 64 << 20;
+
+fn svg_data_url(data: Vec<u8>) -> Option<String> {
+    use base64::Engine;
+    let svg = String::from_utf8(data).ok()?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+    Some(format!("data:image/svg+xml;base64,{}", encoded))
+}
+
+fn raster_data_url(data: &[u8]) -> Option<String> {
+    use base64::Engine;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(ICON_SIDE);
+    limits.max_image_height = Some(ICON_SIDE);
+    limits.max_alloc = Some(ICON_MAX_ALLOC);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let resized = img.resize_exact(48, 48, image::imageops::FilterType::Lanczos3);
     let mut buf = std::io::Cursor::new(Vec::new());
     resized.write_to(&mut buf, image::ImageFormat::Png).ok()?;
@@ -188,22 +248,22 @@ fn check_manifest_icons(project_path: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
-pub fn detect_project_icon(project_path: &str) -> Option<String> {
-    detect_project_icon_file(project_path).map(|(_, data_url)| data_url)
+pub fn detect_project_icon(project_path: &str) -> Result<Option<String>, IconsBusy> {
+    Ok(detect_project_icon_file(project_path)?.map(|(_, data_url)| data_url))
 }
 
 /// [`detect_project_icon`] plus the file the icon was read from (the
 /// [`project_icon_rev`] cache stamps that file's mtime + length).
-fn detect_project_icon_file(project_path: &str) -> Option<(std::path::PathBuf, String)> {
+fn detect_project_icon_file(project_path: &str) -> Result<Option<(std::path::PathBuf, String)>, IconsBusy> {
     let path = Path::new(project_path);
     if let Some(pkg_icon) = check_package_json_icon(path) {
-        if let Some(data_url) = read_icon_as_data_url(path, &pkg_icon) {
-            return Some((pkg_icon, data_url));
+        if let Some(data_url) = read_icon_as_data_url(path, &pkg_icon)? {
+            return Ok(Some((pkg_icon, data_url)));
         }
     }
     if let Some(manifest_icon) = check_manifest_icons(path) {
-        if let Some(data_url) = read_icon_as_data_url(path, &manifest_icon) {
-            return Some((manifest_icon, data_url));
+        if let Some(data_url) = read_icon_as_data_url(path, &manifest_icon)? {
+            return Ok(Some((manifest_icon, data_url)));
         }
     }
     let static_paths = [
@@ -239,8 +299,8 @@ fn detect_project_icon_file(project_path: &str) -> Option<(std::path::PathBuf, S
     for icon_path in &sorted_static {
         let full_path = path.join(icon_path);
         if full_path.exists() {
-            if let Some(data_url) = read_icon_as_data_url(path, &full_path) {
-                return Some((full_path, data_url));
+            if let Some(data_url) = read_icon_as_data_url(path, &full_path)? {
+                return Ok(Some((full_path, data_url)));
             }
         }
     }
@@ -257,11 +317,11 @@ fn detect_project_icon_file(project_path: &str) -> Option<(std::path::PathBuf, S
                 .unwrap_or_default();
             extension_priority(&ext_a).cmp(&extension_priority(&ext_b))
         });
-        if let Some(data_url) = read_icon_as_data_url(path, &found[0]) {
-            return Some((found.swap_remove(0), data_url));
+        if let Some(data_url) = read_icon_as_data_url(path, &found[0])? {
+            return Ok(Some((found.swap_remove(0), data_url)));
         }
     }
-    None
+    Ok(None)
 }
 
 // ── Icon revision (`iconRev` / Thread push `avatarRev`) ────────────────
@@ -368,7 +428,9 @@ fn detected_icon_rev(project_path: &str) -> String {
     }
     // Walk + read outside the cache lock.
     let entry = match detect_project_icon_file(project_path) {
-        Some((file, data_url)) => {
+        // No answer yet, so nothing to keep: the next call asks again.
+        Err(IconsBusy) => return String::new(),
+        Ok(Some((file, data_url))) => {
             let rev = icon_rev_of(Some(&data_url));
             let Some(stamp) = file_stamp(&file) else {
                 // The file went away mid-read: answer, but don't cache.
@@ -376,7 +438,7 @@ fn detected_icon_rev(project_path: &str) -> String {
             };
             DetectedRev { file: Some((file, stamp)), rev, checked: std::time::Instant::now() }
         }
-        None => DetectedRev { file: None, rev: String::new(), checked: std::time::Instant::now() },
+        Ok(None) => DetectedRev { file: None, rev: String::new(), checked: std::time::Instant::now() },
     };
     let rev = entry.rev.clone();
     detected_rev_cache()
@@ -1248,7 +1310,7 @@ pub struct IconResult {
     pub data_url: Option<String>,
 }
 
-pub fn projects_get_icon(path: &str, project_id: Option<&str>) -> Result<IconResult, String> {
+pub fn projects_get_icon(path: &str, project_id: Option<&str>) -> Result<IconResult, IconError> {
     projects_get_icon_as(path, project_id, true)
 }
 
@@ -1256,7 +1318,7 @@ pub fn projects_get_icon(path: &str, project_id: Option<&str>) -> Result<IconRes
 /// change `project_id`'s row. An icon detected in `path` is kept in that row
 /// only when the caller may, and only when `path` is that workspace's own
 /// folder (links resolved).
-pub fn projects_get_icon_as(path: &str, project_id: Option<&str>, may_write: bool) -> Result<IconResult, String> {
+pub fn projects_get_icon_as(path: &str, project_id: Option<&str>, may_write: bool) -> Result<IconResult, IconError> {
     if let Some(pid) = project_id {
         let db = db::shared();
         let conn = db.lock();
@@ -1270,7 +1332,7 @@ pub fn projects_get_icon_as(path: &str, project_id: Option<&str>, may_write: boo
         }
     }
 
-    if let Some(data_url) = detect_project_icon(path) {
+    if let Some(data_url) = detect_project_icon(path)? {
         if let Some(pid) = project_id.filter(|_| may_write) {
             let db = db::shared();
             let conn = db.lock();
@@ -1302,19 +1364,18 @@ pub fn projects_get_icon_as(path: &str, project_id: Option<&str>, may_write: boo
     })
 }
 
-pub fn projects_detect_icon(project_id: &str) -> Result<IconResult, String> {
-    let db = db::shared();
-    let conn = db.lock();
-    let project = Project::get(&conn, project_id).map_err(|e| e.to_string())?;
-    if let Some(data_url) = detect_project_icon(&project.path) {
+pub fn projects_detect_icon(project_id: &str) -> Result<IconResult, IconError> {
+    // The database's lock is free while the icon waits its turn and is read.
+    let project = Project::get(&db::shared().lock(), project_id).map_err(|e| IconError::Failed(e.to_string()))?;
+    if let Some(data_url) = detect_project_icon(&project.path)? {
         Project::update(
-            &conn,
+            &db::shared().lock(),
             project_id,
             None, None, None, None, None,
             Some(Some(data_url.as_str())),
             None, None, None, None, None, None, None, None, None, None, None, None,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| IconError::Failed(e.to_string()))?;
         Ok(IconResult {
             found: true,
             data_url: Some(data_url),
@@ -2096,6 +2157,106 @@ mod tests {
         assert_eq!(stored("kept-own"), got.data_url, "its own folder, a caller that may: kept");
     }
 
+    /// A line of icon slots of a test's own (other tests read icons too).
+    fn own_line() -> &'static crate::turns::Turns {
+        Box::leak(Box::new(crate::turns::Turns::new(crate::skin::guard::MAX_CONCURRENT_ICONS as u64, 64)))
+    }
+
+    fn hold_all(line: &'static crate::turns::Turns) -> Vec<crate::turns::Turn<'static>> {
+        (0..crate::skin::guard::MAX_CONCURRENT_ICONS).map(|_| line.take(1, std::time::Duration::ZERO).expect("a slot")).collect()
+    }
+
+    const LONG: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Workspace icons are decoded a few at a time: with every slot taken a
+    /// picture waits for one, and an SVG, which nothing decodes, doesn't.
+    #[test]
+    fn icons_wait_for_a_decode_slot() {
+        let line = own_line();
+        let d = icon_temp_dir("slots");
+        let png = d.join("icon.png");
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 99, 199, 255])).save(&png).expect("a png");
+        std::fs::write(d.join("icon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").expect("an svg");
+        let held = hold_all(line);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dir, file) = (d.clone(), png.clone());
+        let waiting = std::thread::spawn(move || {
+            crate::skin::guard::with_icon_line(line, LONG, || tx.send(read_icon_as_data_url(&dir, &file).ok().flatten()))
+        });
+        let svg = crate::skin::guard::with_icon_line(line, LONG, || read_icon_as_data_url(&d, &d.join("icon.svg")));
+        assert!(svg.is_ok_and(|i| i.is_some()), "an SVG needs no slot");
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(400)).is_err(), "the picture waits while every slot is taken");
+        drop(held);
+        let got = rx.recv_timeout(LONG).expect("a slot came free");
+        assert!(got.is_some_and(|u| u.starts_with("data:image/png;base64,")), "and then it is read");
+        waiting.join().expect("the reader").expect("sent");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// While an icon waits for its slot the database is free to everybody.
+    #[test]
+    fn detecting_an_icon_holds_no_database_lock_while_it_waits() {
+        let line = own_line();
+        let scoped = db::scoped_for_test();
+        let d = icon_temp_dir("lock");
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 99, 199, 255])).save(d.join("icon.png")).expect("a png");
+        db::shared()
+            .lock()
+            .execute("INSERT INTO projects (id, name, path, handle) VALUES ('icon-lock', 'icon-lock', ?1, 'icon-lock')", [d.to_string_lossy()])
+            .expect("a row");
+        let held = hold_all(line);
+        let handle = scoped.handle();
+        let detecting = std::thread::spawn(move || {
+            crate::skin::guard::with_icon_line(line, LONG, || db::with_scoped_handle(handle, || projects_detect_icon("icon-lock")))
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while line.waiting() == 0 {
+            assert!(std::time::Instant::now() < until, "the icon waits for a slot");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(db::shared().try_lock_for(std::time::Duration::from_secs(2)).is_some(), "the lock is free");
+        drop(held);
+        assert!(detecting.join().expect("the caller").expect("an answer").found);
+        let kept: Option<String> = db::shared().lock().query_row("SELECT icon_url FROM projects WHERE id = 'icon-lock'", [], |r| r.get(0)).expect("the row");
+        assert!(kept.is_some_and(|u| u.starts_with("data:image/png;base64,")), "and the icon is kept");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An icon that gets no turn is "busy", never "no icon".
+    #[test]
+    fn an_icon_that_gets_no_turn_is_busy_not_none() {
+        let line = own_line();
+        let d = icon_temp_dir("busy");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255])).save(d.join("icon.png")).expect("a png");
+        let path = d.to_string_lossy().to_string();
+        let held = hold_all(line);
+        crate::skin::guard::with_icon_line(line, std::time::Duration::from_millis(100), || {
+            assert_eq!(detect_project_icon(&path), Err(IconsBusy));
+            assert_eq!(projects_get_icon(&path, None).map(|_| ()), Err(IconError::Busy));
+        });
+        drop(held);
+        let found = crate::skin::guard::with_icon_line(line, LONG, || detect_project_icon(&path));
+        assert!(found.expect("a turn").is_some());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A picture that would take more than its share of memory to decode is no
+    /// icon, however small its file.
+    #[test]
+    fn an_icon_too_large_to_decode_is_none() {
+        let png = |w: u32, h: u32| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::GrayImage::new(w, h).write_to(&mut out, image::ImageFormat::Png).expect("a png");
+            out.into_inner()
+        };
+        assert!(raster_data_url(&png(ICON_SIDE, 2)).is_some(), "the longest side there may be");
+        assert!(raster_data_url(&png(ICON_SIDE + 1, 2)).is_none(), "one pixel longer");
+        let mut wide = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(4097, 4096).write_to(&mut wide, image::ImageFormat::Png).expect("a png");
+        assert!(raster_data_url(&wide.into_inner()).is_none(), "over the memory it may take");
+    }
+
     /// The list's `iconRev` and the push's `avatarRev` are the same
     /// function of the same source, and both equal the rev of exactly
     /// what `/cli/projects/get-icon` returns: data URL, URL, file-backed
@@ -2132,7 +2293,7 @@ mod tests {
         std::fs::write(d3.join("favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
         let p3 = d3.to_string_lossy().into_owned();
         icon_project("rev-file", &p3, None, "#778899");
-        let detected = detect_project_icon(&p3).expect("detects favicon.svg");
+        let detected = detect_project_icon(&p3).expect("a turn").expect("detects favicon.svg");
         let want_file = icon_rev_of(Some(&detected));
         assert!(is_rev(&want_file));
         assert_eq!(listed_icon_rev("rev-file"), want_file, "list before get-icon caches");
@@ -2144,7 +2305,7 @@ mod tests {
             "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48'/>",
         )
         .unwrap();
-        let detected2 = detect_project_icon(&p3).expect("still detects");
+        let detected2 = detect_project_icon(&p3).expect("a turn").expect("still detects");
         let want_file2 = icon_rev_of(Some(&detected2));
         assert_ne!(want_file2, want_file, "a changed icon must change the rev");
         assert_eq!(listed_icon_rev("rev-file"), want_file2);

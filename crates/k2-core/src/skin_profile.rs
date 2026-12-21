@@ -550,6 +550,14 @@ pub fn take_write(principal_id: &str) -> Result<(), i64> {
     Ok(())
 }
 
+/// Give back the write [`take_write`] just counted for `principal_id`, when
+/// the server, not the caller, stopped it (too many pictures at once).
+pub fn give_back_write(principal_id: &str) {
+    if let Some(v) = write_budget().lock().get_mut(principal_id) {
+        v.pop();
+    }
+}
+
 // ── sessions ─────────────────────────────────────────────────────────
 
 /// Clean a client label (`clientLabel` from an App's server, a device

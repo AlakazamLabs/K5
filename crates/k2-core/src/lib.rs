@@ -429,6 +429,7 @@ pub mod git_write_guard;
 pub mod git_fixture;
 /// What one agent turn changed, from git (workbench-v1 B7): the changes card.
 pub mod turn_changes;
+pub mod turns;
 /// Ensure global git user.name / user.email when missing (init-git path).
 pub mod git_identity;
 /// First run without git: deferred git steps, the CLT install, agents' note (0.46.4).
