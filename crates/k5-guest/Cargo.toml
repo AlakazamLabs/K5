@@ -1,0 +1,23 @@
+[package]
+name = "k5-guest"
+# The image names its own version (the build passes K5_GUEST_VERSION); this
+# one isn't bumped by release.sh.
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The program inside a compute pool microVM: PID 1 (/sbin/k5-guest-init). It mounts the disks, dials the host over vsock, unpacks the job's source, runs its command and reports output, stats and the exit. Pure Rust, linked statically; it runs in the guest, so nothing on the host trusts it."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+k5-guest-proto = { path = "../k5-guest-proto" }
+libc = "0.2"
+# No xattrs: the host packs none.
+tar = { version = "0.4", default-features = false }
+# The job's secrets are wiped when it is done with them (pure Rust).
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

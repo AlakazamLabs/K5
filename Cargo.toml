@@ -24,6 +24,8 @@ members = [
     "crates/k5-guest-proto",
     # The compute service's client (k5c): agents run jobs with it.
     "crates/k5c",
+    # The program inside a pool microVM (PID 1); its image is built apart.
+    "crates/k5-guest",
     "crates/k2-node",
     "crates/k2-root-proto",
     "crates/k2-root-helper",
