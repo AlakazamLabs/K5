@@ -22,6 +22,8 @@ mod merge;
 mod probe;
 #[path = "references.rs"]
 mod references;
+#[path = "render_bounds.rs"]
+mod render_bounds;
 #[path = "tokenize.rs"]
 mod tokenize;
 #[path = "verbs.rs"]
@@ -121,6 +123,19 @@ const PLANTS: &[(&str, Row)] = &[
     ("SplineTolLoose", draw::draw_splines_within_tolerance),
     ("HatchUnclipped", draw::draw_hatch_pattern_clipped),
     ("HatchOverCap", draw::draw_hatch_dense),
+    (
+        "HatchSourcesTrusted",
+        render_bounds::draw_hatch_counts_bounded,
+    ),
+    (
+        "HatchLoopsTrusted",
+        render_bounds::draw_hatch_counts_bounded,
+    ),
+    ("HatchGapsStepped", render_bounds::draw_hatch_steps_bounded),
+    (
+        "HatchStepsUncounted",
+        render_bounds::draw_hatch_steps_bounded,
+    ),
     ("SolidCornerOrder", draw::draw_other_kinds),
     ("WhyOutsideSet", draw::draw_whys_closed_set),
     ("MtextBoxIgnoresAttach", draw::draw_mtext_box_attachment),

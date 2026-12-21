@@ -283,7 +283,8 @@ change shape applies from it.
   the cap made it coarser. A spline with fit points only is the polyline through them
   (`interpolated: false`).
 - **Hatches**: boundary loops as paths; a pattern's lines clipped to the boundary, or `dense`
-  when over 50,000 segments (estimated before any is made). A pattern's definition lines (base
+  when over 50,000 segments, or 1,000,000 steps along its dashes and gaps (each estimated before any
+  is made). A pattern's definition lines (base
   point, offset, dash lengths) are in **drawing units**, its angles in radians, the hatch's own
   angle and scale already applied.
 - **Leaders** carry their arrow: shown or not, its kind (`closed_filled`, or its block's name)

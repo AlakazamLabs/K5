@@ -33,6 +33,7 @@ k2-mpc-dxf|test|read_goldens||check
 k2-mpc-dxf|test|pack_session||check
 k2-mpc-dxf|test|probe||check
 k2-mpc-dxf|test|draw||check
+k2-mpc-dxf|test|render_bounds||check
 k2-mpc-dxf|test|pack_verbs||check
 k2-mpc-dxf|test|edit||check
 k2-mpc-dxf|test|edit_session||check

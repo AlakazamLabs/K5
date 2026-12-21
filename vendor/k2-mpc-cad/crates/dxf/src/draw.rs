@@ -658,12 +658,19 @@ fn hatch(p: &P<'_, '_>) -> Option<HatchRaw> {
     let nloops = get(k).and_then(|(_, t)| int(t)).unwrap_or(0).max(0) as usize;
     k += 1;
     for _ in 0..nloops.min(100_000) {
-        // 92: the loop's flags
+        k2_mpc_cad_model::draw::count_turns(1);
+        // 92: the loop's flags. The loops present in the file are read; what follows the last one is
+        // read as it is
+        let after = k;
         while let Some((c, _)) = get(k) {
             if c == 92 {
                 break;
             }
             k += 1;
+        }
+        if get(k).is_none() && !crate::mutant::active("HatchLoopsTrusted") {
+            k = after;
+            break;
         }
         let flags = get(k).and_then(|(_, t)| int(t)).unwrap_or(0);
         k += 1;
@@ -813,13 +820,19 @@ fn hatch(p: &P<'_, '_>) -> Option<HatchRaw> {
         if let Some((97, t)) = get(k) {
             let ns = int(t).unwrap_or(0).max(0) as usize;
             k += 1;
+            // the entries present in the file
             for _ in 0..ns {
-                if let Some((330, t)) = get(k) {
-                    if let Some(hh) = handle::parse(t.as_bytes()) {
-                        h.assoc.push(hh);
+                k2_mpc_cad_model::draw::count_turns(1);
+                let Some((330, t)) = get(k) else {
+                    if crate::mutant::active("HatchSourcesTrusted") {
+                        continue;
                     }
-                    k += 1;
+                    break;
+                };
+                if let Some(hh) = handle::parse(t.as_bytes()) {
+                    h.assoc.push(hh);
                 }
+                k += 1;
             }
         }
         h.loops.push(lp);

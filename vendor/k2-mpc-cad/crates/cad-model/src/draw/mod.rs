@@ -57,6 +57,24 @@ pub fn out_float(x: f64) -> f64 {
     }
 }
 
+thread_local! {
+    static TURNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` turns of a hatch's reading or of its pattern's layout ([`turns`]).
+#[doc(hidden)]
+pub fn count_turns(n: u64) {
+    TURNS.with(|c| c.set(c.get().saturating_add(n)));
+}
+
+/// The turns taken on this thread so far over hatches (their loops and source objects, their
+/// patterns' lines and dashes): a row reads the difference across a call, to show that per-call work
+/// stays bounded.
+#[doc(hidden)]
+pub fn turns() -> u64 {
+    TURNS.with(|c| c.get())
+}
+
 /// The drawing's scale for [`snap`]: its computed extents' larger span, or 1 when it has none.
 pub fn noise_scale(doc: &Doc) -> f64 {
     match crate::reads::computed_extents(doc).0 {
@@ -106,6 +124,10 @@ pub const PAGE_BYTES: usize = 4 << 20;
 pub const PATH_POINTS_MAX: usize = 8_192;
 /// Pattern line segments one hatch gives at most; over it the hatch is `dense`.
 pub const HATCH_SEGMENTS_MAX: usize = 50_000;
+/// Steps along its dashes and gaps one hatch's pattern takes at most, gaps that draw nothing
+/// counted too; over it the hatch is `dense`. A pattern of up to 20 gaps a dash meets
+/// [`HATCH_SEGMENTS_MAX`] first.
+pub const HATCH_STEPS_MAX: usize = 1_000_000;
 
 /// Why an entity isn't drawn: a closed set of stable words. A page never emits another.
 pub const WHYS: [&str; 6] = [

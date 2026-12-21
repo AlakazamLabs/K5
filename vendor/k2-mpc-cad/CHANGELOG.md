@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.3: pairs with kit v0.29.1
+
+A fix on v0.6.2, nothing else. Crate versions: `k2-mpc-cad-model`, `k2-mpc-dxf`, `k2-mpc-dwg` and
+`k2-mpc-cad-measure` 0.6.3 (`dwg-format` stays 0.1.0, unchanged); `Cargo.lock` and `fuzz/Cargo.lock`
+record them. It needs the kit v0.6.2 needs.
+
+### Fixed
+
+- **Bounded hatch reading and pattern layout** (`k2-mpc-dxf`, `k2-mpc-cad-model`). `draw page` and its
+  rendered image bound hatch loop, source-object, and pattern-step work: each hatch reads the entries
+  present in the file, and a hatch pattern over 1,000,000 steps is `dense` (definition lines only,
+  matching the existing 50,000-segment limit). Sound drawings read the same.
+
 ## v0.6.2: pairs with kit v0.29.1
 
 **Requires `k2-mpc-base` v0.29.1** for the tests (a draft node's attributes are the kit's

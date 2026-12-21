@@ -6,6 +6,8 @@
 //! the island style, then dashed. The segment count is estimated **before** any line is made:
 //! over [`HATCH_SEGMENTS_MAX`] the hatch is `dense` (no lines, its definition lines still given),
 //! and a hatch that passes the cap while being made is `dense` too: never truncated.
+//! The steps along its dashes and gaps are bounded the same way ([`HATCH_STEPS_MAX`]), the gaps
+//! counted too.
 
 use k2_mpc_base::errors::Value;
 
@@ -13,7 +15,9 @@ use super::fl;
 
 use super::curve::arc_points;
 use super::text::plan;
-use super::{aci, Edge, HatchRaw, LoopRaw, HATCH_SEGMENTS_MAX, PATH_POINTS_MAX};
+use super::{
+    aci, Edge, HatchRaw, LoopRaw, PatLine, HATCH_SEGMENTS_MAX, HATCH_STEPS_MAX, PATH_POINTS_MAX,
+};
 use crate::geom;
 use crate::mutant;
 
@@ -155,6 +159,11 @@ fn kept_loops(h: &HatchRaw) -> Vec<&LoopRaw> {
     }
 }
 
+/// Whether definition line `d` draws anything: a line of gaps alone doesn't, and takes no steps.
+fn draws(d: &PatLine) -> bool {
+    d.dashes.is_empty() || d.dashes.iter().any(|x| *x >= 0.0) || mutant::active("HatchGapsStepped")
+}
+
 /// The pattern's lines, in the hatch's frame, or `None` when dense.
 pub fn pattern_lines(h: &HatchRaw, tol: f64) -> Option<Vec<[f64; 4]>> {
     let polys: Vec<Vec<[f64; 2]>> = kept_loops(h)
@@ -173,9 +182,11 @@ pub fn pattern_lines(h: &HatchRaw, tol: f64) -> Option<Vec<[f64; 4]>> {
     };
     let diag = (bb[2] - bb[0]).hypot(bb[3] - bb[1]);
     let check_cap = !mutant::active("HatchOverCap");
+    let check_steps = !mutant::active("HatchStepsUncounted");
     // the estimate, before any line is made
     let mut estimate = 0.0f64;
-    for d in &h.defs {
+    let mut steps = 0.0f64;
+    for d in h.defs.iter().filter(|d| draws(d)) {
         let a = d.angle.to_radians();
         let nrm = [-a.sin(), a.cos()];
         let s = (d.offset[0] * nrm[0] + d.offset[1] * nrm[1]).abs();
@@ -184,14 +195,22 @@ pub fn pattern_lines(h: &HatchRaw, tol: f64) -> Option<Vec<[f64; 4]>> {
         }
         let lines = diag / s + 1.0;
         let len: f64 = d.dashes.iter().map(|x| x.abs()).sum();
-        let per = if d.dashes.is_empty() || len <= 0.0 {
-            1.0
+        // the segments a line gives, and the dashes and gaps it is stepped through (a line of no
+        // length, dots alone, is drawn whole)
+        let (per, stepped) = if d.dashes.is_empty() || len <= 0.0 {
+            (1.0, 0.0)
         } else {
-            (diag / len + 1.0) * d.dashes.iter().filter(|x| **x >= 0.0).count() as f64
+            let rounds = diag / len + 1.0;
+            let drawn = d.dashes.iter().filter(|x| **x >= 0.0).count();
+            (rounds * drawn as f64, rounds * d.dashes.len() as f64)
         };
+        steps += lines * stepped;
         estimate += lines * per;
     }
     if check_cap && (estimate > HATCH_SEGMENTS_MAX as f64 || !estimate.is_finite()) {
+        return None;
+    }
+    if check_steps && steps > HATCH_STEPS_MAX as f64 {
         return None;
     }
     let edges: Vec<([f64; 2], [f64; 2])> = polys
@@ -199,7 +218,8 @@ pub fn pattern_lines(h: &HatchRaw, tol: f64) -> Option<Vec<[f64; 4]>> {
         .flat_map(|p| geom::edges(p).collect::<Vec<_>>())
         .collect();
     let mut out: Vec<[f64; 4]> = Vec::new();
-    for d in &h.defs {
+    let mut taken = 0usize;
+    for d in h.defs.iter().filter(|d| draws(d)) {
         let a = d.angle.to_radians();
         let dir = [a.cos(), a.sin()];
         let nrm = [-a.sin(), a.cos()];
@@ -221,6 +241,7 @@ pub fn pattern_lines(h: &HatchRaw, tol: f64) -> Option<Vec<[f64; 4]>> {
         let kmax = q.iter().copied().fold(f64::NEG_INFINITY, f64::max).ceil() as i64;
         let len: f64 = d.dashes.iter().map(|x| x.abs()).sum();
         for k in kmin..=kmax {
+            super::count_turns(1);
             let o = [
                 d.base[0] + d.offset[0] * k as f64,
                 d.base[1] + d.offset[1] * k as f64,
@@ -261,6 +282,12 @@ pub fn pattern_lines(h: &HatchRaw, tol: f64) -> Option<Vec<[f64; 4]>> {
                     let mut pos = (ta / len).floor() * len;
                     'pattern: while pos < tb {
                         for x in &d.dashes {
+                            super::count_turns(1);
+                            // the bound holds for the steps taken as well as for the estimate
+                            taken += 1;
+                            if check_steps && taken > HATCH_STEPS_MAX {
+                                return None;
+                            }
                             let (s, e) = (pos, pos + x.abs());
                             if *x >= 0.0 && e >= ta && s <= tb {
                                 let (s, e) = (s.max(ta), e.min(tb));
