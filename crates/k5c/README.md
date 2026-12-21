@@ -47,5 +47,5 @@ no redirect, and uses no proxy.
 | `src/config.rs`, `out.rs` | address and token, and what is shown |
 
 `tests/client.rs` drives the program against a small service of its own, which answers as
-the real one does (`tests/fake`). On Linux or macOS: `cargo test -p k5c`. On Windows only
-the unit tests are built.
+the real one does (`tests/fake`). `cargo test -p k5c` runs it on Linux, macOS and Windows; a
+test that needs Unix (a pseudo-terminal, links, modes) says so.

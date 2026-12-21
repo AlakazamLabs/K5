@@ -1,6 +1,8 @@
 //! k5c itself, as an agent runs it, against a service that answers as the
 //! real one does (tests/fake).
-#![cfg(unix)]
+//!
+//! The service is on loopback TCP, so nearly all of it runs on Windows too.
+//! A test that can't is marked `cfg(unix)`, with why.
 
 mod fake;
 
@@ -9,7 +11,9 @@ use fake::{exit, refusal, Fake, Trip, ID, TOKEN};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -17,10 +21,16 @@ use std::time::{Duration, Instant};
 
 fn k5c(url: &str, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_k5c"));
-    c.args(args).env_clear().env("PATH", std::env::var_os("PATH").unwrap()).env("HOME", "/nonexistent");
+    c.args(args).env_clear().env("PATH", std::env::var_os("PATH").unwrap());
+    // Without this one a Windows program can't open a socket.
+    if let Some(r) = std::env::var_os("SystemRoot") {
+        c.env("SystemRoot", r);
+    }
+    home(&mut c, Path::new("/nonexistent"));
     c.env("K5C_URL", url).env("K5C_TOKEN", TOKEN).stdin(Stdio::null());
     // SAFETY: signal(2) between fork and exec. A test runner started in the
     // background hands down an ignored SIGINT, which k5c rightly respects.
+    #[cfg(unix)]
     unsafe {
         c.pre_exec(|| {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
@@ -28,6 +38,24 @@ fn k5c(url: &str, args: &[&str]) -> Command {
         });
     }
     c
+}
+
+/// The home folder, by each system's name for it.
+fn home<'a>(c: &'a mut Command, at: &Path) -> &'a mut Command {
+    c.env("HOME", at).env("USERPROFILE", at)
+}
+
+/// A path as k5c shows it here.
+fn shown(p: &str) -> String {
+    p.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
+/// Makes a file its owner's alone to read, as a token file has to be.
+fn make_private(p: &Path) {
+    #[cfg(unix)]
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(windows)]
+    k2_winsec::set_owner_only(p).unwrap();
 }
 
 /// Runs it to its end; whatever it printed has no token in it.
@@ -111,6 +139,7 @@ fn the_services_words_cant_fill_the_memory() {
     assert_eq!(err(&o).matches("[k5c] \n").count(), 5000);
 }
 
+#[cfg(unix)] // a pseudo-terminal
 #[test]
 fn on_a_terminal_our_lines_wait_for_the_end_of_a_line_of_either_stream() {
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -288,9 +317,9 @@ fn every_refusal_says_its_code_its_words_and_what_to_do() {
 #[test]
 fn our_own_failures_are_125() {
     let d = tempfile::tempdir().unwrap();
-    // A socket nobody listens on any more (a freed port could be another test's).
-    drop(std::os::unix::net::UnixListener::bind(d.path().join("s")).unwrap());
-    let o = go(&mut k5c(&format!("unix:{}/s", d.path().display()), &["whoami"]));
+    // Where nobody listens: a port below those that are given out (a freed one
+    // could be another test's).
+    let o = go(&mut k5c("http://127.0.0.1:1", &["whoami"]));
     assert_eq!(o.status.code(), Some(125));
     assert!(err(&o).contains("can't reach the service: nothing accepts connections there"), "{}", err(&o));
     let f = Fake::new(&[], exit(0));
@@ -303,7 +332,7 @@ fn our_own_failures_are_125() {
         (&["run", "--no-push", "--cwd", "a", "--", "x"], "--no-push"),
         (&["run", "--env", "NOT_SET_HERE", "--", "x"], "isn't set here"),
         (&["run", "--cwd", "../x", "--", "x"], "no .."),
-        (&["run", "--push", "/nonexistent", "--", "x"], "/nonexistent"),
+        (&["run", "--push", "/nonexistent", "--", "x"], "nonexistent"),
         (&["get", "../me"], "isn't a run's id"),
         (&["get"], "name a run"),
         (&["usage", "--month", "12"], "--month"),
@@ -409,6 +438,7 @@ fn a_request_for_a_run_that_may_have_arrived_isnt_sent_again() {
     }
 }
 
+#[cfg(unix)] // a socket nobody has yet: a TCP port can be taken by another test
 #[test]
 fn a_service_that_isnt_up_yet_is_asked_again() {
     let d = tempfile::tempdir().unwrap();
@@ -479,6 +509,7 @@ fn a_cancel_after_a_broken_push_that_fails_says_so() {
 
 // ---- Ctrl-C ----
 
+#[cfg(unix)]
 fn interrupt(c: &Child) {
     // SAFETY: a signal to the child this test started and hasn't waited for.
     unsafe { libc::kill(c.id() as i32, libc::SIGINT) };
@@ -488,6 +519,7 @@ fn spawn(f: &Fake, args: &[&str]) -> Child {
     k5c(&f.url, args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
 }
 
+#[cfg(unix)] // SIGINT
 #[test]
 fn ctrl_c_cancels_shows_the_last_output_and_exits_130() {
     let f = Fake::new(&[("out", b"going\n")], None);
@@ -502,6 +534,7 @@ fn ctrl_c_cancels_shows_the_last_output_and_exits_130() {
     assert!(last.starts_with("[k5c] cancelled · "), "{last}");
 }
 
+#[cfg(unix)] // SIGINT
 #[test]
 fn ctrl_c_before_the_run_has_an_id_cancels_it_when_it_has() {
     let f = Fake::new(&[], None).trip("POST", "/v1/runs", Trip::Stall(Duration::from_secs(3)));
@@ -514,6 +547,7 @@ fn ctrl_c_before_the_run_has_an_id_cancels_it_when_it_has() {
     assert_eq!((f.count("POST", "/cancel"), f.count("PUT", "/source")), (1, 0), "{}", err(&o));
 }
 
+#[cfg(unix)] // SIGINT
 #[test]
 fn ctrl_c_during_the_push_cancels() {
     let d = tempfile::tempdir().unwrap();
@@ -528,6 +562,7 @@ fn ctrl_c_during_the_push_cancels() {
     assert!(t.elapsed() < Duration::from_secs(5), "a stuck push doesn't hold it");
 }
 
+#[cfg(unix)] // SIGINT
 #[test]
 fn a_second_ctrl_c_leaves_at_once_and_says_how_to_cancel() {
     let f = Fake::new(&[], None).trip("POST", "/cancel", Trip::Stall(Duration::from_secs(30)));
@@ -543,6 +578,7 @@ fn a_second_ctrl_c_leaves_at_once_and_says_how_to_cancel() {
     assert!(err(&o).ends_with(&format!("{ID} may still be going. Cancel it with: k5c cancel {ID}\n")), "{}", err(&o));
 }
 
+#[cfg(unix)] // SIGINT
 #[test]
 fn json_stays_json_when_ctrl_c_cant_wait_for_the_last_output() {
     // The output never comes: after 10 s the cancel's answer ends it.
@@ -557,6 +593,7 @@ fn json_stays_json_when_ctrl_c_cant_wait_for_the_last_output() {
     assert_eq!(v["id"], ID);
 }
 
+#[cfg(unix)] // SIGINT
 #[test]
 fn a_cancel_that_fails_says_so() {
     let f = Fake::new(&[], None).trip("POST", "/cancel", Trip::Say(403, refusal("token_scope", "no")));
@@ -578,7 +615,9 @@ fn a_reader_that_goes_away_cancels_the_run() {
     drop(pipe);
     f.get().output.push(("out", b"b\n".to_vec()));
     let o = c.wait_with_output().unwrap();
-    assert_eq!((o.status.code(), o.status.signal()), (Some(125), None), "{}", err(&o));
+    assert_eq!(o.status.code(), Some(125), "{}", err(&o));
+    #[cfg(unix)]
+    assert_eq!(o.status.signal(), None);
     assert_eq!(f.count("POST", "/cancel"), 1, "{}", err(&o));
 }
 
@@ -593,7 +632,10 @@ fn a_redirect_isnt_followed_and_the_token_goes_nowhere() {
     std::thread::spawn(move || {
         for c in l.incoming() {
             let mut c = c.unwrap();
-            let _ = c.read(&mut [0u8; 4096]);
+            // All of the request: hanging up with some of it unread can reset
+            // the connection before the answer is read.
+            c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            while matches!(c.read(&mut [0u8; 4096]), Ok(1..)) {}
             let _ = write!(c, "HTTP/1.1 307 X\r\nLocation: {to}/v1/me\r\nContent-Length: 0\r\n\r\n");
         }
     });
@@ -658,6 +700,7 @@ fn a_token_that_isnt_the_configured_one_is_never_repeated() {
     assert!(err(&o).contains("a run k5c can't read"), "{}", err(&o));
 }
 
+#[cfg(unix)] // modes and pipes; on Windows a_token_file_others_can_read_is_refused
 #[test]
 fn the_token_file_must_be_private() {
     let f = Fake::new(&[], exit(0));
@@ -665,9 +708,9 @@ fn the_token_file_must_be_private() {
     let file = d.path().join(".config/k5c/token");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, format!("{TOKEN}\n")).unwrap();
-    let home = || {
+    let at_home = || {
         let mut c = k5c(&f.url, &["whoami"]);
-        c.env_remove("K5C_TOKEN").env("HOME", d.path());
+        home(&mut c, d.path()).env_remove("K5C_TOKEN");
         c
     };
     let named = || {
@@ -677,7 +720,7 @@ fn the_token_file_must_be_private() {
     };
     for mode in [0o644, 0o640, 0o604, 0o620] {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-        for mut c in [home(), named()] {
+        for mut c in [at_home(), named()] {
             let o = go(&mut c);
             assert_eq!(o.status.code(), Some(125), "{mode:o}");
             assert!(err(&o).contains("chmod 600"), "{}", err(&o));
@@ -685,7 +728,7 @@ fn the_token_file_must_be_private() {
     }
     assert!(f.get().seen.is_empty());
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    for mut c in [home(), named()] {
+    for mut c in [at_home(), named()] {
         assert_eq!(go(&mut c).status.code(), Some(0));
     }
     let o = go(k5c(&f.url, &["whoami"]).env_remove("K5C_TOKEN"));
@@ -695,7 +738,7 @@ fn the_token_file_must_be_private() {
     let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
     // SAFETY: mkfifo on a path this test owns.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    for mut c in [home(), named()] {
+    for mut c in [at_home(), named()] {
         let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let t = Instant::now();
         while child.try_wait().unwrap().is_none() {
@@ -717,6 +760,7 @@ fn the_token_file_must_be_private() {
     assert!(f.get().seen.len() == 2, "only the two good tries reached the service");
 }
 
+#[cfg(unix)] // Unix sockets
 #[test]
 fn a_unix_socket() {
     let d = tempfile::tempdir().unwrap();
@@ -809,7 +853,7 @@ fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always", "-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .output()
         .unwrap();
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
@@ -829,6 +873,7 @@ fn push(f: &Fake, dir: &Path, args: &[&str]) -> (Value, String) {
     (serde_json::from_slice(&spec).unwrap(), err(&o))
 }
 
+#[cfg(unix)] // links and modes; a_git_repository_is_pushed_from_its_top has the rest
 #[test]
 fn a_git_repository_is_pushed_by_gits_rules() {
     let d = tempfile::tempdir().unwrap();
@@ -918,8 +963,52 @@ fn a_git_repository_is_pushed_by_gits_rules() {
     assert!(err(&o).contains("--cwd: moved isn't a folder"), "{}", err(&o));
 }
 
-/// A git to put first on PATH, that notes its environment and arguments in
+/// What a push from git is on every system: from the top, what git ignores
+/// left here, a mode from the file (or, on Windows, from git's index).
+#[test]
+fn a_git_repository_is_pushed_from_its_top() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("r");
+    write(&r.join(".gitignore"), "target/\n");
+    write(&r.join("src/a b.txt"), "old");
+    write(&r.join("run.sh"), "#!/bin/sh");
+    git(&r, &["init", "-q"]);
+    git(&r, &["add", "."]);
+    git(&r, &["update-index", "--chmod=+x", "run.sh"]);
+    #[cfg(unix)]
+    std::fs::set_permissions(r.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(&r.join("src/a b.txt"), "edited");
+    write(&r.join("sub/new.txt"), "untracked");
+    write(&r.join("sub/.env"), "TOKEN=1");
+    write(&r.join("target/big.o"), "ignored");
+    let f = Fake::new(&[], exit(0));
+    let (spec, said) = push(&f, &r.join("sub"), &[]);
+    let all = files(&f);
+    assert_eq!(all.keys().map(|k| k.trim_end_matches('/')).collect::<Vec<_>>(), [".gitignore", "run.sh", "src/a b.txt", "sub", "sub/new.txt"]);
+    assert_eq!((&all["src/a b.txt"], all["run.sh"].0), (&(0o644, b"edited".to_vec()), 0o755));
+    assert_eq!(spec["cwd"], "sub");
+    assert!(said.contains(&format!("left out 1 file that look like secrets and aren't in git: {}", shown("sub/.env"))), "{said}");
+}
+
+/// And outside git.
+#[test]
+fn a_folder_goes_less_what_it_ignores() {
+    let d = tempfile::tempdir().unwrap();
+    for p in ["a.txt", "data/x", "deep/b.tmp", "deep/c", "keep.tmp", ".env"] {
+        write(&d.path().join(p), p);
+    }
+    write(&d.path().join(".k5cignore"), "data/\n*.tmp\n!keep.tmp\n");
+    let f = Fake::new(&[], exit(0));
+    let (spec, said) = push(&f, d.path(), &["--cwd", "deep"]);
+    let all = names(&f);
+    assert_eq!(all.iter().map(|n| n.trim_end_matches('/')).collect::<Vec<_>>(), [".k5cignore", "a.txt", "deep", "deep/c", "keep.tmp"]);
+    assert_eq!(spec["cwd"], "deep");
+    assert!(said.contains("left out 1 file that look like secrets: .env"), "{said}");
+}
+
+/// A git (a shell script) to put first on PATH, that notes its environment and arguments in
 /// `seen` and does as git does.
+#[cfg(unix)]
 fn noting_git(d: &Path, seen: &Path) -> String {
     let path = std::env::var("PATH").unwrap();
     let real = std::env::split_paths(&path).map(|p| p.join("git")).find(|p| p.is_file()).unwrap();
@@ -944,13 +1033,18 @@ fn an_index_that_leads_out_of_the_repository_is_refused() {
     let d = tempfile::tempdir().unwrap();
     write(&d.path().join("out/private"), "not yours");
     git(&d.path().join("out"), &["init", "-q"]);
+    #[cfg(unix)]
     let seen = d.path().join("seen");
+    #[cfg(unix)]
     let path = noting_git(d.path(), &seen);
+    #[cfg(windows)]
+    let path = std::env::var("PATH").unwrap();
     let f = Fake::new(&[], exit(0));
     let says = |r: &Path, what: &str| {
         let o = go(k5c(&f.url, &["run", "--", "x"]).current_dir(r).env("PATH", &path));
         assert_eq!(o.status.code(), Some(125), "{}", err(&o));
         assert!(err(&o).contains(&format!("git lists {what}, which isn't in the folder")), "{}", err(&o));
+        #[cfg(unix)]
         assert!(!std::fs::read_to_string(&seen).unwrap().lines().any(|l| l.starts_with("RAN ") && l.contains("../")), "git was started outside");
     };
     // A file out there.
@@ -1050,6 +1144,7 @@ fn the_git_folder_goes_only_when_asked_for() {
     assert!(o.status.code() == Some(125) && f.get().seen.is_empty(), "{}", err(&o));
 }
 
+#[cfg(unix)] // links and a socket; a_folder_goes_less_what_it_ignores has the rest
 #[test]
 fn a_folder_outside_git() {
     let d = tempfile::tempdir().unwrap();
@@ -1085,7 +1180,7 @@ fn a_folder_of_secrets_stays_here_whole() {
     let f = Fake::new(&[], exit(0));
     let (_, said) = push(&f, d.path(), &[]);
     assert_eq!(all(&f), [".config", ".config/app", ".config/app/c", "a.txt", "x"]);
-    assert!(said.contains("left out 3 paths that look like secrets: .config/k5c/, .ssh/, x/.gnupg/ (--push-secrets"), "{said}");
+    assert!(said.contains(&format!("left out 3 paths that look like secrets: {} (--push-secrets", shown(".config/k5c/, .ssh/, x/.gnupg/"))), "{said}");
     let f = Fake::new(&[], exit(0));
     push(&f, d.path(), &["--push-secrets"]);
     assert!(all(&f).contains(&".ssh/sockets/ctrl".to_string()), "{:?}", all(&f));
@@ -1097,21 +1192,22 @@ fn k5cs_own_token_is_never_pushed() {
     let other = "k5c_other_0therS3cretx";
     let holds = |f: &Fake, s: &str| f.body("PUT").windows(s.len()).any(|w| w == s.as_bytes());
     // The default file, from the home folder; other names for it and copies.
-    let home = d.path().join("home");
-    let token = home.join(".config/k5c/token");
+    let at = d.path().join("home");
+    let token = at.join(".config/k5c/token");
     write(&token, &format!("{TOKEN}\n"));
-    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::hard_link(&token, home.join("hard")).unwrap();
-    symlink(&token, home.join("soft")).unwrap();
-    write(&home.join("copy"), TOKEN);
+    make_private(&token);
+    std::fs::hard_link(&token, at.join("hard")).unwrap();
+    #[cfg(unix)]
+    symlink(&token, at.join("soft")).unwrap();
+    write(&at.join("copy"), TOKEN);
     // As long as the token, and not it.
-    write(&home.join("same-size"), &"x".repeat(TOKEN.len()));
-    write(&home.join("empty"), "");
+    write(&at.join("same-size"), &"x".repeat(TOKEN.len()));
+    write(&at.join("empty"), "");
     for secrets in [false, true] {
         let f = Fake::new(&[], exit(0));
         let args: &[&str] = if secrets { &["run", "--push-secrets", "--", "x"] } else { &["run", "--", "x"] };
         let mut c = k5c(&f.url, args);
-        let o = go(c.current_dir(&home).env("HOME", &home).env_remove("K5C_TOKEN"));
+        let o = go(home(&mut c, &at).current_dir(&at).env_remove("K5C_TOKEN"));
         assert_eq!(o.status.code(), Some(0), "{}", err(&o));
         assert!(!holds(&f, "s3cretS3CRET"), "--push-secrets {secrets}: {:?}", names(&f));
         let left = |n: &str| !names(&f).iter().any(|x| x == n);
@@ -1122,9 +1218,10 @@ fn k5cs_own_token_is_never_pushed() {
     // It's one still while K5C_TOKEN is what is used, and when others can
     // read it.
     write(&token, other);
+    #[cfg(unix)]
     std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
     let f = Fake::new(&[], exit(0));
-    let o = go(k5c(&f.url, &["run", "--push-secrets", "--", "x"]).current_dir(&home).env("HOME", &home));
+    let o = go(home(&mut k5c(&f.url, &["run", "--push-secrets", "--", "x"]), &at).current_dir(&at));
     assert!(o.status.success() && !holds(&f, "0therS3cret") && !holds(&f, "s3cretS3CRET"), "{}", err(&o));
     // K5C_TOKEN_FILE in the folder, in git and tracked there, named straight
     // or through a link from outside.
@@ -1133,19 +1230,21 @@ fn k5cs_own_token_is_never_pushed() {
     write(&r.join("a"), "a");
     git(&r, &["init", "-q"]);
     git(&r, &["add", "."]);
-    std::fs::set_permissions(r.join("sub/tok"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    make_private(&r.join("sub/tok"));
+    #[cfg(unix)]
     symlink(r.join("sub/tok"), d.path().join("way")).unwrap();
-    for file in ["sub/tok", "../way"] {
+    for file in if cfg!(unix) { &["sub/tok", "../way"][..] } else { &["sub/tok"] } {
         let f = Fake::new(&[], exit(0));
         let o = go(k5c(&f.url, &["run", "--push-secrets", "--", "x"]).current_dir(&r).env_remove("K5C_TOKEN").env("K5C_TOKEN_FILE", file));
         assert_eq!(o.status.code(), Some(0), "{}", err(&o));
         assert!(!holds(&f, "s3cretS3CRET") && names(&f) == ["a"], "{file}: {:?}", names(&f));
-        assert!(err(&o).contains("left out sub/tok: it's k5c's own token"), "{}", err(&o));
+        assert!(err(&o).contains(&format!("left out {}: it's k5c's own token", shown("sub/tok"))), "{}", err(&o));
     }
 }
 
 // ---- the other verbs ----
 
+#[cfg(unix)] // a shell script in place of git
 #[test]
 fn git_isnt_told_of_the_token() {
     let d = tempfile::tempdir().unwrap();
