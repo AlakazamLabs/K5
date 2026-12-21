@@ -708,9 +708,9 @@ fn undo_start(h: &VmHost, leases: &mut VmLeaseFile, key: &str, uids: VmUids, set
 /// Release `key`'s VM once its unit and processes are gone (under the VM
 /// lock; the caller writes the lease file).
 fn release_locked(h: &VmHost, leases: &mut VmLeaseFile, key: &str) -> Result<VmRelease, AdminRefusal> {
-    // Another live VM with this VM's tap name (a hash clash; that start was
-    // refused, but a `none` VM may share it): its network is not ours to
-    // take down.
+    // Another live VM with this VM's tap name (a hash clash; a start
+    // refuses it, so only a lease file that has both can say so): its
+    // network is not ours to take down.
     let shared = name_taken(key, leases.leases.values().filter(|o| !o.released).map(|o| o.key.as_str())).is_some();
     let Some((i, l)) = leases.live(key) else {
         return Ok(VmRelease::Released { notes: vec![] });

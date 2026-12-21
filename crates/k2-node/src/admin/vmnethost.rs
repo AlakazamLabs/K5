@@ -508,6 +508,8 @@ pub fn table_holds(json: &str, table: &str, want: &TableShape, blocks: &[Cidr]) 
 /// that: a rule changed in place, an element taken out of the blocked
 /// set (the host's own addresses too) or anything added counts as lost;
 /// none of our rules lists anything that moves by itself (no counters).
+/// An nft that can't run is waited for once, not once a table: the caller
+/// may have every VM's network to close.
 pub fn bad_tables<'a>(
     p: &NetPlan,
     taps: impl IntoIterator<Item = &'a String>,
@@ -517,6 +519,7 @@ pub fn bad_tables<'a>(
 ) -> Vec<(String, String)> {
     let (host, vm, blocks) = (p.host_shape(), p.vm_shape(), p.must_block());
     let host_script = host_table(&p.uplink);
+    let away = std::cell::RefCell::new(None::<String>);
     let check = |t: &str, shape: &Result<TableShape, String>, blocks: &[Cidr]| -> Option<String> {
         if !tables.contains(t) {
             return Some("gone".into());
@@ -525,9 +528,15 @@ pub fn bad_tables<'a>(
             Ok(s) => s,
             Err(e) => return Some(format!("its shape: {e}")),
         };
-        let j = match list(t) {
+        let known = away.borrow().clone();
+        let j = match known.map_or_else(|| list(t), Err) {
             Ok(j) => j,
-            Err(e) => return Some(e),
+            Err(e) => {
+                if e.starts_with(CANT_RUN) {
+                    away.replace(Some(e.clone()));
+                }
+                return Some(e);
+            }
         };
         if let Err(e) = table_holds(&j, t, shape, blocks) {
             return Some(e);
@@ -853,9 +862,8 @@ const NLM_F_ACK: u16 = 4;
 /// The netlink request that deletes every conntrack entry with `mark`
 /// (pure): `IPCTNL_MSG_CT_DELETE` with no tuple is ctnetlink's flush, and
 /// with `CTA_MARK` and `CTA_MARK_MASK` (all 32 bits) the kernel flushes
-/// only the entries whose mark matches (every kernel Firecracker runs on;
-/// one built without conntrack marks refuses it, never flushes everything).
-/// nfgenmsg version 0: any address family. Acked.
+/// only the entries whose mark matches. The header names IPv4, all a VM
+/// has. Ready asks the kernel first ([`ct_flush_ready`]). Acked.
 pub fn ct_flush_msg(mark: u32, seq: u32) -> Vec<u8> {
     let mut m = Vec::with_capacity(36);
     m.extend_from_slice(&36u32.to_ne_bytes());
@@ -1704,13 +1712,24 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
         }
     }
     if vms.is_empty() {
-        for u in uplinks(&net.state_dir, Some(&p.uplink)) {
-            if forwarding_on(&u) {
-                match write_sysctl(&forwarding_path(&u), "0") {
+        let ups = uplinks(&net.state_dir, Some(&p.uplink));
+        for u in &ups {
+            if forwarding_on(u) {
+                match write_sysctl(&forwarding_path(u), "0") {
                     Ok(()) => out.push(format!("VM network: no live VM tap; forwarding off on {u}")),
                     Err(e) => out.push(format!("VM network: {e}")),
                 }
             }
+        }
+        // The config names another uplink than root loaded the host table
+        // for: loaded for this one, while nothing forwards. Ready doesn't
+        // offer public before, so no VM's start would do it.
+        let other = |s: &String| noted_lock().get(HOST_TABLE).is_some_and(|n| n.script != *s);
+        if let Some(s) = host_table(&p.uplink).ok().filter(other).filter(|_| !ups.iter().any(|u| forwarding_on(u))) {
+            out.push(match load_noted(HOST_TABLE, &s) {
+                Ok(()) => format!("VM network: the uplink is {} now; {HOST_TABLE} loaded for it", p.uplink),
+                Err(e) => format!("VM network: reload {HOST_TABLE}: {e}"),
+            });
         }
         return out;
     }
@@ -1993,6 +2012,8 @@ hello) ;;
     "table inet"|"table arp") : > "$b.$c" ;;
   esac; done
   [ ! -e ../load_breaks_list ] || : > ../no_list ;;
+"-j list table inet "*) [ -e "inet.$5" ] || exit 1
+  printf '{"nftables": [{"metainfo": {"version": "1.0.9"}}, {"table": {"family": "inet", "name": "%s"}}]}' "$5" ;;
 *) echo "Error: planted nft: $*" >&2; exit 1 ;;
 esac
 "#;
@@ -2094,6 +2115,42 @@ mod tests {
         h.flag(&format!("tables/inet.{tap}"));
         assert_eq!(h.net(None).down(&key), Ok(()));
         assert_eq!((h.tables(), h.flushed()), (vec![], vec![tap]));
+    }
+
+    /// The config names another uplink while no VM runs: the watch loads the
+    /// host table for it, once, and only over one root loaded at its start.
+    #[test]
+    fn the_host_table_follows_the_uplink_while_no_vm_runs() {
+        let h = planted::Host::with_nft("uplink", &[]);
+        let (one, two) = (net_plan_with_uplink("planted0"), net_plan_with_uplink("planted1"));
+        assert!(refresh(&h.net(Some(one.clone())), &[]).is_empty(), "never loaded: left to root's start");
+        assert_eq!(h.loads(), "");
+        load_noted(HOST_TABLE, &host_table("planted0").unwrap()).unwrap();
+        assert!(refresh(&h.net(Some(one)), &[]).is_empty());
+        let l = refresh(&h.net(Some(two.clone())), &[]);
+        assert_eq!(l, [format!("VM network: the uplink is planted1 now; {HOST_TABLE} loaded for it")]);
+        assert!(h.loads().trim_end().ends_with(host_table("planted1").unwrap().trim_end()));
+        assert!(refresh(&h.net(Some(two)), &[]).is_empty(), "once");
+        forget_noted(HOST_TABLE);
+    }
+
+    /// An nft that can't run is waited for once, however many VMs run.
+    #[test]
+    fn the_watch_waits_once_for_an_nft_that_can_t_run() {
+        let taps: Vec<String> = (0..5).map(|i| format!("k2v{i:012x}")).collect();
+        let tables: BTreeSet<String> = taps.iter().cloned().chain([HOST_TABLE.to_string()]).collect();
+        let look = |e: &'static str| {
+            let reads = std::cell::Cell::new(0);
+            let list = |_: &str| -> Result<String, String> {
+                reads.set(reads.get() + 1);
+                Err(e.into())
+            };
+            let bad = bad_tables(&net_plan_with_uplink("eno1"), &taps, &tables, &list, &BTreeMap::new());
+            assert_eq!(bad.len(), 6, "every table is lost: {bad:?}");
+            reads.get()
+        };
+        assert_eq!(look("can't run nft: not found"), 1);
+        assert_eq!(look("nft -j list table: planted"), 6);
     }
 
     /// Addresses that can't be read are an error everywhere: no table is
