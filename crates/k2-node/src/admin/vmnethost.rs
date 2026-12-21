@@ -1059,12 +1059,19 @@ pub fn join_listings(a: &str, b: &str) -> Result<String, String> {
 /// `filter` table if one is loaded (its policy isn't read here).
 pub fn foreign_forward_now() -> Result<Vec<String>, String> {
     let mut d = foreign_forward_drops(&nft_read(&["list", "chains"])?)?;
-    if let Ok(t) = std::fs::read_to_string("/proc/net/ip_tables_names") {
-        if t.lines().any(|l| l.trim() == "filter") {
-            d.push("a legacy iptables filter table is loaded (its FORWARD policy isn't read here)".into());
-        }
+    if there(Path::new("/proc/net/ip_tables_names"))?.is_some_and(|t| t.lines().any(|l| l.trim() == "filter")) {
+        d.push("a legacy iptables filter table is loaded (its FORWARD policy isn't read here)".into());
     }
     Ok(d)
+}
+
+/// What the file `p` holds; `None` if it isn't there.
+fn there(p: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
 }
 
 fn write_sysctl(p: &Path, v: &str) -> Result<(), String> {
@@ -1270,13 +1277,11 @@ impl SystemNet {
         if !vm_taps_now()?.is_empty() {
             return Ok(());
         }
-        let ups = uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str()));
+        let ups = uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str()))?;
         let mut errs = Vec::new();
         for u in &ups {
-            if forwarding_path(u).exists() {
-                if let Err(e) = write_sysctl(&forwarding_path(u), "0") {
-                    errs.push(e);
-                }
+            if let Err(e) = forwarding_off(u) {
+                errs.push(e);
             }
         }
         if errs.is_empty() {
@@ -1504,14 +1509,17 @@ impl SystemNet {
     /// the VMs' network is left ([`retire_host`]): at a release as well as
     /// at root start. A line to log if it went or couldn't.
     fn retire_host_if_idle(&self) -> Option<String> {
-        let ups = uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str()));
+        let ups = match uplinks(&self.state_dir, self.plan.as_ref().map(|p| p.uplink.as_str())) {
+            Ok(u) => u,
+            Err(e) => return Some(format!("VM network: {e}; {HOST_TABLE} stays")),
+        };
         // Listed only if it may go, and not waited for: the next release or
         // root's next start looks again.
         let taps_left = match vm_taps_now() {
             Ok(t) => !t.is_empty(),
             Err(e) => return Some(format!("VM network: {e}; {HOST_TABLE} stays")),
         };
-        let may = retire_host(self.plan.is_some(), taps_left, ups.iter().any(|u| forwarding_on(u)), true);
+        let may = retire_host(self.plan.is_some(), taps_left, ups.iter().any(|u| may_forward(u)), true);
         if !may || !self.tables_here(Duration::ZERO).is_ok_and(|t| t.inet().contains(HOST_TABLE)) {
             return None;
         }
@@ -1579,29 +1587,48 @@ fn rendered() -> &'static Mutex<Option<Vec<IpAddr>>> {
 }
 
 /// Is interface `name` administratively up?
-fn link_up_now(name: &str) -> bool {
-    std::fs::read_to_string(Path::new("/sys/class/net").join(name).join("flags"))
-        .ok()
-        .and_then(|f| u32::from_str_radix(f.trim().trim_start_matches("0x"), 16).ok())
-        .is_some_and(|f| f & 1 != 0)
+fn link_up(name: &str) -> Result<bool, String> {
+    let flags = there(&Path::new("/sys/class/net").join(name).join("flags"))?;
+    Ok(flags.and_then(|f| u32::from_str_radix(f.trim().trim_start_matches("0x"), 16).ok()).is_some_and(|f| f & 1 != 0))
+}
+
+/// Is `name` open: up, or may it be, or may it forward? For what must be
+/// closed.
+fn may_be_open(name: &str) -> bool {
+    link_up(name).unwrap_or(true) || may_forward(name)
 }
 
 fn forwarding_on(name: &str) -> bool {
     read_sysctl(&forwarding_path(name)).is_ok_and(|v| v == "1")
 }
 
+/// May `name` forward? Yes too if its setting is there and can't be read:
+/// for what must be closed. [`forwarding_on`] is for what must be open.
+fn may_forward(name: &str) -> bool {
+    there(&forwarding_path(name)).map_or(true, |v| v.is_some_and(|v| v.trim() != "0"))
+}
+
+/// `name`'s forwarding off; nothing to do if it isn't there.
+fn forwarding_off(name: &str) -> Result<(), String> {
+    match std::fs::write(forwarding_path(name), "0") {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", forwarding_path(name).display())),
+        _ => Ok(()),
+    }
+}
+
 /// The uplinks root may have turned forwarding on for: the noted one and
-/// the config's.
-fn uplinks(state_dir: &Path, plan_uplink: Option<&str>) -> BTreeSet<String> {
+/// the config's. An error if there is a note and it can't be read: that
+/// uplink may forward.
+fn uplinks(state_dir: &Path, plan_uplink: Option<&str>) -> Result<BTreeSet<String>, String> {
     let mut ups = BTreeSet::new();
-    if let Ok(u) = std::fs::read_to_string(state_dir.join(UPLINK_FILE)) {
+    if let Some(u) = there(&state_dir.join(UPLINK_FILE))? {
         ups.insert(u.trim().to_string());
     }
     if let Some(u) = plan_uplink {
         ups.insert(u.to_string());
     }
     ups.retain(|u| valid_ifname(u) && !u.starts_with("k2v"));
-    ups
+    Ok(ups)
 }
 
 /// Fail closed: forwarding off on the uplink and every VM tap, and every VM
@@ -1611,14 +1638,15 @@ fn uplinks(state_dir: &Path, plan_uplink: Option<&str>) -> BTreeSet<String> {
 /// those root knows of: the uplink closes in any case.
 pub fn close_all(state_dir: &Path, plan_uplink: Option<&str>, why: &str) -> Vec<String> {
     let taps = vm_taps_now().unwrap_or_else(|_| networked().iter().cloned().chain(noted_lock().keys().filter(|t| is_vm_table(t)).cloned()).collect());
-    let ups = uplinks(state_dir, plan_uplink);
-    let was_open = taps.iter().any(|t| link_up_now(t) || forwarding_on(t)) || ups.iter().any(|u| forwarding_on(u));
     let mut errs = Vec::new();
+    let ups = uplinks(state_dir, plan_uplink).unwrap_or_else(|e| {
+        errs.push(e);
+        plan_uplink.map(String::from).into_iter().collect()
+    });
+    let was_open = taps.iter().any(|t| may_be_open(t)) || ups.iter().any(|u| may_forward(u));
     for u in &ups {
-        if forwarding_path(u).exists() {
-            if let Err(e) = write_sysctl(&forwarding_path(u), "0") {
-                errs.push(e);
-            }
+        if let Err(e) = forwarding_off(u) {
+            errs.push(e);
         }
     }
     for t in &taps {
@@ -1759,17 +1787,23 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
         .collect();
     // A VM tap with no live lease routes nothing until the sweep takes it.
     for t in links.iter().filter(|l| is_vm_table(l) && !vms.iter().any(|v| &v.2 == *l)) {
-        if link_up_now(t) || forwarding_on(t) {
+        if may_be_open(t) {
             let _ = write_sysctl(&forwarding_path(t), "0");
             let _ = ip(&link_argv(t, false));
             out.push(format!("VM network: tap {t} has no live VM; down until the sweep"));
         }
     }
     if vms.is_empty() {
-        let ups = uplinks(&net.state_dir, Some(&p.uplink));
+        let ups = match uplinks(&net.state_dir, Some(&p.uplink)) {
+            Ok(u) => u,
+            Err(e) => {
+                out.extend(close_all(&net.state_dir, Some(&p.uplink), &e));
+                return out;
+            }
+        };
         for u in &ups {
-            if forwarding_on(u) {
-                match write_sysctl(&forwarding_path(u), "0") {
+            if may_forward(u) {
+                match forwarding_off(u) {
                     Ok(()) => out.push(format!("VM network: no live VM tap; forwarding off on {u}")),
                     Err(e) => out.push(format!("VM network: {e}")),
                 }
@@ -1779,7 +1813,7 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
         // for: loaded for this one, while nothing forwards. Ready doesn't
         // offer public before, so no VM's start would do it.
         let other = |s: &String| noted_lock().get(HOST_TABLE).is_some_and(|n| n.script != *s);
-        if let Some(s) = host_table(&p.uplink).ok().filter(other).filter(|_| !ups.iter().any(|u| forwarding_on(u))) {
+        if let Some(s) = host_table(&p.uplink).ok().filter(other).filter(|_| !ups.iter().any(|u| may_forward(u))) {
             out.push(match load_noted(HOST_TABLE, &s) {
                 Ok(()) => format!("VM network: the uplink is {} now; {HOST_TABLE} loaded for it", p.uplink),
                 Err(e) => format!("VM network: reload {HOST_TABLE}: {e}"),
@@ -1814,7 +1848,7 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
         .map(|(_, _, t)| TapState {
             tap: t.clone(),
             table: holds(t),
-            up: link_up_now(t),
+            up: link_up(t).unwrap_or(false),
             forwarding: forwarding_on(t),
         })
         .collect();
@@ -2347,6 +2381,49 @@ mod tests {
         let l = guard(&net).concat();
         assert!(l.contains(&format!("{tap} (gone)")), "{l}");
         networked().remove(&tap);
+    }
+
+    /// Forwarding that can't be read may be on, and an uplink root noted and
+    /// can't read back may forward: each is turned off or reported, the note
+    /// stays, and the host table with it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn forwarding_that_can_t_be_read_counts_as_on() {
+        let h = planted::Host::with_nft("no-forwarding", &[&format!("inet.{HOST_TABLE}")]);
+        h.links(&["lo", "planted0", "planted1"], 99);
+        let (set, noted) = (h.dir.join("net/ipv4/conf/planted0/forwarding"), h.dir.join(UPLINK_FILE));
+        assert!(may_forward("planted0") && !may_forward("no-such-link"));
+        assert_eq!(forwarding_off("no-such-link"), Ok(()));
+        // A setting that is there and can't be read or written: a folder.
+        std::fs::remove_file(&set).unwrap();
+        std::fs::create_dir(&set).unwrap();
+        std::fs::write(&noted, "planted0").unwrap();
+        assert!(may_forward("planted0") && !forwarding_on("planted0") && forwarding_off("planted0").is_err());
+        let none = h.net(None);
+        assert!(none.uplink_off_if_idle().is_err() && noted.exists(), "not off: the note stays");
+        assert_eq!(none.retire_host_if_idle(), None);
+        assert_eq!(h.tables(), [format!("inet.{HOST_TABLE}")], "its drop stays while something may forward");
+        let l = refresh(&h.net(Some(net_plan_with_uplink("planted1"))), &[]).concat();
+        assert!(l.contains("planted0") && !h.forwards("planted1"), "{l}");
+        // Off, and the host table goes.
+        std::fs::remove_dir(&set).unwrap();
+        std::fs::write(&set, "1").unwrap();
+        // The note itself can't be read.
+        std::fs::remove_file(&noted).unwrap();
+        std::fs::create_dir(&noted).unwrap();
+        assert!(uplinks(&h.dir, None).is_err());
+        assert!(none.uplink_off_if_idle().is_err());
+        assert!(none.retire_host_if_idle().unwrap().contains("stays"));
+        h.links(&["planted1"], 99);
+        let l = refresh(&h.net(Some(net_plan_with_uplink("planted1"))), &[]).concat();
+        assert!(l.contains("CLOSED") && !h.forwards("planted1"), "{l}");
+        assert_eq!(h.tables().len(), 1);
+        std::fs::remove_dir(&noted).unwrap();
+        std::fs::write(&noted, "planted0").unwrap();
+        assert_eq!(none.uplink_off_if_idle(), Ok(()));
+        assert!(!h.forwards("planted0") && !noted.exists());
+        assert!(none.retire_host_if_idle().unwrap().contains("removed"));
+        assert!(h.tables().is_empty());
     }
 
     /// A tap that can't be deleted keeps its table and its lease.
