@@ -165,3 +165,66 @@ fn refuses_a_folder_only_the_repository_calls_a_worktree() {
     assert_eq!(std::fs::read_to_string(&keep).expect("still there"), "precious\n");
     assert!(Path::new(&theirs.path).join("a.txt").is_file() && Path::new(&wt.path).join("a.txt").is_file());
 }
+
+/// In the workspace a listed worktree is removed whatever its `.git` file
+/// says; a link there that leads outside doesn't make the folder it leads
+/// to one in the workspace.
+#[cfg(unix)]
+#[test]
+fn a_worktree_in_the_workspace_needs_no_git_file_of_its_own() {
+    let r = repo("own");
+    for (branch, broken) in [("feature/gone", None), ("feature/damaged", Some("junk\n"))] {
+        let wt = create_worktree(&s(&r), branch).expect("create worktree");
+        std::fs::remove_file(Path::new(&wt.path).join(".git")).expect("its .git file");
+        if let Some(text) = broken {
+            std::fs::write(Path::new(&wt.path).join(".git"), text).expect("another text");
+        }
+        remove_worktree(&s(&r), &wt.path, false).expect(branch);
+        assert!(!Path::new(&wt.path).exists(), "{branch}: moved away");
+    }
+    let elsewhere = temp("own-elsewhere");
+    let keep = precious(&elsewhere);
+    let wt = create_worktree(&s(&r), "feature/link").expect("create worktree");
+    std::fs::remove_dir_all(&wt.path).expect("the folder");
+    std::os::unix::fs::symlink(&elsewhere, &wt.path).expect("a link in its place");
+    assert_refused(remove_worktree(&s(&r), &wt.path, true), "not_a_worktree_of_project");
+    assert_eq!(std::fs::read_to_string(&keep).expect("still there"), "precious\n");
+}
+
+/// Outside the workspace the refusal says what a person can do, and it
+/// works: after `git worktree repair` the worktree is removed.
+#[test]
+fn a_worktree_outside_is_removed_after_git_repairs_it() {
+    let base = temp("moved");
+    let r = base.join("repo");
+    std::fs::rename(repo("moved-from"), &r).expect("the repository");
+    let out = base.join("out");
+    git(&r, &["worktree", "add", "-q", "-b", "outside", &s(&out)]);
+    let moved = base.join("repo-moved");
+    std::fs::rename(&r, &moved).expect("move the repository");
+    let refused = |project: &Path| {
+        let e = remove_worktree(&s(project), &s(&out), true).expect_err("must refuse");
+        assert!(e.starts_with("not_a_worktree_of_project:") && e.contains("git worktree repair") && e.contains("git worktree prune"), "{e}");
+        assert!(out.join("a.txt").is_file(), "the worktree is intact");
+        e
+    };
+    assert!(refused(&moved).contains("an old place"));
+    git(&moved, &["worktree", "repair"]);
+    std::fs::remove_file(out.join(".git")).expect("its .git file");
+    assert!(refused(&moved).contains("no .git file"));
+    git(&moved, &["worktree", "repair"]);
+    remove_worktree(&s(&moved), &s(&out), false).expect("after the repair");
+    assert!(!out.exists(), "worktree folder moved away");
+}
+
+/// A folder outside counts only when the entry it names names it back.
+#[test]
+fn an_entry_that_names_another_folder_does_not_count() {
+    let r = repo("wt-back");
+    let out = temp("wt-back-out").join("out");
+    git(&r, &["worktree", "add", "-q", "-b", "outside", &s(&out)]);
+    let other = temp("wt-back-other");
+    std::fs::copy(out.join(".git"), other.join(".git")).expect("copy");
+    assert!(names_this_repository(&r, &out), "the worktree");
+    assert!(!names_this_repository(&r, &other), "a folder with the same file");
+}

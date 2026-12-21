@@ -517,31 +517,43 @@ fn checked_linked_worktree(project_path: &str, worktree_path: &str) -> Result<Op
     if entry.is_main || entry.is_bare {
         return Err(not_ours("is the repository's main worktree"));
     }
-    if !names_this_repository(&project, &wt) {
-        return Err(not_ours("doesn't name this repository in a .git file of its own"));
+    // In the workspace the list is enough: whoever works there may remove the
+    // folder anyway. Outside it the folder has to say so itself.
+    if !wt.starts_with(&project) && !names_this_repository(&project, &wt) {
+        let has_one = std::fs::symlink_metadata(wt.join(".git")).is_ok_and(|m| m.is_file());
+        let why = if has_one {
+            "is outside the workspace, and its .git file names another repository or an old place"
+        } else {
+            "is outside the workspace and has no .git file of its own"
+        };
+        return Err(format!(
+            "{}. If you know this folder as a worktree of {}, run `git worktree repair` there and try again; or move the folder to the Trash yourself and run `git worktree prune` there",
+            not_ours(why),
+            project.display()
+        ));
     }
     Ok(Some(wt))
 }
 
-/// The folder's own side of a linked worktree: its `.git` is a file that
-/// names an entry in `project`'s repository. The list alone is only what
-/// the repository says about the folder.
+/// The folder's own side of a linked worktree: its `.git` is a plain file
+/// that names an entry in `project`'s repository, and that entry names this
+/// folder's `.git` back. The list alone is only what the repository says
+/// about the folder.
 fn names_this_repository(project: &Path, wt: &Path) -> bool {
-    let dot = wt.join(".git");
-    if !std::fs::symlink_metadata(&dot).is_ok_and(|m| m.is_file() && m.len() <= 8192) {
-        return false;
-    }
-    let Ok(text) = std::fs::read_to_string(&dot) else { return false };
-    let Some(entry) = text.strip_prefix("gitdir:").map(str::trim).filter(|e| !e.is_empty()) else { return false };
+    let small = |dir: &Path, name: &str| -> Option<String> {
+        let bytes = crate::confined_fs::read_file(dir, Path::new(name), 8192).ok()??;
+        Some(String::from_utf8_lossy(&bytes).trim().to_string()).filter(|t| !t.is_empty())
+    };
+    let Some(entry) = small(wt, ".git").and_then(|t| t.strip_prefix("gitdir:").map(|e| wt.join(e.trim()))) else { return false };
     let Ok(out) = crate::git_safe::git(project).args(["rev-parse", "--git-common-dir"]).output() else { return false };
     let common = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || common.is_empty() {
         return false;
     }
-    match (dunce::canonicalize(wt.join(entry)), dunce::canonicalize(project.join(common))) {
-        (Ok(entry), Ok(common)) => entry.parent() == Some(common.join("worktrees").as_path()),
-        _ => false,
-    }
+    // One spelling on both sides (Windows keeps a long path's own form).
+    let (Ok(entry), Ok(common)) = (std::fs::canonicalize(entry), std::fs::canonicalize(project.join(common))) else { return false };
+    let Some(back) = small(&entry, "gitdir").and_then(|b| std::fs::canonicalize(dunce::simplified(&entry).join(b)).ok()) else { return false };
+    entry.parent() == Some(common.join("worktrees").as_path()) && std::fs::canonicalize(wt.join(".git")).is_ok_and(|own| own == back)
 }
 
 pub fn remove_worktree(
@@ -554,19 +566,21 @@ pub fn remove_worktree(
     let checked = checked_linked_worktree(project_path, worktree_path)?;
     let wt_buf = checked.clone().unwrap_or_else(|| std::path::PathBuf::from(worktree_path));
     let wt = wt_buf.as_path();
+    // The workspace, when the worktree is really in it: its folder is then
+    // moved from the opened folder it is in, and only while that is still in
+    // the workspace.
+    let within = dunce::canonicalize(project_path).ok().filter(|p| wt.starts_with(p)).map(|p| p.to_string_lossy().into_owned());
 
     if checked.is_some() && wt.exists() {
         // Rename to a temp name so the UI path disappears instantly
-        let temp_name = format!(
-            ".k2so-delete-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-        );
+        let temp_name = format!(".k2so-delete-{}", uuid::Uuid::new_v4().simple());
         let temp_path = wt.parent().unwrap_or(wt).join(&temp_name);
+        let moved = match &within {
+            Some(ws) => crate::workspace::own_file::rename(ws, wt, &temp_path).is_ok(),
+            None => std::fs::rename(wt, &temp_path).is_ok(),
+        };
 
-        if std::fs::rename(wt, &temp_path).is_ok() {
+        if moved {
             // Prune git metadata (detach the worktree ref)
             let _ = crate::git_safe::git(project_path)
                 .args(["worktree", "prune"])
@@ -608,6 +622,9 @@ pub fn remove_worktree(
         .args(["worktree", "prune"])
         .output();
     if checked.is_some() && wt.exists() {
+        if let Some(ws) = &within {
+            crate::workspace::own_file::own_dir(ws, wt).map_err(|e| format!("worktree NOT removed: {e}"))?;
+        }
         crate::safe_delete::trash(wt).map_err(|e| {
             format!(
                 "worktree trash failed: {} (worktree NOT removed; the dir is intact at {})",

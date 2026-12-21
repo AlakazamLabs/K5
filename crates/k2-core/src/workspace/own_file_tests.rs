@@ -980,3 +980,36 @@ fn a_delete_takes_nothing_through_a_linked_folder() {
         assert!(!work("done").join("task.md").exists() && work("inbox").join("task.md").exists());
     }
 }
+
+/// Approving a review takes finished items from the workspace only.
+#[test]
+fn an_approved_review_takes_nothing_through_a_linked_folder() {
+    use crate::git_fixture::git;
+    let p = Place::new("fence");
+    p.role_here();
+    let work = |f: &str| crate::workspace::scheduler::agent_work_dir(&p.path(), "billing", f);
+    git(&p.ws, &["init", "-q"]);
+    fs::write(p.ws.join("a.txt"), "one\n").unwrap();
+    git(&p.ws, &["add", "a.txt"]);
+    git(&p.ws, &["commit", "-q", "-m", "init"]);
+    let approve = |task: &str| {
+        let branch = format!("agent/helper/{task}");
+        git(&p.ws, &["checkout", "-q", "-b", &branch]);
+        fs::write(p.ws.join(task), "work\n").unwrap();
+        git(&p.ws, &["add", task]);
+        git(&p.ws, &["commit", "-q", "-m", task]);
+        git(&p.ws, &["checkout", "-q", "main"]);
+        crate::workspace::reviews::review_approve(p.path(), branch, "billing".into()).expect("approved");
+        assert!(p.ws.join(task).is_file(), "{task} is merged");
+    };
+    let done = work("done").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+    let out = p.linked_dir(&done, "notes/done");
+    fs::write(out.join("plan.md"), "theirs").unwrap();
+    approve("first");
+    assert_eq!(fs::read_to_string(out.join("plan.md")).unwrap(), "theirs");
+    fs::remove_file(work("done")).unwrap();
+    fs::create_dir_all(work("done")).unwrap();
+    fs::write(work("done").join("task.md"), "mine\n").unwrap();
+    approve("second");
+    assert!(!work("done").join("task.md").exists(), "its own finished item is taken");
+}
