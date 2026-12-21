@@ -10,7 +10,8 @@
 //! 0660) and the VMM owns none of them. The VMM does own its jail folder
 //! (the jailer makes it so) and could re-project that; anything it creates
 //! there is its uid's, so a small **user quota** on the VMM's uid
-//! ([`VMM_USER_QUOTA`]) caps it whatever project it sets.
+//! ([`VMM_USER_QUOTA`], [`VMM_USER_INODES`]) caps it whatever project it
+//! sets.
 //!
 //! Ready ([`mount_ready`]) reads the live mount: the data volume must be
 //! XFS mounted with `prjquota` and `usrquota`, and the kernel must say
@@ -25,6 +26,9 @@ use std::path::Path;
 pub const PROJECT_HEADROOM: u64 = 1 << 30;
 /// The VMM's own files (its sockets, the jailer's copy of its binary).
 pub const VMM_USER_QUOTA: u64 = 64 << 20;
+/// How many files and folders the VMM's uid may have (blocks don't count
+/// empty ones). The jailer and Firecracker make about a dozen.
+pub const VMM_USER_INODES: u64 = 256;
 
 /// Which quota.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub trait VmQuota {
     fn set_project(&self, fd: &dyn AsRawFd, id: u32) -> Result<(), String>;
     /// `kind`'s hard block limit for `id`, in bytes; 0 clears it.
     fn set_limit(&self, kind: QuotaKind, id: u32, bytes: u64) -> Result<(), String>;
+    /// `kind`'s hard limit on files and folders for `id`; 0 clears it.
+    fn set_inode_limit(&self, kind: QuotaKind, id: u32, n: u64) -> Result<(), String>;
     /// Bytes `kind`'s `id` holds now.
     fn used(&self, kind: QuotaKind, id: u32) -> Result<u64, String>;
     /// What `kind`'s `id` holds once the volume's deferred frees are
@@ -114,6 +120,8 @@ struct FsDiskQuota {
 const FS_DQUOT_VERSION: i8 = 1;
 const FS_USER_QUOTA: i8 = 1;
 const FS_PROJ_QUOTA: i8 = 2;
+const FS_DQ_ISOFT: u16 = 1 << 0;
+const FS_DQ_IHARD: u16 = 1 << 1;
 const FS_DQ_BSOFT: u16 = 1 << 2;
 const FS_DQ_BHARD: u16 = 1 << 3;
 const USRQUOTA: u32 = 0;
@@ -225,6 +233,19 @@ impl VmQuota for FsQuota {
         quotactl_fd(&self.fs, qcmd(Q_XSETQLIM, kind), id, (&mut q as *mut FsDiskQuota).cast()).map_err(|e| format!("set the {kind:?} limit for {id}: {e}"))
     }
 
+    fn set_inode_limit(&self, kind: QuotaKind, id: u32, n: u64) -> Result<(), String> {
+        let mut q = FsDiskQuota {
+            version: FS_DQUOT_VERSION,
+            flags: if kind == QuotaKind::Project { FS_PROJ_QUOTA } else { FS_USER_QUOTA },
+            fieldmask: FS_DQ_IHARD | FS_DQ_ISOFT,
+            id,
+            ino_hardlimit: n,
+            ino_softlimit: n,
+            ..Default::default()
+        };
+        quotactl_fd(&self.fs, qcmd(Q_XSETQLIM, kind), id, (&mut q as *mut FsDiskQuota).cast()).map_err(|e| format!("set the {kind:?} file limit for {id}: {e}"))
+    }
+
     fn used(&self, kind: QuotaKind, id: u32) -> Result<u64, String> {
         let mut q = FsDiskQuota::default();
         match quotactl_fd(&self.fs, qcmd(Q_XGETQUOTA, kind), id, (&mut q as *mut FsDiskQuota).cast()) {
@@ -255,6 +276,9 @@ impl VmQuota for NoQuota {
         Err(self.0.clone())
     }
     fn set_limit(&self, _kind: QuotaKind, _id: u32, _bytes: u64) -> Result<(), String> {
+        Err(self.0.clone())
+    }
+    fn set_inode_limit(&self, _kind: QuotaKind, _id: u32, _n: u64) -> Result<(), String> {
         Err(self.0.clone())
     }
     fn used(&self, _kind: QuotaKind, _id: u32) -> Result<u64, String> {
@@ -357,6 +381,7 @@ pub mod testing {
         /// (inode, project) for each `set_project`.
         pub projects: RefCell<Vec<(u64, u32)>>,
         pub limits: RefCell<Vec<(QuotaKind, u32, u64)>>,
+        pub inode_limits: RefCell<Vec<(QuotaKind, u32, u64)>>,
         /// Usage to report (else 0).
         pub usage: RefCell<BTreeMap<(u8, u32), u64>>,
         /// `set_project` fails (a filesystem without projects).
@@ -394,6 +419,10 @@ pub mod testing {
         }
         fn set_limit(&self, kind: QuotaKind, id: u32, bytes: u64) -> Result<(), String> {
             self.limits.borrow_mut().push((kind, id, bytes));
+            Ok(())
+        }
+        fn set_inode_limit(&self, kind: QuotaKind, id: u32, n: u64) -> Result<(), String> {
+            self.inode_limits.borrow_mut().push((kind, id, n));
             Ok(())
         }
         fn used(&self, kind: QuotaKind, id: u32) -> Result<u64, String> {

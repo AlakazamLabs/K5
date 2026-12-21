@@ -44,7 +44,7 @@
 //!
 //! [`teardown`] (Release, and after a failed `prepare`), in the Steward's
 //! order: deletes the jail tree depth-first through fds, never following a
-//! link, at most [`TREE_DEPTH_MAX`] deep and [`TREE_ENTRIES_MAX`] entries;
+//! link, at most [`TREE_DEPTH_MAX`] deep, [`TREE_ENTRIES_MAX`] entries a run;
 //! then each kept file goes back to project 0, is cut back to its
 //! attach-time size if it grew, and is given back to root (`fchown 0:0`,
 //! `fchmod 0600`, which also drops any set-id bit); then, only if all of
@@ -60,7 +60,7 @@ use std::path::{Component, Path, PathBuf};
 use k2_node_proto::admin::AdminRefusal;
 
 use super::vm::{DiskPlan, FileId, VerifiedImage, VmPlan, VmUids};
-use super::vmquota::{QuotaKind, VmQuota, PROJECT_HEADROOM, VMM_USER_QUOTA};
+use super::vmquota::{QuotaKind, VmQuota, PROJECT_HEADROOM, VMM_USER_INODES, VMM_USER_QUOTA};
 
 pub const VM_DISK_BAD: &str = "vm_disk_bad";
 /// The VM's project or the VMM's uid already holds blocks.
@@ -69,8 +69,11 @@ pub const VM_DISK_MISSING: &str = "vm_disk_missing";
 pub const VM_KEY_IN_USE: &str = super::vmlease::VM_KEY_IN_USE;
 /// The empty cache an account's first job with that cache starts from.
 pub const CACHE_TEMPLATE: &str = "cache.ext4";
-/// Teardown's limits on what a VMM may have left in its jail.
-pub const TREE_DEPTH_MAX: usize = 16;
+/// How deep a VMM's tree may be: deeper than the folders it may have
+/// ([`VMM_USER_INODES`]), so no tree of a VMM's is ever too deep to delete.
+pub const TREE_DEPTH_MAX: usize = VMM_USER_INODES as usize + 16;
+/// How many entries one teardown deletes. More (hard links to one file
+/// take no inode) are left to the next one, which goes on from there.
 pub const TREE_ENTRIES_MAX: usize = 4096;
 
 fn bad(m: impl Into<String>) -> AdminRefusal {
@@ -352,6 +355,7 @@ pub fn prepare(data_dir: &Path, plan: &VmPlan, image: &VerifiedImage, uids: VmUi
     }
     q.set_limit(QuotaKind::Project, uids.gid, budget).map_err(bad)?;
     q.set_limit(QuotaKind::User, uids.vmm, VMM_USER_QUOTA).map_err(bad)?;
+    q.set_inode_limit(QuotaKind::User, uids.vmm, VMM_USER_INODES).map_err(bad)?;
     let data = walk(data_dir, depth(data_dir))?;
     let jail_base = mkdir_at(&data, "jail", 0o711, false)?;
     let fc = mkdir_at(&jail_base, "firecracker", 0o700, false)?;
@@ -529,7 +533,7 @@ fn empty(dir: &OwnedFd, depth: usize, count: &mut usize) -> Result<(), String> {
     for n in names(dir).map_err(|e| e.message)? {
         *count += 1;
         if *count > TREE_ENTRIES_MAX {
-            return Err(format!("the jail holds over {TREE_ENTRIES_MAX} entries"));
+            return Err(format!("{TREE_ENTRIES_MAX} entries of the jail deleted, and more left for the next try"));
         }
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: a valid dir fd, C string and out-pointer.
@@ -632,6 +636,9 @@ pub fn teardown(data_dir: &Path, key: &str, kept: &[(PathBuf, u64)], uids: VmUid
             if let Err(e) = q.set_limit(kind, id, 0) {
                 errs.push(e);
             }
+        }
+        if let Err(e) = q.set_inode_limit(QuotaKind::User, uids.vmm, 0) {
+            errs.push(e);
         }
     }
     if errs.is_empty() {
@@ -779,6 +786,7 @@ mod tests {
         let budget = PROJECT_HEADROOM + 8 + 6 + 3 * 4096 + 2048;
         assert_eq!(f.q.limit_of(QuotaKind::Project, g), Some(budget));
         assert_eq!(f.q.limit_of(QuotaKind::User, u), Some(VMM_USER_QUOTA));
+        assert_eq!(*f.q.inode_limits.borrow(), [(QuotaKind::User, u, VMM_USER_INODES)]);
         for n in ["", "vmlinux", "rootfs.ext4", "toolchain.ext4", "scratch.ext4", "cache0.ext4", "vm.json"] {
             assert_eq!(f.q.project_of(ino(&j.join(n))), Some(g), "{n:?} in the VM's project");
         }
@@ -817,6 +825,7 @@ mod tests {
         assert_eq!(f.q.project_of(ino(&cache)), Some(0), "back in project 0");
         assert_eq!(f.q.limit_of(QuotaKind::Project, g), Some(0), "cleared");
         assert_eq!(f.q.limit_of(QuotaKind::User, u), Some(0), "cleared");
+        assert_eq!(f.q.inode_limits.borrow().last(), Some(&(QuotaKind::User, u, 0)), "cleared");
         assert_eq!(std::fs::read(&cache).unwrap(), vec![0u8; 2048], "kept");
         assert!(
             f.image.rootfs().exists() && f.data.join("templates").exists(),
@@ -927,6 +936,34 @@ mod tests {
         assert_ne!(f.q.limit_of(QuotaKind::User, f.uids.vmm), Some(0));
     }
 
+    /// The most a VMM can leave is always deleted: folders as deep as its
+    /// file limit allows in one teardown, and any number of entries (hard
+    /// links to one file) a part at a time.
+    #[test]
+    fn whatever_a_vmm_leaves_is_deleted_in_the_end() {
+        let f = fx("most");
+        let p = plan(&f);
+        prepare(&f.data, &p, &f.image, f.uids, b"{}", &f.q).unwrap();
+        let mut d = p.jail_root.clone();
+        for _ in 0..VMM_USER_INODES {
+            d = d.join("d");
+        }
+        mkdir(&d, 0o700);
+        teardown(&f.data, KEY, &sized(&p), f.uids, &f.q).unwrap();
+        assert!(!p.jail_root.exists());
+
+        prepare(&f.data, &p, &f.image, f.uids, b"{}", &f.q).unwrap();
+        let one = p.jail_root.join("one");
+        std::fs::write(&one, b"").unwrap();
+        for i in 0..TREE_ENTRIES_MAX {
+            std::fs::hard_link(&one, p.jail_root.join(format!("l{i}"))).unwrap();
+        }
+        let e = teardown(&f.data, KEY, &sized(&p), f.uids, &f.q).unwrap_err();
+        assert!(e.contains("more left for the next try"), "{e}");
+        teardown(&f.data, KEY, &sized(&p), f.uids, &f.q).unwrap();
+        assert!(!p.jail_root.exists());
+    }
+
     /// Checks, at each limit, that no file of the VM exists yet.
     struct BeforeFiles<'a> {
         q: &'a Recorded,
@@ -943,6 +980,12 @@ mod tests {
                 assert!(!self.key_dir.exists() && !self.caches.exists(), "{kind:?} limit set after a file");
             }
             self.q.set_limit(kind, id, bytes)
+        }
+        fn set_inode_limit(&self, kind: QuotaKind, id: u32, n: u64) -> Result<(), String> {
+            if n != 0 {
+                assert!(!self.key_dir.exists(), "{kind:?} file limit set after a file");
+            }
+            self.q.set_inode_limit(kind, id, n)
         }
         fn used(&self, kind: QuotaKind, id: u32) -> Result<u64, String> {
             self.q.used(kind, id)
@@ -1080,6 +1123,14 @@ mod tests {
         let d = File::open(&j).unwrap();
         let q = super::super::vmquota::FsQuota::open(&j).unwrap();
         say("root_chproj", q.set_project(&d, 0).map(|()| "ok".to_string()).unwrap_or_else(|e| e));
+        // Empty files hold no blocks: the file limit stops them.
+        let made = |i: u32| std::fs::OpenOptions::new().write(true).create_new(true).open(j.join(format!("e{i}")));
+        let (n, e) = (0..100_000).find_map(|i| made(i).err().map(|e| (i, e))).unwrap();
+        say("own_files", n);
+        say("files_err", format!("{:?}", e.kind()));
+        for i in 0..n {
+            std::fs::remove_file(j.join(format!("e{i}"))).unwrap();
+        }
         let x = std::fs::OpenOptions::new().write(true).create_new(true).open(j.join("x")).unwrap();
         let (n, e) = fill(&x, 0, 1 << 30);
         say("own_bytes", n);
@@ -1138,6 +1189,9 @@ mod tests {
         assert_eq!(vmm["root_chproj"], "ok", "its own folder: it may");
         let own: u64 = vmm["own_bytes"].parse().unwrap();
         assert!(own <= VMM_USER_QUOTA, "{vmm:?}");
+        let files: u64 = vmm["own_files"].parse().unwrap();
+        assert!(files > 100 && files < VMM_USER_INODES, "{vmm:?}");
+        assert!(vmm["files_err"].contains("QuotaExceeded"), "{vmm:?}");
         assert!(vmm["own_err"].contains("QuotaExceeded") || vmm["own_err"].contains("StorageFull"), "{vmm:?}");
         let held = q.used(QuotaKind::Project, g).unwrap();
         eprintln!("project {g} holds {held}; uid {u} holds {}", q.used(QuotaKind::User, u).unwrap());
