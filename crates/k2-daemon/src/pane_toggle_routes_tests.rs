@@ -510,6 +510,7 @@ fn the_generic_workspace_write_refuses_the_override() {
 
 /// The cell socket's reads take the caller from the session's passport: a
 /// session that isn't live fails closed, as an agent.
+#[cfg(unix)]
 #[test]
 fn a_cell_read_without_a_live_session_is_an_agent() {
     let principal = crate::session_token::HookPrincipal { workspace_uuid: "ws-cell".into(), agent_address: "a".into() };

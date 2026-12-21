@@ -544,6 +544,7 @@ pub(crate) fn pane_caller(path: &str, query: &str, bearer: Option<&str>, owner_t
 /// session's passport ([`crate::sidecar_routes::caller_from_session`]),
 /// then a shell passport with no live session is an agent ([`classify`]),
 /// as [`pane_caller`] does on TCP.
+#[cfg(unix)]
 pub(crate) fn cell_caller(session_id: &str, principal: &crate::session_token::HookPrincipal) -> Caller {
     let caller = crate::sidecar_routes::caller_from_session(session_id, principal);
     classify(caller, is_live(session_id))

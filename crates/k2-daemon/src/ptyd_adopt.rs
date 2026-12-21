@@ -760,6 +760,7 @@ mod tests {
 /// pane keeps its printed screen on a resize; a raw one, or any other
 /// session, clears. The store is read and its guard dropped
 /// before the flag (which takes the Term lock) is set.
+#[cfg(unix)]
 fn keep_screen_if_pane(session: &k2_core::terminal::DaemonPtySession) {
     use k2_core::pane::sessions::{self, PaneState};
     let sid = session.session_id.to_string();
