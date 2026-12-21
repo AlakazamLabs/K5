@@ -46,6 +46,10 @@ pub struct Status {
     /// Mac no-lan proxies running now.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub no_lan_proxies: u32,
+    /// What root says of VMs here ([`crate::admin::vm::ReadyMicroVm::line`]),
+    /// asked every minute. Absent: this node has no `[microvm]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vms: Option<String>,
     /// Shown while pending.
     pub sas: Option<String>,
     pub notes: Vec<String>,

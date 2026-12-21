@@ -1074,6 +1074,30 @@ mod tests {
         assert_eq!(offered(&n, &t), LINUX);
     }
 
+    /// The status file has root's own words on VMs here, from the start and
+    /// within a probe of a change, and no word on a node with no
+    /// `[microvm]`.
+    #[tokio::test]
+    async fn the_status_says_what_root_says_of_vms() {
+        let r = root(Guest::Hangs);
+        let not = |why: &str| ReadyMicroVm { ready: false, why: Some(why.into()), ..ready_vm() };
+        *r.microvm.lock().unwrap() = Some(not("nested virtualisation is on"));
+        let (n, _d) = node_with("vmstatus", &r, true).await;
+        n.write_status();
+        let says = || crate::status::read(&n.layout().status()).unwrap().vms;
+        assert_eq!(says().as_deref(), Some("none starts here: nested virtualisation is on"));
+        for (root_says, want) in [
+            (Some(ReadyMicroVm { net_why: Some("no [microvm.net]".into()), ..ready_vm() }), Some("ready, network none only: no [microvm.net]")),
+            (Some(ReadyMicroVm { networks: vec![VmNetwork::None, VmNetwork::Public], ..ready_vm() }), Some("ready, network none or public")),
+            (Some(not("the clock is not synced")), Some("none starts here: the clock is not synced")),
+            (None, None),
+        ] {
+            *r.microvm.lock().unwrap() = root_says;
+            n.refresh_exec_stdin().await;
+            assert_eq!(says().as_deref(), want);
+        }
+    }
+
     /// How an assigned job ended: (state, reason, exit code).
     type Ended = (JobState, Option<String>, Option<i32>);
 

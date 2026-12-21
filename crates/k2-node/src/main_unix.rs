@@ -552,6 +552,9 @@ fn cmd_status(a: &Args) -> Result<(), String> {
     if let Some(line) = no_lan_line(s.no_lan.as_deref(), s.no_lan_proxies) {
         println!("{line}");
     }
+    if let Some(l) = &s.vms {
+        println!("VMs: {l}");
+    }
     if !s.adopted.is_empty() {
         let mut by: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for a in &s.adopted {

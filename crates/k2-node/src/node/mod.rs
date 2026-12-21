@@ -290,6 +290,8 @@ pub struct ExecCaps {
     /// executor or any error: false. Never set from the node's own
     /// options or config.
     pub microvm: bool,
+    /// Root's word on it for a person ([`Status::vms`]).
+    pub vms: Option<String>,
 }
 
 /// What the executor's `Ready` says it can do. An older one says none of
@@ -323,6 +325,7 @@ pub async fn probe_exec_caps(admin_socket: &Path) -> ExecCaps {
             netns,
             userns,
             fixed_src_mount,
+            vms: microvm.as_ref().map(crate::admin::vm::ReadyMicroVm::line),
             microvm: microvm.is_some_and(|m| m.ready),
         },
         _ => ExecCaps::default(),
@@ -765,7 +768,7 @@ impl Node {
             pkg_reqs: Mutex::new(pkgreq::Ledger::default()),
             cgroups,
             wall,
-            status: Mutex::new(Status::default()),
+            status: Mutex::new(Status { vms: probed.vms, ..Status::default() }),
             keep_awake: Mutex::new(None),
             tool_lock: tokio::sync::Mutex::new(()),
             admin_nonces: Default::default(),
@@ -870,7 +873,11 @@ impl Node {
         if self.opts.exec_stdin.is_some() || !matches!(self.wall, Wall::JobUser { .. }) {
             return false;
         }
-        let ExecCaps { stdin, job_uid, gpus, gpu_usage, gens_wall, cpu_weight, netns, userns, fixed_src_mount, microvm } = probe_exec_caps(&self.opts.admin_socket).await;
+        let ExecCaps { stdin, job_uid, gpus, gpu_usage, gens_wall, cpu_weight, netns, userns, fixed_src_mount, microvm, vms } = probe_exec_caps(&self.opts.admin_socket).await;
+        let said = std::mem::replace(&mut self.status.lock().unwrap().vms, vms.clone());
+        if said != vms {
+            self.write_status();
+        }
         let mut changed = self.exec_stdin.swap(stdin, std::sync::atomic::Ordering::SeqCst) != stdin;
         if self.opts.exec_job_uid.is_none() {
             changed |= self.exec_job_uid.swap(job_uid, std::sync::atomic::Ordering::SeqCst) != job_uid;

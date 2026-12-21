@@ -314,6 +314,20 @@ pub struct ReadyMicroVm {
     pub why: Option<String>,
 }
 
+impl ReadyMicroVm {
+    /// One line for a person (`k2-node status`): whether VMs start here,
+    /// with which networks, and why not.
+    pub fn line(&self) -> String {
+        if !self.ready {
+            return format!("none starts here: {}", self.why.as_deref().unwrap_or("root gives no reason"));
+        }
+        if self.networks.contains(&VmNetwork::Public) {
+            return "ready, network none or public".into();
+        }
+        format!("ready, network none only: {}", self.net_why.as_deref().unwrap_or("root gives no reason"))
+    }
+}
+
 /// [`ReadyMicroVm`] from root's config and what it sees. Pure. `quota`:
 /// each VM's disks can be held to a project quota on `data_dir`. Fail
 /// closed until it can. `net`: may VMs get `public`
