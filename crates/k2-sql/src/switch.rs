@@ -257,10 +257,64 @@ pub(crate) fn before_the_next_hold(then: impl FnOnce() + 'static) {
     BEFORE_HOLD.set(Some(Box::new(then)));
 }
 
+/// What this thread has of one database.
+#[derive(Default)]
+struct Here {
+    db: String,
+    /// Holds this thread took ([`DbBusy::take`], and each step inside one).
+    own: usize,
+    /// How often it is inside a [`Detached`] hold ([`Entered`], and each step
+    /// inside one).
+    entered: usize,
+}
+
+/// Which hold a [`DbBusy`] or an [`Entered`] counts on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    /// This thread's: the database is free when the last of them is dropped.
+    Own,
+    /// A [`Detached`] hold's: only that one frees the database.
+    Entered,
+}
+
+impl Here {
+    fn count(&mut self, part: Part) -> &mut usize {
+        match part {
+            Part::Own => &mut self.own,
+            Part::Entered => &mut self.entered,
+        }
+    }
+}
+
 thread_local! {
-    /// What this thread holds, and how many times: a step inside another one
-    /// goes on, and the lock is free when the last of them is dropped.
-    static HELD: std::cell::RefCell<Vec<(String, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What this thread has: a step inside another one goes on.
+    static HELD: std::cell::RefCell<Vec<Here>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn count_in(db: &str, part: Part) {
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        let i = h.iter().position(|x| x.db == db).unwrap_or_else(|| {
+            h.push(Here { db: db.to_string(), ..Here::default() });
+            h.len() - 1
+        });
+        *h[i].count(part) += 1;
+    });
+}
+
+/// `true`: that was the last one of its part.
+fn count_out(db: &str, part: Part) -> bool {
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        let Some(i) = h.iter().position(|x| x.db == db) else { return false };
+        let n = h[i].count(part);
+        *n -= 1;
+        let last = *n == 0;
+        if h[i].own == 0 && h[i].entered == 0 {
+            h.remove(i);
+        }
+        last
+    })
 }
 
 /// How [`DbBusy::hold`]'s refusal begins: the database's name follows.
@@ -280,16 +334,21 @@ const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 #[derive(Debug)]
 pub(crate) struct DbBusy {
     db: String,
+    part: Part,
     /// Dropped on the thread it was taken on.
     _here: std::marker::PhantomData<*const ()>,
 }
 impl DbBusy {
-    fn new(db: &str) -> Self {
-        Self { db: db.to_string(), _here: std::marker::PhantomData }
+    /// One more of `part` on this thread.
+    fn new(db: &str, part: Part) -> Self {
+        count_in(db, part);
+        Self { db: db.to_string(), part, _here: std::marker::PhantomData }
     }
-    /// Once more, when this thread holds it already.
+    /// Once more, when this thread holds it already or is inside a
+    /// [`Detached`] hold of it.
     fn again(db: &str) -> Option<Self> {
-        HELD.with(|h| h.borrow_mut().iter_mut().find(|(d, _)| d == db).map(|(_, n)| *n += 1)).map(|()| Self::new(db))
+        let part = HELD.with(|h| h.borrow().iter().find(|x| x.db == db).map(|x| if x.own > 0 { Part::Own } else { Part::Entered }))?;
+        Some(Self::new(db, part))
     }
     /// At once, or an error, on the thread that has it too: for the start of
     /// a change, which is never part of another. A step inside a change asks
@@ -301,8 +360,7 @@ impl DbBusy {
                 "busy: another change to {db} is running (a switch, migrate, dump, restore, drop, grant, role step, App connect or Postgres move); try again when it ends"
             )));
         }
-        HELD.with(|h| h.borrow_mut().push((db.to_string(), 1)));
-        Ok(Self::new(db))
+        Ok(Self::new(db, Part::Own))
     }
     /// At once, or an error for the person who asked: for a step that holds
     /// something others wait for (`db drop`).
@@ -361,13 +419,7 @@ impl DbBusy {
 }
 impl Drop for DbBusy {
     fn drop(&mut self) {
-        let last = HELD.with(|h| {
-            let mut h = h.borrow_mut();
-            let Some(i) = h.iter().position(|(d, _)| *d == self.db) else { return false };
-            h[i].1 -= 1;
-            (h[i].1 == 0).then(|| h.remove(i)).is_some()
-        });
-        if last {
+        if count_out(&self.db, self.part) && self.part == Part::Own {
             switching().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.db);
         }
     }
@@ -392,28 +444,14 @@ pub(crate) struct Entered {
 impl Entered {
     /// Only for whoever has the [`Detached`] hold of `db`.
     pub(crate) fn new(db: &str) -> Self {
-        HELD.with(|h| {
-            let mut h = h.borrow_mut();
-            match h.iter_mut().find(|(d, _)| d == db) {
-                Some((_, n)) => *n += 1,
-                None => h.push((db.to_string(), 1)),
-            }
-        });
+        count_in(db, Part::Entered);
         Self { db: db.to_string(), _here: std::marker::PhantomData }
     }
 }
 impl Drop for Entered {
     fn drop(&mut self) {
         // The hold itself is the worker's: only this thread is out of it.
-        HELD.with(|h| {
-            let mut h = h.borrow_mut();
-            if let Some(i) = h.iter().position(|(d, _)| *d == self.db) {
-                h[i].1 -= 1;
-                if h[i].1 == 0 {
-                    h.remove(i);
-                }
-            }
-        });
+        count_out(&self.db, Part::Entered);
     }
 }
 

@@ -23,9 +23,19 @@ use k2_core::product_name;
 /// What `--acknowledge-failed` writes in front of a failed row's error.
 pub const ACK_PREFIX: &str = "acknowledged: ";
 
+/// What the worker is at.
+#[derive(Debug)]
+enum Work {
+    /// This database moves, and the worker holds it.
+    Holding(String),
+    /// Between two databases of a batch, on the way to this one: the worker
+    /// holds neither.
+    Transitioning(String),
+}
+
 #[derive(Debug, Default)]
 struct Worker {
-    busy: Option<String>,
+    busy: Option<Work>,
     failed: Option<String>,
 }
 
@@ -55,15 +65,18 @@ pub struct Busy {
 impl Busy {
     /// The next database of a batch (`--all`): the last one is free again,
     /// this one is held for its own move. `wait`: for a change that is
-    /// running on it.
+    /// running on it. After an error the worker holds no database, and stays
+    /// taken until this goes.
     pub fn next(&mut self, db: &str, wait: std::time::Duration) -> Result<(), String> {
+        // First, so nobody goes on inside a hold that is gone.
+        lock().busy = Some(Work::Transitioning(db.to_string()));
         self.db_lock = None;
         let until = std::time::Instant::now() + wait;
         loop {
             match crate::switch::DbBusy::take_detached(db) {
                 Ok(l) => {
                     self.db_lock = Some(l);
-                    lock().busy = Some(db.to_string());
+                    lock().busy = Some(Work::Holding(db.to_string()));
                     return Ok(());
                 }
                 Err(_) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(200)),
@@ -166,15 +179,17 @@ fn take(db: &str, during_recovery: bool) -> Result<Busy, String> {
             ));
         }
     }
-    if let Some(b) = &w.busy {
-        return Err(format!("busy: a move of {b} is running"));
+    match &w.busy {
+        Some(Work::Holding(b)) => return Err(format!("busy: a move of {b} is running")),
+        Some(Work::Transitioning(b)) => return Err(format!("busy: a move of {b} is about to start")),
+        None => {}
     }
     // The database's own change lock too, for the whole move: no migrate,
     // restore, drop, grant, role step, App connect or switch of it meanwhile.
     // A claim that isn't one database (`prepare-live 17`, `rollback-sweep`)
     // can't match a database's name.
     let db_lock = crate::switch::DbBusy::take_detached(db).map_err(|e| e.hint())?;
-    w.busy = Some(db.to_string());
+    w.busy = Some(Work::Holding(db.to_string()));
     Ok(Busy { db_lock: Some(db_lock) })
 }
 
@@ -190,7 +205,7 @@ pub(crate) enum Inside {
 /// asks for the database (what a restore left waiting, first of all) would
 /// wait for the very move it is part of and be left out.
 pub(crate) fn entered(db: &str) -> Option<crate::switch::Entered> {
-    (lock().busy.as_deref() == Some(db)).then(|| crate::switch::Entered::new(db))
+    matches!(&lock().busy, Some(Work::Holding(b)) if b == db).then(|| crate::switch::Entered::new(db))
 }
 
 /// The database for the way back, on this thread: inside the worker's hold
@@ -214,8 +229,11 @@ pub fn begin_recovery(db: &str) -> Result<Busy, String> {
     take(db, true)
 }
 
+/// The database that moves now, or the next one of a batch.
 pub fn busy() -> Option<String> {
-    lock().busy.clone()
+    lock().busy.as_ref().map(|w| match w {
+        Work::Holding(db) | Work::Transitioning(db) => db.clone(),
+    })
 }
 
 /// Record a finished move's outcome (a `failed` one latches).
@@ -330,6 +348,49 @@ mod tests {
         assert!(free("ws_b") && free("ws_c"));
         drop(b);
         assert!(busy().is_none());
+        reset_for_tests();
+    }
+
+    /// Between two databases of a batch, and after the next one couldn't be
+    /// had, the worker holds none: nobody goes on inside a hold of the last
+    /// one, which is free, and no other move starts.
+    #[test]
+    fn between_two_databases_a_batch_holds_none() {
+        let _home = k2_core::test_env::TempHome::new();
+        let _g = crate::sql_server_test_lock();
+        k2_core::db::init_for_tests();
+        reset_for_tests();
+        let free = |db: &'static str| std::thread::spawn(move || crate::switch::DbBusy::take(db).is_ok()).join().unwrap();
+        let holds_none = |when: &str| {
+            assert!(free("ws_a"), "{when}: the last one is free");
+            assert!(entered("ws_a").is_none() && entered("ws_c").is_none(), "{when}: inside no hold");
+            assert!(matches!(inside("ws_a"), Ok(Inside::Own(_))), "{when}: a step takes it itself");
+            assert!(free("ws_a"), "{when}: and lets it go");
+            let e = begin("ws_b").unwrap_err();
+            assert_eq!((refusal_code(&e), busy().as_deref()), ("upgrade_in_progress", Some("ws_c")), "{when}: {e}");
+        };
+        let other = crate::switch::DbBusy::take("ws_c").unwrap();
+
+        let mut b = begin("ws_a").unwrap();
+        assert!(entered("ws_a").is_some());
+        assert!(b.next("ws_c", std::time::Duration::ZERO).is_err());
+        holds_none("after an error");
+        drop(b);
+        assert!(busy().is_none());
+
+        let mut b = begin("ws_a").unwrap();
+        let waiting = std::thread::spawn(move || b.next("ws_c", std::time::Duration::from_secs(60)).map(|()| b));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !free("ws_a") {
+            assert!(std::time::Instant::now() < until, "the batch never went on");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        holds_none("while it waits");
+        drop(other);
+        let b = waiting.join().unwrap().expect("the next one, once it was free");
+        assert!(entered("ws_c").is_some() && entered("ws_a").is_none() && !free("ws_c"));
+        drop(b);
+        assert!(busy().is_none() && free("ws_a") && free("ws_c"));
         reset_for_tests();
     }
 

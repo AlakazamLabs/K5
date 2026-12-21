@@ -416,6 +416,44 @@ fn the_lock_is_its_threads_own_and_another_waits_or_is_refused() {
     assert!(DbBusy::wait("lock_db", std::time::Duration::ZERO).is_none());
 }
 
+/// A thread's own hold frees the database when its last part is dropped, and
+/// a worker's entered beside it doesn't count, whichever goes first.
+#[test]
+fn a_threads_own_hold_frees_the_database_whatever_is_entered() {
+    let (own, entered) = (DbBusy::take("part_db").expect("free"), Entered::new("part_db"));
+    drop(own);
+    assert!(!is_held("part_db"), "its own hold is gone, so it is free");
+    drop(entered);
+    assert!(!is_held("part_db"));
+    let (own, entered) = (DbBusy::take("part_db").expect("free"), Entered::new("part_db"));
+    let step = DbBusy::hold("part_db").expect("a step");
+    drop(entered);
+    drop(own);
+    assert!(is_held("part_db"), "a step of its own goes on");
+    drop(step);
+    assert!(!is_held("part_db"));
+}
+
+/// A step inside a worker's hold never frees the database, whether it or the
+/// entered around it goes first: only the worker's own end does.
+#[test]
+fn a_step_inside_a_workers_hold_never_frees_the_database() {
+    let worker = DbBusy::take_detached("step_db").expect("free");
+    let entered = Entered::new("step_db");
+    let step = DbBusy::hold("step_db").expect("a step");
+    drop(entered);
+    assert!(is_held("step_db"));
+    drop(step);
+    assert!(is_held("step_db"), "the worker has it still");
+    let entered = Entered::new("step_db");
+    let step = DbBusy::hold("step_db").expect("a step");
+    drop(step);
+    drop(entered);
+    assert!(is_held("step_db") && DbBusy::wait("step_db", std::time::Duration::ZERO).is_none(), "the worker's, and this thread is out of it");
+    drop(worker);
+    assert!(!is_held("step_db"));
+}
+
 fn role_of_the_agents(name: &str) {
     use crate::db_roles::record::{insert, Role};
     insert(&Role {
