@@ -419,6 +419,33 @@ fn insert_preset(command: &str, sort_order: i64, inject_flow: Option<&str>) -> S
     id
 }
 
+/// The first message to a saved preset's program that prints nothing goes at
+/// once: K5 waits for a prompt only where a model's test has shown one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_message_to_a_silent_preset_waits_for_no_prompt() {
+    let env = setup();
+    write_recorder(&env.home, "silent-keeper");
+    let ws = seed_custom_ws(&env.home, "silent-ws");
+    let preset = insert_preset("silent-keeper", 977, None);
+    k2_core::db::shared().lock().execute("UPDATE projects SET default_agent = ?1 WHERE id = ?2", params![preset, ws.id]).expect("choose it");
+    let path = ws.path.to_string_lossy().into_owned();
+    tokio::task::block_in_place(|| k2_daemon::pinned_chat::ensure_pinned_chat(&path, false, false)).expect("start the agent");
+
+    let marker = format!("silent-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let at = Instant::now();
+    let mut p = HashMap::new();
+    p.insert("addr".to_string(), "silent-ws".to_string());
+    p.insert("text".to_string(), marker.clone());
+    p.insert("via".to_string(), "compose".to_string());
+    let resp = k2_daemon::overlay_routes::dispatch_post("/cli/thread/post", &p, b"");
+    assert!(resp.status.starts_with("200"), "thread post: {} {}", resp.status, resp.body);
+    wait_file_contains(&env.home.join("silent-keeper.log"), &marker, 60);
+    // The wait for a prompt is 30 seconds.
+    let took = at.elapsed();
+    assert!(took < Duration::from_secs(20), "the program had it after {took:?}: it waited for a prompt");
+}
+
 /// Two presets run one program. A message to the agent that was started
 /// from the second is sent with the second's keys, not the first's.
 #[cfg(unix)]

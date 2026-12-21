@@ -46,7 +46,8 @@ pub struct Started {
     pub turn_source: Option<String>,
     /// The tab's agent mark this start set, put back unless it runs.
     mark: Option<Arc<TabMark>>,
-    /// A custom model started here: the wait for its prompt, once.
+    /// An added model (one with a profile) started here: the wait for its
+    /// prompt, once. A preset a person made has none.
     waited: Option<Arc<PromptWait>>,
 }
 
@@ -89,7 +90,10 @@ impl Started {
     /// refused or fails puts the tab back as it was.
     pub fn starting(agent_name: &str, preset_id: Option<&str>) -> Started {
         let mut started = Started::load(preset_id, None);
-        started.waited = started.model.as_ref().map(|_| Arc::new(PromptWait::default()));
+        // Only an added model has shown a prompt in its test. A preset a person
+        // made may run a program that never draws one: its first message goes
+        // at once.
+        started.waited = started.model.as_ref().filter(|m| m.revision.is_some()).map(|_| Arc::new(PromptWait::default()));
         if k2_core::workspace_session_handles::is_tab_agent_name(agent_name) {
             let before = engine::is_agent_tab(agent_name);
             engine::set_agent_tab(agent_name, started.takes_messages());
@@ -317,7 +321,7 @@ pub(crate) fn after_start<T>(live: &LiveSession, then: impl FnOnce() -> T) -> T 
 /// that was just started waits for its prompt, as its test did. Typed
 /// earlier it is lost: the program isn't reading yet, and for a program K2
 /// doesn't know nothing notices that. Once per start, and never for a
-/// built-in. What is open when the wait ends is for the gates after it.
+/// built-in or a preset with no profile. What is open when the wait ends is for the gates after it.
 pub(crate) fn wait_for_start(live: &LiveSession) {
     let Some(wait) = started(&live.session_id()).and_then(|s| s.waited) else { return };
     let profile = ready_profile(live, "");

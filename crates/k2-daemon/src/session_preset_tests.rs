@@ -139,6 +139,18 @@ fn only_the_preset_rows_environment_is_a_persons() {
     assert_eq!(env.map(|e| e.len()), Some(2), "the start gets the profile's value too");
 }
 
+/// Only an added model's first message waits for its prompt: never a preset
+/// a person made, whose program may draw none, nor a built-in or a command.
+#[test]
+fn only_an_added_model_waits_for_its_prompt() {
+    k2_core::db::init_for_tests();
+    let waits = |id: Option<&str>| Started::starting("not-a-tab", id).waited.is_some();
+    assert!(waits(Some(&model("sp-agent", Some(profile())))), "an added model");
+    assert!(!waits(Some(&model("board-keeper", None))), "a preset a person made");
+    let built_in = k2_core::db_ops::presets_list().expect("presets").into_iter().find(|p| p.is_built_in == 1).expect("a built-in").id;
+    assert!(!waits(Some(&built_in)) && !waits(None), "a built-in, a plain command");
+}
+
 /// The wait for a new model's prompt is taken once: another message goes
 /// after it, never into a program still loading and never holding a lock
 /// while it waits; the one waiting doesn't wait for itself; and a wait
