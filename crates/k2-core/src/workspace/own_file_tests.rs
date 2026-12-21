@@ -1085,6 +1085,8 @@ fn a_sandboxed_session_is_remembered() {
     assert!(!held(&p.path()));
     note_sandboxed(Path::new("/somewhere/else")).expect("no workspace there");
     assert!(!held(&p.path()));
+    // A folder that is there, as a session's is.
+    fs::create_dir_all(p.ws.join("sub")).unwrap();
     note_sandboxed(&p.ws.join("sub")).expect("noted");
     assert!(held(&p.path()));
     assert!(held(&p.ws.join("sub").to_string_lossy()), "and so is a folder in it");

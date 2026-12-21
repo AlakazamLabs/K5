@@ -39,6 +39,16 @@ impl Place {
         let i = ViewInputs { home: &self.home, k2_home: &self.k2, workspace: &self.ws, tmp_dir: &self.tmp, given, own_secrets: None, launchers: &[], workspaces: Some(&workspaces) };
         default_view_in(&i, &[]).expect("the view")
     }
+
+    /// `v` without what other tests have beside this place in the temp folder
+    /// just now: a view opened around a program folder there names them.
+    fn alone(&self, mut v: FenceView) -> FenceView {
+        let temp = canon(&std::env::temp_dir());
+        for list in [&mut v.rw, &mut v.ro] {
+            list.retain(|r| Path::new(r).parent() != Some(temp.as_path()) || Path::new(r) == self.root);
+        }
+        v
+    }
 }
 
 impl Drop for Place {
@@ -62,8 +72,8 @@ fn opens(v: &FenceView, p: &Path) -> bool {
 fn a_fence_view_never_depends_on_the_sessions_path() {
     let p = Place::new("path");
     let (tools, notes) = (p.dir("tools/bin"), p.dir("notes"));
-    let plain = p.view(&p.given(&[], &[], &tools).unwrap());
-    let session = p.view(&p.given(&[("PATH", s(&notes))], &[], &tools).unwrap());
+    let plain = p.alone(p.view(&p.given(&[], &[], &tools).unwrap()));
+    let session = p.alone(p.view(&p.given(&[("PATH", s(&notes))], &[], &tools).unwrap()));
     assert_eq!(plain, session);
     assert!(opens(&session, &tools) && !opens(&session, &notes), "{:?}", session.ro);
 }

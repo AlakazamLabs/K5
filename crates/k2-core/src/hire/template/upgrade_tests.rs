@@ -278,8 +278,9 @@ fn hired_files_only(home: &crate::test_env::TempHome) -> (String, String) {
     (path, id)
 }
 
-/// A layer whose folder leads out of the workspace, or that has a second
-/// name, is left as it is (its row says why); the rest upgrades.
+/// A layer that has a second name is left as it is (its row says why), and so
+/// is one whose folder leads out of a workspace held to its folder; the rest
+/// upgrades. Where the workspace isn't held, that folder is its own.
 #[cfg(unix)]
 #[test]
 fn template_upgrade_leaves_a_file_that_is_not_the_workspaces_own() {
@@ -300,17 +301,28 @@ fn template_upgrade_leaves_a_file_that_is_not_the_workspaces_own() {
     assert_eq!(rd(&path, ".k2/wiki/Notes.md"), "# Notes v2\n", "the rest upgrades");
 
     // The context folder leads to an ordinary folder outside the workspace.
-    let (path, _) = hired_files_only(&home);
-    let context = Path::new(&path).join(".k2/context");
-    let there = elsewhere.join("context");
-    fs::rename(&context, &there).unwrap();
-    std::os::unix::fs::symlink(&there, &context).unwrap();
-    let before = fs::read_to_string(there.join("style.md")).unwrap();
-    let done = upgrade(&path, None, "user:sam", false, false).expect("upgrade");
-    assert_eq!(status(&done, "style.md"), Some("report"), "{:?}", done.rows);
-    assert_eq!(fs::read_to_string(there.join("style.md")).unwrap(), before, "the file there is as it was");
-    assert!(!there.join("style.md.proposed").exists(), "nothing is made there");
-    assert_eq!(rd(&path, ".k2/wiki/Notes.md"), "# Notes v2\n", "the rest upgrades");
+    // The mode is set here: a hire starts with one that differs by system.
+    for (mode, row) in [("fence", "report"), ("off", "replace")] {
+        let (path, _) = hired_files_only(&home);
+        let set = crate::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1 WHERE path = ?2", [mode, path.as_str()]).unwrap();
+        assert_eq!(set, 1, "the hire's row");
+        let context = Path::new(&path).join(".k2/context");
+        let there = elsewhere.join(format!("context-{mode}"));
+        fs::rename(&context, &there).unwrap();
+        std::os::unix::fs::symlink(&there, &context).unwrap();
+        let before = fs::read_to_string(there.join("style.md")).unwrap();
+        assert!(before.contains("Style v1"), "{before}");
+        let done = upgrade(&path, None, "user:sam", false, false).expect("upgrade");
+        assert_eq!(status(&done, "style.md"), Some(row), "{mode}: {:?}", done.rows);
+        let after = fs::read_to_string(there.join("style.md")).unwrap();
+        match mode {
+            "fence" => assert_eq!(after, before, "the file there is as it was"),
+            _ => assert!(after.contains("Style v2") && !after.contains("Style v1"), "the file there is upgraded: {after}"),
+        }
+        assert!(!there.join("style.md.proposed").exists(), "{mode}: nothing is made beside it");
+        assert!(fs::symlink_metadata(&context).unwrap().file_type().is_symlink(), "{mode}: the link stays");
+        assert_eq!(rd(&path, ".k2/wiki/Notes.md"), "# Notes v2\n", "{mode}: the rest upgrades");
+    }
 }
 
 /// A template lock that isn't the workspace's own file is said, with no
