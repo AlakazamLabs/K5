@@ -156,6 +156,7 @@ export const K2_NOUN_GROUPS: K2NounGroup[] = [
       },
       { noun: 'workspace', blurb: 'List / launch / profile; pin files in the Files drawer.', example: `${CLI_NAME} workspace list --running` },
       { noun: 'skills', blurb: 'Capability profiles (SKILL.md).', example: `${CLI_NAME} skills list` },
+      { noun: 'model', blurb: 'The AI models agents here can run on: find, draft, test and add one.', example: `${CLI_NAME} model list` },
       { noun: 'llm', blurb: 'LLM subscriptions and API tokens per tool.', example: `${CLI_NAME} llm tokens list` },
       { noun: 'usage', blurb: 'Token counts, request log and subscription limits.', example: `${CLI_NAME} usage tokens --since 7d` },
       { noun: 'hooks', blurb: 'Custom (no-model) agents post to their Thread and report lifecycle events.' },
