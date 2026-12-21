@@ -416,7 +416,7 @@ pub(crate) fn fetch_with(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8], 
     if let Some(out) = b.out.as_deref() {
         let root = ws_root.as_ref().ok_or_else(|| VaultError::not_found("workspace folder not found"))?;
         let p = jailed_path(root, out)?;
-        write_no_follow(&p, &res.body)?;
+        write_inside(root, &p, &res.body)?;
         let mut v = json!({
             "status": res.status,
             "headers": headers,
@@ -449,27 +449,30 @@ pub(crate) fn fetch_with(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8], 
     Ok(v)
 }
 
-fn write_no_follow(p: &Path, bytes: &[u8]) -> Result<(), VaultError> {
-    use std::io::Write;
-    let not_writable = |e: std::io::Error| VaultError::bad_request("out_not_writable", format!("can't write the output file ({})", e.kind()));
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+/// `p` ([`jailed_path`]'s answer) as a path below the workspace folder: the
+/// folder, resolved, and the names below it.
+fn below(root: &Path, p: &Path) -> Result<(PathBuf, PathBuf), VaultError> {
+    let bad = || VaultError::bad_request("path_outside_workspace", "use a path inside your workspace");
+    let root = dunce::canonicalize(root).map_err(|_| bad())?;
+    let rel = p.strip_prefix(&root).map_err(|_| bad())?.to_path_buf();
+    Ok((root, rel))
+}
+
+/// Write `bytes` to `p` in the workspace: its folders are opened one at a
+/// time from the workspace folder and the file in the last of them, none
+/// through a link. A new file is owner-only before anything is in it; an
+/// existing one keeps its mode.
+fn write_inside(root: &Path, p: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    use k2_core::confined_fs::{write_file, write_new_file};
+    let not_writable = |e: std::io::Error| VaultError::bad_request("out_not_writable", format!("can't write the output file ({e})"));
+    let (root, rel) = below(root, p)?;
+    if write_new_file(&root, &rel, b"").map_err(not_writable)? {
+        write_file(&root, &rel, b"", Some(0o600)).map_err(not_writable)?;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: never write through a planted link.
-        o.custom_flags(0x0020_0000);
-    }
-    let mut f = o.open(p).map_err(not_writable)?;
-    // Windows: owner-only before the secret is written (Unix: 0600 at create).
+    // Windows: owner-only before the secret is written.
     #[cfg(windows)]
     k2_core::private_fs::make_private_file(p).map_err(not_writable)?;
-    f.write_all(bytes).map_err(|e| VaultError::internal(format!("write: {}", e.kind())))
+    write_file(&root, &rel, bytes, None).map_err(not_writable)
 }
 
 // ── env-file (§10.6) ───────────────────────────────────────────────
@@ -1116,6 +1119,9 @@ struct ImportBody {
     remove_original: bool,
 }
 
+/// The most of a `.env` that is read.
+const MAX_IMPORT_FILE: u64 = 4 * 1024 * 1024;
+
 /// Move each sensitive line of a `.env` into the vault and write `.env.k2`
 /// beside it (references + the non-secret lines). Never deletes the
 /// original unless asked (Q11).
@@ -1129,7 +1135,16 @@ fn import(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8]) -> Result<Value
     };
     let root = crate::vault::workspace_path(&ws_id).map(PathBuf::from).ok_or_else(|| VaultError::not_found("workspace folder not found"))?;
     let p = jailed_path(&root, &rel)?;
-    let text = std::fs::read_to_string(&p).map_err(|_| VaultError::not_found("that .env isn't readable"))?;
+    // The file really there, in the workspace: a link inside is followed to
+    // it here, and nothing below goes through a link.
+    let unreadable = || VaultError::not_found("that .env isn't readable");
+    let real = dunce::canonicalize(&p).map_err(|_| unreadable())?;
+    let (root, real) = below(&root, &real)?;
+    let text = k2_core::confined_fs::read_file(&root, &real, MAX_IMPORT_FILE)
+        .ok()
+        .flatten()
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or_else(unreadable)?;
     let scope = crate::vault_routes::scope_for(c, b.scope.as_deref().or(Some("workspace")), Some(&ws_id), None)?;
     let delivery = b.delivery.as_deref().map(crate::vault_routes::request_delivery).transpose()?;
     let mut out_lines = vec![concat!("# Made by ", cli_name!(), " vault import: references only, safe to commit.").to_string()];
@@ -1169,9 +1184,15 @@ fn import(vault: &Arc<LocalVault>, c: &VaultCaller, body: &[u8]) -> Result<Value
     let envk2 = p.with_file_name(".env.k2");
     let mut body_out = out_lines.join("\n");
     body_out.push('\n');
-    std::fs::write(&envk2, body_out).map_err(|e| VaultError::internal(format!("write .env.k2: {}", e.kind())))?;
+    let not_written = |e: std::io::Error| VaultError::bad_request("out_not_writable", format!("can't write .env.k2 ({e})"));
+    let (_, beside) = below(&root, &envk2)?;
+    if !k2_core::confined_fs::write_new_file(&root, &beside, body_out.as_bytes()).map_err(not_written)? {
+        k2_core::confined_fs::replace_file(&root, &beside, body_out.as_bytes()).map_err(not_written)?;
+    }
     if b.remove_original && !moved.is_empty() {
-        crate::vault::adopt::remove_old_copy(&p).map_err(|e| VaultError::internal(format!("remove: {}", e.kind())))?;
+        // Zeros over the values first, then the name goes.
+        let _ = k2_core::confined_fs::write_file(&root, &real, &vec![0u8; text.len()], None);
+        std::fs::remove_file(&p).map_err(|e| VaultError::internal(format!("remove: {}", e.kind())))?;
     }
     Ok(json!({ "ok": true, "moved": moved, "kept": kept, "envK2": envk2.display().to_string(), "originalRemoved": b.remove_original && !moved.is_empty() }))
 }
@@ -1960,6 +1981,106 @@ pub fn published_service_id(c: &VaultCaller, label: &str) -> Result<String, Vaul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn folders(tag: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("k2-vault-out-{tag}-{}", uuid::Uuid::new_v4()));
+        let (ws, away) = (base.join("ws"), base.join("away"));
+        std::fs::create_dir_all(ws.join("d")).expect("the workspace");
+        std::fs::create_dir_all(&away).expect("a folder elsewhere");
+        (dunce::canonicalize(&ws).expect("ws"), dunce::canonicalize(&away).expect("away"))
+    }
+
+    /// `--out` is written from the workspace folder down, never through a
+    /// link; a new file is owner-only, an existing one keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn an_output_file_is_written_only_in_the_workspace() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
+        let (ws, away) = folders("fetch");
+        let p = jailed_path(&ws, "d/new").expect("inside");
+        write_inside(&ws, &p, b"one").expect("a new file");
+        assert_eq!((std::fs::read(&p).unwrap(), mode(&p)), (b"one".to_vec(), 0o600));
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_inside(&ws, &p, b"2").expect("the same file again");
+        assert_eq!((std::fs::read(&p).unwrap(), mode(&p)), (b"2".to_vec(), 0o640));
+
+        std::fs::write(away.join("other"), b"theirs").unwrap();
+        symlink(away.join("other"), ws.join("link")).unwrap();
+        symlink(away.join("nothing"), ws.join("dangling")).unwrap();
+        std::fs::hard_link(away.join("other"), ws.join("second")).unwrap();
+        for out in ["link", "dangling", "second"] {
+            let p = jailed_path(&ws, out).expect("its folder is inside");
+            assert!(write_inside(&ws, &p, b"mine").is_err(), "{out}");
+        }
+        // The folder is a link by the time of the write.
+        let p = jailed_path(&ws, "d/other").expect("inside");
+        std::fs::rename(ws.join("d"), ws.join("moved")).unwrap();
+        symlink(&away, ws.join("d")).unwrap();
+        assert!(write_inside(&ws, &p, b"mine").is_err());
+        assert_eq!(std::fs::read(away.join("other")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1, "nothing new elsewhere");
+        let _ = std::fs::remove_dir_all(ws.parent().unwrap());
+    }
+
+    /// `vault import` reads a `.env` and writes `.env.k2` in the workspace
+    /// only: a link inside is followed to the file it names, one that leads
+    /// out is neither read, written nor emptied.
+    #[cfg(unix)]
+    #[test]
+    fn an_import_reads_and_writes_only_in_the_workspace() {
+        use k2_vault::{Actor, AgentActor};
+        use std::os::unix::fs::symlink;
+        let _db = k2_core::db::scoped_for_test();
+        let v = crate::vault::ensure_test_vault();
+        let (ws, away) = folders("import");
+        let id = uuid::Uuid::new_v4().to_string();
+        k2_core::db::shared()
+            .lock()
+            .execute("INSERT INTO projects (id, name, path) VALUES (?1, 'import', ?2)", rusqlite::params![id, ws.to_string_lossy()])
+            .expect("a workspace");
+        let c = VaultCaller {
+            actor: Actor::Agent(AgentActor { workspace_id: id, session_id: Some("s1".into()), shell: false, vault_manage: false }),
+            channel: crate::vault::actor::Channel::Plain,
+            session_id: Some("s1".into()),
+        };
+        let import = |path: &str, remove: bool| {
+            let body = json!({ "path": path, "removeOriginal": remove }).to_string();
+            handle(&v, IMPORT, &c, body.as_bytes(), &HashMap::new(), "test", None)
+        };
+        let env = "MODE=plain\nSTRIPE_SECRET_KEY=k2test_import\n";
+        std::fs::write(ws.join("d/real.env"), env).unwrap();
+        symlink(ws.join("d/real.env"), ws.join(".env")).unwrap();
+        let r = import(".env", false);
+        assert_eq!(r.status, "200 OK", "a link inside: {}", r.body);
+        let made = std::fs::read_to_string(ws.join(".env.k2")).unwrap();
+        assert!(made.contains("MODE=plain") && !made.contains("k2test_import"), "{made}");
+        assert_eq!(import(".env", false).status, "200 OK", "an existing .env.k2 is replaced");
+
+        std::fs::write(away.join("other"), b"theirs").unwrap();
+        for to in ["other", "nothing"] {
+            std::fs::remove_file(ws.join(".env.k2")).unwrap();
+            symlink(away.join(to), ws.join(".env.k2")).unwrap();
+            let r = import(".env", false);
+            assert!(!r.status.starts_with("200"), "{to}: {}", r.body);
+        }
+        std::fs::remove_file(ws.join(".env.k2")).unwrap();
+        std::fs::write(away.join("their.env"), env).unwrap();
+        symlink(away.join("their.env"), ws.join("out.env")).unwrap();
+        let r = import("out.env", true);
+        assert!(!r.status.starts_with("200"), "a link that leads out: {}", r.body);
+        assert!(!ws.join(".env.k2").exists());
+        assert_eq!(std::fs::read(away.join("their.env")).unwrap(), env.as_bytes());
+        assert_eq!(std::fs::read(away.join("other")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 2, "nothing new elsewhere");
+
+        // With the original removed: its own file is empty of the value.
+        let r = import("d/real.env", true);
+        assert_eq!(r.status, "200 OK", "{}", r.body);
+        assert!(!ws.join("d/real.env").exists());
+        let _ = std::fs::remove_dir_all(ws.parent().unwrap());
+    }
 
     /// X4: a use-file's life from `ttl` as typed, or the older `ttlSecs`;
     /// kept within 5 s to 1 h, 60 s by default; bad words are refused.
