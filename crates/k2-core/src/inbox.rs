@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::workspace::agent_identity::parse_frontmatter;
+use crate::workspace::own_file::create_in_dot_dir;
 use crate::workspace::work_item::{atomic_write, safe_read_to_string};
 use crate::brand::CLI_NAME;
 
@@ -372,20 +373,16 @@ pub fn compose(
     let root = inbox_root(workspace);
     crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &root).map_err(|e| format!("create inbox dir: {e}"))?;
 
-    let filename = allocate_md_filename(&root, title);
     let priority = priority.unwrap_or("normal").to_string();
     let source = source.unwrap_or("manual").to_string();
     let from = from.unwrap_or("self").to_string();
     let created = simple_date_now();
 
     let (title, content) = cover_text(title, &priority, &created, &source, &from, &format!("{body}\n"));
-    let path = root.join(&filename);
-    atomic_write(&path, &content)?;
-
-    let id = filename.strip_suffix(".md").unwrap_or(&filename).to_string();
+    let id = file_new(&root, title_r.as_str(), &content)?;
     Ok(InboxItem {
+        filename: format!("{id}.md"),
         id,
-        filename,
         folder: String::new(),
         title,
         priority,
@@ -576,8 +573,8 @@ pub fn deliver_files(
     crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &root).map_err(|e| format!("create inbox dir: {e}"))?;
 
     let title = resolve_multi_title(title_override, source_paths);
-    let filename = allocate_md_filename(&root, &title);
-    let id = filename.strip_suffix(".md").unwrap_or(&filename).to_string();
+    let package = PackageBegun::new(workspace, &root, &title, &source_tag, &from_tag)?;
+    let id = package.id.clone();
     let files_dir = root.join(format!("{id}.files"));
     crate::workspace::own_file::make_dir(&workspace.to_string_lossy(), &files_dir).map_err(|e| format!("create sidecar dir: {e}"))?;
 
@@ -623,13 +620,12 @@ pub fn deliver_files(
     let created = simple_date_now();
     let body = body_lines.join("\n");
     let (title, written) = cover_text(&title, "normal", &created, &source_tag, &from_tag, &body);
-    let cover_path = root.join(&filename);
-    atomic_write(&cover_path, &written)?;
+    let cover_path = package.finish(&written)?;
 
     Ok(DeliveredPackage {
+        filename: format!("{id}.md"),
         id,
         title,
-        filename,
         folder: String::new(),
         cover_path: cover_path.display().to_string(),
         sidecar_paths,
@@ -663,10 +659,7 @@ pub fn unpack_tray_bundle(
     let tmp_root = std::env::temp_dir().join(format!(
         "k2-inbox-bundle-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        uuid::Uuid::new_v4().simple()
     ));
     fs::create_dir_all(&tmp_root).map_err(|e| format!("create unpack dir: {e}"))?;
 
@@ -756,10 +749,7 @@ pub fn deliver_named_bytes(
     let tmp_root = std::env::temp_dir().join(format!(
         "k2-inbox-bytes-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        uuid::Uuid::new_v4().simple()
     ));
     fs::create_dir_all(&tmp_root).map_err(|e| format!("create bytes staging dir: {e}"))?;
 
@@ -927,24 +917,21 @@ fn deliver_markdown_file(
     let content = crate::workspace::work_item::read_delivered(source_path)?;
     let title = resolve_title(title_override, Some(&content), source_path);
     let body = cover_body_with_note(note, &extract_md_body(&content));
-    let filename = allocate_md_filename(root, &title);
     let created = simple_date_now();
     let priority = parse_frontmatter(&content)
         .get("priority")
         .cloned()
         .unwrap_or_else(|| "normal".to_string());
 
-    let (title, written) = cover_text(&title, &priority, &created, source, from, &format!("{body}\n"));
-    let path = root.join(&filename);
-    atomic_write(&path, &written)?;
-
-    let id = filename.strip_suffix(".md").unwrap_or(&filename).to_string();
+    let (shown, written) = cover_text(&title, &priority, &created, source, from, &format!("{body}\n"));
+    let id = file_new(root, &title, &written)?;
+    let filename = format!("{id}.md");
     Ok(DeliveredPackage {
+        cover_path: root.join(&filename).display().to_string(),
         id,
-        title,
+        title: shown,
         filename,
         folder: String::new(),
-        cover_path: path.display().to_string(),
         sidecar_paths: Vec::new(),
         body_preview: body_preview_for(&written),
         source: source.to_string(),
@@ -967,8 +954,8 @@ fn deliver_binary_file(
         .and_then(|n| n.to_str())
         .unwrap_or("attachment");
     let safe_name = sanitize_sidecar_filename(original_name);
-    let filename = allocate_md_filename(root, &title);
-    let id = filename.strip_suffix(".md").unwrap_or(&filename).to_string();
+    let package = PackageBegun::new(workspace, root, &title, source, from)?;
+    let id = package.id.clone();
     let files_dir = root.join(format!("{id}.files"));
     let sidecar = files_dir.join(&safe_name);
 
@@ -988,13 +975,12 @@ fn deliver_binary_file(
     );
     let body = cover_body_with_note(note, &rest);
     let (title, written) = cover_text(&title, "normal", &created, source, from, &body);
-    let cover_path = root.join(&filename);
-    atomic_write(&cover_path, &written)?;
+    let cover_path = package.finish(&written)?;
 
     Ok(DeliveredPackage {
+        filename: format!("{id}.md"),
         id,
         title,
-        filename,
         folder: String::new(),
         cover_path: cover_path.display().to_string(),
         sidecar_paths: vec![sidecar.display().to_string()],
@@ -1004,16 +990,61 @@ fn deliver_binary_file(
     })
 }
 
-/// Allocate a free `<slug>.md` (or `<slug>-N.md`) under `root`.
-fn allocate_md_filename(root: &Path, title: &str) -> String {
+/// File a new item under `root`: `text` as `<slug>.md`, or as the first
+/// `<slug>-N.md` that is free. Finding the name and making the file are one
+/// step, so of any number filed at once each keeps its own. Every new item is
+/// filed here. Returns its id (the name without `.md`).
+fn file_new(root: &Path, title: &str, text: &str) -> Result<String, String> {
     let stem = slug_for_title(title);
-    let mut filename = format!("{stem}.md");
-    let mut suffix = 2;
-    while root.join(&filename).exists() {
-        filename = format!("{stem}-{suffix}.md");
-        suffix += 1;
+    let there = |name: String| fs::symlink_metadata(root.join(name)).is_ok();
+    let mut n = 1;
+    loop {
+        let id = if n == 1 { stem.clone() } else { format!("{stem}-{n}") };
+        // `<id>.files`: an earlier package's files, whose cover was filed away.
+        if !there(format!("{id}.md"))
+            && !there(format!("{id}.files"))
+            && create_in_dot_dir(&root.join(format!("{id}.md")), text).map_err(|e| format!("file an inbox item: {e}"))?
+        {
+            return Ok(id);
+        }
+        n += 1;
     }
-    filename
+}
+
+/// A package with files, filed under its own name while its files are copied:
+/// until [`PackageBegun::finish`] its cover says so. Dropped before that, the
+/// cover goes.
+struct PackageBegun {
+    workspace: String,
+    id: String,
+    cover: PathBuf,
+    finished: bool,
+}
+
+impl PackageBegun {
+    fn new(workspace: &Path, root: &Path, title: &str, source: &str, from: &str) -> Result<Self, String> {
+        let (_, text) = cover_text(title, "normal", &simple_date_now(), source, from, "The files of this package are still being copied.\n");
+        let id = file_new(root, title, &text)?;
+        let cover = root.join(format!("{id}.md"));
+        Ok(PackageBegun { workspace: workspace.to_string_lossy().into_owned(), id, cover, finished: false })
+    }
+
+    /// Its cover, now that its files are there.
+    fn finish(mut self, cover: &str) -> Result<PathBuf, String> {
+        atomic_write(&self.cover, cover)?;
+        self.finished = true;
+        Ok(self.cover.clone())
+    }
+}
+
+impl Drop for PackageBegun {
+    fn drop(&mut self) {
+        if !self.finished {
+            if let Err(e) = crate::workspace::own_file::remove(&self.workspace, &self.cover) {
+                crate::log_debug!("[inbox] {}: its cover stays: {e}", self.id);
+            }
+        }
+    }
 }
 
 /// Title resolution order for file packages (see PRD §4.3).
@@ -1405,6 +1436,10 @@ fn move_md_files(src_dir: &Path, dst_dir: &Path, errors: &mut Vec<String>) -> us
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+#[path = "inbox_names_tests.rs"]
+mod names_tests;
 
 #[cfg(test)]
 #[path = "inbox_one_line_tests.rs"]

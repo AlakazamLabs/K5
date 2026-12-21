@@ -732,7 +732,8 @@ fn the_name_resolving_opener_reads_inside_and_refuses_a_link_out() {
     assert!(bytes_inside_by(&p.path(), &p.role, BODY_BYTES, open_by_name).is_err());
 }
 
-/// An attachment is never written through a linked inbox folder.
+/// An attachment is never written through a linked inbox folder: a package's
+/// own folder is one nothing else has the name of, in the workspace.
 #[test]
 fn a_delivery_never_writes_through_a_linked_inbox_folder() {
     let p = Place::new("sandboxed");
@@ -741,10 +742,13 @@ fn a_delivery_never_writes_through_a_linked_inbox_folder() {
     let dot = crate::workspace_dot_dir(p.path());
     let files = dot.join("inbox/evil.files").strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
     let out = p.linked_dir(&files, "notes/keys");
-    let r = crate::inbox::deliver_files(&p.ws, std::slice::from_ref(&src), Some("evil"), Some("agent"), Some("test"), None);
-    assert!(r.is_err(), "{r:?}");
-    let r = crate::inbox::deliver_files(&p.ws, &[src.clone(), p.ws.join("report.bin")], Some("evil"), Some("agent"), Some("test"), None);
-    assert!(r.is_err(), "{r:?}");
+    for (sources, id) in [(vec![src.clone()], "evil-2"), (vec![src.clone(), src.clone()], "evil-3")] {
+        let made = crate::inbox::deliver_files(&p.ws, &sources, Some("evil"), Some("agent"), Some("test"), None).expect("under another name");
+        assert_eq!((made.id.as_str(), made.sidecar_paths.len()), (id, sources.len()));
+        for f in &made.sidecar_paths {
+            assert_eq!(dunce::canonicalize(f).unwrap().parent().unwrap(), dunce::canonicalize(dot.join("inbox")).unwrap().join(format!("{id}.files")));
+        }
+    }
     assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
     // The inbox folder itself linked out.
     let _ = fs::remove_file(dot.join("inbox/evil.files"));

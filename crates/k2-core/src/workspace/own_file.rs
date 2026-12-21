@@ -983,6 +983,28 @@ pub fn write_in_dot_dir(file: &Path, text: &str) -> std::io::Result<()> {
     }
 }
 
+/// Put `text` in a new file in a workspace's `.k2` folder, checked like
+/// [`write_in_dot_dir`]; its folder must be there. The file is there whole or
+/// not at all. `Ok(false)`: something has that name (a link that leads
+/// nowhere counts), and it stays as it is.
+pub fn create_in_dot_dir(file: &Path, text: &str) -> std::io::Result<bool> {
+    let ws = workspace_of(file).ok_or_else(|| std::io::Error::other(String::from(no_workspace(file, true))))?;
+    let (root, rel) = place(&ws, file).map_err(std::io::Error::other)?;
+    match crate::confined_fs::place_new_file(&root, &rel, &mut text.as_bytes()) {
+        // A disk that can't give a finished file a name nothing has (exFAT):
+        // the file is made under its name.
+        Err(e) if e.raw_os_error().is_some_and(|c| NO_SECOND_NAME.contains(&c)) => crate::confined_fs::write_new_file(&root, &rel, text.as_bytes()),
+        made => made,
+    }
+}
+
+/// What a disk without hard links answers when one is made.
+#[cfg(unix)]
+const NO_SECOND_NAME: [i32; 3] = [libc::EPERM, libc::ENOTSUP, libc::EOPNOTSUPP];
+/// ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED.
+#[cfg(not(unix))]
+const NO_SECOND_NAME: [i32; 2] = [1, 50];
+
 /// The whole text (at most `max` bytes) of a file in a workspace's `.k2`
 /// folder, when only its path is at hand. A path in no such folder isn't
 /// read.

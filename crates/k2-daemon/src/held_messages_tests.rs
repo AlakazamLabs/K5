@@ -409,6 +409,27 @@ fn after_24_hours_it_is_in_the_inbox_and_the_row_says_so() {
     assert_eq!(rig.received(), Vec::<String>::new(), "the inbox has it: never typed as well");
 }
 
+/// Two from one sender whose 24 hours end together: the inbox has both, each
+/// with its own text, as both rows say.
+#[test]
+fn two_from_one_sender_given_up_together_are_both_in_the_inbox() {
+    let _db = k2_core::db::scoped_for_test();
+    let (mut rig, dir) = workspace_rig("claude");
+    rig.scene("rm");
+    let sent: Vec<(String, String)> = ["the first text", "the second text"].iter().map(|t| (send_recorded(&rig, t).1, t.to_string())).collect();
+    testing::age(&rig.id(), msg_hold::HELD_MAX_AGE_MS + 1);
+    for (id, text) in &sent {
+        wait_for("the outcome", || row(id).finished_at_ms.is_some());
+        let r = row(id);
+        assert!(deliveries::in_inbox(&r), "{:?}", r.reason);
+        let items = k2_core::inbox::search(&dir, &format!("delivery-id: {id}"));
+        assert_eq!(items.len(), 1, "{id} is in the inbox, as its row says: {:?}", r.reason);
+        let cover = std::fs::read_to_string(k2_core::inbox::inbox_root(&dir).join(&items[0].filename)).expect("its cover");
+        assert!(cover.contains(text.as_str()), "{cover}");
+    }
+    assert_eq!(k2_core::inbox::list_root(&dir).len(), 2);
+}
+
 /// A crash between the inbox item and the outcome: the next boot finds its
 /// own item by the delivery id and writes the outcome, with no second item.
 #[test]
