@@ -430,13 +430,16 @@ fn door_b_marks_agent_tabs_and_never_an_api_session() {
 }
 
 /// A preset that runs an approved custom-model profile of the `grok` shim:
-/// its id.
+/// its id. The program is kept by its full path and its hash, as an added
+/// model's is, and starts where it is.
 fn grok_model() -> String {
-    use k2_core::models::store;
+    use k2_core::models::{engine, store};
+    let shim = setup().shims.join("grok");
+    let sha256 = engine::file_sha256(&shim).expect("the shim's hash");
     let id = format!("s8b-model-{}", uuid::Uuid::new_v4().simple());
     let file = serde_json::json!({
         "format": 1, "id": id, "name": "Wrapped Grok",
-        "program": { "find": ["grok"] },
+        "program": { "find": [shim], "sha256": sha256, "inPlace": true },
         "launch": { "args": ["--always-approve"] },
         "ready": { "use": "settle@1", "ms": 200 },
         "message": { "use": "keys@1", "steps": [["paste", 50], ["return", 50]] },
