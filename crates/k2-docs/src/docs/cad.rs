@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use k2_core::turns::{Turn, Turns};
 use k2_core::{cli_name, docs_cores, product_name};
 use k2_mpc_base::blob::BlobId;
 use k2_mpc_base::session::SessionError;
@@ -85,6 +86,16 @@ pub const AV_CONFIG_MAX: u64 = 64 << 10;
 const CACHE_ENTRIES: usize = 4;
 /// How long an opened drawing is kept after its last read.
 const CACHE_IDLE: Duration = Duration::from_secs(10 * 60);
+/// Most memory the kept drawings take together ([`weight`]). A drawing that
+/// weighs more by itself isn't kept: each read opens it again.
+const CACHE_BYTES: u64 = 256 << 20;
+/// The `.dwg` files being opened, or open for one read without being kept
+/// ([`DwgOpen`]), at once; how many reads wait for that, and how long.
+const OPENS: u64 = 2;
+const OPEN_LINE: usize = 16;
+const OPEN_WAIT: Duration = Duration::from_secs(60);
+
+static DWG_OPENS: Turns = Turns::new(OPENS, OPEN_LINE);
 
 /// The DWG reader's own verbs; the rest of a `.dwg`'s reads are the model's.
 const DWG_DRAW_VERBS: [&str; 2] = ["draw header", "draw page"];
@@ -291,7 +302,21 @@ pub enum Opened {
     /// A DXF file's bytes: each read parses them (the pack keeps nothing).
     Dxf(Arc<Vec<u8>>),
     /// A DWG file, opened by its reader.
-    Dwg(Arc<DwgDrawing>),
+    Dwg(Arc<DwgOpen>),
+}
+
+/// An opened `.dwg`. One that isn't kept ([`CACHE_BYTES`]) holds its turn
+/// until its last reader is done, so only [`OPENS`] such are in memory.
+pub struct DwgOpen {
+    drawing: DwgDrawing,
+    _turn: Option<Turn<'static>>,
+}
+
+impl std::ops::Deref for DwgOpen {
+    type Target = DwgDrawing;
+    fn deref(&self) -> &DwgDrawing {
+        &self.drawing
+    }
 }
 
 struct Entry {
@@ -299,10 +324,56 @@ struct Entry {
     version: VersionId,
     blob: BlobId,
     opened: Opened,
+    weight: u64,
     used: Instant,
 }
 
-/// The drawings viewers are paging through: at most [`CACHE_ENTRIES`], each
+/// What an opened `.dwg` takes in memory, about: its sections unzipped, twice
+/// for what its reader keeps of them beside the model (names, tables, attribute
+/// definitions); what it makes of each object in the object map (an entry is at
+/// least two bytes of that section); and the model itself ([`model_weight`]).
+fn weight(d: &DwgDrawing, file: &[u8]) -> u64 {
+    const PER_MAP_BYTE: u64 = 20;
+    let sections = k2_mpc_dwg::read_container(file, &k2_mpc_dwg::Limits::default()).map_or(u64::MAX, |c| {
+        c.sections.iter().fold(0u64, |n, s| {
+            let per = if s.name == "AcDb:Handles" { PER_MAP_BYTE } else { 2 };
+            n.saturating_add(s.size.saturating_mul(per))
+        })
+    });
+    sections.saturating_add(model_weight(d.doc()))
+}
+
+/// What a drawing's model takes: its lists with the room they reserved, and
+/// what each entity, layer and block has of its own. A text many entities share
+/// is counted once for each layer and block, not for each entity.
+fn model_weight(doc: &k2_mpc_cad_model::Doc) -> u64 {
+    use k2_mpc_cad_model::model::{Attrib, BlockRec, Entity, Extra, Layer, Props};
+    use std::mem::size_of;
+    const POINT: usize = size_of::<[f64; 2]>();
+    // What the allocator adds to a block of its own.
+    const OWN: usize = 16;
+    let text = |s: &Option<String>| s.as_ref().map_or(0, |s| s.capacity() + OWN);
+    let entity = |e: &Entity| {
+        // Its place in the file (a u64), and what it has apart.
+        let mut n = size_of::<u64>() + e.text.as_ref().map_or(0, |t| t.len() + OWN);
+        n += if e.props.is_some() { size_of::<Props>() + OWN } else { 0 };
+        n += e.xd.capacity() * size_of::<k2_mpc_cad_model::model::Shared>();
+        if let Some(x) = &e.extra {
+            n += size_of::<Extra>() + OWN + x.verts.capacity() * POINT + x.attribs.capacity() * size_of::<Attrib>();
+            n += x.attribs.iter().map(|a| a.value.len() + OWN).sum::<usize>();
+            n += x.lines.iter().map(|l| size_of::<Vec<[f64; 2]>>() + OWN + l.capacity() * POINT).sum::<usize>();
+        }
+        n as u64
+    };
+    let block = |b: &BlockRec| (b.name.capacity() + OWN + text(&b.key) + text(&b.path) + text(&b.layout)) as u64;
+    let layer = |l: &Layer| (l.name.capacity() + OWN + text(&l.ltype) + text(&l.lw)) as u64;
+    let lists = doc.entities.capacity() * size_of::<Entity>() + doc.blocks.capacity() * size_of::<BlockRec>() + doc.layers.capacity() * size_of::<Layer>();
+    let own = doc.entities.iter().map(entity).chain(doc.blocks.iter().map(block)).chain(doc.layers.iter().map(layer));
+    own.fold(lists as u64, u64::saturating_add)
+}
+
+/// The drawings viewers are paging through: at most [`CACHE_ENTRIES`] and
+/// [`CACHE_BYTES`] together, each
 /// kept [`CACHE_IDLE`] after its last read. Keyed by doc, version and the
 /// version's content id, so a restore or an outside save is a new entry.
 struct Cache(Mutex<VecDeque<Entry>>);
@@ -322,14 +393,18 @@ impl Cache {
         Some(e.opened.clone())
     }
 
-    fn put(&self, key: DocKey, version: VersionId, blob: BlobId, opened: Opened) {
+    fn put(&self, key: DocKey, version: VersionId, blob: BlobId, opened: Opened, weight: u64) {
         let mut q = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        q.retain(|e| e.key != key);
-        while q.len() >= CACHE_ENTRIES {
+        let now = Instant::now();
+        q.retain(|e| e.key != key && now.duration_since(e.used) < CACHE_IDLE);
+        if weight > CACHE_BYTES {
+            return;
+        }
+        while q.len() >= CACHE_ENTRIES || (!q.is_empty() && q.iter().map(|e| e.weight).sum::<u64>().saturating_add(weight) > CACHE_BYTES) {
             let oldest = q.iter().enumerate().min_by_key(|(_, e)| e.used).map(|(i, _)| i).unwrap_or(0);
             q.remove(oldest);
         }
-        q.push_back(Entry { key, version, blob, opened, used: Instant::now() });
+        q.push_back(Entry { key, version, blob, opened, weight, used: now });
     }
 }
 
@@ -345,6 +420,22 @@ pub fn head(rt: &Arc<super::Runtime>, t: &Target) -> Result<(VersionId, Opened),
     if let Some(o) = cache().get(&key, st.version, &st.current.blob) {
         return Ok((st.version, o));
     }
+    // A `.dwg` is opened in its turn, before its bytes are read; the one before
+    // may have opened this very drawing.
+    let mut turn = match kind {
+        BlobKind::Dwg => Some(DWG_OPENS.take(1, OPEN_WAIT).ok_or_else(|| {
+            routes::with_exit(
+                CliResponse::busy("drawing_busy", "other drawings are being opened on this server; try again shortly", 5),
+                k2_mpc_base::tools::exit::USAGE,
+            )
+        })?),
+        _ => None,
+    };
+    if turn.is_some() {
+        if let Some(o) = cache().get(&key, st.version, &st.current.blob) {
+            return Ok((st.version, o));
+        }
+    }
     let unavailable = || refusal("503 Service Unavailable", "docs_unavailable", "the docs store isn't open");
     let store = rt.store().ok_or_else(unavailable)?;
     let blobs = rt.blobs().ok_or_else(unavailable)?;
@@ -355,11 +446,22 @@ pub fn head(rt: &Arc<super::Runtime>, t: &Target) -> Result<(VersionId, Opened),
     let bytes = blobs
         .read_to_vec_of(&key.space, id, &st.current.blob, super::blob_max_bytes())
         .map_err(|e| routes::session_error(&SessionError::Blob(e)))?;
-    let opened = match kind {
-        BlobKind::Dwg => Opened::Dwg(Arc::new(DwgDrawing::open(&bytes, &k2_mpc_dwg::Limits::default()).map_err(|e| unreadable(&e))?)),
-        _ => Opened::Dxf(Arc::new(bytes)),
+    let (opened, heavy) = match kind {
+        BlobKind::Dwg => {
+            let drawing = DwgDrawing::open(&bytes, &k2_mpc_dwg::Limits::default()).map_err(|e| unreadable(&e))?;
+            let w = weight(&drawing, &bytes);
+            // One that isn't kept keeps its turn; a kept one gives it back once it is kept.
+            let held = if w > CACHE_BYTES { turn.take() } else { None };
+            (Opened::Dwg(Arc::new(DwgOpen { drawing, _turn: held })), w)
+        }
+        // The pack keeps nothing of a DXF: its bytes are all there is.
+        _ => {
+            let w = bytes.len() as u64;
+            (Opened::Dxf(Arc::new(bytes)), w)
+        }
     };
-    cache().put(key, st.version, st.current.blob, opened.clone());
+    cache().put(key, st.version, st.current.blob, opened.clone(), heavy);
+    drop(turn);
     Ok((st.version, opened))
 }
 
@@ -376,7 +478,7 @@ pub fn run(opened: &Opened, version: VersionId, verb: &str, args: &[String]) -> 
     match opened {
         Opened::Dxf(bytes) => k2_mpc_dxf::verbs::run(bytes, verb, &a),
         Opened::Dwg(d) => {
-            let d: &DwgDrawing = d;
+            let d: &DwgDrawing = &d.drawing;
             match verb {
                 "draw header" => k2_mpc_cad_model::draw::header(d, &a, &NoXrefs),
                 "draw page" => k2_mpc_cad_model::draw::page(d, &a),
@@ -641,6 +743,52 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// The kept drawings stay within a number of bytes together, the longest
+    /// unread going first, and one over it by itself isn't kept.
+    #[test]
+    fn the_kept_drawings_stay_within_their_bytes() {
+        let c = Cache(Mutex::new(VecDeque::new()));
+        let key = |n: usize| DocKey { space: "ws".into(), path: format!("{n}.dxf") };
+        let blob = BlobId::from_slice(&[7; 32]).expect("an id");
+        let put = |n: usize, weight: u64| c.put(key(n), 1, blob, Opened::Dxf(Arc::new(Vec::new())), weight);
+        let kept = |n: usize| c.get(&key(n), 1, &blob).is_some();
+        put(1, CACHE_BYTES / 2);
+        put(2, CACHE_BYTES / 2);
+        assert!(kept(2) && kept(1), "two that fit, the first read last");
+        put(3, CACHE_BYTES / 4);
+        assert!(kept(1) && !kept(2) && kept(3), "the longest unread makes room");
+        put(4, CACHE_BYTES + 1);
+        assert!(!kept(4) && kept(1) && kept(3), "one over the limit is not kept and takes no room");
+        put(1, CACHE_BYTES + 1);
+        assert!(!kept(1), "nor is its older version");
+
+        let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vendor/k2-mpc-cad/crates/dwg/tests/data/draw_sampler.dwg")).expect("the sample");
+        let d = DwgDrawing::open(&file, &k2_mpc_dwg::Limits::default()).expect("opens");
+        let entities = d.doc().entities.len() as u64;
+        let w = weight(&d, &file);
+        assert!(entities > 0 && w > file.len() as u64 + 320 * entities, "a .dwg weighs what it opens to: {w}");
+        let mut doc = d.doc().clone();
+        let before = model_weight(&doc);
+        doc.entities[0].text = Some("x".repeat(5_000_000).into());
+        doc.blocks[0].name = "y".repeat(3_000_000);
+        assert!(model_weight(&doc) >= before + 7_900_000, "what an entity and a block have of their own counts");
+    }
+
+    /// A `.dwg` that isn't kept holds its turn for as long as somebody reads it.
+    #[test]
+    fn an_opened_dwg_that_isnt_kept_holds_its_turn() {
+        static OWN: Turns = Turns::new(1, 1);
+        let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vendor/k2-mpc-cad/crates/dwg/tests/data/draw_sampler.dwg")).expect("the sample");
+        let drawing = DwgDrawing::open(&file, &k2_mpc_dwg::Limits::default()).expect("opens");
+        let open = Opened::Dwg(Arc::new(DwgOpen { drawing, _turn: OWN.take(1, OPEN_WAIT) }));
+        let reader = open.clone();
+        drop(open);
+        assert!(OWN.take(1, Duration::from_millis(20)).is_none(), "one still reads it");
+        assert!(run(&reader, 1, "drawing info", &[]).is_ok());
+        drop(reader);
+        assert!(OWN.take(1, Duration::from_millis(20)).is_some(), "given back with the last reader");
     }
 
     /// An undo's change names the entity it changed back, and only it: the
