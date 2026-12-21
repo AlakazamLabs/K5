@@ -745,6 +745,7 @@ PROGRAM_ROLES = {
     "k2-embed": "the helper packer",
     "k5-guest-proto": "the pool guest's start-up program",
     "k5-agent": "the agent pane",
+    "k5c": "the compute service's client",
 }
 
 
