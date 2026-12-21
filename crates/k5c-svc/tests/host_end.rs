@@ -247,18 +247,85 @@ fn a_guest_can_t_name_a_reason_of_the_service_s() {
     assert_eq!(end(&t, &["failwith", "source_bad"]), is("source_bad", 60));
 }
 
-/// `close --now` doesn't wait for root's word on a VM.
+/// A stop that comes after the VM's stream ended didn't end the run: how the
+/// VM ended decides, and root is still asked, for as long as ever. Without
+/// an answer the service's own closing is free, and a cancel changes nothing.
 #[test]
-fn close_now_ends_the_wait_for_root_s_word() {
+fn a_stop_after_the_vm_s_end_doesn_t_decide_who_pays() {
     let mut tune = quick();
-    tune.end_look = Duration::from_secs(15);
-    let t = start("host-close", 1, "", tune);
-    t.root.st().unit = unit("active", "running", "success", 0, 0);
-    let id = t.api.run(&["die"]);
-    t.until("root is asked", |s| s.ops.iter().any(|o| o.starts_with("VmStatus")));
-    let began = Instant::now();
-    k5c_svc::kill::write(&t.dir, k5c_svc::kill::State::ClosedNow).unwrap();
-    t.until("the VM is stopped", |s| s.ops.iter().any(|o| o.starts_with("VmStop")));
-    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
-    assert_eq!(t.api.ended(&id)["billed_secs"], 60, "it had ended before the switch");
+    tune.end_look = Duration::from_secs(2);
+    let t = start("host-stop", 1, "", tune);
+    let going = unit("inactive", "dead", "success", 1, 0);
+    let (host, guest, memory) = (UnitStatus::default(), unit("active", "exited", "success", 1, 0), unit("failed", "failed", "oom-kill", 2, 9));
+    for (stop, then, reason, billed) in [
+        ("close", &host, "host_fault", 0),
+        ("close", &guest, "guest_lost", 60),
+        ("close", &memory, "vm_out_of_memory", 60),
+        ("close", &going, "service_closed", 0),
+        ("cancel", &host, "host_fault", 0),
+        ("cancel", &guest, "guest_lost", 60),
+        ("cancel", &going, "guest_lost", 60),
+    ] {
+        {
+            let mut st = t.root.st();
+            st.unit = going.clone();
+            st.ops.clear();
+        }
+        let id = t.api.run(&["die"]);
+        t.until("root is asked", |s| s.ops.iter().any(|o| o.starts_with("VmStatus")));
+        let began = Instant::now();
+        if stop == "close" {
+            k5c_svc::kill::write(&t.dir, k5c_svc::kill::State::ClosedNow).unwrap();
+        } else {
+            assert_eq!(t.api.call("POST", &format!("/v1/runs/{id}/cancel"), b"").status, 202);
+        }
+        // Some looks at the switch, and some questions to root.
+        std::thread::sleep(Duration::from_millis(300));
+        t.root.st().unit = then.clone();
+        t.until("the VM is stopped", |s| s.ops.iter().any(|o| o.starts_with("VmStop")));
+        assert!(began.elapsed() < Duration::from_secs(5), "bounded: {:?}", began.elapsed());
+        assert_eq!(how(&t.api.ended(&id)), ("failed", reason, billed), "{stop}, then {}", then.result);
+        k5c_svc::kill::write(&t.dir, k5c_svc::kill::State::Open).unwrap();
+        t.until("released", |s| s.vms.is_empty());
+    }
+}
+
+/// The same when the service reads the stream's end only after the stop: the
+/// time limit, or the kill switch, came upon a VM that was gone.
+#[test]
+fn a_stop_that_comes_before_the_end_is_read_doesn_t_decide_either() {
+    let mut tune = quick();
+    tune.end_look = Duration::from_secs(12);
+    let t = start("host-unread", 1, "", tune);
+    t.root.st().start_delay = Duration::from_millis(500);
+    for (secs, u, want) in [(1, UnitStatus::default(), ("failed", "host_fault", 0)), (600, unit("active", "exited", "success", 1, 0), ("failed", "guest_lost", 60))] {
+        {
+            let mut st = t.root.st();
+            (st.unit, st.closed) = (u, 0);
+        }
+        let id = limited(&t, &["die"], secs);
+        t.until("root is asked to start it", |s| s.asking == 1);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let svc = &t.svc;
+            // Its Ready can't be written, so the stream's end stays unread.
+            s.spawn(move || {
+                let hold = |_: &rusqlite::Transaction| {
+                    let _ = rx.recv_timeout(Duration::from_secs(20));
+                    Ok(())
+                };
+                svc.store.raw(hold).unwrap();
+            });
+            t.until("the VM closed its stream", |s| s.closed > 0);
+            if secs == 1 {
+                std::thread::sleep(Duration::from_millis(2000));
+            } else {
+                k5c_svc::kill::write(&t.dir, k5c_svc::kill::State::ClosedNow).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            tx.send(()).unwrap();
+        });
+        assert_eq!(how(&t.api.ended(&id)), want);
+        t.until("released", |s| s.vms.is_empty());
+    }
 }

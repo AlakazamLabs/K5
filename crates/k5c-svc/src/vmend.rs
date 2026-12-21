@@ -29,8 +29,10 @@ pub use k2_node::admin::vmops::VM_END_SETTLE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmEnd {
-    /// The guest's doing, or it can't be told apart from it.
+    /// The guest's doing.
     Guest,
+    /// Root couldn't say in time. A guest can bring this about too.
+    Unknown,
     /// The kernel killed the VMM for memory.
     OutOfMemory,
     /// The VMM failed.

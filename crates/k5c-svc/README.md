@@ -112,6 +112,12 @@ the VM, and calls it the host's only if
   Root stops a VM 3 s after its stream ended, and that stop can leave the
   same signs; a guest gets it by closing its stream and staying up.
 
+A stop that comes after the VM's stream has ended (a cancel, the time limit,
+`close --now`) didn't end the run, so it doesn't decide the bill: how the VM
+ended does. If root couldn't say, the run is billed as `guest_lost`, except
+under `close --now`, which is the service's own doing: then it is free, as
+`service_closed`.
+
 Two ends that may be the host's are billed, because a guest can work toward
 them: `vm_out_of_memory` (the guest fills its memory and drives what the
 VM's process uses beside it; the unit doesn't say whether that limit or the

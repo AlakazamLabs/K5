@@ -247,6 +247,16 @@ enum Why {
     Source,
 }
 
+/// A stop, and what it came upon.
+#[derive(Debug, Clone, Copy)]
+struct Stop {
+    why: Why,
+    at: Instant,
+    /// The VM's stream had ended by then: the run was over, and this stop
+    /// didn't end it.
+    late: bool,
+}
+
 /// How a started run's VM went.
 enum Went<'a> {
     /// To an end: it is closed and its VM let go.
@@ -273,7 +283,9 @@ pub struct Live {
     uploading: AtomicBool,
     /// It ended: an upload still going on stops at its next bytes.
     over: AtomicBool,
-    stop: OnceLock<(Why, Instant)>,
+    stop: OnceLock<Stop>,
+    /// The kill switch stopped it, whatever stopped it first.
+    closed: AtomicBool,
     /// Interrupts the guest session.
     cancel: AtomicBool,
     /// Root said the VM started.
@@ -290,11 +302,22 @@ pub struct Live {
 }
 
 impl Live {
+    /// Stop the run. One whose VM's stream has ended already is left to
+    /// find that out by itself, which takes no time: what is still to be
+    /// read from the stream, and root's word on the VM, say how it ended.
     fn stop(&self, why: Why) {
-        let _ = self.stop.set((why, Instant::now()));
-        self.cancel.store(true, Ordering::SeqCst);
+        if why == Why::Closed {
+            self.closed.store(true, Ordering::SeqCst);
+        }
+        // Our own step failed: that ends the run whatever its VM did.
+        let own = matches!(why, Why::Ledger | Why::Source);
+        let late = !own && lock(&self.stream).as_ref().is_some_and(|(ch, _)| hung_up(ch));
+        let _ = self.stop.set(Stop { why, at: Instant::now(), late });
+        if !late {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
     }
-    fn stopped(&self) -> Option<(Why, Instant)> {
+    fn stopped(&self) -> Option<Stop> {
         self.stop.get().copied()
     }
     /// Look at its VM's stream: still open now?
@@ -934,6 +957,7 @@ impl Service {
             uploading: AtomicBool::new(false),
             over: AtomicBool::new(false),
             stop: OnceLock::new(),
+            closed: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             booting: OnceLock::new(),
             ready: OnceLock::new(),
@@ -1225,7 +1249,7 @@ impl Service {
         let end = {
             let mut sched = lock(&self.sched);
             let end = match live.stopped() {
-                Some((why, _)) => Some(stopped(why, 0)),
+                Some(s) => Some(stopped(s.why, 0)),
                 None => match self.store.run_requeued(&id) {
                     Ok(true) => {
                         *lock(&live.job) = Some(job);
@@ -1271,8 +1295,8 @@ impl Service {
         // is back in line.
         let starting = Starting(&self.starting);
         let Some(job) = lock(&live.job).take() else { return Went::End(ours("internal", "the run's command is gone")) };
-        if let Some((why, _)) = live.stopped() {
-            return Went::End(stopped(why, 0));
+        if let Some(s) = live.stopped() {
+            return Went::End(stopped(s.why, 0));
         }
         let (near, far) = match UnixStream::pair() {
             Ok(p) => p,
@@ -1310,8 +1334,8 @@ impl Service {
             return Went::End(ours("vm_start_failed", &format!("the VM didn't start ({})", clean(&r.code, 64))));
         }
         // Stopped while root started it (a cancel, close --now): no session.
-        if let Some((why, _)) = live.stopped() {
-            return Went::End(stopped(why, 0));
+        if let Some(s) = live.stopped() {
+            return Went::End(stopped(s.why, 0));
         }
         Went::End(self.session(live, &job, &key, far))
     }
@@ -1374,11 +1398,11 @@ impl Service {
         lock(&self.logs).settle(&live.id, &live.account, sink.log.stored());
         live.tell();
         // A stop counts if it came before the session's end, even when the
-        // guest's end was in the same read; one after it is too late to
-        // change how the run went.
-        let stop = stop.filter(|(_, t)| *t <= at);
+        // guest's end was in the same read; one after it, or after the end
+        // of the VM's stream, is too late to change how the run went.
+        let stop = stop.filter(|s| s.at <= at && !s.late);
         // Up to the stop when there was one, not to when the session saw it.
-        let at = stop.map_or(at, |(_, t)| t);
+        let at = stop.map_or(at, |s| s.at);
         let ran_ms = live.ready.get().map_or(0, |r| at.saturating_duration_since(*r).as_millis() as u64);
         let lost = match &end {
             vmguest::End::Broken(e) => stream_ended(e),
@@ -1387,27 +1411,30 @@ impl Service {
         };
         // Did it have its whole time? By when it was stopped, or when its
         // stream was last seen open: a read may come late.
-        let had_until = stop.map(|(_, t)| t).or(open_at).unwrap_or(at);
+        let had_until = stop.map(|s| s.at).or(open_at).unwrap_or(at);
         let full = live.ready.get().is_some_and(|r| had_until.saturating_duration_since(*r) >= live.timeout);
         // A stream that ended without a word, after Ready and before the
         // time was up: root says how the VM went, asked before it is
         // stopped.
         let vm = match open_at {
             Some(t) if lost && stop.is_none() && !full && live.ready.get().is_some() => self.vm_end(live, key, t + self.tune.end_look),
-            _ => VmEnd::Guest,
+            _ => VmEnd::Unknown,
         };
-        outcome(&live.id, end, &Around { stop: stop.map(|(w, _)| w), ran_ms, ready: live.ready.get().is_some(), full, vm })
+        // Read last: also a closing that came while root was asked.
+        let closed = live.closed.load(Ordering::SeqCst);
+        outcome(&live.id, end, &Around { stop: stop.map(|s| s.why), ran_ms, ready: live.ready.get().is_some(), full, vm, closed })
     }
 
     /// How the VM `key` ended, by root's word until `until`. Later, or with
-    /// no clear answer, it is the guest's end: what root says then may be
-    /// what a guest brought about ([`vmend`]).
+    /// no clear answer, it stays unknown: what root says then may be what a
+    /// guest brought about ([`vmend`]). A stop that comes meanwhile doesn't
+    /// cut this short: the VM's stream is over, and it is a matter of
+    /// seconds.
     fn vm_end(&self, live: &Live, key: &str, until: Instant) -> VmEnd {
         let mut said = "it still ran".to_string();
         loop {
             let left = until.saturating_duration_since(Instant::now());
-            // Stopped meanwhile (close --now): don't keep the VM for this.
-            if left.is_zero() || live.stopped().is_some() {
+            if left.is_zero() {
                 break;
             }
             let answer = job_request(&self.cfg.executor_socket, &JobOp::VmStatus { key: key.into() }, &[], left);
@@ -1427,7 +1454,7 @@ impl Service {
             std::thread::sleep(self.tune.release_poll.min(Duration::from_millis(50)).min(left));
         }
         log(&format!("run {}: root didn't say in time that its VM ended: {said}", live.id));
-        VmEnd::Guest
+        VmEnd::Unknown
     }
 
     fn send(&self, ch: &UnixStream, live: &Live, job: &Job, last: Instant) -> Result<(), (&'static str, String)> {
@@ -1746,7 +1773,7 @@ fn stream_ended(e: &ProtoError) -> bool {
 /// says the host ended it.
 fn vm_lost(e: VmEnd) -> End {
     match e {
-        VmEnd::Guest => guest_failed("guest_lost", "the VM ended without the command's exit"),
+        VmEnd::Guest | VmEnd::Unknown => guest_failed("guest_lost", "the VM ended without the command's exit"),
         VmEnd::OutOfMemory => guest_failed("vm_out_of_memory", "the VM was killed for the memory it used"),
         VmEnd::Crashed => guest_failed("vm_crashed", "the VM crashed"),
         VmEnd::Host(why) => ours("host_fault", why),
@@ -1775,12 +1802,19 @@ struct Around {
     full: bool,
     /// How its VM ended, if it did without a word before that.
     vm: VmEnd,
+    /// The kill switch stopped it, if only after its VM's stream ended.
+    closed: bool,
 }
 
 /// The guest's word decides the outcome and the exit code, never the time. A
 /// stop of ours (the kill switch, a start the ledger didn't take, a job we
 /// couldn't send) comes first, even over an `Exit` read in the same chunk;
 /// the kill switch only while the run had time left.
+///
+/// A VM that ended without a word is judged by how it ended, not by a stop
+/// that came later. If that stays unknown the run is billed, unless the
+/// service was closing: no guest brings that about, so the doubt is ours. A
+/// client's cancel settles nothing: it could be sent to win the doubt.
 fn outcome(id: &str, end: vmguest::End, a: &Around) -> End {
     let (ran_ms, vm) = (a.ran_ms, a.vm);
     let stop = match a.stop {
@@ -1806,6 +1840,8 @@ fn outcome(id: &str, end: vmguest::End, a: &Around) -> End {
         (vmguest::End::Fail(f), None) => guest_failed(&guest_reason(&f.code), &clean(&f.message, 500)),
         (vmguest::End::Broken(e), None) if a.full && stream_ended(&e) => stopped(Why::Timeout, ran_ms),
         (vmguest::End::Io(_), None) if a.full => stopped(Why::Timeout, ran_ms),
+        (vmguest::End::Broken(e), None) if a.closed && vm == VmEnd::Unknown && stream_ended(&e) => stopped(Why::Closed, ran_ms),
+        (vmguest::End::Io(_), None) if a.closed && vm == VmEnd::Unknown => stopped(Why::Closed, ran_ms),
         (vmguest::End::Broken(e), None) => guest_gone(id, &e, vm),
         (vmguest::End::Io(e), None) => {
             log(&format!("run {id}: the guest's channel: {e}"));
