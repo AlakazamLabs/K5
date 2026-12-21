@@ -915,3 +915,31 @@ fn a_moved_item_stays_in_the_workspace() {
         assert_eq!(fs::read_to_string(work("done").join("task")).unwrap(), "mine\n");
     }
 }
+
+/// The lock of a running agent is a file in the workspace's own folder: a
+/// link at its name is replaced by it, and a work folder that is a link out
+/// of the workspace gets none.
+#[test]
+fn an_agents_lock_stays_in_the_workspace() {
+    for fence in ["off", "fence"] {
+        let p = Place::new(fence);
+        p.role_here();
+        let work = crate::workspace::scheduler::agent_work_dir(&p.path(), "billing", "");
+        let rel = work.strip_prefix(&p.ws).unwrap().to_string_lossy().into_owned();
+        let lock = || crate::workspace::session::k2_agents_lock(p.path(), "billing".into(), None, None);
+        let unlock = || crate::workspace::session::k2_agents_unlock(p.path(), "billing".into());
+        let other = p.linked_file(&format!("{rel}/.lock"), "notes/other.txt", "theirs");
+        lock().expect("locked");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "theirs", "{fence}");
+        assert!(fs::symlink_metadata(work.join(".lock")).unwrap().is_file());
+        unlock().expect("unlocked");
+        assert!(fs::symlink_metadata(work.join(".lock")).is_err());
+
+        let out = p.linked_dir(&rel, "notes/work");
+        assert!(lock().is_err(), "{fence}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        fs::write(out.join(".lock"), "theirs").unwrap();
+        assert!(unlock().is_err(), "{fence}");
+        assert_eq!(fs::read_to_string(out.join(".lock")).unwrap(), "theirs");
+    }
+}

@@ -18,7 +18,6 @@
 //! - [`k2_agents_clear_session_id`] — null out the saved ID after a
 //!   no-op (next wake will be a fresh session).
 
-use std::fs;
 
 use crate::workspace::agent_identity::{agent_dir, resolve_project_id};
 use crate::workspace::scheduler::agent_work_dir;
@@ -66,11 +65,10 @@ pub fn k2_agents_lock(
         }
     }
 
+    // In the workspace's own folder only (made there): a link at its name
+    // is replaced by the file, never written through.
     let lock_path = agent_work_dir(&project_path, &agent_name, "").join(".lock");
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent).ok();
-    }
-    fs::write(&lock_path, simple_date()).map_err(|e| e.to_string())
+    super::own_file::write(&project_path, &lock_path, &simple_date())
 }
 
 /// Flip the session to `sleeping` + remove the `.lock` file. Silent
@@ -87,7 +85,7 @@ pub fn k2_agents_unlock(project_path: String, agent_name: String) -> Result<(), 
 
     let lock_path = agent_work_dir(&project_path, &agent_name, "").join(".lock");
     if lock_path.exists() {
-        fs::remove_file(&lock_path).map_err(|e| e.to_string())?;
+        super::own_file::remove(&project_path, &lock_path)?;
     }
     Ok(())
 }
