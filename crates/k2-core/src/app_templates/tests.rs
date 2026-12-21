@@ -5,6 +5,7 @@
 use super::*;
 use crate::hosts::ZONE;
 use crate::test_brand::as_k2;
+use std::path::PathBuf;
 
 /// A temp folder, removed on drop.
 struct Dir(PathBuf);
@@ -767,4 +768,32 @@ fn brand_rule_the_apps_host_follows_the_box_name_given() {
     let d = Dir::new("tpl-box-name-none");
     let p = plan(&d.0, "node-api", Some("jobs"), Some("box")).expect("plan");
     assert!(p.next.iter().any(|s| s.contains(&format!("https://jobs-api.box.{ZONE}/"))), "{:?}", p.next);
+}
+
+/// A folder swapped for a link after the plan: nothing is written outside
+/// the workspace the run is held to.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_after_the_plan_takes_nothing() {
+    let d = Dir::new("tpl-swap");
+    let out = d.0.parent().unwrap().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(d.0.join("k2")).unwrap();
+    d.write("src-tauri/tauri.conf.json", CONF);
+    std::fs::write(out.join("tauri.conf.json"), CONF).unwrap();
+    let o = Options { only_in: Some(&d.0), name: Some("docs"), ..Options::default() };
+    let new = plan_with(&d.0, "static", &o).unwrap();
+    let edit = plan_with(&d.0, "tauri", &o).unwrap();
+    let only = Plan { files: edit.files.iter().filter(|f| f.action == Action::Edit).cloned().collect(), ..edit.clone() };
+    assert_eq!(only.files.len(), 1);
+    for sub in ["k2", "src-tauri"] {
+        std::fs::rename(d.0.join(sub), d.0.join(format!("{sub}-was"))).unwrap();
+        std::os::unix::fs::symlink(&out, d.0.join(sub)).unwrap();
+    }
+    for p in [&new, &only] {
+        let e = apply_in(Some(&d.0), &d.0, p).unwrap_err();
+        assert!(e.code == codes::CHANGED_UNDER_US && e.message.contains("it leads outside"), "{e:?}");
+    }
+    assert!(!out.join("web.manifest.json").exists());
+    assert_eq!(std::fs::read_to_string(out.join("tauri.conf.json")).unwrap(), CONF);
 }

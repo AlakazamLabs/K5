@@ -34,6 +34,11 @@
 //! byte kept; `tauri.conf.json5` and `Tauri.toml` get the snippet printed
 //! instead (TA-17: Tauri reads all three).
 //!
+//! **Links are followed** ([`repo`]): each file is read and written where it
+//! really is. Never in K2's own folder or a credential folder, and with
+//! [`Options::only_in`] only in that workspace: such a file is `refused`, not
+//! shown and not written, and the plan names it and says why.
+//!
 //! **`--voice`:** `src-tauri/Info.plist` (macOS: the usage keys and
 //! `NSAppSleepDisabled`) and `Info.ios.plist` (Tauri merges both),
 //! `src-tauri/Entitlements.plist` and `bundle.macOS.entitlements`, the first
@@ -48,16 +53,19 @@
 pub mod ci;
 pub mod doctor;
 mod json_insert;
+mod repo;
 pub mod store;
 mod text;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::{json, Value as J};
 
 use crate::brand::{CLI_NAME, PRODUCT_NAME};
 use crate::{cli_name, product_name};
+
+use repo::Repo;
 
 /// The templates `k2 app init` knows.
 pub const TEMPLATES: &[&str] = &["tauri", "static", "node-api"];
@@ -101,6 +109,9 @@ pub enum Action {
     Skipped,
     /// K2 doesn't edit this format: the change is printed to make by hand.
     Snippet,
+    /// Not read and not written: it is where this run may not read or write,
+    /// or isn't a plain text file. The note says why.
+    Refused,
 }
 
 /// One file of a plan.
@@ -179,6 +190,9 @@ pub struct ExistingApp {
 /// What a plan is asked for, past the template and folder.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options<'a> {
+    /// The workspace every file must be in, links followed: for an agent
+    /// held to its folder. `None`: links may lead anywhere.
+    pub only_in: Option<&'a Path>,
     /// `--name`, else the folder's name.
     pub name: Option<&'a str>,
     /// This box's K2 Connect subdomain, for the App's URL.
@@ -209,6 +223,7 @@ pub fn plan_with(folder: &Path, template: &str, o: &Options) -> Result<Plan, Tem
     if template != "tauri" && (o.existing.is_some() || o.voice) {
         return Err(err(codes::TAURI_ONLY, format!("--app and --voice go with --template tauri, not --template {template}")));
     }
+    let repo = Repo::new(o.only_in, folder);
     if let Some(e) = o.existing {
         if o.name.is_some() {
             return Err(err(codes::TAURI_ONLY, format!("--app names the App already: drop --name (the shell updates through {})", e.app_id)));
@@ -222,7 +237,7 @@ pub fn plan_with(folder: &Path, template: &str, o: &Options) -> Result<Plan, Tem
         }
         let host = e.host.clone().unwrap_or_else(|| "<your-app-host>".into());
         let t = Tauri { base: &e.app_id, app_id: &e.app_id, host: &host, existing: Some(e), voice: o.voice, ci: o.ci };
-        plan_tauri(folder, &t, &mut p)?;
+        plan_tauri(&repo, &t, &mut p)?;
         return Ok(p);
     }
     let (name, sub) = (o.name, o.sub);
@@ -244,9 +259,9 @@ pub fn plan_with(folder: &Path, template: &str, o: &Options) -> Result<Plan, Tem
     }
     let host_s = host.clone().unwrap_or_else(|| "<your-app-host>".into());
     match template {
-        "tauri" => plan_tauri(folder, &Tauri { base: &base, app_id: &app_id, host: &host_s, existing: None, voice: o.voice, ci: o.ci }, &mut p)?,
+        "tauri" => plan_tauri(&repo, &Tauri { base: &base, app_id: &app_id, host: &host_s, existing: None, voice: o.voice, ci: o.ci }, &mut p)?,
         "static" => {
-            new_file(folder, "k2/web.manifest.json", &text::web_manifest(&app_id, &base), &mut p);
+            new_file(&repo, "k2/web.manifest.json", &text::web_manifest(&app_id, &base), &mut p);
             p.next = vec![
                 "build the site (its output folder, like dist/)".into(),
                 format!("{CLI_NAME} app install {app_id} --tunnel   (once: the App and its public URL)"),
@@ -256,7 +271,7 @@ pub fn plan_with(folder: &Path, template: &str, o: &Options) -> Result<Plan, Tem
         }
         _ => {
             for (rel, content) in text::node_api_files(&app_id, &base) {
-                new_file(folder, &rel, &content, &mut p);
+                new_file(&repo, &rel, &content, &mut p);
             }
             // 0.46.16: install first, a public URL as its own step (it needs
             // a Connect Pro plan; `install --tunnel` failed the whole
@@ -279,18 +294,25 @@ pub fn plan_with(folder: &Path, template: &str, o: &Options) -> Result<Plan, Tem
 }
 
 /// A new file, or `skipped` when one is there (never overwritten).
-fn new_file(folder: &Path, rel: &str, content: &str, p: &mut Plan) {
-    let path = folder.join(rel);
-    if path.exists() {
-        let same = std::fs::read_to_string(&path).is_ok_and(|t| t == content);
-        let note = if same {
-            "already there, the same as the template".to_string()
-        } else {
-            format!("already there and different: left as it is ({CLI_NAME} app init --template {} --dry-run shows the template's version)", p.template)
-        };
-        p.files.push(FilePlan { path: rel.to_string(), action: Action::Skipped, note, content: String::new(), before: None });
-    } else {
-        p.files.push(FilePlan { path: rel.to_string(), action: Action::Write, note: "new".into(), content: content.to_string(), before: None });
+fn new_file(repo: &Repo, rel: &str, content: &str, p: &mut Plan) {
+    match repo.text(rel) {
+        Err(why) => refused(rel, &why, p),
+        Ok(Some(t)) => {
+            let note = if t == content {
+                "already there, the same as the template".to_string()
+            } else {
+                format!("already there and different: left as it is ({CLI_NAME} app init --template {} --dry-run shows the template's version)", p.template)
+            };
+            p.files.push(FilePlan { path: rel.to_string(), action: Action::Skipped, note, content: String::new(), before: None });
+        }
+        Ok(None) => p.files.push(FilePlan { path: rel.to_string(), action: Action::Write, note: "new".into(), content: content.to_string(), before: None }),
+    }
+}
+
+/// `rel` isn't used, and why; said once.
+fn refused(rel: &str, why: &str, p: &mut Plan) {
+    if !p.files.iter().any(|f| f.path == rel && f.action == Action::Refused) {
+        p.files.push(FilePlan { path: rel.to_string(), action: Action::Refused, note: format!("not read and not written: {why}"), content: String::new(), before: None });
     }
 }
 
@@ -305,26 +327,27 @@ struct Tauri<'a> {
     ci: Option<&'a ci::CiFacts>,
 }
 
+const TAURI_CONF: &str = "src-tauri/tauri.conf.json";
+
 /// The file `bundle.macOS.entitlements` names by default, from `src-tauri/`.
 const ENTITLEMENTS: &str = "./Entitlements.plist";
 
-fn plan_tauri(folder: &Path, t: &Tauri, p: &mut Plan) -> Result<(), TemplateError> {
+fn plan_tauri(repo: &Repo, t: &Tauri, p: &mut Plan) -> Result<(), TemplateError> {
     let (base, app_id, host) = (t.base, t.app_id, t.host);
-    let tauri_dir = folder.join("src-tauri");
-    let json_conf = tauri_dir.join("tauri.conf.json");
-    let other_conf = ["tauri.conf.json5", "Tauri.toml"].into_iter().find(|f| tauri_dir.join(f).is_file());
-    if !json_conf.is_file() && other_conf.is_none() {
+    let json_conf = repo.text(TAURI_CONF);
+    let other_conf = ["tauri.conf.json5", "Tauri.toml"].into_iter().find(|f| repo.has(&format!("src-tauri/{f}")));
+    if json_conf == Ok(None) && other_conf.is_none() {
         return Err(err(
             codes::NOT_A_TAURI_REPO,
             format!(
                 "{} has no src-tauri/tauri.conf.json (nor .json5 or Tauri.toml): run this in a Tauri v2 app's repo root, or pass the folder; \
                  for a plain web build use --template static",
-                folder.display()
+                repo.folder().display()
             ),
         ));
     }
     if t.existing.is_none() {
-        new_file(folder, "k2/web.manifest.json", &text::web_manifest(app_id, base), p);
+        new_file(repo, "k2/web.manifest.json", &text::web_manifest(app_id, base), p);
     }
     let endpoint = format!("https://{host}/_k2/updates/stable/{{{{target}}}}/{{{{arch}}}}/{{{{current_version}}}}");
     // A thin shell's second endpoint: the download host still answers when
@@ -335,8 +358,9 @@ fn plan_tauri(folder: &Path, t: &Tauri, p: &mut Plan) -> Result<(), TemplateErro
     // `--voice`: where the entitlements file is, from the config (`None`: the
     // config names a path K2 won't write to; its keys are printed instead).
     let mut entitlements = Some(ENTITLEMENTS.to_string());
-    if json_conf.is_file() {
-        let before = std::fs::read_to_string(&json_conf).map_err(|e| err(codes::IO, format!("read src-tauri/tauri.conf.json: {e}")))?;
+    if let Err(why) = &json_conf {
+        refused(TAURI_CONF, why, p);
+    } else if let Ok(Some(before)) = json_conf {
         match json_insert::wire_updater(&before, &updater) {
             Ok(w) => {
                 let mut added = w.added;
@@ -418,15 +442,18 @@ fn plan_tauri(folder: &Path, t: &Tauri, p: &mut Plan) -> Result<(), TemplateErro
     readme.push_str(&store::store_readme(t.voice));
     let project = base.to_string();
     readme.push_str(&ci::readme_section(app_id, &project));
-    new_file(folder, "k2/README.md", &readme, p);
-    let cargo_lines = plan_runtime(folder, p);
-    plan_store(folder, base, t.voice, p);
+    new_file(repo, "k2/README.md", &readme, p);
+    let cargo_lines = plan_runtime(repo, p);
+    plan_store(repo, base, t.voice, p);
     if t.voice {
-        plan_voice(folder, base, host, entitlements.as_deref(), p);
+        plan_voice(repo, base, host, entitlements.as_deref(), p);
     }
     // CE-3: a preset stub when the repo already keeps compute presets.
-    let compute = crate::workspace_dir::workspace_dot_dir(folder).join("compute.toml");
-    if let Ok(t) = std::fs::read_to_string(&compute) {
+    let compute = repo.dot_dir_text("compute.toml");
+    if let Err(why) = &compute {
+        refused(".k2/compute.toml", why, p);
+    }
+    if let Ok(Some(t)) = compute {
         if t.contains("[presets.") && !t.contains("[presets.tauri-linux]") {
             let mut after = t.clone();
             if !after.ends_with('\n') {
@@ -444,7 +471,7 @@ fn plan_tauri(folder: &Path, t: &Tauri, p: &mut Plan) -> Result<(), TemplateErro
     }
     // C8: release builds on K2 Compute (last, so earlier files keep their
     // places in the plan).
-    plan_ci(folder, &project, t.ci, p);
+    plan_ci(repo, &project, t.ci, p);
     // Who to ask and their site from the brand (the READMEs' {web_team} and
     // {site}): "K2 Web (the team that runs k2.dev, …" in brand k2.
     let ask = text::branded("ask {web_team} (the team that runs {site}, through your {product} contact)");
@@ -490,16 +517,16 @@ fn plan_tauri(folder: &Path, t: &Tauri, p: &mut Plan) -> Result<(), TemplateErro
 /// C8: the release build on K2 Compute: the two build scripts, `.k2/ci.toml`
 /// (a check and `[release]`) and the signer policy's starting point. An
 /// existing `.k2/ci.toml` without `[release]` gets the section printed.
-fn plan_ci(folder: &Path, project: &str, facts: Option<&ci::CiFacts>, p: &mut Plan) {
+fn plan_ci(repo: &Repo, project: &str, facts: Option<&ci::CiFacts>, p: &mut Plan) {
     let none = ci::CiFacts::default();
     let f = facts.unwrap_or(&none);
-    let bin = std::fs::read_to_string(folder.join("src-tauri/Cargo.toml")).ok().and_then(|t| package_name(&t)).unwrap_or_else(|| project.to_string());
-    new_file(folder, "k2/ci/build-linux.sh", &ci::build_linux_sh(), p);
-    new_file(folder, "k2/ci/build-macos.sh", &ci::build_macos_sh(), p);
+    let bin = repo.text("src-tauri/Cargo.toml").ok().flatten().and_then(|t| package_name(&t)).unwrap_or_else(|| project.to_string());
+    new_file(repo, "k2/ci/build-linux.sh", &ci::build_linux_sh(), p);
+    new_file(repo, "k2/ci/build-macos.sh", &ci::build_macos_sh(), p);
     let toml = ci::ci_toml(project, f);
-    let ci_path = crate::workspace_dir::workspace_dot_dir(folder).join("ci.toml");
-    match std::fs::read_to_string(&ci_path) {
-        Ok(t) if !t.contains("[release]") => {
+    match repo.dot_dir_text("ci.toml") {
+        Err(why) => refused(".k2/ci.toml", &why, p),
+        Ok(Some(t)) if !t.contains("[release]") => {
             let section = toml.split_once("\n[release]\n").map(|(_, rest)| format!("[release]\n{rest}")).unwrap_or_default();
             p.files.push(FilePlan {
                 path: ".k2/ci.toml".into(),
@@ -509,9 +536,9 @@ fn plan_ci(folder: &Path, project: &str, facts: Option<&ci::CiFacts>, p: &mut Pl
                 before: None,
             });
         }
-        _ => new_file(folder, ".k2/ci.toml", &toml, p),
+        _ => new_file(repo, ".k2/ci.toml", &toml, p),
     }
-    new_file(folder, ".k2/signer.toml", &ci::signer_toml(project, &bin, f), p);
+    new_file(repo, ".k2/signer.toml", &ci::signer_toml(project, &bin, f), p);
     if f.owner.is_none() {
         p.notes.push(format!(
             ".k2/ci.toml names no seat yet (owner = \"{}\"): put your node owner's host there once this server holds a seat ({CLI_NAME} compute seats), or {CLI_NAME} ci release refuses ci_no_seat",
@@ -540,10 +567,15 @@ const DOCTOR_STEP: &str =
 /// The runtime fixes every Tauri App needs: `k2_http.rs`, and the Cargo
 /// lines a manifest lacks (printed: K2 never edits a Cargo.toml). True when
 /// it printed Cargo lines.
-fn plan_runtime(folder: &Path, p: &mut Plan) -> bool {
-    new_file(folder, "src-tauri/src/k2_http.rs", store::K2_HTTP_RS, p);
+fn plan_runtime(repo: &Repo, p: &mut Plan) -> bool {
+    new_file(repo, "src-tauri/src/k2_http.rs", store::K2_HTTP_RS, p);
     let crate_rel = "src-tauri/Cargo.toml";
-    let Ok(crate_toml) = std::fs::read_to_string(folder.join(crate_rel)) else {
+    let crate_toml = repo.text(crate_rel);
+    if let Err(why) = &crate_toml {
+        refused(crate_rel, why, p);
+        return false;
+    }
+    let Ok(Some(crate_toml)) = crate_toml else {
         p.notes.push(format!(
             "no {crate_rel}: when it exists, it needs tauri {} or newer and K2's patched wry (k2/README.md, Runtime fixes; {CLI_NAME} app doctor --store checks)",
             store::TAURI_FLOOR_STR
@@ -553,12 +585,15 @@ fn plan_runtime(folder: &Path, p: &mut Plan) -> bool {
     let old = tauri_older_than(&crate_toml, store::TAURI_FLOOR);
     let reqwest = !doctor::has_dependency(&crate_toml, "reqwest");
     // [patch] applies only from the workspace root.
-    let root_rel = match std::fs::read_to_string(folder.join("Cargo.toml")) {
-        Ok(t) if doctor::is_workspace_root(&t) => "Cargo.toml",
-        _ => crate_rel,
+    let (root_rel, root_toml) = match repo.text("Cargo.toml") {
+        Ok(Some(t)) if doctor::is_workspace_root(&t) => ("Cargo.toml", t),
+        Err(why) => {
+            refused("Cargo.toml", &why, p);
+            (crate_rel, crate_toml.clone())
+        }
+        _ => (crate_rel, crate_toml.clone()),
     };
     let same = root_rel == crate_rel;
-    let root_toml = if same { crate_toml.clone() } else { std::fs::read_to_string(folder.join(root_rel)).unwrap_or_default() };
     let patch = match doctor::wry_patch(&root_toml) {
         doctor::WryPatch::K2 => None,
         doctor::WryPatch::Other(row) => {
@@ -614,13 +649,13 @@ fn plan_runtime(folder: &Path, p: &mut Plan) -> bool {
 
 /// What every Tauri App needs for the stores: the privacy manifest, the iOS
 /// keys (`voice`: and the call ones), the Android lines.
-fn plan_store(folder: &Path, name: &str, voice: bool, p: &mut Plan) {
-    new_file(folder, "src-tauri/PrivacyInfo.xcprivacy", &store::privacy_manifest(voice), p);
+fn plan_store(repo: &Repo, name: &str, voice: bool, p: &mut Plan) {
+    new_file(repo, "src-tauri/PrivacyInfo.xcprivacy", &store::privacy_manifest(voice), p);
     let ios = "src-tauri/Info.ios.plist";
     let what = if voice { "iOS's call keys, scene manifest and export answer" } else { "iOS's scene manifest and export answer" };
-    plist_keys(folder, ios, &store::ios_keys(name, voice), what, p);
+    plist_keys(repo, ios, &store::ios_keys(name, voice), what, p);
     if voice {
-        let said = std::fs::read_to_string(folder.join(ios)).ok().and_then(|t| doctor::plist_bool(&t, "ITSAppUsesNonExemptEncryption"));
+        let said = repo.text(ios).ok().flatten().and_then(|t| doctor::plist_bool(&t, "ITSAppUsesNonExemptEncryption"));
         if said == Some(false) {
             p.notes.push(format!(
                 "{ios} says ITSAppUsesNonExemptEncryption is false, but calls are end-to-end encrypted: set it to true (k2/README.md, Export compliance)"
@@ -629,7 +664,10 @@ fn plan_store(folder: &Path, name: &str, voice: bool, p: &mut Plan) {
     }
     let android = "src-tauri/gen/android/app/src/main/AndroidManifest.xml";
     let lines = store::android_permissions(voice);
-    let has = std::fs::read_to_string(folder.join(android)).ok();
+    let has = match repo.text(android) {
+        Ok(has) => has,
+        Err(why) => return refused(android, &why, p),
+    };
     let missing: Vec<&String> = lines.iter().filter(|l| has.as_deref().is_none_or(|t| !t.contains(android_name(l)))).collect();
     if missing.is_empty() {
         p.files.push(FilePlan { path: android.into(), action: Action::Skipped, note: "already has the permissions".into(), content: String::new(), before: None });
@@ -650,18 +688,18 @@ const VOICE_WIRE_STEP: &str =
     "src-tauri/src/lib.rs: add `mod k2_voice;` and `.on_permission_request(k2_voice::on_permission_request)` on tauri::Builder::default() (Tauri 2.12 or newer; k2/README.md, Calls)";
 
 /// `--voice`: the mic and camera keys, per platform.
-fn plan_voice(folder: &Path, name: &str, host: &str, entitlements: Option<&str>, p: &mut Plan) {
+fn plan_voice(repo: &Repo, name: &str, host: &str, entitlements: Option<&str>, p: &mut Plan) {
     let mut macos = text::voice_usage_keys(name);
     macos.extend(text::voice_macos_keys());
-    plist_keys(folder, "src-tauri/Info.plist", &macos, "macOS's mic and camera keys", p);
-    new_file(folder, "src-tauri/src/k2_voice.rs", &text::k2_voice_rs(host), p);
+    plist_keys(repo, "src-tauri/Info.plist", &macos, "macOS's mic and camera keys", p);
+    new_file(repo, "src-tauri/src/k2_voice.rs", &text::k2_voice_rs(host), p);
     let ents = text::voice_entitlements();
     // A path inside src-tauri/ K2 may write; one outside gets the keys printed.
     let inside = entitlements.filter(|e| !Path::new(e).is_absolute() && !e.split(['/', '\\']).any(|c| c == ".."));
     match inside {
         Some(e) => {
             let rel = format!("src-tauri/{}", e.trim_start_matches("./"));
-            plist_keys(folder, &rel, &ents, "the macOS hardened runtime's mic and camera entitlements", p);
+            plist_keys(repo, &rel, &ents, "the macOS hardened runtime's mic and camera entitlements", p);
         }
         None => {
             let shown = entitlements.unwrap_or("your entitlements file");
@@ -693,13 +731,15 @@ fn android_name(line: &str) -> &str {
 
 /// A new plist with `entries`, or (it exists: never edited) the entries it
 /// lacks to add by hand.
-fn plist_keys(folder: &Path, rel: &str, entries: &[(String, String)], what: &str, p: &mut Plan) {
-    let path = folder.join(rel);
-    if !path.exists() {
-        p.files.push(FilePlan { path: rel.to_string(), action: Action::Write, note: format!("new: {what}"), content: text::plist(entries), before: None });
-        return;
-    }
-    let has = std::fs::read_to_string(&path).unwrap_or_default();
+fn plist_keys(repo: &Repo, rel: &str, entries: &[(String, String)], what: &str, p: &mut Plan) {
+    let has = match repo.text(rel) {
+        Err(why) => return refused(rel, &why, p),
+        Ok(Some(has)) => has,
+        Ok(None) => {
+            p.files.push(FilePlan { path: rel.to_string(), action: Action::Write, note: format!("new: {what}"), content: text::plist(entries), before: None });
+            return;
+        }
+    };
     let missing: Vec<(String, String)> = entries.iter().filter(|(k, _)| !has.contains(&format!("<key>{k}</key>"))).cloned().collect();
     if missing.is_empty() {
         p.files.push(FilePlan { path: rel.to_string(), action: Action::Skipped, note: format!("already has {what}"), content: String::new(), before: None });
@@ -722,43 +762,42 @@ pub struct Applied {
     pub edited: Vec<String>,
     pub skipped: Vec<String>,
     pub snippets: Vec<String>,
+    pub refused: Vec<String>,
 }
 
-/// Carry out `plan` in `folder`. New files are created only if still
-/// absent (`create_new`); an edit only if the file is still as planned.
-/// Stops at the first problem (files already written stay).
+/// Carry out `plan` in `folder`, for a plan made with no
+/// [`Options::only_in`].
 pub fn apply(folder: &Path, plan: &Plan) -> Result<Applied, TemplateError> {
-    let mut a = Applied { written: Vec::new(), edited: Vec::new(), skipped: Vec::new(), snippets: Vec::new() };
+    apply_in(None, folder, plan)
+}
+
+/// Carry out `plan` in `folder`; `only_in` as in [`Options::only_in`]. New
+/// files are created only if still absent; an edit only if the file is still
+/// as planned. Where each file is, is looked up again. Stops at the first
+/// problem (files already written stay).
+pub fn apply_in(only_in: Option<&Path>, folder: &Path, plan: &Plan) -> Result<Applied, TemplateError> {
+    let repo = Repo::new(only_in, folder);
+    let mut a = Applied { written: Vec::new(), edited: Vec::new(), skipped: Vec::new(), snippets: Vec::new(), refused: Vec::new() };
+    let changed = |path: &str, why: &str| err(codes::CHANGED_UNDER_US, format!("{path} changed while {PRODUCT_NAME} planned{why}: run {CLI_NAME} app init again"));
     for f in &plan.files {
-        let path: PathBuf = folder.join(&f.path);
-        match f.action {
-            Action::Write => {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| err(codes::IO, format!("{}: {e}", f.path)))?;
-                }
-                use std::io::Write;
-                let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                    Ok(file) => file,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        a.skipped.push(f.path.clone());
-                        continue;
-                    }
-                    Err(e) => return Err(err(codes::IO, format!("{}: {e}", f.path))),
-                };
-                file.write_all(f.content.as_bytes()).map_err(|e| err(codes::IO, format!("{}: {e}", f.path)))?;
-                a.written.push(f.path.clone());
-            }
-            Action::Edit => {
-                let now = std::fs::read_to_string(&path).map_err(|e| err(codes::IO, format!("{}: {e}", f.path)))?;
-                if Some(&now) != f.before.as_ref() {
-                    return Err(err(codes::CHANGED_UNDER_US, format!("{} changed while {PRODUCT_NAME} planned the edit: run {CLI_NAME} app init again", f.path)));
-                }
-                std::fs::write(&path, &f.content).map_err(|e| err(codes::IO, format!("{}: {e}", f.path)))?;
-                a.edited.push(f.path.clone());
-            }
-            Action::Skipped => a.skipped.push(f.path.clone()),
-            Action::Snippet => a.snippets.push(f.path.clone()),
-        }
+        let list = match f.action {
+            Action::Write => match repo.write_new(&f.path, &f.content) {
+                Ok(true) => &mut a.written,
+                Ok(false) => &mut a.skipped,
+                Err(repo::Failed::Refused(why)) => return Err(changed(&f.path, &format!(" ({why})"))),
+                Err(repo::Failed::Io(e)) => return Err(err(codes::IO, format!("{}: {e}", f.path))),
+            },
+            Action::Edit => match repo.replace(&f.path, f.before.as_deref().unwrap_or_default(), &f.content) {
+                Ok(true) => &mut a.edited,
+                Ok(false) => return Err(changed(&f.path, " the edit")),
+                Err(repo::Failed::Refused(why)) => return Err(changed(&f.path, &format!(" the edit ({why})"))),
+                Err(repo::Failed::Io(e)) => return Err(err(codes::IO, format!("{}: {e}", f.path))),
+            },
+            Action::Skipped => &mut a.skipped,
+            Action::Snippet => &mut a.snippets,
+            Action::Refused => &mut a.refused,
+        };
+        list.push(f.path.clone());
     }
     Ok(a)
 }

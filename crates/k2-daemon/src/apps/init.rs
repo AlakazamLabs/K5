@@ -13,7 +13,8 @@
 //! Who: as `k2 app sdk add` (whoever may build from that folder: the owner,
 //! an Owner/Admin login, a K2 shell tab, an agent with "Build and run
 //! Apps"); an agent's folder must be inside its own workspace
-//! (`resolve_folder`, the build jail).
+//! (`resolve_folder`, the build jail). Links in it are followed; where the
+//! workspace is held to its folder (`own_file::held`), only to its own files.
 
 use k2_core::app_templates::{self, codes as tpl_codes};
 use k2_core::deploy::codes;
@@ -61,13 +62,14 @@ pub(crate) fn route(who: &Who, body: &[u8]) -> R<J> {
         None => None,
     };
     let facts = (template == "tauri").then(|| ci_facts(&folder));
-    let options = app_templates::Options { name: s(&v, "name"), sub: Some(sub.as_str()).filter(|x| !x.is_empty()), box_name: own.primary(), existing: existing.as_ref(), voice, ci: facts.as_ref() };
+    let only_in = k2_core::workspace::own_file::held(&folder.to_string_lossy()).then(|| workspace_of(&folder));
+    let options = app_templates::Options { only_in: only_in.as_deref(), name: s(&v, "name"), sub: Some(sub.as_str()).filter(|x| !x.is_empty()), box_name: own.primary(), existing: existing.as_ref(), voice, ci: facts.as_ref() };
     let plan = app_templates::plan_with(&folder, template, &options).map_err(refusal)?;
     let mut out = app_templates::plan_json(&plan, dry);
     out["ok"] = json!(true);
     out["dryRun"] = json!(dry);
     if !dry {
-        let applied = app_templates::apply(&folder, &plan).map_err(refusal)?;
+        let applied = app_templates::apply_in(only_in.as_deref(), &folder, &plan).map_err(refusal)?;
         k2_core::log_debug!(
             "[apps] init {} {} by {}: {} written, {} edited",
             template,
@@ -79,6 +81,27 @@ pub(crate) fn route(who: &Who, body: &[u8]) -> R<J> {
         out["applied"] = json!(applied);
     }
     Ok(out)
+}
+
+/// The nearest workspace (or worktree of one) that holds `folder`, links
+/// resolved; `folder` itself when none does.
+fn workspace_of(folder: &std::path::Path) -> std::path::PathBuf {
+    let paths: Vec<String> = {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        conn.prepare("SELECT path FROM projects WHERE TRIM(path) <> '' UNION ALL SELECT worktree_path FROM workspaces WHERE TRIM(COALESCE(worktree_path, '')) <> ''")
+            .and_then(|mut st| st.query_map([], |r| r.get::<_, String>(0))?.collect())
+            .unwrap_or_else(|e| {
+                k2_core::log_debug!("[apps] init: the workspaces can't be read, only the folder itself is used: {e}");
+                Vec::new()
+            })
+    };
+    paths
+        .iter()
+        .filter_map(|p| dunce::canonicalize(p).ok())
+        .filter(|p| folder.starts_with(p))
+        .max_by_key(|p| p.components().count())
+        .unwrap_or_else(|| folder.to_path_buf())
 }
 
 /// What this server knows for the Tauri template's CI files (C8): its
@@ -132,3 +155,7 @@ pub(crate) fn store_route(who: &Who, body: &[u8]) -> R<J> {
     let report = app_templates::doctor::check(&folder, voice).map_err(refusal)?;
     Ok(json!(report))
 }
+
+#[cfg(all(test, unix))]
+#[path = "init_link_tests.rs"]
+mod link_tests;
