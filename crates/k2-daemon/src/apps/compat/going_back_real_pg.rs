@@ -17,7 +17,7 @@ use super::removal_race::{until, with_programs};
 use super::*;
 use crate::apps::compat::removal;
 use crate::sql::pgmove::k2::K2Env;
-use crate::sql::pgmove::{rollback, ClusterOps, ConnMode, Major, MoveEnv, MoveProgress, MoveState, MovedInfo, RollbackOpts, SourceState, ROLLBACK_WINDOW_SECS};
+use crate::sql::pgmove::{recover, rollback, ClusterOps, ConnMode, Major, MoveEnv, MoveProgress, MoveState, MovedInfo, RollbackOpts, SourceState, Step, ROLLBACK_WINDOW_SECS};
 use crate::sql::sysops::SystemOps;
 use crate::sql::{cluster, ops};
 use crate::test_pg::{bin, run};
@@ -288,7 +288,18 @@ fn real_pg_going_back_after_an_upgrade() {
     check("the old copy is closed, and the removal still waits", old.su("postgres", &format!("SELECT datallowconn FROM pg_database WHERE datname = '{}';", a.db)) == ["f"] && marks() == 1, marks(), &mut fails);
     old.su("postgres", &format!("ALTER ROLE \"{own}\" NOLOGIN;"));
 
-    // ── back ──
+    // ── the server is killed on the way back, before the record moves ──
+    let mut half = p.expect("the way back above, with its row");
+    (half.state, half.step, half.quiesced, half.finished_at, half.last_error) = (MoveState::Copying, Step::Quiesce, true, None, None);
+    env.progress(&half).expect("its row");
+    both.allow_conn(17, &a.db, ConnMode::Quiesce).expect("17 is quiet");
+    let set = crate::sql::routes::with_test_ops(both, || env.settle_on(16, &a.db));
+    check("it came as far as who may use the old copy, and nobody is on 17", set.is_ok() && uses(new).is_err(), (&set, uses(new)), &mut fails);
+    let p = crate::sql::routes::with_test_ops(both, || recover(both, &env, half));
+    check("the next start ends it: not back, 17 is open and the App works there", p.state == MoveState::Aborted && major() == Ok(17) && uses(new).as_deref() == Ok("t"), (p.state, p.last_error.clone(), major(), uses(new)), &mut fails);
+    check("the old copy is closed, and the removal still waits", old.su("postgres", &format!("SELECT datallowconn FROM pg_database WHERE datname = '{}';", a.db)) == ["f"] && marks() == 1, marks(), &mut fails);
+
+    // ── back, after one that failed and one that was cut off ──
     let p = go_back();
     check("back on 16", p.as_ref().is_ok_and(|p| p.state == MoveState::Succeeded) && major() == Ok(16), p.as_ref().map(|p| (p.state, p.last_error.clone(), p.warnings.clone())), &mut fails);
     check("the App of the workspace it is shared with reads and writes at once", uses(old).as_deref() == Ok("t"), uses(old), &mut fails);
