@@ -230,55 +230,65 @@ fn kill_orphan_if_still(pid: i32, uid: u32) {
 #[cfg(not(target_os = "macos"))]
 fn kill_orphan_if_still(_pid: i32, _uid: u32) {}
 
-/// Every process of `uid` (from /proc; Linux).
-pub(crate) fn pids_of(uid: u32) -> Vec<i32> {
-    scan(Path::new("/proc"), uid).0
-}
-
-/// [`pids_of`] for a caller that takes "none" as proof: an error if any of
-/// `/proc` can't be read, apart from a process that ended meanwhile.
+/// Every process of `uid` (from /proc; Linux). Its callers take "none" as
+/// proof, so it is an error if any of `/proc` can't be read, apart from a
+/// process that ended meanwhile.
 pub(crate) fn pids_checked(uid: u32) -> Result<Vec<i32>, String> {
+    #[cfg(test)]
+    if let Some(d) = planted_proc() {
+        return pids_in(&d, uid);
+    }
     pids_in(Path::new("/proc"), uid)
 }
 
 fn pids_in(proc: &Path, uid: u32) -> Result<Vec<i32>, String> {
-    match scan(proc, uid) {
-        (pids, None) => Ok(pids),
-        (_, Some(e)) => Err(format!("the processes of uid {uid} can't be read: {e}")),
-    }
-}
-
-/// The processes of `uid` under `proc`, and what couldn't be read.
-fn scan(proc: &Path, uid: u32) -> (Vec<i32>, Option<String>) {
-    let (mut out, mut bad) = (Vec::new(), None);
-    let rd = match std::fs::read_dir(proc) {
-        Ok(rd) => rd,
-        Err(e) => return (out, Some(format!("{}: {e}", proc.display()))),
-    };
-    for e in rd {
-        let e = match e {
-            Ok(e) => e,
-            Err(e) => {
-                bad = Some(format!("{}: {e}", proc.display()));
-                continue;
-            }
-        };
+    let bad = |what: &dyn std::fmt::Display, e: &dyn std::fmt::Display| format!("the processes of uid {uid} can't be read: {what}: {e}");
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(proc).map_err(|e| bad(&proc.display(), &e))? {
+        let e = e.map_err(|e| bad(&proc.display(), &e))?;
         let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        let real = match std::fs::read_to_string(e.path().join("status")) {
-            Ok(st) => st.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_whitespace().next()?.parse::<u32>().ok()),
+        let st = match std::fs::read_to_string(e.path().join("status")) {
+            Ok(st) => st,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => continue,
-            Err(e) => {
-                bad = Some(format!("{pid}: {e}"));
-                continue;
-            }
+            Err(e) => return Err(bad(&pid, &e)),
         };
-        match real {
-            Some(u) if u == uid => out.push(pid),
-            Some(_) => {}
-            None => bad = Some(format!("{pid}: no uid in its status")),
+        let real = st.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_whitespace().next()?.parse::<u32>().ok());
+        if real.ok_or_else(|| bad(&pid, &"no uid in its status"))? == uid {
+            out.push(pid);
         }
     }
-    (out, bad)
+    Ok(out)
+}
+
+/// SIGKILL every process of `uid`, for up to 2 s, telling `hit` each pid.
+/// An error if they can't be read: then nobody knows that they are gone.
+pub(crate) fn stop_all_of(uid: u32, hit: &mut dyn FnMut(i32)) -> Result<(), String> {
+    for _ in 0..20 {
+        let pids = pids_checked(uid)?;
+        if pids.is_empty() {
+            break;
+        }
+        for p in pids {
+            kill_if_still(p, uid);
+            hit(p);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local!(static PROC: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) });
+
+/// The folder this test thread reads as `/proc` ([`plant_proc`]).
+#[cfg(test)]
+fn planted_proc() -> Option<PathBuf> {
+    PROC.with_borrow(Clone::clone)
+}
+
+#[cfg(test)]
+pub(crate) fn plant_proc(dir: Option<&Path>) {
+    PROC.set(dir.map(Path::to_path_buf));
 }
 
 impl Executor {
@@ -464,7 +474,8 @@ impl Executor {
         let layout = self.paths.layout();
         let mut removed: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
-        self.stop_slot_processes(w.slot, &mut removed, &mut errors);
+        self.stop_slot_processes(w.slot, &mut removed, &mut errors)
+            .map_err(|e| failed(format!("slot {} not wiped, nothing of it removed: {e}", w.slot)))?;
         // Files: root removes only the slot's root (job dirs, mirrors,
         // caches) under its own `<home>-t`, through fds (review A M1). The
         // node-only state (journals, artifacts, ledger, pin) is the node's
@@ -505,7 +516,8 @@ impl Executor {
         let r = (|| {
             let mut removed: Vec<String> = Vec::new();
             let mut errors: Vec<String> = Vec::new();
-            self.stop_slot_processes(slot, &mut removed, &mut errors);
+            self.stop_slot_processes(slot, &mut removed, &mut errors)
+                .map_err(|e| failed(format!("slot {slot}'s user stays: {e}")))?;
             self.remove_slot_user(slot, &mut removed, &mut errors)?;
             if !errors.is_empty() {
                 return Err(failed(format!("slot {slot}'s user only partly removed: {}", errors.join("; "))));
@@ -531,21 +543,15 @@ impl Executor {
         let _g = ops_lock(self)?;
         let mut removed: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
-        self.stop_slot_processes(slot, &mut removed, &mut errors);
+        if let Err(e) = self.stop_slot_processes(slot, &mut removed, &mut errors) {
+            errors.push(e);
+        }
         if cfg!(target_os = "linux") {
             let owner_uid = jobs::read_jobs_file(&self.paths.config_dir).ok().flatten().and_then(|f| super::server::user_ids(&f.job_user)).map(|(u, _)| u);
             let node_uid = super::server::user_ids(&self.node_user()).map(|(u, _)| u);
             if let Some(uid) = owner_uid.filter(|u| *u != 0 && Some(*u) != node_uid) {
-                for _ in 0..20 {
-                    let pids = pids_of(uid);
-                    if pids.is_empty() {
-                        break;
-                    }
-                    for p in pids {
-                        kill_if_still(p, uid);
-                        removed.push(format!("owner job pid {p}"));
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                if let Err(e) = stop_all_of(uid, &mut |p| removed.push(format!("owner job pid {p}"))) {
+                    errors.push(e);
                 }
             }
         } else if let Some((node_uid, _)) = super::server::user_ids(&self.node_user()).filter(|(u, _)| *u != 0) {
@@ -579,8 +585,47 @@ impl Executor {
 
     /// Linux: every unit and process of the slot's user, and its leftovers
     /// in `/dev/shm`, `/tmp` and `/var/tmp`. Nothing on macOS (no user).
-    fn stop_slot_processes(&self, slot: Slot, removed: &mut Vec<String>, errors: &mut Vec<String>) {
+    /// An error if the user's processes can't be read: some may still run,
+    /// so its files, its user and its uids must stay.
+    fn stop_slot_processes(&self, slot: Slot, removed: &mut Vec<String>, errors: &mut Vec<String>) -> Result<(), String> {
         if !cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        self.stop_slot_units(slot, removed);
+        let f = match jobs::read_jobs_file(&self.paths.config_dir) {
+            Ok(f) => f,
+            Err(e) => {
+                errors.push(e);
+                None
+            }
+        };
+        let name = jobs::tenant_user_name(slot);
+        let uid = f.as_ref().and_then(|f| f.tenant(slot)).map(|t| t.uid).or_else(|| super::server::user_ids(&name).map(|(u, _)| u));
+        if let Some(uid) = uid.filter(|u| *u >= TENANT_ID_FIRST && *u <= TENANT_ID_LAST) {
+            // Anything of its uid outside the slice: signalled through a
+            // pidfd taken first and checked after, so a reused pid is
+            // never hit.
+            stop_all_of(uid, &mut |p| {
+                let what = format!("slot {slot} pid {p}");
+                if !removed.contains(&what) {
+                    removed.push(what);
+                }
+            })?;
+            // Leftovers outside the tenant root (V64).
+            for dir in ["/dev/shm", "/tmp", "/var/tmp"] {
+                match crate::wall::remove_owned_by(Path::new(dir), uid) {
+                    Ok(n) => removed.extend(n),
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every unit of the slot, then all that is left in its slice.
+    fn stop_slot_units(&self, slot: Slot, removed: &mut Vec<String>) {
+        #[cfg(test)]
+        if planted_proc().is_some() {
             return;
         }
         // Units first: the slot is in their names.
@@ -595,43 +640,8 @@ impl Executor {
                 }
             }
         }
-        // Everything left in the slot's slice, by cgroup (review A L4).
+        // Everything left in the slot's slice, by cgroup.
         let _ = jobs::systemctl(&["kill", "--signal=SIGKILL", &jobs::slice_name(slot)]);
-        let f = match jobs::read_jobs_file(&self.paths.config_dir) {
-            Ok(f) => f,
-            Err(e) => {
-                errors.push(e);
-                None
-            }
-        };
-        let name = jobs::tenant_user_name(slot);
-        let uid = f.as_ref().and_then(|f| f.tenant(slot)).map(|t| t.uid).or_else(|| super::server::user_ids(&name).map(|(u, _)| u));
-        if let Some(uid) = uid.filter(|u| *u >= TENANT_ID_FIRST && *u <= TENANT_ID_LAST) {
-            // Anything of its uid outside the slice: signalled through a
-            // pidfd taken first and checked after, so a reused pid is
-            // never hit.
-            for _ in 0..20 {
-                let pids = pids_of(uid);
-                if pids.is_empty() {
-                    break;
-                }
-                for p in pids {
-                    kill_if_still(p, uid);
-                    let what = format!("slot {slot} pid {p}");
-                    if !removed.contains(&what) {
-                        removed.push(what);
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            // Leftovers outside the tenant root (V64).
-            for dir in ["/dev/shm", "/tmp", "/var/tmp"] {
-                match crate::wall::remove_owned_by(Path::new(dir), uid) {
-                    Ok(n) => removed.extend(n),
-                    Err(e) => errors.push(e),
-                }
-            }
-        }
     }
 
     /// Linux: the slot's user and group, its ACL entry on the node home,
@@ -643,7 +653,11 @@ impl Executor {
         }
         // C2: the slot's per-job uids first (the slot's group is theirs
         // too, so it can't go while they exist); their uids stay spent.
-        self.remove_pool_users(slot, removed, errors);
+        // Nothing of the slot goes before they do.
+        if let Err(e) = self.remove_pool_users(slot, removed, errors) {
+            errors.push(format!("slot {slot}'s users stay: {e}"));
+            return Ok(());
+        }
         let name = jobs::tenant_user_name(slot);
         let group = jobs::tenant_group_name(slot);
         if let Ok(setfacl) = tool("setfacl") {
@@ -699,10 +713,69 @@ mod tests {
         // One that can't be read, and one with no uid.
         std::fs::create_dir_all(d.join("15/status")).unwrap();
         assert!(pids_in(&d, 9).unwrap_err().contains("15: "));
-        assert_eq!(scan(&d, 7).0, [12], "what was read is still told");
         std::fs::remove_dir_all(d.join("15")).unwrap();
         std::fs::write(d.join("13/status"), "Name:\tx\n").unwrap();
         assert!(pids_in(&d, 9).unwrap_err().contains("no uid"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// While the processes of a slot's user, or of one of its per-job users,
+    /// can't be read, the slot stays as it is: its files, its users, its
+    /// lines and its uids. Each op says so.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_slot_whose_processes_can_t_be_read_stays() {
+        use super::super::jobpool;
+        let d = crate::util::temp_dir("tenant-no-proc");
+        let (cfg, state) = (d.join("cfg"), d.join("state"));
+        for p in [&cfg, &state, &d.join("home-t/7/jobs")] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let e = Executor::new(
+            super::super::exec::ExecPaths { config_dir: cfg.clone(), state_dir: state.clone(), home: d.join("home"), binary: d.join("bin") },
+            std::sync::Arc::new(super::super::exec::SystemPlatform),
+        );
+        let mut f = share::ServersFile::new(&"a".repeat(64), "owner.k2.dev", share::ShareLimits::owner(2, 8, 16, 100, share::Network::On), 8, 1000, "local:t");
+        let mut b = f.servers[0].clone();
+        b.slot = 7;
+        b.label = "b.k2.dev".into();
+        b.fp_prefix = "0123456789abcdef".into();
+        b.set_limits(&share::ShareLimits::new_server(Trust::Own, false));
+        b.state = share::ShareState::Revoked;
+        f.servers.push(b);
+        std::fs::write(cfg.join(share::SERVERS_FILE), toml::to_string(&f).unwrap()).unwrap();
+        let user = TenantUser { user: "no-such-user".into(), uid: 64_998, gid: 64_998 };
+        let j = jobs::JobsFile { job_user: "no-such-user".into(), tenants: [("7".to_string(), user)].into(), microvm: None };
+        jobs::write_jobs(&cfg, &j).unwrap();
+        write_ids(&e, &TenantIds { next: 64_999, slots: [("7".to_string(), 64_998)].into() }).unwrap();
+        let pool = state.join(jobpool::POOL_FILE);
+        let mut p = jobpool::PoolFile::default();
+        jobpool::lease(&mut p, 7, 0, 64_997, "k2job-t7-0000000000000000.service", Path::new("/nonexistent/jobs/x"), 1);
+        let stays = |what: &str| {
+            assert_eq!(jobs::read_jobs_file(&cfg).unwrap().unwrap().tenant(7).map(|t| t.uid), Some(64_998), "{what}: its line");
+            assert_eq!(read_ids(&e).unwrap().slots.get("7"), Some(&64_998), "{what}: its uid");
+            assert!(!pool.exists() || jobpool::read_pool(&pool).unwrap() == p, "{what}: its per-job uids");
+            assert!(d.join("home-t/7/jobs").exists(), "{what}: its files");
+        };
+        plant_proc(Some(&d.join("no-proc")));
+        let unread = "the processes of uid 64998 can't be read";
+        for (what, r) in [
+            ("not wiped, nothing of it removed", e.tenant_wipe(&TenantWipe { slot: 7 })),
+            ("user stays", e.tenant_unuser(7)),
+            ("only partly stopped", e.stop_job_leftovers(7)),
+        ] {
+            let m = r.unwrap_err().message;
+            assert!(m.contains(what) && m.contains(unread) && !m.contains('\n'), "{what}: {m}");
+            stays(what);
+        }
+        // The slot's user has none; then a per-job user's can't be read.
+        jobpool::write_pool(&pool, &p).unwrap();
+        let (mut removed, mut errors) = (vec![], vec![]);
+        e.remove_slot_user(7, &mut removed, &mut errors).unwrap();
+        assert_eq!(removed, Vec::<String>::new());
+        assert!(errors.concat().contains("slot 7's users stay: the processes of uid 64997 can't be read"), "{errors:?}");
+        stays("a per-job user");
+        plant_proc(None);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

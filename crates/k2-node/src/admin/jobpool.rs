@@ -103,8 +103,8 @@ impl PoolFile {
 pub trait Probe {
     /// The unit is loaded and its command hasn't ended (unknown = live).
     fn unit_live(&self, unit: &str) -> bool;
-    /// Every process running as `uid`.
-    fn pids(&self, uid: u32) -> Vec<i32>;
+    /// Every process running as `uid`; an error if they can't be read.
+    fn pids(&self, uid: u32) -> Result<Vec<i32>, String>;
     /// SIGKILL `pid` if it still runs as `uid`.
     fn kill(&self, pid: i32, uid: u32);
     /// Remove what `uid` left at the top of the host temp dirs.
@@ -121,12 +121,16 @@ pub fn prove_empty(u: &PoolUser, probe: &dyn Probe) -> Result<(), String> {
             return Err(format!("its last job's unit {unit} is still live"));
         }
     }
-    let pids = probe.pids(u.uid);
+    // Processes that can't be read may be its last job's: held.
+    let read = || {
+        probe.pids(u.uid).inspect_err(|e| crate::nlog!("admin executor: {e}; it runs no other job until they can be"))
+    };
+    let pids = read()?;
     if !pids.is_empty() {
         for p in &pids {
             probe.kill(*p, u.uid);
         }
-        let left = probe.pids(u.uid);
+        let left = read()?;
         if !left.is_empty() {
             return Err(format!("uid {} still runs process(es) {left:?}", u.uid));
         }
@@ -257,15 +261,15 @@ impl Probe for SystemProbe {
         }
     }
 
-    fn pids(&self, uid: u32) -> Vec<i32> {
-        super::tenants::pids_of(uid)
+    fn pids(&self, uid: u32) -> Result<Vec<i32>, String> {
+        super::tenants::pids_checked(uid)
     }
 
     fn kill(&self, pid: i32, uid: u32) {
         super::tenants::kill_if_still(pid, uid);
         // Give it a moment to go before the recount.
         for _ in 0..20 {
-            if !super::tenants::pids_of(uid).contains(&pid) {
+            if super::tenants::pids_checked(uid).is_ok_and(|p| !p.contains(&pid)) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -515,31 +519,26 @@ impl Executor {
     }
 
     /// `tenant.wipe` / `tenant.unuser`: every pool user of `slot` goes
-    /// (after its processes; their uids stay spent).
-    pub(crate) fn remove_pool_users(&self, slot: Slot, removed: &mut Vec<String>, errors: &mut Vec<String>) {
+    /// (after its processes; their uids stay spent). An error, and none
+    /// goes, while the processes of one of them can't be read.
+    pub(crate) fn remove_pool_users(&self, slot: Slot, removed: &mut Vec<String>, errors: &mut Vec<String>) -> Result<(), String> {
         if !cfg!(target_os = "linux") || slot == OWNER_SLOT {
-            return;
+            return Ok(());
         }
         let path = self.pool_path();
         let mut f = match read_pool(&path) {
             Ok(f) => f,
             Err(e) => {
                 errors.push(e);
-                return;
+                return Ok(());
             }
         };
         let userdel = jobs::find_program_in_sbin("userdel").map(|p| p.display().to_string());
-        for (i, u) in f.slot_users(slot) {
-            for _ in 0..20 {
-                let pids = super::tenants::pids_of(u.uid);
-                if pids.is_empty() {
-                    break;
-                }
-                for p in pids {
-                    super::tenants::kill_if_still(p, u.uid);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+        let users = f.slot_users(slot);
+        for (_, u) in &users {
+            super::tenants::stop_all_of(u.uid, &mut |_| {})?;
+        }
+        for (i, u) in users {
             for d in HOST_TEMP {
                 match crate::wall::remove_owned_by(Path::new(d), u.uid) {
                     Ok(n) => removed.extend(n),
@@ -559,6 +558,7 @@ impl Executor {
         if let Err(e) = write_pool(&path, &f) {
             errors.push(e);
         }
+        Ok(())
     }
 }
 
@@ -576,6 +576,8 @@ mod tests {
         immortal: Vec<i32>,
         files: BTreeMap<u32, PathBuf>,
         unprovable: Vec<u32>,
+        /// Uids whose processes can't be read.
+        unreadable: Vec<u32>,
         cleared: RefCell<Vec<u32>>,
     }
 
@@ -583,8 +585,11 @@ mod tests {
         fn unit_live(&self, unit: &str) -> bool {
             self.live.iter().any(|u| u == unit)
         }
-        fn pids(&self, uid: u32) -> Vec<i32> {
-            self.procs.borrow().get(&uid).cloned().unwrap_or_default()
+        fn pids(&self, uid: u32) -> Result<Vec<i32>, String> {
+            if self.unreadable.contains(&uid) {
+                return Err(format!("the processes of uid {uid} can't be read: planted"));
+            }
+            Ok(self.procs.borrow().get(&uid).cloned().unwrap_or_default())
         }
         fn kill(&self, pid: i32, uid: u32) {
             if !self.immortal.contains(&pid) {
@@ -656,13 +661,35 @@ mod tests {
         assert_eq!(pick(&mut f, 1, &probe), Ok(Choice::Reuse(1)), "61011's leftover was killed, so it is empty; 61010 is held");
         let held = f.get(1, 0).unwrap().held.clone().unwrap();
         assert!(held.contains("still runs process(es) [4242]"), "{held}");
-        assert!(probe.pids(61011).is_empty());
+        assert_eq!(probe.pids(61011), Ok(vec![]));
         // While 61010's process lives it is never reused, even when it's the
         // only user left that could be.
         let only0 = Fake { procs: RefCell::new(BTreeMap::from([(61010, vec![4242])])), immortal: vec![4242], live: vec!["k2job-t1-0000000000000001.service".into()], ..Default::default() };
         assert_eq!(pick(&mut f, 1, &only0), Ok(Choice::Fresh(2)), "a new index, never the held one");
         // Gone: reusable again.
         assert_eq!(pick(&mut f, 1, &Fake::default()), Ok(Choice::Reuse(0)));
+    }
+
+    /// Processes that can't be read are not none: the uid is held, with why,
+    /// and runs no job until they can be.
+    #[test]
+    fn a_uid_whose_processes_can_t_be_read_is_held() {
+        let mut f = PoolFile::default();
+        used(&mut f, 1, 0, 61010);
+        let blind = Fake { unreadable: vec![61010], ..Default::default() };
+        assert_eq!(pick(&mut f, 1, &blind), Ok(Choice::Fresh(1)), "never the uid nobody can vouch for");
+        assert_eq!(f.get(1, 0).unwrap().held.as_deref(), Some("the processes of uid 61010 can't be read: planted"));
+        assert!(blind.cleared.borrow().is_empty());
+        assert_eq!(pick(&mut f, 1, &Fake::default()), Ok(Choice::Reuse(0)));
+        // The machine's own probe tells an unreadable /proc from an empty one.
+        let d = crate::util::temp_dir("jobpool-proc");
+        std::fs::create_dir_all(&d).unwrap();
+        crate::admin::tenants::plant_proc(Some(&d));
+        assert_eq!(SystemProbe.pids(61010), Ok(vec![]));
+        crate::admin::tenants::plant_proc(Some(&d.join("gone")));
+        assert!(SystemProbe.pids(61010).unwrap_err().contains("can't be read"));
+        crate::admin::tenants::plant_proc(None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
