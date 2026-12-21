@@ -238,4 +238,3 @@ fn an_installed_program_is_checked_again_at_every_start() {
     assert!(still_installed(&root.join("gone")).is_err());
     std::fs::remove_dir_all(&root).expect("clean up");
 }
-

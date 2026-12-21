@@ -777,4 +777,3 @@ fn the_program_kept_is_the_one_looked_at() {
     let run = crate::session_preset::Started::starting("not-a-tab", Some(&id)).program_to_run(Some("no-such-program".into())).expect("it starts");
     assert_eq!(run.as_deref(), Some(real.to_string_lossy().as_ref()));
 }
-

@@ -255,4 +255,3 @@ fn a_pin_reads_only_the_file_itself() {
     assert!(file_sha256(&src).is_err() && at.elapsed() < std::time::Duration::from_secs(2));
     std::fs::remove_dir_all(&dir).expect("gone");
 }
-
