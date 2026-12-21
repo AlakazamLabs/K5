@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE};
-use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SetNamedSecurityInfoW, SetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     AddAccessAllowedAceEx, AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetLengthSid, GetTokenInformation,
     InitializeAcl, TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
@@ -65,10 +65,50 @@ fn token_sid(class: TOKEN_INFORMATION_CLASS) -> io::Result<TokenSid> {
 /// control, inherited by files and folders created inside. Existing
 /// inherited entries (Users, Authenticated Users, …) are dropped.
 pub fn set_owner_only(path: &Path) -> io::Result<()> {
+    let name = wide(path);
+    with_owner_only_acl(|acl| {
+        // SAFETY: a NUL-terminated name and an ACL that outlive the call.
+        unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null(),
+            )
+        }
+    })
+}
+
+/// [`set_owner_only`] for the file that is open as `f`, whatever its name
+/// leads to. The handle needs `WRITE_DAC`.
+pub fn set_owner_only_handle(f: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    with_owner_only_acl(|acl| {
+        // SAFETY: a live handle and an ACL that outlive the call.
+        unsafe {
+            SetSecurityInfo(
+                f.as_raw_handle() as HANDLE,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null(),
+            )
+        }
+    })
+}
+
+/// Runs `set` (a Win32 call that answers an error code) with the owner-only
+/// ACL.
+fn with_owner_only_acl(set: impl FnOnce(*const ACL) -> u32) -> io::Result<()> {
     let user = token_sid(TokenUser)?;
     // SAFETY: the ACL buffer is sized for one ACE carrying the user SID
     // (ACL header + ACE minus its SidStart placeholder + the SID), aligned
-    // for ACL (u32), and outlives SetNamedSecurityInfoW.
+    // for ACL (u32), and outlives `set`.
     unsafe {
         let sid = user.sid();
         let sid_len = GetLengthSid(sid) as usize;
@@ -81,16 +121,7 @@ pub fn set_owner_only(path: &Path) -> io::Result<()> {
         if AddAccessAllowedAceEx(acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, FILE_ALL_ACCESS, sid) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let name = wide(path);
-        let rc = SetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            acl,
-            std::ptr::null(),
-        );
+        let rc = set(acl);
         if rc != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(rc as i32));
         }
@@ -232,6 +263,20 @@ mod tests {
         let sub = d.join("sub");
         std::fs::create_dir(&sub).expect("mkdir");
         assert!(is_owner_only(&sub).expect("read dacl"));
+        std::fs::remove_dir_all(&d).expect("cleanup");
+    }
+
+    #[test]
+    fn an_open_file_is_made_owner_only_by_its_handle() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_WRITE, WRITE_DAC};
+        let d = temp("handle");
+        let p = d.join("f");
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).access_mode(FILE_GENERIC_WRITE | WRITE_DAC).open(&p).expect("create");
+        assert!(!is_owner_only(&p).expect("read dacl"));
+        set_owner_only_handle(&f).expect("set");
+        assert!(is_owner_only(&p).expect("read dacl"));
+        drop(f);
         std::fs::remove_dir_all(&d).expect("cleanup");
     }
 
