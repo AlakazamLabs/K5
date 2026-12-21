@@ -360,6 +360,14 @@ fn real_pg_import_supabase_end_to_end() {
     };
     let target_rels = || b.su(*DST_PORT, db, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';");
 
+    // Who hears that people are about to come in, and what is there then.
+    let heard: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>> = std::sync::Arc::default();
+    let h = heard.clone();
+    let _double = crate::host::removal_double::set(None, move |db| {
+        let rels = b.su(*DST_PORT, db, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';");
+        h.lock().unwrap().push((db.to_string(), rels));
+    });
+
     // 1. The function reading vault stops the import, and nothing is written.
     match import(b, &secrets, &opts(false, false)) {
         Err(Refusal::Unresolved(r)) => {
@@ -382,6 +390,8 @@ fn real_pg_import_supabase_end_to_end() {
     }
     c.check("dry run wrote nothing", target_rels() == "2", target_rels());
 
+    c.check("neither tells the host that people come in", heard.lock().unwrap().is_empty(), format!("{heard:?}"));
+
     // 3. The import, on a server whose sessions start with standard strings
     // off (a database or role setting would do the same): the dump's
     // values still land as written.
@@ -396,6 +406,7 @@ fn real_pg_import_supabase_end_to_end() {
         }
     };
     eprintln!("report: {rep}");
+    c.check("the host hears of it once, before anything is written", *heard.lock().unwrap() == [(db.to_string(), "2".to_string())], format!("{heard:?}"));
     let dropped = rep["dropped"]["schemas"].to_string();
     for s in ["auth", "storage", "realtime", "vault", "graphql_public", "extensions"] {
         c.check(&format!("report: Supabase's {s} dropped"), dropped.contains(&format!("\"{s}\"")), &dropped);

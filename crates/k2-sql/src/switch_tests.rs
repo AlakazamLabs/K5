@@ -332,3 +332,52 @@ fn a_switch_gives_no_login_to_a_workspace_that_is_gone() {
     assert_eq!(v["loginsSet"].as_array().unwrap().len(), 2, "{v}");
     assert!(v.to_string().contains(&crate::ops::groups::login_of("app_db", "p-other")), "named as left as it is: {v}");
 }
+
+/// While people are removed from it a database isn't switched, and neither
+/// copy is touched.
+#[test]
+fn a_switch_waits_for_a_removal() {
+    let _g = crate::sql_server_test_lock();
+    let f = fx();
+    let o = ops();
+    let double = crate::host::removal_double::set(Some("people are being removed"), |_| panic!("nobody comes back"));
+    let e = switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap_err();
+    assert!(matches!(e, EnsureError::Refused(_)) && e.hint().contains("people are being removed"), "{e:?}");
+    assert!(sent(&o, "ALLOW_CONNECTIONS").is_empty() && sent(&o, "CONNECTION LIMIT").is_empty(), "nothing closed or opened: {:?}", o.recorded());
+    assert_eq!(for_db("app_db").unwrap().name, "feedback");
+    drop(double);
+    assert_eq!(switch(&o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap()["switched"], true);
+}
+
+/// The people of the moment a database goes back to come with it, so the
+/// host hears of it once: when the target is set and nobody but the server
+/// is in either copy, and before the record names the target. A target that
+/// can't be set brings nobody back.
+#[test]
+fn a_switch_is_told_before_the_record_moves() {
+    let _g = crate::sql_server_test_lock();
+    let f = fx();
+    let o = std::sync::Arc::new(ops());
+    // How often who may use a copy was set, and how often one was opened.
+    let steps = |o: &FakeSystemOps| {
+        let sql = helper_sql(o).join("\n");
+        (sql.matches("$k2settle$").count(), sql.matches("CONNECTION LIMIT -1;").count())
+    };
+    type Heard = (String, String, (usize, usize));
+    let heard: std::sync::Arc<std::sync::Mutex<Vec<Heard>>> = std::sync::Arc::default();
+    let (h, at) = (heard.clone(), o.clone());
+    let _double = crate::host::removal_double::set(None, move |db| {
+        h.lock().unwrap().push((db.to_string(), for_db(db).unwrap().name, steps(&at)));
+    });
+    o.pg.lock().unwrap().refuse_sql = Some("$k2settle$".into());
+    switch(&*o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap_err();
+    assert!(heard.lock().unwrap().is_empty(), "not switched: nobody is told");
+    o.pg.lock().unwrap().refuse_sql = None;
+    let (settled, opened) = steps(&o);
+    assert_eq!(switch(&*o, &f.secrets, "app_db", "fb_old", true, "owner").unwrap()["switched"], true);
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.len(), 1, "once: {heard:?}");
+    let (db, on, (settled_then, opened_then)) = &heard[0];
+    assert_eq!((db.as_str(), on.as_str()), ("app_db", "feedback"), "the record not moved yet");
+    assert!(*settled_then > settled && *opened_then == opened, "the target set, and still closed: {heard:?}");
+}

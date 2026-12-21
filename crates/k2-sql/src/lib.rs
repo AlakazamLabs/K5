@@ -3633,7 +3633,7 @@ mod tests {
     mod real_pg_query_errors;
     mod real_pg_guest_principal;
     mod real_pg_helpers;
-    mod real_pg_server_role; mod real_pg_bind_roles; mod bind_roles; mod policy_calls; mod create_whole_address;
+    mod real_pg_server_role; mod real_pg_bind_roles; mod bind_roles; mod policy_calls; mod create_whole_address; mod removal_holds;
 
     fn query_json(workspace: &str, sql: &str, params: Option<serde_json::Value>) -> Vec<u8> {
         let mut v = serde_json::json!({ "workspace": workspace, "sql": sql });

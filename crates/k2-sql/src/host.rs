@@ -433,6 +433,14 @@ fn default_resolve_from_claim(claim: &str) -> Result<CallerWorkspace, ResolveCal
 }
 
 impl SqlHost for DefaultSqlHost {
+    #[cfg(test)]
+    fn db_held(&self, _db: &str) -> Option<String> {
+        removal_double::held()
+    }
+    #[cfg(test)]
+    fn before_restore(&self, db: &str) {
+        removal_double::heard(db);
+    }
     fn root_helper_state(&self) -> HelperStatus {
         HelperStatus::missing()
     }
@@ -599,4 +607,42 @@ impl SqlHost for DefaultSqlHost {
         true
     }
     fn tell_workspace(&self, _project_id: &str, _text: &str) {}
+}
+
+/// The host's side of a removal of people, for a test on its own thread:
+/// why the database is held, and who hears that contents are about to come
+/// into it.
+#[cfg(test)]
+pub(crate) mod removal_double {
+    use std::cell::RefCell;
+
+    type Hears = Box<dyn Fn(&str)>;
+    thread_local! {
+        static HELD: RefCell<Option<String>> = const { RefCell::new(None) };
+        static HEARS: RefCell<Option<Hears>> = const { RefCell::new(None) };
+    }
+
+    /// Until it is dropped.
+    pub(crate) struct Double;
+    impl Drop for Double {
+        fn drop(&mut self) {
+            HELD.set(None);
+            HEARS.set(None);
+        }
+    }
+    pub(crate) fn set(held: Option<&str>, hears: impl Fn(&str) + 'static) -> Double {
+        HELD.set(held.map(str::to_string));
+        HEARS.set(Some(Box::new(hears)));
+        Double
+    }
+    pub(super) fn held() -> Option<String> {
+        HELD.with_borrow(Clone::clone)
+    }
+    pub(super) fn heard(db: &str) {
+        HEARS.with_borrow(|h| {
+            if let Some(h) = h {
+                h(db);
+            }
+        });
+    }
 }

@@ -733,3 +733,41 @@ fn a_kept_move_of_a_grant_made_again_since_is_not_recorded() {
     conn.execute("DELETE FROM app_db_connections WHERE database_name = ?1", [&name]).unwrap();
     conn.execute("DELETE FROM sql_grants WHERE database_id = ?1", [&db_id]).unwrap();
 }
+
+/// The dump made before a removal of people says who has a grant, and on
+/// which tables only, like one asked for.
+#[test]
+fn the_dump_before_a_removal_names_a_grants_tables() {
+    let _g = crate::sql_server_test_lock();
+    k2_core::db::init_for_tests();
+    let (id, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let dir = std::env::temp_dir().join(format!("k2-sql-dump-tables-{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().into_owned();
+    let (ops, secrets) = (crate::sysops::FakeSystemOps::baked(), crate::secrets::MemSecretStore::default());
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        conn.execute("DELETE FROM sql_server", []).unwrap();
+        conn.execute("INSERT INTO sql_server (id, status, installed_major, listen, updated_at) VALUES (1, 'running', 16, 'localhost', 1)", []).unwrap();
+        for (p, at) in [(&id, path.as_str()), (&other, "/tmp/k2-sql-dump-tables-other")] {
+            conn.execute("INSERT INTO projects (id, name, path) VALUES (?1, ?1, ?2)", rusqlite::params![p, at]).unwrap();
+        }
+    }
+    create_database(&ops, &secrets, &id, 1, None, None).expect("create");
+    let row = active_row(&id).expect("its record");
+    {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        conn.execute("INSERT INTO sql_grants (database_id, project_id, level, can_manage, created_at, updated_at) VALUES (?1, ?2, 'read', 0, 1, 1)", [&row.id, &other]).unwrap();
+        conn.execute("INSERT INTO sql_grant_relations (database_id, project_id, schema_name, relation_name, position) VALUES (?1, ?2, 'public', 'invoices', 0)", [&row.id, &other]).unwrap();
+    }
+    for whose in [DumpFor::Asked, DumpFor::Safety] {
+        let made = dump_file(&ops, &secrets, &id, Some(&row.name), &path, None, whose).expect("dump");
+        let body = std::fs::read_to_string(dir.join(made["grantsPath"].as_str().unwrap())).expect("its grants");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["grants"][0]["projectId"], other.as_str(), "{whose:?}: {v}");
+        assert_eq!(v["grants"][0]["relations"], serde_json::json!(["public.invoices"]), "{whose:?}: {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
