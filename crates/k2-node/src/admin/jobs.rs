@@ -1941,6 +1941,7 @@ impl Executor {
         Some(super::vm::readiness(
             &cfg,
             kvm,
+            super::vm::nested_off_here(),
             super::vm::clock_synced(),
             super::vmops::quota_ready(&cfg),
             super::vmops::launcher_ready(),

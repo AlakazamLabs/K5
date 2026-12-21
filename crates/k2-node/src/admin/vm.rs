@@ -292,8 +292,8 @@ impl MicroVmConfig {
 /// the field, so it never asks for a VM).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadyMicroVm {
-    /// A VM may start now: the config is usable, `/dev/kvm` is there and
-    /// the clock is synced.
+    /// A VM may start now: the config is usable, `/dev/kvm` is there,
+    /// nested virtualisation is off and the clock is synced.
     pub ready: bool,
     pub kvm: bool,
     /// The kernel says the clock is synced (`adjtimex`). The pool home
@@ -318,10 +318,12 @@ pub struct ReadyMicroVm {
 /// each VM's disks can be held to a project quota on `data_dir`. Fail
 /// closed until it can. `net`: may VMs get `public`
 /// ([`super::vmnethost::net_ready`])? Its failure doesn't stop VMs with
-/// network `none`.
+/// network `none`. `nested`: is nested virtualisation off
+/// ([`nested_off`])?
 pub fn readiness(
     cfg: &MicroVmConfig,
     kvm: bool,
+    nested: Result<(), String>,
     clock: Result<bool, String>,
     quota: Result<(), String>,
     launcher: Result<(), String>,
@@ -350,6 +352,9 @@ pub fn readiness(
     if !kvm {
         why.push("no /dev/kvm".to_string());
     }
+    if let Err(e) = nested {
+        why.push(e);
+    }
     let clock_synced = match clock {
         Ok(true) => true,
         Ok(false) => {
@@ -375,6 +380,58 @@ pub fn readiness(
         grant_kids: cfg.grant_keys.iter().map(|k| k.kid.clone()).collect(),
         why: (!why.is_empty()).then(|| why.join("; ")),
     }
+}
+
+/// The KVM modules whose `nested` setting says whether a guest may run
+/// VMs of its own.
+const KVM_MODULES: [&str; 2] = ["kvm_intel", "kvm_amd"];
+
+/// Is nested virtualisation off (`sys`: `/sys/module`)? While it is on, KVM
+/// tells the guest's CPU that it can run VMs (a guest kernel may hide the
+/// flag; CPUID still says it), and a guest whose kernel is taken over
+/// reaches the host's code for that. Every module there must read off: one
+/// that can't be read is an error, and so is none at all, which is also
+/// every ARM host (its KVM has no such setting to read). A module's setting
+/// changes only when it is loaded, which no running VM lets happen. A
+/// built-in one has it here too, but only the kernel's command line sets it.
+/// This never changes the host: the error says what to do.
+pub fn nested_off(sys: &Path) -> Result<(), String> {
+    let gone = |p: &Path| std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let mut seen = false;
+    for m in KVM_MODULES {
+        let dir = sys.join(m);
+        if gone(&dir) {
+            continue;
+        }
+        seen = true;
+        let p = dir.join("parameters/nested");
+        let v = std::fs::read_to_string(&p).map_err(|e| format!("nested virtualisation: {}: {e}", p.display()))?;
+        match v.trim() {
+            "N" | "0" => {}
+            "Y" | "1" => {
+                let how = if gone(&dir.join("initstate")) {
+                    format!("{m} is built in: put {m}.nested=0 on the kernel's command line and reboot")
+                } else {
+                    format!(
+                        "put the line `options {m} nested=0` in /etc/modprobe.d/{m}.conf, then reboot, or with no VM running reload it: \
+                         modprobe -r {m} && modprobe {m}"
+                    )
+                };
+                return Err(format!("nested virtualisation is on ({} is {}): a VM could reach the host's code for it; {how}", p.display(), v.trim()));
+            }
+            other => return Err(format!("nested virtualisation: {}: {other:?} is neither on nor off", p.display())),
+        }
+    }
+    if seen {
+        Ok(())
+    } else {
+        Err(format!("nested virtualisation: neither {} is loaded, so nothing says that it is off", KVM_MODULES.join(" nor ")))
+    }
+}
+
+/// Where [`nested_off`] looks on the machine.
+pub fn nested_off_here() -> Result<(), String> {
+    nested_off(Path::new("/sys/module"))
 }
 
 /// The kernel's word on the clock: synced unless `adjtimex` reports
@@ -836,6 +893,77 @@ mod tests {
 
     fn granted(s: VmStart) -> VerifiedGrant {
         VerifiedGrant::for_test(s)
+    }
+
+    /// [`super::readiness`] with nested virtualisation off.
+    fn readiness(
+        cfg: &MicroVmConfig,
+        kvm: bool,
+        clock: Result<bool, String>,
+        quota: Result<(), String>,
+        launcher: Result<(), String>,
+        net: Result<(), String>,
+    ) -> ReadyMicroVm {
+        super::readiness(cfg, kvm, Ok(()), clock, quota, launcher, net)
+    }
+
+    /// VMs start only while every KVM module there reads nested off. On, not
+    /// readable, neither on nor off, and no module at all each refuse, and
+    /// say which setting to change.
+    #[test]
+    fn nested_virtualisation_must_be_off() {
+        let d = crate::util::temp_dir("kvm-nested");
+        let clear = || {
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+        };
+        let load = |m: &str, nested: &str, built_in: bool| {
+            std::fs::create_dir_all(d.join(m).join("parameters")).unwrap();
+            std::fs::write(d.join(m).join("parameters/nested"), format!("{nested}\n")).unwrap();
+            if !built_in {
+                std::fs::write(d.join(m).join("initstate"), "live\n").unwrap();
+            }
+        };
+        for (m, on, off) in [("kvm_intel", "Y", "N"), ("kvm_amd", "1", "0")] {
+            clear();
+            load(m, off, false);
+            assert_eq!(nested_off(&d), Ok(()), "{m} {off}");
+            load(m, on, false);
+            let e = nested_off(&d).unwrap_err();
+            for want in [format!("{m}/parameters/nested is {on}"), format!("`options {m} nested=0` in /etc/modprobe.d/{m}.conf"), format!("modprobe -r {m} && modprobe {m}")] {
+                assert!(e.contains(&want), "{e} (wanted {want})");
+            }
+            clear();
+            load(m, on, true);
+            let e = nested_off(&d).unwrap_err();
+            assert!(e.contains(&format!("{m}.nested=0 on the kernel's command line")) && !e.contains("modprobe"), "{e}");
+        }
+        // Both there: each must be off.
+        for (i, a, ok) in [("N", "0", true), ("N", "1", false), ("Y", "0", false)] {
+            clear();
+            load("kvm_intel", i, true);
+            load("kvm_amd", a, true);
+            assert_eq!(nested_off(&d).is_ok(), ok, "{i} {a}");
+        }
+        // Neither: another CPU, or no module.
+        clear();
+        std::fs::create_dir_all(d.join("kvm/parameters")).unwrap();
+        assert!(nested_off(&d).unwrap_err().contains("neither kvm_intel nor kvm_amd is loaded"));
+        // There, but its setting is gone, not a file, or says something else.
+        std::fs::create_dir_all(d.join("kvm_intel/parameters")).unwrap();
+        assert!(nested_off(&d).unwrap_err().contains("kvm_intel/parameters/nested: "));
+        std::fs::create_dir(d.join("kvm_intel/parameters/nested")).unwrap();
+        assert!(nested_off(&d).unwrap_err().contains("kvm_intel/parameters/nested: "));
+        for odd in ["", "2", "-1", "maybe"] {
+            clear();
+            load("kvm_intel", odd, false);
+            assert!(nested_off(&d).unwrap_err().contains("is neither on nor off"), "{odd:?}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+        // Ready: no VM of any network, and why.
+        let r = super::readiness(&cfg(), true, Err("nested virtualisation is on".into()), Ok(true), Ok(()), Ok(()), Ok(()));
+        assert!(!r.ready && r.kvm);
+        assert_eq!(r.why.as_deref(), Some("nested virtualisation is on"));
     }
 
     #[test]

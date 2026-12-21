@@ -265,6 +265,9 @@ pub struct VmHost<'a> {
     /// recovery touch nothing under it: no creates, no deletes, no lease
     /// changes.
     pub volume: fn(&Path) -> Result<(), String>,
+    /// Is nested virtualisation off ([`super::vm::nested_off`])? If not, no
+    /// start; releases go on.
+    pub nested_off: fn() -> Result<(), String>,
     /// The VMs' network ([`super::vmnethost`]).
     pub net: &'a dyn VmNetHost,
 }
@@ -576,6 +579,9 @@ pub fn start_vm(
     let _held = vm_lock().lock().unwrap_or_else(|e| e.into_inner());
     // 0. The data volume, before the grant is spent.
     (h.volume)(&h.cfg.data_dir).map_err(|e| refuse(VM_NOT_READY, e))?;
+    // The module may have been loaded again since Ready was asked; once a
+    // VM runs, it can't be.
+    (h.nested_off)().map_err(|e| refuse(VM_NOT_READY, e))?;
     // 1. The grant: checked, then recorded before anything else happens.
     let used_path = h.state_dir.join(USED_FILE);
     let mut used = read_used(&used_path, h.root_started_at).map_err(|e| refuse(code::FAILED, e))?;
@@ -1378,6 +1384,7 @@ impl super::exec::Executor {
             worker_bin: &self.paths.binary,
             quota,
             volume: super::vmquota::mount_ready,
+            nested_off: super::vm::nested_off_here,
             net: &net,
         };
         for line in recover_if_waiting(&h) {
@@ -1804,6 +1811,7 @@ mod tests {
             worker_bin: Path::new("/usr/local/libexec/k2-node"),
             quota: &probe.quota,
             volume: |_| Ok(()),
+            nested_off: || Ok(()),
             net: &probe.net,
         }
     }
@@ -2505,6 +2513,26 @@ mod tests {
         assert!(matches!(rel(&h, &o.start.key).unwrap(), VmRelease::Released { .. }));
         assert_eq!(q.quota.limit_of(QuotaKind::User, ids.vmm), Some(0));
         assert_eq!(q.quota.project_of(ino), Some(0));
+    }
+
+    /// Nested virtualisation turned on after Ready said yes: no VM starts,
+    /// the grant isn't spent, nothing is made, and the VMs there are
+    /// released.
+    #[test]
+    fn a_start_asks_again_whether_nested_virtualisation_is_off() {
+        let f = fx("nested");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let first = op(&f, &key(92));
+        start_vm(&h, &first, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+        let on = VmHost { nested_off: || Err("nested virtualisation is on".into()), ..host(&f, &q) };
+        let o = op(&f, &key(93));
+        let e = start_vm(&on, &o, &f.image, NOW, &|_p: &VmPlan| panic!("no unit"), node(), &no_link).unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.as_str()), (VM_NOT_READY, "nested virtualisation is on"));
+        assert!(!leased(&f, &o.start.key));
+        assert!(!f.cfg.data_dir.join("jail/firecracker").join(&o.start.key).exists());
+        assert!(matches!(rel(&on, &first.start.key).unwrap(), VmRelease::Released { .. }));
+        start_vm(&h, &o, &f.image, NOW, &ok_spawn, node(), &no_link).expect("the same grant, once it is off");
     }
 
     /// Processes that can't be read are not none: a release takes nothing,
