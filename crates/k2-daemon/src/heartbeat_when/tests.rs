@@ -366,6 +366,8 @@ fn purge_removes_the_job_and_the_pairing_archive_keeps_them() {
 /// Bite: the refusal is the one `/cli/jobs/add` gives that caller.
 #[test]
 fn a_caller_who_cant_add_a_job_cant_add_a_check_either() {
+    // The login is kept under the home: one of this test's own.
+    let _home = crate::test_support::TempHome::new();
     let (path, id) = workspace("member");
     add(&path, &[]);
     let user = format!("hbw-member-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);

@@ -572,8 +572,8 @@ fn when_the_worker_wins_the_stamp_the_note_and_the_catch_up_follow_it() {
     let _db = k2_core::db::scoped_for_test();
     let home = crate::test_support::TempHome::new();
     k2_core::db::init_for_tests();
-    k2_core::heartbeats::reminders::set_note_sink(note_sink);
     let ws = workspace(&home, "hbn2", "daily");
+    let conversation = thread(&ws);
     let sid = format!("s-hbn2-{}", &ws.id[..8]);
     pane_session(&sid);
     k2_core::db::shared()
@@ -588,7 +588,7 @@ fn when_the_worker_wins_the_stamp_the_note_and_the_catch_up_follow_it() {
     assert_eq!(decision, FIRED_BY_PANE);
     assert!(!is_fired(&serde_json::json!({ "success": true, "decision": decision })), "the caller tells nobody");
     assert_eq!(decisions(&ws), ["fired_catchup"], "the worker's row keeps the catch-up");
-    assert_eq!(NOTES.lock().unwrap().len(), 1, "told once");
+    assert_eq!(notes(&conversation).len(), 1, "told once: {:?}", notes(&conversation));
 }
 
 /// Pins the overlap rule: under `forbid` (the default), a second
@@ -615,10 +615,27 @@ fn under_forbid_a_second_fire_while_one_is_in_flight_or_held_is_refused() {
     assert_eq!(command_count(&sid), 1);
 }
 
-static NOTES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+/// The Thread of `ws`, where the daemon's own receiver puts a reminder's
+/// notes: a pinned conversation, so the notes have a place. The receiver is
+/// set once for the whole process, so no test here sets one of its own.
+fn thread(ws: &Ws) -> String {
+    crate::heartbeat_wait::install_listener();
+    let conversation = uuid::Uuid::new_v4().to_string();
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    k2_core::db::schema::WorkspaceSession::upsert(&conn, &format!("ws-{conversation}"), &ws.id, None, Some(&conversation), "claude", "system", "running")
+        .expect("pinned");
+    conversation
+}
 
-fn note_sink(_path: &str, code: &str, text: &str) {
-    NOTES.lock().unwrap().push((code.to_owned(), text.to_owned()));
+/// The reminder notes on the Thread `conversation`, oldest first: code, text.
+fn notes(conversation: &str) -> Vec<(String, String)> {
+    k2_core::overlay::store::read_thread(conversation, 0)
+        .expect("the Thread")
+        .into_iter()
+        .filter_map(|i| i.doc.system_notice.map(|n| (n.code, i.doc.body.unwrap_or_default())))
+        .filter(|(code, _)| code.starts_with("reminder."))
+        .collect()
 }
 
 /// A person-set reminder that a pane holds is not told "fired"
@@ -628,8 +645,8 @@ fn a_held_reminder_tells_its_person_only_at_acceptance() {
     let _db = k2_core::db::scoped_for_test();
     let home = crate::test_support::TempHome::new();
     k2_core::db::init_for_tests();
-    k2_core::heartbeats::reminders::set_note_sink(note_sink);
     let ws = workspace(&home, "hbr", "daily");
+    let conversation = thread(&ws);
     let sid = format!("s-hbr-{}", &ws.id[..8]);
     pane_session(&sid);
     k2_core::db::shared()
@@ -641,9 +658,9 @@ fn a_held_reminder_tells_its_person_only_at_acceptance() {
     let seq = held_command(&sid, &heartbeat_tag(&ws.id, &hb));
     let v = record_held(&ws.id, "agent", &hb, "starting", "reminder");
     assert!(!is_fired(&v), "held: no fired note from the fire path");
-    assert!(NOTES.lock().unwrap().is_empty(), "nothing told while held");
+    assert!(notes(&conversation).is_empty(), "nothing told while held");
     accept(&sid, seq);
-    let notes = NOTES.lock().unwrap().clone();
+    let notes = notes(&conversation);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, k2_core::heartbeats::reminders::NOTE_FIRED);
     assert!(notes[0].1.starts_with("Reminder fired: call the vendor"), "{notes:?}");
@@ -864,8 +881,8 @@ fn the_unrecorded_reason_counts_the_mail_that_stays_pending() {
     assert_eq!(unrecorded_reason(base, 3), format!("{none}; 3 mail notices stay pending"));
 }
 
-fn notes_saying(words: &str) -> usize {
-    NOTES.lock().unwrap().iter().filter(|(_, t)| t.contains(words)).count()
+fn notes_saying(conversation: &str, words: &str) -> usize {
+    notes(conversation).iter().filter(|(_, t)| t.contains(words)).count()
 }
 
 fn told(sid: &str, seq: u64) -> bool {
@@ -951,7 +968,6 @@ fn a_stop_after_the_stamp_loses_neither_the_digest_marks_nor_the_reminders_note(
     let _db = k2_core::db::scoped_for_test();
     let home = crate::test_support::TempHome::new();
     k2_core::db::init_for_tests();
-    k2_core::heartbeats::reminders::set_note_sink(note_sink);
     // A digest: marked in the stamp's transaction.
     let ws = workspace(&home, "hbp8d", "daily");
     k2_core::db::shared().lock().execute("UPDATE workspace_heartbeats SET kind = 'mail_digest' WHERE project_id = ?1", [&ws.id]).unwrap();
@@ -968,6 +984,7 @@ fn a_stop_after_the_stamp_loses_neither_the_digest_marks_nor_the_reminders_note(
     assert_eq!(decisions(&ws), ["fired"]);
     // A person-set reminder: its note owed with the stamp, posted at start.
     let ws = workspace(&home, "hbp8r", "daily");
+    let conversation = thread(&ws);
     k2_core::db::shared()
         .lock()
         .execute("UPDATE workspace_heartbeats SET kind = 'reminder', body = 'renew the p8 lease', created_by = 'owner' WHERE project_id = ?1", [&ws.id])
@@ -984,11 +1001,11 @@ fn a_stop_after_the_stamp_loses_neither_the_digest_marks_nor_the_reminders_note(
         AgentHeartbeat::sweep_orphan_occurrences(&conn).unwrap();
     }
     // The stop: the note was never posted.
-    assert_eq!(notes_saying("renew the p8 lease"), 0);
+    assert_eq!(notes_saying(&conversation, "renew the p8 lease"), 0);
     crate::pane_deliveries::worker::boot();
-    assert_eq!(notes_saying("renew the p8 lease"), 1, "posted at the next start");
+    assert_eq!(notes_saying(&conversation, "renew the p8 lease"), 1, "posted at the next start");
     crate::pane_deliveries::worker::boot();
-    assert_eq!(notes_saying("renew the p8 lease"), 1, "once");
+    assert_eq!(notes_saying(&conversation, "renew the p8 lease"), 1, "once");
 }
 
 /// A winner's write that fails undoes the stamp: no `fired`
@@ -1069,9 +1086,9 @@ fn turning_a_heartbeat_off_withdraws_the_wake_a_pane_holds() {
     let _db = k2_core::db::scoped_for_test();
     let home = crate::test_support::TempHome::new();
     k2_core::db::init_for_tests();
-    k2_core::heartbeats::reminders::set_note_sink(note_sink);
     for (how, tag_s) in [("off", "hbp7o"), ("archive", "hbp7a"), ("delete", "hbp7d")] {
         let ws = workspace(&home, tag_s, "daily");
+        let conversation = thread(&ws);
         let body = format!("p7 {how} reminder");
         k2_core::db::shared()
             .lock()
@@ -1111,7 +1128,7 @@ fn turning_a_heartbeat_off_withdraws_the_wake_a_pane_holds() {
         crate::pane_deliveries::worker::handle(&sid, seq);
         crate::pane_deliveries::worker::boot();
         assert!(decisions(&ws).iter().all(|d| d != "fired"), "{how}: never fired: {:?}", decisions(&ws));
-        assert_eq!(notes_saying(&body), 0, "{how}: nobody is told it fired");
+        assert_eq!(notes_saying(&conversation, &body), 0, "{how}: nobody is told it fired");
         if how != "delete" {
             assert!(row(&ws, "daily").last_fired.is_none(), "{how}: never stamped");
         }
@@ -1169,8 +1186,8 @@ fn a_cancelled_reminder_withdraws_the_held_wake() {
     let _db = k2_core::db::scoped_for_test();
     let home = crate::test_support::TempHome::new();
     k2_core::db::init_for_tests();
-    k2_core::heartbeats::reminders::set_note_sink(note_sink);
     let ws = workspace(&home, "hbr3c", "daily");
+    let conversation = thread(&ws);
     k2_core::db::shared()
         .lock()
         .execute("UPDATE workspace_heartbeats SET kind = 'reminder', body = 'r3 cancelled reminder', created_by = 'owner' WHERE project_id = ?1", [&ws.id])
@@ -1185,7 +1202,7 @@ fn a_cancelled_reminder_withdraws_the_held_wake() {
     crate::pane_deliveries::worker::handle(&sid, seq);
     crate::pane_deliveries::worker::boot();
     assert!(decisions(&ws).iter().all(|d| d != "fired"), "cancelled: never fired: {:?}", decisions(&ws));
-    assert_eq!(notes_saying("r3 cancelled reminder"), 0, "cancelled: nobody is told it fired");
+    assert_eq!(notes_saying(&conversation, "r3 cancelled reminder"), 0, "cancelled: nobody is told it fired");
 }
 
 /// A mail digest turned off while an agent pane holds its wake: withdrawn,

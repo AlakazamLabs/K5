@@ -330,6 +330,7 @@ mod unix_impl {
 
         #[test]
         fn cell_socket_path_is_under_run_cells_and_named_for_session() {
+            let _home = crate::test_support::TempHome::new();
             let sid = SessionId::new();
             let path = cell_socket_path(&sid);
             assert!(
