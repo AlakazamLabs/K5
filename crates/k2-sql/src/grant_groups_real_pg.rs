@@ -597,6 +597,9 @@ fn real_pg_a_login_is_its_own_workspaces() {
         &r,
         &mut f,
     );
+    let r = on(&|| ops::drop_database(srv, &a));
+    check("no drop while Apps use it", r.as_ref().is_err_and(|e| e.contains("an App still uses")), &r, &mut f);
+    k2_core::db::shared().lock().execute("DELETE FROM app_db_connections", []).expect("the Apps came off");
     on(&|| ops::drop_database(srv, &a)).expect("drop");
     let left = srv.su(
         "postgres",

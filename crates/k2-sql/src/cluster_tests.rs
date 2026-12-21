@@ -421,7 +421,9 @@ fn every_caller_goes_through_the_resolver() {
     assert!(v.get("majorNote").is_none());
     assert_eq!(major_of(&name17), Some(17));
     let created = ops.recorded();
-    let psql: Vec<&String> = created.iter().filter(|l| l.starts_with("helper psql")).collect();
+    // Every cluster is asked which names it has; nothing else goes there.
+    let step = |l: &&String| l.starts_with("helper psql") && !l.contains(" -d postgres -v ON_ERROR_STOP=1 -tA ");
+    let psql: Vec<&String> = created.iter().filter(step).collect();
     assert!(!psql.is_empty());
     for l in &psql {
         assert!(l.starts_with("helper psql --cluster 17 -d "), "every create step on 17: {l}");
@@ -434,7 +436,7 @@ fn every_caller_goes_through_the_resolver() {
     assert!(v16["dsn"].as_str().unwrap().contains("@127.0.0.1:5432/"), "{v16}");
     assert_eq!(major_of(&name16), Some(16));
     let n = created.len();
-    for l in ops.recorded()[n..].iter().filter(|l| l.starts_with("helper psql")) {
+    for l in ops.recorded()[n..].iter().filter(step) {
         assert!(!l.contains("--cluster"), "16 is the 5432 cluster: {l}");
     }
 

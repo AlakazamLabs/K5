@@ -392,6 +392,15 @@ pub fn for_name(spec: &str) -> Option<Cluster> {
     for_name_in(&conn, spec)
 }
 
+/// A named cluster K2 still counts as its own, or an error that says it
+/// doesn't.
+fn still_k2s(c: Cluster, db_name: &str) -> Result<Cluster, String> {
+    if c.role == "k2" {
+        return Ok(c);
+    }
+    Err(format!("database {db_name} lives in {}, which {PRODUCT_NAME} no longer counts as its own — see `{CLI_NAME} db clusters`", c.label()))
+}
+
 /// The cluster a database lives on. `postgres` (and any name K2 has no
 /// row for) is the 5432 cluster. A recorded major with no cluster record
 /// is an error, never a silent fallback to 5432; so is a recorded named
@@ -402,10 +411,7 @@ pub fn for_db_in(conn: &rusqlite::Connection, db_name: &str) -> Result<Cluster, 
         let c = for_named_in(conn, m, &n).ok_or_else(|| {
             format!("database {db_name} lives in the named cluster {m}/{n}, but {PRODUCT_NAME} has no record of it — see `{CLI_NAME} db clusters`")
         })?;
-        if c.role != "k2" {
-            return Err(format!("database {db_name} lives in {m}/{n}, which {PRODUCT_NAME} no longer counts as its own — see `{CLI_NAME} db clusters`"));
-        }
-        return Ok(c);
+        return still_k2s(c, db_name);
     }
     match db_major_in(conn, db_name) {
         None => Ok(primary_in(conn)),
@@ -414,6 +420,36 @@ pub fn for_db_in(conn: &rusqlite::Connection, db_name: &str) -> Result<Cluster, 
                 "database {db_name} lives on Postgres {m}, but {PRODUCT_NAME} has no record of a {m} cluster — see `{CLI_NAME} db clusters`"
             )
         }),
+    }
+}
+
+/// [`for_db_in`], or for a database that was dropped the cluster it was on
+/// (`None` when that one is gone too).
+pub fn for_db_or_was_in(conn: &rusqlite::Connection, db_name: &str) -> Result<Option<Cluster>, String> {
+    use rusqlite::OptionalExtension as _;
+    let was: Option<(String, Option<i64>, Option<String>)> = conn
+        .query_row(
+            "SELECT status, cluster_major, cluster_name FROM sql_databases WHERE name = ?1 \
+             ORDER BY status = 'dropped', created_at DESC, rowid DESC LIMIT 1",
+            [db_name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| format!("the record of database {db_name}: {e}"))?;
+    match was {
+        Some((status, major, name)) if status == "dropped" => {
+            let major = major.filter(|m| *m > 0).map(|m| m as u32);
+            let was_on = match (major, name.filter(|n| !n.is_empty() && n != pg_major::CLUSTER_NAME)) {
+                (m, Some(n)) => for_named_in(conn, m.unwrap_or(0), &n),
+                (Some(m), None) => for_major_in(conn, m),
+                (None, None) => Some(primary_in(conn)),
+            };
+            match was_on {
+                Some(c) if c.is_named() => still_k2s(c, db_name).map(Some),
+                c => Ok(c),
+            }
+        }
+        _ => for_db_in(conn, db_name).map(Some),
     }
 }
 

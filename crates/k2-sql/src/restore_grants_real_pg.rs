@@ -59,6 +59,9 @@ impl SystemOps for Two {
         let copy = args
             .windows(2)
             .any(|w| w[0] == "--cluster" && w[1].ends_with("-rgcopy"));
+        if copy && crate::test_pg::asks_for_names(stdin) {
+            return Ok(String::new());
+        }
         if copy { &self.copy } else { self.main }.run_helper(args, stdin)
     }
     fn run_cmd(
@@ -340,6 +343,7 @@ fn real_pg_grants_stay_what_they_were() {
     let drop_db = || {
         crate::routes::with_test_ops(two, || ops::drop_database_db(two, &a, Some(db)))
             .expect("drop");
+        crate::test_pg::forget_dropped_names();
         create();
     };
     let notes = |v: &Value| {

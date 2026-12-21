@@ -348,6 +348,16 @@ fn real_pg_restore_round_trip() {
     // access, so it is shared again, as the answer says.
     on(srv, &|| ops::drop_database(srv, &a)).expect("drop");
     let r = restore("a.dump");
+    let new = ops::target_row(&a, None).expect("a new one").name;
+    check("after a drop: into a new database under a new name", r.is_ok() && new == format!("{db}_2"), (&new, &r), &mut f);
+    let there = srv.su(&new, "SELECT count(*) FROM notes JOIN people ON people.id = person;");
+    check("after a drop: with its rows", there == ["20"], &there, &mut f);
+    let old: Vec<String> = snapshot(srv, &new).into_iter().filter(|l| [format!("{db}_agent"), format!("{db}_migrator")].iter().any(|r| l.contains(r))).collect();
+    check("after a drop: nothing in it is the old one's", old.is_empty(), &old, &mut f);
+    // Made again under its first name, to compare the two.
+    on(srv, &|| ops::drop_database(srv, &a)).expect("drop");
+    crate::test_pg::forget_dropped_names();
+    let r = restore("a.dump");
     on(srv, &|| ops::grant_access(srv, &secrets, None, &db, &b, "read", false, &[])).expect("shared again");
     back("after a drop", r, &mut f);
 

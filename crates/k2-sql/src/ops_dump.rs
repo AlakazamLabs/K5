@@ -109,7 +109,7 @@ pub(super) fn dump_file(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_
 }
 
 /// People are being removed from the database: what puts other contents
-/// into it waits (423).
+/// into it, or drops it, waits (423).
 pub const REMOVAL_RUNNING: &str = "removal_running";
 
 /// [`REMOVAL_RUNNING`] while the host says so.
@@ -135,8 +135,10 @@ pub fn dump_before_removal(ops: &dyn SystemOps, secrets: &dyn SecretStore, proje
     // A restore, an import or a switch that began before the removal was on
     // record may still run: a dump taken now could lack what it is there to
     // keep. One that begins later is refused ([`refuse_if_held`]), so having
-    // the database once, for a moment, is enough.
+    // the database once, for a moment, is enough. A drop that began earlier
+    // ends in that moment, so the record is read again.
     drop(crate::switch::DbBusy::hold(&row.name)?);
+    let row = target_row(project_id, Some(&row.name))?;
     let (user, pw) = migrator_creds(secrets, &row)?;
     let rel = dump_name("-before-removal");
     let dest = resolve_out_path(ws_path, &rel).map_err(OpsError::Usage)?;

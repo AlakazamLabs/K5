@@ -29,6 +29,7 @@ pub(crate) mod table_counts;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_pg;
 pub mod vault_refstore;
+mod vault_url;
 pub mod versions_access;
 
 /// Optional row-security template (not auto-applied by create_database):
@@ -153,7 +154,7 @@ mod tests {
 
         let long = "a".repeat(64);
         match ops::create_database(&ops, &secrets, &pid, 5, None, Some(&long)) {
-            Err(ops::OpsError::Usage(m)) => assert!(m.contains("63"), "{m}"),
+            Err(ops::OpsError::Usage(m)) => assert!(m.contains("54"), "{m}"),
             other => panic!("64-char name must be a usage error, got {other:?}"),
         }
 
@@ -1022,14 +1023,10 @@ mod tests {
         let helper = ops.pg.lock().unwrap().helper_sql[n_helper_before..]
             .join("\n")
             .to_ascii_uppercase();
-        assert!(
-            helper.contains("EXCEPTION WHEN DUPLICATE_OBJECT"),
-            "create must use idempotent CREATE ROLE, got {helper}"
-        );
-        assert!(
-            helper.contains("ALTER ROLE"),
-            "create must ALTER ROLE to reset password after grant, got {helper}"
-        );
+        // B's own login is there since the grant: it is used as it is.
+        let login = ops::default_agent_role(&id_b).to_ascii_uppercase();
+        assert!(!helper.contains(&format!("CREATE ROLE \"{login}\"")) && !helper.contains("ALTER ROLE \""), "{helper}");
+        assert!(helper.contains(&format!("CREATE ROLE \"{}", login.replace("_AGENT", "_MIGRATOR"))), "{helper}");
         let _ = std::fs::remove_dir_all(dir_a);
         let _ = std::fs::remove_dir_all(dir_b);
     }
@@ -1272,7 +1269,7 @@ mod tests {
                         .to_string()
                         .as_bytes(),
                 );
-                assert_grant_403(&mig, &db_id, &db_name, "write");
+                assert!(mig.status.starts_with("404") && mig.body.contains("no database of its own"), "{}", mig.body);
             });
         });
         let _ = std::fs::remove_dir_all(dir_a);
@@ -1368,7 +1365,7 @@ mod tests {
                         .to_string()
                         .as_bytes(),
                 );
-                assert_grant_403(&mig, &id_read, &name_a, "write");
+                assert!(mig.status.starts_with("404") && mig.body.contains("no database of its own"), "{}", mig.body);
             });
         });
         let _ = std::fs::remove_dir_all(dir_a);
@@ -3308,7 +3305,7 @@ mod tests {
         ops::create_database(&ops, &secrets, &pid, 1, None, None).expect("recreate");
         let cat = ops::catalog_json(Some(&pid));
         let dbs = cat["databases"].as_array().expect("databases");
-        let named: Vec<_> = dbs.iter().filter(|d| d["name"] == name).collect();
+        let named: Vec<_> = dbs.iter().filter(|d| d["name"] == format!("{name}_2").as_str()).collect();
         assert_eq!(named.len(), 1, "{cat}");
         assert_eq!(named[0]["status"], "active", "{cat}");
         let _ = std::fs::remove_dir_all(dir);
@@ -3426,17 +3423,14 @@ mod tests {
         let test_name = test["name"].as_str().expect("test name").to_string();
         ops::drop_test_database(&ops, &pid).expect("drop test");
         let again = ops::create_test_database(&ops, &secrets, &pid, 1, None).expect("recreate");
-        assert_eq!(again["name"], test_name, "{again}");
+        assert_eq!(again["name"], format!("{test_name}_2").as_str(), "a name of its own: {again}");
         let live2 = ops::dsn_for_project(&ops, &secrets, &pid, 1).expect("live after");
         assert!(
             live2["dsn"].as_str().expect("dsn").contains(&live_name),
             "drop --test must not drop live: {live2}"
         );
         let helper = ops.pg.lock().expect("pg").helper_sql.join("\n");
-        assert!(
-            !helper.to_ascii_uppercase().contains("DROP ROLE"),
-            "no DROP ROLE this cut: {helper}"
-        );
+        assert!(helper.contains(&format!("DROP ROLE IF EXISTS \"{test_name}_agent\"")), "its roles go too: {helper}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -99,8 +99,8 @@ pub trait SqlHost: Send + Sync {
         Vec::new()
     }
 
-    /// Why nothing may put a dump back into `db`, or other contents, now:
-    /// people are being removed from it. None: it may.
+    /// Why nothing may put a dump back into `db`, or other contents, or drop
+    /// it now: people are being removed from it. None: it may.
     fn db_held(&self, _db: &str) -> Option<String> {
         None
     }

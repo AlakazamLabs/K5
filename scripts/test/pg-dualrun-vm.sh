@@ -89,23 +89,18 @@ clean_name() {
         fi
     done
 }
-# A fresh K2 database in the workspace (its name on stdout).
+# A fresh K2 database in the workspace (its name on stdout). A dropped one's
+# name isn't used again, so each run has its own names.
+RUN="$(date +%s)"
 new_db() {
-    local name="$1"
+    local name="$1_$RUN"
     clean_name "$name"
     k2 db create --name "$name" --json >/dev/null
     echo "$name"
 }
-# `k2 db drop` takes no name: it drops the workspace's live database. The
-# name is checked so a drill never drops the wrong one.
+# Drop one database of the workspace, by name.
 drop_db() {
-    local name="$1" live
-    live="$(k2 db list --json 2>/dev/null | python3 -c 'import json,sys; v=json.load(sys.stdin); d=v.get("databases", v) if isinstance(v, dict) else v; print(next((x.get("name","") for x in d if x.get("status","active") == "active"), ""))' 2>/dev/null || true)"
-    if [ -n "$live" ] && [ "$live" != "$name" ]; then
-        say "note: the live database is $live, not $name; $name not dropped"
-        return 0
-    fi
-    k2 db drop --yes >/dev/null 2>&1 || true
+    k2 db drop --db "$1" --yes >/dev/null 2>&1 || true
 }
 
 # The fixture (PRD §12 drill 3): RLS + FORCE, a policy, an identity column,

@@ -163,3 +163,42 @@ fn a_restore_and_a_removals_dump_never_wait_for_each_other() {
     });
     assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
 }
+
+/// While people are removed from it a database isn't dropped, whether an
+/// App's layer on it is on record or not; nor is the test database.
+#[test]
+fn a_drop_is_refused_during_a_removal() {
+    let _g = sql_server_test_lock();
+    let f = fx("holds-drop");
+    ops::create_test_database(&*f.ops, &f.secrets, &f.id, 1, None).expect("a test database");
+    let sent = || f.ops.pg.lock().unwrap().helper_sql.len();
+    let before = sent();
+    let double = removal_double::set(Some("people are being removed"), |_| panic!("nobody comes back"));
+    for r in [ops::drop_database_db(&*f.ops, &f.id, None), ops::drop_test_database(&*f.ops, &f.id)] {
+        let e = r.expect_err("a removal is on");
+        assert_eq!((e.status(), e.code()), ("423 Locked", "removal_running"), "{}", e.hint());
+    }
+    assert_eq!(sent(), before, "nothing was sent");
+    drop(double);
+    ops::drop_database_db(&*f.ops, &f.id, None).expect("then it goes");
+    ops::drop_test_database(&*f.ops, &f.id).expect("and the test database");
+}
+
+/// A removal that has found the database on record, and gets hold of it only
+/// once a drop is done, finds it gone: no dump is made, so nobody is
+/// deleted, and no file is left.
+#[test]
+fn a_removal_that_begins_during_a_drop_finds_it_gone() {
+    let _g = sql_server_test_lock();
+    let f = fx("holds-drop-first");
+    let (server, id) = (f.ops.clone(), f.id.clone());
+    crate::switch::before_the_next_hold(move || {
+        ops::drop_database_db(&*server, &id, None).unwrap_or_else(|e| panic!("the drop: {}", e.hint()));
+    });
+    let e = ops::dump_before_removal(&*f.ops, &f.secrets, &f.id, &f.db, &f.path, &|_| {}).expect_err("no dump");
+    assert!(e.code() == "not_found" && e.hint().contains("no active database"), "{}: {}", e.code(), e.hint());
+    assert!(!f.ops.recorded().iter().any(|l| l.contains("pg_dump")), "{:?}", f.ops.recorded());
+    let left: Vec<_> = std::fs::read_dir(std::path::Path::new(&f.path).join(".k2/db/dumps")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains("before-removal")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(ops::target_row(&f.id, None).is_err(), "the drop was done");
+}

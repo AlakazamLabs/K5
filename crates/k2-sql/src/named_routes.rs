@@ -216,6 +216,7 @@ pub fn handle(ops: &dyn SystemOps, who: Who, is_post: bool, body: &[u8], params:
             }
             let secrets = crate::secrets::FileSecretStore::default();
             let cap = k2_core::workspace::settings::db_active_cap_for_path(&path);
+            let _turn = crate::ops::turn::take();
             match crate::ops::create_database_in_cluster(
                 ops,
                 &secrets,
@@ -226,7 +227,14 @@ pub fn handle(ops: &dyn SystemOps, who: Who, is_post: bool, body: &[u8], params:
                 b.major,
                 spec,
             ) {
-                Ok(v) => CliResponse::ok_json(crate::routes::with_app_reach(crate::routes::without_passwords_pub(v)).to_string()),
+                Ok(v) => {
+                    let kept = crate::vault_url::keep_default(&project, &v);
+                    let mut out = crate::routes::with_app_reach(crate::routes::without_passwords_pub(v));
+                    if !kept.is_null() {
+                        out["kept"] = kept;
+                    }
+                    CliResponse::ok_json(out.to_string())
+                }
                 Err(e) => err(e.status(), e.code(), e.hint()),
             }
         }

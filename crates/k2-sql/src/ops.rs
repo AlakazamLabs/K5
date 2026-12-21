@@ -29,8 +29,9 @@ pub enum OpsError {
     RowCap(String),
     /// Guest statement hit `statement_timeout` (10s).
     StatementTimeout(String),
-    /// A policy refusal with its own reason code (exit 3): an unsupported
-    /// or EOL major, a cluster K2 never creates into, a helper too old.
+    /// A refusal with its own reason code: an unsupported or EOL major, a
+    /// cluster K2 never creates into, a helper too old (the CLI exits 3 for
+    /// those), or a name, an `--id` or a database in use (it exits 1).
     Refused(&'static str, String),
     /// A login below Admin changing database access (`role_required`, 403).
     RoleRequired,
@@ -120,6 +121,13 @@ pub(crate) use seal::seal_k2_internal_tables_sql;
 pub mod one_query;
 pub(crate) use role_sql::{refuse_dangerous_role_sql, refuse_dangerous_role_sql_compat};
 
+#[path = "ops_create_name.rs"]
+mod create_name;
+#[path = "ops_drop_target.rs"]
+mod drop_target;
+pub(crate) use drop_target::none_of_its_own;
+pub(crate) use restore_grants::MadeOne;
+pub use drop_target::{dropped, is_own_or_gone, shared_default};
 #[path = "ops_owner_tables.rs"]
 mod owner_tables;
 #[path = "ops_restore.rs"]
@@ -214,6 +222,14 @@ pub(crate) fn require_running() -> Result<(), OpsError> {
 /// recorded major has no cluster record is not ready, never 5432.
 pub(crate) fn cluster_of(db_name: &str) -> Result<Cluster, OpsError> {
     cluster::for_db(db_name).map_err(OpsError::NotReady)
+}
+
+/// [`cluster_of`], or after a drop the cluster it was on (its Apps' logins
+/// are still there). `None`: that cluster is gone, and its roles with it.
+pub(crate) fn cluster_of_or_was(db_name: &str) -> Result<Option<Cluster>, OpsError> {
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    cluster::for_db_or_was_in(&conn, db_name).map_err(OpsError::NotReady)
 }
 
 /// A database in a `k2 db upgrade` move or rollback: K2's own superuser
@@ -780,41 +796,6 @@ fn load_active_default(conn: &rusqlite::Connection, project_id: &str) -> Option<
     .ok()
 }
 
-/// A free database name for a new `--id` when the workspace's default
-/// name is taken: `{base}_{client id}` (lower-case, `_` for anything else,
-/// at most 63 bytes), then `_2`, `_3`, ... Never `{base}_test` (the test
-/// database's name) or a name any live, test or moving row holds.
-fn fresh_db_name(conn: &rusqlite::Connection, base: &str, client_id: &str) -> String {
-    let slug: String = client_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
-        .collect();
-    let test_name = format!("{base}_test");
-    let taken = |n: &str| -> bool {
-        n == test_name
-            || conn
-                .query_row(
-                    "SELECT 1 FROM sql_databases WHERE name = ?1 AND status != 'dropped'",
-                    rusqlite::params![n],
-                    |_| Ok(()),
-                )
-                .is_ok()
-    };
-    let fit = |s: &str, room: usize| -> String { s.chars().take(63 - room).collect() };
-    let first = fit(&format!("{base}_{slug}"), 0);
-    if !slug.is_empty() && !taken(&first) {
-        return first;
-    }
-    let stem = if slug.is_empty() { base.to_string() } else { first };
-    (2u32..)
-        .map(|n| {
-            let suffix = format!("_{n}");
-            format!("{}{suffix}", fit(&stem, suffix.len()))
-        })
-        .find(|n| !taken(n))
-        .expect("an unbounded range always finds a free name")
-}
-
 /// `k2 db create --major M` that matches a database already there (same
 /// `--id` or name) on another major: refuse instead of handing back the
 /// old one as if it were new.
@@ -901,11 +882,7 @@ fn owned_row(project_id: &str, spec: &str) -> Result<DbRow, OpsError> {
 pub fn target_row(project_id: &str, db: Option<&str>) -> Result<DbRow, OpsError> {
     match db.map(str::trim).filter(|s| !s.is_empty()) {
         Some(spec) => owned_row(project_id, spec),
-        None => own_default_row(project_id).ok_or_else(|| {
-            OpsError::NotFound(format!(
-                "this workspace has no database of its own: '{CLI_NAME} db create' makes one. One that is shared with it is its owner's to migrate, dump, restore or drop"
-            ))
-        }),
+        None => own_default_row(project_id).ok_or_else(|| drop_target::none_of_its_own(project_id)),
     }
 }
 
@@ -1299,6 +1276,7 @@ fn create_database_inner(
     } else {
         pg_ident_for_project(project_id)
     };
+    let chosen = name_override.is_some_and(|s| !s.trim().is_empty());
     let mut name = name_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1314,14 +1292,6 @@ fn create_database_inner(
                 .collect::<String>()
         })
         .unwrap_or(default_name);
-    // Postgres names are ≤63 bytes, and the root helper refuses longer
-    // database names (`scripts/k2-pg-helper`), so refuse them here with
-    // a clear message instead of failing later.
-    if name.len() > 63 {
-        return Err(OpsError::Usage(format!(
-            "database name '{name}' is longer than 63 characters"
-        )));
-    }
     if !name.starts_with("ws_") && name_override.is_none() {
         return Err(OpsError::Usage(
             "internal db name must start with ws_".into(),
@@ -1347,9 +1317,14 @@ fn create_database_inner(
                         .into(),
                 ));
             }
+            if let Some(cid) = client_id {
+                create_name::refuse_id_in_use(&conn, project_id, cid, test)?;
+            }
             let used = count_active(&conn, project_id);
             (used, None)
         } else {
+            let own_default = if chosen { None } else { create_name::live_default(&conn, project_id, &name)? };
+            let by_name = chosen || client_id.is_none();
             if let Some(cid) = client_id {
                 if let Some(row) = load_active_by_client(&conn, project_id, cid) {
                     if row.status == "active" {
@@ -1359,16 +1334,16 @@ fn create_database_inner(
                         break 'look (used, Some((row, false)));
                     }
                 }
-                // A new --id is a new database (0.46.10, cap 25): without
-                // --name it would take the workspace's default name and hand
-                // back the database already there, so it gets its own name.
-                if name_override.map(str::trim).is_none_or(str::is_empty)
-                    && load_active_by_name(&conn, project_id, &name).is_some()
-                {
-                    name = fresh_db_name(&conn, &name, cid);
+                create_name::refuse_id_in_use(&conn, project_id, cid, test)?;
+                // A new --id is a new database, so beside
+                // the workspace's default one it gets its own name.
+                if own_default.is_some() {
+                    name = create_name::stem_for_id(&name, cid);
                 }
+            } else if let Some(n) = own_default {
+                name = n;
             }
-            if let Some(row) = load_active_by_name(&conn, project_id, &name) {
+            if let Some(row) = by_name.then(|| load_active_by_name(&conn, project_id, &name)).flatten() {
                 refuse_other_major(&conn, &row, major, &format!("the name {name}"))?;
                 refuse_other_cluster(&conn, &row, named, &format!("the name {name}"))?;
                 let used = count_active(&conn, project_id);
@@ -1393,53 +1368,39 @@ fn create_database_inner(
         };
     }
 
-    refuse_names_in_use(project_id, &name)?;
-
+    create_name::check_chosen(&name, chosen)?;
     // The cluster it goes on (records + helper; may create the cluster).
     let (cl, major_note) = target_cluster(ops, project_id, test, major, named)?;
+    // One cluster password per login: the workspace's own may be kept for a
+    // database shared with it, and then this one uses the same.
+    let own = default_agent_role(project_id);
+    let kept = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        vaulted_secret_for_role(&conn, secrets, &own)?
+    };
+    let found = create_name::free_name(ops, project_id, &cl, &name, chosen, test, kept.as_ref().map(|(_, pw)| pw.as_str()))?;
+    let name = found.name;
 
     let migrator = format!("{name}_migrator");
     let agent = format!("{name}_agent");
     let migrator_pw = generate_secret().map_err(OpsError::Engine)?;
-    // R2: one cluster password per LOGIN. A prior grant may have vaulted
-    // `{name}_agent` (default db name = ws_<id>). Reuse; do not ALTER.
-    let reused_agent = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        vaulted_secret_for_role(&conn, secrets, &agent)?
-    };
-    let (agent_pw, existing_agent_ref, alter_agent) = match reused_agent {
-        Some((sref, pw)) => (pw, Some(sref), false),
-        None => {
-            let pw = generate_secret().map_err(OpsError::Engine)?;
-            (pw, None, true)
-        }
+    let (existing_agent_ref, agent_pw) = match kept.filter(|_| agent == own) {
+        Some((sref, pw)) => (Some(sref), pw),
+        None => (None, generate_secret().map_err(OpsError::Engine)?),
     };
 
-    let mut role_sql = format!(
-        "{}\n{}\n{}",
-        ensure_role_sql(&migrator, &migrator_pw),
-        alter_role_password_sql(&migrator, &migrator_pw),
-        ensure_role_sql(&agent, &agent_pw),
-    );
-    // Also when a restore left the login as a name only (a policy names it).
-    if alter_agent || ws_login::state(ops, &cl, &agent)? == ws_login::Login::NameOnly {
-        role_sql.push('\n');
-        role_sql.push_str(&alter_role_password_sql(&agent, &agent_pw));
+    let mut making = create_name::Unfinished::new(ops, secrets, &cl, &name);
+    making.role(&migrator, &migrator_pw)?;
+    if agent == own {
+        making.own_login(&agent, &agent_pw, found.own, found.own_inherits)?;
+    } else {
+        making.role(&agent, &agent_pw)?;
     }
-    refuse_dangerous_role_sql(&role_sql)?;
-
-    su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(role_sql.as_bytes()))?;
     // Migrator is NOINHERIT and is not a member of the agent until this
     // GRANT. SET ROLE on the guest query session needs it. Never the reverse.
     grant_grantee_membership(ops, &cl, &name, &agent)?;
-
-    let create_db = format!(
-        "CREATE DATABASE {db} OWNER {owner};",
-        db = pg_quote_ident(&name),
-        owner = pg_quote_ident(&migrator),
-    );
-    su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(create_db.as_bytes()))?;
+    making.database(&migrator)?;
 
     let grants = format!(
         "REVOKE CONNECT ON DATABASE {db} FROM PUBLIC;\n\
@@ -1482,38 +1443,18 @@ fn create_database_inner(
     let agent_ref = if let Some(sref) = existing_agent_ref {
         sref
     } else {
-        let sref = secrets
-            .store("agent", &agent_pw)
-            .map_err(OpsError::Engine)?;
-        sync_grant_secret_refs_for_role(&agent, &sref)?;
-        sref
+        making.secret("agent", &agent_pw)?
     };
-    let migrator_ref = secrets
-        .store("migrator", &migrator_pw)
-        .map_err(OpsError::Engine)?;
+    let migrator_ref = making.secret("migrator", &migrator_pw)?;
     let id = uuid::Uuid::new_v4().to_string();
     let status = if test { "test" } else { "active" };
-    {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        conn.execute(
-            "INSERT INTO sql_databases (id, project_id, name, client_id, status, \
-             agent_secret_ref, migrator_secret_ref, created_at, cluster_major, cluster_name) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            rusqlite::params![
-                id,
-                project_id,
-                name,
-                client_id,
-                status,
-                agent_ref,
-                migrator_ref,
-                now_secs(),
-                (cl.major > 0).then_some(cl.major as i64),
-                cl.is_named().then(|| cl.name.clone())
-            ],
-        )
-        .map_err(|e| OpsError::Engine(format!("catalog insert: {e}")))?;
+    create_name::record(
+        &create_name::Record { id: &id, project_id, name: &name, client_id, status, agent_ref: &agent_ref, migrator_ref: &migrator_ref, created_at: now_secs() },
+        &cl,
+    )?;
+    making.done();
+    if agent == own {
+        sync_grant_secret_refs_for_role(&agent, &agent_ref)?;
     }
     let used = if test { used } else { used + 1 };
     let dsn = dsn_on(&cl, &name, &agent, &agent_pw);
@@ -2215,6 +2156,22 @@ pub fn restore_db(
     ws_path: &str,
     file: &str,
 ) -> Result<serde_json::Value, OpsError> {
+    restore_or_make(ops, secrets, project_id, db, ws_path, file, true, &mut None)
+}
+
+/// [`restore_db`] for a caller who may make a database or not. `made`: the
+/// one this restore made, also when Postgres then refused part of the dump.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn restore_or_make(
+    ops: &dyn SystemOps,
+    secrets: &dyn SecretStore,
+    project_id: &str,
+    db: Option<&str>,
+    ws_path: &str,
+    file: &str,
+    may_make: bool,
+    made: &mut Option<restore_grants::MadeOne>,
+) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     // Jail first (D17) so `..` / abs fail loud even on a fresh workspace.
     let src = match resolve_in_path(ws_path, file) {
@@ -2223,15 +2180,13 @@ pub fn restore_db(
         Err(InPathError::NotFound(h)) => return Err(OpsError::NotFound(h)),
     };
     let named = db.map(str::trim).filter(|s| !s.is_empty());
+    let mut _made_busy = None;
     let row = match target_row(project_id, named) {
         Ok(r) => r,
-        Err(OpsError::NotFound(_)) if named.is_none() => {
-            let cap = {
-                let db = k2_core::db::shared();
-                let conn = db.lock();
-                project_cap(&conn, project_id)
-            };
-            create_database(ops, secrets, project_id, cap, None, None)?;
+        Err(OpsError::NotFound(_)) if named.is_none() && may_make => {
+            restore_grants::check_before_create(ops, project_id, ws_path, file, &src)?;
+            let (one, busy) = restore_grants::make_one(ops, secrets, project_id)?;
+            (*made, _made_busy) = (Some(one), Some(busy));
             target_row(project_id, None)?
         }
         Err(e) => return Err(e),
@@ -2266,20 +2221,31 @@ pub fn drop_database(ops: &dyn SystemOps, project_id: &str) -> Result<serde_json
     drop_database_db(ops, project_id, None)
 }
 
-/// `k2 db drop --yes [--db <name|id>]`: without `--db`, the workspace's
-/// default database (the oldest active one).
+/// `k2 db drop --yes [--db <name|id>]`: without `--db`, the workspace's only
+/// database; with several it drops nothing ([`drop_target`]).
 pub fn drop_database_db(
     ops: &dyn SystemOps,
     project_id: &str,
     db: Option<&str>,
 ) -> Result<serde_json::Value, OpsError> {
     require_running()?;
-    let row = target_row(project_id, db)?;
+    let row = drop_target::to_drop(project_id, db)?;
     refuse_if_moving(&row.name)?;
     let _busy = crate::switch::DbBusy::at_once(&row.name)?;
     // Its roles go in the same turn as its records: no grant or create
     // makes or looks at a workspace's login in between.
     let _turn = turn::take();
+    // While it waited for the turn a database may have been made or dropped:
+    // it goes on only when a second look finds the same one.
+    drop_target::still(&row, drop_target::to_drop(project_id, db)?)?;
+    // A removal of people is on record before it has this database for its
+    // dump, so either it is seen here or it finds the database gone.
+    refuse_if_held(&row.name)?;
+    drop_target::refuse_while_apps_use(&row)?;
+    drop_row(ops, &row)
+}
+
+fn drop_row(ops: &dyn SystemOps, row: &DbRow) -> Result<serde_json::Value, OpsError> {
     let sql = format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = {name};\n\
          DROP DATABASE IF EXISTS {ident};",
@@ -2304,80 +2270,25 @@ pub fn drop_database_db(
         roles
     };
     let left_over = groups::drop_left_over_sql(&row.name)?;
-    let roles_left = drop_database_roles(ops, &row.name, &grant_roles, &left_over);
+    let roles_left = drop_target::drop_database_roles(ops, &row.name, &grant_roles, &left_over);
     Ok(serde_json::json!({ "ok": true, "dropped": row.name, "rolesKept": roles_left }))
 }
 
-/// The two roles K2 made for one database alone (`<db>_migrator`,
-/// `<db>_agent`; never a bind role or another workspace's grantee).
-fn database_only_roles(db_name: &str) -> [String; 2] {
-    [format!("{db_name}_migrator"), format!("{db_name}_agent")]
-}
-
-/// `DROP ROLE` of [`database_only_roles`] on one cluster, each in its own
-/// statement; a role that still owns or holds something there (a kept
-/// rollback copy) stays.
-fn drop_database_roles_sql(db_name: &str, grant_roles: &[String]) -> String {
-    grant_roles
-        .iter()
-        .chain(&database_only_roles(db_name))
-        .map(|r| {
-            format!(
-                "DO $k2$BEGIN DROP ROLE IF EXISTS {q}; EXCEPTION WHEN dependent_objects_still_exist THEN \
-                 RAISE WARNING 'k2: role % still holds objects; kept', {l}; END$k2$;\n",
-                q = pg_quote_ident(r),
-                l = pg_quote_literal(r)
-            )
-        })
-        .collect()
-}
-
-/// After `k2 db drop` (0.46.4 drill): the database's own roles on every
-/// K2 cluster go (left behind, they blocked a later database, or move, of
-/// the same name). Best effort: the drop already happened; a cluster that
-/// can't be reached keeps them, named in the answer.
-fn drop_database_roles(ops: &dyn SystemOps, db_name: &str, grant_roles: &[String], left_over: &str) -> Vec<String> {
-    let sql = drop_database_roles_sql(db_name, grant_roles) + left_over;
-    let mut kept = Vec::new();
-    for cl in cluster::k2_clusters() {
-        if let Err(e) = su_psql(ops, &cl, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes())) {
-            eprintln!("[db] drop {db_name}: roles on {}: {e:?}", cl.major);
-            kept.push(format!("{}", cl.major));
-        }
-    }
-    kept
-}
-
-/// Drop the workspace test database (`status=test` only). Missing → 404,
-/// never the live Skin. No DROP ROLE (leftover-role contract).
+/// Drop the workspace test database (`status=test` only), with its own
+/// roles. Missing → 404, never the live Skin.
 pub fn drop_test_database(
     ops: &dyn SystemOps,
     project_id: &str,
 ) -> Result<serde_json::Value, OpsError> {
     require_running()?;
     let row = test_row(project_id)?;
-    let sql = format!(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = {name};\n\
-         DROP DATABASE IF EXISTS {ident};",
-        name = pg_quote_literal(&row.name),
-        ident = pg_quote_ident(&row.name),
-    );
-    su_psql(ops, &cluster_of(&row.name)?, "postgres", &["-v", "ON_ERROR_STOP=1"], Some(sql.as_bytes()))?;
-    {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        conn.execute(
-            "DELETE FROM sql_grants WHERE database_id = ?1",
-            rusqlite::params![row.id],
-        )
-        .map_err(|e| OpsError::Engine(format!("catalog grant drop: {e}")))?;
-        conn.execute(
-            "UPDATE sql_databases SET status = 'dropped', dropped_at = ?1 WHERE id = ?2",
-            rusqlite::params![now_secs(), row.id],
-        )
-        .map_err(|e| OpsError::Engine(format!("catalog drop: {e}")))?;
-    }
-    Ok(serde_json::json!({ "ok": true, "dropped": row.name, "test": true }))
+    let _busy = crate::switch::DbBusy::at_once(&row.name)?;
+    let _turn = turn::take();
+    drop_target::still(&row, test_row(project_id)?)?;
+    refuse_if_held(&row.name)?;
+    let mut v = drop_row(ops, &row)?;
+    v["test"] = serde_json::json!(true);
+    Ok(v)
 }
 
 /// Default PG role for a workspace (`ws_<id>_agent`). D22 bind overrides
@@ -2625,26 +2536,6 @@ fn pg_database_gone(ops: &dyn SystemOps, cl: &Cluster, db_name: &str) -> Result<
     let sql = format!("SELECT 'k2gone' WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = {});", pg_quote_literal(db_name));
     let out = su_psql(ops, cl, "postgres", &["-v", "ON_ERROR_STOP=1", "-tA"], Some(sql.as_bytes()))?;
     Ok(out.trim() == "k2gone")
-}
-
-/// A new database has its name and its two roles to itself: no live
-/// database has the name, and `<name>_agent` is no other workspace's login.
-/// Asked before any role is made.
-fn refuse_names_in_use(project_id: &str, name: &str) -> Result<(), OpsError> {
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    let failed = |e: rusqlite::Error| OpsError::Engine(format!("database names: {e}"));
-    let live: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sql_databases WHERE name = ?1 AND status IN ('active', 'test')", [name], |r| r.get(0))
-        .map_err(failed)?;
-    let agent = format!("{name}_agent");
-    let theirs = agent != default_agent_role(project_id) && ws_login::is_workspace_login(&conn, &agent)?;
-    if live > 0 || theirs {
-        return Err(OpsError::Usage(format!(
-            "the database name '{name}' is in use on this server: choose another one with --name"
-        )));
-    }
-    Ok(())
 }
 
 fn ensure_bind_membership(
@@ -4280,7 +4171,9 @@ pub(crate) fn app_roles_revoke_sql(db: &str, group: &str, logins: &[String], gro
     if group_too {
         s.push_str(&format!(
             "DO $k2app$\nDECLARE\n  m record;\nBEGIN\n  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {gl}) THEN\n\
-             \x20   EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM %I', {dl}, {gl});\n\
+             \x20   IF EXISTS (SELECT 1 FROM pg_database WHERE datname = {dl}) THEN\n\
+             \x20     EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM %I', {dl}, {gl});\n\
+             \x20   END IF;\n\
              \x20   FOR m IN SELECT pg_get_userbyid(x.roleid) AS grp, pg_get_userbyid(x.grantor) AS gby FROM pg_auth_members x WHERE pg_get_userbyid(x.member) = {gl} LOOP\n\
              \x20     EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.grp, {gl}, m.gby);\n\
              \x20   END LOOP;\n\
@@ -4343,7 +4236,7 @@ pub fn revoke_app_roles(
     group_too: bool,
     drop: bool,
 ) -> Result<(), OpsError> {
-    let cl = cluster_of(db)?;
+    let Some(cl) = cluster_of_or_was(db)? else { return Ok(()) };
     let roles: Vec<String> = logins.iter().cloned().chain(group_too.then(|| group.to_string())).collect();
     if let Some(Err(e)) = drop.then(|| settle::own_again(ops, &cl, db, &roles)) {
         eprintln!("[db] {db}: what a disconnected App made keeps its owner: {}", e.hint());

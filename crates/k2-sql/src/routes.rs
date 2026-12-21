@@ -422,6 +422,8 @@ pub fn handle_create(body: &[u8]) -> CliResponse {
             return resp;
         }
     }
+    // The turn goes on until DATABASE_URL is kept: no drop comes between.
+    let turn = ops::turn::take();
     let created = if b.test {
         ops::create_test_database_on(
             ops(),
@@ -455,24 +457,8 @@ pub fn handle_create(body: &[u8]) -> CliResponse {
             // 0.46.11 (field report F3): the workspace's default database
             // keeps its DATABASE_URL reference, as `k2 app install
             // --pg-major` does, so both leave the same state.
-            let mut kept = serde_json::Value::Null;
-            if !b.test {
-                let name = v["name"].as_str().unwrap_or_default().to_string();
-                let default = {
-                    let db = k2_core::db::shared();
-                    let conn = db.lock();
-                    ops::active_default_name_in(&conn, &project_id)
-                };
-                if default.as_deref() == Some(name.as_str()) {
-                    let r = dsn_ref(&project_id, &v, false);
-                    let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
-                    kept = if r.status.starts_with("200") {
-                        serde_json::json!({ "ref": body["ref"], "name": body["name"] })
-                    } else {
-                        serde_json::json!({ "error": body["error"]["hint"] })
-                    };
-                }
-            }
+            let kept = if b.test { serde_json::Value::Null } else { super::vault_url::keep_default(&project_id, &v) };
+            drop(turn);
             let whole = WHOLE_ADDRESS.with(std::cell::Cell::get) && !b.test;
             let mut out = with_app_reach(if whole { with_next(dsn_answer(v, true)) } else { without_passwords(v, b.test) });
             if !kept.is_null() {
@@ -709,7 +695,7 @@ pub fn ref_name_for_db(db: &str) -> String {
 /// `DATABASE_URL` in the workspace and return only its `k2v://`
 /// reference (for `.env.k2`, publish bindings). The plain `k2 db dsn`
 /// keeps returning the agent's own DSN.
-fn dsn_ref(project_id: &str, v: &serde_json::Value, test: bool) -> CliResponse {
+pub(crate) fn dsn_ref(project_id: &str, v: &serde_json::Value, test: bool) -> CliResponse {
     dsn_ref_named(project_id, v, if test { "DATABASE_URL_TEST" } else { "DATABASE_URL" })
 }
 
@@ -774,19 +760,19 @@ pub fn create_for_app_install(project_id: &str, path: &str, major: u32, agent: b
         }
     }
     let secrets = FileSecretStore::default();
+    let _turn = ops::turn::take();
     let v = ops::create_database_on(ops(), &secrets, project_id, cap_for(path), None, None, Some(major))
         .map_err(|e| (e.status().get(..3).and_then(|s| s.parse().ok()).unwrap_or(500), e.code(), e.hint().to_string()))?;
     let name = v["name"].as_str().unwrap_or_default().to_string();
-    let r = dsn_ref(project_id, &v, false);
-    let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or(serde_json::Value::Null);
-    if !r.status.starts_with("200") {
+    let kept = super::vault_url::keep(project_id, &v);
+    if let Some(why) = kept.get("error") {
         return Err((
             500,
             "vault",
-            format!("database {name} was created on Postgres {major}, but its DATABASE_URL reference wasn't kept: {} — run {} db dsn --ref", body["hint"].as_str().unwrap_or(&r.body), CLI_NAME),
+            format!("database {name} was created on Postgres {major}, but its DATABASE_URL reference wasn't kept: {} — run {} db dsn --ref", why.as_str().unwrap_or("no reason given"), CLI_NAME),
         ));
     }
-    Ok(serde_json::json!({ "name": name, "major": v["major"], "ref": body["ref"], "created": true }))
+    Ok(serde_json::json!({ "name": name, "major": v["major"], "ref": kept["ref"], "note": kept["note"], "created": true }))
 }
 
 /// `k2 app db connect <app> --new` (prd-app-database-integrations-v1 S2):
@@ -870,14 +856,14 @@ impl ProjectBody {
     }
 }
 
-/// The gate for migrate/dump/restore/drop: with `--db` the database must
-/// be one this workspace owns (owning it is write; checked in ops), else
-/// [`interact_for`] on the default database, as before.
+/// The gate for migrate/dump/drop: they are for a database the workspace
+/// owns, and owning it is write. `--db` is checked in ops; without it, a
+/// workspace with none of its own is told so, whatever is shared with it.
 fn interact_for_target(project_id: &str, b: &ProjectBody) -> Result<(), CliResponse> {
-    if b.db().is_some() {
+    if b.db().is_some() || ops::own_default_row(project_id).is_some() {
         return Ok(());
     }
-    interact_for(project_id, "write")
+    Err(ops_err(ops::none_of_its_own(project_id)))
 }
 
 /// Whose `--dir` may name a folder outside the workspace: a person's who is
@@ -977,15 +963,42 @@ pub fn handle_restore(body: &[u8]) -> CliResponse {
     };
     // With no database of its own the workspace gets a new one, so an agent
     // needs what `db create` needs.
+    let may_make = access_for(&path, "write");
     if b.db().is_none() && ops::own_default_row(&project_id).is_none() {
-        if let Err(resp) = access_for(&path, "write") {
+        if let Err(resp) = may_make {
             return resp;
         }
     }
     let secrets = FileSecretStore::default();
-    match ops::restore_db(ops(), &secrets, &project_id, b.db(), &path, file) {
-        Ok(v) => ok_json(v),
-        Err(e) => ops_err(e),
+    let mut made = None;
+    let done = ops::restore_or_make(ops(), &secrets, &project_id, b.db(), &path, file, may_make.is_ok(), &mut made);
+    let Some(ops::MadeOne { name, kept }) = made else {
+        return match done {
+            Ok(v) => ok_json(v),
+            Err(e) => ops_err(e),
+        };
+    };
+    // The database is there, also when Postgres refused part of the dump.
+    match done {
+        Ok(mut v) => {
+            let mut notes = vec![serde_json::json!(format!("restored into a new database: {name}"))];
+            notes.extend(super::vault_url::said(&kept).map(serde_json::Value::from));
+            notes.extend(v["notes"].as_array().cloned().unwrap_or_default());
+            v["created"] = name.into();
+            v["kept"] = kept;
+            v["notes"] = notes.into();
+            ok_json(v)
+        }
+        Err(e) => {
+            let mut r = ops_err(e);
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&r.body) {
+                let hint = v["error"]["hint"].as_str().unwrap_or_default().to_string();
+                v["error"]["hint"] = format!("{hint} (The new database {name} is there; '{CLI_NAME} db drop --db {name} --yes' removes it.)").into();
+                v["created"] = name.into();
+                r.body = v.to_string();
+            }
+            r
+        }
     }
 }
 
@@ -1068,7 +1081,7 @@ pub fn handle_store_create(body: &[u8]) -> CliResponse {
     let name = b.name.as_deref().unwrap_or("");
     let secrets = FileSecretStore::default();
     match ops::store_create(ops(), &secrets, &project_id, name) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
 }
@@ -1083,9 +1096,24 @@ pub fn handle_store_list(params: &HashMap<String, String>) -> CliResponse {
     }
     let secrets = FileSecretStore::default();
     match ops::store_list(ops(), &secrets, &project_id, false) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
+}
+
+/// `store`, `tables` and `rows` work on a database shared with the workspace
+/// when it has none of its own. Each answer then names it and whose it is
+/// (an App's people get the answer without that).
+fn naming_shared(project_id: &str, mut r: CliResponse) -> CliResponse {
+    if !r.status.starts_with("200") {
+        return r;
+    }
+    let Some((db, owner)) = ops::shared_default(project_id) else { return r };
+    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&r.body) {
+        v["shared"] = serde_json::json!({ "database": db, "workspace": owner });
+        r.body = v.to_string();
+    }
+    r
 }
 
 pub fn handle_store_put(body: &[u8]) -> CliResponse {
@@ -1101,7 +1129,7 @@ pub fn handle_store_put(body: &[u8]) -> CliResponse {
     let doc = b.json.unwrap_or(serde_json::Value::Null);
     let secrets = FileSecretStore::default();
     match ops::store_put(ops(), &secrets, &project_id, name, id, &doc) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
 }
@@ -1118,7 +1146,7 @@ pub fn handle_store_get(params: &HashMap<String, String>) -> CliResponse {
     let id = params.get("id").map(String::as_str).unwrap_or("");
     let secrets = FileSecretStore::default();
     match ops::store_get(ops(), &secrets, &project_id, name, id, false) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
 }
@@ -1138,7 +1166,7 @@ pub fn handle_store_query(params: &HashMap<String, String>) -> CliResponse {
         .unwrap_or(50);
     let secrets = FileSecretStore::default();
     match ops::store_query(ops(), &secrets, &project_id, name, limit, false) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
 }
@@ -1335,7 +1363,7 @@ pub fn handle_dump_tables(params: &HashMap<String, String>) -> CliResponse {
     }
     let secrets = FileSecretStore::default();
     match ops::dump_list_tables(ops(), &secrets, &project_id, None) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
 }
@@ -1351,7 +1379,7 @@ pub fn handle_dump_rows(params: &HashMap<String, String>) -> CliResponse {
     if let Err(r) = dump_linux_gate() {
         return r;
     }
-    dump_rows_for(params, &project_id, None)
+    naming_shared(&project_id, dump_rows_for(params, &project_id, None))
 }
 
 pub fn handle_dump_tables_gated(
@@ -1500,7 +1528,7 @@ pub fn handle_dump_insert(body: &[u8]) -> CliResponse {
     if let Err(r) = dump_linux_gate() {
         return r;
     }
-    dump_insert_for(&b, &project_id, None)
+    naming_shared(&project_id, dump_insert_for(&b, &project_id, None))
 }
 
 pub fn handle_dump_update(body: &[u8]) -> CliResponse {
@@ -1518,7 +1546,7 @@ pub fn handle_dump_update(body: &[u8]) -> CliResponse {
     if let Err(r) = dump_linux_gate() {
         return r;
     }
-    dump_update_for(&b, &project_id, None)
+    naming_shared(&project_id, dump_update_for(&b, &project_id, None))
 }
 
 pub fn handle_dump_delete(body: &[u8]) -> CliResponse {
@@ -1536,7 +1564,7 @@ pub fn handle_dump_delete(body: &[u8]) -> CliResponse {
     if let Err(r) = dump_linux_gate() {
         return r;
     }
-    dump_delete_for(&b, &project_id, None)
+    naming_shared(&project_id, dump_delete_for(&b, &project_id, None))
 }
 
 pub fn handle_dump_insert_gated(body: &[u8], skin: Option<SkinPass>) -> CliResponse {
@@ -1650,7 +1678,7 @@ pub fn handle_store_rm(body: &[u8]) -> CliResponse {
         b.name.as_deref().unwrap_or(""),
         b.id.as_deref().unwrap_or(""),
     ) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
 }
@@ -1670,7 +1698,7 @@ pub fn handle_store_drop(body: &[u8]) -> CliResponse {
         &project_id,
         b.name.as_deref().unwrap_or(""),
     ) {
-        Ok(v) => ok_json(v),
+        Ok(v) => naming_shared(&project_id, ok_json(v)),
         Err(e) => ops_err(e),
     }
 }

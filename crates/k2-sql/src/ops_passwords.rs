@@ -336,7 +336,7 @@ fn json_rows<T: serde::de::DeserializeOwned>(out: &str, tag: &str) -> Result<Vec
 /// Is `pw` the password of this stored `SCRAM-SHA-256$<rounds>:<salt>$
 /// <stored key>:<server key>`? With its own salt and rounds: a new verifier
 /// of the same password never looks the same. `None`: another kind.
-fn is_password_of(verifier: &str, pw: &str) -> Option<bool> {
+pub(super) fn is_password_of(verifier: &str, pw: &str) -> Option<bool> {
     use base64::Engine as _;
     if verifier == "-" {
         return Some(false);

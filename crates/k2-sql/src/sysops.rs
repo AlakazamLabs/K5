@@ -809,6 +809,22 @@ impl FakePg {
         if let Some(r) = self.exec_k2_helpers(trimmed) {
             return r;
         }
+        if let Some(gone) = extract_quoted_after(trimmed, "DROP DATABASE IF EXISTS") {
+            self.dbs.retain(|d| *d != gone);
+        }
+        if trimmed.starts_with("DROP ROLE IF EXISTS") {
+            let gone = extract_quoted_after(trimmed, "DROP ROLE IF EXISTS");
+            self.roles.retain(|r| Some(r) != gone.as_ref());
+        }
+        // A login's stored password: the fake keeps none, so it can't be told.
+        if trimmed.starts_with("SELECT coalesce(rolpassword") {
+            return Ok(String::new());
+        }
+        // Every database and role this server has (a new database's name).
+        if trimmed.starts_with("SELECT 'd ' || datname") {
+            let dbs = self.dbs.iter().map(|d| format!("d {d}"));
+            return Ok(dbs.chain(self.roles.iter().map(|r| format!("r {r}"))).collect::<Vec<_>>().join("\n"));
+        }
         if trimmed.contains("k2_role_reach") {
             return Ok(self.role_reach.clone().unwrap_or_else(|| "[]".into()));
         }
@@ -817,8 +833,8 @@ impl FakePg {
         }
         // A workspace login's state (`ops::ws_login::state`): by the last
         // statement that made it or gave it a password.
-        if trimmed.contains("THEN 'k2name' WHEN rolcanlogin THEN 'k2on' ELSE 'k2off'") {
-            let name = trimmed.rsplit("rolname = ").next().unwrap_or("").trim_end_matches(';').trim().trim_matches('\'').replace("''", "'");
+        if trimmed.contains("THEN 'k2name' ELSE 'k2off' END FROM pg_catalog.pg_authid a") {
+            let name = trimmed.rsplit("a.rolname = ").next().unwrap_or("").trim_end_matches(';').trim().trim_matches('\'').replace("''", "'");
             let quoted = format!("\"{name}\"");
             let last = self.role_sql.iter().rev().find(|s| s.contains(&quoted)).map(|s| s.to_ascii_uppercase());
             return Ok(match last {
@@ -836,6 +852,13 @@ impl FakePg {
             let name = rest.trim_end_matches(';').trim().trim_matches('\'').replace("''", "'");
             return Ok(if self.roles.iter().any(|r| r == &name) { name } else { String::new() });
         }
+        // A name let in as a login (`ops::ws_login::sign_in_sql`): its ALTER.
+        if trimmed.starts_with("DO $k2own$") {
+            if let Some(alter) = trimmed.find("ALTER ROLE").and_then(|i| trimmed[i..].split_once(';')).map(|(a, _)| a) {
+                self.role_sql.push(format!("{alter};"));
+            }
+            return Ok(String::new());
+        }
         if trimmed.to_ascii_uppercase().starts_with("ALTER ROLE")
             && trimmed.to_ascii_uppercase().contains("PASSWORD")
             && !trimmed.trim_end_matches(';').contains(';')
@@ -844,10 +867,16 @@ impl FakePg {
             return Ok(String::new());
         }
         if let Some(name) = extract_quoted_after(trimmed, "CREATE DATABASE") {
-            if !self.dbs.iter().any(|d| d == &name) {
-                self.dbs.push(name);
+            if self.dbs.iter().any(|d| d == &name) {
+                return Err(format!("ERROR:  database \"{name}\" already exists"));
             }
+            self.dbs.push(name);
             return Ok(String::new());
+        }
+        if let Some(name) = trimmed.starts_with("CREATE ROLE").then(|| extract_quoted_after(trimmed, "CREATE ROLE")).flatten() {
+            if self.roles.iter().any(|r| r == &name) {
+                return Err(format!("ERROR:  role \"{name}\" already exists"));
+            }
         }
         if let Some(name) = extract_quoted_after(trimmed, "CREATE ROLE") {
             if trimmed.to_ascii_uppercase().contains("SUPERUSER")

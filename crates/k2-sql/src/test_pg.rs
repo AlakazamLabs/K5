@@ -147,6 +147,22 @@ impl SystemOps for Server {
     }
 }
 
+/// A dropped database's name is not used for another. A drill whose checks all
+/// name one database forgets that it was, and makes it again.
+pub fn forget_dropped_names() {
+    k2_core::db::shared()
+        .lock()
+        .execute("UPDATE sql_databases SET name = name || ' ' || id WHERE status = 'dropped' AND instr(name, ' ') = 0", [])
+        .expect("the dropped records");
+}
+
+/// Is this the question which names a cluster has? A rig whose second
+/// cluster is a copy, started late and with the same database in it, answers
+/// "none" for that one.
+pub fn asks_for_names(stdin: Option<&[u8]>) -> bool {
+    stdin.is_some_and(|s| s.starts_with(b"SELECT 'd ' || datname"))
+}
+
 /// One named check: printed PASS/FAIL, collected; the test asserts none failed.
 pub fn check(name: &str, ok: bool, detail: impl std::fmt::Debug, fails: &mut Vec<String>) {
     if ok {

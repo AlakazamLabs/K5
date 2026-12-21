@@ -58,10 +58,8 @@ server   crates/k2-sql/src/compat_ops.rs turn_off 1
 setup    crates/k2-sql/src/compat_ops.rs turn_on 4
 setup    crates/k2-sql/src/import_supabase/mod.rs write 5
 login    crates/k2-sql/src/one_query.rs run 2
-setup    crates/k2-sql/src/ops.rs create_database_inner 3
-server   crates/k2-sql/src/ops.rs drop_database_db 1
-server   crates/k2-sql/src/ops.rs drop_database_roles 1
-server   crates/k2-sql/src/ops.rs drop_test_database 1
+setup    crates/k2-sql/src/ops.rs create_database_inner 1
+server   crates/k2-sql/src/ops.rs drop_row 1
 server   crates/k2-sql/src/ops.rs ensure_bind_membership 1
 setup    crates/k2-sql/src/ops.rs ensure_k2_helpers_db_noted 3
 login    crates/k2-sql/src/ops.rs exec_as_role 1
@@ -77,6 +75,10 @@ login    crates/k2-sql/src/ops.rs run_guest_psql 1
 setup    crates/k2-sql/src/ops.rs seal_k2_internal_tables 1
 door     crates/k2-sql/src/ops.rs su_psql 2
 server   crates/k2-sql/src/ops_bind_role.rs reach 1
+catalog  crates/k2-sql/src/ops_create_name.rs has_password 1
+catalog  crates/k2-sql/src/ops_create_name.rs load 1
+server   crates/k2-sql/src/ops_create_name.rs su 1
+server   crates/k2-sql/src/ops_drop_target.rs drop_database_roles 1
 server   crates/k2-sql/src/ops_groups.rs bind_app 1
 server   crates/k2-sql/src/ops_groups.rs boot_one 1
 server   crates/k2-sql/src/ops_groups.rs migrator_alone 1
@@ -107,6 +109,7 @@ server   crates/k2-sql/src/ops_settle.rs stop_restore 1
 catalog  crates/k2-sql/src/ops_ungranted.rs held 1
 server   crates/k2-sql/src/ops_ungranted.rs look_alikes 1
 server   crates/k2-sql/src/ops_ungranted.rs migrator_acts_as 1
+catalog  crates/k2-sql/src/ops_ws_login.rs has_no_password 1
 server   crates/k2-sql/src/ops_ws_login.rs mint 1
 server   crates/k2-sql/src/ops_ws_login.rs state 1
 catalog  crates/k2-sql/src/pgmove/check.rs run 3

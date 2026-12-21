@@ -10,10 +10,11 @@
 #   - `db migrate`, `db grant` and `db revoke` where another role than the
 #     migrator owns tables (k2-sql), on each major;
 #   - what each role may do through every way into a database, before and
-#     after a restore (k2-daemon), on each major.
+#     after a restore (k2-daemon), on each major;
+#   - `db create` with the id of a dropped database (k2-sql), on each major.
 #
 #   k2 compute run --sha <c> --os linux --needs cmake@3 --mem 40G \
-#     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner|roles]...
+#     -- bash scripts/test/db-restore-drills.sh [restore|move|groups|owner|roles|create]...
 #
 # `many` measures times, so it is not in the usual set: run it alone on a node.
 #
@@ -76,7 +77,7 @@ drill() {
     fi
 }
 
-for w in ${*:-restore move groups owner roles}; do
+for w in ${*:-restore move groups owner roles create}; do
     case "$w" in
         restore)
             for m in 16 17; do
@@ -103,6 +104,13 @@ for w in ${*:-restore move groups owner roles}; do
                 b="REALPG_BIN$m"
                 drill "a first start with many databases on PG $m" REALPG_MANY=1 REALPG_RESTORE=1 "REALPG_BIN=${!b}" -- \
                     test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 ops::restore_settle_real_pg::many
+            done
+            ;;
+        create)
+            for m in 16 17; do
+                b="REALPG_BIN$m"
+                drill "the same id after a drop on PG $m" REALPG_CREATE=1 "REALPG_BIN=${!b}" -- \
+                    test --locked -p k2-sql --lib -- --ignored --nocapture --test-threads=1 create_after_drop::
             done
             ;;
         move)

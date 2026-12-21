@@ -84,6 +84,9 @@ impl SystemOps for Rig {
     }
     fn run_helper(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
         let copy = args.windows(2).any(|w| w[0] == "--cluster" && w[1].ends_with("-stcopy"));
+        if copy && crate::test_pg::asks_for_names(stdin) {
+            return Ok(String::new());
+        }
         let r = if copy { &self.copy } else { self.main }.run_helper(args, stdin);
         let sql = String::from_utf8_lossy(stdin.unwrap_or_default()).into_owned();
         let step = sql.lines().find(|l| !l.starts_with("SET ") && *l != "BEGIN;").unwrap_or("").to_string();
@@ -239,6 +242,7 @@ impl Fx {
     }
     fn drop_db(&self) {
         self.on(|| ops::drop_database_db(self.rig, &self.a.id, Some(DB))).expect("drop");
+        crate::test_pg::forget_dropped_names();
     }
     fn migrate(&self, db: &str, n: &str, sql: &str) {
         let dir = k2_core::workspace_dot_dir(std::path::Path::new(&self.a.path)).join("db/migrations");

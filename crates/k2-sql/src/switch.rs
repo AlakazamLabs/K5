@@ -239,6 +239,24 @@ fn switching() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     S.get_or_init(Default::default)
 }
 
+/// Does anyone hold this database now? It takes nothing itself.
+#[cfg(test)]
+pub(crate) fn is_held(db: &str) -> bool {
+    switching().lock().unwrap_or_else(|e| e.into_inner()).contains(db)
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `then` happens right before this thread next asks to hold a database: what
+/// another change did while this one was on its way there.
+#[cfg(test)]
+pub(crate) fn before_the_next_hold(then: impl FnOnce() + 'static) {
+    BEFORE_HOLD.set(Some(Box::new(then)));
+}
+
 thread_local! {
     /// What this thread holds: a step inside another one goes on.
     static HELD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -284,6 +302,10 @@ impl DbBusy {
     /// has it. Whoever has the server-wide turn never waits here: a change
     /// that holds the database may be waiting for the turn.
     pub(crate) fn hold(db: &str) -> Result<Self, super::ops::OpsError> {
+        #[cfg(test)]
+        if let Some(then) = BEFORE_HOLD.take() {
+            then();
+        }
         if HELD.with(|h| h.borrow().iter().any(|d| d == db)) {
             return Ok(Self { db: db.to_string(), inner: true, _here: std::marker::PhantomData });
         }

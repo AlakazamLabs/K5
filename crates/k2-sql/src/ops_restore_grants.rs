@@ -106,6 +106,59 @@ pub(super) fn read(
     Ok(file)
 }
 
+/// The workspace has no database to restore into, so one is made first. A
+/// dump nothing here can read, and a grants file that is missing or isn't
+/// one, stop before that.
+pub(super) fn check_before_create(ops: &dyn SystemOps, project_id: &str, ws_path: &str, dump_rel: &str, dump_src: &Path) -> Result<(), OpsError> {
+    let (want, _) = crate::cluster::default_major();
+    let there = crate::cluster::k2_clusters().into_iter().find(|c| c.major == want && !c.is_named());
+    let (cl, newer_to_come) = there.map_or_else(|| (crate::cluster::primary(), true), |c| (c, false));
+    if let Err(e) = super::restore_run::pick(ops, &cl, &dump_src.to_string_lossy()) {
+        // Making the database also installs its Postgres, which may read a
+        // dump that the older one here can't.
+        let mut first = [0u8; 5];
+        let is_dump = std::fs::File::open(dump_src).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut first)).is_ok() && first == *b"PGDMP";
+        if !(newer_to_come && is_dump) {
+            return Err(e);
+        }
+    }
+    let row = DbRow {
+        id: String::new(),
+        name: super::pg_ident_for_project(project_id),
+        project_id: project_id.to_string(),
+        agent_secret_ref: None,
+        migrator_secret_ref: None,
+        status: "active".into(),
+        bind_role: None,
+    };
+    plan(&row, read(ops, &row, ws_path, dump_rel, dump_src)?, None).map(|_| ())
+}
+
+/// The database a restore made, and what became of `DATABASE_URL`.
+pub(crate) struct MadeOne {
+    pub name: String,
+    pub kept: serde_json::Value,
+}
+
+/// Make the workspace's database for a restore. One that was made in the
+/// meantime is somebody's, and not this restore's to write over.
+/// With the new database's lock, taken before the turn goes: nothing comes
+/// between its create and the restore into it.
+pub(super) fn make_one(ops: &dyn SystemOps, secrets: &dyn SecretStore, project_id: &str) -> Result<(MadeOne, crate::switch::DbBusy), OpsError> {
+    let _turn = super::turn::take();
+    if let Some(there) = super::own_default_row(project_id) {
+        return Err(OpsError::NotReady(format!(
+            "{0} was made for this workspace at the same moment, so nothing was restored. To restore over it, name it: --db {0}",
+            there.name
+        )));
+    }
+    let cap = super::project_cap(&k2_core::db::shared().lock(), project_id);
+    let v = super::create_database(ops, secrets, project_id, cap, None, None)?;
+    let made = MadeOne { name: v["name"].as_str().unwrap_or_default().to_string(), kept: crate::vault_url::keep(project_id, &v) };
+    let busy = crate::switch::DbBusy::at_once(&made.name)?;
+    Ok((made, busy))
+}
+
 /// Reads all of the file before anything is made or changed: an entry that
 /// can't be is an error. `copied_from`: the other database the dump is of, as
 /// the dump itself says.
