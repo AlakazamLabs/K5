@@ -294,7 +294,8 @@ impl Way {
     /// May what is asked for by the name `file` be at the real place `real`?
     /// The limits, in this order, for reading and (`write`) writing alike:
     /// 1. one name only (`links`, of the opened file), and still there;
-    /// 2. not the product's own folder, nor a credential folder;
+    /// 2. not the product's own folder, nor a credential folder, but for the
+    ///    own files of a workspace that is in one itself ([`its_own_there`]);
     /// 3. in the workspace, when that is [`Way::held`];
     /// 4. never another workspace that is held to its folder.
     ///
@@ -303,7 +304,8 @@ impl Way {
         if let Some(why) = links.and_then(|n| second_name(real, n)) {
             return Err(why);
         }
-        if let Some(why) = closed(&self.project, &self.ws, self.home.as_deref(), file, real, write) {
+        let its_own = |home: &Path| self.all.as_deref().is_some_and(|all| its_own_there(all, &self.ws, home, real));
+        if let Some(why) = closed(&self.project, &self.ws, self.home.as_deref(), file, real, write, its_own) {
             return Err(why);
         }
         let own = under(real, &self.ws);
@@ -503,13 +505,94 @@ fn home_workspace_file(project: &Path, ws: &Path, home: Option<&Path>, file: &Pa
 
 const IT: &str = "the file it leads to";
 
+/// The folders K5 keeps its own things in, by their name in its folder. A
+/// workspace may be in any other folder there ([`its_own_there`]).
+const PRODUCT_PARTS: &[&str] = &[
+    "agent-templates", "agents", "app-state", "apps", "awareness", "bin", "board-held", "board-stage", "browser", "cache", "certs", "clone-tmp",
+    "clone-vault", "compliance", "compute", "context", "db", "db-quarantine", "desktop", "docs-blobs", "downloads", "email-notify", "exports",
+    "external-agents", "federation", "federation-outbox", "git-made-repos", "heartbeats", "hooks", "jobs", "llm-accounts", "logs", "mail-outbound",
+    "marker-rules", "models", "picked", "postal-inbound", "postal-outbox", "publish-homes", "publish-logs", "run", "run-sandboxed", "sandbox-homes",
+    "sandbox-overlays", "sandbox-sessions", "sdk", "seeds", "session-archive", "sew", "sim", "skin", "stage", "stores", "templates", "themes",
+    "thread-secrets", "transfers", "tunnel-zone-certs", "update", "upload-parts", "usage", "vault", "voice-device", "voice-device-keys", "wiki",
+    "wiki-public-chat", "zen", "zen-backups",
+];
+/// Where the folders of agents that were retired go, each a folder in it: one
+/// of those can be a workspace again, the folder they are in can't.
+const RETIRED_AGENTS: &str = "archive";
+
+/// The coding tools' own folders in the user home: a workspace may be one of
+/// them, or in one (a worktree a tool made there).
+const TOOL_FOLDERS: &[&str] = &[".claude", ".codex", ".grok", ".gemini"];
+/// A tool's login, directly in its folder, beside what
+/// [`crate::secret_paths::is_secret_rel`] names.
+const TOOL_LOGINS: &[&str] = &["auth.json", "google_accounts.json", "mcp-oauth-tokens-v2.json", "mcp-oauth-tokens.json", "oauth_creds.json"];
+
+/// Is the file really at `real`, in a closed folder, a file of the workspace
+/// at `ws` all the same, because the registered workspace is in that folder
+/// too? Only one that isn't held to its folder, and not for a guest.
+///
+/// - In the product's folder: a workspace in a folder of its own there, never
+///   the product's folder itself nor one of its parts ([`PRODUCT_PARTS`]).
+/// - In a tool's folder ([`TOOL_FOLDERS`]), or that folder itself: not the
+///   tool's login.
+/// - A credential folder is closed to a workspace in it too.
+fn its_own_there(all: &[Place], ws: &Path, home: &Path, real: &Path) -> bool {
+    let Some(place) = nearest(all, ws).filter(|p| !p.held() && under(real, &p.path)) else { return false };
+    if for_a_guest() {
+        return false;
+    }
+    let names = |of: &Path, folder: &Path| -> Vec<String> {
+        of.components().skip(folder.components().count()).map(|c| c.as_os_str().to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase()).collect()
+    };
+    // Yes only where `real` is in one of the closed folders and every one it
+    // is in lets this workspace's file be.
+    let mut its_own = false;
+    for folder in agent_fence::product_spots(home, &crate::paths::k2_home()) {
+        if under(&folder, real) {
+            return false;
+        }
+        if !under(real, &folder) {
+            continue;
+        }
+        let at = if under(&place.path, &folder) { names(&place.path, &folder) } else { Vec::new() };
+        match at.as_slice() {
+            [] => return false,
+            [only] if only == RETIRED_AGENTS => return false,
+            [first, ..] if PRODUCT_PARTS.contains(&first.as_str()) => return false,
+            _ => its_own = true,
+        }
+    }
+    for rel in agent_fence::HOME_NEVER {
+        for folder in agent_fence::never_spots(home, rel) {
+            if !under(real, &folder) {
+                if under(&folder, real) {
+                    return false;
+                }
+                continue;
+            }
+            if !TOOL_FOLDERS.contains(rel) || !under(&place.path, &folder) {
+                return false;
+            }
+            if let [name] = names(real, &folder).as_slice() {
+                if TOOL_LOGINS.contains(&name.as_str()) || crate::secret_paths::is_secret_rel(name) {
+                    return false;
+                }
+            }
+            its_own = true;
+        }
+    }
+    its_own
+}
+
 /// Why the file really at `real` is nobody's workspace file: it is in the
-/// product's own folder or a credential folder.
-fn closed(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Path, write: bool) -> Option<String> {
+/// product's own folder or a credential folder, and `its_own`
+/// ([`its_own_there`], given the user home) doesn't say it is the
+/// workspace's.
+fn closed(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Path, write: bool, its_own: impl FnOnce(&Path) -> bool) -> Option<String> {
     let k2_home = crate::paths::k2_home();
     // K2's own folder (under every name) and the credential folders, for
-    // every workspace, inside it or not; only a home that is a workspace
-    // keeps its own files in its `.k2`.
+    // every workspace; only a home that is a workspace keeps its own files in
+    // its `.k2`, and a workspace that is in such a folder its own.
     // With no home folder to check against, the daemon's own folder is still
     // closed (the credential folders are the home's).
     if home.is_none() && agent_fence::under(real, &canon(&k2_home)) {
@@ -518,7 +601,7 @@ fn closed(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Pa
     if let Some(h) = home {
         let r = AgentReach { home: h, k2_home: &k2_home, workspace: ws, tmp_dir: None, fenced: false };
         if let Some(why) = agent_fence::resolved_refusal(&r, real, Path::new(IT)) {
-            if !home_workspace_file(project, ws, home, file, real, write) {
+            if !home_workspace_file(project, ws, home, file, real, write) && !its_own(h) {
                 return Some(why);
             }
         }
@@ -527,11 +610,13 @@ fn closed(project: &Path, ws: &Path, home: Option<&Path>, file: &Path, real: &Pa
 }
 
 /// Is the file really at `real` in the product's own folder or a credential
-/// folder, and not one a home folder that is the workspace keeps there (to
-/// `write`: may change there)? For a file of the workspace at `root`
+/// folder, and not the workspace's own there: one a home folder that is the
+/// workspace keeps there (to `write`: may change there), or one of a
+/// workspace that is in such a folder? For a file of the workspace at `root`
 /// (resolved) that is handed to somebody, or made.
 pub fn in_closed_folder(root: &Path, real: &Path, write: bool) -> bool {
-    closed(root, root, crate::paths::home_dir().as_deref(), real, real, write).is_some()
+    let its_own = |home: &Path| places(None).is_ok_and(|all| its_own_there(&all, root, home, real));
+    closed(root, root, crate::paths::home_dir().as_deref(), real, real, write, its_own).is_some()
 }
 
 /// Why the daemon doesn't use the file really at `real` for `project`;
@@ -544,7 +629,8 @@ fn refusal(conn: Option<&Connection>, project: &Path, file: &Path, real: &Path, 
     let ws = canon(project);
     let k2_home = crate::paths::k2_home();
     let home = crate::paths::home_dir();
-    if let Some(why) = closed(project, &ws, home.as_deref(), file, real, write) {
+    let its_own = |home: &Path| places(conn).is_ok_and(|all| its_own_there(&all, &ws, home, real));
+    if let Some(why) = closed(project, &ws, home.as_deref(), file, real, write, its_own) {
         return Some(why);
     }
     // As it is named, with no link on the way.

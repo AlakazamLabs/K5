@@ -988,6 +988,22 @@ fn own_homes(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     crate::paths::WORKSPACE_DOT_DIR_NAMES.iter().map(|n| home.join(n))
 }
 
+/// Every place K2's own folder can really be: `k2_home`, and each of its names
+/// in the user home as it is given and resolved ([`own_homes`]). One that
+/// isn't there yet is where it would be.
+pub(crate) fn product_spots(home: &Path, k2_home: &Path) -> Vec<PathBuf> {
+    let mut out = vec![canon(k2_home), k2_home.to_path_buf()];
+    out.extend(own_homes(home).chain(own_homes(&canon(home))).map(|h| canon(&h)));
+    out
+}
+
+/// Every place `rel` (of [`HOME_NEVER`]) can really be: in the user home as it
+/// is given and resolved, and where it leads. One that isn't there yet is
+/// where it would be.
+pub(crate) fn never_spots(home: &Path, rel: &str) -> [PathBuf; 3] {
+    [canon(home).join(rel), home.join(rel), canon(&home.join(rel))]
+}
+
 /// [`reach_refusal`] for a path already resolved (`real`; `shown` names it
 /// in the reason). Refusals first, in this order, before anything is
 /// allowed: K2's own folder, under any of its names ([`own_homes`], except
@@ -1001,19 +1017,16 @@ pub fn resolved_refusal(r: &AgentReach, real: &Path, shown: &Path) -> Option<Str
     let k2 = canon(r.k2_home);
     // The temp dir counts only where it really is, inside K2's folder.
     let tmp = r.tmp_dir.map(canon).filter(|t| t.starts_with(&k2) && *t != k2);
-    let home_c = canon(r.home);
-    let others: Vec<PathBuf> =
-        own_homes(r.home).chain(own_homes(&home_c)).map(|h| canon(&h)).filter(|h| *h != k2).collect();
+    let own = product_spots(r.home, r.k2_home);
     let in_tmp = tmp.as_ref().is_some_and(|t| under(real, t));
-    if !in_tmp && (under(real, &k2) || under(real, r.k2_home) || others.iter().any(|h| under(real, h))) {
+    if !in_tmp && own.iter().any(|h| under(real, h)) {
         return Some(format!("{} is in {p}'s own folder, which {p} never reads for an agent", shown.display(), p = crate::brand::PRODUCT_NAME));
     }
-    if under(&k2, real) || under(r.k2_home, real) || others.iter().any(|h| under(h, real)) {
+    if own.iter().any(|h| under(h, real)) {
         return Some(format!("{} holds {p}'s own folder, which {p} never reads for an agent", shown.display(), p = crate::brand::PRODUCT_NAME));
     }
-    let home = canon(r.home);
     for rel in HOME_NEVER {
-        let spots = [home.join(rel), r.home.join(rel), canon(&r.home.join(rel))];
+        let spots = never_spots(r.home, rel);
         if spots.iter().any(|c| under(real, c)) {
             return Some(format!("{} is in ~/{rel}, a credential folder {} never reads for an agent (secrets go through the vault)", shown.display(), crate::brand::PRODUCT_NAME));
         }

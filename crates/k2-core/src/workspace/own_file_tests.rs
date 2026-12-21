@@ -1788,3 +1788,224 @@ fn a_home_workspace_changes_none_of_the_hosts_packs() {
     assert!(open_linked(&path, &pack).unwrap().is_some() && may_follow(&path, &pack, false).is_ok() && !in_closed_folder(&ws, &pack, false));
     assert!(open_linked_to_edit(&path, &pack).is_err() && may_follow(&path, &pack, true).is_err() && in_closed_folder(&ws, &pack, true));
 }
+
+// ── a workspace that is itself in a closed folder ─────────────────────
+
+/// A workspace registered at `at`, with a role and a note.
+fn workspace_at(at: &Path, mode: &str) -> PathBuf {
+    fs::create_dir_all(at.join(".k2/agent")).unwrap();
+    fs::create_dir_all(at.join("docs")).unwrap();
+    fs::write(at.join(".k2/agent/ROLE.md"), "Mine\n").unwrap();
+    fs::write(at.join("docs/notes.md"), "notes\n").unwrap();
+    let at = fs::canonicalize(at).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    crate::db::shared()
+        .lock()
+        .execute("INSERT INTO projects (id, path, name, handle, isolation_mode) VALUES (?1, ?2, ?1, ?1, ?3)", rusqlite::params![id, at.to_string_lossy(), mode])
+        .unwrap();
+    at
+}
+
+/// Are the workspace's own files at `ws` used: read, written, handed out?
+fn used(ws: &Path) -> [bool; 4] {
+    let (path, role, note) = (ws.to_string_lossy().into_owned(), ws.join(".k2/agent/ROLE.md"), ws.join("docs/notes.md"));
+    [
+        body(&path, &role).is_ok_and(|t| t.is_some()),
+        write(&path, &ws.join("docs/made.md"), "made\n").is_ok(),
+        !in_closed_folder(ws, &note, false),
+        may_follow(&path, &note, true).is_ok(),
+    ]
+}
+
+const ALL: [bool; 4] = [true; 4];
+const NONE: [bool; 4] = [false; 4];
+
+#[test]
+fn a_workspace_in_the_products_folder_has_its_own_files_and_none_of_the_products() {
+    let _db = crate::db::scoped_for_test();
+    let home = TempHome::new();
+    let product = crate::paths::k2_home();
+    for d in ["vault", "agents/x", ".ssh"] {
+        let at = if d == ".ssh" { home.path().join(d) } else { product.join(d) };
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("x.md"), "theirs\n").unwrap();
+    }
+    fs::write(product.join("notes.md"), "theirs\n").unwrap();
+    for at in ["room", "archive/max-2026-12-01"] {
+        let ws = workspace_at(&product.join(at), "off");
+        assert_eq!(used(&ws), ALL, "{at}");
+        assert_eq!(used(&ws.join("docs"))[2..], ALL[2..], "{at}: a folder in it");
+        // A link in it into the product's folder or to a credential.
+        for (i, to) in [product.join("vault/x.md"), product.join("agents/x/x.md"), product.join("notes.md"), home.path().join(".ssh/x.md")].iter().enumerate() {
+            let link = ws.join(format!("link-{i}.md"));
+            symlink(to, &link).unwrap();
+            assert!(open_linked(&ws.to_string_lossy(), &link).is_err(), "{at}: {}", to.display());
+            assert!(in_closed_folder(&ws, &fs::canonicalize(to).unwrap(), false), "{at}: {}", to.display());
+        }
+    }
+    // A folder nobody registered.
+    let plain = product.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(plain.join("a.md"), "a\n").unwrap();
+    assert!(in_closed_folder(&fs::canonicalize(&plain).unwrap(), &fs::canonicalize(plain.join("a.md")).unwrap(), false));
+    // The product's folder itself, or a part of it, as a workspace.
+    for at in ["", "vault", "agents/x", "downloads/p", "archive"] {
+        assert_eq!(used(&workspace_at(&product.join(at), "off")), NONE, "{at:?}");
+    }
+}
+
+#[test]
+fn a_workspace_in_a_tools_folder_has_its_own_files_and_not_the_login() {
+    let _db = crate::db::scoped_for_test();
+    let home = TempHome::new();
+    let at = |rel: &str| home.path().join(rel);
+    for (rel, text) in [(".ssh/id.md", "key\n"), (".codex/x.md", "theirs\n")] {
+        fs::create_dir_all(at(rel).parent().unwrap()).unwrap();
+        fs::write(at(rel), text).unwrap();
+    }
+    for (rel, login) in [(".claude", ".credentials.json"), (".codex", "auth.json"), (".gemini", "oauth_creds.json"), (".claude/worktrees/fix", "")] {
+        let ws = workspace_at(&at(rel), "off");
+        assert_eq!(used(&ws), ALL, "{rel}");
+        if !login.is_empty() {
+            fs::write(ws.join(login), "{}").unwrap();
+            assert!(in_closed_folder(&ws, &ws.join(login), false), "{rel}: its login");
+            symlink(ws.join(login), ws.join("link.md")).unwrap();
+            assert!(open_linked(&ws.to_string_lossy(), &ws.join("link.md")).is_err(), "{rel}: through a link");
+        }
+        symlink(at(".ssh/id.md"), ws.join("key.md")).unwrap();
+        assert!(open_linked(&ws.to_string_lossy(), &ws.join("key.md")).is_err(), "{rel}: a credential folder");
+        if rel != ".codex" {
+            symlink(at(".codex/x.md"), ws.join("other.md")).unwrap();
+            assert!(open_linked(&ws.to_string_lossy(), &ws.join("other.md")).is_err(), "{rel}: another tool's");
+        }
+    }
+    for rel in [".ssh/ws", ".aws", ".config/gh/ws"] {
+        assert_eq!(used(&workspace_at(&at(rel), "off")), NONE, "{rel}: a credential folder");
+    }
+}
+
+/// A home folder that is the workspace, reached through a link (`/var` on a
+/// Mac): the closed folders are closed by both names, there or not yet; and a
+/// workspace in a tool's folder there has its own files.
+#[test]
+fn a_home_reached_through_a_link_keeps_its_closed_folders() {
+    let _db = crate::db::scoped_for_test();
+    let temp = TempHome::new();
+    let real = fs::canonicalize(temp.path()).unwrap().join("home-folder");
+    fs::create_dir_all(real.join("docs")).unwrap();
+    let link = temp.path().join("home-link");
+    symlink(&real, &link).unwrap();
+    let _home = crate::test_env::EnvVar::set("HOME", &link);
+    assert_eq!(crate::paths::home_dir().as_deref(), Some(link.as_path()));
+    crate::db::shared()
+        .lock()
+        .execute("INSERT INTO projects (id, path, name, handle, isolation_mode) VALUES ('home', ?1, 'home', 'home', 'off')", [real.to_string_lossy()])
+        .unwrap();
+    let closed = [".ssh/out.md", ".aws/out.md", ".gnupg/out.md", ".config/gh/out.md", ".claude/out.md", ".claude.json", ".netrc", ".k5/out.md", ".k2/out.md", ".k2so/out.md"];
+    for there in [false, true] {
+        for rel in closed {
+            if there {
+                fs::create_dir_all(real.join(rel).parent().unwrap()).unwrap();
+                fs::write(real.join(rel), "theirs\n").unwrap();
+            }
+            let at = fs::canonicalize(real.join(rel)).unwrap_or_else(|_| real.join(rel));
+            for root in [&real, &link] {
+                let path = root.to_string_lossy();
+                assert!(in_closed_folder(&real, &at, false) && in_closed_folder(&real, &at, true), "{rel}, there: {there}");
+                assert!(may_follow(&path, &at, false).is_err() && may_follow(&path, &at, true).is_err(), "{rel}, there: {there}");
+                assert!(write(&path, &root.join(rel), "mine\n").is_err(), "{rel}, there: {there}");
+                assert!(!body(&path, &root.join(rel)).is_ok_and(|t| t.is_some()), "{rel}, there: {there}");
+            }
+            assert_eq!(fs::read_to_string(real.join(rel)).ok(), there.then(|| "theirs\n".to_string()), "{rel}: as it was");
+        }
+        assert!(there || !real.join(".ssh").exists(), "no folder is made");
+        for root in [&real, &link] {
+            write(&root.to_string_lossy(), &root.join("docs/note.md"), "mine\n").expect("its own file");
+        }
+    }
+    let ws = workspace_at(&link.join(".claude/worktrees/fix"), "off");
+    assert_eq!(used(&ws), ALL);
+    assert!(in_closed_folder(&ws, &real.join(".claude/settings.json"), false), "beside it");
+    assert!(in_closed_folder(&ws, &real.join(".aws/new.md"), true), "a credential folder");
+}
+
+/// Behind its folder fence, with sandboxed sessions, or for a login below
+/// Admin and an App's guest, a workspace in such a folder gets nothing more.
+#[test]
+fn a_held_workspace_in_a_closed_folder_gains_nothing() {
+    use crate::terminal::write_floor::{with_acting, with_credential, Credential};
+    let _db = crate::db::scoped_for_test();
+    let home = TempHome::new();
+    for rel in [crate::paths::k2_home().join("room"), home.path().join(".claude/worktrees/fix")] {
+        let ws = workspace_at(&rel, "off");
+        assert_eq!(used(&ws), ALL, "{}", rel.display());
+        with_acting(Some("mo".into()), || assert_eq!(used(&ws), NONE, "a login below Admin"));
+        let guest = Credential::of(&format!("{}x", crate::skin::SKIN_KEY_PREFIX));
+        with_credential(Some(guest), || assert_eq!(used(&ws), NONE, "an App's guest"));
+        let mode = |m: &str| crate::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1 WHERE path = ?2", [m, &ws.to_string_lossy()]).unwrap();
+        mode("fence");
+        assert_eq!(used(&ws), NONE, "fenced");
+        mode("off");
+        assert_eq!(used(&ws), ALL, "asked anew");
+        note_sandboxed(&ws).expect("noted");
+        assert_eq!(used(&ws), NONE, "with sandboxed sessions");
+    }
+}
+
+/// Every folder the code makes in the product's folder by a name written
+/// there is one of [`PRODUCT_PARTS`].
+#[test]
+fn every_part_of_the_products_folder_is_known() {
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if name.contains("test") {
+                continue;
+            }
+            if e.file_type().unwrap().is_dir() {
+                sources(&p, out);
+            } else if name.ends_with(".rs") {
+                out.push(p);
+            }
+        }
+    }
+    /// Does `before`, up to a `.join("`, name the product's folder?
+    fn the_folder(before: &str) -> bool {
+        let before = before.trim_end_matches('?');
+        if ["k2_home()", "k2_home_opt()", "k2_home"].iter().any(|n| before.ends_with(n)) {
+            return true;
+        }
+        // home_in_use(…), whatever it is given.
+        before.rfind("home_in_use(").is_some_and(|i| {
+            let (mut open, call) = (0, &before[i..]);
+            let end = call.find(|c| {
+                open += i32::from(c == '(') - i32::from(c == ')');
+                c == ')' && open == 0
+            });
+            end.is_some_and(|end| end + 1 == call.len())
+        })
+    }
+    let mut files = Vec::new();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for c in fs::read_dir(crates).unwrap().flatten().filter(|c| c.path().join("src").is_dir()) {
+        sources(&c.path().join("src"), &mut files);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap();
+        // Not a file's own tests, below it.
+        let text: String = text.split("#[cfg(test)]\nmod ").next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+        for (at, call) in text.match_indices(".join(\"") {
+            if the_folder(&text[..at]) {
+                let name = text[at + call.len()..].split(['"', '/']).next().unwrap_or("");
+                seen.insert(name.to_string());
+            }
+        }
+    }
+    assert!(seen.len() > 40 && seen.contains("agents"), "the names are found: {seen:?}");
+    // A name with an extension is a file's, and so are these.
+    let files = ["mail-sieve-removed", "test-root-etc"];
+    let known = |n: &str| n.contains('.') || files.contains(&n) || n == RETIRED_AGENTS || PRODUCT_PARTS.contains(&n);
+    let unknown: Vec<_> = seen.iter().filter(|n| !known(n)).collect();
+    assert!(unknown.is_empty(), "a new folder there: add it to PRODUCT_PARTS: {unknown:?}");
+}
