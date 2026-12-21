@@ -284,7 +284,7 @@ impl VmNet {
 
 /// The conntrack mark of the VM whose tap (and table) is `tap`: the
 /// first 32 bits of the tap name's hash, never 0 (the mark
-/// of every flow nobody marked). Its table sets it on each new flow from
+/// of every flow nobody marked) or [`PROBE_MARK`]. Its table sets it on each new flow from
 /// the VM and lets through only flows that carry it, both ways; root
 /// flushes the flows that carry it when the VM's network goes
 /// ([`super::vmnethost::ct_flush_mark`]). So a flow of an ended VM never
@@ -295,8 +295,14 @@ pub fn ct_mark(tap: &str) -> Option<u32> {
     if !is_vm_table(tap) {
         return None;
     }
-    u32::from_str_radix(&tap[3..11], 16).ok().map(|m| m.max(1))
+    let m = u32::from_str_radix(&tap[3..11], 16).ok()?;
+    Some(if [0, PROBE_MARK].contains(&m) { m + 1 } else { m })
 }
+
+/// The mark Ready asks the kernel to flush, to see that it can
+/// ([`super::vmnethost::ct_flush_ready`]): no VM's, and never 0, which
+/// every flow nobody marked has.
+pub const PROBE_MARK: u32 = 0x6b32_7670;
 
 /// Another live VM with `key`'s conntrack mark ([`ct_mark`]; a tap name
 /// clash is one too): its start is refused.
@@ -826,7 +832,9 @@ mod tests {
         );
         assert_eq!(chain("to_vm"), ["meta nfproto ipv6 drop", "ct state established,related ct mark 0xf29c4549 accept", "drop"]);
         assert!(!t.contains("ct state established,related accept"), "no reply passes without the mark");
-        // Never 0 (every unmarked flow's), only for our names.
+        // Never 0 (every unmarked flow's) or the probe's, only for our names.
+        assert_eq!(ct_mark(&format!("k2v{PROBE_MARK:08x}ffff")), Some(PROBE_MARK + 1));
+        assert_ne!(PROBE_MARK, 0);
         assert_eq!(ct_mark("k2v00000000ffff"), Some(1));
         assert_eq!(ct_mark("k2v00000001ffff"), Some(1));
         assert_eq!(ct_mark("k2vm_host"), None);

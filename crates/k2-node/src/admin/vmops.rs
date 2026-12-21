@@ -1287,7 +1287,7 @@ impl super::exec::Executor {
         if !cfg!(target_os = "linux") {
             return Err("Linux only".into());
         }
-        super::vmnethost::ready_for(cfg, &super::vmnethost::facts_now()).map(|_| ())
+        super::vmnethost::ready_for(cfg, &super::vmnethost::facts_now(cfg.net.is_some())).map(|_| ())
     }
 
     fn with_vm_host<T>(&self, cfg: &MicroVmConfig, f: impl FnOnce(&VmHost) -> T) -> T {

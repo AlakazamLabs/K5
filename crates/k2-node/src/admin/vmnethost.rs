@@ -274,6 +274,8 @@ pub struct NetFacts {
     /// The interfaces.
     pub links: BTreeSet<String>,
     pub host_addrs: Vec<IpAddr>,
+    /// Can the kernel flush conntrack by mark ([`ct_flush_ready`])?
+    pub ct_flush: Result<(), String>,
 }
 
 /// May VMs here get `public`? The checked plan, or why not. Pure.
@@ -298,6 +300,9 @@ pub fn net_ready(net: Option<&VmNetConfig>, max_vms: u32, f: &NetFacts) -> Resul
         )),
         Ok(_) => {}
         Err(e) => why.push(format!("nf_conntrack_max: {e}")),
+    }
+    if let Err(e) = &f.ct_flush {
+        why.push(format!("a VM's flows couldn't be removed at its release ({e})"));
     }
     match &f.ipv6_forwarding {
         Ok(false) => {}
@@ -733,8 +738,8 @@ const NLM_F_ACK: u16 = 4;
 /// The netlink request that deletes every conntrack entry with `mark`
 /// (pure): `IPCTNL_MSG_CT_DELETE` with no tuple is ctnetlink's flush, and
 /// with `CTA_MARK` and `CTA_MARK_MASK` (all 32 bits) the kernel flushes
-/// only the entries whose mark matches (Linux 4.x on; a kernel built
-/// without conntrack marks refuses it, never flushes everything).
+/// only the entries whose mark matches (every kernel Firecracker runs on;
+/// one built without conntrack marks refuses it, never flushes everything).
 /// nfgenmsg version 0: any address family. Acked.
 pub fn ct_flush_msg(mark: u32, seq: u32) -> Vec<u8> {
     let mut m = Vec::with_capacity(36);
@@ -763,15 +768,15 @@ pub fn ct_flush_answer(buf: &[u8], seq: u32) -> Option<Result<(), i32>> {
         let len = u32::from_ne_bytes(h[0..4].try_into().ok()?) as usize;
         let ty = u16::from_ne_bytes(h[4..6].try_into().ok()?);
         let s = u32::from_ne_bytes(h[8..12].try_into().ok()?);
-        if len < 16 || at + len > buf.len() {
+        if len < 16 || len > buf.len() - at {
             return None;
         }
         // NLMSG_ERROR: an i32 error after the header (0 is the ack).
         if ty == 2 && s == seq && len >= 20 {
             let e = i32::from_ne_bytes(h[16..20].try_into().ok()?);
-            return Some(if e == 0 { Ok(()) } else { Err(-e) });
+            return Some(if e == 0 { Ok(()) } else { Err(e.saturating_neg()) });
         }
-        at += (len + 3) & !3;
+        at += len.next_multiple_of(4);
     }
     None
 }
@@ -795,13 +800,16 @@ pub fn ct_flush_mark(mark: u32) -> Result<(), String> {
         }
         let fd = OwnedFd::from_raw_fd(fd);
         let tv = libc::timeval { tv_sec: 5, tv_usec: 0 };
-        libc::setsockopt(
+        let r = libc::setsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
             libc::SO_RCVTIMEO,
             (&tv as *const libc::timeval).cast(),
             std::mem::size_of::<libc::timeval>() as libc::socklen_t,
         );
+        if r != 0 {
+            return Err(fail("a receive timeout"));
+        }
         let mut sa: libc::sockaddr_nl = std::mem::zeroed();
         sa.nl_family = libc::AF_NETLINK as libc::sa_family_t;
         let sent = libc::sendto(
@@ -824,6 +832,9 @@ pub fn ct_flush_mark(mark: u32) -> Result<(), String> {
                 }
                 return Err(fail("no answer"));
             }
+            if n == 0 {
+                return Err(format!("conntrack flush of mark {mark:#010x}: the socket closed"));
+            }
             match ct_flush_answer(&buf[..n as usize], seq) {
                 Some(Ok(())) => return Ok(()),
                 Some(Err(e)) => return Err(format!("conntrack flush of mark {mark:#010x}: {}", std::io::Error::from_raw_os_error(e))),
@@ -831,6 +842,18 @@ pub fn ct_flush_mark(mark: u32) -> Result<(), String> {
             }
         }
     }
+}
+
+/// Can this kernel flush conntrack by mark? A flush of a mark no flow has
+/// ([`super::vmnet::PROBE_MARK`]). Without it no release of a VM with a
+/// network could finish, so Ready doesn't offer `public`. A yes is kept:
+/// the walk of the whole table isn't needed again.
+pub fn ct_flush_ready() -> Result<(), String> {
+    static YES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if YES.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    ct_flush_mark(super::vmnet::PROBE_MARK).inspect(|()| YES.store(true, std::sync::atomic::Ordering::Relaxed))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -940,9 +963,12 @@ pub fn host_addrs_now() -> Vec<IpAddr> {
     vec![]
 }
 
-/// Ready's facts, read now.
-pub fn facts_now() -> NetFacts {
+/// Ready's facts, read now. `net`: VMs here may get a network at all (a
+/// `[microvm.net]` is set); without one the flush isn't tried, so a host
+/// with no VM network never loads ctnetlink.
+pub fn facts_now(net: bool) -> NetFacts {
     NetFacts {
+        ct_flush: if net { ct_flush_ready() } else { Ok(()) },
         conntrack_max: read_sysctl(Path::new("/proc/sys/net/netfilter/nf_conntrack_max"))
             .and_then(|s| s.parse().map_err(|_| format!("nf_conntrack_max: {s:?}")))
             .map_err(|e| {
@@ -1693,7 +1719,7 @@ mod tests {
             }
             "guard-blind" => guard(&SystemNet { plan: None, ..net }),
             "close" => close_all(&net.state_dir, Some(&plan.uplink), "root start"),
-            "ready" => vec![format!("{:?}", net_ready(Some(&cfg), max_vms, &facts_now()).map(|_| "public offered"))],
+            "ready" => vec![format!("{:?}", net_ready(Some(&cfg), max_vms, &facts_now(true)).map(|_| "public offered"))],
             "wake" => {
                 let ev = NetEvents::open();
                 let t = std::time::Instant::now();
@@ -1728,6 +1754,7 @@ mod tests {
             host_table: Ok(Some(HOST_JSON.into())),
             links: ["lo", "eno1"].iter().map(|s| s.to_string()).collect(),
             host_addrs: vec!["203.0.113.154".parse().unwrap()],
+            ct_flush: Ok(()),
         }
     }
 
@@ -1822,6 +1849,13 @@ mod tests {
                     ..facts()
                 },
                 "isn't loaded",
+            ),
+            (
+                NetFacts {
+                    ct_flush: Err("Operation not supported".into()),
+                    ..facts()
+                },
+                "a VM's flows couldn't be removed at its release (Operation not supported)",
             ),
             (
                 NetFacts {
@@ -2234,6 +2268,10 @@ mod tests {
         let mut two = answer(6, 0);
         two.extend(answer(7, -1));
         assert_eq!(ct_flush_answer(&two, 7), Some(Err(1)));
+        assert_eq!(ct_flush_answer(&answer(7, i32::MIN), 7), Some(Err(i32::MAX)));
+        let mut huge = answer(7, 0);
+        huge[0..4].copy_from_slice(&u32::MAX.to_ne_bytes());
+        assert_eq!(ct_flush_answer(&huge, 7), None, "a length past the buffer");
     }
 
     /// The table loads before the tap exists, so the lock-free guard never
