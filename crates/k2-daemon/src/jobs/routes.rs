@@ -7,6 +7,8 @@
 //!   agent may add jobs without a person; every add, edit and removal posts
 //!   a line on the workspace's Thread and shows in `k2 job list`);
 //! - a job run's own passport: refused (a job never makes jobs);
+//! - a sandboxed session's passport: read only (a job runs on this server,
+//!   outside the sandbox);
 //! - Member logins: read only (prd-heartbeat-when-v1 §6, K2 Design Q4):
 //!   `list` (every workspace's too), `show` and `logs` (redacted); every
 //!   write refuses them as before;
@@ -136,11 +138,19 @@ fn who(c: &VaultCaller) -> Result<Who, JobError> {
     }
 }
 
-/// `who`, then a Member login only on the read routes.
+/// `who`, then a Member login and a sandboxed session only on the read
+/// routes.
 fn who_for(c: &VaultCaller, path: &str) -> Result<Who, JobError> {
     let w = who(c)?;
     if !w.can_manage() && !read_only_route(path) {
         return Err(err("forbidden", 403, FORBIDDEN_HINT));
+    }
+    if !read_only_route(path) && sandboxed(&w, c) {
+        return Err(err(
+            "job_not_in_sandbox",
+            403,
+            "a sandboxed session can't add, change or run jobs: they run on this server, outside its sandbox; its workspace's own agent or a person can",
+        ));
     }
     Ok(w)
 }
@@ -444,8 +454,13 @@ fn with_runs(mut v: Value, n: usize) -> Value {
 }
 
 /// What the caller may do, for clients that hide what they can't use.
-fn powers(w: &Who, v: &mut Value) {
-    v["canManage"] = Value::Bool(w.can_manage());
+/// Is this an agent's passport from a sandboxed session?
+fn sandboxed(w: &Who, c: &VaultCaller) -> bool {
+    matches!(w, Who::Agent { .. }) && c.session_id.as_deref().is_some_and(crate::chat_refresh::session_sandboxed)
+}
+
+fn powers(w: &Who, c: &VaultCaller, v: &mut Value) {
+    v["canManage"] = Value::Bool(w.can_manage() && !sandboxed(w, c));
     v["canPauseAll"] = Value::Bool(w.can_pause_all());
 }
 
@@ -656,7 +671,7 @@ fn dispatch(path: &str, c: &VaultCaller, body: &[u8], params: &HashMap<String, S
                 "pausedBy": if paused.0 { Some(paused.1) } else { None },
                 "pausedAt": if paused.0 { paused.2 } else { None },
             });
-            powers(&w, &mut v);
+            powers(&w, c, &mut v);
             Ok(v)
         }
         SHOW => {
@@ -666,7 +681,7 @@ fn dispatch(path: &str, c: &VaultCaller, body: &[u8], params: &HashMap<String, S
             let mut v = with_runs(job_json(&job, runs.max(2)), runs);
             v["grants"] = Value::Array(job_grants(&job));
             let mut out = json!({ "job": v });
-            powers(&w, &mut out);
+            powers(&w, c, &mut out);
             Ok(out)
         }
         LOGS => {
@@ -901,6 +916,31 @@ mod tests {
         }
     }
 
+    /// A sandboxed session's passport reads its workspace's jobs and makes,
+    /// changes or runs none: they run outside its sandbox. `writer` (a
+    /// heartbeat's check) is the same door.
+    #[test]
+    fn a_sandboxed_session_only_reads_jobs() {
+        let c = agent("ws-1", "s-boxed");
+        crate::chat_refresh::SANDBOXED_FOR_TESTS.with(|s| s.borrow_mut().push("s-boxed".into()));
+        for path in GET_ROUTES {
+            assert!(matches!(who_for(&c, path).unwrap_or_else(|e| panic!("{path}: {e}")), Who::Agent { .. }), "{path}");
+        }
+        for path in POST_ROUTES {
+            let e = who_for(&c, path).expect_err(path);
+            assert_eq!((e.code, e.status), ("job_not_in_sandbox", 403), "{path}");
+        }
+        assert_eq!(writer(&c, ADD, None).expect_err("a heartbeat's check").code, "job_not_in_sandbox");
+        // What it is told it may do says so too.
+        let mut v = json!({});
+        powers(&who_for(&c, LIST).expect("reads"), &c, &mut v);
+        assert_eq!(v["canManage"], false);
+        for path in GET_ROUTES.iter().chain(POST_ROUTES) {
+            assert!(who_for(&agent("ws-1", "s-plain"), path).is_ok(), "{path}: any other session of the workspace");
+        }
+        crate::chat_refresh::SANDBOXED_FOR_TESTS.with(|s| s.borrow_mut().clear());
+    }
+
     #[test]
     fn who_may_list_every_workspace_and_pause_all() {
         let reader = Who::Reader;
@@ -912,9 +952,10 @@ mod tests {
         assert_eq!(people_only(&reader).expect_err("member pause all").code, "owner_only");
         assert_eq!(workspace(&reader, None).expect_err("must name").code, "workspace_required");
 
+        let plain = agent("ws-own", "s-plain");
         let powers_of = |w: &Who| {
             let mut v = json!({});
-            powers(w, &mut v);
+            powers(w, &plain, &mut v);
             (v["canManage"].as_bool().expect("canManage"), v["canPauseAll"].as_bool().expect("canPauseAll"))
         };
         assert_eq!(powers_of(&reader), (false, false));
