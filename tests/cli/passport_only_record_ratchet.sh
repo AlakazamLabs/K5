@@ -4,7 +4,8 @@
 #
 # In an agent's session an everyday verb sends the session's passport, so
 # what it does is recorded as that agent's (_cli_verb_shows_badge; also
-# _cli_verb_sends_session_passport and _cli_tickets_sends_passport). Every
+# _cli_verb_sends_session_passport and _cli_tickets_sends_passport). A form
+# that sends no request has no credential (_cli_verb_sends_nothing). Every
 # other Open verb gets the owner token from disk from the router
 # (COMPAT-58). This test walks every router form that is no alias and no
 # help page (crates/k5-cli/tests/data/router_forms.tsv) through those
@@ -32,7 +33,7 @@ help_fn="$(awk '/^_wants_help\(\) \{/,/^}/' "$K2")"
 eval "$help_fn"
 eval "$policy"
 for fn in _cli_tool_id_for_args _cli_tool_default_mode _cli_verb_sends_session_passport \
-    _cli_tickets_sends_passport _cli_verb_shows_badge; do
+    _cli_tickets_sends_passport _cli_verb_shows_badge _cli_verb_sends_nothing _cli_apply_auth_for_verb; do
     declare -F "$fn" >/dev/null || { echo "FAIL: $fn is gone from the tool policy" >&2; exit 1; }
 done
 
@@ -52,9 +53,20 @@ PY
 total="$(wc -l <"$WORK/forms" | tr -d ' ')"
 [ "$total" -gt 1000 ] || { echo "FAIL: only $total forms read from $FORMS_FILE" >&2; exit 1; }
 
+# A form that sends nothing holds nothing: the router's own step takes the
+# owner token and the passport away, in an agent's session and outside one.
+for sock in "" "$WORK/hook.sock"; do
+    held="$(unset K5_HOOK_SOCK K2SO_HOOK_SOCK; K2_HOOK_SOCK="$sock"
+        TOKEN=owner-a DISK_OWNER_TOKEN=owner-b SCOPED_TOKEN=passport-c
+        _cli_apply_auth_for_verb --third-party-notices
+        printf '%s' "$TOKEN$DISK_OWNER_TOKEN$SCOPED_TOKEN")"
+    [ -z "$held" ] || { echo "FAIL: --third-party-notices runs with a credential (session socket: '${sock:-none}')" >&2; exit 1; }
+done
+
 while IFS= read -r f; do
     # shellcheck disable=SC2086
     set -- $f
+    _cli_verb_sends_nothing "$@" && continue
     id="$(_cli_tool_id_for_args "$@")"
     [ "$(_cli_tool_default_mode "$id")" = open ] || continue
     _cli_verb_sends_session_passport "$1" "${2:-}" && continue

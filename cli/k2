@@ -975,12 +975,20 @@ _cli_require_session_passport() {
 #                 The rest, and a session with no passport, re-source the DISK
 #                 OWNER token for the TCP arm (COMPAT-58). Each one, and why,
 #                 is in tests/cli/passport_only_record_ratchet.sh.
+#   A form that asks no server anything (_cli_verb_sends_nothing) runs with no
+#                 credential at all, in a session or outside one.
 #
 # Outside a scoped cell (no $K2_HOOK_SOCK), disk owner discovery above is the
 # human/external-terminal path and remains valid Owner proof for ID tools.
 _cli_apply_auth_for_verb() {
     local verb="${1:-}"
     local tool_id mode
+    if _cli_verb_sends_nothing "$@"; then
+        TOKEN=""
+        DISK_OWNER_TOKEN=""
+        SCOPED_TOKEN=""
+        return 0
+    fi
     tool_id="$(_cli_tool_id_for_args "$@")"
     mode="$(_cli_tool_default_mode "$tool_id")"
     local hook_sock="${K5_HOOK_SOCK:-${K2_HOOK_SOCK:-${K2SO_HOOK_SOCK:-}}}"
@@ -1015,6 +1023,12 @@ _cli_apply_auth_for_verb() {
             TOKEN="$DISK_OWNER_TOKEN"
         fi
     fi
+}
+
+# The forms that run a program on this computer and send no request:
+# `k2 --third-party-notices` prints the list built into the daemon program.
+_cli_verb_sends_nothing() {
+    [ "${1:-}" = "--third-party-notices" ]
 }
 
 # 1 while the command is an everyday verb sending the session's passport
