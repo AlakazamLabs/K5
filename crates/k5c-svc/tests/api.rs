@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use k2_node::admin::vm::{VmNetwork, VmSize};
 use k5c_svc::kill;
+use k5c_svc::store::End;
 use serde_json::{json, Value};
 
 const RUN_FIELDS: [&str; 17] = [
@@ -1062,6 +1063,23 @@ fn a_run_goes_on_when_its_log_can_t_grow() {
     assert!(!l.contains_key("out") && l["sys"].contains("not kept from here on") && l["sys"].contains("10000 bytes of output weren't kept"), "{l:?}");
     t.api.ended(&first);
     assert_eq!(t.api.logs(&first)["out"].len(), 40_000, "all of it");
+}
+
+/// Sources that an earlier service left go before a start is through, and
+/// don't wait for a sweep: here every sweep fails at an old run before it
+/// gets to them.
+#[test]
+fn sources_left_behind_go_at_the_start_whatever_the_sweeper_does() {
+    let t = start_on("api-left", 1, "", quick(), |cfg| {
+        let store = left_running(cfg, "r_00000000000000aa", 60);
+        store.run_end("r_00000000000000aa", &End { outcome: "exit", at: 0, ..Default::default() }).unwrap();
+        store.raw(|x| x.execute_batch("CREATE TRIGGER planted BEFORE UPDATE OF files_gone ON runs BEGIN SELECT RAISE(ABORT, 'planted'); END;")).unwrap();
+        for name in ["r_00000000000000bb.tar", "r_00000000000000bb.part"] {
+            std::fs::write(cfg.data_dir.join("src").join(name), b"left").unwrap();
+        }
+    });
+    assert!(t.svc.sweep(k2_node::util::now()).unwrap_err().contains("planted"));
+    assert_eq!(std::fs::read_dir(t.dir.join("src")).unwrap().count(), 0);
 }
 
 /// An upload stops when the disk runs short under it.
