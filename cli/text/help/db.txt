@@ -116,7 +116,10 @@ AGENT (workspace — identity from token, never body project=)
                                  it starts can read it there; it is never on argv,
                                  stdout or in a log line:
                                  k2 db run -- node migrate.js (it reads
-                                 process.env.DATABASE_URL). It never gets
+                                 process.env.DATABASE_URL). Without --as it
+                                 also gets PGHOST, PGPORT, PGUSER, PGPASSWORD
+                                 and PGDATABASE, so psql needs no URL:
+                                 k2 db run -- psql. It never gets
                                  PGSERVICE or PGHOSTADDR from your shell:
                                  either would send it to another server
   run --role <name> [--db <name|id>] [--as NAME] -- <command…>

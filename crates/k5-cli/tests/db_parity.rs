@@ -2637,6 +2637,7 @@ fn run_rig() -> Rig {
         r#"#!/bin/sh
 for a in "$0" "$@"; do printf 'argv=%s\n' "$a" >> '{log}'; done
 printf 'DATABASE_URL=%s PG_URL=%s\n' "${{DATABASE_URL-unset}}" "${{PG_URL-unset}}" >> '{log}'
+printf 'PG=%s:%s@%s:%s/%s\n' "${{PGUSER-unset}}" "${{PGPASSWORD-unset}}" "${{PGHOST-unset}}" "${{PGPORT-unset}}" "${{PGDATABASE-unset}}" >> '{log}'
 echo "kid ran with $#"
 for a in "$@"; do case "$a" in *postgres://*) exit 98 ;; esac; done
 exit "${{KID_RC:-0}}"

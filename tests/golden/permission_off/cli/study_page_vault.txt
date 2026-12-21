@@ -49,7 +49,7 @@ HOW YOU GET A SECRET (delivery)
 KINDS AND DELIVERY (--kind on set; the default delivery follows it)
   api_key oauth_token generic  fetch  k2 vault fetch --secret NAME URL
   password                     env    $NAME in new sessions
-  dsn url                      env    psql "$DATABASE_URL", curl "$HOOK_URL"
+  dsn url                      env    $NAME in your program's code (k2 db run -- psql)
   ssh_key                      file   ssh -i $K2_SECRETS_DIR/NAME
                                           -o IdentitiesOnly=yes host
                                agent  plain ssh and git (--delivery agent)

@@ -119,7 +119,10 @@ DSN
   needs it: k2 db run [--db <name>] -- <cmd>. The connection string,
   password included, is in that command's environment as DATABASE_URL
   (or --as NAME), so the command and anything it starts can read it;
-  it is never on argv, printed or logged. `k2 db dsn --reveal` prints
+  it is never on argv, printed or logged. Without --as the command also
+  gets PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE, which psql reads
+  by itself: `k2 db run -- psql`, never psql "$DATABASE_URL" (that puts
+  the password on psql's command line). `k2 db dsn --reveal` prints
   it on purpose: never log it, paste it into notes or commit it.
   Unflagged dsn is the live agent.
   Told that a login has another password in Postgres than K2 keeps? K2
