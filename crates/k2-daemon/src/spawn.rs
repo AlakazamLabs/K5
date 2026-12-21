@@ -712,15 +712,18 @@ fn spawn_agent_session_v2_with_inner(
     // Agent Isolation M1 (set with the passport below).
     let spawn_isolation;
     // The session's workspace: the one its caller names, else the one whose
-    // folder it starts in, exactly. One value for the whole spawn: the
-    // passport is made from it and Claude's bypass consent is read by it
-    // (plan 4b v6). So an accept follows the session's own workspace, not
-    // the folder it runs in: a sidecar in a worktree is its workspace's.
-    let workspace_uuid = req.project_id.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        k2_core::workspace::agent_identity::resolve_project_id(&conn, &req.cwd).unwrap_or_default()
-    });
+    // folder it starts in (`start_workspace`). One value for the whole
+    // spawn: the passport and the isolation are made from it.
+    // Claude's bypass consent (plan 4b v6) is read by the workspace the
+    // caller names, or the one whose folder this is exactly. So an accept
+    // follows the session's own workspace: a sidecar in a worktree is its
+    // workspace's, and a folder nobody named a workspace for asks.
+    let named = req.project_id.clone().filter(|p| !p.is_empty());
+    let workspace_uuid = crate::agent_isolation::session_workspace(named.as_deref(), &req.cwd)?;
+    let consent_uuid = match named {
+        Some(named) => named,
+        None => k2_core::db::read(|conn| k2_core::workspace::agent_identity::resolve_project_id(conn, &req.cwd)).unwrap_or_default(),
+    };
     // The part of the environment a person set. A preset an
     // agent chose is never the owner's (`agent_runtime_choice`): its vault
     // references need a grant.
@@ -877,7 +880,7 @@ fn spawn_agent_session_v2_with_inner(
     // name only).
     let mut exec = exec;
     let consent = k2_core::cli_folder_trust::bypass_consent::apply_to_spawn(
-        Some(workspace_uuid.as_str()),
+        Some(consent_uuid.as_str()),
         exempt_program.as_deref().or(req.command.as_deref()),
         &mut exec,
     );
@@ -1071,7 +1074,7 @@ fn spawn_agent_session_v2_with_inner(
         // uid was allocated → nothing to free.
         None,
         // Plan 4b v6: the workspace whose accept put the pair on, if one did.
-        consent.then_some(workspace_uuid.clone()),
+        consent.then_some(consent_uuid.clone()),
     );
     crate::start_record::note(&crate::start_record::Started {
         workspace_id: &workspace_uuid,

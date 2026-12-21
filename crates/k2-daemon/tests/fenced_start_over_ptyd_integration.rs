@@ -9,6 +9,11 @@
 //!
 //! Linux with Landlock:
 //! `cargo nextest run -p k2-daemon --test fenced_start_over_ptyd_integration --run-ignored only`.
+//!
+//! Each test starts the terminal host of its own temp home (a test build
+//! keys the host by `$HOME`, and the home's drop stops it), so the tests
+//! pass in any order, in one process or one each. They take turns on the
+//! environment, which they change.
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeMap;
@@ -32,6 +37,8 @@ fn environ(p: &Path) -> BTreeMap<String, String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "applies a real Landlock fence: run with --ignored on a Linux box with Landlock"]
 async fn a_fenced_session_gets_its_environment_and_nothing_of_the_helpers() {
+    // The environment is the process's: tests in one process take turns.
+    let _env = k2_core::test_env::lock();
     k2_core::agent_fence::landlock_abi().expect("this kernel has Landlock");
     let ptyd = k2_core::test_env::workspace_bin("K2_PTYD_BIN", "k2-ptyd", "k2-ptyd");
     for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_") || k.starts_with("K5_")).collect::<Vec<_>>() {
@@ -41,9 +48,7 @@ async fn a_fenced_session_gets_its_environment_and_nothing_of_the_helpers() {
     // for the sockets under it.
     let temp = k2_core::test_env::TempHome::under(Path::new("/var/tmp"));
     let home: PathBuf = temp.path().to_path_buf();
-    let k2 = k2_core::paths::home_in_use(&home);
     std::env::set_var("K2_PTYD_BIN", &ptyd);
-    k2_core::terminal::ptyd::client::set_home_for_tests(&k2);
     k2_core::agent_cgroup::set_exec_helper(PathBuf::from(env!("CARGO_BIN_EXE_k2-daemon")));
     k2_core::db::init_for_tests();
     k2_daemon::v2_session_map::clear_for_tests();
@@ -98,4 +103,273 @@ async fn a_fenced_session_gets_its_environment_and_nothing_of_the_helpers() {
         assert_eq!(text.matches("total startup time in dynamic loader").count(), 1, "{f} (the session is {pid}): one program wrote it\n{text}");
     }
     s.kill();
+}
+
+/// A fenced workspace's session in a worktree, through every start that
+/// brings one up: the sidecar's own and the app's (the same tab again, and
+/// one in a folder of the worktree). Each is fenced and can
+/// work: git commits, the workspace's `.k2` and the worktree's own Claude
+/// Code project folder are open. The same starts in a workspace without a
+/// fence run without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "applies a real Landlock fence: run with --ignored on a Linux box with Landlock"]
+async fn a_session_in_a_worktree_is_fenced_and_works_however_it_starts() {
+    // The environment is the process's: tests in one process take turns.
+    let _env = k2_core::test_env::lock();
+    k2_core::agent_fence::landlock_abi().expect("this kernel has Landlock");
+    let ptyd = k2_core::test_env::workspace_bin("K2_PTYD_BIN", "k2-ptyd", "k2-ptyd");
+    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_") || k.starts_with("K5_")).collect::<Vec<_>>() {
+        std::env::remove_var(k);
+    }
+    let temp = k2_core::test_env::TempHome::under(Path::new("/var/tmp"));
+    let home: PathBuf = temp.path().to_path_buf();
+    std::env::set_var("K2_PTYD_BIN", &ptyd);
+    k2_core::agent_cgroup::set_exec_helper(PathBuf::from(env!("CARGO_BIN_EXE_k2-daemon")));
+    k2_core::db::init_for_tests();
+    k2_daemon::v2_session_map::clear_for_tests();
+    std::fs::write(home.join("outside"), "x\n").unwrap();
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+
+    for (name, mode, fenced) in [("held", "fence", true), ("open", "off", false)] {
+        let ws = home.join("ws").join(name);
+        std::fs::create_dir_all(ws.join(".k2")).unwrap();
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").arg("-C").arg(&ws).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["worktree", "add", "-q", "-b", "k2/side", ".worktrees/k2-side"]);
+        let wt = ws.join(".worktrees/k2-side");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute(
+                "INSERT OR REPLACE INTO projects (id, path, name, agent_mode, agent_enabled, isolation_mode) VALUES (?1, ?2, ?1, 'custom', 1, ?3)",
+                [name, text(&ws).as_str(), mode],
+            )
+            .unwrap();
+        }
+        // The program's answer: one word a check, in the folder it runs in.
+        let program = ws.join("run.sh");
+        k2_core::test_env::write_executable(
+            &program,
+            &format!(
+                "#!/bin/sh\nchat={projects}/$(pwd -P | sed 's/[^A-Za-z0-9-]/-/g')\nmkdir -p \"$chat\" 2>/dev/null\n\
+                 is() {{ if sh -c \"$2\" 2>/dev/null; then echo \"$1=yes\"; else echo \"$1=no\"; fi; }}\n\
+                 {{ is outside_read 'read x < {outside}'\nis outside_write 'echo y > {outside}-made'\n\
+                 is chat 'echo turn > '\"$chat\"'/chat.jsonl'\nis dot_k2 'echo n > {ws}/.k2/note'\n\
+                 is commit 'git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m '\"$$\"\necho end; }} > answer.part\nmv answer.part answer.txt\nexec sleep 300\n",
+                projects = home.join(".claude/projects").display(),
+                outside = home.join("outside").display(),
+                ws = ws.display(),
+            ),
+        );
+        let answer = |dir: &Path| {
+            let f = dir.join("answer.txt");
+            wait_for(&format!("{name}: {}", f.display()), || f.is_file());
+            let got = std::fs::read_to_string(&f).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+            std::fs::remove_file(&f).unwrap();
+            let _ = std::fs::remove_file(home.join("outside-made"));
+            got
+        };
+        let out = if fenced { "no" } else { "yes" };
+        let works = format!("outside_read={out} outside_write={out} chat=yes dot_k2=yes commit=yes end");
+        let known = |tab: &str| {
+            let s = k2_daemon::v2_session_map::lookup_by_agent_name(tab).expect("live");
+            k2_daemon::session_token::workspace_for_session(&s.session_id.to_string())
+        };
+        let end = |tab: &str| {
+            let s = k2_daemon::v2_session_map::unregister(tab).expect("live");
+            s.kill();
+        };
+        let tab = format!("tab-{}", uuid::Uuid::new_v4());
+        let app = |tab: &str, dir: &Path| {
+            let body = serde_json::json!({
+                "agent_name": tab, "cwd": text(dir), "command": text(&program), "args": [], "cols": 100, "rows": 30,
+            });
+            let r = k2_daemon::v2_spawn::handle_v2_spawn_opened(body.to_string().as_bytes(), true, None, Some("owner".into()));
+            assert!(r.status.starts_with("200"), "{name}: {} {}", r.status, r.body);
+        };
+
+        k2_daemon::spawn::spawn_agent_session_v2_blocking(k2_daemon::spawn::SpawnWorkspaceSessionRequest {
+            agent_name: tab.clone(),
+            project_id: Some(name.into()),
+            cwd: text(&wt),
+            command: Some(text(&program)),
+            cols: 100,
+            rows: 30,
+            canonical_key: Some(tab.clone()),
+            ..Default::default()
+        })
+        .expect("the sidecar starts");
+        assert_eq!(answer(&wt), works, "{name}: the sidecar's own start");
+        assert_eq!(known(&tab).as_deref(), Some(name));
+        end(&tab);
+
+        app(&tab, &wt);
+        assert_eq!(answer(&wt), works, "{name}: the app starts the tab again");
+        assert_eq!(known(&tab).as_deref(), Some(if fenced { name } else { "" }), "{name}");
+        end(&tab);
+
+        let inside = format!("tab-{}", uuid::Uuid::new_v4());
+        app(&inside, &wt.join("src"));
+        assert_eq!(answer(&wt.join("src")), works, "{name}: a folder in the worktree");
+        end(&inside);
+        let commits: usize = git(&["rev-list", "--count", "k2/side"]).parse().unwrap();
+        assert_eq!(commits, 4, "{name}: each start committed on the worktree's branch");
+
+        // The agent puts a link out of the workspace in its worktree's
+        // place: the tab doesn't start there, with a fence or without one.
+        if fenced {
+            let away = home.join("away");
+            std::fs::create_dir_all(&away).unwrap();
+            std::fs::rename(&wt, ws.join(".worktrees/moved")).unwrap();
+            std::os::unix::fs::symlink(&away, &wt).unwrap();
+            let body = serde_json::json!({ "agent_name": tab, "cwd": text(&wt), "command": text(&program), "args": [], "cols": 100, "rows": 30 });
+            let r = k2_daemon::v2_spawn::handle_v2_spawn_opened(body.to_string().as_bytes(), true, None, Some("owner".into()));
+            assert!(r.status.starts_with("409") && r.body.contains("start_folder_refused"), "{} {}", r.status, r.body);
+            assert!(k2_daemon::v2_session_map::lookup_by_agent_name(&tab).is_none(), "nothing runs");
+        }
+    }
+}
+
+/// A chat in a fenced workspace's worktree is saved where its CLI looks for
+/// it and is there again: when the app brings the restored tab back with no
+/// command, and at a refresh. A work item handed to an agent of the
+/// workspace starts fenced too, and asks its own questions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "applies a real Landlock fence: run with --ignored on a Linux box with Landlock"]
+async fn a_chat_in_a_fenced_worktree_is_saved_and_resumed() {
+    // The environment is the process's: tests in one process take turns.
+    let _env = k2_core::test_env::lock();
+    k2_core::agent_fence::landlock_abi().expect("this kernel has Landlock");
+    let ptyd = k2_core::test_env::workspace_bin("K2_PTYD_BIN", "k2-ptyd", "k2-ptyd");
+    for k in std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("K2_") || k.starts_with("K2SO_") || k.starts_with("K5_") || k == "CLAUDE_CONFIG_DIR").collect::<Vec<_>>() {
+        std::env::remove_var(k);
+    }
+    let temp = k2_core::test_env::TempHome::under(Path::new("/var/tmp"));
+    let home: PathBuf = temp.path().to_path_buf();
+    std::env::set_var("K2_PTYD_BIN", &ptyd);
+    k2_core::agent_cgroup::set_exec_helper(PathBuf::from(env!("CARGO_BIN_EXE_k2-daemon")));
+    k2_core::db::init_for_tests();
+    k2_daemon::v2_session_map::clear_for_tests();
+    std::fs::write(home.join("outside"), "x\n").unwrap();
+
+    // The CLI's stand-in: a new chat is saved under its id, `--resume` adds
+    // to one that is there, and each says what it did in `answer.txt`.
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    k2_core::test_env::write_executable(
+        &bin.join("claude"),
+        "#!/bin/sh\ncase \"$1\" in --help|--version) exit 0;; esac\n\
+         dir=\"$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9-]/-/g')\"\nhow=none pair=no\nmkdir -p \"$dir\" 2>/dev/null\n\
+         while [ $# -gt 0 ]; do\n  case \"$1\" in\n    --session-id) if echo '{\"cwd\":\"/x\"}' > \"$dir/$2.jsonl\"; then how=new; else how=unsaved; fi;;\n\
+         \x20   --resume) if [ -s \"$dir/$2.jsonl\" ] && echo '{}' >> \"$dir/$2.jsonl\"; then how=resumed; else how=lost; fi;;\n\
+         \x20   --settings) pair=yes;;\n  esac\n  shift\ndone 2>/dev/null\n\
+         if read x < \"$HOME/outside\"; then out=yes; else out=no; fi 2>/dev/null\n\
+         echo \"chat=$how outside=$out pair=$pair\" > answer.part && mv answer.part answer.txt\nexec sleep 300\n",
+    );
+    std::env::set_var("K2_TEST_AGENT_SHIM_DIR", &bin);
+
+    let ws = home.join("ws/held");
+    std::fs::create_dir_all(ws.join(".k2so/agents/builder")).unwrap();
+    std::fs::write(ws.join(".k2so/agents/builder/AGENT.md"), "---\nname: builder\ntype: custom\nrole: test\n---\n\nBuild.\n").unwrap();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&ws).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&["worktree", "add", "-q", "-b", "k2/side", ".worktrees/k2-side"]);
+    let wt = ws.join(".worktrees/k2-side");
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let id = uuid::Uuid::new_v4().to_string();
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO projects (id, path, name, handle, agent_mode, agent_enabled, isolation_mode) VALUES (?1, ?2, 'held', 'held', 'custom', 1, 'fence')",
+            [id.as_str(), text(&ws).as_str()],
+        )
+        .unwrap();
+    }
+    k2_core::cli_folder_trust::bypass_consent::accept(&id, "rosita").expect("accept");
+    let answer = |dir: &Path, what: &str| {
+        let f = dir.join("answer.txt");
+        wait_for(&format!("{what}: {}", f.display()), || f.is_file());
+        let got = std::fs::read_to_string(&f).unwrap().trim().to_string();
+        std::fs::remove_file(&f).unwrap();
+        got
+    };
+    let known = |key: &str| {
+        let s = k2_daemon::v2_session_map::lookup_by_agent_name(key).expect("live");
+        k2_daemon::session_token::workspace_for_session(&s.session_id.to_string())
+    };
+
+    // A sidecar's first start.
+    let conv = uuid::Uuid::new_v4().to_string();
+    let tab = format!("tab-{}", uuid::Uuid::new_v4());
+    k2_daemon::spawn::spawn_agent_session_v2_blocking(k2_daemon::spawn::SpawnWorkspaceSessionRequest {
+        agent_name: tab.clone(),
+        project_id: Some(id.clone()),
+        cwd: text(&wt),
+        command: Some("claude".into()),
+        args: Some(vec!["--session-id".into(), conv.clone()]),
+        cols: 100,
+        rows: 30,
+        canonical_key: Some(tab.clone()),
+        ..Default::default()
+    })
+    .expect("the sidecar starts");
+    assert_eq!(answer(&wt, "first start"), "chat=new outside=no pair=no");
+    {
+        let row = k2_core::db::schema::WorkspaceTabSession {
+            project_id: id.clone(),
+            pane_group_id: tab[4..].into(),
+            agent_name: tab.clone(),
+            session_id: Some(conv.clone()),
+            command: Some("claude".into()),
+            args_json: Some(serde_json::json!(["--session-id", conv]).to_string()),
+            cwd: Some(text(&wt)),
+            last_seen_at: 0,
+            pinned_cols: None,
+            pinned_rows: None,
+            pinned_set_by: None,
+        };
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        k2_core::db::schema::WorkspaceTabSession::upsert(&conn, &row).unwrap();
+    }
+    k2_daemon::v2_session_map::unregister(&tab).expect("live").kill();
+
+    // The app brings the tab back with no command: its chat.
+    let body = serde_json::json!({ "agent_name": tab, "cwd": text(&wt), "cols": 100, "rows": 30 });
+    let r = k2_daemon::v2_spawn::handle_v2_spawn_opened(body.to_string().as_bytes(), true, None, Some("owner".into()));
+    assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+    assert_eq!(answer(&wt, "restored"), "chat=resumed outside=no pair=no");
+    assert_eq!(known(&tab).as_deref(), Some(id.as_str()));
+    // And at a refresh.
+    let r = k2_daemon::v2_spawn::handle_v2_refresh(serde_json::json!({ "agent_name": tab, "cwd": text(&wt) }).to_string().as_bytes());
+    assert!(r.status.starts_with("200"), "{} {}", r.status, r.body);
+    assert_eq!(answer(&wt, "refreshed"), "chat=resumed outside=no pair=no");
+    let saved = home.join(".claude/projects").join(k2_core::chat_history::claude_project_hash(&text(&wt))).join(format!("{conv}.jsonl"));
+    assert_eq!(std::fs::read_to_string(&saved).expect("the saved chat").lines().count(), 3, "one chat, three starts");
+    k2_daemon::v2_session_map::unregister(&tab).expect("live").kill();
+
+    // A work item handed over by a person.
+    let item = ws.join(".k2so/inbox/fix.md");
+    std::fs::create_dir_all(item.parent().unwrap()).unwrap();
+    std::fs::write(&item, "---\ntitle: Fix it\npriority: high\ntype: task\n---\nPlease.\n").unwrap();
+    let p: std::collections::HashMap<String, String> = [("target", "builder".to_string()), ("file", text(&item))].map(|(k, v)| (k.to_string(), v)).into();
+    let r = k2_daemon::agents_routes::handle_agents_delegate(&p, &text(&ws));
+    assert_eq!(r.status, "200 OK", "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    let made = PathBuf::from(v["worktreePath"].as_str().expect("worktreePath"));
+    let said = answer(&made, "handed over");
+    assert!(said.ends_with("outside=no pair=no"), "{said}");
+    assert_eq!(known("builder").as_deref(), Some(id.as_str()));
+    k2_daemon::v2_session_map::unregister("builder").expect("live").kill();
 }

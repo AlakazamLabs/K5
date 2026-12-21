@@ -404,6 +404,38 @@ async fn fenced_and_unfenced_spawns_both_carry_the_pair() {
     assert_eq!(fenced[j + 1].as_bytes(), SKIP_PROMPT_SETTINGS.as_bytes(), "{fenced:?}");
     assert_eq!((j, &fenced[j - 1]), (i, &unfenced[i - 1]), "the same place, after the bypass flag: {fenced:?} {unfenced:?}");
     assert_eq!(fenced.iter().filter(|a| a.as_str() == SETTINGS_FLAG).count(), 1, "{fenced:?}");
+
+    // A folder inside it that names no workspace starts fenced, and asks:
+    // the accept is the workspace's own folder's. Both spawn doors.
+    let sub = std::path::Path::new(&path).join("sub");
+    std::fs::create_dir_all(&sub).expect("subfolder");
+    for door in ["v2_spawn", "spawn"] {
+        std::fs::remove_file(&spec).expect("the last start's spec");
+        let before = files(&out);
+        let agent = if door == "v2_spawn" {
+            v2_tab(&sub.to_string_lossy()).0
+        } else {
+            let agent = format!("tab-{}", uuid::Uuid::new_v4());
+            crate::spawn::spawn_agent_session_v2_blocking(crate::spawn::SpawnWorkspaceSessionRequest {
+                agent_name: agent.clone(),
+                cwd: sub.to_string_lossy().into_owned(),
+                command: Some("claude".into()),
+                args: Some(vec!["--dangerously-skip-permissions".into()]),
+                cols: 80,
+                rows: 24,
+                ..Default::default()
+            })
+            .expect("spawn");
+            agent
+        };
+        let argv = argv_written(&out, &before);
+        let sid = crate::v2_session_map::lookup_by_agent_name(&agent).expect("live").session_id.to_string();
+        assert_eq!(crate::session_token::workspace_for_session(&sid).as_deref(), Some(id.as_str()), "{door}: its passport");
+        kill(&agent);
+        let handed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec).expect("the helper ran")).expect("spec json");
+        assert!(handed["fence"].is_object(), "{door}: fenced: {handed}");
+        assert!(pair_at(&argv).is_none(), "{door}: a subfolder has no accept: {argv:?}");
+    }
 }
 
 /// An accept is one workspace's. A worktree inside the accepted workspace's

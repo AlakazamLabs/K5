@@ -1970,3 +1970,43 @@ async fn a_cmd_exe_start_types_its_brief_then_its_first_message_once_registered(
     assert_eq!(live.args, s(&["--plain"]), "the durable args are as given");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+/// Another workspace's fence changes nothing for one without: a tab in its
+/// worktree or a folder inside it is no workspace's session, as its folder
+/// isn't one, and an id no workspace has stays what the tab names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_tab_of_a_workspace_without_a_fence_is_unchanged() {
+    // Declared first so it drops last (after the sessions are killed).
+    let _env = spawn_env_lock();
+    k2_core::db::init_for_tests();
+    let n = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    let root = k2_core::test_env::stable_temp_dir().join(format!("k2-open-wt-{n}"));
+    let (open, held) = (root.join("open"), root.join("held"));
+    let wt = open.join(".worktrees/side");
+    std::fs::create_dir_all(wt.join("src")).expect("worktree");
+    std::fs::create_dir_all(&held).expect("held");
+    let (open_id, held_id) = (format!("proj-open-{n}"), format!("proj-held-{n}"));
+    seed_project_row(&open_id, &open.to_string_lossy());
+    seed_project_row(&held_id, &held.to_string_lossy());
+    k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = 'fence' WHERE id = ?1", rusqlite::params![held_id]).expect("fence");
+    let mut cleanup = SpawnCleanup { agent: String::new(), root: root.clone(), ids: vec![open_id.clone(), held_id] };
+    let unknown = uuid::Uuid::new_v4().to_string();
+    for (agent, dir, of) in [
+        (format!("tab-open-{n}-a"), wt.clone(), ""),
+        (format!("tab-open-{n}-b"), wt.join("src"), ""),
+        (format!("tab-open-{n}-c"), open.clone(), open_id.as_str()),
+        (unknown.clone(), wt.clone(), unknown.as_str()),
+    ] {
+        cleanup.agent = agent.clone();
+        let r = spawn_sleep(&agent, &dir.to_string_lossy());
+        assert_eq!(r.status, "200 OK", "body={}", r.body);
+        let sid = session_id_of(&r.body);
+        assert_eq!(crate::session_token::workspace_for_session(&sid).as_deref(), Some(of), "{}", dir.display());
+        let id = k2_core::session::SessionId::parse(&sid).expect("session id");
+        assert_eq!(crate::session_fence::known(&id), Some(false), "{}", dir.display());
+        if let Some(s) = crate::v2_session_map::unregister(&agent) {
+            s.kill();
+        }
+    }
+}

@@ -130,6 +130,9 @@ test crates/k2-daemon/src/client_label_tests.rs a_member_closes_its_label_sideca
 test crates/k2-daemon/src/client_label_tests.rs a_reuse_only_spawn_never_respawns_or_evicts spawn_session  # a client label's reuse-only spawn
 test crates/k2-daemon/src/client_label_tests.rs phone_body handle_v2_spawn*  # a client label's phone body
 test crates/k2-daemon/src/start_exit_notice_tests.rs a_workspace_without_the_accept_gets_no_pair_and_no_stop_at_start_notice spawn_agent_session_v2_*  # the start and exit notices
+test crates/k2-daemon/src/start_exit_notice_tests.rs fenced_and_unfenced_spawns_both_carry_the_pair spawn_agent_session_v2_*  # a fenced workspace's subfolder, through the agent door
+test crates/k2-daemon/src/agent_isolation_start_tests.rs a_fenced_folder_never_runs_as_another_workspace handle_v2_spawn*  # refused: another workspace's id in a fenced folder
+test crates/k2-daemon/src/agent_isolation_start_tests.rs a_fenced_folder_never_runs_as_another_workspace spawn_agent_session_v2_*  # refused: another workspace's project_id in a fenced folder
 test crates/k2-daemon/src/start_exit_notice_tests.rs an_accepted_workspace_spawns_with_the_pair_and_a_stop_at_start_reaches_the_thread spawn_agent_session_v2_*  # the start and exit notices
 test crates/k2-daemon/src/start_exit_notice_tests.rs no_log_line_carries_the_pair_at_run_time spawn_agent_session_v2_*  # the start and exit notices
 test crates/k2-daemon/src/start_exit_notice_tests.rs the_accept_used_is_the_passports_workspaces_whatever_the_folder spawn_agent_session_v2_*  # the start and exit notices

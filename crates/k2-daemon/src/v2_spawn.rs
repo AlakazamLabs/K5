@@ -50,15 +50,13 @@ fn is_uuid_shape(s: &str) -> bool {
 
 /// Resolve the `workspace_uuid` (`projects.id`) for a spawned cell's scoped
 /// principal (#58 Phase 1). A bare-UUID `agent_name` IS the project id
-/// (post-0.37.5 canonical key); otherwise resolve from the cwd. Best-effort:
-/// the principal is attribution metadata, never a trust input — an empty
-/// string is acceptable when the project can't be resolved. Only called when
-/// scoped hooks are ON.
-fn scoped_principal_workspace(agent_name: &str, cwd: &str) -> String {
-    if is_uuid_shape(agent_name) {
-        return agent_name.to_string();
-    }
-    project_id_for_cwd(cwd).unwrap_or_default()
+/// (post-0.37.5 canonical key), as long as the cwd isn't a fenced
+/// workspace's folder of another one; otherwise the one the cwd belongs to
+/// ([`crate::agent_isolation::session_workspace`]): the passport and the
+/// session's isolation are made from it. Empty when it is no workspace's.
+/// `Err`: why nothing starts there.
+fn scoped_principal_workspace(agent_name: &str, cwd: &str) -> Result<String, String> {
+    crate::agent_isolation::session_workspace(Some(agent_name).filter(|a| is_uuid_shape(a)), cwd)
 }
 
 /// The `agent_address` a v2 spawn stamps into a passport (also the re-mint
@@ -490,12 +488,14 @@ pub(crate) fn recovered_launch_ex(agent_name: &str, cwd: &str) -> Option<Recover
         return None;
     }
 
+    // Before the lock below: it reads the store itself.
+    let of_folder = crate::agent_isolation::start_workspace(cwd).ok().filter(|id| !id.is_empty())?;
     // Scoped lock: the resolver below takes its own DB lock, so every
     // read happens in this block and the lock is dropped before it runs.
     let (project_id, tab_pg, tab_cmd, tab_args_json, tab_session_id, cli_sidecar) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let project_id = k2_core::workspace::agent_identity::resolve_project_id(&conn, cwd)?;
+        let project_id = of_folder;
         let tab_row = k2_core::db::schema::WorkspaceTabSession::get_by_agent_name(
             &conn,
             &project_id,
@@ -1814,7 +1814,16 @@ fn spawn_session_locked(mut req: SpawnRequest) -> HandlerResult {
     let mut ptyd_meta = serde_json::Map::new();
     // The workspace this session's passport names: one value, for the
     // passport and everything below that asks whose session this is.
-    let workspace_uuid = scoped_principal_workspace(&req.agent_name, &req.cwd);
+    let workspace_uuid = match scoped_principal_workspace(&req.agent_name, &req.cwd) {
+        Ok(id) => id,
+        Err(why) => {
+            log_debug!("[v2-spawn] agent={} doesn't start: {why}", req.agent_name);
+            return HandlerResult {
+                status: "409 Conflict",
+                body: serde_json::json!({ "error": why, "code": "start_folder_refused", "agent_name": req.agent_name }).to_string(),
+            };
+        }
+    };
     // A vault secret a person's start names: the Owner's, a saved preset's
     // as saved, or one the workspace has a grant for. Judged on what really
     // starts (the program, the arguments it was asked with, the environment

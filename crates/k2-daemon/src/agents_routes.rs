@@ -317,7 +317,8 @@ pub fn handle_agents_delegate(
     // workspace. The delegated PTY isn't bound to the parent's
     // canonical-agent slot — it has its own identity. project_id
     // intentionally None so the registration uses the worktree-
-    // unique agent_name as the slot key.
+    // unique agent_name as the slot key. In a fenced workspace the
+    // spawn finds it by the folder (`agent_isolation::start_workspace`).
     //
     // Folder trust (review round 3): the persona that chose this program
     // lives in the parent workspace, so that folder is gated too (the

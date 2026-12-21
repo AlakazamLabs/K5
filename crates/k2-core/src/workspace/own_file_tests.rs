@@ -2020,3 +2020,102 @@ fn every_part_of_the_products_folder_is_known() {
     let unknown: Vec<_> = seen.iter().filter(|n| !known(n)).collect();
     assert!(unknown.is_empty(), "a new folder there: add it to PRODUCT_PARTS: {unknown:?}");
 }
+
+
+/// The workspace a folder belongs to: the nearest registered folder over
+/// it, a workspace's own or one of its worktrees.
+#[test]
+fn a_folder_belongs_to_the_nearest_registered_folder() {
+    let p = Place::new("fence");
+    let of = |f: &Path| workspace_of_folder(f).unwrap().map(|w| (w.id, w.fenced, w.outside));
+    let own = Some(("billing".to_string(), true, false));
+    let tree = p.ws.join(".worktrees/k2-side/src");
+    fs::create_dir_all(&tree).unwrap();
+    assert_eq!(of(&p.ws), own);
+    assert_eq!(of(&tree), own, "a folder in a worktree inside it");
+    let link = p.home.path().join("side");
+    symlink(&tree, &link).unwrap();
+    assert_eq!(of(&link), own, "by another name");
+    // A sibling whose name begins the same, and a folder of nobody's.
+    let near = p.home.path().join("agents/billing-2");
+    fs::create_dir_all(&near).unwrap();
+    assert_eq!(of(&near), None);
+    assert_eq!(of(p.home.path()), None);
+    // A workspace inside it is its own.
+    let inner = p.ws.join("apps/shop");
+    fs::create_dir_all(inner.join("src")).unwrap();
+    let row = |id: &str, path: &Path| {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, path, name, isolation_mode) VALUES (?1, ?2, ?1, 'off')", rusqlite::params![id, path.to_string_lossy()]).unwrap();
+    };
+    row("shop", &inner);
+    assert_eq!(of(&inner.join("src")), Some(("shop".into(), false, false)));
+    // A worktree of it elsewhere: its fence doesn't reach there.
+    let far = p.home.path().join("trees/far");
+    fs::create_dir_all(far.join("src")).unwrap();
+    let worktree = |id: &str, path: &Path| {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO workspaces (id, project_id, name, worktree_path) VALUES (?1, 'billing', 'wt', ?2)", rusqlite::params![id, path.to_string_lossy()]).unwrap();
+    };
+    worktree("wt-far", &far);
+    assert_eq!(of(&far.join("src")), Some(("billing".into(), true, true)));
+    // The same folder as a workspace of its own: that one.
+    worktree("wt-shop", &inner);
+    assert_eq!(of(&inner), Some(("shop".into(), false, false)));
+    // Another fenced one's row has no usable folder: this answer stands.
+    row("nowhere", Path::new("not/absolute"));
+    crate::db::shared().lock().execute("UPDATE projects SET isolation_mode = 'fence' WHERE id = 'nowhere'", []).unwrap();
+    assert_eq!(of(&p.ws), own);
+    // A link in the fenced one is its own, wherever it leads: out of it, to
+    // another workspace, by another name of the way.
+    let away = Some(("billing".to_string(), true, true));
+    let turn = |to: &Path| {
+        let _ = fs::remove_file(p.ws.join(".worktrees/turned"));
+        symlink(to, p.ws.join(".worktrees/turned")).unwrap();
+    };
+    let alias = p.home.path().join("alias");
+    symlink(p.home.path().join("agents"), &alias).unwrap();
+    let other = p.home.path().join("agents/open");
+    fs::create_dir_all(&other).unwrap();
+    row("open", &other);
+    for to in [near.clone(), other.clone()] {
+        turn(&to);
+        for at in [p.ws.join(".worktrees/turned"), alias.join("billing/.worktrees/turned"), p.ws.join(".worktrees/turned/deeper")] {
+            assert_eq!(of(&at), away, "{} to {}", at.display(), to.display());
+        }
+    }
+    turn(&p.home.path().join("not-there"));
+    assert!(workspace_of_folder(&p.ws.join(".worktrees/turned")).is_err(), "to nothing: it can't be told");
+    for to in [&tree, &inner.join("src")] {
+        turn(to);
+        assert_eq!(of(&p.ws.join(".worktrees/turned")), own, "one that stays in it, also in a workspace in it");
+    }
+    assert_eq!(of(&p.ws.join(".worktrees/not-made-yet")), own);
+    // A ring of links: where it leads can't be told.
+    symlink(p.ws.join("b"), p.ws.join("a")).unwrap();
+    symlink(p.ws.join("a"), p.ws.join("b")).unwrap();
+    assert!(workspace_of_folder(&p.ws.join("a")).is_err());
+    // A link in a workspace without a fence leads where it leads.
+    symlink(&near, inner.join("out")).unwrap();
+    assert_eq!(of(&inner.join("out")), None);
+    // The folders can't be read: an error, never "no workspace".
+    crate::db::shared().lock().execute("ALTER TABLE projects RENAME TO projects_away", []).unwrap();
+    assert!(workspace_of_folder(&p.ws).is_err());
+    crate::db::shared().lock().execute("ALTER TABLE projects_away RENAME TO projects", []).unwrap();
+}
+
+/// A folder that isn't there yet may not go up: where it lands depends on
+/// what is made later.
+#[test]
+fn a_folder_that_goes_up_in_a_missing_part_is_refused() {
+    let p = Place::new("fence");
+    let outer = p.home.path().join("agents");
+    for f in [p.ws.join("not-yet/../../outside"), outer.join("not-yet/../billing"), p.ws.join("a/b/..")] {
+        assert!(workspace_of_folder(&f).is_err(), "{}", f.display());
+    }
+    // `..` over folders that are there is walked as the kernel does.
+    fs::create_dir_all(p.ws.join("there")).unwrap();
+    assert_eq!(workspace_of_folder(&p.ws.join("there/..")).unwrap().map(|w| w.id), Some("billing".into()));
+}

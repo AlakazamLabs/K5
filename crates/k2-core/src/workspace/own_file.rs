@@ -120,6 +120,13 @@ fn nearest<'a>(all: &'a [Place], at: &Path) -> Option<&'a Place> {
 /// counts as fenced. A mode that is NULL or anything but `off` is fenced.
 /// The audit rows have no folder and aren't workspaces.
 fn places(conn: Option<&Connection>) -> Result<Vec<Place>, ()> {
+    let (out, whole) = registered(conn)?;
+    whole.then_some(out).ok_or(())
+}
+
+/// [`places`], and whether every fenced one has an absolute folder. `Err`
+/// only when they can't be read.
+fn registered(conn: Option<&Connection>) -> Result<(Vec<Place>, bool), ()> {
     type Row = (String, String, String, bool, bool);
     let rows = |c: &Connection| -> rusqlite::Result<Vec<Row>> {
         c.prepare(
@@ -140,7 +147,7 @@ fn places(conn: Option<&Connection>) -> Result<Vec<Place>, ()> {
         None => crate::db::try_shared().ok_or(())?.read(rows),
     };
     let marks = sandboxed_marks();
-    let mut out = Vec::new();
+    let (mut out, mut whole) = (Vec::new(), true);
     for (id, path, mode, sandboxed, worktree) in found.map_err(|_| ())? {
         if crate::db::AUDIT_SENTINEL_IDS.contains(&id.as_str()) {
             continue;
@@ -148,15 +155,62 @@ fn places(conn: Option<&Connection>) -> Result<Vec<Place>, ()> {
         let fenced = mode != "off";
         let p = Path::new(path.trim());
         if !p.is_absolute() {
-            if fenced {
-                return Err(());
-            }
+            whole &= !fenced;
             continue;
         }
         let sandboxed = sandboxed || (crate::agent_cgroup::valid_ws(&id) && marks.join(&id).exists());
         out.push(Place { id, path: canon(p), fenced, sandboxed, worktree });
     }
-    Ok(out)
+    Ok((out, whole))
+}
+
+/// The workspace a folder belongs to ([`workspace_of_folder`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderWorkspace {
+    pub id: String,
+    /// Its folder fence is on.
+    pub fenced: bool,
+    /// The folder isn't inside its own: it is in one of its worktrees
+    /// elsewhere, or a link in the workspace leads out of it.
+    pub outside: bool,
+}
+
+/// Where `folder` really is, and where every link on the way to it really
+/// sits. What isn't there yet is taken as named, and may not go up (`..`):
+/// where that leads depends on what is made later. `Err`: it can't be told.
+fn way_to(folder: &Path) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    // As many as the kernel follows.
+    const HOPS: usize = 40;
+    if !cfg!(unix) {
+        return Ok((canon(folder), Vec::new()));
+    }
+    let there = folder.ancestors().find(|a| fs::symlink_metadata(a).is_ok()).unwrap_or(Path::new("/"));
+    let (mut real, links) = crate::agent_fence::resolve_links_no_follow(there, HOPS)?;
+    if let Ok(rest) = folder.strip_prefix(there) {
+        if rest.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err(format!("{} goes up (..) in a part that isn't there yet", folder.display()));
+        }
+        real.extend(rest);
+    }
+    Ok((real, links))
+}
+
+/// The workspace `folder` belongs to: the nearest registered folder that
+/// holds it, a workspace's own or one of its worktrees, links resolved. The
+/// same folder registered both ways is the workspace's own. A link on the
+/// way that sits in a fenced workspace makes it that workspace's, wherever
+/// it leads: what is in a workspace is its agent's to change. `Err`: the
+/// registered folders can't be read, or where the folder is can't be told.
+pub fn workspace_of_folder(folder: &Path) -> Result<Option<FolderWorkspace>, String> {
+    let (all, _) = registered(None).map_err(|()| "the registered workspaces can't be read".to_string())?;
+    // No folder named: nobody's.
+    let Ok(folder) = std::path::absolute(folder) else { return Ok(None) };
+    let (folder, links) = way_to(&folder)?;
+    let holder = |at: &Path| all.iter().filter(|p| under(at, &p.path)).max_by_key(|p| (p.path.components().count(), !p.worktree, p.fenced));
+    let fenced = links.iter().filter_map(|l| holder(l)).find(|p| p.fenced);
+    let Some(found) = fenced.or_else(|| holder(&folder)) else { return Ok(None) };
+    let root = all.iter().find(|p| !p.worktree && p.id == found.id);
+    Ok(Some(FolderWorkspace { id: found.id.clone(), fenced: found.fenced, outside: !root.is_some_and(|r| under(&folder, &r.path)) }))
 }
 
 /// The fence over the workspace at `ws` (resolved), or the sandbox that

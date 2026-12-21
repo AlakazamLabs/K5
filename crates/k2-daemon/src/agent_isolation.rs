@@ -62,9 +62,8 @@ pub fn fenced_git_hint(what: &str) -> String {
 /// Does any workspace have its folder fence on? An unreadable table counts
 /// as yes (as [`workspace_and_fence`] reads a fence).
 pub fn any_fenced() -> bool {
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    conn.query_row("SELECT COUNT(*) FROM projects WHERE TRIM(isolation_mode) != 'off'", [], |r| r.get::<_, i64>(0)).map_or(true, |n| n > 0)
+    k2_core::db::read(|conn| conn.query_row("SELECT COUNT(*) FROM projects WHERE TRIM(COALESCE(isolation_mode, '')) != 'off'", [], |r| r.get::<_, i64>(0)))
+        .map_or(true, |n| n > 0)
 }
 
 /// Is `ws` (a passport's workspace) fenced? An unreadable fence counts as
@@ -131,6 +130,59 @@ pub fn workspace_and_fence(ws: &str) -> (Option<PathBuf>, bool) {
             (None, true)
         }
     }
+}
+
+/// The workspace of a start that names only a folder: the one whose folder
+/// it is, exactly, else the fenced one the folder belongs to
+/// ([`k2_core::workspace::own_file::workspace_of_folder`]: a worktree of it
+/// or a folder inside it). Empty: neither, and the start is no workspace's.
+/// `Err`: why it can't start: which workspace the folder is of can't be
+/// told, or the fence of the one it is of doesn't reach it.
+pub fn start_workspace(cwd: &str) -> Result<String, String> {
+    if let Some(id) = k2_core::db::read(|conn| k2_core::workspace::agent_identity::resolve_project_id(conn, cwd)) {
+        return Ok(id);
+    }
+    if !any_fenced() {
+        return Ok(String::new());
+    }
+    match k2_core::workspace::own_file::workspace_of_folder(Path::new(cwd)) {
+        Err(why) => Err(format!("{} can't tell which workspace {cwd} belongs to, so nothing starts there: {why}", k2_core::brand::PRODUCT_NAME)),
+        Ok(Some(w)) if w.fenced && w.outside => Err(format!(
+            "{cwd} is a worktree or a link of a workspace that leads outside its folder, and that workspace's folder fence opens only its \
+             own folder: use a folder inside the workspace"
+        )),
+        Ok(Some(w)) if w.fenced => Ok(w.id),
+        Ok(_) => Ok(String::new()),
+    }
+}
+
+/// The workspace a session that starts in `cwd` is: the one its caller
+/// names (`named`), else the one its folder is ([`start_workspace`]). A
+/// folder of a fenced workspace is never another workspace's session: when
+/// the caller names another one, the start is refused (a name no workspace
+/// has gives way to the folder's). Nor does a fenced workspace's session
+/// start in another workspace's folder. `Err`: why it doesn't start.
+pub fn session_workspace(named: Option<&str>, cwd: &str) -> Result<String, String> {
+    let of_folder = start_workspace(cwd)?;
+    let Some(named) = named.map(str::trim).filter(|n| !n.is_empty()) else { return Ok(of_folder) };
+    if of_folder.is_empty() || of_folder == named {
+        return Ok(named.to_string());
+    }
+    if !is_fenced(&of_folder) {
+        if is_fenced(named) {
+            return Err(format!(
+                "{cwd} is another workspace's folder, and this session's folder fence opens only its own: start it in its own folder"
+            ));
+        }
+        return Ok(named.to_string());
+    }
+    if workspace_and_fence(named) == (None, false) {
+        return Ok(of_folder);
+    }
+    Err(format!(
+        "{cwd} is in a workspace whose folder fence is on, so a session of another workspace doesn't start there: start it from that \
+         workspace's own folder"
+    ))
 }
 
 // ── what the daemon reads for an agent (M2, v2 §1.5 S0) ──────────────

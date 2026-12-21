@@ -1157,11 +1157,23 @@ fn spawn_terminal_impl(
 
     // The workspace the session belongs to (its label, passport and vault
     // scope). It never picks the map slot: `slot_key` does (0.46.18).
-    let project_id = {
+    // A folder of a fenced workspace is that workspace's, whichever project
+    // the caller named: the spawn finds it by the folder.
+    let (of_cwd, named) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        k2_core::workspace::agent_identity::resolve_project_id(&conn, &cwd)
-            .or_else(|| k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path))
+        (
+            k2_core::workspace::agent_identity::resolve_project_id(&conn, &cwd),
+            k2_core::workspace::agent_identity::resolve_project_id(&conn, project_path),
+        )
+    };
+    let project_id = match of_cwd {
+        Some(id) => Some(id),
+        None => match crate::agent_isolation::start_workspace(&cwd) {
+            Err(why) => return crate::folder_trust::spawn_failed_response(&why),
+            Ok(of) if of.is_empty() => named,
+            Ok(of) => named.filter(|n| *n == of),
+        },
     };
     let program_hint = spawn_program.clone();
     let (terminal_id, pending_drained, sandbox_in_force) = if sandbox_requested {
