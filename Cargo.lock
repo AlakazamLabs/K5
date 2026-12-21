@@ -6791,6 +6791,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "k5c-svc"
+version = "0.1.0"
+dependencies = [
+ "hmac 0.12.1",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "k2-node",
+ "k2-node-proto",
+ "k5-guest",
+ "k5-guest-proto",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tokio",
+ "toml 0.8.2",
+ "zeroize",
+]
+
+[[package]]
 name = "kasuari"
 version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"

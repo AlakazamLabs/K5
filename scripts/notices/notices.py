@@ -747,6 +747,7 @@ PROGRAM_ROLES = {
     "k5-agent": "the agent pane",
     "k5c": "the compute service's client",
     "k5-guest": "the program that runs a pool guest's job",
+    "k5c-svc": "the compute service",
 }
 
 

@@ -38,9 +38,9 @@ exclude-dev = true
 # its entry, with a review-by date, in osv-scanner.toml (the advisory
 # ledger; scripts/ci/audit-ignores.py checks both). The reasons below are
 # the ledger's; renew or drop an entry in both places.
-# The list covers all nineteen crate trees, so a run that doesn't meet an
+# The list covers all twenty crate trees, so a run that doesn't meet an
 # ignore only warns; scripts/ci/cargo-deny.sh fails when an ignore matches
-# none of the nineteen (a stale ignore is removed, not kept).
+# none of the twenty (a stale ignore is removed, not kept).
 unused-ignored-advisory = "warn"
 ignore = [
     # rsa 0.9.10 (k2-vault directly and via ssh-key 0.6.7)
@@ -118,7 +118,7 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.93
-# One policy for nineteen crate trees: a licence on the list that one tree
+# One policy for twenty crate trees: a licence on the list that one tree
 # doesn't use is expected, not a finding.
 unused-allowed-license = "allow"
 

@@ -26,6 +26,9 @@ members = [
     "crates/k5c",
     # The program inside a pool microVM (PID 1); its image is built apart.
     "crates/k5-guest",
+    # The compute service on one host: its HTTP API, tokens, queue, ledger
+    # and grant signer, in front of k2-node's root executor.
+    "crates/k5c-svc",
     "crates/k2-node",
     "crates/k2-root-proto",
     "crates/k2-root-helper",

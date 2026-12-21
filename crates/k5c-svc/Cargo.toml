@@ -1,0 +1,37 @@
+[package]
+name = "k5c-svc"
+# Its own version, not a K5 release's.
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The compute service on one host: an HTTP API that runs commands in microVMs. It keeps accounts and tokens, the fair queue, the usage ledger and the grant key, and asks k2-node's root executor for each VM. No root of its own."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Root's executor socket (job_request), the grant and VM types, and the
+# guest session: the same code k2-node's own process runs.
+k2-node = { path = "../k2-node" }
+k2-node-proto = { path = "../k2-node-proto" }
+k5-guest-proto = { path = "../k5-guest-proto" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "fs", "sync", "signal"] }
+# As the daemon's vault proxy uses it.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+# fallible_uint: u64 and usize columns, an error past i64::MAX.
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
+hmac = "0.12"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+libc = "0.2"
+zeroize = "1"
+
+[dev-dependencies]
+# One test runs the real guest program's session against the service.
+k5-guest = { path = "../k5-guest" }
+tar = "0.4"

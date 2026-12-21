@@ -103,6 +103,8 @@ SHIPPED=(
     "crates/k5c:k5c"
     # The program inside the VM, in the guest image.
     "crates/k5-guest:k5-guest"
+    # The compute service.
+    "crates/k5c-svc:k5c-svc"
 )
 
 # The K2-owned trees with their own Cargo.lock, as <lock dir>[|<copy dir>]:
