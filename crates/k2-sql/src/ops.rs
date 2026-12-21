@@ -109,6 +109,8 @@ pub fn persist_db_access(project_path: &str, access: Option<&str>) -> Result<(),
 
 #[path = "ops_role_sql.rs"]
 mod role_sql;
+#[path = "ops_bind_role.rs"]
+pub(crate) mod bind_role_check;
 #[path = "ops_policy_calls.rs"]
 pub(crate) mod policy_calls;
 #[path = "ops_seal.rs"]
@@ -288,8 +290,6 @@ pub fn create_nologin_role_sql(role: &str) -> String {
         role = pg_quote_ident(role),
     )
 }
-
-
 
 /// Strip `--` to EOL and non-nested `/* */` (P9/P26). Dollar-quotes and
 /// string literals are not parsed — leftover FORCE / CREATE ROLE is Usage.

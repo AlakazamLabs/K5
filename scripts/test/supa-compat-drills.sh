@@ -100,6 +100,7 @@ drill "main: a guest statement answers as through psql (REALPG_GUESTRUN)" REALPG
 drill "A last sign-in, every door (REALPG_COMPAT)" REALPG_COMPAT=1 -- "${T[@]}" apps::compat::last_sign_in_real_pg:: "${I[@]}"
 drill "A principal lock owner (REALPG_LOCK)" REALPG_LOCK=1 -- "${TS[@]}" tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass "${I[@]}"
 drill "A principal helpers are the server login's (REALPG_SRVROLE)" REALPG_SRVROLE=1 -- "${TS[@]}" tests::real_pg_server_role::real_pg_principal_helpers_are_the_server_logins "${I[@]}"
+drill "A roles a database login may hold (REALPG_BINDROLE)" REALPG_BINDROLE=1 -- "${TS[@]}" tests::real_pg_bind_roles:: "${I[@]}"
 # Lane B: the import.
 drill "B import supabase end to end (REALPG_IMPORT)" REALPG_IMPORT=1 -- "${TS[@]}" import_supabase::real_pg::real_pg_import_supabase_end_to_end "${I[@]}"
 # The reference app's trial end to end (gap T1-T8): import, users, compat

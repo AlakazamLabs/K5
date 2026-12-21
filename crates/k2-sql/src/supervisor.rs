@@ -976,8 +976,16 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
             concat!("postgresql unit is not healthy — see ", cli_name!(), " db status --health").into(),
         )
     };
-    // Policies that call a function once per row: listed, never changed.
-    // Not the server's health, so `ok` doesn't count them.
+    // Logins that hold a role that reaches past their database: listed,
+    // never changed. Not the server's health, so `ok` doesn't count them.
+    let (held, unread) =
+        if ping.is_ok() { crate::ops::bind_role_check::held_by_databases(ops) } else { (Vec::new(), Vec::new()) };
+    let hint = match (hint, crate::ops::bind_role_check::held_hint(&held, &unread)) {
+        (hint, None) => hint,
+        (serde_json::Value::String(h), Some(more)) => serde_json::Value::String(format!("{h}. Also: {more}")),
+        (_, Some(more)) => serde_json::Value::String(more),
+    };
+    // Policies that call a function once per row: the same, only listed.
     let (calls, calls_unread) =
         if ping.is_ok() { crate::ops::policy_calls::in_databases(ops) } else { (Vec::new(), Vec::new()) };
     let hint = match (hint, crate::ops::policy_calls::hint(&calls, &calls_unread)) {
@@ -995,6 +1003,8 @@ pub fn doctor_with(ops: &dyn SystemOps) -> serde_json::Value {
         "majorMismatch": major_mismatch,
         "clusters": clusters_view,
         "liveMoves": live,
+        "heldBindRoles": held,
+        "bindRolesNotChecked": unread,
         "policyCalls": calls,
         "policiesNotChecked": calls_unread,
         "listen": "localhost",

@@ -79,6 +79,7 @@ server   crates/k2-sql/src/ops.rs rotate_role_everywhere 2
 login    crates/k2-sql/src/ops.rs run_guest_psql 1
 setup    crates/k2-sql/src/ops.rs seal_k2_internal_tables 1
 door     crates/k2-sql/src/ops.rs su_psql 2
+server   crates/k2-sql/src/ops_bind_role.rs reach 1
 login    crates/k2-sql/src/ops_migrate_ci.rs exec_on_server 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs check_named 1
 catalog  crates/k2-sql/src/ops_owner_tables.rs not_reached 1

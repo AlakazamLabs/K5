@@ -535,6 +535,9 @@ pub struct FakePg {
     pub guest_principal: Option<String>,
     /// `PREPARE k2_guest_query AS …` body for the current `-c` run.
     pub prepared: Option<String>,
+    /// The answer to the doctor's role membership query
+    /// (None: no such role, `[]`).
+    pub role_reach: Option<String>,
     /// The answers to the query for policies' calls, in order
     /// (none left: no such policy, `[]`).
     pub policy_calls: std::collections::VecDeque<String>,
@@ -573,6 +576,7 @@ impl Default for FakePg {
             sealed: HashSet::new(),
             guest_principal: None,
             prepared: None,
+            role_reach: None,
             policy_calls: Default::default(),
         }
     }
@@ -768,6 +772,9 @@ impl FakePg {
         }
         if let Some(r) = self.exec_k2_helpers(trimmed) {
             return r;
+        }
+        if trimmed.contains("k2_role_reach") {
+            return Ok(self.role_reach.clone().unwrap_or_else(|| "[]".into()));
         }
         if trimmed.contains("k2_policy_calls") {
             return Ok(self.policy_calls.pop_front().unwrap_or_else(|| "[]".into()));

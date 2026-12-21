@@ -159,6 +159,7 @@ ALLOWLIST=(
   "tests::real_pg_helpers::real_pg_helpers_stay_cheap" # REALPG_HELPERS=1 and Postgres binaries (it makes its own server; scripts/test/db-helper-drills.sh runs it)
   "tests::real_pg_helpers::real_pg_the_seal_is_altered_once" # REALPG_HELPERS=1 and Postgres binaries (it makes its own server; scripts/test/db-helper-drills.sh runs it)
   "tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass" # REALPG_LOCK=1 and Postgres binaries (it makes its own server)
+  "tests::real_pg_bind_roles::real_pg_the_doctor_lists_logins_that_reach_past_their_database" # REALPG_BINDROLE=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "tests::real_pg_server_role::real_pg_principal_helpers_are_the_server_logins" # REALPG_SRVROLE=1 and Postgres binaries (it makes its own server; scripts/test/supa-compat-drills.sh runs it)
   "tests::real_pg_majors::real_pg_majors_side_by_side" # REALPG_MAJORS=1 in a throwaway container with Postgres 16 and 17
   "tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one" # REALPG_NAMED=1 and Postgres 17 binaries (it makes its own server)
