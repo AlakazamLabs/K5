@@ -599,7 +599,10 @@ pub fn start_vm(
     // (its /30).
     room_for(&leases, &key, h.cfg.max_vms)?;
     let seat = match g.start().network {
-        VmNetwork::Public => free_seat(h.cfg.max_vms, &h.net.seats().into_values().collect(), &seats_left(h.state_dir))?,
+        VmNetwork::Public => {
+            let held = h.net.seats().map_err(|e| refuse(code::FAILED, format!("the VMs' addresses: {e}")))?;
+            free_seat(h.cfg.max_vms, &held.into_values().collect(), &seats_left(h.state_dir))?
+        }
         VmNetwork::None => 0,
     };
     let uids = (h.ids)(uids);
@@ -728,7 +731,8 @@ fn release_locked(h: &VmHost, leases: &mut VmLeaseFile, key: &str) -> Result<VmR
             });
         }
     }
-    if let Some(seat) = h.net.seats().get(&super::vm::tap_name(key)) {
+    // Only the order seats go out in: a release doesn't wait for it.
+    if let Some(seat) = h.net.seats().unwrap_or_default().get(&super::vm::tap_name(key)) {
         note_left(h.state_dir, *seat);
     }
     if !shared {
@@ -1066,7 +1070,10 @@ pub fn refresh_net(h: &VmHost, net: &SystemNet) -> Vec<String> {
         // Blind: close everything until the leases can be read.
         Err(e) => return super::vmnethost::close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), &format!("the VM leases: {e}")),
     };
-    let seats = net.seats();
+    let seats = match net.seats() {
+        Ok(s) => s,
+        Err(e) => return super::vmnethost::close_all(&net.state_dir, net.plan.as_ref().map(|p| p.uplink.as_str()), &format!("the VMs' addresses: {e}")),
+    };
     let live: Vec<(String, u32)> = leases
         .leases
         .values()
@@ -1939,6 +1946,28 @@ mod tests {
         assert!(matches!(rel(&h, &format!("{}-g1", key(36))).unwrap(), VmRelease::Released { .. }));
         start_vm(&h, &op_net(&f, &key(39), VmNetwork::Public), &f.image, NOW, &spawn, node(), &no_link).unwrap();
         assert_eq!(macs.borrow()[2], "06:00:64:40:00:02");
+    }
+
+    /// Addresses that can't be read: no VM starts with a network, since a
+    /// live VM's /30 could look free. One without a network starts, and
+    /// every VM is released.
+    #[test]
+    fn no_seat_goes_out_while_the_addresses_can_t_be_read() {
+        let f = fx("net-addrs");
+        let q = Quiet::default();
+        let h = host(&f, &q);
+        let first = op_net(&f, &key(83), VmNetwork::Public);
+        start_vm(&h, &first, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+        *q.net.fail_seats.borrow_mut() = true;
+        let o = op_net(&f, &key(84), VmNetwork::Public);
+        let e = start_vm(&h, &o, &f.image, NOW, &|_p: &VmPlan| panic!("no unit without a seat"), node(), &no_link).unwrap_err();
+        assert!(e.message.contains("the VMs' addresses: planted address failure"), "{e:?}");
+        assert!(!leased(&f, &o.start.key));
+        let none = op(&f, &key(85));
+        start_vm(&h, &none, &f.image, NOW, &ok_spawn, node(), &no_link).unwrap();
+        for k in [&first.start.key, &none.start.key] {
+            assert!(matches!(rel(&h, k).unwrap(), VmRelease::Released { .. }));
+        }
     }
 
     #[test]

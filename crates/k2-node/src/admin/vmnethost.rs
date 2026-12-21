@@ -274,7 +274,7 @@ pub struct NetFacts {
     pub host_note: Option<Note>,
     /// The interfaces.
     pub links: BTreeSet<String>,
-    pub host_addrs: Vec<IpAddr>,
+    pub host_addrs: Result<Vec<IpAddr>, String>,
     /// Can the kernel flush conntrack by mark ([`ct_flush_ready`])?
     pub ct_flush: Result<(), String>,
     /// Can it load a VM table's arp half ([`arp_ready`])?
@@ -289,10 +289,11 @@ pub fn net_ready(net: Option<&VmNetConfig>, max_vms: u32, f: &NetFacts) -> Resul
     if !f.links.contains(&p.uplink) {
         why.push(format!("the uplink {} isn't here", p.uplink));
     }
-    if let Egress::Ip(ip) = p.egress {
-        if !f.host_addrs.contains(&IpAddr::V4(ip)) {
-            why.push(format!("egress_ip {ip} isn't an address of this host"));
-        }
+    match (&f.host_addrs, &p.egress) {
+        // Each VM's table blocks them all.
+        (Err(e), _) => why.push(format!("this host's addresses can't be read: {e}")),
+        (Ok(a), Egress::Ip(ip)) if !a.contains(&IpAddr::V4(*ip)) => why.push(format!("egress_ip {ip} isn't an address of this host")),
+        (Ok(_), _) => {}
     }
     match &f.conntrack_max {
         Ok(n) if *n < p.conntrack_needed() => why.push(format!(
@@ -721,8 +722,10 @@ pub trait VmNetHost {
     fn sweep(&self, live: &[String]) -> Vec<String>;
     /// The seat (the /30 of `vm_range`) of each VM tap here, by the tap's
     /// name, read off its address. A tap has one from its start to its
-    /// end, link up or down, so nothing else needs to record it.
-    fn seats(&self) -> BTreeMap<String, u32>;
+    /// end, link up or down, so nothing else needs to record it. An error
+    /// if the addresses can't be read: never no seats, which would give a
+    /// live VM's /30 to the next.
+    fn seats(&self) -> Result<BTreeMap<String, u32>, String>;
 }
 
 /// Makes a VM's link: a tap in root; a veth in the root proof.
@@ -1066,16 +1069,22 @@ fn vm_taps_now() -> BTreeSet<String> {
     links_now().into_iter().filter(|l| is_vm_table(l)).collect()
 }
 
-/// Every address on every interface now, with its interface.
+/// Every address on every interface now, with its interface. An error is
+/// an error, never an empty list: the VMs' tables block these addresses,
+/// and the VMs' seats are read off them.
 #[cfg(target_os = "linux")]
-fn if_addrs_now() -> Vec<(String, IpAddr)> {
+fn if_addrs_now() -> Result<Vec<(String, IpAddr)>, String> {
+    #[cfg(test)]
+    if planted::addrs_fail() {
+        return Err("getifaddrs: planted".into());
+    }
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills a list we free with freeifaddrs; we only
     // read each node's name, and its address as the family it says it is.
     unsafe {
         if libc::getifaddrs(&mut head) != 0 {
-            return out;
+            return Err(format!("getifaddrs: {}", std::io::Error::last_os_error()));
         }
         let mut p = head;
         while !p.is_null() {
@@ -1100,20 +1109,20 @@ fn if_addrs_now() -> Vec<(String, IpAddr)> {
         }
         libc::freeifaddrs(head);
     }
-    out
+    Ok(out)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn if_addrs_now() -> Vec<(String, IpAddr)> {
-    vec![]
+fn if_addrs_now() -> Result<Vec<(String, IpAddr)>, String> {
+    Err("Linux only".into())
 }
 
 /// Every address on every interface now.
-pub fn host_addrs_now() -> Vec<IpAddr> {
-    let mut out: Vec<IpAddr> = if_addrs_now().into_iter().map(|(_, a)| a).collect();
+pub fn host_addrs_now() -> Result<Vec<IpAddr>, String> {
+    let mut out: Vec<IpAddr> = if_addrs_now()?.into_iter().map(|(_, a)| a).collect();
     out.sort();
     out.dedup();
-    out
+    Ok(out)
 }
 
 /// The seat of each VM tap among `addrs`: which /30 of `range` its address
@@ -1248,7 +1257,7 @@ impl SystemNet {
 
     fn up_steps(&self, key: &str, index: u32, uids: VmUids) -> Result<(), String> {
         let p = self.plan()?;
-        let n = p.vm(key, index, blockable_addrs(p));
+        let n = p.vm(key, index, blockable_addrs(p)?);
         let names = n.names()?;
         let script = vm_table(&n)?;
         if links_now().contains(&names.tap) {
@@ -1412,8 +1421,8 @@ impl VmNetHost for SystemNet {
         out
     }
 
-    fn seats(&self) -> BTreeMap<String, u32> {
-        self.plan.as_ref().map(|p| seats_in(p.vm_range, &if_addrs_now())).unwrap_or_default()
+    fn seats(&self) -> Result<BTreeMap<String, u32>, String> {
+        self.plan.as_ref().map_or(Ok(BTreeMap::new()), |p| Ok(seats_in(p.vm_range, &if_addrs_now()?)))
     }
 }
 
@@ -1669,8 +1678,8 @@ pub fn fix_for(vms: &[TapState], host_table: bool, uplink_forwarding: bool, addr
 /// The host's addresses the VM tables block: all but the VM range's (the
 /// taps' gateways, blocked as the range already), so a VM's start or stop
 /// doesn't re-render (and reset the limits of) every other VM's table.
-fn blockable_addrs(p: &NetPlan) -> Vec<IpAddr> {
-    host_addrs_now().into_iter().filter(|a| !p.vm_range.contains(*a)).collect()
+fn blockable_addrs(p: &NetPlan) -> Result<Vec<IpAddr>, String> {
+    Ok(host_addrs_now()?.into_iter().filter(|a| !p.vm_range.contains(*a)).collect())
 }
 
 /// The watch's tick under the VM lock: `live` is the key and seat of every
@@ -1712,7 +1721,13 @@ pub fn refresh(net: &SystemNet, live: &[(String, u32)]) -> Vec<String> {
             return out;
         }
     };
-    let addrs = blockable_addrs(p);
+    let addrs = match blockable_addrs(p) {
+        Ok(a) => a,
+        Err(e) => {
+            out.extend(close_all(&net.state_dir, Some(&p.uplink), &format!("this host's addresses can't be read: {e}")));
+            return out;
+        }
+    };
     let (bad, another_nft) = {
         let n = noted_lock();
         let of: Vec<&str> = std::iter::once(HOST_TABLE).chain(vms.iter().map(|v| v.2.as_str())).collect();
@@ -1886,6 +1901,7 @@ pub mod testing {
         pub log: RefCell<Vec<String>>,
         pub fail_up: RefCell<bool>,
         pub fail_down: RefCell<bool>,
+        pub fail_seats: RefCell<bool>,
         /// The taps that are up and their seats.
         pub seats: RefCell<BTreeMap<String, u32>>,
     }
@@ -1907,8 +1923,11 @@ pub mod testing {
             self.seats.borrow_mut().remove(&tap_name(key));
             Ok(())
         }
-        fn seats(&self) -> BTreeMap<String, u32> {
-            self.seats.borrow().clone()
+        fn seats(&self) -> Result<BTreeMap<String, u32>, String> {
+            if *self.fail_seats.borrow() {
+                return Err("planted address failure".into());
+            }
+            Ok(self.seats.borrow().clone())
         }
         fn sweep(&self, live: &[String]) -> Vec<String> {
             self.log
@@ -1931,6 +1950,7 @@ pub(crate) mod planted {
         progs: Option<PathBuf>,
         flushed: Vec<String>,
         flush_fails: bool,
+        addrs_fail: bool,
     }
 
     thread_local!(static S: RefCell<State> = RefCell::default());
@@ -1945,6 +1965,10 @@ pub(crate) mod planted {
             s.flushed.push(tap.to_string());
             Some(if s.flush_fails { Err("planted flush failure".into()) } else { Ok(()) })
         })
+    }
+
+    pub fn addrs_fail() -> bool {
+        S.with_borrow(|s| s.addrs_fail)
     }
 
     pub struct Host {
@@ -2004,6 +2028,9 @@ esac
         }
         pub fn flush_fails(&self, yes: bool) {
             S.with_borrow_mut(|s| s.flush_fails = yes);
+        }
+        pub fn no_addrs(&self) {
+            S.with_borrow_mut(|s| s.addrs_fail = true);
         }
         pub fn flushed(&self) -> Vec<String> {
             S.with_borrow_mut(|s| std::mem::take(&mut s.flushed))
@@ -2067,6 +2094,26 @@ mod tests {
         h.flag(&format!("tables/inet.{tap}"));
         assert_eq!(h.net(None).down(&key), Ok(()));
         assert_eq!((h.tables(), h.flushed()), (vec![], vec![tap]));
+    }
+
+    /// Addresses that can't be read are an error everywhere: no table is
+    /// loaded without the host's own in its blocked set, and no seat counts
+    /// as free.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn addresses_that_can_t_be_read_are_never_an_empty_list() {
+        let h = planted::Host::with_nft("no-addrs", &[]);
+        let plan = net_plan_with_uplink("eno1");
+        assert!(host_addrs_now().unwrap().iter().any(|a| a.is_loopback()));
+        assert_eq!(h.net(Some(plan.clone())).seats(), Ok(BTreeMap::new()));
+        h.no_addrs();
+        assert!(host_addrs_now().is_err() && blockable_addrs(&plan).is_err());
+        assert!(facts_now(false).host_addrs.is_err());
+        let net = h.net(Some(plan));
+        assert!(net.seats().is_err());
+        let uids = VmUids { vmm: 2_000_000_001, worker: 2_000_000_002, gid: 2_000_000_000 };
+        assert!(net.up_steps(&format!("{}-g1", "0e".repeat(16)), 0, uids).unwrap_err().contains("getifaddrs"));
+        assert_eq!(h.loads(), "");
     }
 
     /// A start whose table loads but can't be listed is undone like any VM
@@ -2185,7 +2232,7 @@ mod tests {
         let out: Vec<String> = match step.as_str() {
             "start" => at_root_start(&plan.uplink),
             "up" => vec![format!("{:?}", net.up(&key, index, uids))],
-            "table" => vec![format!("{:?}", vm_table(&plan.vm(&key, index, host_addrs_now())).and_then(|s| nft_load(&s)))],
+            "table" => vec![format!("{:?}", vm_table(&plan.vm(&key, index, host_addrs_now().unwrap())).and_then(|s| nft_load(&s)))],
             "down" => vec![format!("{:?}", net.down(&key))],
             "sweep" => net.sweep(
                 &std::env::var("K2_VMNET_LIVE")
@@ -2241,7 +2288,7 @@ mod tests {
             host_table: Ok(Some(HOST_JSON.into())),
             host_note: None,
             links: ["lo", "eno1"].iter().map(|s| s.to_string()).collect(),
-            host_addrs: vec!["203.0.113.154".parse().unwrap()],
+            host_addrs: Ok(vec!["203.0.113.154".parse().unwrap()]),
             ct_flush: Ok(()),
             arp: Ok(()),
         }
@@ -2359,6 +2406,13 @@ mod tests {
                     ..facts()
                 },
                 "a VM's flows couldn't be removed at its release (Operation not supported)",
+            ),
+            (
+                NetFacts {
+                    host_addrs: Err("getifaddrs: Cannot allocate memory".into()),
+                    ..facts()
+                },
+                "this host's addresses can't be read: getifaddrs: Cannot allocate memory",
             ),
             (
                 NetFacts {
