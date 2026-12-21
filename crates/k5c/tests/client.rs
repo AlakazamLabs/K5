@@ -53,11 +53,6 @@ fn home<'a>(c: &'a mut Command, at: &Path) -> &'a mut Command {
     c.env("HOME", at).env("USERPROFILE", at)
 }
 
-/// A path as k5c shows it here.
-fn shown(p: &str) -> String {
-    p.replace('/', std::path::MAIN_SEPARATOR_STR)
-}
-
 /// Makes a file its owner's alone to read, as a token file has to be.
 fn make_private(p: &Path) {
     #[cfg(unix)]
@@ -1068,23 +1063,23 @@ fn a_git_repository_is_pushed_from_its_top() {
     assert_eq!(all.keys().map(|k| k.trim_end_matches('/')).collect::<Vec<_>>(), [".gitignore", "run.sh", "src/a b.txt", "sub", "sub/new.txt"]);
     assert_eq!((&all["src/a b.txt"], all["run.sh"].0), (&(0o644, b"edited".to_vec()), 0o755));
     assert_eq!(spec["cwd"], "sub");
-    assert!(said.contains(&format!("left out 1 file that look like secrets and aren't in git: {}", shown("sub/.env"))), "{said}");
+    assert!(said.contains("left out 1 file that look like secrets and aren't in git: sub/.env"), "{said}");
 }
 
 /// And outside git.
 #[test]
 fn a_folder_goes_less_what_it_ignores() {
     let d = tempfile::tempdir().unwrap();
-    for p in ["a.txt", "data/x", "deep/b.tmp", "deep/c", "keep.tmp", ".env"] {
+    for p in ["a.txt", "data/x", "deep/b.tmp", "deep/c", "deep/gone/x", "deep/top.txt", "keep.tmp", "top.txt", "x/.env"] {
         write(&d.path().join(p), p);
     }
-    write(&d.path().join(".k5cignore"), "data/\n*.tmp\n!keep.tmp\n");
+    write(&d.path().join(".k5cignore"), "data/\n*.tmp\n!keep.tmp\n/top.txt\ndeep/gone/\n");
     let f = Fake::new(&[], exit(0));
     let (spec, said) = push(&f, d.path(), &["--cwd", "deep"]);
     let all = names(&f);
-    assert_eq!(all.iter().map(|n| n.trim_end_matches('/')).collect::<Vec<_>>(), [".k5cignore", "a.txt", "deep", "deep/c", "keep.tmp"]);
+    assert_eq!(all.iter().map(|n| n.trim_end_matches('/')).collect::<Vec<_>>(), [".k5cignore", "a.txt", "deep", "deep/c", "deep/top.txt", "keep.tmp", "x"]);
     assert_eq!(spec["cwd"], "deep");
-    assert!(said.contains("left out 1 file that look like secrets: .env"), "{said}");
+    assert!(said.contains("left out 1 file that look like secrets: x/.env"), "{said}");
 }
 
 /// A git (a shell script) to put first on PATH, that notes its environment and arguments in
@@ -1261,7 +1256,7 @@ fn a_folder_of_secrets_stays_here_whole() {
     let f = Fake::new(&[], exit(0));
     let (_, said) = push(&f, d.path(), &[]);
     assert_eq!(all(&f), [".config", ".config/app", ".config/app/c", "a.txt", "x"]);
-    assert!(said.contains(&format!("left out 3 paths that look like secrets: {} (--push-secrets", shown(".config/k5c/, .ssh/, x/.gnupg/"))), "{said}");
+    assert!(said.contains("left out 3 paths that look like secrets: .config/k5c/, .ssh/, x/.gnupg/ (--push-secrets"), "{said}");
     let f = Fake::new(&[], exit(0));
     push(&f, d.path(), &["--push-secrets"]);
     assert!(all(&f).contains(&".ssh/sockets/ctrl".to_string()), "{:?}", all(&f));
@@ -1319,7 +1314,7 @@ fn k5cs_own_token_is_never_pushed() {
         let o = go(k5c(&f.url, &["run", "--push-secrets", "--", "x"]).current_dir(&r).env_remove("K5C_TOKEN").env("K5C_TOKEN_FILE", file));
         assert_eq!(o.status.code(), Some(0), "{}", err(&o));
         assert!(!holds(&f, "s3cretS3CRET") && names(&f) == ["a"], "{file}: {:?}", names(&f));
-        assert!(err(&o).contains(&format!("left out {}: it's k5c's own token", shown("sub/tok"))), "{}", err(&o));
+        assert!(err(&o).contains("left out sub/tok: it's k5c's own token"), "{}", err(&o));
     }
 }
 

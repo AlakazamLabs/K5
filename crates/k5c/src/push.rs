@@ -59,8 +59,16 @@ impl Plan {
     }
 }
 
+/// A path in a message, with `/` between its parts on every system: as git
+/// and the archive have it, whichever way the path came here.
 fn show(p: &Path) -> String {
-    out::clean(&p.display().to_string())
+    out::clean(&spelled(&p.display().to_string(), std::path::MAIN_SEPARATOR))
+}
+
+/// `path`, where `sep` is what the system puts between its parts. (Where that
+/// is `/`, a backslash is part of a name, and stays.)
+fn spelled(path: &str, sep: char) -> String {
+    path.replace(sep, "/")
 }
 
 /// What a push of `dir` sends, with the command started in its `sub`.
@@ -604,6 +612,66 @@ mod tests {
             ".cargo/config.toml", "hosts.yml", ".config/gh/config.yml"] {
             assert!(!looks_secret(Path::new(no)), "{no}");
         }
+    }
+
+    #[test]
+    fn a_path_is_spelled_with_a_slash_in_messages() {
+        assert_eq!(spelled(r"sub\tok", '\\'), "sub/tok");
+        assert_eq!(spelled("sub/tok", '\\'), "sub/tok");
+        assert_eq!(spelled(r"C:\r\sub/tok", '\\'), "C:/r/sub/tok");
+        assert_eq!(spelled(r"a\name", '/'), r"a\name");
+        assert_eq!(show(&Path::new("sub").join("tok")), "sub/tok");
+        assert_eq!(show(&Path::new("sub").join("")), "sub/");
+    }
+
+    /// Git gives a path with `/`; one put together here has the system's
+    /// separator. On Windows those differ, and no rule and nothing in the
+    /// archive may depend on which it is. (Elsewhere the two are the same.)
+    #[test]
+    fn a_path_is_one_path_by_either_separator() {
+        let joined = |p: &str| p.split('/').collect::<PathBuf>();
+        for (p, secret) in [
+            (".ssh/config", true), ("a/.aws/b/c", true), ("a/.config/k5c/x", true), ("x/.docker/config.json", true),
+            (".config/gh/hosts.yml", true), ("a/id_rsa", true), ("a/b.txt", false), ("ssh/config", false),
+        ] {
+            assert_eq!((looks_secret(Path::new(p)), looks_secret(&joined(p))), (secret, secret), "{p}");
+        }
+        assert!(secret_folder(&lower(Path::new("a/.config/k5c"))) && secret_folder(&lower(&joined("a/.config/k5c"))));
+        for p in ["../x", "a/../../x", "/x"] {
+            assert!(Plan::within(Path::new(p)).is_err(), "{p}");
+        }
+        assert!(Plan::within(&joined("../x")).is_err() && Plan::within(&joined("a/b")).is_ok());
+
+        // The same file on disk, and the same line of .k5cignore.
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("a").join("b")).unwrap();
+        fs::write(d.path().join("a").join("b").join("c"), b"c").unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let real = root.join("a").join("b").join("c").canonicalize().unwrap();
+        assert_eq!((root.join("a/b/c"), root.join(joined("a/b/c"))), (real.clone(), real));
+        let mut rules = ignore::gitignore::GitignoreBuilder::new(d.path());
+        rules.add_line(None, "/a/b/c").unwrap();
+        let rules = rules.build().unwrap();
+        assert!(rules.matched(Path::new("a/b/c"), false).is_ignore() && rules.matched(joined("a/b/c"), false).is_ignore());
+
+        // One entry, however it came; and the same archive, for short names,
+        // long ones and a link's target.
+        let long = format!("{}/{}", "d".repeat(90), "f".repeat(90));
+        let tar = |way: &dyn Fn(&str) -> PathBuf| {
+            let mut entries = BTreeMap::from([(way("a/b/c"), Kind::File { size: 1, exec: false }), (way(&long), Kind::Dir), (way("a/l"), Kind::Link(way("../b/c")))]);
+            for p in ["a/b/c", "a/l"] {
+                assert!(entries.contains_key(Path::new(p)) && entries.contains_key(&joined(p)), "{p}");
+            }
+            assert!(entries.insert(joined("a/b/c"), Kind::File { size: 1, exec: false }).is_some());
+            assert!(entries.keys().any(|k| k.starts_with(joined("a/b"))) && entries.keys().any(|k| k.starts_with("a/b")));
+            let p = Plan { root: d.path().into(), entries, cwd: String::new(), len: 0, notes: vec![], left_out: vec![], own: Own::default(), real_root: root.clone() };
+            let mut v = Vec::new();
+            p.tar(&mut v).unwrap();
+            v
+        };
+        let v = tar(&|p| PathBuf::from(p));
+        assert!(v == tar(&joined), "the archive depends on the separator");
+        assert!(!v.contains(&b'\\'), "a name in the archive has a separator of the system's");
     }
 
     #[test]
