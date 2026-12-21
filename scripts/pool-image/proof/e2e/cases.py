@@ -502,6 +502,17 @@ def guest_ends():
 
 
 @row
+def frozen_timeout():
+    """A guest that can't keep its own time limit (its PID 1 frozen): the service ends it, billed for its whole time."""
+    k = K('run', *VM, '--timeout', '60s', '--', 'python3', '-u', '-c', STREAM + 's = stream()\nfreeze()\nsend(0x42, b"\\x01started\\n")\ntime.sleep(300)')
+    up = k.wait_for('started\n', timeout=60)
+    k.end(150)
+    report(up and 60 <= k.secs < 100, 'the service ends it soon after its 60 s, before root\'s own limit', f'{k.secs:.1f}s')
+    ended('the time limit of a guest with its PID 1 frozen: timeout, billed 60 s', k, 'timeout', None, True, rc=124)
+    clean('time limit, PID 1 frozen')
+
+
+@row
 def root_stops():
     """Root's executor stopped under a run: the run goes on, and its end is told right."""
     k = going('echo started; sleep 12; echo finished')
