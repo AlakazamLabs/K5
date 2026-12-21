@@ -272,7 +272,14 @@ fn session_project(session_id: &str) -> Option<String> {
 fn env_k2_refs(vault: &LocalVault, project_id: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     let Some(dir) = crate::vault::workspace_path(project_id) else { return out };
-    let Ok(text) = std::fs::read_to_string(Path::new(&dir).join(".env.k2")) else { return out };
+    let text = match crate::vault::publish_env::read_env_file(Path::new(&dir), ".env.k2") {
+        Ok(Some(f)) => f.text,
+        Ok(None) => return out,
+        Err(why) => {
+            k2_core::log_debug!("[clone] the workspace's .env.k2 isn't read: {why}");
+            return out;
+        }
+    };
     let mut consumers = vec![k2_vault::Requester::Session { workspace_id: project_id.to_string(), session_id: None }];
     consumers.extend(
         published_services(project_id)

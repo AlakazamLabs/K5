@@ -209,8 +209,8 @@ fn secrets_left_behind(app: &AppRow, from: &str, to: &str) -> R<Vec<String>> {
     let Some(seed) = app.live_seed.as_deref() else { return Ok(out) };
     let cwd = k2_core::deploy::seed::seed_path(seed);
     let env_file = crate::vault::publish_env::get(&app.service_id).env_file.unwrap_or_else(|| ".env.k2".into());
-    let Ok(p) = crate::vault_use_routes::jailed_path(&cwd, &env_file) else { return Ok(out) };
-    let Ok(text) = std::fs::read_to_string(&p) else { return Ok(out) };
+    let Ok(Some(f)) = crate::vault::publish_env::read_env_file(&cwd, &env_file) else { return Ok(out) };
+    let text = f.text;
     let ok_for = |sel: &Selector, ws: &str| -> bool {
         let scope_ok = match sel {
             Selector::Name { scope, .. } => match scope.kind {

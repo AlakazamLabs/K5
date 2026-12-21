@@ -365,11 +365,9 @@ fn provided_names(t: &Target) -> BTreeSet<String> {
     }
     let se = crate::vault::publish_env::get(&t.service_id);
     let env_file = se.env_file.unwrap_or_else(|| ".env.k2".into());
-    if let Ok(p) = crate::vault_use_routes::jailed_path(&PathBuf::from(&t.cwd), &env_file) {
-        if let Ok(text) = std::fs::read_to_string(p) {
-            for (k, _) in crate::vault::publish_env::parse_env_k2(&text) {
-                out.insert(k);
-            }
+    if let Ok(Some(f)) = crate::vault::publish_env::read_env_file(std::path::Path::new(&t.cwd), &env_file) {
+        for (k, _) in crate::vault::publish_env::parse_env_k2(&f.text) {
+            out.insert(k);
         }
     }
     out

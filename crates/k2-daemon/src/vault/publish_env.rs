@@ -417,8 +417,141 @@ pub struct Granted {
     pub env: Vec<(String, String)>,
     /// (file name, bytes) for `K2_SECRETS_DIR`.
     pub files: Vec<(String, Vec<u8>)>,
-    /// `.env.k2` references the vault refused (`KEY: code`; names only).
+    /// `.env.k2` references the vault refused (`KEY: code`; names only), and
+    /// the file itself when it isn't read (`.env.k2: not read, <why>`).
     pub refused: Vec<String>,
+}
+
+/// A service's env file as it was read: its text, and when it was last
+/// changed.
+pub struct EnvFile {
+    pub text: String,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// The biggest env file read.
+const MAX_ENV_FILE: u64 = 1024 * 1024;
+
+/// Read the service's `env_file` in its folder `cwd`. The opened file is what
+/// is checked and read: a plain file with one name that really is in the
+/// service's folder or in the workspace that folder belongs to (a link there
+/// is fine), or where a link at the file's own name may lead
+/// (`own_file::Way::may`); an App's is in its own Seed. `Ok(None)`: there is none. `Err`: it isn't read,
+/// and why.
+pub fn read_env_file(cwd: &Path, env_file: &str) -> Result<Option<EnvFile>, String> {
+    use k2_core::workspace::own_file;
+    const OUT: &str = "it is outside the workspace";
+    let named = env_file.trim();
+    if named.is_empty() || named.contains('\0') {
+        return Err("it names no file".into());
+    }
+    let Ok(cwd) = dunce::canonicalize(cwd) else { return Ok(None) };
+    // By the path as it is written: `..` climbs, links aren't looked at.
+    let p = plain_path(&cwd.join(named)).ok_or(OUT)?;
+    let seed = seed_of(&cwd);
+    let roots = if seed.is_some() { Vec::new() } else { workspace_roots(&cwd) };
+    let may = |p: &Path| match &seed {
+        Some(s) => p.starts_with(s),
+        None => p.starts_with(&cwd) || roots.iter().any(|r| p.starts_with(r)),
+    };
+    if !may(&p) {
+        return Err(OUT.into());
+    }
+    if std::fs::symlink_metadata(&p).is_err() {
+        // Nothing there; a folder on its way that leads out is still said.
+        let there = p.ancestors().skip(1).find_map(|a| dunce::canonicalize(a).ok());
+        return if there.is_some_and(|t| may(&t)) { Ok(None) } else { Err(OUT.into()) };
+    }
+    if let Some(seed) = seed {
+        // K2 made the Seed: a link in it stays in it, and is followed there.
+        let real = dunce::canonicalize(&p).map_err(|e| format!("the file it leads to can't be found ({})", e.kind()))?;
+        let rel = real.strip_prefix(&seed).map_err(|_| "the file it leads to is outside the Seed".to_string())?;
+        let bytes = k2_core::confined_fs::read_file(&seed, rel, MAX_ENV_FILE).map_err(|e| e.to_string())?;
+        return bytes
+            .map(|b| String::from_utf8(b).map(|text| EnvFile { text, modified: None }).map_err(|_| "it isn't UTF-8 text".to_string()))
+            .transpose();
+    }
+    // The folder it is in is one of these; a link at its own name leads where
+    // `own_file::Way::may` lets it, asked for each of them.
+    if !p.parent().and_then(|d| dunce::canonicalize(d).ok()).is_some_and(|d| may(&d)) {
+        return Err(OUT.into());
+    }
+    let mut why = String::new();
+    for root in std::iter::once(&cwd).chain(&roots) {
+        match own_file::open_linked(&root.to_string_lossy(), &p) {
+            Ok(Some((f, _))) => return env_text(f).map(Some),
+            Ok(None) => return Err("the file it leads to can't be found".into()),
+            Err(r) => why = r.why,
+        }
+    }
+    Err(why)
+}
+
+/// The text of an opened env file, at most [`MAX_ENV_FILE`] bytes.
+fn env_text(f: std::fs::File) -> Result<EnvFile, String> {
+    use std::io::Read;
+    let modified = f.metadata().ok().and_then(|m| m.modified().ok());
+    let mut bytes = Vec::new();
+    f.take(MAX_ENV_FILE + 1).read_to_end(&mut bytes).map_err(|e| format!("reading it failed ({})", e.kind()))?;
+    if bytes.len() as u64 > MAX_ENV_FILE {
+        return Err("it is bigger than 1 MB".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".to_string())?;
+    Ok(EnvFile { text, modified })
+}
+
+/// `p` with its `.` and `..` taken out, by its text alone.
+fn plain_path(p: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// The Seed folder that holds `cwd` (resolved), when one does.
+fn seed_of(cwd: &Path) -> Option<PathBuf> {
+    let seeds = dunce::canonicalize(k2_core::deploy::seeds_dir()).ok()?;
+    let first = cwd.strip_prefix(&seeds).ok()?.components().next()?;
+    Some(seeds.join(first))
+}
+
+/// The registered workspaces that hold `cwd` (resolved), the nearest first:
+/// a workspace's folder, or for one of its worktrees that and the
+/// workspace's own.
+fn workspace_roots(cwd: &Path) -> Vec<PathBuf> {
+    let rows = |c: &rusqlite::Connection| -> rusqlite::Result<Vec<(String, String)>> {
+        c.prepare(
+            "SELECT path, path FROM projects UNION ALL SELECT w.worktree_path, p.path FROM workspaces w \
+             JOIN projects p ON p.id = w.project_id WHERE w.worktree_path IS NOT NULL AND TRIM(w.worktree_path) != ''",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+    };
+    let found = k2_core::db::try_shared().map(|d| d.read(rows)).unwrap_or(Ok(Vec::new())).unwrap_or_else(|e| {
+        k2_core::log_debug!("[vault] publish: the workspaces can't be read: {e}");
+        Vec::new()
+    });
+    let real = |p: &str| (Path::new(p).is_absolute()).then(|| dunce::canonicalize(p).ok()).flatten();
+    let mut out: Vec<(usize, PathBuf, PathBuf)> = found
+        .iter()
+        .filter_map(|(holds, root)| {
+            let holds = real(holds).filter(|h| cwd.starts_with(h))?;
+            Some((holds.components().count(), holds, real(root)?))
+        })
+        .collect();
+    out.sort_by_key(|(n, ..)| std::cmp::Reverse(*n));
+    // Only the nearest: a folder around it is another workspace's.
+    let Some(near) = out.first().map(|(n, ..)| *n) else { return Vec::new() };
+    out.into_iter().take_while(|(n, ..)| *n == near).flat_map(|(_, holds, root)| if holds == root { vec![holds] } else { vec![holds, root] }).collect()
 }
 
 /// Resolve the vault half of a clean start (`.env.k2` in `cwd`, then the
@@ -429,9 +562,15 @@ pub fn granted(service_id: &str, workspace_id: &str, cwd: &Path) -> Granted {
     let Ok(vault) = super::get() else { return out };
     // `.env.k2`: references resolved, literals passed through.
     let env_file = se.env_file.clone().unwrap_or_else(|| ".env.k2".into());
-    if let Ok(p) = crate::vault_use_routes::jailed_path(cwd, &env_file) {
-        if let Ok(text) = std::fs::read_to_string(&p) {
-            for (k, v) in parse_env_k2(&text) {
+    match read_env_file(cwd, &env_file) {
+        Ok(None) => {}
+        // The service starts without it; its status says so.
+        Err(why) => {
+            k2_core::log_debug!("WARN [vault] publish {service_id}: {env_file} isn't read: {why}");
+            out.refused.push(format!("{env_file}: not read, {why}"));
+        }
+        Ok(Some(f)) => {
+            for (k, v) in parse_env_k2(&f.text) {
                 if k2_vault::delivery::validate_env_name(&k).is_err() {
                     k2_core::log_debug!("[vault] publish {service_id}: {k} isn't allowed as an env name");
                     continue;
@@ -481,9 +620,8 @@ pub fn granted(service_id: &str, workspace_id: &str, cwd: &Path) -> Granted {
 pub fn refs_in(service_id: &str, cwd: &Path) -> Vec<(String, String)> {
     let se = get(service_id);
     let env_file = se.env_file.clone().unwrap_or_else(|| ".env.k2".into());
-    let Ok(p) = crate::vault_use_routes::jailed_path(cwd, &env_file) else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(&p) else { return Vec::new() };
-    parse_env_k2(&text).into_iter().filter(|(_, v)| k2_vault::refs::VaultRef::is_ref(v)).collect()
+    let Ok(Some(f)) = read_env_file(cwd, &env_file) else { return Vec::new() };
+    parse_env_k2(&f.text).into_iter().filter(|(_, v)| k2_vault::refs::VaultRef::is_ref(v)).collect()
 }
 
 /// What a service's `DATABASE_URL` is at its next start
@@ -511,10 +649,10 @@ pub fn database_url(service_id: &str, workspace_id: &str, cwd: &Path) -> DbUrl {
     // Named but not resolved: a reference that didn't resolve, or a grant.
     let se = get(service_id);
     let env_file = se.env_file.clone().unwrap_or_else(|| ".env.k2".into());
-    let in_file = crate::vault_use_routes::jailed_path(cwd, &env_file)
+    let in_file = read_env_file(cwd, &env_file)
         .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .is_some_and(|t| parse_env_k2(&t).iter().any(|(k, v)| k == DATABASE_URL && k2_vault::refs::VaultRef::is_ref(v)));
+        .flatten()
+        .is_some_and(|f| parse_env_k2(&f.text).iter().any(|(k, v)| k == DATABASE_URL && k2_vault::refs::VaultRef::is_ref(v)));
     let granted_one = super::get().ok().is_some_and(|vault| {
         let who = Requester::PublishedService { id: service_id.to_string(), workspace_id: workspace_id.to_string() };
         vault.spawn_items(&who).unwrap_or_default().iter().any(|it| it.delivery == Delivery::Env && it.env_name.as_deref() == Some(DATABASE_URL))
@@ -627,6 +765,135 @@ fn resolve_ref(vault: &k2_vault::LocalVault, r: &str, service_id: &str, workspac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A service's env file is one of its workspace: a link that stays in the
+    /// workspace is followed; one that leads out, a second name, a pipe, and
+    /// (where the workspace is the home folder) the product's own and a
+    /// credential folder's file give the service nothing, and its status
+    /// names the file. An App's is in its own Seed.
+    #[cfg(unix)]
+    #[test]
+    fn a_services_env_file_is_read_only_from_its_workspace() {
+        use std::os::unix::fs::symlink;
+        let home = crate::test_support::TempHome::new();
+        let _db = k2_core::db::scoped_for_test();
+        crate::vault::ensure_test_vault();
+        let top = std::env::temp_dir().join(format!("k2-svc-env-{}", uuid::Uuid::new_v4()));
+        for d in ["ws/app", "tree/app", "away"] {
+            std::fs::create_dir_all(top.join(d)).unwrap();
+        }
+        let top = std::fs::canonicalize(&top).unwrap();
+        let (ws, cwd) = (top.join("ws"), top.join("ws/app"));
+        {
+            let db = k2_core::db::shared();
+            let c = db.lock();
+            c.execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES ('w1', 'w1', ?1, 'fence')", [ws.to_string_lossy()]).unwrap();
+            c.execute(
+                "INSERT INTO workspaces (id, project_id, name, worktree_path) VALUES ('t1', 'w1', 't1', ?1)",
+                [top.join("tree").to_string_lossy()],
+            )
+            .unwrap();
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        set(&id, Some("clean"), None).expect("mode");
+        let got = |cwd: &Path| {
+            let g = granted(&id, "w1", cwd);
+            (g.env.iter().find(|(k, _)| k == "SITE").map(|(_, v)| v.clone()), g.refused)
+        };
+        let env = cwd.join(".env.k2");
+        let put = |target: &Path| {
+            let _ = std::fs::remove_file(&env);
+            symlink(target, &env).unwrap();
+        };
+        assert_eq!(got(&cwd), (None, vec![]), "none there");
+        std::fs::write(&env, "SITE=mine\n").unwrap();
+        assert_eq!(got(&cwd), (Some("mine".into()), vec![]));
+        std::fs::write(ws.join("shared.env"), "SITE=shared\n").unwrap();
+        put(&ws.join("shared.env"));
+        assert_eq!(got(&cwd).0.as_deref(), Some("shared"), "a link in the workspace");
+        symlink(ws.join("shared.env"), top.join("tree/app/.env.k2")).unwrap();
+        assert_eq!(got(&top.join("tree/app")).0.as_deref(), Some("shared"), "a worktree's link to its workspace");
+
+        std::fs::write(top.join("away/theirs"), "SITE=theirs\nTOKEN=k2v://x\n").unwrap();
+        put(&top.join("away/theirs"));
+        let (site, refused) = got(&cwd);
+        assert_eq!(site, None);
+        assert!(refused.len() == 1 && refused[0].starts_with(".env.k2: not read, "), "{refused:?}");
+        assert_eq!(refused_refs(&id), refused, "the status says it");
+        assert!(refs_in(&id, &cwd).is_empty());
+        // A name that leads out, and one that leads nowhere, are said; one
+        // beside the service in its workspace is read.
+        std::fs::create_dir_all(ws.join("conf")).unwrap();
+        std::fs::write(ws.join("conf/env"), "SITE=beside\n").unwrap();
+        symlink(ws.join("conf"), cwd.join("conf")).unwrap();
+        symlink(top.join("away"), cwd.join("out")).unwrap();
+        symlink(ws.join("gone"), cwd.join("broken")).unwrap();
+        let of = |name: &str| read_env_file(&cwd, name).map(|f| f.map(|f| f.text));
+        for name in ["../conf/env", "conf/env", &ws.join("conf/env").to_string_lossy()] {
+            assert_eq!(of(name), Ok(Some("SITE=beside\n".into())), "{name}");
+        }
+        for name in ["../../away/theirs", "../../away/none", "out/theirs", "out/none", "broken", &top.join("away/theirs").to_string_lossy()] {
+            assert!(of(name).is_err(), "{name}");
+        }
+        for name in ["none", "conf/none", "no/such/env"] {
+            assert_eq!(of(name), Ok(None), "{name}");
+        }
+        std::fs::remove_file(&env).unwrap();
+        std::fs::hard_link(top.join("away/theirs"), &env).unwrap();
+        assert_eq!(got(&cwd).0, None, "a second name");
+        // Without a fence one file kept outside serves the service, by a link,
+        // not by a second name; not once a sandboxed agent has worked there.
+        let mode = |m: &str| {
+            k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1 WHERE id = 'w1'", [m]).unwrap();
+        };
+        mode("off");
+        let (site, refused) = got(&cwd);
+        assert_eq!(site, None, "a second name, fence or not");
+        assert!(refused[0].starts_with(".env.k2: not read, ") && refused[0].contains("make a copy of it and use the copy"), "{refused:?}");
+        put(&top.join("away/theirs"));
+        assert_eq!(got(&cwd), (Some("theirs".into()), vec!["TOKEN: bad_ref".to_string()]), "a link out is read whole");
+        assert!(of("out/theirs").is_err() && of("../../away/theirs").is_err(), "a folder that leads out");
+        k2_core::workspace::own_file::note_sandboxed(&cwd).expect("noted");
+        assert_eq!(got(&cwd).0, None, "with sandboxed sessions there");
+        std::fs::remove_dir_all(k2_core::paths::k2_home().join("run-sandboxed")).unwrap();
+        let own = k2_core::paths::k2_home().join("closed");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "SITE=theirs\n").unwrap();
+        put(&own);
+        assert_eq!(got(&cwd).0, None, "the product's own folder, fence or not");
+        mode("fence");
+        put(&top.join("away/theirs"));
+        assert_eq!(got(&cwd).0, None, "behind the fence");
+        std::fs::remove_file(&env).unwrap();
+        crate::test_support::mkfifo(&env);
+        assert_eq!(crate::test_support::at_once(&env, || got(&cwd)).0, None, "a pipe");
+
+        k2_core::db::shared()
+            .lock()
+            .execute("INSERT INTO projects (id, name, path) VALUES ('w2', 'w2', ?1)", [home.path().to_string_lossy()])
+            .unwrap();
+        let own = k2_core::paths::k2_home();
+        for f in [own.join("theirs"), home.path().join(".ssh/theirs")] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, "SITE=theirs\n").unwrap();
+            let link = home.path().join(".env.k2");
+            let _ = std::fs::remove_file(&link);
+            symlink(&f, &link).unwrap();
+            assert_eq!(got(home.path()).0, None, "{}", f.display());
+        }
+        let seed = k2_core::deploy::seeds_dir().join("abc");
+        std::fs::create_dir_all(seed.join("conf")).unwrap();
+        std::fs::write(seed.join("conf/env"), "SITE=seed\n").unwrap();
+        symlink("conf/env", seed.join(".env.k2")).unwrap();
+        assert_eq!(got(&seed), (Some("seed".into()), vec![]), "an App's Seed");
+        std::fs::remove_file(seed.join(".env.k2")).unwrap();
+        symlink(own.join("theirs"), seed.join(".env.k2")).unwrap();
+        assert_eq!(got(&seed).0, None, "out of the Seed");
+        std::fs::remove_file(seed.join(".env.k2")).unwrap();
+        symlink("conf/gone", seed.join(".env.k2")).unwrap();
+        assert_eq!(got(&seed).1.len(), 1, "a link to nothing in the Seed is said");
+        let _ = std::fs::remove_dir_all(&top);
+    }
 
     fn env_of(cmd: &Command, key: &str) -> Option<String> {
         cmd.get_envs()

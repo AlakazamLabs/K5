@@ -786,6 +786,33 @@ fn one_confirm_approves_a_proposal_and_covers_its_secret_copy() {
     });
 }
 
+/// The plan reads the workspace's `.env.k2`: behind a fence a link out of it
+/// makes no secret "used", and a pipe at its name never holds the plan up.
+#[cfg(unix)]
+#[test]
+fn the_plan_reads_the_env_file_from_the_workspace_only() {
+    crate::test_support::with_temp_home(|| {
+        let v = crate::vault::ensure_test_vault();
+        let s = Src::new(&v);
+        let envk2 = Path::new(&s.path).join(".env.k2");
+        let used = || env_k2_refs(&v, &s.id);
+        assert!(!used().is_empty(), "its own");
+        let away = std::env::temp_dir().join(format!("k2-clone-env-{}", sfx()));
+        fs::rename(&envk2, &away).expect("move it out");
+        std::os::unix::fs::symlink(&away, &envk2).expect("a link");
+        let mode = |m: &str| {
+            k2_core::db::shared().lock().execute("UPDATE projects SET isolation_mode = ?1 WHERE id = ?2", rusqlite::params![m, s.id]).expect("mode");
+        };
+        assert!(!used().is_empty(), "one file kept elsewhere, without a fence");
+        mode("fence");
+        assert!(used().is_empty(), "a link out of the workspace");
+        fs::remove_file(&envk2).expect("the link");
+        crate::test_support::mkfifo(&envk2);
+        assert!(crate::test_support::at_once(&envk2, used).is_empty(), "a pipe");
+        let _ = fs::remove_file(&away);
+    });
+}
+
 /// R8 review fix 8: a `.env.k2` reference to a server secret the workspace
 /// isn't granted doesn't make it "used": the plan never offers it.
 #[test]

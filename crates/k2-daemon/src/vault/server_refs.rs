@@ -493,24 +493,22 @@ enum Read {
 
 /// `(key, ref)` pairs of references in a service's env file.
 fn refs_in(dir: &Path, env_file: &str) -> Read {
-    let Ok(p) = crate::vault_use_routes::jailed_path(dir, env_file) else { return Read::Absent };
-    match std::fs::read_to_string(&p) {
-        Ok(text) => Read::Lines(
-            super::publish_env::parse_env_k2(&text)
+    match super::publish_env::read_env_file(dir, env_file) {
+        Ok(Some(f)) => Read::Lines(
+            super::publish_env::parse_env_k2(&f.text)
                 .into_iter()
                 // `granted()` skips a key it can't set before resolving anything.
                 .filter(|(k, v)| k2_vault::delivery::validate_env_name(k).is_ok() && k2_vault::refs::VaultRef::is_ref(v))
                 .collect(),
         ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Absent,
-        Err(e) => Read::Unreadable(format!("{}: {:?}", p.display(), e.kind())),
+        Ok(None) => Read::Absent,
+        Err(why) => Read::Unreadable(format!("{}: {why}", dir.join(env_file).display())),
     }
 }
 
 /// The env file's modification time (unix seconds).
 fn mtime(dir: &Path, env_file: &str) -> Option<i64> {
-    let p = crate::vault_use_routes::jailed_path(dir, env_file).ok()?;
-    let t = std::fs::metadata(p).ok()?.modified().ok()?;
+    let t = super::publish_env::read_env_file(dir, env_file).ok()??.modified?;
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
