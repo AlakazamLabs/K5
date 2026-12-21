@@ -33,7 +33,7 @@ struct Reached {
     bypassrls: bool,
     /// K5's, as [`super::settle::k2_role_sql`] says (records or a mark).
     #[serde(default)]
-    k2: bool,
+    made_here: bool,
     /// Where it owns something or has a right.
     #[serde(default)]
     databases: Vec<String>,
@@ -44,7 +44,7 @@ struct Reached {
 /// doesn't exist gives no row.
 fn reach_sql(pairs: &[(&str, &str)], logins: &[&str]) -> Result<String, OpsError> {
     let lit = |s: &&str| pg_quote_literal(s);
-    let k2 = super::settle::k2_role_sql("r.rolname")?;
+    let made_here = super::settle::k2_role_sql("r.rolname")?;
     // Never an empty VALUES list: no role has an empty name.
     let values: Vec<String> =
         [("", "")].iter().chain(pairs).map(|(l, g)| format!("({}::text, {}::text)", lit(l), lit(g))).collect();
@@ -62,7 +62,7 @@ fn reach_sql(pairs: &[(&str, &str)], logins: &[&str]) -> Result<String, OpsError
              JOIN pg_catalog.pg_auth_members m ON m.member = w.id\n\
          )\n\
          SELECT coalesce(json_agg(json_build_object('login', w.login, 'granted', w.granted, 'role', r.rolname::text,\n\
-           'superuser', r.rolsuper, 'createrole', r.rolcreaterole, 'replication', r.rolreplication, 'bypassrls', r.rolbypassrls, 'k2', ({k2}),\n\
+           'superuser', r.rolsuper, 'createrole', r.rolcreaterole, 'replication', r.rolreplication, 'bypassrls', r.rolbypassrls, 'made_here', ({made_here}),\n\
            'databases', (SELECT coalesce(json_agg(DISTINCT d.datname::text), '[]') FROM pg_catalog.pg_shdepend s JOIN pg_catalog.pg_database d ON d.oid = s.dbid\n\
              WHERE s.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND s.refobjid = r.oid))\n\
            ORDER BY w.login, w.granted, r.rolname::text <> w.granted, r.rolname::text), '[]')\n\
@@ -97,7 +97,7 @@ fn name_problem(r: &Reached, row: &DbRow, own: &K2Roles) -> Option<&'static str>
     // A grant's role is how a workspace shares a database: fine when it is
     // recorded for this database's own workspace and held directly.
     let shared = r.granted == r.role && own.granted_to(&row.project_id, role);
-    ((r.k2 && !shared) || own.made_by_an_agent(role)).then_some(concat!("is a role ", k2_core::product_name!(), " made for a database"))
+    ((r.made_here && !shared) || own.made_by_an_agent(role)).then_some(concat!("is a role ", k2_core::product_name!(), " made for a database"))
 }
 
 fn problem(r: &Reached, row: &DbRow, own: &K2Roles) -> Option<&'static str> {
