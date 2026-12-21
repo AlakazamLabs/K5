@@ -259,6 +259,15 @@ mod tests {
         VmBlock { grant: grant(key, account) }
     }
 
+    /// Root holds its VM lock while a VM's unit starts, so the longest
+    /// start (a stalled jailer, stopped, then killed) ends before another
+    /// op of the node's gives up.
+    #[test]
+    fn a_stalled_start_ends_inside_an_op_s_time_limit() {
+        use crate::admin::vm::{START_SECS, STOP_SECS};
+        assert!(START_SECS + STOP_SECS + 5 <= OP_TIMEOUT.as_secs());
+    }
+
     #[test]
     fn the_start_is_the_grant_s_own_fields_and_is_recorded_first() {
         let r = VmRunner::default();

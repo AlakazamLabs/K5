@@ -45,6 +45,10 @@ pub const MAX_SECS_MAX: u64 = 12 * 3600;
 /// The unit outlives the guest's own limit by this much, then systemd
 /// ends it whatever the guest does (PRD §7.2: `max_secs` + 60).
 pub const RUNTIME_SLACK_SECS: u64 = 60;
+/// How long the VM's unit may take to start: the jailer's setup and fork.
+pub const START_SECS: u64 = 15;
+/// How long it may take to stop before it is killed.
+pub const STOP_SECS: u64 = 5;
 /// Caches one job may attach.
 pub const CACHES_MAX: usize = 4;
 /// The image version's charset and length (`2026.12.03-1`).
@@ -643,6 +647,13 @@ pub fn plan(g: &VerifiedGrant, cfg: &MicroVmConfig, image: &VerifiedImage, uids:
         // nowhere.
         "Type=forking".to_string(),
         format!("PIDFile={}", jail_root.join("firecracker.pid").display()),
+        // The jailer forks within milliseconds. Root holds its VM lock while
+        // it waits, so a stalled one is given up, and killed if it won't
+        // stop, inside an op's own time limit; and only the pid file says
+        // which process the VMM is.
+        format!("TimeoutStartSec={START_SECS}"),
+        format!("TimeoutStopSec={STOP_SECS}"),
+        "GuessMainPID=no".into(),
         "RemainAfterExit=yes".into(),
         "KillMode=control-group".into(),
         "OOMPolicy=stop".into(),
@@ -1358,6 +1369,8 @@ data_dir = "/srv/k2-vm"
         assert!(has("Type=forking"), "{:?}", p.argv);
         assert!(has(&format!("PIDFile={}/firecracker.pid", p.jail_root.display())), "{:?}", p.argv);
         assert!(has("RemainAfterExit=yes"), "its end stays readable");
+        assert!(has("GuessMainPID=no"), "the pid file alone says so");
+        assert!(has("TimeoutStartSec=15") && has("TimeoutStopSec=5"), "a stalled jailer is given up, then killed");
     }
 
     #[test]

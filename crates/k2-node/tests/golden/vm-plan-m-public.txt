@@ -9,6 +9,12 @@ Type=forking
 -p
 PIDFile=/srv/k2-vm/jail/firecracker/4f2a9c1d0e7b4a55c3d8e9f0a1b2c3d4-g1/root/firecracker.pid
 -p
+TimeoutStartSec=15
+-p
+TimeoutStopSec=5
+-p
+GuessMainPID=no
+-p
 RemainAfterExit=yes
 -p
 KillMode=control-group
