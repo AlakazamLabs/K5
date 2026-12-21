@@ -2064,8 +2064,10 @@ fn fc_t18_guide_pages_track_the_grammar() {
     )));
 }
 
+/// A workspace's own folder, named as one is: a skill is written nowhere else.
 fn temp_dot(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("k2-zen-dot-{tag}-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+    let ws = std::env::temp_dir().join(format!("k2-zen-dot-{tag}-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+    let dir = k2_core::workspace_dot_dir(&ws);
     std::fs::create_dir_all(&dir).expect("mkdir dot");
     dir
 }
@@ -2083,7 +2085,7 @@ fn k2_zen_skill_is_seeded_only_where_zen_is_set_up() {
     let text = in_k2_words(&std::fs::read_to_string(skill_path(&dot)).expect("skill"));
     assert!(text.contains("name: k2-zen"), "frontmatter: {}", &text[..text.len().min(300)]);
     assert!(text.contains("k2 zen validate"));
-    let _ = std::fs::remove_dir_all(&dot);
+    let _ = std::fs::remove_dir_all(dot.parent().expect("the workspace"));
 }
 
 #[test]
