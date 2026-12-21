@@ -1676,10 +1676,17 @@ impl Py<'_> {
         let kept = or(at(d, "kept"), empty_dict());
         if truthy(g(&kept, "ref", line::CREATE_KEPT)?) {
             self.print(format!(
-                "kept:     {} as {} (this workspace's default database)",
+                "kept:     {} as {} ({})",
                 st(at(&kept, "ref")),
-                st(at(&kept, "name"))
+                st(at(&kept, "name")),
+                if truthy(at(&kept, "note")) {
+                    st(at(&kept, "note"))
+                } else {
+                    "this workspace's default database".to_string()
+                }
             ));
+        } else if truthy(at(&kept, "note")) {
+            self.print(format!("kept:     {}", st(at(&kept, "note"))));
         } else if truthy(at(&kept, "error")) {
             self.print(format!(
                 "kept:     no DATABASE_URL reference ({})",

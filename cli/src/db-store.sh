@@ -424,9 +424,9 @@ elif verb == "create":
         print("no password shown; %s" % d["dsnHint"])
     kept = d.get("kept") or {}
     if kept.get("ref"):
-        print("kept:     %s as %s (this workspace's default database)" % (kept.get("ref"), kept.get("name")))
-    elif kept.get("error"):
-        print("kept:     no DATABASE_URL reference (%s)" % kept["error"])
+        print("kept:     %s as %s (%s)" % (kept.get("ref"), kept.get("name"), kept.get("note") or "this workspace's default database"))
+    elif kept.get("note") or kept.get("error"):
+        print("kept:     %s" % (kept.get("note") or "no DATABASE_URL reference (%s)" % kept.get("error")))
     cap = d.get("cap") or {}
     if cap:
         print("cap %s/%s used" % (cap.get("used"), cap.get("cap") if cap.get("cap") else "unlimited"))

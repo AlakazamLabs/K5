@@ -63969,11 +63969,11 @@ cmd_schema() {
     {
       "name": "db drop",
       "usage": "k2 db drop --yes [--db <name|id>] [--test] [--json]",
-      "description": "Drop a live database this workspace owns (default: its default database) and its own roles; --test drops only the test database (404 if none). Frees one slot of the cap. Apps connected to it are told; their door refuses it from then.",
+      "description": "Drop a live database this workspace owns and its own roles. Without --db only when it is the workspace's one database; with more it drops nothing and prints the command for each; --test drops only the test database (404 if none). Frees one slot of the cap. Refused (db_in_use) while an App is connected to it or has its compatibility layer on: the error has the commands that take it off. The name is never used again.",
       "args": [],
       "flags": [
         {"name": "--yes", "arg": null, "description": "Required: there is no undo."},
-        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns. Needed when it has more than one."},
         {"name": "--test", "arg": null, "description": "The test database only."},
         {"name": "--json", "arg": null, "description": "{dropped}."}
       ]
@@ -79206,7 +79206,11 @@ HOW MANY (the cap)
   --id or --name, create answers the workspace's default database.
   Create shows no password. For an App: k2 app db connect <app> --db <name>.
   dsn / migrate / dump / restore / drop take `--db <name|id|key>`;
-  without it they act on the default (oldest) database.
+  without it they act on your default (oldest) database, and drop only
+  when it's your only one. These never work on one shared with you.
+  dsn, run, store and the tables/rows routes do, when you have none of
+  your own; store and those routes then say which one and whose it is.
+  After a drop the same key makes a new, empty one under a new name.
 
 --test (disposable scratch; not cap)
   `k2 db create --test` next to the live databases (not counted).
@@ -79220,9 +79224,9 @@ HOW MANY (the cap)
 
 PASSPORT VS OWNERSHIP
   `db_agent_access` (off / read / write, default off) is create-only.
-  It only gates `k2 db create`.
-  list / dsn / migrate / dump / restore / store work when this
-  workspace owns a DB or has a grant covering the verb.
+  It only gates `k2 db create`, and a restore that has to make a DB.
+  list / dsn / run / store work when this workspace owns a DB or has a
+  grant covering the verb. migrate / dump / drop need one it owns.
   Hire `--db-access write` is that passport; it does not mint a DB.
 
 AGENT VERBS (workspace identity from the token)
@@ -79237,7 +79241,7 @@ AGENT VERBS (workspace identity from the token)
     else: run the k2 db grant commands the notes print.
     To try a migration on a copy: dump, k2 db create --id <copy>,
     then restore <file> --db <copy>.
-  k2 db drop --yes [--db <name>] | drop --test --yes
+  k2 db drop --db <name> --yes | drop --test --yes
   k2 store put <name> --id <id> --json '{…}'
 
 OWNER VERBS (agents exit 3)
@@ -116138,9 +116142,9 @@ elif verb == "create":
         print("no password shown; %s" % d["dsnHint"])
     kept = d.get("kept") or {}
     if kept.get("ref"):
-        print("kept:     %s as %s (this workspace's default database)" % (kept.get("ref"), kept.get("name")))
-    elif kept.get("error"):
-        print("kept:     no DATABASE_URL reference (%s)" % kept["error"])
+        print("kept:     %s as %s (%s)" % (kept.get("ref"), kept.get("name"), kept.get("note") or "this workspace's default database"))
+    elif kept.get("note") or kept.get("error"):
+        print("kept:     %s" % (kept.get("note") or "no DATABASE_URL reference (%s)" % kept.get("error")))
     cap = d.get("cap") or {}
     if cap:
         print("cap %s/%s used" % (cap.get("used"), cap.get("cap") if cap.get("cap") else "unlimited"))
@@ -116313,7 +116317,8 @@ AGENT (workspace — identity from token, never body project=)
                                  makes another database (ws_<id>_<client-id>); the same
                                  --id answers the one it made. No --id, no --name: the
                                  workspace's default database, kept in the vault as
-                                 DATABASE_URL (as k2 app install --pg-major does). Shows
+                                 DATABASE_URL (as k2 app install --pg-major does) when
+                                 there is none yet or it was a dropped database's. Shows
                                  no password. For an App: k2 app db connect <app> --db <name>
   create --test                  disposable scratch DB (not cap; owner/cell only)
   create --cluster <name> [--name <db>] [--id <id>]
@@ -116375,7 +116380,10 @@ AGENT (workspace — identity from token, never body project=)
                                  with its rows, and every later migrate is
                                  recorded there too (--no-schema-migrations:
                                  drop it)
-  drop --yes [--db <name|id>]    a live database (default: the default one).
+  drop --yes [--db <name|id>]    a live database. --db may be left out only when it's the
+                                 only one, and an App on it has to come off first (the
+                                 error has the commands). The same --id then makes a new,
+                                 empty one under a new name: a dropped name isn't reused.
                                  --db on migrate/dump/restore/drop: one this
                                  workspace owns (a grant reaches dsn --db only)
   drop --test --yes              test DB only (404 if missing; never the live Skin)
@@ -116424,9 +116432,11 @@ TWO ACTORS
   do not CREATE ROLE / CREATE USER in .k2/db/migrations — roles are
   cluster-wide). Comments may mention FORCE RLS; executable FORCE is Usage.
 
-Passport: db_agent_access (off/read/write, default off) only gates create.
-list/dsn/migrate/dump/restore/drop/store work when this workspace owns a DB
-or has a sql_grants row covering the verb.
+Passport: db_agent_access (off/read/write, default off) only gates create,
+and a restore that has to make the database.
+list/dsn/run/store work when this workspace owns a DB or has a grant that
+covers the verb. migrate/dump/drop are for a DB it owns: with none, they
+say so and name the ones shared with it (not_found, exit 1); restore makes one.
 --test create/dsn/drop and migrator DSN are owner or owning-workspace cell
 only (Connect members and grants: 403). Guests never receive a DSN.
 

@@ -25,7 +25,11 @@ HOW MANY (the cap)
   --id or --name, create answers the workspace's default database.
   Create shows no password. For an App: k2 app db connect <app> --db <name>.
   dsn / migrate / dump / restore / drop take `--db <name|id|key>`;
-  without it they act on the default (oldest) database.
+  without it they act on your default (oldest) database, and drop only
+  when it's your only one. These never work on one shared with you.
+  dsn, run, store and the tables/rows routes do, when you have none of
+  your own; store and those routes then say which one and whose it is.
+  After a drop the same key makes a new, empty one under a new name.
 
 --test (disposable scratch; not cap)
   `k2 db create --test` next to the live databases (not counted).
@@ -39,9 +43,9 @@ HOW MANY (the cap)
 
 PASSPORT VS OWNERSHIP
   `db_agent_access` (off / read / write, default off) is create-only.
-  It only gates `k2 db create`.
-  list / dsn / migrate / dump / restore / store work when this
-  workspace owns a DB or has a grant covering the verb.
+  It only gates `k2 db create`, and a restore that has to make a DB.
+  list / dsn / run / store work when this workspace owns a DB or has a
+  grant covering the verb. migrate / dump / drop need one it owns.
   Hire `--db-access write` is that passport; it does not mint a DB.
 
 AGENT VERBS (workspace identity from the token)
@@ -56,7 +60,7 @@ AGENT VERBS (workspace identity from the token)
     else: run the k2 db grant commands the notes print.
     To try a migration on a copy: dump, k2 db create --id <copy>,
     then restore <file> --db <copy>.
-  k2 db drop --yes [--db <name>] | drop --test --yes
+  k2 db drop --db <name> --yes | drop --test --yes
   k2 store put <name> --id <id> --json '{…}'
 
 OWNER VERBS (agents exit 3)

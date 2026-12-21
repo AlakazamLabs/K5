@@ -1492,11 +1492,11 @@ exit: 0
     {
       "name": "db drop",
       "usage": "k2 db drop --yes [--db <name|id>] [--test] [--json]",
-      "description": "Drop a live database this workspace owns (default: its default database) and its own roles; --test drops only the test database (404 if none). Frees one slot of the cap. Apps connected to it are told; their door refuses it from then.",
+      "description": "Drop a live database this workspace owns and its own roles. Without --db only when it is the workspace's one database; with more it drops nothing and prints the command for each; --test drops only the test database (404 if none). Frees one slot of the cap. Refused (db_in_use) while an App is connected to it or has its compatibility layer on: the error has the commands that take it off. The name is never used again.",
       "args": [],
       "flags": [
         {"name": "--yes", "arg": null, "description": "Required: there is no undo."},
-        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns."},
+        {"name": "--db", "arg": "name|id", "description": "A database this workspace owns. Needed when it has more than one."},
         {"name": "--test", "arg": null, "description": "The test database only."},
         {"name": "--json", "arg": null, "description": "{dropped}."}
       ]
