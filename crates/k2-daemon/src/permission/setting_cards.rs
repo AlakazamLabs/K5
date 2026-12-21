@@ -67,7 +67,7 @@ pub(crate) const SENT_TO: &[&str] = &["connectDbUrl", "pushGatewayUrl", "pushGat
 pub(crate) const REFUSED: &[&str] = &[
     "ownerAccounts", "ownerColor", "ownerAccountPrompt", "ownerDisplayNameCarried", "llmAccountsStorage",
     "postalEnabled", "postalAdminsMayAccept", "k5CliBeta", "k5CliDefaultApplied", "compliance", "adminAgents",
-    "admin_agents", "projects",
+    "admin_agents", "projects", "useAgentPane",
 ];
 
 /// Every other setting: a card, saying what changes.
@@ -76,6 +76,7 @@ pub(crate) const ORDINARY: &[&str] = &[
     "leftPanelOpen", "rightPanelOpen", "leftPanelActiveTab", "rightPanelActiveTab", "leftPanelTabs", "rightPanelTabs",
     "sessionArchiveDays", "workspaceLayouts", "defaultAgent", "defaultModels", "timer", "agenticSystemsEnabled",
     "keepDaemonOnQuit", "claudeAuthAutoRefresh", "lastActiveProjectId", "lastActiveWorkspaceId", "activeWindowHours",
+    "paneSilenceWindowHours",
     "ownerDisplayName", "ownerTimezone", "orgChart", "orgChartNight", "computePreview", "usageSingleRecord",
     "usageSingleRecordDefaultApplied", "dbRolesNoticeDone", "usageAntigravityLimits", "usageAntigravityTokens", "agentProcessNames",
     "ciPreview", "voiceRoomsPreview", "homeChat", "homeChatPush", "homeChatPushPreviews", "linkPreviews",

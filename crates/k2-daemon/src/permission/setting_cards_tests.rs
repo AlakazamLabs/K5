@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use k2_core::app_settings::{self, AppSettings};
+use k2_core::pane::settings::PaneSettings;
 use k2_core::permission::request::RequestState;
 use serde::de::{self, Visitor};
 use serde_json::json;
@@ -42,12 +43,43 @@ impl<'de> de::Deserializer<'de> for Fields<'_> {
     }
 }
 
+/// The settings' own fields, as their JSON spells them. The pane's settings
+/// are flattened in, and serde names no fields for a struct that has such a
+/// part: the pane's come from its own struct, the rest from the source.
+fn own_fields() -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let read = <PaneSettings as serde::Deserialize>::deserialize(Fields(&mut keys)).expect_err("only its fields are read");
+    assert_eq!(read.to_string(), "read");
+    let source = include_str!("../../../k2-core/src/app_settings.rs").replace("\r\n", "\n");
+    let fields = source.split_once("pub struct AppSettings {\n").expect("the settings").1.split_once("\n}").expect("their end").0;
+    let mut serde = String::new();
+    for line in fields.lines().map(str::trim) {
+        if line.starts_with("#[serde(") {
+            serde.push_str(line);
+        }
+        let Some((name, _)) = line.strip_prefix("pub ").and_then(|l| l.split_once(':')) else { continue };
+        let said = std::mem::take(&mut serde);
+        if said.contains("flatten") {
+            continue;
+        }
+        let renamed = said.split_once("rename = \"").and_then(|(_, r)| r.split_once('"')).map(|(r, _)| r.to_string());
+        keys.insert(renamed.unwrap_or_else(|| {
+            let mut words = name.split('_');
+            let first = words.next().unwrap_or_default().to_string();
+            words.fold(first, |said, w| format!("{said}{}{}", w[..1].to_uppercase(), &w[1..]))
+        }));
+    }
+    let stored = serde_json::to_value(AppSettings::default()).expect("the settings");
+    for key in stored.as_object().expect("an object").keys() {
+        assert!(keys.contains(key), "{key} is stored, and not among the fields read here");
+    }
+    keys
+}
+
 /// Every key `/cli/settings/update` reads: the settings' own fields, the
 /// keys its handler gates, and the ones it reads by name.
 fn every_key() -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    let read = <AppSettings as serde::Deserialize>::deserialize(Fields(&mut keys)).expect_err("only its fields are read");
-    assert_eq!(read.to_string(), "read");
+    let mut keys = own_fields();
     assert!(keys.len() > 100 && keys.contains("apiEnabled"), "the settings' fields: {keys:?}");
     keys.extend(OWNER_ONLY_KEYS.iter().chain(REMOTE_ACCESS_KEYS).chain(app_settings::ADMIN_AGENTS_KEYS).map(|k| k.to_string()));
     keys.insert(crate::cross_brand_clients::CONFIRM_KEY.to_string());

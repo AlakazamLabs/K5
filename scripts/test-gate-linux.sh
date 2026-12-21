@@ -63,6 +63,7 @@ ALLOWLIST=(
   "agent_fence::codex_tests::fenced_codex_runs_turns_on_a_real_kernel" # Codex under a real Landlock fence with the stand-in API; the fence Codex job runs it
   "agent_fence::device_tests::terminal_devices_in_the_cgroup" # root on a throwaway box: attaches a cgroup device program
   "agent_fence::env_tests::a_session_variable_acts_only_after_the_fence_on_a_real_kernel" # a real Landlock fence in a child process
+  "agent_fence::launcher_tests::a_fenced_pane_runs_its_symlinked_vendor_cli_on_a_real_kernel" # a real Landlock fence in a child process
   "agent_fence::launcher_tests::a_fenced_process_runs_a_symlinked_launcher_on_a_real_kernel" # a real Landlock fence in a child process
   "agent_fence::program_tests::a_fenced_build_uses_its_own_caches_on_a_real_kernel" # a real fenced cargo build and pip install on Linux (a compute job)
   "agent_fence::program_tests::a_fenced_process_cant_change_program_folders_on_a_real_kernel" # a real Landlock fence on Linux (a compute job)
@@ -76,6 +77,7 @@ ALLOWLIST=(
   "agent_sockblock::run_tests::role_bench" # child process for cost_bench
   "agent_sockblock::run_tests::role_client" # child process for the in-process block tests
   "agent_sockblock::run_tests::role_helper" # child process for the in-process block tests
+  "agent_sockblock::run_tests::role_peer" # child process for the listener-pid test
   "cli_folder_trust::gate::tests::a5_child_tracked_with_a_failing_git" # child process for committed_local_settings_are_flagged_when_git_cannot_run
   "disk_full_child" # thread_store_disk_full: child process for a_write_error_heals_without_a_restart_and_loses_nothing
   "git::write_tests::child_commit_without_identity" # child process for commit_matches_git_and_needs_an_identity

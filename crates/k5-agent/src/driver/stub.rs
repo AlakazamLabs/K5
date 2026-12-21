@@ -515,4 +515,3 @@ fn play(
     }
     end(if stop() { TurnOutcome::Interrupted } else { TurnOutcome::Ok }, &mut open_items);
 }
-

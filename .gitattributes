@@ -7,8 +7,13 @@
 # files there mix CRLF and LF).
 src/renderer/zen-lib/** -text
 # The notices' checked-in upstream licence files keep their exact bytes:
-# each is pinned by sha256 in its SOURCE.toml (one is CRLF).
-scripts/notices/clarify/** -text
+# each is pinned by sha256 in its SOURCE.toml (one is CRLF, and some end
+# lines with spaces, so whitespace checks skip them).
+scripts/notices/clarify/** -text -whitespace
+# The notices supplement holds such files whole, and one test fixture is an
+# upstream licence text.
+scripts/notices/supplement.md -whitespace
+tests/packaging/fixtures/notices-mpl/*.LICENSE.txt -whitespace
 
 # The shiki grammars' licence texts and the MPL ones' source files keep their
 # exact upstream bytes (NOTICE.md records each one's sha256; seven of the
