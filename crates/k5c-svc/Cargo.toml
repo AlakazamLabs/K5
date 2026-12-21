@@ -10,6 +10,10 @@ description = "The compute service on one host: an HTTP API that runs commands i
 [lib]
 path = "src/lib.rs"
 
+[[bin]]
+name = "k5c-svc"
+path = "src/main.rs"
+
 [dependencies]
 # Root's executor socket (job_request), the grant and VM types, and the
 # guest session: the same code k2-node's own process runs.

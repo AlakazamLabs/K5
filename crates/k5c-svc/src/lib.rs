@@ -17,12 +17,13 @@
 //! - [`runlog`]: a run's output on disk; [`logdisk`]: what all of them may
 //!   hold there.
 //! - [`kill`]: the service-wide kill switch.
-//! - [`http`]: the API.
+//! - [`http`]: the API; [`admin`]: the commands on the box.
 //!
 //! A run's env is held in memory only. It is never written to the database,
 //! a file or a log, so a restart ends every open run.
 #![cfg(unix)]
 
+pub mod admin;
 pub mod config;
 pub mod grant;
 pub mod http;
