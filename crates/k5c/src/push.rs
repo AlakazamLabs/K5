@@ -656,12 +656,29 @@ mod tests {
         assert!(p.fits().unwrap_err().to_string().contains(".."));
     }
 
+    /// A file of `size` with nothing in it, that takes no disk. NTFS keeps
+    /// room for all of a file unless it's marked sparse first.
+    fn hole(p: &Path, size: u64) {
+        let f = fs::File::create(p).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::{Ioctl::FSCTL_SET_SPARSE, IO::DeviceIoControl};
+            let (none, mut n) = (std::ptr::null_mut(), 0);
+            // SAFETY: an open file's handle, no buffers, and a place for the
+            // count that outlives the call.
+            let ok = unsafe { DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE, none, 0, none, 0, &mut n, std::ptr::null_mut()) };
+            assert!(ok != 0, "mark it sparse: {}", io::Error::last_os_error());
+        }
+        f.set_len(size).unwrap();
+    }
+
     #[test]
     fn a_huge_or_sparse_file_is_refused_without_being_read() {
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join("a"), b"a").unwrap();
-        // A hole: no disk is used, and none of it may be read either.
-        fs::File::create(d.path().join("disk.img")).unwrap().set_len(1 << 40).unwrap();
+        // None of it may be read either.
+        hole(&d.path().join("disk.img"), 1 << 40);
         let dir = d.path().to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(plan(&dir, None, &Options::default(), Own::default()).err()));
