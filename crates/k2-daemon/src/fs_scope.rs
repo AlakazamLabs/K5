@@ -81,6 +81,7 @@ pub const OTHER_ROUTES: &[&str] = &[
     "/cli/chat/session-path",
     "/cli/chat/storage-paths",
     "/cli/clone/bundle",
+    "/cli/clone/pack",
     "/cli/clone/unpack",
     "/cli/db/migrate",
     "/cli/inbox",
@@ -179,6 +180,9 @@ pub enum Want {
     Path(&'static str),
     /// A path whose folder a copy follows links in (walked for links).
     Tree(&'static str),
+    /// A workspace a clone packs (bundled here or pulled from elsewhere): the
+    /// links the clone follows are checked.
+    Packed(&'static str),
     /// Where an output lands next to this path: its folder, lexically and
     /// as resolved (a duplicate, a zip, an extracted folder).
     FolderOf(&'static str),
@@ -302,8 +306,9 @@ pub fn rule(path: &str) -> Option<Rule> {
         | "/cli/sessions/v2/refresh" | "/cli/publish/run" => Rule::Names(&[Path("cwd")]),
         // An agent launched with a command line of the caller's: Admin.
         "/cli/agents/launch" => Rule::Names(&[Absent("command")]),
-        // Packing a folder reads all of it; unpacking registers a new one.
-        "/cli/clone/bundle" => Rule::Names(&[Tree("project_path")]),
+        // Packing a workspace reads all of it, for a bundle and for a pull
+        // alike; unpacking registers a new one.
+        "/cli/clone/bundle" | "/cli/clone/pack" => Rule::Names(&[Packed("project_path")]),
         "/cli/clone/unpack" => Rule::Refuse(Category::RegisterWorkspace),
         // Migration files: in the workspace's folder.
         "/cli/db/migrate" => Rule::Names(&[WsRel("dir")]),
@@ -537,8 +542,9 @@ impl Reach {
         self.refusal_from(real, None)
     }
 
-    /// [`Reach::refusal_for`], for what is reached from `own`, a workspace's
-    /// own K2 folder that is being read whole: that folder is no reason.
+    /// [`Reach::refusal_for`], for what is in `own`, a folder in a workspace
+    /// that is being read whole: that it is in there is no reason (its own K2
+    /// folder).
     fn refusal_from(&self, real: &Path, own: Option<&Path>) -> Option<Category> {
         let fence = k2_core::agent_fence::AgentReach {
             home: &self.home,
@@ -650,6 +656,24 @@ impl Reach {
     }
 }
 
+impl Reach {
+    /// A workspace a clone packs: what each link the clone follows leads to is
+    /// in reach, or in the workspace itself (all of it is packed). A linked
+    /// folder the clone leaves out isn't asked about.
+    pub fn check_packed(&self, real: &Path, carry_secrets: bool) -> Result<(), Category> {
+        let links = k2_core::clone::links_taken(real, carry_secrets).map_err(|_| Category::OutsideWorkspace)?;
+        for link in links {
+            // Gone since: nothing is packed for it.
+            let Ok(target) = dunce::canonicalize(&link) else { continue };
+            let within = target.starts_with(real).then(|| target.parent()).flatten();
+            if let Some(c) = self.refusal_from(&target, within) {
+                return Err(c);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The strings a field names: a string, or each string of an array.
 fn strings(v: Option<&serde_json::Value>) -> Vec<String> {
     // A number or a true/false is read as text too: the catch-all routes
@@ -706,6 +730,14 @@ pub fn check_wants(
                 for raw in values(f, query, body) {
                     let real = reach.check(&raw)?;
                     reach.check_tree(&real)?;
+                }
+            }
+            Want::Packed(f) => {
+                // As the clone reads it: anything but a plain true is no.
+                let secrets = body.and_then(|b| b.get("carry_secrets")).and_then(serde_json::Value::as_bool).unwrap_or(false);
+                for raw in values(f, query, body) {
+                    let real = reach.check(&raw)?;
+                    reach.check_packed(&real, secrets)?;
                 }
             }
             Want::FolderOf(f) => {

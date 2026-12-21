@@ -100,6 +100,22 @@ pub fn inventory(project_path: &str, opts: CloneOptions) -> Result<CloneInventor
     })
 }
 
+/// The links in the workspace at `project` that a clone follows: each link to
+/// a file it takes (as that file's bytes), and an agent folder ([`AGENT_DOT_DIRS`])
+/// that is a link. Any other linked folder is left out of a clone, and so is
+/// a link the secret scrub holds back unless `carry_secrets`. The same walk as
+/// [`inventory`]'s, so the two agree.
+pub fn links_taken(project: &Path, carry_secrets: bool) -> Result<Vec<PathBuf>, String> {
+    let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let mut out: Vec<PathBuf> = AGENT_DOT_DIRS.iter().map(|d| project.join(d)).filter(|d| is_link(d) && d.is_dir()).collect();
+    // With the secrets: no file is read here but a link the scrub is asked of.
+    let opts = CloneOptions { carry_secrets: true, ..Default::default() };
+    let mut entries = Vec::new();
+    collect_workspace(project, &opts, &mut entries, &mut Vec::new())?;
+    out.extend(entries.into_iter().filter(|e| is_link(&e.abs_path) && (carry_secrets || classify_secret(&e.rel_path, &e.abs_path).is_none())).map(|e| e.abs_path));
+    Ok(out)
+}
+
 /// Canonicalize the project path. Falls back to an absolutized
 /// (non-canonical) form if the path doesn't yet exist on disk, so the
 /// caller still gets a stable SLUG.

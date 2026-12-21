@@ -288,6 +288,65 @@ fn a_copied_folder_with_a_link_inside_its_own_k2_folder_is_taken() {
     assert_eq!(r.check(&rig.s(&old)), Err(Category::WorkspaceConfig));
 }
 
+/// Bundling a workspace and packing it for a pull have one rule: the links
+/// the clone follows, and no others, must be in reach.
+#[cfg(unix)]
+#[test]
+fn a_clones_pack_follows_the_same_links_as_its_bundle() {
+    let m = Scoped { username: "mia".into(), role: Role::Member };
+    for p in ["/cli/clone/bundle", "/cli/clone/pack"] {
+        assert_eq!(head(p, Some(&m)), Head::Check(&[Want::Packed("project_path")]), "{p}");
+        assert_eq!(head(p, None), Head::Pass, "{p}: the owner token, an Owner and an Admin");
+    }
+    let rig = Rig::new();
+    let next = rig.home.join("next");
+    for d in [rig.ws.join(".k2/agent"), rig.ws.join("node_modules/x"), next.join(".k2/agent"), rig.home.join("sync/.claude")] {
+        std::fs::create_dir_all(&d).expect("folder");
+        std::fs::write(d.join("ROLE.md"), "text").expect("file");
+    }
+    std::fs::write(next.join("shared.md"), "text").expect("file");
+    std::fs::write(rig.ws.join(".gitignore"), "ignored\n").expect("ignore");
+    std::fs::write(rig.home.join("other/.env"), "A=1").expect("env");
+    let r = Reach::with_roots(vec![rig.ws.clone(), next.clone()]);
+    let ask = |secrets: Option<bool>| {
+        let mut body = serde_json::json!({ "project_path": rig.s(&rig.ws) });
+        if let Some(on) = secrets {
+            body["carry_secrets"] = serde_json::json!(on);
+        }
+        check_wants(&r, &[Want::Packed("project_path")], &HashMap::new(), Some(&body))
+    };
+    let (key, out) = (rig.home.join(".ssh/id"), rig.home.join("other"));
+    // (the link, what it leads to, the answer)
+    for (at, to, want) in [
+        ("AGENTS.md", rig.ws.join(".k2/agent/ROLE.md"), Ok(())),
+        (".k2/agent/AGENTS.md", rig.ws.join("inside.txt"), Ok(())),
+        ("shared.md", next.join("shared.md"), Ok(())),
+        ("folder", out.clone(), Ok(())),
+        ("keys", rig.home.join(".ssh"), Ok(())),
+        ("gone", out.join("no-such"), Ok(())),
+        ("ignored", key.clone(), Ok(())),
+        ("node_modules/x/key", key.clone(), Ok(())),
+        (".env", out.join(".env"), Ok(())),
+        ("x.txt", out.join("x.txt"), Err(Category::OutsideWorkspace)),
+        ("sub/id", key.clone(), Err(Category::Credentials)),
+        (".k2/agent/id", key, Err(Category::Credentials)),
+        ("token", rig.home.join(".k2/token"), Err(Category::K2Home)),
+        ("theirs.md", next.join(".k2/agent/ROLE.md"), Err(Category::WorkspaceConfig)),
+        (".claude", rig.home.join("sync/.claude"), Err(Category::OutsideWorkspace)),
+    ] {
+        link(&to, &rig.ws.join(at));
+        assert_eq!(ask(None), want, "{at} to {}", to.display());
+        if at == ".env" {
+            assert_eq!(ask(Some(false)), Ok(()), "held back");
+            assert_eq!(ask(Some(true)), Err(Category::OutsideWorkspace), "taken with the secrets");
+        }
+        std::fs::remove_file(rig.ws.join(at)).expect("the link");
+    }
+    // Only a workspace in reach is packed.
+    let body = serde_json::json!({ "project_path": rig.s(&out) });
+    assert_eq!(check_wants(&r, &[Want::Packed("project_path")], &HashMap::new(), Some(&body)), Err(Category::OutsideWorkspace));
+}
+
 #[test]
 fn fields_are_read_from_the_query_and_the_body() {
     let rig = Rig::new();

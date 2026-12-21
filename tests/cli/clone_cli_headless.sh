@@ -8,7 +8,7 @@
 # back and the D4 confirm refusal; the clone gate (Can clone off → 403
 # clone_not_allowed on every door, master switch off → pack refused for a
 # Member, the owner never blocked; with Can clone on, which links a Member's
-# bundle may follow, and where a Member's pull stops); Owner-only
+# bundle and pack may follow, and where a Member's pull stops); Owner-only
 # settings key and set-can-clone; whoami fields; proposals (a person proposes, lists, denies);
 # a passport is refused by the CLI's person guard.
 #
@@ -202,6 +202,9 @@ echo "== a Member with Can clone on =="
 mkdir -p "$BHOME/pulled"
 links="$(cd "$WS" && find . -type l | sort | tr '\n' ' ')"
 echo "  links in the workspace: ${links:-none}"
+mkdir -p "$AHOME/elsewhere"
+echo "elsewhere" > "$AHOME/elsewhere/away.txt"
+ln -s "$AHOME/elsewhere" "$WS/linked"
 expect_eq "member bundles the workspace, its own links included" "$(post_status "$PA" "/cli/clone/bundle?token=$MEM" "{\"project_path\":\"$WS\"}")" "200"
 before="$(ls "$BHOME/pulled")"
 set +e
@@ -212,11 +215,9 @@ expect_eq "CLI pull by a member stops at the download" "$rc" "3"
 expect_has "the refusal's code" "$(cat "$SANDBOX/err")" "fs_outside_workspace"
 expect_has "the refusal's hint, not the one of a link that leads out" "$(cat "$SANDBOX/err")" "Ask an Admin or the owner. "
 expect_eq "nothing new on B" "$(ls "$BHOME/pulled")" "$before"
-# A link to a file outside the workspace stops a member's bundle.
-mkdir -p "$AHOME/elsewhere"
-echo "elsewhere" > "$AHOME/elsewhere/away.txt"
+# A link to a file outside the workspace stops a member's bundle and pack.
 ln -s "$AHOME/elsewhere/away.txt" "$WS/away.txt"
-for door in bundle; do
+for door in bundle pack; do
     expect_eq "a link out: member's $door refused" "$(post_status "$PA" "/cli/clone/$door?token=$MEM" "{\"project_path\":\"$WS\"}")" "403"
     expect_has "a link out: $door says where it leads" "$(cat "$SANDBOX/body")" "outside_workspace"
 done
@@ -224,11 +225,12 @@ done
 owned="$(kb clone from "http://127.0.0.1:$PA:salesws" --token "$TA" --dest "$BHOME/pulled" --blank CC_API_KEY --yes --json)"
 ODEST="$(printf '%s' "$owned" | jget destPath)"
 expect_eq "the owner's pull takes the linked file" "$(cat "$ODEST/away.txt")" "elsewhere"
+[ ! -e "$ODEST/linked" ] && ok "a linked folder outside stays behind" || bad "a linked folder outside travelled"
 for l in $links; do
     real="$(python3 -c 'import os,sys; r=os.path.realpath; print(os.path.relpath(r(sys.argv[2]), r(sys.argv[1])))' "$WS" "$WS/$l")"
     [ -e "$ODEST/$real" ] && ok "$real, which $l leads to, came along" || bad "$real, which $l leads to, is missing in the pull"
 done
-rm "$WS/away.txt"
+rm "$WS/away.txt" "$WS/linked"
 
 echo "== master switch =="
 st="$(post_status "$PA" "/cli/settings/update?token=$MEM" '{"allowClonePersonalComputers":false}')"

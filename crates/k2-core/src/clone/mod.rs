@@ -55,7 +55,7 @@ pub use bundle::{build_bundle, build_bundle_with_extras, read_manifest_from_bund
 pub use identity::{
     apply_clone_identity, capture_chat_pins, capture_pinned_chat, session_ids_from_entries,
 };
-pub use inventory::inventory;
+pub use inventory::{inventory, links_taken};
 pub use repair::{
     migrate_legacy_slug_dirs, repair_cloned_session_paths, ProjectRepair, RepairReport,
     SlugMigration, SlugMigrationReport,

@@ -786,9 +786,27 @@ async fn routes_that_name_a_folder_take_only_workspace_folders() {
         k2_core::workspace::skill_regen::link_old_cli_skill(&dot);
         register(&rig.home.join("skilled"), "skilled");
         assert_eq!(dot.join("skills/k2-cli").is_symlink(), k2_core::brand::BRAND_ID == "k5", "brand k5 leaves a link");
-        assert_passed_gate(&post(port, "/cli/clone/bundle", m, &serde_json::json!({ "project_path": rig.p("skilled") })), "clone/bundle of the workspace");
-        std::os::unix::fs::symlink(rig.home.join(".ssh"), dot.join("skills/out")).expect("a link out");
-        assert_outside(&post(port, "/cli/clone/bundle", m, &serde_json::json!({ "project_path": rig.p("skilled") })), "credentials", "clone/bundle with a link out");
+        // A linked folder is left out of a clone.
+        std::os::unix::fs::symlink(rig.home.join("other"), rig.home.join("skilled/linked")).expect("a linked folder");
+        let ask = |route: &str, tok: &str| post(port, route, tok, &serde_json::json!({ "project_path": rig.p("skilled") }));
+        for route in ["/cli/clone/bundle", "/cli/clone/pack"] {
+            let r = ask(route, m);
+            assert_eq!(r.status, 200, "{route} by a Member: {}", r.body);
+        }
+        // A link to a file is packed as that file: out of reach, both say so
+        // in the same words.
+        std::os::unix::fs::symlink(rig.home.join("other/x.txt"), rig.home.join("skilled/out.txt")).expect("a link out");
+        let (bundle, pack) = (ask("/cli/clone/bundle", m), ask("/cli/clone/pack", m));
+        assert_outside(&bundle, "outside_workspace", "clone/bundle with a link out");
+        assert_outside(&pack, "outside_workspace", "clone/pack with a link out");
+        assert_eq!(bundle.json(), pack.json(), "the same words");
+        // The owner's and an Admin's clone take it.
+        for tok in [OWNER, rig.admin.as_str()] {
+            for route in ["/cli/clone/bundle", "/cli/clone/pack"] {
+                let r = ask(route, tok);
+                assert_eq!(r.status, 200, "{route}: {}", r.body);
+            }
+        }
     }
     let r = post(port, "/cli/db/migrate", m, &serde_json::json!({ "workspace": "fsws-sweep", "dir": "../../other" }));
     assert_outside(&r, "outside_workspace", "db/migrate dir climbing out");
