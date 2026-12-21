@@ -668,51 +668,21 @@ pub struct BriefInfo {
 
 /// Write `.k2/sidecars/<slug>/BRIEF.md` atomically with mode 0600. The
 /// first write also drops `.k2/sidecars/.gitignore` (`*`), so briefs are
-/// never committed in a workspace that tracks `.k2/`.
+/// never committed in a workspace that tracks `.k2/`. The folders are made
+/// and both files written in the workspace only, never through a link.
 pub fn write_brief(project_path: &Path, slug: &str, text: &str) -> Result<BriefInfo, String> {
+    use crate::confined_fs::{write_new_file, write_private_file, NewFile};
+    use crate::workspace::own_file;
     check_brief(text).map_err(|e| e.hint)?;
     let root = crate::workspace_dir::workspace_dot_dir(project_path).join("sidecars");
     let dir = root.join(slug);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let ignore = root.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(&ignore, "*\n").map_err(|e| format!("write {}: {e}", ignore.display()))?;
-    }
-    let target = dir.join("BRIEF.md");
-    let tmp = dir.join(format!(".BRIEF.md.{}.tmp", uuid::Uuid::new_v4()));
-    {
-        use std::io::Write;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp).map_err(|e| format!("write brief: {e}"))?;
-        // Windows has no mode bits: owner-only DACL while it is still empty
-        // (the rename below keeps it), as 0600 does on Unix.
-        #[cfg(windows)]
-        crate::private_fs::make_private_file(&tmp).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("write brief: {e}")
-        })?;
-        f.write_all(text.as_bytes()).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("write brief: {e}")
-        })?;
-        f.sync_all().ok();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("chmod brief: {e}"))?;
-    }
-    std::fs::rename(&tmp, &target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename brief: {e}")
-    })?;
+    let project = project_path.to_string_lossy();
+    own_file::make_dir(&project, &dir)?;
+    let failed = |e: std::io::Error| format!("write brief: {e}");
+    let (top, ignore) = own_file::place(&project, &root.join(".gitignore"))?;
+    write_new_file(&top, &ignore, b"*\n").map_err(failed)?;
+    let (top, brief) = own_file::place(&project, &dir.join("BRIEF.md"))?;
+    write_private_file(&top, &brief, text.as_bytes(), NewFile::Private).map_err(failed)?;
     let (bytes, sha12) = brief_digest(text);
     Ok(BriefInfo {
         rel_path: brief_rel_path(slug),

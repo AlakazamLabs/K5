@@ -1460,3 +1460,163 @@ fn a_rejected_review_moves_only_the_workspaces_own_items() {
         ask().expect("a feedback file");
     }
 }
+
+/// A sidecar's brief goes in the workspace's own folder, and a link at the
+/// brief's or the ignore file's name is never written through.
+#[test]
+fn a_brief_is_written_only_in_the_workspace() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Place::new("sandboxed");
+    let dir = p.ws.join(".k2/sidecars");
+    let out = p.home.path().join("notes/sidecars");
+    fs::create_dir_all(&out).unwrap();
+    symlink(&out, &dir).unwrap();
+    assert!(crate::sidecar::write_brief(&p.ws, "a", "mine").is_err(), "a folder that leads out");
+    fs::remove_file(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    symlink(&out, dir.join("a")).unwrap();
+    assert!(crate::sidecar::write_brief(&p.ws, "a", "mine").is_err(), "its own folder leads out");
+    symlink(out.join("ignore"), dir.join(".gitignore")).unwrap();
+    fs::create_dir_all(dir.join("b")).unwrap();
+    symlink(out.join("brief"), dir.join("b/BRIEF.md")).unwrap();
+    let _ = crate::sidecar::write_brief(&p.ws, "b", "mine");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "nothing written outside");
+    crate::sidecar::write_brief(&p.ws, "c", "mine").expect("written");
+    let made = dir.join("c/BRIEF.md");
+    assert_eq!(fs::read_to_string(&made).unwrap(), "mine");
+    assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// A home folder that is the workspace: its own files in the product's
+/// folder are written and moved as in any workspace, and what the product
+/// keeps there (`agents`) isn't an agent of it to delete.
+#[test]
+fn a_home_workspace_never_deletes_the_products_own_folders() {
+    let home = TempHome::new();
+    let used = crate::paths::k2_home();
+    let at = fs::canonicalize(home.path()).unwrap();
+    let path = at.to_string_lossy().into_owned();
+    let kept = used.join("agents/billing/tmp");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(used.join("agents/billing/AGENT.md"), "theirs\n").unwrap();
+    let dot = at.join(used.file_name().unwrap());
+    assert!(own_dir(&path, &dot.join("agents/billing")).is_err());
+    assert!(crate::workspace::agent::delete_inner(&path, "billing", true).is_err());
+    assert!(kept.is_dir());
+
+    fs::create_dir_all(dot.join("skills/helper")).unwrap();
+    own_dir(&path, &dot.join("skills/helper")).expect("a skill of its own");
+    crate::sidecar::write_brief(&at, "gardens", "Do it.\n").expect("a brief");
+    assert_eq!(fs::read_to_string(dot.join("sidecars/gardens/BRIEF.md")).unwrap(), "Do it.\n");
+    fs::write(at.join("CLAUDE.md"), "mine\n").unwrap();
+    crate::workspace::harness::disable_workspace_claude_md(path.clone()).expect("moved");
+    assert!(!at.join("CLAUDE.md").exists());
+    assert_eq!(fs::read_to_string(dot.join("CLAUDE.md.disabled")).unwrap(), "mine\n");
+}
+
+/// Everything K2 does in a workspace's dot folder and its inbox, for the
+/// layouts below: which of it worked.
+fn a_day_in(p: &Place) -> Vec<(&'static str, bool)> {
+    let path = p.path();
+    let dot = crate::workspace_dot_dir(p.path());
+    let work = |f: &str| crate::workspace::scheduler::agent_work_dir(&path, "billing", f);
+    let said = |r: Result<PathBuf, String>| r.map(|at| fs::read_to_string(at).is_ok_and(|t| t.contains("mine"))).unwrap_or(false);
+    let inbox = |id: &str| -> bool {
+        let _ = make_dir(&path, &dot.join("inbox"));
+        write(&path, &dot.join("inbox").join(format!("{id}.md")), "# Item\n\nmine\n").is_ok()
+    };
+    let mut did = vec![
+        ("role written", write(&path, &p.role, "---\nname: billing\ntype: custom\n---\n\nmine\n").is_ok()),
+        ("role read", p.body().is_ok_and(|t| t.is_some_and(|t| t.contains("mine")))),
+        ("skill made", crate::skills::crud::create(&path, "helper", None).is_ok()),
+        ("skill read", crate::skills::crud::profile(&path, "helper").is_ok()),
+        ("skill deleted", crate::skills::crud::remove(&path, "helper").is_ok()),
+        ("item made", inbox("ONE")),
+        ("item moved", said(crate::inbox::move_item(&p.ws, "ONE", "later"))),
+        ("item deleted", crate::inbox::delete(&p.ws, "ONE").is_ok()),
+        ("brief", crate::sidecar::write_brief(&p.ws, "side", "mine").is_ok()),
+    ];
+    let task = write(&path, &work("active").join("task.md"), "---\ntitle: Task\n---\n\nmine\n").is_ok();
+    did.push(("item completed", task && crate::workspace::reviews::agent_complete(path.clone(), "billing".into(), "task.md".into()).is_ok()));
+    let back = crate::workspace::reviews::review_reject(path.clone(), "billing".into(), Some("why".into()), "ada").is_ok();
+    did.push(("review rejected", back && work("inbox").join("task.md").exists() && !work("done").join("task.md").exists()));
+    // Every skill and AGENTS.md written again, as at a start.
+    let _ = fs::remove_file(dot.join("AGENTS.md"));
+    let _ = crate::workspace::skill_regen::regenerate_workspace_skill(path.clone());
+    did.push(("skills regenerated", dot.join("AGENTS.md").is_file()));
+    let locked = crate::workspace::session::k2_agents_lock(path.clone(), "billing".into(), None, None).is_ok();
+    did.push(("locked", locked));
+    did.push(("unlocked", locked && crate::workspace::session::k2_agents_unlock(path, "billing".into()).is_ok()));
+    did
+}
+
+/// A person keeps `.k2` in a synced folder or on another disk, and links it
+/// into the workspace: K2 works there as in any other, unless the workspace
+/// is held to its folder. Then nothing is read or written there.
+#[test]
+fn a_workspace_with_its_dot_folder_elsewhere_works_unless_it_is_held() {
+    let plain = a_day_in(&Place::new("off"));
+    assert!(plain.iter().all(|(_, ok)| *ok), "{plain:?}");
+    for (mode, works) in [("off", true), ("sandboxed", false), ("fence", false)] {
+        let p = Place::new(mode);
+        fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+        let out = p.linked_dir(".k2", "sync/billing");
+        fs::create_dir_all(out.join("agent")).unwrap();
+        let did = a_day_in(&p);
+        assert!(did.iter().all(|(_, ok)| *ok == works), "{mode}: {did:?}");
+        assert!(fs::symlink_metadata(p.ws.join(".k2")).unwrap().file_type().is_symlink(), "{mode}: the link stays");
+        if works {
+            assert!(fs::read_to_string(out.join("agent/ROLE.md")).unwrap().contains("mine"));
+            assert!(out.join("sidecars/side/BRIEF.md").is_file());
+        } else {
+            assert_eq!(fs::read_dir(out.join("agent")).unwrap().count(), 0, "{mode}");
+            assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "{mode}: nothing made there");
+        }
+    }
+}
+
+/// The same with `.k2/inbox` alone elsewhere.
+#[test]
+fn a_workspace_with_its_inbox_elsewhere_works_unless_it_is_held() {
+    let items = ["item made", "item moved", "item deleted"];
+    for (mode, works) in [("off", true), ("sandboxed", false), ("fence", false)] {
+        let p = Place::new(mode);
+        let out = p.linked_dir(".k2/inbox", "sync/inbox");
+        let did = a_day_in(&p);
+        assert!(did.iter().all(|(what, ok)| *ok == (works || !items.contains(what))), "{mode}: {did:?}");
+        assert!(out.is_dir() && fs::symlink_metadata(p.ws.join(".k2/inbox")).unwrap().file_type().is_symlink(), "{mode}");
+        if !works {
+            assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "{mode}");
+        }
+    }
+}
+
+/// Elsewhere is never the product's own folder, a credential folder or a
+/// workspace that is held; a link to nothing is said.
+#[test]
+fn a_dot_folder_elsewhere_is_in_no_closed_place() {
+    for to in [".k2/x", ".k5/x", ".ssh/x", ".config/gh/x", "fenced/.k2", "boxed/sub"] {
+        let p = Place::new("off");
+        for (id, mode, boxed) in [("fenced", "fence", None), ("boxed", "off", Some("overlay"))] {
+            fs::create_dir_all(p.home.path().join(id)).unwrap();
+            crate::db::shared()
+                .lock()
+                .execute(
+                    "INSERT INTO projects (id, path, name, handle, isolation_mode, sandbox_fs_mode) VALUES (?1, ?2, ?1, ?1, ?3, ?4)",
+                    rusqlite::params![id, p.home.path().join(id).to_string_lossy(), mode, boxed],
+                )
+                .unwrap();
+        }
+        fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+        let out = p.linked_dir(".k2", to);
+        fs::create_dir_all(out.join("agent")).unwrap();
+        assert!(a_day_in(&p).iter().all(|(_, ok)| !*ok), "{to}: {:?}", a_day_in(&p));
+        assert_eq!(fs::read_dir(out.join("agent")).unwrap().count(), 0, "{to}");
+    }
+    let p = Place::new("off");
+    fs::remove_dir_all(p.ws.join(".k2")).unwrap();
+    symlink(p.home.path().join("unplugged/billing"), p.ws.join(".k2")).unwrap();
+    let e = write(&p.path(), &p.role, "mine").expect_err("a link to nothing");
+    assert!(e.contains("is a link or not a folder"), "{e}");
+    assert!(!p.home.path().join("unplugged").exists());
+}
