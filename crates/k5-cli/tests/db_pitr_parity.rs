@@ -567,6 +567,18 @@ fn db_point_in_time_verbs_answer_as_the_shell_does() {
             1,
         ),
         case(
+            "cluster switch --yes, while people are removed",
+            &["cluster", "switch", "app_db", "--to", "fb_old", "--yes"],
+            &[],
+            vec![answer(
+                409,
+                r#"{"ok":false,"error":{"code":"cluster_refused","hint":"a removal of people is running in app_db: try again when it is done"}}"#,
+            )],
+            owner_and_port,
+            3,
+            1,
+        ),
+        case(
             "cluster switch --yes, an App that failed",
             &["cluster", "switch", "app_db", "--to", "fb_old", "--yes"],
             &[],

@@ -40,6 +40,9 @@ const MANY_MIGRATIONS: &str = r#"{"ok":true,"db":"supa","migrations":{"count":7,
  {"supabase":"1","renamed":"0001_a"},{"supabase":"2","renamed":"0002_b"},{"supabase":"3","renamed":"0003_c"},
  {"supabase":"4","renamed":"0004_d"},{"supabase":"5","renamed":"0005_e"},{"supabase":"6","renamed":"0006_f"},{"supabase":"7"}]}}"#;
 
+/// The daemon's answer while people are being removed from the database.
+const REMOVAL_RUNNING: &str = r#"{"ok":false,"error":{"code":"removal_running","hint":"a removal of people is running in app: try again when it is done"}}"#;
+
 fn answer(status: u16, body: &str) -> Reply {
     Reply::Answer(status, body.to_string())
 }
@@ -190,6 +193,15 @@ fn db_import_supabase_answers_as_the_shell_does() {
                 409,
                 r#"{"ok":false,"error":{"code":"import_target_not_empty","hint":"supa holds tables é"}}"#,
             )],
+            owner_and_port,
+            3,
+            1,
+        ),
+        case(
+            "import supabase, while people are removed",
+            &["import", "supabase", "s.dump", "--db", "supa"],
+            &[],
+            vec![answer(423, REMOVAL_RUNNING)],
             owner_and_port,
             3,
             1,

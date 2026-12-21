@@ -244,6 +244,13 @@ fn compat_answers_as_the_shell_does() {
             3,
         ),
         one(
+            "on: while people are removed",
+            &["compat", "on", "acme", "--db", "d"],
+            423,
+            r#"{"ok":false,"error":{"code":"removal_running","hint":"a removal of people is running in d: try again when it is done"}}"#,
+            3,
+        ),
+        one(
             "status: a refusal",
             &["compat", "status", "acme"],
             403,

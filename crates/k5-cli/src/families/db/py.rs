@@ -71,6 +71,7 @@ pub const REFUSED: &[&str] = &[
     "import_target_not_empty",
     "import_migrations_folder",
     "roles_conflict",
+    "removal_running",
 ];
 
 /// The lines of `_db_py`'s script (line 1 is the one after `<<'PYEOF'`)

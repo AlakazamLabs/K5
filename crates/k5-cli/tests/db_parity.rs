@@ -88,6 +88,9 @@ fn ok_owner(name: &'static str, args: &'static [&'static str], replies: Vec<Repl
     case(name, args, &[], replies, owner_and_port, 0, n)
 }
 
+/// The daemon's answer while people are being removed from the database.
+const REMOVAL_RUNNING: &str = r#"{"ok":false,"error":{"code":"removal_running","hint":"a removal of people is running in app: try again when it is done"}}"#;
+
 fn answer(status: u16, body: &str) -> Reply {
     Reply::Answer(status, body.to_string())
 }
@@ -895,6 +898,33 @@ fn db_answers_as_the_shell_does() {
             &["create", "--major", "18"],
             &[],
             vec![answer(409, r#"{"error":{"code":"preview_major"}}"#)],
+            owner_and_port,
+            3,
+            1,
+        ),
+        case(
+            "restore, while people are removed",
+            &["restore", "f.dump"],
+            &[],
+            vec![answer(423, REMOVAL_RUNNING)],
+            owner_and_port,
+            3,
+            1,
+        ),
+        case(
+            "restore --json, while people are removed",
+            &["restore", "f.dump", "--json"],
+            &[],
+            vec![answer(423, REMOVAL_RUNNING)],
+            owner_and_port,
+            3,
+            1,
+        ),
+        case(
+            "drop, while people are removed",
+            &["drop", "--yes"],
+            &[],
+            vec![answer(423, REMOVAL_RUNNING)],
             owner_and_port,
             3,
             1,
@@ -1743,6 +1773,18 @@ fn db_compute_verbs_answer_as_the_shell_does() {
             )],
             owner_and_port,
             0,
+            1,
+        ),
+        case(
+            "upgrade --rollback, while people are removed",
+            &["upgrade", "app", "--rollback", "--yes"],
+            &[],
+            vec![answer(
+                423,
+                r#"{"error":"removal_running","hint":"removal_running: a removal of people is running in app: try again when it is done"}"#,
+            )],
+            owner_and_port,
+            3,
             1,
         ),
         case(

@@ -116819,7 +116819,7 @@ def die(err, exit_code=None):
     refused = ("gated", "forbidden", "bind_role_taken", "bind_role_power", "own_login", "table_of_another_role", "right_passed_on", "owner_only", "unknown_major", "unsupported_major", "preview_major",
                "major_eol", "not_upward", "cluster_refused", "helper_needed", "db_upgrade_off",
                "major_mismatch", "import_unresolved", "import_target_not_empty",
-               "import_migrations_folder", "roles_conflict")
+               "import_migrations_folder", "roles_conflict", "removal_running")
     if exit_code is None:
         exit_code = err["exit"] if err.get("exit") in (1, 2, 3) else 3 if code in refused else 2 if code == "usage" else 1
     sys.exit(exit_code)
