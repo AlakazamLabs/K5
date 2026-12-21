@@ -206,8 +206,10 @@ pub fn build_index(workspace: &Path) -> Result<WikiIndex, String> {
         return Err("wiki path escapes workspace root".into());
     }
 
-    let mut files: Vec<PathBuf> = Vec::new();
-    walk_md(&wiki_canon, &mut files)?;
+    let ws = root.to_string_lossy();
+    // Where a link in the wiki may lead, for whoever asks.
+    let way = crate::workspace::own_file::Way::of(&ws);
+    let files = walk_md(&way, &root, &wiki_canon)?;
 
     // First pass: parse nodes + raw outbound link targets (unresolved titles).
     struct Partial {
@@ -230,7 +232,11 @@ pub fn build_index(workspace: &Path) -> Result<WikiIndex, String> {
         let rel_ws = Path::new(WIKI_REL).join(rel_wiki);
         let path = rel_ws.to_string_lossy().replace('\\', "/");
 
-        let raw = fs::read_to_string(abs).map_err(|e| format!("read {}: {e}", abs.display()))?;
+        // One that isn't read (it leads where this workspace's notes don't
+        // come from, or isn't text) is there by its file name only.
+        let anothers = fs::symlink_metadata(abs).is_ok_and(|m| m.file_type().is_symlink())
+            && dunce::canonicalize(abs).is_ok_and(|real| way.in_anothers_own_folder(&real));
+        let raw = if anothers { String::new() } else { way.text(abs, WALK_NOTE_BYTES).ok().flatten().unwrap_or_default() };
         let (fm, body) = split_frontmatter(&raw);
         let stem = abs
             .file_stem()
@@ -861,13 +867,15 @@ struct WikiPlace {
 
 /// The wiki folder for `writer` in the workspace at real path `root`.
 ///
-/// - [`NoteWriter::Workspace`]: `.k2/wiki`, followed when it (or `.k2`) is
-///   a link, made when missing.
+/// - [`NoteWriter::Workspace`]: `.k2/wiki`, made when missing, and followed
+///   when it (or `.k2`) is a link the workspace may follow
+///   ([`crate::workspace::own_file::Way::may`]).
 /// - an API key or a template: a linked wiki only when its resolved target
 ///   is the location the owner approved ([`location`]), and then that
 ///   target as resolved for the check; an unlinked one walked from `root`
 ///   without following a link.
 fn wiki_place(root: &Path, writer: NoteWriter) -> Result<WikiPlace, String> {
+    let ws = root.to_string_lossy();
     if writer != NoteWriter::Workspace {
         return Ok(match location::outside_writer_target(root)? {
             Some(target) => WikiPlace { base: target, prefix: PathBuf::new() },
@@ -875,9 +883,8 @@ fn wiki_place(root: &Path, writer: NoteWriter) -> Result<WikiPlace, String> {
         });
     }
     let wiki = root.join(WIKI_REL);
-    if !wiki.is_dir() {
-        fs::create_dir_all(&wiki).map_err(|e| format!("mkdir wiki: {e}"))?;
-    }
+    crate::workspace::own_file::writable(&ws, &wiki.join("Home.md")).map_err(String::from)?;
+    crate::workspace::own_file::make_dir(&ws, &wiki)?;
     let base = dunce::canonicalize(&wiki).map_err(|e| format!("wiki path: {e}"))?;
     Ok(WikiPlace { base, prefix: PathBuf::new() })
 }
@@ -1265,27 +1272,62 @@ pub fn extract_wikilink_targets(body: &str) -> Vec<String> {
     out
 }
 
-fn walk_md(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
-    for ent in entries {
-        let ent = ent.map_err(|e| e.to_string())?;
-        let path = ent.path();
-        let name = ent.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+/// The most notes, folders and levels a wiki's walk takes; what is past them
+/// is left out of the index.
+const WALK_NOTES: usize = 50_000;
+const WALK_FOLDERS: usize = 20_000;
+const WALK_DEPTH: usize = 32;
+/// The biggest note the index takes a title and links from.
+const WALK_NOTE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The notes below `top` (resolved) in the workspace at `root` (resolved).
+/// The wiki's own folders come first, then the ones its links lead to, each
+/// folder once and only where `way` lets a link lead (a vault somebody keeps
+/// elsewhere), never another workspace's own folder. A folder that can't be
+/// listed is passed over.
+fn walk_md(way: &crate::workspace::own_file::Way, root: &Path, top: &Path) -> Result<Vec<PathBuf>, String> {
+    fs::read_dir(top).map_err(|e| format!("read_dir {}: {e}", top.display()))?;
+    let mut out = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut folders = std::collections::VecDeque::from([(top.to_path_buf(), 0usize)]);
+    let mut linked: std::collections::VecDeque<(PathBuf, usize)> = Default::default();
+    while let Some((dir, depth)) = folders.pop_front().or_else(|| linked.pop_front()) {
+        let Ok(real) = dunce::canonicalize(&dir) else { continue };
+        if seen.contains(&real) {
             continue;
         }
-        if path.is_dir() {
-            walk_md(&path, out)?;
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
-            .unwrap_or(false)
-        {
-            out.push(path);
+        // Reached by its own name in the workspace, or by a link.
+        let linked_here = !(real == dir && real.starts_with(root));
+        if linked_here && (way.may(&real, &real, None, false).is_err() || way.in_anothers_own_folder(&real)) {
+            continue;
+        }
+        if seen.len() >= WALK_FOLDERS || out.len() >= WALK_NOTES {
+            crate::log_debug!("[wiki] {} has more folders or notes than its index takes", top.display());
+            break;
+        }
+        seen.insert(real);
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<fs::DirEntry> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for ent in entries {
+            if out.len() >= WALK_NOTES || folders.len() + linked.len() >= WALK_FOLDERS {
+                break;
+            }
+            let path = ent.path();
+            if ent.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                let own = ent.file_type().is_ok_and(|t| t.is_dir());
+                if depth < WALK_DEPTH {
+                    if own { &mut folders } else { &mut linked }.push_back((path, depth + 1));
+                }
+            } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")) {
+                out.push(path);
+            }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 fn normalize_key(s: &str) -> String {
@@ -1480,12 +1522,14 @@ mod tests {
     }
 
     /// The owner and agents in the workspace write through a linked
-    /// `.k2/wiki` or `.k2` (an Obsidian vault elsewhere) as before, with no
-    /// approval asked. A link below the wiki is still not followed.
+    /// `.k2/wiki` or `.k2` (an Obsidian vault elsewhere), with no approval
+    /// asked, where the workspace isn't held to its folder. A link below the
+    /// wiki is not followed.
     #[cfg(unix)]
     #[test]
     fn workspace_writes_follow_a_linked_wiki() {
         use std::os::unix::fs::symlink;
+        let _db = crate::db::scoped_for_test();
         let _home = crate::test_env::TempHome::new();
         for linked in [".k2/wiki", ".k2"] {
             let ws = temp_ws("write-note-linked");
@@ -1516,6 +1560,50 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
+    /// A wiki that leads out is neither written nor made in a workspace held
+    /// to its folder, nor anywhere into K2's own folder, a credential folder
+    /// or a held workspace.
+    #[cfg(unix)]
+    #[test]
+    fn a_wiki_is_written_only_where_a_link_may_lead() {
+        use std::os::unix::fs::symlink;
+        let _db = crate::db::scoped_for_test();
+        let home = crate::test_env::TempHome::new();
+        let ws = temp_ws("wiki-held");
+        let vault = temp_ws("wiki-held-vault");
+        fs::create_dir_all(ws.join(".k2")).unwrap();
+        let mode = |m: &str| {
+            crate::db::shared()
+                .lock()
+                .execute("INSERT OR REPLACE INTO projects (id, name, path, isolation_mode) VALUES ('w', 'w', ?1, ?2)", rusqlite::params![dunce::canonicalize(&ws).unwrap().to_string_lossy(), m])
+                .unwrap();
+        };
+        let empty = |d: &Path| fs::read_dir(d).unwrap().next().is_none();
+        let link = |to: &Path| {
+            let _ = fs::remove_file(ws.join(".k2/wiki"));
+            symlink(to, ws.join(".k2/wiki")).unwrap();
+        };
+        mode("fence");
+        link(&vault);
+        assert!(write_note(&ws, "X.md", "x").is_err() && seed_wiki(&ws).is_err());
+        assert!(empty(&vault), "behind the fence");
+        fs::create_dir_all(ws.join("docs/wiki")).unwrap();
+        link(&ws.join("docs/wiki"));
+        write_note(&ws, "X.md", "x").expect("a link in the workspace");
+        mode("off");
+        for closed in [home.path().join(".ssh"), crate::paths::k2_home().join("agents")] {
+            fs::create_dir_all(&closed).unwrap();
+            link(&closed);
+            assert!(write_note(&ws, "X.md", "x").is_err() && seed_wiki(&ws).is_err(), "{}", closed.display());
+            assert!(empty(&closed), "{}", closed.display());
+        }
+        link(&vault);
+        write_note(&ws, "X.md", "x").expect("a vault elsewhere");
+        for d in [&ws, &vault] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
     /// An API key or a template writes through a linked wiki only at the
     /// location the owner approved: unapproved is refused, approved works,
     /// and a link that now resolves elsewhere is refused until approved
@@ -1524,6 +1612,7 @@ mod tests {
     #[test]
     fn key_and_template_writes_need_the_owner_approved_location() {
         use std::os::unix::fs::symlink;
+        let _db = crate::db::scoped_for_test();
         let _home = crate::test_env::TempHome::new();
         let ws = temp_ws("wiki-location");
         let vault = temp_ws("wiki-location-vault");

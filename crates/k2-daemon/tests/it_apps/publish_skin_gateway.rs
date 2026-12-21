@@ -2811,6 +2811,22 @@ async fn publish_run_skin_gateway_wiki_per_room() {
             docs_note.body
         );
 
+        // The same wiki in a `.k2` kept elsewhere: its owner still reads it,
+        // the guest doesn't.
+        #[cfg(unix)]
+        {
+            let dot = k2_core::workspace_dot_dir(&docs_path);
+            // Beside the workspace: on the same disk.
+            let kept = std::path::PathBuf::from(format!("{docs_path}-kept"));
+            std::fs::rename(&dot, &kept).expect("move the folder away");
+            std::os::unix::fs::symlink(&kept, &dot).expect("link");
+            assert!(k2_core::wiki::read_note(std::path::Path::new(&docs_path), "Home.md").is_ok(), "its owner");
+            let r = http_ex(gport, "GET", &format!("/cli/wiki/note?project={docs}&id=Home.md"), None, &cookie);
+            assert!(r.status != 200 && !r.body.contains("Knowledge Base"), "an App's guest: {} {}", r.status, r.body);
+            std::fs::remove_file(&dot).expect("the link");
+            std::fs::rename(&kept, &dot).expect("back in place");
+        }
+
         let anna_index = http_ex(
             gport,
             "GET",

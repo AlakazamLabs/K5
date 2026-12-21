@@ -1620,3 +1620,110 @@ fn a_dot_folder_elsewhere_is_in_no_closed_place() {
     assert!(e.contains("is a link or not a folder"), "{e}");
     assert!(!p.home.path().join("unplugged").exists());
 }
+
+/// The wiki's index lists every note, with the title and tags of one behind a
+/// link: in the workspace always, outside it (a vault kept elsewhere) only
+/// where the workspace has no fence. Behind a fence a note outside has its
+/// file name and nothing else, and a folder outside isn't gone into. A folder
+/// with two names is listed once, under its own; a note that isn't text has
+/// its file name.
+#[test]
+fn the_wiki_index_takes_a_notes_text_only_from_where_it_may() {
+    for fence in ["off", "fence"] {
+        let p = Place::new(fence);
+        let wiki = p.ws.join(".k2/wiki");
+        fs::create_dir_all(wiki.join("real")).unwrap();
+        fs::create_dir_all(p.ws.join("docs/more")).unwrap();
+        let note = |t: &str| format!("---\ntitle: {t}\ntags: [tag-{t}]\naliases: [also-{t}]\n---\nSee [[to-{t}]].\n");
+        fs::write(wiki.join("Home.md"), note("mine")).unwrap();
+        fs::write(p.ws.join("docs/in.md"), note("inside")).unwrap();
+        fs::write(p.ws.join("docs/more/deep.md"), note("deep")).unwrap();
+        symlink(p.ws.join("docs/in.md"), wiki.join("In.md")).unwrap();
+        symlink(p.ws.join("docs/more"), wiki.join("more")).unwrap();
+        symlink(&wiki, p.ws.join("docs/more/back")).unwrap();
+        fs::write(wiki.join("real/R.md"), note("real")).unwrap();
+        symlink(wiki.join("real"), wiki.join("again")).unwrap();
+        fs::write(wiki.join("Bytes.md"), [0xffu8, 0xfe, 0]).unwrap();
+        symlink(p.at("notes/out.md", &note("outside")), wiki.join("Out.md")).unwrap();
+        p.at("vault/theirs.md", &note("shared"));
+        symlink(p.home.path().join("vault"), wiki.join("vault")).unwrap();
+        // Never K2's own folder, fence or not.
+        fs::create_dir_all(crate::paths::k2_home().join("x")).unwrap();
+        fs::write(crate::paths::k2_home().join("x/Secret.md"), note("closed")).unwrap();
+        symlink(crate::paths::k2_home().join("x"), wiki.join("own")).unwrap();
+        symlink(crate::paths::k2_home().join("x/Secret.md"), wiki.join("Linked.md")).unwrap();
+
+        let idx = crate::wiki::build_index(&p.ws).expect("the index");
+        let title = |id: &str| idx.nodes.iter().find(|n| n.id == id).map(|n| n.title.clone());
+        let (out, vault) = if fence == "off" { ("outside", Some("shared")) } else { ("Out", None) };
+        for (id, want) in [
+            ("Home.md", Some("mine")), ("In.md", Some("inside")), ("more/deep.md", Some("deep")), ("real/R.md", Some("real")),
+            ("Bytes.md", Some("Bytes")), ("Linked.md", Some("Linked")), ("Out.md", Some(out)), ("vault/theirs.md", vault),
+        ] {
+            assert_eq!(title(id).as_deref(), want, "{fence} {id}");
+        }
+        assert_eq!(idx.note_count, if fence == "off" { 8 } else { 7 }, "{fence}: {:?}", idx.nodes.iter().map(|n| &n.id).collect::<Vec<_>>());
+        let all = format!("{idx:?}");
+        assert!(!all.contains("closed") && !all.contains("Secret"), "{fence}: {all}");
+        assert!(all.contains("tag-inside") && all.contains("to-deep"), "{fence}: {all}");
+        for text in ["outside", "tag-shared", "also-shared", "to-shared"] {
+            assert_eq!(all.contains(text), fence == "off", "{fence} {text}: {all}");
+        }
+    }
+}
+
+/// The wiki's index goes into no held workspace and no other workspace's own
+/// folder, and an App's guest or a login below Admin gets only what is in the
+/// workspace.
+#[test]
+fn the_wiki_index_goes_into_no_other_workspace_that_keeps_to_itself() {
+    let p = Place::new("off");
+    let wiki = p.ws.join(".k2/wiki");
+    fs::create_dir_all(&wiki).unwrap();
+    for (id, mode) in [("fenced", "fence"), ("open", "off")] {
+        let ws = other_workspace(&p, id, mode);
+        fs::create_dir_all(ws.join(".k2/wiki")).unwrap();
+        for (f, name) in [("docs/D.md", "docs"), (".k2/wiki/W.md", "own")] {
+            fs::write(ws.join(f), format!("---\ntitle: {id}-{name}\n---\n")).unwrap();
+        }
+        symlink(ws.join("docs"), wiki.join(format!("{id}-docs"))).unwrap();
+        symlink(ws.join(".k2/wiki"), wiki.join(format!("{id}-wiki"))).unwrap();
+        symlink(ws.join(".k2/wiki/W.md"), wiki.join(format!("{id}.md"))).unwrap();
+    }
+    p.at("vault/V.md", "---\ntitle: vault\n---\n");
+    symlink(p.home.path().join("vault"), wiki.join("vault")).unwrap();
+    let titles = || {
+        let mut t: Vec<String> = crate::wiki::build_index(&p.ws).expect("the index").nodes.into_iter().map(|n| n.title).collect();
+        t.sort();
+        t
+    };
+    assert_eq!(titles(), ["fenced", "notes", "open", "open-docs", "vault"]);
+    crate::terminal::write_floor::with_acting(Some("mo".into()), || assert_eq!(titles(), ["fenced", "open"]));
+}
+
+/// Folders that link to each other over and over are each walked once, and a
+/// home workspace's wiki doesn't list the product's own folder.
+#[test]
+fn a_wiki_of_links_to_folders_is_walked_once() {
+    let home = TempHome::new();
+    let used = crate::paths::k2_home();
+    let ws = fs::canonicalize(home.path()).unwrap();
+    let wiki = ws.join(".k2/wiki");
+    fs::create_dir_all(&wiki).unwrap();
+    for n in 0..24 {
+        let d = ws.join(format!("docs/{n}"));
+        fs::create_dir_all(&d).unwrap();
+        for name in ["a", "b"] {
+            symlink(ws.join(format!("docs/{}", n + 1)), d.join(name)).unwrap();
+        }
+    }
+    fs::create_dir_all(ws.join("docs/24")).unwrap();
+    fs::write(ws.join("docs/24/End.md"), "# End\n").unwrap();
+    symlink(ws.join("docs/0"), wiki.join("chain")).unwrap();
+    fs::create_dir_all(used.join("agents/other")).unwrap();
+    fs::write(used.join("agents/other/Theirs.md"), "x").unwrap();
+    symlink(&used, wiki.join("up")).unwrap();
+    let idx = crate::wiki::build_index(&ws).expect("the index");
+    assert_eq!(idx.nodes.iter().filter(|n| n.exists).count(), 1, "{:?}", idx.nodes.iter().map(|n| &n.id).collect::<Vec<_>>());
+    assert!(idx.nodes[0].id.ends_with("End.md"));
+}
