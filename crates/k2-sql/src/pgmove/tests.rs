@@ -309,6 +309,10 @@ struct EnvState {
     rehost_running: Option<String>,
     /// A live run of the database is open.
     dual_running: bool,
+    /// Where who may use the database was set before going back, and what
+    /// the log had then; and that it can't be ([`FakeEnv::settle_on`]).
+    settled: Vec<(Major, Vec<Major>)>,
+    settle_fails: bool,
     /// Waits are waited (a real Postgres under the machine).
     waits: bool,
 }
@@ -392,6 +396,12 @@ impl MoveEnv for FakeEnv {
     }
     fn rerun_k2_setup(&self, _m: Major, _db: &str) -> Result<(), String> {
         Ok(())
+    }
+    fn settle_on(&self, m: Major, _db: &str) -> Result<(), String> {
+        let mut s = self.0.borrow_mut();
+        let majors = s.majors.clone();
+        s.settled.push((m, majors));
+        if s.settle_fails { Err("a role is in the way (injected)".into()) } else { Ok(()) }
     }
     fn verify_k2(&self, _m: Major, _db: &str) -> Result<(), String> {
         Ok(())
@@ -966,6 +976,8 @@ fn moved_env() -> (FakeOps, FakeEnv) {
 
 #[test]
 fn rollback_goes_back_to_the_kept_source() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let (ops, env) = moved_env();
     let o = RollbackOpts { actor: "agent:jobs".into(), yes: false, now: false, owner: false };
     assert!(rollback(&ops, &env, "ws_jobs", &o).unwrap_err().starts_with("rollback_needs_yes"));
@@ -1032,7 +1044,7 @@ fn rollback_recovery() {
     let p = recover(&ops, &env, rb(Step::Quiesce, false));
     assert_eq!(p.state, MoveState::Aborted, "{:?}", p.last_error);
     assert!(ops.did("allow_conn 17 ws_jobs on"));
-    assert!(!ops.did("allow_conn 16"), "{:?}", ops.log());
+    assert!(ops.did("allow_conn 16 ws_jobs off") && !ops.did("allow_conn 16 ws_jobs on"), "the old copy stays closed: {:?}", ops.log());
     assert_eq!(env.0.borrow().rec.as_ref().unwrap().major, 17);
     assert_eq!(env.0.borrow().started, vec!["jobs".to_string()]);
     // After it (the record on 16): finished forward.
@@ -1046,8 +1058,55 @@ fn rollback_recovery() {
     assert!(!ops.did("drop_db"));
 }
 
+/// Going back sets who may use the old copy first, then tells the host that
+/// its people come back, then moves the record, then opens it. When it
+/// can't be set the newer copy serves again and the host hears nothing.
+#[test]
+fn going_back_sets_the_old_copy_before_the_record_names_it() {
+    let _g = crate::sql_server_test_lock();
+    let o = RollbackOpts { actor: "o".into(), yes: true, now: true, owner: true };
+    let told = std::rc::Rc::new(RefCell::new(0));
+    let t = told.clone();
+    let _double = crate::host::removal_double::set(None, move |_| *t.borrow_mut() += 1);
+
+    let (ops, env) = moved_env();
+    env.0.borrow_mut().settle_fails = true;
+    let p = rollback(&ops, &env, "ws_jobs", &o).unwrap();
+    assert_eq!(p.state, MoveState::Aborted, "{:?}", p.last_error);
+    assert!(p.last_error.unwrap().contains("a role is in the way"));
+    assert_eq!((env.0.borrow().majors.len(), *told.borrow()), (0, 0), "the record stays, and nobody comes back");
+    assert!(ops.pos("allow_conn 16 ws_jobs off") < ops.pos("allow_conn 17 ws_jobs on") && !ops.did("allow_conn 16 ws_jobs on"), "{:?}", ops.log());
+
+    let (ops, env) = moved_env();
+    assert_eq!(rollback(&ops, &env, "ws_jobs", &o).unwrap().state, MoveState::Succeeded);
+    assert_eq!(env.0.borrow().settled, [(16, vec![])], "set on 16 while the record names 17");
+    assert_eq!((env.0.borrow().majors.clone(), *told.borrow()), (vec![16], 1));
+}
+
+/// While people are removed from it, or another change is under way, a
+/// database doesn't go back: nothing is touched.
+#[test]
+fn going_back_waits_for_a_removal() {
+    let _g = crate::sql_server_test_lock();
+    let o = RollbackOpts { actor: "o".into(), yes: true, now: true, owner: true };
+    let (ops, env) = moved_env();
+    let double = crate::host::removal_double::set(Some("people are being removed: try again then"), |_| panic!("nobody comes back"));
+    let e = rollback(&ops, &env, "ws_jobs", &o).unwrap_err();
+    assert!(e.starts_with("removal_running: people are being removed"), "{e}");
+    drop(double);
+    let busy = crate::switch::DbBusy::take("ws_jobs").unwrap();
+    let e = rollback(&ops, &env, "ws_jobs", &o).unwrap_err();
+    assert!(e.starts_with("busy: another change to ws_jobs"), "{e}");
+    drop(busy);
+    assert!(ops.log().is_empty() && env.0.borrow().rows.is_empty(), "nothing touched, nothing recorded");
+    // It has the database until its end, so a removal's dump waits.
+    assert_eq!(rollback(&ops, &env, "ws_jobs", &o).unwrap().state, MoveState::Succeeded);
+}
+
 #[test]
 fn rollback_refusals() {
+    // One change to a database at a time, in this process too.
+    let _g = crate::sql_server_test_lock();
     let o = RollbackOpts { actor: "o".into(), yes: true, now: true, owner: false };
     let (ops, env) = moved_env();
     env.0.borrow_mut().now = NOW + ROLLBACK_WINDOW_SECS + 1;

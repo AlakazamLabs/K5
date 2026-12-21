@@ -166,6 +166,11 @@ pub trait MoveEnv {
     /// Re-run K2's idempotent per-database setup on `m` (helpers, the
     /// `_k2_*` seal, privilege sync) through the resolver (V34).
     fn rerun_k2_setup(&self, m: Major, db: &str) -> Result<(), String>;
+    /// Going back: who may use `db`'s copy on `m`, set from the server's
+    /// records while only the superuser gets in, before the record names it.
+    fn settle_on(&self, _m: Major, _db: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Extra checks through K2 itself (guest door rows/query) once the
     /// record points at `m`.
     fn verify_k2(&self, m: Major, db: &str) -> Result<(), String>;
@@ -952,6 +957,13 @@ pub fn rollback(ops: &dyn ClusterOps, env: &dyn MoveEnv, db: &str, o: &RollbackO
     let rows = ops.clusters()?;
     let back_port = port_of(&rows, back_to).ok_or("the old cluster is gone")?;
     let cur_port = port_of(&rows, cur).ok_or("the current cluster is gone")?;
+    // As a switch: the database is this step's from here to its end, and
+    // while people are removed from it nothing else comes into it. A removal
+    // that starts later waits before its dump (`ops::dump_before_removal`).
+    let _busy = crate::switch::DbBusy::take(db).map_err(|e| e.hint().to_string())?;
+    if let Some(why) = crate::host::get().db_held(db) {
+        return Err(format!("{}: {why}", crate::ops::REMOVAL_RUNNING));
+    }
     let mut p = new_progress("rollback", db, cur, back_to, &o.actor, now);
     p.from_port = Some(cur_port);
     p.to_port = Some(back_port);
@@ -990,8 +1002,14 @@ fn rollback_steps(run: &mut Run, now: bool) -> Result<(), StepFail> {
     run.p.quiesced = true;
     run.save()?;
     run.ops.allow_conn(cur, &db, ConnMode::Quiesce).map_err(|e| format!("quiesce: {e}"))?;
-    // Switch: on record first.
+    // The old copy has the rights of its own moment: who may use it is set
+    // there from the records while nobody else gets in. When that can't be
+    // done nothing has switched, and the newer copy serves again.
+    run.env.settle_on(back_to, &db).map_err(|e| format!("who may use it on {back_to}: {e}"))?;
+    // Switch: on record first. The people of that moment come back with it:
+    // no removal from before may take them.
     run.at(Step::Switch, MoveState::Switching)?;
+    crate::host::get().before_restore(&db);
     run.env.set_major(&db, back_to).map_err(|e| format!("record: {e}"))?;
     run.p.switched = true;
     run.save()?;
@@ -1022,6 +1040,7 @@ fn rollback_forward(run: &mut Run) -> Result<(), StepFail> {
     let (db, cur, back_to) = (run.p.db.clone(), run.p.from, run.p.to);
     run.at(Step::Resume, MoveState::Switching)?;
     run.ops.allow_conn(back_to, &db, ConnMode::On).map_err(|e| format!("re-open the old copy: {e}"))?;
+    crate::ops::went_back(&db);
     run.env.set_moved(&db, None).map_err(|e| format!("clear the move: {e}"))?;
     let failed = run.env.rehost_apps(&run.p.stopped_apps, &run.p.id);
     if !failed.is_empty() {
@@ -1067,6 +1086,10 @@ fn rollback_undo(run: &mut Run, why: String) -> MoveProgress {
     let db = run.p.db.clone();
     let mut errs = Vec::new();
     if run.p.quiesced {
+        // The old copy is a kept one again, so it is closed.
+        if let Err(e) = run.ops.allow_conn(run.p.to, &db, ConnMode::Off) {
+            errs.push(format!("close {}: {e}", run.p.to));
+        }
         if let Err(e) = run.ops.allow_conn(run.p.from, &db, ConnMode::On) {
             errs.push(format!("re-open {}: {e}", run.p.from));
         }

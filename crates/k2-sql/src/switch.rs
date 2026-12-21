@@ -345,6 +345,18 @@ fn prepare(
     Ok((said, done, skipped))
 }
 
+/// [`prepare`] for a database that goes back to its copy on major `m`
+/// (`db upgrade --rollback`): the same setup, before its record names that
+/// copy.
+pub fn prepare_on_major(ops: &dyn SystemOps, secrets: &dyn SecretStore, db: &str, m: u32) -> Result<(), String> {
+    let run = || -> Result<(), EnsureError> {
+        let (id, _) = active_row(db)?;
+        let to = cluster::for_major(m).ok_or_else(|| EnsureError::NotFound(format!("no cluster of Postgres {m} on record")))?;
+        prepare(ops, secrets, db, &id, &to).map(|_| ())
+    };
+    run().map_err(|e| e.hint().to_string())
+}
+
 /// Which way a switch of `db` from `from` to `to` goes, if it is one at all:
 /// to a restore of `from`, or back to where it was switched away from.
 fn direction(db: &str, from: &Cluster, to: &Cluster) -> Option<Direction> {

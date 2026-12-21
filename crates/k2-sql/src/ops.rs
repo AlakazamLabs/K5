@@ -126,7 +126,8 @@ mod owner_tables;
 mod restore_run;
 #[path = "ops_dump.rs"]
 mod dump_to_file;
-use dump_to_file::{dump_file, REMOVAL_RUNNING};
+use dump_to_file::dump_file;
+pub(crate) use dump_to_file::REMOVAL_RUNNING;
 pub use dump_to_file::{dump_before_removal, dump_mode, dump_reads_back, For as DumpFor};
 pub(crate) use dump_to_file::refuse_if_held;
 #[path = "ops_restore_copy.rs"]
@@ -4455,6 +4456,14 @@ pub fn move_logins(db_name: &str) -> Result<Vec<(String, String)>, OpsError> {
     let agent = owner_agent_password(&secrets, &row)?;
     let (mig, mig_pw) = migrator_creds(&secrets, &row)?;
     Ok(vec![(agent_login_for(&row), agent), (mig, mig_pw)])
+}
+
+/// A database is back on an older copy that is set from the records: what a
+/// restore of the newer one left waiting is off the list.
+pub(crate) fn went_back(db_name: &str) {
+    if let Err(e) = active_row_by_name(db_name).and_then(|row| settle::unmark(&row.id)) {
+        eprintln!("[db] {db_name}: {}", e.hint());
+    }
 }
 
 /// Re-run K2's idempotent per-database setup (helpers, the `_k2_*` seal,

@@ -36,6 +36,8 @@ mod removal_marks;
 mod removal_guard;
 #[path = "removal_race_real_pg.rs"]
 mod removal_race;
+#[path = "going_back_real_pg.rs"]
+mod going_back;
 
 const PORT: u16 = 5467;
 const PEOPLE: [&str; 3] = ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "cccccccc-cccc-4ccc-8ccc-cccccccccccc"];

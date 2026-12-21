@@ -12,7 +12,7 @@ use crate::apps::compat::removal;
 
 /// `then`, with these scripts in place of Postgres's own programs (`$REAL`:
 /// their folder).
-fn with_programs<T>(home: &Path, scripts: &[(&str, String)], then: impl FnOnce() -> T) -> T {
+pub(super) fn with_programs<T>(home: &Path, scripts: &[(&str, String)], then: impl FnOnce() -> T) -> T {
     let (real, fake) = (crate::test_pg::bin(), home.join(format!("bin-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir_all(&fake).unwrap();
     for e in std::fs::read_dir(&real).unwrap() {
@@ -29,7 +29,7 @@ fn with_programs<T>(home: &Path, scripts: &[(&str, String)], then: impl FnOnce()
     then()
 }
 
-fn until(what: &str, is: impl Fn() -> bool) {
+pub(super) fn until(what: &str, is: impl Fn() -> bool) {
     let t = Instant::now();
     while !is() {
         assert!(t.elapsed() < Duration::from_secs(60), "{what}: not within a minute");

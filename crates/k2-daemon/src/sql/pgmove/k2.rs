@@ -315,6 +315,9 @@ impl MoveEnv for K2Env {
     fn rerun_k2_setup(&self, _m: Major, db: &str) -> Result<(), String> {
         crate::sql::ops::move_rerun_k2_setup(ops(), db).map_err(|e| e.hint().to_string())
     }
+    fn settle_on(&self, m: Major, db: &str) -> Result<(), String> {
+        crate::sql::switch::prepare_on_major(ops(), &crate::sql::secrets::FileSecretStore::default(), db, m)
+    }
     fn verify_k2(&self, _m: Major, db: &str) -> Result<(), String> {
         // The agent's own login through the resolver (the door guests use).
         let logins = self.logins(db)?;
@@ -411,6 +414,7 @@ fn err(status: u16, code: &str, hint: impl Into<String>) -> CliResponse {
         403 => "403 Forbidden",
         404 => "404 Not Found",
         409 => "409 Conflict",
+        423 => "423 Locked",
         429 => "429 Too Many Requests",
         503 => "503 Service Unavailable",
         _ => "500 Internal Server Error",
@@ -837,7 +841,10 @@ pub fn handle(who: Who, is_post: bool, body: &[u8], params: &HashMap<String, Str
                         err(409, "rollback_stopped", p.last_error.unwrap_or_default())
                     }
                 }
-                Err(e) => err(409, e.split(':').next().unwrap_or("refused"), e.clone()),
+                Err(e) => {
+                    let code = e.split(':').next().unwrap_or("refused");
+                    err(if code == "removal_running" { 423 } else { 409 }, code, e.clone())
+                }
             }
         }
         Act::ForgetOld => {
