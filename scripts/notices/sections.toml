@@ -274,7 +274,8 @@ ships = ["vendor/k2-mpc-av"]
 file = "NOTICE.md"
 heading = "## Multiplayer kit: k2-mpc-xmp"
 prefix = true
-ships = ["vendor/k2-mpc-xmp"]
+# No program builds it yet: the public lists carry NOTICE.md whole.
+ships = ["public", "vendor/k2-mpc-xmp"]
 
 [[section]]
 file = "NOTICE.md"
