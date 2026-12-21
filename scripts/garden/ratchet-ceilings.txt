@@ -34,13 +34,14 @@
 4901 crates/k2-daemon/src/project_group_routes.rs
 4787 crates/k2-daemon/src/compute_routes.rs
 4358 crates/k2-daemon/src/skin_routes.rs
-5326 crates/k2-vault/src/vault.rs
+5361 crates/k2-vault/src/vault.rs
 4462 crates/k2-sql/src/lib.rs
 4458 crates/k2-daemon/src/feedback_routes.rs
 4275 crates/k2-root-proto/src/sew.rs
 4219 crates/k2-core/src/chat_history.rs
 4164 crates/k2-daemon/src/mail/supervisor.rs
-4221 crates/k2-core/src/workspace/skill_regen.rs
+4308 crates/k2-core/src/workspace/skill_regen.rs
+4044 crates/k2-core/src/push/mod.rs
 4017 crates/k2-daemon/src/routes/http.rs
 4076 crates/k2-daemon/src/daemon_main.rs
 4049 crates/k2-daemon/src/compute_ws.rs
@@ -48,13 +49,13 @@
 4021 crates/k2-daemon/src/workspace_msg.rs
 # The k5 transport core, split after 0.46.17: under the limit, kept shrink-only.
 3520 crates/k5-cli/src/transport/client.rs keep
-2260 crates/k2-daemon/src/permission/walls.rs keep
+2261 crates/k2-daemon/src/permission/walls.rs keep
 # The file editors (build-editors.md): under the limit, but every editors
 # phase touches them, so they only shrink from here. New editor code goes in
 # lib/editor/ or components/Editor/.
 1581 src/renderer/components/TabBar/TabBar.tsx keep
 1061 src/renderer/components/LiveEditor/mount.ts keep
-1145 src/renderer/components/FileViewerPane/FileViewerPane.tsx keep
+1151 src/renderer/components/FileViewerPane/FileViewerPane.tsx keep
 1078 src/renderer/components/FileViewerPane/CodeEditor.tsx keep
 
 # Held: a lane is still adding to these. Both rules skip them.
@@ -84,3 +85,8 @@ held crates/k2-core/src/db/mod.rs migrations in flight until migrations come fro
 # TabBar.tsx 1578->1581 (+3), 0.47.5 join: the guided tours' anchors; split in 0.47.6.
 # overlay_routes.rs 5703->5722 (+19), skill_regen.rs 4212->4221 (+9) and workspace_msg.rs listed at 4015 (unlisted, over 4000): the retirement lines.
 # workspace_msg.rs 4015->4021 (+6): delivery's hold reason on top of the retirement lines.
+# vault.rs 5326->5361 (+35): one agent's activity list reads the audit by agent, day and kind; split in 0.47.8.
+# skill_regen.rs 4221->4308 (+87): AGENTS.md puts the CLI tools block first, with the test of its first 32 KiB; split in 0.47.8.
+# walls.rs 2260->2261 (+1): a refused request's body is read whole, so the card names what was asked for.
+# FileViewerPane.tsx 1145->1151 (+6): a new Untitled document stays on the plain editor until its first save.
+# push/mod.rs new row at 4044 (over 4000): the unread badge counts chats; split in 0.47.8.

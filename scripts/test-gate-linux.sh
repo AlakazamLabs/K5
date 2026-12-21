@@ -56,10 +56,10 @@ ALLOWLIST=(
   "agent_activity::tests::measure_size_and_speed" # a measurement, run by hand
   "agent_fence::claude_tests::a_fenced_process_reaches_only_its_own_claude_project_folder_on_a_real_kernel" # a real Landlock fence in a child process
   "agent_fence::claude_tests::fenced_claude_code_runs_turns_on_a_real_kernel" # Claude Code under a real Landlock fence; scripts/ci/fence-claude-code-run.sh
-  "agent_fence::cli_tests::a_fenced_process_only_reads_grok_settings_on_a_real_kernel" # a real Landlock fence on Linux; the fence CLI job (scripts/ci/fence-cli-run.sh) runs it
+  "agent_fence::cli_tests::a_fenced_process_only_reads_grok_settings_on_a_real_kernel" # a real Landlock fence in a child process (no script runs it: name it on a Linux box)
   "agent_fence::cli_tests::fenced_gemini_runs_turns_on_a_real_kernel" # Gemini under a real Landlock fence with the stand-in API; the fence CLI job runs it
   "agent_fence::cli_tests::fenced_grok_runs_turns_on_a_real_kernel" # Grok under a real Landlock fence with the stand-in API; the fence CLI job runs it
-  "agent_fence::codex_tests::a_fenced_process_only_reads_codex_settings_on_a_real_kernel" # a real Landlock fence on Linux; the fence Codex job (scripts/ci/fence-codex-run.sh) runs it
+  "agent_fence::codex_tests::a_fenced_process_only_reads_codex_settings_on_a_real_kernel" # a real Landlock fence in a child process (no script runs it: name it on a Linux box)
   "agent_fence::codex_tests::fenced_codex_runs_turns_on_a_real_kernel" # Codex under a real Landlock fence with the stand-in API; the fence Codex job runs it
   "agent_fence::device_tests::terminal_devices_in_the_cgroup" # root on a throwaway box: attaches a cgroup device program
   "agent_fence::env_tests::a_session_variable_acts_only_after_the_fence_on_a_real_kernel" # a real Landlock fence in a child process
