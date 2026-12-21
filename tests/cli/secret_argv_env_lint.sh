@@ -37,8 +37,9 @@
 # not read for rule 2.
 #
 # Reviewed exceptions, as "file|name|why", are below (EXCEPTIONS): name is
-# the assignment's name or the expanded variable. A listed exception that
-# no longer matches fails too, so the list stays exact.
+# the assignment's name or the expanded variable; "name*N" excuses at most N
+# places in that file, and one more fails. A listed exception that no longer
+# matches fails too, so the list stays exact.
 #
 # Before the real scan it runs itself on a scratch dir of broken and good
 # parts and fails unless it catches exactly the broken ones.
@@ -74,6 +75,7 @@ EXCEPTIONS=(
     "app-compat.sh|--key|an identity issuer's short name (its label), not key material"
     "app-storage.sh|--key-secret|the NAME of the vault secret that holds the service key; the value stays in the vault"
     "postal.sh|--code|the 6-digit comparison code both sides show, not a secret"
+    "db-store.sh|PGPASSWORD*1|the program a person or agent starts with k2 db run gets the database's address, password included, in DATABASE_URL by design; these are the same values for programs that read libpq's own names (_db_pg_env), and none of our own calls use it"
     "compliance.sh|--reason-code|the purge's reason category, one of a fixed list (secret_value, typed_password, customer_data, other) the command checks; not a secret"
 )
 
@@ -82,10 +84,13 @@ lint() { # lint <dir> [file|name|why ...]: one line per problem; exit 1 when any
 import glob, os, re, sys
 
 src = sys.argv[1]
-allowed = {}
+allowed, most = {}, {}
 for row in sys.argv[2:]:
     f, name, _why = row.split("|", 2)
+    name, _, n = name.partition("*")
     allowed[(f, name)] = 0
+    if n:
+        most[(f, name)] = int(n)
 
 PW = re.compile(r"[Pp]ass(word|wd|phrase)|PASS(WORD|WD|PHRASE)|(^|_)([Pp]ass|PASS|[Pp]w|PW)(_|$)|^([Pp]ass|[Pp]w)[A-Z0-9]|[a-z0-9](Pass|Pw)([A-Z0-9_]|$)")
 REF = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
@@ -302,7 +307,9 @@ problems = []
 def flag(f, line, key, msg):
     if (f, key) in allowed:
         allowed[(f, key)] += 1
-        return
+        if allowed[(f, key)] <= most.get((f, key), allowed[(f, key)]):
+            return
+        msg += " (its exception excuses %d)" % most[(f, key)]
     problems.append("%s:%d: %s" % (f, line, msg))
 
 files = sorted(glob.glob(os.path.join(src, "*.sh")))
@@ -571,7 +578,15 @@ EOF
 mk pw_nested a.sh <<'EOF'
 f() { out="$(curl -s -u "admin:${userPass}" https://example.test)"; }
 EOF
+mk db_two a.sh <<'EOF'
+_pg_env() { export PGUSER="$u" PGPASSWORD="$2" PGHOST="$h"; }
+f() { PGPASSWORD="$2" psql -c 'SELECT 1'; }
+EOF
+mk db_one a.sh <<'EOF'
+_pg_env() { export PGUSER="$u" PGPASSWORD="$2" PGHOST="$h"; }
+EOF
 self_ok=1
+if ! out="$(lint "$FIX/db_one" "a.sh|PGPASSWORD*1|fixture")"; then echo "SELF-TEST FAIL: a counted exception's one place flagged: $out" >&2; self_ok=0; fi
 if ! out="$(lint "$FIX/good" "b.sh|K2_PW|fixture")"; then echo "SELF-TEST FAIL: good parts flagged: $out" >&2; self_ok=0; fi
 caught() { # caught <fixture> <text the problem must name> [exception rows]
     local fx="$1" want="$2" out; shift 2
@@ -599,6 +614,8 @@ caught pw_nested "a.sh:1: \$userPass, a password-like value, is in the argv of c
 # that matches nothing: caught.
 caught good "b.sh:1: K2_PW, a password-like name, rides a child's environment"
 caught good "a.sh: the exception for K2_PW matches nothing any more" "b.sh|K2_PW|fixture" "a.sh|K2_PW|fixture"
+# An exception for one place doesn't cover a second.
+caught db_two "a.sh:2: PGPASSWORD, a password-like name, rides a child's environment" "a.sh|PGPASSWORD*1|fixture"
 [ "$self_ok" = 1 ] || exit 1
 echo "self test: every broken fixture caught, the good one passes"
 
