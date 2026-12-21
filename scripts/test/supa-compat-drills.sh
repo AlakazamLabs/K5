@@ -9,7 +9,9 @@
 # Postgres 17 with its client tools (the import needs psql, pg_dump and
 # pg_restore): the node's own when it has one, else PGDG's packages
 # unpacked under the job cache without root. Test rigs only: never
-# shipped. REALPG_BIN overrides. The db door drill's psycopg:
+# shipped. REALPG_BIN overrides. The drill of an upgrade and the way back
+# has Postgres 16 beside it (REALPG_BIN16, REALPG_BIN17), found the same way.
+# The db door drill's psycopg:
 # scripts/test/psycopg-python.sh (needs python3 alone), unless REALPG_PY
 # names one.
 #
@@ -19,21 +21,21 @@ set -uo pipefail
 for v in $(env | grep -o '^K2_[A-Za-z0-9_]*' | grep -v '^K2_JOB'); do unset "$v"; done
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 
-pg17() {
-    local sys root b base codename p f
-    sys="$(ls -d /usr/lib/postgresql/17/bin 2>/dev/null || true)"
+pgbin() {
+    local m="$1" sys root b base codename p f
+    sys="$(ls -d "/usr/lib/postgresql/$m/bin" 2>/dev/null || true)"
     if [ -n "$sys" ] && [ -x "$sys/initdb" ] && [ -x "$sys/pg_restore" ]; then echo "$sys"; return 0; fi
-    root="${K2_JOB_CACHE:-$HOME/.cache}/pgdg17"
-    b="$root/usr/lib/postgresql/17/bin"
+    root="${K2_JOB_CACHE:-$HOME/.cache}/pgdg$m"
+    b="$root/usr/lib/postgresql/$m/bin"
     if [ ! -x "$b/pg_restore" ] || [ ! -x "$b/initdb" ]; then
         # shellcheck disable=SC1091
         codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-noble}")"
         base="https://apt.postgresql.org/pub/repos/apt"
         mkdir -p "$root/debs"
         curl -fsSL "$base/dists/$codename-pgdg/main/binary-amd64/Packages.gz" | gunzip >"$root/Packages" || return 1
-        for p in postgresql-17 postgresql-client-17 libpq5; do
+        for p in "postgresql-$m" "postgresql-client-$m" libpq5; do
             f="$(awk -v p="$p" '$1=="Package:"{cur=$2} $1=="Filename:" && cur==p {print $2}' "$root/Packages" | sort -V | tail -1)"
-            [ -n "$f" ] || { echo "pg17: $p is not in PGDG's $codename list" >&2; return 1; }
+            [ -n "$f" ] || { echo "pg$m: $p is not in PGDG's $codename list" >&2; return 1; }
             curl -fsSL -o "$root/debs/$p.deb" "$base/$f" || return 1
             dpkg-deb -x "$root/debs/$p.deb" "$root" || return 1
         done
@@ -41,13 +43,17 @@ pg17() {
     echo "$b"
 }
 
-REALPG_BIN="${REALPG_BIN:-$(pg17)}"
+REALPG_BIN="${REALPG_BIN:-$(pgbin 17)}"
 [ -x "${REALPG_BIN:-/nonexistent}/initdb" ] || { echo "supa-compat-drills: no Postgres 17 binaries" >&2; exit 1; }
 libdir="$(cd "$REALPG_BIN/../../../.." 2>/dev/null && pwd)/lib/x86_64-linux-gnu"
 [ -d "$libdir" ] && export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export REALPG_BIN REALPG_MAJOR=17
+REALPG_BIN17="$REALPG_BIN"
+REALPG_BIN16="${REALPG_BIN16:-$(pgbin 16)}"
+[ -x "${REALPG_BIN16:-/nonexistent}/initdb" ] || { echo "supa-compat-drills: no Postgres 16 binaries" >&2; exit 1; }
+export REALPG_BIN REALPG_BIN16 REALPG_BIN17 REALPG_MAJOR=17
 "$REALPG_BIN/postgres" --version || { echo "supa-compat-drills: postgres does not run"; ldd "$REALPG_BIN/postgres" | grep "not found"; exit 1; }
 "$REALPG_BIN/pg_restore" --version || exit 1
+"$REALPG_BIN16/postgres" --version || { echo "supa-compat-drills: postgres 16 does not run"; exit 1; }
 # The db door drill dials Postgres from Python (psycopg, as an App's
 # driver does): psycopg-python.sh makes one, unless REALPG_PY names a
 # Python that has it.
