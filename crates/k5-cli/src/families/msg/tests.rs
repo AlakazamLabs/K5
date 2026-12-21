@@ -85,7 +85,7 @@ fn the_shell_s_lines() {
     );
     // The woke and reopened notes and the gate's JSON line go nowhere.
     let msg = source(staging);
-    assert!(msg.contains("        sys.stderr.write(\"note: reopened a past conversation as %s; your message is its first turn. Reply arrives as [from %s].\\n\" % (d.get(\"addr\"), d.get(\"addr\")))\nexcept Exception:\n    pass' 2>/dev/null"));
+    assert!(msg.contains("        sys.stderr.write(\"note: reopened a past conversation as %s; your message is its first turn. Reply arrives as [from %s].\\n\" % (d.get(\"addr\"), d.get(\"addr\")))\nexcept Exception:\n    pass' \"$_K2_CLI_NAME\" 2>/dev/null"));
     assert!(msg.contains("except Exception:\n    print(2)\n' 2>/dev/null)"));
     let inbox = source("msg-inbox.sh");
     assert!(inbox.contains(&format!(

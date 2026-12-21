@@ -31188,11 +31188,11 @@ try:
     held = {"queued": "held until the agent takes it", "starting": "held while the agent starts", "waiting_in_turn": "goes in when the agent'"'"'s turn ends"}
     if st in held:
         why = d.get("state_reason")
-        sys.stderr.write("note: not delivered yet — %s%s; check with '"$_K2_CLI_NAME"' msg verify\n" % (held[st], (" (" + why + ")") if why else ""))
+        sys.stderr.write("note: not delivered yet — %s%s; check with %s msg verify\n" % (held[st], (" (" + why + ")") if why else "", sys.argv[1]))
     if d.get("revived"):
         sys.stderr.write("note: reopened a past conversation as %s; your message is its first turn. Reply arrives as [from %s].\n" % (d.get("addr"), d.get("addr")))
 except Exception:
-    pass' 2>/dev/null
+    pass' "$_K2_CLI_NAME" 2>/dev/null
 
     # C2 (0.40.45): 403 not_connected / gated → exit 3 + teaching stderr
     # (mail/dns shape). deliver-or-fail MsgResponse still exits 2.
