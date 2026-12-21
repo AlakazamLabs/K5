@@ -320,9 +320,13 @@ fn every_url_in_a_name_loses_its_secrets() {
 /// A value the vault knows is found before a name is cut to its length.
 #[test]
 fn a_long_secret_is_found_before_it_is_cut() {
+    use k2_vault::{Actor, Kind, Namespace, PutRequest, Scope, SecretBytes, SecretStore};
+    // In the vault, as every test of the process has it.
     let secret = format!("vaultvalue{}", "Z".repeat(130));
-    let s2 = secret.clone();
-    k2_core::redaction::install(Box::new(move |t: &str| (t.replace(&s2, "[k2v:KEY]"), t.matches(&s2).count())));
+    let name = format!("LONG_{}", uuid::Uuid::new_v4().simple().to_string()[..10].to_ascii_uppercase());
+    crate::vault::ensure_test_vault()
+        .put(PutRequest::new(Namespace::User, Scope::server(), &name, Kind::ApiKey), SecretBytes::from_slice(secret.as_bytes()), &Actor::Owner)
+        .expect("put");
     let who = Acting { session_id: "s-long".into(), ..acting(RIGHTS_OWN, "sales") };
     let n = names("/cli/x/make", &json!({"name": "ok"}).to_string());
     let r = rows_of("s-long", || finish("/cli/x/make", who, n, "200 OK", &json!({"ok": true, "id": secret}).to_string()));

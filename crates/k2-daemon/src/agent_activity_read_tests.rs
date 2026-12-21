@@ -26,6 +26,28 @@ fn workspace(name: &str) -> (String, String) {
     (id, handle)
 }
 
+/// The cards a test stores go with it. Every test of the process reads the
+/// same table: a card left behind is another test's too.
+struct Cards(String);
+
+impl Drop for Cards {
+    fn drop(&mut self) {
+        let gone = k2_core::db::shared().lock().execute("DELETE FROM permission_requests WHERE workspace_id = ?1", [&self.0]);
+        if let Err(e) = gone {
+            if !std::thread::panicking() {
+                panic!("take the cards of {} away: {e}", self.0);
+            }
+        }
+    }
+}
+
+/// A card's id as K2 makes them, `n` its place among those of `ws`.
+fn card_id(n: char, ws: &str) -> String {
+    let id = format!("pr_{n}{}", &ws.replace('-', "")[..20]);
+    assert!(k2_core::permission::request::RequestId::parse(&id).is_some(), "{id}");
+    id
+}
+
 fn item(at: i64, kind: &'static str, what: &str, reference: &str) -> Item {
     Item { at, workspace_id: "w".into(), kind, what: what.into(), reference: reference.into(), ..Item::default() }
 }
@@ -90,6 +112,7 @@ fn an_agent_reads_its_own_only() {
 #[test]
 fn every_source_is_in_the_list_newest_first() {
     let (ws, handle) = workspace("aa-all");
+    let _cards = Cards(ws.clone());
     let (to, to_handle) = workspace("aa-to");
     let now = chrono::Utc::now().timestamp();
     {
@@ -121,7 +144,7 @@ fn every_source_is_in_the_list_newest_first() {
         conn.execute(
             "INSERT INTO permission_requests (id, workspace_id, session_id, action, params_hash, text_hash, why, state, floor, created_at, expires_at) \
              VALUES (?1, ?2, 's-x', 'x.y', 'h', 'h', 'THE-WHY', 'approved', 'admin', ?3, ?3)",
-            params![uuid::Uuid::new_v4().to_string(), ws, now - 20],
+            params![card_id('a', &ws), ws, now - 20],
         )
         .expect("a card");
         conn.execute("INSERT INTO activity_feed (project_id, actor, event_type, summary, created_at) VALUES (?1, 'a', 'status', 'THE-STATUS', ?2)", params![ws, now - 30])
@@ -552,6 +575,7 @@ fn before_takes_a_time_with_colons() {
 #[test]
 fn a_second_of_items_pages_in_the_list_s_order() {
     let (ws, h) = workspace("aa-order");
+    let _cards = Cards(ws.clone());
     let t = chrono::Utc::now().timestamp() - 1200;
     {
         let db = k2_core::db::shared();
@@ -561,10 +585,10 @@ fn a_second_of_items_pages_in_the_list_s_order() {
             conn.execute("INSERT INTO msg_deliveries (id, sender_workspace_id, via, target, delivered, at, state) VALUES (?1, ?2, 'passport', ?1, 1, ?3, 'typed_in')", params![format!("{id}-{ws}"), ws, t])
                 .expect("a message");
         }
-        for id in ["p_a", "p_e", "p_b", "p_d", "p_c"] {
+        for n in ['a', 'e', 'b', 'd', 'c'] {
             conn.execute(
                 "INSERT INTO permission_requests (id, workspace_id, session_id, action, params_hash, text_hash, why, state, floor, created_at, expires_at) VALUES (?1, ?2, 's', ?1, 'h', 'h', 'w', 'approved', 'admin', ?3, ?3)",
-                params![format!("{id}-{ws}"), ws, t - 60],
+                params![card_id(n, &ws), ws, t - 60],
             )
             .expect("a card");
         }
@@ -594,8 +618,17 @@ fn a_second_of_items_pages_in_the_list_s_order() {
         sorted.sort_by(|a, b| b.cmp(a));
         assert_eq!((seen.len(), &seen), (5, &sorted), "{kind}: each once, newest id first");
     }
-    let events = page_all(vec![("all", "1"), ("kind", "event")]);
-    assert_eq!(events.len(), 5, "every agent's events, each once: {events:?}");
+    // Every agent's: other tests have events there too.
+    let ours: Vec<String> = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let mut st = conn.prepare("SELECT id FROM activity_feed WHERE project_id = ?1 ORDER BY id DESC").expect("events");
+        let ids = st.query_map([&ws], |r| r.get::<_, i64>(0)).expect("events").map(|id| format!("e:{:020}", id.expect("an id"))).collect();
+        ids
+    };
+    let mut events = page_all(vec![("all", "1"), ("kind", "event")]);
+    events.retain(|e| ours.contains(e));
+    assert_eq!((events.len(), &events), (5, &ours), "every agent's events, each once, newest first");
 }
 
 /// A card whose change is far down the list still shows under `kind=card`,
@@ -603,16 +636,17 @@ fn a_second_of_items_pages_in_the_list_s_order() {
 #[test]
 fn a_card_under_many_newer_changes_still_shows() {
     let (ws, h) = workspace("aa-deep-card");
+    let (_cards, card) = (Cards(ws.clone()), card_id('d', &ws));
     let t = chrono::Utc::now().timestamp() - 7200;
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
         conn.execute(
-            "INSERT INTO permission_requests (id, workspace_id, session_id, action, params_hash, text_hash, why, state, floor, created_at, expires_at) VALUES ('p_deep', ?1, 's', 'x.y', 'h', 'h', 'w', 'pending', 'admin', ?2, ?2)",
-            params![ws, t],
+            "INSERT INTO permission_requests (id, workspace_id, session_id, action, params_hash, text_hash, why, state, floor, created_at, expires_at) VALUES (?3, ?1, 's', 'x.y', 'h', 'h', 'w', 'pending', 'admin', ?2, ?2)",
+            params![ws, t, card],
         )
         .expect("the card");
-        let mut rows = vec![Row { at: t * 1000 + 250, workspace_id: ws.clone(), what: "permission request".into(), reference: "p_deep".into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }];
+        let mut rows = vec![Row { at: t * 1000 + 250, workspace_id: ws.clone(), what: "permission request".into(), reference: card, rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }];
         rows.extend((0..2_100).map(|k| Row { at: (t + 10) * 1000 + k, workspace_id: ws.clone(), what: "workspace set".into(), rights: RIGHTS_OWN.into(), proof: "passport".into(), ..Row::default() }));
         store::insert(&conn, &rows).expect("changes");
     }
