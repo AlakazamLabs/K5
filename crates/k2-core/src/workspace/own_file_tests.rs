@@ -984,6 +984,7 @@ fn a_delete_takes_nothing_through_a_linked_folder() {
         fs::write(done.join("plan.md"), "theirs").unwrap();
         reject().expect("nothing of its own to take back");
         assert_eq!(fs::read_to_string(done.join("plan.md")).unwrap(), "theirs", "{fence}");
+        assert!(p.holds("theirs").is_empty(), "nor read into the workspace");
         // Its own finished item goes back to the inbox.
         fs::remove_file(work("done")).unwrap();
         fs::create_dir_all(work("done")).unwrap();
@@ -1421,4 +1422,41 @@ fn a_home_workspace_changes_none_of_the_hosts_packs() {
     fs::write(&pack, "packs\n").unwrap();
     assert!(open_linked(&path, &pack).unwrap().is_some() && may_follow(&path, &pack, false).is_ok() && !in_closed_folder(&ws, &pack, false));
     assert!(open_linked_to_edit(&path, &pack).is_err() && may_follow(&path, &pack, true).is_err() && in_closed_folder(&ws, &pack, true));
+}
+
+/// A rejected review puts its items in the workspace's own inbox: the text
+/// of a file outside isn't copied into it, no folder is made through a link,
+/// and an item leaves `done` only once it is in the inbox.
+#[test]
+fn a_rejected_review_moves_only_the_workspaces_own_items() {
+    for fence in ["sandboxed", "fence"] {
+        let p = Place::new(fence);
+        p.role_here();
+        let work = |f: &str| crate::workspace::scheduler::agent_work_dir(&p.path(), "billing", f);
+        let reject = || crate::workspace::reviews::review_reject(p.path(), "billing".into(), Some("why".into()), "ada");
+        fs::create_dir_all(work("done")).unwrap();
+        symlink(p.at("notes/theirs.md", "theirs\n"), work("done").join("shared.md")).unwrap();
+        fs::write(work("done").join("task.md"), "---\ntitle: Task\n---\n\nmine\n").unwrap();
+        // An inbox that leads out: refused before anything is taken.
+        let out = p.home.path().join("notes/inbox");
+        fs::create_dir_all(&out).unwrap();
+        symlink(&out, work("inbox")).unwrap();
+        assert!(reject().is_err(), "{fence}");
+        let ask = || crate::workspace::reviews::review_request_changes(p.path(), "billing".into(), "more".into(), "ada");
+        assert!(ask().is_err(), "{fence}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "{fence}");
+        assert!(work("done").join("task.md").exists());
+
+        fs::remove_file(work("inbox")).unwrap();
+        // A folder in the way of the item: it stays where it was.
+        fs::create_dir_all(work("inbox").join("task.md")).unwrap();
+        reject().expect("rejected");
+        assert!(work("done").join("task.md").exists(), "{fence}: not taken away before it is written");
+        fs::remove_dir(work("inbox").join("task.md")).unwrap();
+        reject().expect("rejected");
+        assert!(!work("done").join("task.md").exists() && work("inbox").join("task.md").exists());
+        assert!(p.holds("theirs").is_empty(), "{fence}: {:?}", p.holds("theirs"));
+        assert_eq!(fs::read_to_string(p.home.path().join("notes/theirs.md")).unwrap(), "theirs\n");
+        ask().expect("a feedback file");
+    }
 }

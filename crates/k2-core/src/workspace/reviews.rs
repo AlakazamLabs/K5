@@ -29,7 +29,7 @@ use crate::workspace::own_file;
 use crate::workspace::agent_identity::parse_frontmatter;
 use crate::workspace::scheduler::agent_work_dir;
 use crate::workspace::session::{k2_agents_unlock, simple_date};
-use crate::workspace::work_item::{atomic_write, read_work_item, WorkItem};
+use crate::workspace::work_item::{read_work_item, WorkItem};
 
 /// One file in the branch diff between main and the agent's worktree.
 /// Mirrors `crate::git::FileDiffSummary` but drops the `old_path` field
@@ -266,6 +266,10 @@ pub fn review_reject(
         return Ok(());
     }
 
+    // Where the items go back to, made in the workspace before anything is
+    // torn down.
+    own_file::make_dir(&project_path, &inbox_dir).map_err(|e| format!("Failed to create inbox dir: {}", e))?;
+
     // Nuke the worktree + branch + DB workspace row for this agent.
     let worktrees = crate::git::list_worktrees(&project_path);
     let agent_prefix = format!("agent/{}/", agent_name);
@@ -287,7 +291,6 @@ pub fn review_reject(
         }
     }
 
-    fs::create_dir_all(&inbox_dir).map_err(|e| format!("Failed to create inbox dir: {}", e))?;
     if let Ok(entries) = fs::read_dir(&done_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -297,16 +300,23 @@ pub fn review_reject(
                     None => continue,
                 };
                 let target = inbox_dir.join(&filename);
-                if let Some(content) = own_file::body_in_dot_dir(&path) {
-                    #[allow(deprecated)] // deprecated-but-live delegate seam (Phase 2.1 PRD A23)
-                    let cleaned = strip_worktree_from_frontmatter(&content);
-                    if let Err(e) = atomic_write(&target, &cleaned) {
-                        crate::log_debug!("[review-reject] Failed to write cleaned work item: {}", e);
+                // An item goes back cleaned, and leaves `done` once it is
+                // written.
+                // A link moves as a link; so does a text that isn't read.
+                let link = entry.file_type().is_ok_and(|t| t.is_symlink());
+                let read = || own_file::text_inside(&project_path, &path, own_file::BODY_BYTES).map_err(|_| ());
+                let step = match if link { Err(()) } else { read() } {
+                    Ok(None) => continue,
+                    Ok(Some(content)) => {
+                        #[allow(deprecated)] // deprecated-but-live delegate seam (Phase 2.1 PRD A23)
+                        let cleaned = strip_worktree_from_frontmatter(&content);
+                        own_file::write(&project_path, &target, &cleaned).and_then(|()| own_file::remove(&project_path, &path))
                     }
-                } else if let Err(e) = own_file::rename(&project_path, &path, &target) {
-                    crate::log_debug!("[review-reject] Failed to move work item: {}", e);
+                    Err(()) => own_file::rename(&project_path, &path, &target),
+                };
+                if let Err(e) = step {
+                    crate::log_debug!("[review-reject] a work item stays in done: {}", e);
                 }
-                let _ = own_file::remove(&project_path, &path);
             }
         }
     }
@@ -319,7 +329,7 @@ pub fn review_reject(
         );
         let filename = format!("review-feedback-{}.md", now);
         let path = inbox_dir.join(&filename);
-        atomic_write(&path, &content)?;
+        own_file::write(&project_path, &path, &content)?;
     }
 
     let _ = k2_agents_unlock(project_path, agent_name);
@@ -338,20 +348,14 @@ pub fn review_request_changes(
     assigned_by: &str,
 ) -> Result<(), String> {
     let inbox_dir = agent_work_dir(&project_path, &agent_name, "inbox");
-    if !inbox_dir.exists() {
-        fs::create_dir_all(&inbox_dir).map_err(|e| e.to_string())?;
-    }
-
     let now = simple_date();
     let content = format!(
         "---\ntitle: Review Feedback — Changes Requested\npriority: high\nassigned_by: {}\ncreated: {}\ntype: feedback\n---\n\n## Requested Changes\n\n{}\n\n## Action Required\n\nAddress the feedback above, then move this item to done/ when complete.\n",
         assigned_by_line(assigned_by), now, feedback
     );
     let filename = format!("review-feedback-{}.md", now);
-    let path = inbox_dir.join(&filename);
-    atomic_write(&path, &content)?;
-
-    Ok(())
+    // Its folder is made with it, in the workspace.
+    own_file::write(&project_path, &inbox_dir.join(&filename), &content)
 }
 
 /// The reviewer a feedback file's `assigned_by:` names: `reviewer` for a
