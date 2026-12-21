@@ -370,8 +370,11 @@ async fn body_json(svc: &Service, req: Request<Incoming>) -> Api<Bytes> {
 }
 
 /// `PUT …/source`: straight to a file of ours (0600), counted as it comes.
+/// Every `stream_check` the token, its account and the switch are looked at
+/// again, also while no byte comes.
 async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String) -> Api<Response<Out>> {
     let _stream = svc.stream(&t.account_id)?;
+    let token_id = t.id.clone();
     let max = svc.cfg.limits.source_bytes;
     let too_big = || err("source_too_big", format!("the source is over {max} bytes"));
     let said = req.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
@@ -383,13 +386,23 @@ async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String
     let until = Instant::now() + up.until;
     let mut body = req.into_body();
     let mut n = 0u64;
+    let (mut moved, mut checked) = (Instant::now(), Instant::now());
     loop {
-        let frame = match timeout(svc.tune.stall.min(until.saturating_duration_since(Instant::now())), body.frame()).await {
+        if checked.elapsed() >= svc.tune.stream_check {
+            let who = token_id.clone();
+            blocking(svc, move |s| s.still_admitted(&who)).await?;
+            checked = Instant::now();
+        }
+        let give_up = until.min(moved + svc.tune.stall);
+        let wake = give_up.min(checked + svc.tune.stream_check);
+        let frame = match timeout(wake.saturating_duration_since(Instant::now()), body.frame()).await {
+            Err(_) if Instant::now() < give_up => continue,
             Err(_) => return Err(err("bad_request", "the source came too slowly")),
             Ok(None) => break,
             Ok(Some(Err(_))) => return Err(err("bad_request", "the source broke off")),
             Ok(Some(Ok(f))) => f,
         };
+        moved = Instant::now();
         let Ok(b) = frame.into_data() else { continue };
         n += b.len() as u64;
         if n > max {

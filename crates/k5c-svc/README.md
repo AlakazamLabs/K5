@@ -215,6 +215,9 @@ Run them as the service's user, with the service running or not.
 - A run whose token is revoked or expires while it waits never starts: it
   ends as `cancelled` (`token_bad`). One that runs goes on. The token's
   open log streams end within a minute.
+- An upload under way ends within about half a minute of its token being
+  revoked or expiring, its account being held, or a `close`; its run still
+  waits for a source.
 - `close` and `open` need no working database, and work on a full disk.
 - `close` refuses new runs and holds the queue; running VMs go on. `close
   --now` also stops every VM; those runs end as `failed` and cost nothing

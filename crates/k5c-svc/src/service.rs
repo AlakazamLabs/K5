@@ -117,7 +117,7 @@ pub struct Tuning {
     /// still counts as the host's end. Under root's [`vmend::VM_END_SETTLE`]:
     /// after that the unit may show root's own stop of a guest that went on.
     pub end_look: Duration,
-    /// How often an open log stream's token is checked again.
+    /// How often the token of an open log stream or upload is checked again.
     pub stream_check: Duration,
     /// How long a request may wait for its token to be checked.
     pub auth_wait: Duration,
@@ -997,7 +997,7 @@ impl Service {
 
     /// The switch, the token and the account, again: for a request that took
     /// a while.
-    fn still_admitted(&self, token_id: &str) -> Api<()> {
+    pub fn still_admitted(&self, token_id: &str) -> Api<()> {
         if kill::read(&self.cfg.data_dir) != kill::State::Open {
             return Err(err("closed", "the service is closed for now").retry(60));
         }

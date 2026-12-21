@@ -867,6 +867,60 @@ fn an_upload_is_refused_if_its_token_its_account_or_the_switch_changed_meanwhile
     assert_eq!(t.api.ended(&id)["outcome"], "exit");
 }
 
+/// An upload under way ends soon after its token, its account or the switch
+/// stops letting it in, whether bytes still come or none do; what it held on
+/// disk is free then. One that is still let in goes on.
+#[test]
+fn an_upload_under_way_ends_once_it_isn_t_let_in() {
+    let mut tune = quick();
+    tune.stream_check = Duration::from_millis(200);
+    let t = start("api-upload-ends", 1, "", tune);
+    let acct = t.account_id();
+    let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let part = t.dir.join("src").join(format!("{id}.part"));
+    let other = t.mint(&acct, "run,read", None, None, VmSize::L);
+    let token_id = other.get("/v1/me").json()["token"]["id"].as_str().unwrap().to_string();
+    let close = |s: kill::State| move |t: &Test| kill::write(&t.dir, s).unwrap();
+    let hold = |on: bool| {
+        let acct = acct.clone();
+        move |t: &Test| assert!(t.svc.store.account_hold(&acct, on).unwrap())
+    };
+    let revoke = move |t: &Test| assert!(t.svc.store.token_revoke(&token_id).unwrap());
+    let nothing = |_: &Test| {};
+    type Change<'a> = Box<dyn Fn(&Test) + 'a>;
+    let changes: Vec<(&Client, Change, Change, (u16, &str))> = vec![
+        (&t.api, Box::new(close(kill::State::ClosedNow)), Box::new(close(kill::State::Open)), (503, "closed")),
+        (&t.api, Box::new(close(kill::State::Closed)), Box::new(close(kill::State::Open)), (503, "closed")),
+        (&t.api, Box::new(hold(true)), Box::new(hold(false)), (403, "account_held")),
+        (&other, Box::new(revoke), Box::new(nothing), (401, "token_bad")),
+    ];
+    for (i, (c, change, back, (status, code))) in changes.iter().enumerate() {
+        let mut s = c.open("PUT", &format!("/v1/runs/{id}/source"), "Content-Length: 100000\r\n");
+        s.write_all(&[1; 100]).unwrap();
+        wait_for("the upload began", || part.exists());
+        // Looked at a few times, and let go on.
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(part.exists() && t.svc.sources_used(&acct).0 == 100, "{code}: it goes on");
+        change(&t);
+        let began = Instant::now();
+        // The first one keeps sending, a byte at a time; the others go quiet.
+        while i == 0 && part.exists() && began.elapsed() < Duration::from_secs(10) {
+            let _ = s.write_all(&[1]);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wait_for("the upload is dropped", || !part.exists());
+        assert!(began.elapsed() < Duration::from_secs(5), "{code}: {:?}", began.elapsed());
+        assert_eq!(t.svc.sources_used(&acct), (0, 0), "{code}");
+        if i > 0 {
+            assert_eq!(Client::finish(s).code(), (*status, code.to_string()));
+        }
+        back(&t);
+        assert_eq!(t.api.see(&id)["state"], "awaiting_source", "{code}: it still waits");
+    }
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{id}/source"), &[1; 200]).status, 200);
+    assert_eq!(t.api.ended(&id)["outcome"], "exit");
+}
+
 /// A run whose token is revoked while it waits never starts.
 #[test]
 fn a_run_whose_token_was_revoked_while_it_waited_does_not_start() {
