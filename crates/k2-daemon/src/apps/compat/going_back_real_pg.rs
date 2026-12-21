@@ -380,7 +380,8 @@ fn real_pg_the_older_copy_follows_what_changed_since() {
     let since = workspace("gbk-since");
     share(both, &since);
     check("on 17: shared since, it reads", yes(&reads(&address(both, &since))), reads(&address(both, &since)), &mut fails);
-    let changed = crate::sql::routes::with_test_ops(both, || ops::rotate_database_for_handover(both, &a.db));
+    let id = ops::move_roles(&a.db).map_err(|e| e.hint().to_string()).expect("its record").0;
+    let changed = crate::sql::routes::with_test_ops(both, || ops::rotate_database_for_handover(both, &id));
     check("the database's own logins have new passwords", changed.is_ok(), changed.as_ref().map(|c| &c.0), &mut fails);
 
     let p = crate::sql::routes::with_test_ops(both, || rollback(both, &env, &a.db, &RollbackOpts { actor: "owner".into(), yes: true, now: true, owner: true }));
