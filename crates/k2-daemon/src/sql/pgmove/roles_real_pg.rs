@@ -289,6 +289,25 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
         step(steps::set(ask(), &Set { name: "server".into(), set_principal: Some(true), ..Set::default() }));
         step(steps::add(ask(), &Add { name: "marker".into(), ..Add::default() }));
         step(steps::join(ask(), &steps::Join { role: "marker".into(), member: "server".into(), inherit: true, can_set: true }));
+        // An App of the workspace's, joined to the group (it isn't running).
+        let target = crate::sql::ops::app_db_target(&ws, "jobs").unwrap_or_else(|e| panic!("target: {e:?}"));
+        crate::sql::ops::provision_app_roles(two, &target, "jobs_app_shop", "jobs_app_shop__g1", "app-pass-0001").unwrap_or_else(|e| panic!("provision: {e:?}"));
+        {
+            let h = k2_core::db::shared();
+            let c = h.lock();
+            c.execute("INSERT INTO apps (app_id, service_id, owner_workspace, state, created_by, created_at, updated_at) VALUES ('shop', 'svc-shop', ?1, 'stopped', 'x', 1, 1)", [&ws]).unwrap();
+            c.execute(
+                "INSERT INTO app_db_connections (app_id, as_name, database_id, database_name, database_project, group_role, login_role, generation, inherit_from, created_by, created_at) \
+                 VALUES ('shop', 'DATABASE_URL', ?1, 'jobs', ?2, 'jobs_app_shop', 'jobs_app_shop__g1', 1, ?3, 'x', 1)",
+                rusqlite::params![target.id, target.project_id, target.inherit_from],
+            )
+            .unwrap();
+        }
+        step(steps::join(ask(), &steps::Join { role: "marker".into(), member: "app:shop".into(), inherit: true, can_set: true }));
+        // Logins that are changed on the newer version below.
+        for name in ["old", "quiet", "stuck", "hand"] {
+            step(steps::add(ask(), &Add { name: name.into(), login: true, tables: k2_sql::db_roles::rights::Want::of("", "all", "").unwrap(), ..Add::default() }));
+        }
         // The group is in Postgres, and K5's record of it says "making": a
         // daemon stopped before it wrote that the step ended.
         k2_core::db::shared().lock().execute("UPDATE db_roles SET state = 'making' WHERE name = 'marker'", []).unwrap();
@@ -300,12 +319,13 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
              GRANT SELECT ON public.notes TO jobs__inspect; GRANT EXECUTE ON FUNCTION k2.platform_roles() TO jobs__inspect;",
         )
         .unwrap();
-        let url = || {
+        let url_of = |role: &str| {
             let v = crate::vault::get().expect("vault");
-            v.resolve(&Selector::user(Scope::workspace(&ws), "SERVER_DATABASE_URL"), k2_vault::Use::System, &k2_vault::Requester::System("db".into()))
+            v.resolve(&Selector::user(Scope::workspace(&ws), format!("{}_DATABASE_URL", role.to_uppercase())), k2_vault::Use::System, &k2_vault::Requester::System("db".into()))
                 .map(|r| String::from_utf8_lossy(r.value.expose()).into_owned())
                 .unwrap_or_else(|e| panic!("the URL: {}", e.hint))
         };
+        let url = || url_of("server");
         let person = "00000000-0000-4000-8000-000000000001";
         // Its rows, what it may say, who it is: all of it through its URL.
         let all_there = |m: Major, port: u16, when: &str| {
@@ -314,10 +334,12 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
             assert_eq!(with_url(&u, "SELECT count(*) FROM public.notes;").as_deref(), Ok("2"), "{when}: its rows");
             let says = with_url(&u, &format!("BEGIN; SELECT count(k2.set_principal('{person}')); SELECT coalesce(k2.skin_uid()::text, 'none'); COMMIT;"));
             assert!(says.as_deref().is_ok_and(|s| s.ends_with(person)), "{when}: it says who it acts for: {says:?}");
-            let marks = two.su(m, "postgres", "SELECT count(*) FROM pg_roles WHERE shobj_description(oid, 'pg_authid') LIKE 'k2:dbrole:%';").unwrap();
+            let marks = two.su(m, "postgres", "SELECT count(*) FROM pg_roles WHERE shobj_description(oid, 'pg_authid') LIKE 'k2:dbrole:%' AND rolname IN ('jobs__server', 'jobs__marker');").unwrap();
             assert_eq!(marks, "2", "{when}: both roles carry their marks");
             let member = two.su(m, "jobs", "SELECT pg_has_role('jobs__server', 'jobs__marker', 'MEMBER');").unwrap();
             assert_eq!(member, "t", "{when}: the login is still in the group");
+            let app = two.su(m, "jobs", "SELECT count(*) FROM pg_auth_members WHERE roleid = 'jobs__marker'::regrole AND member = 'jobs_app_shop'::regrole;").unwrap();
+            assert_eq!(app, "1", "{when}: the App is still joined to the group");
             let as_group = with_url(&u, "BEGIN; SET ROLE jobs__marker; SELECT current_user; ROLLBACK;");
             assert!(as_group.as_deref().is_ok_and(|s| s.contains("jobs__marker")), "{when}: it acts as the group: {as_group:?}");
             let readers = two.su(m, "jobs", "SELECT string_agg(a.grantee::regrole::text, ',' ORDER BY 1) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'k2.platform_roles()'::regprocedure AND a.grantee <> p.proowner;").unwrap();
@@ -331,7 +353,18 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
 
         let env = K2Env { actor: "test".into() };
         let opts = MoveOpts { to: Some(17), actor: "test".into(), now: true, allow_adopted: false, helper_ok: true };
+        // As the route runs it: the worker has the database for the whole of it.
+        // And who may use it waits to be set, as after a restore that couldn't.
+        let pending = || -> String {
+            k2_core::db::shared().lock().query_row("SELECT coalesce((SELECT value FROM app_settings WHERE key = 'db_grants_pending_v1'), '')", [], |r| r.get(0)).unwrap()
+        };
+        let id = k2_sql::db_roles::record::database_of(&ws, "jobs").unwrap().expect("its id");
+        let waits = json!({ id.as_str(): { "name": "jobs", "why": "a test", "dump": false, "since": 1 } }).to_string();
+        k2_core::db::shared().lock().execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('db_grants_pending_v1', ?1)", [&waits]).unwrap();
+        let work = worker::begin("jobs").expect("the worker");
         let p = run_move(two, &env, "jobs", &opts).expect("the move ran");
+        drop(work);
+        assert!(!pending().contains(&id), "what waited is set on the new version: {}, {:?}", pending(), p.warnings);
         assert_eq!(p.state, MoveState::Succeeded, "{:?} {:?} {:?}", p.last_error, p.diff, p.warnings);
         assert!(p.repointed.iter().any(|x| x.contains("SERVER_DATABASE_URL")), "its address is part of the move: {:?}", p.repointed);
         assert!(!p.warnings.iter().any(|w| w.contains("setup")), "{:?}", p.warnings);
@@ -341,10 +374,39 @@ fn real_pg_a_database_with_roles_moves_there_and_back() {
         all_there(17, P17, "with a new password");
         eprintln!("PASS there");
 
+        // On the newer version one is dropped, one can't log in any more, one
+        // that owns a table on the older copy is dropped, and so is one whose
+        // name somebody has there by hand. Their passwords of before are the
+        // older copy's.
+        let before: Vec<String> = ["old", "quiet", "stuck"].iter().map(|r| url_of(r).replace(&format!(":{P17}/"), &format!(":{P16}/"))).collect();
+        assert!(before.iter().all(|u| u.contains(&format!(":{P16}/"))), "addresses on the older version");
+        for name in ["old", "stuck", "hand"] {
+            step(steps::drop(ask(), name, true, false));
+        }
+        step(steps::set(ask(), &Set { name: "quiet".into(), login: Some(false), ..Set::default() }));
+        let open = |on: bool| two.su(16, "postgres", &format!("ALTER DATABASE jobs ALLOW_CONNECTIONS {on};")).unwrap();
+        open(true);
+        two.su(16, "jobs", "CREATE TABLE public.kept (id int); ALTER TABLE public.kept OWNER TO jobs__stuck; DROP OWNED BY jobs__hand; DROP ROLE jobs__hand; CREATE ROLE jobs__hand LOGIN PASSWORD 'by-hand';").unwrap();
+        open(false);
+        let logins = "SELECT string_agg(rolname || '=' || rolcanlogin || '/' || (rolpassword IS NOT NULL), ' ' ORDER BY rolname) FROM pg_authid WHERE rolname IN ('jobs__old', 'jobs__quiet', 'jobs__stuck', 'jobs__hand');";
+        assert_eq!(two.su(16, "postgres", logins).unwrap(), "jobs__hand=true/true jobs__old=true/true jobs__quiet=true/true jobs__stuck=true/true", "live on the older copy until the way back");
+
+        // As the route runs it: the worker has the database for the whole of it.
+        let work = worker::begin("jobs").expect("the worker");
         let back = rollback(two, &env, "jobs", &RollbackOpts { actor: "test".into(), yes: true, now: true, owner: true }).expect("the rollback ran");
+        drop(work);
         assert_eq!(back.state, MoveState::Succeeded, "{:?} {:?}", back.last_error, back.warnings);
         assert!(back.repointed.iter().any(|x| x.contains("SERVER_DATABASE_URL")), "{:?}", back.repointed);
         all_there(16, P16, "after the rollback");
+        assert_eq!(two.su(16, "postgres", logins).unwrap(), "jobs__hand=true/true jobs__quiet=false/false jobs__stuck=false/false", "none may more than the record says; the one by hand is as it was");
+        for u in &before {
+            assert!(with_url(u, "SELECT 1;").is_err(), "a login that was dropped or turned off gets in again");
+        }
+        for said in ["old was dropped, so it is dropped", "quiet's login was turned off", "stuck was dropped, but its role jobs__stuck is still"] {
+            assert!(back.warnings.iter().any(|w| w.contains(said)), "the answer says {said:?}: {:?}", back.warnings);
+        }
+        // What the answer says to run is enough to be rid of it.
+        two.su(16, "jobs", "REASSIGN OWNED BY jobs__stuck TO jobs_migrator; DROP OWNED BY jobs__stuck; DROP ROLE jobs__stuck;").unwrap();
         eprintln!("PASS and back");
 
         // What the way back left on the new version doesn't stop the next

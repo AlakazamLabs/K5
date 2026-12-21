@@ -202,3 +202,36 @@ fn a_removal_that_begins_during_a_drop_finds_it_gone() {
     assert!(left.is_empty(), "{left:?}");
     assert!(ops::target_row(&f.id, None).is_err(), "the drop was done");
 }
+
+/// A dump somebody asks for has the database for a moment only as well, and
+/// is taken while the database is copied live to a newer Postgres. It takes
+/// the place of the one of that name once it is whole.
+#[test]
+fn a_dump_asked_for_has_the_database_for_a_moment() {
+    let _g = sql_server_test_lock();
+    let f = fx("holds-asked");
+    let copied = |state: &str| {
+        let row = ops::target_row(&f.id, Some(&f.db)).expect("the database");
+        k2_core::db::shared()
+            .lock()
+            .execute(
+                "INSERT INTO sql_dual_runs (id, database_id, db, from_major, to_major, state, started_at) VALUES (?1, ?1, ?2, 16, 17, ?3, 1) ON CONFLICT (id) DO UPDATE SET state = excluded.state",
+                [&row.id, &row.name, state],
+            )
+            .expect("a live copy on record");
+    };
+    copied("streaming");
+    let free = Arc::new(Mutex::new(None));
+    let (db, seen) = (f.db.clone(), free.clone());
+    f.ops.when.lock().unwrap().push((
+        "pg_dump".into(),
+        Box::new(move || *seen.lock().unwrap() = std::thread::spawn(move || crate::switch::DbBusy::take(&db).is_ok()).join().ok()),
+    ));
+    let done = ops::dump_db(&*f.ops, &f.secrets, &f.id, None, &f.path, Some(DUMP));
+    copied("aborted");
+    assert_eq!(done.expect("the dump").0["path"], DUMP);
+    assert_eq!(*free.lock().unwrap(), Some(true), "nobody waits for the dump itself");
+    let mut there: Vec<_> = std::fs::read_dir(std::path::Path::new(&f.path).join(".k2/db/dumps")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    there.sort();
+    assert_eq!(there, ["x.dump", "x.dump.grants.json"], "the two files and no part of one");
+}

@@ -9,7 +9,8 @@ use super::real_pg::{add, join, ok, rig, Rig};
 use super::record;
 use super::steps::{self, Add};
 use crate::ops;
-use crate::test_pg::check;
+use crate::sysops::SystemOps;
+use crate::test_pg::{check, Server};
 
 /// Is `member` a member of `role`, directly?
 fn member(r: &Rig, member: &str, role: &str) -> bool {
@@ -167,5 +168,169 @@ fn real_pg_an_older_database_of_a_shared_name_is_changed_by_its_id() {
     check("a settle that waited is done for it, not dropped", lines.iter().any(|l| l == "jobs: open again to those it is shared with"), &lines, f);
     let left: String = k2_core::db::shared().lock().query_row("SELECT value FROM app_settings WHERE key = 'db_grants_pending_v1'", [], |r| r.get(0)).unwrap();
     check("and it waits no more", !left.contains(&ours), &left, f);
+    assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
+}
+
+/// Puts a link to `away` in place of the dump that is about to be written,
+/// right before pg_dump starts, as somebody who watches the folder may.
+struct Swaps {
+    srv: &'static Server,
+    dumps: std::path::PathBuf,
+    away: std::path::PathBuf,
+}
+
+impl Swaps {
+    fn before(&self, cmd: &str) {
+        if !cmd.ends_with("pg_dump") {
+            return;
+        }
+        for e in std::fs::read_dir(&self.dumps).unwrap() {
+            let at = e.unwrap().path();
+            let name = at.file_name().unwrap().to_string_lossy().into_owned();
+            if name.ends_with(".dump-part") && !name.contains(".grants.json") {
+                std::fs::remove_file(&at).unwrap();
+                std::os::unix::fs::symlink(&self.away, &at).unwrap();
+            }
+        }
+    }
+}
+
+impl SystemOps for Swaps {
+    fn write_file(&self, path: &str, contents: &[u8], mode: u32) -> Result<(), String> {
+        self.srv.write_file(path, contents, mode)
+    }
+    fn read_file(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.srv.read_file(path)
+    }
+    fn create_dir_all(&self, path: &str) -> Result<(), String> {
+        self.srv.create_dir_all(path)
+    }
+    fn remove_path(&self, path: &str) -> Result<(), String> {
+        self.srv.remove_path(path)
+    }
+    fn path_exists(&self, path: &str) -> bool {
+        self.srv.path_exists(path)
+    }
+    fn systemctl(&self, args: &[&str]) -> Result<String, String> {
+        self.srv.systemctl(args)
+    }
+    fn systemctl_query(&self, args: &[&str]) -> String {
+        self.srv.systemctl_query(args)
+    }
+    fn run_helper(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
+        self.srv.run_helper(args, stdin)
+    }
+    fn run_cmd(&self, cmd: &str, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        self.before(cmd);
+        self.srv.run_cmd(cmd, args, env, stdin)
+    }
+    fn run_cmd_to(&self, cmd: &str, args: &[&str], env: &[(&str, &str)], to: &std::fs::File) -> Result<(), String> {
+        self.before(cmd);
+        self.srv.run_cmd_to(cmd, args, env, to)
+    }
+    fn run_sql(&self, c: &ops::one_query::RoleSql<'_>, sql: &str) -> Result<Vec<u8>, String> {
+        self.srv.run_sql(c, sql)
+    }
+    fn sleep_ms(&self, ms: u64) {
+        self.srv.sleep_ms(ms)
+    }
+}
+
+/// While pg_dump reads the database, nobody waits for it: a grant, a
+/// revoke and an App's connect go through. The dump is of the moment it
+/// began, with the grants of that moment, and is restored whatever changed
+/// since; what the records say then counts. A dump that fails leaves no
+/// file, and one of that name from before as it was.
+#[test]
+#[ignore = "runs only with REALPG_DBROLES=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_nobody_waits_for_a_dump() {
+    let r = rig(5525, "rk4");
+    let srv = r.srv;
+    let mut fails = Vec::new();
+    let f = &mut fails;
+    ok(steps::add(r.jobs(), &add("crew")));
+    srv.su("jobs", "SET ROLE jobs_migrator; CREATE TABLE public.notes (id int); INSERT INTO public.notes VALUES (1); CREATE TABLE public.slow (id int);");
+    let grant = |level: &str| ops::grant_access(srv, &r.secrets, Some(&r.a.id), "jobs", &r.b.id, level, false, &[]).map(|_| ()).map_err(|e| format!("{e:?}"));
+    let theirs = ops::default_agent_role(&r.b.id);
+    let may = |what: &str| srv.su("jobs", &format!("SELECT has_database_privilege('{theirs}', 'jobs', 'CONNECT') AND has_table_privilege('{theirs}', 'public.notes', '{what}');")) == ["t"];
+    grant("read").expect("the first grant");
+    let waiting = "SELECT pid FROM pg_stat_activity WHERE datname = 'jobs' AND application_name = 'pg_dump' AND wait_event_type = 'Lock';";
+    let until = |what: &str, sql: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while srv.su("jobs", sql).is_empty() {
+            assert!(std::time::Instant::now() < end, "never: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // A dump into `file` that waits for a table somebody has locked, and
+    // what `meanwhile` does then.
+    let during = |file: &str, meanwhile: &mut dyn FnMut()| -> Result<(), String> {
+        std::thread::scope(|s| {
+            let lock = s.spawn(|| srv.script("postgres", "jobs", "BEGIN; LOCK TABLE public.slow IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(120); COMMIT;"));
+            until("the lock", "SELECT 1 FROM pg_locks WHERE relation = 'public.slow'::regclass AND mode = 'AccessExclusiveLock' AND granted;");
+            let dump = s.spawn(|| ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file)).map(|_| ()).map_err(|e| e.hint().to_string()));
+            until("the dump waits", waiting);
+            meanwhile();
+            srv.su("jobs", "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE relation = 'public.slow'::regclass AND mode = 'AccessExclusiveLock' AND granted;");
+            let _ = lock.join().unwrap();
+            dump.join().unwrap()
+        })
+    };
+    let at = |file: &str| std::path::Path::new(&r.a.path).join(file);
+    let restore = |file: &str| ops::restore(srv, &r.secrets, &r.a.id, &r.a.path, file).map(|_| ()).map_err(|e| e.hint().to_string());
+    let level = |file: &str| {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(at(&format!("{file}.grants.json"))).unwrap()).unwrap();
+        v["grants"].as_array().unwrap().iter().map(|g| g["level"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+
+    // A wider grant and an App, while it reads.
+    let one = ".k2/db/dumps/rk4a.dump";
+    let mut got = (Err("not asked".to_string()), false);
+    let dumped = during(one, &mut || {
+        let g = grant("write");
+        let (group, _) = r.connect_app(&r.a, "shop", "jobs", 1);
+        got = (g, member(&r, &group, "jobs_agent"));
+    });
+    check("a grant goes through while pg_dump reads", got.0.is_ok() && may("INSERT"), &got.0, f);
+    check("so does an App's connect", got.1, "", f);
+    check("the dump is made", dumped.is_ok(), &dumped, f);
+    check("its grants are those of its moment", level(one) == ["read"], level(one), f);
+    let back = restore(one);
+    check("it is restored without an error", back.is_ok(), &back, f);
+    check("and what is on record counts", may("INSERT"), "", f);
+
+    // A grant taken back while it reads.
+    let two = ".k2/db/dumps/rk4b.dump";
+    let mut got = Err("not asked".to_string());
+    let dumped = during(two, &mut || got = ops::revoke_access(srv, Some(&r.a.id), "jobs", &r.b.id).map(|_| ()).map_err(|e| format!("{e:?}")));
+    check("a revoke goes through too", got.is_ok() && !may("SELECT"), &got, f);
+    check("the dump is made, with that grant", dumped.is_ok() && level(two) == ["write"], (&dumped, level(two)), f);
+    let back = restore(two);
+    check("it is restored without an error too", back.is_ok(), &back, f);
+    check("and nobody gets back in with it", !may("SELECT"), "", f);
+
+    // pg_dump is ended half way.
+    let files = || {
+        let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(at(".k2/db/dumps")).unwrap().map(|e| e.unwrap().path()).map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap())).collect();
+        v.sort();
+        v
+    };
+    let before = files();
+    for file in [".k2/db/dumps/rk4c.dump", two] {
+        let cut = during(file, &mut || {
+            srv.su("jobs", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'jobs' AND application_name = 'pg_dump';");
+        });
+        let now = files();
+        check(&format!("cut off, {file} is an error, and every file is as it was"), cut.is_err() && now == before, (&cut, now.iter().map(|x| &x.0).collect::<Vec<_>>()), f);
+    }
+
+    // Its place is taken by a link to a file of this user's elsewhere.
+    let away = std::env::temp_dir().join(format!("k2-kept-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&away, "kept").unwrap();
+    let swaps = Swaps { srv, dumps: at(".k2/db/dumps"), away: away.clone() };
+    let led = ops::dump(&swaps, &r.secrets, &r.a.id, &r.a.path, Some(".k2/db/dumps/rk4d.dump")).map(|_| ()).map_err(|e| e.hint().to_string());
+    let (now, there) = (files(), std::fs::read_to_string(&away).unwrap_or_default());
+    check("a dump never follows a link put in its place", there == "kept" && now == before && led.as_ref().is_err_and(|e| e.contains("was replaced")), (&led, there.len(), now.iter().map(|x| &x.0).collect::<Vec<_>>()), f);
+    let _ = std::fs::remove_file(&away);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }

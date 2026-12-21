@@ -484,12 +484,23 @@ fn real_pg_roles_own_nothing_and_a_dump_says_what_it_cant_read() {
         other => format!("{:?}", other.as_ref().map(|_| ())),
     };
     check("the dump says which table, whose, and how to give it back", said.contains("public.theirs belongs to byhand") && said.contains("OWNER TO \"jobs_migrator\""), &said, f);
+    // The dump before a removal of people says the same, and leaves no file.
+    let before_removal = || ops::dump_before_removal(srv, &r.secrets, &r.a.id, "jobs", &r.a.path, &|_| {}).map_err(|e| e.hint().to_string());
+    let first = before_removal();
+    let files: Vec<String> = std::fs::read_dir(k2_core::workspace_dot_dir(std::path::Path::new(&r.a.path)).join("db/dumps"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("before-removal"))
+        .collect();
+    check("so does the one before a removal of people, and no file is left", first.as_ref().is_err_and(|e| *e == said) && files.is_empty(), (&first, &files), f);
     let doc = list::doctor(srv, &r.secrets);
     let line = doc.iter().find(|x| x["code"] == "dump_unreadable").and_then(|x| x["text"].as_str()).map(str::to_string).unwrap_or_else(|| panic!("the doctor names nothing: {doc:?}"));
     check("the doctor says it in the same words", said.contains(&line), (&line, &doc), f);
     srv.su("jobs", "ALTER TABLE public.theirs OWNER TO jobs_migrator;");
     let d = ops::dump(srv, &r.secrets, &r.a.id, &r.a.path, Some(file));
     check("given back, the dump works", d.is_ok(), d.as_ref().map(|_| ()), f);
+    let first = before_removal();
+    check("and the one before a removal", first.is_ok(), &first, f);
     assert!(fails.is_empty(), "{} check(s) failed:\n{}", fails.len(), fails.join("\n"));
 }
 

@@ -26,6 +26,8 @@ mod after_restore;
 mod logins;
 #[path = "switch_removal_real_pg.rs"]
 mod switch_removal;
+#[path = "switch_agent_roles_real_pg.rs"]
+mod switch_agent_roles;
 
 static PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5484);
 static COPY_PORT: k2_core::test_env::JobPort = k2_core::test_env::JobPort::new(5485);
