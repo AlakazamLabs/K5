@@ -879,6 +879,17 @@ k2_release_apply_version_bump() {
         crates/k2-daemon/Cargo.toml \
         crates/k2-menubar/Cargo.toml \
         crates/k2-client/Cargo.toml
+    # Cargo.lock names these five crates' versions: bring it along now,
+    # offline, so every step after the bump fetches and builds the bumped
+    # tree with --locked (Step 1.7's cargo fetch, the early builds).
+    local lockerr
+    lockerr="$(mktemp "${TMPDIR:-/tmp}/k2-bump-lock.XXXXXX")"
+    if ! cargo update --workspace --offline >/dev/null 2>"$lockerr"; then
+        echo "FATAL: cargo update --workspace --offline failed after the version bump ($(head -c 300 "$lockerr")): nothing is built at ${VERSION} with a stale Cargo.lock" >&2
+        rm -f "$lockerr"
+        return 1
+    fi
+    rm -f "$lockerr"
     # cli/k2 is built from cli/src (scripts/build-cli.sh): the version line is
     # in the prelude part, and the join puts it into cli/k2.
     sed -i '' "s/K2_CLI_VERSION=\"[^\"]*\"/K2_CLI_VERSION=\"${VERSION}\"/" cli/src/prelude.sh
@@ -907,7 +918,7 @@ k2_release_resume_bump_once() {
     fi
     if ! grep -q "\"version\": \"${VERSION}\"" package.json; then
         echo "  Resumed run: re-applying the version bump for ${VERSION} (the failed run put it back)..."
-        k2_release_apply_version_bump
+        k2_release_apply_version_bump || return 1
     fi
     local err
     err="$(mktemp "${TMPDIR:-/tmp}/k2-resume-lock.XXXXXX")"
@@ -2430,7 +2441,7 @@ k2dry_step 1 "Version bump (scratch tree only)"
 _rt_step 1 "Version bump"
 echo ""
 echo "Step 1: Bumping version to ${VERSION}..."
-k2_release_apply_version_bump
+k2_release_apply_version_bump || exit 1
 echo "  Done."
 
 # ── Step 1.5: Verify WHATS_NEW.md has an entry for this version ──
