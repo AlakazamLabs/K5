@@ -26,7 +26,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -43,7 +43,7 @@ use k5_guest_proto::{Caps, Check, HostFrame, ProtoError, Start, Stats, Untrusted
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::config::{Config, Pepper};
+use crate::config::{Config, Limits, Pepper};
 use crate::grant::Signer;
 use crate::kill;
 use crate::log;
@@ -76,8 +76,9 @@ pub struct Tuning {
     /// (SIGTERM, 5 s, SIGKILL). `boot` + `grace` stays under root's own
     /// slack for the VM's unit (60 s).
     pub grace: Duration,
-    /// How long a run waits for its source.
+    /// How long a run waits for its source, and one upload may take.
     pub source_wait: Duration,
+    pub upload_max: Duration,
     /// At most 10 s: what a crash can leave out of the ledger.
     pub heartbeat: Duration,
     pub tick: Duration,
@@ -92,6 +93,9 @@ pub struct Tuning {
     /// A request body or a response that stops moving.
     pub stall: Duration,
     pub ping: Duration,
+    /// Taken off what the file system says is free: a test's disk that
+    /// fills up.
+    pub used_elsewhere: Arc<AtomicU64>,
 }
 
 impl Default for Tuning {
@@ -101,6 +105,7 @@ impl Default for Tuning {
             boot: s(45),
             grace: s(10),
             source_wait: s(900),
+            upload_max: s(3600),
             heartbeat: s(5),
             tick: Duration::from_millis(200),
             release_poll: Duration::from_millis(250),
@@ -109,6 +114,7 @@ impl Default for Tuning {
             header_read: s(15),
             stall: s(30),
             ping: s(15),
+            used_elsewhere: Arc::default(),
         }
     }
 }
@@ -211,6 +217,9 @@ pub struct Live {
     job: Mutex<Option<Job>>,
     created: Instant,
     awaiting: AtomicBool,
+    uploading: AtomicBool,
+    /// It ended: an upload still going on stops at its next bytes.
+    over: AtomicBool,
     stop: OnceLock<(Why, Instant)>,
     /// Interrupts the guest session.
     cancel: AtomicBool,
@@ -278,6 +287,118 @@ fn parse_error(e: &serde_json::Error) -> String {
     format!("the body isn't a run (line {}, column {})", e.line(), e.column())
 }
 
+/// The upload slot of one run: one upload at a time, and no half file left.
+pub struct Upload {
+    live: Arc<Live>,
+    account: String,
+    token: String,
+    disk: Arc<Mutex<Disk>>,
+    pub part: PathBuf,
+    /// When the whole upload must be in.
+    pub until: Duration,
+    /// Its bytes are counted in the disk budget so far.
+    counted: u64,
+    /// The run took the source: its bytes stay counted until it's gone.
+    done: bool,
+}
+
+impl Upload {
+    /// `n` bytes are in: within the disk budget and beside the free space
+    /// the disk keeps, and its run still open, or the upload stops.
+    pub fn count(&mut self, n: u64, svc: &Service) -> Api<()> {
+        if self.live.over.load(Ordering::SeqCst) {
+            return Err(err("run_state", "the run ended during the upload"));
+        }
+        svc.space()?;
+        if n > self.counted {
+            lock(&self.disk).take(&upload_key(&self.live.id), &self.account, n - self.counted, &svc.budget())?;
+            self.counted = n;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.part);
+        if !self.done {
+            lock(&self.disk).free(&upload_key(&self.live.id));
+        }
+        self.live.uploading.store(false, Ordering::SeqCst);
+    }
+}
+
+/// What an upload's bytes are counted under until its run takes them. A
+/// run that ends meanwhile doesn't free them: the open file holds its
+/// bytes until the upload stops.
+fn upload_key(id: &str) -> String {
+    format!("{id}.part")
+}
+
+/// The account's share first: it is the more precise answer.
+fn past_budget(total: u64, mine: u64, n: u64, b: &Budget) -> Option<ApiErr> {
+    if mine.saturating_add(n) > b.per_account {
+        return Some(err("source_quota", format!("this account's sources waiting to run may hold {} bytes at most", b.per_account)).retry(60));
+    }
+    if total.saturating_add(n) > b.total {
+        return Some(err("no_space", "the host has no room for more sources now").retry(60));
+    }
+    None
+}
+
+/// What sources may hold on disk.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    pub total: u64,
+    pub per_account: u64,
+}
+
+/// The bytes of sources on disk now, uploads going on included: a source
+/// is counted from its first byte until it is deleted, which is once its
+/// VM has it, or at its run's end.
+#[derive(Debug, Default)]
+pub struct Disk {
+    total: u64,
+    accounts: HashMap<String, u64>,
+    runs: HashMap<String, (String, u64)>,
+}
+
+impl Disk {
+    fn take(&mut self, id: &str, account: &str, n: u64, b: &Budget) -> Api<()> {
+        let mine = self.accounts.get(account).copied().unwrap_or(0);
+        if let Some(e) = past_budget(self.total, mine, n, b) {
+            return Err(e);
+        }
+        self.total += n;
+        *self.accounts.entry(account.to_string()).or_default() += n;
+        self.runs.entry(id.to_string()).or_insert_with(|| (account.to_string(), 0)).1 += n;
+        Ok(())
+    }
+
+    /// An upload's bytes are its run's now.
+    fn keep(&mut self, id: &str) {
+        if let Some(n) = self.runs.remove(&upload_key(id)) {
+            self.runs.insert(id.to_string(), n);
+        }
+    }
+
+    fn free(&mut self, id: &str) {
+        let Some((account, n)) = self.runs.remove(id) else { return };
+        self.total = self.total.saturating_sub(n);
+        if let Some(a) = self.accounts.get_mut(&account) {
+            *a = a.saturating_sub(n);
+            if *a == 0 {
+                self.accounts.remove(&account);
+            }
+        }
+    }
+
+    /// Bytes counted now, in all and for `account`.
+    pub fn used(&self, account: &str) -> (u64, u64) {
+        (self.total, self.accounts.get(account).copied().unwrap_or(0))
+    }
+}
+
 // ── The service ───────────────────────────────────────────────────────
 
 /// What root's Ready offers: networks and sizes.
@@ -318,6 +439,8 @@ pub struct Service {
     starting: AtomicUsize,
     /// Account to this minute and its requests.
     rate: Mutex<HashMap<String, (i64, u32)>>,
+    /// Sources on disk.
+    disk: Arc<Mutex<Disk>>,
     /// One service per data dir.
     _lock: std::fs::File,
 }
@@ -353,10 +476,15 @@ impl Service {
             probe: AtomicBool::new(false),
             starting: AtomicUsize::new(0),
             rate: Mutex::default(),
+            disk: Arc::default(),
             _lock: guard,
             cfg,
             tune,
         });
+        match fs_bytes(&s.cfg.data_dir) {
+            Ok((_, total)) => too_much_for(total, &s.cfg.limits).iter().for_each(|w| log(w)),
+            Err(e) => log(&format!("the size of {}'s disk: {e}", s.cfg.data_dir.display())),
+        }
         // Not worth staying down for: the next start tries again.
         if let Err(e) = s.store.shrinkable() {
             log(&format!("make the database shrinkable: {e}"));
@@ -375,7 +503,8 @@ impl Service {
     /// After a crash or a restart: every open run is over (its env and its
     /// guest's channel went with the old process). Its ledger closes at the
     /// last moment it is known to have run, and its VM keeps its room until
-    /// root released it.
+    /// root released it. No run is open now, so no source or half upload
+    /// is of use: all of them go.
     fn recover(self: &Arc<Self>) -> Result<(), String> {
         for r in self.store.open_runs()? {
             let at = r.ready_at.map_or_else(now, |t| t + (r.ran_ms / 1000) as i64);
@@ -383,6 +512,7 @@ impl Service {
             self.store.run_end(&r.id, &end)?;
             log(&format!("run {}: ended, the service restarted", r.id));
         }
+        self.drop_stray_sources()?;
         for r in self.store.unreleased()? {
             let Some(vm) = r.vm else { continue };
             lock(&self.sched).reserve(&r.id, &r.account_id, r.size);
@@ -395,12 +525,74 @@ impl Service {
     fn src_path(&self, id: &str) -> PathBuf {
         self.cfg.data_dir.join("src").join(format!("{id}.tar"))
     }
+    fn part_path(&self, id: &str) -> PathBuf {
+        self.cfg.data_dir.join("src").join(format!("{id}.part"))
+    }
     pub fn log_path(&self, id: &str) -> PathBuf {
         self.cfg.data_dir.join("logs").join(id)
     }
 
     fn live(&self, id: &str) -> Option<Arc<Live>> {
         lock(&self.live).get(id).cloned()
+    }
+
+    fn budget(&self) -> Budget {
+        Budget { total: self.cfg.limits.source_disk_bytes, per_account: self.cfg.limits.source_disk_per_account }
+    }
+
+    /// Delete a run's source, whole or half, and stop counting it.
+    fn drop_source(&self, id: &str) {
+        for p in [self.src_path(id), self.part_path(id)] {
+            if let Err(e) = std::fs::remove_file(&p) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log(&format!("run {id}: delete its source: {e}"));
+                }
+            }
+        }
+        lock(&self.disk).free(id);
+    }
+
+    /// Delete every file in `src/` whose run isn't open: nothing will read
+    /// it. Listed before the open runs are, so a run that opens meanwhile
+    /// keeps its upload.
+    fn drop_stray_sources(&self) -> Result<(), String> {
+        let dir = self.cfg.data_dir.join("src");
+        let names: Vec<String> = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+        let open: HashSet<String> = lock(&self.live).keys().cloned().collect();
+        for name in names {
+            let id = name.split('.').next().unwrap_or_default();
+            if !open.contains(id) {
+                let _ = std::fs::remove_file(dir.join(&name));
+            }
+        }
+        // And what is counted for a run that isn't open: under the `live`
+        // lock, so a run opened meanwhile isn't taken for gone.
+        let live = lock(&self.live);
+        let mut d = lock(&self.disk);
+        let gone: Vec<String> = d.runs.keys().filter(|id| !id.ends_with(".part") && !live.contains_key(*id)).cloned().collect();
+        for id in gone {
+            d.free(&id);
+        }
+        Ok(())
+    }
+
+    fn free(&self) -> std::io::Result<u64> {
+        Ok(fs_bytes(&self.cfg.data_dir)?.0.saturating_sub(self.tune.used_elsewhere.load(Ordering::SeqCst)))
+    }
+
+    /// Room on the data dir's file system for the database, logs and sources:
+    /// below `min_free_bytes`, nothing new is taken.
+    fn space(&self) -> Api<()> {
+        match self.free() {
+            Ok(n) if n >= self.cfg.limits.min_free_bytes => Ok(()),
+            Ok(_) => Err(err("no_space", "the host is short of disk space now").retry(60)),
+            Err(e) => Err(internal(format!("free space of {}: {e}", self.cfg.data_dir.display()))),
+        }
+    }
+
+    /// Sources on disk now: in all, and `account`'s.
+    pub fn sources_used(&self, account: &str) -> (u64, u64) {
+        lock(&self.disk).used(account)
     }
 
     fn wake(&self) {
@@ -526,6 +718,7 @@ impl Service {
         if !offered {
             return Err(err("not_ready", "no VM of that size with that network can start here now").retry(30));
         }
+        self.space()?;
 
         let id = format!("r_{}", hex(&random_bytes(8).map_err(internal)?));
         let live = Live {
@@ -533,6 +726,8 @@ impl Service {
             timeout: Duration::from_secs(start.timeout_secs),
             created: Instant::now(),
             awaiting: AtomicBool::new(ask.source),
+            uploading: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             stop: OnceLock::new(),
             cancel: AtomicBool::new(false),
             booting: OnceLock::new(),
@@ -570,6 +765,74 @@ impl Service {
         }
     }
 
+    /// The switch, the token and the account, again: for a request that took
+    /// a while.
+    fn still_admitted(&self, token_id: &str) -> Api<()> {
+        if kill::read(&self.cfg.data_dir) != kill::State::Open {
+            return Err(err("closed", "the service is closed for now").retry(60));
+        }
+        self.store.token_recheck(token_id, now()).map_err(|e| self.refused(e))
+    }
+
+    /// Open the upload of a run that waits for its source. `said`: its
+    /// length, if the request says it.
+    pub fn upload(&self, t: &Token, id: &str, said: Option<u64>) -> Api<Upload> {
+        let account = t.account_id.as_str();
+        // The run's state and the upload slot, checked and taken under the
+        // lock every change of a waiting run is made under.
+        let _sched = lock(&self.sched);
+        let r = self.run_row(account, id)?;
+        let taken = || err("run_state", "this run doesn't wait for a source");
+        let live = self.live(id).filter(|_| r.state == "awaiting_source").ok_or_else(taken)?;
+        self.still_admitted(&t.id)?;
+        self.space()?;
+        if let Some(n) = said {
+            // Said up front: refused before a byte is read.
+            let (total, mine) = self.sources_used(account);
+            if let Some(e) = past_budget(total, mine, n, &self.budget()) {
+                return Err(e);
+            }
+        }
+        if live.uploading.swap(true, Ordering::SeqCst) {
+            return Err(err("run_state", "another upload of this run's source is going on"));
+        }
+        let up = Upload { live, account: account.to_string(), token: t.id.clone(), disk: self.disk.clone(), part: self.part_path(id), until: self.tune.upload_max, counted: 0, done: false };
+        let _ = std::fs::remove_file(&up.part);
+        Ok(up)
+    }
+
+    /// The whole source is in `up.part`: queue the run, if its token, its
+    /// account and the switch still let it in after the upload's time.
+    pub fn uploaded(&self, mut up: Upload) -> Api<Value> {
+        let id = up.live.id.clone();
+        let account = up.account.clone();
+        let account = account.as_str();
+        let answer = {
+            let mut sched = lock(&self.sched);
+            self.still_admitted(&up.token)?;
+            let r = self.run_row(account, &id)?;
+            if r.state != "awaiting_source" {
+                return Err(err("run_state", "the run ended during the upload"));
+            }
+            std::fs::rename(&up.part, self.src_path(&id)).map_err(internal)?;
+            let queued = self.store.run_queued(&id);
+            if !matches!(queued, Ok(true)) {
+                // No source without its run queued.
+                let _ = std::fs::remove_file(self.src_path(&id));
+                return Err(queued.map_or_else(internal, |_| err("run_state", "the run ended during the upload")));
+            }
+            up.live.awaiting.store(false, Ordering::SeqCst);
+            // Its bytes stay counted until the source is deleted.
+            lock(&self.disk).keep(&id);
+            up.done = true;
+            sched.push(account, Item { id: id.clone(), size: r.size, network: r.network });
+            self.run_json_now(&sched, account, &id)
+        };
+        drop(up);
+        self.wake();
+        answer
+    }
+
     /// True: it was still open (202).
     pub fn cancel(&self, account: &str, id: &str) -> Api<(bool, Value)> {
         let open = {
@@ -596,12 +859,15 @@ impl Service {
     fn end_waiting(&self, id: &str, reason: &str) -> Result<(), String> {
         self.store.run_end(id, &End { outcome: "cancelled", reason: Some(reason.into()), at: now(), ..Default::default() })?;
         self.forget(id);
+        // Nothing will read its source.
+        self.drop_source(id);
         Ok(())
     }
 
     /// The run ended in the store: wake its readers.
     fn forget(&self, id: &str) {
         if let Some(l) = lock(&self.live).remove(id) {
+            l.over.store(true, Ordering::SeqCst);
             l.tell();
         }
     }
@@ -777,6 +1043,7 @@ impl Service {
     /// Write the end down, however long that takes, and tell the readers.
     fn close(&self, id: &str, end: End) {
         log(&format!("run {id}: {}{} after {} ms", end.outcome, end.reason.as_ref().map(|r| format!(" ({r})")).unwrap_or_default(), end.ran_ms));
+        self.drop_source(id);
         retry_until_ok(&format!("run {id}: write its end"), || self.store.run_end(id, &end));
         self.forget(id);
     }
@@ -897,11 +1164,19 @@ impl Service {
         let mut src: Box<dyn Read> = if job.source {
             let path = self.src_path(&live.id);
             let f = std::fs::File::open(&path).map_err(|e| ("vm_source", format!("open the source: {e}")))?;
+            // Nothing reads it after this send, and there is no second one:
+            // its name goes now, its bytes when the file closes.
+            if let Err(e) = std::fs::remove_file(&path) {
+                log(&format!("run {}: delete its source: {e}", live.id));
+            }
             Box::new(f)
         } else {
             Box::new(&[0u8; 1024][..])
         };
-        send_job_until(ch, last, &live.cancel, &job.start, &mut src)
+        let r = send_job_until(ch, last, &live.cancel, &job.start, &mut src);
+        drop(src);
+        lock(&self.disk).free(&live.id);
+        r
     }
 
     /// VmStop always, then VmRelease until root says released. Only then is
@@ -988,8 +1263,9 @@ impl Service {
                 }
                 if l.awaiting.load(Ordering::SeqCst) && l.created.elapsed() >= self.tune.source_wait {
                     let _sched = lock(&self.sched);
-                    // Under the lock: it may have ended meanwhile.
-                    if l.awaiting.load(Ordering::SeqCst) && self.live(&l.id).is_some() {
+                    // Under the lock an upload is taken under: it may just
+                    // have come, or begun.
+                    if l.awaiting.load(Ordering::SeqCst) && !l.uploading.load(Ordering::SeqCst) {
                         if let Err(e) = self.end_waiting(&l.id, "source_timeout") {
                             log(&format!("run {}: drop it: {e}", l.id));
                         }
@@ -1024,6 +1300,7 @@ impl Service {
         for id in self.store.old_files(files_before, zero_before)? {
             self.drop_files(&id)?;
         }
+        self.drop_stray_sources()?;
         let mut n = 0;
         loop {
             let some = self.store.runs_forget(runs_before)?;
@@ -1078,6 +1355,28 @@ impl Service {
         }
         Ok(())
     }
+}
+
+/// Why the budgets can't all be used on a disk of `total` bytes. Not a
+/// reason to stay down: the free space is held all the same.
+fn too_much_for(total: u64, l: &Limits) -> Option<String> {
+    let all = l.source_disk_bytes.saturating_add(l.log_disk_bytes).saturating_add(l.min_free_bytes);
+    (all > total).then(|| format!("warning: source_disk_bytes, log_disk_bytes and min_free_bytes are {all} bytes, and data_dir's disk has {total}: set them for this disk"))
+}
+
+/// Bytes free to this user on the file system of `p`, and its size. (The
+/// fields are u64 on Linux, narrower on macOS.)
+#[allow(clippy::useless_conversion)]
+fn fs_bytes(p: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    // SAFETY: a valid C string and a zeroed struct for the call to fill.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let block = u64::from(st.f_frsize);
+    Ok((u64::from(st.f_bavail).saturating_mul(block), u64::from(st.f_blocks).saturating_mul(block)))
 }
 
 /// One start root hasn't answered; uncounted when dropped.
@@ -1206,6 +1505,16 @@ mod tests {
         }
         let e = serde_json::from_str::<Ask>(r#"{"argv":["x"],"surprise":1}"#).err().unwrap();
         assert!(parse_error(&e).contains("surprise"), "an unknown field is named");
+    }
+
+    #[test]
+    fn budgets_past_the_disk_are_said_at_the_start() {
+        let l = Limits::default();
+        let gib = 1u64 << 30;
+        assert_eq!(too_much_for(256 * gib, &l), None);
+        assert!(too_much_for(256 * gib - 1, &l).unwrap().contains("set them for this disk"));
+        let (free, total) = fs_bytes(&std::env::temp_dir()).unwrap();
+        assert!(free <= total && total > 0);
     }
 
     #[test]

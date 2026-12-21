@@ -55,6 +55,141 @@ fn the_defaults_are_m_public_two_hours() {
     assert_eq!(t.root.st().starts[0].max_secs, 7200);
 }
 
+/// The env and an empty source reach the guest; a source does too.
+#[test]
+fn the_source_and_the_env_reach_the_guest() {
+    let t = start("api-source", 4, "[limits]\nsource_bytes = 100000", quick());
+    let r = t.api.post(&json!({ "argv": ["env", "KEY"], "size": "s", "env": { "KEY": "four" } })).json();
+    let id = r["id"].as_str().unwrap();
+    t.api.ended(id);
+    assert_eq!(t.api.logs(id)["out"], "4 bytes");
+
+    let r = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json();
+    let (id, path) = (r["id"].as_str().unwrap(), format!("/v1/runs/{}/source", r["id"].as_str().unwrap()));
+    assert_eq!((&r["state"], &r["queue_position"]), (&json!("awaiting_source"), &Value::Null));
+    // Too big, said up front and found while reading: 413, and the run
+    // still waits.
+    let s = t.api.open("PUT", &path, "Content-Length: 100001\r\n");
+    assert_eq!(Client::finish(s).code(), (413, "source_too_big".into()));
+    let mut s = t.api.open("PUT", &path, "Transfer-Encoding: chunked\r\n");
+    let _ = write!(s, "{:x}\r\n{}\r\n0\r\n\r\n", 100_001, "x".repeat(100_001));
+    assert_eq!(Client::finish(s).code(), (413, "source_too_big".into()));
+    // One that breaks off leaves nothing. While it comes, it is ours alone.
+    let mut s = t.api.open("PUT", &path, "Content-Length: 5000\r\n");
+    s.write_all(&[1; 100]).unwrap();
+    let part = t.dir.join("src").join(format!("{id}.part"));
+    wait_for("the upload's file", || part.exists());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&part).unwrap().permissions().mode() & 0o777, 0o600);
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut raw = vec![];
+    let _ = s.read_to_end(&mut raw);
+    wait_for("the part is gone", || !t.dir.join("src").join(format!("{id}.part")).exists());
+    assert_eq!(t.api.see(id)["state"], "awaiting_source");
+
+    let r = t.api.call("PUT", &path, &vec![7u8; 100_000]);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(r.json()["state"], "queued", "as it was taken, not what came next");
+    assert_eq!(t.api.ended(id)["outcome"], "exit");
+    assert_eq!(t.api.logs(id)["out"], "100000");
+    assert_eq!(t.api.call("PUT", &path, b"x").code(), (409, "run_state".into()));
+    // The VM has it: nothing reads it again.
+    assert!(!t.dir.join("src").join(format!("{id}.tar")).exists(), "the source outlived its send");
+
+    // The log goes once it's old.
+    let log = t.dir.join("logs").join(id);
+    t.svc.sweep(k2_node::util::now() + 24 * 3600 - 100).unwrap();
+    assert!(log.exists(), "not old yet");
+    t.svc.sweep(k2_node::util::now() + 24 * 3600 + 100).unwrap();
+    assert!(!log.exists());
+    assert_eq!(t.api.get(&format!("/v1/runs/{id}/logs?from=5")).lines().len(), 0);
+    assert_eq!(t.api.see(id)["exit_code"], 0, "the run stays");
+}
+
+/// The program that runs inside the VM, at the other end: its Ready comes
+/// before the source is through, and its own timeout, cancel and refusals
+/// are the ones this service reads.
+#[test]
+fn it_speaks_with_the_real_guest() {
+    let mut tune = quick();
+    tune.grace = Duration::from_secs(5);
+    let t = start("api-guest", 4, "", tune);
+    t.root.st().real_guest = Some(k2_node::util::temp_dir("api-guest-src"));
+    let sh = |cmd: &str, timeout: u64, source: Option<&[u8]>| {
+        let r = t.api.post(&json!({ "argv": ["/bin/sh", "-c", cmd], "size": "s", "cwd": if source.is_some() { "sub" } else { "" }, "env": { "WHO": "world" }, "timeout_secs": timeout, "source": source.is_some() }));
+        let id = r.json()["id"].as_str().unwrap().to_string();
+        if let Some(b) = source {
+            assert_eq!(t.api.call("PUT", &format!("/v1/runs/{id}/source"), b).status, 200);
+        }
+        id
+    };
+    let mut tar = tar::Builder::new(Vec::new());
+    let big = vec![b'z'; 3 << 20];
+    for (name, body) in [("sub/f.txt", &b"from the source"[..]), ("sub/big", &big[..])] {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        tar.append_data(&mut h, name, body).unwrap();
+    }
+    let id = sh("cat f.txt; wc -c < big; echo \"hello $WHO\" >&2; exit 4", 60, Some(&tar.into_inner().unwrap()));
+    let e = t.api.ended(&id);
+    assert_eq!((&e["outcome"], &e["exit_code"], &e["billed_secs"]), (&json!("exit"), &json!(4), &json!(60)), "{e}");
+    let logs = t.api.logs(&id);
+    assert!(logs["out"].starts_with("from the source") && logs["out"].contains("3145728"), "{logs:?}");
+    assert_eq!(logs["err"], "hello world\n");
+    // The guest's word after its Ready: billed.
+    let e = t.api.ended(&sh("exit 0", 60, Some(b"not a tar, and long enough to be read as a header".repeat(20).as_slice())));
+    assert_eq!((&e["outcome"], &e["reason"], &e["billed_secs"]), (&json!("failed"), &json!("source_bad"), &json!(60)), "{e}");
+    let e = t.api.ended(&sh("sleep 20", 1, None));
+    assert_eq!((&e["outcome"], &e["billed_secs"]), (&json!("timeout"), &json!(60)), "{e}");
+    let id = sh("echo up; sleep 20", 60, None);
+    wait_for("its output", || t.api.logs(&id).contains_key("out"));
+    t.api.call("POST", &format!("/v1/runs/{id}/cancel"), b"");
+    assert_eq!(t.api.ended(&id)["outcome"], "cancelled");
+}
+
+/// An upload going on when the source's wait runs out is not cut off; a
+/// source whose run can't be queued isn't kept; of uploads at once to one
+/// run, one is taken.
+#[test]
+fn source_uploads_and_their_races() {
+    let mut tune = quick();
+    tune.source_wait = Duration::from_millis(300);
+    let t = start("api-src-race", 4, "[limits]\nrequests_per_min = 100000", tune);
+    let waiting = || t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let id = waiting();
+    let mut s = t.api.open("PUT", &format!("/v1/runs/{id}/source"), "Content-Length: 200\r\n");
+    s.write_all(&[1; 100]).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    s.write_all(&[1; 100]).unwrap();
+    assert_eq!(Client::finish(s).status, 200, "the wait ran out during the upload");
+    t.api.ended(&id);
+    assert_eq!(t.api.logs(&id)["out"], "200");
+
+    // Uploads at once: one is taken, the others are refused.
+    let mut tune = quick();
+    tune.source_wait = Duration::from_secs(60);
+    let t = start("api-src-race2", 4, "[limits]\nrequests_per_min = 100000", tune);
+    let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let codes: Vec<u16> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..8).map(|i| { let (c, id) = (t.api.clone(), id.clone()); sc.spawn(move || c.call("PUT", &format!("/v1/runs/{id}/source"), &vec![1u8; 1000 + i]).status) }).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 1, "{codes:?}");
+    assert!(codes.iter().all(|c| [200, 409].contains(c)), "{codes:?}");
+    t.api.ended(&id);
+    let n: usize = t.api.logs(&id)["out"].parse().unwrap();
+    assert!((1000..1008).contains(&n), "one whole source: {n}");
+
+    // The run can't be queued: its source isn't kept.
+    let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    t.svc.store.raw(|x| x.execute_batch("CREATE TRIGGER planted BEFORE UPDATE OF state ON runs WHEN NEW.state = 'queued' BEGIN SELECT RAISE(ABORT, 'planted'); END;")).unwrap();
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{id}/source"), &[1; 10]).code(), (500, "internal".into()));
+    assert!(std::fs::read_dir(t.dir.join("src")).unwrap().next().is_none(), "no source without its run queued");
+    t.svc.store.raw(|x| x.execute_batch("DROP TRIGGER planted")).unwrap();
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{id}/source"), &[1; 10]).status, 200);
+}
+
 #[test]
 fn a_run_without_its_source_is_dropped() {
     let mut tune = quick();
@@ -119,6 +254,7 @@ fn cancel_at_every_stage() {
         let r = cancel(id);
         assert_eq!((r.status, &r.json()["state"], &r.json()["outcome"]), (202, &json!("ended"), &json!("cancelled")));
     }
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{c}/source"), b"x").code(), (409, "run_state".into()));
     assert_eq!(cancel(&a).status, 202);
     let e = t.api.ended(&a);
     assert_eq!((&e["outcome"], &e["reason"], &e["billed_secs"]), (&json!("cancelled"), &json!("cancelled"), &json!(60)));
@@ -129,6 +265,109 @@ fn cancel_at_every_stage() {
 }
 
 // ── Refusals ──────────────────────────────────────────────────────────
+
+#[test]
+fn every_code_of_the_contract() {
+    let t = start("api-codes", 2, "[limits]\nqueued = 2\nsource_bytes = 10\n[prices]\ns = 36000", quick());
+    let acct = t.account_id();
+    let s = |argv: &str| json!({ "argv": [argv], "size": "s" });
+    let mut seen = BTreeSet::new();
+    let mut is = |r: Resp, status: u16, code: &str| {
+        assert_eq!(r.code(), (status, code.to_string()), "{r:?}");
+        assert!(r.json()["error"]["message"].is_string());
+        seen.insert(code.to_string());
+    };
+    for bad in [
+        json!({ "argv": [] }),
+        json!({ "argv": ["x"], "surprise": 1 }),
+        json!({ "argv": ["x"], "size": "xl" }),
+        json!({ "argv": ["x"], "network": "lan" }),
+        json!({ "argv": ["x"], "timeout_secs": 0 }),
+        json!({ "argv": ["x"], "timeout_secs": 7201 }),
+        json!({ "argv": ["x"], "label": "x".repeat(121) }),
+        json!({ "argv": ["x"], "label": "a\nb" }),
+        json!({ "argv": ["x"], "cwd": "../up" }),
+        json!({ "argv": ["x".repeat(32 * 1024 - 3)] }),
+        // Quotes count as they are stored, escaped.
+        json!({ "argv": ["\"".repeat(17 * 1024)] }),
+        json!({ "argv": ["x"], "cwd": "/abs" }),
+        json!({ "argv": ["x"], "env": { "A=B": "1" } }),
+        json!({ "argv": ["x\u{0}"] }),
+        json!({ "env": {} }),
+        json!([]),
+    ] {
+        is(t.api.post(&bad), 400, "bad_request");
+    }
+    assert_eq!(t.api.post(&json!({ "argv": ["exit", "0"], "size": "s", "label": "é".repeat(120) })).status, 201, "120 characters, not bytes");
+    is(t.api.call("POST", "/v1/runs", &vec![b' '; (1 << 20) + 1]), 400, "bad_request");
+    // The longest argv: 32 KiB as JSON, brackets, commas and quotes too.
+    assert_eq!(t.account("codes-argv").post(&json!({ "argv": ["exit", "0", "x".repeat(32 * 1024 - 15)], "size": "s" })).status, 201);
+    is(t.api.get("/v1/runs?limit=0"), 400, "bad_request");
+    is(t.api.get("/v1/runs?before="), 400, "bad_request");
+    is(t.api.get("/v1/runs/r_0000000000000000/logs?follow=true"), 400, "bad_request");
+    is(t.api.get("/v1/usage?month=2026-13"), 400, "bad_request");
+    is(Client { token: "nope".into(), ..t.api.clone() }.get("/v1/me"), 401, "token_bad");
+    is(t.mint(&acct, "run", Some(599), None, VmSize::L).post(&s("x")), 402, "cap_reached");
+    is(t.mint(&acct, "read", None, None, VmSize::L).post(&s("x")), 403, "token_scope");
+    is(t.mint(&acct, "run", None, None, VmSize::S).post(&json!({ "argv": ["x"], "size": "m" })), 403, "size_too_big");
+    is(t.api.post(&json!({ "argv": ["x"], "size": "l" })), 403, "size_too_big");
+    is(t.api.get("/v1/nope"), 404, "not_found");
+    is(t.api.get("/v1/runs/r_0000000000000000"), 404, "not_found");
+    let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    is(t.api.call("PUT", &format!("/v1/runs/{id}/source"), &[0; 11]), 413, "source_too_big");
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{id}/source"), &[0; 10]).status, 200);
+    is(t.api.call("PUT", &format!("/v1/runs/{id}/source"), &[0; 10]), 409, "run_state");
+    t.api.ended(&id);
+
+    for _ in 0..2 {
+        assert_eq!(t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).status, 201);
+    }
+    let r = t.api.post(&s("x"));
+    assert!(r.json()["error"]["retry_after_secs"].is_u64());
+    is(r, 429, "queue_full");
+
+    let other = t.account("codes-2");
+    let acct2 = other.get("/v1/me").json()["account"].as_str().unwrap().to_string();
+    t.svc.store.account_hold(&acct2, true).unwrap();
+    is(other.post(&s("x")), 403, "account_held");
+    assert_eq!(other.get("/v1/runs").status, 200, "a held account still reads");
+    t.svc.store.account_hold(&acct2, false).unwrap();
+    t.root.st().ready.as_mut().unwrap().sizes = vec![VmSize::M];
+    is(other.post(&s("x")), 503, "not_ready");
+    t.root.st().ready = Some(ready_vm());
+    t.root.st().ready.as_mut().unwrap().networks = vec![VmNetwork::None];
+    is(other.post(&s("x")), 503, "not_ready");
+    assert_eq!(other.post(&json!({ "argv": ["exit", "0"], "size": "s", "network": "none" })).status, 201);
+    t.root.st().ready.as_mut().unwrap().ready = false;
+    is(other.post(&json!({ "argv": ["x"], "size": "s", "network": "none" })), 503, "not_ready");
+    t.root.st().ready = Some(k2_node::admin::vm::ReadyMicroVm { grant_kids: vec!["other".into()], ..ready_vm() });
+    is(other.post(&s("x")), 503, "not_ready");
+    t.root.st().ready = None;
+    is(other.post(&s("x")), 503, "not_ready");
+    kill::write(&t.dir, kill::State::Closed).unwrap();
+    is(other.post(&s("x")), 503, "closed");
+
+    // The sources' disk budget: 10 per account, 15 in all. Root stops being
+    // ready once the runs are in, so their sources stay.
+    let tight = start("api-codes-disk", 2, "[limits]\nsource_bytes = 10\nsource_disk_per_account = 10\nsource_disk_bytes = 15", quick());
+    let tight_b = tight.account("codes-disk-b");
+    let wait_src = |c: &Client| c.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let (a1, a2, b1) = (wait_src(&tight.api), wait_src(&tight.api), wait_src(&tight_b));
+    tight.root.st().ready.as_mut().unwrap().ready = false;
+    assert_eq!(tight.api.call("PUT", &format!("/v1/runs/{a1}/source"), &[0; 10]).status, 200);
+    let r = tight.api.call("PUT", &format!("/v1/runs/{a2}/source"), &[0; 10]);
+    assert_eq!(r.json()["error"]["retry_after_secs"], 60);
+    is(r, 429, "source_quota");
+    is(tight_b.call("PUT", &format!("/v1/runs/{b1}/source"), &[0; 10]), 503, "no_space");
+
+    let slow = start("api-rate", 1, "[limits]\nrequests_per_min = 2", quick());
+    // Five, in case a minute turns in between.
+    let answers: Vec<Resp> = (0..5).map(|_| slow.api.get("/v1/me")).collect();
+    is(answers.into_iter().find(|r| r.status != 200).expect("a limit"), 429, "rate");
+
+    let contract: BTreeSet<String> = k5c_svc::service::CODES.iter().map(|(c, _)| c.to_string()).filter(|c| c != "internal").collect();
+    assert_eq!(seen, contract, "each code once, at least");
+}
 
 #[test]
 fn another_account_s_run_is_not_found() {
@@ -252,7 +491,8 @@ fn zero_retention_deletes_the_files_once_the_log_is_followed_to_the_end() {
     let gone = |id: &str| files(id).iter().all(|p| !p.exists());
 
     // Followed to the end: gone at once, after the follower got it all.
-    let id = z.run(&["print", "all\n"]);
+    let id = z.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    assert_eq!(z.call("PUT", &format!("/v1/runs/{id}/source"), &[7u8; 1000]).status, 200);
     let lines = z.get(&format!("/v1/runs/{id}/logs?follow=1")).lines();
     let out: Vec<&Value> = lines.iter().filter(|l| l["s"] == "out").collect();
     assert_eq!((out.len(), &lines.last().unwrap()["end"]["exit_code"]), (1, &json!(0)), "{lines:?}");
@@ -482,6 +722,75 @@ fn a_guest_that_ends_its_own_run_still_fills_the_cap() {
     assert_eq!(ask(&["exit", "0"]).code(), (402, "cap_reached".into()), "300 spent, 200 more could pass 400");
 }
 
+/// A source goes once its VM has it, or when its run ends without it; what
+/// sources hold on disk stays within the budget, in all and per account, said
+/// up front or not; and below the free-space floor nothing new is taken.
+#[test]
+fn sources_go_once_used_and_stay_within_their_budget() {
+    let t = start("api-src-disk", 1, "[limits]\nsource_bytes = 1000\nsource_disk_per_account = 1500\nsource_disk_bytes = 2500\nrequests_per_min = 100000", quick());
+    let acct = t.account_id();
+    let src = |id: &str| t.dir.join("src").join(format!("{id}.tar"));
+    let put = |c: &Client, id: &str, n: usize| c.call("PUT", &format!("/v1/runs/{id}/source"), &vec![7u8; n]);
+    let waiting = |c: &Client, argv: &str| c.post(&json!({ "argv": [argv], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let cancel = |c: &Client, id: &str| c.call("POST", &format!("/v1/runs/{id}/cancel"), b"");
+
+    // Sent: gone while the run goes on, and not counted.
+    let first = waiting(&t.api, "hang");
+    assert_eq!(put(&t.api, &first, 1000).status, 200);
+    t.api.until_state(&first, "running");
+    wait_for("the sent source is deleted", || !src(&first).exists() && t.svc.sources_used(&acct) == (0, 0));
+
+    // The VM is taken: these wait, and their sources with them.
+    let a1 = waiting(&t.api, "source");
+    assert_eq!(put(&t.api, &a1, 1000).status, 200);
+    assert!(src(&a1).exists());
+    let a2 = waiting(&t.api, "source");
+    assert_eq!(put(&t.api, &a2, 1000).code(), (429, "source_quota".into()), "1500 per account, said up front");
+    let mut s = t.api.open("PUT", &format!("/v1/runs/{a2}/source"), "Transfer-Encoding: chunked\r\n");
+    let _ = write!(s, "{:x}\r\n{}\r\n0\r\n\r\n", 1000, "x".repeat(1000));
+    assert_eq!(Client::finish(s).code(), (429, "source_quota".into()), "and found while reading");
+    assert!(!t.dir.join("src").join(format!("{a2}.part")).exists());
+    assert_eq!(put(&t.api, &a2, 500).status, 200, "the rest of the share");
+    let b = t.account("src-b");
+    let b1 = waiting(&b, "source");
+    assert_eq!(put(&b, &b1, 1000).status, 200, "2500 in all");
+    let b2 = waiting(&b, "source");
+    let r = put(&b, &b2, 10);
+    assert_eq!((r.code(), &r.json()["error"]["retry_after_secs"]), ((503, "no_space".into()), &json!(60)), "past 2500 in all");
+
+    // A cancelled run's source goes at once, and its room with it.
+    assert_eq!(cancel(&t.api, &a1).status, 202);
+    assert!(!src(&a1).exists(), "a cancelled run's source");
+    assert_eq!(put(&b, &b2, 10).status, 200);
+
+    // Everything runs; no source is left.
+    cancel(&t.api, &first);
+    for (c, id) in [(&t.api, &a2), (&b, &b1), (&b, &b2)] {
+        assert_eq!(c.ended(id)["outcome"], "exit");
+    }
+    let left = || std::fs::read_dir(t.dir.join("src")).unwrap().count();
+    wait_for("no source is left", || left() == 0);
+    assert_eq!(t.svc.sources_used(&acct), (0, 0));
+
+    // Cancelled during its upload: the bytes stay counted while the open
+    // file holds them, and the upload stops at its next bytes.
+    let c1 = waiting(&t.api, "source");
+    let mut s = t.api.open("PUT", &format!("/v1/runs/{c1}/source"), "Content-Length: 1000\r\n");
+    s.write_all(&[1; 600]).unwrap();
+    wait_for("its bytes are counted", || t.svc.sources_used(&acct) == (600, 600));
+    cancel(&t.api, &c1);
+    t.svc.sweep(k2_node::util::now()).unwrap();
+    assert_eq!(t.svc.sources_used(&acct), (600, 600), "the open file still holds them");
+    s.write_all(&[1; 10]).unwrap();
+    assert_eq!(Client::finish(s).code(), (409, "run_state".into()));
+    wait_for("nothing is counted", || t.svc.sources_used(&acct) == (0, 0));
+    assert_eq!(left(), 0);
+
+    // Below the free-space floor nothing new is taken.
+    let full = start("api-src-floor", 1, "[limits]\nmin_free_bytes = 4611686018427387904", quick());
+    assert_eq!(full.api.post(&json!({ "argv": ["x"], "size": "s" })).code(), (503, "no_space".into()));
+}
+
 /// A database someone holds doesn't hold the kill switch.
 #[test]
 fn close_now_stops_the_vm_while_the_database_is_held() {
@@ -523,6 +832,39 @@ fn close_now_stops_the_vm_while_the_database_fails() {
     let e = t.api.ended(&a);
     assert_eq!((&e["reason"], &e["billed_secs"]), (&json!("service_closed"), &json!(0)));
     t.until("released", |s| s.vms.is_empty());
+}
+
+/// An upload is let in by its token, its account and the switch as they are
+/// when it ends, not only as they were when it began.
+#[test]
+fn an_upload_is_refused_if_its_token_its_account_or_the_switch_changed_meanwhile() {
+    let t = start("api-upload-recheck", 1, "", quick());
+    let acct = t.account_id();
+    let waiting = |c: &Client| c.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let files = |id: &str| ["tar", "part"].map(|x| t.dir.join("src").join(format!("{id}.{x}")));
+    let slow_put = |c: &Client, id: &str, change: &dyn Fn()| {
+        let mut s = c.open("PUT", &format!("/v1/runs/{id}/source"), "Content-Length: 200\r\n");
+        s.write_all(&[1; 100]).unwrap();
+        wait_for("the upload began", || files(id)[1].exists());
+        change();
+        s.write_all(&[1; 100]).unwrap();
+        Client::finish(s)
+    };
+    let id = waiting(&t.api);
+    let r = slow_put(&t.api, &id, &|| assert!(t.svc.store.account_hold(&acct, true).unwrap()));
+    assert_eq!(r.code(), (403, "account_held".into()));
+    t.svc.store.account_hold(&acct, false).unwrap();
+    let r = slow_put(&t.api, &id, &|| kill::write(&t.dir, kill::State::Closed).unwrap());
+    assert_eq!(r.code(), (503, "closed".into()));
+    kill::write(&t.dir, kill::State::Open).unwrap();
+    let other = t.mint(&acct, "run,read", None, None, VmSize::L);
+    let token_id = other.get("/v1/me").json()["token"]["id"].as_str().unwrap().to_string();
+    let r = slow_put(&other, &id, &|| assert!(t.svc.store.token_revoke(&token_id).unwrap()));
+    assert_eq!(r.code(), (401, "token_bad".into()));
+    assert_eq!(t.api.see(&id)["state"], "awaiting_source", "it still waits");
+    assert!(files(&id).iter().all(|f| !f.exists()), "nothing of a refused upload is kept");
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{id}/source"), &[1; 200]).status, 200);
+    assert_eq!(t.api.ended(&id)["outcome"], "exit");
 }
 
 /// A run whose token is revoked while it waits never starts.
@@ -623,6 +965,23 @@ fn a_flood_is_cut_at_the_cap_and_the_run_keeps_its_exit() {
     assert!(logs["sys"].contains(&format!("{} bytes dropped", 500_000 - kept)), "{}", logs["sys"]);
 }
 
+/// An upload stops when the disk runs short under it.
+#[test]
+fn an_upload_doesn_t_grow_into_the_free_space_floor() {
+    let tune = quick();
+    let used = tune.used_elsewhere.clone();
+    let t = start("api-src-short", 1, "[limits]\nmin_free_bytes = 1", tune);
+    let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let part = t.dir.join("src").join(format!("{id}.part"));
+    let mut s = t.api.open("PUT", &format!("/v1/runs/{id}/source"), "Content-Length: 200\r\n");
+    s.write_all(&[1; 100]).unwrap();
+    wait_for("its first bytes", || std::fs::metadata(&part).is_ok_and(|m| m.len() == 100));
+    used.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    s.write_all(&[1; 100]).unwrap();
+    assert_eq!(Client::finish(s).code(), (503, "no_space".into()));
+    assert!(!part.exists() && t.svc.sources_used("").0 == 0);
+}
+
 // ── Slow and many clients ─────────────────────────────────────────────
 
 #[test]
@@ -652,6 +1011,12 @@ fn slow_clients_are_cut_off() {
     let mut s = t.api.open("POST", "/v1/runs", "Content-Length: 50\r\n");
     s.write_all(b"{").unwrap();
     assert_eq!(closes(s).unwrap().code(), (400, "bad_request".into()));
+    // Half a source; the run still waits for one.
+    let id = t.api.post(&json!({ "argv": ["source"], "size": "s", "source": true })).json()["id"].as_str().unwrap().to_string();
+    let mut s = t.api.open("PUT", &format!("/v1/runs/{id}/source"), "Content-Length: 50\r\n");
+    s.write_all(b"x").unwrap();
+    assert_eq!(closes(s).unwrap().code(), (400, "bad_request".into()));
+    assert_eq!(t.api.call("PUT", &format!("/v1/runs/{id}/source"), b"x").status, 200);
 }
 
 /// A client that asks for a big log and reads none of it loses its

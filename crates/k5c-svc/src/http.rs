@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
-use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE};
+use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response};
@@ -25,7 +25,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use k2_node::util::now;
 use k2_node_proto::crypto::b64;
 use serde_json::{json, Value};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::time::{timeout, Sleep};
 
@@ -180,6 +180,7 @@ enum Route {
     Create,
     List,
     Get(String),
+    Source(String),
     Cancel(String),
     Logs(String),
     Me,
@@ -195,6 +196,7 @@ impl Route {
             ("POST", ["runs"]) => Route::Create,
             ("GET", ["runs"]) => Route::List,
             ("GET", ["runs", r]) => Route::Get(id(r)?),
+            ("PUT", ["runs", r, "source"]) => Route::Source(id(r)?),
             ("POST", ["runs", r, "cancel"]) => Route::Cancel(id(r)?),
             ("GET", ["runs", r, "logs"]) => Route::Logs(id(r)?),
             ("GET", ["me"]) => Route::Me,
@@ -209,6 +211,7 @@ impl Route {
             Route::Create => ("runs.create", "-"),
             Route::List => ("runs.list", "-"),
             Route::Get(r) => ("runs.get", r),
+            Route::Source(r) => ("runs.source", r),
             Route::Cancel(r) => ("runs.cancel", r),
             Route::Logs(r) => ("runs.logs", r),
             Route::Me => ("me", "-"),
@@ -220,7 +223,7 @@ impl Route {
     /// Any one of these.
     fn scopes(&self) -> &'static [&'static str] {
         match self {
-            Route::Create | Route::Cancel(_) => &["run"],
+            Route::Create | Route::Source(_) | Route::Cancel(_) => &["run"],
             Route::List | Route::Get(_) | Route::Logs(_) => &["read", "run"],
             Route::Usage => &["usage"],
             Route::Me | Route::RevokeSelf => &[],
@@ -290,6 +293,7 @@ async fn handle(svc: &Arc<Service>, req: Request<Incoming>, route: Option<Route>
             Ok(reply(200, &blocking(svc, move |s| s.runs_json(&account, limit as usize, before.as_deref())).await?))
         }
         Route::Get(id) => Ok(reply(200, &blocking(svc, move |s| s.run_json(&account, &id)).await?)),
+        Route::Source(id) => source(svc, req, t, id).await,
         Route::Cancel(id) => {
             let (open, run) = blocking(svc, move |s| s.cancel(&account, &id)).await?;
             Ok(reply(if open { 202 } else { 200 }, &run))
@@ -341,6 +345,40 @@ async fn body_json(svc: &Service, req: Request<Incoming>) -> Api<Bytes> {
         Ok(Err(_)) => Err(err("bad_request", format!("the body broke off or is over {JSON_MAX} bytes"))),
         Err(_) => Err(err("bad_request", "the body came too slowly")),
     }
+}
+
+/// `PUT …/source`: straight to a file of ours (0600), counted as it comes.
+async fn source(svc: &Arc<Service>, req: Request<Incoming>, t: Token, id: String) -> Api<Response<Out>> {
+    let max = svc.cfg.limits.source_bytes;
+    let too_big = || err("source_too_big", format!("the source is over {max} bytes"));
+    let said = req.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    let mut up = blocking(svc, move |s| s.upload(&t, &id, said.filter(|n| *n <= max))).await?;
+    if said.is_some_and(|n| n > max) {
+        return Err(too_big());
+    }
+    let mut f = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&up.part).await.map_err(internal)?;
+    let until = Instant::now() + up.until;
+    let mut body = req.into_body();
+    let mut n = 0u64;
+    loop {
+        let frame = match timeout(svc.tune.stall.min(until.saturating_duration_since(Instant::now())), body.frame()).await {
+            Err(_) => return Err(err("bad_request", "the source came too slowly")),
+            Ok(None) => break,
+            Ok(Some(Err(_))) => return Err(err("bad_request", "the source broke off")),
+            Ok(Some(Ok(f))) => f,
+        };
+        let Ok(b) = frame.into_data() else { continue };
+        n += b.len() as u64;
+        if n > max {
+            return Err(too_big());
+        }
+        // Counted before it is written: the disk budget holds.
+        up.count(n, svc)?;
+        f.write_all(&b).await.map_err(internal)?;
+    }
+    f.flush().await.map_err(internal)?;
+    drop(f);
+    Ok(reply(200, &blocking(svc, move |s| s.uploaded(up)).await?))
 }
 
 // ── Logs ──────────────────────────────────────────────────────────────
@@ -442,6 +480,7 @@ mod tests {
         let id = "r_0123456789abcdef".to_string();
         assert_eq!(of("POST", "/v1/runs"), Some(Route::Create));
         assert_eq!(of("GET", &format!("/v1/runs/{id}/logs")), Some(Route::Logs(id.clone())));
+        assert_eq!(of("PUT", &format!("/v1/runs/{id}/source")), Some(Route::Source(id.clone())));
         for (m, p) in [("GET", "/v1/runs/"), ("GET", "/v1/runs/r_x"), ("GET", "/v1/runs/../../etc"), ("GET", "/v1/runs/r_0123456789ABCDEF"), ("DELETE", "/v1/runs"), ("GET", "/"), ("GET", "/v1/me/")] {
             assert_eq!(of(m, p), None, "{m} {p}");
         }
