@@ -99,6 +99,8 @@ SHIPPED=(
     # first commit (K2, 12-03), before k2-node and k5-guest take it on.
     "crates/k5-guest-proto:k5-guest-proto"
     "crates/k5-agent:k5-agent"
+    # The K5 Compute service's client.
+    "crates/k5c:k5c"
 )
 
 # The K2-owned trees with their own Cargo.lock, as <lock dir>[|<copy dir>]:
