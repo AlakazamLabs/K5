@@ -606,7 +606,9 @@ fn every_kind_of_move_gives_the_database_back() {
     const DB: &str = "ws_jobs";
     let free = || std::thread::spawn(|| crate::switch::DbBusy::take(DB).is_ok()).join().unwrap();
     let back = || RollbackOpts { actor: "o".into(), yes: true, now: true, owner: true };
-    let kinds: [(&str, Option<MoveState>, fn() -> Option<MoveState>); 5] = [
+    /// What it is, how it ends, and the run.
+    type Kind = (&'static str, Option<MoveState>, fn() -> Option<MoveState>);
+    let kinds: [Kind; 5] = [
         ("a move", Some(MoveState::Succeeded), || run_move(&FakeOps::new(), &FakeEnv::new(), DB, &opts()).ok().map(|p| p.state)),
         ("a move that is refused", Some(MoveState::Aborted), || {
             let ops = FakeOps::new();
