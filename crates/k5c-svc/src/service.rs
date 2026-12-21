@@ -47,6 +47,7 @@ use crate::config::{Config, Limits, Pepper};
 use crate::grant::Signer;
 use crate::kill;
 use crate::log;
+use crate::logdisk::{self, LogDisk, Room};
 use crate::runlog;
 use crate::sched::{Item, Sched};
 use crate::store::{self, End, NewRun, Refused, Run, Store, Token, Vm};
@@ -62,6 +63,8 @@ pub const ARGV_BYTES: usize = 32 * 1024;
 /// Zero retention: a run's source and log are gone at most this long after
 /// its end (seconds), sooner once a follower read the log to its end.
 pub const ZERO_RETENTION_MAX: u64 = 600;
+/// How much room a log takes at a time (at most the run's own cap).
+const LOG_STEP: u64 = 1 << 20;
 /// How often the sweeper deletes what is old.
 pub const SWEEP_EVERY: Duration = Duration::from_secs(60);
 // Zero retention's bound holds only if a sweep comes inside it.
@@ -214,6 +217,7 @@ struct Job {
 /// A run that hasn't ended.
 pub struct Live {
     id: String,
+    account: String,
     job: Mutex<Option<Job>>,
     created: Instant,
     awaiting: AtomicBool,
@@ -441,6 +445,10 @@ pub struct Service {
     rate: Mutex<HashMap<String, (i64, u32)>>,
     /// Sources on disk.
     disk: Arc<Mutex<Disk>>,
+    /// Logs on disk.
+    logs: Mutex<LogDisk>,
+    /// Runs whose log was deleted for room, not yet written down.
+    evicted: Mutex<Vec<String>>,
     /// One service per data dir.
     _lock: std::fs::File,
 }
@@ -477,6 +485,8 @@ impl Service {
             starting: AtomicUsize::new(0),
             rate: Mutex::default(),
             disk: Arc::default(),
+            logs: Mutex::default(),
+            evicted: Mutex::default(),
             _lock: guard,
             cfg,
             tune,
@@ -513,6 +523,7 @@ impl Service {
             log(&format!("run {}: ended, the service restarted", r.id));
         }
         self.drop_stray_sources()?;
+        self.count_logs()?;
         for r in self.store.unreleased()? {
             let Some(vm) = r.vm else { continue };
             lock(&self.sched).reserve(&r.id, &r.account_id, r.size);
@@ -574,6 +585,60 @@ impl Service {
             d.free(&id);
         }
         Ok(())
+    }
+
+    /// At the start: count the logs that are there, and delete a file no
+    /// ended run has.
+    fn count_logs(&self) -> Result<(), String> {
+        let mut logs = lock(&self.logs);
+        for (id, account) in self.store.ended_with_files()? {
+            if let Ok(m) = std::fs::metadata(self.log_path(&id)) {
+                logs.settle(&id, &account, m.len());
+                logs.ended(&id);
+            }
+        }
+        let dir = self.cfg.data_dir.join("logs");
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?.filter_map(Result::ok) {
+            if !e.file_name().to_str().is_some_and(|id| logs.has(id)) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        Ok(())
+    }
+
+    /// `n` more bytes for an open run's log, if they fit: in its account's
+    /// share, in all, and beside the free space the disk keeps. Older logs
+    /// go for it ([`logdisk`]). Never waits on the database.
+    fn log_room(&self, live: &Live, n: u64) -> bool {
+        let l = &self.cfg.limits;
+        let budget = logdisk::Budget { total: l.log_disk_bytes, per_account: l.log_disk_per_account };
+        loop {
+            let free = match self.free() {
+                Ok(f) => f,
+                Err(e) => {
+                    log(&format!("free space of {}: {e}", self.cfg.data_dir.display()));
+                    return false;
+                }
+            };
+            let short = l.min_free_bytes.saturating_add(n).saturating_sub(free);
+            let room = lock(&self.logs).grow(&live.id, &live.account, n, &budget, short);
+            match room {
+                Room::Yes => return true,
+                Room::No => return false,
+                Room::Delete(old) => {
+                    if let Err(e) = std::fs::remove_file(self.log_path(&old)) {
+                        log(&format!("run {old}: delete its log for room: {e}"));
+                    }
+                    log(&format!("run {old}: its log went to make room for {}'s", live.id));
+                    lock(&self.evicted).push(old);
+                }
+            }
+        }
+    }
+
+    /// Logs on disk now: in all, and `account`'s.
+    pub fn logs_used(&self, account: &str) -> (u64, u64) {
+        lock(&self.logs).used(account)
     }
 
     fn free(&self) -> std::io::Result<u64> {
@@ -723,6 +788,7 @@ impl Service {
         let id = format!("r_{}", hex(&random_bytes(8).map_err(internal)?));
         let live = Live {
             id: id.clone(),
+            account: t.account_id.clone(),
             timeout: Duration::from_secs(start.timeout_secs),
             created: Instant::now(),
             awaiting: AtomicBool::new(ask.source),
@@ -870,6 +936,7 @@ impl Service {
             l.over.store(true, Ordering::SeqCst);
             l.tell();
         }
+        lock(&self.logs).ended(id);
     }
 
     /// Wakes when the run's log grows or it ends; `None` once it ended.
@@ -1106,7 +1173,7 @@ impl Service {
             Ok(w) => w,
             Err(e) => return our_loss(&live.id, &format!("make the log: {e}")),
         };
-        let mut sink = RunSink { svc: self, live, log: writer };
+        let mut sink = RunSink { svc: self, live, log: writer, room: 0, full: false };
         // The keeper's limits come first; this is the last resort.
         let last = Instant::now() + self.tune.boot + live.timeout + self.tune.grace * 2;
         let to_guest = match far.try_clone() {
@@ -1148,6 +1215,7 @@ impl Service {
             let _ = send_cancel_until(&far, Instant::now() + Duration::from_secs(1));
         }
         sink.log.finish();
+        lock(&self.logs).settle(&live.id, &live.account, sink.log.stored());
         live.tell();
         // A stop counts if it came before the session's end, even when the
         // guest's end was in the same read; one after it is too late to
@@ -1280,6 +1348,13 @@ impl Service {
                         log(&format!("heartbeat: {e}"));
                     }
                 }
+                let gone = std::mem::take(&mut *lock(&self.evicted));
+                for id in gone {
+                    if let Err(e) = self.store.files_gone(&id) {
+                        log(&format!("run {id}: write that its log is gone: {e}"));
+                        lock(&self.evicted).push(id);
+                    }
+                }
             }
         }
     }
@@ -1353,6 +1428,7 @@ impl Service {
                 _ => {}
             }
         }
+        lock(&self.logs).remove(id);
         Ok(())
     }
 }
@@ -1476,6 +1552,10 @@ struct RunSink<'a> {
     svc: &'a Service,
     live: &'a Live,
     log: runlog::Writer,
+    /// The disk room its log has taken.
+    room: u64,
+    /// There was none left: its output isn't kept from here on.
+    full: bool,
 }
 
 impl Sink for RunSink<'_> {
@@ -1487,6 +1567,19 @@ impl Sink for RunSink<'_> {
         }
     }
     fn out(&mut self, stream: u8, bytes: &[u8]) {
+        let want = self.log.stored_with(bytes.len());
+        if want > self.room && !self.full {
+            let cap = self.svc.cfg.limits.log_bytes;
+            let more = (want - self.room).max(LOG_STEP).min(cap.saturating_sub(self.room)).max(want - self.room);
+            if self.svc.log_room(self.live, more) {
+                self.room += more;
+            } else {
+                // The run goes on.
+                self.full = true;
+                log(&format!("run {}: no room for its log", self.live.id));
+                self.log.stop("the output is not kept from here on: there is no room for more logs now. The run goes on.\n");
+            }
+        }
         self.log.out(stream, bytes);
         self.live.tell();
     }

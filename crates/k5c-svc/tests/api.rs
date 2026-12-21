@@ -965,6 +965,51 @@ fn a_flood_is_cut_at_the_cap_and_the_run_keeps_its_exit() {
     assert!(logs["sys"].contains(&format!("{} bytes dropped", 500_000 - kept)), "{}", logs["sys"]);
 }
 
+/// Logs hold at most their budget, in all and per account; the oldest ended
+/// runs' logs go first, the account that keeps the most before others.
+#[test]
+fn old_logs_make_room_within_the_log_budget() {
+    let t = start("api-log-disk", 4, "[limits]\nlog_bytes = 50000\nlog_disk_per_account = 120000\nlog_disk_bytes = 200000", quick());
+    // 40,200 bytes with their headers: ten blocks.
+    let flood = |c: &Client| {
+        let id = c.run(&["flood", "40"]);
+        assert_eq!(c.ended(&id)["exit_code"], 3);
+        id
+    };
+    let kept = |c: &Client, id: &str| c.logs(id).get("out").map_or(0, String::len);
+    let (a, b, c) = (t.account("log-a"), t.account("log-b"), t.account("log-c"));
+    let b1 = flood(&b);
+    let (a1, a2) = (flood(&a), flood(&a));
+    assert_eq!((kept(&a, &a1), kept(&a, &a2)), (40_000, 40_000));
+    let a3 = flood(&a);
+    assert_eq!([&a1, &a2, &a3].map(|i| kept(&a, i)), [0, 40_000, 40_000], "a's share: its oldest went");
+    assert!(!t.dir.join("logs").join(&a1).exists());
+    let r = a.get(&format!("/v1/runs/{a1}/logs?from=5"));
+    assert_eq!((r.status, r.body.len()), (200, 0), "gone, not an error");
+    assert_eq!(a.see(&a1)["exit_code"], 3, "its record stays");
+    let (c1, c2) = (flood(&c), flood(&c));
+    assert_eq!((kept(&b, &b1), kept(&c, &c1), kept(&c, &c2)), (40_000, 40_000, 40_000));
+    assert_eq!([&a2, &a3].map(|i| kept(&a, i)), [0, 40_000], "in all: the oldest of the one with the most, not b's");
+    assert!(t.svc.logs_used("").0 <= 200_000);
+    wait_for("it's written down", || t.svc.run_row(a.get("/v1/me").json()["account"].as_str().unwrap(), &a1).unwrap().files_gone);
+}
+
+/// A run whose log can't grow goes on, and its log says so at once; a run
+/// that goes on never loses its log.
+#[test]
+fn a_run_goes_on_when_its_log_can_t_grow() {
+    let t = start("api-log-full", 4, "[limits]\nlog_bytes = 50000\nlog_disk_per_account = 50000\nlog_disk_bytes = 200000", quick());
+    let first = t.api.run(&["floodtwice", "20", "1500"]);
+    wait_for("its first output", || t.api.logs(&first).get("out").is_some_and(|o| o.len() == 20_000));
+    let second = t.api.run(&["flood", "10"]);
+    let e = t.api.ended(&second);
+    assert_eq!((&e["outcome"], &e["exit_code"]), (&json!("exit"), &json!(3)), "{e}");
+    let l = t.api.logs(&second);
+    assert!(!l.contains_key("out") && l["sys"].contains("not kept from here on") && l["sys"].contains("10000 bytes of output weren't kept"), "{l:?}");
+    t.api.ended(&first);
+    assert_eq!(t.api.logs(&first)["out"].len(), 40_000, "all of it");
+}
+
 /// An upload stops when the disk runs short under it.
 #[test]
 fn an_upload_doesn_t_grow_into_the_free_space_floor() {
@@ -980,6 +1025,25 @@ fn an_upload_doesn_t_grow_into_the_free_space_floor() {
     s.write_all(&[1; 100]).unwrap();
     assert_eq!(Client::finish(s).code(), (503, "no_space".into()));
     assert!(!part.exists() && t.svc.sources_used("").0 == 0);
+}
+
+/// The free space the disk must keep holds for the logs of runs taken in
+/// before it ran short.
+#[test]
+fn logs_don_t_grow_into_the_free_space_floor() {
+    let tune = quick();
+    let used = tune.used_elsewhere.clone();
+    let t = start("api-log-floor", 1, "[limits]\nmin_free_bytes = 1", tune);
+    let blocker = t.api.run(&["hang"]);
+    t.api.until_state(&blocker, "running");
+    let id = t.api.run(&["flood", "10"]);
+    used.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(t.api.post(&json!({ "argv": ["x"], "size": "s" })).code(), (503, "no_space".into()));
+    t.api.call("POST", &format!("/v1/runs/{blocker}/cancel"), b"");
+    let e = t.api.ended(&id);
+    assert_eq!((&e["outcome"], &e["exit_code"]), (&json!("exit"), &json!(3)), "{e}");
+    let l = t.api.logs(&id);
+    assert!(!l.contains_key("out") && l["sys"].contains("not kept from here on"), "{l:?}");
 }
 
 // ── Slow and many clients ─────────────────────────────────────────────
