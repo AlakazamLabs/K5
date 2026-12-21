@@ -231,9 +231,10 @@ mod tests {
         assert_eq!(map_event_type("Notification"), Some("permission"));
         // Codex
         assert_eq!(map_event_type("agent-turn-complete"), Some("stop"));
-        // Cursor
-        assert_eq!(map_event_type("beforeSubmitPrompt"), Some("start"));
-        assert_eq!(map_event_type("beforeShellExecution"), Some("permission"));
+        // Cursor: it names each command and tool it runs, never a question.
+        for event in ["beforeSubmitPrompt", "beforeShellExecution", "beforeMCPExecution"] {
+            assert_eq!(map_event_type(event), Some("start"), "{event}");
+        }
         // Unknown events must return None
         assert_eq!(map_event_type("NoSuchEvent"), None);
     }

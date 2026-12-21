@@ -76,10 +76,15 @@ fn running_check_does_not_read_token_files_or_status() {
 fn daemon_quit_unloads_the_helper_and_restart_does_not() {
     let stop = read_repo("crates/k2-daemon/src/daemon_stop.rs");
     let shutdown = arm_between(&stop, "pub fn on_shutdown", "pub fn detach_all");
-    let quit_at = shutdown.find("if decision.quit").expect("shutdown checks quit");
-    let retire_at = shutdown.find("retire_menu_bar_helper()").expect("quit retires the helper");
-    let owner_return = shutdown.find("if let Some(owner) = owner").expect("ptyd part after");
-    assert!(quit_at < retire_at && retire_at < owner_return, "{shutdown}");
+    // In the quit's own branch, and nowhere else: a restart leaves the icon.
+    assert!(arm_between(shutdown, "if decision.quit {", "}").contains("retire_menu_bar_helper();"), "{shutdown}");
+    assert_eq!(shutdown.matches("retire_menu_bar_helper(").count(), 1, "{shutdown}");
+    // First: what ends or lets go of the agents' sessions may take a while.
+    let retire_at = shutdown.find("retire_menu_bar_helper(").expect("quit retires the helper");
+    for sessions in ["end_all_ptyd_sessions(", "detach_all("] {
+        let at = shutdown.find(sessions).unwrap_or_else(|| panic!("no {sessions} in {shutdown}"));
+        assert!(retire_at < at, "the helper goes before {sessions}: {shutdown}");
+    }
     let retire = arm_between(&stop, "fn retire_menu_bar_helper", "fn spawn_detached");
     assert!(retire.contains("DAEMON_LAUNCHD_LABEL"), "only the launchd daemon: {retire}");
     assert!(retire.contains("spawn_detached(\"launchctl\""), "{retire}");
