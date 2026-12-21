@@ -66,7 +66,8 @@ fn setup() -> Env {
     k2_core::push::budget::global().reset_for_tests();
     // Short: a session's socket path must fit.
     let home = k2_core::test_env::short_tmp(format!("k2cm-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
-    let shim = home.join("shim");
+    // In a node_modules folder: a test's stand-ins there count as installed.
+    let shim = home.join("node_modules");
     std::fs::create_dir_all(&shim).expect("shim dir");
     std::fs::create_dir_all(k2_core::paths::home_in_use(&home)).expect("k2 home");
     k2_core::test_env::write_executable(&shim.join("fake-model"), &fake_model(&home));
@@ -117,7 +118,8 @@ fn model(profile: J) -> String {
     let id = format!("fake-{}", uuid::Uuid::new_v4().simple());
     let mut file = json!({
         "format": 1, "id": id, "name": "Fake Model",
-        "program": { "find": ["fake-model"] },
+        // Kept by its full path, as an added model is.
+        "program": { "find": [std::path::Path::new(&std::env::var("K2_TEST_AGENT_SHIM_DIR").expect("the shim folder")).join("fake-model")] },
         "launch": { "args": ["--chat"], "env": { "MODEL_BASE": "http://localhost:1234" } },
         "ready": { "use": "settle@1", "ms": 200 },
         "message": { "use": "keys@1", "steps": [["paste", 50], ["return", 50]] },
@@ -308,7 +310,7 @@ async fn a_terminal_only_model_gets_no_address() {
 async fn the_first_message_waits_until_the_model_can_read() {
     let env = setup();
     let log = env.home.join("model.log");
-    k2_core::test_env::write_executable(&env.home.join("shim/fake-model"), &slow_model(&env.home));
+    k2_core::test_env::write_executable(&env.home.join("node_modules/fake-model"), &slow_model(&env.home));
     let d = futures_block(test_harness::start(OWNER_TOKEN));
     let port = d.port;
     let _port = HookPort::set(port);

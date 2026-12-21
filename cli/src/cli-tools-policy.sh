@@ -147,7 +147,7 @@ _cli_tool_id_for_verb() {
         # Its bare help needs no passport.
         organization)
             case "${2:-}" in ""|help|--help|-h) echo "" ;; *) echo "organization" ;; esac ;;
-        # 0.47.7: `k2 model` is an `id` tool and locked, so inside a K2
+        # `k2 model` is an `id` tool and locked, so inside a K2
         # terminal it sends the session passport (an agent drafts and tests
         # its own; adding one is its person's card), never the owner token.
         # Its old name takes the new commands, and sends the same for them.

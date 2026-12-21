@@ -399,7 +399,7 @@ pub(crate) fn item_view(req: &PermissionRequest, spec: &ActionSpec) -> ItemView 
     values.extend(super::actions::compute_join_links::card_values(spec.id, &ctx));
     // The node a user-namespace card names, and who owns it (0.47.6).
     values.extend(super::actions::compute_userns::card_values(spec.id, &ctx));
-    // A model's test and script, or who uses one that goes (0.47.7).
+    // A model's test and script, or who uses one that goes.
     values.extend(super::actions::models::card_values(spec.id, &ctx));
     let why_text = req.updated_why.clone().unwrap_or_else(|| req.why.clone());
     let answer = decision_of(req).map(|d| AnswerView {

@@ -318,7 +318,7 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
     if words.iter().any(|w| matches!(*w, "-h" | "--help")) {
         return None;
     }
-    // 0.47.7: the old name takes `model`'s new commands too.
+    // The old name takes `model`'s new commands too.
     if words.first().is_some_and(|w| super::model::UNDER_PRESET.contains(w)) {
         return super::model::run(args);
     }

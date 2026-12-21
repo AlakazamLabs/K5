@@ -218,7 +218,10 @@ pub fn reach_refusal_named(ws: &str, paths: &[PathBuf], what: &str) -> Option<cr
         if !p.is_absolute() {
             return Some((p, format!("{} isn't an absolute path", p.display())));
         }
-        k2_core::agent_fence::resolved_refusal(&v, &k2_core::models::review::resolve(p).real, p).map(|w| (p, w))
+        // Where it leads, and every link on the way.
+        let r = k2_core::models::review::resolve(p);
+        let why = r.links.iter().chain([&r.real]).find_map(|at| k2_core::agent_fence::resolved_refusal(&v, at, p));
+        why.map(|w| (p, w))
     })?;
     Some(out_of_reach_response(ws.trim(), what, Some(path), why))
 }
@@ -1439,10 +1442,11 @@ pub fn fence_writes(ws: &str) -> Option<Vec<PathBuf>> {
     if !fenced {
         return None;
     }
-    let home = k2_core::paths::home_dir()?;
+    let workspace = workspace.unwrap_or_else(|| PathBuf::from("/nonexistent-k2-workspace"));
+    // No home to build a view from: everything counts as its to write.
+    let Some(home) = k2_core::paths::home_dir() else { return Some(vec![PathBuf::from("/")]) };
     let k2_home = k2_core::paths::k2_home();
     let tmp = k2_home.join("agents").join(ws).join("tmp");
-    let workspace = workspace.unwrap_or_else(|| PathBuf::from("/nonexistent-k2-workspace"));
     let env = std::collections::BTreeMap::new();
     let inputs = k2_core::agent_fence::ViewInputs { home: &home, k2_home: &k2_home, workspace: &workspace, tmp_dir: &tmp, given: &env, own_secrets: None, launchers: &[], workspaces: None };
     match k2_core::agent_fence::default_view(&inputs) {

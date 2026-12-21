@@ -1,4 +1,4 @@
-//! `k2 model …` (0.47.7): the models on this server, what could be added,
+//! `k2 model …`: the models on this server, what could be added,
 //! and an agent's way from a draft to a person's yes.
 //!
 //! One route, [`RUN`], takes the words as they were typed
@@ -600,10 +600,18 @@ fn share(text: &str) -> Result<String, No> {
     if let Some(p) = v["program"].as_object_mut() {
         p.remove("sha256");
         p.remove("inPlace");
-        for f in p.get_mut("find").and_then(Value::as_array_mut).into_iter().flatten() {
-            let name = f.as_str().and_then(|s| Path::new(s).file_name()).map(|n| n.to_string_lossy().into_owned());
-            if let Some(n) = name {
-                *f = n.into();
+        if let Some(find) = p.get_mut("find").and_then(Value::as_array_mut) {
+            // The names it is found by on any server; a path only by its name
+            // when it has no other.
+            let named = |f: &Value| f.as_str().is_some_and(|s| !s.contains(['/', '\\']));
+            if find.iter().any(named) {
+                find.retain(named);
+            }
+            for f in find.iter_mut() {
+                let name = f.as_str().and_then(|s| Path::new(s).file_name()).map(|n| n.to_string_lossy().into_owned());
+                if let Some(n) = name {
+                    *f = n.into();
+                }
             }
         }
     }
@@ -1269,16 +1277,26 @@ fn add(c: &Caller, id: &str, why: &str, to: &[String], anyway: bool) -> Said {
     // What runs is the file at the end of every link, by its own path: a
     // link swapped later starts nothing new. A file anybody could change
     // starts only as it is now.
-    // A program that isn't installed is kept by its real file, whatever
-    // name or link it was found by; an installed one by its name, since it
-    // updates itself.
+    // Kept by its real file, whatever name or link it was found by: an
+    // installed one too (it updates in place), so no PATH can find another
+    // program of its name at a start, and the one name kept is the one
+    // that was looked at.
     let real = program.path.to_string_lossy().into_owned();
     let sha = program.pinned().then(|| program.sha256.clone());
     let in_place = program.pinned() && program.package.is_some();
-    let by_path = program.pinned() || p.find.iter().any(|f| f.contains(['/', '\\']));
-    if (by_path && p.find != [real.clone()]) || p.sha256 != sha || p.in_place != in_place {
+    // The names it is known by go along, after it, for a file shared with
+    // another server; only the first is ever started.
+    let mut keep = vec![real.clone()];
+    if sha.is_none() {
+        for name in p.find.iter().filter(|f| !f.contains(['/', '\\'])) {
+            if !keep.contains(name) {
+                keep.push(name.clone());
+            }
+        }
+    }
+    if p.find != keep || p.sha256 != sha || p.in_place != in_place {
         let mut v: Value = serde_json::from_str(&s.text).map_err(|e| not_now("broken", e.to_string()))?;
-        v["program"]["find"] = json!([real]);
+        v["program"]["find"] = json!(keep);
         let o = v["program"].as_object_mut().ok_or_else(|| not_now("broken", "its program isn't an object"))?;
         match &sha {
             Some(sha) => drop(o.insert("sha256".into(), json!(sha))),

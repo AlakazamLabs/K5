@@ -110,10 +110,13 @@ impl Started {
     /// not start, and why.
     pub fn program_to_run(&self, program: Option<String>) -> Result<Option<String>, String> {
         let Some(model) = self.model.as_ref() else { return Ok(program) };
-        Ok(match model.pinned_program()? {
-            Some(copy) => Some(copy.to_string_lossy().into_owned()),
-            None => program,
-        })
+        // Pinned: the bytes allowed. Installed: its full path, while it still
+        // is one; never a name the PATH could find somewhere else.
+        let checked = match model.pinned_program()? {
+            Some(copy) => Some(copy),
+            None => model.installed_program()?,
+        };
+        Ok(checked.map(|p| p.to_string_lossy().into_owned()).or(program))
     }
 
     fn takes_messages(&self) -> bool {

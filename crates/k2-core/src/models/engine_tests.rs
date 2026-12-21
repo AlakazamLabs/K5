@@ -213,3 +213,46 @@ fn a_pinned_package_program_starts_where_it_is() {
     assert!(crate::models::parse(&bad.to_string()).is_err(), "inPlace goes with a pin");
     std::fs::remove_dir_all(&dir).expect("gone");
 }
+
+/// A model whose program isn't pinned starts by its full path, and only
+/// while that is still an installed program: never a bare name a PATH could
+/// find somewhere else.
+#[cfg(unix)]
+#[test]
+fn an_unpinned_model_starts_only_an_installed_program_by_its_path() {
+    let model = |find: &str| {
+        let v = crate::models::settings::new_file("i", "I", find, &[]);
+        CustomModel::of_profile(crate::models::parse(&v.to_string()).expect("good").profile)
+    };
+    assert_eq!(model("/usr/bin/true").installed_program(), Ok(Some(std::path::PathBuf::from("/usr/bin/true"))));
+    assert!(model("true").installed_program().is_err_and(|w| w.contains("full path")), "a bare name");
+    let dir = crate::test_env::short_tmp(format!("inst-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::fs::write(dir.join("tool"), "\u{7f}ELF").expect("write");
+    assert!(model(&dir.join("tool").to_string_lossy()).installed_program().is_err(), "a file the user can change");
+    std::fs::remove_dir_all(&dir).expect("gone");
+}
+
+/// The pin is read as the card is: a link put in the script's place is
+/// refused, not followed, and a FIFO doesn't stall a start.
+#[cfg(unix)]
+#[test]
+fn a_pin_reads_only_the_file_itself() {
+    let dir = crate::test_env::short_tmp(format!("pin2-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let (src, hidden, store) = (dir.join("s.sh"), dir.join("hidden.sh"), dir.join("store"));
+    std::fs::write(&src, "#!/bin/sh\necho one\n").expect("write");
+    let want = file_sha256(&src).expect("hash");
+    std::fs::rename(&src, &hidden).expect("mv");
+    std::os::unix::fs::symlink(&hidden, &src).expect("link");
+    assert!(file_sha256(&src).is_err(), "the pin doesn't follow a link");
+    assert!(matches!(pinned_copy(&src, &want, &store), Err(Pin::Unreadable(_))));
+    std::fs::remove_file(&src).expect("rm");
+    let c = std::ffi::CString::new(src.to_string_lossy().as_bytes()).expect("path");
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let at = std::time::Instant::now();
+    assert!(file_sha256(&src).is_err() && at.elapsed() < std::time::Duration::from_secs(2));
+    std::fs::remove_dir_all(&dir).expect("gone");
+}
+

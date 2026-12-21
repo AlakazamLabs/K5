@@ -1,4 +1,4 @@
-//! `k5 model list|find|draft|test|add|remove|show` (0.47.7): the AI models
+//! `k5 model list|find|draft|test|add|remove|show`: the AI models
 //! on this server, as the shell CLI's `cmd_model` hands them over
 //! (`cli/src/model.sh`).
 //!

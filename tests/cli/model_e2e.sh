@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `k2 model` end to end (0.47.7): an agent's way from "the model in this
+# `k2 model` end to end: an agent's way from "the model in this
 # computer's Ollama" to a message answered in a Thread, with the real daemon
 # and the real command line. Stand-ins: a model server (tests/fakes/model/
 # ollama.py) and a terminal agent with Qwen Code's flags (qwen.py); nothing

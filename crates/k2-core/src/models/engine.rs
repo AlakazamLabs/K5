@@ -148,6 +148,23 @@ impl CustomModel {
         self.pinned_program().err()
     }
 
+    /// What starts when the program isn't pinned: its full path, and only
+    /// while it is still an installed program (rule (a) of
+    /// [`super::review`]), checked at every start. `Ok(None)`: no profile
+    /// (a preset from before), or a pinned one ([`Self::pinned_program`]).
+    pub fn installed_program(&self) -> Result<Option<std::path::PathBuf>, String> {
+        let Some(p) = self.profile.as_ref() else { return Ok(None) };
+        if p.sha256.is_some() {
+            return Ok(None);
+        }
+        let file = std::path::PathBuf::from(&p.find[0]);
+        if !file.is_absolute() {
+            return Err(format!("{} names its program without its full path, so what starts can't be checked: ask for the model again", self.name));
+        }
+        super::review::still_installed(&file).map_err(|why| format!("{why}; ask for {} again", self.name))?;
+        Ok(Some(file))
+    }
+
     /// What starts when the program is pinned: a copy of the very bytes a
     /// person allowed, in a folder agents only read and run from
     /// (`<product home>/bin/.models/<sha256>/<its name>`, from
@@ -329,11 +346,6 @@ pub enum Pin {
     Unreadable(std::io::Error),
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// The copy of `src` whose bytes hash to `want`, under `store`: `src` is
 /// read once and must still be those bytes; the copy is made from that
 /// read, or reused while it is intact.
@@ -343,33 +355,45 @@ pub fn pinned_copy(src: &std::path::Path, want: &str, store: &std::path::Path) -
     if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Pin::Changed);
     }
-    let bytes = std::fs::read(src).map_err(unreadable)?;
-    if sha256_hex(&bytes) != want {
+    if file_sha256(src).map_err(unreadable)? != want {
         return Err(Pin::Changed);
     }
     let dir = store.join(want);
     let copy = dir.join(name);
+    // A copy that is still those bytes starts; the source was them too.
     if file_sha256(&copy).is_ok_and(|have| have == want) {
         return Ok(copy);
     }
     private_dir(store).and_then(|()| private_dir(&dir)).map_err(unreadable)?;
     let part = dir.join(format!(".{}.{}", uuid::Uuid::new_v4().simple(), name.to_string_lossy()));
+    // Copied in one read, and kept only when those bytes are the pin.
     let written = (|| {
-        use std::io::Write;
         let mut open = std::fs::OpenOptions::new();
         open.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o700);
         let mut f = open.open(&part)?;
-        f.write_all(&bytes)?;
+        let (have, _) = super::review::stream(super::review::open_plain(src)?, 0, Some(&mut f))?;
         f.sync_all()?;
-        std::fs::rename(&part, &copy)
+        Ok::<_, std::io::Error>(have)
     })();
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&part);
-        return Err(unreadable(e));
+    match written {
+        Ok(have) if have == want => match std::fs::rename(&part, &copy) {
+            Ok(()) => Ok(copy),
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                Err(unreadable(e))
+            }
+        },
+        Ok(_) => {
+            let _ = std::fs::remove_file(&part);
+            Err(Pin::Changed)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(unreadable(e))
+        }
     }
-    Ok(copy)
 }
 
 /// A folder only this user reaches (0700 on Unix).
@@ -383,12 +407,11 @@ fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A file's sha256, in hex.
+/// A program file's sha256, in hex, read as everything about a model's
+/// program is ([`super::review::open_plain`]): the file itself, never a
+/// link in its place, a FIFO or more than the largest program.
 pub fn file_sha256(path: &std::path::Path) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    super::review::stream(super::review::open_plain(path)?, 0, None).map(|(h, _)| h)
 }
 
 fn read_profile(conn: &Connection, id: &str, revision: i64) -> Result<(Profile, Option<Tested>), String> {

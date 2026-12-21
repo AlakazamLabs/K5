@@ -919,7 +919,7 @@ pub(crate) fn on_agent_allow_list(path: &str) -> bool {
         // 0.47.1 (`hire_placement`): an agent whose hire switch is on reads
         // its person's Home groups and puts an agent it hired in one; the
         // handler checks the hire record and refuses anything else.
-        // 0.47.7 `k2 model`: an agent drafts and tests its own models; adding
+        // `k2 model`: an agent drafts and tests its own models; adding
         // and removing one is its person's card (`model_routes`).
         "/cli/models/run",
         "/cli/agents/home-groups",

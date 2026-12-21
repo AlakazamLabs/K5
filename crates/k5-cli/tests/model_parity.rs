@@ -1,4 +1,4 @@
-//! `k5-cli model` (0.47.7) against the shell CLI's `cli/k2`, on the parity
+//! `k5-cli model` against the shell CLI's `cli/k2`, on the parity
 //! rig ([`common::parity`]): the same requests, stdout, stderr and exit
 //! code. The daemon reads the words, so what is held here is that both hand
 //! them over alike and print what comes back alike: text, `--json`, a test

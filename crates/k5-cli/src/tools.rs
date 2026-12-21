@@ -73,7 +73,7 @@ pub fn tool_id(verb: &str, sub: &str) -> &'static str {
             "" | "help" | "--help" | "-h" => "",
             _ => "organization",
         },
-        // 0.47.7: `cli/src/model.sh`; `preset`, its old name, for the new
+        // `cli/src/model.sh`; `preset`, its old name, for the new
         // commands only.
         // Its help needs no passport.
         "model" => match sub {

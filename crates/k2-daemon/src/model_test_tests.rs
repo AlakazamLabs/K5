@@ -181,6 +181,28 @@ fn what_a_test_started_ends_even_when_it_left_the_tree() {
     assert!(!alive(pid), "ended by its mark");
 }
 
+/// Nothing starts for a retired agent, a test of its model neither: the
+/// refusal is the one every other start gives.
+#[test]
+fn a_retired_agents_test_does_not_start() {
+    use k2_core::agent_retirement as ar;
+    let _home = k2_core::test_env::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    let id = uuid::Uuid::new_v4().to_string();
+    let folder = format!("/tmp/pc-mt-{id}");
+    {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        conn.execute("INSERT INTO projects (id, name, path, handle) VALUES (?1, 'gone', ?2, ?1)", rusqlite::params![id, folder]).expect("a workspace");
+        let r = ar::Retirement { project_id: id.clone(), retired_at: 1, retired_by: "owner-token".into(), door: "owner-token".into(), note: "ask ops".into(), successor: String::new() };
+        ar::set(&conn, &r, &[]).expect("retired");
+    }
+    let s = Subject { id: "x".into(), revision: 1, runs_hash: String::new(), profile: k2_core::models::parse(&k2_core::models::settings::new_file("x", "X", "qwen", &[]).to_string()).expect("a profile").profile };
+    let mut t = Test::new("no-such-run", &s, Place { workspace_id: id, folder }, Duration::from_secs(1));
+    let why = t.spawn(Vec::new()).expect_err("refused");
+    assert!(why.contains("ask ops") && t.live.is_none(), "{why}");
+}
+
 /// A draft whose LLM can't hold what it is told is named before the test,
 /// with both numbers; one that can, or that asks for the room itself, isn't.
 #[test]
@@ -232,7 +254,7 @@ fn what_a_test_started_ends_even_when_it_forgot_its_mark() {
     assert!(alive(pid), "it outlived its shell");
     let found = in_session(leader);
     assert!(found.contains(&pid), "in the session: {found:?}");
-    end_pids(&found);
+    end_pids(leader, &found);
     let at = std::time::Instant::now();
     while alive(pid) && at.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(50));

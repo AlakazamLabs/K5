@@ -161,27 +161,19 @@ fn systems(path: &Path, home: Option<&Path>) -> bool {
     path.ancestors().filter(|p| !p.as_os_str().is_empty()).all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0))
 }
 
-/// Windows: only what isn't in a home or an agent's folder.
+/// Windows: nothing has a root owner to check, so nothing counts as the
+/// system's (but a test's stand-ins): every program is the Owner's, pinned.
 #[cfg(not(unix))]
-fn systems(path: &Path, home: Option<&Path>) -> bool {
-    !home.is_some_and(|h| path.starts_with(h))
+fn systems(path: &Path, _home: Option<&Path>) -> bool {
+    stand_in(path)
 }
 
 /// A test's stand-in programs, in the `node_modules` of the shim folders a
 /// test names (as npm installs them), count as the system's: a test can't
-/// make a file root's. Only a test sets the name.
+/// make a file root's. A shim folder of its own (not in a `node_modules`)
+/// is somebody's own. Only a test sets the name.
 fn stand_in(path: &Path) -> bool {
-    std::env::var_os(crate::terminal::agent_spawn_guard::SHIM_DIR_ENV).iter().flat_map(std::env::split_paths).any(|dir| {
-        let mut at = PathBuf::new();
-        for c in dir.components() {
-            at.push(c);
-            if c.as_os_str() == "node_modules" {
-                let at = dunce::canonicalize(&at).unwrap_or(at);
-                return path.starts_with(&at);
-            }
-        }
-        false
-    })
+    crate::terminal::agent_spawn_guard::shim_trees().iter().any(|at| at.file_name().is_some_and(|n| n == "node_modules") && path.starts_with(at))
 }
 
 /// Folders a package manager keeps a package's files in.
@@ -195,6 +187,28 @@ pub fn package_of(path: &Path) -> Option<PathBuf> {
     let deep = if names.get(i + 1).is_some_and(|n| n.to_string_lossy().starts_with('@')) || matches!(names[i].to_str(), Some("Cellar" | "Caskroom")) { 2 } else { 1 };
     // The package folder, never the file itself.
     (i + deep + 1 < names.len()).then(|| names[..=i + deep].iter().collect())
+}
+
+/// At a start, the installed program at `path` (a full path) is still one:
+/// nobody but the system can change it or a link on the way, and no name on
+/// the way runs what it is handed.
+pub fn still_installed(path: &Path) -> Result<(), String> {
+    let r = resolve(path);
+    if !r.exists {
+        return Err(format!("{} isn't there any more", path.display()));
+    }
+    for at in r.links.iter().chain([&r.real]) {
+        if let Some(why) = name_runs_text(at) {
+            return Err(why);
+        }
+    }
+    let home = crate::paths::home_dir().map(|h| dunce::canonicalize(&h).unwrap_or(h));
+    let home = home.as_deref();
+    let installed = systems(&r.real, home) && r.links.iter().all(|l| l.parent().is_some_and(|d| systems(d, home)));
+    if !installed {
+        return Err(format!("{} can now be changed by somebody other than the system, so it isn't the installed program that was allowed", path.display()));
+    }
+    Ok(())
 }
 
 /// Look at the program at `found` (as the PATH found it). `workspaces`:
@@ -236,8 +250,9 @@ fn program_in(found: &Path, open: &[PathBuf], home: Option<&Path>) -> Result<Pro
         match script_text(&head) {
             Ok(text) => Some(text),
             // A package's own launcher, too long for a card: its path and its
-            // hash are what the Owner allows.
-            Err(_) if package.is_some() => None,
+            // hash are what the Owner allows. Anything else that can't be
+            // shown plainly is refused, in a package too.
+            Err(_) if package.is_some() && head.len() as u64 > MAX_SCRIPT => None,
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
     } else {
@@ -247,31 +262,62 @@ fn program_in(found: &Path, open: &[PathBuf], home: Option<&Path>) -> Result<Pro
     Ok(Program { path, script, loose: true, sha256, package, links: r.links })
 }
 
-/// The file's SHA-256 and its first [`MAX_SCRIPT`] + 1 bytes, from one read
-/// of the file itself: a link put there since is refused, not followed, and
-/// so is anything but a plain file.
-fn read_once(path: &Path) -> std::io::Result<(String, Vec<u8>)> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
+/// The largest program file read, hashed or copied.
+pub const MAX_PROGRAM: u64 = 512 * 1024 * 1024;
+
+/// The one way a program's file is opened, for its card, its pin and its
+/// start alike: the file itself (a link in its place is refused, not
+/// followed), never waiting (a FIFO is no file), a plain file only, at
+/// most [`MAX_PROGRAM`]. So the card and the pin read the very same bytes.
+pub fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut f = open.open(path)?;
-    if !f.metadata()?.is_file() {
+    let f = open.open(path)?;
+    let m = f.metadata()?;
+    if !m.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it isn't a plain file"));
     }
-    let (mut hash, mut head, mut buf) = (Sha256::new(), Vec::new(), vec![0u8; 64 * 1024]);
+    if m.len() > MAX_PROGRAM {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("it is larger than {} MB", MAX_PROGRAM / 1024 / 1024)));
+    }
+    Ok(f)
+}
+
+/// Read `f` (opened by [`open_plain`]) to its end, at most [`MAX_PROGRAM`]:
+/// its SHA-256, its first `keep` bytes, and every byte into `copy`.
+pub fn stream(mut f: std::fs::File, keep: usize, mut copy: Option<&mut std::fs::File>) -> std::io::Result<(String, Vec<u8>)> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    let (mut hash, mut head, mut buf, mut total) = (Sha256::new(), Vec::new(), vec![0u8; 64 * 1024], 0u64);
     loop {
-        let n = f.read(&mut buf)?;
+        let n = match f.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         if n == 0 {
             break;
         }
+        total += n as u64;
+        if total > MAX_PROGRAM {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it grew past the largest program read"));
+        }
         hash.update(&buf[..n]);
-        let room = (MAX_SCRIPT as usize + 1).saturating_sub(head.len());
+        let room = keep.saturating_sub(head.len());
         head.extend_from_slice(&buf[..n.min(room)]);
+        if let Some(c) = copy.as_deref_mut() {
+            c.write_all(&buf[..n])?;
+        }
     }
     Ok((hash.finalize().iter().map(|b| format!("{b:02x}")).collect(), head))
+}
+
+/// The file's SHA-256 and its first [`MAX_SCRIPT`] + 1 bytes, from one read
+/// through [`open_plain`].
+fn read_once(path: &Path) -> std::io::Result<(String, Vec<u8>)> {
+    stream(open_plain(path)?, MAX_SCRIPT as usize + 1, None)
 }
 
 /// The text a card shows of the pinned file `path`: only when the bytes read
@@ -312,29 +358,34 @@ fn script_text(head: &[u8]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Programs that run whatever text or command they are handed.
+/// Programs that run whatever text or command they are handed, on Unix and
+/// on Windows.
 const RUNS_TEXT: &[&str] = &[
     "sh", "bash", "zsh", "dash", "fish", "ksh", "mksh", "csh", "tcsh", "ash", "busybox", "nu", "xonsh", "elvish", "pwsh", "powershell", "cmd", "node", "nodejs", "deno",
     "bun", "bunx", "npx", "tsx", "ts-node", "uv", "uvx", "pipx", "ruby", "irb", "perl", "php", "lua", "luajit", "tclsh", "wish", "expect", "awk", "gawk", "mawk", "nawk",
-    "python", "pypy", "ipython", "go", "swift", "rscript", "r", "julia", "osascript", "env", "xargs", "sudo", "doas", "su", "nohup", "script", "timeout", "nice", "ionice",
-    "stdbuf", "setsid", "taskset", "chroot", "unshare", "nsenter", "flock", "watch", "strace", "ltrace", "time", "unbuffer", "caffeinate", "systemd-run", "xvfb-run",
-    // They run a program their words name.
-    "find", "arch", "sandbox-exec", "npm", "pnpm", "yarn", "corepack", "cargo", "rustup", "make", "gmake", "cmake", "ninja", "just", "git", "ssh", "scp", "sftp", "rsync",
-    "rlwrap", "tmux", "screen", "byobu", "bwrap", "firejail", "parallel", "sed", "gsed", "ed", "ex", "vi", "vim", "nvim", "emacs", "less", "more", "man", "mise", "asdf",
-    "nix", "nix-shell", "rbash", "rksh", "rzsh", "pythonw", "php-cgi", "open", "xdg-open", "gio", "docker", "podman", "nerdctl", "kubectl", "lxc", "distrobox", "toolbox",
-    "flatpak", "snap", "su-exec", "gosu", "runuser", "setpriv", "capsh", "pkexec", "chrt", "cpulimit", "trickle", "proxychains", "tsocks", "torsocks", "dbus-run-session",
-    "dbus-launch", "launchctl", "ssh-agent", "gpg-agent", "valgrind", "gdb", "lldb", "perf", "ltrace", "busctl", "systemctl", "service", "at", "batch", "crontab", "exec",
-    "command", "builtin", "eval", "source", "watchexec", "entr", "nodemon", "pm2", "forever", "supervisord", "foreman", "honcho", "overmind", "direnv", "dotenv", "op",
-    "aws-vault", "sops", "infisical", "doppler", "chamber", "conda", "mamba", "micromamba", "poetry", "pipenv", "pdm", "hatch", "rye", "tox", "nox", "bundle", "bundler",
-    "rake", "gem", "rbenv", "pyenv", "nodenv", "volta", "fnm", "nvm", "n", "deno", "zig", "dotnet", "java", "javac", "kotlin", "scala", "groovy", "clojure", "lein",
-    "mvn", "gradle", "sbt", "erl", "elixir", "iex", "mix", "racket", "guile", "sbcl", "clisp", "ocaml", "ghci", "runghc", "stack", "cabal", "dart", "flutter",
+    "python", "pypy", "ipython", "go", "swift", "rscript", "r", "julia", "osascript", "env", "xargs", "sudo", "doas", "su", "nohup", "script", "timeout", "nice",
+    "ionice", "stdbuf", "setsid", "taskset", "chroot", "unshare", "nsenter", "flock", "watch", "strace", "ltrace", "time", "unbuffer", "caffeinate", "systemd-run",
+    "xvfb-run", "find", "arch", "sandbox-exec", "npm", "pnpm", "yarn", "corepack", "cargo", "rustup", "make", "gmake", "cmake", "ninja", "just", "git", "ssh", "scp",
+    "sftp", "rsync", "rlwrap", "tmux", "screen", "byobu", "bwrap", "firejail", "parallel", "sed", "gsed", "ed", "ex", "vi", "vim", "nvim", "emacs", "less", "more", "man",
+    "mise", "asdf", "nix", "nix-shell", "rbash", "rksh", "rzsh", "pythonw", "php-cgi", "open", "xdg-open", "gio", "docker", "podman", "nerdctl", "kubectl", "lxc",
+    "distrobox", "toolbox", "flatpak", "snap", "su-exec", "gosu", "runuser", "setpriv", "capsh", "pkexec", "chrt", "cpulimit", "trickle", "proxychains", "tsocks",
+    "torsocks", "dbus-run-session", "dbus-launch", "launchctl", "ssh-agent", "gpg-agent", "valgrind", "gdb", "lldb", "perf", "busctl", "systemctl", "service", "at",
+    "batch", "crontab", "exec", "command", "builtin", "eval", "source", "watchexec", "entr", "nodemon", "pm2", "forever", "supervisord", "foreman", "honcho", "overmind",
+    "direnv", "dotenv", "op", "aws-vault", "sops", "infisical", "doppler", "chamber", "conda", "mamba", "micromamba", "poetry", "pipenv", "pdm", "hatch", "rye", "tox",
+    "nox", "bundle", "bundler", "rake", "gem", "rbenv", "pyenv", "nodenv", "volta", "fnm", "nvm", "n", "zig", "dotnet", "java", "javac", "kotlin", "scala", "groovy",
+    "clojure", "lein", "mvn", "gradle", "sbt", "erl", "elixir", "iex", "mix", "racket", "guile", "sbcl", "clisp", "ocaml", "ghci", "runghc", "stack", "cabal", "dart",
+    "flutter", "tar", "zip", "unzip", "sqlite3", "split", "sort", "m4", "dc", "bc", "xcrun", "pip", "pip3", "socat", "ncat", "nc", "netcat", "psql", "mysql", "gh", "hg",
+    "svn", "fzf", "nano", "emacsclient", "toybox", "pdksh", "oksh", "yash", "osh", "ysh", "runhaskell", "jshell", "kotlinc", "ant", "bazel", "meson", "scons", "composer",
+    "mono", "csi", "fsi", "octave", "gnuplot", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "msiexec", "start", "wsl", "forfiles", "msbuild", "installutil",
+    "regasm", "regsvcs", "cmstp", "certutil", "bitsadmin", "schtasks", "wmic", "hh", "conhost", "explorer", "runas",
 ];
 
 /// The name of `path` is a program that runs what it is handed: its name,
 /// or the same with a version after it (`node20`, `ruby3.2`, `python3.12`).
 fn name_runs_text(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-    let name = name.trim_end_matches(".exe");
+    // Windows runs these by their names without the ending too.
+    let name = [".exe", ".cmd", ".bat", ".com", ".ps1"].iter().fold(name.as_str(), |n, e| n.strip_suffix(e).unwrap_or(n));
     let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-' || c == '_');
     let runs = |n: &str| !n.is_empty() && RUNS_TEXT.contains(&n);
     (runs(name) || runs(bare)).then(|| {

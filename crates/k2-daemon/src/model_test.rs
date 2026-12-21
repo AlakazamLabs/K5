@@ -414,7 +414,8 @@ impl<'a> Test<'a> {
         })?;
         // A pinned program starts as the daemon's copy of the bytes checked.
         let program = self.model.pinned_program()?.unwrap_or(program);
-        self.program_sha256 = k2_core::models::engine::file_sha256(&program).ok();
+        // The file at the end of its links, read as an add reads it.
+        self.program_sha256 = k2_core::models::engine::file_sha256(&k2_core::models::review::resolve(&program).real).ok();
         let sid = SessionId::new();
         let ws = self.place.workspace_id.clone();
         let mut env: HashMap<String, String> = self.profile.launch.env.clone().into_iter().collect();
@@ -472,7 +473,9 @@ impl<'a> Test<'a> {
             l.0.kill();
             // A child that made its own group outlives a group's end.
             end(&ids);
-            end_pids(&session);
+            if let Some(leader) = leader {
+                end_pids(leader, &session);
+            }
             // One that left the tree and the session still carries the
             // test's address, and on Linux stays in its scope.
             end_marked(&self.addr);
@@ -1016,6 +1019,10 @@ fn in_session(leader: i32) -> Vec<i32> {
     #[cfg(unix)]
     {
         let me = std::process::id() as i32;
+        // SAFETY: getsid(0) reads this process's own session.
+        if leader <= 1 || leader == unsafe { libc::getsid(0) } {
+            return Vec::new();
+        }
         // SAFETY: getsid only reads the process table.
         pids().into_iter().map(|p| p as i32).filter(|p| *p != me && *p > 1 && unsafe { libc::getsid(*p) } == leader).collect()
     }
@@ -1026,20 +1033,21 @@ fn in_session(leader: i32) -> Vec<i32> {
     }
 }
 
-/// End `pids`, each only while it is still in the session it was found in.
-fn end_pids(pids: &[i32]) {
+/// End `pids`, each only while it is still in the session `leader` leads
+/// (a number used again since is somebody else's).
+fn end_pids(leader: i32, pids: &[i32]) {
     #[cfg(unix)]
     for pid in pids {
         // SAFETY: getsid reads; kill signals one process of the test's session.
         unsafe {
             let session = libc::getsid(*pid);
-            if session > 0 && session != libc::getsid(0) {
+            if leader > 1 && session == leader && session != libc::getsid(0) {
                 libc::kill(*pid, libc::SIGKILL);
             }
         }
     }
     #[cfg(not(unix))]
-    let _ = pids;
+    let _ = (leader, pids);
 }
 
 /// End everything left in the session's own scope (Linux, cgroup v2).

@@ -296,10 +296,41 @@ fn refusal(what: &str) -> String {
     )
 }
 
+/// The folders a test's stand-in programs live in: each shim folder of
+/// [`SHIM_DIR_ENV`], and the `node_modules` around one (npm's layout, its
+/// `.bin` links leading into packages beside it), by their real paths.
+pub fn shim_trees() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dir in std::env::var_os(SHIM_DIR_ENV).iter().flat_map(std::env::split_paths) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let mut at = PathBuf::new();
+        for c in dir.components() {
+            at.push(c);
+            if c.as_os_str() == "node_modules" {
+                out.push(dunce::canonicalize(&at).unwrap_or_else(|_| at.clone()));
+                break;
+            }
+        }
+        out.push(dunce::canonicalize(&dir).unwrap_or(dir));
+    }
+    out
+}
+
 fn resolve_in_shim_dirs(program: &str, dirs: &[PathBuf]) -> Result<String, String> {
     let joined = std::env::join_paths(dirs)
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|_| format!("{dirs:?}"));
+    // A full path to a stand-in (a model's program is kept by its real path)
+    // starts as it is, and only inside the shim folders.
+    let full = Path::new(program);
+    if full.is_absolute() && full.is_file() {
+        let real = dunce::canonicalize(full).unwrap_or_else(|_| full.to_path_buf());
+        if shim_trees().iter().any(|t| real.starts_with(t)) {
+            return Ok(program.to_string());
+        }
+    }
     let Some(name) = Path::new(program).file_name() else {
         return Err(format!(
             "[spawn] agent program {program:?} has no basename; refusing under {SHIM_DIR_ENV}={joined}"

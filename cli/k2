@@ -822,7 +822,7 @@ _cli_tool_id_for_verb() {
         # Its bare help needs no passport.
         organization)
             case "${2:-}" in ""|help|--help|-h) echo "" ;; *) echo "organization" ;; esac ;;
-        # 0.47.7: `k2 model` is an `id` tool and locked, so inside a K2
+        # `k2 model` is an `id` tool and locked, so inside a K2
         # terminal it sends the session passport (an agent drafts and tests
         # its own; adding one is its person's card), never the owner token.
         # Its old name takes the new commands, and sends the same for them.
@@ -115910,7 +115910,7 @@ cmd_preset_remove() {
 }
 
 # BEGIN_CLI_MODEL
-# `k2 model list | find | draft | test | add | remove | show` (0.47.7): the AI
+# `k2 model list | find | draft | test | add | remove | show`: the AI
 # models on this server, and an agent's way from a draft to a person's yes.
 # The daemon reads the words (`model_words`) and answers with the text to
 # print and the code to end with, so this hands them over as typed:
@@ -133719,7 +133719,7 @@ case "${1:-help}" in
             add)    shift 2; cmd_preset_add "$@" ;;
             set)    shift 2; cmd_preset_set "$@" ;;
             remove) shift 2; cmd_preset_remove "$@" ;;
-            # 0.47.7: the old name takes the new commands too.
+            # The old name takes the new commands too.
             find|draft|test) shift; cmd_model "$@" ;;
             --help|-h|'') cmd_help_preset; exit 0 ;;
             *)
@@ -133728,7 +133728,7 @@ case "${1:-help}" in
         esac
         ;;
     model)
-        # 0.47.7: the AI models on this server. See `k2 model --help`.
+        # The AI models on this server. See `k2 model --help`.
         shift; cmd_model "$@"
         ;;
     feedback|tickets)

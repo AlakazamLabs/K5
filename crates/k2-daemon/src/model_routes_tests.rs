@@ -75,23 +75,23 @@ fn uid(tag: &str) -> String {
     format!("{tag}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
 }
 
-/// What a test that went through writes, for the program file as it is now.
+/// What a test that went through writes.
 fn passed(id: &str) {
-    let sha = {
-        let db = k2_core::db::shared();
-        let conn = db.lock();
-        let s = store::newest(&conn, id).expect("read").expect("a draft");
-        let p = k2_core::models::parse(&s.text).expect("a profile").profile;
-        model_find::locate(&p.find).and_then(|f| k2_core::models::engine::file_sha256(&f).ok())
-    };
-    let tested = json!({ "level": "threads", "works": true, "program_sha256": sha, "lines": [{ "what": "It starts", "result": "works", "text": "ready in 1.0 s" }] });
-    result(id, &tested.to_string());
+    result(id, r#"{"level":"threads","works":true,"lines":[{"what":"It starts","result":"works","text":"ready in 1.0 s"}]}"#);
 }
 
+/// What a test writes, `json`, for the program file as it is now (as a test
+/// records it: the file at the end of its links).
 fn result(id: &str, json: &str) {
     let db = k2_core::db::shared();
     let conn = db.lock();
     let s = store::newest(&conn, id).expect("read").expect("a draft");
+    let p = k2_core::models::parse(&s.text).expect("a profile").profile;
+    let sha = model_find::locate(&p.find).and_then(|f| k2_core::models::engine::file_sha256(&k2_core::models::review::resolve(&f).real).ok());
+    let mut v: Value = serde_json::from_str(json).expect("json");
+    v["program_sha256"] = json!(sha);
+    let json = v.to_string();
+    let json = json.as_str();
     assert!(store::set_tested(&conn, id, s.revision, &s.runs_hash, json).expect("kept"));
 }
 
@@ -112,7 +112,10 @@ fn preset_now(id: &str) -> Option<AgentPreset> {
 #[test]
 fn an_agents_draft_becomes_a_model_by_one_yes() {
     let _db = k2_core::db::scoped_for_test();
-    let _bin = Bin::new();
+    let bin = Bin::new();
+    // An installed program is kept by its real path, never by a name a PATH
+    // could find elsewhere.
+    let runs = format!("{} --yolo", dunce::canonicalize(bin.dir.join("node_modules/qwen")).expect("its path").display());
     let (ws, id) = (seed("ma"), uid("qwen"));
     let me = agent(&ws);
 
@@ -131,7 +134,7 @@ fn an_agents_draft_becomes_a_model_by_one_yes() {
     passed(&id);
     let (card, request, shown) = asked(&ws, &id);
     let words = shown.to_string();
-    for part in ["It runs: qwen --yolo", "node_modules/qwen", "~/.qwen", "without asking first", "works. Threads"] {
+    for part in [format!("It runs: {runs}").as_str(), "node_modules/qwen", "~/.qwen", "without asking first", "works. Threads"] {
         assert!(words.contains(part), "the card says {part}: {shown}");
     }
     assert_eq!(shown["why"]["text"], "you asked for it");
@@ -149,9 +152,9 @@ fn an_agents_draft_becomes_a_model_by_one_yes() {
     assert_eq!(s, "200 OK", "{a}");
     assert_eq!(row(&request).state, RequestState::Approved, "{a}");
     let p = preset_now(&id).expect("on the list");
-    assert_eq!((p.command.as_str(), p.enabled, p.label.as_str()), ("qwen --yolo", 1, "Qwen Code"));
+    assert_eq!((p.command.as_str(), p.enabled, p.label.as_str()), (runs.as_str(), 1, "Qwen Code"));
     assert!(row(&request).result_message.is_some_and(|m| m.contains("agent hire") && m.contains(&id)), "what to do with it now");
-    assert!(view(&ws, &card).to_string().contains("It runs: qwen --yolo"), "an answered card keeps its words");
+    assert!(view(&ws, &card).to_string().contains(&format!("It runs: {runs}")), "an answered card keeps its words");
     let (list, shown) = (ok(&me, &["list"]), ok(&me, &["show", &id]));
     assert!(!list.contains("Your drafts") && shown.contains(&format!("Allowed by {admin}")) && shown.contains("No agent uses it."), "{list}\n{shown}");
 }
@@ -159,7 +162,7 @@ fn an_agents_draft_becomes_a_model_by_one_yes() {
 #[test]
 fn a_change_shows_what_changed_and_a_no_keeps_the_draft_and_the_model() {
     let _db = k2_core::db::scoped_for_test();
-    let _bin = Bin::new();
+    let bin = Bin::new();
     let (ws, id) = (seed("mc"), uid("qwen"));
     let me = agent(&ws);
     ok(&me, &["draft", &id, "--from", "qwen-code"]);
@@ -178,7 +181,8 @@ fn a_change_shows_what_changed_and_a_no_keeps_the_draft_and_the_model() {
     let (s, a) = answer_as("owner", &ws, &card, json!({ "answer": "Deny", "reason": "too slow" }));
     assert_eq!(s, "200 OK", "{a}");
     assert_eq!(row(&request).state, RequestState::Denied);
-    assert_eq!(preset_now(&id).expect("still there").command, "qwen --yolo", "as it was");
+    let runs = format!("{} --yolo", dunce::canonicalize(bin.dir.join("node_modules/qwen")).expect("its path").display());
+    assert_eq!(preset_now(&id).expect("still there").command, runs, "as it was");
     let shown = ok(&me, &["show", &id]);
     assert!(shown.contains("denied by") && shown.contains("too slow") && shown.contains("--quiet"), "{shown}");
 
@@ -196,7 +200,8 @@ fn a_change_shows_what_changed_and_a_no_keeps_the_draft_and_the_model() {
     assert_ne!(s, "200 OK", "an old card allows nothing");
     let (s, a) = answer_as("owner", &ws, &second, json!({ "answer": "Allow" }));
     assert_eq!(s, "200 OK", "{a}");
-    assert_eq!(preset_now(&id).expect("there").command, "qwen --quiet --yolo");
+    let qwen = dunce::canonicalize(bin.dir.join("node_modules/qwen")).expect("its path");
+    assert_eq!(preset_now(&id).expect("there").command, format!("{} --quiet --yolo", qwen.display()));
 }
 
 /// A rename's card says just that; with anything else beside it, it is a
@@ -751,5 +756,25 @@ fn a_pinned_program_changed_after_the_ask_is_not_added() {
     let (_, a) = answer_as("owner", &ws, &card, json!({ "answer": "Allow" }));
     assert!(preset_now(&id).is_none(), "{a}");
     assert_eq!(row(&request).state, RequestState::Stale, "{a}");
+}
+
+/// The one program looked at is the one kept: of several names, the one
+/// found, by its real path, never a first name that wasn't there.
+#[test]
+fn the_program_kept_is_the_one_looked_at() {
+    let _db = k2_core::db::scoped_for_test();
+    let bin = Bin::new();
+    let id = uid("multi");
+    let mut file = settings::new_file(&id, "Multi", "no-such-program", &[]);
+    file["program"]["find"] = json!(["no-such-program", "qwen"]);
+    let (code, said) = k2_json(&Who::Owner, &["draft", &id, "--from", "x.json"], Some(&file.to_string()));
+    assert_eq!(code, 0, "{said}");
+    passed(&id);
+    ok(&Who::Owner, &["add", &id]);
+    let real = dunce::canonicalize(bin.dir.join("node_modules/qwen")).expect("its path");
+    assert_eq!(preset_now(&id).expect("added").command, real.to_string_lossy(), "the program found, by its real path");
+    // And that is what starts, checked again: never a name a PATH finds.
+    let run = crate::session_preset::Started::starting("not-a-tab", Some(&id)).program_to_run(Some("no-such-program".into())).expect("it starts");
+    assert_eq!(run.as_deref(), Some(real.to_string_lossy().as_ref()));
 }
 

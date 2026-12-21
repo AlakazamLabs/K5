@@ -1,4 +1,4 @@
-//! An agent asks for a model (`k2 model add`, `k2 model remove`; 0.47.7).
+//! An agent asks for a model (`k2 model add`, `k2 model remove`).
 //!
 //! - **`model.approve`**: put this exact draft on the server. An Owner or an
 //!   Admin, one click, on a computer or the phone.

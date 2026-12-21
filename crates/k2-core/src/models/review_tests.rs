@@ -54,6 +54,9 @@ fn only_what_the_system_alone_can_change_is_installed() {
     assert!(look(&long_own).expect_err("too long to read").contains("16 KB"));
     write(&own, "#!/bin/sh\necho \u{202e}hidden\n");
     assert!(look(&own).expect_err("hidden letters").contains("plain ASCII"));
+    // In a package too: only a launcher too long to read goes without its text.
+    write(&root.join("lib/node_modules/x/run"), "#!/bin/sh\necho \u{202e}hidden\n");
+    assert!(look(&root.join("lib/node_modules/x/run")).expect_err("hidden letters in a package").contains("plain ASCII"));
     std::fs::remove_dir_all(&root).expect("clean up");
 }
 
@@ -165,6 +168,12 @@ fn a_shell_as_the_program_is_refused_with_what_to_do() {
         "bash", "/bin/sh", "python3", "python3.12", "node", "env", "node20", "ruby3.2", "perl5.38", "pypy3", "uvx", "npx", "bunx", "tsx", "awk", "gawk", "expect", "timeout",
         "busybox", "nu", "xonsh", "setsid", "stdbuf", "find", "arch", "sandbox-exec", "npm", "pnpm", "yarn", "cargo", "make", "git", "ssh", "rlwrap", "tmux", "screen",
         "bwrap", "parallel", "sed", "mise", "nix", "rbash", "rksh", "rzsh", "pythonw", "php-cgi", "open", "xdg-open", "docker", "podman", "kubectl",
+        // Windows, by every name it runs under.
+        "npx.cmd", "npm.cmd", "pnpm.cmd", "C:/x/cmd.exe", "powershell.exe", "pwsh", "wscript.exe", "cscript", "mshta.exe", "rundll32", "regsvr32",
+        "msiexec", "start", "wsl.exe", "bash.exe", "command.com",
+        // More that run what they are handed.
+        "tar", "zip", "sqlite3", "sort", "m4", "dc", "xcrun", "pip", "pip3", "socat", "ncat", "psql", "mysql", "gh", "hg", "svn", "fzf", "nano", "toybox",
+        "runhaskell", "jshell", "bazel", "composer", "mono", "octave", "gnuplot",
     ] {
         let why = hides_what_runs(&profile(p)).unwrap_or_else(|| panic!("{p}"));
         assert!(why.contains("program=/full/path"), "{why}");
@@ -192,3 +201,41 @@ fn the_owner_is_asked_for_a_script_and_for_another_models_folder() {
     let package = Program { loose: true, package: Some("/opt/x".into()), ..tool };
     assert_eq!(owners(&p, &package, &[]), ["its program can be changed by somebody other than the system"]);
 }
+
+/// A program's file is read one way only: the file itself, never a link in
+/// its place, a FIFO, or more than the largest program.
+#[cfg(unix)]
+#[test]
+fn a_program_file_is_read_only_as_itself() {
+    let root = scratch();
+    write(&root.join("s.sh"), "#!/bin/sh\necho one\n");
+    assert!(open_plain(&root.join("s.sh")).is_ok());
+    link(&root.join("s.sh"), &root.join("l.sh"));
+    assert!(open_plain(&root.join("l.sh")).is_err(), "a link in its place");
+    let fifo = root.join("fifo");
+    let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).expect("path");
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let at = std::time::Instant::now();
+    assert!(open_plain(&fifo).is_err() && at.elapsed() < std::time::Duration::from_secs(2), "a FIFO, at once");
+    let big = std::fs::File::create(root.join("big")).expect("big");
+    big.set_len(MAX_PROGRAM + 1).expect("sparse");
+    assert!(open_plain(&root.join("big")).is_err(), "too large");
+    std::fs::remove_dir_all(&root).expect("clean up");
+}
+
+/// At a start, an installed program is checked again: it is started by its
+/// full path only while nobody but the system can change it.
+#[cfg(unix)]
+#[test]
+fn an_installed_program_is_checked_again_at_every_start() {
+    assert_eq!(still_installed(Path::new(SYSTEMS)), Ok(()));
+    let root = scratch();
+    write(&root.join("tool"), "\u{7f}ELF");
+    assert!(still_installed(&root.join("tool")).is_err_and(|w| w.contains("somebody other than the system")));
+    link(Path::new(SYSTEMS), &root.join("bin/tool"));
+    assert!(still_installed(&root.join("bin/tool")).is_err(), "through a link anybody could swap");
+    assert!(still_installed(&root.join("gone")).is_err());
+    std::fs::remove_dir_all(&root).expect("clean up");
+}
+

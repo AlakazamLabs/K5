@@ -8865,9 +8865,9 @@ async fn handle_one_request(
             let r = crate::apps::compat::users_sync::answer_settled(move || crate::apps::routes::handle(&p_owned, who, &body_bytes, &params)).await;
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         }
-        // K2 compute nodes (prd-k2-compute-nodes-v1). Dark (404) until K2_COMPUTE / computePreview is on (CN30). The two sockets carry no
+        // K2 compute nodes. Dark (404) until K2_COMPUTE / computePreview is on. The two sockets carry no
         // HTTP credential: `Public` rows whose handlers fail closed on the signed handshake / one-time code (CN11, CN19).
-        // 0.47.7 `k2 model` (`model_routes`).
+        // `k2 model` (`model_routes`).
         p if crate::model_routes::is_route(p) => if !crate::model_routes::serve_tcp(&mut *stream, &mut buf, is_post, &query, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },
         // Postal (Beta, prd-postal-in-k2-v1): `postal_routes::serve_tcp` reads, guards and answers.
         p if crate::postal_routes::is_route(p) => if !crate::postal_routes::serve_tcp(&mut *stream, &mut buf, p, &path, &query, is_post, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done; },

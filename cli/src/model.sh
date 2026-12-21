@@ -1,5 +1,5 @@
 # BEGIN_CLI_MODEL
-# `k2 model list | find | draft | test | add | remove | show` (0.47.7): the AI
+# `k2 model list | find | draft | test | add | remove | show`: the AI
 # models on this server, and an agent's way from a draft to a person's yes.
 # The daemon reads the words (`model_words`) and answers with the text to
 # print and the code to end with, so this hands them over as typed:

@@ -576,7 +576,7 @@ fn decide_one(
         super::actions::vault_incoming::on_denied(&denied, who);
         // A Postal friend request (0.46.16): Deny rejects it, as this person.
         super::actions::postal::on_denied(&denied, who);
-        // A model's draft (0.47.7): Deny gives it back to its agent to change.
+        // A model's draft: Deny gives it back to its agent to change.
         super::actions::models::on_denied(&denied);
         return Ok(denied);
     }
