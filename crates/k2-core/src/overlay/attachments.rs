@@ -222,6 +222,13 @@ fn snapshot_one(root: &Path, home: Option<&Path>, req: &AttachmentRequest) -> Re
         return Err(not_a_file());
     }
     let real = root.join(&rel);
+    // Where the home folder is the workspace: not the product's own files,
+    // nor a credential folder's.
+    if let Ok(root) = dunce::canonicalize(root) {
+        if crate::workspace::own_file::in_closed_folder(&root, &root.join(&rel), false) {
+            return Err(AttachError::Secret { rel, hit: SecretHit::Path });
+        }
+    }
     if let Some(hit) = secret_paths::classify(&rel, &real) {
         return Err(AttachError::Secret { rel, hit });
     }
@@ -309,7 +316,7 @@ pub fn resolve_now(root: &Path, att: &ThreadAttachment) -> Option<PathBuf> {
     // 0.46.6 review: the file it resolves to NOW is checked by path too, so
     // an attachment swapped for a link to `.env` or a key reads as gone.
     let now_rel = real.strip_prefix(&real_root).ok()?.to_string_lossy().replace('\\', "/");
-    if secret_paths::is_secret_rel(&now_rel) {
+    if secret_paths::is_secret_rel(&now_rel) || crate::workspace::own_file::in_closed_folder(&real_root, &real, false) {
         return None;
     }
     std::fs::metadata(&real).ok().filter(|m| m.is_file())?;

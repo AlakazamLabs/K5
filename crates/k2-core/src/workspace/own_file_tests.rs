@@ -1727,3 +1727,42 @@ fn a_wiki_of_links_to_folders_is_walked_once() {
     assert_eq!(idx.nodes.iter().filter(|n| n.exists).count(), 1, "{:?}", idx.nodes.iter().map(|n| &n.id).collect::<Vec<_>>());
     assert!(idx.nodes[0].id.ends_with("End.md"));
 }
+
+/// Where the home folder is the workspace, the files of the product's own
+/// folder and the credential folders can't be attached, and one attached
+/// under a name that leads there since is gone; the workspace's own files
+/// there can.
+#[test]
+fn a_home_workspace_attaches_only_its_own_files() {
+    use crate::overlay::attachments::{resolve_now, snapshot_all, AttachmentRequest};
+    let home = TempHome::new();
+    let ws = fs::canonicalize(home.path()).unwrap();
+    let used = crate::paths::k2_home();
+    let dot = used.file_name().unwrap().to_string_lossy().into_owned();
+    for (f, text) in [
+        (used.join("wiki/Home.md"), "Mine\n"), (used.join("downloads/plan.pdf"), "Mine\n"),
+        (used.join("downloads/projects/g1/b.png"), "Mine\n"), (used.join("k2.db"), "theirs"), (used.join("vault/items"), "theirs"),
+        (used.join("daemon.token"), "theirs"), (used.join("exports/jobs/x/out"), "theirs"), (used.join("state.db"), "theirs"), (used.join("agents/a/notes.md"), "theirs"),
+        (ws.join(".config/gh/config.yml"), "theirs"), (ws.join("notes.md"), "Mine\n"),
+    ] {
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, text).unwrap();
+    }
+    symlink(used.join("state.db"), ws.join("linked.db")).unwrap();
+    let ask = |rel: &str| snapshot_all(&ws, Some(&ws), &[AttachmentRequest { path: rel.into(), line: None, line_end: None }]);
+    for name in ["state.db", "k2.db", "vault/items", "daemon.token", "exports/jobs/x/out", "agents/a/notes.md"] {
+        assert!(ask(&format!("{dot}/{name}")).is_err(), "{name}");
+    }
+    for rel in ["linked.db", ".config/gh/config.yml"] {
+        assert!(ask(rel).is_err(), "{rel}");
+    }
+    for rel in [format!("{dot}/wiki/Home.md"), format!("{dot}/downloads/plan.pdf"), format!("{dot}/downloads/projects/g1/b.png"), "notes.md".into()] {
+        let att = ask(&rel).unwrap_or_else(|e| panic!("{rel}: {e:?}")).remove(0);
+        assert!(resolve_now(&ws, &att).is_some(), "{rel}: opened from the message");
+    }
+    let att = ask("notes.md").unwrap().remove(0);
+    assert!(resolve_now(&ws, &att).is_some());
+    fs::remove_file(ws.join("notes.md")).unwrap();
+    symlink(used.join("state.db"), ws.join("notes.md")).unwrap();
+    assert_eq!(resolve_now(&ws, &att), None);
+}
