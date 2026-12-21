@@ -180,7 +180,7 @@ pub fn job_err(b: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// An answer of ours on stdout (`get`, `list`), with a newline. A
+/// An answer of ours on stdout (`get`, `list`, an id), with a newline. A
 /// reader that has gone away ends the program as a broken pipe would.
 pub fn answer(s: &str) {
     let mut o = io::stdout().lock();

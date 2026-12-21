@@ -197,6 +197,7 @@ fn connect(url: &Url) -> Result<Stream, String> {
 
 pub enum Send {
     Nothing,
+    Json(String),
 }
 
 pub struct Answer {
@@ -221,6 +222,7 @@ pub fn request(cfg: &Config, method: &str, path: &str, send: Send, quiet: Durati
     match &send {
         Send::Nothing if method == "GET" => {}
         Send::Nothing => head.push_str("Content-Length: 0\r\n"),
+        Send::Json(s) => head.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", s.len())),
     }
     head.push_str("\r\n");
     let mut w = BufWriter::with_capacity(64 << 10, stream);
@@ -228,6 +230,10 @@ pub fn request(cfg: &Config, method: &str, path: &str, send: Send, quiet: Durati
     // it's wiped.
     let sent = w.get_mut().write_all(head.as_bytes());
     crate::config::wipe(&mut head);
+    let sent = sent.and_then(|()| match send {
+        Send::Nothing => Ok(()),
+        Send::Json(s) => w.write_all(s.as_bytes()),
+    });
     let sent = sent.and_then(|()| w.flush());
     // Not flushed again: what's left unsent after a failure stays unsent.
     let stream = w.into_parts().0;

@@ -20,7 +20,7 @@ pub struct Args {
 
 /// An argument as an error may repeat it: never a value, which could be a
 /// token given by mistake.
-fn shown(a: &str) -> String {
+pub(crate) fn shown(a: &str) -> String {
     let a = a.split('=').next().unwrap_or("");
     if a.contains("k5c_") { "an argument that looks like a token".into() } else { out::clean(a) }
 }
@@ -120,6 +120,28 @@ impl Args {
     }
 }
 
+/// `90s`, `30m`, `2h`, `1h30m`, in seconds.
+pub fn duration(s: &str) -> Result<u64, String> {
+    let bad = || format!("--timeout {}: give it as 90s, 30m or 1h30m", shown(s));
+    let (mut total, mut digits) = (0u64, String::new());
+    for c in s.chars() {
+        let unit = match c {
+            '0'..='9' => {
+                digits.push(c);
+                continue;
+            }
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            _ => return Err(bad()),
+        };
+        let n: u64 = digits.parse().map_err(|_| bad())?;
+        total = n.checked_mul(unit).and_then(|n| n.checked_add(total)).ok_or_else(bad)?;
+        digits.clear();
+    }
+    if !digits.is_empty() || total == 0 { Err(bad()) } else { Ok(total) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +184,15 @@ mod tests {
         }
         let a = read(&["k5c_ab_hunter2hunter2"]).unwrap();
         assert!(!a.id().unwrap_err().contains("hunter2") && !a.no_names().unwrap_err().contains("hunter2"));
+    }
+
+    #[test]
+    fn durations() {
+        for (s, n) in [("90s", 90), ("30m", 1800), ("2h", 7200), ("1h30m", 5400)] {
+            assert_eq!(duration(s), Ok(n));
+        }
+        for bad in ["", "30", "0s", "m", "1d", "-1s", "1.5h", "99999999999999999999s", "9999999999999999999h", "1h30"] {
+            assert!(duration(bad).is_err(), "{bad:?}");
+        }
     }
 }

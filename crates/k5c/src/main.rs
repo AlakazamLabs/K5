@@ -9,6 +9,7 @@ mod args;
 mod config;
 mod help;
 mod http;
+mod interrupt;
 mod out;
 mod run;
 
@@ -19,6 +20,10 @@ use std::time::Duration;
 
 fn shape(verb: &str) -> Shape {
     let (values, flags): (&[_], &[_]) = match verb {
+        "run" => (
+            &["size", "env", "timeout", "network", "label"],
+            &["detach", "json"],
+        ),
         "logs" => (&[], &["follow"]),
         "usage" => (&["month"], &["json"]),
         "list" => (&["limit"], &["json"]),
@@ -79,6 +84,11 @@ fn ask(verb: &str, a: &Args) -> Result<i32, String> {
     }
     let client = || config::Config::load().map(Client::new);
     let done = match verb {
+        "run" => {
+            let job = run::read(a)?;
+            let client = client()?;
+            return Ok(run::run(client, job));
+        }
         "logs" => {
             let id = a.id()?;
             logs(&client()?, id, a.flag("follow"))

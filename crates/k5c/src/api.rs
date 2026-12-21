@@ -297,6 +297,18 @@ impl Client {
         }
     }
 
+    /// Asks for a run. Tried again only while no byte of it went out: one
+    /// that may have arrived is never sent twice.
+    pub fn create(&self, spec: &Value) -> Result<Run, Error> {
+        let mut tries = Backoff::new(SHORT);
+        loop {
+            match self.json("POST", "/v1/runs", Send::Json(spec.to_string()), QUIET) {
+                Err(Error::NotSent(_)) if tries.wait(None) => {}
+                r => return Run::from(r?),
+            }
+        }
+    }
+
     /// Asking twice to cancel is the same as once.
     pub fn cancel(&self, id: &str) -> Result<Run, Error> {
         let path = format!("/v1/runs/{id}/cancel");

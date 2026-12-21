@@ -3,6 +3,7 @@
 pub const ALL: &str = "\
 k5c: run commands on the K5 Compute service, each in a fresh microVM
 
+  k5c run -- CMD...     run CMD, get its output and exit code
   k5c logs ID           a run's output (--follow: until it ends)
   k5c get ID            one run
   k5c list              the account's newest runs
@@ -16,16 +17,45 @@ Setup (the token is never an argument):
   export K5C_URL=https://…
   export K5C_TOKEN=k5c_…        or K5C_TOKEN_FILE=…, or ~/.config/k5c/token (chmod 600)
 
+Examples:
+  k5c run -- npm test
+  k5c run --size l --timeout 1h -- cargo test
+  k5c run --network none -- python3 -c 'print(1)'
+
 Exit codes: the command's own (128+n for signal n); 124 it ran out of time; 137 out of
 memory; 130 cancelled (Ctrl-C too); 125 a refusal, or a failure that isn't the command's.
 
 k5c COMMAND --help has more.";
 
+const RUN: &str = "\
+k5c run [options] -- CMD...
+
+Runs CMD in a fresh Linux microVM and deletes it at the end. The job's stdout and stderr
+come back as they are; k5c's own lines go to stderr behind [k5c]. The last one:
+  [k5c] exit 0 · 4m 12s · M · $0.0025 · r_00112233aabbccdd
+
+  --size s|m|l           2, 4 or 8 CPUs with 4, 8 or 16 GB (default m)
+  --timeout 30m          stop it after this long (90s, 30m, 1h30m; default 2h)
+  --network public|none  default public
+  --env K=V, --env K     a variable for it; K alone takes your value. Repeat for more
+  --label TEXT           a name for k5c list
+  --detach               print the run's id and leave it going (a run that was cancelled
+                         or failed by then: no id, and its exit code)
+  --json                 the last line is the run as JSON; with --detach, stdout is
+
+Ctrl-C cancels the run (exit 130); a second one leaves at once. If k5c itself is killed,
+the run goes on: k5c logs ID --follow picks it up, k5c cancel ID stops it.
+
+  k5c run -- npm test
+  k5c run --size l --timeout 1h -- cargo test --workspace
+  k5c run -- bash -c 'npm ci && npm test'
+  ID=$(k5c run --detach --label nightly -- ./bench.sh); k5c logs $ID --follow";
+
 const LOGS: &str = "\
 k5c logs ID [--follow]
 
 A run's output from its start: its stdout on stdout, its stderr on stderr, as they are.
---follow goes on until the run ends and exits with its code, as the command did.
+--follow goes on until the run ends and exits with its code, as k5c run does.
 
   k5c logs r_00112233aabbccdd
   k5c logs r_00112233aabbccdd --follow";
@@ -82,6 +112,7 @@ The account, the token's id (never its secret), what it may do, and the limits.
 
 pub fn page(verb: &str) -> Option<&'static str> {
     Some(match verb {
+        "run" => RUN,
         "logs" => LOGS,
         "get" => GET,
         "list" => LIST,
