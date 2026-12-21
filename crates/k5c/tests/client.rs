@@ -619,7 +619,7 @@ fn the_token_is_in_nothing_k5c_says() {
     }
     assert!(f.get().seen.iter().all(|s| !s.path.contains("s3cret")));
     let o = go(k5c(&f.url, &["whoami"]).env("K5C_TOKEN", format!("{TOKEN} x")));
-    assert!(err(&o).contains("K5C_TOKEN doesn't hold a K5 Compute token"), "{}", err(&o));
+    assert!(err(&o).contains("K5C_TOKEN doesn't hold a ") && err(&o).contains(" token (k5c_<id>_<secret>)"), "{}", err(&o));
     // The job's own output isn't touched, not even for this.
     let f = Fake::new(&[("out", TOKEN.as_bytes())], exit(0));
     assert_eq!(k5c(&f.url, ECHO).output().unwrap().stdout, TOKEN.as_bytes());

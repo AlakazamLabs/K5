@@ -14,7 +14,7 @@ impl Token {
         let mut parts = t.splitn(3, '_');
         let whole = parts.next() == Some("k5c") && parts.all(|p| !p.is_empty()) && t.matches('_').count() >= 2;
         if !whole || t.len() > 512 || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            return Err(format!("{from} doesn't hold a K5 Compute token (k5c_<id>_<secret>)"));
+            return Err(format!("{from} doesn't hold a {} token (k5c_<id>_<secret>)", crate::help::SERVICE));
         }
         crate::out::hide(t);
         Ok(Token(t.to_string()))

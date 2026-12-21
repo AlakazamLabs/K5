@@ -1,4 +1,4 @@
-//! `k5c`: run commands on the K5 Compute service.
+//! `k5c`: run commands on the compute service, each in a fresh microVM.
 //!
 //! The job's output goes to stdout and stderr as it is. Everything of ours
 //! goes to stderr behind `[k5c]`, but for the answer of a verb that asks for
@@ -58,7 +58,10 @@ fn start(a: &[String]) -> i32 {
         return 0;
     }
     if matches!(verb, "help" | "--help" | "-h") {
-        out::answer(help::page(a.get(1).map(String::as_str).unwrap_or("")).unwrap_or(help::ALL));
+        match help::page(a.get(1).map(String::as_str).unwrap_or("")) {
+            Some(page) => out::answer(page),
+            None => out::answer(&help::all()),
+        }
         return 0;
     }
     let Some(page) = help::page(verb) else {

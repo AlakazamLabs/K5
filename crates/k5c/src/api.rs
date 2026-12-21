@@ -97,7 +97,7 @@ fn hint(code: &str) -> &'static str {
         "cap_reached" => "The token's monthly spend cap is used up (k5c usage): ask its owner to raise it.",
         "token_scope" => "The token may not do this (k5c whoami shows what it may): ask its owner for one that can.",
         "size_too_big" => "Take a smaller --size (k5c whoami shows the token's largest).",
-        "account_held" => "The account is on hold: its owner has to ask K5.",
+        "account_held" => "The account is on hold: its owner has to ask the service.",
         "not_found" => "This account has no such run (k5c list shows its newest).",
         "source_too_big" => "Push less: --push a subfolder, or leave files out with .gitignore (.k5cignore outside git).",
         "queue_full" => "The account's queue is full (k5c list): wait for a run to end, or cancel one.",

@@ -22,7 +22,7 @@ members = [
     "crates/k2-node-proto",
     # The pool microVM wire between k2-node and k5-guest (prd-compute-pool-v1 §7.2).
     "crates/k5-guest-proto",
-    # The K5 Compute service's client (k5c): agents run jobs with it.
+    # The compute service's client (k5c): agents run jobs with it.
     "crates/k5c",
     "crates/k2-node",
     "crates/k2-root-proto",

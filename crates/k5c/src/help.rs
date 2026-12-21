@@ -1,7 +1,16 @@
 //! The help pages, with commands an agent can copy.
 
-pub const ALL: &str = "\
-k5c: run commands on the K5 Compute service, each in a fresh microVM
+/// The service's public name, for every text that says it: this is the one
+/// place it is spelled out.
+pub const SERVICE: &str = "K5 Compute";
+
+/// The page of `k5c --help`.
+pub fn all() -> String {
+    ALL.replace("{service}", SERVICE)
+}
+
+const ALL: &str = "\
+k5c: run commands on {service}, each in a fresh microVM
 
   k5c run -- CMD...     push this folder, run CMD in it, get its output and exit code
   k5c logs ID           a run's output (--follow: until it ends)
@@ -136,4 +145,20 @@ pub fn page(verb: &str) -> Option<&'static str> {
         "version" => "k5c version\n\nThis program's version.",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_services_name_is_spelled_out_once() {
+        let mut lines = Vec::new();
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            lines.extend(text.lines().filter(|l| l.contains(SERVICE)).map(str::to_string));
+        }
+        assert_eq!(lines, [format!("pub const SERVICE: &str = \"{SERVICE}\";")]);
+        assert!(all().contains(SERVICE) && !all().contains("{service}"));
+    }
 }

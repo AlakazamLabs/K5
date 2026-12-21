@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "The command line for the K5 Compute service: push a folder, run a command in a fresh microVM, and get its output and exit code back. One small program, no K5 server needed."
+description = "The command line for our compute service: push a folder, run a command in a fresh microVM, and get its output and exit code back. One small program, no K5 server needed."
 
 [[bin]]
 name = "k5c"
