@@ -1323,6 +1323,30 @@ fn a_list_goes_on_while_the_service_has_more() {
 }
 
 #[test]
+fn a_list_has_an_end_in_bytes_and_in_pages() {
+    let page = |n: usize, label: usize| Trip::Say(200, json!({"runs": [{"id": format!("r_{n:016x}"), "state": "queued", "label": "x".repeat(label)}], "more": true}).to_string());
+    // Three answers of 11 MiB, one run in each.
+    let mut f = Fake::new(&[], None);
+    for n in 0..4 {
+        f = f.trip("GET", "/v1/runs", page(n, 11 << 20));
+    }
+    let o = run(&f, &["list", "--limit", "1000"]);
+    assert_eq!((o.status.code(), out(&o).as_str(), f.get().seen.len()), (Some(125), "", 3), "{}", err(&o));
+    assert!(err(&o).contains("more than 32 MiB to list: ask for fewer with --limit"), "{}", err(&o));
+    // Two of them are fine.
+    let f = Fake::new(&[], None).trip("GET", "/v1/runs", page(0, 11 << 20)).trip("GET", "/v1/runs", page(1, 11 << 20));
+    assert_eq!(run(&f, &["list", "--limit", "2"]).status.code(), Some(0));
+    // Small answers, one run in each.
+    let mut f = Fake::new(&[], None);
+    for n in 0..70 {
+        f = f.trip("GET", "/v1/runs", page(n, 1));
+    }
+    let o = run(&f, &["list", "--limit", "1000"]);
+    assert_eq!((o.status.code(), out(&o).as_str(), f.get().seen.len()), (Some(125), "", 64), "{}", err(&o));
+    assert!(err(&o).contains("a list in too many pages"), "{}", err(&o));
+}
+
+#[test]
 fn help_needs_no_setup() {
     for args in [&["--help"][..], &["help", "run"], &["run", "--help"], &["logs", "-h"], &["get", "--help"], &["list", "--help"], &["wait", "--help"],
         &["cancel", "--help"], &["usage", "--help"], &["whoami", "--help"], &["version", "--help"], &["version"], &["--version"]] {

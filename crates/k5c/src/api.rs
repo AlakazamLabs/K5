@@ -113,6 +113,12 @@ fn hint(code: &str) -> &'static str {
 /// The most runs the service gives at once.
 const PAGE: usize = 200;
 
+/// The most a list takes of the service's answers, in bytes and in pages. A
+/// page is short only when its runs' commands are long, so a list of 1000
+/// runs has far fewer pages than this.
+const LIST_BYTES: usize = 32 << 20;
+const LIST_PAGES: usize = 64;
+
 /// The most of a failure's message a list shows.
 pub const SHORT_MESSAGE: usize = 60;
 
@@ -266,9 +272,15 @@ impl Client {
     }
 
     fn json(&self, method: &str, path: &str, send: Send, quiet: Duration) -> Result<Value, Error> {
+        self.sized(method, path, send, quiet).map(|(v, _)| v)
+    }
+
+    /// An answer's JSON, and how many bytes it came in.
+    fn sized(&self, method: &str, path: &str, send: Send, quiet: Duration) -> Result<(Value, usize), Error> {
         let mut a = self.call(method, path, send, quiet)?;
         let s = read_all(&mut a.body).map_err(|e| Error::Lost(e.to_string()))?;
-        serde_json::from_slice(&s).map_err(|_| odd("something that isn't JSON"))
+        let v = serde_json::from_slice(&s).map_err(|_| odd("something that isn't JSON"))?;
+        Ok((v, s.len()))
     }
 
     pub fn get(&self, path: &str) -> Result<Value, Error> {
@@ -286,10 +298,14 @@ impl Client {
     pub fn list(&self, most: usize) -> Result<Value, Error> {
         let unread = || odd("a list k5c can't read");
         let (mut all, mut seen) = (Vec::new(), HashSet::new());
-        let mut before = String::new();
-        loop {
+        let (mut before, mut bytes) = (String::new(), 0);
+        for _ in 0..LIST_PAGES {
             let path = format!("/v1/runs?limit={}{before}", (most - all.len()).min(PAGE));
-            let mut page = retry(SHORT, || self.get(&path))?;
+            let (mut page, size) = retry(SHORT, || self.sized("GET", &path, Send::Nothing, QUIET))?;
+            bytes += size;
+            if bytes > LIST_BYTES {
+                return Err(Error::Local(format!("these runs take more than {} MiB to list: ask for fewer with --limit", LIST_BYTES >> 20)));
+            }
             let Some(Value::Array(mut runs)) = page.get_mut("runs").map(Value::take) else { return Err(unread()) };
             let cut = runs.len() > most - all.len();
             runs.truncate(most - all.len());
@@ -314,6 +330,7 @@ impl Client {
                 return Ok(page);
             }
         }
+        Err(odd("a list in too many pages"))
     }
 
     /// Asks for a run. Tried again only while no byte of it went out: one
