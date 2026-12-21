@@ -1,8 +1,7 @@
-//! The microVM's network rules, root side (pool PRD §7.4, S3; step 8f;
-//! the Steward's rulings m_D1yuyuxV5v). Pure: the text for one atomic
+//! The microVM's network rules, root side. Pure: the text for one atomic
 //! `nft -f -` per VM, and the host's own table, golden-tested. Loading,
-//! refreshing and removing them, the tap and Ready are root wiring (the
-//! next step).
+//! refreshing and removing them, the tap and Ready are root wiring
+//! ([`super::vmnethost`]).
 //!
 //! **Shape.** A routed tap per VM, no bridge: each VM has a /30 from
 //! `vm_range` by its lease index (gateway .1, guest .2), so it has no L2
@@ -18,7 +17,7 @@
 //! - its arp half's `input`, from the tap ([`FROM_TAP_ARP`]): only ARP from
 //!   the guest's own address. The host remembers whoever asks it, in one
 //!   table for every interface.
-//! - `forward`, from the tap ([`FROM_VM`]): all IPv6 dropped (T5: v6 isn't
+//! - `forward`, from the tap ([`FROM_VM`]): all IPv6 dropped (v6 isn't
 //!   offered); conntrack's `invalid` (and `untracked`, [`INVALID_DROP`])
 //!   dropped before anything else (such a packet would pass the new-flow
 //!   caps below, which match only `new`, and leave un-NATted, the guest's
@@ -39,13 +38,12 @@
 //!   the VM's mark, so a flow an earlier VM on the same /30 left behind
 //!   never reaches this one. No inbound, no DNAT.
 //! - `input`, from the tap: everything dropped (the host, any address of
-//!   it). The host resolver (a later S3 step) will open 53 to the gateway
-//!   only. Until then a guest reaches public resolvers on 53 like any
-//!   other host (phase 1).
-//! - `postrouting`: SNAT to the egress address, or masquerade while
-//!   there's no extra IP (phase 1: every VM behind the host's address,
-//!   traced by the logged trips and the abuse log); only what comes from
-//!   the VM's tap and leaves by the uplink.
+//!   it). There is no resolver on the host: a guest reaches public ones on
+//!   53 like any other host.
+//! - `postrouting`: SNAT to the egress address, or masquerade with no extra
+//!   IP (every VM behind the host's address, traced by the logged trips and
+//!   the abuse log); only what comes from the VM's tap and leaves by the
+//!   uplink.
 //!
 //! The host table ([`HOST_TABLE`], [`host_table`]) carries the forward
 //! hook's default drop: only a VM tap out of the uplink, and replies back,
@@ -58,7 +56,7 @@
 //!
 //! Every input is typed or checked here: names derive from the key, the
 //! addresses are `Ipv4Addr`/[`Cidr`], the limits are bounded. No job data
-//! reaches the text (PRD point 15).
+//! reaches the text.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -85,7 +83,7 @@ pub const FRAGMENT_DROP: &str = "ip frag-off & 0x3fff != 0 drop";
 pub const FROM_TAP_ARP: &str = "from_tap_arp";
 /// The VM table's set of blocked destinations.
 pub const BLOCKED_SET: &str = "blocked4";
-/// Mail ports, closed (G7).
+/// Mail ports, closed.
 pub const MAIL_PORTS: [u16; 3] = [25, 465, 587];
 
 /// Always blocked from a guest: the special-purpose IPv4 ranges and the
@@ -201,7 +199,7 @@ pub fn vm_addrs(range: Cidr, index: u32) -> Result<(Ipv4Addr, Ipv4Addr), String>
 pub enum Egress {
     /// The host's extra IP for VMs (SNAT).
     Ip(Ipv4Addr),
-    /// No extra IP (phase 1): the outgoing interface's own address.
+    /// No extra IP: the outgoing interface's own address.
     Masquerade,
 }
 
@@ -315,12 +313,11 @@ fn same_mark(a: &str, b: &str) -> bool {
     ct_mark(a) == ct_mark(b)
 }
 
-/// The nft log prefix for a VM's trips (the Steward's point 8): its tap
-/// name, never the key (the kernel log reaches the journal and the `adm`
-/// group, and the key is what VmStatus takes; m_cZJ0Fq1Tfg). The tap name
-/// is a hash of the key: unique among live VMs ([`name_taken`]), and the
-/// lease record maps it back (`tap_name(lease.key)`), so a report still
-/// traces to a job.
+/// The nft log prefix for a VM's trips: its tap name, never the key (the
+/// kernel log reaches the journal and the `adm` group, and the key is what
+/// VmStatus takes). The tap name is a hash of the key: unique among live
+/// VMs ([`name_taken`]), and the lease record maps it back
+/// (`tap_name(lease.key)`), so a report still traces to a job.
 fn log_prefix(tap: &str, what: &str) -> String {
     format!("k2vm {tap} {what}: ")
 }
@@ -536,13 +533,11 @@ pub fn valid_ifname(name: &str) -> bool {
         && ![".", "..", "all", "default"].contains(&name)
 }
 
-/// The host's own table (K2 Web and the Steward, m_aUi3sXAQtf,
-/// m_Ff10oSMWHM): the forward hook's default drop, which no other table
-/// carries (k2_host_fw has no forward chain; today's gate is
-/// ip_forward=0). Only a VM tap out of the uplink, and replies back to a
-/// tap, pass it; each VM's own table narrows those further. Root loads it
-/// before any forwarding is turned on, so a box with forwarding on routes
-/// nothing else.
+/// The host's own table: the forward hook's default drop, which no other
+/// table carries (k2_host_fw has no forward chain). Only a VM tap out of
+/// the uplink, and replies back to a tap, pass it; each VM's own table
+/// narrows those further. Root loads it before any forwarding is turned on,
+/// so a box with forwarding on routes nothing else.
 pub fn host_table(uplink: &str) -> Result<String, String> {
     if !valid_ifname(uplink) || uplink.starts_with("k2v") {
         return Err(format!("uplink {uplink:?}: not an interface name"));
@@ -567,7 +562,7 @@ pub fn is_vm_table(table: &str) -> bool {
 }
 
 /// Another live VM whose tap (and table) name is `key`'s: the start is
-/// refused rather than replacing that table (the Steward's point 6).
+/// refused rather than replacing that table.
 pub fn name_taken<'a>(key: &str, live: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let t = tap_name(key);
     live.into_iter().find(|k| *k != key && tap_name(k) == t)
@@ -641,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn everything_the_steward_listed_is_blocked() {
+    fn every_listed_range_is_blocked() {
         let b = net().blocked_v4();
         for r in BLOCKED_V4 {
             assert!(b.contains(&r.to_string()), "{r}");

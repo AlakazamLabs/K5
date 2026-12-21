@@ -1,9 +1,8 @@
-//! The per-VM frame worker (`k2-node vm-worker`; pool PRD S2, the
-//! Steward's option a, 12-03). It is the only process that parses a
-//! guest's bytes. Root starts it in a `k2vmw-<key>` unit (step 8e2) as a
+//! The per-VM frame worker (`k2-node vm-worker`). It is the only process
+//! that parses a guest's bytes. Root starts it in a `k2vmw-<key>` unit as a
 //! uid of its own (a sibling of the VM's, from root's per-VM lease):
-//! `setpriv` drops to the lease's uid and gid, then execs exactly
-//! `k2-node vm-worker <uid> <gid>`. Its fds:
+//! `setpriv` drops to the lease's uid and gid, then execs exactly `k2-node
+//! vm-worker <uid> <gid>`. Its fds:
 //! - fd 0 ([`GUEST_FD`]): the guest's vsock stream, accepted by root;
 //! - fd 1 ([`NODE_FD`]): its channel to k2-node;
 //! - fd 2: stderr, the journal (setup errors only).
@@ -32,8 +31,7 @@
 //! - the drop took, read from `/proc/self/status` ([`check_status`]): real,
 //!   effective, saved and fs uid and gid are exactly argv's, the groups
 //!   exactly `[gid]`, every capability set (inheritable, permitted,
-//!   effective, bounding, ambient) empty, and `NoNewPrivs` 1 already (the
-//!   Steward's conditions for the `setpriv` launch, 12-03);
+//!   effective, bounding, ambient) empty, and `NoNewPrivs` 1 already;
 //! - `NoNewPrivileges`, then a seccomp allowlist ([`filter_program`]):
 //!   read, write, poll/ppoll, memory (`mmap` never executable), signal
 //!   return, the clock, exit. Anything else kills the process. With no
@@ -57,8 +55,8 @@ pub const NODE_FD: i32 = 1;
 /// The only environment name the worker may start with. Root's unit sets
 /// `SetLoginEnvironment=no` and `MemoryPressureWatch=off` and unsets the
 /// rest of what systemd passes (`PATH LANG INVOCATION_ID SYSTEMD_EXEC_PID
-/// JOURNAL_STREAM USER LOGNAME HOME SHELL`); this one systemd 255 adds after
-/// that (seen on a pool host, 12-03). The worker never reads it.
+/// JOURNAL_STREAM USER LOGNAME HOME SHELL`); this one systemd 255 adds
+/// after that. The worker never reads it.
 pub const ENV_ALLOWED: &[&str] = &["MEMORY_PRESSURE_WATCH"];
 
 /// Is this environment root's: every name on [`ENV_ALLOWED`], none twice?
@@ -401,8 +399,8 @@ mod linux {
 
     use super::*;
 
-    // The assembler and constants are jobsec's (one to review); the
-    // policy is here.
+    // The assembler and constants are jobsec's (one to check); the policy
+    // is here.
     use crate::jobsec::filter::{assemble, Ins, OFF_ARCH, OFF_ARG0_LO, OFF_NR, RET_ALLOW, RET_KILL_PROCESS, X32_SYSCALL_BIT};
 
     /// `mmap`'s third argument (`prot`), its low half.
@@ -496,9 +494,9 @@ mod linux {
         (unsafe { libc::fstat(fd, &mut st) } == 0) && (st.st_mode & libc::S_IFMT) == libc::S_IFSOCK
     }
 
-    /// No core file and not dumpable (Steward, 12-03): a filter kill or a
-    /// panic never writes the job's secrets to disk, and no process of the
-    /// same uid can ptrace it or read its /proc files.
+    /// No core file and not dumpable: a filter kill or a panic never writes
+    /// the job's secrets to disk, and no process of the same uid can ptrace
+    /// it or read its /proc files.
     pub fn no_dumps() -> Result<(), String> {
         let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         // SAFETY: setrlimit from a struct we own.
@@ -513,9 +511,9 @@ mod linux {
     }
 
     /// Root starts the worker with exactly `k2-node vm-worker <uid> <gid>`
-    /// and no environment name but [`ENV_ALLOWED`] (Steward, 12-03):
-    /// nothing of k2-node's, root's or the job's carries in. Anything else
-    /// and it sets nothing up.
+    /// and no environment name but [`ENV_ALLOWED`]: nothing of k2-node's,
+    /// root's or the job's carries in. Anything else and it sets nothing
+    /// up.
     fn check_invocation() -> Result<(u32, u32), String> {
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
         let ids = ids_arg(&args)?;
@@ -746,7 +744,7 @@ mod tests {
         }
     }
 
-    /// `/proc/self/status` as setpriv leaves it (seen on a pool host, 12-03).
+    /// `/proc/self/status` as setpriv leaves it.
     const GOOD: &str = "Name:\tk2-node\nUmask:\t0022\nUid:\t2000000002\t2000000002\t2000000002\t2000000002\n\
 Gid:\t2000000000\t2000000000\t2000000000\t2000000000\nGroups:\t2000000000 \nNoNewPrivs:\t1\nSeccomp:\t0\n\
 CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n\

@@ -1,5 +1,4 @@
-//! A pool microVM job's guest session, the node's side (prd-compute-pool-v1
-//! S2, runner step 3a).
+//! A pool microVM job's guest session, the node's side.
 //!
 //! The node talks to the job's guest over its channel to the VM's frame
 //! worker (`vmworker`): root accepted the guest's vsock dial and started the
@@ -16,12 +15,11 @@
 //! [`Untrusted`]: shown as the guest's report, never used for billing or
 //! limits.
 //!
-//! First cut (K2 m_TxiKb9cwQp): no secrets frame (a `Start` asking for one
-//! is refused before a byte is written) and no artifacts (the node's caps
-//! allow none, so a guest that sends one ends its session).
+//! No secrets frame (a `Start` asking for one is refused before a byte is
+//! written) and no artifacts (the node's caps allow none, so a guest that
+//! sends one ends its session).
 //!
-//! Not wired into the run path yet (step 3b); nothing calls this outside its
-//! tests.
+//! [`super::vmexec`] runs a job's session with it.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -238,11 +236,11 @@ pub fn send_cancel_until(s: &UnixStream, deadline: Instant) -> Result<(), (&'sta
 
 // ── 3. The read loop ──────────────────────────────────────────────────
 
-/// Where checked guest events go (the job's log, in step 3b). `out` is
-/// never called with empty bytes. A sink must count what it stores, its
-/// own record overhead included, against the job's log cap: the session
-/// counts only payload bytes. `guest_version` is the guest's text: strip
-/// control characters before showing it anywhere but the job's log.
+/// Where checked guest events go (the job's log). `out` is never called
+/// with empty bytes. A sink must count what it stores, its own record
+/// overhead included, against the job's log cap: the session counts only
+/// payload bytes. `guest_version` is the guest's text: strip control
+/// characters before showing it anywhere but the job's log.
 pub trait Sink {
     fn ready(&mut self, guest_version: &str);
     fn out(&mut self, stream: u8, bytes: &[u8]);
@@ -620,8 +618,8 @@ mod tests {
             (Start { argv: vec![], ..start() }, codes::VM_START_BAD),
             (Start { cwd: "../up".into(), ..start() }, codes::VM_START_BAD),
             (Start { env: vec![("A=B".into(), "x".into())], ..start() }, codes::VM_START_BAD),
-            // Within Start's bounds but too big for one frame: refused
-            // before Hello goes out (the Steward, 3a review).
+            // Within Start's bounds but too big for one frame: refused before
+            // Hello goes out.
             (Start { argv: vec!["a".repeat(128 * 1024); 10], ..start() }, codes::VM_START_BAD),
         ] {
             let mut w = Vec::new();
@@ -643,8 +641,8 @@ mod tests {
         std::io::repeat(0).take(64 << 20)
     }
 
-    /// The Steward (3a review): a worker that stops reading can't hold the
-    /// node past the job's deadline.
+    /// A worker that stops reading can't hold the node past the job's
+    /// deadline.
     #[test]
     fn a_worker_that_never_reads_gives_timed_out_on_time() {
         let (node, _worker) = UnixStream::pair().unwrap();
@@ -658,7 +656,7 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(3));
     }
 
-    /// The Steward (3a review): a cancel interrupts a blocked send.
+    /// A cancel interrupts a blocked send.
     #[test]
     fn a_cancel_interrupts_a_blocked_send() {
         let (node, _worker) = UnixStream::pair().unwrap();

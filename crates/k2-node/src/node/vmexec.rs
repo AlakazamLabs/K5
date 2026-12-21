@@ -1,5 +1,5 @@
-//! A pool microVM job's run, node side (prd-compute-pool-v1 S2, runner
-//! step 3b): from an assigned plan carrying `Plan.vm` to its end.
+//! A pool microVM job's run, node side: from an assigned plan carrying
+//! `Plan.vm` to its end.
 //!
 //! 1. The first cut's refusals ([`vm_plan_refusal`]): what a VM job can't
 //!    ask for yet fails at once, each with its own code.
@@ -19,14 +19,13 @@
 //!    root's sweep); `finish_job` reports it like any job.
 //!
 //! The guest's output reaches the job's journal through [`StoredSink`],
-//! which counts what it stores, record headers included, against the
-//! job's log cap (the Steward, 3a review). Guest text shown in the node's
-//! own lines or the job's failure detail is stripped of control
-//! characters ([`clean`]).
+//! which counts what it stores, record headers included, against the job's
+//! log cap. Guest text shown in the node's own lines or the job's failure
+//! detail is stripped of control characters ([`clean`]).
 //!
-//! Reached only through an offer (step 3c, [`Node::microvm_offered`]):
-//! `may_run` refuses every plan with `vm` at the assign from a server the
-//! node didn't offer `microvm` to.
+//! Reached only through an offer ([`Node::microvm_offered`]): `may_run`
+//! refuses every plan with `vm` at the assign from a server the node didn't
+//! offer `microvm` to.
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
@@ -68,8 +67,8 @@ pub mod codes {
 
 // ── 1. What the first cut refuses ─────────────────────────────────────
 
-/// What a VM job may not ask for yet (K2 m_TxiKb9cwQp): each refuses with
-/// its own code, so nothing quietly runs with less than it asked.
+/// What a VM job may not ask for: each refuses with its own code, so
+/// nothing quietly runs with less than it asked.
 pub fn vm_plan_refusal(p: &Plan) -> Option<Refusal> {
     if !p.secret_env.is_empty() {
         return Some((codes::VM_SECRETS_UNSUPPORTED, "secret env isn't offered for pool microVM jobs yet".into()));
@@ -917,8 +916,8 @@ mod tests {
         assert!(sys_text(&ran).contains("stopped at the job's log cap"), "{}", sys_text(&ran));
     }
 
-    /// The Steward (3a review): guest text in the node's lines and a job's
-    /// failure detail carries no control characters.
+    /// Guest text in the node's lines and a job's failure detail carries no
+    /// control characters.
     #[tokio::test]
     async fn guest_text_is_cleaned_where_the_node_shows_it() {
         let r = root(Guest::Says(vec![
@@ -988,7 +987,7 @@ mod tests {
         assert!(tar_tree(None, &out, 1 << 20).unwrap() > 0, "an empty tree is a valid tar");
     }
 
-    // ---- 3c: the offer ----------------------------------------------
+    // ---- The offer ----------------------------------------------
 
     fn offered(n: &Node, t: &Tenant) -> bool {
         let listed = n.session_features(t).iter().any(|f| f == k2_node_proto::vmjob::FEATURE_MICROVM);

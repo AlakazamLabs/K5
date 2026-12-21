@@ -1,4 +1,4 @@
-//! The `microvm` wall's job ops, root side (pool PRD S2; step 8e1):
+//! The `microvm` wall's job ops, root side:
 //! [`JobOp::VmStart`](super::jobs::JobOp::VmStart), `VmStatus`, `VmStop`
 //! and `VmRelease`.
 //!
@@ -8,17 +8,17 @@
 //! costs no disk read and learns nothing of the images here; then the
 //! image is checked, with no lock held while it is hashed.
 //!
-//! **One VM lock** ([`start_vm`], the Steward's ruling) is held from the
-//! grant check to the VMM unit:
+//! **One VM lock** ([`start_vm`]) is held from the grant check to the VMM
+//! unit:
 //! 1. [`verify_grant`], then the grant is recorded as used and the record
 //!    fsynced, so two starts with one grant never both pass;
 //! 2. the ids are leased, with the account caches the VM will hold and
 //!    their sizes ([`set_kept`]), and the lease file fsynced, so a crash
 //!    after this point is always cleaned up by [`recover_on_start`];
-//! 3. the jail is filled ([`vmdisk::prepare`]). A cache another VM holds
-//!    is attached as a throwaway copy instead ([K5-5]); deciding that
-//!    under the same lock is what keeps two VMs from ever holding one
-//!    account cache writable;
+//! 3. the jail is filled ([`vmdisk::prepare`]). A cache another VM holds is
+//!    attached as a throwaway copy instead; deciding that under the same
+//!    lock is what keeps two VMs from ever holding one account cache
+//!    writable;
 //! 4. root listens in the jail for the guest's dial (Firecracker connects
 //!    a guest's vsock dial to port [`JOB_PORT`] to `v.sock_<port>` there),
 //!    then the VMM unit is started from the plan.
@@ -29,10 +29,10 @@
 //! keeps the lease for a release, the sweep or root's next start. The
 //! grant stays used: one grant, one VM attempt.
 //!
-//! **The guest link** (step 8e2, [`run_link`]) runs on its own thread
-//! once the VM is up: it waits for the guest's dial (at most
-//! [`GUEST_DIAL_SECS`]), takes it only from the VM's own VMM (`SO_PEERCRED`
-//! uid and gid), unlinks the listener, and starts the frame worker's unit
+//! **The guest link** ([`run_link`]) runs on its own thread once the VM is
+//! up: it waits for the guest's dial (at most [`GUEST_DIAL_SECS`]), takes
+//! it only from the VM's own VMM (`SO_PEERCRED` uid and gid), unlinks the
+//! listener, and starts the frame worker's unit
 //! ([`super::vm::worker_argv`]) with the guest's stream as its stdin and
 //! the node's channel (the one fd `VmStart` carries) as its stdout. Any
 //! failure stops the VM, and so does the worker's end (the VM is of no use
@@ -42,10 +42,10 @@
 //! ended ([`VmEnds`]), and `VmStatus` answers with that once the unit is
 //! gone.
 //!
-//! **Whose VM** (the Steward's binding): the lease records the grant's
-//! account and ws_key, and `VmStop` and `VmRelease` must name both, or
-//! they are refused before anything is stopped ([`VM_NOT_YOURS`]).
-//! `VmStatus` stays key-only: its answer carries no account data.
+//! **Whose VM**: the lease records the grant's account and ws_key, and
+//! `VmStop` and `VmRelease` must name both, or they are refused before
+//! anything is stopped ([`VM_NOT_YOURS`]). `VmStatus` stays key-only: its
+//! answer carries no account data.
 //!
 //! **Release** never blocks: it stops the unit (`--no-block`) and answers
 //! "stopping" until the unit is gone and no process runs as the VM's ids;
@@ -60,14 +60,13 @@
 //!
 //! Not ready, so every `VmStart` is refused, unless the data volume's live
 //! mount has project and user quotas accounted and enforced
-//! ([`quota_ready`], step 8e3; [`super::vmquota`]).
+//! ([`quota_ready`]; [`super::vmquota`]).
 //!
-//! **Network** (step 8f, [`super::vmnethost`]): a `public` VM's tap, its
-//! table and forwarding come up after its jail and before its unit, under
-//! the same lock, and a start whose tap name another live VM has is
-//! refused. Release takes them down before the jail goes; recovery sweeps
-//! VM taps and tables with no live lease. `public` is refused unless Ready
-//! offers it.
+//! **Network** ([`super::vmnethost`]): a `public` VM's tap, its table and
+//! forwarding come up after its jail and before its unit, under the same
+//! lock, and a start whose tap name another live VM has is refused. Release
+//! takes them down before the jail goes; recovery sweeps VM taps and tables
+//! with no live lease. `public` is refused unless Ready offers it.
 
 use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -118,7 +117,7 @@ pub struct VmStarted {
     /// Caches made empty for the account's first use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_caches: Vec<String>,
-    /// Caches another VM holds: attached as a copy, not saved ([K5-5]).
+    /// Caches another VM holds: attached as a copy, not saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub throwaway: Vec<String>,
 }
@@ -165,8 +164,8 @@ fn started_at(now: i64, up: Duration) -> i64 {
 }
 
 /// Can each VM's disks be held to its quotas on `data_dir`? Read from the
-/// live mount and the kernel's quota state, never from config (the
-/// Steward's ruling): see [`super::vmquota::mount_ready`].
+/// live mount and the kernel's quota state, never from config: see
+/// [`super::vmquota::mount_ready`].
 pub fn quota_ready(cfg: &MicroVmConfig) -> Result<(), String> {
     super::vmquota::mount_ready(&cfg.data_dir)
 }
@@ -214,9 +213,9 @@ pub fn owned_only_by(p: &Path, owner: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Ready's check of the worker's launcher (the Steward's condition 1):
-/// [`super::vm::SETPRIV`] is root's all the way up and new enough. The
-/// version is asked once per file identity.
+/// Ready's check of the worker's launcher: [`super::vm::SETPRIV`] is root's
+/// all the way up and new enough. The version is asked once per file
+/// identity.
 pub fn launcher_ready() -> Result<(), String> {
     launcher_ready_at(Path::new(super::vm::SETPRIV), 0)
 }
@@ -261,9 +260,10 @@ pub struct VmHost<'a> {
     pub worker_bin: &'a Path,
     /// The data volume's quotas ([`super::vmquota`]).
     pub quota: &'a dyn VmQuota,
-    /// Is `data_dir` the quota'd XFS mount ([`super::vmquota::mount_ready`])?
-    /// If not, no start, and Release and recovery touch nothing under it:
-    /// no creates, no deletes, no lease changes (the Steward, m_Thtmo1WcKw).
+    /// Is `data_dir` the quota'd XFS mount
+    /// ([`super::vmquota::mount_ready`])? If not, no start, and Release and
+    /// recovery touch nothing under it: no creates, no deletes, no lease
+    /// changes.
     pub volume: fn(&Path) -> Result<(), String>,
     /// The VMs' network ([`super::vmnethost`]).
     pub net: &'a dyn VmNetHost,
@@ -887,7 +887,7 @@ pub const VOLUME_WATCH_SECS: u64 = 60;
 
 /// Every `every`, `tick` (it runs a held-back recovery if the volume is
 /// there, and says whether one still waits) until nothing waits: a quiet
-/// box keeps no stale leases (the Steward, m_yySxvlBzvs).
+/// box keeps no stale leases.
 pub fn watch_volume(every: Duration, mut tick: impl FnMut() -> bool) {
     loop {
         std::thread::sleep(every);
@@ -1415,8 +1415,8 @@ impl super::exec::Executor {
 /// crash or a reboot left behind. Logs every line.
 pub fn recover_on_start(e: &super::exec::Executor) {
     root_started_at(e.now());
-    // Closed first (the Steward on 8f): what a root before this one left
-    // open routes nothing until its tables are vouched for again.
+    // Closed first: what a root before this one left open routes nothing
+    // until its tables are vouched for again.
     let cfg = e.microvm_cfg();
     let net = match &cfg {
         Ok(c) => e.system_net(c),
@@ -2291,8 +2291,7 @@ mod tests {
         assert_eq!(reads.get(), 1, "a used grant reads no image");
     }
 
-    /// The Steward: a VM still starting isn't released, whatever its units
-    /// read as.
+    /// A VM still starting isn't released, whatever its units read as.
     #[test]
     fn the_sweep_leaves_a_starting_vm_alone() {
         let f = fx("sweep-starting");
@@ -2311,8 +2310,8 @@ mod tests {
         assert!(leased(&f, &o.start.key));
     }
 
-    /// The Steward: a unit whose state root can't read isn't released,
-    /// and the sweep says so.
+    /// A unit whose state root can't read isn't released, and the sweep
+    /// says so.
     #[test]
     fn the_sweep_leaves_an_unreadable_unit_alone_and_logs_it() {
         let f = fx("sweep-unreadable");
@@ -2369,8 +2368,8 @@ mod tests {
         assert!(leased(&f, &o.start.key));
     }
 
-    /// The Steward's release order, broken by a crash after each step:
-    /// root's next start finishes it.
+    /// The release, broken by a crash after each step: root's next start
+    /// finishes it.
     #[test]
     fn a_crash_part_way_through_a_release_is_finished_at_root_start() {
         let f = fx("crash");
@@ -2548,7 +2547,7 @@ mod tests {
     }
 
     /// The root test's ids (`K2_VMW_TEST_IDS=worker:gid`; the VMM's one
-    /// below; default the spike's ids on a pool host).
+    /// below; with a default).
     fn root_ids(_u: VmUids) -> VmUids {
         let (w, g) = std::env::var("K2_VMW_TEST_IDS")
             .ok()
@@ -2650,7 +2649,7 @@ mod tests {
 
     /// Without the quota'd XFS at data_dir: no start, and Release and
     /// recovery touch nothing under it, nor the lease; once it's back, the
-    /// held-back recovery runs (the Steward, m_Thtmo1WcKw).
+    /// held-back recovery runs.
     #[test]
     fn without_the_data_volume_nothing_under_it_is_touched() {
         let f = fx("unmounted");

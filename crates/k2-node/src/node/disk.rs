@@ -1,10 +1,8 @@
 //! The disk guard: a node running Rust builds never fills its disk.
 //!
-//! K2 Web's numbers (0.46.2 minis, 2026-10-21): an ended job's dir kept
-//! its job-private `target` (155–165 GB each, `jobs/` 213–273 GB a node),
-//! the one warm `target-1` grew to ~160 GB, the floor was checked only
-//! when a job started, and a job that died on a full disk stayed
-//! `running` (its ledger finish failed for want of space). So:
+//! A build folder can be over 100 GB, kept in an ended job's dir or grown
+//! in a warm slot, a running job fills the disk as well as a new one, and a
+//! job that dies on a full disk can't record its end there. So:
 //!
 //! - **Job end** ([`Node::strip_job_dir`]): the big parts of an ended
 //!   job's dir go at once (`target`, `src`, `cache`, `tmp`, `dirty`);
@@ -279,7 +277,7 @@ impl Held {
 }
 
 /// A held slot this far into the node's whole disk budget gets one warning
-/// line in its job's log (the Kessel Steward's ask, 12-03).
+/// line in its job's log.
 pub const NEAR_BUDGET_PERCENT: u64 = 85;
 /// How often a running job's runner asks for that warning (a map lookup).
 pub const DISK_NOTE_TICK: Duration = Duration::from_secs(2);
@@ -370,7 +368,7 @@ pub struct Evicted {
     pub warm: u32,
     pub caches: u32,
     pub job_dirs: u32,
-    /// Projects' sccache, cargo home and bun cache (0.47.6).
+    /// Projects' sccache, cargo home and bun cache.
     pub project_caches: u32,
     pub bytes: u64,
 }
@@ -476,7 +474,7 @@ pub fn coldest_to_evict(cold: &[Cold], used: u64, share: u64) -> Vec<usize> {
 enum Victim {
     Slot(Idle),
     Cache(super::job_cache::Found),
-    /// A project's sccache, cargo home and bun cache (0.47.6).
+    /// A project's sccache, cargo home and bun cache.
     Project(super::project_cache::IdleProject),
 }
 
@@ -490,18 +488,18 @@ struct Idle {
     dir: PathBuf,
 }
 
-/// A real directory, not a link to one (review A-disk 1: listings never
-/// follow a link a job planted).
+/// A real directory, not a link to one (listings never follow a link a job
+/// planted).
 fn real_dir(e: &std::fs::DirEntry) -> bool {
     e.file_type().is_ok_and(|f| f.is_dir())
 }
 
 /// Delete a secret attempt's job folder, all but its node-only journal
-/// (`log`, 0600) (review B-H1). Under the Linux wall each subfolder is first
-/// given back to the node by the executor (`Reclaim`, never through a
-/// link), as the end-of-job strip does. Blocking. `Err` unless only `log`
-/// is left (or the folder is gone): the caller keeps the slot held and
-/// tries again; it never frees a slot over a failed delete.
+/// (`log`, 0600). Under the Linux wall each subfolder is first given back
+/// to the node by the executor (`Reclaim`, never through a link), as the
+/// end-of-job strip does. Blocking. `Err` unless only `log` is left (or the
+/// folder is gone): the caller keeps the slot held and tries again; it
+/// never frees a slot over a failed delete.
 pub(crate) fn delete_secret_tree(admin_socket: &Path, walled: bool, slot: k2_node_proto::share::Slot, root: &Path) -> Result<(), String> {
     let meta = match std::fs::symlink_metadata(root) {
         Ok(m) => m,
@@ -541,8 +539,8 @@ pub(crate) fn delete_secret_tree(admin_socket: &Path, walled: bool, slot: k2_nod
 
 /// The job units that are live on this machine right now (loaded and
 /// active, activating or deactivating), from `systemctl list-units` as the
-/// node user (review round 2, item 4: holds also come from what runs, not
-/// only from the ledger). `None` when systemctl can't say.
+/// node user (holds also come from what runs, not only from the ledger).
+/// `None` when systemctl can't say.
 pub(crate) fn live_job_units() -> Option<Vec<String>> {
     let text = crate::admin::jobs::systemctl(&["list-units", "--all", "--plain", "--no-legend", "--no-pager", "k2job-*"]).ok()?;
     Some(parse_live_units(&text))
@@ -610,8 +608,8 @@ impl Node {
             }
         }
         let src = root.join("src");
-        // A row's key from before arrival checks may not be a plain name
-        // (review B F5): then no git on another folder, only the delete.
+        // A row's key may not be a plain name (a row nothing checked as it
+        // arrived): then no git on another folder, only the delete.
         let project_key = folder_key.filter(|k| k2_node_proto::frames::valid_project_key(k));
         if let (Some(pk), true) = (project_key, entries.iter().any(|(p, dir)| *dir && *p == src)) {
             if let Some(g) = Git::find(&self.layout().git_home(), &crate::util::base_path(&self.layout().home)) {
@@ -1181,9 +1179,7 @@ impl Node {
         let mut worst: Option<(k2_node_proto::share::Slot, u64)> = None;
         for t in self.tenants() {
             // The owner is never ranked, by design: the box is theirs, and
-            // their own jobs filling it may cost a tenant its job. Real
-            // per-uid or project quotas (and ranking the owner) are 0.46.4
-            // (security review B, F1).
+            // their own jobs filling it may cost a tenant its job.
             if t.is_owner() || !running.get(&t.slot).is_some_and(|v| !v.is_empty()) {
                 continue;
             }
@@ -1192,7 +1188,7 @@ impl Node {
             let root = t.paths.root();
             let (used, capped) = tokio::task::spawn_blocking(move || super::run::disk_usage_walk(&root)).await.unwrap_or((0, false));
             // A walk that hit its caps (data hidden past 256 levels or 2
-            // million entries) counts as furthest over (review B F1).
+            // million entries) counts as furthest over.
             if capped {
                 crate::nlog!("warning: server slot {}'s folder hit the disk walk's cap ({} counted so far); ranked furthest over its share", t.slot, gib(used));
             }
@@ -1272,7 +1268,7 @@ impl Node {
         let jobs = self.jobs.lock().unwrap();
         let cands: Vec<Candidate> = jobs
             .iter()
-            // A lingering unit's stand-in (review B-M2) isn't a job to stop.
+            // A lingering unit's stand-in isn't a job to stop.
             .filter(|((_, id), j)| j.stop.borrow().is_none() && !id.starts_with(super::LINGER_PREFIX))
             .map(|((slot, _), j)| Candidate { slot: *slot, seq: j.seq, gate: j.gate })
             .collect();
@@ -1313,19 +1309,16 @@ pub struct Candidate {
 
 /// Which running job the disk guard stops (an index into `cands`).
 ///
-/// 1. A CI job (`gate`: a release build, plan-ci-release-on-k2-compute
-///    G5) only when no other job is left: before 0.46.4 the newest job
-///    paid, and a release build submitted last was exactly that job.
+/// 1. A CI job (`gate`: a release build) only when no other job is left: it
+///    is often the newest job, which would pay first.
 /// 2. Among the rest, the server furthest over its disk share pays first
-///    (`over`), so no server fills the disk to get another's job stopped
-///    (review A-disk 3)…
+///    (`over`), so no server fills the disk to get another's job stopped…
 /// 3. …its newest job; with none over (or none of its jobs left), the
 ///    newest job on the node.
 ///
-/// Priority and Normal are one band here (prd-compute-job-tiers-v1 T6):
-/// Priority needs no permission, so sparing it would let any agent shield
-/// its job by flagging it. The disk guard is a safety stop, not a tier
-/// action.
+/// Priority and Normal are one band here: Priority needs no permission, so
+/// sparing it would let any agent shield its job by flagging it. The disk
+/// guard is a safety stop, not a tier action.
 pub fn disk_victim(cands: &[Candidate], over: Option<k2_node_proto::share::Slot>) -> Option<usize> {
     let any_plain = cands.iter().any(|c| !c.gate);
     let pool: Vec<usize> = (0..cands.len()).filter(|i| !any_plain || !cands[*i].gate).collect();
@@ -1347,9 +1340,9 @@ mod tests {
 
     const GIB: u64 = 1 << 30;
 
-    /// G5 (plan-ci-release-on-k2-compute-v1): the release build is
-    /// likely the newest job, and the guard used to stop the newest. A
-    /// gate job is stopped only when nothing else is left.
+    /// The release build is likely the newest job, and among equals the
+    /// guard stops the newest. A gate job is stopped only when nothing else
+    /// is left.
     #[test]
     fn the_disk_guard_stops_a_gate_job_only_when_nothing_else_runs() {
         let c = |slot: k2_node_proto::share::Slot, seq: u64, gate: bool| Candidate { slot, seq, gate };
@@ -1523,7 +1516,7 @@ mod tests {
         put(&dir.join("log"), 1);
         std::os::unix::fs::symlink(elsewhere.join("job"), dir.join("target")).unwrap();
         assert_eq!(n.strip_job_dir(&n.owner(), &dir, None, JOB_END_KEEP).await, 1);
-        // Live units from systemctl's list (review round 2, item 4).
+        // Live units from systemctl's list.
         let listed = "k2job-j1-g1.service loaded active running K2 compute job k2job-j1-g1\n\
                       ● k2job-j2-g1.service loaded failed failed K2 compute job\n\
                       k2job-t1-0123456789abcdef.service loaded deactivating stop-sigterm K2\n\
@@ -1738,7 +1731,7 @@ mod tests {
         assert!(!d.contains("the job itself is over"), "{d}");
     }
 
-    /// The walk's caps are reported, not hidden (review B F1).
+    /// The walk's caps are reported, not hidden.
     #[test]
     fn a_walk_says_when_it_hit_its_cap() {
         let d = crate::util::temp_dir("walk-cap");
@@ -1850,7 +1843,7 @@ mod tests {
         assert_eq!(n.assign_refusal(&n.owner(), &c).map(|r| r.code), Some(refusal::DISK_LOW.to_string()));
     }
 
-    /// G5 end to end: the newest running job is a gate (a release build);
+    /// End to end: the newest running job is a gate (a release build);
     /// under the floor the older plain jobs stop first, the gate last.
     #[tokio::test]
     async fn the_guard_stops_plain_jobs_before_the_newest_gate_job() {
@@ -1919,10 +1912,9 @@ mod tests {
         assert_eq!(super::super::run::finish_backoff(b, u32::MAX), Duration::from_secs(300));
     }
 
-    /// A row a lost runner left `running` (a 0.46.2 full-disk finish, or a
-    /// task that died): no process, but it held a slot and showed
-    /// `running` for hours (rig4, 2026-10-21). A cancel records its end
-    /// as cancelled, with a receipt, and frees its place.
+    /// A row a lost runner left `running` (a finish on a full disk, or a
+    /// task that died): no process, but it holds a slot. A cancel records
+    /// its end as cancelled, with a receipt, and frees its place.
     #[tokio::test]
     async fn a_cancel_ends_a_job_whose_runner_is_gone() {
         let free = Arc::new(AtomicU64::new(500 * GIB));
@@ -2141,7 +2133,7 @@ mod tests {
             a.fence.plan_digest = a.plan.digest().unwrap();
             assert_eq!(n.on_assign(&n.owner(), a), Some((id.to_string(), 1)));
         };
-        // 0.46.20: the job's warm folder is named by (server, workspace, key).
+        // The job's warm folder is named by (server, workspace, key).
         let pc = layout.project_cache(&crate::node::warm::folder_key(&"c".repeat(64), "w", "pk1"));
         let slot = pc.join("target-1");
         let blob_is = |b: usize| {
@@ -2202,7 +2194,7 @@ mod tests {
             a.fence.plan_digest = a.plan.digest().unwrap();
             assert_eq!(n.on_assign(&n.owner(), a), Some((id.to_string(), 1)));
         };
-        // 0.46.20: the job's warm folder is named by (server, workspace, key).
+        // The job's warm folder is named by (server, workspace, key).
         let pc = layout.project_cache(&crate::node::warm::folder_key(&"c".repeat(64), "w", "pk1"));
         let slot = pc.join("target-1");
         let blob_is = |b: usize| {
@@ -2414,9 +2406,9 @@ mod tests {
         assert!(dir.join("f5").exists(), "under the cap and with room: it stays");
     }
 
-    /// A slot from before growth was recorded has no growth file: no
-    /// history, and its meta reads as before. An unreadable file is no
-    /// history either, and a list longer than 4 is cut on the next add.
+    /// A slot with no growth file has no history, and its meta reads all
+    /// the same. An unreadable file is no history either, and a list longer
+    /// than 4 is cut on the next add.
     #[test]
     fn a_slot_without_a_readable_growth_file_has_no_history() {
         let d = crate::util::temp_dir("meta-old");

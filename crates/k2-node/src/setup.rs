@@ -19,7 +19,7 @@ pub const LINUX_INSTALL: &str = include_str!("../../../scripts/node/install-node
 pub const MACOS_INSTALL: &str = include_str!("../../../scripts/node/install-node-macos.sh");
 pub const LINUX_UNINSTALL: &str = include_str!("../../../scripts/node/uninstall-node-linux.sh");
 pub const MACOS_UNINSTALL: &str = include_str!("../../../scripts/node/uninstall-node-macos.sh");
-/// `setup --sim`: the iPhone service on a Mac node (prd-ios-on-mac-node-0467-v1 §3.3).
+/// `setup --sim`: the iPhone service on a Mac node.
 pub const MACOS_SIM: &str = include_str!("../../../scripts/node/install-sim-macos.sh");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,12 +50,11 @@ pub fn installer_args(kind: Kind, self_path: &str, user_args: &[String]) -> Vec<
     out
 }
 
-/// `setup --sim` (iPhone on a Mac node, prd-ios-on-mac-node-0467-v1 §3.3):
-/// the checks before anything is installed. Simulator apps run outside the
-/// job wall (CoreSimulator starts them, not a job), so they can read any
-/// folder other users can read: a person's home that is open to others is
-/// refused (review IR-4) unless the owner passes `--private-home`, which
-/// makes it private.
+/// `setup --sim` (iPhone on a Mac node): the checks before anything is
+/// installed. Simulator apps run outside the job wall (CoreSimulator starts
+/// them, not a job), so they can read any folder other users can read: a
+/// person's home that is open to others is refused unless the owner passes
+/// `--private-home`, which makes it private.
 pub fn sim_preflight(macos: bool, open_homes: &[(PathBuf, u32)], private_home: bool) -> Result<(), String> {
     if !macos {
         return Err("--sim is for a Mac node: the iOS Simulator needs macOS and Xcode.".into());
@@ -194,8 +193,8 @@ mod tests {
         assert!(un.contains("dev.k2.simhost") && un.contains("_k2sim") && un.contains(crate::sim::SIM_CTL_GROUP) && un.contains("/var/k2sim"), "uninstall removes the iPhone service too");
     }
 
-    /// 0.46.18 (Steward rev 3, 3): uninstalling takes K2's AppArmor profile
-    /// for --userns units away: unloaded while loaded, the file deleted.
+    /// Uninstalling takes K2's AppArmor profile for --userns units away:
+    /// unloaded while loaded, the file deleted.
     #[test]
     fn linux_uninstall_unloads_and_deletes_the_userns_profile() {
         let un = script(Kind::Uninstall, "linux").unwrap();
@@ -204,7 +203,7 @@ mod tests {
         assert_eq!(crate::admin::apparmor::PROFILE_PATH, "/etc/apparmor.d/k2-job-userns", "the path the uninstaller names");
     }
 
-    /// `sudo k2-node …` works on Linux (0.46.6): the installer links
+    /// `sudo k2-node …` works on Linux: the installer links
     /// /usr/local/bin/k2-node to the libexec binary (never over a file that
     /// isn't a link), and the uninstaller removes only its own link.
     #[test]

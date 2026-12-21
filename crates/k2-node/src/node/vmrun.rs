@@ -1,4 +1,4 @@
-//! Pool microVM jobs, node side (prd-compute-pool-v1 S2, the runner step).
+//! Pool microVM jobs, node side.
 //!
 //! A pool job's plan carries `Plan.vm` (k2-node-proto `vmjob`, protocol 12):
 //! the pool home's signed grant. The node turns it into root's
@@ -6,12 +6,12 @@
 //! its release. Root checks the grant (signature, host, expiry, image, one
 //! use); the node checks only what it must to keep its own books.
 //!
-//! The Steward's gate: the node stops or releases a VM only for a key from
-//! its own start record for that server's job, and refuses anything else
-//! before it opens root's socket. So [`VmRunner`] keeps one record per
-//! (server slot, job id), written before the start goes to root, and every
-//! later op is built from that record alone: callers name the server and
-//! the job, never a key, an account or a workspace.
+//! The node stops or releases a VM only for a key from its own start record
+//! for that server's job, and refuses anything else before it opens root's
+//! socket. So [`VmRunner`] keeps one record per (server slot, job id),
+//! written before the start goes to root, and every later op is built from
+//! that record alone: callers name the server and the job, never a key, an
+//! account or a workspace.
 //!
 //! Records live in memory. A VM the node loses track of (a node restart)
 //! is root's to clean up: root's own recovery releases leases with no
@@ -378,10 +378,10 @@ mod tests {
         Node::open(o).await.unwrap()
     }
 
-    /// The Steward's gate: stop, release and status for a job this server
-    /// has no record of are refused before root's socket is opened; for
-    /// its own job they reach root with the record's key, account and
-    /// workspace, and a release forgets the record.
+    /// Stop, release and status for a job this server has no record of are
+    /// refused before root's socket is opened; for its own job they reach
+    /// root with the record's key, account and workspace, and a release
+    /// forgets the record.
     #[tokio::test]
     async fn stop_and_release_reach_root_only_for_the_server_s_own_record() {
         let d = crate::util::temp_dir("vmrun-gate");

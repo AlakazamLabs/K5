@@ -1,13 +1,12 @@
 //! The `microvm` wall, root side: what the node asks for a pool job's VM
-//! ([`VmStart`]) and the plan root builds from it ([`plan`]):
-//! the Firecracker config, the jailer's argv, the systemd unit around it,
-//! and the disks (prd-compute-pool-v1 §7.2; the Steward's design read,
-//! 12-03). Pure: no I/O here, so every rule is unit- and golden-tested.
+//! ([`VmStart`]) and the plan root builds from it ([`plan`]): the
+//! Firecracker config, the jailer's argv, the systemd unit around it, and
+//! the disks. Pure: no I/O here, so every rule is unit- and golden-tested.
 //! A plan needs a checked grant ([`super::vmgrant`]), a checked image
 //! ([`super::vmimage`]) and leased ids ([`super::vmlease`]). The executor
 //! op ([`super::jobs::JobOp`]) and the disk work come in later steps.
 //!
-//! Who decides what (the Steward's conditions):
+//! Who decides what:
 //! - The node only **asks**: a job key, a size, an image version, the
 //!   network, the account and workspace keys, cache names, a time limit,
 //!   whether secrets follow. Every field is an enum or a bounded,
@@ -32,18 +31,18 @@ use super::vmgrant::VerifiedGrant;
 pub const VM_UNIT_PREFIX: &str = "k2vm-";
 /// The slice all VM units run in.
 pub const VM_SLICE: &str = "k2vm.slice";
-/// The frame worker's unit: `k2vmw-<key>.service` (step 8e2).
+/// The frame worker's unit: `k2vmw-<key>.service`.
 pub const WORKER_UNIT_PREFIX: &str = "k2vmw-";
-/// The worker's launcher, by absolute path (the Steward's condition 1;
-/// Ready checks its owner, folder and version).
+/// The worker's launcher, by absolute path (Ready checks its owner, folder
+/// and version).
 pub const SETPRIV: &str = "/usr/bin/setpriv";
 /// The jailer's `--id` limit (Firecracker: 1-64 of alphanumerics and `-`).
 pub const JAIL_ID_MAX: usize = 64;
-/// Time limits a VM job may ask for: 1 minute to 12 hours (PRD Q14).
+/// Time limits a VM job may ask for: 1 minute to 12 hours.
 pub const MAX_SECS_MIN: u64 = 60;
 pub const MAX_SECS_MAX: u64 = 12 * 3600;
-/// The unit outlives the guest's own limit by this much, then systemd
-/// ends it whatever the guest does (PRD §7.2: `max_secs` + 60).
+/// The unit outlives the guest's own limit by this much, then systemd ends
+/// it whatever the guest does (`max_secs` + 60).
 pub const RUNTIME_SLACK_SECS: u64 = 60;
 /// How long the VM's unit may take to start: the jailer's setup and fork.
 pub const START_SECS: u64 = 15;
@@ -62,7 +61,7 @@ pub const GUEST_CID: u32 = 3;
 /// The vsock port the guest dials for the job channel.
 pub const JOB_PORT: u32 = 52;
 
-/// The pool's sizes (PRD §5). Memory is never oversold; vCPUs are shared.
+/// The pool's sizes. Memory is never oversold; vCPUs are shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VmSize {
@@ -85,7 +84,7 @@ impl VmSize {
     pub fn scratch_gib(self) -> u32 {
         self.vcpus() * 10
     }
-    /// Network bandwidth each way, in Mbit/s (PRD §7.4).
+    /// Network bandwidth each way, in Mbit/s.
     pub fn net_mbit(self) -> u64 {
         50 * self.vcpus() as u64
     }
@@ -147,10 +146,10 @@ pub fn valid_vm_key(k: &str) -> bool {
     (1..=JAIL_ID_MAX).contains(&k.len()) && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
-/// A pool job's key as the pool home mints it, fresh for every grant
-/// (PRD §7.2, the Steward's ruling): exactly 32 lowercase hex (128 random
-/// bits), `-g`, and a generation of 1-9 digits without a leading zero.
-/// One use per grant rests on it, so root refuses any other shape.
+/// A pool job's key as the pool home mints it, fresh for every grant:
+/// exactly 32 lowercase hex (128 random bits), `-g`, and a generation of
+/// 1-9 digits without a leading zero. One use per grant rests on it, so
+/// root refuses any other shape.
 pub fn valid_fresh_key(k: &str) -> bool {
     let Some((id, g)) = k.split_once("-g") else { return false };
     id.len() == 32
@@ -218,7 +217,7 @@ pub struct MicroVmConfig {
     /// caches and scratch templates live here.
     pub data_dir: PathBuf,
     /// Guest RAM is reserved with this much more for the VMM itself
-    /// (`MemoryMax` = guest + this). Measured in the pilot (PRD §5).
+    /// (`MemoryMax` = guest + this). A measured value.
     #[serde(default = "default_overhead_mib")]
     pub mem_overhead_mib: u32,
     /// The VMs' own id range ([`super::vmlease`]).
@@ -297,8 +296,8 @@ pub struct ReadyMicroVm {
     /// the clock is synced.
     pub ready: bool,
     pub kvm: bool,
-    /// The kernel says the clock is synced (`adjtimex`; PRD §7.2 [K5-15]).
-    /// The pool home places nothing on a host that says false.
+    /// The kernel says the clock is synced (`adjtimex`). The pool home
+    /// places nothing on a host that says false.
     pub clock_synced: bool,
     pub sizes: Vec<VmSize>,
     /// The networks a VM may ask for here: `none`, and `public` only when
@@ -307,19 +306,19 @@ pub struct ReadyMicroVm {
     /// Why `public` isn't offered, when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub net_why: Option<String>,
-    /// The grant keys pinned here (PRD §7.2): the pool home signs with
-    /// one of these or the host refuses.
+    /// The grant keys pinned here: the pool home signs with one of these or
+    /// the host refuses.
     #[serde(default)]
     pub grant_kids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
 
-/// [`ReadyMicroVm`] from root's config and what it sees. Pure.
-/// `quota`: each VM's disks can be held to a project quota on `data_dir`
-/// (the Steward's ruling on disk growth). Fail closed until it can.
-/// `net`: may VMs get `public` ([`super::vmnethost::net_ready`])? Its
-/// failure doesn't stop VMs with network `none`.
+/// [`ReadyMicroVm`] from root's config and what it sees. Pure. `quota`:
+/// each VM's disks can be held to a project quota on `data_dir`. Fail
+/// closed until it can. `net`: may VMs get `public`
+/// ([`super::vmnethost::net_ready`])? Its failure doesn't stop VMs with
+/// network `none`.
 pub fn readiness(
     cfg: &MicroVmConfig,
     kvm: bool,
@@ -404,8 +403,8 @@ fn default_overhead_mib() -> u32 {
     128
 }
 
-/// A file as root checked it: the disk work (8d) opens each image file
-/// again by fd and refuses one whose identity moved.
+/// A file as root checked it: the disk work opens each image file again by
+/// fd and refuses one whose identity moved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct FileId {
     pub dev: u64,
@@ -463,8 +462,8 @@ impl VerifiedImage {
     }
 }
 
-/// The uids root leased for this VM (Steward: two, never shared): the VMM
-/// runs as `vmm`, the frame worker as `worker`; both in `gid`.
+/// The uids root leased for this VM (two, never shared): the VMM runs as
+/// `vmm`, the frame worker as `worker`; both in `gid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VmUids {
     pub vmm: u32,
@@ -663,7 +662,7 @@ pub fn plan(g: &VerifiedGrant, cfg: &MicroVmConfig, image: &VerifiedImage, uids:
         format!("CPUWeight={}", (size.vcpus() as u64 * 100).clamp(1, 10_000)),
         format!("TasksMax={VM_TASKS_MAX}"),
         format!("RuntimeMaxSec={runtime}"),
-        // The serial console and the VMM's own output go nowhere (T10).
+        // The serial console and the VMM's own output go nowhere.
         "StandardOutput=null".into(),
         "StandardError=null".into(),
         "LimitCORE=0".into(),
@@ -712,16 +711,15 @@ pub fn plan(g: &VerifiedGrant, cfg: &MicroVmConfig, image: &VerifiedImage, uids:
     })
 }
 
-/// The frame worker's unit (step 8e2; the Steward's rulings of 12-03,
-/// launch C): `systemd-run --pipe`, so the worker gets root's two streams
-/// as fds 0 and 1 and root's stderr (the journal) as fd 2. The unit starts
-/// as root only for `setpriv`, which drops to the lease's worker uid and
-/// the VM's gid, empties every capability set and execs exactly
-/// `<binary> vm-worker <uid> <gid>`; the worker then checks all of that
-/// itself ([`crate::vmworker`]). It lives and dies with the VM's unit
+/// The frame worker's unit: `systemd-run --pipe`, so the worker gets root's
+/// two streams as fds 0 and 1 and root's stderr (the journal) as fd 2. The
+/// unit starts as root only for `setpriv`, which drops to the lease's
+/// worker uid and the VM's gid, empties every capability set and execs
+/// exactly `<binary> vm-worker <uid> <gid>`; the worker then checks all of
+/// that itself ([`crate::vmworker`]). It lives and dies with the VM's unit
 /// (`Requisite=`, `PartOf=`) and never outlasts its runtime. Root's
 /// `data_dir` is out of its sight (`InaccessiblePaths=`): the VM's disks
-/// are `root:<gid>` 0660, and the worker is in that group (step 8e3).
+/// are `root:<gid>` 0660, and the worker is in that group.
 pub fn worker_argv(key: &str, uids: VmUids, runtime_secs: u64, binary: &Path, data_dir: &Path) -> Vec<String> {
     let vm_unit = format!("{VM_UNIT_PREFIX}{key}.service");
     let description = format!("{PRODUCT_NAME} VM frame worker {key}");
@@ -1310,7 +1308,7 @@ data_dir = "/srv/k2-vm"
         assert_eq!(after("--id"), "4f2a9c1d0e7b4a55c3d8e9f0a1b2c3d4-g1");
         assert_eq!(after("--exec-file"), "/usr/local/libexec/k2-vm/firecracker");
         assert_eq!(after("--parent-cgroup"), "k2vm.slice/k2vm-4f2a9c1d0e7b4a55c3d8e9f0a1b2c3d4-g1.service");
-        // The worker's uid is never the VMM's (Steward, 12-03).
+        // The worker's uid is never the VMM's.
         assert_ne!(uids().vmm, uids().worker);
         // No API socket: the VM is configured once, from root's file.
         assert!(a.iter().any(|x| x == "--no-api"));

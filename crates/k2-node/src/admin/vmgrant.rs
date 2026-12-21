@@ -1,5 +1,4 @@
-//! The job grant root checks before it starts a pool VM (pool PRD §7.2
-//! [K5-15], rev 2.3; the Steward's design read, 12-03).
+//! The job grant root checks before it starts a pool VM.
 //!
 //! Root takes nothing about a job's account from k2-node. A VM start
 //! carries a [`JobGrant`] the pool home signed; [`verify_grant`] is the only
@@ -430,7 +429,7 @@ mod tests {
         let k = SigningKey::generate().unwrap();
         let keys = [pinned(&k, "g1")];
         let g = grant_for(&start(), &k, "g1");
-        // Change any one field after signing: the signature no longer holds.
+        // Change any one field after signing: the signature doesn't hold.
         type Tweak = Box<dyn Fn(&mut JobGrant)>;
         let tweaks: Vec<(&str, Tweak)> = vec![
             ("key", Box::new(|g| g.key.push('x'))),

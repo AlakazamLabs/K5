@@ -1,8 +1,6 @@
-//! The microVM's network, root wiring (pool PRD §7.4, S3; step 8f; the
-//! Steward's go, m_rLYWGacwrr, on the list in m_TYZ77uQHVX). The rules
-//! themselves are [`super::vmnet`] (pure, golden-tested); this loads,
-//! refreshes and removes them, makes each VM's tap, and turns forwarding
-//! on and off.
+//! The microVM's network, root wiring. The rules themselves are
+//! [`super::vmnet`] (pure, golden-tested); this loads, refreshes and
+//! removes them, makes each VM's tap, and turns forwarding on and off.
 //!
 //! **Order, always.** The host table ([`HOST_TABLE`], the forward hook's
 //! default drop) is loaded at root start, before any forwarding. A VM's
@@ -15,34 +13,33 @@
 //! (`net.ipv4.conf.<if>.forwarding`; the kernel forwards what arrives on an
 //! interface with it on), never the global `ip_forward`, which stays 0.
 //!
-//! **Fail closed** (the Steward on 8f, m_CvPIoCojEX). If a table of
-//! ours disappears (a `flush ruleset`: Ubuntu's own `nftables.service`
-//! starts with one), a VM's packets would meet no rules of ours, and with
-//! its `to_host` drop gone the guest could reach the host itself by its
-//! gateway. So [`close_all`] turns forwarding off on the uplink and every
-//! VM tap AND takes every VM tap's link down; a tap comes back up only
-//! after a good reload of the host table and its own. The watch
-//! ([`NetEvents`]) wakes on every nftables table change and address
-//! change (netlink), and every [`WATCH_SECS`] regardless. Each tick first
-//! runs [`guard`] without the VM lock, so a start's long disk prepare
+//! **Fail closed.** If a table of ours disappears (a `flush ruleset`:
+//! Ubuntu's own `nftables.service` starts with one), a VM's packets would
+//! meet no rules of ours, and with its `to_host` drop gone the guest could
+//! reach the host itself by its gateway. So [`close_all`] turns forwarding
+//! off on the uplink and every VM tap AND takes every VM tap's link down; a
+//! tap comes back up only after a good reload of the host table and its
+//! own. The watch ([`NetEvents`]) wakes on every nftables table change and
+//! address change (netlink), and every [`WATCH_SECS`] regardless. Each tick
+//! first runs [`guard`] without the VM lock, so a start's long disk prepare
 //! can't blind it: a missing table, unreadable tables or no valid config
 //! closes everything. A table counts as there only if it holds what root
-//! loads into it ([`table_holds`]): its chains with their
-//! hooks, priorities, policies and rule counts and no other chain or
-//! set, and its blocked set with every range root always blocks; and,
-//! since root notes what nft lists for each table right after loading it
-//! ([`load_noted`]), exactly that listing, so a rule changed in place or
-//! a host address taken out of the set counts too, and so does a host
-//! table loaded for another uplink. A replaced nft may list a table in its
-//! own way: every table is then loaded and noted again, and nothing closes.
-//! A flushed chain or an emptied set closes everything just as a lost
-//! table does. Then [`refresh`] under the lock reloads and reopens (an
-//! unreadable lease file closes everything too). Root start closes
-//! everything before its recovery, then reopens each live VM. A VM tap
-//! with no live lease stays down until the sweep. A changed host address
-//! re-renders every VM table (each an atomic replace). The VM range's own
-//! addresses (the taps' gateways) don't count as a change, so one VM's
-//! start or stop leaves the others' rate and flow state alone.
+//! loads into it ([`table_holds`]): its chains with their hooks,
+//! priorities, policies and rule counts and no other chain or set, and its
+//! blocked set with every range root always blocks; and, since root notes
+//! what nft lists for each table right after loading it ([`load_noted`]),
+//! exactly that listing, so a rule changed in place or a host address taken
+//! out of the set counts too, and so does a host table loaded for another
+//! uplink. A replaced nft may list a table in its own way: every table is
+//! then loaded and noted again, and nothing closes. A flushed chain or an
+//! emptied set closes everything just as a lost table does. Then
+//! [`refresh`] under the lock reloads and reopens (an unreadable lease file
+//! closes everything too). Root start closes everything before its
+//! recovery, then reopens each live VM. A VM tap with no live lease stays
+//! down until the sweep. A changed host address re-renders every VM table
+//! (each an atomic replace). The VM range's own addresses (the taps'
+//! gateways) don't count as a change, so one VM's start or stop leaves the
+//! others' rate and flow state alone.
 //!
 //! **Ready** ([`net_ready`]) offers `public` only with a valid
 //! `[microvm.net]` (infra required, the pinned pool home inside it), the
@@ -108,7 +105,7 @@ pub struct VmNetConfig {
     /// written. Each must be inside `infra`, or no VM gets `public`.
     pub pool_home: Vec<IpAddr>,
     /// The host's extra IP for VMs (SNAT). Absent: masquerade behind the
-    /// uplink's address (phase 1).
+    /// uplink's address.
     #[serde(default)]
     pub egress_ip: Option<Ipv4Addr>,
     /// New flows (TCP and UDP) per second per VM, and the burst over it.
@@ -657,11 +654,10 @@ fn conf(v: &str, ifname: &str, what: &str) -> PathBuf {
     Path::new("/proc/sys/net").join(v).join("conf").join(ifname).join(what)
 }
 
-/// The tap's sysctls, set before its address and link up (the Steward's
-/// point 4): no IPv6 on it at all (so no link-local address either), no
-/// proxy ARP, no redirects either way, no source routes, and ARP answers
-/// and announcements only for the tap's own address. Its forwarding
-/// is turned on last, after its table.
+/// The tap's sysctls, set before its address and link up: no IPv6 on it at
+/// all (so no link-local address either), no proxy ARP, no redirects either
+/// way, no source routes, and ARP answers and announcements only for the
+/// tap's own address. Its forwarding is turned on last, after its table.
 pub fn tap_sysctls(tap: &str) -> Vec<(PathBuf, &'static str)> {
     vec![
         (conf("ipv6", tap, "disable_ipv6"), "1"),
@@ -1462,10 +1458,10 @@ fn uplinks(state_dir: &Path, plan_uplink: Option<&str>) -> BTreeSet<String> {
     ups
 }
 
-/// Fail closed (the Steward on 8f, m_CvPIoCojEX): forwarding off on the
-/// uplink and every VM tap, and every VM tap's link down, so a guest
-/// reaches nothing, not even the host by its gateway, while its table
-/// can't be vouched for. Lines to log, only if something was open.
+/// Fail closed: forwarding off on the uplink and every VM tap, and every VM
+/// tap's link down, so a guest reaches nothing, not even the host by its
+/// gateway, while its table can't be vouched for. Lines to log, only if
+/// something was open.
 pub fn close_all(state_dir: &Path, plan_uplink: Option<&str>, why: &str) -> Vec<String> {
     let taps = vm_taps_now();
     let ups = uplinks(state_dir, plan_uplink);
@@ -1849,9 +1845,9 @@ mod tests {
         vec![strs(&["link", "add", tap, "type", "veth", "peer", "name", "eth0", "netns", PROOF_GUEST_NS])]
     }
 
-    /// The 8f proof on a pool host (root; the script makes the namespaces and
-    /// probes): one step of the real wiring per run, by `K2_VMNET_PROOF`.
-    /// Nothing without it.
+    /// The network proof on a pool host (root; the script makes the
+    /// namespaces and probes): one step of the real wiring per run, by
+    /// `K2_VMNET_PROOF`. Nothing without it.
     #[test]
     fn as_root_the_vm_network_proof_step() {
         let Ok(step) = std::env::var("K2_VMNET_PROOF") else { return };

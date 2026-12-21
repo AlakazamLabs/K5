@@ -1,5 +1,4 @@
-//! A pool VM's files, root side (pool PRD §7.2, T4/T11; the Steward's
-//! no-follow condition; step 8d): [`prepare`] fills the jail from a
+//! A pool VM's files, root side: [`prepare`] fills the jail from a
 //! [`VmPlan`] and [`teardown`] empties it at Release.
 //!
 //! Every path is walked one component at a time from `/` with
@@ -10,10 +9,10 @@
 //! `data_dir` every folder root walks through must be root's and not
 //! group or other writable (`vm_disk_bad`).
 //!
-//! **The quota first** (step 8e3, [`super::vmquota`]): before any file of
-//! the VM exists, the VM's project (its gid) and the VMM's uid must hold
-//! nothing (`vm_quota_busy` otherwise), and both limits are set: the
-//! project to the disks' apparent sizes plus headroom, the VMM's uid to
+//! **The quota first** ([`super::vmquota`]): before any file of the VM
+//! exists, the VM's project (its gid) and the VMM's uid must hold nothing
+//! (`vm_quota_busy` otherwise), and both limits are set: the project to the
+//! disks' apparent sizes plus headroom, the VMM's uid to
 //! [`VMM_USER_QUOTA`]. `root/` is put in the project with `PROJINHERIT`,
 //! and every file root makes there is put in it too. The VMM owns none of
 //! its disks, since a file's owner can take it out of its project.
@@ -42,9 +41,9 @@
 //!   ids unrecorded.
 //! - `vm.json`, root:gid 0440.
 //!
-//! [`teardown`] (Release, and after a failed `prepare`), in the Steward's
-//! order: deletes the jail tree depth-first through fds, never following a
-//! link, at most [`TREE_DEPTH_MAX`] deep, [`TREE_ENTRIES_MAX`] entries a run;
+//! [`teardown`] (Release, and after a failed `prepare`), in this order:
+//! deletes the jail tree depth-first through fds, never following a link,
+//! at most [`TREE_DEPTH_MAX`] deep, [`TREE_ENTRIES_MAX`] entries a run;
 //! then each kept file goes back to project 0, is cut back to its
 //! attach-time size if it grew, and is given back to root (`fchown 0:0`,
 //! `fchmod 0600`, which also drops any set-id bit); then, only if all of
@@ -239,9 +238,9 @@ fn source(dir: &OwnedFd, name: &str) -> Result<(File, std::fs::Metadata), AdminR
     Ok((f, m))
 }
 
-/// An account cache to copy from: as [`source`], or root's and writable
-/// by its group only, as one in another VM's use is (`root:gid` 0660);
-/// the copy is a snapshot of it ([K5-5]).
+/// An account cache to copy from: as [`source`], or root's and writable by
+/// its group only, as one in another VM's use is (`root:gid` 0660); the
+/// copy is a snapshot of it.
 fn cache_source(dir: &OwnedFd, name: &str) -> Result<(File, std::fs::Metadata), AdminRefusal> {
     let f = open_at(dir, name, libc::O_RDONLY, 0)?;
     let m = meta(&f, name)?;
@@ -909,7 +908,7 @@ mod tests {
         let e = prepare(&f.data, &p2, &f.image, f.uids, b"{}", &f.q).unwrap_err();
         assert!(e.message.contains("in use"), "{e:?}");
         teardown(&f.data, "other-g1", &[], f.uids, &f.q).unwrap();
-        // A throwaway copy instead (the caller's choice, [K5-5]).
+        // A throwaway copy instead (the caller's choice).
         p2.disks[3].keep = false;
         prepare(&f.data, &p2, &f.image, f.uids, b"{}", &f.q).unwrap();
         let j2 = &p2.jail_root;
@@ -1042,8 +1041,8 @@ mod tests {
         teardown(&f.data, KEY, &sized(&p), f.uids, &f.q).unwrap();
     }
 
-    /// The root test's ids (`K2_VMW_TEST_IDS=worker:gid`, the VMM one
-    /// below the worker; default the spike's ids on a pool host).
+    /// The root test's ids (`K2_VMW_TEST_IDS=worker:gid`, the VMM one below
+    /// the worker; with a default).
     fn root_test_ids() -> VmUids {
         let (w, g) = std::env::var("K2_VMW_TEST_IDS")
             .ok()
@@ -1151,7 +1150,7 @@ mod tests {
     }
 
     /// The real quotas on the data volume (`K2_VMQ_DIR`, an XFS mounted
-    /// with prjquota and usrquota), as root: run on a pool host (12-03).
+    /// with prjquota and usrquota), as root: run on a pool host.
     #[test]
     fn as_root_the_real_quotas_hold() {
         use super::super::vmquota::{mount_ready, project_of, FsQuota};

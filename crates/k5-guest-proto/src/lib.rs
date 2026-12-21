@@ -1,6 +1,5 @@
 //! Compute pool microVM jobs: the wire between `k2-node` on a pool host and
-//! `k5-guest` inside the job's VM (`prd-compute-pool-v1` §7.2), carried
-//! over the VM's vsock stream.
+//! `k5-guest` inside the job's VM and carried over the VM's vsock stream.
 //!
 //! **The guest is untrusted.** It runs a stranger's code as root, so every
 //! byte it sends is hostile until checked. This crate is what k2-node (an
@@ -27,8 +26,8 @@
 //! - [`check_guest_stream`] is the whole host-side decode as one pure
 //!   function: the fuzz target (`fuzz/`) calls exactly it.
 //!
-//! Built to run in the per-VM worker (Steward, 12-03): a process that holds
-//! no node key and no other job's state, so nothing here reaches either.
+//! Built to run in the per-VM worker: a process that holds no node key and
+//! no other job's state, so nothing here reaches either.
 //! - Nothing here panics on any input, allocates past what was asked for
 //!   within the caps, or follows a path: artifact names are only checked
 //!   ([`check_artifact_name`]); k2-node opens them under the job's own dir.
@@ -51,7 +50,7 @@ pub const PUSH_MAX: usize = HEADER_LEN + FRAME_MAX;
 /// The most memory a [`Decoder`] ever holds ([`Decoder::held`]).
 pub const HELD_MAX: usize = 2 * (HEADER_LEN + FRAME_MAX);
 /// A drained [`Decoder`] gives back memory above this, so one big frame
-/// doesn't pin [`HELD_MAX`] for the rest of a job (Steward, 12-03).
+/// doesn't pin [`HELD_MAX`] for the rest of a job.
 pub const KEEP_IDLE: usize = 64 * 1024;
 
 // Bounds on control fields (checked after decode).

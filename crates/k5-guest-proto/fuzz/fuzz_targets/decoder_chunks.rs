@@ -32,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
             ok = false;
             break;
         }
-        // The memory cap is checked, not just documented (Steward, 12-03).
+        // The memory cap is checked, not just documented.
         assert!(d.held() <= HELD_MAX, "decoder holds {} bytes", d.held());
         loop {
             match d.next() {

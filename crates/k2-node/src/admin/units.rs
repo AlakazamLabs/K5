@@ -1,6 +1,6 @@
-//! Service files for the root executor (prd-k2-node-admin-v1 §5, §5.2):
-//! a systemd socket + service on Linux, a LaunchDaemon with a launchd
-//! socket on macOS. Rendered here so they're golden-tested.
+//! Service files for the root executor: a systemd socket + service on
+//! Linux, a LaunchDaemon with a launchd socket on macOS. Rendered here so
+//! they're golden-tested.
 use k2_brand::PRODUCT_NAME;
 
 pub struct AdminUnitParams<'a> {
@@ -13,9 +13,9 @@ pub struct AdminUnitParams<'a> {
     pub group: &'a str,
     /// A pool host's `[microvm] data_dir` (Linux): the executor waits for
     /// its mount at boot (`Wants=` + `After=` the mount unit) but starts
-    /// without it, so the box stays reachable for remote repair (the
-    /// Steward, m_Thtmo1WcKw). Without the quota'd XFS there, Ready
-    /// refuses every VM and Release and recovery touch nothing under it.
+    /// without it, so the box stays reachable for remote repair. Without
+    /// the quota'd XFS there, Ready refuses every VM and Release and
+    /// recovery touch nothing under it.
     pub vm_data_dir: Option<&'a str>,
 }
 
@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(render_service_unit(&pool), golden("linux-k2-node-admin-vm.service"));
         assert_eq!(render_service_unit(&pool).matches("Requires=").count(), 1, "the socket's only, never the mount");
         assert_eq!(mount_unit("/srv/jailer"), "srv-jailer.mount");
-        // systemd-escape --path --suffix=mount (a pool host, 12-04), kept as is by a unit file.
+        // systemd-escape --path --suffix=mount, kept as is by a unit file.
         assert_eq!(mount_unit("/srv/k2-vm"), "srv-k2\\x2dvm.mount");
         assert_eq!(mount_unit("/srv/k2_vm/data.1"), "srv-k2_vm-data.1.mount");
         check_vm_data_dir("/srv/jailer").unwrap();
@@ -248,8 +248,8 @@ mod tests {
         };
         assert_eq!(render_plist(&m), golden("macos-dev.k2.node-admin.plist"));
         assert!(!render_service_unit(&l).contains("User="), "the executor is root by design; jobs never are");
-        // C5: unconditional, so the 0.46.4 manual install carries it (units
-        // are written only by installers; it can't arrive by a remote update).
+        // Unconditional, so a manual install carries it (units are written
+        // only by installers; it can't arrive by a remote update).
         assert_eq!(render_service_unit(&l).lines().filter(|x| *x == "KillMode=process").count(), 1);
     }
 }

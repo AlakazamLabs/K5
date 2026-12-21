@@ -1,6 +1,5 @@
-//! The ids of a pool VM, root side (pool PRD S2; the Steward's design read,
-//! 12-03): every VM gets **three ids of its own**, leased together for its
-//! life and never shared with another VM:
+//! The ids of a pool VM, root side: every VM gets **three ids of its own**,
+//! leased together for its life and never shared with another VM:
 //! - `vmm`: the uid Firecracker runs as (the jailer drops to it);
 //! - `worker`: the uid of its frame worker (`k2-node vm-worker`), a
 //!   sibling, so a VMM escape and a worker compromise never share a uid;
@@ -11,15 +10,14 @@
 //! far from the tenant and pool-user ranges and from systemd's dynamic
 //! users, three per index. Indices are handed out **round the range** from
 //! a cursor, so an index comes back as late as possible, and only once it
-//! is **proven free** ([`prove_free`]): its last VM's unit is no longer
-//! live, no process runs as either uid (leftovers are killed first), and
-//! its last jail tree is gone (Release deletes it; the VMM is chrooted
-//! there and the worker opens no file, so their files can be nowhere
-//! else). An index that isn't proven free is held, with the reason, and
-//! skipped. No id of the range may be named in the passwd or group
-//! databases either.
+//! is **proven free** ([`prove_free`]): its last VM's unit isn't live, no
+//! process runs as either uid (leftovers are killed first), and its last
+//! jail tree is gone (Release deletes it; the VMM is chrooted there and the
+//! worker opens no file, so their files can be nowhere else). An index that
+//! isn't proven free is held, with the reason, and skipped. No id of the
+//! range may be named in the passwd or group databases either.
 //!
-//! Two more rules (the Steward's read of the lease, 12-03):
+//! Two more rules:
 //! - **A lost file never fails open.** With no lease file, root refuses
 //!   ([`VM_LEASES_LOST`], [`read_leases_checked`]) while any `k2vm-*` unit
 //!   is loaded or the jail base holds anything, until an operator resets
@@ -31,11 +29,11 @@
 //!   free while any of them is still owned by one of its ids. Otherwise a
 //!   later VM with the same ids would own another account's cache file.
 //!
-//! A key can't have two VMs ([`lease`] refuses it, the Steward's second
-//! point): not while a lease for it is unreleased, its unit is live in any
-//! state, or its jail dir exists. The caller holds the executor's VM lock
-//! across [`lease`] and [`write_leases`], and writes the file (0600,
-//! fsynced, its directory too) before it makes anything with the ids.
+//! A key can't have two VMs ([`lease`] refuses it): not while a lease for
+//! it is unreleased, its unit is live in any state, or its jail dir exists.
+//! The caller holds the executor's VM lock across [`lease`] and
+//! [`write_leases`], and writes the file (0600, fsynced, its directory too)
+//! before it makes anything with the ids.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -149,9 +147,8 @@ pub struct VmLease {
     /// that grew back to it (the VMM owns it while it runs).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kept_sizes: BTreeMap<PathBuf, u64>,
-    /// Whose VM it is, from its grant (step 8e2, the Steward's binding):
-    /// `VmStop` and `VmRelease` must name both. Empty (a lease from before
-    /// the binding) never matches.
+    /// Whose VM it is, from its grant: `VmStop` and `VmRelease` must name
+    /// both. Empty never matches.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
     /// The workspace's cache key: a hash of the server's controller

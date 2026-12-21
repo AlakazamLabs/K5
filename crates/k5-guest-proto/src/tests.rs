@@ -718,7 +718,7 @@ fn random_and_mutated_streams_never_panic() {
     }
 }
 
-/// The committed fuzz corpus replays in every test run (Steward, 12-03).
+/// The committed fuzz corpus replays in every test run.
 #[test]
 fn the_fuzz_corpus_replays() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/guest_stream");

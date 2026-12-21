@@ -1,5 +1,4 @@
-//! The per-VM disk quota, root side (pool PRD S2, step 8e3; the Steward's
-//! rulings of 12-03).
+//! The per-VM disk quota, root side.
 //!
 //! A VMM can pwrite past the end of a disk it may write, so each VM's disks
 //! are held to an XFS **project quota**: the project id is the lease's VM
@@ -49,12 +48,11 @@ pub trait VmQuota {
     fn set_inode_limit(&self, kind: QuotaKind, id: u32, n: u64) -> Result<(), String>;
     /// Bytes `kind`'s `id` holds now.
     fn used(&self, kind: QuotaKind, id: u32) -> Result<u64, String>;
-    /// What `kind`'s `id` holds once the volume's deferred frees are
-    /// done. XFS frees a deleted file's blocks (and their quota usage) in
-    /// the background, and neither `statfs` nor `syncfs` waits for that
-    /// (a pool host, kernel 6.8, 12-03: 64 MiB still counted just after the
-    /// delete, 0 about 3 ms later), so a non-zero answer is read again for
-    /// up to [`SETTLE`].
+    /// What `kind`'s `id` holds once the volume's deferred frees are done.
+    /// XFS frees a deleted file's blocks (and their quota usage) in the
+    /// background, and neither `statfs` nor `syncfs` waits for that (on
+    /// kernel 6.8, 64 MiB still counted just after the delete, 0 about 3 ms
+    /// later), so a non-zero answer is read again for up to [`SETTLE`].
     fn held(&self, kind: QuotaKind, id: u32) -> Result<u64, String> {
         let end = std::time::Instant::now() + SETTLE;
         loop {
@@ -489,7 +487,7 @@ mod tests {
         assert!(e.contains(NOT_MOUNTED) || e.contains("not mounted with") || e.contains("off on"), "{e}");
     }
 
-    /// Status says it plainly (the Steward, m_Thtmo1WcKw).
+    /// Status says it plainly.
     #[test]
     fn a_data_folder_off_the_xfs_says_not_mounted() {
         for fs in ["ext4", "tmpfs", "overlay"] {

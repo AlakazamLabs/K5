@@ -1,6 +1,6 @@
-//! What a job stopped by `jobs.kill` says about its end (0.47.6,
-//! prd-compute-care-0476 item 4): its `StateUpdate.detail`, so the job's
-//! server can tell its owner who stopped it and why.
+//! What a job stopped by `jobs.kill` says about its end: its
+//! `StateUpdate.detail`, so the job's server can tell its owner who stopped
+//! it and why.
 //!
 //! The words never name a person or a workspace: the job may be another
 //! server's (a shared node), and the node's owner is "the node's owner"
@@ -84,7 +84,8 @@ mod tests {
     fn the_detail_names_the_node_owner_and_their_words_never_a_person() {
         assert_eq!(detail(None), "stopped by the node's owner (jobs.kill)");
         assert_eq!(detail(Some("disk full")), "stopped by the node's owner (jobs.kill): disk full");
-        // NEON P1-1: a why at its longest still fits the server's cap with the words before it.
+        // A why at its longest still fits the server's cap with the words
+        // before it.
         let longest = "w".repeat(WHY_MAX);
         let d = detail(Some(&longest));
         assert_eq!(d.chars().count(), WHY_MAX, "{d}");

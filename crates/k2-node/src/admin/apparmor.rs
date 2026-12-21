@@ -1,4 +1,4 @@
-//! The AppArmor profile for `--userns` job units (0.46.18).
+//! The AppArmor profile for `--userns` job units.
 //!
 //! Ubuntu 23.10 and later restrict user namespaces for unconfined
 //! processes (`kernel.apparmor_restrict_unprivileged_userns=1`): a user
@@ -64,7 +64,7 @@ pub fn kernel_restricts() -> bool {
 
 /// Whether a unit gets the profile: a `--userns` unit, on a kernel that
 /// restricts user namespaces. Only on demand: nothing is written or loaded
-/// for any other unit, and never ahead of one (Steward rev 3, 2).
+/// for any other unit, and never ahead of one.
 pub fn needs_profile(userns: bool, restricts: bool) -> bool {
     userns && restricts
 }
@@ -293,16 +293,16 @@ pub fn kernel_restricts_unconfined() -> bool {
     restricts(std::fs::read_to_string(RESTRICT_UNCONFINED_SYSCTL).ok().as_deref())
 }
 
-/// 0.46.19: whether a `--userns` unit can't get a working user namespace
-/// here. systemd applies `AppArmorProfile=` with `aa_change_onexec` after
-/// it has dropped to the job's user (systemd 255 `exec_invoke`: the
-/// change follows `enforce_user`). With
-/// `kernel.apparmor_restrict_unprivileged_unconfined=1` the kernel turns
-/// an unprivileged unconfined task's profile change into a stack on
-/// unconfined (`aa_change_profile`, "converted to stacking"), and the
-/// unconfined layer keeps restricting user namespaces: the job's
-/// namespace has no capabilities (its uid map can't be written). So with
-/// both switches on, K2's profile can't help, and the job is refused.
+/// Whether a `--userns` unit can't get a working user namespace here.
+/// systemd applies `AppArmorProfile=` with `aa_change_onexec` after it has
+/// dropped to the job's user (systemd 255 `exec_invoke`: the change follows
+/// `enforce_user`). With
+/// `kernel.apparmor_restrict_unprivileged_unconfined=1` the kernel turns an
+/// unprivileged unconfined task's profile change into a stack on unconfined
+/// (`aa_change_profile`, "converted to stacking"), and the unconfined layer
+/// keeps restricting user namespaces: the job's namespace has no
+/// capabilities (its uid map can't be written). So with both switches on,
+/// K2's profile can't help, and the job is refused.
 pub fn userns_blocked(userns: bool, restricts_userns: bool, restricts_unconfined: bool) -> bool {
     needs_profile(userns, restricts_userns) && restricts_unconfined
 }
@@ -325,9 +325,9 @@ pub fn unavailable(why: &str) -> String {
 mod tests {
     use super::*;
 
-    /// 0.46.19 (k2n7 root e2e, Ubuntu 24.04 with both switches on): a
-    /// --userns unit is refused there, with both switches named; one
-    /// switch alone, or no --userns, is never refused.
+    /// With both of Ubuntu 24.04's switches on, a --userns unit is refused
+    /// there, with both switches named; one switch alone, or no --userns,
+    /// is never refused.
     #[test]
     fn userns_is_refused_where_the_unconfined_switch_defeats_the_profile() {
         assert!(userns_blocked(true, true, true));
@@ -345,9 +345,9 @@ mod tests {
         assert!(!PROFILE_TEXT.contains("include"), "nothing can widen it");
     }
 
-    /// Fail-first (Steward rev 3, 1): only this build's file, root's, 0644,
-    /// is ours; a tampered one (an attachment path, an extra rule, another
-    /// owner or mode, a link) never is.
+    /// Only this build's file, root's, 0644, is ours; a tampered one (an
+    /// attachment path, an extra rule, another owner or mode, a link) never
+    /// is.
     #[test]
     fn only_this_builds_root_owned_0644_file_is_ours() {
         let ours = FileFacts { regular: true, uid: 0, mode: 0o644 };
@@ -370,9 +370,9 @@ mod tests {
         assert_eq!(profile_sha256().len(), 64);
     }
 
-    /// Fail-first (Steward rev 3, 3): the profile lives as long as a
-    /// `--userns` unit: the last one's release takes it away, an earlier
-    /// one's doesn't, a unit that never had it changes nothing.
+    /// The profile lives as long as a `--userns` unit: the last one's
+    /// release takes it away, an earlier one's doesn't, a unit that never
+    /// had it changes nothing.
     #[test]
     fn the_last_userns_units_release_removes_the_profile() {
         let mut l = Live::default();
@@ -389,9 +389,8 @@ mod tests {
         assert_eq!(doctor_line_for(false, false), None, "no profile: no line");
     }
 
-    /// Fail-first (Steward rev 3, 2): on demand only. A unit without
-    /// `--userns` never gets it, on any kernel; a `--userns` unit only where
-    /// the kernel restricts.
+    /// On demand only. A unit without `--userns` never gets it, on any
+    /// kernel; a `--userns` unit only where the kernel restricts.
     #[test]
     fn the_profile_is_for_userns_units_on_restricting_kernels_only() {
         assert!(needs_profile(true, true));
