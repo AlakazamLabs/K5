@@ -923,3 +923,45 @@ async fn wakeup_md_file_access_follows_r2() {
         assert!(r.body.contains("New body"), "{}", r.body);
     });
 }
+
+/// A room whose `.k2` is kept elsewhere (a link): its owner's heartbeat is
+/// made there. An App's guest makes none there, is told why, and starts none.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_gets_no_heartbeat_outside_the_room() {
+    let _g = lock();
+    with_temp_home(|| {
+        let daemon = futures_block(test_harness::start(OWNER_TOKEN));
+        let port = daemon.port;
+        k2_daemon::heartbeat_app_routes::reset_rate_limits_for_tests();
+        let a = seed_room("away");
+        let kept = PathBuf::from(format!("{}-kept", a.path));
+        std::fs::create_dir_all(&kept).expect("folder elsewhere");
+        std::os::unix::fs::symlink(&kept, format!("{}/.k2", a.path)).expect("link");
+        let r = owner_write(
+            port,
+            "/cli/heartbeat/add",
+            &a,
+            "name=daily&frequency=daily&spec=%7B%22time%22%3A%2207%3A00%22%7D&instructions=Words-kept-elsewhere",
+        );
+        assert_eq!(r.status, 200, "its owner; {}", r.body);
+        assert!(std::fs::read_to_string(kept.join("heartbeats/daily/WAKEUP.md")).expect("made there").contains("Words-kept-elsewhere"));
+
+        let guest = guest(port, "awayg", &[(&a, &["heartbeats:read", "heartbeats:write"])]);
+        let r = app_post(
+            port,
+            &guest,
+            "/cli/heartbeat/add",
+            serde_json::json!({"workspace": a.handle, "name": "mine", "frequency": "hourly", "spec": {"every_seconds": 900}, "instructions": "Ping."}),
+        );
+        assert_status(&r, 400, "didn't write", "an App's guest adds one there");
+        assert!(!kept.join("heartbeats/mine").exists() && row(&a, "mine").is_none(), "nothing made there");
+        let r = app_get(port, &guest, "/cli/heartbeat/show", &format!("workspace={}&name=daily", a.handle));
+        assert!(!r.body.contains("Words-kept-elsewhere"), "nor read: {}", r.body);
+        let before = history(&a, "daily").len();
+        let r = app_post(port, &guest, "/cli/heartbeat/fire", serde_json::json!({"workspace": a.handle, "name": "daily"}));
+        assert_eq!(r.status, 409, "nor started: {}", r.body);
+        assert_eq!(history(&a, "daily").len(), before, "nothing on its record");
+        let _ = std::fs::remove_dir_all(&kept);
+    });
+}

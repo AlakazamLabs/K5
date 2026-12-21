@@ -169,6 +169,54 @@ fn stored(s: &Value, key: &str) -> Value {
     }
 }
 
+/// A workspace whose `.k2` is kept elsewhere (a link): over HTTP its owner
+/// reads the agent's role, a Member doesn't, and a Member starts no heartbeat
+/// there. The start itself says in words why, for a login below Admin.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_gets_no_role_text_from_outside_the_workspace() {
+    let _g = lock();
+    let home = HomeEnv::set();
+    let d = test_harness::start(OWNER_TOKEN).await;
+    let port = d.port;
+    let member = add_login("msw_outside", Role::Member);
+    let ws = home.tmp_home.join("ws-outside");
+    let kept = home.tmp_home.join("sync/billing");
+    std::fs::create_dir_all(&ws).expect("workspace");
+    std::fs::create_dir_all(kept.join("agent")).expect("folder elsewhere");
+    std::fs::create_dir_all(kept.join("heartbeats/daily")).expect("folder elsewhere");
+    std::fs::write(kept.join("agent/ROLE.md"), "---\nname: billing\ntype: custom\n---\n\ntext-outside\n").expect("role");
+    std::fs::write(kept.join("heartbeats/daily/WAKEUP.md"), "text-outside\n").expect("wake prompt");
+    std::os::unix::fs::symlink(&kept, ws.join(".k2")).expect("link");
+    let path = std::fs::canonicalize(&ws).expect("real").to_string_lossy().into_owned();
+    let id = {
+        let db = k2_core::db::shared();
+        let conn = db.lock();
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute("INSERT INTO projects (id, name, path, isolation_mode) VALUES (?1, 'ws-outside', ?2, 'off')", [&id, &path]).expect("register");
+        k2_core::db::schema::AgentHeartbeat::insert(
+            &conn, &uuid::Uuid::new_v4().to_string(), &id, "daily", "daily", "{}", ".k2/heartbeats/daily/WAKEUP.md", true,
+        )
+        .expect("heartbeat");
+        id
+    };
+    let ask = |token: &str| http(port, "GET", &format!("/cli/agents/profile?token={token}&project={path}&agent=billing"), None, None);
+    let owner = ask(OWNER_TOKEN);
+    assert!(owner.status == 200 && owner.body.contains("text-outside"), "its owner: {} {}", owner.status, owner.body);
+    let r = ask(&member);
+    assert!(!r.body.contains("text-outside"), "a Member: {}", r.body);
+
+    let fired = http(port, "POST", &format!("/cli/heartbeat/launch?token={member}&project={path}&name=daily"), None, Some("{}"));
+    assert!(fired.status == 403 && fired.body.contains("admin_only"), "a Member starts none: {} {}", fired.status, fired.body);
+    let said = k2_core::terminal::write_floor::with_acting(Some("msw_outside".into()), || k2_daemon::heartbeat_launch::smart_launch(&path, "daily")).to_string();
+    assert!(said.contains("outside this workspace's folder") && said.contains("an Admin or the owner"), "it says why: {said}");
+    let left: i64 = k2_core::db::shared()
+        .lock()
+        .query_row("SELECT COUNT(*) FROM heartbeat_fires WHERE project_id = ?1", [&id], |r| r.get(0))
+        .expect("fires");
+    assert_eq!(left, 0, "the heartbeat's own record isn't touched");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_is_refused_server_wide_settings_keys() {
     let _g = lock();

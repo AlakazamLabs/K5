@@ -274,12 +274,26 @@ fn is_fired(out: &serde_json::Value) -> bool {
     out["success"].as_bool() == Some(true) && matches!(out["decision"].as_str(), Some("fired") | Some("fired_catchup"))
 }
 
+/// Why a heartbeat somebody below Admin starts doesn't: its WAKEUP.md is
+/// outside the workspace's folder. Said before anything is recorded: the
+/// heartbeat itself is fine, and its schedule goes on.
+fn outside_for_a_guest(project_path: &str, name: &str) -> Option<&'static str> {
+    let (hb, ..) = resolve_row(project_path, name).ok()?;
+    let wakeup = Path::new(project_path).join(&hb.wakeup_path);
+    (hb.kind == k2_core::db::schema::HEARTBEAT_KIND && k2_core::workspace::own_file::outside_for_a_guest(project_path, &wakeup)).then_some(
+        "this heartbeat's WAKEUP.md is kept outside this workspace's folder, where your login doesn't reach. Ask an Admin or the owner to start it; its schedule goes on",
+    )
+}
+
 fn smart_launch_inner(
     project_path: &str,
     name: &str,
     catchup_of: Option<&str>,
     check: LeaseCheck<'_>,
 ) -> serde_json::Value {
+    if let Some(why) = outside_for_a_guest(project_path, name) {
+        return error_value("wakeup_outside_workspace", why, name);
+    }
     let actor = match check {
         LeaseCheck::Manual | LeaseCheck::App => crate::heartbeat_routes::request_actor(),
         LeaseCheck::Scheduled(_) => None,
