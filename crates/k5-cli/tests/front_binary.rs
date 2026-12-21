@@ -286,6 +286,7 @@ fn shell_family_line() -> Vec<OsString> {
 
 /// This PATH with no `k2-daemon` on it: each folder that has one replaced
 /// by a folder of links to its other files (made under `scratch`).
+#[cfg(not(k2_cli_no_bash))]
 fn path_without_daemon(scratch: &std::path::Path) -> String {
     let path = std::env::var("PATH").unwrap_or_default();
     let mut out = Vec::new();
@@ -322,6 +323,10 @@ fn path_without_daemon(scratch: &std::path::Path) -> String {
 /// verb's help page (`cli/text/help/third-party-notices.txt`), exit 0, and
 /// run no program: k5 prints the captured page (or hands a longer line to
 /// the shell), the same bytes, with or without a daemon program.
+///
+/// Under a name this brand retires with a notice, k5 writes that notice on
+/// stderr first, as for every command ([`called`]).
+#[cfg(not(k2_cli_no_bash))]
 #[test]
 fn third_party_notices_print_what_the_shell_prints() {
     let file = std::fs::read_to_string(common::cli_src().join("../../resources/third-party-notices.txt"))
@@ -347,6 +352,7 @@ fn third_party_notices_print_what_the_shell_prints() {
         stdout: file.clone(),
         stderr: String::new(),
     };
+    let missing = format!("{}: no k2-daemon program was found here", k2_client::brand::CLI_NAME);
     for form in forms {
         for no_port in [false, true] {
             for daemon_there in [true, false] {
@@ -357,12 +363,12 @@ fn third_party_notices_print_what_the_shell_prints() {
                     extra.extend([("K2_PORT", ""), ("K2_HOOK_TOKEN", "")]);
                 }
                 for name in ["k2", "k5"] {
-                    let mut called = extra.clone();
+                    let mut under = extra.clone();
                     if name == "k5" {
-                        called.push(("K5_CLI_CALLED_AS", "k5"));
+                        under.push(("K5_CLI_CALLED_AS", "k5"));
                     }
                     let what = format!("{form:?} as {name} (daemon program: {daemon_there}, no port: {no_port})");
-                    let bash = rig.bash(&args(form), &called);
+                    let bash = rig.bash(&args(form), &under);
                     if daemon_there {
                         assert_eq!(bash, printed, "bash cli/k2 {what}");
                     } else {
@@ -370,13 +376,13 @@ fn third_party_notices_print_what_the_shell_prints() {
                         assert_eq!(bash.stdout, "", "bash cli/k2 {what}");
                         assert_eq!(bash.stderr.lines().count(), 1, "bash cli/k2 {what}: {bash:?}");
                         assert!(
-                            bash.stderr.starts_with("k2: no k2-daemon program was found here")
+                            bash.stderr.starts_with(&missing)
                                 && bash.stderr.contains("k2-daemon --third-party-notices")
                                 && bash.stderr.contains("THIRD-PARTY-NOTICES.txt"),
                             "bash cli/k2 {what}: {bash:?}"
                         );
                     }
-                    assert_eq!(rig.front(name, &args(form), &extra), printed, "{name} {what}");
+                    assert_eq!(rig.front(name, &args(form), &extra), called(name, &printed), "{name} {what}");
                 }
             }
         }
@@ -410,12 +416,12 @@ fn third_party_notices_print_what_the_shell_prints() {
             let path = if daemon_there { &with_daemon_path } else { &no_daemon_path };
             let extra: Vec<(&str, &str)> = vec![("PATH", path.as_str()), ("K2_PORT", ""), ("K2_HOOK_TOKEN", "")];
             for name in ["k2", "k5"] {
-                let mut called = extra.clone();
+                let mut under = extra.clone();
                 if name == "k5" {
-                    called.push(("K5_CLI_CALLED_AS", "k5"));
+                    under.push(("K5_CLI_CALLED_AS", "k5"));
                 }
                 let what = format!("{form:?} as {name} (daemon program: {daemon_there})");
-                let bash = rig.bash(&args(form), &called);
+                let bash = rig.bash(&args(form), &under);
                 assert_eq!(bash.code, Some(0), "bash cli/k2 {what}: {bash:?}");
                 assert_eq!(bash.stderr, "", "bash cli/k2 {what}: nothing on stderr, no program run");
                 assert_ne!(bash.stdout, file, "bash cli/k2 {what} printed the list, not the help");
@@ -426,7 +432,7 @@ fn third_party_notices_print_what_the_shell_prints() {
                     bash.stdout.lines().next().is_some_and(|l| l.ends_with(" --third-party-notices")),
                     "bash cli/k2 {what}: not the help page: {bash:?}"
                 );
-                assert_eq!(rig.front(name, &args(form), &extra), bash, "{name} {what}");
+                assert_eq!(rig.front(name, &args(form), &extra), called(name, &bash), "{name} {what}");
             }
         }
     }
