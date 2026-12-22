@@ -417,3 +417,92 @@ fn real_pg_named_clusters_and_no_5432_cluster() {
     let failed: Vec<&String> = c.0.iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
+
+/// Each cluster's databases, asked directly (not through the stand-in).
+fn datnames(ops: &NoMainOps) -> BTreeMap<String, String> {
+    let made = ops.made.lock().unwrap().clone();
+    made.into_iter()
+        .map(|(n, p)| {
+            let o = ops.psql(p, &["-d", "postgres", "-tA"], Some(b"SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE NOT datistemplate;\n"));
+            let o = o.unwrap_or_else(|e| panic!("datnames({n}): {e}"));
+            (n, o)
+        })
+        .collect()
+}
+
+/// The upgrade of a box an older K5 left as [`field_box`] and that was
+/// worked around by hand with an empty `M/main` on 5432 (so pg_wrapper has
+/// a default again). What the new daemon does at its first boot (it reads
+/// the clusters, then polls) keeps it healthy, keeps each database on its
+/// own cluster, sends nothing but reads, and creates, moves or drops
+/// nothing; only the record of the database pg_wrapper sent to M/one says
+/// M/one now.
+#[test]
+#[ignore = "runs only with REALPG_NOMAIN=1 and Postgres binaries (a Linux compute job)"]
+fn real_pg_an_upgrade_after_an_empty_main_was_added_by_hand() {
+    let _home = k2_core::test_env::TempHome::new();
+    let _g = sql_server_test_lock();
+    let mut c = Checks(Vec::new());
+    let secrets = MemSecretStore::default();
+    let rig = field_box(&mut c, &secrets);
+    let ops = rig.ops;
+    // The workaround: an empty M/main on 5432, made outside K5; the older
+    // daemon's enable then ran through pg_wrapper's pick (5432).
+    ops.make("main", 5432).expect("an empty main on 5432");
+    set_status("running");
+    let before = datnames(ops);
+    ops.calls.lock().unwrap().clear();
+
+    // The new daemon's first boot: the clusters read, then the poller.
+    let folded = cluster::reconcile(ops);
+    c.check("the clusters are read", folded.as_ref().map(|_| ()).map_err(String::clone));
+    let h = crate::supervisor::refresh_health_with(ops);
+    c.check("healthy", want(h["state"] == "running", h.to_string()));
+    c.check("the records: main, one and two", want(ports_recorded() == [5432, 5433, 5434], format!("{:?}", cluster::list())));
+    for (db, on) in [("alpha", "one"), ("beta", "two"), ("ws_stray", "one")] {
+        c.check(
+            &format!("{db} is recorded on M/{on}"),
+            cluster::for_db(db).and_then(|cl| want(cl.label() == label(on), cl.label())),
+        );
+    }
+    let calls = ops.calls.lock().unwrap().clone();
+    c.check(
+        "only reads: the cluster list and named psql in postgres, never pg_wrapper",
+        want(
+            !calls.is_empty() && calls.iter().all(|l| l == "clusters" || (l.starts_with("psql --cluster ") && l.contains(" -d postgres"))),
+            format!("{calls:?}"),
+        ),
+    );
+    c.check(
+        "the poller asks the 5432 cluster, named",
+        want(calls.iter().any(|l| l.starts_with(&format!("psql --cluster {} -d postgres", m()))), format!("{calls:?}")),
+    );
+    c.check("no database made, moved or dropped", want(datnames(ops) == before, format!("{before:?} → {:?}", datnames(ops))));
+    let s = crate::supervisor::status_json(false);
+    c.check(
+        "status: the 5432 cluster's major for new databases, three clusters",
+        want(s["defaultMajorSource"] == "primary" && s["defaultCluster"].is_null() && s["clusters"].as_array().map(|a| a.len()) == Some(3), s.to_string()),
+    );
+    c.check(
+        "the doctor reads the major from the 5432 cluster, named",
+        want(crate::supervisor::doctor_with(ops)["liveMajor"] == m() && ops.bare_calls().is_empty(), format!("{:?}", ops.bare_calls())),
+    );
+    // A second boot changes nothing more.
+    ops.calls.lock().unwrap().clear();
+    let again = cluster::reconcile(ops).map(|v| v.len());
+    c.check("a second read: the same three records", want(again == Ok(3) && ports_recorded() == [5432, 5433, 5434], format!("{again:?}")));
+    c.check("a second read: still each on its own", cluster::for_db("ws_stray").and_then(|cl| want(cl.label() == label("one"), cl.label())));
+    for (p, name) in [(&rig.pa, "alpha"), (&rig.pb, "beta")] {
+        c.check(
+            &format!("{name}: its workspace's data answers"),
+            ops::store_put(ops, &secrets, p, "cards", "c1", &serde_json::json!({"t": name}))
+                .and_then(|_| ops::store_get(ops, &secrets, p, "cards", "c1", false))
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|v| want(v.to_string().contains(name), v.to_string())),
+        );
+    }
+    let _ = &rig.pd;
+    rig.done();
+    let failed: Vec<&String> = c.0.iter().filter(|(_, r)| r.is_err()).map(|(n, _)| n).collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}

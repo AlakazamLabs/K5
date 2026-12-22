@@ -259,6 +259,7 @@ ALLOWLIST=(
   "tests::real_pg_majors::real_pg_majors_side_by_side" # REALPG_MAJORS=1 in a throwaway container with Postgres 16 and 17
   "tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one" # REALPG_NAMED=1 and Postgres 17 binaries (it makes its own server)
   "tests::real_pg_no_main::real_pg_named_clusters_and_no_5432_cluster" # REALPG_NOMAIN=1 and Postgres 16 binaries (it makes its own servers)
+  "tests::real_pg_no_main::real_pg_an_upgrade_after_an_empty_main_was_added_by_hand" # REALPG_NOMAIN=1 and Postgres binaries (it makes its own servers)
   "tests::real_pg_query_errors::real_pg_query_errors_and_row_cap" # REALPG_QERR=1 and Postgres binaries (it makes its own server)
   "test_pg::string_setting_real_pg::real_pg_standard_strings_stay_on_for_k2" # REALPG_STRINGS=1 and Postgres binaries (it makes its own server)
   "prompt_watch::tests::the_cost_of_fifty_agents_at_a_prompt" # a measurement, run by hand
