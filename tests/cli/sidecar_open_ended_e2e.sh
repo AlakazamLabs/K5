@@ -26,15 +26,17 @@
 #      line), re-send the brief and deliver the message
 #   6. approvals: a new draft whose env approves tool calls by itself
 #      (GOOSE_MODE=auto) is refused, and an agent without skip power gets 403
-#      opening a harness whose preset env sets it
-#   7. a harness at a path of the person's own, outside any shim folder
+#      opening a harness whose preset env sets it, and a shipped goose it
+#      opens still asks (GOOSE_MODE=approve) after a v2/refresh
+#   7. k5 sessions new --cli <a custom harness>
+#   8. a harness at a path of the person's own, outside any shim folder
 #
 # Where the harness stands: a real person's harness is found by the full
 # path they draft it with, wherever it is. A test daemon starts programs
 # only from its shim folder (K2_TEST_AGENT_SHIM_DIR; with a temp HOME and
 # no shim folder, only system programs: crates/k2-core/src/terminal/
-# agent_spawn_guard.rs, resolve_program), so steps 1-6 keep the harness in
-# node_modules/.bin there, as tests/cli/model_e2e.sh does. Step 7 restarts
+# agent_spawn_guard.rs, resolve_program), so every step but the last keeps the harness in
+# node_modules/.bin there, as tests/cli/model_e2e.sh does. The last restarts
 # the daemon without the shim folder and with K2_TEST_ALLOW_REAL_AGENT=1,
 # the guard's own switch for this, and runs a copy from a folder of its own.
 # It ends with the PASS count of each step.
@@ -113,6 +115,10 @@ export K2_TEST_AGENT_SHIM_DIR="$SHIM"
 # daemon (and every session it starts) has.
 HARNESS="$SHIM/my-harness"
 mkdir -p "$SHIM" "$WORK/cli"
+# Goose, shipped: its program as npm would put it (a shim there counts as a
+# system install), the harness standing in for it.
+cp "$ROOT/tests/fakes/model/harness.py" "$SHIM/goose"
+chmod 755 "$SHIM/goose"
 # The no-power agent's own program (a claude Primary always runs with
 # --dangerously-skip-permissions): says what it started with, then reads.
 printf '#!/bin/sh\ncase "$1" in --version|-v|version) echo 0.0.0-shim; exit 0 ;; esac\nprintf "%%s\\n" "$@" >"%s/boss.argv"\nenv >"%s/boss.env"\nexec cat\n' "$WORK" "$WORK" >"$SHIM/boss-agent"
@@ -522,6 +528,28 @@ run owner sidecar stop plain --workspace boss
 [ "$rc" = 0 ] || fail "stop Boss's plain sidecar: exit $rc: $out"
 gone_within "$HPID" 15 "stop Boss's plain sidecar"
 ok "an agent without skip power opens a sidecar of my-fresh as it is"
+
+# A shipped goose the same agent opens asks before tool calls, and still
+# does after a refresh (and its process is a new one).
+m="$(mark)"
+run as_boss sidecar new gz --harness goose --json
+[ "$rc" = 0 ] || fail "Boss opens a goose sidecar: exit $rc: $out"
+json_is "Boss's goose" "$out" '.ok == true and .source == "shipped" and .harness == "goose"'
+GPG="$(jq -r '.paneGroupId // empty' <<<"$out")"
+[ -n "$GPG" ] || fail "Boss's goose: no paneGroupId: $out"
+await "$m" '.event == "start" and (.argv | index("session")) == 0' 20 "Boss's goose start"
+json_is "Boss's goose start" "$got" '.goose_mode == "approve"'
+GPID="$(jq -r .pid <<<"$got")"
+m="$(mark)"
+resp="$(curl -sS -X POST "http://127.0.0.1:$K2SO_PORT/cli/sessions/v2/refresh?token=$K2SO_TOKEN" -H 'content-type: application/json' \
+    -d "$(jq -nc --arg a "tab-$GPG" --arg c "$B" '{agent_name: $a, cwd: $c}')")" || fail "v2/refresh of Boss's goose: $resp"
+hasnt "$resp" '"error"'
+await "$m" '.event == "start" and .pid != '"$GPID"'' 30 "the refreshed goose's start"
+json_is "the refreshed goose" "$got" '.goose_mode == "approve"'
+gone_within "$GPID" 15 "the goose before its refresh"
+run owner sidecar stop gz --workspace boss
+[ "$rc" = 0 ] || fail "stop Boss's goose: exit $rc: $out"
+ok "a goose sidecar of an agent without skip power has GOOSE_MODE=approve, also after a v2/refresh"
 run owner preset set my-fresh --env GOOSE_MODE=auto
 [ "$rc" = 0 ] || fail "preset set my-fresh --env GOOSE_MODE=auto: exit $rc: $out"
 m="$(mark)"
@@ -531,8 +559,21 @@ has "$out" "GOOSE_MODE"; has "$out" "skips approvals"
 [ -z "$(since "$m" '.event == "start"')" ] || fail "the refused sidecar started: $(since "$m" '.event == "start"')"
 ok "with GOOSE_MODE=auto in its preset env, the same agent gets 403 and nothing starts"
 
+# ── sessions new ─────────────────────────────────────────────────────
+step "9. sessions new --cli <a custom harness>"
+m="$(mark)"
+run_split owner sessions new sn --cli my-local --json
+[ "$rc" = 0 ] || fail "sessions new sn --cli my-local: exit $rc: $out $err"
+json_is "sessions new sn" "$out" '.ok == true and .address == "'"$WS/sn"'" and .harness == "my-local" and .source == "profile"'
+await "$m" '.event == "start" and .session_id != null' 20 "sn's start"
+HPID="$(jq -r .pid <<<"$got")"
+run owner sessions stop sn
+[ "$rc" = 0 ] || fail "sessions stop sn: exit $rc: $out"
+gone_within "$HPID" 15 "sessions stop sn"
+ok "k5 sessions new --cli my-local opens it as a sidecar, and sessions stop stops it"
+
 # ── a path of one's own ──────────────────────────────────────────────
-step "9. a harness at a path of the person's own, outside the shim folder"
+step "10. a harness at a path of the person's own, outside the shim folder"
 OWN="$WORK/tools/bin/own-harness"
 mkdir -p "$(dirname "$OWN")"
 cp "$ROOT/tests/fakes/model/harness.py" "$OWN"

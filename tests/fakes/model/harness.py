@@ -4,7 +4,8 @@
 running the command it was told to run. Modelled on qwen.py.
 
 It takes --session-id <id> (a new chat), --resume <id> (an old one) and
---model <llm>, prints what it got on its screen, and writes every start,
+--model <llm> (as goose it gets --name <id> instead, and its GOOSE_MODE is
+logged), prints what it got on its screen, and writes every start,
 message, answer and stop as one JSON line to ~/.fake-harness/log.jsonl, so a
 test can tell what reached it: its argv, the LLM, the chat id, whether its
 model server (OPENAI_BASE_URL, e.g. tests/fakes/model/ollama.py) answered,
@@ -85,6 +86,8 @@ log(
     resumed_messages=len(said),
     base_url=base,
     api_key_set=bool(os.environ.get("OPENAI_API_KEY")),
+    # Standing in for Goose too: whether it would ask before a tool call.
+    goose_mode=os.environ.get("GOOSE_MODE"),
     served=served,
     served_error=served_error,
     cwd=os.getcwd(),
