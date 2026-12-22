@@ -10,6 +10,12 @@ import { useTip } from '@/lib/tip'
 import { registerDockAnchor, setTrayOpen, useSessionsDockStore } from '@/stores/sessions-dock'
 import './sessions-pane.css'
 
+/** The button's glyphs, px: the list and the needs-you triangle share one
+ *  box, the header's icon size, so the triangle reads as big and as heavy
+ *  as the list beside it (the status glyphs draw their ink in the same
+ *  24-unit box as Lucide's). */
+export const SESSIONS_BUTTON_ICON_PX = 15
+
 export function SessionsButtonView({
   floating,
   count,
@@ -40,13 +46,13 @@ export function SessionsButtonView({
       onClick={onToggle}
       className="self-center inline-flex items-center h-6 rounded-[var(--radius-field)] text-[11px] hover:bg-[var(--color-bg-hover)] transition-colors no-drag cursor-pointer flex-shrink-0"
     >
-      <ListIcon size={15} aria-hidden="true" />
+      <ListIcon size={SESSIONS_BUTTON_ICON_PX} aria-hidden="true" />
       <span data-sessions-button-count="" data-k2-float-label="">
         {count}
       </span>
       {needsYou > 0 ? (
         <span data-sessions-button-ny="" aria-hidden="true">
-          <StatusGlyph status="needs-you" size={12} />
+          <StatusGlyph status="needs-you" size={SESSIONS_BUTTON_ICON_PX} />
         </span>
       ) : null}
     </button>

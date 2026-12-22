@@ -30,6 +30,7 @@ export function useSessionsModel(
   const roster = useSessionRoster(room.scope, enabled ? projectId : null)
   const rows = useStore(room.activityView, (s) => s.rows)
   const unseenDone = useStore(room.activityView, (s) => s.unseenDone)
+  const supported = useStore(room.activityView, (s) => s.supported)
   // Unread is the window's own server's only (a Home room on another server
   // shows no dots, as everywhere else).
   const onWindowServer = room.scope.isWindowHost()
@@ -48,11 +49,11 @@ export function useSessionsModel(
         rows: roster.rows,
         ended: roster.ended,
         sidecars: roster.sidecars,
-        activity: { rows, unseenDone },
+        activity: { rows, unseenDone, supported },
         unread: (cid): UnreadEntry | null => (onWindowServer ? byKey[unreadKey('thread', cid)] ?? null : null),
         nowMs: now,
         primaryName,
       }),
-    [roster, rows, unseenDone, onWindowServer, byKey, now, primaryName],
+    [roster, rows, unseenDone, supported, onWindowServer, byKey, now, primaryName],
   )
 }

@@ -54,6 +54,24 @@ describe('the Sessions button', () => {
   })
 })
 
+describe('the Sessions button\'s needs-you triangle', () => {
+  it('is drawn in the list glyph\'s box, the header\'s icon size, not a row\'s smaller mark', () => {
+    render(<SessionsButtonView floating count={4} needsYou={1} open={false} onToggle={vi.fn()} />)
+    const b = screen.getByRole('button', { name: 'Sessions: 4, 1 needs you' })
+    const list = b.querySelector(':scope > svg')
+    const triangle = b.querySelector('[data-sessions-button-ny] svg')
+    expect(list, 'the list glyph').not.toBeNull()
+    expect(triangle, 'the triangle').not.toBeNull()
+    expect(list!.getAttribute('width')).toBe('15')
+    expect(triangle!.getAttribute('width')).toBe(list!.getAttribute('width'))
+    expect(triangle!.getAttribute('height')).toBe(list!.getAttribute('height'))
+    // Both draw their ink in the same 24-unit box, so the same box size is
+    // the same visual size.
+    expect(triangle!.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(list!.getAttribute('viewBox')).toBe('0 0 24 24')
+  })
+})
+
 describe('the tray', () => {
   function tray(over: Partial<React.ComponentProps<typeof SessionsTrayView>> = {}) {
     const props = {

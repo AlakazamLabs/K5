@@ -2,11 +2,17 @@
 //
 //   - the roster (`stores/session-roster.ts`): who is in the workspace, their
 //     role, CLI, title and addresses;
-//   - the activity view (`stores/activity.ts`), by the row's agent name: what
-//     each one is doing now. The roster's own state word only paints until
-//     the activity view has a row;
+//   - the activity view (`stores/activity.ts`), by the row's session, else
+//     its agent name: what each one is doing now, and whether it needs the
+//     person. That is the daemon's own Needs you, the one every agent row,
+//     tab and ring reads (`lib/agent-status.ts`: a row whose display is
+//     `waiting`), so it clears here when the daemon says the wait is over,
+//     whichever client answered. The roster's own state word only paints
+//     until the activity view is in: it is the daemon's word at the moment
+//     the roster was read, and nothing updates it after;
 //   - the unread store, by the row's Thread conversation: its unread count
-//     and any choice card waiting on the person ("Needs you").
+//     and the choice / secret cards waiting on the person. A waiting card
+//     is the amber waiting dot, as in every unread badge, never Needs you.
 //
 // Groups: Primary (the workspace's canonical session) first; then Sidecars,
 // which holds `sidecar` rows and `chat` rows (an agent a person launched from
@@ -55,6 +61,9 @@ export interface SessionItem {
    *  icon says that. */
   detail: string | null
   unread: number
+  /** Choice / secret cards in its Thread waiting on the person (the unread
+   *  store's `waiting`): the amber waiting dot, never Needs you. */
+  waitingCards: number
   unreadMuted: boolean
   unseen: 'done' | 'failed' | null
   cli: string | null
@@ -80,7 +89,10 @@ export interface SessionsModelInput {
   rows: readonly RosterRow[]
   ended: readonly RosterRow[]
   sidecars: { live: number; cap: number } | null
-  activity: Pick<ScopeActivity, 'rows' | 'unseenDone'>
+  /** `supported`: the daemon's activity view is in (its snapshot), so a
+   *  session with no row there has nothing going on. Absent or false: an
+   *  older server or not loaded yet, and the roster's word paints. */
+  activity: Pick<ScopeActivity, 'rows' | 'unseenDone'> & Partial<Pick<ScopeActivity, 'supported'>>
   /** The Thread conversation's read state (null: nothing unread). */
   unread: (conversationId: string) => UnreadEntry | null
   nowMs: number
@@ -124,13 +136,15 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
   // under the same name), then by its agent name.
   const live = ended ? null : (row.sessionId ? input.activity.rows.get(row.sessionId) : undefined) ?? rowForAgentName(input.activity, row.agentName)
   const read = row.conversationId ? input.unread(row.conversationId) : null
-  const waitingCard = (read?.waiting ?? 0) > 0
+  const waitingCards = read?.waiting ?? 0
   const unseen = ended ? null : agentUnseenOutcome(input.activity, row.agentName, row.sessionId)
+  // Needs you is the daemon's activity row and nothing else: the same
+  // `waiting` the rollup counts for the nav's triangle and ring.
   let state: SessionState
   if (ended) state = 'ended'
   else if (live) {
     state =
-      live.display === 'waiting' || waitingCard
+      live.display === 'waiting'
         ? 'needs-you'
         : live.display === 'working'
           ? 'working'
@@ -139,9 +153,12 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
             : live.display === 'unverifiable'
               ? 'no-update'
               : 'idle'
-  } else if (waitingCard || row.state === 'waiting') state = 'needs-you'
+  } else if (row.state === 'asleep') state = 'asleep'
+  // With the activity view in, a session it holds no row for is doing
+  // nothing: the roster's working / waiting was read before its row ended.
+  else if (input.activity.supported) state = 'idle'
+  else if (row.state === 'waiting') state = 'needs-you'
   else if (row.state === 'working') state = 'working'
-  else if (row.state === 'asleep') state = 'asleep'
   else state = 'idle'
   // A failed turn nobody has looked at yet outranks Monitoring, No update,
   // Idle and Asleep, in the nav's order: needs you > failed > monitoring > no
@@ -182,6 +199,7 @@ function item(row: RosterRow, input: SessionsModelInput, ended: boolean): Sessio
     tool: row.cli || row.preset || null,
     detail,
     unread: read?.unread ?? 0,
+    waitingCards,
     unreadMuted: read?.muted ?? false,
     unseen,
     cli: row.cli,

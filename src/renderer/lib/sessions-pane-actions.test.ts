@@ -7,7 +7,7 @@ import type { SessionItem } from './sessions-model'
 function item(over: Partial<SessionItem>): SessionItem {
   return {
     agentName: 'tab-pg1', kind: 'sidecar', role: 'sidecar', name: 'reviewer', address: 'website/reviewer', handle: 'reviewer',
-    state: 'idle', stateText: 'Idle 3m', age: null, tool: 'claude', detail: null, unread: 0, unreadMuted: false, unseen: null,
+    state: 'idle', stateText: 'Idle 3m', age: null, tool: 'claude', detail: null, unread: 0, waitingCards: 0, unreadMuted: false, unseen: null,
     cli: 'claude', model: null, paneGroupId: 'pg1', conversationId: 'c1', sessionId: 's1', ...over,
   }
 }

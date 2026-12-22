@@ -151,6 +151,9 @@ html[data-style="glass"] [data-session-row] { padding-left: 12px; border-radius:
    of line 1 but the mark (12px) and the unread dot. */
 [data-session-unread] { width: 7px; height: 7px; flex: none; border-radius: var(--radius-status); background: var(--color-accent); }
 [data-session-unread][data-muted] { background: var(--color-text-muted); }
+/* A card in its Thread waiting on the person: the unread badge's waiting
+   marker (needs-you amber), never the triangle. */
+[data-session-waiting] { width: 7px; height: 7px; flex: none; border-radius: var(--radius-status); background: var(--color-status-needs-you); }
 /* Line 1's right end: the state's mark alone. */
 [data-session-l1] [data-session-glyph] { margin-left: auto; }
 /* Line 2's right end: the state's word, and its time while it works. */

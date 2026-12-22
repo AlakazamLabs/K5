@@ -187,16 +187,39 @@ describe('sessions model', () => {
     expect(m.primary?.stateText).toBe('Idle 1m')
   })
 
-  it('guard: waiting card counts as Needs you', () => {
+  it('guard: Needs you is the daemon\'s activity row waiting, as on every agent row', () => {
     const byWaiting = buildSessionsModel(input({ activity: seed([act('tab-pg1', 'waiting')]) }))
     expect(byWaiting.all.find((s) => s.agentName === 'tab-pg1')?.state).toBe('needs-you')
     expect(byWaiting.all.find((s) => s.agentName === 'tab-pg1')?.stateText).toBe('Needs you')
+    expect(byWaiting.needsYou).toBe(1)
+  })
 
-    const byCard = buildSessionsModel(
+  it('a card waiting in its Thread is the waiting dot, never Needs you: the wait answered, the triangle goes', () => {
+    // The prompt was answered (here or on another client): the daemon's row
+    // is idle again. A card the agent also posted still waits in its Thread.
+    const m = buildSessionsModel(
       input({ activity: seed([act('tab-pg2', 'idle')]), unread: (id) => (id === 'c-run' ? unread(id, { waiting: 1 }) : null) }),
     )
-    expect(byCard.all.find((s) => s.agentName === 'tab-pg2')?.state).toBe('needs-you')
-    expect(byCard.needsYou).toBe(1)
+    const runner = m.all.find((s) => s.agentName === 'tab-pg2')!
+    expect(runner.state).toBe('idle')
+    expect(runner.stateText).not.toBe('Needs you')
+    expect(runner.waitingCards).toBe(1)
+    expect(m.needsYou).toBe(0)
+  })
+
+  it('once the activity view is in, the roster\'s first-paint "waiting" never outlasts it', () => {
+    // The roster was read while the prompt was open; the session's activity
+    // row has since gone. The daemon's view is the truth: nothing waits.
+    const stale = { ...REVIEWER, state: 'waiting', sessionId: 's-gone' }
+    const loaded = buildSessionsModel(input({ rows: [PRIMARY, stale], activity: { ...seed([]), supported: true } }))
+    expect(loaded.all.find((s) => s.agentName === 'tab-pg1')?.state).toBe('idle')
+    expect(loaded.needsYou).toBe(0)
+    // Before the view is in (or on a server without it) the word still paints.
+    const first = buildSessionsModel(input({ rows: [PRIMARY, stale] }))
+    expect(first.all.find((s) => s.agentName === 'tab-pg1')?.state).toBe('needs-you')
+    // Asleep is the roster's own (no live session), kept either way.
+    const asleep = buildSessionsModel(input({ rows: [{ ...PRIMARY, state: 'asleep' }], activity: { ...seed([]), supported: true } }))
+    expect(asleep.primary?.state).toBe('asleep')
   })
 
   it('guard: unread comes from the Thread conversation; muted is kept apart', () => {

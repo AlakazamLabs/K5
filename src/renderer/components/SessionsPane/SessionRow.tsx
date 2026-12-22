@@ -69,6 +69,24 @@ export function ToolName({ item }: { item: SessionItem }): React.JSX.Element | n
   )
 }
 
+/** The unread dot, and beside it the waiting marker: a choice / secret
+ *  card in its Thread waiting on the person, the needs-you amber dot every
+ *  unread badge draws for one (`UnreadBadge`). A card is never Needs you's
+ *  triangle: that is the daemon's activity, as on every agent row. */
+export function UnreadDot({ item }: { item: SessionItem }): React.JSX.Element | null {
+  if (item.unread <= 0 && item.waitingCards <= 0) return null
+  return (
+    <>
+      {item.waitingCards > 0 ? (
+        <span data-session-waiting={item.waitingCards} role="img" aria-label={`${item.waitingCards} waiting on you`} />
+      ) : null}
+      {item.unread > 0 ? (
+        <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
+      ) : null}
+    </>
+  )
+}
+
 /** The states the tray shows the nav's glyph for (the rest get its dot). */
 const TRAY_GLYPH: ReadonlySet<SessionState> = new Set(['needs-you', 'monitoring', 'no-update', 'failed'])
 
@@ -134,9 +152,7 @@ export function SessionRow({
             <MiddleName name={item.name} />
           </span>
           <ToolName item={item} />
-          {item.unread > 0 ? (
-            <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
-          ) : null}
+          <UnreadDot item={item} />
           <StateMark item={item} />
           <button
             type="button"
@@ -220,9 +236,7 @@ export function TrayRow({
             <MiddleName name={item.name} />
           </span>
           <ToolName item={item} />
-          {item.unread > 0 ? (
-            <span data-session-unread="" data-muted={item.unreadMuted ? '' : undefined} role="img" aria-label="Unread" />
-          ) : null}
+          <UnreadDot item={item} />
         </span>
         <span data-tray-state={item.state}>
           {glyph ? <StateMark item={item} /> : <i aria-hidden="true" />}
