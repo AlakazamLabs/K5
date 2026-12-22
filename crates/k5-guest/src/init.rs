@@ -48,10 +48,39 @@ fn mount(src: &str, dst: &str, fstype: &str, flags: libc::c_ulong, data: &str) -
     Ok(())
 }
 
+/// Descriptors 0, 1 and 2 are `/dev/null` and 3 holds a spare one (closed
+/// at exec), whatever the kernel left open. Everything this program opens
+/// then gets 4 or above: a child's stdio, set up before its `pre_exec`,
+/// never lands on a descriptor that code still uses, and neither does the
+/// pipe that reports a failed exec. No allocation (also safe after fork).
+pub(crate) fn low_fds() -> std::io::Result<()> {
+    let err = std::io::Error::last_os_error;
+    // SAFETY: a NUL-terminated path; the descriptors are only numbers here.
+    unsafe {
+        let fd = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        if fd < 0 {
+            return Err(err());
+        }
+        for t in 0..4 {
+            if t != fd && libc::dup2(fd, t) < 0 {
+                return Err(err());
+            }
+            if libc::fcntl(t, libc::F_SETFD, if t == 3 { libc::FD_CLOEXEC } else { 0 }) < 0 {
+                return Err(err());
+            }
+        }
+        if fd > 3 {
+            libc::close(fd);
+        }
+    }
+    Ok(())
+}
+
 fn filesystems() -> Result<(), String> {
     use libc::{MS_BIND, MS_NOATIME, MS_NODEV, MS_NOEXEC, MS_NOSUID, MS_RDONLY, MS_REMOUNT};
     mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, "")?;
     mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, "mode=0755")?;
+    low_fds().map_err(|e| format!("/dev/null on 0-3: {e}"))?;
     mount("/dev/vda", "/", "ext4", MS_REMOUNT | MS_NOATIME, "")?;
     mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "")?;
     mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0620,gid=5,ptmxmode=0666")?;
@@ -219,6 +248,59 @@ mod tests {
     fn toolchain_env_lines() {
         let v = env_lines("# c\nA=1\nB=x=y\n\nnope\n=z\n");
         assert_eq!(v, [("A".to_string(), "1".to_string()), ("B".to_string(), "x=y".to_string())]);
+    }
+
+    /// With 0-3 closed, as when the kernel finds no console: afterwards
+    /// 0-2 are /dev/null and kept at exec, 3 is /dev/null and closed at
+    /// exec, and the next descriptor opened is above them. In a child, so
+    /// this test's own descriptors stay as they are.
+    /// The forked child's checks; its exit code says which failed.
+    /// SAFETY: only close, open, dup2, fcntl and fstat (safe after fork).
+    unsafe fn low_fds_child(null: libc::dev_t) -> i32 {
+        for fd in 0..4 {
+            libc::close(fd);
+        }
+        if low_fds().is_err() {
+            return 10;
+        }
+        for fd in 0..4 {
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::fstat(fd, &mut st) != 0 || st.st_rdev != null {
+                return 20 + fd;
+            }
+            let cloexec = libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0;
+            if cloexec != (fd == 3) {
+                return 30 + fd;
+            }
+        }
+        let n = libc::open(c"/".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+        if n < 4 {
+            return 40 + n.max(0);
+        }
+        0
+    }
+
+    /// With 0-3 closed, as when the kernel finds no console: afterwards
+    /// 0-2 are /dev/null and kept at exec, 3 is /dev/null and closed at
+    /// exec, and the next descriptor opened is above them. In a child, so
+    /// this test's own descriptors stay as they are.
+    #[test]
+    fn low_descriptors_are_null_and_never_reused() {
+        // SAFETY: a zeroed stat buffer is valid; the child only runs
+        // `low_fds_child`, then _exit.
+        unsafe {
+            let mut null: libc::stat = std::mem::zeroed();
+            assert_eq!(libc::stat(c"/dev/null".as_ptr(), &mut null), 0);
+            let pid = libc::fork();
+            assert!(pid >= 0);
+            if pid == 0 {
+                libc::_exit(low_fds_child(null.st_rdev));
+            }
+            let mut st = 0;
+            assert_eq!(libc::waitpid(pid, &mut st, 0), pid);
+            assert!(libc::WIFEXITED(st), "{st}");
+            assert_eq!(libc::WEXITSTATUS(st), 0);
+        }
     }
 
     #[test]
