@@ -77,8 +77,8 @@ exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another proof is
 python3 -B "$here/testpins.py" check "$host" || exit 1
 [ "${net[0]}" = k5up ] && ip -d link show dev k5up 2>/dev/null | grep -q 'link-netns k5world' && ip -4 route get 1.2.3.4 | grep -q ' dev k5up ' || { echo "FAIL refused: UPLINK must be k5up, into k5world (world.sh up): the traffic here is for this box only"; exit 1; }
 trap finish EXIT; trap 'echo "FAIL cut off"; bad=1; exit 1' HUP INT TERM
-"$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; exit 1; }
-"$here/setup.sh" net-on "${net[@]}" > /dev/null || { echo "FAIL net-on"; exit 1; }
+"$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; bad=1; exit 1; }
+"$here/setup.sh" net-on "${net[@]}" > /dev/null || { echo "FAIL net-on"; bad=1; exit 1; }
 python3 -c "import re,sys; t=open('$CFG').read(); print(re.search(r'^\[microvm\.net\]\n(.*?)(?=^\[|\Z)', t, re.S|re.M)[1])" > $W/net.toml; mkdir -p $W/st; chmod 700 $W/st
 
 if on offer; then

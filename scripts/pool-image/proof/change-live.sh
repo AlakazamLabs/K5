@@ -60,8 +60,8 @@ exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another proof is
 python3 -B "$here/testpins.py" check "$host" || exit 1
 ip -d link show dev k5up 2>/dev/null | grep -q 'link-netns k5world' && ip -4 route get 1.2.3.4 | grep -q ' dev k5up ' || { echo "FAIL refused: no k5up into k5world (world.sh up): the traffic here is for this box only"; exit 1; }
 trap finish EXIT; trap 'echo "FAIL cut off"; bad=1; exit 1' HUP INT TERM
-"$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; exit 1; }
-"$here/setup.sh" net-on k5up 203.0.113.10 203.0.113.0/24 > /dev/null || { echo "FAIL net-on"; exit 1; }
+"$here/setup.sh" config "$host" > /dev/null && "$here/setup.sh" image "$img" "$ver" > /dev/null || { echo "FAIL config or image"; bad=1; exit 1; }
+"$here/setup.sh" net-on k5up 203.0.113.10 203.0.113.0/24 > /dev/null || { echo "FAIL net-on"; bad=1; exit 1; }
 row $([ "$(ready | cut -d' ' -f1)" = True ]; echo $?) "public is offered on k5up" "$(ready)"
 LOOP='while :; do timeout 2 bash -c "exec 3<>/dev/tcp/1.2.3.4/5002" && echo ok || echo LOST; sleep 0.1; done'
 
