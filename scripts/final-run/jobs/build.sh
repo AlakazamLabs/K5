@@ -33,6 +33,36 @@ export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/final-run-$FR_BRAND"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS="${FR_BUILD_JOBS:-$FR_CPUS}"
 G="${FR_GROUP:?}"
 find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# Incremental builds on a warm target. Cargo judges a workspace file by its
+# mtime, and every job's checkout is new, so every file looks changed and the
+# whole workspace rebuilds. The target folder keeps the tree (path -> blob) of
+# its last build: a file whose blob is the same gets an old fixed mtime (older
+# than any build, so cargo keeps what it built from it); a changed or new file
+# keeps the checkout's (newer than that build: rebuilt). A folder with no tree
+# yet (its first build, or one by an older tool) keeps every file new: all of it
+# rebuilds, never a stale object from a build whose sources nobody recorded.
+mkdir -p "$CARGO_TARGET_DIR"
+TREE="$CARGO_TARGET_DIR/final-run-tree.txt"
+git ls-files -s > "$HOME/tree.now" || fr_die "git ls-files"
+python3 - "$TREE" "$HOME/tree.now" > "$HOME/same.lst" <<'PY'
+import os, sys
+old = {}
+if os.path.exists(sys.argv[1]):
+    for l in open(sys.argv[1]):
+        meta, _, path = l.rstrip("\n").partition("\t")
+        old[path] = meta
+first = not old
+changed = 0
+for l in open(sys.argv[2]):
+    meta, _, path = l.rstrip("\n").partition("\t")
+    if not first and old.get(path) == meta:
+        print(path)
+    else:
+        changed += 1
+print(f"FR WARM {'no tree recorded here: everything rebuilds' if first else str(changed) + ' file(s) changed since its last build'}", file=sys.stderr)
+PY
+tr '\n' '\0' < "$HOME/same.lst" | xargs -0 touch -h -d @946684800 2>/dev/null
+fr_say "WARM target $(du -sh "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1), $(wc -l < "$HOME/same.lst" | tr -d ' ') files kept old"
 D="$CARGO_TARGET_DIR/debug"
 step() {
     local name="$1" t=$SECONDS; shift
@@ -83,6 +113,7 @@ if [ "$G" = daemon ]; then
     step bins-daemon-again cargo build --locked -p k2-daemon --bins
 fi
 echo "$ARCH" > "$CACHE/ARCHIVES"
+cp "$HOME/tree.now" "$TREE"   # this build's tree, for the next build in this folder
 ls -la "$CACHE" | sed 's/^/FR LS /'
 fr_say "SIZE $(du -sh "$CACHE" | cut -f1) target $(du -sh "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)"
 date -u +%FT%TZ > "$CACHE/DONE"
