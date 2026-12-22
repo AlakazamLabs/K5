@@ -60,12 +60,21 @@ describe('VoiceSection', () => {
 })
 
 describe('Instant self-view (0.47.8)', () => {
-  it('is off by default in the Mac app, and turning it on saves on', () => {
+  it('is on by default in the Mac app (prefs saved before it existed too), and turning it off saves off', () => {
     render(<VoiceSection />)
     const sw = screen.getByTestId('voice-instant-self-view')
-    expect(sw.getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByText(/your own camera shows as it always has/)).toBeTruthy()
+    expect(sw.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByText(/straight from the camera, as macOS draws it/)).toBeTruthy()
     fireEvent.click(sw)
+    expect(h.setPrefs).toHaveBeenCalledWith({ instantSelfView: false })
+  })
+
+  it('off says it shows as before, and turning it on saves on', () => {
+    h.prefs = { noiseRemoval: true, instantSelfView: false }
+    render(<VoiceSection />)
+    expect(screen.getByTestId('voice-instant-self-view').getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByText(/your own camera shows as it did before/)).toBeTruthy()
+    fireEvent.click(screen.getByTestId('voice-instant-self-view'))
     expect(h.setPrefs).toHaveBeenCalledWith({ instantSelfView: true })
   })
 

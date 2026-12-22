@@ -1,7 +1,7 @@
 // The preview's rules are used only by a platform module with a native
 // window: macOS today.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-//! Instant self-view (0.47.8, Settings → Voice, off by default): the pure
+//! Instant self-view (0.47.8, Settings → Voice, on by default): the pure
 //! rules of the zero-hop preview in the self-view's window, after the phone
 //! app's (K5 Companion's `K2SelfView.swift`).
 //!

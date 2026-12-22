@@ -212,7 +212,7 @@ function InCall({ call }: { call: VoiceCall }): React.JSX.Element | null {
   // Your camera in a native window of its own beside the call (macOS), from
   // the window that shows the call (lib/voice/native-self-view.ts).
   const camera = useStore(video.store, (s) => s.local.camera)
-  const instant = useVoice((s) => s.prefs.instantSelfView === true)
+  const instant = useVoice((s) => s.prefs.instantSelfView !== false)
   useNativeSelfViewWant(selfViewWanted(camera, useCallShowsHere()), { instant, cameraOff: camera === 'off' })
   // The call's window closed. Back to chat (not the OS's close) hands the
   // call back to the window that popped it out: its stage opens, and every

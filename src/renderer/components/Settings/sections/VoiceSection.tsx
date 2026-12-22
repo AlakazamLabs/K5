@@ -9,10 +9,11 @@
 // and at once mid-call. The web client has no native engine, so the switch
 // says it applies to the desktop app.
 //
-// Instant self-view (0.47.8, the Mac app only, off by default): the window
+// Instant self-view (0.47.8, the Mac app only, on by default): the window
 // with your own camera shows the camera's own preview, drawn by macOS
 // straight from the camera, instead of its frames passed along by K5's code.
-// Also this computer's choice, in the voice prefs.
+// Off shows your camera exactly as 0.47.6 did. Also this computer's choice,
+// in the voice prefs.
 
 import { Toggle } from '@/components/ui'
 import { isWebClient } from '@/lib/is-web'
@@ -50,7 +51,7 @@ export function instantSelfViewShown(): boolean {
 
 export function VoiceSection(): React.JSX.Element {
   const noiseRemoval = useVoice((s) => s.prefs.noiseRemoval)
-  const instant = useVoice((s) => s.prefs.instantSelfView === true)
+  const instant = useVoice((s) => s.prefs.instantSelfView !== false)
   const web = isWebClient()
 
   return (
@@ -97,7 +98,7 @@ export function VoiceSection(): React.JSX.Element {
             <div className={SETTING_ROW_HINT}>
               {instant
                 ? 'On: the window with your own camera shows it straight from the camera, as macOS draws it. Turn it off if the picture looks wrong.'
-                : 'Off: your own camera shows as it always has. On shows it straight from the camera, with no delay.'}
+                : 'Off: your own camera shows as it did before, a little behind. On shows it straight from the camera, with no delay.'}
             </div>
           </SettingSwitchRow>
         </SettingsGroup>

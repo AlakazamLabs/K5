@@ -31,7 +31,7 @@ import { PRODUCT_NAME } from '@/lib/brand'
 const REPORTED_KEY = 'k2.voice.reportedServers.v1'
 const PREFS_KEY = 'k2.voice.prefs.v1'
 
-const DEFAULT_PREFS: VoicePrefs = { inputDeviceId: null, outputDeviceId: null, joinMuted: false, noiseRemoval: true, instantSelfView: false }
+const DEFAULT_PREFS: VoicePrefs = { inputDeviceId: null, outputDeviceId: null, joinMuted: false, noiseRemoval: true, instantSelfView: true }
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -162,8 +162,8 @@ export const voice = createVoiceController({
     const saved = readJson<Partial<VoicePrefs>>(PREFS_KEY, {})
     // Noise removal is on unless the person turned it off (Sew 0.10.2): prefs
     // saved before it existed have no field, and anything but `false` is on.
-    // Instant self-view is off unless the person turned it on (0.47.8).
-    return { ...DEFAULT_PREFS, ...saved, noiseRemoval: saved.noiseRemoval !== false, instantSelfView: saved.instantSelfView === true }
+    // Instant self-view is on unless the person turned it off (0.47.8).
+    return { ...DEFAULT_PREFS, ...saved, noiseRemoval: saved.noiseRemoval !== false, instantSelfView: saved.instantSelfView !== false }
   },
   savePrefs: (p) => writeJson(PREFS_KEY, p),
   now: () => Date.now(),

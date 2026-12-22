@@ -21,7 +21,7 @@ pub mod provider;
 pub mod self_view;
 /// How old your own camera's picture is when shown (0.47.8, off by default).
 pub mod self_view_timing;
-/// Instant self-view's pure rules (0.47.8, off by default).
+/// Instant self-view's pure rules (0.47.8, on by default).
 pub mod self_view_instant;
 
 use provider::{K2Provider, SavedLogins};

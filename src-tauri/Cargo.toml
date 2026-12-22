@@ -271,7 +271,7 @@ native-voice = ["dep:tauri-plugin-sew-voice", "dep:zeroize"]
 # on the camera's own session. Needs tauri-plugin-sew-voice 0.9.6 or later (Sew
 # 0.11.6, kessel-video 0.1.9). In `default` since 0.47.8, so every build compiles and
 # tests it; it is used only with Settings → Voice → Instant self-view on (a runtime
-# gate, off by default: the self-view then draws the camera's frames as in 0.46.17).
+# gate, on by default; switched off, the self-view draws the camera's frames as in 0.46.17).
 native-self-view-preview = ["native-voice"]
 
 [dev-dependencies]

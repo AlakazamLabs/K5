@@ -15,7 +15,7 @@
 // closed by the person, the camera paused) the page's tile is there as
 // before. Never a blank tile.
 //
-// Instant self-view (0.47.8, Settings → Voice, the Mac app, off by default):
+// Instant self-view (0.47.8, Settings → Voice, the Mac app, on by default):
 // `instant` goes with each want, and the window then shows the camera's own
 // preview, drawn by macOS straight from the camera (Rust's
 // native_voice/self_view_instant.rs). `release` with a want that ends because

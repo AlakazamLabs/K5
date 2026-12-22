@@ -26,7 +26,7 @@
 //! display layer again (black until the next frame). The mirror is the
 //! preview connection's, set when the layer is made.
 //!
-//! Instant self-view (0.47.8, Settings → Voice, off by default; the rules in
+//! Instant self-view (0.47.8, Settings → Voice, on by default; the rules in
 //! `self_view_instant.rs`): only with it on does a `PreviewReady` make a
 //! layer. The frames then keep drawing under a new preview layer for its
 //! grace ([`PreviewGrace`]) before their layer hides; a sink that closes
