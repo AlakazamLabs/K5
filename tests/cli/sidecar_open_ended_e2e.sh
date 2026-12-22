@@ -579,8 +579,9 @@ mkdir -p "$(dirname "$OWN")"
 cp "$ROOT/tests/fakes/model/harness.py" "$OWN"
 chmod 755 "$OWN"
 # With the guard lifted, any claude the daemon would start by name is this
-# one, which says so: nothing of ours may start one here.
-printf '#!/bin/sh\necho "$@" >>"%s/claude-by-name"\nexit 1\n' "$WORK" >"$WORK/cli/claude"
+# one: it answers the daemon's version probe, and says so for anything else
+# (nothing of ours may start a claude here).
+printf '#!/bin/sh\ncase "$1" in --version|-v|version) echo 0.0.0-stub; exit 0 ;; esac\necho "$@" >>"%s/claude-by-name"\nexit 1\n' "$WORK" >"$WORK/cli/claude"
 chmod 755 "$WORK/cli/claude"
 unset K2_TEST_AGENT_SHIM_DIR
 export K2_TEST_ALLOW_REAL_AGENT=1
