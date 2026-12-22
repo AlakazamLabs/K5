@@ -460,13 +460,16 @@ index_build() {
     local node; node=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("node") or "")' "$OUT/jobs/$4/get.json" 2>/dev/null)
     [ -n "$node" ] || return 0
     mkdir -p "$(dirname "$INDEX")"; touch "$INDEX"
-    python3 - "$INDEX" "$1" <<'PY'
-import sys
-p, cache = sys.argv[1], sys.argv[2]
-keep = [l for l in open(p) if l.split("\t")[3:4] != [cache]]
-open(p, "w").writelines(keep)
+    # One line per (cache, node): the older one goes; written whole, then renamed into place.
+    python3 - "$INDEX" "$1" "$node" "$SHA" "$2" "$3" "$(date -u +%FT%TZ)" <<'PY'
+import os, sys
+p, cache, node, sha, brand, group, when = sys.argv[1:8]
+keep = [l for l in open(p) if l.rstrip("\n").split("\t")[3:5] != [cache, node]]
+keep.append("\t".join([sha, brand, group, cache, node, when]) + "\n")
+tmp = f"{p}.tmp.{os.getpid()}"
+open(tmp, "w").writelines(keep)
+os.replace(tmp, p)
 PY
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$SHA" "$2" "$3" "$1" "$node" "$(date -u +%FT%TZ)" >> "$INDEX"
 }
 
 # only_brand <b>: a targeted run's Rust and tests/cli jobs for one brand, on a kept
@@ -589,6 +592,15 @@ fi
 for p in ${all[@]+"${all[@]}"}; do wait "$p"; done
 log "all jobs ended after $(( (SECONDS - T0) / 60 ))m"
 trap - INT TERM
+# --keep-caches keeps every cache; its finished replica-1 builds still go in the index.
+if [ "$KEEP" = 1 ] && [ "$PLAN" = 0 ]; then
+    while IFS=$'\t' read -r c job; do
+        case "$job" in build-*-daemon1|build-*-k5cli1|build-*-core1)
+            grep -q '^FR BUILD DONE' "$OUT/jobs/$job/log.txt" 2>/dev/null || continue
+            bg="${job#build-}"; index_build "$c" "${bg%%-*}" "$(g="${bg#*-}"; echo "${g%1}")" "$job" ;;
+        esac
+    done < "$OUT/caches.txt"
+fi
 if [ "$KEEP" != 1 ] && [ "$PLAN" = 0 ]; then
     while IFS=$'\t' read -r c job; do
         [ -n "$c" ] || continue
