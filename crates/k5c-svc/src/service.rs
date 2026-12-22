@@ -835,6 +835,13 @@ impl Service {
             Ok(_) => Err("root's answer isn't Ready".into()),
             Err(e) => Err(format!("{}: {}", e.code, e.message)),
         };
+        // Admission and the starter count each VM's memory by root's word
+        // (root not ready: nothing starts, the last word stays). Set before
+        // the answer is kept: whoever takes the answer finds its memory
+        // counted.
+        if let Ok(o) = &r {
+            lock(&self.sched).set_root_memory(&o.memory);
+        }
         let mut last = lock(&self.ready);
         if last.as_ref().is_none_or(|(_, old)| *old != r) {
             log(&match &r {
@@ -844,11 +851,6 @@ impl Service {
         }
         *last = Some((Instant::now(), r.clone()));
         drop(last);
-        // Admission and the starter count each VM's memory by root's word
-        // from here on (root not ready: nothing starts, the last word stays).
-        if let Ok(o) = &r {
-            lock(&self.sched).set_root_memory(&o.memory);
-        }
         r
     }
 
