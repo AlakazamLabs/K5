@@ -168,7 +168,12 @@ echo "== A: an older client (no echo) is refused; the owner answers with it =="
 PW="k2test-robot-$RANDOM$RANDOM"
 st="$(post a "/cli/thread/answer?token=$(tok_of a)" "{\"addr\":\"$HA\",\"id\":\"$CARD\",\"secret\":\"robotuser:$PW\",\"disclosed\":\"1\"}")"
 [ "$st" = 409 ] || fail "no echo: $st $(cat "$SANDBOX/body")"
-b="$(cat "$SANDBOX/body")"; has "$b" "card_inject_unseen"; has "$b" " to answer this card"; hasnt "$b" "$PW"
+b="$(cat "$SANDBOX/body")"; has "$b" "card_inject_unseen"; hasnt "$b" "$PW"
+# K5 says K2 here: a known fault with a fix of its own on the list ("K5 says
+# Update K2 to answer this card"). Red in K5 until it lands, and says so.
+known=""; [ "$BRAND_CLI" = k5 ] && known="KNOWN RED in brand k5 until its fix lands (\"K5 says Update K2 to answer this card\"): "
+grep -Fq -- "Update $BRAND_NAME to answer this card" <<<"$b" \
+    || fail "${known}missing 'Update $BRAND_NAME to answer this card' in: $b"
 st="$(post a "/cli/thread/answer?token=$(tok_of a)" "{\"addr\":\"$HA\",\"id\":\"$CARD\",\"secret\":\"$PW\",\"disclosed\":\"1\",\"inject\":{\"dst\":\"basic\",\"fmt\":\"{}\"}}")"
 [ "$st" = 400 ] || fail "Basic without user: $st $(cat "$SANDBOX/body")"
 has "$(cat "$SANDBOX/body")" "basic_needs_user"; hasnt "$(cat "$SANDBOX/body")" "$PW"

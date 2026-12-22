@@ -185,7 +185,13 @@ for door in preview bundle pack unpack pack-cleanup; do
         # Admin, whatever Can clone says.
         expect_has "Can clone off: unpack needs an Admin (fs_needs_admin)" "$(cat "$SANDBOX/body")" "fs_needs_admin"
     else
-        expect_has "Can clone off: $door says clone_not_allowed" "$(cat "$SANDBOX/body")" "clone_not_allowed"
+        # K5's own link in .k2/skills (k2-cli to k5-cli) is refused as a way
+        # into the workspace's config before the clone gate answers: a known
+        # fault with a fix of its own on the list ("A Member can't clone a
+        # workspace in K5, even with Can clone on"). Red in K5 until it
+        # lands, and says so.
+        known=""; [ "$BRAND_CLI" = k5 ] && [ "$door" = bundle ] && known="KNOWN RED in brand k5 until its fix lands (\"A Member can't clone a workspace in K5, even with Can clone on\"): "
+        expect_has "${known}Can clone off: $door says clone_not_allowed" "$(cat "$SANDBOX/body")" "clone_not_allowed"
     fi
 done
 st="$(curl -s -o "$SANDBOX/body" -w '%{http_code}' "http://127.0.0.1:$PA/cli/clone/pack-status?token=$MEM&job_id=x")"
