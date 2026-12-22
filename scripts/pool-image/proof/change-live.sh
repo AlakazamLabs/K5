@@ -41,10 +41,12 @@ sees() { # FILE: root's service finds it at /usr/sbin/nft; none: the box's own
 finish() {
   trap '' HUP INT TERM; trap - EXIT
   [ ! -e $DROP/k5proof.conf ] || sees; rm -rf $SEEN
+  # livevm.py stops and releases its VM on TERM.
   for p in "${vms[@]}"; do kill -TERM "$p" 2>/dev/null; done; wait 2>/dev/null
   [ ! -f /usr/sbin/nft.k5real ] || mv /usr/sbin/nft.k5real /usr/sbin/nft
   rm -f /etc/modprobe.d/k5proof.conf /usr/local/libexec/k2-vm/jailer-stall; cmp -s $W/this $NODE || node $W/this
-  say "put back: net-off, unpin"
+  say "put back: clear, net-off, unpin"
+  "$here/setup.sh" clear || { echo "FAIL clear"; bad=1; }
   [ ! -d "$STATE/net" ] || "$here/setup.sh" net-off || { echo "FAIL net-off"; bad=1; }
   "$here/setup.sh" unpin "$host" "$ver" | grep -E '^(ok|FAIL)' || bad=1
   rm -rf "$W"; echo; echo "== change-live: $bad"; exit $bad

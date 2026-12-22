@@ -8,8 +8,10 @@ refuses to, and checks what came back and that nothing is left.
 The keys and the config are setup.sh's (testpins.py). The unpin_* rows change
 the config, so they run only when named: by `setup.sh unpin`. Root only, on a
 box with no tenants. --site (or $SITE) is the web site the network rows ask for
-one page (example.com). Prints ok or FAIL a row; exits 1 on any FAIL."""
-import argparse, glob, hashlib, json, math, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+one page (example.com). Prints ok or FAIL a row; exits 1 on any FAIL. On TERM
+or INT the row going on is cut off: what it started is stopped and released
+on the way out (its `finally`), then it says FAIL and exits 1."""
+import argparse, glob, hashlib, json, math, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rootplay, testpins
 from rootplay import Refused, Vm, make_grant, start_of
@@ -797,8 +799,24 @@ def unpin_all():
         report(e.code in ('vm_not_ready', 'not_configured'), '(c) a start is refused', e.answer)
 
 
+class Cut(BaseException):
+    """TERM or INT: not an Exception, so no row takes it for its own
+    failure and it unwinds every row's `finally`."""
+
+
+def cut(n, _frame):
+    # Once: the releases on the way out aren't cut off in turn.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise Cut(signal.Signals(n).name)
+
+
 def main():
     global o
+    # Not where the caller ignores them (setup.sh unpin's rows).
+    for n in (signal.SIGTERM, signal.SIGINT):
+        if signal.getsignal(n) is not signal.SIG_IGN:
+            signal.signal(n, cut)
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('--host', required=True)
     a.add_argument('--image', required=True)
@@ -813,15 +831,19 @@ def main():
     # Asked once: what the VM sends there and what is watched for are the same.
     o.site_ip = socket.gethostbyname(o.site) if o.public else ''
     print(f'== {time.strftime("%FT%TZ", time.gmtime())} {os.uname().nodename} kernel {os.uname().release} k2-node sha256 {hashlib.sha256(open("/usr/local/libexec/k2-node", "rb").read()).hexdigest()} image {o.image}; networks {rootplay.find(r, "networks")}', flush=True)
-    clean('before')
-    for n, f in ROWS:
-        if (n not in o.only.split(',') if o.only else n.startswith('unpin_')) or n in o.skip.split(','):
-            continue
-        print(f'-- {n}', flush=True)
-        try:
-            f()
-        except Exception as e:
-            report(False, n, f'{type(e).__name__}: {e}')
+    n = 'before'
+    try:
+        clean(n)
+        for n, f in ROWS:
+            if (n not in o.only.split(',') if o.only else n.startswith('unpin_')) or n in o.skip.split(','):
+                continue
+            print(f'-- {n}', flush=True)
+            try:
+                f()
+            except Exception as e:
+                report(False, n, f'{type(e).__name__}: {e}')
+    except Cut as e:
+        report(False, 'cut off', f'{e} in row {n}')
     print(f'== {len(fails)} FAIL' + (': ' + ', '.join(fails) if fails else ''))
     return 1 if fails else 0
 

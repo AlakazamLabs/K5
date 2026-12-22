@@ -54,8 +54,10 @@ status() { python3 -B -c "import sys; sys.path.insert(0,'$here'); import rootpla
 a=r.ask({'do':'vm_status','key':'$1'}); print(*(f'{k}={r.find(a,k)}' for k in ('loaded','active_state','result','main_code','main_status','oom_kills')))"; }
 finish() {
   trap '' HUP INT TERM; trap - EXIT
+  # livevm.py stops and releases its VM on TERM.
   for p in "${vms[@]}"; do kill -TERM "$p" 2>/dev/null; done; wait 2>/dev/null
-  say "put back: net-off, unpin"
+  say "put back: clear, net-off, unpin"
+  "$here/setup.sh" clear || { echo "FAIL clear"; bad=1; }
   [ ! -d "$STATE/net" ] || "$here/setup.sh" net-off || { echo "FAIL net-off"; bad=1; }
   "$here/setup.sh" unpin "$host" "$ver" | grep -E '^(ok|FAIL)' || bad=1
   rm -rf "$W"; echo; echo "== live: $bad"; exit $bad

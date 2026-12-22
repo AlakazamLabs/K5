@@ -21,14 +21,19 @@ begun= neton= child= bad=0
 step() { echo "#### $1"; shift; "$@" & child=$!; wait "$child"; local rc=$?; child=; [ $rc = 0 ] || { echo "FAIL this step exited $rc"; return 1; }; }
 finish() {
   trap '' HUP INT TERM; trap - EXIT
-  [ -z "$child" ] || { kill -TERM -- "-$child"; wait "$child"; echo "FAIL cut off"; } 2>/dev/null
+  # A step cut off gets TERM, its whole process group: matrix.py stops and
+  # releases the VM it has, and is waited for.
+  [ -z "$child" ] || { kill -TERM -- "-$child"; wait "$child"; } 2>/dev/null
+  # VMs first, then the network, then the keys: net-off compares with no
+  # VM tap left.
+  if [ -n "$begun" ]; then echo "#### clear"; "$here/setup.sh" clear || echo "FAIL clear"; fi
   if [ -n "$neton" ]; then echo "#### net-off"; "$here/setup.sh" net-off || echo "FAIL net-off"; fi
   if [ -n "$begun" ]; then echo "#### unpin"; "$here/setup.sh" unpin "$host" "$ver" || echo "FAIL unpin"; fi
   n=$(grep -c '^FAIL' "$LOG"); echo "#### run-all: $(grep -c '^ok' "$LOG") ok, $n FAIL"
   [ "$n" = 0 ] && [ -n "$begun" ]; exit
 }
 exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another run-all is going"; exit 1; }
-trap finish EXIT; trap 'exit 1' HUP INT TERM
+trap finish EXIT; trap 'echo "FAIL cut off"; exit 1' HUP INT TERM
 echo "== $(date -u +%FT%TZ) $(uname -nr) run-all $host $ver"
 step "may it run here" python3 -B "$here/testpins.py" check "$host" || exit 1
 begun=1
