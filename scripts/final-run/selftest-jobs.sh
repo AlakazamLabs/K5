@@ -54,5 +54,28 @@ case_ "a shard on a cache the node emptied (dropped over its disk share) refuses
 case_ "a tests/cli job on a cache the node emptied refuses and says so" "it is empty" cli.sh K2_JOB_CACHE="$T/c6" FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
 case_ "a shard on a cache no build ever held (no lock file) refuses" "no finished build" rust.sh K2_JOB_CACHE="$T/c5" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
 case_ "a tests/cli job with no cache refuses" "no finished build" cli.sh FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
+# A tests/cli job that runs: a script that leaves a stray file behind is undone, and the job's own
+# results table survives it (the undo removed fr-out/ and every result after the first).
+mkdir -p "$T/repo2/tests/cli"
+printf '#!/bin/bash\necho stray > stray.txt\nexit 0\n' > "$T/repo2/tests/cli/a_leaves_a_file.sh"
+printf '#!/bin/bash\nexit 0\n' > "$T/repo2/tests/cli/b_ok.sh"
+( cd "$T/repo2" && git init -q && git add -A && git -c user.email=t@example.invalid -c user.name=t commit -q -m one ) || { echo "selftest-jobs: git setup failed"; exit 1; }
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/bun"; chmod +x "$T/bin/bun"
+printf '#!/bin/sh\n[ "$1" = -k ] && shift 2\nshift\nexec "$@"\n' > "$T/bin/timeout"; chmod +x "$T/bin/timeout"
+mkcache "$T/c7" "$(git -C "$T/repo2" rev-parse HEAD)" 1 k2; mkdir -p "$T/c7/bins/debug"
+n=$((n + 1)); rm -f "$T/called"
+out=$(cd "$T/repo2" && env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T" FR_NO_TICKER=1 K2_JOB_CACHE="$T/c7" FR_BRAND=k2 FR_PART=1/1 bash -c "$(cat "$HERE/jobs/common.sh" "$HERE/jobs/cli.sh")" 2>&1 </dev/null); rc=$?
+rows=$(wc -l < "$T/repo2/fr-out/cli.tsv" 2>/dev/null | tr -d ' ')
+printf "%s\n" "$out" | tail -5 >&2
+if [ "$rc" = 0 ] && [ "$rows" = 4 ] && [ ! -e "$T/repo2/stray.txt" ] && ! printf '%s' "$out" | grep -q 'No such file'; then
+    echo "ok   a tests/cli job keeps its results table when a script leaves files behind (4 rows of 4 runs, the stray file undone)"
+else bad=$((bad + 1)); echo "FAIL a tests/cli job keeps its results table (exit $rc, rows ${rows:-none}; $(printf '%s' "$out" | grep -E 'FATAL|No such' | head -2 | tr '\n' ' '))"; fi
+# A table that can't be written is the job's failure at once, never a quiet loss.
+printf '#!/bin/bash\nrm -rf fr-out; : > fr-out\nexit 0\n' > "$T/repo2/tests/cli/a_leaves_a_file.sh"; git -C "$T/repo2" -c user.email=t@example.invalid -c user.name=t commit -qam two
+echo "$(git -C "$T/repo2" rev-parse HEAD)" > "$T/c7/COMMIT"
+n=$((n + 1))
+out=$(cd "$T/repo2" && env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T" FR_NO_TICKER=1 K2_JOB_CACHE="$T/c7" FR_BRAND=k2 FR_PART=1/1 bash -c "$(cat "$HERE/jobs/common.sh" "$HERE/jobs/cli.sh")" 2>&1 </dev/null); rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q "results table"; then echo "ok   a tests/cli job whose results table can't be written fails loudly"
+else bad=$((bad + 1)); echo "FAIL a tests/cli job whose results table can't be written (exit $rc; $(printf '%s' "$out" | grep FATAL | head -1))"; fi
 echo "selftest-jobs: $((n - bad)) of $n as expected"
 [ "$bad" = 0 ]

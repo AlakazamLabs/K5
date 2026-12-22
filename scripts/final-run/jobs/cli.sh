@@ -56,7 +56,7 @@ if [ -n "${FR_LIST:-}" ]; then
 else
     for t in "${ALL[@]}"; do k=$((k + 1)); [ $(( (k - 1) % N + 1 )) -eq "$I" ] && MINE+=("$t"); done
 fi
-[ "$I" = 1 ] && for t in "${LEFT[@]}"; do fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; done
+[ "$I" = 1 ] && for t in ${LEFT[@]+"${LEFT[@]}"}; do fr_say "CLI LEFTOUT $t | a help-page suite: run by a person"; done
 [ ${#MINE[@]} -gt 0 ] || fr_die "no script to run in this share (part $FR_PART${FR_LIST:+, list $FR_LIST})"
 # Every run this share makes (a script in each of its modes), for the counter to check against.
 RUNS=0
@@ -80,13 +80,15 @@ fi
 # What the tree looks like before any script: a script that changes it is
 # named, and the change undone before the next one.
 cp -a tests/cli "$HOME/cli-pristine"
-git status --porcelain > "$HOME/tree0" 2>/dev/null
+git status --porcelain 2>/dev/null | grep -vE '^.. fr-out(/|$)' > "$HOME/tree0"
 restore() {
-    git status --porcelain 2>/dev/null > "$HOME/tree1"
+    git status --porcelain 2>/dev/null | grep -vE '^.. fr-out(/|$)' > "$HOME/tree1"
     cmp -s "$HOME/tree0" "$HOME/tree1" && return 0
     fr_say "CLI TREECHANGED $1 | $(comm -13 <(sort "$HOME/tree0") <(sort "$HOME/tree1") | head -5 | tr '\n' ';')"
     comm -13 <(sort "$HOME/tree0") <(sort "$HOME/tree1") | while IFS= read -r l; do
         f="${l:3}"
+        # The job's own results folder is not the script's change (git shows it once it has a file).
+        case "$f" in fr-out|fr-out/*) continue ;; esac
         case "$l" in
             '??'*) rm -rf -- "$f" ;;
             *) case "$f" in tests/cli/*) cp "$HOME/cli-pristine/${f#tests/cli/}" "$f" ;; *) git show "HEAD:$f" > "$f" ;; esac ;;
@@ -116,7 +118,8 @@ run() { # run <script> <mode>
     elif [ $r = 124 ] || [ $r = 137 ]; then res=timeout
     else res=fail; fi
     [ "$res" = pass ] || fr_red
-    printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$mode" "$res" "$((SECONDS - s))" "$r" >> "$FR_OUT/cli.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$mode" "$res" "$((SECONDS - s))" "$r" >> "$FR_OUT/cli.tsv" \
+        || fr_die "the results table $FR_OUT/cli.tsv can't be written (after $t, $mode)"
     fr_say "CLI RESULT $t | $BR $mode | $res | exit $r | $((SECONDS - s))s"
     if [ "$res" != pass ]; then
         { grep -E '^ *(FAIL|not ok)|FAIL:|FAILED:' "$HOME/o.log" | head -10; echo "... last lines:"; tail -4 "$HOME/o.log"; } \
@@ -130,5 +133,8 @@ for t in "${MINE[@]}"; do
     elif [ "$BR" = k2 ]; then run "$t" bash; run "$t" binary
     else run "$t" binary; fi
 done
+# The table must hold every run this share made: a lost or short table is the job's failure.
+rows=$(wc -l < "$FR_OUT/cli.tsv" 2>/dev/null | tr -d ' ')
+[ "${rows:-0}" = "$RUNS" ] || fr_die "the results table has ${rows:-no} rows of $RUNS runs ($FR_OUT/cli.tsv)"
 fr_say "JOB DONE cli after ${SECONDS}s (exit $FR_RC)"
 exit "$FR_RC"
