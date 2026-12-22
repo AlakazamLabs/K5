@@ -330,6 +330,13 @@ impl Live {
             }
         }
     }
+    /// From its Ready to when its stream was last seen open; `None` before
+    /// the Ready and once the session has ended.
+    fn ran_ms(&self) -> Option<u64> {
+        let ready = *self.ready.get()?;
+        let open = lock(&self.stream).as_ref().map(|(_, at)| *at)?;
+        Some(open.saturating_duration_since(ready).as_millis() as u64)
+    }
     fn tell(&self) {
         self.news.send_modify(|_| {});
     }
@@ -1579,7 +1586,9 @@ impl Service {
             }
             if beat.elapsed() >= self.tune.heartbeat {
                 beat = Instant::now();
-                let ran: Vec<(String, u64)> = open.iter().filter_map(|l| l.ready.get().map(|r| (l.id.clone(), r.elapsed().as_millis() as u64))).collect();
+                // Up to when its stream was last seen open, as the session
+                // counts: not the time its VM takes to be stopped after it.
+                let ran: Vec<(String, u64)> = open.iter().filter_map(|l| l.ran_ms().map(|ms| (l.id.clone(), ms))).collect();
                 if !ran.is_empty() {
                     if let Err(e) = self.store.heartbeat(&ran) {
                         log(&format!("heartbeat: {e}"));

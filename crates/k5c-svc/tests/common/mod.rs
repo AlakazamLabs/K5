@@ -67,6 +67,8 @@ pub struct St {
     pub unit: UnitStatus,
     pub unit_refused: bool,
     pub unit_delay: Duration,
+    /// How long root takes to stop a VM.
+    pub stop_delay: Duration,
     /// How long root takes to say it is ready.
     pub ready_delay: Duration,
     /// This many starts are refused as root does when `max_vms` VMs run:
@@ -127,6 +129,7 @@ impl Root {
             unit: unit("active", "exited", "success", 1, 0),
             unit_refused: false,
             unit_delay: Duration::ZERO,
+            stop_delay: Duration::ZERO,
             ready_delay: Duration::ZERO,
             full: 0,
             real_guest: None,
@@ -153,6 +156,10 @@ impl Root {
         let fds = if matches!(job, JobOp::VmStart(_)) { k2_node::admin::fdpass::recv_fds(&s).unwrap() } else { vec![] };
         if matches!(job, JobOp::VmStatus { .. }) {
             let d = self.st().unit_delay;
+            std::thread::sleep(d);
+        }
+        if matches!(job, JobOp::VmStop { .. }) {
+            let d = self.st().stop_delay;
             std::thread::sleep(d);
         }
         if matches!(job, JobOp::Ready) {

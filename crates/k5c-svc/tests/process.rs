@@ -88,6 +88,35 @@ fn ok(s: &Setup, words: &[&str]) -> String {
     String::from_utf8(o.stdout).unwrap()
 }
 
+/// A run whose VM ended early, and whose VM root is slow to stop, is
+/// counted up to its VM's end: a restart in between finds it ended early, not
+/// past its time limit, and it is free.
+#[test]
+fn a_restart_while_a_vm_is_being_stopped_counts_the_run_to_its_end() {
+    let (s, mut c) = fixed("proc-slowstop", 1);
+    ok(&s, &["open"]);
+    let acct = ok(&s, &["account", "add", "--issuer", "k5.dev", "--id", "u1"]).trim().to_string();
+    c.token = ok(&s, &["token", "mint", "--account", &acct]).trim().to_string();
+    let mut p = Proc::new(&s.config);
+    p.listening();
+    s.root.st().stop_delay = Duration::from_secs(25);
+    let r = c.post(&json!({ "argv": ["die"], "size": "s", "timeout_secs": 1 }));
+    assert_eq!(r.status, 201, "{r:?}");
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    // Asked how its VM ended; the stop comes next, and takes its time.
+    wait_for("root is asked about its VM", || s.root.st().ops.iter().any(|o| o.starts_with("VmStatus")));
+    // Two heartbeats (5 s apart) while the stop goes on, then SIGKILL.
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(!s.root.st().ops.iter().any(|o| o.starts_with("VmStop")), "the stop is still under way");
+    assert_eq!(c.see(&id)["state"], "running", "its end isn't written yet");
+    p.crash();
+    s.root.st().stop_delay = Duration::ZERO;
+    let p = Proc::new(&s.config);
+    p.listening();
+    let e = c.ended(&id);
+    assert_eq!((&e["outcome"], &e["reason"], &e["billed_secs"]), (&json!("failed"), &json!("service_restarted"), &json!(0)), "{e}");
+}
+
 #[test]
 fn a_crash_ends_open_runs_releases_their_vms_and_closes_the_ledger() {
     let (s, mut c) = fixed("proc-crash", 2);
