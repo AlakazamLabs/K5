@@ -219,7 +219,7 @@ fn switch_matrix(tag: &str, caller: fn(&str) -> Who) {
         ("/cli/app/config", true, ghost.clone(), Held, Run, Run),
         ("/cli/app/uninstall", true, ghost.clone(), Held, Run, Run),
         ("/cli/app/link/rotate", true, ghost.clone(), Held, Run, Run),
-        ("/cli/app/exec", true, ghost.clone(), Held, Run, Run),
+        ("/cli/app/exec", true, json!({"app": "ghost-app", "argv": ["true"]}), Held, Run, Run),
         // Lowering a quota is narrowing.
         ("/cli/app/quota/set", true, json!({"app": "jobs", "rps": 10}), Held, Run, Run),
         // Budgets inside the default limits (limits.rs): switch 1 applies
@@ -875,4 +875,87 @@ fn shell_tab_seal_rotate_is_refused() {
     says_ask_a_person(&v);
     let (st, v) = call("/cli/app/seal/rotate", &Who::Owner, json!({"app": "plain"}));
     assert_eq!((st, code(&v)), (409, "signout_confirm_required"), "the owner is past the caller check: {v}");
+}
+
+/// A held change names its App: a shell tab (or an agent) without "Build
+/// and run Apps" can't file one for another workspace's App; for its own
+/// it is held. Bite: file it with no App when the App isn't the caller's.
+#[test]
+fn a_held_change_for_another_workspaces_app_is_refused_at_filing() {
+    let f = fx("heldother");
+    set_level(&f.ws_a, Level::Off);
+    for who in [shell(&f.ws_a), agent(&f.ws_a)] {
+        let (st, v) = call("/cli/app/exec", &who, json!({"app": "other", "argv": ["id"]}));
+        assert_eq!((st, code(&v)), (404, "app_not_found"), "{who:?}: {v}");
+        let (st, v) = call("/cli/app/exec", &who, json!({"app": "jobs", "argv": ["id"]}));
+        assert_eq!((st, v["status"].as_str()), (202, Some("held")), "{who:?}: its own App: {v}");
+    }
+    let h = k2_core::db::shared();
+    let conn = h.lock();
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM app_widenings WHERE app_label = 'other'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0, "nothing filed for the other workspace's App");
+}
+
+/// An approved held change runs as the one who asked: a shell tab's as its
+/// workspace, so it can't reach another workspace's App even when the
+/// request names one; its own App's change applies. Bite: run a non-agent
+/// asker's request as the owner.
+#[test]
+fn an_approved_held_change_from_a_shell_runs_as_its_workspace() {
+    let f = fx("heldshell");
+    let _pool = super::admission::pool_for_test(64 << 30);
+    set_level(&f.ws_a, Level::Off);
+    let row = |app: &str| {
+        let h = k2_core::db::shared();
+        let conn = h.lock();
+        store::get_app(&conn, app).unwrap().unwrap()
+    };
+    let held = |app: &str| {
+        let r = super::approvals::file(&super::approvals::Filing {
+            who: &shell(&f.ws_a),
+            kind: reqs::KIND_MANAGE,
+            app: Some(&row(app)),
+            label: app,
+            workspace: &f.ws_a,
+            body: json!({ "route": "/cli/app/config", "body": { "app": app, "memory": "512M" } }),
+            diff: json!({ "lines": [], "route": "/cli/app/config" }),
+            summary: format!("config {app}"),
+            reasons: vec![],
+            reason: None,
+        })
+        .expect("filed");
+        r.id
+    };
+    let other = held("other");
+    let answer = approve_as_owner(&other);
+    assert_eq!(mem("other"), Some(256 << 20), "another workspace's App is unchanged: {answer:?}");
+    assert!(format!("{answer:?}").contains("app_not_found"), "refused as the shell's workspace: {answer:?}");
+    let own = held("plain");
+    let answer = approve_as_owner(&own).expect("its own App");
+    assert_eq!(mem("plain"), Some(512 << 20), "its own App's change applies: {answer}");
+}
+
+/// The card says what will run: an exec's command, a data change's paths,
+/// a config change's setting names (never their values).
+#[test]
+fn a_held_changes_card_names_what_it_runs() {
+    let f = fx("heldcard");
+    set_level(&f.ws_a, Level::Off);
+    for who in [shell(&f.ws_a), agent(&f.ws_a)] {
+        let (st, v) = call("/cli/app/exec", &who, json!({"app": "jobs", "argv": ["sh", "-c", "rm -rf /data"]}));
+        assert_eq!(st, 202, "{v}");
+        let summary = v["request"]["summary"].as_str().expect("summary");
+        assert!(summary.contains("sh -c 'rm -rf /data'"), "{who:?}: {summary}");
+        assert!(v["diff"]["lines"].to_string().contains("runs: sh -c 'rm -rf /data'"), "{who:?}: {v}");
+        let (st, v) = call("/cli/app/data/rm", &who, json!({"app": "jobs", "path": "var/old", "recursive": true}));
+        assert_eq!(st, 202, "{v}");
+        assert!(v["request"]["summary"].as_str().unwrap().contains("removes var/old and everything in it"), "{v}");
+        let (st, v) = call("/cli/app/config", &who, json!({"app": "jobs", "memory": "3G", "cpuWeight": 400}));
+        assert_eq!(st, 202, "{v}");
+        let summary = v["request"]["summary"].as_str().unwrap();
+        assert!(summary.contains("changes: cpuWeight, memory") && !summary.contains("3G"), "names, never values: {summary}");
+    }
+    // An exec with no command is nothing to approve.
+    let (st, v) = call("/cli/app/exec", &shell(&f.ws_a), json!({"app": "jobs"}));
+    assert_eq!((st, code(&v)), (400, "bad_request"), "{v}");
 }

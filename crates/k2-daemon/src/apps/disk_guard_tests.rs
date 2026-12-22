@@ -403,7 +403,7 @@ fn an_agents_override_is_held_and_replays_when_the_owner_approves() {
 // ── 11: critical, and people's held overrides ────────────────────────
 
 #[test]
-fn at_critical_every_override_waits_and_peoples_requests_replay_as_the_owner() {
+fn at_critical_every_override_waits_and_peoples_requests_replay_as_who_asked() {
     let f = fx("people");
     f.free(CRITICAL_FREE);
     // The owner token at critical: held, then replayed as the owner.
@@ -414,12 +414,23 @@ fn at_critical_every_override_waits_and_peoples_requests_replay_as_the_owner() {
     let out = approve(v["request"]["id"].as_str().unwrap());
     assert_eq!((out["status"].as_str(), out["result"]["applied"].as_str()), (Some("approved"), Some("/cli/app/deploy")), "{out}");
 
-    // An Admin login at refuse: held, replayed as the owner.
+    // An Admin login at refuse: held, replayed as that login (its role as
+    // it is at the approval).
     f.free(REFUSE_FREE);
+    k2_core::connect_users::add_user("admin", "correct-horse-battery-staple-1").expect("the Admin login");
+    k2_core::connect_users::set_role("admin", Role::Admin).expect("its role");
     let (st, v) = call("/cli/app/deploy", &login(Role::Admin), json!({ "app": "jobs", "seed": SEED_CAPS, "diskOverride": "admin ask" }));
     assert_eq!((st, v["kind"].as_str()), (202, Some("manage")), "{v}");
+    assert_eq!(v["request"]["requestedBy"], "user:admin", "{v}");
     let out = approve(v["request"]["id"].as_str().unwrap());
     assert_eq!((out["status"].as_str(), out["result"]["applied"].as_str()), (Some("approved"), Some("/cli/app/deploy")), "{out}");
+    // A login gone before the approval: nothing runs in its name.
+    let (st, v) = call("/cli/app/deploy", &login(Role::Admin), json!({ "app": "jobs", "seed": SEED_CAPS, "diskOverride": "admin ask again" }));
+    assert_eq!((st, v["kind"].as_str()), (202, Some("manage")), "{v}");
+    k2_core::connect_users::remove_user("admin").expect("removed");
+    let out = approve(v["request"]["id"].as_str().unwrap());
+    assert_eq!(out["status"], "failed", "{out}");
+    assert!(out["error"]["hint"].as_str().unwrap_or_default().contains("no longer on this server"), "{out}");
 
     // A K2 shell tab is its workspace's agent: held, never applied at
     // once, filed for the tab's workspace.

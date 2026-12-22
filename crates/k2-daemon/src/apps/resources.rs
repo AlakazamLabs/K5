@@ -725,7 +725,9 @@ pub(crate) fn app_gate(
                 label,
                 workspace,
                 body: json!({ "route": route, "body": b }),
-                diff: json!({ "lines": [format!("{CLI_NAME} app {action} {label} --disk-override \"{reason}\"")], "route": route }),
+                diff: json!({ "lines": std::iter::once(format!("{CLI_NAME} app {action} {label} --disk-override \"{reason}\""))
+                    .chain(super::approvals::shown(route, body)?)
+                    .collect::<Vec<_>>(), "route": route }),
                 summary: format!("{action} {label} past the disk guard"),
                 reasons: hold_reasons(&finding, action, &reason),
                 reason: Some(&reason),

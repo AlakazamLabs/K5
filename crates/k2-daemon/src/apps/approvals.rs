@@ -884,17 +884,10 @@ fn apply_door(r: &reqs::AppRequest, by: &str) -> R<J> {
                 .chain(std::iter::once(&super::agent_grants::TEST_GUEST_ADD))
                 .find(|p| **p == route)
                 .ok_or_else(|| no(dcodes::BAD_REQUEST, 400, format!("'{route}' is not a held App change")))?;
-            // An agent's request replays as that agent. A person's (the
-            // owner token at critical, an Admin login, a K2 shell tab) has
-            // no agent to replay as: the owner approved it in person, so
-            // it runs as the owner (as `publish_routes::run_approved` does;
-            // prd-app-resources-disk-guard-v1 §8 step 4).
-            let who = if r.requested_by.starts_with("agent:") {
-                let ws = r.requester_workspace.clone().ok_or_else(|| no(dcodes::BAD_REQUEST, 400, "the held request has no requesting workspace"))?;
-                Who::Agent { project_id: ws, session_id: r.requester_session.clone().unwrap_or_default() }
-            } else {
-                Who::Owner
-            };
+            // It runs as the one who asked (an agent, a shell tab, a login),
+            // read again now, never with more than that one may do; only the
+            // owner's own request runs as the owner.
+            let who = replay_as(r)?;
             let body = r.body.get("body").cloned().unwrap_or_else(|| json!({}));
             let resp = with_manage_approved(|| super::routes::handle(route, who, body.to_string().as_bytes(), &HashMap::new()));
             let mut v: J = serde_json::from_str(&resp.body).unwrap_or(J::Null);
@@ -974,6 +967,78 @@ thread_local! {
     static MANAGE_APPROVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Who an approved held `manage` request runs as: the one who asked. An
+/// agent or a shell tab as its workspace's passport, a login with its role
+/// as it is now (gone: refused), the owner token or an Owner's login as the
+/// owner. Anyone else: refused.
+fn replay_as(r: &reqs::AppRequest) -> R<Who> {
+    let by = r.requested_by.as_str();
+    let passport = || -> R<(String, String)> {
+        let ws = r.requester_workspace.clone().ok_or_else(|| no(dcodes::BAD_REQUEST, 400, "the held request has no requesting workspace"))?;
+        Ok((ws, r.requester_session.clone().unwrap_or_default()))
+    };
+    if by.starts_with("agent:") {
+        let (project_id, session_id) = passport()?;
+        return Ok(Who::Agent { project_id, session_id });
+    }
+    if by.starts_with("shell:") {
+        let (project_id, session_id) = passport()?;
+        return Ok(Who::Shell { project_id, session_id });
+    }
+    if by == "owner" || by.starts_with("owner:") {
+        return Ok(Who::Owner);
+    }
+    if let Some(username) = by.strip_prefix("user:") {
+        let role = k2_core::connect_users::role_for_user(username)
+            .ok_or_else(|| no(dcodes::FORBIDDEN, 403, format!("the login that asked ({username}) is no longer on this server")))?;
+        return Ok(Who::Login { username: username.to_string(), role });
+    }
+    Err(no(dcodes::BAD_REQUEST, 400, format!("the held request names no caller it can run as ({by})")))
+}
+
+/// What a held change does, for its card: the command an exec runs, the
+/// paths a data change touches, the settings a config change names (their
+/// names only: a value can be a secret). Empty for any other route.
+pub(crate) fn shown(path: &str, v: &J) -> R<Vec<String>> {
+    let word = |w: &str| -> String {
+        if !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c)) {
+            w.to_string()
+        } else if w.chars().any(char::is_control) {
+            format!("{w:?}")
+        } else {
+            format!("'{}'", w.replace('\'', "'\\''"))
+        }
+    };
+    let field = |k: &str| s(v, k).map(word);
+    Ok(match path {
+        "/cli/app/exec" => {
+            let argv = super::exec::argv_of(v)?;
+            vec![format!("runs: {}", argv.iter().map(|a| word(a)).collect::<Vec<_>>().join(" "))]
+        }
+        "/cli/app/data/put" => vec![format!("puts {} into the App's data at {}", field("from").unwrap_or_default(), field("to").unwrap_or_else(|| "(its root)".into()))],
+        "/cli/app/data/rm" => vec![format!(
+            "removes {}{}",
+            field("path").unwrap_or_default(),
+            if super::routes::b(v, "recursive") { " and everything in it" } else { "" }
+        )],
+        "/cli/app/data/mv" => vec![format!("moves {} to {}", field("from").unwrap_or_default(), field("to").unwrap_or_default())],
+        "/cli/app/config" => {
+            let mut keys: Vec<&str> = v.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "app" | "reason" | "workspace")).collect()).unwrap_or_default();
+            keys.sort_unstable();
+            vec![format!("changes: {}", keys.into_iter().map(word).collect::<Vec<_>>().join(", "))]
+        }
+        _ => Vec::new(),
+    })
+}
+
+/// A card's one line: at most 300 characters (the request's lines hold all of it).
+fn short(line: &str) -> String {
+    if line.chars().count() <= 300 {
+        return line.to_string();
+    }
+    format!("{}… (all of it in the request's lines)", line.chars().take(300).collect::<String>())
+}
+
 /// Run `f` as the replay of an approved `manage` request: the switch
 /// check passes for the requesting agent (every other check still runs,
 /// the always-per-event holds included).
@@ -1025,7 +1090,16 @@ pub(crate) fn hold_without_switch(path: &str, who: &Who, body: &[u8]) -> Option<
             .map(str::to_ascii_lowercase)
             .or_else(|| s(&v, "folder").and_then(|f| std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().to_string())))
             .unwrap_or_else(|| "(new App)".into());
-        let app = s(&v, "app").and_then(|a| super::routes::app_for(who, Some(a)).ok());
+        // Another workspace's App is refused here, as the route itself
+        // would refuse it; a name no App has yet is a new App.
+        let app = match s(&v, "app") {
+            None => None,
+            Some(a) => match super::routes::app_for(who, Some(a)) {
+                Ok(row) => Some(row),
+                Err(e) if super::routes::app_for(&Who::Owner, Some(a)).is_ok() => return Err(e),
+                Err(_) => None,
+            },
+        };
         let verb = path.trim_start_matches("/cli/app/").replace('/', " ");
         // The hostname a domain or label change is about (security review):
         // in the summary and the diff, so the owner sees what they approve.
@@ -1052,11 +1126,14 @@ pub(crate) fn hold_without_switch(path: &str, who: &Who, body: &[u8]) -> Option<
             "/cli/app/domain/add" if super::routes::b(&v, "external") => " --external",
             _ => "",
         };
-        let summary = match &host {
-            Some(h) => format!("{CLI_NAME} app {verb} {label} {h}{flag}"),
-            None => format!("{CLI_NAME} app {verb} {label}"),
+        let what = shown(path, &v)?;
+        let summary = match (&host, what.first()) {
+            (Some(h), _) => format!("{CLI_NAME} app {verb} {label} {h}{flag}"),
+            (None, Some(w)) => format!("{CLI_NAME} app {verb} {label}: {}", short(w)),
+            (None, None) => format!("{CLI_NAME} app {verb} {label}"),
         };
         let mut lines = vec![summary.clone()];
+        lines.extend(what);
         if let Some(h) = &host {
             if super::domains::is_custom_host(h) {
                 // A custom domain is its own full name (not under k2.dev).

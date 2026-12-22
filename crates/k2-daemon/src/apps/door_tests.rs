@@ -488,7 +488,7 @@ fn agent_permissions_matrix() {
         ("/cli/app/config", true, ghost.clone(), O::Held, O::Run, O::Run),
         ("/cli/app/uninstall", true, ghost.clone(), O::Held, O::Run, O::Run),
         ("/cli/app/link/rotate", true, ghost.clone(), O::Held, O::Run, O::Run),
-        ("/cli/app/exec", true, ghost.clone(), O::Held, O::Run, O::Run),
+        ("/cli/app/exec", true, json!({"app": "ghost-app", "argv": ["true"]}), O::Held, O::Run, O::Run),
         ("/cli/app/quota/set", true, json!({"app": "jobs", "rps": 10}), O::Held, O::Run, O::Run),
         // Narrowing never waits, with or without the switch.
         ("/cli/app/suspend", true, ghost.clone(), O::Run, O::Run, O::Run),

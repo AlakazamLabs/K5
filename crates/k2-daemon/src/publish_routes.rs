@@ -299,6 +299,18 @@ fn dev_gate() -> Gate {
     }
 }
 
+/// The card of a held run: what starts, from which folder, and whether
+/// the tunnel takes it outside this box.
+fn run_card_lines(name: &str, cmd: &str, port: u16, cwd: &std::path::Path, no_tunnel: bool, dev: bool) -> Vec<String> {
+    let first = if dev {
+        format!("new dev server {name}: {cmd} (port {port}), from your live folder with no wall")
+    } else {
+        format!("new open-path App {name}: {cmd} (port {port})")
+    };
+    let tunnel = if no_tunnel { "not on the tunnel: this box only" } else { "on the tunnel: reachable from outside this box" };
+    vec![first, format!("folder: {}", cwd.display()), tunnel.to_string()]
+}
+
 /// What an approved `publish_run` request is bound to: the App (workspace
 /// and name), the exact command, the folder, the port and the tunnel.
 /// `probeTimeout` and `cwdExplicit` change nothing the owner approved.
@@ -1100,11 +1112,7 @@ fn handle_run(params: &HashMap<String, String>) -> CliResponse {
     });
     let hold_run = |reasons: Vec<String>| {
         let body = run_body.clone();
-        let diff = if dev.is_some() {
-            serde_json::json!([format!("new dev server {name}: {cmd} (port {port}), from your live folder with no wall")])
-        } else {
-            serde_json::json!([format!("new open-path App {name}: {cmd} (port {port})")])
-        };
+        let diff = serde_json::json!(run_card_lines(&name, &cmd, port, &cwd, no_tunnel, dev.is_some()));
         crate::apps::routes::respond(crate::apps::grace::hold(
             &who,
             k2_core::app_grace::requests::KIND_PUBLISH_RUN,
@@ -1602,6 +1610,18 @@ mod tests {
         }
         let e = publish_runtime::start(&id, "m2start").expect_err("a folder that links out isn't started");
         assert!(format!("{e:?}").contains(&format!("{}'s own folder", k2_core::brand::PRODUCT_NAME)), "{e:?}");
+    }
+
+    /// A held run's card names the folder it publishes and whether it goes
+    /// on the tunnel, beside the command and port.
+    #[test]
+    fn a_held_runs_card_names_its_folder_and_the_tunnel() {
+        let cwd = std::path::Path::new("/srv/sites/blog");
+        let lines = run_card_lines("blog", "npm start", 4100, cwd, false, false);
+        assert_eq!(lines, ["new open-path App blog: npm start (port 4100)", "folder: /srv/sites/blog", "on the tunnel: reachable from outside this box"]);
+        let lines = run_card_lines("blog", "npm run dev", 4100, cwd, true, true);
+        assert!(lines[0].starts_with("new dev server blog: npm run dev (port 4100)"), "{lines:?}");
+        assert_eq!(&lines[1..], ["folder: /srv/sites/blog", "not on the tunnel: this box only"]);
     }
 
     /// DM-5: a dev server has no wall, so an agent's first one is held on

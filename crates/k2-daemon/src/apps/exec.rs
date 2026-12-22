@@ -101,7 +101,7 @@ pub(crate) fn live_guarded(app: &AppRow) -> R<String> {
     Ok(inst.handle.deployment_id)
 }
 
-fn argv_of(v: &J) -> R<Vec<String>> {
+pub(crate) fn argv_of(v: &J) -> R<Vec<String>> {
     let a = v
         .get("argv")
         .and_then(|a| a.as_array())

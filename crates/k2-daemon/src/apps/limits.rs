@@ -179,7 +179,7 @@ pub(crate) fn hold(who: &Who, path: &str, v: &J, ws: &str, reasons: Vec<String>)
         label: &label,
         workspace: ws,
         body: json!({ "route": path, "body": v }),
-        diff: json!({ "lines": reasons, "route": path }),
+        diff: json!({ "lines": reasons.iter().cloned().chain(super::approvals::shown(path, v)?).collect::<Vec<_>>(), "route": path }),
         summary: format!("{CLI_NAME} app {verb} {label} (past the agent's default limits)"),
         reasons: reasons.clone(),
         reason: s(v, "reason"),
