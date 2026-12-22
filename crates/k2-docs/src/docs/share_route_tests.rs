@@ -761,3 +761,39 @@ fn a_share_names_its_path_and_dot_is_the_whole_workspace() {
         assert_eq!((&v["share"]["path"], &v["share"]["folder"]), (&json!("notes"), &json!(true)), "{p}: {v}");
     }
 }
+
+/// A person's share that lands between an agent's look and its change, as
+/// two requests at once would have it: the agent neither replaces it nor
+/// takes it back, and it stands as the person set it.
+#[test]
+fn a_persons_share_made_meanwhile_is_never_changed_by_an_agent() {
+    let fx = Fx::new();
+    let me = agent(&fx.a);
+    let share = json!({ "path": "notes/plan.md", "with": fx.b.id });
+    for route in [SHARE, UNSHARE] {
+        let (st, v) = fx.call(SHARE, &me, &[], share.clone());
+        assert!(st.starts_with("200"), "the agent's own share: {st}: {v}");
+        let (a, b) = (fx.a.id.clone(), fx.b.id.clone());
+        super::shares::tests_hook::before_next_write(move |store| {
+            let by_person = super::shares::Share {
+                owner: a,
+                sharee: b,
+                path: "notes/plan.md".into(),
+                folder: false,
+                write: true,
+                history: false,
+                comment: false,
+                by: "person:owner".into(),
+                at_ms: 1,
+            };
+            super::shares::put(store, &by_person).expect("the person's share");
+        });
+        let (st, v) = fx.call(route, &me, &[], share.clone());
+        refused(&st, &v, NOT_YOUR_SHARE);
+        let rows = fx.shares(&caller::owner(), json!({}));
+        assert_eq!(rows.len(), 1, "{route}: {rows:?}");
+        assert_eq!((&rows[0]["by"], &rows[0]["write"]), (&json!("person:owner"), &json!(true)), "{route}: the person's share stands");
+        let (st, v) = fx.call(UNSHARE, &caller::owner(), &[], json!({ "workspace": fx.a.id, "path": "notes/plan.md", "with": fx.b.id }));
+        assert!(st.starts_with("200"), "{st}: {v}");
+    }
+}

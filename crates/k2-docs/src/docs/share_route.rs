@@ -266,19 +266,16 @@ pub(super) fn with_store(path: &str, caller: &DocCaller, input: &Input<'_>, stor
             Ok((rel, _)) => rel,
             Err(r) => return target_refusal(r),
         };
-        if own.is_some() {
-            match shares::get(store, &owner, &sharee, &rel) {
-                Ok(Some(s)) if s.by != pid => return not_your_share(&s, "take back"),
-                Ok(_) => {}
-                Err(e) => return refusal("500 Internal Server Error", "docs_failed", e.to_string()),
-            }
-        }
-        return match shares::remove(store, &owner, &sharee, &rel) {
-            Ok(Some(s)) => {
+        // An agent takes back only its own share: the look and the removal
+        // are one step.
+        let agent = own.is_some();
+        return match shares::remove_unless(store, &owner, &sharee, &rel, |s| (agent && s.by != pid).then(|| not_your_share(s, "take back"))) {
+            Ok(Err(r)) => r,
+            Ok(Ok(Some(s))) => {
                 host::audit("doc-unshare", &pid, format!("{owner}:{} with={sharee}{who}", show_rel(&s.path)));
                 ok(json!({ "removed": s }))
             }
-            Ok(None) => refusal("404 Not Found", "share_not_found", "no such share"),
+            Ok(Ok(None)) => refusal("404 Not Found", "share_not_found", "no such share"),
             Err(e) => refusal("500 Internal Server Error", "docs_failed", e.to_string()),
         };
     }
@@ -295,11 +292,6 @@ pub(super) fn with_store(path: &str, caller: &DocCaller, input: &Input<'_>, stor
         if let Some((flags, rights)) = wider_than(mine, write, history, comment) {
             return wider_refusal(&rel, &flags, &rights);
         }
-        match shares::get(store, &owner, &sharee, &rel) {
-            Ok(Some(s)) if s.by != pid => return not_your_share(&s, "change"),
-            Ok(_) => {}
-            Err(e) => return refusal("500 Internal Server Error", "docs_failed", e.to_string()),
-        }
     }
     let s = Share {
         owner: owner.clone(),
@@ -312,8 +304,11 @@ pub(super) fn with_store(path: &str, caller: &DocCaller, input: &Input<'_>, stor
         by: pid.clone(),
         at_ms: host::now_ms(),
     };
-    match shares::put(store, &s) {
-        Ok(prev) => {
+    // An agent changes only its own share: the look and the write are one step.
+    let agent = own.is_some();
+    match shares::put_unless(store, &s, |prev| prev.filter(|p| agent && p.by != pid).map(|p| not_your_share(p, "change"))) {
+        Ok(Err(r)) => r,
+        Ok(Ok(prev)) => {
             host::audit(
                 "doc-share",
                 &pid,

@@ -130,13 +130,34 @@ pub fn grant_all(store: &DocStore, owner: &str, sharee: &str, rel: &str) -> Resu
     Ok(out)
 }
 
+/// Every change of a share is made under this, so a check of the share
+/// that is there and the change it allows are one step.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn writing(_store: &DocStore) -> std::sync::MutexGuard<'static, ()> {
+    #[cfg(test)]
+    tests_hook::before_a_write(_store);
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Create or replace a share. Returns the previous one at the same key.
 pub fn put(store: &DocStore, s: &Share) -> Result<Option<Share>, StoreError> {
+    Ok(put_unless(store, s, |_| None::<std::convert::Infallible>)?.unwrap_or_else(|e| match e {}))
+}
+
+/// [`put`], unless `refuse` says no for the share that is there now (`None`:
+/// none): `Ok(Err(why))` then, and nothing is written. The look and the
+/// write are one step for every writer.
+pub fn put_unless<E>(store: &DocStore, s: &Share, refuse: impl FnOnce(Option<&Share>) -> Option<E>) -> Result<Result<Option<Share>, E>, StoreError> {
+    let _w = writing(store);
     let k = key(&s.owner, &s.sharee, &s.path);
     let prev = store.host_get(NS, &k)?.and_then(|v| decode(&v));
+    if let Some(why) = refuse(prev.as_ref()) {
+        return Ok(Err(why));
+    }
     let v = serde_json::to_vec(s).expect("share serializes");
     store.host_put(NS, &k, &v)?;
-    Ok(prev)
+    Ok(Ok(prev))
 }
 
 /// The share at one key, when there is one.
@@ -146,12 +167,53 @@ pub fn get(store: &DocStore, owner: &str, sharee: &str, path: &str) -> Result<Op
 
 /// Remove one share; returns it when it existed.
 pub fn remove(store: &DocStore, owner: &str, sharee: &str, path: &str) -> Result<Option<Share>, StoreError> {
+    Ok(remove_unless(store, owner, sharee, path, |_| None::<std::convert::Infallible>)?.unwrap_or_else(|e| match e {}))
+}
+
+/// [`remove`], unless `refuse` says no for the share that is there: then
+/// `Ok(Err(why))` and it stays. One step, as [`put_unless`].
+pub fn remove_unless<E>(
+    store: &DocStore,
+    owner: &str,
+    sharee: &str,
+    path: &str,
+    refuse: impl FnOnce(&Share) -> Option<E>,
+) -> Result<Result<Option<Share>, E>, StoreError> {
+    let _w = writing(store);
     let k = key(owner, sharee, path);
     let prev = store.host_get(NS, &k)?.and_then(|v| decode(&v));
+    if let Some(why) = prev.as_ref().and_then(refuse) {
+        return Ok(Err(why));
+    }
     if prev.is_some() {
         store.host_delete(NS, &k)?;
     }
-    Ok(prev)
+    Ok(Ok(prev))
+}
+
+/// Tests: something to run once, on this thread, right before the next
+/// change of a share takes its turn (another writer's change in between a
+/// route's look and its write, as two requests at once would have it).
+#[cfg(test)]
+pub(crate) mod tests_hook {
+    use std::cell::RefCell;
+
+    /// What runs before the next write.
+    type Hook = Box<dyn FnOnce(&super::DocStore)>;
+
+    thread_local! {
+        static NEXT: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn before_next_write(f: impl FnOnce(&super::DocStore) + 'static) {
+        NEXT.with(|n| *n.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn before_a_write(store: &super::DocStore) {
+        if let Some(f) = NEXT.with(|n| n.borrow_mut().take()) {
+            f(store);
+        }
+    }
 }
 
 /// Every share, optionally only those of `owner` and/or with `sharee`.
