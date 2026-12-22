@@ -31,7 +31,8 @@ finish() {
   if [ -d "$STATE/net" ]; then echo "#### net-off"; "$here/setup.sh" net-off || echo "FAIL net-off"; fi
   if [ -n "$begun" ]; then echo "#### unpin"; "$here/setup.sh" unpin "$host" "$ver" || echo "FAIL unpin"; fi
   n=$(grep -c '^FAIL' "$LOG"); echo "#### run-all: $(grep -c '^ok' "$LOG") ok, $n FAIL"
-  [ "$n" = 0 ] && [ -n "$begun" ]; exit
+  # An explicit status: in a trap, a bare exit gives the one before the trap.
+  [ "$n" = 0 ] && [ -n "$begun" ] && exit 0; exit 1
 }
 exec 9> /run/k5-proof.lock; flock -n 9 || { echo "FAIL refused: another run-all is going"; exit 1; }
 trap finish EXIT; trap 'echo "FAIL cut off"; exit 1' HUP INT TERM
