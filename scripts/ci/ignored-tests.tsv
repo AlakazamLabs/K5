@@ -1,0 +1,382 @@
+# Single source of truth for every #[ignore] and #[cfg_attr(..., ignore...)]
+# test across all shipped workspace crates.
+#
+# Checked offline by: python3 -B scripts/ci/ignored-tests-gate.py check-offline
+# Checked compiled by: python3 -B scripts/ci/ignored-tests-gate.py check-compiled
+#
+# Columns (tab-separated, sorted by crate, target, test_path):
+#   crate     Cargo package name among shipped workspace crates
+#   target    lib, bin:<name>, or test:<target_name>
+#   test_path exact test path printed by libtest / cargo nextest list
+#   cfg       comma-separated predicates (any, linux, unix, macos, windows,
+#             not-linux, linux-gnu, miri, feature:<name>)
+#   kind      script | child-helper | bench | tool | cfg-attr |
+#             manual-hw | known-issue | unscripted-legacy
+#   runner    repo-relative script path (script), parent test fn name
+#             (child-helper), or -
+#   owner     neutral crate/area owner (bench/manual-hw/known-issue/
+#             unscripted-legacy) or -
+#   last_run  YYYY-MM-DD last verified run date (bench/manual-hw/known-issue/
+#             unscripted-legacy) or -
+#   why       plain-word reason the test is ignored
+crate	target	test_path	cfg	kind	runner	owner	last_run	why
+k2-app-engine	test:accept_out_of_fds	child_serves_while_out_of_descriptors	linux	child-helper	the_engine_out_of_descriptors_pauses_logs_once_and_recovers	-	-	child process that lowers RLIMIT_NOFILE for the descriptor exhaustion test
+k2-core	lib	agent_activity::tests::measure_size_and_speed	any	bench	-	k2-core	2026-12-20	manual agent activity storage size and speed measurement
+k2-core	lib	agent_fence::claude_tests::a_fenced_process_reaches_only_its_own_claude_project_folder_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::claude_tests::fenced_claude_code_runs_turns_on_a_real_kernel	linux	script	scripts/ci/fence-claude-code-run.sh	-	-	runs Claude Code under a real Landlock fence with stub API
+k2-core	lib	agent_fence::cli_tests::a_fenced_process_only_reads_grok_settings_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::cli_tests::fenced_gemini_runs_turns_on_a_real_kernel	linux	script	scripts/ci/fence-cli-run.sh	-	-	runs agent CLI under a real Landlock fence with stub API
+k2-core	lib	agent_fence::cli_tests::fenced_grok_runs_turns_on_a_real_kernel	linux	script	scripts/ci/fence-cli-run.sh	-	-	runs agent CLI under a real Landlock fence with stub API
+k2-core	lib	agent_fence::codex_tests::a_fenced_process_only_reads_codex_settings_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::codex_tests::fenced_codex_runs_turns_on_a_real_kernel	linux	script	scripts/ci/fence-codex-run.sh	-	-	runs Codex under a real Landlock fence with stub API
+k2-core	lib	agent_fence::device_tests::terminal_devices_in_the_cgroup	linux	script	scripts/test/agent-terminal-devices-root.sh	-	-	attaches cgroup device program as root on throwaway Linux host
+k2-core	lib	agent_fence::env_tests::a_session_variable_acts_only_after_the_fence_on_a_real_kernel	linux-gnu	unscripted-legacy	-	k2-core	2026-12-17	applies real Landlock fence in child process on Linux gnu
+k2-core	lib	agent_fence::launcher_tests::a_fenced_pane_runs_its_symlinked_vendor_cli_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-22	real Linux kernel Landlock fence test for pane vendor CLI
+k2-core	lib	agent_fence::launcher_tests::a_fenced_process_runs_a_symlinked_launcher_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::program_tests::a_fenced_build_uses_its_own_caches_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::program_tests::a_fenced_process_cant_change_program_folders_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::run_tests::a_fenced_process_is_refused_a_real_systemd_credential	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::run_tests::a_fenced_process_reads_only_the_resolver_folders_of_run_on_a_real_kernel	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::sudo_tests::a_fenced_process_cannot_sudo_even_with_a_nopasswd_rule	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::terminal_tests::a_command_in_a_fenced_session	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::terminal_tests::a_shared_mode_session_opens_only_its_own_terminal	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_fence::terminal_tests::a_spec_naming_a_path_is_refused_before_anything_runs	linux	unscripted-legacy	-	k2-core	2026-12-17	real Linux kernel Landlock or systemd agent fence test
+k2-core	lib	agent_sockblock::run_tests::cost_bench	linux	bench	-	k2-core	2026-11-30	manual agent_sockblock overhead benchmark
+k2-core	lib	agent_sockblock::run_tests::role_bench	linux	child-helper	cost_bench	-	-	child role process for agent_sockblock cost benchmark
+k2-core	lib	agent_sockblock::run_tests::role_client	linux	child-helper	a_session_under_the_block_enforced	-	-	client role process for agent_sockblock tests
+k2-core	lib	agent_sockblock::run_tests::role_helper	linux	child-helper	a_session_under_the_block_enforced	-	-	exec helper role process for agent_sockblock tests
+k2-core	lib	agent_sockblock::run_tests::role_peer	linux	child-helper	under_the_block_the_listener_sees_the_helper_not_the_caller	-	-	peer role child process for agent_sockblock listener-pid test
+k2-core	lib	cli_folder_trust::gate::tests::a5_child_tracked_with_a_failing_git	unix	child-helper	committed_local_settings_are_flagged_when_git_cannot_run	-	-	child process with failing git binary for folder trust check
+k2-core	lib	git::write_tests::child_commit_without_identity	any	child-helper	commit_matches_git_and_needs_an_identity	-	-	child process verifying git commit identity requirement
+k2-core	lib	git::write_tests::child_writes_without_git	unix	child-helper	every_write_refuses_without_git_and_runs_nothing	-	-	child process verifying git writes run no external git binary
+k2-core	lib	gitx::tests::tripwire_child_reads_with_a_fake_git	unix	child-helper	the_door_never_runs_a_git_program	-	-	child process verifying gitx reads never invoke git binary
+k2-core	lib	overlay::store::store_open_tests::hold_lock_child	any	child-helper	a_second_process_holding_the_lock_fails_then_heals_without_a_restart	-	-	child process holding redb lock for overlay store recovery test
+k2-core	lib	skin::tests::resolve_timing_on_a_busy_room_shape	any	bench	-	k2-core	2026-12-12	manual skin room resolve timing benchmark
+k2-core	lib	tunnel::connector::tests::live_start_stop_roundtrip	any	manual-hw	-	k2-core	2026-12-16	spawns real frpc against live external relay service
+k2-core	test:sim_live_ios_p4	the_rollback_streams_protocol_3_through_the_daemon	feature:sim-live-ios	manual-hw	-	k2-core	2026-11-14	live iOS Simulator protocol 3 rollback check with K2_SIM_HELPER_ENCODE=0
+k2-core	test:thread_store_disk_full	disk_full_child	unix	child-helper	a_write_error_heals_without_a_restart_and_loses_nothing	-	-	child process simulating disk-full write error for thread store
+k2-daemon	lib	agent_activity::tests::measure_what_a_request_pays	any	bench	-	k2-daemon	2026-12-20	manual agent activity per-request cost measurement
+k2-daemon	lib	agent_activity_read::tests::measure_reads_on_a_large_table	any	bench	-	k2-daemon	2026-12-20	manual agent activity large-table read latency measurement
+k2-daemon	lib	apps::compat::cutover_real_pg::going_back::real_pg_going_back_after_an_upgrade	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::going_back::real_pg_the_older_copy_follows_what_changed_since	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::real_pg_a_cutover_deletes_nobody_k2_did_not_remove	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_drop::real_pg_a_drop_beside_a_removal_loses_nobody	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_dump::real_pg_nobody_is_removed_without_a_whole_dump	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_dump::real_pg_removal_dump_measured	any	bench	-	k2-daemon	2026-12-20	manual real Postgres multi-GB removal dump throughput measurement
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_guard::real_pg_an_app_that_leaves_takes_no_one_with_it	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_guard::real_pg_while_people_are_removed_nobody_comes_back_among_them	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_marks::real_pg_a_removal_is_carried_out_once	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_marks::real_pg_who_may_remove_people_and_who_hears_of_it	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::cutover_real_pg::removal_race::real_pg_what_a_removal_deletes_beside_a_restore_is_in_its_dump	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres cutover drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::drill_http::real_pg::real_pg_the_http_pass_reads_every_table_as_every_identity	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::last_sign_in_real_pg::real_pg_every_door_s_sign_in_reaches_auth_users	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::on_hold_real_pg::real_pg_compat_on_holds_the_database_until_its_record	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::pool::real_pg::real_pg_a_failed_check_or_statement_rolls_back_and_timeouts_hold	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::pool::real_pg::real_pg_a_new_password_gets_a_new_pool_and_a_wrong_one_is_unavailable	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::pool::real_pg::real_pg_claims_never_choose_the_role	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::pool::real_pg::real_pg_nothing_outlives_its_request_on_a_pooled_connection	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::pool::real_pg::real_pg_pool_sets_role_and_claims_per_request	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::real_pg_compat::real_pg_compat_identity_and_policy_drill	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::rest_door::real_pg::real_pg_door_requests_and_app_requests_share_a_connection	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::rest_door::real_pg::real_pg_standard_strings_off_on_the_database_keep_values_values	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::rest_door::real_pg::real_pg_supabase_ssr_signs_in_reads_and_signs_out_through_the_doors	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::rest_door::real_pg::real_pg_the_link_takes_the_server_key_and_the_persons_pass	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::rest_door::real_pg::real_pg_the_public_host_serves_supabase_js_shapes_as_the_caller	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::storage_oracle::oracle_render_diff	any	script	scripts/test/storage-oracle.sh	-	-	storage-api and imgproxy oracle diff run by storage-oracle.sh
+k2-daemon	lib	apps::compat::storage_oracle::oracle_storage_diff	any	script	scripts/test/storage-oracle.sh	-	-	storage-api and imgproxy oracle diff run by storage-oracle.sh
+k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_door	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_import	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_render	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::storage_real_pg::real_pg_storage_status_and_import_refusals	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::watcher_real_pg::real_pg_a_new_person_is_there_when_the_call_answers	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::watcher_real_pg::real_pg_answers_that_wait_hold_no_thread	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::watcher_real_pg::real_pg_changes_at_the_same_moment_share_a_write	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::compat::watcher_real_pg::real_pg_queries_in_an_app_database_end_at_their_limit	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::db_connect::real_pg_connect::real_pg_connect_end_to_end	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::db_connect::real_pg_switch::real_pg_switch_and_rollback	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::db_door::real_pg_door::real_pg_door_end_to_end	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	apps::tls_door::tests::door_websocket_eleven_idle_minutes	any	unscripted-legacy	-	k2-daemon	2026-11-05	11-minute idle WebSocket door check awaiting soak/script coverage
+k2-daemon	lib	apps::updates_routes::tests::real_download_host_push_download_manifest_pull	any	manual-hw	-	k2-daemon	2026-12-12	talks to live external download host with K2DL_TOKEN
+k2-daemon	lib	cell_egress::tests::refused_localhost_port_is_refused_while_a_cell_table_exists	linux	script	scripts/test-gate-linux.sh	-	-	root nft cell egress check run by test-gate-linux.sh
+k2-daemon	lib	compute_tenant_guard::tests::a_headless_daemons_cell_socket_is_closed_to_tenants	linux	unscripted-legacy	-	k2-daemon	2026-11-24	root Linux container tenant socket guard test awaiting runner script
+k2-daemon	lib	compute_tenant_guard::tests::a_tenant_users_loopback_client_is_found	linux	unscripted-legacy	-	k2-daemon	2026-11-24	root Linux container tenant socket guard test awaiting runner script
+k2-daemon	lib	db_read_routes::real_pg::real_pg_read_grant_reads_and_never_writes	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	domains::acme::pebble_tests::pebble_issues_a_custom_app_name_through_the_door_by_tls_alpn_01	any	unscripted-legacy	-	k2-daemon	2026-10-28	ACME TLS-ALPN-01 issuance test against Pebble server awaiting runner script
+k2-daemon	lib	domains::store::live_tests::live_default_certificate_on_a_real_stalwart	any	script	tests/mail/stalwart-default-cert-probe.py	-	-	live TLS default certificate probe against throwaway Stalwart
+k2-daemon	lib	jobs::runner::tests::leader_child_sleeps	any	child-helper	a_leader_is_ours_only_with_its_run_id_in_its_environment	-	-	child sleeper process for job runner session leader test
+k2-daemon	lib	mail::forward_outcomes::tests::live_a_raised_daily_limit_on_real_webhook_batches	any	script	tests/mail/stalwart-forward-volume-e2e.py	-	-	live forward volume webhook e2e against throwaway Stalwart
+k2-daemon	lib	mail::self_learning::live_tests::live_spam_filter_step_on_a_real_stalwart	any	script	tests/mail/stalwart-spam-filter-e2e.py	-	-	live self-learning spam filter e2e against throwaway Stalwart
+k2-daemon	lib	mail::sieve_lockdown_live::live_forward_gap_probe	unix	unscripted-legacy	-	k2-daemon	2026-11-02	disposable Stalwart mail lockdown probe awaiting runner script
+k2-daemon	lib	mail::sieve_lockdown_live::live_sieve_lockdown_probe	unix	unscripted-legacy	-	k2-daemon	2026-11-02	disposable Stalwart mail lockdown probe awaiting runner script
+k2-daemon	lib	owner_reset_door::tests::root_rows_the_socket_admits_root_and_refuses_the_daemon_unit	linux	unscripted-legacy	-	k2-daemon	2026-12-01	root owner-reset socket admission test awaiting runner script
+k2-daemon	lib	prompt_watch::tests::the_cost_of_fifty_agents_at_a_prompt	any	bench	-	k2-daemon	2026-12-20	manual prompt watch CPU cost measurement for fifty agents
+k2-daemon	lib	routes::route_policy::tests::dump_routes	any	tool	-	-	-	helper tool that dumps route policy table to K2_ROUTES_DUMP
+k2-daemon	lib	sql::import_supabase::trial_real_pg::real_pg_reference_app_trial_end_to_end	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres compatibility drill run by supa-compat-drills.sh
+k2-daemon	lib	sql::pgmove::roles_real_pg::real_pg_a_database_with_roles_moves_there_and_back	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres role move drill run by db-restore-drills.sh
+k2-daemon	lib	sql_routes::restore_roles_real_pg::real_pg_restore_keeps_every_role_as_it_is	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore roles drill run by db-restore-drills.sh
+k2-daemon	lib	vault::passport_agent::tests::child_connects_and_exits	unix	child-helper	a_queued_connection_from_a_gone_process_is_refused	-	-	short-lived child process for gone-peer SSH agent refusal test
+k2-daemon	lib	vault::passport_agent::tests::child_lists_the_agent	unix	child-helper	a_child_process_is_its_sessions	-	-	child process verifying session inheritance on passport SSH agent
+k2-daemon	lib	vault::passport_agent::tests::child_runs_the_passport_path	unix	child-helper	the_private_key_never_reaches_a_log	-	-	child process checking passport SSH agent path without leaking key
+k2-daemon	lib	vault::server_refs::tests::env_read_child_sleeps	any	child-helper	a_running_service_is_judged_by_its_own_environment	-	-	child sleeper process for server secret environment inspection tests
+k2-daemon	lib	vault::ssh_agent::live_tests::live_openssh_tools_use_the_agent_socket	unix	unscripted-legacy	-	k2-daemon	2026-12-19	OpenSSH 8.9+ sshd agent socket check awaiting runner script
+k2-daemon	lib	vault::ssh_config::tests::live_ssh_reads_the_managed_block	unix	unscripted-legacy	-	k2-daemon	2026-12-19	OpenSSH managed config block check awaiting runner script
+k2-daemon	test:agent_isolation_kernel_integration	a2_fenced_regression_rows	linux	script	scripts/agent-isolation-b4-prerows.sh	-	-	delegated systemd unit and user bus agent isolation check
+k2-daemon	test:agent_isolation_kernel_integration	a_fenced_agent_links_no_outside_file_in	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	a_fenced_agent_survives_a_daemon_restart_and_is_still_recognised	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	a_fenced_session_on_a_carved_box_makes_no_top_level_dev_shm_entry	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	a_fenced_session_reads_no_other_sessions_secrets	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	a_held_forward_is_recognised_by_its_full_address_only	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	a_link_planted_in_dev_shm_opens_nothing_at_the_next_start	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	b4_prerows_from_a_fenced_session	linux	script	scripts/agent-isolation-b4-prerows.sh	-	-	delegated systemd unit and user bus agent isolation check
+k2-daemon	test:agent_isolation_kernel_integration	job_runs_and_login_slots_stay_inside_the_fence	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	root_owned_agent_cgroups_refuse_a_sibling	linux	script	scripts/agent-isolation-m1b-kernel-tests.sh	-	-	persistent unit root-owned agent cgroup check
+k2-daemon	test:agent_isolation_kernel_integration	sockblock_enforced_rows_4_p2_p7_and_section_7	linux	script	scripts/agent-isolation-sockblock-rows.sh	-	-	sockblock enforce and record row check in delegated unit
+k2-daemon	test:agent_isolation_kernel_integration	sockblock_inventory_record_only	linux	script	scripts/agent-isolation-sockblock-rows.sh	-	-	sockblock enforce and record row check in delegated unit
+k2-daemon	test:agent_isolation_kernel_integration	sockblock_record_logs_and_off_is_the_bite	linux	script	scripts/agent-isolation-sockblock-rows.sh	-	-	sockblock enforce and record row check in delegated unit
+k2-daemon	test:agent_isolation_kernel_integration	the_bites_each_guarantee_fails_without_its_mechanism	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:agent_isolation_kernel_integration	the_five_step_demo_on_a_real_kernel	linux	script	scripts/agent-isolation-kernel-tests.sh	-	-	delegated cgroup v2 agent isolation kernel integration check
+k2-daemon	test:fenced_start_over_ptyd_integration	a_fenced_session_gets_its_environment_and_nothing_of_the_helpers	linux	unscripted-legacy	-	k2-daemon	2026-12-17	real Landlock fenced start over ptyd test awaiting runner script
+k2-daemon	test:it_apps	docs_rename_integration::z_how_long_a_folder_of_100_000_files_takes	any	bench	-	k2-daemon	2026-12-17	manual 100000-file folder rename timing measurement
+k2-daemon	test:it_apps	publish_service_dsn_integration::real_pg_a_service_logs_in_with_the_address_it_asked_for	any	unscripted-legacy	-	k2-daemon	2026-12-20	real Postgres service DSN drill without a checked-in drills script
+k2-daemon	test:it_mail	email_notify_live::email_notify_live	any	unscripted-legacy	-	k2-daemon	2026-12-01	live Stalwart email notification test awaiting runner script
+k2-daemon	test:live_access_fanout	a_write_loop_leaves_memory_flat	any	unscripted-legacy	-	k2-daemon	2026-11-03	night-run access fanout load check awaiting runner script
+k2-daemon	test:live_access_fanout	an_apps_link_stays_under_its_rate	any	unscripted-legacy	-	k2-daemon	2026-11-03	night-run access fanout load check awaiting runner script
+k2-daemon	test:live_access_fanout	an_edit_of_someone_else_sends_nothing	any	unscripted-legacy	-	k2-daemon	2026-11-03	night-run access fanout load check awaiting runner script
+k2-daemon	test:live_access_fanout	one_role_edit_reaches_everyone	any	unscripted-legacy	-	k2-daemon	2026-11-03	night-run access fanout load check awaiting runner script
+k2-daemon	test:live_access_fanout	one_socket_for_every_guest_of_an_app	any	unscripted-legacy	-	k2-daemon	2026-11-03	night-run access fanout load check awaiting runner script
+k2-daemon	test:postal_plane_two_daemons	two_k2_servers_pair_and_mail_each_other_through_the_plane	any	unscripted-legacy	-	k2-daemon	2026-12-12	two-daemon Postal plane mail pairing test awaiting runner script
+k2-deckrender	lib	spawn::tests::spawn_cost_from_a_large_process	unix	bench	-	k2-deckrender	2026-12-10	manual spawn latency measurement with K2_SPAWN_BENCH_MB
+k2-desktop	lib	desktop::stream::tests::live::live_1080p15_holds_on_one_core	linux	script	scripts/test/deskd-checks.sh	-	-	live remote desktop stream check under Xvfb with k2-deskd
+k2-desktop	lib	desktop::stream::tests::live::live_a_jpeg_only_viewer_gets_jpeg	linux	script	scripts/test/deskd-checks.sh	-	-	live remote desktop stream check under Xvfb with k2-deskd
+k2-desktop	lib	desktop::stream::tests::live::live_a_just_thawed_display_sends_a_keyframe	linux	script	scripts/test/deskd-checks.sh	-	-	live remote desktop stream check under Xvfb with k2-deskd
+k2-desktop	lib	desktop::stream::tests::live::live_the_banner_with_no_notification_server_doesnt_fail_the_link	linux	script	scripts/test/deskd-checks.sh	-	-	live remote desktop stream check under Xvfb with k2-deskd
+k2-desktop	lib	desktop::stream::tests::live::live_vp8_units_through_the_daemon	linux	script	scripts/test/deskd-checks.sh	-	-	live remote desktop stream check under Xvfb with k2-deskd
+k2-docs	lib	board_file::save::tests::save_budget	unix	bench	-	k2-docs	2026-12-14	manual board file save latency measurement
+k2-node	lib	admin::jobs::tests::as_root_a_planted_link_leaves_the_other_servers_owner_alone	linux	unscripted-legacy	-	k2-node	2026-12-18	root chown symlink safety test awaiting runner script
+k2-node	lib	gens::lineage_tests::measure_fork_commit_discard_of_a_real_target	unix	bench	-	k2-node	2026-12-16	manual target lineage fork/commit/discard timing benchmark
+k2-node	lib	util::tests::root_never_writes_into_another_users_dir	unix	unscripted-legacy	-	k2-node	2026-11-30	root directory ownership write guard awaiting runner script
+k2-node	test:admin_accept_out_of_fds	child_serves_while_out_of_descriptors	unix	child-helper	an_executor_out_of_descriptors_pauses_logs_once_and_recovers	-	-	child process lowering RLIMIT_NOFILE for executor accept recovery test
+k2-node	test:job_loopback_linux	the_0_46_14_none_unit_fails_loudly_and_todays_runs	linux	unscripted-legacy	-	k2-node	2026-11-22	Linux userns loopback and systemd unit test awaiting runner script
+k2-node	test:job_loopback_linux	with_loopback_down_the_job_fails_at_once_and_says_why	linux	unscripted-legacy	-	k2-node	2026-11-22	Linux userns loopback and systemd unit test awaiting runner script
+k2-node	test:job_loopback_linux	with_loopback_packets_dropped_the_job_fails_in_bounded_time	linux	unscripted-legacy	-	k2-node	2026-11-22	Linux userns loopback and systemd unit test awaiting runner script
+k2-node	test:job_loopback_linux	with_loopback_up_the_job_runs	linux	unscripted-legacy	-	k2-node	2026-11-22	Linux userns loopback and systemd unit test awaiting runner script
+k2-node	test:job_uid_linux	a_secret_job_runs_as_its_own_uid_and_nothing_else_reads_it	linux	script	scripts/ci/node-root-e2e.sh	-	-	per-job uid pool root e2e test on throwaway Linux host
+k2-node	test:job_uid_linux	an_index_is_reused_only_once_proven_empty	linux	script	scripts/ci/node-root-e2e.sh	-	-	per-job uid pool root e2e test on throwaway Linux host
+k2-node	test:job_uid_linux	wipe_and_unuser_delete_the_pool_and_never_reuse_its_uids	linux	script	scripts/ci/node-root-e2e.sh	-	-	per-job uid pool root e2e test on throwaway Linux host
+k2-node	test:job_userns_linux	forwarding_over_rtnetlink_is_only_for_a_network_namespace_the_process_owns	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	job userns capability and namespace limit test
+k2-node	test:job_userns_linux	the_mount_api_is_refused_even_to_a_job_with_capabilities	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	job userns capability and namespace limit test
+k2-node	test:job_userns_linux	the_namespace_limit_is_the_jobs_own_never_the_machines	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	job userns capability and namespace limit test
+k2-node	test:job_userns_linux	with_userns_a_job_may_make_a_user_namespace	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	job userns capability and namespace limit test
+k2-node	test:job_userns_linux	with_userns_a_job_mounts_tmpfs_in_its_own_namespace	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	job userns capability and namespace limit test
+k2-node	test:job_wall_linux	a_job_asking_network_none_gets_loopback_only_and_its_dummies	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_job_gets_nothing_from_the_executor_socket_or_systemds_private_one	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_job_just_under_its_memory_limit_runs_at_full_speed	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_job_makes_no_user_namespace_unless_userns_and_its_limit_is_its_own	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_job_runs_as_the_job_user_and_cant_read_the_node_or_homes	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_job_with_code_runs_in_work_src_every_time	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_job_with_network_resolves_names_in_its_own_run	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_jobs_payload_waits_for_its_limit_and_root_waits_for_its_namespace	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_jobs_tmp_is_in_its_slot_and_its_own	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_link_as_src_is_refused_before_a_unit_exists	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_secret_job_gets_its_env_on_stdin_and_nothing_keeps_the_value	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_secret_job_without_an_answer_never_runs	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_userns_job_runs_chromiums_sandbox	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	a_walled_job_keeps_running_through_a_node_restart_and_is_adopted	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	an_oom_kill_is_reported_as_mem_cap	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	exit_logs_cancel_and_the_jobs_own_dirs	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	file_cache_never_gets_a_job_killed	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	network_none_blocks_sockets	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	only_a_userns_no_addr_filter_job_writes_proc_sys_net_and_only_its_own_namespaces	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:job_wall_linux	root_makes_and_removes_a_job_namespace_with_dummies	linux	script	scripts/ci/node-userns-root-e2e.sh	-	-	root systemd job wall isolation suite on Linux host
+k2-node	test:owner_change_linux	a_crash_after_each_step_resumes	linux	script	scripts/test-gate-linux.sh	-	-	root systemd owner change suite run by test-gate-linux.sh
+k2-node	test:owner_change_linux	a_revoked_old_owner_is_wiped_for_real	linux	script	scripts/test-gate-linux.sh	-	-	root systemd owner change suite run by test-gate-linux.sh
+k2-node	test:owner_change_linux	abort_rehomes_back_with_real_users	linux	script	scripts/test-gate-linux.sh	-	-	root systemd owner change suite run by test-gate-linux.sh
+k2-node	test:owner_change_linux	owner_change_crash_child	linux	child-helper	a_crash_after_each_step_resumes	-	-	child process exiting after step file write for owner-change crash tests
+k2-node	test:owner_change_linux	the_owner_changes_with_real_users	linux	script	scripts/test-gate-linux.sh	-	-	root systemd owner change suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	a_tenants_job_runs_as_its_own_user_in_its_own_dirs	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	p7_a_wiped_slot_gets_a_new_uid_and_nothing_of_the_old_server	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	q9_a_job_ignoring_sigterm_doesnt_hold_up_another_servers_start	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	servers_add_prepares_the_user_and_records_its_uid	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	userns_and_the_denylist_are_walled_for_team_own_and_owner_jobs	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	w1_w2_w3_files_are_walled_between_servers_both_ways	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	w4_w5_other_servers_processes_are_invisible_and_unsignalable	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	w6_no_lan_and_none_close_the_network	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	w7_a_colliding_job_id_never_touches_the_other_servers_job	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	w8_a_tenants_remote_is_https_public_or_bundles_only	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-node	test:tenant_wall_linux	w9_sccache_servers_are_per_server	linux	script	scripts/test-gate-linux.sh	-	-	root systemd tenant wall isolation suite run by test-gate-linux.sh
+k2-rest	lib	oracle::oracle_postgrest_answers_match	feature:testkit	script	scripts/test/compat-doors.sh	-	-	PostgREST compatibility oracle diff against real Postgres
+k2-rest	lib	tests::real::real_pg_counts_singular_and_head	feature:testkit	script	scripts/test/compat-doors.sh	-	-	k2-rest real Postgres compatibility query suite
+k2-rest	lib	tests::real::real_pg_filters	feature:testkit	script	scripts/test/compat-doors.sh	-	-	k2-rest real Postgres compatibility query suite
+k2-rest	lib	tests::real::real_pg_full_text_search	feature:testkit	script	scripts/test/compat-doors.sh	-	-	k2-rest real Postgres compatibility query suite
+k2-rest	lib	tests::real::real_pg_rpc	feature:testkit	script	scripts/test/compat-doors.sh	-	-	k2-rest real Postgres compatibility query suite
+k2-rest	lib	tests::real::real_pg_select_embeds_order_and_ranges	feature:testkit	script	scripts/test/compat-doors.sh	-	-	k2-rest real Postgres compatibility query suite
+k2-rest	lib	tests::real::real_pg_writes	feature:testkit	script	scripts/test/compat-doors.sh	-	-	k2-rest real Postgres compatibility query suite
+k2-root-helper	lib	badge_root_tests::badge_root_a_child_cgroup_is_the_scopes	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_a_failed_load_leaves_nothing	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_a_private_devpts_never_tags_host_numbers	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_a_session_reaches_its_own_temp_sockets_and_its_hook	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_after_an_unload_the_device_rule_still_decides	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_an_entry_removed_under_k2b_dev_refuses_the_own_terminal_an_unload_does_not	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_artifacts_verifier_logs	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_both_device_programs_on_one_scope_each_refuse	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_held_selftest_names_never_stop_a_load	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_high_pty_numbers_and_churn	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_load_passes_and_unload_leaves_nothing	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_lost_pins_with_a_record_of_a_load_load_again	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_no_recursion_misses_after_two_million_calls	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_outside_callers_are_counted_never_refused	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::badge_root_placement_sees_a_private_devpts_pty_as_no_terminal	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::record::badge_root_record_a_record_scope_reaches_everything_and_each_would_refuse_is_counted	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::record::badge_root_record_an_unload_under_a_live_record_scope_leaves_nothing	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::record::badge_root_record_bite_a_record_split_that_falls_through_refuses	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::record::badge_root_record_nightly_one_workspace_fenced_and_record_get_two_ids_and_the_fenced_one_is_refused	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	badge_root_tests::record::badge_root_record_the_root_off_takes_record_scopes_out_and_leaves_the_rest	linux	script	scripts/test/agent-kernel-checks-root.sh	-	-	root kernel BPF badge check on throwaway Linux host
+k2-root-helper	lib	tests::cli_refresh_as_root	unix	unscripted-legacy	-	k2-root-helper	2026-12-12	root helper root-only lib test awaiting runner script
+k2-root-helper	lib	tests::pg_major_tests::move_real_pg::move_real_pg	unix	script	scripts/test/db-restore-drills.sh	-	-	real Postgres 16 to 17 move drill run by db-restore-drills.sh
+k2-root-helper	lib	tests::pg_major_tests::pitr_real_pg::pitr_real_pg	unix	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres PITR drill run by supa-compat-drills.sh
+k2-root-helper	lib	tests::pg_major_tests::wal_archive_as_root	unix	unscripted-legacy	-	k2-root-helper	2026-12-19	root helper root-only lib test awaiting runner script
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_a_077_umask_still_gives_1777	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_a_setgid_tmp_of_another_group_still_gives_root_root	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_a_tmp_without_sticky_or_not_roots_is_refused_and_nothing_made	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_an_administrators_folder_with_a_live_socket_is_present_and_untouched	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_another_owner_another_mode_or_a_file_is_refused_and_left_alone	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_links_are_refused_and_neither_link_nor_target_changes	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_make_for_xvfb	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	lib	x11_dir_root_tests::x11_dir_root_missing_is_made_root_root_1777_then_present	linux	script	scripts/test/desktop-x11-dir-root.sh	-	-	root X11 directory permission check in private mount namespace
+k2-root-helper	test:root_e2e_linux	sudo_root_e2e	linux	script	scripts/ci/sudo-root-e2e.sh	-	-	sudo root helper e2e test on throwaway Linux host
+k2-root-proto	lib	agent_badge::tests::write_committed_objects	any	tool	-	-	-	fixture regeneration helper that writes committed BPF objects
+k2-root-proto	lib	agent_scope_policy::dbus_tests::the_bus_policy_parses_under_dbus_daemon_and_a_member_without_an_interface_does_not	not-linux	cfg-attr	-	-	-	dbus-daemon policy check runs normally on Linux and is skipped off Linux
+k2-scenerender	lib	spawn::tests::spawn_cost_from_a_large_process	unix	bench	-	k2-scenerender	2026-12-10	manual spawn latency measurement with K2_SPAWN_BENCH_MB
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_a_rotation_cut_off_before_its_password_is_failed	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_a_step_that_waited_looks_at_the_database_again	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_a_table_that_is_gone_doesn_t_keep_a_step_open	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_after_the_wait_and_inside_a_restore	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_an_app_of_the_same_name_keeps_only_its_own_rights	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_databases_of_one_name_are_told_apart	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_look_alikes_and_late_starts	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_roles_own_nothing_and_a_dump_says_what_it_cant_read	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_the_owner_role_behind_later_tables_is_checked_too	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_the_setup_at_a_start_waits_for_nobody	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::aftermath_real_pg::real_pg_what_others_made_stays_theirs	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_a_role_that_skips_row_security_stays_in_its_database	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_a_step_changes_only_a_role_that_is_marked_as_its_own	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_a_step_without_a_name_is_for_a_database_of_ones_own	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_a_vault_entry_belongs_to_one_login	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_an_app_s_access_is_taken_away_in_its_turn	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_an_unsettled_role_counts_and_a_handover_waits	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_only_a_step_that_was_cut_off_is_settled	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_rights_go_to_the_tables_that_were_meant	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::edges_real_pg::real_pg_the_list_of_platform_roles_is_read_from_the_catalog	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_a_cut_dump_is_refused_or_restores_the_same	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_an_apps_joined_role_stays_joined	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_an_older_database_of_a_shared_name_is_changed_by_its_id	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_k2_s_roles_reach_the_agent_s_roles_only_as_recorded	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::kept_real_pg::real_pg_nobody_waits_for_a_dump	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::own_logins_real_pg::real_pg_no_login_of_ours_is_written_down	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::pg_rules_real_pg::real_pg_the_rules_database_roles_rest_on	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::real_pg::real_pg_a_drop_takes_only_its_own_roles_and_a_move_marks_them_again	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::real_pg::real_pg_a_step_k2_lost_sight_of_is_settled	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::real_pg::real_pg_each_role_step_and_each_refusal	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::real_pg::real_pg_k2s_own_roles_are_listed	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::real_pg::real_pg_no_password_is_written_down	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	db_roles::real_pg::real_pg_rights_on_tables	any	script	scripts/test/db-role-drills.sh	-	-	real Postgres database role drill run by db-role-drills.sh
+k2-sql	lib	import_supabase::real_pg::real_pg_import_supabase_end_to_end	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-sql	lib	ops::grant_groups_real_pg::real_pg_a_login_is_its_own_workspaces	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::migrate_ci::real_pg::real_pg_ci_migrations_settle_deferred_work_before_the_check	any	unscripted-legacy	-	k2-sql	2026-12-19	real Postgres CI migration drill without a checked-in drills script
+k2-sql	lib	ops::one_query::guest_real_pg::real_pg_a_guest_s_statements_answer_as_through_psql	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-sql	lib	ops::one_query::limits_real_pg::real_pg_a_run_ends_at_its_limits	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-sql	lib	ops::one_query::limits_real_pg::real_pg_a_stopped_run_leaves_no_connection	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-sql	lib	ops::one_query::real_pg::real_pg_database_changes_run_as_one_query	any	unscripted-legacy	-	k2-sql	2026-12-19	real Postgres one-query drill without a checked-in drills script
+k2-sql	lib	ops::own_roles_real_pg::real_pg_one_list_and_a_bind_role_judged_as_it_is_granted	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::owner_tables_real_pg::real_pg_tables_of_another_role_are_passed_over	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore or upgrade drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_grants_real_pg::real_pg_grants_stay_what_they_were	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_real_pg::real_pg_restore_round_trip	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore or upgrade drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::after_restore::real_pg_a_login_with_only_temporary_objects_comes_through	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::after_restore::real_pg_foreign_servers_and_default_rights_close_to_public	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::after_restore::real_pg_the_layer_off_then_on_again_after_a_restore	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::after_restore::real_pg_the_supabase_layer_is_known_by_the_records	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::after_restore::real_pg_what_a_login_with_a_database_made_is_the_migrators	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::after_restore::real_pg_what_a_restore_runs_lets_nobody_in	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::logins::real_pg_reset_password_says_when_a_login_cant_sign_in	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::logins::real_pg_the_servers_steps_run_whatever_the_database_starts_with	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::many::real_pg_a_start_with_many_databases	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_copy_keeps_every_word_that_isnt_a_role	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_database_that_waits_for_its_move_is_served_meanwhile	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_grant_says_what_it_does_to_the_login	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_grant_stays_on_a_login_that_a_policy_names	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_login_left_as_a_name_signs_in_again	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_password_is_set_by_its_databases_owner	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_policys_function_finds_the_same_rows_after_a_start	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_a_role_named_like_k5s_without_a_record_is_the_owners	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_an_interrupted_restore_is_over_before_the_database_opens	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_apps_keep_every_kind_of_object_of_another_role	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_one_change_to_a_database_at_a_time	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_only_those_on_record_are_members	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_rights_passed_on_go_whoever_gave_them	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_roles_an_agent_made_are_the_databases_own	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_the_database_opens_for_those_on_record_only	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_two_restores_share_a_role_only_their_files_name	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::members::real_pg_what_a_workspace_made_is_the_databases_once_its_grant_is_gone	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_a_dump_into_a_second_database_is_that_databases_own	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_a_handed_over_database_keeps_its_own_login	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_a_restore_gives_what_the_records_say_and_nothing_else	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_a_switch_opens_after_the_records_are_set	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_functions_that_run_as_their_owner	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_less_is_less	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_nobody_gets_in_before_the_records_are_set	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::real_pg_the_first_start_moves_grants_and_no_app_is_locked_out	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::starts_and_revokes::real_pg_a_move_whose_record_fails_still_serves_its_apps	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::starts_and_revokes::real_pg_a_name_with_a_tab_or_a_line_break_stays_one_name	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::starts_and_revokes::real_pg_a_revoke_closes_the_database_for_the_grants_apps	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::starts_and_revokes::real_pg_a_sessions_temporary_view_stops_nothing	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::switch_agent_roles::real_pg_a_copy_lets_no_role_do_more_than_the_record_says	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::switch_agent_roles::real_pg_an_agents_roles_go_with_a_switch_and_back	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::restore_settle_real_pg::switch_removal::real_pg_a_removals_dump_waits_for_a_switch	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::tests::create_after_drop::between::real_pg_a_file_that_is_no_dump_makes_no_database	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::tests::create_after_drop::between::real_pg_a_grant_leaves_a_login_that_changes_meanwhile	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::tests::create_after_drop::between::real_pg_what_appears_after_the_look_stays	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::tests::create_after_drop::real_pg_a_name_on_another_cluster_is_taken	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	ops::tests::create_after_drop::real_pg_the_same_id_again	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	pgmove::real_move::real_move_16_to_17_rollback_forget_and_refusals	any	unscripted-legacy	-	k2-sql	2026-12-14	real Postgres move drill without a checked-in drills script
+k2-sql	lib	pgmove::tests::dual_tests::upgrade_live_real_pg::real_pg_a_live_upgrade_is_aborted	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore or upgrade drill run by db-restore-drills.sh
+k2-sql	lib	pgmove::tests::dual_tests::upgrade_live_real_pg::real_pg_a_live_upgrade_open_at_the_start_gets_its_owner	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore or upgrade drill run by db-restore-drills.sh
+k2-sql	lib	pgmove::tests::dual_tests::upgrade_live_real_pg::real_pg_an_upgrade_live	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore or upgrade drill run by db-restore-drills.sh
+k2-sql	lib	pgmove::tests::dual_tests::upgrade_real_pg::real_pg_an_upgrade_by_copy	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore or upgrade drill run by db-restore-drills.sh
+k2-sql	lib	pitr::tests::counts_real_pg::real_pg_the_drill_counts_every_table	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore or upgrade drill run by db-restore-drills.sh
+k2-sql	lib	test_pg::string_setting_real_pg::real_pg_standard_strings_stay_on_for_k2	any	unscripted-legacy	-	k2-sql	2026-12-19	real Postgres standard_conforming_strings drill without a checked-in drills script
+k2-sql	lib	tests::real_pg::real_pg_guest_doors_smoke	any	script	scripts/test-gate-linux.sh	-	-	real Postgres throwaway cluster smoke run by test-gate-linux.sh
+k2-sql	lib	tests::real_pg::real_pg_search_path_pin_holds	any	script	scripts/test-gate-linux.sh	-	-	real Postgres throwaway cluster smoke run by test-gate-linux.sh
+k2-sql	lib	tests::real_pg_bind_roles::real_pg_the_doctor_lists_logins_that_reach_past_their_database	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres bind role doctor drill run by supa-compat-drills.sh
+k2-sql	lib	tests::real_pg_guest_principal::real_pg_guest_principal_stays_locked	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-sql	lib	tests::real_pg_helpers::policy_fixes::real_pg_every_printed_fix_shows_the_same_rows	any	script	scripts/test/db-helper-drills.sh	-	-	real Postgres helper drill run by db-helper-drills.sh
+k2-sql	lib	tests::real_pg_helpers::real_pg_helpers_answer_as_before	any	script	scripts/test/db-helper-drills.sh	-	-	real Postgres helper drill run by db-helper-drills.sh
+k2-sql	lib	tests::real_pg_helpers::real_pg_helpers_stay_cheap	any	script	scripts/test/db-helper-drills.sh	-	-	real Postgres helper drill run by db-helper-drills.sh
+k2-sql	lib	tests::real_pg_helpers::real_pg_migrate_warns_of_bare_policy_calls	any	script	scripts/test/db-helper-drills.sh	-	-	real Postgres helper drill run by db-helper-drills.sh
+k2-sql	lib	tests::real_pg_helpers::real_pg_the_seal_is_altered_once	any	script	scripts/test/db-helper-drills.sh	-	-	real Postgres helper drill run by db-helper-drills.sh
+k2-sql	lib	tests::real_pg_lock::real_pg_principal_lock_owner_and_boot_pass	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-sql	lib	tests::real_pg_majors::real_pg_majors_side_by_side	any	unscripted-legacy	-	k2-sql	2026-12-14	real Postgres side-by-side majors drill without a checked-in drills script
+k2-sql	lib	tests::real_pg_migrate_dir::real_pg_migrate_runs_files_in_the_workspace	any	script	scripts/test/db-restore-drills.sh	-	-	real Postgres restore and grant drill run by db-restore-drills.sh
+k2-sql	lib	tests::real_pg_named::real_pg_named_cluster_beside_a_hand_made_one	any	unscripted-legacy	-	k2-sql	2026-12-19	real Postgres named cluster drill without a checked-in drills script
+k2-sql	lib	tests::real_pg_query_errors::real_pg_query_errors_and_row_cap	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-sql	lib	tests::real_pg_server_role::real_pg_principal_helpers_are_the_server_logins	any	script	scripts/test/supa-compat-drills.sh	-	-	real Postgres drill run by supa-compat-drills.sh
+k2-vault	test:handover_rekey_steps	child_rekeys_then_ends_the_process	any	child-helper	a_process_ended_at_each_rekey_step_leaves_one_live_key	-	-	child process that exits mid-rekey for crash-recovery test
+k2-vault	test:kek_rotate_steps	child_rotates_then_ends_the_process	any	child-helper	a_process_ended_at_each_step_leaves_one_live_key	-	-	child process that exits mid-rotation for crash-recovery test
+kessel-audio	lib	mic::macos::tests::real_ask_returns_at_once_and_calls_back	macos,feature:cpal	manual-hw	-	kessel-audio	2026-11-05	shows interactive macOS microphone permission prompt
+kessel-audio	lib	mic::macos::tests::real_denied_mic_raises_no_permission	macos,feature:cpal	manual-hw	-	kessel-audio	2026-11-05	needs macOS microphone permission denied and real audio output hardware
+kessel-video	lib	apple::tests::convert_timings_from_native_pixel_buffers	macos,feature:apple	bench	-	kessel-video	2026-11-25	manual native pixel buffer conversion timing benchmark
+kessel-video	lib	apple::tests::real_camera_delivers_frames	macos,feature:apple	manual-hw	-	kessel-video	2026-11-25	needs physical macOS camera and camera permission
+kessel-video	lib	apple::tests::real_camera_preview_and_host_times	macos,feature:apple	manual-hw	-	kessel-video	2026-11-25	needs physical macOS camera and camera permission
+kessel-video	lib	apple::tests::real_screen_delivers_frames	macos,feature:apple	manual-hw	-	kessel-video	2026-11-25	needs macOS GUI session and Screen Recording permission
+kessel-video	lib	linux::tests::real_portal_screen_delivers_frames	linux,feature:linux	manual-hw	-	kessel-video	2026-11-11	needs Linux desktop session with ScreenCast portal and user picker
+kessel-video	lib	linux::x11::tests::a_frame_after_a_window_maps	linux,feature:linux	script	scripts/test/deskd-checks.sh	-	-	X11 screen capture test against Xvfb
+kessel-video	lib	linux::x11::tests::a_size_change_is_reported	linux,feature:linux	script	scripts/test/deskd-checks.sh	-	-	X11 screen capture test against Xvfb
+kessel-video	lib	linux::x11::tests::no_frame_without_damage	linux,feature:linux	script	scripts/test/deskd-checks.sh	-	-	X11 screen capture test against Xvfb
+kessel-video	lib	linux::x11::tests::the_cursor_image_is_read_and_drawn_where_the_pointer_is	linux,feature:linux	script	scripts/test/deskd-checks.sh	-	-	X11 screen capture test against Xvfb
+kessel-video	lib	linux::x11::tests::the_rate_is_kept_while_the_screen_keeps_changing	linux,feature:linux	script	scripts/test/deskd-checks.sh	-	-	X11 screen capture test against Xvfb
+kessel-video	lib	linux::x11::tests::the_screen_is_listed_and_opens_without_a_picker	linux,feature:linux	script	scripts/test/deskd-checks.sh	-	-	X11 screen capture test against Xvfb
+kessel-video	lib	win::tests::real_camera_delivers_frames	windows,feature:windows	manual-hw	-	kessel-video	2026-11-14	needs physical Windows camera hardware
+kessel-video	lib	win::tests::real_picker_delivers_frames	windows,feature:windows	manual-hw	-	kessel-video	2026-11-14	needs Windows desktop session and interactive picker
+kessel-video	lib	win::tests::real_screen_delivers_frames	windows,feature:windows	manual-hw	-	kessel-video	2026-11-14	needs interactive Windows desktop session
+proxy-env	test:curl_oracle	the_crate_does_what_curl_does	unix,feature:rustls	unscripted-legacy	-	proxy-env	2026-12-19	runs real curl 8.5.0 proxy oracle comparison
+vp8-decoder	lib	loop_filter::tests::lanes_match_the_reference_in_both_directions	miri	cfg-attr	-	-	-	runs normally in CI and is skipped only under Miri
+vp8-decoder	lib	loop_filter::tests::portable_and_simd_match_the_reference_filter	miri	cfg-attr	-	-	-	runs normally in CI and is skipped only under Miri
