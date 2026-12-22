@@ -136,8 +136,9 @@ pub fn identity_argv_flag(command: Option<&str>) -> Option<&'static str> {
 
 /// [`identity_argv_flag`] as on Windows (`windows`) or elsewhere. Windows
 /// names a program by a path that may hold spaces and uses `\`, with the
-/// program's extension (`C:\Program Files\nodejs\claude.cmd`): the whole
-/// command is tried as that path first, then its first word.
+/// program's extension in any case (`C:\Program Files\nodejs\claude.CMD`),
+/// maybe in quotes and with its arguments after it
+/// ([`windows_program_path`]); then its first word is tried.
 fn identity_argv_flag_for(command: Option<&str>, windows: bool) -> Option<&'static str> {
     let command = command.map(str::trim).filter(|s| !s.is_empty())?;
     let flag = |name: &str| match name {
@@ -147,10 +148,31 @@ fn identity_argv_flag_for(command: Option<&str>, windows: bool) -> Option<&'stat
     };
     let first = command.split_whitespace().next().unwrap_or("");
     if windows {
-        let name = k2_core::workspace::provider_resume::windows_program_name;
-        return flag(name(command)).or_else(|| flag(name(first)));
+        // A Windows file name is the same in any case.
+        let name = |s: &str| k2_core::workspace::provider_resume::windows_program_name(s).to_ascii_lowercase();
+        return flag(&name(windows_program_path(command))).or_else(|| flag(&name(first)));
     }
     flag(first.rsplit('/').next().unwrap_or(first))
+}
+
+/// The program's path in a Windows command: inside its quotes when it
+/// starts with one (`"C:\Program Files\x\claude.cmd" --y`); else the
+/// shortest start that ends in a program extension, any case, before a
+/// space (`C:\Program Files\x\claude.CMD --y`); else the whole command.
+fn windows_program_path(command: &str) -> &str {
+    const EXTENSIONS: [&str; 5] = [".exe", ".cmd", ".bat", ".com", ".ps1"];
+    if let Some(rest) = command.strip_prefix('"') {
+        return rest.split('"').next().unwrap_or(rest);
+    }
+    let ends_in_extension = |s: &str| {
+        EXTENSIONS.iter().any(|ext| s.len() > ext.len() && s.get(s.len() - ext.len()..).is_some_and(|tail| tail.eq_ignore_ascii_case(ext)))
+    };
+    command
+        .char_indices()
+        .filter(|(_, c)| c.is_whitespace())
+        .map(|(at, _)| &command[..at])
+        .find(|start| ends_in_extension(start))
+        .unwrap_or(command)
 }
 
 /// Splice `brief` onto argv. Concatenates if the flag is already present
@@ -961,6 +983,13 @@ mod tests {
             ("/usr/bin/pi", Some("--append-system-prompt")),
             (r"C:\npm\codex.cmd", None),
             (r"C:\Program Files\other\tool.exe", None),
+            // Quoted, with spaces, and arguments after it.
+            (r#""C:\Program Files\nodejs\claude.cmd" --dangerously-skip-permissions"#, Some("--append-system-prompt")),
+            (r#""C:\Program Files\Grok Tools\GROK.EXE" --always-approve"#, Some("--rules")),
+            // Unquoted with spaces, an uppercase extension, then arguments.
+            (r"C:\Program Files\nodejs\claude.CMD --x", Some("--append-system-prompt")),
+            (r"C:\Program Files\nodejs\PI.Bat --x --y", Some("--append-system-prompt")),
+            (r#""C:\Program Files\other\tool.cmd" claude"#, None),
         ] {
             assert_eq!(identity_argv_flag_for(Some(command), true), flag, "{command}");
         }
