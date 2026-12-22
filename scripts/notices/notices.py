@@ -743,7 +743,7 @@ PROGRAM_ROLES = {
     "k2-signer": "the signer",
     "k5-handover": "the handover program",
     "k2-embed": "the helper packer",
-    "k5-guest-proto": "the pool guest's start-up program",
+    "k5-guest-proto": "the wire between a compute node and its pool guests",
     "k5-agent": "the agent pane",
     "k5c": "the compute service's client",
     "k5-guest": "the program that runs a pool guest's job",
