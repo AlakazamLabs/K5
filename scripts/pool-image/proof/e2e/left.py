@@ -77,8 +77,10 @@ def gone():
         nonlocal bad
         bad += not ok
         print('ok  ' if ok else 'FAIL', f'{what}: {saw}', flush=True)
-    u = subprocess.run(['systemctl', 'list-units', '--all', '--plain', '--no-legend', UNIT + '*'], capture_output=True, text=True).stdout.strip()
-    row(not u, f'no unit {UNIT}', u or 'none')
+    # A list that failed says nothing: that is a FAIL, not "none".
+    u = subprocess.run(['systemctl', 'list-units', '--all', '--plain', '--no-legend', UNIT + '*'], capture_output=True, text=True)
+    seen = u.stdout.strip() if u.returncode == 0 else f'systemctl list-units failed ({u.returncode}): {u.stderr.strip()}'
+    row(u.returncode == 0 and not seen, f'no unit {UNIT}', seen or 'none')
     procs = []
     for p in glob.glob('/proc/[0-9]*/comm'):
         try:

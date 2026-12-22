@@ -19,7 +19,7 @@ sha() { sha256sum < "$1" | cut -c1-64; }
 for f in "$here"/*.sh "$here"/../*.sh; do
   o=$(bash -n "$f" 2>&1); row $? "bash -n $(basename "$f")" "$o"
 done
-for f in "$here"/*.py "$here"/selftest/*.py; do
+for f in "$here"/*.py "$here"/e2e/*.py "$here"/selftest/*.py; do
   o=$(python3 -I -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' "$f" "$T/pyc" 2>&1); row $? "py_compile $(basename "$f")" "$o"
 done
 
@@ -45,7 +45,7 @@ if [ "$1" = start ]; then
 fi
 case "$1" in
   show) case "$*" in *MainPID*) echo 4242;; *TasksCurrent*) echo 0;; *) echo 0;; esac;;
-  list-units) [ ! -f "$FAKE/units" ] || cat "$FAKE/units";;
+  list-units) [ ! -f "$FAKE/list-fails" ] || { echo "Failed to connect to bus" >&2; exit 1; }; [ ! -f "$FAKE/units" ] || cat "$FAKE/units";;
 esac
 exit 0
 EOF
@@ -293,6 +293,24 @@ fresh; FAKE_NETWORKS=none,public FAKE_JOB_SECS=0.2 STARTS=4 LIVE_ONLY=starts liv
 row $(grep -q '^FAIL 4 starts and releases' "$T/l.out" && grep -q 'no journal cursor before the starts' "$T/l.out" && back; echo $?) "live.sh starts: with no journal cursor, no closing seen is a FAIL" "rc $rc; $(grep -A1 'starts and releases' "$T/l.out" | tr '\n' ';')"
 fresh; FAKE_CURSOR=c1 FAKE_NETWORKS=none,public FAKE_JOB_SECS=0.2 STARTS=4 LIVE_ONLY=starts live; rc=$?
 row $(grep -q '^ok   4 starts and releases' "$T/l.out" && grep -q '^ok   every one of them ran and was released' "$T/l.out" && back; echo $?) "live.sh starts: with a cursor, none closing is ok" "rc $rc; $(grep -E 'starts and releases|every one' "$T/l.out" | tr '\n' ';')"
+
+# ── e2e/left.py: a unit list that fails is a FAIL ───────────────────────
+cp -r "$here/e2e" "$P/"
+gone() { (cd "$P" && python3 -B - <<'PY' 2>&1
+import importlib.util, sys
+s = importlib.util.spec_from_file_location('matrix', 'matrix.real.py')
+m = importlib.util.module_from_spec(s)
+sys.modules['matrix'] = m
+s.loader.exec_module(m)
+sys.path.insert(0, 'e2e')
+import left
+print('bad', left.gone())
+PY
+); }
+fresh; o=$(gone)
+row $(grep -q '^ok   no unit k5c-e2e: none' <<<"$o" && grep -qx 'bad 0' <<<"$o"; echo $?) "e2e/left.py gone: no unit listed is ok" "$(tr '\n' ';' <<<"$o")"
+touch "$F/list-fails"; o=$(gone); rm -f "$F/list-fails"
+row $(grep -q '^FAIL no unit k5c-e2e: systemctl list-units failed (1)' <<<"$o" && grep -qx 'bad 1' <<<"$o"; echo $?) "e2e/left.py gone: a unit list that fails is a FAIL, not none" "$(tr '\n' ';' <<<"$o")"
 
 # ── unpin on its own, after a run cut off with the network on ───────────
 fresh; "$P/setup.sh" config h > /dev/null 2>&1 && "$P/setup.sh" net-on k5up 203.0.113.10 > /dev/null 2>&1; pinned=$?
