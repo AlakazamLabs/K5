@@ -189,8 +189,11 @@ pub mod bridge {
     /// And its machine names are the brand's ([`shell_ids`]): the launchd
     /// labels, the keychain services and the zone a bare box label is
     /// under, as the brand's k5 program names them.
+    ///
+    /// And its pages name the brand's hosts ([`shell_hosts`]), as the
+    /// brand's k5 program prints the same pages.
     pub fn shell_for_this_brand(bytes: &[u8]) -> Result<Vec<u8>, String> {
-        shell_for(SERVE, &Shell::THIS_BRAND, bytes)
+        shell_for_with(SERVE, &Shell::THIS_BRAND, &crate::brand_text::Prose::of_this_build(), bytes)
     }
 
     /// The names a brand's copy of the shell takes: its words' (the
@@ -231,7 +234,19 @@ pub mod bridge {
     /// [`shell_for_this_brand`] for a build that does (`serve`) or doesn't
     /// serve the handover, of the brand whose product and command are
     /// `product` and `cli`.
+    /// Its pages keep our hosts ([`shell_for_with`] names the brand's).
     pub fn shell_for(serve: bool, names: &Shell, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        shell_for_with(serve, names, &crate::brand_text::Prose::source(), bytes)
+    }
+
+    /// [`shell_for`], with the pages' hosts in `prose`'s names
+    /// ([`shell_hosts`]).
+    pub fn shell_for_with(
+        serve: bool,
+        names: &Shell,
+        prose: &crate::brand_text::Prose,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, String> {
         if serve {
             return Ok(bytes.to_vec());
         }
@@ -250,7 +265,173 @@ pub mod bridge {
         let copy = format!("{}\n{}\n{}", &text[..a], stand_in.join("\n"), &text[b + close.len()..]);
         let copy = crate::brand_text::k5_cli_words(&copy, names.k5_cli_default);
         let words = shell_copy_login(&copy, names.product, names.cli, names.login);
-        Ok(shell_ids(&words, names.prefix, names.zone).into_bytes())
+        Ok(shell_hosts(&shell_ids(&words, names.prefix, names.zone), prose)?.into_bytes())
+    }
+
+    /// The shell's pages with their hosts in `prose`'s names, by the rule
+    /// the brand's k5 program prints the same pages with
+    /// ([`crate::brand_text::rename_hosts_only`]). A page is the body of a
+    /// heredoc `cat` prints as it is: a delimiter in single quotes, to
+    /// stdout or stderr ([`page_opener`]): the `cli/text` pages the join
+    /// puts in, the `--schema` manifest and the shell's own pages. Every
+    /// other line stays: code (where `".k2.dev"` and `".k5.dev"` tell our
+    /// two zones apart, [`shell_ids`]), comments, and the bodies of the
+    /// other heredocs (a Python program, a unit file `cat` writes, a body
+    /// bash fills in). `scripts/brand/shell_words.py`'s `shell_hosts` is
+    /// its twin. For the default brand's prose the text itself. Err when a
+    /// heredoc is still open at the end: the rule would have read the rest
+    /// as its body.
+    pub fn shell_hosts(text: &str, prose: &crate::brand_text::Prose) -> Result<String, String> {
+        if prose.is_source() {
+            return Ok(text.to_string());
+        }
+        // The heredoc open: its delimiter, whether it is a page, and
+        // whether its end may be indented with tabs (`<<-`).
+        let mut open: Option<(String, bool, bool)> = None;
+        let mut out = Vec::new();
+        for line in text.split('\n') {
+            if let Some((delimiter, page, tabs)) = &open {
+                let end = if *tabs { line.trim_start_matches('\t') } else { line };
+                if end == delimiter {
+                    open = None;
+                    out.push(line.to_string());
+                } else if *page {
+                    out.push(crate::brand_text::rename_hosts_only(line, prose));
+                } else {
+                    out.push(line.to_string());
+                }
+                continue;
+            }
+            if let Some(delimiter) = page_opener(line) {
+                open = Some((delimiter, true, false));
+            } else if let Some((delimiter, tabs)) = heredoc_opener(line) {
+                open = Some((delimiter, false, tabs));
+            }
+            out.push(line.to_string());
+        }
+        if let Some((delimiter, _, _)) = open {
+            return Err(format!("the shell's heredoc {delimiter} is still open at the end: its pages' hosts can't be told"));
+        }
+        Ok(out.join("\n"))
+    }
+
+    /// A heredoc's delimiter: a letter or `_`, then letters, digits or `_`.
+    fn delimiter_ok(d: &str) -> bool {
+        let mut c = d.chars();
+        c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+    }
+
+    /// The delimiter of a line that opens a page: after any indent and an
+    /// optional case label (`status) `), exactly `cat <<'D'`, `cat >&2
+    /// <<'D'`, `cat <<'D' >&2` or `cat <<'D' | name`.
+    fn page_opener(line: &str) -> Option<String> {
+        let mut s = line.trim_start_matches([' ', '\t']);
+        if let Some(i) = s.find(") cat ") {
+            if i > 0 && s[..i].chars().all(|c| c.is_ascii_alphanumeric() || "_|*-".contains(c)) {
+                s = &s[i + 2..];
+            }
+        }
+        let rest = s.strip_prefix("cat ")?;
+        let to_stderr = rest.starts_with(">&2 ");
+        let rest = rest.strip_prefix(">&2 ").unwrap_or(rest);
+        let rest = rest.strip_prefix("<<'")?;
+        let q = rest.find('\'')?;
+        let (delimiter, tail) = (&rest[..q], &rest[q + 1..]);
+        let piped = tail
+            .strip_prefix(" | ")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        let ends = tail.is_empty() || (tail == " >&2" && !to_stderr) || piped;
+        (delimiter_ok(delimiter) && ends).then(|| delimiter.to_string())
+    }
+
+    /// The first heredoc a line of code opens: `<<D`, `<<'D'`, `<<"D"`, or
+    /// the same after `<<-` (its end may be indented with tabs), never
+    /// `<<<`; the delimiter ends at a blank, a redirect, `;`, `|`, `&`, `)`
+    /// or the end of the line. Only in code: never inside a quoted string
+    /// (`'...'`, `"..."`), after an unquoted `#` that starts a comment, or
+    /// inside arithmetic (`(( ))`, `$(( ))`). Its delimiter, and whether it
+    /// is `<<-`.
+    fn heredoc_opener(line: &str) -> Option<(String, bool)> {
+        let c: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < c.len() {
+            match c[i] {
+                '\\' => i += 2,
+                '\'' => {
+                    i += 1;
+                    while i < c.len() && c[i] != '\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                '"' => {
+                    i += 1;
+                    while i < c.len() && c[i] != '"' {
+                        i += if c[i] == '\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                }
+                '#' if i == 0 || c[i - 1] == ' ' || c[i - 1] == '\t' => return None,
+                '(' if c.get(i + 1) == Some(&'(') => {
+                    // Arithmetic: up to its `))`.
+                    let mut j = i + 2;
+                    while j + 1 < c.len() && !(c[j] == ')' && c[j + 1] == ')') {
+                        j += 1;
+                    }
+                    i = j + 2;
+                }
+                '<' if c.get(i + 1) == Some(&'<') => {
+                    if c.get(i + 2) == Some(&'<') {
+                        i += 3;
+                        continue;
+                    }
+                    if let Some(found) = heredoc_word(&c[i + 2..]) {
+                        return Some(found);
+                    }
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+        None
+    }
+
+    /// What follows a `<<`: `-`, blanks, then the delimiter, quoted or
+    /// not, ending where a word ends.
+    fn heredoc_word(c: &[char]) -> Option<(String, bool)> {
+        let mut i = 0;
+        let tabs = c.first() == Some(&'-');
+        if tabs {
+            i += 1;
+        }
+        while c.get(i) == Some(&' ') {
+            i += 1;
+        }
+        let quote = match c.get(i) {
+            Some(q @ ('\'' | '"')) => {
+                i += 1;
+                Some(*q)
+            }
+            _ => None,
+        };
+        let start = i;
+        while i < c.len() && (c[i].is_ascii_alphanumeric() || c[i] == '_') {
+            i += 1;
+        }
+        let delimiter: String = c[start..i].iter().collect();
+        if !delimiter_ok(&delimiter) {
+            return None;
+        }
+        if let Some(q) = quote {
+            if c.get(i) != Some(&q) {
+                return None;
+            }
+            i += 1;
+        }
+        match c.get(i) {
+            None | Some(' ' | '\t' | ';' | '|' | '&' | ')' | '>' | '<') => Some((delimiter, tabs)),
+            _ => None,
+        }
     }
 
     /// The launchd jobs' parts (`<prefix>.<part>`): `brand_file::LAUNCHD_PARTS`.
@@ -851,6 +1032,119 @@ pub mod bridge {
 
         /// The bite: a word the rule should change, left as it was, or a
         /// value it should keep, changed, fails the check above.
+        /// Brand k5's hosts (brand/k5's zones, links and control), in a
+        /// test of any brand's build.
+        fn k5_prose() -> crate::brand_text::Prose {
+            let source = crate::brand_text::Prose::source();
+            let hosts = source
+                .hosts
+                .iter()
+                .map(|(from, _)| {
+                    let to = if from.starts_with("ns") { from.clone() } else { from.replace("k2.dev", "k5.dev") };
+                    (from.clone(), to)
+                })
+                .collect();
+            crate::brand_text::Prose {
+                zone: "k5.dev".into(),
+                app_zone: "app.k5.dev".into(),
+                site: "k5.dev".into(),
+                dashboard: "https://k5.dev/dashboard".into(),
+                web_api: "k5.dev".into(),
+                hosts,
+                ..source
+            }
+        }
+
+        /// A page's hosts are the brand's; code, comments and every other
+        /// heredoc keep ours.
+        #[test]
+        fn the_pages_name_the_brand_s_hosts_and_nothing_else_does() {
+            let script = concat!(
+                "# see https://k2.dev\n",
+                "h=\"$1.k2.dev\"\n",
+                "case \"$h\" in *.k2.dev) ;; esac\n",
+                "cat <<'EOF'\n",
+                "  https://<sub>.k2.dev, relay.k2.dev, https://k2.dev/dashboard, ns1.k2.dev, me@k2.dev\n",
+                "EOF\n",
+                "  status) cat <<'EOF' >&2\n",
+                "  Sign in to k2.dev\n",
+                "EOF\n",
+                "python3 - <<'PY'\n",
+                "print(host + \".k2.dev\")\n",
+                "PY\n",
+                "cat > \"$unit\" <<EOF\n",
+                "Host=box.k2.dev\n",
+                "EOF\n",
+                "x=$((1<<3)); y=k2.dev\n",
+            );
+            let want = concat!(
+                "# see https://k2.dev\n",
+                "h=\"$1.k2.dev\"\n",
+                "case \"$h\" in *.k2.dev) ;; esac\n",
+                "cat <<'EOF'\n",
+                "  https://<sub>.k5.dev, relay.k5.dev, https://k5.dev/dashboard, ns1.k2.dev, me@k2.dev\n",
+                "EOF\n",
+                "  status) cat <<'EOF' >&2\n",
+                "  Sign in to k5.dev\n",
+                "EOF\n",
+                "python3 - <<'PY'\n",
+                "print(host + \".k2.dev\")\n",
+                "PY\n",
+                "cat > \"$unit\" <<EOF\n",
+                "Host=box.k2.dev\n",
+                "EOF\n",
+                "x=$((1<<3)); y=k2.dev\n",
+            );
+            assert_eq!(shell_hosts(script, &k5_prose()).expect("closed"), want);
+            // Our own brand's names: the text itself.
+            assert_eq!(shell_hosts(script, &crate::brand_text::Prose::source()).expect("ours"), script);
+            // A `<<` in a string, after a comment or in arithmetic opens
+            // nothing: the page after it is still renamed.
+            for code in [
+                "echo \"cat <<EOF\"",
+                "echo 'x <<EOF'",
+                "x=1 # cat <<EOF",
+                "(( a << b ))",
+                "y=$(( 1 << SHIFT ))",
+            ] {
+                assert_eq!(heredoc_opener(code), None, "{code}");
+                let text = format!("{code}\ncat <<'EOF'\nrelay.k2.dev\nEOF\n");
+                assert_eq!(
+                    shell_hosts(&text, &k5_prose()).expect("closed"),
+                    format!("{code}\ncat <<'EOF'\nrelay.k5.dev\nEOF\n")
+                );
+            }
+            // A heredoc still open at the end is an error, never a page.
+            assert!(shell_hosts("python3 - <<'PY'\nprint(1)\n", &k5_prose()).is_err());
+            assert!(shell_hosts("cat <<'EOF'\nrelay.k2.dev\n", &k5_prose()).is_err());
+            assert_eq!(page_opener("cat >&2 <<'EOF' >&2"), None, "stderr once");
+            // The openers, one by one.
+            assert_eq!(page_opener("    cat <<'EOF'").as_deref(), Some("EOF"));
+            assert_eq!(page_opener("cat >&2 <<'USAGE'").as_deref(), Some("USAGE"));
+            assert_eq!(page_opener("cat <<'EOF' | _perm_lines").as_deref(), Some("EOF"));
+            assert_eq!(page_opener("read|show|list) cat <<'EOF'").as_deref(), Some("EOF"));
+            assert_eq!(page_opener("cat <<EOF"), None, "a body bash fills in");
+            assert_eq!(page_opener("cat > \"$f\" <<'EOF'"), None, "a file cat writes");
+            assert_eq!(page_opener("python3 - <<'PY'"), None);
+            assert_eq!(heredoc_opener("python3 - <<'PY' &"), Some(("PY".into(), false)));
+            assert_eq!(heredoc_opener("\tcat <<-END"), Some(("END".into(), true)));
+            assert_eq!(heredoc_opener("x <<< \"$y\""), None);
+            assert_eq!(heredoc_opener("# cat <<'EOF'"), None);
+        }
+
+        /// The bite: a page left with our host, or a code line renamed,
+        /// fails the check above.
+        #[test]
+        fn the_pages_hosts_bite() {
+            let page = "cat <<'EOF'\nrelay.k2.dev\nEOF\n";
+            assert_ne!(shell_hosts(page, &k5_prose()).expect("closed"), page);
+            let code = "h=\"$1.k2.dev\"\n";
+            assert_eq!(shell_hosts(code, &k5_prose()).expect("closed"), code);
+            // A phantom opener in a string would leave the page as it is.
+            let phantom = "echo \"cat <<EOF\"\ncat <<'EOF'\nrelay.k2.dev\nEOF\n";
+            assert_ne!(shell_hosts(phantom, &k5_prose()).expect("closed"), phantom);
+        }
+
         #[test]
         fn the_shell_s_words_bite() {
             assert_ne!(shell_words("Usage: k2 mail", "K5", "k5"), "Usage: k2 mail");
@@ -864,14 +1158,23 @@ pub mod bridge {
         fn the_shell_s_words_are_the_python_s() {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             let cli = std::fs::read_to_string(root.join("cli/k2")).expect("cli/k2");
+            let k5 = k5_prose();
+            let ours = crate::brand_text::Prose::source();
             for (product, cli_name, prefix, zone, login) in [
                 ("K5", "k5", "dev.k5", "k5.dev", "K5 Connect"),
                 ("Globex Desk", "xy", "example.globex.desk", "box.desk.example.invalid", "Globex Account"),
                 // tests/fixtures/brand/ob: a sign-in's name with an apostrophe.
                 ("Brightwater Desk", "bw", "invalid.example.brightwater.desk", "box.brightwater.example.invalid", "O'Brien Account"),
             ] {
+                // Brand k5's hosts on its pages, read from its brand file.
+                let (hosts, prose) = if product == "K5" {
+                    (vec!["--hosts".to_string(), root.join("brand/k5").display().to_string()], &k5)
+                } else {
+                    (Vec::new(), &ours)
+                };
                 let mut py = std::process::Command::new("python3")
                     .arg(root.join("scripts/brand/shell_words.py"))
+                    .args(&hosts)
                     .args(["--names", product, cli_name, prefix, zone, login])
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())
@@ -886,7 +1189,8 @@ pub mod bridge {
                 let out = py.wait_with_output().expect("shell_words.py");
                 writer.join().expect("writer");
                 assert!(out.status.success(), "shell_words.py --names {product} {cli_name}");
-                let got = shell_ids(&shell_copy_login(&cli, product, cli_name, login), prefix, zone);
+                let got = shell_hosts(&shell_ids(&shell_copy_login(&cli, product, cli_name, login), prefix, zone), prose)
+                    .expect("cli/k2's heredocs all close");
                 let want = String::from_utf8(out.stdout).expect("utf8");
                 if got != want {
                     let line = got.lines().zip(want.lines()).position(|(a, b)| a != b);

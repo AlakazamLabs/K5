@@ -759,6 +759,18 @@ pub fn rename_prose(text: &str, prose: &Prose) -> String {
     lines.join("\n")
 }
 
+/// Only the hosts of [`rename_prose`]: `text`'s hosts under `k2.dev` in
+/// `prose`'s names, line by line, by the same rule; every other word as
+/// it is. The brand's copy of the shell names its pages' hosts with it
+/// (`bridge::shell_hosts`), as this build's pages name them. For the
+/// default brand's prose the text itself.
+pub fn rename_hosts_only(text: &str, prose: &Prose) -> String {
+    if prose.is_source() {
+        return text.to_string();
+    }
+    text.split('\n').map(|line| rename_hosts(line, prose)).collect::<Vec<_>>().join("\n")
+}
+
 /// [`rename_prose`] for a captured page's escaped text: a `\n` or `\t`
 /// escape ends a word as a newline or a tab would, and the names put in
 /// have their backslashes escaped.

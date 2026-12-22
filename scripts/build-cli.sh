@@ -384,6 +384,9 @@ if brand != "k2":
     # And its machine names (launchd labels, keychain services, the zone).
     prefix, zone = words.brand_ids(brand_dir)
     text = words.shell_ids(text, prefix, zone)
+    # And its pages name its hosts, as its k5 program prints the same pages
+    # (shell_words.py's shell_hosts; k2_brand::bridge::shell_hosts).
+    text = words.shell_hosts(text, words.brand_prose(brand_dir))
 with open(out, "wb") as f:
     f.write(text.encode("utf-8"))
 PY

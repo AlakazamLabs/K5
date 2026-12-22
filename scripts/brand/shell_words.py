@@ -621,8 +621,274 @@ def brand_ids(brand_dir):
     return prefix, zone
 
 
+# The hosts a brand's pages name (k2_brand::brand_text::Prose, its host
+# fields): the zone of a box's name, the App zone, the site, the
+# dashboard, the web API, and our service hosts with the brand's in their
+# place. Our own brand's give every host as it is.
+SOURCE_ZONE = "k2.dev"
+SERVICE_HOSTS = ("relay.k2.dev", "connect.k2.dev", "cert.k2.dev", "push.k2.dev", "ns1.k2.dev", "ns2.k2.dev", "dl.k2.dev")
+SOURCE_PROSE = {
+    "zone": SOURCE_ZONE, "app_zone": "app.k2.dev", "site": SOURCE_ZONE,
+    "dashboard": "https://k2.dev/dashboard", "web_api": SOURCE_ZONE,
+    "hosts": tuple((h, h) for h in SERVICE_HOSTS),
+}
+# Exact phrases where a bare `k2.dev` is the site or its account service,
+# not the zone: the text just before it and just after it
+# (brand_text::SITE_PHRASES, the same rows).
+SITE_PHRASES = (("Sign in to ", ""), ("sign in to ", ""), ("", " account"), ("runs ", ""))
+
+
+def _host_char(c):
+    return c.isascii() and c.isalnum() or c in "-_.<>*{}"
+
+
+def _host_of(url):
+    rest = url.split("://", 1)[1] if "://" in url else url
+    end = min([i for i in (rest.find(c) for c in "/:?#") if i >= 0], default=len(rest))
+    return rest[:end]
+
+
+def rename_hosts_line(line, prose):
+    """One line's hosts under k2.dev in `prose`'s names
+    (brand_text::rename_hosts, the same rule, character for character)."""
+    out, last, frm = [], 0, 0
+    n = len(SOURCE_ZONE)
+    while True:
+        start = line.find(SOURCE_ZONE, frm)
+        if start < 0:
+            break
+        end = start + n
+        frm = end
+        before, after = line[:start], line[end:]
+        b = before[-1] if before else None
+        a = after[0] if after else None
+        if a is not None and (a.isascii() and a.isalnum() or a in "-_"):
+            continue
+        if a == "." and len(after) > 1 and after[1].isascii() and after[1].isalnum():
+            continue
+        if b is not None and (b.isascii() and b.isalnum() or b in "-_@"):
+            continue
+        host_start = start
+        while host_start > 0 and _host_char(line[host_start - 1]):
+            host_start -= 1
+        prefix = line[host_start:start]
+        if b == ".":
+            head = prefix[:-1]
+            cut = max((i for i, c in enumerate(head) if not _host_char(c) or c == "."), default=-1)
+            label_start = cut + 1
+            label = prefix[label_start:len(prefix) - 1]
+            service = label + "." + SOURCE_ZONE
+            to = next((t for h, t in prose["hosts"] if h == service and label_start == 0), None)
+            if to is not None:
+                from_at = host_start
+            elif label == "app":
+                from_at, to = host_start + label_start, prose["app_zone"]
+            else:
+                from_at, to = start, prose["zone"]
+        elif before.endswith("https://") and after.startswith("/dashboard"):
+            end_dash = end + len("/dashboard")
+            out.append(line[last:start - len("https://")])
+            out.append(prose["dashboard"])
+            last = end_dash
+            frm = end_dash
+            continue
+        elif before.endswith("https://") and after.startswith("/api/"):
+            from_at, to = start, prose["web_api"]
+        elif any(before.endswith(x) and after.startswith(y) for x, y in SITE_PHRASES):
+            from_at, to = start, prose["site"]
+        else:
+            from_at, to = start, prose["zone"]
+        out.append(line[last:from_at])
+        out.append(to)
+        last = end
+    out.append(line[last:])
+    return "".join(out)
+
+
+def _delimiter_ok(d):
+    return bool(d) and (d[0].isascii() and d[0].isalpha() or d[0] == "_") and all(c.isascii() and c.isalnum() or c == "_" for c in d)
+
+
+def page_opener(line):
+    """The delimiter of a line that opens a page (k2_brand::bridge::
+    page_opener): after any indent and an optional case label, exactly
+    `cat <<'D'`, `cat >&2 <<'D'`, `cat <<'D' >&2` or `cat <<'D' | name`."""
+    s = line.lstrip(" \t")
+    i = s.find(") cat ")
+    if i > 0 and all(c.isascii() and c.isalnum() or c in "_|*-" for c in s[:i]):
+        s = s[i + 2:]
+    if not s.startswith("cat "):
+        return None
+    rest = s[4:]
+    to_stderr = rest.startswith(">&2 ")
+    if to_stderr:
+        rest = rest[4:]
+    if not rest.startswith("<<'"):
+        return None
+    rest = rest[3:]
+    q = rest.find("'")
+    if q < 0:
+        return None
+    delimiter, tail = rest[:q], rest[q + 1:]
+    piped = tail.startswith(" | ") and len(tail) > 3 and all(c.isascii() and c.isalnum() or c == "_" for c in tail[3:])
+    ends = tail == "" or (tail == " >&2" and not to_stderr) or piped
+    return delimiter if _delimiter_ok(delimiter) and ends else None
+
+
+def heredoc_opener(line):
+    """The first heredoc a line of code opens (k2_brand::bridge::
+    heredoc_opener, the same rule): (delimiter, whether it is `<<-`), or
+    None. Only in code: never in a quoted string, after an unquoted `#`
+    that starts a comment, or in arithmetic (`(( ))`)."""
+    c, i = line, 0
+    while i < len(c):
+        ch = c[i]
+        if ch == "\\":
+            i += 2
+        elif ch == "'":
+            i += 1
+            while i < len(c) and c[i] != "'":
+                i += 1
+            i += 1
+        elif ch == '"':
+            i += 1
+            while i < len(c) and c[i] != '"':
+                i += 2 if c[i] == "\\" else 1
+            i += 1
+        elif ch == "#" and (i == 0 or c[i - 1] in " \t"):
+            return None
+        elif ch == "(" and c[i + 1:i + 2] == "(":
+            j = i + 2
+            while j + 1 < len(c) and not (c[j] == ")" and c[j + 1] == ")"):
+                j += 1
+            i = j + 2
+        elif ch == "<" and c[i + 1:i + 2] == "<":
+            if c[i + 2:i + 3] == "<":
+                i += 3
+                continue
+            found = _heredoc_word(c[i + 2:])
+            if found is not None:
+                return found
+            i += 2
+        else:
+            i += 1
+    return None
+
+
+def _heredoc_word(c):
+    """What follows a `<<` (k2_brand::bridge::heredoc_word)."""
+    i = 0
+    tabs = c[:1] == "-"
+    if tabs:
+        i += 1
+    while c[i:i + 1] == " ":
+        i += 1
+    quote = None
+    if c[i:i + 1] in ("'", '"'):
+        quote = c[i]
+        i += 1
+    start = i
+    while i < len(c) and (c[i].isascii() and c[i].isalnum() or c[i] == "_"):
+        i += 1
+    delimiter = c[start:i]
+    if not _delimiter_ok(delimiter):
+        return None
+    if quote is not None:
+        if c[i:i + 1] != quote:
+            return None
+        i += 1
+    if i == len(c) or c[i] in " \t;|&)><":
+        return delimiter, tabs
+    return None
+
+
+def shell_hosts(text, prose):
+    """The shell's pages with their hosts in `prose`'s names
+    (k2_brand::bridge::shell_hosts, the same rule): only the bodies of the
+    heredocs `cat` prints as they are (page_opener); code, comments and
+    every other heredoc stay. Our own brand's prose gives the text itself."""
+    if prose == SOURCE_PROSE:
+        return text
+    out, open_ = [], None
+    for line in text.split("\n"):
+        if open_ is not None:
+            delimiter, page, tabs = open_
+            end = line.lstrip("\t") if tabs else line
+            if end == delimiter:
+                open_ = None
+                out.append(line)
+            else:
+                out.append(rename_hosts_line(line, prose) if page else line)
+            continue
+        d = page_opener(line)
+        if d is not None:
+            open_ = (d, True, False)
+        else:
+            h = heredoc_opener(line)
+            if h is not None:
+                open_ = (h[0], False, h[1])
+        out.append(line)
+    if open_ is not None:
+        sys.exit(f"shell_words: the shell's heredoc {open_[0]} is still open at the end: its pages' hosts can't be told")
+    return "\n".join(out)
+
+
+_ARRAY = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*\[([^\]]*)\]\s*(?:#.*)?$')
+
+
+def brand_prose(brand_dir):
+    """The hosts the brand's pages name (k2_brand::brand_text::Prose::
+    of_this_build, its host fields) from the brand file in `brand_dir`,
+    brand/k2's where it leaves one out."""
+    want = {("zones", "label"), ("zones", "app"), ("links", "site"), ("links", "dashboard"),
+            ("control", "web_api"), ("control", "relay"), ("control", "connect"), ("control", "cert"),
+            ("control", "push"), ("feeds", "app_updates"), ("feeds", "downloads")}
+
+    def read(d):
+        found, table = {}, None
+        with open(os.path.join(d, "brand.toml"), encoding="utf-8") as f:
+            for line in f:
+                t = _TABLE.match(line)
+                if t:
+                    table = t.group(1).strip()
+                    continue
+                m = _KEY.match(line)
+                if m and (table, m.group(1)) in want:
+                    found[(table, m.group(1))] = json.loads(m.group(2))
+                    continue
+                m = _ARRAY.match(line)
+                if m and (table, m.group(1)) == ("zones", "nameservers"):
+                    found[(table, m.group(1))] = json.loads("[" + m.group(2) + "]")
+        return found
+    ours = read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "brand", "k2"))
+    theirs = read(brand_dir)
+
+    def get(table, key, default=None):
+        return theirs.get((table, key), ours.get((table, key), default))
+    ns = get("zones", "nameservers", [])
+    to = (
+        get("control", "relay"),
+        _host_of(get("control", "connect")),
+        _host_of(get("control", "cert")),
+        _host_of(get("control", "push")),
+        ns[0] if len(ns) > 0 else SERVICE_HOSTS[4],
+        ns[1] if len(ns) > 1 else SERVICE_HOSTS[5],
+        _host_of(get("feeds", "app_updates") or get("feeds", "downloads")),
+    )
+    return {
+        "zone": get("zones", "label"),
+        "app_zone": get("zones", "app"),
+        "site": _host_of(get("links", "site")),
+        "dashboard": get("links", "dashboard") or get("links", "site"),
+        "web_api": _host_of(get("control", "web_api")),
+        "hosts": tuple(zip(SERVICE_HOSTS, to)),
+    }
+
+
 def main(argv):
-    prefix, zone, login = "dev.k2", "k2.dev", ""
+    prefix, zone, login, prose = "dev.k2", "k2.dev", "", SOURCE_PROSE
+    if argv[:1] == ["--hosts"] and len(argv) >= 3:
+        prose, argv = brand_prose(argv[1]), argv[2:]
     if argv[:1] == ["--names"] and len(argv) in (3, 5, 6):
         product, cli = argv[1], argv[2]
         if len(argv) >= 5:
@@ -633,10 +899,11 @@ def main(argv):
         product, cli = brand_names(argv[1])
         prefix, zone = brand_ids(argv[1])
         login = brand_login(argv[1])
+        prose = brand_prose(argv[1])
     else:
-        sys.exit("usage: shell_words.py --names PRODUCT CLI [PREFIX ZONE [LOGIN]] | --brand DIR  < text > text")
+        sys.exit("usage: shell_words.py [--hosts DIR] --names PRODUCT CLI [PREFIX ZONE [LOGIN]] | --brand DIR  < text > text")
     text = sys.stdin.buffer.read().decode("utf-8")
-    sys.stdout.buffer.write(shell_ids(shell_words(text, product, cli, login), prefix, zone).encode("utf-8"))
+    sys.stdout.buffer.write(shell_hosts(shell_ids(shell_words(text, product, cli, login), prefix, zone), prose).encode("utf-8"))
     return 0
 
 
