@@ -305,7 +305,7 @@ spare_cache() {
     if mkdir "$f.lock" 2>/dev/null; then
         log "$b $g: a spare build off $busy, for the jobs that waited too long there"
         r=$(submit "build-$b-${g}9" build "$b" build "$g" 60m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")" -- \
-            --os linux --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$g") --timeout 2h ${AV[@]+"${AV[@]}"} --avoid "$busy") || { echo FAILED > "$f"; return 1; }
+            --os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h ${AV[@]+"${AV[@]}"} --avoid "$busy") || { echo FAILED > "$f"; return 1; }
         echo "$cache" >> "$OUT/caches.txt"
         if collect "build-$b-${g}9" "${r%% *}" 0 && grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}9/log.txt"; then echo "$cache" > "$f"; else echo FAILED > "$f"; fi
     fi
@@ -354,7 +354,7 @@ replica_jobs() {
     if has rust; then
         for i in $(seq "$r" "$GR" "$GS"); do
             run_on "shard-$b-$g-$i" shard "$b" "$i/$GS" "$g" 40m rust.sh "FR_BRAND=$b,FR_MODE=shard,FR_PART=$i/$GS" "$cache" 200 \
-                --needs cmake@3,cargo-nextest --cpus 6 --mem 24G --timeout 2h & pids+=($!)
+                --needs cmake@3,cargo-nextest,node@22 --cpus 6 --mem 24G --timeout 2h & pids+=($!)
         done
     fi
     if has oneproc; then
@@ -364,7 +364,7 @@ replica_jobs() {
             [ "$orep" -le "$GR" ] || orep=$(( (orep - 1) % GR + 1 ))
             [ "$orep" = "$r" ] || continue
             run_on "oneproc-$b-$tag" oneproc "$b" "$tag" "$g" 75m rust.sh "FR_BRAND=$b,FR_MODE=oneproc,FR_BINARIES=$bins,FR_EXCLUDE=$excl" "$cache" 200 \
-                --needs cmake@3,cargo-nextest --cpus 8 --mem 24G --timeout 2h & pids+=($!)
+                --needs cmake@3,cargo-nextest,node@22 --cpus 8 --mem 24G --timeout 2h & pids+=($!)
         done
     fi
     if has cli && [ "$g" = daemon ]; then
@@ -387,7 +387,7 @@ retry_new() {
         cache=$(group_cache "$b" "$g")
         [ -n "$cache" ] || { log "$b: no build of group $g to retry on"; continue; }
         run_on "retry-$b-$g" retry "$b" retry "$g" 30m rust.sh "FR_BRAND=$b,FR_MODE=retry,FR_TESTS_B64=$(printf '%s\n' "$list" | awk -F'\t' -v g="$g" '$1==g' | cut -f2- | base64 | tr -d '\n')" \
-            "$cache" 200 --needs cmake@3,cargo-nextest --cpus 4 --mem 16G --timeout 2h &
+            "$cache" 200 --needs cmake@3,cargo-nextest,node@22 --cpus 4 --mem 16G --timeout 2h &
     done
     wait
 }
@@ -412,7 +412,7 @@ mac_job() {
     local b="$1" where=(--os macos ${AV[@]+"${AV[@]}"}) r
     # A Mac named in the settings is pinned on purpose (the fast Mac lane): --avoid can't go with a named node.
     [ -n "$MAC_NODE" ] && where=("$MAC_NODE")
-    r=$(submit "mac-$b" mac "$b" core - 20m mac.sh "FR_BRAND=$b" -- "${where[@]}" --needs cmake@3,cargo-nextest --cpus 7 --mem 12G --timeout 2h) \
+    r=$(submit "mac-$b" mac "$b" core - 20m mac.sh "FR_BRAND=$b" -- "${where[@]}" --needs cmake@3,cargo-nextest,node@22 --cpus 7 --mem 12G --timeout 2h) \
         && collect "mac-$b" "${r%% *}" 240
 }
 
@@ -455,7 +455,7 @@ only_brand() {
                 else log "$b $g: no node holds a build of ${w:0:10}: building cold where K5 places it"; fi
             fi
             r=$(submit "build-$b-${g}1" build "$b" build "$g" 30m build.sh "FR_BRAND=$b,FR_GROUP=$g$(build_jobs "$g")$([ "$warm" = 1 ] && echo ",FR_WARM=1")" -- \
-                "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$g") --timeout 2h) || return 1
+                "${where[@]}" --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$g") --timeout 2h) || return 1
             echo "$cache" >> "$OUT/caches.txt"
             ( collect "build-$b-${g}1" "${r%% *}" 200 ) || true
             [ "$PLAN" = 1 ] || grep -q 'FR BUILD DONE' "$OUT/jobs/build-$b-${g}1/log.txt" || { log "build-$b-${g}1 failed"; continue; }
@@ -466,7 +466,7 @@ only_brand() {
         cache=$(group_cache "$b" "$g"); [ -n "$cache" ] || continue
         if [ -n "$ONLY_RUST" ] && case " $(rust_groups) " in *" $g "*) true ;; *) false ;; esac; then
             run_on "only-rust-$b-$g" shard "$b" filter "$g" 10m rust.sh "FR_BRAND=$b,FR_MODE=shard,FR_FILTER=$ONLY_RUST" "$cache" 150 \
-                --needs cmake@3,cargo-nextest --cpus 6 --mem 24G --timeout 2h & pids+=($!)
+                --needs cmake@3,cargo-nextest,node@22 --cpus 6 --mem 24G --timeout 2h & pids+=($!)
         fi
         if [ ${#ONLY_CLI[@]} -gt 0 ] && [ "$g" = daemon ]; then
             run_on "only-cli-$b" cli "$b" list "$g" 10m cli.sh "FR_BRAND=$b,FR_LIST=${ONLY_CLI[*]},FR_COPY_PY_B64=$COPY_B64,FR_COPY_LABELS=$FR_COPY_LABELS" "$cache" 150 \
@@ -511,7 +511,7 @@ else
                     for n in ${used[@]+"${used[@]}"}; do spread+=(--avoid "${n#*=}"); done
                     # The fallback still keeps a replica off the nodes of its own group's earlier replicas.
                     for n in ${used[@]+"${used[@]}"}; do [ "${n%%=*}" = "$b-$gn" ] && mine+=(--avoid "${n#*=}"); done
-                    opts=(--os linux --cache "$cache" --needs cmake@3,cargo-nextest $(build_size "$gn") --timeout 2h ${AV[@]+"${AV[@]}"})
+                    opts=(--os linux --cache "$cache" --needs cmake@3,cargo-nextest,node@22 $(build_size "$gn") --timeout 2h ${AV[@]+"${AV[@]}"})
                     out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn")" -- "${opts[@]}" ${spread[@]+"${spread[@]}"}) \
                         || out=$(submit "build-$b-$gn$r" build "$b" build "$gn" 60m build.sh "FR_BRAND=$b,FR_GROUP=$gn$(build_jobs "$gn")" -- "${opts[@]}" ${mine[@]+"${mine[@]}"}) \
                         || { log "build-$b-$gn$r not sent"; continue; }
