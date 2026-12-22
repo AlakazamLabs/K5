@@ -192,8 +192,21 @@ if [ "$G" = daemon ]; then
 fi
 echo $ARCH > "$CACHE/ARCHIVES"
 fr_say "ARCHIVES $ARCH"
-# This build's tree, for the next build here: written whole, then renamed into place.
-{ echo "$HEAD_LINE"; cat "$HOME/tree.now"; } > "$TREE.tmp.$$" && mv -f "$TREE.tmp.$$" "$TREE"
+if [ "${FR_WARM:-0}" = 1 ]; then
+    # This build's tree, for the next build here: written whole, then renamed into place. A warm
+    # cache keeps its whole target (tens of GB: a node whose share is smaller drops it).
+    { echo "$HEAD_LINE"; cat "$HOME/tree.now"; } > "$TREE.tmp.$$" && mv -f "$TREE.tmp.$$" "$TREE"
+else
+    # A cold build keeps only what its readers need at the paths compiled into the tests: the
+    # programs cargo put in target/debug/ (CARGO_BIN_EXE_<name> names them there) and an empty
+    # target/tmp (CARGO_TARGET_TMPDIR). The test binaries are in the archives. The whole target
+    # (37-75 GB) went over a shared node's disk share, and the node emptied the cache at once
+    # (a 4 KB cache on the node that built it).
+    mkdir -p "$CACHE/keep"
+    find "$CARGO_TARGET_DIR/debug" -maxdepth 1 -type f -perm -u+x -exec mv {} "$CACHE/keep/" \; || fr_die "keep the programs"
+    rm -rf "$CARGO_TARGET_DIR" && mkdir -p "$CARGO_TARGET_DIR/debug" "$CARGO_TARGET_DIR/tmp" && mv "$CACHE/keep/"* "$CARGO_TARGET_DIR/debug/" 2>/dev/null; rmdir "$CACHE/keep"
+    fr_say "KEPT $(ls "$CARGO_TARGET_DIR/debug" | wc -l | tr -d ' ') programs in target/debug: $(ls "$CARGO_TARGET_DIR/debug" | tr '\n' ' ' | cut -c1-300)"
+fi
 ls -la "$CACHE" | sed 's/^/FR LS /'
 fr_say "SIZE $(du -sh "$CACHE" | cut -f1) target $(du -sh "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)"
 git rev-parse HEAD > "$CACHE/COMMIT"   # the jobs that read this cache check it is their commit's

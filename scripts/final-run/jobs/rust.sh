@@ -18,7 +18,8 @@
 CACHE="${K2_JOB_CACHE:-}"
 # The shared lock first (the build holds it alone while it writes; wait up to 2 h), then the checks,
 # so what is checked is what stays there while this job reads it.
-[ -n "$CACHE" ] && [ -f "$CACHE/.lock" ] || fr_die "no finished build in this node's cache (no cache, or the job ran away from its build's node)"
+[ -n "$CACHE" ] || fr_die "no finished build in this node's cache (no cache)"
+[ -f "$CACHE/.lock" ] || fr_die "no finished build in this node's cache: it is empty ($(du -sh "$CACHE" 2>/dev/null | cut -f1)) (dropped by the node, e.g. over its disk share, or the job ran away from its build's node)"
 exec 9< "$CACHE/.lock" && flock -s -w 7200 9 || fr_die "the cache's build still holds it after 2 h"
 [ -f "$CACHE/DONE" ] || fr_die "no finished build in this node's cache (the build failed or is unfinished)"
 [ "$(cat "$CACHE/COMMIT" 2>/dev/null)" = "$(git rev-parse HEAD)" ] || fr_die "the cache holds a build of $(cat "$CACHE/COMMIT" 2>/dev/null || echo 'no recorded commit'), not of this job's commit"

@@ -49,7 +49,9 @@ mkcache "$T/c4" "$HEAD" 1 k2
 case_ "a shard on a cache holding the other brand's build refuses" "brand k2, not k5" rust.sh K2_JOB_CACHE="$T/c4" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
 case_ "a tests/cli job on a cache holding the other brand's build refuses" "brand k2, not k5" cli.sh K2_JOB_CACHE="$T/c4" FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
 case_ "a reader takes the shared lock before it checks the build (a held lock wins over a missing DONE)" "still holds it" rust.sh K2_JOB_CACHE="$T/c3" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1 FR_FAKE_FLOCK_FAIL=1
-mkdir -p "$T/c5"
+mkdir -p "$T/c5"; mkdir -p "$T/c6"
+case_ "a shard on a cache the node emptied (dropped over its disk share) refuses and says so" "it is empty" rust.sh K2_JOB_CACHE="$T/c6" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
+case_ "a tests/cli job on a cache the node emptied refuses and says so" "it is empty" cli.sh K2_JOB_CACHE="$T/c6" FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
 case_ "a shard on a cache no build ever held (no lock file) refuses" "no finished build" rust.sh K2_JOB_CACHE="$T/c5" FR_BRAND=k5 FR_MODE=shard FR_PART=1/1
 case_ "a tests/cli job with no cache refuses" "no finished build" cli.sh FR_BRAND=k5 FR_PART=1/1 FR_COPY_PY_B64=Cg==
 echo "selftest-jobs: $((n - bad)) of $n as expected"
